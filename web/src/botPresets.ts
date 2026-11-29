@@ -57,9 +57,7 @@ export async function applyBotPresetAfterCreate({
       const current = await getSoul();
       const revision = typeof current?.revision === 'string' ? current.revision.trim() : '';
       if (!revision) {
-        warnings.push(
-          t('人设写入失败：未能读取当前人设版本', 'Failed to apply SOUL: missing current revision'),
-        );
+        warnings.push(t('人设写入失败：未能读取当前人设版本', 'Failed to apply SOUL: missing current revision'));
       } else {
         await setSoul(revision, preset.soul);
         soulApplied = true;
@@ -73,25 +71,15 @@ export async function applyBotPresetAfterCreate({
   for (const skill of preset.skills) {
     const label = skill.displayName || skill.skillName;
     if (!skill.enabled || !skill.installationId) {
-      warnings.push(
-        t(
-          `技能「${label}」在中心未全局启用，已跳过`,
-          `Skill "${label}" is not globally enabled in Center and was skipped`,
-        ),
-      );
+      warnings.push(t(`技能「${label}」在中心未全局启用，已跳过`, `Skill "${label}" is not globally enabled in Center and was skipped`));
       continue;
     }
     try {
       await enableSkill(skill.installationId);
-      enabledSkillNames.push(skill.skillName);
+      enabledSkillNames.push(label);
     } catch (err) {
       const detail = errorSummary(err);
-      warnings.push(
-        t(
-          `启用技能「${label}」失败：${detail}`,
-          `Failed to enable skill "${label}": ${detail}`,
-        ),
-      );
+      warnings.push(t(`启用技能「${label}」失败：${detail}`, `Failed to enable skill "${label}": ${detail}`));
     }
   }
 
@@ -104,9 +92,6 @@ export function formatPresetApplyWarning(
   t: PresetTranslateFn = defaultTranslate,
 ): string | null {
   if (result.warnings.length === 0) return null;
-  const prefix = t(
-    'Bot 已创建，但部分模板初始化未完成：',
-    'Bot created, but part of the preset setup was skipped or failed: ',
-  );
+  const prefix = t('Bot 已创建，但部分模板初始化未完成：', 'Bot created, but part of the preset setup was skipped or failed: ');
   return `${prefix}${result.warnings.join(t('；', '; '))}`;
 }

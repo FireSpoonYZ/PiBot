@@ -1,34 +1,34 @@
 ---
 name: security-checklist
-description: What to look for in a merged change for leaked secrets, injection, missing auth checks and unsafe defaults.
+description: 检查已合并改动中的密钥泄露、注入风险、权限校验缺失与不安全默认配置。
 ---
 
-# Security check of a change
+# 改动安全审查清单
 
-Read each merged change for the problems below. Report only what you can point to.
+逐一检查每项已合并改动是否存在以下安全问题，只汇报能落实到具体代码位置的真实隐患。
 
-## Secrets
+## 密钥与敏感信息
 
-- Keys, tokens, passwords or private URLs in code, config, tests or fixtures.
-- Logs or error messages that print headers, tokens, cookies or full request bodies.
+- 代码、配置、测试或夹具文件中硬编码的密钥、Token、密码或私有地址。
+- 将请求头、Token、Cookie 或完整请求体直接打印出来的日志与报错信息。
 
-## Injection
+## 注入风险
 
-- User input reaching a shell command, SQL, a file path, HTML or a template without escaping or a fixed argument list.
-- Paths built from input that could leave the intended folder (`..`).
+- 未经转义或未采用固定参数列表就直接进入 Shell 命令、SQL、文件路径、HTML 或模板的用户输入。
+- 由外部输入拼接而成、可能通过 `..` 越出目标目录的路径。
 
-## Access
+## 访问控制
 
-- A new endpoint, command or route with no permission check, or a check that runs after the work.
-- A check that trusts something the caller controls (a header, an ID in the body).
+- 新增接口、命令或路由缺失权限校验，或把校验写在了实际操作执行之后。
+- 权限校验轻信了调用方可自行伪造的字段（例如请求头或请求体里的 ID）。
 
-## Unsafe defaults
+## 不安全默认值
 
-- Features or debug modes turned on by default, wide CORS, disabled certificate checks, world-readable files.
-- New dependencies from unknown publishers, or install scripts.
+- 默认开启的调试模式或高危特性、过宽的 CORS 策略、关闭证书校验或全局可读的敏感文件权限。
+- 来自不明发布者的新增依赖，或附带异常安装脚本的依赖包。
 
-## Report
+## 汇报要求
 
-- One finding per bullet with file and line, what an attacker could do, and how likely it is.
-- If a secret leaked, say so first: it needs rotating, not just deleting.
-- Say "nothing found" when nothing is found; don't stretch.
+- 每条风险单独成点，标明文件与行号、攻击者可能造成的危害以及实际利用的可能性。
+- 一旦发现密钥泄露，务必放在最前面优先提示：这类密钥必须立刻轮换吊销，不能仅靠删除提交了事。
+- 经核查未发现问题时直接回复「未发现明显安全隐患」，不要强行凑问题。

@@ -1,24 +1,24 @@
 ---
 name: workspace-hygiene
-description: When a workspace or git worktree is done or abandoned, and what to check before removing it.
+description: 判断工作区或 Git worktree 是否已完成或闲置废弃，并在清理前完成安全核查。
 ---
 
-# Workspace hygiene
+# 工作区清理检查
 
-## Done or abandoned
+## 已完成或已废弃的判定
 
-- **Done:** its pull request merged or closed, and nothing new since.
-- **Abandoned:** no changes for two weeks or more and no open pull request.
-- **Plain project folders** have no branch or pull request: judge them by recent activity only.
+- **已完成**：关联 PR 已合并或关闭，且此后无新改动。
+- **已废弃**：连续两周及以上没有任何变动，且没有进行中的 PR。
+- **普通项目目录**（无 Git 分支或 PR）：仅根据近期文件活动情况判断。
 
-## Before removing one, check
+## 清理前必须核查
 
-1. Uncommitted changes. List the files.
-2. Commits that were never pushed.
-3. A running process, agent, or terminal using it.
+1. 是否存在未提交的本地改动，如有则列出具体文件。
+2. 是否存在尚未推送到远端的提交记录。
+3. 是否有运行中的进程、Agent 或终端正在占用该目录。
 
-Never remove a workspace with uncommitted or unpushed work unless your owner names it and says so.
+凡是存在未提交改动或未推送提交的工作区，除非主人明确点名要求删除，否则绝不擅自清理。
 
-## Report
+## 汇报格式
 
-A list: workspace, why it looks done or abandoned, and anything from the checks above. Remove only the ones your owner picks.
+按列表逐项汇报：工作区路径、判定为已完成或已废弃的依据，以及上述三项安全核查结果。最终只清理主人明确选定的条目。

@@ -22,12 +22,28 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
     await rename(receiptFile + '.tmp', receiptFile);
   }
   for (const item of manifest) {
-    if (initialized[item.id]) continue;
     const kind = item.kind ?? 'plugin';
+    const previousVersion = initialized[item.id];
+    if (previousVersion && (kind !== 'skill' || previousVersion === item.version)) continue;
     let installation = store.listInstallations().find(
       value => value.packageId === item.id && value.target === 'host' && value.kind === kind && !value.ownerBot,
     );
-    if (!installation) {
+    if (previousVersion) {
+      if (installation) {
+        const artifact = await packages.uploadArtifact([await readFile(path.join(directory, item.file))]);
+        await complete(await packages.update(installation.installationId, {
+          requestId: randomUUID(),
+          source: { type: 'artifact', artifactRef: artifact.artifactRef },
+        }));
+        const updated = store.getInstallation(installation.installationId);
+        if (updated && updated.displayName !== item.displayName) {
+          store.renameInstallation(updated.installationId, {
+            displayName: item.displayName,
+            expectedRevision: updated.revision,
+          });
+        }
+      }
+    } else if (!installation) {
       const artifact = await packages.uploadArtifact([await readFile(path.join(directory, item.file))]);
       const operation = await complete(await packages.install({
         requestId: randomUUID(), kind, target: 'host',
@@ -36,7 +52,7 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
       installation = store.getInstallation(operation.installationId);
       if (item.enabled) await complete(await packages.enable(installation.installationId, { requestId: randomUUID() }));
     }
-    // User choices, including uninstalling a bundled plugin, survive restarts.
+    // User choices, including uninstalling or disabling a bundled item, survive restarts.
     initialized[item.id] = item.version;
     await saveInitialized();
   }

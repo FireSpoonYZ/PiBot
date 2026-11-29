@@ -1,26 +1,26 @@
 ---
 name: feedback-themes
-description: Group feedback into themes with counts and short quotes, linking issues that already exist.
+description: 将用户反馈归纳为清晰主题，统计反馈人数、摘录原话并关联已有 Issue。
 ---
 
-# Feedback themes
+# 归纳用户反馈主题
 
-## Collect
+## 收集
 
-- Read every message in the period and channels you were given. Count people, not messages: one person repeating themselves counts once.
-- Skip thanks, chatter and messages you can't tie to the product.
+- 通读指定时间段和渠道内的全部消息。按“人数”统计而不是消息条数：同一个人反复提及只记一次。
+- 跳过客套致谢、闲聊以及无法关联到产品的消息。
 
-## Group
+## 归类
 
-- A theme is one problem or wish, named in the user's words ("pasting in the terminal drops lines"), not a product area ("terminal").
-- Put each message in at most one theme. Leave out themes with a single person unless they are severe.
+- 每个主题对应一个具体问题或诉求，用用户的真实说法命名（例如“在终端粘贴会丢行”），而不是笼统的产品模块名（例如“终端”）。
+- 每条消息最多归入一个主题；只有单人提及的主题默认略过，除非问题很严重。
 
-## For each theme
+## 每个主题包含
 
-- How many people, and whether that grew since last time.
-- One or two short quotes, as written, with a link.
-- The existing issue it matches, if there is one; otherwise say there's none.
+- 提及人数，以及相比上次统计是否有增长。
+- 一到两条未经改写的简短原话摘录，并附原消息链接。
+- 对应的已有 Issue 链接；若尚无对应 Issue，明确写明“暂无”。
 
-## Report
+## 汇报
 
-Biggest theme first. Then a short "new this time" line for themes that weren't there before. Keep it to what fits on one screen.
+按人数从多到少排列，随后用简短的一行列出“本期新增”主题。整体篇幅控制在一屏内可读完。

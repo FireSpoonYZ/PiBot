@@ -277,7 +277,11 @@ export function CreateBotScreen({
                 </button>
               </div>
               <div className="bot-preset-list">
-                {filteredPresets.map(preset => {
+                {filteredPresets.length === 0 ? (
+                  <div className="grok-card-row no-active">
+                    <span className="bot-preset-desc">{t('该分类下暂无模板', 'No templates in this category')}</span>
+                  </div>
+                ) : filteredPresets.map(preset => {
                   const selected = selectedPresetId === preset.id;
                   const previewOpen = previewPresetId === preset.id;
                   return (
@@ -330,7 +334,7 @@ export function CreateBotScreen({
                           }
                           onClick={() => setPreviewPresetId(prev => (prev === preset.id ? null : preset.id))}
                         >
-                          <span>{previewOpen ? t('收起', 'Hide') : t('人设', 'SOUL')}</span>
+                          <span>{previewOpen ? t('收起', 'Hide') : t('人设', 'Persona')}</span>
                           <ChevronDown
                             size={14}
                             className={`bot-preset-chevron${previewOpen ? ' is-open' : ''}`}

@@ -176,6 +176,7 @@ import {
 } from '../../../web/src/tasks';
 import {
   BOT_PRESET_CATEGORIES,
+  BOT_PRESET_SKILLS,
   type BotPresetCategory,
 } from '../../../center-contract/bot-presets.js';
 import {
@@ -637,18 +638,28 @@ function RawHistoryPane({ items, loading, error, onLoadMore, hasMore, onRetry, o
 
 type PresetCategoryFilter = 'all' | BotPresetCategory;
 
+const PRESET_SKILL_DISPLAY_NAME = new Map<string, string>(
+  BOT_PRESET_SKILLS.map((skill) => [skill.packageId, skill.displayName]),
+);
+
+function presetSkillLabel(skill: { packageId: string; skillName: string; displayName: string }): string {
+  const display = skill.displayName.trim();
+  if (display && display !== skill.skillName) return display;
+  return PRESET_SKILL_DISPLAY_NAME.get(skill.packageId) ?? display;
+}
+
 function presetCategoryLabel(
   category: PresetCategoryFilter,
   t: (zh: string, en: string) => string,
 ): string {
   switch (category) {
     case 'all': return t('全部', 'All');
-    case 'coding': return t('开发', 'Coding');
-    case 'releases': return t('发布', 'Releases');
-    case 'support': return t('支持', 'Support');
-    case 'planning': return t('规划', 'Planning');
-    case 'ops': return t('运维', 'Ops');
-    case 'personal': return t('个人', 'Personal');
+    case 'coding': return t('编码研发', 'Coding');
+    case 'releases': return t('版本发布', 'Releases');
+    case 'support': return t('支持与反馈', 'Support');
+    case 'planning': return t('规划与文档', 'Planning');
+    case 'ops': return t('运维与值守', 'Ops');
+    case 'personal': return t('个人效率', 'Personal');
   }
 }
 
@@ -960,10 +971,7 @@ function CreateBotForm({
                       <span className="create-preset-role">{preset.role}</span>
                       {preset.skills.length > 0 ? (
                         <span className="create-preset-skill-count">
-                          {t(
-                            `${preset.skills.length} 项技能`,
-                            `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`,
-                          )}
+                          {t(`${preset.skills.length} 项技能`, `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`)}
                         </span>
                       ) : null}
                     </div>
@@ -980,7 +988,7 @@ function CreateBotForm({
                                 ? t('该技能在中心未全局启用，创建时将跳过', 'Not globally enabled in Center; skipped on create')
                                 : undefined}
                             >
-                              {skill.displayName || skill.skillName}
+                              {presetSkillLabel(skill)}
                             </span>
                           );
                         })}
@@ -993,6 +1001,9 @@ function CreateBotForm({
                 </button>
               );
             })}
+            {filteredPresets.length === 0 ? (
+              <span className="create-preset-desc">{t('该分类下暂无可用模板。', 'No presets in this category.')}</span>
+            ) : null}
           </div>
           {selectedPreset ? (
             <details className="create-preset-preview">
@@ -1008,8 +1019,8 @@ function CreateBotForm({
                           key={skill.packageId}
                           className={`create-preset-skill-tag${unavailable ? ' is-unavailable' : ''}`}
                         >
-                          {skill.displayName || skill.skillName}
-                          {unavailable ? ` (${t('未全局启用', 'disabled')})` : ''}
+                          {presetSkillLabel(skill)}
+                          {unavailable ? t('（未全局启用）', ' (disabled)') : ''}
                         </span>
                       );
                     })

@@ -1106,7 +1106,11 @@ export function BotSoulScreen({
                       })}
                     </div>
                     <div className="bot-preset-list bot-soul-preset-list">
-                      {filteredPresets.map(preset => {
+                      {filteredPresets.length === 0 ? (
+                        <div className="grok-card-row no-active">
+                          <span className="bot-preset-desc">{t('该分类下暂无模板', 'No templates in this category')}</span>
+                        </div>
+                      ) : filteredPresets.map(preset => {
                         const selected = selectedPresetId === preset.id;
                         return (
                           <div

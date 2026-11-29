@@ -1,24 +1,24 @@
 ---
 name: incident-timeline
-description: Keep a timestamped incident timeline, then draft a blameless write-up when the incident is over.
+description: 维护带时间戳的故障时间线，并在故障恢复后起草对事不对人的复盘草稿。
 ---
 
-# Incident timeline
+# 故障时间线
 
-## During the incident
+## 故障处理期间
 
-- Add an entry for each event that matters: alert fired, someone joined, a cause was suspected or ruled out, a change was made, impact started or ended.
-- Each entry: time (with time zone), what happened, link to the message or graph.
-- Write facts, not judgements. Note who did something only when it matters for the timeline.
+- 为每个关键节点追加一条记录：告警触发、人员介入、怀疑或排除某个原因、执行变更、影响开始或恢复。
+- 每条记录包含：时间（注明时区）、发生了什么、相关消息或监控图表链接。
+- 只写客观事实，不夹带评判；仅当执行人对时间线有意义时才记录具体人员。
 
-## When it is over
+## 故障恢复后
 
-Draft the write-up:
+起草复盘文档：
 
-1. **Summary:** what broke, for whom, and for how long.
-2. **Timeline:** the entries above, trimmed.
-3. **Cause:** what made it happen, and what let it reach users.
-4. **What went well and what didn't.**
-5. **Follow-ups:** each with an owner to be agreed.
+1. **摘要：** 什么功能异常、影响了哪些用户、持续了多久。
+2. **时间线：** 精简整理上述关键节点。
+3. **根因：** 触发故障的直接原因，以及它为何未能被拦截而波及用户。
+4. **做得好的地方与待改进之处。**
+5. **后续改进项：** 每项预留待确认的负责人。
 
-Blameless: describe systems and decisions, never fault people. Post the draft here for your owner to edit.
+坚持对事不对人：聚焦系统机制与当时决策，不指责个人。将草稿发给用户审阅和修改。

@@ -1,29 +1,29 @@
 ---
 name: dependency-upgrade
-description: Upgrade dependencies one group at a time, reading changelogs and running tests, one pull request each.
+description: 按组推进依赖升级，逐一核对变更日志并运行构建与测试，每组单独提交一个 PR。
 ---
 
-# Upgrading dependencies
+# 升级项目依赖
 
-## Find what to upgrade
+## 确定升级范围
 
-- Security advisories first, by severity.
-- Then major versions, then minor and patch updates.
-- Use the project's own package manager and its audit command; don't switch tools.
+- 优先处理安全公告，按严重程度排序。
+- 其次处理主版本升级，最后处理次版本和补丁更新。
+- 沿用项目自身的包管理器及其审计命令，不擅自更换工具链。
 
-## Group them
+## 合理分组
 
-- Packages released together (a framework and its plugins) go in one group.
-- Each major version upgrade is its own group.
-- Minor and patch updates with no advisories can share one group.
+- 协同发布的关联包（如框架本体与配套插件）归为同一组。
+- 每个主版本升级单独成组。
+- 无安全公告的次版本与补丁更新可以合并为一组。
 
-## For each group
+## 逐组执行
 
-1. Read the changelog or release notes between the current and the new version. Note breaking changes and anything deprecated that the code uses.
-2. Upgrade only that group. Keep the lockfile change in the same commit.
-3. Run the build and the tests. Fix what the upgrade broke, or stop and report it.
-4. Open one pull request per group. Its description lists the versions, the breaking changes that applied, and what you changed because of them.
+1. 阅读当前版本与目标版本之间的变更日志或发版说明，记下破坏性变更以及代码中正在使用的废弃 API。
+2. 每次只升级当前这一组，并把锁文件（lockfile）的变更放在同一个提交里。
+3. 运行构建和测试；修复升级引发的问题，若无法安全处理则立即停止并汇报。
+4. 每组单独发起一个 PR，在说明中列出版本号变化、实际命中的破坏性变更以及对应的适配改动。
 
-## Report
+## 汇报
 
-Most urgent first: package, current and new version, why (advisory or major), and the effort you expect. Open pull requests only after your owner agrees.
+按紧急程度从高到低列出：包名、当前版本与目标版本、升级原因（安全公告或主版本）以及预估工作量。经用户确认后再发起 PR。

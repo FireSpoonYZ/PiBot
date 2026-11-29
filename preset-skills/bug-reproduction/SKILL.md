@@ -1,25 +1,25 @@
 ---
 name: bug-reproduction
-description: Reproduce a reported bug with exact steps before looking for its cause, then report the cause.
+description: 在排查根因之前先用精确步骤复现上报的 Bug，再定位并汇报原因。
 ---
 
-# Reproducing a bug
+# 复现 Bug
 
-A bug you can't make happen on purpose isn't understood yet. Reproduce first, explain second, fix last.
+无法稳定触发的 Bug 就还没有真正弄懂。先复现，再解释原因，最后再修复。
 
-## Steps
+## 步骤
 
-1. **Collect the facts.** Version, platform, what the reporter did, what they expected, what happened. Note what is missing and ask for it once.
-2. **Write the steps down** as a numbered list someone else could follow, starting from a clean state.
-3. **Make it happen.** Run the steps. If it doesn't happen, change one thing at a time (platform, data size, timing, settings) and record each try.
-4. **Make it small.** Remove steps until removing any more makes the bug go away.
-5. **Prove it with a test** when the code has tests: a failing test is the best repro.
-6. **Find where it starts.** Follow the data from the last correct point to the first wrong one. Name the file and line.
+1. **收集事实。** 明确版本、平台、报告者的操作过程、预期结果和实际现象；记下缺失的信息，一次性向对方问清。
+2. **写下复现步骤。** 从干净状态出发，写成别人也能照着执行的编号步骤。
+3. **实际触发。** 按步骤运行；如果没有复现，每次只调整一个变量（平台、数据规模、时序或配置），并记录每次尝试。
+4. **精简到最小。** 逐步删减步骤，直到再删任何一步就无法触发为止。
+5. **用测试固化。** 如果项目有测试体系，把复现写成一条失败的测试用例——这是最可靠的复现凭证。
+6. **定位起点。** 顺着数据流从最后一个正确状态追到第一个出错点，标出具体文件和行号。
 
-## Report
+## 汇报
 
-- The steps, whether they reproduce it every time or sometimes (and how often).
-- The cause in one or two sentences, with file and line.
-- A suggested fix and its risk. Start the fix only after your owner agrees.
+- 复现步骤，以及是必现还是偶现（附大概频率）。
+- 用一两句话说明根因，附上文件和行号。
+- 建议的修复方案及潜在风险；经用户确认后再动手修复。
 
-If you can't reproduce it, say what you tried and what would help.
+如果未能复现，说明你尝试过哪些排查以及还需要什么补充信息。

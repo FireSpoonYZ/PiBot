@@ -1,27 +1,27 @@
 ---
 name: ci-failure-triage
-description: Tell a flaky check from a real failure or broken infrastructure, and find the change that started it.
+description: 区分偶发抖动、真实代码失败与基础设施故障，并定位引入失败的具体变更。
 ---
 
-# Triaging a failed check
+# 诊断失败的 CI 检查
 
-## Sort it first
+## 先归类
 
-- **Real failure:** the same test fails the same way on retry, and the failure points at code in the change.
-- **Flaky:** it passes on retry with no code change, or fails on unrelated changes too. Look at the last runs of the same check on other branches.
-- **Infrastructure:** the runner, network, cache, package registry or a timeout before any test ran. The log ends early or names a service, not your code.
+- **真实失败：** 重试后同一测试以相同方式失败，且报错指向本次变更涉及的代码。
+- **偶发抖动（Flaky）：** 代码未改但重试通过，或在无关改动上也同样失败；对照其他分支近期同一检查的运行记录即可判断。
+- **基础设施故障：** 构建节点、网络、缓存、包源异常，或在任何测试启动前就超时；日志通常提前中断或只指向外部服务而非项目代码。
 
-## For a real failure
+## 处理真实失败
 
-1. Read the first error, not the last. Later errors are often its echo.
-2. Find the commit that started it: the first failing run after a passing one on the same branch.
-3. Name the file and line and say why the change broke it.
+1. 先看第一条报错，而不是最后一条；后续错误往往只是连锁反应。
+2. 定位引入问题的提交：在同一分支上找到最近一次通过之后的首次失败运行。
+3. 指明具体文件和行号，说明该变更为什么破坏了测试。
 
-## For a flaky check
+## 处理偶发抖动
 
-- Keep a list: check name, test name, how many of the last runs failed, the error line.
-- Flag a test that fails more than about one run in ten.
+- 持续记录清单：检查项名称、测试用例名、近期运行中失败的次数以及关键报错行。
+- 失败率超过约十分之一的用例要重点标出。
 
-## Report
+## 汇报
 
-One line per check: name, kind (real, flaky, infrastructure), the cause or the evidence, and the next step. Start a fix only after your owner agrees.
+每个检查项用一行概括：检查名、类型（真实失败 / 偶发抖动 / 基础设施）、原因或依据，以及建议的下一步。经用户确认后再开始修复。

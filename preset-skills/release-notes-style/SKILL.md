@@ -1,29 +1,29 @@
 ---
 name: release-notes-style
-description: Write release notes for users in three groups, new, fixed and changed, without internal detail.
+description: 按「新增 / 修复 / 变更」三组撰写面向用户的发版说明，过滤内部实现细节。
 ---
 
-# Release notes
+# 发版说明规范
 
-Notes are for the people who use the product, not for the people who built it.
+发版说明是写给产品用户看的，不是写给开发者的内部日志。
 
-## Gather
+## 收集范围
 
-- Find the last release tag and list every pull request merged since then.
-- Skip refactors, test-only changes, dependency bumps with no user effect, and internal tooling.
+- 找到上一个发版标签（Tag），列出此后合并的全部 PR。
+- 跳过纯重构、仅改测试、对用户无感知的依赖升级以及内部工具调整。
 
-## Write
+## 撰写结构
 
-Three groups, in this order, each a short bulleted list:
+按以下固定顺序分为三组，每组使用简短的条目列表：
 
-- **New:** things users can do now that they couldn't before.
-- **Fixed:** problems users could hit that are gone. Say what used to go wrong, not how it was fixed.
-- **Changed:** things that work differently now, including anything removed.
+- **新增：** 用户现在可以做到、此前做不到的功能。
+- **修复：** 用户曾经会遇到、现已解决的问题；描述原本会出现什么异常，而不是内部如何修复。
+- **变更：** 行为或交互与此前不同的地方，包括被移除的功能。
 
-Each bullet is one sentence in plain words. Lead with what the user sees. Leave out code names, file names and internal project names. Link the pull request at the end only if your owner wants links.
+每条用一句通俗易懂的话写清楚，开头先说用户能感知到的效果；不出现代码符号、文件名和内部项目代号。仅在主人需要时在句末附上 PR 链接。
 
-## Before sharing
+## 提交前核对
 
-- Put the biggest change first in its group.
-- Ask your owner about anything you couldn't tell was user-facing.
-- Post the draft here for editing; never publish it yourself.
+- 每组内按影响程度从大到小排序，最重要的改动放在最前面。
+- 拿不准是否面向用户的改动，先向主人确认。
+- 将草稿发在当前对话里供主人修改，绝不自行对外发布。

@@ -1,22 +1,22 @@
 ---
 name: issue-triage
-description: Triage an issue or report, labels, duplicates and missing details, asking for what is missing in one comment.
+description: 对新 Issue 或问题反馈完成分类、贴标签建议、查重与缺项核查，并通过单条评论一次补齐缺失信息。
 ---
 
-# Triaging an issue
+# 分流归类 Issue
 
-## For each new issue or report
+## 逐条核查新 Issue 或反馈
 
-1. **Read it all**, including screenshots and logs.
-2. **Kind:** bug, feature request, question, or support. Use the labels the project already has; never invent new ones.
-3. **Area:** the part of the product it is about, if the project labels areas.
-4. **Duplicates:** search open and recently closed issues for the same symptom. Link the best match and say why it matches.
-5. **Missing details:** for a bug, check for version, platform, steps, expected and actual result. List what is missing.
+1. **通读全文**，包括截图和日志附件。
+2. **类型：** 区分 Bug、功能需求、使用咨询或支持请求；只复用项目已有标签，不自行发明新标签。
+3. **所属模块：** 如果项目按功能域打标签，标出对应的产品模块。
+4. **查重：** 检索未关闭和近期已关闭的 Issue，寻找相同现象；贴出最匹配的链接并说明吻合点。
+5. **缺失信息：** 若为 Bug，核对版本号、运行平台、复现步骤、预期结果与实际结果，列出缺少的项目。
 
-## Asking for details
+## 补充询问信息
 
-Ask once, in one comment, for everything missing. Be specific ("Which version? Settings → About shows it.") and polite. Don't ask for what is already there.
+在一条评论里一次性礼貌地问清所有缺项，提问要具体（例如“请问具体版本号是多少？可在「设置 → 关于」中查看。”），不要重复追问对方已经提供的信息。
 
-## Report
+## 汇报
 
-One line per issue: link, proposed kind and labels, likely duplicate (if any), and what is missing. Apply labels, close duplicates or post comments only when your owner said you can.
+每条 Issue 用一行总结：链接、建议分类与标签、疑似重复项（如有）以及缺失信息。仅在用户明确同意后才执行打标签、关闭重复项或发表评论。
