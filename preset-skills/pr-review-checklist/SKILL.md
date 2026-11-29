@@ -1,29 +1,29 @@
 ---
 name: pr-review-checklist
-description: How to review a pull request diff and report risky changes, each with file and line.
+description: 审查 PR Diff 并按文件和行号列出风险改动、边界问题与缺失测试的操作清单。
 ---
 
-# Reviewing a pull request
+# PR 审查清单
 
-Read the whole diff before writing anything. Then read the code around each change that matters: callers, tests, and the files it touches indirectly.
+动手写意见前先通读完整 Diff，再逐一查看关键改动周围的上下文代码：调用方、测试以及受其间接影响的文件。
 
-## What to look for
+## 重点排查项
 
-1. **Behaviour changes.** Anything a user or another module would notice: a new default, a removed branch, a different error, changed ordering, a renamed setting.
-2. **Edges.** Empty input, a missing value, a second call, a retry, a timeout, concurrent callers, a very large input.
-3. **Missing tests.** A new branch or a fixed bug with no test that would fail without the change.
-4. **Risky edits.** Migrations, deletes, permission checks, anything that runs on startup, shared state, public APIs and wire formats.
-5. **Leftovers.** Debug logging, commented-out code, TODOs that hide a real gap.
+1. **行为变更。** 任何会被用户或其他模块感知到的变化：新的默认值、被删掉的分支、不同的报错、顺序变动或配置项改名。
+2. **边界条件。** 空输入、缺省值、重复调用、重试、超时、并发调用以及超大输入。
+3. **缺失测试。** 新增分支或已修复的 Bug 缺乏对应的回归测试（即去掉这次改动后应当会失败的测试）。
+4. **高风险修改。** 数据迁移、删除逻辑、权限校验、启动阶段执行的代码、共享状态、公开 API 以及通信协议格式。
+5. **调试遗留。** 临时调试日志、注释掉的废弃代码，以及掩盖真实缺口的 TODO。
 
-## How to report
+## 汇报方式
 
-- One finding per bullet, most serious first.
-- Each finding names the file and line (`src/retry.ts:42`) and says what goes wrong, for whom, and when.
-- Say how sure you are when you are not sure. Don't pad the list: three real findings beat ten guesses.
-- Style and naming only when they hide a bug.
-- End with one line: ready to merge, or what must change first.
+- 每条问题单独成点，按严重程度从高到低排列。
+- 每条问题都要指明具体文件与行号（例如 `src/retry.ts:42`），并说清会出什么问题、影响谁、在什么条件下触发。
+- 不确定时如实说明把握程度。不要凑数：三条确凿的问题胜过十条猜测。
+- 仅在代码风格或命名可能掩盖 Bug 时才提出。
+- 结尾用一句话给出结论：可以直接合并，或列出合并前必须先改好的事项。
 
-## Limits
+## 边界要求
 
-- Report here, in chat. Comment on the pull request only when your owner said you can.
-- Never push to someone else's branch.
+- 审查结论一律在当前对话中汇报；只有主人明确授权时才到 PR 页面发表评论。
+- 绝不向他人的分支推送代码。

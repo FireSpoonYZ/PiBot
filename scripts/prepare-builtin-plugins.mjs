@@ -34,17 +34,18 @@ for (const [name, displayName, enabled] of plugins) {
   await tar.create({ cwd: stage, file: path.join(output, file), gzip: true, portable: true }, await readdir(stage));
   manifest.push({ id: capability.id, kind: 'plugin', version: capability.version, displayName, enabled, file });
 }
+const PRESET_SKILL_VERSION = '1.1.0';
 for (const item of BOT_PRESET_SKILLS) {
   const stage = path.join(root, 'build/builtin-plugin-source', 'skill-' + item.dir);
   await rm(stage, { recursive: true, force: true });
   await cp(path.join(root, 'preset-skills', item.dir), stage, { recursive: true });
   await writeFile(
     path.join(stage, 'package.json'),
-    JSON.stringify({ name: item.packageId, version: '1.0.0' }, null, 2) + '\n',
+    JSON.stringify({ name: item.packageId, version: PRESET_SKILL_VERSION }, null, 2) + '\n',
   );
   const file = 'skill-' + item.dir + '.tgz';
   await tar.create({ cwd: stage, file: path.join(output, file), gzip: true, portable: true }, await readdir(stage));
-  manifest.push({ id: item.packageId, kind: 'skill', version: '1.0.0', displayName: item.displayName, enabled: true, file });
+  manifest.push({ id: item.packageId, kind: 'skill', version: PRESET_SKILL_VERSION, displayName: item.displayName, enabled: true, file });
 }
 await writeFile(path.join(output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log('Prepared ' + manifest.length + ' built-in plugin and preset skill archives');

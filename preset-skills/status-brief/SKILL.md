@@ -1,21 +1,21 @@
 ---
 name: status-brief
-description: Write a short status brief, what changed, what is blocked, what needs a decision, in under ten lines.
+description: 撰写十行以内的简短进展简报，聚焦新增变化、当前阻塞与待决策事项。
 ---
 
-# Status brief
+# 进展简报规范
 
-A brief is read in under a minute. Under ten lines, always.
+一份简报应在一分钟内读完，篇幅始终控制在十行以内。
 
-## Three parts
+## 三个部分
 
-1. **Changed:** what moved since the last brief. Merged pull requests, closed issues, finished work. Group small items ("6 issues closed").
-2. **Blocked:** what can't move, and on whom or what. Include how long it has been blocked.
-3. **Needs a decision:** questions only a person can answer, with a link to where the question is.
+1. **新增进展**：自上次简报以来的实质推进，包括已合并的 PR、已关闭的 Issue 与已交付事项；零碎条目合并归类（如“已关闭 6 个 Issue”）。
+2. **当前阻塞**：无法继续推进的事项、卡在谁或什么环节，并注明已阻塞时长。
+3. **待决策事项**：必须由人拍板的问题，每条附上对应讨论或文档链接。
 
-## Rules
+## 写作要求
 
-- Lead with the part that needs action, if there is one.
-- Links instead of descriptions. Numbers instead of adjectives.
-- Leave out anything unchanged since the last brief.
-- If nothing changed, say so in one line.
+- 如有需要立即处理或拍板的内容，放在最前面。
+- 多用链接替代大段描述，多用数据替代形容词。
+- 省略自上次简报以来毫无变化的事项。
+- 若整体没有任何变化，用一句话直接说明即可。

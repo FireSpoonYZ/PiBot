@@ -180,12 +180,12 @@ export function botPresetCategoryLabel(
 ): string {
   switch (category) {
     case 'all': return t('全部', 'All');
-    case 'coding': return t('开发', 'Coding');
-    case 'releases': return t('发布', 'Releases');
-    case 'support': return t('支持', 'Support');
-    case 'planning': return t('规划', 'Planning');
-    case 'ops': return t('运维', 'Ops');
-    case 'personal': return t('个人', 'Personal');
+    case 'coding': return t('编码研发', 'Coding');
+    case 'releases': return t('版本发布', 'Releases');
+    case 'support': return t('支持与反馈', 'Support');
+    case 'planning': return t('规划与文档', 'Planning');
+    case 'ops': return t('运维与值守', 'Ops');
+    case 'personal': return t('个人效率', 'Personal');
   }
 }
 

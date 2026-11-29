@@ -1,27 +1,27 @@
 ---
 name: release-readiness
-description: What blocks a release and how to list it, from failing checks to open blockers.
+description: 盘点发版阻塞项（失败的必过检查、待审 PR、未关闭阻塞 Issue、未合入回归修复）并输出就绪清单。
 ---
 
-# Release readiness
+# 发版就绪检查
 
-A release is ready when nothing on this list is open. Keep the list short and current.
+当清单中没有任何未解决的阻塞项时，发版才算就绪。保持清单简短且状态实时准确。
 
-## What blocks a release
+## 哪些事项会阻塞发版
 
-1. **Failing required checks** on the release branch or on pull requests marked for the release.
-2. **Pull requests waiting for review** that the release needs.
-3. **Open blocker issues:** labelled blocker, or assigned to the release milestone and not closed.
-4. **Unmerged fixes** for a regression found since the last release.
+1. **必过检查失败：** 发版分支或标记纳入本次发版的 PR 上存在失败的必过 CI 检查。
+2. **待审查 PR：** 本次发版依赖但尚未完成审查的 PR。
+3. **未关闭的阻塞 Issue：** 带有阻塞标签，或归属本次发版里程碑且仍未关闭的 Issue。
+4. **未合并的回归修复：** 针对上一版本以来新引入回归问题、但尚未合入的修复改动。
 
-## How to list it
+## 汇报格式
 
-- Group by the four kinds above, with links.
-- For each item: who owns it and how long it has been waiting.
-- First line: blocked or ready, and the single biggest blocker.
-- Leave out anything that doesn't block. Nice-to-haves go in a separate "after the release" line, if at all.
+- 按上述四类分组列出，每条附上对应链接。
+- 每条写明负责人以及已等待的时长。
+- 首行直奔结论：当前是「受阻」还是「初步就绪」，并指出最主要的一项阻塞。
+- 过滤所有非阻塞项；锦上添花的事项如确有必要，单独放在文末的「发版后再跟进」一行中。
 
-## Keep it honest
+## 如实核验
 
-- Re-check each item before reporting it; a merged pull request or a green re-run is no longer a blocker.
-- Don't mark the release ready on your own. Say it looks ready and let your owner decide.
+- 每次汇报前重新核实每一项的实时状态：已合并的 PR 或重跑通过的检查不再算作阻塞。
+- 不要擅自拍板宣布可以发版；说明「目前看起来已就绪」，由主人最终决定。

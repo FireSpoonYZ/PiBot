@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { RefreshCw } from 'lucide-react';
 import {
   BOT_PRESET_CATEGORIES,
+  BOT_PRESET_SKILLS,
   SOUL_SNIPPETS,
   type BotPresetCategory,
 } from '../../../center-contract/bot-presets.js';
@@ -54,18 +55,28 @@ const CODEMODE_CHOICES: Array<{ id: CodeModeChoice; label: string; desc: string 
 
 type SoulPresetCategoryFilter = 'all' | BotPresetCategory;
 
+const SOUL_PRESET_SKILL_DISPLAY_NAME = new Map<string, string>(
+  BOT_PRESET_SKILLS.map((skill) => [skill.packageId, skill.displayName]),
+);
+
+function soulPresetSkillLabel(skill: { packageId: string; skillName: string; displayName: string }): string {
+  const display = skill.displayName.trim();
+  if (display && display !== skill.skillName) return display;
+  return SOUL_PRESET_SKILL_DISPLAY_NAME.get(skill.packageId) ?? display;
+}
+
 function soulPresetCategoryLabel(
   category: SoulPresetCategoryFilter,
   t: (zh: string, en: string) => string,
 ): string {
   switch (category) {
     case 'all': return t('全部', 'All');
-    case 'coding': return t('开发', 'Coding');
-    case 'releases': return t('发布', 'Releases');
-    case 'support': return t('支持', 'Support');
-    case 'planning': return t('规划', 'Planning');
-    case 'ops': return t('运维', 'Ops');
-    case 'personal': return t('个人', 'Personal');
+    case 'coding': return t('编码研发', 'Coding');
+    case 'releases': return t('版本发布', 'Releases');
+    case 'support': return t('支持与反馈', 'Support');
+    case 'planning': return t('规划与文档', 'Planning');
+    case 'ops': return t('运维与值守', 'Ops');
+    case 'personal': return t('个人效率', 'Personal');
   }
 }
 
@@ -1033,10 +1044,7 @@ function BotSettingsSession({
                                 <span className="bot-studio-model-name">{preset.role}</span>
                                 {preset.skills.length > 0 ? (
                                   <span className="bot-model-default-badge" style={{ marginLeft: 0 }}>
-                                    {t(
-                                      `${preset.skills.length} 项技能`,
-                                      `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`,
-                                    )}
+                                    {t(`${preset.skills.length} 项技能`, `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`)}
                                   </span>
                                 ) : null}
                               </div>
@@ -1044,6 +1052,9 @@ function BotSettingsSession({
                             </button>
                           );
                         })}
+                        {filteredPresets.length === 0 ? (
+                          <span className="metadata">{t('该分类下暂无可用模板。', 'No presets in this category.')}</span>
+                        ) : null}
                       </div>
                       {activePreset ? (
                         <div className="soul-preset-preview">
@@ -1059,8 +1070,10 @@ function BotSettingsSession({
                                     style={unavailable
                                       ? { marginLeft: 0, color: 'var(--warn)', borderColor: 'var(--warn-line)' }
                                       : { marginLeft: 0 }}
+                                    title={unavailable ? t('该技能在中心未全局启用', 'Not globally enabled in Center') : undefined}
                                   >
-                                    {skill.displayName || skill.skillName}
+                                    {soulPresetSkillLabel(skill)}
+                                    {unavailable ? t('（未全局启用）', ' (disabled)') : ''}
                                   </span>
                                 );
                               })
@@ -1071,10 +1084,7 @@ function BotSettingsSession({
                           <pre className="soul-preset-preview-text">{activePreset.soul.trim()}</pre>
                           <div className="soul-preset-preview-foot">
                             <span className="hint">
-                              {t(
-                                '附带技能不会自动修改，可在「技能」页签按需开关；填入草稿后需点击「保存人设」。',
-                                'Skills are not changed automatically—toggle them in the Skills tab. Click Save after filling the draft.',
-                              )}
+                              {t('附带技能不会自动修改，可在「技能」页签按需开关；填入草稿后需点击「保存人设」。', 'Skills are not changed automatically—toggle them in the Skills tab. Click Save after filling the draft.')}
                             </span>
                             <button
                               type="button"
@@ -1101,10 +1111,7 @@ function BotSettingsSession({
             title={t('覆盖当前人设草稿？', 'Replace current SOUL draft?')}
             description={
               confirmApplyPreset
-                ? t(
-                    `当前人设有未保存修改。将用模板「${confirmApplyPreset.role}」的内容替换草稿（不会自动保存，需点击「保存人设」生效）。`,
-                    `You have unsaved SOUL edits. Replace the draft with "${confirmApplyPreset.role}"? It will not auto-save—click Save to apply.`,
-                  )
+                ? t(`当前人设有未保存修改。将用模板「${confirmApplyPreset.role}」的内容替换草稿（不会自动保存，需点击「保存人设」生效）。`, `You have unsaved SOUL edits. Replace the draft with "${confirmApplyPreset.role}"? It will not auto-save—click Save to apply.`)
                 : ''
             }
             confirmLabel={t('填入草稿', 'Fill draft')}

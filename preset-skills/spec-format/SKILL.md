@@ -1,20 +1,20 @@
 ---
 name: spec-format
-description: Turn a discussion into a one-page spec, problem, decision, scope and open questions.
+description: 将零散讨论整理为一页式方案规格，涵盖问题、结论、范围与待确认问题。
 ---
 
-# One-page spec
+# 方案规格模板（一页式）
 
-## Sections
+## 结构组成
 
-1. **Problem:** who has it, when, and what it costs them. Two or three sentences.
-2. **Decision:** what was agreed, stated plainly. If nothing was agreed, say so and list the options.
-3. **Scope:** what is in, and what is explicitly out.
-4. **Open questions:** each one with who can answer it.
+1. **问题背景**：谁在什么场景下遇到问题、造成了什么代价，控制在两三句话以内。
+2. **核心结论**：用直白语言写明已达成的决策；若尚未敲定，直接说明并列出备选方案。
+3. **范围边界**：明确本次纳入的范围，以及明确排除在外的内容。
+4. **待确认问题**：逐条列出未决事项，并标明可以拍板或解答的责任人。
 
-## Rules
+## 写作要求
 
-- One page. Cut background that doesn't change the decision.
-- Use the discussion's own facts; mark anything you inferred.
-- Link the source thread or doc at the top.
-- Ask your owner about every open question before calling the spec done.
+- 控制在一页以内，删掉不影响决策的冗余背景。
+- 严格基于原始讨论中的事实；凡属合理推断的内容必须明确标注。
+- 在文档顶部附上原始讨论帖或源文档链接。
+- 在宣布规格定稿前，将所有待确认问题逐一向主人核实。

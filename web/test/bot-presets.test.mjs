@@ -65,13 +65,38 @@ function parseSkillFrontmatter(raw) {
   return { fields, body: match[2] };
 }
 
+const HAS_CJK = /[\u4e00-\u9fff]/;
+const ASCII_SLUG = /^[a-z0-9-]+$/;
+// Five or more consecutive English words signals an untranslated prose sentence
+// while still allowing natural Chinese tech abbreviations (PR, CI, Bug, GitHub Issue, etc.).
+const UNTRANSLATED_ENGLISH_PROSE = /\b[A-Za-z]{3,}(?:\s+[A-Za-z]{2,}){4,}\b/;
+
+const EXPECTED_SKILL_DISPLAY_NAMES = Object.freeze({
+  'pr-review-checklist': 'PR 审查清单',
+  'bug-reproduction': 'Bug 复现排查',
+  'ci-failure-triage': 'CI 失败诊断',
+  'release-readiness': '发版就绪检查',
+  'release-notes-style': '发版说明规范',
+  'dependency-upgrade': '依赖升级评估',
+  'security-checklist': '安全审查清单',
+  'issue-triage': 'Issue 分流归类',
+  'feedback-themes': '用户反馈归纳',
+  'status-brief': '进展简报规范',
+  'spec-format': '方案规格模板',
+  'incident-timeline': '故障时间线整理',
+  'workspace-hygiene': '工作区清理检查',
+});
+
 /**
- * Pack real `preset-skills/<dir>/` entries using the exact archive & manifest format
- * emitted by `scripts/prepare-builtin-plugins.mjs`, and load a verbatim temp copy of
- * `center-server/builtin-plugins.js` alongside it so tests never depend on a missing
- * or stale repo `build/builtin-plugins/` directory.
+ * Pack real `preset-skills/<dir>/` entries (or custom test skill contents) using the exact
+ * archive & manifest format emitted by `scripts/prepare-builtin-plugins.mjs`, and load a
+ * verbatim temp copy of `center-server/builtin-plugins.js` alongside it so tests never depend
+ * on a missing or stale repo `build/builtin-plugins/` directory.
  */
-async function createIsolatedBuiltinSkillFixture(skills = BOT_PRESET_SKILLS) {
+async function createIsolatedBuiltinSkillFixture(
+  skills = BOT_PRESET_SKILLS,
+  { version = '1.1.0', skillMdFor = null } = {},
+) {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'pibot-preset-builtin-fixture-'));
   const builtinDir = path.join(fixtureRoot, 'build', 'builtin-plugins');
   const stageRoot = path.join(fixtureRoot, 'stage');
@@ -84,10 +109,15 @@ async function createIsolatedBuiltinSkillFixture(skills = BOT_PRESET_SKILLS) {
   const manifest = [];
   for (const item of skills) {
     const stage = path.join(stageRoot, 'skill-' + item.dir);
-    await cp(path.join(ROOT, 'preset-skills', item.dir), stage, { recursive: true });
+    if (skillMdFor) {
+      await mkdir(stage, { recursive: true });
+      await writeFile(path.join(stage, 'SKILL.md'), skillMdFor(item));
+    } else {
+      await cp(path.join(ROOT, 'preset-skills', item.dir), stage, { recursive: true });
+    }
     await writeFile(
       path.join(stage, 'package.json'),
-      JSON.stringify({ name: item.packageId, version: '1.0.0' }, null, 2) + '\n',
+      JSON.stringify({ name: item.packageId, version }, null, 2) + '\n',
     );
     const file = 'skill-' + item.dir + '.tgz';
     await tar.create(
@@ -97,7 +127,7 @@ async function createIsolatedBuiltinSkillFixture(skills = BOT_PRESET_SKILLS) {
     manifest.push({
       id: item.packageId,
       kind: 'skill',
-      version: '1.0.0',
+      version,
       displayName: item.displayName,
       enabled: true,
       file,
@@ -169,9 +199,20 @@ test('catalog integrity: 24 Orca presets across 6 categories, 13 unique skills w
     assert.equal(typeof skill.skillName, 'string');
     assert.equal(typeof skill.dir, 'string');
     assert.equal(typeof skill.displayName, 'string');
-    assert.ok(skill.skillName.trim().length > 0);
-    assert.ok(skill.dir.trim().length > 0);
+    assert.match(skill.skillName, ASCII_SLUG, `skillName must be lowercase ASCII slug: ${skill.skillName}`);
+    assert.match(skill.dir, ASCII_SLUG, `dir must be lowercase ASCII slug: ${skill.dir}`);
     assert.ok(skill.displayName.trim().length > 0);
+    assert.equal(
+      skill.displayName,
+      EXPECTED_SKILL_DISPLAY_NAMES[skill.skillName],
+      `unexpected localized displayName for ${skill.skillName}`,
+    );
+    assert.match(skill.displayName, HAS_CJK, `skill displayName must be localized in Chinese: ${skill.skillName}`);
+    assert.equal(
+      UNTRANSLATED_ENGLISH_PROSE.test(skill.displayName),
+      false,
+      `skill displayName contains untranslated English prose: ${skill.displayName}`,
+    );
     assert.equal(skill.packageId, BOT_PRESET_SKILL_PACKAGE_PREFIX + skill.skillName);
     assert.equal(skillPackageIds.has(skill.packageId), false, `duplicate packageId: ${skill.packageId}`);
     assert.equal(skillNames.has(skill.skillName), false, `duplicate skillName: ${skill.skillName}`);
@@ -186,10 +227,27 @@ test('catalog integrity: 24 Orca presets across 6 categories, 13 unique skills w
     const content = fs.readFileSync(skillFile, 'utf8');
     const parsed = parseSkillFrontmatter(content);
     assert.ok(parsed, `invalid YAML frontmatter in preset-skills/${skill.dir}/SKILL.md`);
+    assert.match(parsed.fields.name ?? '', ASCII_SLUG, `frontmatter name must be lowercase ASCII slug in ${skill.dir}`);
     assert.equal(parsed.fields.name, skill.skillName, `frontmatter name mismatch in ${skill.dir}`);
     assert.equal(typeof parsed.fields.description, 'string');
     assert.ok(parsed.fields.description.trim().length > 0, `empty frontmatter description in ${skill.dir}`);
+    assert.match(
+      parsed.fields.description,
+      HAS_CJK,
+      `frontmatter description must be localized in Chinese in ${skill.dir}`,
+    );
+    assert.equal(
+      UNTRANSLATED_ENGLISH_PROSE.test(parsed.fields.description),
+      false,
+      `frontmatter description contains untranslated English prose in ${skill.dir}`,
+    );
     assert.ok(parsed.body.trim().length > 0, `empty markdown body in ${skill.dir}`);
+    assert.match(parsed.body, HAS_CJK, `SKILL.md body must be localized in Chinese in ${skill.dir}`);
+    assert.equal(
+      UNTRANSLATED_ENGLISH_PROSE.test(parsed.body),
+      false,
+      `SKILL.md body contains untranslated English prose in ${skill.dir}`,
+    );
   }
 
   // Exact directory match under preset-skills/ (no orphan skill folders)
@@ -204,14 +262,14 @@ test('catalog integrity: 24 Orca presets across 6 categories, 13 unique skills w
   const hygieneDoc = fs.readFileSync(path.join(ROOT, 'preset-skills', 'workspace-hygiene', 'SKILL.md'), 'utf8');
   assert.equal(/orca\s+worktree/i.test(hygieneDoc), false);
 
-  // All 24 presets across the 6 categories with non-empty fields and registered skill refs
+  // All 24 presets across the 6 categories with non-empty localized fields and registered skill refs
   assert.equal(BOT_PRESETS.length, 24);
   const categoryCounts = Object.fromEntries(BOT_PRESET_CATEGORIES.map((category) => [category, 0]));
   const presetIds = new Set();
 
   for (const preset of BOT_PRESETS) {
     assert.equal(typeof preset.id, 'string');
-    assert.ok(preset.id.trim().length > 0);
+    assert.match(preset.id, ASCII_SLUG, `preset id must be lowercase ASCII slug: ${preset.id}`);
     assert.equal(presetIds.has(preset.id), false, `duplicate preset id: ${preset.id}`);
     presetIds.add(preset.id);
 
@@ -220,10 +278,22 @@ test('catalog integrity: 24 Orca presets across 6 categories, 13 unique skills w
 
     assert.equal(typeof preset.role, 'string');
     assert.ok(preset.role.trim().length > 0, `empty role on ${preset.id}`);
+    assert.match(preset.role, HAS_CJK, `role must be localized in Chinese on ${preset.id}`);
+    assert.equal(UNTRANSLATED_ENGLISH_PROSE.test(preset.role), false, `role has untranslated English on ${preset.id}`);
+
     assert.equal(typeof preset.description, 'string');
     assert.ok(preset.description.trim().length > 0, `empty description on ${preset.id}`);
+    assert.match(preset.description, HAS_CJK, `description must be localized in Chinese on ${preset.id}`);
+    assert.equal(
+      UNTRANSLATED_ENGLISH_PROSE.test(preset.description),
+      false,
+      `description has untranslated English on ${preset.id}`,
+    );
+
     assert.equal(typeof preset.soul, 'string');
     assert.ok(preset.soul.trim().length > 0, `empty soul on ${preset.id}`);
+    assert.match(preset.soul, HAS_CJK, `soul must be localized in Chinese on ${preset.id}`);
+    assert.equal(UNTRANSLATED_ENGLISH_PROSE.test(preset.soul), false, `soul has untranslated English on ${preset.id}`);
     assert.ok(Array.isArray(preset.skills));
 
     const seenInPreset = new Set();
@@ -312,7 +382,7 @@ test('initializeBuiltinPlugins installs preset skills globally (no ownerBot, def
     // Receipt records every built-in preset skill version.
     const receipt = JSON.parse(await readFile(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
     for (const skill of BOT_PRESET_SKILLS) {
-      assert.equal(receipt[skill.packageId], '1.0.0');
+      assert.equal(receipt[skill.packageId], '1.1.0');
     }
 
     // Newly created ordinary Bot AND pre-existing Bot both default to OFF (enabled: false, revision: 0).
@@ -402,7 +472,7 @@ test('initializeBuiltinPlugins installs preset skills globally (no ownerBot, def
       const removedId = BOT_PRESET_SKILL_PACKAGE_PREFIX + 'ci-failure-triage';
       await writeFile(
         path.join(cleanDataRoot, 'builtin-plugins.json'),
-        JSON.stringify({ [removedId]: '1.0.0' }) + '\n',
+        JSON.stringify({ [removedId]: '1.1.0' }) + '\n',
       );
       await fixture.initializeBuiltinPlugins({ dataRoot: cleanDataRoot, store: cleanStore, packages: cleanPackages });
       const cleanInstalled = cleanStore.listInstallations();
@@ -422,6 +492,146 @@ test('initializeBuiltinPlugins installs preset skills globally (no ownerBot, def
     store.close();
     await rm(dataRoot, { recursive: true, force: true });
     await fixture.cleanup();
+  }
+});
+
+test('initializeBuiltinPlugins upgrades 1.0.0 English preset skills in place to 1.1.0 Chinese without re-enabling disabled or reinstalling uninstalled skills', async () => {
+  const v1Skills = [
+    {
+      packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'pr-review-checklist',
+      skillName: 'pr-review-checklist',
+      dir: 'pr-review-checklist',
+      displayName: 'PR Review Checklist',
+    },
+    {
+      packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'bug-reproduction',
+      skillName: 'bug-reproduction',
+      dir: 'bug-reproduction',
+      displayName: 'Bug Reproduction',
+    },
+  ];
+  const v2Skills = BOT_PRESET_SKILLS.filter((skill) =>
+    ['pr-review-checklist', 'bug-reproduction', 'ci-failure-triage'].includes(skill.skillName),
+  );
+
+  const fixtureV1 = await createIsolatedBuiltinSkillFixture(v1Skills, {
+    version: '1.0.0',
+    skillMdFor: (item) =>
+      `---\nname: ${item.skillName}\ndescription: Legacy English ${item.displayName}\n---\n\n# ${item.displayName}\nLegacy v1.0.0 content.\n`,
+  });
+  const fixtureV2 = await createIsolatedBuiltinSkillFixture(v2Skills, { version: '1.1.0' });
+
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'pibot-preset-upgrade-'));
+  const encryptionKey = randomBytes(32);
+
+  let store = openCenterStore({ dataRoot, encryptionKey });
+  let packages = await openTestPackages(dataRoot, store);
+
+  try {
+    // 1) Seed pre-initialized v1.0.0 Center (English skills + one bound Bot + one disabled skill + one uninstalled receipt).
+    store.upsertDeviceBot('dev-1', { botId: 'bot-1', name: '审查助手', isPrimary: true });
+    await fixtureV1.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+    const prBefore = store
+      .listInstallations()
+      .find((inst) => inst.packageId === BOT_PRESET_SKILL_PACKAGE_PREFIX + 'pr-review-checklist');
+    const bugBefore = store
+      .listInstallations()
+      .find((inst) => inst.packageId === BOT_PRESET_SKILL_PACKAGE_PREFIX + 'bug-reproduction');
+    assert.ok(prBefore && bugBefore);
+    assert.equal(prBefore.displayName, 'PR Review Checklist');
+    assert.equal(bugBefore.displayName, 'Bug Reproduction');
+
+    // Bind pr-review-checklist to bot-1 and disable bug-reproduction globally.
+    const botBindingBefore = store.putBotCapability('dev-1', 'bot-1', prBefore.installationId, {
+      expectedRevision: 0,
+      enabled: true,
+      overrides: {},
+    });
+    assert.equal(botBindingBefore.enabled, true);
+    await completePackageOp(store, packages, await packages.disable(bugBefore.installationId, { requestId: randomUUID() }));
+    assert.equal(store.getInstallation(bugBefore.installationId).enabled, false);
+
+    // Record ci-failure-triage as previously initialized at 1.0.0 with no installation row (user uninstalled).
+    const ciPackageId = BOT_PRESET_SKILL_PACKAGE_PREFIX + 'ci-failure-triage';
+    const receiptPath = path.join(dataRoot, 'builtin-plugins.json');
+    const receiptV1 = JSON.parse(await readFile(receiptPath, 'utf8'));
+    receiptV1[ciPackageId] = '1.0.0';
+    await writeFile(receiptPath, JSON.stringify(receiptV1) + '\n');
+
+    // 2) Restart Center with v1.1.0 localized preset skills.
+    await packages.close();
+    store.close();
+    store = openCenterStore({ dataRoot, encryptionKey });
+    packages = await openTestPackages(dataRoot, store);
+
+    await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+    const installedAfterUpgrade = store
+      .listInstallations()
+      .filter((inst) => inst.kind === 'skill' && inst.target === 'host');
+    assert.equal(installedAfterUpgrade.length, 2, 'uninstalled skill must not be reinstalled on 1.0.0 -> 1.1.0 upgrade');
+    assert.equal(
+      installedAfterUpgrade.some((inst) => inst.packageId === ciPackageId),
+      false,
+    );
+
+    // Enabled skill upgraded in place to Chinese artifact & displayName while keeping enabled state & Bot binding.
+    const prAfter = store.getInstallation(prBefore.installationId);
+    assert.equal(prAfter.displayName, 'PR 审查清单');
+    assert.equal(prAfter.enabled, true);
+    assert.equal(prAfter.activation?.status, 'enabled');
+    assert.notEqual(prAfter.source.artifactRef, prBefore.source.artifactRef);
+    assert.notEqual(prAfter.targetVersion, prBefore.targetVersion);
+    const botBindingAfter = store.getBotCapability('dev-1', 'bot-1', prBefore.installationId);
+    assert.equal(botBindingAfter.enabled, true);
+    assert.equal(botBindingAfter.revision, botBindingBefore.revision);
+
+    // Disabled skill updated artifact & Chinese displayName WITHOUT being re-enabled.
+    const bugAfter = store.getInstallation(bugBefore.installationId);
+    assert.equal(bugAfter.displayName, 'Bug 复现排查');
+    assert.equal(bugAfter.enabled, false);
+    assert.equal(bugAfter.activation?.status, 'disabled');
+    assert.notEqual(bugAfter.source.artifactRef, bugBefore.source.artifactRef);
+    assert.notEqual(bugAfter.targetVersion, bugBefore.targetVersion);
+
+    // listBotPresets surfaces localized displayNames and preserved enabled/uninstalled states.
+    const presetsAfterUpgrade = listBotPresets(store);
+    assert.equal(presetsAfterUpgrade.find((p) => p.id === 'pr-review').skills[0].displayName, 'PR 审查清单');
+    assert.equal(presetsAfterUpgrade.find((p) => p.id === 'pr-review').skills[0].enabled, true);
+    assert.equal(presetsAfterUpgrade.find((p) => p.id === 'bug-investigation').skills[0].displayName, 'Bug 复现排查');
+    assert.equal(presetsAfterUpgrade.find((p) => p.id === 'bug-investigation').skills[0].enabled, false);
+    assert.equal(presetsAfterUpgrade.find((p) => p.id === 'ci-failures').skills[0].installationId, null);
+
+    // Receipt advanced to 1.1.0 for all three skills (including the uninstalled one).
+    const receiptV2 = JSON.parse(await readFile(receiptPath, 'utf8'));
+    assert.equal(receiptV2[prBefore.packageId], '1.1.0');
+    assert.equal(receiptV2[bugBefore.packageId], '1.1.0');
+    assert.equal(receiptV2[ciPackageId], '1.1.0');
+
+    // 3) Subsequent restart at 1.1.0 is completely idempotent (no new operations or mutations).
+    const opCountBefore = store.listOperations().length;
+    const prRevBefore = prAfter.revision;
+    const bugRevBefore = bugAfter.revision;
+
+    await packages.close();
+    store.close();
+    store = openCenterStore({ dataRoot, encryptionKey });
+    packages = await openTestPackages(dataRoot, store);
+
+    await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+    assert.equal(store.listOperations().length, opCountBefore);
+    assert.equal(store.getInstallation(prBefore.installationId).revision, prRevBefore);
+    assert.equal(store.getInstallation(bugBefore.installationId).revision, bugRevBefore);
+    assert.equal(store.getInstallation(bugBefore.installationId).enabled, false);
+    assert.equal(store.listInstallations().some((inst) => inst.packageId === ciPackageId), false);
+  } finally {
+    await packages.close();
+    store.close();
+    await rm(dataRoot, { recursive: true, force: true });
+    await fixtureV1.cleanup();
+    await fixtureV2.cleanup();
   }
 });
 
@@ -647,7 +857,7 @@ test('unified listBotPresets parity across Owner HTTP, Host HTTP, Bot operation,
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'pr-review-checklist',
         skillName: 'pr-review-checklist',
-        displayName: 'PR Review Checklist',
+        displayName: 'PR 审查清单',
         installationId: prInst.installationId,
         enabled: true,
       },
@@ -658,7 +868,7 @@ test('unified listBotPresets parity across Owner HTTP, Host HTTP, Bot operation,
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'bug-reproduction',
         skillName: 'bug-reproduction',
-        displayName: 'Bug Reproduction',
+        displayName: 'Bug 复现排查',
         installationId: bugInst.installationId,
         enabled: false,
       },
@@ -669,7 +879,7 @@ test('unified listBotPresets parity across Owner HTTP, Host HTTP, Bot operation,
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'ci-failure-triage',
         skillName: 'ci-failure-triage',
-        displayName: 'CI Failure Triage',
+        displayName: 'CI 失败诊断',
         installationId: null,
         enabled: false,
       },
@@ -833,22 +1043,29 @@ test('applyBotPresetAfterCreate & formatPresetApplyWarning: happy path writes SO
   const preset = {
     id: 'pr-review',
     category: 'coding',
-    role: 'Pull request review',
-    description: 'Reviews pull requests.',
-    soul: '# Pull request review\nCheck diffs carefully.\n',
+    role: 'PR 审查',
+    description: '审查指派给你的 PR，标出高风险改动和遗漏测试。',
+    soul: '# PR 审查\n仔细核查 Diff 风险与漏测点。\n',
     skills: [
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'pr-review-checklist',
         skillName: 'pr-review-checklist',
-        displayName: 'PR Review Checklist',
+        displayName: 'PR 审查清单',
         installationId: 'inst-1',
         enabled: true,
       },
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'security-checklist',
         skillName: 'security-checklist',
-        displayName: 'Security Checklist',
+        displayName: '安全审查清单',
         installationId: 'inst-2',
+        enabled: true,
+      },
+      {
+        packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'workspace-hygiene',
+        skillName: 'workspace-hygiene',
+        displayName: '',
+        installationId: 'inst-3',
         enabled: true,
       },
     ],
@@ -870,7 +1087,7 @@ test('applyBotPresetAfterCreate & formatPresetApplyWarning: happy path writes SO
 
   assert.deepEqual(result, {
     soulApplied: true,
-    enabledSkillNames: ['pr-review-checklist', 'security-checklist'],
+    enabledSkillNames: ['PR 审查清单', '安全审查清单', 'workspace-hygiene'],
     warnings: [],
   });
   assert.deepEqual(calls, [
@@ -878,6 +1095,7 @@ test('applyBotPresetAfterCreate & formatPresetApplyWarning: happy path writes SO
     ['setSoul', 'a'.repeat(64), preset.soul],
     ['enableSkill', 'inst-1'],
     ['enableSkill', 'inst-2'],
+    ['enableSkill', 'inst-3'],
   ]);
   assert.equal(formatPresetApplyWarning(result), null);
 });
@@ -887,28 +1105,28 @@ test('applyBotPresetAfterCreate skips disabled/uninstalled skills with non-fatal
   const preset = {
     id: 'mixed',
     category: 'coding',
-    role: 'Mixed preset',
-    description: 'Has active, disabled, and uninstalled skills.',
+    role: '混合模板',
+    description: '包含启用、停用和未安装技能。',
     soul: '   ',
     skills: [
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'pr-review-checklist',
         skillName: 'pr-review-checklist',
-        displayName: 'PR Review Checklist',
+        displayName: 'PR 审查清单',
         installationId: 'inst-active',
         enabled: true,
       },
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'bug-reproduction',
         skillName: 'bug-reproduction',
-        displayName: 'Bug Reproduction',
+        displayName: 'Bug 复现排查',
         installationId: 'inst-disabled',
         enabled: false,
       },
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'ci-failure-triage',
         skillName: 'ci-failure-triage',
-        displayName: 'CI Failure Triage',
+        displayName: 'CI 失败诊断',
         installationId: null,
         enabled: true,
       },
@@ -934,44 +1152,44 @@ test('applyBotPresetAfterCreate skips disabled/uninstalled skills with non-fatal
 
   assert.equal(soulCalled, false, 'whitespace-only soul should not call getSoul/setSoul');
   assert.equal(result.soulApplied, false);
-  assert.deepEqual(result.enabledSkillNames, ['pr-review-checklist']);
+  assert.deepEqual(result.enabledSkillNames, ['PR 审查清单']);
   assert.deepEqual(enabledIds, ['inst-active']);
   assert.equal(result.warnings.length, 2);
-  assert.match(result.warnings[0], /Bug Reproduction/);
-  assert.match(result.warnings[1], /CI Failure Triage/);
+  assert.match(result.warnings[0], /Bug 复现排查/);
+  assert.match(result.warnings[1], /CI 失败诊断/);
 
   const notice = formatPresetApplyWarning(result, zh);
   assert.equal(typeof notice, 'string');
   assert.match(notice, /^Bot 已创建，但部分模板初始化未完成：/);
-  assert.match(notice, /Bug Reproduction.*；.*CI Failure Triage/);
+  assert.match(notice, /Bug 复现排查.*；.*CI 失败诊断/);
 });
 
 test('applyBotPresetAfterCreate never throws on partial SOUL or skill failures and collects actionable warnings', async () => {
   const preset = {
     id: 'partial-failures',
     category: 'ops',
-    role: 'Incident notes',
-    description: 'Tests non-fatal failure paths.',
-    soul: '# Incident notes\nStay factual.\n',
+    role: '故障纪要整理',
+    description: '测试部分失败的非致命提示。',
+    soul: '# 故障纪要整理\n严格按事实记录时间线。\n',
     skills: [
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'incident-timeline',
         skillName: 'incident-timeline',
-        displayName: 'Incident Timeline',
+        displayName: '故障时间线整理',
         installationId: 'inst-ok',
         enabled: true,
       },
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'status-brief',
         skillName: 'status-brief',
-        displayName: 'Status Brief',
+        displayName: '进展简报规范',
         installationId: 'inst-fail',
         enabled: true,
       },
       {
         packageId: BOT_PRESET_SKILL_PACKAGE_PREFIX + 'spec-format',
         skillName: 'spec-format',
-        displayName: 'Spec Format',
+        displayName: '方案规格模板',
         installationId: 'inst-ok-2',
         enabled: true,
       },
@@ -993,10 +1211,10 @@ test('applyBotPresetAfterCreate never throws on partial SOUL or skill failures a
   });
 
   assert.equal(res1.soulApplied, false);
-  assert.deepEqual(res1.enabledSkillNames, ['incident-timeline', 'spec-format']);
+  assert.deepEqual(res1.enabledSkillNames, ['故障时间线整理', '方案规格模板']);
   assert.equal(res1.warnings.length, 2);
   assert.match(res1.warnings[0], /Failed to apply SOUL: RUNTIME_BUSY/);
-  assert.match(res1.warnings[1], /Failed to enable skill "Status Brief": REVISION_CONFLICT/);
+  assert.match(res1.warnings[1], /Failed to enable skill "进展简报规范": REVISION_CONFLICT/);
 
   const notice1 = formatPresetApplyWarning(res1);
   assert.equal(typeof notice1, 'string');
@@ -1015,7 +1233,7 @@ test('applyBotPresetAfterCreate never throws on partial SOUL or skill failures a
   });
 
   assert.equal(res2.soulApplied, false);
-  assert.deepEqual(res2.enabledSkillNames, ['incident-timeline']);
+  assert.deepEqual(res2.enabledSkillNames, ['故障时间线整理']);
   assert.equal(res2.warnings.length, 1);
   assert.match(res2.warnings[0], /missing current revision/);
   assert.ok(formatPresetApplyWarning(res2));
