@@ -421,7 +421,8 @@ test('contract operations and server handlers have exact 1-to-1 correspondence a
   const opNames = operations.map((op) => op.name);
   const handlerNames = Object.keys(handlers);
 
-  assert.equal(opNames.length, 14);
+  assert.equal(opNames.length, 15);
+  assert.ok(opNames.includes('pibot_bot_presets_list'));
   assert.deepEqual([...opNames].sort(), [...handlerNames].sort());
 
   for (const op of operations) {

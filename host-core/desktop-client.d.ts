@@ -21,10 +21,29 @@ import type {
   ModelCatalog,
   TaskActionInput,
 } from './index.js';
-import type { BotAvatar, BotAvatarConfig, BotCapabilityConfig, BotCwdConfig, Installation, JsonObject } from '../center-contract/index.js';
+import type {
+  BotAvatar,
+  BotAvatarConfig,
+  BotCapabilityConfig,
+  BotCwdConfig,
+  CenterBotPreset,
+  CenterBotPresetSkill,
+  CenterBotPresetsResponse,
+  Installation,
+  JsonObject,
+} from '../center-contract/index.js';
 
 /** Re-exported contract shapes so UI files only need this module. */
-export type { BotCapabilityConfig, Installation, JsonObject, JsonSchema, JsonValue } from '../center-contract/index.js';
+export type {
+  BotCapabilityConfig,
+  CenterBotPreset,
+  CenterBotPresetSkill,
+  CenterBotPresetsResponse,
+  Installation,
+  JsonObject,
+  JsonSchema,
+  JsonValue,
+} from '../center-contract/index.js';
 
 export const DESKTOP_MAX_OBSERVATIONS: 8;
 export const DESKTOP_CALL_TIMEOUT_MS: 25000;
@@ -259,6 +278,7 @@ export interface DesktopOperationMap {
   /** Center-authoritative Bot working directory; applies on the target Host at its next idle boundary. */
   center_bot_cwd_get: { params: { deviceId: string; botId: string }; result: BotCwdConfig };
   center_bot_cwd_set: { params: { deviceId: string; botId: string; expectedRevision: number; value: string }; result: BotCwdConfig };
+  center_bot_presets_get: { params: Record<string, never>; result: CenterBotPresetsResponse };
   center_bot_capabilities_get: { params: { deviceId: string; botId: string }; result: CenterBotCapabilityEntry[] };
   center_bot_capability_set: {
     params: {

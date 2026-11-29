@@ -169,6 +169,7 @@ function stageSharedPayload(workDir) {
   copyCleanTree(path.join(ROOT, 'center-server'), path.join(appStage, 'center-server'), new Set(['linux']));
   copyCleanTree(path.join(ROOT, 'host-core'), path.join(appStage, 'host-core'), new Set(['native']));
   copyCleanTree(path.join(ROOT, 'plugins'), path.join(appStage, 'plugins'));
+  copyCleanTree(path.join(ROOT, 'preset-skills'), path.join(appStage, 'preset-skills'));
 
   console.log('Installing production dependencies for center-server and host-core ...');
   run('npm', ['ci', '--prefix', path.join(appStage, 'center-server'), '--omit=dev', '--no-audit', '--no-fund']);

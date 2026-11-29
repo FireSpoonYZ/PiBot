@@ -878,3 +878,14 @@ export interface TaskDispatchItem {
   expiresAt: number;
   updatedAt: number;
 }
+
+export type {
+  BotPresetCategory,
+  BotPresetSkillDescriptor,
+  BotPresetSkillRef,
+  BotPresetDefinition,
+  SoulSnippet,
+  CenterBotPresetSkill,
+  CenterBotPreset,
+  CenterBotPresetsResponse,
+} from './bot-presets.js';

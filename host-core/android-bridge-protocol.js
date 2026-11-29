@@ -114,6 +114,7 @@ export const BRIDGE_CLIENT_OPERATIONS = new Set([
   'center_bot_avatar_set',
   'center_bot_cwd_get',
   'center_bot_cwd_set',
+  'center_bot_presets_get',
   'center_bot_capabilities_get',
   'center_bot_capability_set',
   'center_runtime_status',

@@ -844,6 +844,15 @@ export function openDesktopClient(options) {
   const capabilityPath = (targetDeviceId, botId) =>
     '/api/devices/' + encodeURIComponent(targetDeviceId) + '/bots/' + encodeURIComponent(botId) + '/capabilities';
 
+  async function opCenterBotPresetsGet(params, reqSignal) {
+    rejectUnknownFields(params, new Set(), 'center_bot_presets_get params');
+    return runCenterAction((client) =>
+      typeof client.botPresetsGet === 'function'
+        ? client.botPresetsGet(reqSignal)
+        : client.ownerRequest('/api/bot-presets', { signal: reqSignal }),
+    );
+  }
+
   async function opCenterBotCapabilitiesGet(params, reqSignal) {
     rejectUnknownFields(params, new Set(['deviceId', 'botId']), 'center_bot_capabilities_get params');
     const deviceId = pathId(params.deviceId, 'deviceId');
@@ -2219,6 +2228,7 @@ export function openDesktopClient(options) {
     ['center_bot_avatar_set', (params, signal) => avatarOperation(params, signal, true)],
     ['center_bot_cwd_get', (params, signal) => opCenterBotCwd(params, signal, false)],
     ['center_bot_cwd_set', (params, signal) => opCenterBotCwd(params, signal, true)],
+    ['center_bot_presets_get', opCenterBotPresetsGet],
     ['center_bot_capabilities_get', opCenterBotCapabilitiesGet],
     ['center_bot_capability_set', opCenterBotCapabilitySet],
     ['center_runtime_status', opCenterRuntimeStatus],

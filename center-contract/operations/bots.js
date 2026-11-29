@@ -111,6 +111,16 @@ const BOT_AVATAR_OBJECT_SCHEMA = {
 
 export const operations = Object.freeze([
   defineOperation({
+    name: 'pibot_bot_presets_list',
+    description:
+      'List built-in Center Bot presets (category, role, description, SOUL.md seed, and each preset skill\'s live Center installationId and global enabled status). Pair with pibot_bot_create, pibot_bot_soul_get / pibot_bot_set_soul, and capability_bot_binding_set to create a Bot from a preset.',
+    properties: {},
+    required: [],
+    readOnly: true,
+    destructive: false,
+  }),
+
+  defineOperation({
     name: 'pibot_bots_list',
     description:
       'List Bots in the Center directory across all paired devices or filtered to one deviceId, with online status, primary/archive flags, resolved model summary, and whitelisted avatar metadata.',

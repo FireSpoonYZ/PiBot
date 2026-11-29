@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type Ke
 import {
   Archive,
   ArrowLeft,
+  Check,
+  ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   Clock,
@@ -34,12 +36,15 @@ import {
   type GrokAvatarPreset,
 } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
+import type { BotPresetCategory, BotPresetItem } from '../botPresets';
 import { ErrorNotice, useText } from '../ui';
 import { LabelStack, ReservedSlot, Skeleton } from '../layout';
 import {
+  BOT_PRESET_CATEGORIES,
   PlatformLogoIcon,
   SOUL_MAX_BYTES,
   SOUL_SNIPPETS,
+  botPresetCategoryLabel,
   formatArchivedRemainingDays,
   formatScheduleNextRun,
   type BotScheduleDraft,
@@ -865,6 +870,7 @@ export interface BotSoulScreenProps {
   activeBot: MobileBotItem | null;
   soulDraft: string;
   setSoulDraft: Dispatch<SetStateAction<string>>;
+  soulBaseline?: string;
   soulDirty: boolean;
   setSoulDirty(dirty: boolean): void;
   soulSaved: boolean;
@@ -872,6 +878,7 @@ export interface BotSoulScreenProps {
   soulByteRatio: number;
   soulLoading?: boolean;
   soulError?: string;
+  botPresets?: BotPresetItem[];
   onRetryLoad?: () => void;
   action: ActionController;
   onBack(): void;
@@ -884,6 +891,7 @@ export function BotSoulScreen({
   activeBot,
   soulDraft,
   setSoulDraft,
+  soulBaseline,
   soulDirty,
   setSoulDirty,
   soulSaved,
@@ -891,6 +899,7 @@ export function BotSoulScreen({
   soulByteRatio,
   soulLoading = false,
   soulError = '',
+  botPresets = [],
   onRetryLoad,
   action,
   onBack,
@@ -901,12 +910,59 @@ export function BotSoulScreen({
   const t = useText();
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [presetPickerOpen, setPresetPickerOpen] = useState(false);
+  const [presetCategory, setPresetCategory] = useState<BotPresetCategory | 'all'>('all');
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [confirmReplacePreset, setConfirmReplacePreset] = useState<BotPresetItem | null>(null);
   const initialLoading = soulLoading && !soulDraft && !soulDirty;
   const initialLoadFailed = Boolean(soulError) && !soulDraft && !soulDirty && !soulLoading;
+  const draftDiffersFromBaseline =
+    soulBaseline !== undefined ? soulDraft !== soulBaseline : soulDirty;
+  const filteredPresets =
+    presetCategory === 'all'
+      ? botPresets
+      : botPresets.filter(item => item.category === presetCategory);
+  const selectedPreset = selectedPresetId
+    ? botPresets.find(item => item.id === selectedPresetId) ?? null
+    : null;
 
   useEffect(() => {
     if (!soulDirty) setDiscardConfirmOpen(false);
   }, [soulDirty]);
+
+  useEffect(() => {
+    if (!draftDiffersFromBaseline) setConfirmReplacePreset(null);
+  }, [draftDiffersFromBaseline]);
+
+  useEffect(() => {
+    if (botPresets.length === 0) {
+      setPresetPickerOpen(false);
+      setPresetCategory('all');
+      setSelectedPresetId(null);
+      setConfirmReplacePreset(null);
+    }
+  }, [botPresets.length]);
+
+  useEffect(() => {
+    setPresetPickerOpen(false);
+    setSelectedPresetId(null);
+    setConfirmReplacePreset(null);
+  }, [activeBot?.key]);
+
+  const commitPresetToDraft = (preset: BotPresetItem) => {
+    setSoulDraft(preset.soul);
+    setSoulDirty(soulBaseline !== undefined ? preset.soul !== soulBaseline : true);
+    setConfirmReplacePreset(null);
+    setPresetPickerOpen(false);
+  };
+
+  const handleRequestFillPreset = (preset: BotPresetItem) => {
+    if (draftDiffersFromBaseline && soulDraft !== preset.soul) {
+      setConfirmReplacePreset(preset);
+      return;
+    }
+    commitPresetToDraft(preset);
+  };
 
   const handleRequestBack = useCallback(() => {
     if (action.busy) return;
@@ -983,11 +1039,14 @@ export function BotSoulScreen({
             <div className="soul-snippet-bar">
               {SOUL_SNIPPETS.map(item => (
                 <button
-                  key={item.zh}
+                  key={item.id}
                   type="button"
                   className="snippet-chip"
                   onClick={() => {
-                    setSoulDraft(prev => (prev ? prev.trimEnd() + '\n' : '') + item.text.trimStart());
+                    setSoulDraft(prev => {
+                      const trimmed = prev.trimEnd();
+                      return trimmed ? `${trimmed}\n${item.content}` : item.content;
+                    });
                     setSoulDirty(true);
                   }}
                 >
@@ -1005,6 +1064,132 @@ export function BotSoulScreen({
                 </button>
               )}
             </div>
+
+            {botPresets.length > 0 && (
+              <section className="grok-card-group bot-soul-preset-card">
+                <button
+                  type="button"
+                  className="bot-soul-preset-toggle"
+                  aria-expanded={presetPickerOpen}
+                  onClick={() => setPresetPickerOpen(open => !open)}
+                >
+                  <span className="bot-soul-preset-toggle-title">
+                    <Sparkles size={16} aria-hidden="true" />
+                    <span>{t('从内置模板填入', 'Fill from built-in template')}</span>
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    className={`bot-preset-chevron${presetPickerOpen ? ' is-open' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {presetPickerOpen && (
+                  <div className="bot-soul-preset-body">
+                    <div
+                      className="bot-preset-cat-bar"
+                      role="group"
+                      aria-label={t('模板分类', 'Template categories')}
+                    >
+                      {(['all', ...BOT_PRESET_CATEGORIES] as const).map(cat => {
+                        const active = presetCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            className={`bot-preset-cat-chip${active ? ' is-active' : ''}`}
+                            aria-pressed={active}
+                            onClick={() => setPresetCategory(cat)}
+                          >
+                            {botPresetCategoryLabel(cat, t)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="bot-preset-list bot-soul-preset-list">
+                      {filteredPresets.map(preset => {
+                        const selected = selectedPresetId === preset.id;
+                        return (
+                          <div
+                            key={preset.id}
+                            className={`bot-preset-item${selected ? ' is-selected' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              className="bot-preset-select-btn"
+                              aria-pressed={selected}
+                              onClick={() =>
+                                setSelectedPresetId(prev => (prev === preset.id ? null : preset.id))
+                              }
+                            >
+                              <div className="bot-preset-title-line">
+                                <span className="bot-preset-role">{preset.role}</span>
+                                {selected && (
+                                  <span className="bot-preset-check" aria-hidden="true">
+                                    <Check size={14} strokeWidth={2.6} />
+                                  </span>
+                                )}
+                              </div>
+                              <p className="bot-preset-desc">{preset.description}</p>
+                              {preset.skills.length > 0 && (
+                                <div className="bot-preset-skills">
+                                  {preset.skills.map(skill => {
+                                    const ready = Boolean(skill.enabled && skill.installationId);
+                                    return (
+                                      <span
+                                        key={skill.packageId}
+                                        className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
+                                      >
+                                        {skill.displayName || skill.skillName}
+                                        {!ready ? ` · ${t('未启用', 'Off')}` : ''}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {selectedPreset && (
+                      <div className="bot-soul-preset-preview-panel">
+                        <div className="bot-soul-preset-preview-head">
+                          <strong>{selectedPreset.role}</strong>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={action.busy}
+                            onClick={() => handleRequestFillPreset(selectedPreset)}
+                          >
+                            {t('填入草稿', 'Fill draft')}
+                          </Button>
+                        </div>
+                        {selectedPreset.skills.length > 0 && (
+                          <div className="bot-preset-skills">
+                            {selectedPreset.skills.map(skill => {
+                              const ready = Boolean(skill.enabled && skill.installationId);
+                              return (
+                                <span
+                                  key={skill.packageId}
+                                  className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
+                                >
+                                  {skill.displayName || skill.skillName}
+                                  {!ready ? ` · ${t('未启用', 'Off')}` : ''}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <pre className="bot-preset-soul-preview">{selectedPreset.soul.trim()}</pre>
+                        <p className="bot-soul-preset-note">
+                          {t('仅填入人设草稿，保存后生效；模板关联的技能可在 Bot「技能」页单独开启或关闭。', 'Fills the persona draft only (tap Save to apply). Toggle preset skills separately in Bot Skills.')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
 
             <section className="grok-card-group avatar-soul-card">
               <textarea
@@ -1068,6 +1253,19 @@ export function BotSoulScreen({
           <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
         </ReservedSlot>
       </div>
+      <ConfirmDialog
+        open={Boolean(confirmReplacePreset) && draftDiffersFromBaseline}
+        title={t('替换当前人设草稿？', 'Replace current persona draft?')}
+        description={t('当前编辑器中有尚未保存的人设修改，填入模板草稿将覆盖这些修改；覆盖后仍需点击右上角「保存」才会生效。', 'Your editor has unsaved persona edits that will be replaced by this template draft. Tap Save to apply changes.')}
+        danger
+        confirmLabel={t('替换草稿', 'Replace draft')}
+        cancelLabel={t('取消', 'Cancel')}
+        onCancel={() => setConfirmReplacePreset(null)}
+        onConfirm={() => {
+          if (!confirmReplacePreset) return;
+          commitPresetToDraft(confirmReplacePreset);
+        }}
+      />
       <ConfirmDialog
         open={clearConfirmOpen && soulDraft.length > 0}
         title={t('清空人设内容？', 'Clear persona draft?')}

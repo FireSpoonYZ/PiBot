@@ -23,11 +23,14 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
   }
   for (const item of manifest) {
     if (initialized[item.id]) continue;
-    let installation = store.listInstallations().find(value => value.packageId === item.id && value.target === 'host');
+    const kind = item.kind ?? 'plugin';
+    let installation = store.listInstallations().find(
+      value => value.packageId === item.id && value.target === 'host' && value.kind === kind && !value.ownerBot,
+    );
     if (!installation) {
       const artifact = await packages.uploadArtifact([await readFile(path.join(directory, item.file))]);
       const operation = await complete(await packages.install({
-        requestId: randomUUID(), kind: 'plugin', target: 'host',
+        requestId: randomUUID(), kind, target: 'host',
         displayName: item.displayName, source: { type: 'artifact', artifactRef: artifact.artifactRef },
       }));
       installation = store.getInstallation(operation.installationId);

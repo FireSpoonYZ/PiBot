@@ -95,6 +95,7 @@ import {
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
 import { botAvatarKey, saveCentralBotAvatar, syncBotAvatarConfigs } from './botAvatarSync';
+import { applyBotPresetAfterCreate, formatPresetApplyWarning, type BotPresetItem } from './botPresets';
 import {
   canSteerBotActivity,
   canStopBotActivity,
@@ -816,6 +817,8 @@ export function HostPage({
   const [editModelRef, setEditModelRef] = useState<string>('');
   const [createModelPicker, setCreateModelPicker] = useState<CenterModelPicker | null>(null);
   const [createModelLoading, setCreateModelLoading] = useState(false);
+  const [centerBotPresets, setCenterBotPresets] = useState<BotPresetItem[]>([]);
+  const [selectedCreatePresetId, setSelectedCreatePresetId] = useState<string | null>(null);
   const mobileCenterTransport = useMemo(
     () => createBrokerCenterTransport((op, params) => mobileClientRequest(op, params)),
     [],
@@ -3078,6 +3081,7 @@ export function HostPage({
     setEditCwdError('');
     setEditTargetHost('local');
     setEditModelRef('');
+    setSelectedCreatePresetId(null);
     setEditAvatarPreset(nextPreset);
     setDraftAvatarsByBot(prev => {
       if (!(CREATE_AVATAR_DRAFT_KEY in prev)) return prev;
@@ -3126,6 +3130,59 @@ export function HostPage({
       cancelled = true;
     };
   }, [screen, editMode, remoteConnected, remoteIdentity]);
+
+  const presetsIdentityKey =
+    remoteConnected && remoteIdentity
+      ? `${remoteIdentity.profileId}:${remoteIdentity.generation}`
+      : '';
+
+  useEffect(() => {
+    setCenterBotPresets([]);
+    setSelectedCreatePresetId(null);
+  }, [presetsIdentityKey]);
+
+  useEffect(() => {
+    const needsPresets = (screen === 'bot-edit' && editMode === 'create') || screen === 'bot-soul';
+    if (!needsPresets || !presetsIdentityKey || !remoteIdentity || !remoteClientRef.current) {
+      return;
+    }
+    let cancelled = false;
+    void remoteClientRef.current.api
+      .broker(remoteIdentity, 'center_bot_presets_get', {})
+      .then(res => {
+        if (!cancelled) {
+          setCenterBotPresets(Array.isArray(res?.presets) ? res.presets : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCenterBotPresets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, editMode, presetsIdentityKey, remoteIdentity]);
+
+  const handleSelectCreatePreset = (preset: BotPresetItem | null) => {
+    const prevPreset = selectedCreatePresetId
+      ? centerBotPresets.find(item => item.id === selectedCreatePresetId) ?? null
+      : null;
+    if (!preset) {
+      setSelectedCreatePresetId(null);
+      if (prevPreset) {
+        if (editName === prevPreset.role) {
+          setEditName(mustCreatePrimaryBot ? DEFAULT_PRIMARY_ROLE : '');
+        }
+        if (editSubtitle === prevPreset.description) {
+          setEditSubtitle('');
+        }
+      }
+      return;
+    }
+    if (preset.id === selectedCreatePresetId) return;
+    setSelectedCreatePresetId(preset.id);
+    setEditName(preset.role);
+    setEditSubtitle(preset.description);
+  };
 
   const resolveGroupWriteApi = useCallback((deviceId: string): DesktopPanelApi | null => {
     const mapped = roomWriteTargetApiMap.get(deviceId);
@@ -3918,6 +3975,10 @@ ${newer}` : draftSnapshot;
       if (editMode === 'create') {
         const targetHost = mustCreatePrimaryBot ? 'local' : editTargetHost;
         const shouldMakePrimary = editMakePrimary || mustCreatePrimaryBot;
+        const selectedPreset =
+          selectedCreatePresetId && remoteConnected && remoteIdentity && remoteClientRef.current
+            ? centerBotPresets.find(item => item.id === selectedCreatePresetId) ?? null
+            : null;
         if (targetHost !== 'local' && (!remoteConnected || !remoteIdentity || !remoteClientRef.current || !remoteDevices.some(device => device.deviceId === targetHost && device.online))) throw new Error(t('所选设备不可用，未创建 Bot', 'Selected device unavailable; bot was not created'));
         if (createAttempt) throw new Error(t('创建回执未确认，请在待发送中按原 ID 对账', 'Creation unconfirmed; reconcile the original ID in Pending'));
         if (targetHost === 'local') {
@@ -3955,7 +4016,50 @@ ${newer}` : draftSnapshot;
             updatedAt: Date.now(),
             unread: false,
           });
-          if (soulDraft.trim()) {
+          if (selectedPreset) {
+            const presetResult = await applyBotPresetAfterCreate({
+              preset: selectedPreset,
+              getSoul: async () => {
+                const soulEnv = await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } });
+                return parseBotSoul(soulEnv.result);
+              },
+              setSoul: async (expectedRevision, text) => {
+                await BotHost.call({
+                  method: 'setBotSoul',
+                  params: { botId: created.botId, input: { expectedRevision, text } },
+                });
+              },
+              enableSkill: async (installationId) => {
+                const api = remoteClientRef.current?.api;
+                const targetDeviceId = created.deviceId || localHost?.deviceId || localHostRef.current?.deviceId;
+                if (!remoteConnected || !remoteIdentity || !api || !targetDeviceId) {
+                  throw new Error(t('中心连接不可用', 'Center connection unavailable'));
+                }
+                await api.broker(api.identityForTarget(targetDeviceId), 'center_bot_capability_set', {
+                  deviceId: targetDeviceId,
+                  botId: created.botId,
+                  installationId,
+                  expectedRevision: 0,
+                  enabled: true,
+                  overrides: {},
+                });
+              },
+              t,
+            });
+            setSelectedCreatePresetId(null);
+            if (presetResult.enabledSkillNames.length > 0 && remoteConnected && remoteIdentity && remoteClientRef.current) {
+              void syncRemoteBots();
+            }
+            const presetWarning = formatPresetApplyWarning(presetResult, t);
+            if (presetWarning) {
+              notify({
+                id: `bot-preset-apply:${created.botId}`,
+                tone: 'warning',
+                title: presetWarning,
+                durationMs: 7000,
+              });
+            }
+          } else if (soulDraft.trim()) {
             try {
               const soulEnv = await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } });
               const s = parseBotSoul(soulEnv.result);
@@ -4037,6 +4141,40 @@ ${newer}` : draftSnapshot;
             updatedAt: Date.now(),
             unread: false,
           });
+          if (selectedPreset) {
+            const presetResult = await applyBotPresetAfterCreate({
+              preset: selectedPreset,
+              getSoul: async () =>
+                parseBotSoul(await api.call(targetIdentity, 'getBotSoul', { botId: created.botId })),
+              setSoul: async (expectedRevision, text) => {
+                await api.call(targetIdentity, 'setBotSoul', {
+                  botId: created.botId,
+                  input: { expectedRevision, text },
+                });
+              },
+              enableSkill: async (installationId) => {
+                await api.broker(api.identityForTarget(targetHost), 'center_bot_capability_set', {
+                  deviceId: targetHost,
+                  botId: created.botId,
+                  installationId,
+                  expectedRevision: 0,
+                  enabled: true,
+                  overrides: {},
+                });
+              },
+              t,
+            });
+            setSelectedCreatePresetId(null);
+            const presetWarning = formatPresetApplyWarning(presetResult, t);
+            if (presetWarning) {
+              notify({
+                id: `bot-preset-apply:${created.botId}`,
+                tone: 'warning',
+                title: presetWarning,
+                durationMs: 7000,
+              });
+            }
+          }
           if (editModelRef.trim()) {
             try {
               const cfg = await api.broker(targetIdentity, 'center_bot_model_get', {
@@ -7426,6 +7564,9 @@ ${newer}` : draftSnapshot;
           remoteConnected={remoteConnected}
           createModelPicker={createModelPicker}
           createModelLoading={createModelLoading}
+          botPresets={remoteConnected && remoteIdentity && remoteClientRef.current ? centerBotPresets : []}
+          selectedPresetId={selectedCreatePresetId}
+          onSelectPreset={handleSelectCreatePreset}
           action={action}
           primaryBackNotice={primaryBackNotice}
           onDismissPrimaryBackNotice={() => setPrimaryBackNotice(null)}
@@ -7529,41 +7670,45 @@ ${newer}` : draftSnapshot;
       })()}
 
       {/* ==================== SCREEN 6: SOUL DOCUMENT EDITOR (SOUL.md) ==================== */}
-      {screen === 'bot-soul' && (
-        <BotSoulScreen
-          activeBot={activeBot}
-          soulDraft={soulDraft}
-          setSoulDraft={setSoulDraft}
-          soulDirty={soulDirty}
-          setSoulDirty={setSoulDirty}
-          soulSaved={soulSaved}
-          soulDraftBytes={soulDraftBytes}
-          soulByteRatio={soulByteRatio}
-          soulLoading={botSoulLoading}
-          soulError={botSoulError}
-          onRetryLoad={() => {
-            if (activeBot) void loadBotSoul(activeBot);
-          }}
-          action={action}
-          onBack={() => {
-            if (!popScreen()) nav.resetTo({ screen: 'hub' });
-          }}
-          onDiscardAndBack={() => {
-            const restored =
-              editMode === 'create'
-                ? editInitialSoul
-                : botSoul && activeBot && botSoulKey === activeBot.key
-                  ? botSoul.text
-                  : '';
-            setSoulDraft(restored);
-            setSoulDirty(false);
-            action.setError('');
-            if (!popScreen()) nav.resetTo({ screen: 'hub' });
-          }}
-          onSave={() => void handleSaveSoul()}
-          onReload={bot => void loadBotSoul(bot)}
-        />
-      )}
+      {screen === 'bot-soul' && (() => {
+        const soulBaseline =
+          editMode === 'create'
+            ? editInitialSoul
+            : botSoul && activeBot && botSoulKey === activeBot.key
+              ? botSoul.text
+              : '';
+        return (
+          <BotSoulScreen
+            activeBot={activeBot}
+            soulDraft={soulDraft}
+            setSoulDraft={setSoulDraft}
+            soulBaseline={soulBaseline}
+            soulDirty={soulDirty}
+            setSoulDirty={setSoulDirty}
+            soulSaved={soulSaved}
+            soulDraftBytes={soulDraftBytes}
+            soulByteRatio={soulByteRatio}
+            soulLoading={botSoulLoading}
+            soulError={botSoulError}
+            botPresets={remoteConnected && remoteIdentity && remoteClientRef.current ? centerBotPresets : []}
+            onRetryLoad={() => {
+              if (activeBot) void loadBotSoul(activeBot);
+            }}
+            action={action}
+            onBack={() => {
+              if (!popScreen()) nav.resetTo({ screen: 'hub' });
+            }}
+            onDiscardAndBack={() => {
+              setSoulDraft(soulBaseline);
+              setSoulDirty(false);
+              action.setError('');
+              if (!popScreen()) nav.resetTo({ screen: 'hub' });
+            }}
+            onSave={() => void handleSaveSoul()}
+            onReload={bot => void loadBotSoul(bot)}
+          />
+        );
+      })()}
 
       {/* ==================== SCREEN 7B: BOT SCHEDULED TASKS ==================== */}
       {screen === 'bot-schedules' && activeBot && (
