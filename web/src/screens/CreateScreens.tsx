@@ -1,13 +1,20 @@
-import { useEffect, useId } from 'react';
-import { ArrowLeft, Check, ChevronRight, Pencil, Search, X } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Pencil, Search, X } from 'lucide-react';
 import type { CenterModelPicker } from '../../../host-core/desktop-client.js';
 import type { DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
+import type { BotPresetCategory, BotPresetItem } from '../botPresets';
 import { GrokBotAvatar, resolveBotAvatarPreset, type GrokAvatarPreset } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
 import { ErrorNotice, useText } from '../ui';
 import { useNotice } from '../notice';
 import { LabelStack, ReservedSlot } from '../layout';
-import { PlatformLogoIcon, type GroupCreateAttempt, type UnifiedBotItem } from '../hub/shared';
+import {
+  BOT_PRESET_CATEGORIES,
+  PlatformLogoIcon,
+  botPresetCategoryLabel,
+  type GroupCreateAttempt,
+  type UnifiedBotItem,
+} from '../hub/shared';
 import { Button, InlineBanner, Switch } from '../components/ui';
 import type { ActionController, CreateBotAttempt } from './types';
 
@@ -37,6 +44,9 @@ export interface CreateBotScreenProps {
   remoteConnected: boolean;
   createModelPicker: CenterModelPicker | null;
   createModelLoading: boolean;
+  botPresets?: BotPresetItem[];
+  selectedPresetId?: string | null;
+  onSelectPreset?(preset: BotPresetItem | null): void;
   action: ActionController;
   primaryBackNotice: { text: string; seq: number } | null;
   onDismissPrimaryBackNotice(): void;
@@ -69,6 +79,9 @@ export function CreateBotScreen({
   remoteConnected,
   createModelPicker,
   createModelLoading,
+  botPresets = [],
+  selectedPresetId = null,
+  onSelectPreset,
   action,
   primaryBackNotice,
   onDismissPrimaryBackNotice,
@@ -83,8 +96,25 @@ export function CreateBotScreen({
   const createCwdId = useId();
   const createHostId = useId();
   const createModelId = useId();
+  const [presetCategory, setPresetCategory] = useState<BotPresetCategory | 'all'>('all');
+  const [previewPresetId, setPreviewPresetId] = useState<string | null>(null);
 
   void onDismissPrimaryBackNotice;
+
+  useEffect(() => {
+    if (botPresets.length === 0) {
+      setPresetCategory('all');
+      setPreviewPresetId(null);
+    }
+  }, [botPresets.length]);
+
+  const selectedPreset = selectedPresetId
+    ? botPresets.find(item => item.id === selectedPresetId) ?? null
+    : null;
+  const filteredPresets =
+    presetCategory === 'all'
+      ? botPresets
+      : botPresets.filter(item => item.category === presetCategory);
 
   useEffect(() => {
     if (!primaryBackNotice?.text) return;
@@ -188,6 +218,143 @@ export function CreateBotScreen({
             </span>
           </button>
         </section>
+
+        {botPresets.length > 0 && onSelectPreset && (
+          <div className="grok-field-section">
+            <div className="bot-preset-section-head">
+              <h3 className="grok-section-label">{t('模板（可选）', 'Template (optional)')}</h3>
+              {selectedPreset && (
+                <button
+                  type="button"
+                  className="bot-preset-clear-btn"
+                  disabled={action.busy}
+                  onClick={() => onSelectPreset(null)}
+                >
+                  {t('恢复空白', 'Reset to blank')}
+                </button>
+              )}
+            </div>
+            <div className="grok-card-group bot-preset-card">
+              <div
+                className="bot-preset-cat-bar"
+                role="group"
+                aria-label={t('模板分类', 'Template categories')}
+              >
+                {(['all', ...BOT_PRESET_CATEGORIES] as const).map(cat => {
+                  const active = presetCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`bot-preset-cat-chip${active ? ' is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setPresetCategory(cat)}
+                    >
+                      {botPresetCategoryLabel(cat, t)}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className={`bot-preset-item bot-preset-blank-item${!selectedPreset ? ' is-selected' : ''}`}>
+                <button
+                  type="button"
+                  className="bot-preset-select-btn"
+                  aria-pressed={!selectedPreset}
+                  disabled={action.busy}
+                  onClick={() => onSelectPreset(null)}
+                >
+                  <div className="bot-preset-title-line">
+                    <span className="bot-preset-role">{t('空白自定义', 'Blank (custom)')}</span>
+                    {!selectedPreset && (
+                      <span className="bot-preset-check" aria-hidden="true">
+                        <Check size={14} strokeWidth={2.6} />
+                      </span>
+                    )}
+                  </div>
+                  <p className="bot-preset-desc">
+                    {t('不使用内置模板，自由配置名称、人设与技能', 'Start from scratch without a built-in template')}
+                  </p>
+                </button>
+              </div>
+              <div className="bot-preset-list">
+                {filteredPresets.map(preset => {
+                  const selected = selectedPresetId === preset.id;
+                  const previewOpen = previewPresetId === preset.id;
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`bot-preset-item${selected ? ' is-selected' : ''}`}
+                    >
+                      <div className="bot-preset-item-row">
+                        <button
+                          type="button"
+                          className="bot-preset-select-btn"
+                          aria-pressed={selected}
+                          disabled={action.busy}
+                          onClick={() => onSelectPreset(preset)}
+                        >
+                          <div className="bot-preset-title-line">
+                            <span className="bot-preset-role">{preset.role}</span>
+                            {selected && (
+                              <span className="bot-preset-check" aria-hidden="true">
+                                <Check size={14} strokeWidth={2.6} />
+                              </span>
+                            )}
+                          </div>
+                          <p className="bot-preset-desc">{preset.description}</p>
+                          {preset.skills.length > 0 && (
+                            <div className="bot-preset-skills">
+                              {preset.skills.map(skill => {
+                                const ready = Boolean(skill.enabled && skill.installationId);
+                                return (
+                                  <span
+                                    key={skill.packageId}
+                                    className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
+                                  >
+                                    {skill.displayName || skill.skillName}
+                                    {!ready ? ` · ${t('未启用', 'Off')}` : ''}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="bot-preset-preview-btn"
+                          aria-expanded={previewOpen}
+                          aria-label={
+                            previewOpen
+                              ? t(`收起 ${preset.role} 人设预览`, `Hide ${preset.role} persona preview`)
+                              : t(`预览 ${preset.role} 人设`, `Preview ${preset.role} persona`)
+                          }
+                          onClick={() => setPreviewPresetId(prev => (prev === preset.id ? null : preset.id))}
+                        >
+                          <span>{previewOpen ? t('收起', 'Hide') : t('人设', 'SOUL')}</span>
+                          <ChevronDown
+                            size={14}
+                            className={`bot-preset-chevron${previewOpen ? ' is-open' : ''}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </div>
+                      {previewOpen && (
+                        <pre className="bot-preset-soul-preview">{preset.soul.trim()}</pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            {selectedPreset && (
+              <p className="grok-card-footnote">
+                {selectedPreset.skills.length > 0
+                  ? t(`已选「${selectedPreset.role}」：创建后会自动写入模板人设并开启已启用的对应技能，下方名称与标题仍可修改。`, `Selected "${selectedPreset.role}": creation applies its persona and enables active preset skills. You can still edit the name and subtitle below.`)
+                  : t(`已选「${selectedPreset.role}」：创建后会自动写入模板人设，下方名称与标题仍可修改。`, `Selected "${selectedPreset.role}": creation applies its persona. You can still edit the name and subtitle below.`)}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="grok-field-section">
           <label className="grok-section-label" htmlFor={createNameId}>{t('名称', 'Name')}</label>

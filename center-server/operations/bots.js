@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BOT_PRESETS, BOT_PRESET_SKILLS } from '../../center-contract/bot-presets.js';
 
 const MAX_SOUL_BYTES = 64 * 1024;
 const MAX_ID_BYTES = 256;
@@ -65,6 +66,7 @@ const OFFLINE_ERROR_CODES = new Set([
   'CALL_TIMEOUT',
 ]);
 
+const EMPTY_ARGS_KEYS = new Set();
 const LIST_ARGS_KEYS = new Set(['deviceId', 'includeArchived', 'offset', 'limit']);
 const TARGET_BOT_ARGS_KEYS = new Set(['deviceId', 'botId']);
 const CREATE_BOT_ARGS_KEYS = new Set(['deviceId', 'name', 'description', 'cwd', 'makePrimary', 'requestId']);
@@ -480,6 +482,32 @@ function sanitizeSoul(deviceId, botId, raw, { includeStatus = false } = {}) {
   return out;
 }
 
+const PRESET_SKILL_META = new Map(BOT_PRESET_SKILLS.map((skill) => [skill.packageId, skill]));
+
+export function listBotPresets(store) {
+  const skillInstallations = (store?.listInstallations?.() ?? []).filter(
+    (inst) => inst && inst.target === 'host' && inst.kind === 'skill' && !inst.ownerBot,
+  );
+  return BOT_PRESETS.map((preset) => ({
+    id: preset.id,
+    category: preset.category,
+    role: preset.role,
+    description: preset.description,
+    soul: preset.soul,
+    skills: preset.skills.map((skill) => {
+      const matches = skillInstallations.filter((inst) => inst.packageId === skill.packageId);
+      const inst = matches.find((item) => item.enabled && item.activation?.status === 'enabled') ?? matches[0] ?? null;
+      return {
+        packageId: skill.packageId,
+        skillName: skill.skillName,
+        displayName: inst?.displayName ?? PRESET_SKILL_META.get(skill.packageId)?.displayName ?? skill.skillName,
+        installationId: inst?.installationId ?? null,
+        enabled: Boolean(inst && inst.enabled && inst.activation?.status === 'enabled'),
+      };
+    }),
+  }));
+}
+
 export function createHandlers(deps) {
   if (!deps || typeof deps !== 'object') {
     throw new Error('createHandlers requires deps');
@@ -491,9 +519,15 @@ export function createHandlers(deps) {
     throw new Error('createHandlers requires deps.bridge.call');
   }
 
-  const { owner, bridge } = deps;
+  const { owner, bridge, store } = deps;
 
   return {
+    async pibot_bot_presets_list(args, actor) {
+      assertActor(actor);
+      assertArgsObject(args, EMPTY_ARGS_KEYS, { allowUndefined: true });
+      return { presets: listBotPresets(store) };
+    },
+
     async pibot_bots_list(args, actor) {
       assertActor(actor);
       const input = assertArgsObject(args, LIST_ARGS_KEYS, { allowUndefined: true });

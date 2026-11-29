@@ -174,6 +174,16 @@ import {
   type TaskBotOption,
   type TaskTransportFn,
 } from '../../../web/src/tasks';
+import {
+  BOT_PRESET_CATEGORIES,
+  type BotPresetCategory,
+} from '../../../center-contract/bot-presets.js';
+import {
+  applyBotPresetAfterCreate,
+  formatPresetApplyWarning,
+  type BotPresetItem,
+} from '../../../web/src/botPresets';
+import { useNotice } from '../../../web/src/notice';
 import './BotChats.css';
 
 type PendingTaskChatAction =
@@ -625,6 +635,23 @@ function RawHistoryPane({ items, loading, error, onLoadMore, hasMore, onRetry, o
   );
 }
 
+type PresetCategoryFilter = 'all' | BotPresetCategory;
+
+function presetCategoryLabel(
+  category: PresetCategoryFilter,
+  t: (zh: string, en: string) => string,
+): string {
+  switch (category) {
+    case 'all': return t('全部', 'All');
+    case 'coding': return t('开发', 'Coding');
+    case 'releases': return t('发布', 'Releases');
+    case 'support': return t('支持', 'Support');
+    case 'planning': return t('规划', 'Planning');
+    case 'ops': return t('运维', 'Ops');
+    case 'personal': return t('个人', 'Personal');
+  }
+}
+
 function CreateBotForm({
   api,
   devices,
@@ -641,12 +668,16 @@ function CreateBotForm({
   onCancel?: () => void;
 }) {
   const t = useText();
+  const notice = useNotice();
   const [deviceId, setDeviceId] = useState(initialDeviceId);
   const [role, setRole] = useState('');
   const [description, setDescription] = useState('');
   const [cwd, setCwd] = useState('');
   const [selectedModelRef, setSelectedModelRef] = useState('');
   const [modelCatalog, setModelCatalog] = useState<CenterModelPicker | null>(null);
+  const [presets, setPresets] = useState<BotPresetItem[]>([]);
+  const [presetCategory, setPresetCategory] = useState<PresetCategoryFilter>('all');
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [makePrimary, setMakePrimary] = useState(false);
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
@@ -675,6 +706,59 @@ function CreateBotForm({
       active = false;
     };
   }, [api, api.identity, api.transportConnected]);
+
+  useEffect(() => {
+    const id = api.identity;
+    if (!id || !api.transportConnected) {
+      setPresets([]);
+      return;
+    }
+    let active = true;
+    void api.broker(id, 'center_bot_presets_get', {}).then(
+      (res) => {
+        if (active && mountedRef.current) {
+          setPresets(Array.isArray(res?.presets) ? res.presets : []);
+        }
+      },
+      () => {
+        if (active && mountedRef.current) setPresets([]);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, api.identity, api.transportConnected]);
+
+  const availablePresets = useMemo(
+    () => (api.identity && api.transportConnected ? presets : []),
+    [api.identity, api.transportConnected, presets],
+  );
+  const selectedPreset = useMemo(
+    () => (selectedPresetId ? availablePresets.find((preset) => preset.id === selectedPresetId) ?? null : null),
+    [availablePresets, selectedPresetId],
+  );
+  const filteredPresets = useMemo(
+    () => (presetCategory === 'all'
+      ? availablePresets
+      : availablePresets.filter((preset) => preset.category === presetCategory)),
+    [availablePresets, presetCategory],
+  );
+
+  function handleSelectBlankPreset() {
+    if (busy || locked) return;
+    if (selectedPreset) {
+      if (role === selectedPreset.role) setRole('');
+      if (description === selectedPreset.description) setDescription('');
+    }
+    setSelectedPresetId(null);
+  }
+
+  function handleSelectPreset(preset: BotPresetItem) {
+    if (busy || locked) return;
+    setSelectedPresetId(preset.id);
+    setRole(preset.role);
+    setDescription(preset.description);
+  }
 
   const defaultModelRef = modelCatalog?.defaultModel ?? null;
   const defaultModelEntry = defaultModelRef
@@ -716,6 +800,7 @@ function CreateBotForm({
     setBusy(true);
     setError(null);
     const requestId = crypto.randomUUID();
+    const presetToApply = selectedPreset;
     try {
       const identity = api.identityForTarget(deviceId);
       const bot = await api.mutateIntent(identity, 'createBot', {
@@ -742,11 +827,48 @@ function CreateBotForm({
           // Bot 本体已创建成功；专属模型写入失败时仍进入对话，后续可在配置中调整。
         }
       }
+      if (presetToApply) {
+        const result = await applyBotPresetAfterCreate({
+          preset: presetToApply,
+          getSoul: () => api.call(identity, 'getBotSoul', { botId: createdBot.botId }),
+          setSoul: (expectedRevision, text) =>
+            api.call(identity, 'setBotSoul', {
+              botId: createdBot.botId,
+              input: { expectedRevision, text },
+            }),
+          enableSkill: async (installationId) => {
+            const brokerIdentity = api.identity;
+            if (!brokerIdentity || !api.transportConnected) {
+              throw new Error(t('中心未连接', 'Center is not connected'));
+            }
+            return api.broker(brokerIdentity, 'center_bot_capability_set', {
+              deviceId,
+              botId: createdBot.botId,
+              installationId,
+              expectedRevision: 0,
+              enabled: true,
+              overrides: {},
+            });
+          },
+          t,
+        });
+        const warning = formatPresetApplyWarning(result, t);
+        if (warning) {
+          notice.notify({
+            id: 'desktop-bot-preset-warning',
+            tone: 'warning',
+            title: warning,
+            durationMs: 7000,
+          });
+        }
+      }
       if (!mountedRef.current) return;
       setRole('');
       setDescription('');
       setCwd('');
       setSelectedModelRef('');
+      setSelectedPresetId(null);
+      setPresetCategory('all');
       onCreated(deviceId, createdBot);
     } catch (e) {
       if (!mountedRef.current) return;
@@ -775,6 +897,132 @@ function CreateBotForm({
         void submit();
       }}
     >
+      {availablePresets.length > 0 ? (
+        <div className="field create-preset-picker">
+          <div className="create-preset-head">
+            <span className="create-preset-label">{t('内置模板（可选）', 'Built-in preset (optional)')}</span>
+            <span className="create-preset-selected-meta">
+              {selectedPreset ? selectedPreset.role : t('空白 / 自定义', 'Blank / Custom')}
+            </span>
+          </div>
+          <div className="create-preset-categories" role="group" aria-label={t('模板分类', 'Preset categories')}>
+            {(['all', ...BOT_PRESET_CATEGORIES] as PresetCategoryFilter[]).map((cat) => {
+              const active = presetCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`create-preset-pill${active ? ' active' : ''}`}
+                  aria-pressed={active}
+                  disabled={busy || locked}
+                  onClick={() => setPresetCategory(cat)}
+                >
+                  {presetCategoryLabel(cat, t)}
+                </button>
+              );
+            })}
+          </div>
+          <div className="create-preset-list" role="radiogroup" aria-label={t('选择内置模板', 'Choose a built-in preset')}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={selectedPreset === null}
+              className={`create-preset-row${selectedPreset === null ? ' selected' : ''}`}
+              disabled={busy || locked}
+              onClick={handleSelectBlankPreset}
+            >
+              <div className="create-preset-row-main">
+                <div className="create-preset-row-title">
+                  <span className="create-preset-role">{t('空白 / 自定义', 'Blank / Custom')}</span>
+                </div>
+                <span className="create-preset-desc">
+                  {t('不套用模板，自行填写名称、人设与技能。', 'Start from scratch and configure name, SOUL, and skills yourself.')}
+                </span>
+              </div>
+              <span className={`create-group-check${selectedPreset === null ? ' selected' : ''}`} aria-hidden="true">
+                {selectedPreset === null ? <Check size={12} /> : null}
+              </span>
+            </button>
+            {filteredPresets.map((preset) => {
+              const isSelected = selectedPreset?.id === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  className={`create-preset-row${isSelected ? ' selected' : ''}`}
+                  disabled={busy || locked}
+                  onClick={() => handleSelectPreset(preset)}
+                >
+                  <div className="create-preset-row-main">
+                    <div className="create-preset-row-title">
+                      <span className="create-preset-role">{preset.role}</span>
+                      {preset.skills.length > 0 ? (
+                        <span className="create-preset-skill-count">
+                          {t(
+                            `${preset.skills.length} 项技能`,
+                            `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`,
+                          )}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="create-preset-desc">{preset.description}</span>
+                    {preset.skills.length > 0 ? (
+                      <div className="create-preset-skill-tags">
+                        {preset.skills.map((skill) => {
+                          const unavailable = !skill.enabled || !skill.installationId;
+                          return (
+                            <span
+                              key={skill.packageId}
+                              className={`create-preset-skill-tag${unavailable ? ' is-unavailable' : ''}`}
+                              title={unavailable
+                                ? t('该技能在中心未全局启用，创建时将跳过', 'Not globally enabled in Center; skipped on create')
+                                : undefined}
+                            >
+                              {skill.displayName || skill.skillName}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className={`create-group-check${isSelected ? ' selected' : ''}`} aria-hidden="true">
+                    {isSelected ? <Check size={12} /> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {selectedPreset ? (
+            <details className="create-preset-preview">
+              <summary>{t('预览模板人设与附带技能', 'Preview preset SOUL & skills')}</summary>
+              <div className="create-preset-preview-body">
+                <div className="create-preset-preview-skills">
+                  <span className="create-preset-preview-label">{t('附带技能：', 'Included skills:')}</span>
+                  {selectedPreset.skills.length > 0 ? (
+                    selectedPreset.skills.map((skill) => {
+                      const unavailable = !skill.enabled || !skill.installationId;
+                      return (
+                        <span
+                          key={skill.packageId}
+                          className={`create-preset-skill-tag${unavailable ? ' is-unavailable' : ''}`}
+                        >
+                          {skill.displayName || skill.skillName}
+                          {unavailable ? ` (${t('未全局启用', 'disabled')})` : ''}
+                        </span>
+                      );
+                    })
+                  ) : (
+                    <span className="create-preset-preview-empty">{t('无', 'None')}</span>
+                  )}
+                </div>
+                <pre className="create-preset-soul">{selectedPreset.soul.trim()}</pre>
+              </div>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
       <label className="field">
         {t('名称', 'Name')}
         <input

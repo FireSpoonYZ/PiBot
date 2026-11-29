@@ -6,6 +6,7 @@ import { assertId } from '../host-core/message-protocol.js';
 import { assertDeviceId, assertDeviceToken } from '../host-core/relay-protocol.js';
 import { discoverCenterProviderModels, validateCenterProvider } from '../host-core/runtime-models.js';
 import { invokeOwnerAction, retainOwnerAction } from './operations/owner-actions.js';
+import { listBotPresets } from './operations/bots.js';
 import { registerWebhookRoutes } from './webhooks.js';
 import { registerVaultRoutes } from './vault-routes.js';
 import { registerPairingRoutes } from './pairing.js';
@@ -438,6 +439,8 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     notify(deviceId);
     return reply.code(204).send();
   }, true);
+  const botPresets = () => ({ presets: listBotPresets(store) });
+  route('GET', '/api/bot-presets', botPresets);
   route('GET', '/api/bot-sync', req => store.getBotSync({
     epoch: typeof req.query?.epoch === 'string' ? req.query.epoch : undefined,
     sinceSeq: req.query?.sinceSeq !== undefined ? Number(req.query.sinceSeq) : undefined,
@@ -966,6 +969,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     scheduleTaskReconcile(id);
     return result;
   });
+  host('GET', '/api/host/bot-presets', botPresets);
   host('GET', '/api/host/bot-directory', req => {
     const epoch = typeof req.query?.epoch === 'string' ? req.query.epoch : undefined;
     const sinceSeq = req.query?.sinceSeq !== undefined ? Number(req.query.sinceSeq) : undefined;

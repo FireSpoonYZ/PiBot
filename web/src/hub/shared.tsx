@@ -131,7 +131,15 @@ import {
   type PickedImageSource,
 } from '../imageAttachments';
 import type { ImageAttachment } from '../../../host-core/index.js';
+import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
 import { ErrorNotice, FloatingPillToast, array, errorText, record, useAction, useText } from '../ui';
+
+export {
+  BOT_PRESET_CATEGORIES,
+  SOUL_SNIPPETS,
+  type BotPresetCategory,
+  type SoulSnippet,
+} from '../../../center-contract/bot-presets.js';
 
 export const uuid = () =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -165,23 +173,21 @@ try {
 }
 
 export const SOUL_MAX_BYTES = 65536;
-export const SOUL_SNIPPETS: { zh: string; en: string; text: string }[] = [
-  {
-    zh: '＋ 角色使命', // i18n-ok
-    en: '+ Mission',
-    text: '\n# 角色与职责定位\n你是专注本工作区与目标领域的 Bot 搭档，结合上下文与实证数据直接推进任务并给出可靠结论。\n', // i18n-ok
-  },
-  {
-    zh: '＋ 沟通风格', // i18n-ok
-    en: '+ Style',
-    text: '\n# 沟通与表达风格\n- 自然温和、实事求是：像熟悉业务的靠谱搭档交流；已掌握答案或完成核查时第一句直奔结论，需调用工具排查时伴随工具调用简明交代第一步，不在核实前猜测结论，不重复问题、不加客服套话与多余尾注。\n- 篇幅克制、自然段落：日常简明扼要，复杂任务才展开完整细节；优先用连贯自然句表达，仅在真正并列或对比时使用列表与表格。\n', // i18n-ok
-  },
-  {
-    zh: '＋ 群聊准则', // i18n-ok
-    en: '+ Room Rules',
-    text: '\n# 多 Bot 协作偏好\n- 发挥自身专长，对可并行或跨设备的子任务积极配合同伴 Bot 分工。\n- 聚焦实质进展与有效结论，其他成员已完整解答或无需补充时保持安静，不发无意义的附和与礼貌回执。\n', // i18n-ok
-  },
-];
+
+export function botPresetCategoryLabel(
+  category: BotPresetCategory | 'all',
+  t: (zh: string, en: string) => string,
+): string {
+  switch (category) {
+    case 'all': return t('全部', 'All');
+    case 'coding': return t('开发', 'Coding');
+    case 'releases': return t('发布', 'Releases');
+    case 'support': return t('支持', 'Support');
+    case 'planning': return t('规划', 'Planning');
+    case 'ops': return t('运维', 'Ops');
+    case 'personal': return t('个人', 'Personal');
+  }
+}
 
 export type HubScreen =
   | 'hub'

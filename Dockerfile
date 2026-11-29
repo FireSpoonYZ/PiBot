@@ -12,6 +12,7 @@ COPY host-core/ host-core/
 RUN npm ci --prefix center-server --omit=dev
 RUN npm ci --prefix host-core --omit=dev
 COPY plugins/ plugins/
+COPY preset-skills/ preset-skills/
 COPY scripts/prepare-builtin-plugins.mjs scripts/prepare-builtin-plugins.mjs
 RUN node scripts/prepare-builtin-plugins.mjs
 

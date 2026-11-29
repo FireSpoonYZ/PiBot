@@ -1,8 +1,18 @@
 // Bot 设置工作台（桌面端）：统一 6 大核心设置项（模型 / 人设 / 技能 / 工具扩展 / 定时任务 / 密码凭据）。
 // 模型采用免密二态即点即存视图，技能由 BotSkillsPage 独立承担，工具扩展仅展示 MCP 与插件。
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { CenterBotModelConfig, CenterModelPicker, CenterModelSelection } from '../../../host-core/desktop-client.js';
+import {
+  BOT_PRESET_CATEGORIES,
+  SOUL_SNIPPETS,
+  type BotPresetCategory,
+} from '../../../center-contract/bot-presets.js';
+import type {
+  CenterBotModelConfig,
+  CenterBotPreset,
+  CenterModelPicker,
+  CenterModelSelection,
+} from '../../../host-core/desktop-client.js';
 import type { BotSoul, ModelCatalogEntry, RemoteControlMethodMap } from '../../../host-core/index.js';
 import { toError } from './api';
 import { BotCapabilities } from './BotCapabilities';
@@ -13,8 +23,9 @@ import type { CenterAdminTab } from './SettingsPanel';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { BotSkillsPage } from '../../../web/src/bot-settings/BotSkillsPage';
 import { ModelPicker } from '../../../web/src/bot-settings/ModelPicker';
-import { ActionBar, useDirtyForm } from '../../../web/src/components/ui';
+import { ActionBar, ConfirmDialog, useDirtyForm } from '../../../web/src/components/ui';
 import { Markdown } from '../../../web/src/Markdown';
+import { useText } from '../../../web/src/ui';
 import { VaultPanel, type VaultCall } from '../../../web/src/vault/VaultPanel';
 import './BotSettings.css';
 
@@ -41,24 +52,22 @@ const CODEMODE_CHOICES: Array<{ id: CodeModeChoice; label: string; desc: string 
   { id: 'only', label: '仅 Code Mode（按需加载）', desc: '减少上下文占用，按需发现并执行工具' },
 ];
 
-const SOUL_SNIPPETS: { label: string; content: string }[] = [
-  {
-    label: '＋ 角色使命',
-    content: '# 角色与职责定位\n你是专注本工作区与目标领域的智能体搭档，结合上下文与实证数据直接推进任务并给出可靠结论。\n',
-  },
-  {
-    label: '＋ 沟通风格',
-    content: '# 沟通与表达风格\n- 自然温和、实事求是：像熟悉业务的靠谱搭档交流；已掌握答案或完成核查时第一句直奔结论，需调用工具排查时伴随工具调用简明交代第一步，不在核实前猜测结论，不重复问题、不加客服套话与多余尾注。\n- 篇幅克制、自然段落：日常简明扼要，复杂任务才展开完整细节；优先用连贯自然句表达，仅在真正并列或对比时使用列表与表格。\n',
-  },
-  {
-    label: '＋ 群聊准则',
-    content: '# 多 Bot 协作偏好\n- 发挥自身专长，对可并行或跨设备的子任务积极配合同伴 Bot 分工。\n- 聚焦实质进展与有效结论，其他成员已完整解答或无需补充时保持安静，不发无意义的附和与礼貌回执。\n',
-  },
-  {
-    label: '＋ 安全禁区',
-    content: '# 审慎与边界偏好\n- 专注当前工作区与用户委托的目标范围，不擅自触碰无关目录或敏感凭据；涉及不可逆改动前先请用户确认。\n',
-  },
-];
+type SoulPresetCategoryFilter = 'all' | BotPresetCategory;
+
+function soulPresetCategoryLabel(
+  category: SoulPresetCategoryFilter,
+  t: (zh: string, en: string) => string,
+): string {
+  switch (category) {
+    case 'all': return t('全部', 'All');
+    case 'coding': return t('开发', 'Coding');
+    case 'releases': return t('发布', 'Releases');
+    case 'support': return t('支持', 'Support');
+    case 'planning': return t('规划', 'Planning');
+    case 'ops': return t('运维', 'Ops');
+    case 'personal': return t('个人', 'Personal');
+  }
+}
 
 export type BotSettingsTab = 'model' | 'soul' | 'skills' | 'capabilities' | 'schedules' | 'vault';
 
@@ -663,11 +672,54 @@ function BotSettingsSession({
   }, [api, identity]);
   const callVault = useCallback<VaultCall>((input) => callBotPanel('vaultControl', input), [callBotPanel]);
 
+  const t = useText();
   const [localTab, setLocalTab] = useState<BotSettingsTab>('model');
   const [soulMode, setSoulMode] = useState<'edit' | 'preview'>('edit');
+  const [presets, setPresets] = useState<CenterBotPreset[]>([]);
+  const [presetCategory, setPresetCategory] = useState<SoulPresetCategoryFilter>('all');
+  const [selectedPresetId, setSelectedPresetId] = useState('');
+  const [confirmApplyPreset, setConfirmApplyPreset] = useState<CenterBotPreset | null>(null);
   const studioTab = tab ?? localTab;
   const soulEditor = useSettingsEditor(soulResource, api, botId, key, studioTab === 'soul');
   const soulInputId = useId();
+
+  const generation = identity?.generation;
+  useEffect(() => {
+    if (!identity || !online || !isCurrent(api, identity)) {
+      setPresets([]);
+      setConfirmApplyPreset(null);
+      return;
+    }
+    if (studioTab !== 'soul') return;
+    let active = true;
+    void api.broker(identity, 'center_bot_presets_get', {}).then(
+      (res) => {
+        if (!active || !isCurrent(api, identity)) return;
+        setPresets(Array.isArray(res?.presets) ? res.presets : []);
+      },
+      () => {
+        if (active) setPresets([]);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, identity, generation, online, studioTab]);
+
+  const availablePresets = useMemo(
+    () => (identity && online ? presets : []),
+    [identity, online, presets],
+  );
+  const filteredPresets = useMemo(
+    () => (presetCategory === 'all'
+      ? availablePresets
+      : availablePresets.filter((preset) => preset.category === presetCategory)),
+    [availablePresets, presetCategory],
+  );
+  const activePreset = useMemo(
+    () => filteredPresets.find((preset) => preset.id === selectedPresetId) ?? filteredPresets[0] ?? null,
+    [filteredPresets, selectedPresetId],
+  );
 
   const soul = soulEditor.baseline;
   const soulValue = soulEditor.draft ?? soul?.text ?? '';
@@ -681,9 +733,24 @@ function BotSettingsSession({
   function insertSoulSnippet(snippet: string): void {
     setSoulMode('edit');
     soulEditor.update((text) => {
-      const separator = !text ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+      if (!text) return snippet;
+      const separator = text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n';
       return text + separator + snippet;
     });
+  }
+
+  function applyPresetToSoulDraft(preset: CenterBotPreset): void {
+    setSoulMode('edit');
+    soulEditor.update(() => preset.soul);
+  }
+
+  function handleApplyPresetClick(): void {
+    if (!activePreset || soulEditor.busy) return;
+    if (soulDirty) {
+      setConfirmApplyPreset(activePreset);
+      return;
+    }
+    applyPresetToSoulDraft(activePreset);
   }
 
   return (
@@ -914,15 +981,112 @@ function BotSettingsSession({
                     <div className="soul-snippet-bar">
                       {SOUL_SNIPPETS.map((snippet) => (
                         <button
-                          key={snippet.label}
+                          key={snippet.id}
                           type="button"
                           className="snippet-chip"
                           disabled={soulEditor.busy}
                           onClick={() => insertSoulSnippet(snippet.content)}
                         >
-                          {snippet.label}
+                          {t(snippet.zh, snippet.en)}
                         </button>
                       ))}
+                    </div>
+                  </details>
+                </div>
+              )}
+              {availablePresets.length > 0 && (
+                <div style={{ borderTop: '1px solid var(--line-subtle)', paddingTop: 'var(--space-3)' }}>
+                  <details className="bot-studio-disclosure">
+                    <summary>{t('套用内置模板', 'Apply built-in preset')}</summary>
+                    <div className="soul-preset-panel">
+                      <div className="bot-studio-choices" role="group" aria-label={t('模板分类', 'Preset categories')}>
+                        {(['all', ...BOT_PRESET_CATEGORIES] as SoulPresetCategoryFilter[]).map((cat) => {
+                          const active = presetCategory === cat;
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              aria-pressed={active}
+                              className={`bot-studio-choice${active ? ' active' : ''}`}
+                              disabled={soulEditor.busy}
+                              onClick={() => setPresetCategory(cat)}
+                            >
+                              {soulPresetCategoryLabel(cat, t)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="soul-preset-list" role="listbox" aria-label={t('选择内置模板', 'Select built-in preset')}>
+                        {filteredPresets.map((preset) => {
+                          const selected = activePreset?.id === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              className={`bot-studio-model-row soul-preset-row${selected ? ' active' : ''}`}
+                              disabled={soulEditor.busy}
+                              onClick={() => setSelectedPresetId(preset.id)}
+                            >
+                              <div className="soul-preset-row-head">
+                                <span className="bot-studio-model-name">{preset.role}</span>
+                                {preset.skills.length > 0 ? (
+                                  <span className="bot-model-default-badge" style={{ marginLeft: 0 }}>
+                                    {t(
+                                      `${preset.skills.length} 项技能`,
+                                      `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`,
+                                    )}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <span className="metadata">{preset.description}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {activePreset ? (
+                        <div className="soul-preset-preview">
+                          <div className="soul-preset-preview-skills">
+                            <span className="metadata">{t('附带技能：', 'Included skills:')}</span>
+                            {activePreset.skills.length > 0 ? (
+                              activePreset.skills.map((skill) => {
+                                const unavailable = !skill.enabled || !skill.installationId;
+                                return (
+                                  <span
+                                    key={skill.packageId}
+                                    className="bot-model-default-badge"
+                                    style={unavailable
+                                      ? { marginLeft: 0, color: 'var(--warn)', borderColor: 'var(--warn-line)' }
+                                      : { marginLeft: 0 }}
+                                  >
+                                    {skill.displayName || skill.skillName}
+                                  </span>
+                                );
+                              })
+                            ) : (
+                              <span className="metadata">{t('无', 'None')}</span>
+                            )}
+                          </div>
+                          <pre className="soul-preset-preview-text">{activePreset.soul.trim()}</pre>
+                          <div className="soul-preset-preview-foot">
+                            <span className="hint">
+                              {t(
+                                '附带技能不会自动修改，可在「技能」页签按需开关；填入草稿后需点击「保存人设」。',
+                                'Skills are not changed automatically—toggle them in the Skills tab. Click Save after filling the draft.',
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              disabled={soulEditor.busy}
+                              onClick={handleApplyPresetClick}
+                            >
+                              {t('填入草稿', 'Fill draft')}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </details>
                 </div>
@@ -932,6 +1096,27 @@ function BotSettingsSession({
           ) : (
             <div className="metadata">{soulEditor.loading ? '正在读取人设…' : '尚未加载人设'}</div>
           )}
+          <ConfirmDialog
+            open={confirmApplyPreset !== null && availablePresets.length > 0}
+            title={t('覆盖当前人设草稿？', 'Replace current SOUL draft?')}
+            description={
+              confirmApplyPreset
+                ? t(
+                    `当前人设有未保存修改。将用模板「${confirmApplyPreset.role}」的内容替换草稿（不会自动保存，需点击「保存人设」生效）。`,
+                    `You have unsaved SOUL edits. Replace the draft with "${confirmApplyPreset.role}"? It will not auto-save—click Save to apply.`,
+                  )
+                : ''
+            }
+            confirmLabel={t('填入草稿', 'Fill draft')}
+            cancelLabel={t('取消', 'Cancel')}
+            onCancel={() => setConfirmApplyPreset(null)}
+            onConfirm={() => {
+              if (confirmApplyPreset) {
+                applyPresetToSoulDraft(confirmApplyPreset);
+              }
+              setConfirmApplyPreset(null);
+            }}
+          />
         </div>
       ) : null}
 
