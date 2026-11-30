@@ -125,10 +125,10 @@
 .bs-section-title { margin: 0; font-size: var(--text-sm, .8rem); line-height: 1.3; font-weight: var(--weight-semibold, 600); color: var(--color-text-muted, var(--muted)); letter-spacing: .01em; }
 .bs-section-action { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .bs-section-hint { margin: 0; padding: 0 var(--space-1, 4px); font-size: var(--text-xs, .78rem); line-height: 1.5; color: var(--color-text-muted, var(--muted)); }
-.bs-card { border-radius: var(--bs-radius, var(--radius-md, 12px)); background: var(--bs-card, var(--color-surface-2)); overflow: hidden; display: flex; flex-direction: column; }
+.bs-card { flex-shrink: 0; border-radius: var(--bs-radius, var(--radius-md, 12px)); background: var(--bs-card, var(--color-surface-2)); overflow: hidden; display: flex; flex-direction: column; }
 
 /* Row */
-.bs-row { position: relative; display: flex; align-items: center; gap: var(--space-3, 12px); width: 100%; min-height: 52px; padding: 10px 14px; border: 0; border-radius: 0; text-align: left; color: var(--color-text, var(--text)); background: transparent; }
+.bs-row { position: relative; flex-shrink: 0; display: flex; align-items: center; gap: var(--space-3, 12px); width: 100%; min-height: 52px; padding: 10px 14px; border: 0; border-radius: 0; text-align: left; color: var(--color-text, var(--text)); background: transparent; }
 .bs-row + .bs-row::before { content: ''; position: absolute; top: 0; left: 14px; right: 0; height: 1px; background: var(--bs-hairline, var(--color-line)); }
 @media (hover: hover) and (pointer: fine) {
   .bs-row.is-clickable:not(.is-split):hover:not(:disabled),

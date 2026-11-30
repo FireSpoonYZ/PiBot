@@ -440,7 +440,7 @@
 .bot-board-card {
   width: 100%;
   min-width: 0;
-  min-height: 0;
+  min-height: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-2, 8px);
@@ -474,7 +474,7 @@
 .bot-board-card-main {
   width: 100%;
   min-width: 0;
-  min-height: 0;
+  min-height: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-2, 8px);
