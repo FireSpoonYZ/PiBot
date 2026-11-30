@@ -3,16 +3,17 @@ use std::{
   fs,
   path::PathBuf,
   sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     Mutex,
   },
   time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{
   webview::{NewWindowResponse, PermissionKind, PermissionResponse},
-  AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
+  AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
   Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
 
@@ -20,6 +21,7 @@ use crate::BridgeError;
 
 pub const PET_LABEL: &str = "pet";
 const WINDOW_EVENT: &str = "pibot:pet-window";
+const PET_FILE_DROP_EVENT: &str = "pibot:pet-file-drop";
 /// Ambient mascot window: holds the 96px mascot + hover rail + shadow breathing room.
 const COLLAPSED_SIZE: (f64, f64) = (164.0, 128.0);
 const EXPANDED_SIZE: (f64, f64) = (380.0, 560.0);
@@ -168,12 +170,39 @@ impl Default for PetGeometry {
   }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PetDropAction {
+  #[default]
+  LibraryOnly,
+  SendToPetBot,
+}
+
+impl PetDropAction {
+  const fn to_u8(self) -> u8 {
+    match self {
+      Self::LibraryOnly => 0,
+      Self::SendToPetBot => 1,
+    }
+  }
+
+  const fn from_u8(raw: u8) -> Self {
+    match raw {
+      1 => Self::SendToPetBot,
+      _ => Self::LibraryOnly,
+    }
+  }
+}
+
 #[derive(Default)]
 pub struct DesktopPet {
   visible: AtomicBool,
   revealed: AtomicBool,
   expanded: AtomicBool,
   focused: AtomicBool,
+  drop_action: AtomicU8,
+  file_drop_active: AtomicBool,
+  drop_hovered: AtomicBool,
   layout_in_progress: AtomicUsize,
   geometry: Mutex<PetGeometry>,
   operation: tokio::sync::Mutex<()>,
@@ -199,6 +228,14 @@ fn should_track_native_geometry(state: PetRevealState) -> bool {
 }
 
 impl DesktopPet {
+  fn drop_action(&self) -> PetDropAction {
+    PetDropAction::from_u8(self.drop_action.load(Ordering::Acquire))
+  }
+
+  fn set_drop_action(&self, action: PetDropAction) {
+    self.drop_action.store(action.to_u8(), Ordering::Release);
+  }
+
   fn is_applying_layout(&self) -> bool {
     self.layout_in_progress.load(Ordering::Acquire) > 0
   }
@@ -232,6 +269,8 @@ struct PersistedPetState {
   x: Option<i32>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   y: Option<i32>,
+  #[serde(default)]
+  drop_action: PetDropAction,
 }
 
 fn persisted_state_path(app: &AppHandle) -> Option<PathBuf> {
@@ -273,12 +312,14 @@ fn save_persisted_state(app: &AppHandle, state: &PersistedPetState) {
 fn save_current_preference(app: &AppHandle, visible: bool) {
   let pet = app.state::<DesktopPet>();
   let pos = pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).last_collapsed_pos;
+  let drop_action = pet.drop_action();
   save_persisted_state(
     app,
     &PersistedPetState {
       visible,
       x: pos.map(|p| p.x),
       y: pos.map(|p| p.y),
+      drop_action,
     },
   );
 }
@@ -295,6 +336,7 @@ pub struct DesktopPetWindowState {
   composited: bool,
   width: u32,
   height: u32,
+  drop_action: PetDropAction,
 }
 
 fn state_with_focus(
@@ -313,6 +355,7 @@ fn state_with_focus(
     composited: geo.composited,
     width: geo.current_logical_size.0.round().max(1.0) as u32,
     height: geo.current_logical_size.1.round().max(1.0) as u32,
+    drop_action: pet.drop_action(),
   }
 }
 
@@ -1647,13 +1690,16 @@ fn snapshot_collapsed_pos_before_hide(app: &AppHandle, window: &WebviewWindow) {
   geo.hit_rects.clear();
 }
 
-/// Restores saved position and re-opens the pet if it was enabled before exit.
+/// Restores saved position, drop action, and re-opens the pet if it was enabled before exit.
 pub fn restore_if_enabled(app: &AppHandle) {
   let saved = load_persisted_state(app);
-  if let (Some(x), Some(y)) = (saved.x, saved.y) {
+  {
     let pet = app.state::<DesktopPet>();
-    let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-    geo.last_collapsed_pos = Some(PhysicalPosition::new(x, y));
+    pet.set_drop_action(saved.drop_action);
+    if let (Some(x), Some(y)) = (saved.x, saved.y) {
+      let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+      geo.last_collapsed_pos = Some(PhysicalPosition::new(x, y));
+    }
   }
   if saved.visible {
     let app = app.clone();
@@ -1797,6 +1843,8 @@ pub async fn control_with_layout(
       pet.revealed.store(false, Ordering::Release);
       pet.expanded.store(false, Ordering::Release);
       pet.focused.store(false, Ordering::Release);
+      pet.file_drop_active.store(false, Ordering::Release);
+      pet.drop_hovered.store(false, Ordering::Release);
       save_current_preference(app, false);
     }
     "set-expanded" => {
@@ -1831,6 +1879,9 @@ pub async fn control_with_layout(
     }
     "show-main" => crate::show_main_window(app),
     "drag" => {
+      if pet.file_drop_active.load(Ordering::Acquire) {
+        return Ok(state(app));
+      }
       if let Some(window) = app.get_webview_window(PET_LABEL) {
         window
           .start_dragging()
@@ -1880,6 +1931,319 @@ pub async fn desktop_pet(
     ));
   }
   control_with_layout(&app, &action, expanded, layout).await
+}
+
+#[tauri::command]
+pub async fn desktop_pet_set_drop_action(
+  app: AppHandle,
+  webview: Webview,
+  action: PetDropAction,
+) -> Result<DesktopPetWindowState, BridgeError> {
+  let label = webview.label();
+  if !matches!(label, "main" | PET_LABEL) || webview.window().label() != label {
+    return Err(BridgeError::new(
+      "UNAUTHORIZED",
+      "desktop pet commands require a local app window",
+      "not-sent",
+    ));
+  }
+  let pet = app.state::<DesktopPet>();
+  let _operation = pet.operation.lock().await;
+  pet.set_drop_action(action);
+  let visible = pet.visible.load(Ordering::Acquire);
+  save_current_preference(&app, visible);
+  Ok(publish(&app))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PetFileDropPayload {
+  phase: &'static str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  batch_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  files: Option<Vec<Value>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  skipped: Option<Vec<String>>,
+  drop_action: PetDropAction,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  error: Option<String>,
+}
+
+fn emit_pet_file_drop(app: &AppHandle, payload: &PetFileDropPayload) {
+  let _ = app.emit_to(PET_LABEL, PET_FILE_DROP_EVENT, payload);
+  let _ = app.emit_to("main", PET_FILE_DROP_EVENT, payload);
+}
+
+fn point_hits_rounded_rect(x: f64, y: f64, r: &LogicalHitRect) -> bool {
+  if !r.x.is_finite() || !r.y.is_finite() || !r.width.is_finite() || !r.height.is_finite() {
+    return false;
+  }
+  if r.width <= 1.0 || r.height <= 1.0 {
+    return false;
+  }
+  if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
+    return false;
+  }
+  let rad = (r.radius.max(0) as f64).min(r.width / 2.0).min(r.height / 2.0);
+  if rad <= 0.0 {
+    return true;
+  }
+  let left = r.x + rad;
+  let right = r.x + r.width - rad;
+  let top = r.y + rad;
+  let bottom = r.y + r.height - rad;
+  let dx = if x < left {
+    left - x
+  } else if x > right {
+    x - right
+  } else {
+    0.0
+  };
+  let dy = if y < top {
+    top - y
+  } else if y > bottom {
+    y - bottom
+  } else {
+    0.0
+  };
+  dx * dx + dy * dy <= rad * rad
+}
+
+fn point_hits_pet_rects(logical_x: f64, logical_y: f64, hit_rects: &[LogicalHitRect]) -> bool {
+  if !logical_x.is_finite() || !logical_y.is_finite() || hit_rects.is_empty() {
+    return false;
+  }
+  hit_rects.iter().any(|r| point_hits_rounded_rect(logical_x, logical_y, r))
+}
+
+fn is_pet_drop_hit(window: &Window, position: PhysicalPosition<f64>) -> bool {
+  let app = window.app_handle();
+  let pet = app.state::<DesktopPet>();
+  if !pet.visible.load(Ordering::Acquire) || !pet.revealed.load(Ordering::Acquire) {
+    return false;
+  }
+  let scale = window
+    .scale_factor()
+    .ok()
+    .filter(|s| s.is_finite() && *s > 0.0)
+    .unwrap_or(1.0);
+  let logical_x = position.x / scale;
+  let logical_y = position.y / scale;
+  let geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+  point_hits_pet_rects(logical_x, logical_y, &geo.hit_rects)
+}
+
+fn handle_pet_drag_drop(window: &Window, event: &DragDropEvent) {
+  let app = window.app_handle();
+  let pet = app.state::<DesktopPet>();
+  match event {
+    DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+      let hit = is_pet_drop_hit(window, *position);
+      let drop_action = pet.drop_action();
+      if hit {
+        pet.file_drop_active.store(true, Ordering::Release);
+        if !pet.drop_hovered.swap(true, Ordering::AcqRel) {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "enter",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+      } else {
+        pet.file_drop_active.store(false, Ordering::Release);
+        if pet.drop_hovered.swap(false, Ordering::AcqRel) {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "leave",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+      }
+    }
+    DragDropEvent::Leave => {
+      pet.file_drop_active.store(false, Ordering::Release);
+      if pet.drop_hovered.swap(false, Ordering::AcqRel) {
+        emit_pet_file_drop(
+          app,
+          &PetFileDropPayload {
+            phase: "leave",
+            batch_id: None,
+            files: None,
+            skipped: None,
+            drop_action: pet.drop_action(),
+            error: None,
+          },
+        );
+      }
+    }
+    DragDropEvent::Drop { paths, position } => {
+      pet.file_drop_active.store(false, Ordering::Release);
+      let was_hovered = pet.drop_hovered.swap(false, Ordering::AcqRel);
+      let drop_action = pet.drop_action();
+
+      if !is_pet_drop_hit(window, *position) {
+        if was_hovered {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "leave",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+        return;
+      }
+
+      if paths.is_empty() {
+        if was_hovered {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "leave",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+        return;
+      }
+
+      let app = app.clone();
+      let dropped_paths = paths.clone();
+      tauri::async_runtime::spawn(async move {
+        let batch_id = app
+          .state::<crate::center_files::CenterFilesState>()
+          .next_id("pet-drop");
+        let opened_result = tauri::async_runtime::spawn_blocking(move || {
+          crate::center_files::open_validated_drop_files(&dropped_paths)
+        })
+        .await;
+
+        let (opened, skipped) = match opened_result {
+          Ok(res) => res,
+          Err(_) => {
+            emit_pet_file_drop(
+              &app,
+              &PetFileDropPayload {
+                phase: "error",
+                batch_id: Some(batch_id),
+                files: Some(Vec::new()),
+                skipped: Some(Vec::new()),
+                drop_action,
+                error: Some("failed to validate dropped files".to_string()),
+              },
+            );
+            return;
+          }
+        };
+
+        if opened.is_empty() {
+          if !skipped.is_empty() {
+            emit_pet_file_drop(
+              &app,
+              &PetFileDropPayload {
+                phase: "error",
+                batch_id: Some(batch_id),
+                files: Some(Vec::new()),
+                skipped: Some(skipped),
+                drop_action,
+                error: Some(
+                  "Only regular files can be uploaded (folders and symlinks were skipped)"
+                    .to_string(),
+                ),
+              },
+            );
+          } else if was_hovered {
+            emit_pet_file_drop(
+              &app,
+              &PetFileDropPayload {
+                phase: "leave",
+                batch_id: None,
+                files: None,
+                skipped: None,
+                drop_action,
+                error: None,
+              },
+            );
+          }
+          return;
+        }
+
+        emit_pet_file_drop(
+          &app,
+          &PetFileDropPayload {
+            phase: "uploading",
+            batch_id: Some(batch_id.clone()),
+            files: Some(Vec::new()),
+            skipped: Some(skipped.clone()),
+            drop_action,
+            error: None,
+          },
+        );
+
+        let outcome =
+          crate::center_files::upload_opened_batch(&app, opened, skipped, batch_id).await;
+        if let Some(err) = outcome.first_error {
+          emit_pet_file_drop(
+            &app,
+            &PetFileDropPayload {
+              phase: "error",
+              batch_id: Some(outcome.batch_id),
+              files: Some(outcome.files),
+              skipped: Some(outcome.skipped),
+              drop_action,
+              error: Some(err.message),
+            },
+          );
+        } else if outcome.any_cancelled {
+          emit_pet_file_drop(
+            &app,
+            &PetFileDropPayload {
+              phase: "error",
+              batch_id: Some(outcome.batch_id),
+              files: Some(outcome.files),
+              skipped: Some(outcome.skipped),
+              drop_action,
+              error: Some("upload cancelled".to_string()),
+            },
+          );
+        } else {
+          emit_pet_file_drop(
+            &app,
+            &PetFileDropPayload {
+              phase: "done",
+              batch_id: Some(outcome.batch_id),
+              files: Some(outcome.files),
+              skipped: Some(outcome.skipped),
+              drop_action,
+              error: None,
+            },
+          );
+        }
+      });
+    }
+    _ => {}
+  }
 }
 
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
@@ -2011,6 +2375,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         apply_window_region(&win, &[], composited);
       }
     }
+    WindowEvent::DragDrop(drag_event) => {
+      handle_pet_drag_drop(window, drag_event);
+    }
     WindowEvent::Destroyed => {
       let app = window.app_handle();
       crate::pet_voice::cancel_window_jobs(app, PET_LABEL);
@@ -2019,6 +2386,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
       pet.revealed.store(false, Ordering::Release);
       pet.expanded.store(false, Ordering::Release);
       pet.focused.store(false, Ordering::Release);
+      pet.file_drop_active.store(false, Ordering::Release);
+      pet.drop_hovered.store(false, Ordering::Release);
       {
         let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
         geo.dock_side = DockSide::Right;
@@ -2325,13 +2694,26 @@ mod tests {
 
   #[test]
   fn persisted_pet_state_round_trips_and_defaults_safely() {
-    let state = PersistedPetState { visible: true, x: Some(1740), y: Some(896) };
+    let state = PersistedPetState {
+      visible: true,
+      x: Some(1740),
+      y: Some(896),
+      drop_action: PetDropAction::SendToPetBot,
+    };
     let json = serde_json::to_string(&state).unwrap();
     let decoded: PersistedPetState = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, state);
 
     let minimal: PersistedPetState = serde_json::from_str(r#"{"visible":true}"#).unwrap();
-    assert_eq!(minimal, PersistedPetState { visible: true, x: None, y: None });
+    assert_eq!(
+      minimal,
+      PersistedPetState {
+        visible: true,
+        x: None,
+        y: None,
+        drop_action: PetDropAction::LibraryOnly,
+      }
+    );
   }
 
   #[test]
@@ -2880,6 +3262,7 @@ mod tests {
       composited: true,
       width: 320,
       height: 180,
+      drop_action: PetDropAction::LibraryOnly,
     };
     let v = serde_json::to_value(focused_state).unwrap();
     assert_eq!(v["visible"], true);
@@ -2890,16 +3273,41 @@ mod tests {
     assert_eq!(v["composited"], true);
     assert_eq!(v["width"], 320);
     assert_eq!(v["height"], 180);
+    assert_eq!(v["dropAction"], "libraryOnly");
 
     // During focus:true transition before OS confirms focus, `focused` is omitted instead of `false`
     let transitioning = DesktopPetWindowState {
       focused: None,
+      drop_action: PetDropAction::SendToPetBot,
       ..focused_state
     };
     let v2 = serde_json::to_value(transitioning).unwrap();
     assert!(v2.get("focused").is_none());
     assert_eq!(v2["width"], 320);
     assert_eq!(v2["height"], 180);
+    assert_eq!(v2["dropAction"], "sendToPetBot");
+  }
+
+  #[test]
+  fn pet_drop_hit_testing_rejects_empty_transparent_edges_and_rounded_corners() {
+    assert!(!point_hits_pet_rects(50.0, 50.0, &[]));
+    let rects = vec![LogicalHitRect {
+      x: 20.0,
+      y: 20.0,
+      width: 100.0,
+      height: 100.0,
+      radius: 24,
+    }];
+    // Center hits
+    assert!(point_hits_pet_rects(70.0, 70.0, &rects));
+    // Transparent outer margin misses
+    assert!(!point_hits_pet_rects(5.0, 70.0, &rects));
+    // Outer corner of bounding box outside the 24px corner radius misses
+    assert!(!point_hits_pet_rects(21.0, 21.0, &rects));
+    // Inside the rounded corner arc hits
+    assert!(point_hits_pet_rects(35.0, 35.0, &rects));
+    // Non-finite misses
+    assert!(!point_hits_pet_rects(f64::NAN, 70.0, &rects));
   }
 
   #[test]

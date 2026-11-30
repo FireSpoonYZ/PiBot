@@ -605,6 +605,28 @@ pub fn permits(app: &AppHandle, label: &str, url: &tauri::Url) -> bool {
             .map(|entries| entries.contains_key(label))
             .unwrap_or(false)
 }
+pub(crate) fn point_hits_visible_guest(app: &AppHandle, logical_x: f64, logical_y: f64) -> bool {
+    if !logical_x.is_finite() || !logical_y.is_finite() {
+        return false;
+    }
+    let Some(guests) = app.try_state::<BrowserGuests>() else {
+        return false;
+    };
+    let Ok(entries) = guests.0.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    entries.values().any(|guest| {
+        guest.visible_until.is_some_and(|until| until > now)
+            && guest.bounds.width > 0.0
+            && guest.bounds.height > 0.0
+            && logical_x >= guest.bounds.x
+            && logical_x <= guest.bounds.x + guest.bounds.width
+            && logical_y >= guest.bounds.y
+            && logical_y <= guest.bounds.y + guest.bounds.height
+    })
+}
+
 pub fn hide_all(app: &AppHandle) {
     if let Ok(mut entries) = app.state::<BrowserGuests>().0.lock() {
         for (id, guest) in entries.iter_mut() {

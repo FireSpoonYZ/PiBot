@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod browser_guest;
+pub mod center_files;
 mod desktop_pet;
 #[cfg(target_os = "linux")]
 mod clipboard_linux;
@@ -200,6 +201,7 @@ pub fn run() {
     .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main_window(app)))
     .manage(bridge)
     .manage(browser_guest::BrowserGuests::default())
+    .manage(center_files::CenterFilesState::default())
     .manage(updates::UpdateState::default())
     .manage(clipboard_runtime::ClipboardRuntime::new())
     .manage(host_service::HostStartup::default())
@@ -212,6 +214,10 @@ pub fn run() {
         return;
       }
       if window.label() != "main" {
+        return;
+      }
+      if let WindowEvent::DragDrop(drag_event) = event {
+        center_files::on_main_window_drag_drop(window, drag_event);
         return;
       }
       if let WindowEvent::CloseRequested { api, .. } = event {
@@ -242,6 +248,7 @@ pub fn run() {
     .on_page_load(|webview, payload| {
       if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
         webview.state::<DesktopBridge>().evict_page_observers();
+        webview.state::<center_files::CenterFilesState>().clear_main_drop_zone();
         browser_guest::hide_all(webview.app_handle());
       }
     })
@@ -289,6 +296,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       desktop_request,
       desktop_pet::desktop_pet,
+      desktop_pet::desktop_pet_set_drop_action,
       kde_window_rule::desktop_pet_kde_rule,
       pet_voice::desktop_pet_voice,
       browser_guest::desktop_browser_guest,
@@ -297,6 +305,16 @@ pub fn run() {
       desktop_unobserve,
       desktop_pick_file,
       desktop_pick_images,
+      center_files::desktop_files_list,
+      center_files::desktop_files_resolve,
+      center_files::desktop_files_policy,
+      center_files::desktop_files_preview,
+      center_files::desktop_files_pick_and_upload,
+      center_files::desktop_files_download,
+      center_files::desktop_files_rename,
+      center_files::desktop_files_delete,
+      center_files::desktop_files_cancel,
+      center_files::desktop_files_set_main_drop_zone,
       host_service::desktop_host_status,
       host_service::desktop_browser_local_route,
       host_service::desktop_host_pair,
@@ -318,6 +336,7 @@ pub fn run() {
     if matches!(event, RunEvent::Exit) {
       pet_voice::cancel_window_jobs(app_handle, "pet");
       pet_voice::cancel_window_jobs(app_handle, "main");
+      app_handle.state::<center_files::CenterFilesState>().cancel_all();
       app_handle
         .state::<clipboard_runtime::ClipboardRuntime>()
         .shutdown(app_handle);

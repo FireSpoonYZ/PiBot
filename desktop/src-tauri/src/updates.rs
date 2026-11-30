@@ -808,7 +808,7 @@ fn with_note(message: String, note: Option<String>) -> String {
   }
 }
 
-fn parse_certificates(ca_pem: Option<&str>) -> Result<Vec<reqwest::Certificate>, BridgeError> {
+pub(crate) fn parse_certificates(ca_pem: Option<&str>) -> Result<Vec<reqwest::Certificate>, BridgeError> {
   use rustls::pki_types::{pem::PemObject, CertificateDer};
 
   let Some(pem) = ca_pem.map(str::trim).filter(|pem| !pem.is_empty()) else {
