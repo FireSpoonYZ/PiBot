@@ -1,0 +1,974 @@
+/* Center Files — FilesPanel & FilePreviewModal Styles
+ * Strictly token-only (Warm Mineral Stone / Obsidian Moss + Center Web fallbacks).
+ * Zero hardcoded hex / rgb / rgba color literals.
+ */
+
+.cf-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  width: 100%;
+  min-width: 0;
+  color: var(--ink-primary, var(--color-text));
+  font-family: var(--font-sans);
+  font-size: var(--text-sm, 0.875rem);
+  line-height: 1.5;
+}
+
+.cf-panel *,
+.cf-modal-portal * {
+  box-sizing: border-box;
+}
+
+/* Header + Quota Strip */
+.cf-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+}
+
+.cf-panel.is-compact .cf-panel-header {
+  padding: 12px 14px;
+}
+
+.cf-panel-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cf-panel-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-panel-title {
+  margin: 0;
+  font-size: var(--text-base, 1rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-primary, var(--color-text));
+  letter-spacing: -0.01em;
+}
+
+.cf-panel-count {
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cf-quota-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cf-quota-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-quota-track {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-inset, var(--color-surface-1));
+  overflow: hidden;
+}
+
+.cf-quota-fill {
+  height: 100%;
+  border-radius: var(--radius-full, 999px);
+  background: var(--signal-primary, var(--color-primary));
+  transition: width var(--dur-base, 220ms) var(--ease-out);
+}
+
+.cf-quota-fill.is-warn {
+  background: var(--state-attention, var(--color-warning));
+}
+
+.cf-quota-fill.is-danger {
+  background: var(--state-danger, var(--color-danger));
+}
+
+/* Owner Quota Policy Editor */
+.cf-policy-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-subtle, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+}
+
+.cf-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.cf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cf-field-label {
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  font: inherit;
+  font-size: var(--text-sm, 0.8125rem);
+  transition: border-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-input:focus {
+  outline: none;
+  border-color: var(--signal-primary, var(--color-primary));
+}
+
+.cf-input:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary));
+  outline-offset: 1px;
+}
+
+.cf-policy-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cf-policy-hint {
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+}
+
+/* Buttons */
+.cf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  font: inherit;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    border-color var(--dur-fast, 150ms) var(--ease-out),
+    opacity var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-btn:hover:not(:disabled) {
+    background: var(--surface-1, var(--color-surface-1));
+    border-color: var(--border-strong, var(--color-line-strong));
+  }
+}
+
+.cf-btn:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary));
+  outline-offset: 2px;
+}
+
+.cf-btn:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.cf-btn.is-primary {
+  border-color: transparent;
+  background: var(--signal-primary, var(--color-primary));
+  color: var(--signal-primary-ink, var(--color-on-primary));
+  font-weight: var(--weight-semibold, 600);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-btn.is-primary:hover:not(:disabled) {
+    background: var(--signal-primary-hover, var(--signal-primary, var(--color-primary)));
+    border-color: transparent;
+  }
+}
+
+.cf-btn.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-btn.is-ghost:hover:not(:disabled) {
+    background: var(--surface-1, var(--color-surface-1));
+    border-color: transparent;
+    color: var(--ink-primary, var(--color-text));
+  }
+}
+
+.cf-btn.is-danger {
+  border-color: var(--state-danger-border, color-mix(in srgb, var(--state-danger, var(--color-danger)) 30%, transparent));
+  background: var(--state-danger-soft, color-mix(in srgb, var(--state-danger, var(--color-danger)) 11%, transparent));
+  color: var(--state-danger-ink, var(--state-danger, var(--color-danger)));
+}
+
+.cf-btn.is-danger-solid {
+  border-color: transparent;
+  background: var(--state-danger, var(--color-danger));
+  color: var(--signal-primary-ink, var(--color-on-primary));
+}
+
+.cf-btn.is-icon {
+  width: 32px;
+  padding: 0;
+}
+
+.cf-btn.is-sm {
+  min-height: 28px;
+  padding: 3px 9px;
+}
+
+.cf-btn.is-icon.is-sm {
+  width: 28px;
+  padding: 0;
+}
+
+/* Toolbar: Search + Filter Chips + View Toggle */
+.cf-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cf-toolbar-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cf-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.cf-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  pointer-events: none;
+}
+
+.cf-search-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 32px 6px 32px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  font: inherit;
+  font-size: var(--text-sm, 0.8125rem);
+  transition: border-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-search-input::placeholder {
+  color: var(--ink-tertiary, var(--color-text-subtle));
+}
+
+.cf-search-input:focus {
+  outline: none;
+  border-color: var(--signal-primary, var(--color-primary));
+}
+
+.cf-search-clear {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  cursor: pointer;
+}
+
+.cf-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+  flex: none;
+}
+
+.cf-view-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--ink-secondary, var(--color-text-muted));
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-view-toggle-btn.is-active {
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  box-shadow: var(--shadow-control, none);
+}
+
+.cf-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cf-panel.is-compact .cf-filter-chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.cf-panel.is-compact .cf-filter-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.cf-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font: inherit;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    border-color var(--dur-fast, 150ms) var(--ease-out),
+    color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-filter-chip:hover {
+    border-color: var(--border-strong, var(--color-line-strong));
+    color: var(--ink-primary, var(--color-text));
+  }
+}
+
+.cf-filter-chip.is-active {
+  border-color: var(--signal-primary-border, var(--signal-primary, var(--color-primary)));
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+  color: var(--signal-primary, var(--color-primary));
+  font-weight: var(--weight-semibold, 600);
+}
+
+/* Inline banners */
+.cf-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-primary, var(--color-text));
+}
+
+.cf-banner.is-danger {
+  border-color: var(--state-danger-border, color-mix(in srgb, var(--state-danger, var(--color-danger)) 28%, transparent));
+  background: var(--state-danger-soft, color-mix(in srgb, var(--state-danger, var(--color-danger)) 11%, transparent));
+  color: var(--state-danger-ink, var(--state-danger, var(--color-danger)));
+}
+
+.cf-banner.is-success {
+  border-color: var(--state-live-border, color-mix(in srgb, var(--state-live, var(--color-success)) 28%, transparent));
+  background: var(--state-live-soft, color-mix(in srgb, var(--state-live, var(--color-success)) 11%, transparent));
+  color: var(--state-live-ink, var(--state-live, var(--color-success)));
+}
+
+/* Split body: list/grid + optional desktop right preview drawer */
+.cf-workspace {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.cf-workspace-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* File List View */
+.cf-file-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  overflow: hidden;
+}
+
+.cf-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle, var(--color-line));
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-file-row:last-child {
+  border-bottom: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-file-row:hover {
+    background: var(--surface-1, var(--color-surface-1));
+  }
+}
+
+.cf-file-row.is-selected {
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+}
+
+.cf-file-icon-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-file-row.is-selected .cf-file-icon-box,
+.cf-file-card.is-selected .cf-file-icon-box {
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--signal-primary, var(--color-primary));
+}
+
+.cf-file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cf-file-name {
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink-primary, var(--color-text));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-file-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-file-badge {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-inset, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.6;
+}
+
+.cf-file-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* File Grid View */
+.cf-file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.cf-file-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  cursor: pointer;
+  touch-action: manipulation;
+  min-width: 0;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    border-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-file-card:hover {
+    border-color: var(--border-strong, var(--color-line-strong));
+    background: var(--surface-1, var(--color-surface-1));
+  }
+}
+
+.cf-file-card.is-selected {
+  border-color: var(--signal-primary-border, var(--signal-primary, var(--color-primary)));
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+}
+
+.cf-file-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cf-file-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle, var(--color-line));
+}
+
+/* Empty / Loading / Pagination */
+.cf-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 40px 20px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px dashed var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-tertiary, var(--color-text-subtle));
+}
+
+.cf-empty-title {
+  margin: 0;
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-primary, var(--color-text));
+}
+
+.cf-empty-desc {
+  margin: 0;
+  max-width: 380px;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-pagination {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+/* Drag-and-drop Upload Overlay */
+.cf-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-sticky, 10);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--radius-md, 12px);
+  border: 2px dashed var(--signal-primary, var(--color-primary));
+  background: color-mix(in srgb, var(--surface-raised, var(--color-surface-2)) 90%, var(--signal-primary, var(--color-primary)) 10%);
+  color: var(--signal-primary, var(--color-primary));
+  font-weight: var(--weight-semibold, 600);
+  pointer-events: none;
+}
+
+/* Right Preview / Details Drawer (wide desktop layout) */
+.cf-drawer {
+  width: 360px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  overflow: hidden;
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 120px);
+}
+
+.cf-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle, var(--color-line));
+}
+
+.cf-drawer-title {
+  margin: 0;
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--weight-semibold, 600);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.cf-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Preview Canvas (shared by Right Drawer & FilePreviewModal) */
+.cf-preview-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-preview-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 140px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-size: var(--text-xs, 0.75rem);
+}
+
+.cf-preview-image-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-subtle, var(--color-line));
+  background: var(--surface-inset, var(--color-surface-1));
+  overflow: hidden;
+}
+
+.cf-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: var(--radius-xs, 6px);
+}
+
+.cf-preview-text-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+}
+
+.cf-preview-text {
+  margin: 0;
+  padding: 12px;
+  max-height: 340px;
+  overflow: auto;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-subtle, var(--color-line));
+  background: var(--surface-inset, var(--color-surface-1));
+  color: var(--ink-primary, var(--color-text));
+  font-family: var(--font-mono);
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.cf-preview-text.is-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cf-preview-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px 16px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px dashed var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-size: var(--text-xs, 0.75rem);
+}
+
+/* Metadata key/value list */
+.cf-meta-list {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-1, var(--color-surface-1));
+  font-size: var(--text-xs, 0.75rem);
+}
+
+.cf-meta-list dt {
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  white-space: nowrap;
+}
+
+.cf-meta-list dd {
+  margin: 0;
+  color: var(--ink-primary, var(--color-text));
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.cf-meta-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 0.6875rem);
+}
+
+/* Detail action bar + inline rename/delete boxes */
+.cf-detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cf-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+}
+
+.cf-inline-form.is-danger {
+  border-color: var(--state-danger-border, color-mix(in srgb, var(--state-danger, var(--color-danger)) 28%, transparent));
+  background: var(--state-danger-soft, color-mix(in srgb, var(--state-danger, var(--color-danger)) 10%, transparent));
+}
+
+.cf-inline-form-title {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.cf-inline-form-desc {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-inline-form-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* FilePreviewModal (Radix Dialog portal, self-contained across Web/Desktop/Mobile) */
+.cf-modal-portal {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog, 300);
+  font-family: var(--font-sans);
+  color: var(--ink-primary, var(--color-text));
+}
+
+.cf-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim, var(--color-scrim));
+}
+
+.cf-modal-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(620px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px - var(--top, 0px) - var(--bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg, 16px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-overlay, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  box-shadow: var(--shadow-float, 0 12px 32px var(--color-scrim));
+  overflow: hidden;
+  outline: none;
+}
+
+.cf-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-subtle, var(--color-line));
+}
+
+.cf-modal-title-group {
+  min-width: 0;
+  flex: 1;
+}
+
+.cf-modal-title {
+  margin: 0;
+  font-size: var(--text-md, 0.9375rem);
+  font-weight: var(--weight-semibold, 600);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-modal-sub {
+  margin: 2px 0 0;
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cf-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+}
+
+@media (max-width: 820px) {
+  .cf-drawer {
+    display: none;
+  }
+}

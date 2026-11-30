@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2, LogOut, Monitor, Moon, RefreshCw, Sun, WifiOff } from 'lucide-react';
 import { CenterAdminPanel } from '../web/src/center-admin';
 import type { CenterAdminTab } from '../web/src/center-admin';
+import { createWebFilesTransport } from '../web/src/center-files/webTransport';
 import { useText } from '../web/src/ui';
 import { api, webTransport } from './api';
 import type { SetupStatus } from './api';
@@ -28,6 +29,7 @@ function pathToTab(pathname: string): CenterAdminTab {
   if (pathname.startsWith('/google')) return 'google';
   if (pathname.startsWith('/vault')) return 'vault';
   if (pathname.startsWith('/webhooks') || pathname.startsWith('/ops')) return 'webhooks';
+  if (pathname.startsWith('/files')) return 'files';
   if (pathname.startsWith('/releases')) return 'releases';
   return 'providers';
 }
@@ -49,6 +51,13 @@ function ReadyShell({
   const location = useLocation();
   const navigate = useNavigate();
   const currentTab = pathToTab(location.pathname);
+  const filesTransport = useMemo(
+    () =>
+      createWebFilesTransport({
+        getCsrfToken: () => webTransport.getCsrfToken(),
+      }),
+    [],
+  );
 
   const handleTabChange = useCallback(
     (tab: CenterAdminTab) => {
@@ -104,6 +113,8 @@ function ReadyShell({
       <div className="cw-shell-main">
         <CenterAdminPanel
           transport={webTransport}
+          filesTransport={filesTransport}
+          canEditFilePolicy
           activeTab={currentTab}
           onTabChange={handleTabChange}
           onOpenExternalUrl={url => {
@@ -310,6 +321,7 @@ export default function App() {
           <Route path="/google/*" element={<Navigate to="/google" replace />} />
           <Route path="/vault" element={readyElement} />
           <Route path="/webhooks" element={readyElement} />
+          <Route path="/files" element={readyElement} />
           <Route path="/releases" element={readyElement} />
           <Route path="*" element={<Navigate to="/providers" replace />} />
         </Routes>

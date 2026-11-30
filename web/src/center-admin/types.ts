@@ -82,6 +82,7 @@ import type {
   UpdateRequest,
 } from '../../../center-contract/index.js';
 import type * as React from 'react';
+import type { CenterFileRecord, CenterFilesTransport } from '../center-files/types';
 
 export type {
   Accepted,
@@ -174,10 +175,13 @@ export interface CenterTransport {
   ): Promise<T>;
 }
 
-export type CenterAdminTab = 'providers' | 'devices' | 'capabilities' | 'google' | 'vault' | 'webhooks' | 'releases';
+export type CenterAdminTab = 'providers' | 'devices' | 'capabilities' | 'google' | 'vault' | 'webhooks' | 'files' | 'releases';
 
 export interface CenterAdminPanelProps {
   transport: CenterTransport;
+  filesTransport?: CenterFilesTransport | null;
+  canEditFilePolicy?: boolean;
+  onQuoteFileInChat?: (file: CenterFileRecord) => void;
   embedded?: boolean;
   initialTab?: CenterAdminTab;
   activeTab?: CenterAdminTab;

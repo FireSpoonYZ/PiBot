@@ -38,6 +38,12 @@ import type {
 } from './google/types';
 import { useText } from './ui';
 import { VaultUnlockCard } from './vault/VaultUnlockCard';
+import { PublishedFileCard } from './center-files/PublishedFileCard';
+import { readCenterFilePublishedPresentation } from './center-files/bodyParts';
+import type {
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+} from './center-files/types';
 import './tool-presentation.css';
 
 /**
@@ -77,12 +83,22 @@ export interface TaskPresentation {
   stepsPreview?: TaskStepPreviewPresentation[];
 }
 
-export type ToolPresentation = HostToolPresentation | TaskPresentation | GoogleToolPresentation;
+// Keep `center-file-published` outside inline tool-call cards so ToolCallCard never
+// renders duplicate upload cards inside the process trace; Bot deliverables are collected
+// and deduplicated per turn in chatTurnModel (`turn.publishedFiles`) via
+// `readCenterFilePublishedPresentation` and rendered at the end of assistant turns.
+export type ToolPresentation =
+  | Exclude<HostToolPresentation, { kind: 'center-file-published' }>
+  | TaskPresentation
+  | GoogleToolPresentation;
+
+export { readCenterFilePublishedPresentation };
 
 export type {
   TodoPresentation,
   QuestionnairePresentation,
   VaultUnlockPresentation,
+  CenterFilePublishedPresentation,
   GoogleChatCardContext,
   GoogleToolPresentation,
   GoogleSetupPresentation,
@@ -267,7 +283,7 @@ export function readToolPresentation(value: unknown): ToolPresentation | null {
 }
 
 export interface ToolPresentationCardProps {
-  presentation: ToolPresentation;
+  presentation: ToolPresentation | CenterFilePublishedPresentation;
   /** 仅当前活跃工具的 pending 交互可提交；历史卡片一律只读。 */
   active: boolean;
   disabled?: boolean;
@@ -280,6 +296,8 @@ export interface ToolPresentationCardProps {
   onOpenTask?: (taskId: string, openEdit?: boolean) => void;
   onConfirmTaskPlan?: (taskId: string) => Promise<void> | void;
   onAnswerTaskPrompt?: (taskId: string, answer: string) => Promise<void> | void;
+  onPreviewFile?: (file: CenterFileRecord, presentation: CenterFilePublishedPresentation) => void;
+  onDownloadFile?: (file: CenterFileRecord, presentation: CenterFilePublishedPresentation) => void;
   onDismissBubble?: () => void;
 }
 
@@ -296,9 +314,20 @@ export function ToolPresentationCard({
   onOpenTask,
   onConfirmTaskPlan: _onConfirmTaskPlan,
   onAnswerTaskPrompt: _onAnswerTaskPrompt,
+  onPreviewFile,
+  onDownloadFile,
   onDismissBubble,
 }: ToolPresentationCardProps) {
   const t = useText();
+  if (presentation.kind === 'center-file-published') {
+    return (
+      <PublishedFileCard
+        presentation={presentation}
+        onPreview={(file, pres) => onPreviewFile?.(file, pres)}
+        onDownload={(file, pres) => onDownloadFile?.(file, pres)}
+      />
+    );
+  }
   if (presentation.kind === 'todo') {
     return <TodoCard presentation={presentation} t={t} />;
   }
