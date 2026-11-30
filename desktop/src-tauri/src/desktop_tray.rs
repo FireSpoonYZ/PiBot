@@ -118,7 +118,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         }
         QUIT_ID => {
           if !tray.quitting.swap(true, Ordering::AcqRel) {
-            crate::quit_from_tray(app);
+            crate::close_client(app, false);
           }
         }
         id @ (PAUSE_ID | RESUME_ID) => {

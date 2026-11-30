@@ -175,7 +175,7 @@ fn show_main_window(app: &AppHandle) {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn quit_from_tray(app: &AppHandle) {
+fn close_client(app: &AppHandle, restart: bool) {
   let Some(guest_ids) = browser_guest::begin_window_close(app) else {
     return;
   };
@@ -184,7 +184,12 @@ fn quit_from_tray(app: &AppHandle) {
   let app = app.clone();
   tauri::async_runtime::spawn(async move {
     close_browser_window(&app, guest_ids).await;
-    app.exit(0);
+    if restart {
+      desktop_pet::shutdown(&app).await;
+      app.request_restart();
+    } else {
+      app.exit(0);
+    }
   });
 }
 

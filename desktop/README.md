@@ -104,6 +104,8 @@ Tauri 窗口只运行界面。独立 Node broker 处理客户端连接与观察�
 
 下载和验签不停止 Host。安装准备经本机认证控制端点暂停新任务准入，并检查真实活动；可等待，也可显式停止后继续。取消准备恢复准入。安装后的服务恢复由 DEB/NSIS 生命周期负责；Windows 完整安装恢复仍未完成验收。
 
+**Linux**：DEB 安装成功后会通知已运行的 KDE Plasma 会话清除图标缓存，并在该用户的桌面环境下重建应用索引，让任务栏和 `Alt+Space` 搜索使用新图标，不需要注销或重启桌面。从 PiBot 内发起的更新，在安装成功并解除 Host 更新准备后会自动退出旧客户端并打开新版；用 `apt` / `dpkg` 安装不会替用户启动或重启图形客户端。从尚未支持自动重启的旧版升级，仍需手动重开一次。
+
 macOS 没有安装器生命周期：安装准备通过后，客户端先用当前启动器停止 Host，再原位替换 `PiBot.app`；随后在自启动开启时刷新登录项，并用新启动器重新启动原本运行的 Host，最后提示重启客户端。只有启动器确认 Host 已停止且登录项任务已卸载（`status: stopped`、`launchdLoaded: false`）才替换 App；停止失败或缺少确认时不替换，报告“update not installed”，并尝试恢复原本运行的 Host。替换后的恢复失败作为提示附在更新结果中，可在设置页重试。DMG 只用于首次安装，中心分发的是 `PiBot.app.tar.gz`（格式 `app`）。
 
 原生命令为 `desktop_update_status/check/download/install/cancel`；界面不提供任意下载 URL 或发布公钥替换入口。桌面端只由 Tauri updater 插件消费最终合并配置 `plugins.updater.pubkey`（CI 通过构建输入 `E_LAUNCHER_UPDATER_PUBLIC_KEY` 生成 `--config` 覆盖注入），私钥不进入安装包或中心；未配置正确公钥的构建无法通过插件验签。发布步骤见[发布说明](../docs/releasing.md)。

@@ -1536,9 +1536,17 @@ pub async fn desktop_update_install(
           inner.fence = Some(fence.clone());
         }
       }
-      Ok(finish(&app, &state, &current, operation, Phase::Complete, Some(with_note(
-        "update installed; restart the app to run the new version".to_string(), note,
-      ))))
+      let message = if cfg!(target_os = "linux") {
+        "update installed; restarting the app"
+      } else {
+        "update installed; restart the app to run the new version"
+      };
+      let status = finish(&app, &state, &current, operation, Phase::Complete, Some(with_note(message.to_string(), note)));
+      #[cfg(target_os = "linux")]
+      if status["phase"] == "complete" {
+        crate::close_client(&app, true);
+      }
+      Ok(status)
     }
     (Err(message), Ok(_)) => Ok(finish(&app, &state, &current, operation, Phase::Error, Some(with_note(message, note)))),
   }
