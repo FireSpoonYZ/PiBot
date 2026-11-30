@@ -987,16 +987,32 @@ final class CenterFileClient {
         if (DocumentsContract.isTreeUri(uri)) {
             return false;
         }
-        try {
-            ProviderInfo info = context.getPackageManager().resolveContentProvider(
-                    authority, PackageManager.ComponentInfoFlags.of(0));
-            if (info != null && pkg.equalsIgnoreCase(info.packageName)) {
-                return false;
-            }
-        } catch (RuntimeException ignored) {
-            // 部分测试环境或受限 provider 解析不可用时继续保留上面的显式包名/敏感前缀拦截。
+        PackageManager pm = context.getPackageManager();
+        String rawAuthority = rawAuthorityWithoutUserInfo(uri);
+        ProviderInfo info = resolveProviderInfo(pm, rawAuthority);
+        if (info == null && !authority.equals(rawAuthority)) {
+            info = resolveProviderInfo(pm, authority);
+        }
+        if (info != null && pkg.equalsIgnoreCase(info.packageName)) {
+            return false;
         }
         return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ProviderInfo resolveProviderInfo(PackageManager pm, String authority) {
+        if (pm == null || authority == null || authority.isEmpty()) return null;
+        try {
+            ProviderInfo info = pm.resolveContentProvider(authority, PackageManager.ComponentInfoFlags.of(0));
+            if (info != null) return info;
+        } catch (RuntimeException ignored) {
+            // 部分测试环境（如 Robolectric）仅 shadow 旧的 int flags 重载，回退查询以保持一致。
+        }
+        try {
+            return pm.resolveContentProvider(authority, 0);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     /** 仅查询 OpenableColumns.DISPLAY_NAME / SIZE 与 ContentResolver.getType；绝不查询 _data。 */
@@ -1529,12 +1545,18 @@ final class CenterFileClient {
         return MEDIA_TYPE_OCTET_STREAM;
     }
 
-    private static String normalizedAuthority(Uri uri) {
+    private static String rawAuthorityWithoutUserInfo(Uri uri) {
         String raw = uri == null ? null : uri.getAuthority();
         if (raw == null || raw.isEmpty()) return null;
         int at = raw.lastIndexOf('@');
         if (at >= 0) raw = raw.substring(at + 1);
-        return raw.trim().toLowerCase(Locale.ROOT);
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String normalizedAuthority(Uri uri) {
+        String raw = rawAuthorityWithoutUserInfo(uri);
+        return raw == null ? null : raw.toLowerCase(Locale.ROOT);
     }
 
     private static String fallbackSegment(Uri uri) {
