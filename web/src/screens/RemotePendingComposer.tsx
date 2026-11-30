@@ -1048,7 +1048,7 @@ export function RemotePendingComposer({
     let finalBodyParts: BodyPart[] | undefined;
     let text: string;
     if (hasChips) {
-      let parts = prefix ? transformBodyPartsWithPrefix(trimmedParts, prefix) : trimmedParts;
+      let parts = prefix ? transformBodyPartsWithPrefix(prefix, trimmedParts) : trimmedParts;
       if (filesSuffix) {
         parts = normalizeBodyParts([
           ...parts,
@@ -1263,10 +1263,10 @@ export function RemotePendingComposer({
                       ? fallbackBodyParts!
                       : plainTextToBodyParts(fallbackDraft);
                     const mergedParts =
-                      currentDrafts.text === fallbackDraft && !fallbackHasRefs
+                      bodyPartsEqual(currentDrafts.bodyParts, fallbackParts)
                         ? currentDrafts.bodyParts
                         : currentDrafts.bodyParts.length > 0
-                          ? mergeBodyPartsList([currentDrafts.bodyParts, fallbackParts])
+                          ? mergeBodyPartsList([currentDrafts.bodyParts, fallbackParts], '\n')
                           : normalizeBodyParts(fallbackParts);
                     const text = flattenBodyParts(mergedParts);
                     setTransfer({ source: fallbackDraft, text });

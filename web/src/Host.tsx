@@ -3751,7 +3751,7 @@ export function HostPage({
       const linkedTaskSnapshot = activeBotLinkedTask;
       const taskPrefix = activeBotTaskPrefix;
       const composedBodyParts = hasFileRefs
-        ? (taskPrefix ? transformBodyPartsWithPrefix(trimmedParts, taskPrefix) : trimmedParts)
+        ? (taskPrefix ? transformBodyPartsWithPrefix(taskPrefix, trimmedParts) : trimmedParts)
         : undefined;
       const composedText = composedBodyParts
         ? flattenBodyParts(composedBodyParts)
@@ -3790,7 +3790,7 @@ export function HostPage({
               ? draftBodyPartsSnapshot
               : plainTextToBodyParts(draftSnapshot);
             const nextParts = newerParts.length > 0 ? newerParts : plainTextToBodyParts(newer);
-            restoredParts = mergeBodyPartsList([origParts, nextParts]);
+            restoredParts = mergeBodyPartsList([origParts, nextParts], '\n');
             restored = flattenBodyParts(restoredParts);
           } else {
             restored = `${draftSnapshot}\n${newer}`;
@@ -5348,12 +5348,15 @@ export function HostPage({
     let nextParts: BodyPart[];
     if (anyChips) {
       const groups: BodyPart[][] = [];
-      if (baseParts.length > 0) groups.push(baseParts);
-      else if (baseDraft) groups.push(plainTextToBodyParts(baseDraft));
       for (const parts of recalledPartsList) {
-        if (parts.length > 0) groups.push(parts);
+        const trimmedParts = trimBodyParts(parts);
+        if (trimmedParts.length > 0) groups.push(trimmedParts);
       }
-      nextParts = groups.length > 0 ? mergeBodyPartsList(groups) : [];
+      const trimmedBase = trimBodyParts(
+        baseParts.length > 0 ? baseParts : plainTextToBodyParts(baseDraft),
+      );
+      if (trimmedBase.length > 0) groups.push(trimmedBase);
+      nextParts = groups.length > 0 ? mergeBodyPartsList(groups, '\n\n') : [];
       nextDraft = flattenBodyParts(nextParts);
     } else {
       nextDraft = mergeWithdrawnIntoDraft(baseDraft, texts);
