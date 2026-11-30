@@ -384,12 +384,7 @@ export function FilesPanel({
           upsertProgress(progress);
         });
         if (uploaded.length > 0) {
-          setPanelNotice(
-            t(
-              `已上传 ${uploaded.length} 个文件到中心文件库`,
-              `Uploaded ${uploaded.length} file(s) to Center`,
-            ),
-          );
+          setPanelNotice(t(`已上传 ${uploaded.length} 个文件到中心文件库`, `Uploaded ${uploaded.length} file(s) to Center`));
           refreshAll();
         }
       } catch (err) {
@@ -409,12 +404,7 @@ export function FilesPanel({
           upsertProgress(progress);
         });
         if (uploaded.length > 0) {
-          setPanelNotice(
-            t(
-              `已上传 ${uploaded.length} 个文件到中心文件库`,
-              `Uploaded ${uploaded.length} file(s) to Center`,
-            ),
-          );
+          setPanelNotice(t(`已上传 ${uploaded.length} 个文件到中心文件库`, `Uploaded ${uploaded.length} file(s) to Center`));
           refreshAll();
         }
       } catch (err) {
@@ -608,11 +598,7 @@ export function FilesPanel({
           </div>
           <p className="cf-empty-title">{t('中心文件库暂不可用', 'Center Files unavailable')}</p>
           <p className="cf-empty-desc">
-            {unavailableMessage ||
-              t(
-                '当前未连接到中心服务，连接中心后即可在所有设备间共享、预览与引用文件。',
-                'Connect to a PiBot Center to store, preview, download, and reference files across devices.',
-              )}
+            {unavailableMessage || t('当前未连接到中心服务，连接中心后即可在所有设备间共享、预览与引用文件。', 'Connect to a PiBot Center to store, preview, download, and reference files across devices.')}
           </p>
         </div>
       </div>
@@ -764,10 +750,7 @@ export function FilesPanel({
             ) : null}
             <div className="cf-policy-footer">
               <span className="cf-policy-hint">
-                {t(
-                  '调低单文件上限不影响已有文件；总配额不能低于当前已用空间。',
-                  'Lowering max file size keeps existing files; quota cannot be below current usage.',
-                )}
+                {t('调低单文件上限不影响已有文件；总配额不能低于当前已用空间。', 'Lowering max file size keeps existing files; quota cannot be below current usage.')}
               </span>
               <button type="submit" className="cf-btn is-primary is-sm" disabled={policySaving}>
                 {policySaving ? t('保存中…', 'Saving…') : t('保存策略', 'Save policy')}

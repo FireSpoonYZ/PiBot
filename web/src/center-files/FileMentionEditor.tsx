@@ -89,7 +89,7 @@ const BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'H1', 'H2', '
 const POPOVER_MARGIN = 8;
 const POPOVER_GAP = 6;
 
-function isChipElement(node: Node | null | undefined): node is HTMLSpanElement {
+function isChipElement(node: Node | null | undefined): boolean {
   return Boolean(
     node &&
       node.nodeType === Node.ELEMENT_NODE &&
@@ -319,7 +319,7 @@ function setCollapsedCaretAfterNode(node: Node): void {
 function findEnclosingChip(root: HTMLElement, node: Node | null): HTMLSpanElement | null {
   let curr: Node | null = node;
   while (curr && curr !== root) {
-    if (isChipElement(curr)) return curr;
+    if (isChipElement(curr)) return curr as HTMLSpanElement;
     curr = curr.parentNode;
   }
   return null;
@@ -339,7 +339,7 @@ function findAdjacentChip(
   const scanSiblings = (start: Node | null, dir: 'backward' | 'forward'): HTMLSpanElement | null => {
     let cursor = start;
     while (cursor) {
-      if (isChipElement(cursor)) return cursor;
+      if (isChipElement(cursor)) return cursor as HTMLSpanElement;
       if (isSentinelBr(cursor)) {
         cursor = dir === 'backward' ? cursor.previousSibling : cursor.nextSibling;
         continue;
@@ -1468,10 +1468,7 @@ export function FileMentionEditor({
 
               {atRefLimit ? (
                 <div className="cf-mention-limit-note">
-                  {t(
-                    `每条消息最多引用 ${CENTER_FILE_MAX_BODY_PARTS_REFS} 个中心文件`,
-                    `Up to ${CENTER_FILE_MAX_BODY_PARTS_REFS} file references per message`,
-                  )}
+                  {t(`每条消息最多引用 ${CENTER_FILE_MAX_BODY_PARTS_REFS} 个中心文件`, `Up to ${CENTER_FILE_MAX_BODY_PARTS_REFS} file references per message`)}
                 </div>
               ) : null}
 

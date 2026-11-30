@@ -62,10 +62,7 @@ export function FilesTab({
               ) : undefined
             }
           >
-            {t(
-              '当前嵌入式通道不支持直接读写中心文件库，请使用应用主导航的「文件」页面或在浏览器中打开中心管理。',
-              'Direct file transfers are not available over this embedded admin channel. Use the app Files view or open Center Admin in your browser.',
-            )}
+            {t('当前嵌入式通道不支持直接读写中心文件库，请使用应用主导航的「文件」页面或在浏览器中打开中心管理。', 'Direct file transfers are not available over this embedded admin channel. Use the app Files view or open Center Admin in your browser.')}
           </CaNotice>
         </div>
       </section>

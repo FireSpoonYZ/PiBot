@@ -302,10 +302,7 @@ export function FileDetailContent({
           <div className="cf-preview-none">
             <FileKindIcon kind={file.kind} size={28} />
             <span>
-              {t(
-                '此文件格式不支持在线预览，请下载到本地查看。',
-                'Inline preview is not available for this format. Download to inspect locally.',
-              )}
+              {t('此文件格式不支持在线预览，请下载到本地查看。', 'Inline preview is not available for this format. Download to inspect locally.')}
             </span>
           </div>
         )}
@@ -429,10 +426,7 @@ export function FileDetailContent({
         <div className="cf-inline-form is-danger" role="alertdialog" aria-label={t('确认删除文件', 'Confirm delete file')}>
           <p className="cf-inline-form-title">{t(`确认删除「${file.name}」？`, `Delete "${file.name}"?`)}</p>
           <p className="cf-inline-form-desc">
-            {t(
-              '删除后将立即释放中心存储额度且无法恢复。历史对话中的文字仍会保留，但该文件引用将变为不可下载。',
-              'This frees Center storage immediately and cannot be undone. Chat text remains, but references to this file will become unavailable.',
-            )}
+            {t('删除后将立即释放中心存储额度且无法恢复。历史对话中的文字仍会保留，但该文件引用将变为不可下载。', 'This frees Center storage immediately and cannot be undone. Chat text remains, but references to this file will become unavailable.')}
           </p>
           <div className="cf-inline-form-row">
             <button

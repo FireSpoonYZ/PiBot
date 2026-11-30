@@ -120,10 +120,7 @@ export function UploadProgressStrip({
       {hasIncomplete ? (
         <div className="cf-upload-strip-note">
           <span>
-            {t(
-              '未完成文件不会随本条发送',
-              'Incomplete files will not be sent with this message',
-            )}
+            {t('未完成文件不会随本条发送', 'Incomplete files will not be sent with this message')}
           </span>
         </div>
       ) : null}
