@@ -267,7 +267,7 @@ public class CenterFileImportActivityTest {
 
         Intent corruptMulti = new Intent(Intent.ACTION_SEND_MULTIPLE) {
             @Override
-            public <T> ArrayList<T> getParcelableArrayListExtra(String name, Class<T> clazz) {
+            public <T> ArrayList<T> getParcelableArrayListExtra(String name, Class<? extends T> clazz) {
                 throw new BadParcelableException("corrupt EXTRA_STREAM list");
             }
         };
@@ -713,8 +713,9 @@ public class CenterFileImportActivityTest {
     private static final class FakeAndroidKeyStoreProvider extends Provider {
         private static final long serialVersionUID = 1L;
 
+        @SuppressWarnings("deprecation")
         FakeAndroidKeyStoreProvider(SecretKey secretKey) {
-            super("AndroidKeyStore", "1.0", "Robolectric test AndroidKeyStore");
+            super("AndroidKeyStore", 1.0, "Robolectric test AndroidKeyStore");
             putService(new Service(
                     this,
                     "KeyStore",
