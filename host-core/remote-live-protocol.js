@@ -975,25 +975,29 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   if (ext.durableWaits && ext.hostSources && ext.googleSetupRevision && ext.centerFiles) return snapshot;
   if (!isPlainObject(snapshot) || !isPlainObject(snapshot.state)) return snapshot;
   const state = snapshot.state;
-  if (ext.durableWaits && ext.hostSources && ext.centerFiles) {
-    if (!Object.prototype.hasOwnProperty.call(state, 'googleSetupRevision')) return snapshot;
-    const { googleSetupRevision: _dropped, ...nextState } = state;
-    return { ...snapshot, state: nextState };
+  let stateChanged = false;
+  let nextState = state;
+  const cloneState = () => {
+    if (!stateChanged) {
+      nextState = { ...state };
+      stateChanged = true;
+    }
+    return nextState;
+  };
+  if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(state, 'durableWaits')) {
+    delete cloneState().durableWaits;
   }
-  const nextState = { ...state };
-  if (!ext.durableWaits) {
-    delete nextState.durableWaits;
+  if (!ext.googleSetupRevision && Object.prototype.hasOwnProperty.call(state, 'googleSetupRevision')) {
+    delete cloneState().googleSetupRevision;
   }
-  if (!ext.googleSetupRevision) {
-    delete nextState.googleSetupRevision;
-  }
-  if (Array.isArray(state.history)) {
-    nextState.history = state.history.map((item) => {
+  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles) && Array.isArray(state.history) && state.history.length > 0) {
+    let historyChanged = false;
+    const nextHistory = state.history.map((item) => {
       if (!isPlainObject(item)) return item;
       let changed = false;
       const nextItem = { ...item };
-      if (item.attribution !== undefined && item.attribution !== null) {
-        const nextAttr = downgradeAttributionForPeer(item.attribution, ext.hostSources);
+      if (!ext.hostSources && item.attribution !== undefined && item.attribution !== null) {
+        const nextAttr = downgradeAttributionForPeer(item.attribution, false);
         if (nextAttr !== item.attribution) {
           nextItem.attribution = nextAttr;
           changed = true;
@@ -1045,16 +1049,18 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
           changed = true;
         }
       }
+      if (changed) historyChanged = true;
       return changed ? nextItem : item;
     });
+    if (historyChanged) cloneState().history = nextHistory;
   }
   if (!ext.hostSources && isPlainObject(state.generation) && state.generation.attribution !== undefined && state.generation.attribution !== null) {
     const nextAttr = downgradeAttributionForPeer(state.generation.attribution, false);
     if (nextAttr !== state.generation.attribution) {
-      nextState.generation = { ...state.generation, attribution: nextAttr };
+      cloneState().generation = { ...state.generation, attribution: nextAttr };
     }
   }
-  if ((!ext.durableWaits || !ext.centerFiles) && Array.isArray(state.tools)) {
+  if ((!ext.durableWaits || !ext.centerFiles) && Array.isArray(state.tools) && state.tools.length > 0) {
     let toolsChanged = false;
     const nextTools = state.tools.map((tool) => {
       if (!isPlainObject(tool)) return tool;
@@ -1073,9 +1079,9 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
       if (toolChanged) toolsChanged = true;
       return nextTool;
     });
-    if (toolsChanged) nextState.tools = nextTools;
+    if (toolsChanged) cloneState().tools = nextTools;
   }
-  return { ...snapshot, state: nextState };
+  return stateChanged ? { ...snapshot, state: nextState } : snapshot;
 }
 
 /**
