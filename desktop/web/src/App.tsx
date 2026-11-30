@@ -500,13 +500,13 @@ class App extends Component<AppProps, AppState> {
       typeof fileId === 'string' && fileId.trim()
         ? { seq: ++this.filesPreviewSeq, fileId: fileId.trim() }
         : null;
-    this.setState({
+    this.setState((s) => ({
       view: 'files',
       returnView: 'files',
       pendingTarget: undefined,
       globalError: null,
-      ...(nextPreview ? { pendingFilesPreview: nextPreview } : {}),
-    });
+      pendingFilesPreview: nextPreview ?? s.pendingFilesPreview,
+    }));
   };
 
   private handleFilesPreviewConsumed = (seq: number): void => {

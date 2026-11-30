@@ -7050,6 +7050,23 @@ export function BotChats({
   const viewingBotKey = chatWorkspaceActive && !stage && scopedApi && selectedBot && !selectedBot.archivedAt
     ? botPinKey(selectedBot.deviceId, selectedBot.botId)
     : null;
+  const { unread, markViewed } = useConversationUnread(
+    profileReady && profileKey ? profileKey : null,
+    unreadRows,
+    viewingBotKey,
+  );
+  const onRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string) => {
+    markViewed(roomPinKey(scopeId), lastMessageAt);
+  }, [markViewed]);
+  /** 子视图 api 按当前 api + sess（含 generation）+ 在线布尔重建：同 profile 重连后
+   *  identity 代际更新、设备上下线同步反映；不依赖 devices 数组引用（每轮目录刷新
+   *  都换引用，依赖它会反复给 Scopes 传新 api 对象导致历史清空/重置）。 */
+  const stageOnline = stage ? deviceOnlineOf(stage.deviceId) : false;
+  const stageApi = useMemo(
+    () => (identity && profileReady && stage && (identity.kind !== 'local' || identity.targetDeviceId === stage.deviceId)
+      ? targetApi(api, stage.deviceId, stageOnline) : null),
+    [api, identity, profileReady, sess, stage?.deviceId, stageOnline],
+  );
 
   useEffect(() => {
     if (!quoteFileRequest || !chatWorkspaceActive || !profileReady) return;
@@ -7095,23 +7112,6 @@ export function BotChats({
     t,
     onQuoteFileConsumed,
   ]);
-  const { unread, markViewed } = useConversationUnread(
-    profileReady && profileKey ? profileKey : null,
-    unreadRows,
-    viewingBotKey,
-  );
-  const onRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string) => {
-    markViewed(roomPinKey(scopeId), lastMessageAt);
-  }, [markViewed]);
-  /** 子视图 api 按当前 api + sess（含 generation）+ 在线布尔重建：同 profile 重连后
-   *  identity 代际更新、设备上下线同步反映；不依赖 devices 数组引用（每轮目录刷新
-   *  都换引用，依赖它会反复给 Scopes 传新 api 对象导致历史清空/重置）。 */
-  const stageOnline = stage ? deviceOnlineOf(stage.deviceId) : false;
-  const stageApi = useMemo(
-    () => (identity && profileReady && stage && (identity.kind !== 'local' || identity.targetDeviceId === stage.deviceId)
-      ? targetApi(api, stage.deviceId, stageOnline) : null),
-    [api, identity, profileReady, sess, stage?.deviceId, stageOnline],
-  );
   // Scopes 目录：bots 已含远端与归档记录，透传 deviceName/hostLabel/platform/description，
   // 跨设备群成员与 DM 成员/作者名均显示自然设备名，不回退 UUID。
   const scopeDeviceMetaSig = devices
