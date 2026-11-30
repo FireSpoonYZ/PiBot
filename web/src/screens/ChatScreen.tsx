@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Mic,
   MoreHorizontal,
+  Paperclip,
   RefreshCw,
   RotateCcw,
   Search,
@@ -17,6 +18,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import type {
+  BodyPart,
+  CenterFileRecord,
+  CenterFileRefPart,
+  CenterFileResolveItem,
+} from '../../../center-contract/index.js';
 import type { HostSubmission, TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useCenterConnection } from '../native/CenterGate';
@@ -30,6 +37,21 @@ import {
   type PopoverMenuItem,
 } from '../components/ui';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
+import {
+  FileMentionEditor,
+  FilePreviewModal,
+  InlineFileBody,
+  PublishedFileCard,
+  UploadProgressStrip,
+  createCenterFileRefPart,
+  extractCenterFileRefs,
+  flattenBodyParts,
+  hasCenterFileRefs,
+  normalizeBodyParts,
+  type CenterFileUploadProgress,
+  type CenterFilesTransport,
+  type FileMentionEditorHandle,
+} from '../center-files';
 import type { DesktopDraftEntry, DesktopPanelApi } from '../../../desktop/web/src/types';
 import type { BotLiveState, ImageAttachment } from '../../../host-core/index.js';
 import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution';
@@ -72,10 +94,9 @@ import {
   IMAGE_MAX_COUNT,
   ImageAttachmentThumb,
   SentAttachments,
-  extractPastedImageFiles,
   type AttachmentFetcher,
 } from '../imageAttachments';
-import { humanizeError, useText } from '../ui';
+import { errorText, humanizeError, useText } from '../ui';
 import { SendButtonIcon } from '../SendButtonIcon';
 import {
   TaskChatPromptBanner,
@@ -92,7 +113,6 @@ import {
 } from '../hub/shared';
 import { RemotePendingComposer } from './RemotePendingComposer';
 import {
-  isCoarsePointer,
   type ActionController,
   type ActiveEditingTurn,
   type BubbleActionTurnState,
@@ -228,23 +248,37 @@ export interface ChatScreenProps {
   onClearJumpedTaskQuote(): void;
   onCycleWaitingTask(): void;
 
+  // Center Files integration
+  filesTransport?: CenterFilesTransport | null;
+  filesRefreshKey?: number;
+  pendingFileQuote?: { seq: number; botKey: string; files: CenterFileRecord[] } | null;
+  onConsumedFileQuote?(): void;
+  onQuoteFileInChat?(file: CenterFileRecord): void;
+
   // Composer (shared + remote + local)
   offlineNotice: { botKey: string; text: string } | undefined;
   onDismissOfflineNotice(): void;
   onShowOfflineNotice(text: string): void;
   remoteApi: DesktopPanelApi | null;
   chatDraft: string;
+  chatDraftBodyParts?: BodyPart[];
   slashBusy: SlashCommandName | undefined;
   composerMenuOpen: boolean;
   onToggleComposerMenu(): void;
   onCloseComposerMenu(): void;
-  onChangeEditTurn(patch: Partial<Pick<ActiveEditingTurn, 'text' | 'attachments'>>): void;
+  onChangeEditTurn(patch: Partial<Pick<ActiveEditingTurn, 'text' | 'bodyParts' | 'attachments'>>): void;
   onCancelEditTurn(): void;
   onSubmitEditedTurn(): void;
   onRunSlashCommand(command: SlashCommandName): Promise<boolean>;
   onAbortRemote(): Promise<unknown>;
   onRemoteFallbackTransferred(): void;
-  onRemoteStarted(requestId: string, text: string, draft: DesktopDraftEntry, delivery?: TurnDeliveryMode): void;
+  onRemoteStarted(
+    requestId: string,
+    text: string,
+    draft: DesktopDraftEntry,
+    delivery?: TurnDeliveryMode,
+    bodyParts?: BodyPart[],
+  ): void;
   onRemotePersist(requestId: string): boolean;
   onRemoteQueued(requestId: string, pendingId: string): void;
   onRemoteAccepted(receipt: HostSubmission): void;
@@ -268,11 +302,13 @@ export interface ChatScreenProps {
   onSteerLocalQueuedItem(item: UnifiedQueuedStripItem): void;
   editSubmitting: boolean;
   effectiveLocalDraft: string;
+  effectiveLocalBodyParts: BodyPart[];
   effectiveLocalAttachments: ImageAttachment[];
   localAttachmentFetcher: AttachmentFetcher | null;
   onRemoveLocalAttachment(index: number): void;
-  onChangeLocalDraft(next: string): void;
-  composerTextareaRef: RefObject<HTMLTextAreaElement | null>;
+  onChangeLocalBodyParts(nextParts: BodyPart[], plainText: string): void;
+  composerEditorRef: RefObject<FileMentionEditorHandle | null>;
+  localDraftSessionKey?: number;
   voiceCapturing: { botId: string; requestId: string } | undefined;
   voicePartialText: string;
   voiceLevel: number;
@@ -388,10 +424,16 @@ export function ChatScreen({
   onAnswerTaskPromptFromBanner,
   onClearJumpedTaskQuote,
   onCycleWaitingTask,
+  filesTransport = null,
+  filesRefreshKey = 0,
+  pendingFileQuote = null,
+  onConsumedFileQuote,
+  onQuoteFileInChat,
   offlineNotice,
   onShowOfflineNotice,
   remoteApi,
   chatDraft,
+  chatDraftBodyParts,
   slashBusy,
   composerMenuOpen,
   onToggleComposerMenu,
@@ -423,11 +465,13 @@ export function ChatScreen({
   onSteerLocalQueuedItem,
   editSubmitting,
   effectiveLocalDraft,
+  effectiveLocalBodyParts,
   effectiveLocalAttachments,
   localAttachmentFetcher,
   onRemoveLocalAttachment,
-  onChangeLocalDraft,
-  composerTextareaRef,
+  onChangeLocalBodyParts,
+  composerEditorRef,
+  localDraftSessionKey = 0,
   voiceCapturing,
   voicePartialText,
   voiceLevel,
@@ -686,9 +730,337 @@ export function ChatScreen({
   );
   const activeBotBannerTask = activeBotTaskContext.linkedTask;
   const activeBotFocusedStep = activeBotTaskContext.focusedStep;
-  const hasLocalDraft = Boolean(effectiveLocalDraft.trim()) || effectiveLocalAttachments.length > 0;
+  const hasLocalDraft =
+    Boolean(effectiveLocalDraft.trim()) ||
+    hasCenterFileRefs(effectiveLocalBodyParts) ||
+    effectiveLocalAttachments.length > 0;
   const isVoiceActive = Boolean(voiceCapturing);
   const isLocalVoiceActive = Boolean(voiceCapturing && voiceCapturing.botId === activeBot.botId);
+
+  // Center Files: onscreen file resolution, preview, 1-click download, and local upload state.
+  const [resolvedFileMap, setResolvedFileMap] = useState<Map<string, CenterFileResolveItem>>(() => new Map());
+  const [currentLibraryId, setCurrentLibraryId] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<CenterFileRecord | null>(null);
+  const [localUploadItems, setLocalUploadItems] = useState<CenterFileUploadProgress[]>([]);
+  const [localFileUploading, setLocalFileUploading] = useState(false);
+  const mountedRef = useRef(true);
+  const localDraftSessionRef = useRef(0);
+  const effectiveLocalBodyPartsRef = useRef(effectiveLocalBodyParts);
+  effectiveLocalBodyPartsRef.current = effectiveLocalBodyParts;
+  const activeEditingRef = useRef(activeEditing);
+  activeEditingRef.current = activeEditing;
+  const isRemoteComposerRef = useRef(isRemoteComposer);
+  isRemoteComposerRef.current = isRemoteComposer;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    localDraftSessionRef.current += 1;
+  }, [activeBot.key, activeChatScope, activeEditing?.entryId, localDraftSessionKey]);
+
+  useEffect(() => {
+    setPreviewFile(null);
+  }, [activeBot.key]);
+
+  useEffect(() => {
+    if (!filesTransport) {
+      setResolvedFileMap(new Map());
+      setCurrentLibraryId(null);
+    }
+  }, [filesTransport]);
+
+  const currentLibraryIdRef = useRef<string | null>(null);
+  currentLibraryIdRef.current = currentLibraryId;
+
+  const referencedFileIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const turn of visibleTurns) {
+      if (turn.bodyParts && turn.bodyParts.length > 0) {
+        for (const ref of extractCenterFileRefs(turn.bodyParts)) {
+          if (ref.fileId) ids.add(ref.fileId);
+        }
+      }
+      if (turn.publishedFiles && turn.publishedFiles.length > 0) {
+        for (const pres of turn.publishedFiles) {
+          if (pres.fileId) ids.add(pres.fileId);
+        }
+      }
+    }
+    return [...ids].sort();
+  }, [visibleTurns]);
+  const referencedFileIdsSig = referencedFileIds.join(',');
+
+  useEffect(() => {
+    if (!visible || !filesTransport || referencedFileIds.length === 0) return;
+    let alive = true;
+    void filesTransport
+      .resolve(referencedFileIds)
+      .then(res => {
+        if (!alive) return;
+        const switchedLibrary = Boolean(
+          res.libraryId && currentLibraryIdRef.current && res.libraryId !== currentLibraryIdRef.current,
+        );
+        if (res.libraryId) setCurrentLibraryId(res.libraryId);
+        setResolvedFileMap(prev => {
+          const next = switchedLibrary ? new Map<string, CenterFileResolveItem>() : new Map(prev);
+          for (const item of res.items) {
+            next.set(item.fileId, item);
+          }
+          return next;
+        });
+        setPreviewFile(prev => {
+          if (!prev) return null;
+          const updated = res.items.find(item => item.fileId === prev.fileId);
+          return updated?.status === 'active' && updated.file ? updated.file : prev;
+        });
+      })
+      .catch(() => {
+        // Offline / auth / transient failure: never fabricate `not_found`.
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, filesTransport, referencedFileIdsSig, filesRefreshKey]);
+
+  const notifyDownloadSuccess = useCallback(
+    (file: CenterFileRecord, res: { savedPath?: string; opened?: boolean }) => {
+      mobileHaptic('confirm');
+      const savedPath = res.savedPath;
+      const openDownloaded = filesTransport?.openDownloaded;
+      notify({
+        id: `center-file-download:${file.fileId}`,
+        tone: 'success',
+        title: t(`已保存「${file.name}」到下载目录`, `Saved "${file.name}" to Downloads`),
+        durationMs: 6000,
+        action:
+          savedPath && openDownloaded
+            ? {
+                label: t('用其他应用打开', 'Open with another app'),
+                onClick: () => {
+                  void openDownloaded(savedPath).catch(err => {
+                    notify({
+                      id: `center-file-open-err:${file.fileId}`,
+                      tone: 'error',
+                      title: t('无法打开文件', 'Unable to open file'),
+                      detail: errorText(err),
+                    });
+                  });
+                },
+              }
+            : undefined,
+      });
+    },
+    [filesTransport, notify, t],
+  );
+
+  const handleDownloadCenterFile = useCallback(
+    async (file: CenterFileRecord) => {
+      if (!filesTransport) {
+        notify({
+          id: 'center-file-unavailable',
+          tone: 'warning',
+          title: t('请先连接中心后再下载文件', 'Connect to Center before downloading files'),
+        });
+        return;
+      }
+      try {
+        const res = await filesTransport.download(file);
+        notifyDownloadSuccess(file, res);
+      } catch (err) {
+        notify({
+          id: `center-file-download-err:${file.fileId}`,
+          tone: 'error',
+          title: t('下载文件失败', 'Failed to download file'),
+          detail: errorText(err),
+        });
+      }
+    },
+    [filesTransport, notify, notifyDownloadSuccess, t],
+  );
+
+  const resolveSingleCenterFile = useCallback(
+    async (ref: CenterFileRefPart, resolved?: CenterFileRecord): Promise<CenterFileRecord | null> => {
+      if (currentLibraryId && ref.libraryId && ref.libraryId !== currentLibraryId) {
+        notify({
+          id: `center-file-other-lib:${ref.fileId}`,
+          tone: 'warning',
+          title: t('该文件属于其他中心，当前不可访问', 'This file belongs to another Center and is unavailable here'),
+        });
+        return null;
+      }
+      if (resolved) return resolved;
+      const cached = resolvedFileMap.get(ref.fileId);
+      if (cached?.status === 'active' && cached.file) return cached.file;
+      if (cached?.status === 'not_found') {
+        notify({
+          id: `center-file-missing:${ref.fileId}`,
+          tone: 'warning',
+          title: t('该文件已删除或不可用', 'This file was deleted or is unavailable'),
+        });
+        return null;
+      }
+      if (!filesTransport) {
+        notify({
+          id: 'center-file-unavailable',
+          tone: 'warning',
+          title: t('请先连接中心后再查看文件', 'Connect to Center to view files'),
+        });
+        return null;
+      }
+      try {
+        const res = await filesTransport.resolve([ref.fileId]);
+        if (res.libraryId) setCurrentLibraryId(res.libraryId);
+        if (res.libraryId && ref.libraryId && ref.libraryId !== res.libraryId) {
+          notify({
+            id: `center-file-other-lib:${ref.fileId}`,
+            tone: 'warning',
+            title: t('该文件属于其他中心，当前不可访问', 'This file belongs to another Center and is unavailable here'),
+          });
+          return null;
+        }
+        const item = res.items.find(entry => entry.fileId === ref.fileId);
+        if (item) {
+          setResolvedFileMap(prev => {
+            const next = new Map(prev);
+            next.set(item.fileId, item);
+            return next;
+          });
+          if (item.status === 'active' && item.file) return item.file;
+          if (item.status === 'not_found') {
+            notify({
+              id: `center-file-missing:${ref.fileId}`,
+              tone: 'warning',
+              title: t('该文件已删除或不可用', 'This file was deleted or is unavailable'),
+            });
+            return null;
+          }
+        }
+        return null;
+      } catch (err) {
+        notify({
+          id: `center-file-resolve-err:${ref.fileId}`,
+          tone: 'error',
+          title: t('无法读取文件信息', 'Failed to load file details'),
+          detail: errorText(err),
+        });
+        return null;
+      }
+    },
+    [currentLibraryId, resolvedFileMap, filesTransport, notify, t],
+  );
+
+  const openFilePreviewFromRef = useCallback(
+    (ref: CenterFileRefPart, resolved?: CenterFileRecord) => {
+      void resolveSingleCenterFile(ref, resolved).then(file => {
+        if (file && mountedRef.current) setPreviewFile(file);
+      });
+    },
+    [resolveSingleCenterFile],
+  );
+
+  const handleDownloadFromRef = useCallback(
+    (ref: CenterFileRefPart, resolved?: CenterFileRecord) => {
+      void resolveSingleCenterFile(ref, resolved).then(file => {
+        if (file && mountedRef.current) void handleDownloadCenterFile(file);
+      });
+    },
+    [resolveSingleCenterFile, handleDownloadCenterFile],
+  );
+
+  const handlePickLocalCenterFiles = useCallback(async () => {
+    if (!filesTransport?.pickAndUpload || localFileUploading) return;
+    const capturedSession = localDraftSessionRef.current;
+    const capturedEditEntryId = activeEditingRef.current?.entryId;
+    setLocalFileUploading(true);
+    try {
+      const uploaded = await filesTransport.pickAndUpload(progress => {
+        if (!mountedRef.current) return;
+        setLocalUploadItems(prev => {
+          const idx = prev.findIndex(item => item.taskId === progress.taskId);
+          if (idx === -1) return [...prev, progress];
+          const next = [...prev];
+          next[idx] = progress;
+          return next;
+        });
+      });
+      if (!mountedRef.current) return;
+      setLocalUploadItems(prev => prev.filter(item => item.status !== 'done'));
+      if (uploaded.length === 0) return;
+      const stillSameSession =
+        !isRemoteComposerRef.current &&
+        localDraftSessionRef.current === capturedSession &&
+        activeEditingRef.current?.entryId === capturedEditEntryId;
+      if (stillSameSession) {
+        if (composerEditorRef.current) {
+          composerEditorRef.current.insertFileChips(uploaded);
+        } else {
+          const base = effectiveLocalBodyPartsRef.current;
+          const refs = uploaded.map(createCenterFileRefPart);
+          const nextParts = normalizeBodyParts([
+            ...base,
+            ...(base.length > 0 ? [{ type: 'text' as const, text: ' ' }] : []),
+            ...refs,
+          ]);
+          onChangeLocalBodyParts(nextParts, flattenBodyParts(nextParts));
+        }
+      } else {
+        notify({
+          id: `local-file-not-inserted:${activeBot.key}`,
+          tone: 'info',
+          title: t(
+            `已入库 ${uploaded.length} 个文件，未插入当前输入框`,
+            `Uploaded ${uploaded.length} file(s) to Center; not inserted into current draft`,
+          ),
+          durationMs: 4000,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        notify({
+          id: `local-file-upload-error:${activeBot.key}`,
+          tone: 'error',
+          title: t('上传中心文件失败', 'Failed to upload file to Center'),
+          detail: errorText(err),
+        });
+      }
+    } finally {
+      if (mountedRef.current) setLocalFileUploading(false);
+    }
+  }, [filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, t]);
+
+  useEffect(() => {
+    if (
+      !visible ||
+      isRemoteComposer ||
+      activeBot.archivedAt ||
+      !pendingFileQuote ||
+      pendingFileQuote.botKey !== activeBot.key ||
+      pendingFileQuote.files.length === 0
+    ) {
+      return;
+    }
+    if (composerEditorRef.current) {
+      composerEditorRef.current.insertFileChips(pendingFileQuote.files);
+      requestAnimationFrame(() => composerEditorRef.current?.focus());
+    } else {
+      const base = effectiveLocalBodyPartsRef.current;
+      const refs = pendingFileQuote.files.map(createCenterFileRefPart);
+      const nextParts = normalizeBodyParts([
+        ...base,
+        ...(base.length > 0 ? [{ type: 'text' as const, text: ' ' }] : []),
+        ...refs,
+      ]);
+      onChangeLocalBodyParts(nextParts, flattenBodyParts(nextParts));
+    }
+    onConsumedFileQuote?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, isRemoteComposer, activeBot.key, activeBot.archivedAt, pendingFileQuote?.seq]);
 
   useEffect(() => {
     if (!isLocalVoiceActive) return;
@@ -1348,13 +1720,46 @@ export function ChatScreen({
                 const copyText = resolveAssistantCopyText(turn);
                 const isAssistantFailure = turn.role === 'assistant' && Boolean(turn.error);
                 const canRetryTurn = isLastTurn && chatTurnAdmission?.phase === 'failed';
-                const showArticle = !isAssistantFailure || hasAssistantVisibleContent(turn);
+                const showArticle =
+                  !isAssistantFailure ||
+                  hasAssistantVisibleContent(turn) ||
+                  Boolean(turn.publishedFiles?.length);
                 const failureDetail = isAssistantFailure ? resolveAssistantFailureDetail(
                   turn.error === 'model_error' && turn.id === latestTurn?.id && activityFailure
                     ? activityFailure : turn.error,
                   t,
                 ) : '';
                 const hasBubbleActions = Boolean(copyText.trim() || turnEditable || canRetryTurn);
+                const renderUserText = () =>
+                  turn.bodyParts && hasCenterFileRefs(turn.bodyParts) ? (
+                    <InlineFileBody
+                      text={turn.text}
+                      bodyParts={turn.bodyParts}
+                      libraryId={currentLibraryId}
+                      resolvedMap={resolvedFileMap}
+                      onClickFile={openFilePreviewFromRef}
+                      onDownloadFile={handleDownloadFromRef}
+                    />
+                  ) : turn.text ? (
+                    <Markdown text={turn.text} />
+                  ) : null;
+                const renderPublishedFiles = () =>
+                  turn.role === 'assistant' && turn.publishedFiles && turn.publishedFiles.length > 0 ? (
+                    <div
+                      className="cf-published-cards"
+                      style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}
+                    >
+                      {turn.publishedFiles.map(pres => (
+                        <PublishedFileCard
+                          key={pres.fileId}
+                          presentation={pres}
+                          resolved={resolvedFileMap.get(pres.fileId) ?? null}
+                          onPreview={file => setPreviewFile(file)}
+                          onDownload={file => void handleDownloadCenterFile(file)}
+                        />
+                      ))}
+                    </div>
+                  ) : null;
                 const renderAssistantBody = (insideDm: boolean) => (
                   <AssistantTurnBody
                     turn={turn}
@@ -1399,7 +1804,12 @@ export function ChatScreen({
                       >
                         {turn.role === 'assistant' ? (
                           <>
-                            {showArticle ? renderAssistantBody(true) : null}
+                            {showArticle ? (
+                              <>
+                                {renderAssistantBody(true)}
+                                {renderPublishedFiles()}
+                              </>
+                            ) : null}
                             {isAssistantFailure ? (
                               <GrokBotFailureRow
                                 botKey={activeBot.key}
@@ -1418,7 +1828,7 @@ export function ChatScreen({
                                 fetcher={turnAttachmentFetcher}
                               />
                             ) : null}
-                            {turn.text && <Markdown text={turn.text} />}
+                            {renderUserText()}
                           </>
                         )}
                         <ChatTurnMeta
@@ -1443,7 +1853,7 @@ export function ChatScreen({
                         className={`bot-chat-bubble ${isWebhookAttribution(attribution) ? 'assistant' : turn.role}${turn.role === 'user' && attribution?.kind === 'bot' ? ' is-peer' : ''}${turn.isStreaming ? ' streaming' : ''}${isEditingTarget ? ' is-editing-target' : ''}${isAfterEditingTarget ? ' is-editing-after' : ''}`}
                         onPointerDown={coarsePointer && hasBubbleActions ? e => {
                           if (e.button !== 0 && e.pointerType === 'mouse') return;
-                          if ((e.target as HTMLElement | null)?.closest('a, button, input, textarea, select, details, summary, img')) return;
+                          if ((e.target as HTMLElement | null)?.closest('a, button, input, textarea, select, details, summary, img, .cf-body-chip, .cf-inline-chip, .cf-published-card')) return;
                           cancelBubbleLongPress();
                           bubbleLongPressRef.current.startX = e.clientX;
                           bubbleLongPressRef.current.startY = e.clientY;
@@ -1472,14 +1882,19 @@ export function ChatScreen({
                             className="bot-chat-attribution"
                           />
                         )}
-                        {turn.role === 'assistant' ? renderAssistantBody(false) : null}
+                        {turn.role === 'assistant' ? (
+                          <>
+                            {renderAssistantBody(false)}
+                            {renderPublishedFiles()}
+                          </>
+                        ) : null}
                         {turn.role === 'user' && turn.attachments && turn.attachments.length > 0 ? (
                           <SentAttachments
                             attachments={turn.attachments}
                             fetcher={turnAttachmentFetcher}
                           />
                         ) : null}
-                        {turn.role === 'user' && turn.text && <Markdown text={turn.text} />}
+                        {turn.role === 'user' ? renderUserText() : null}
                       </article>
                     ) : null}
                     {isAssistantFailure ? (
@@ -1604,6 +2019,7 @@ export function ChatScreen({
             onAbort={onAbortRemote}
             pending={chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
             fallbackDraft={chatDraft}
+            fallbackBodyParts={chatDraftBodyParts}
             onFallbackTransferred={onRemoteFallbackTransferred}
             blocked={Boolean(chatPending?.scopeKey === activeChatScope && chatPending.phase === 'recovering')}
             onStarted={onRemoteStarted}
@@ -1615,6 +2031,14 @@ export function ChatScreen({
             onUserSend={onForceScrollBottom}
             pendingQuote={pendingRemoteQuote}
             onConsumedQuote={onConsumedRemoteQuote}
+            pendingFileQuote={
+              visible && pendingFileQuote && pendingFileQuote.botKey === activeBot.key
+                ? { seq: pendingFileQuote.seq, files: pendingFileQuote.files }
+                : null
+            }
+            onConsumedFileQuote={onConsumedFileQuote}
+            filesTransport={filesTransport}
+            onPreviewFile={openFilePreviewFromRef}
             taskContext={{
               scopeKey: taskScopeKey,
               botKey: activeBot.key,
@@ -1638,8 +2062,23 @@ export function ChatScreen({
               activeIndex={slash.activeIndex}
               optionProps={slash.optionProps}
               anchorRef={localComposerRowRef}
-              returnFocusRef={composerTextareaRef}
             />
+
+            <SmoothExpand open={localUploadItems.length > 0}>
+              {localUploadItems.length > 0 ? (
+                <div style={{ marginBottom: 6 }}>
+                  <UploadProgressStrip
+                    items={localUploadItems}
+                    onCancel={
+                      filesTransport?.cancelUpload
+                        ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
+                        : undefined
+                    }
+                    onDismiss={taskId => setLocalUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
+                  />
+                </div>
+              ) : null}
+            </SmoothExpand>
 
             <SmoothExpand open={effectiveLocalAttachments.length > 0}>
               {effectiveLocalAttachments.length > 0 ? (
@@ -1717,61 +2156,68 @@ export function ChatScreen({
               />
 
               <div className={`grok-composer-pill${activeEditing ? ' is-editing' : ''}`}>
-                <textarea
-                  ref={composerTextareaRef}
-                  rows={1}
-                  className={effectiveLocalDraft ? 'has-text' : 'is-empty'}
-                  value={effectiveLocalDraft}
-                  disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
-                  {...slash.textareaProps}
-                  onChange={e => onChangeLocalDraft(e.target.value)}
-                  placeholder={
-                    !activeChatScope
-                      ? t('正在读取目标身份…', 'Loading target identity…')
-                      : activeEditing
-                        ? t('修改消息内容…', 'Edit message…')
-                        : activeBot.role.length > 8
-                          ? t('发消息…', 'Message…')
-                          : t(`向 ${activeBot.role} 发消息…`, `Message ${activeBot.role}…`)
-                  }
-                  aria-label={t('消息', 'Message')}
-                  enterKeyHint={coarsePointer ? 'enter' : 'send'}
-                  onPaste={e => {
-                    const files = extractPastedImageFiles(e.clipboardData);
-                    if (files.length === 0) return;
-                    if (!e.clipboardData?.getData('text/plain')?.trim()) {
-                      e.preventDefault();
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <FileMentionEditor
+                    editorRef={composerEditorRef}
+                    valueParts={effectiveLocalBodyParts}
+                    onChange={onChangeLocalBodyParts}
+                    transport={filesTransport}
+                    disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
+                    placeholder={
+                      !activeChatScope
+                        ? t('正在读取目标身份…', 'Loading target identity…')
+                        : activeEditing
+                          ? t('修改消息内容…', 'Edit message…')
+                          : activeBot.role.length > 8
+                            ? t('发消息…', 'Message…')
+                            : t(`向 ${activeBot.role} 发消息…`, `Message ${activeBot.role}…`)
                     }
-                    onPickLocalImages('photos', files);
-                  }}
-                  onKeyDown={e => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Escape' && activeEditing && !editSubmitting) {
-                      e.preventDefault();
-                      onCancelEditTurn();
-                      return;
-                    }
-                    if (e.altKey && e.key === 'ArrowUp' && !activeEditing && localQueuedStripItems.length > 0 && !queueActionBusy) {
-                      e.preventDefault();
-                      onRecallLocalQueuedItem(localQueuedStripItems[localQueuedStripItems.length - 1], true);
-                      return;
-                    }
-                    if (slash.onKeyDown(e)) return;
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      if (!activeChatScope) return;
-                      if (activeEditing) onSubmitEditedTurn();
-                      else if (!isPreLlmChat && !isStoppingChat) onSendMessage(canSteerLocal ? 'steer' : 'followUp');
-                      return;
-                    }
-                    if (e.key === 'Enter' && !e.shiftKey && !isCoarsePointer()) {
-                      e.preventDefault();
+                    ariaLabel={t('消息', 'Message')}
+                    slashActive={slash.open}
+                    submitOnEnter={!coarsePointer}
+                    onSubmit={() => {
                       if (!activeChatScope) return;
                       if (activeEditing) onSubmitEditedTurn();
                       else if (!isPreLlmChat && !isStoppingChat) onSendMessage('followUp');
-                    }
-                  }}
-                />
+                    }}
+                    onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickLocalCenterFiles() : undefined}
+                    onClickFile={openFilePreviewFromRef}
+                    onPasteImages={files => onPickLocalImages('photos', files)}
+                    onKeyDown={e => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Escape' && activeEditing && !editSubmitting) {
+                        e.preventDefault();
+                        onCancelEditTurn();
+                        return;
+                      }
+                      if (e.altKey && e.key === 'ArrowUp' && !activeEditing && localQueuedStripItems.length > 0 && !queueActionBusy) {
+                        e.preventDefault();
+                        onRecallLocalQueuedItem(localQueuedStripItems[localQueuedStripItems.length - 1], true);
+                        return;
+                      }
+                      if (slash.onKeyDown(e)) return;
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!activeChatScope) return;
+                        if (activeEditing) onSubmitEditedTurn();
+                        else if (!isPreLlmChat && !isStoppingChat) onSendMessage(canSteerLocal ? 'steer' : 'followUp');
+                      }
+                    }}
+                  />
+                </div>
+
+                {!isVoiceActive && filesTransport?.pickAndUpload ? (
+                  <button
+                    type="button"
+                    className="grok-composer-mic-inline"
+                    aria-label={t('上传中心文件', 'Upload file to Center')}
+                    title={coarsePointer ? undefined : t('上传中心文件', 'Upload file to Center')}
+                    disabled={localFileUploading || !activeChatScope || Boolean(slashBusy) || editSubmitting}
+                    onClick={() => void handlePickLocalCenterFiles()}
+                  >
+                    <Paperclip size={18} aria-hidden="true" />
+                  </button>
+                ) : null}
 
                 {!activeEditing && (isVoiceActive || (!hasLocalDraft && !showLocalComposerStop && !isStoppingChat)) && (
                   activeBot.hostKind === 'local' ? (
@@ -1871,6 +2317,38 @@ export function ChatScreen({
           </>
         )}
       </footer>
+
+      <FilePreviewModal
+        file={previewFile}
+        transport={filesTransport}
+        open={Boolean(visible && previewFile)}
+        onClose={() => setPreviewFile(null)}
+        onQuoteInChat={
+          !activeBot.archivedAt && onQuoteFileInChat
+            ? file => {
+                setPreviewFile(null);
+                onQuoteFileInChat(file);
+              }
+            : undefined
+        }
+        onDeleted={fileId => {
+          setPreviewFile(null);
+          setResolvedFileMap(prev => {
+            const next = new Map(prev);
+            next.set(fileId, { fileId, status: 'not_found' });
+            return next;
+          });
+        }}
+        onRenamed={updated => {
+          setPreviewFile(updated);
+          setResolvedFileMap(prev => {
+            const next = new Map(prev);
+            next.set(updated.fileId, { fileId: updated.fileId, status: 'active', file: updated });
+            return next;
+          });
+        }}
+        onDownloaded={notifyDownloadSuccess}
+      />
     </main>
   );
 }

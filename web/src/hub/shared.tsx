@@ -131,6 +131,7 @@ import {
   type PickedImageSource,
 } from '../imageAttachments';
 import type { ImageAttachment } from '../../../host-core/index.js';
+import type { BodyPart } from '../../../center-contract/index.js';
 import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
 import { ErrorNotice, FloatingPillToast, array, errorText, record, useAction, useText } from '../ui';
 
@@ -191,6 +192,7 @@ export function botPresetCategoryLabel(
 
 export type HubScreen =
   | 'hub'
+  | 'files'
   | 'tasks'
   | 'board'
   | 'chat'
@@ -461,6 +463,8 @@ export interface ChatPending {
   scopeKey: string;
   requestId: string;
   text: string;
+  /** 可选结构化内联文件引用（存在 centerFile 芯片时持久化）。 */
+  bodyParts?: BodyPart[];
   /** 已上传图片附件 ID（有序）；图片-only 提交时 text 可为空。 */
   attachments?: string[];
   afterEntryId: number;
@@ -488,6 +492,161 @@ export function readChatDraft(key: string): string {
 export function writeChatDraft(key: string, text: string): boolean {
   try { if (text) localStorage.setItem(`${key}:draft`, text); else localStorage.removeItem(`${key}:draft`); return true; }
   catch { return false; }
+}
+
+function flattenStoredBodyParts(parts: readonly BodyPart[]): string {
+  return parts.map(part => (part.type === 'text' ? part.text : `@${part.nameAtInsert}`)).join('');
+}
+
+function parseStoredBodyParts(raw: unknown): BodyPart[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: BodyPart[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const part = item as Record<string, unknown>;
+    if (part.type === 'text') {
+      if (typeof part.text !== 'string') return null;
+      if (part.text) out.push({ type: 'text', text: part.text });
+    } else if (part.type === 'centerFile') {
+      if (
+        typeof part.libraryId !== 'string' || !part.libraryId ||
+        typeof part.fileId !== 'string' || !part.fileId ||
+        typeof part.nameAtInsert !== 'string' || !part.nameAtInsert
+      ) {
+        return null;
+      }
+      out.push({
+        type: 'centerFile',
+        libraryId: part.libraryId,
+        fileId: part.fileId,
+        nameAtInsert: part.nameAtInsert,
+      });
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+/** 读取本机结构化草稿片段；与旧纯文本键 `${key}:draft` 兼容，缺省或不一致时自动回退为纯文本片段。 */
+export function readChatDraftBodyParts(key: string): BodyPart[] {
+  const plain = readChatDraft(key);
+  try {
+    const raw = localStorage.getItem(`${key}:draft-parts`);
+    if (raw) {
+      const parsed = parseStoredBodyParts(JSON.parse(raw));
+      if (parsed && parsed.some(part => part.type === 'centerFile') && flattenStoredBodyParts(parsed) === plain) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore malformed stored bodyParts and fall back to plain text draft
+  }
+  return plain ? [{ type: 'text', text: plain }] : [];
+}
+
+/** 仅在存在 centerFile 芯片时写入 `${key}:draft-parts`，纯文本草稿保持旧存储格式不冗余写入。 */
+export function writeChatDraftBodyParts(key: string, bodyParts: readonly BodyPart[] | undefined): boolean {
+  try {
+    const hasChips = Boolean(bodyParts?.some(part => part.type === 'centerFile'));
+    if (hasChips && bodyParts) {
+      localStorage.setItem(`${key}:draft-parts`, JSON.stringify(bodyParts));
+    } else {
+      localStorage.removeItem(`${key}:draft-parts`);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 原子同步写入纯文本投影与可选内联文件片段。 */
+export function writeChatDraftContent(
+  key: string,
+  text: string,
+  bodyParts?: readonly BodyPart[],
+): boolean {
+  const savedText = writeChatDraft(key, text);
+  const savedParts = writeChatDraftBodyParts(key, bodyParts);
+  return savedText && savedParts;
+}
+
+/** 去除 BodyPart[] 首尾空白文本（保留 centerFile 芯片与中间文本），保证展平后与 text.trim() 严格一致。 */
+export function trimBodyParts(parts: readonly BodyPart[]): BodyPart[] {
+  const merged: BodyPart[] = [];
+  for (const part of parts) {
+    if (part.type === 'text') {
+      if (!part.text) continue;
+      const prev = merged[merged.length - 1];
+      if (prev && prev.type === 'text') {
+        prev.text += part.text;
+      } else {
+        merged.push({ type: 'text', text: part.text });
+      }
+    } else if (part.type === 'centerFile') {
+      merged.push({ ...part });
+    }
+  }
+  while (merged.length > 0 && merged[0].type === 'text') {
+    const trimmed = merged[0].text.trimStart();
+    if (trimmed) {
+      merged[0] = { type: 'text', text: trimmed };
+      break;
+    }
+    merged.shift();
+  }
+  while (merged.length > 0 && merged[merged.length - 1].type === 'text') {
+    const last = merged[merged.length - 1];
+    if (last.type !== 'text') break;
+    const trimmed = last.text.trimEnd();
+    if (trimmed) {
+      merged[merged.length - 1] = { type: 'text', text: trimmed };
+      break;
+    }
+    merged.pop();
+  }
+  return merged;
+}
+
+/** 在保留既有 centerFile 芯片的前提下向 BodyPart[] 末尾追加文本（用于引用/语音/快捷回复追加）。 */
+export function appendTextToBodyParts(
+  parts: readonly BodyPart[],
+  addition: string,
+  separator = '\n',
+): BodyPart[] {
+  if (!addition) return parts.map(p => ({ ...p }));
+  const base = parts.map(p => ({ ...p }));
+  if (base.length === 0) return [{ type: 'text', text: addition }];
+  const last = base[base.length - 1];
+  if (last.type === 'text') {
+    const trimmedEnd = last.text.trimEnd();
+    if (!trimmedEnd && base.length === 1) {
+      return [{ type: 'text', text: addition }];
+    }
+    last.text = trimmedEnd ? `${trimmedEnd}${separator}${addition}` : `${separator}${addition}`;
+    return base;
+  }
+  base.push({ type: 'text', text: `${separator}${addition}` });
+  return base;
+}
+
+/** 从末尾 text 片段剥离 Host 注入的图片路径行，同时保留所有 centerFile 芯片。 */
+export function stripTrailingHostAttachmentLinesFromBodyParts(
+  parts: readonly BodyPart[],
+  stripper: (rawText: string) => string,
+): BodyPart[] {
+  if (parts.length === 0) return [];
+  const copy = parts.map(p => ({ ...p }));
+  const last = copy[copy.length - 1];
+  if (last.type === 'text') {
+    const stripped = stripper(last.text);
+    if (stripped) {
+      copy[copy.length - 1] = { type: 'text', text: stripped };
+    } else {
+      copy.pop();
+    }
+  }
+  return copy;
 }
 
 /** 本机草稿附件引用只存 ImageAttachment 元数据；base64 绝不进 localStorage/pending。 */
@@ -1064,7 +1223,7 @@ export function useSlashAutocomplete({ text, disabled, onText, onRun }: {
     if (command) onText(command.name);
   };
   // true 表示已消费该按键，调用方不再执行原有发送逻辑。
-  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>): boolean => {
     if (!open || event.nativeEvent.isComposing || event.keyCode === 229) return false;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();

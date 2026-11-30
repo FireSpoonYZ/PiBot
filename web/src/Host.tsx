@@ -5,8 +5,10 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  FolderOpen,
   LayoutDashboard,
   MessageSquare,
+  PanelLeft,
   Pencil,
   Pin,
   PinOff,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   BotHost,
+  createMobileFilesTransport,
   type AbortBotResult,
   type BotSoul,
   type HostBot,
@@ -50,7 +53,7 @@ import { useConversationUnread } from './gbot-ui/useConversationUnread';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
-import type { BotAvatar } from '../../center-contract/index.js';
+import type { BodyPart, BotAvatar, CenterFileRecord } from '../../center-contract/index.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../../desktop/web/src/types';
 import type { DesktopUiProfile, CenterModelPicker } from '../../host-core/desktop-client.js';
 import type {
@@ -85,6 +88,17 @@ import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget
 import { CapabilitiesPage } from './bot-settings/CapabilitiesPage';
 import { formatBotModelSummary, type BotModelDisplayInput } from './bot-settings/modelDisplay';
 import { createBrokerCenterTransport } from './center-admin';
+import {
+  FilesPanel,
+  flattenBodyParts,
+  hasCenterFileRefs,
+  mergeBodyPartsList,
+  normalizeBodyParts,
+  plainTextToBodyParts,
+  transformBodyPartsWithPrefix,
+  type CenterFilesTransport,
+  type FileMentionEditorHandle,
+} from './center-files';
 import { VaultPanel, type VaultCall } from './vault/VaultPanel';
 import type { SkillReviewCall } from './learning/SkillReviewPanel';
 import {
@@ -179,12 +193,16 @@ import {
   BotScheduleState,
   BotScheduleDraft,
   TurnAdmissionCarrier,
+  appendTextToBodyParts,
   chatStorageKey,
   readChatPending,
   readChatDraft,
-  writeChatDraft,
+  readChatDraftBodyParts,
+  writeChatDraftContent,
   readChatDraftAttachments,
   writeChatDraftAttachments,
+  stripTrailingHostAttachmentLinesFromBodyParts,
+  trimBodyParts,
   readBotMetaMap,
   writeBotMetaMap,
   readClearedMap,
@@ -430,9 +448,17 @@ export function HostPage({
   const centerConnectionRef = useRef(centerConn);
   centerConnectionRef.current = centerConn;
 
-  // Unified full screen-stack navigation (4 root screens: hub / tasks / board / settings)
+  // Unified full screen-stack navigation (root screens: hub / files / tasks / board / settings)
   const nav = useScreenStack<MobileHubScreen>(
-    typeof window !== 'undefined' ? parseHashToRootEntry(window.location.hash) : { screen: 'hub' },
+    typeof window !== 'undefined'
+      ? (() => {
+          const hash = window.location.hash.replace(/^#/, '');
+          if (hash === '/files' || hash.startsWith('/files/')) {
+            return { screen: 'files' as const };
+          }
+          return parseHashToRootEntry(window.location.hash);
+        })()
+      : { screen: 'hub' },
     { syncHash: active },
   );
   // Stable bridge so earlier effects/callbacks always route through popScreen().
@@ -639,6 +665,17 @@ export function HostPage({
   const [chatResumeEpoch, setChatResumeEpoch] = useState(0);
   const chatSubmissionRef = useRef<{ botKey: string; requestId: string; afterEntryId: number } | undefined>(undefined);
   const [chatDraft, setChatDraft] = useState('');
+  const chatDraftRef = useRef(chatDraft);
+  chatDraftRef.current = chatDraft;
+  const [chatDraftBodyParts, setChatDraftBodyParts] = useState<BodyPart[]>([]);
+  const chatDraftBodyPartsRef = useRef(chatDraftBodyParts);
+  chatDraftBodyPartsRef.current = chatDraftBodyParts;
+  const [localDraftSessionKey, setLocalDraftSessionKey] = useState(0);
+  const [pendingFileQuote, setPendingFileQuote] = useState<{
+    seq: number;
+    botKey: string;
+    files: CenterFileRecord[];
+  } | null>(null);
   /** 本机 composer 已上传附件引用（仅元数据）；未选择时为空。 */
   const [chatDraftAttachments, setChatDraftAttachments] = useState<ImageAttachment[]>([]);
   /** 上传中/选图失败的可见错误；不走 localStorage。 */
@@ -711,9 +748,8 @@ export function HostPage({
           return;
         }
         if (screenRef.current === 'chat') {
-          const textarea = composerTextareaRef.current;
-          if (textarea && textarea.isConnected && !textarea.disabled) {
-            textarea.focus();
+          if (composerEditorRef.current) {
+            composerEditorRef.current.focus();
             return;
           }
         }
@@ -819,15 +855,24 @@ export function HostPage({
   const [createModelLoading, setCreateModelLoading] = useState(false);
   const [centerBotPresets, setCenterBotPresets] = useState<BotPresetItem[]>([]);
   const [selectedCreatePresetId, setSelectedCreatePresetId] = useState<string | null>(null);
+  /** Tauri（Android ）界面才有原生选图/拍照与中心文件原生桥；浏览器走降级路径。 */
+  const inTauriUi = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+  const filesCenterAvailableRef = useRef(false);
   const mobileCenterTransport = useMemo(
     () => createBrokerCenterTransport((op, params) => mobileClientRequest(op, params)),
     [],
   );
+  const mobileFilesTransport = useMemo<CenterFilesTransport | null>(() => {
+    if (!inTauriUi) return null;
+    return createMobileFilesTransport({
+      isCenterConfigured: () => filesCenterAvailableRef.current,
+    });
+  }, [inTauriUi]);
 
   const observeIdRef = useRef<string | undefined>(undefined);
   const observeTargetRef = useRef<(ScopedLiveBinding & { observationId: string }) | undefined>(undefined);
   const remoteObserveRef = useRef<{ close(): Promise<void> } | null>(null);
-  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerEditorRef = useRef<FileMentionEditorHandle | null>(null);
 
   const updateBotMeta = useCallback((botKey: string, patch: Partial<BotPreviewMeta>) => {
     setBotMetaMap(prev => {
@@ -1230,6 +1275,33 @@ export function HostPage({
     [remoteBots, resolvedLocalDeviceId],
   );
   const hasConfiguredCenter = centerConn.hasSavedCenter || hasRemoteConfigured;
+  const filesCenterAvailable = Boolean(
+    inTauriUi &&
+      (!centerConn.initialized || hasConfiguredCenter || centerConn.ready || centerConn.displayReady),
+  );
+  filesCenterAvailableRef.current = filesCenterAvailable;
+  const effectiveFilesTransport = filesCenterAvailable ? mobileFilesTransport : null;
+  const [centerFilesVersion, setCenterFilesVersion] = useState(0);
+
+  useEffect(() => {
+    if (!effectiveFilesTransport?.subscribeInvalidation) return;
+    return effectiveFilesTransport.subscribeInvalidation(() => {
+      setCenterFilesVersion(v => v + 1);
+    });
+  }, [effectiveFilesTransport]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onVisibility = () => {
+      if (!document.hidden) setCenterFilesVersion(v => v + 1);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [active]);
+
+  useEffect(() => {
+    setCenterFilesVersion(v => v + 1);
+  }, [connectionEpoch, activeCenter]);
   const connectionPhase: ConnectionPhase = useConnectionPhase({
     ipcReconnecting: shellConnPhase.ipcReconnecting,
     centerReconnecting: shellConnPhase.centerReconnecting || centerConn.reconnecting,
@@ -2219,6 +2291,7 @@ export function HostPage({
     setChatPending(entry?.pending);
     setChatReceipt(entry?.receipt);
     setChatDraft(readChatDraft(activeChatScope));
+    setChatDraftBodyParts(readChatDraftBodyParts(activeChatScope));
     setChatDraftAttachments(readChatDraftAttachments(activeChatScope));
     setComposerImageError('');
   }, [activeChatScope, activeBot?.key, screen]);
@@ -2599,6 +2672,7 @@ export function HostPage({
           const handle = api.observe(identity, { kind: 'primary', botId: bot.botId }, ev => {
             if (!current()) return;
             if ('error' in ev) { setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); return; }
+            if (!('frame' in ev)) return;
             const frame = ev.frame;
             if (frame.type === 'snapshot') {
               const observedReset = maxResetEntryId(array<Record<string, unknown>>(frame.state.history));
@@ -2842,7 +2916,7 @@ export function HostPage({
     }
   };
 
-  const openBotChat = (bot: UnifiedBotItem, fromScreen?: 'hub' | 'board' | 'tasks' | 'archived-bots' | 'launch') => {
+  const openBotChat = (bot: UnifiedBotItem, fromScreen?: 'hub' | 'board' | 'tasks' | 'files' | 'archived-bots' | 'launch') => {
     // 仅在从当前聊天压入另一聊天（原 chat 留在栈内）时保存原聊天锚点；
     // 本次新进入的目标 Bot 清空旧锚点，保证从 Hub/Board/Tasks/通知全新进入始终滚至最新消息。
     if (fromScreen !== 'launch' && screen === 'chat' && nav.stackRef.current.at(-1)?.botKey !== bot.key) {
@@ -2891,6 +2965,7 @@ export function HostPage({
     setChatPending(saved?.pending);
     setChatReceipt(saved?.receipt);
     setChatDraft(scopeKey ? readChatDraft(scopeKey) : '');
+    setChatDraftBodyParts(scopeKey ? readChatDraftBodyParts(scopeKey) : []);
     setChatDraftAttachments(scopeKey ? readChatDraftAttachments(scopeKey) : []);
     setComposerImageError('');
     setHubContextMenu(null);
@@ -2915,6 +2990,39 @@ export function HostPage({
       nav.push({ screen: 'chat', botKey: bot.key });
     }
   };
+
+  const quoteFileInChat = useCallback(
+    (file: CenterFileRecord) => {
+      const currentActive = activeBot && !activeBot.archivedAt ? activeBot : null;
+      const targetBot =
+        currentActive ??
+        (primaryBot && !primaryBot.archivedAt ? primaryBot : null) ??
+        allBotItems.find(b => !b.archivedAt) ??
+        null;
+      if (!targetBot) {
+        notify({
+          id: 'center-file-quote-no-bot',
+          tone: 'warning',
+          title: t(
+            '当前没有可引用的活跃 Bot，请先创建或恢复 Bot。',
+            'No active bot available to quote this file. Create or restore a bot first.',
+          ),
+        });
+        return;
+      }
+      setPendingFileQuote(prev => ({
+        seq: (prev?.seq ?? 0) + 1,
+        botKey: targetBot.key,
+        files: [file],
+      }));
+      if (screenRef.current === 'chat' && activeBotKey === targetBot.key) {
+        return;
+      }
+      openBotChat(targetBot, screenRef.current === 'files' ? 'files' : undefined);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeBot, primaryBot, allBotItems, activeBotKey, notify, t],
+  );
 
   const [launchTarget, setLaunchTarget] = useState<{ deviceId: string; botId: string } | null>(null);
   const readLaunchTarget = useRef<() => void>(() => {});
@@ -3519,7 +3627,7 @@ export function HostPage({
         if (preClearPendingRequestId) removePending(scopeKey, preClearPendingRequestId);
         // 仅当当前草稿正是 "/clear" 命令文本时清掉；保留无关草稿、图片附件与文件引用。
         if (draftSnapshot.trim() === '/clear' && readChatDraft(scopeKey) === draftSnapshot) {
-          writeChatDraft(scopeKey, '');
+          writeChatDraftContent(scopeKey, '', []);
         }
         updateBotMeta(bot.key, { lastText: '', updatedAt: Date.now(), unread: false });
         if (currentChatScope.current !== scopeKey) return true;
@@ -3547,8 +3655,15 @@ export function HostPage({
         );
         setChatObservationError('');
         setChatHistoryError('');
+        setLocalDraftSessionKey(v => v + 1);
         if (draftSnapshot.trim() === '/clear') {
-          setChatDraft(previous => previous.trim() === '/clear' ? '' : previous);
+          setChatDraft(previous => {
+            if (previous.trim() === '/clear') {
+              setChatDraftBodyParts([]);
+              return '';
+            }
+            return previous;
+          });
         }
         const doneText = t('已清空当前对话并重置上下文', 'Conversation cleared and context reset');
         setClearNotice(doneText);
@@ -3561,8 +3676,14 @@ export function HostPage({
       setChatTopMenuOpen(false);
       // /compact 成功后才清掉实际命令草稿；若等待期间已写入新文本则保留，不误删。
       if (draftSnapshot.trim() === command) {
-        if (readChatDraft(scopeKey) === draftSnapshot) writeChatDraft(scopeKey, '');
-        setChatDraft(previous => previous.trim() === command ? '' : previous);
+        if (readChatDraft(scopeKey) === draftSnapshot) writeChatDraftContent(scopeKey, '', []);
+        setChatDraft(previous => {
+          if (previous.trim() === command) {
+            setChatDraftBodyParts([]);
+            return '';
+          }
+          return previous;
+        });
       }
       const compactText = compacted?.compacted
         ? t('已压缩较早的上下文', 'Earlier context compacted')
@@ -3608,11 +3729,18 @@ export function HostPage({
         return;
       }
       const draftSnapshot = chatDraft;
-      const trimmed = draftSnapshot.trim();
+      const draftBodyPartsSnapshot = chatDraftBodyParts;
+      const trimmedParts = trimBodyParts(
+        hasCenterFileRefs(draftBodyPartsSnapshot)
+          ? draftBodyPartsSnapshot
+          : plainTextToBodyParts(draftSnapshot),
+      );
+      const hasFileRefs = hasCenterFileRefs(trimmedParts);
+      const trimmed = hasFileRefs ? flattenBodyParts(trimmedParts) : draftSnapshot.trim();
       const draftAttachmentMetas = [...chatDraftAttachments];
-      if (!trimmed && draftAttachmentMetas.length === 0) return;
+      if (!trimmed && !hasFileRefs && draftAttachmentMetas.length === 0) return;
       const command = parseSlashCommand(trimmed);
-      if (command && draftAttachmentMetas.length === 0) { await runSlashCommand(command); return; }
+      if (command && !hasFileRefs && draftAttachmentMetas.length === 0) { await runSlashCommand(command); return; }
       if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
         setOfflineNotice({ botKey: bot.key, text: t('中心离线，草稿已保留。', 'Center offline; draft retained.') });
         return;
@@ -3622,10 +3750,16 @@ export function HostPage({
       const capturedTaskScopeKey = taskScopeKey;
       const linkedTaskSnapshot = activeBotLinkedTask;
       const taskPrefix = activeBotTaskPrefix;
-      const composedText = taskPrefix ? (trimmed ? `${taskPrefix}${trimmed}` : taskPrefix.trimEnd()) : trimmed;
+      const composedBodyParts = hasFileRefs
+        ? (taskPrefix ? transformBodyPartsWithPrefix(trimmedParts, taskPrefix) : trimmedParts)
+        : undefined;
+      const composedText = composedBodyParts
+        ? flattenBodyParts(composedBodyParts)
+        : (taskPrefix ? (trimmed ? `${taskPrefix}${trimmed}` : taskPrefix.trimEnd()) : trimmed);
       const attachmentIds = draftAttachmentMetas.map((a) => a.id);
       const submission: ChatPending = {
         botKey: bot.key, scopeKey, requestId: uuid(), text: composedText,
+        ...(composedBodyParts ? { bodyParts: composedBodyParts } : {}),
         ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
         ...(delivery ? { delivery } : {}),
         phase: 'sending',
@@ -3635,7 +3769,9 @@ export function HostPage({
       chatSubmissionRef.current = submission;
       updatePending({ pending: submission }, false);
       forceChatScrollBottom();
+      setLocalDraftSessionKey(v => v + 1);
       setChatDraft('');
+      setChatDraftBodyParts([]);
       setChatDraftAttachments([]);
       setComposerImageError('');
       setComposerMenuOpen(false);
@@ -3645,20 +3781,40 @@ export function HostPage({
       const restore = () => {
         if (!stillOwned()) return;
         const newer = readChatDraft(scopeKey);
-        const restored = newer && newer !== draftSnapshot ? `${draftSnapshot}
-${newer}` : draftSnapshot;
+        const newerParts = readChatDraftBodyParts(scopeKey);
+        let restored: string;
+        let restoredParts: BodyPart[];
+        if (newer && newer !== draftSnapshot) {
+          if (hasCenterFileRefs(draftBodyPartsSnapshot) || hasCenterFileRefs(newerParts)) {
+            const origParts = draftBodyPartsSnapshot.length > 0
+              ? draftBodyPartsSnapshot
+              : plainTextToBodyParts(draftSnapshot);
+            const nextParts = newerParts.length > 0 ? newerParts : plainTextToBodyParts(newer);
+            restoredParts = mergeBodyPartsList([origParts, nextParts]);
+            restored = flattenBodyParts(restoredParts);
+          } else {
+            restored = `${draftSnapshot}\n${newer}`;
+            restoredParts = plainTextToBodyParts(restored);
+          }
+        } else {
+          restored = draftSnapshot;
+          restoredParts = draftBodyPartsSnapshot.length > 0
+            ? draftBodyPartsSnapshot
+            : plainTextToBodyParts(draftSnapshot);
+        }
         const existingAtts = readChatDraftAttachments(scopeKey);
         const sameAtts = existingAtts.length === draftAttachmentMetas.length &&
           existingAtts.every((a, i) => a.id === draftAttachmentMetas[i]?.id);
         const restoredAtts = existingAtts.length > 0 && !sameAtts
           ? dedupeAttachmentMetas(existingAtts, draftAttachmentMetas, IMAGE_MAX_COUNT)
           : draftAttachmentMetas;
-        const savedText = writeChatDraft(scopeKey, restored);
+        const savedText = writeChatDraftContent(scopeKey, restored, restoredParts);
         const savedAtt = writeChatDraftAttachments(scopeKey, restoredAtts);
         if (savedText && savedAtt) removePending(scopeKey, submission.requestId);
         else updatePending({ pending: { ...submission, phase: 'recovering' } }, false);
         if (currentChatScope.current === scopeKey) {
           setChatDraft(restored);
+          setChatDraftBodyParts(restoredParts);
           setChatDraftAttachments(restoredAtts);
           if (!savedText || !savedAtt) setClearNotice(t('草稿未能保存，请保持页面打开。', 'Draft could not be saved; keep this page open.'));
         }
@@ -3668,7 +3824,7 @@ ${newer}` : draftSnapshot;
         await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
         if (!stillOwned()) return;
         if (!updatePending({ pending: submission })) { restore(); if (currentChatScope.current === scopeKey) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.')); return; }
-        if (readChatDraft(scopeKey) === draftSnapshot) writeChatDraft(scopeKey, '');
+        if (readChatDraft(scopeKey) === draftSnapshot) writeChatDraftContent(scopeKey, '', []);
         writeChatDraftAttachments(scopeKey, []);
         const snap = await ensureLocalHostRunning();
         const center = centerConnectionRef.current;
@@ -3686,6 +3842,7 @@ ${newer}` : draftSnapshot;
               botId: bot.botId,
               requestId: submission.requestId,
               text: composedText,
+              ...(composedBodyParts ? { bodyParts: composedBodyParts } : {}),
               ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
               ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
             },
@@ -3739,9 +3896,15 @@ ${newer}` : draftSnapshot;
       if (isBotActivityBusy(currentActivity) || stopping.has(bot.key) || (chatPending?.botKey === bot.key && chatPending.phase !== 'accepted')) {
         throw new Error(t('Bot 正忙，无法编辑历史消息', 'Bot is busy; cannot edit historical messages.'));
       }
-      const trimmed = currentEdit.text.trim();
+      const rawEditParts = currentEdit.bodyParts && hasCenterFileRefs(currentEdit.bodyParts)
+        ? currentEdit.bodyParts
+        : plainTextToBodyParts(currentEdit.text);
+      const trimmedEditParts = trimBodyParts(rawEditParts);
+      const editHasFileRefs = hasCenterFileRefs(trimmedEditParts);
+      const trimmed = editHasFileRefs ? flattenBodyParts(trimmedEditParts) : currentEdit.text.trim();
+      const editBodyParts = editHasFileRefs ? trimmedEditParts : undefined;
       const attachmentIds = currentEdit.attachments.map(a => a.id);
-      if (!trimmed && attachmentIds.length === 0) return;
+      if (!trimmed && !editHasFileRefs && attachmentIds.length === 0) return;
       const requestId = uuid();
       const targetEntryId = currentEdit.entryId;
       setEditSubmitting(true);
@@ -3764,6 +3927,7 @@ ${newer}` : draftSnapshot;
               requestId,
               entryId: targetEntryId,
               text: trimmed,
+              ...(editBodyParts ? { bodyParts: editBodyParts } : {}),
               ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
             },
           });
@@ -3778,6 +3942,7 @@ ${newer}` : draftSnapshot;
             requestId,
             entryId: targetEntryId,
             text: trimmed,
+            ...(editBodyParts ? { bodyParts: editBodyParts } : {}),
             ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
           });
           receipt = res as unknown as HostSubmission;
@@ -3813,6 +3978,7 @@ ${newer}` : draftSnapshot;
           scopeKey,
           requestId,
           text: trimmed,
+          ...(editBodyParts ? { bodyParts: editBodyParts } : {}),
           ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
           phase: 'accepted',
           submittedAt: Date.now(),
@@ -3876,7 +4042,7 @@ ${newer}` : draftSnapshot;
     retryAdmissionInFlightRef.current = true;
     return action.run(async () => {
       try {
-        const { requestId, text, scopeKey, attachments, delivery } = entry.pending;
+        const { requestId, text, bodyParts, scopeKey, attachments, delivery } = entry.pending;
         const stillOwned = () => pendingByBot.current.get(scopeKey)?.pending.requestId === requestId;
         if (!stillOwned()) return;
         if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
@@ -3892,6 +4058,7 @@ ${newer}` : draftSnapshot;
               botId: bot.botId,
               requestId,
               text,
+              ...(bodyParts?.length ? { bodyParts } : {}),
               ...(attachments?.length ? { attachments } : {}),
               ...(delivery ? { delivery } : {}),
             },
@@ -3927,7 +4094,7 @@ ${newer}` : draftSnapshot;
     retryAdmissionInFlightRef.current = true;
     return action.run(async () => {
       try {
-        const { requestId, text, scopeKey, attachments, delivery } = entry.pending;
+        const { requestId, text, bodyParts, scopeKey, attachments, delivery } = entry.pending;
         const stillOwned = () => pendingByBot.current.get(scopeKey)?.pending.requestId === requestId;
         if (!stillOwned()) return;
         if (!remoteConnected || bot.online === false) {
@@ -3939,6 +4106,7 @@ ${newer}` : draftSnapshot;
             botId: bot.botId,
             requestId,
             text,
+            ...(bodyParts?.length ? { bodyParts } : {}),
             ...(attachments?.length ? { attachments } : {}),
             ...(delivery ? { delivery } : {}),
           });
@@ -5050,6 +5218,14 @@ ${newer}` : draftSnapshot;
     [...chatHistory, ...array<Record<string, unknown>>(effectiveChatLive?.history)], currentClearedAfter);
   const activeEditing = editingTurn && activeBot && editingTurn.botKey === activeBot.key ? editingTurn : null;
   const effectiveLocalDraft = activeEditing ? activeEditing.text : chatDraft;
+  const effectiveLocalBodyParts = useMemo<BodyPart[]>(() => {
+    if (activeEditing) {
+      return activeEditing.bodyParts && activeEditing.bodyParts.length > 0
+        ? activeEditing.bodyParts
+        : plainTextToBodyParts(activeEditing.text);
+    }
+    return chatDraftBodyParts;
+  }, [activeEditing, chatDraftBodyParts]);
   const effectiveLocalAttachments = activeEditing ? activeEditing.attachments : chatDraftAttachments;
 
   // 严格遵守：Bot 忙碌时不允许编辑历史消息。一旦进入忙碌/停止/切走会话立即退出编辑态、收起气泡菜单并清理录音 UI。
@@ -5115,7 +5291,7 @@ ${newer}` : draftSnapshot;
     isSending: Boolean(sendingOptimistic || sendingReceipt || editSubmitting),
     isStopping: isStoppingBot,
     pendingAdmissionWaiting: effectiveChatLive === undefined && chatTurnAdmission !== null && chatTurnAdmission.phase !== 'failed',
-    hasDraft: Boolean(effectiveLocalDraft.trim()) || effectiveLocalAttachments.length > 0,
+    hasDraft: Boolean(effectiveLocalDraft.trim()) || hasCenterFileRefs(effectiveLocalBodyParts) || effectiveLocalAttachments.length > 0,
     canStop: canStopBot,
   });
   const isStoppingChat = localComposerAction === 'stopping';
@@ -5156,18 +5332,42 @@ ${newer}` : draftSnapshot;
       : null;
     const resolvedAtts = await resolveAttachmentMetasByIds(attachmentIds, fetcher);
     const baseDraft = currentChatScope.current === scopeKey ? (chatDraft || readChatDraft(scopeKey)) : readChatDraft(scopeKey);
+    const baseParts = currentChatScope.current === scopeKey
+      ? (chatDraftBodyParts.length > 0 ? chatDraftBodyParts : readChatDraftBodyParts(scopeKey))
+      : readChatDraftBodyParts(scopeKey);
     const baseAtts = currentChatScope.current === scopeKey && chatDraftAttachments.length > 0
       ? chatDraftAttachments
       : readChatDraftAttachments(scopeKey);
-    const nextDraft = mergeWithdrawnIntoDraft(baseDraft, texts);
+    const recalledPartsList: BodyPart[][] = withdrawn.map(w =>
+      w.bodyParts && hasCenterFileRefs(w.bodyParts)
+        ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
+        : plainTextToBodyParts(extractEditableUserText(w.text)),
+    );
+    const anyChips = hasCenterFileRefs(baseParts) || recalledPartsList.some(hasCenterFileRefs);
+    let nextDraft: string;
+    let nextParts: BodyPart[];
+    if (anyChips) {
+      const groups: BodyPart[][] = [];
+      if (baseParts.length > 0) groups.push(baseParts);
+      else if (baseDraft) groups.push(plainTextToBodyParts(baseDraft));
+      for (const parts of recalledPartsList) {
+        if (parts.length > 0) groups.push(parts);
+      }
+      nextParts = groups.length > 0 ? mergeBodyPartsList(groups) : [];
+      nextDraft = flattenBodyParts(nextParts);
+    } else {
+      nextDraft = mergeWithdrawnIntoDraft(baseDraft, texts);
+      nextParts = plainTextToBodyParts(nextDraft);
+    }
     const nextAtts = dedupeAttachmentMetas(baseAtts, resolvedAtts, IMAGE_MAX_COUNT);
-    writeChatDraft(scopeKey, nextDraft);
+    writeChatDraftContent(scopeKey, nextDraft, nextParts);
     writeChatDraftAttachments(scopeKey, nextAtts);
     if (currentChatScope.current === scopeKey) {
       setChatDraft(nextDraft);
+      setChatDraftBodyParts(nextParts);
       setChatDraftAttachments(nextAtts);
     }
-  }, [chatDraft, chatDraftAttachments]);
+  }, [chatDraft, chatDraftBodyParts, chatDraftAttachments]);
 
   const scopeForBotRef = useRef(scopeForBot);
   scopeForBotRef.current = scopeForBot;
@@ -5203,6 +5403,7 @@ ${newer}` : draftSnapshot;
                 outboxWithdrawn.push({
                   requestId: rec.requestId,
                   text: rec.text,
+                  ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
                   ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
                   delivery: rec.delivery ?? 'followUp',
                 });
@@ -5237,6 +5438,11 @@ ${newer}` : draftSnapshot;
             { kind: 'primary', id: bot.botId },
             combined.map(w => extractEditableUserText(w.text)),
             resolvedAtts,
+            combined.map(w =>
+              w.bodyParts && hasCenterFileRefs(w.bodyParts)
+                ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
+                : undefined,
+            ),
           );
         }
       }
@@ -5270,7 +5476,7 @@ ${newer}` : draftSnapshot;
         const res = env.result as WithdrawQueuedResult | undefined;
         if (res?.withdrawn?.length) {
           await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, true);
-          requestAnimationFrame(() => composerTextareaRef.current?.focus());
+          requestAnimationFrame(() => composerEditorRef.current?.focus());
         }
       } else {
         if (!bot.remoteIdentity || !remoteClientRef.current || !remoteConnected || bot.online === false) {
@@ -5298,6 +5504,16 @@ ${newer}` : draftSnapshot;
             { kind: 'primary', id: bot.botId },
             withdrawn.map(w => (w.attachments?.length ? stripTrailingHostAttachmentLines(w.text, w.attachments.length) : w.text)),
             resolvedAtts,
+            withdrawn.map(w =>
+              w.bodyParts && hasCenterFileRefs(w.bodyParts)
+                ? (w.attachments?.length
+                    ? stripTrailingHostAttachmentLinesFromBodyParts(
+                        w.bodyParts,
+                        text => stripTrailingHostAttachmentLines(text, w.attachments!.length),
+                      )
+                    : w.bodyParts)
+                : undefined,
+            ),
           );
         }
       }
@@ -5342,7 +5558,7 @@ ${newer}` : draftSnapshot;
       if (res?.withdrawn?.length) {
         await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, mergeIntoDraft);
         if (mergeIntoDraft) {
-          requestAnimationFrame(() => composerTextareaRef.current?.focus());
+          requestAnimationFrame(() => composerEditorRef.current?.focus());
         }
       }
     } catch (error) {
@@ -5365,7 +5581,7 @@ ${newer}` : draftSnapshot;
       const res = env.result as WithdrawQueuedResult | undefined;
       if (res?.withdrawn?.length) {
         await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, true);
-        requestAnimationFrame(() => composerTextareaRef.current?.focus());
+        requestAnimationFrame(() => composerEditorRef.current?.focus());
       }
     } catch (error) {
       action.setError(errorText(error));
@@ -5586,6 +5802,7 @@ ${newer}` : draftSnapshot;
       turn =>
         turn.text.toLowerCase().includes(q) ||
         Boolean(turn.attribution?.name && turn.attribution.name.toLowerCase().includes(q)) ||
+        Boolean(turn.publishedFiles?.some(file => file.name.toLowerCase().includes(q))) ||
         Boolean(
           turn.tools?.some(
             tool =>
@@ -6059,21 +6276,6 @@ ${newer}` : draftSnapshot;
     }
   };
 
-  // C3: 支持 CSS field-sizing: content 时跳过 JS 高度计算；不支持时在 useLayoutEffect 中同步计算。
-  useLayoutEffect(() => {
-    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content')) {
-      return;
-    }
-    const el = composerTextareaRef.current;
-    if (!el) return;
-    if (!effectiveLocalDraft) {
-      el.style.height = '36px';
-    } else {
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, 110)}px`;
-    }
-  }, [effectiveLocalDraft, screen]);
-
   /** 本机历史/发送后附件按需取图：统一走 BotHost.call getAttachment。 */
   const localAttachmentFetcher = useMemo<AttachmentFetcher | null>(() => {
     const bot = activeBot;
@@ -6093,9 +6295,6 @@ ${newer}` : draftSnapshot;
       return api.call(identity, 'getAttachment', { botId, attachmentId }) as Promise<ImageAttachmentData>;
     };
   }, []);
-
-  /** Tauri（Android ）界面才有原生选图/拍照；浏览器走 input type=file。 */
-  const inTauriUi = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
 
   const editingTurnRef = useRef(editingTurn);
   editingTurnRef.current = editingTurn;
@@ -6207,12 +6406,15 @@ ${newer}` : draftSnapshot;
 
   const slash = useSlashAutocomplete({
     text: effectiveLocalDraft,
-    // 未确认/待对账的原请求或历史编辑态也不得用命令绕过（recovering 不意味着可以清空）。
+    // 未确认/待对账的原请求、历史编辑态或存在中心文件芯片时不得用命令绕过（recovering 不意味着可以清空）。
     disabled: !activeChatScope || Boolean(slashBusy) || Boolean(activeEditing) ||
+      hasCenterFileRefs(effectiveLocalBodyParts) ||
       Boolean(activeBot && chatPending?.botKey === activeBot.key && chatPending.phase !== 'accepted'),
     onText: text => {
+      const nextParts = plainTextToBodyParts(text);
       setChatDraft(text);
-      if (currentChatScope.current) writeChatDraft(currentChatScope.current, text);
+      setChatDraftBodyParts(nextParts);
+      if (currentChatScope.current) writeChatDraftContent(currentChatScope.current, text, nextParts);
     },
     onRun: command => void action.run(() => runSlashCommand(command)),
   });
@@ -6418,11 +6620,15 @@ ${newer}` : draftSnapshot;
         if (activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current) {
           setPendingRemoteQuote(prev => ({ seq: (prev?.seq ?? 0) + 1, text: reply, mode: 'append' }));
         } else {
-          setChatDraft(previous => {
-            const next = previous ? `${previous}\n${reply}` : reply;
-            if (currentChatScope.current) writeChatDraft(currentChatScope.current, next);
-            return next;
-          });
+          const prevParts =
+            chatDraftBodyPartsRef.current.length > 0
+              ? chatDraftBodyPartsRef.current
+              : plainTextToBodyParts(chatDraftRef.current);
+          const nextParts = appendTextToBodyParts(prevParts, reply, '\n');
+          const nextText = flattenBodyParts(nextParts);
+          setChatDraft(nextText);
+          setChatDraftBodyParts(nextParts);
+          if (currentChatScope.current) writeChatDraftContent(currentChatScope.current, nextText, nextParts);
         }
       }
       return { selected: selection.email };
@@ -6660,7 +6866,7 @@ ${newer}` : draftSnapshot;
   // @lane-hooks:schedules
   // ---
   // @lane-hooks:scopes
-  const navigateFromSidebar = (next: RootScreen) => {
+  const navigateFromSidebar = (next: RootScreen | 'files') => {
     chatScrollAnchorsRef.current.clear();
     pendingChatAnchorRestoreRef.current = null;
     if (screen === 'tasks' && next !== 'tasks') {
@@ -6757,6 +6963,7 @@ ${newer}` : draftSnapshot;
         <nav className="hub-left-drawer-nav" aria-label={t('主导航', 'Main navigation')}>
           {([
             { screen: 'hub', label: t('对话', 'Chats'), Icon: MessageSquare },
+            { screen: 'files', label: t('文件', 'Files'), Icon: FolderOpen },
             { screen: 'tasks', label: t('任务', 'Tasks'), Icon: ClipboardCheck },
             { screen: 'board', label: t('看板', 'Board'), Icon: LayoutDashboard },
           ] as const).map(item => (
@@ -6796,6 +7003,43 @@ ${newer}` : draftSnapshot;
       {/* ==================== SCREEN 1: MAIN HUB (15844.jpg + PanelLeft icon) ==================== */}
       {/* 聊天/资料/新建子页打开时保持 hub DOM（隐藏不卸载）：返回来源滚动位置不丢。
           用显式 class 而非 hidden 属性，避免 author CSS display 覆盖。 */}
+      {screen === 'files' && (
+        <main
+          className={`grok-subpage grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}`}
+          aria-label={t('中心文件库', 'Center Files')}
+        >
+          <header className="grok-subpage-topbar">
+            <button
+              type="button"
+              className="grok-floating-circle-btn"
+              onClick={openLeftDrawer}
+              aria-label={t('打开侧边栏', 'Open sidebar')}
+              aria-haspopup="dialog"
+              aria-expanded={leftDrawerOpen}
+            >
+              <PanelLeft size={20} strokeWidth={2} aria-hidden="true" />
+            </button>
+            <h2 className="grok-subpage-header-title">{t('文件', 'Files')}</h2>
+            <span className="hst-topbar-spacer" aria-hidden="true" />
+          </header>
+          <div className="grok-subpage-scroll" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+            <FilesPanel
+              transport={effectiveFilesTransport}
+              compact
+              refreshKey={centerFilesVersion}
+              unavailableMessage={
+                inTauriUi
+                  ? t(
+                      '请先在设置中连接中心服务后再使用中心文件库。',
+                      'Connect to a Center server in Settings to use the Center file library.',
+                    )
+                  : t('当前浏览器预览不支持原生文件库。', 'Native file library is unavailable in browser preview.')
+              }
+              onQuoteInChat={quoteFileInChat}
+            />
+          </div>
+        </main>
+      )}
       {screen === 'tasks' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
           {taskBoardNotice && (
@@ -7056,9 +7300,12 @@ ${newer}` : draftSnapshot;
               scopeKey: chatScreenScope,
               entryId: turn.entryId,
               text: turn.text,
+              ...(turn.bodyParts && hasCenterFileRefs(turn.bodyParts)
+                ? { bodyParts: normalizeBodyParts(turn.bodyParts) }
+                : {}),
               attachments: turn.attachments ? turn.attachments.map(a => ({ ...a })) : [],
             });
-            requestAnimationFrame(() => composerTextareaRef.current?.focus());
+            requestAnimationFrame(() => composerEditorRef.current?.focus());
           }}
           onOpenBubbleActions={setBubbleActionTurn}
           onSubmitQuestionnaire={submitQuestionnaire}
@@ -7161,11 +7408,17 @@ ${newer}` : draftSnapshot;
             setJumpedTaskQuote(null);
             setWaitingTaskOffsetByBot(prev => ({ ...prev, [botKey]: (prev[botKey] ?? 0) + 1 }));
           }}
+          filesTransport={effectiveFilesTransport}
+          filesRefreshKey={centerFilesVersion}
+          pendingFileQuote={pendingFileQuote}
+          onConsumedFileQuote={() => setPendingFileQuote(null)}
+          onQuoteFileInChat={quoteFileInChat}
           offlineNotice={offlineNotice}
           onDismissOfflineNotice={() => setOfflineNotice(undefined)}
           onShowOfflineNotice={text => setOfflineNotice({ botKey: chatScreenBot.key, text })}
           remoteApi={remoteClientRef.current?.api ?? null}
           chatDraft={chatDraft}
+          chatDraftBodyParts={chatDraftBodyParts}
           slashBusy={slashBusy}
           composerMenuOpen={composerMenuOpen}
           onToggleComposerMenu={() => setComposerMenuOpen(v => !v)}
@@ -7180,17 +7433,19 @@ ${newer}` : draftSnapshot;
           onRemoteFallbackTransferred={() => {
             if (currentChatScope.current === chatScreenScope) {
               setChatDraft('');
+              setChatDraftBodyParts([]);
               setChatDraftAttachments([]);
               setComposerImageError('');
             }
-            writeChatDraft(chatScreenScope, '');
+            writeChatDraftContent(chatScreenScope, '', []);
             writeChatDraftAttachments(chatScreenScope, []);
           }}
-          onRemoteStarted={(requestId, text, draft, delivery) => {
+          onRemoteStarted={(requestId, text, draft, delivery, bodyParts) => {
             const old = pendingByBot.current.get(chatScreenScope)?.pending;
             const attachmentIds = draft.attachments?.map(a => a.id).filter(Boolean);
             const pending: ChatPending = old?.requestId === requestId ? old : {
               botKey: chatScreenBot.key, scopeKey: chatScreenScope, requestId, text, draft,
+              ...(bodyParts?.length ? { bodyParts } : {}),
               ...(attachmentIds?.length ? { attachments: attachmentIds } : {}),
               ...(delivery ? { delivery } : {}),
               phase: 'sending',
@@ -7246,6 +7501,7 @@ ${newer}` : draftSnapshot;
           onSteerLocalQueuedItem={item => void steerLocalQueuedItem(item)}
           editSubmitting={editSubmitting}
           effectiveLocalDraft={effectiveLocalDraft}
+          effectiveLocalBodyParts={effectiveLocalBodyParts}
           effectiveLocalAttachments={effectiveLocalAttachments}
           localAttachmentFetcher={localAttachmentFetcher}
           onRemoveLocalAttachment={index => {
@@ -7259,17 +7515,27 @@ ${newer}` : draftSnapshot;
               }
             }
           }}
-          onChangeLocalDraft={val => {
+          onChangeLocalBodyParts={(nextParts, plainText) => {
             if (activeEditing) {
-              setEditingTurn(prev => (prev ? { ...prev, text: val } : null));
+              setEditingTurn(prev =>
+                prev
+                  ? {
+                      ...prev,
+                      text: plainText,
+                      bodyParts: hasCenterFileRefs(nextParts) ? nextParts : undefined,
+                    }
+                  : null,
+              );
             } else {
-              setChatDraft(val);
-              if (currentChatScope.current && !writeChatDraft(currentChatScope.current, val)) {
+              setChatDraft(plainText);
+              setChatDraftBodyParts(nextParts);
+              if (currentChatScope.current && !writeChatDraftContent(currentChatScope.current, plainText, nextParts)) {
                 setClearNotice(t('草稿未能保存，请保持页面打开。', 'Draft could not be saved; keep this page open.'));
               }
             }
           }}
-          composerTextareaRef={composerTextareaRef}
+          composerEditorRef={composerEditorRef}
+          localDraftSessionKey={localDraftSessionKey}
           voiceCapturing={voiceCapturing}
           voicePartialText={voicePartialText}
           voiceLevel={voiceLevel}
@@ -7832,9 +8098,11 @@ ${newer}` : draftSnapshot;
       {screen === 'settings-center-admin' && (
         <SettingsCenterAdminScreen
           transport={mobileCenterTransport}
+          filesTransport={effectiveFilesTransport}
           initialTab={centerAdminTab}
           onBack={closeInAppCenterAdmin}
           onOpenCenterSettings={openCenterSettings}
+          onQuoteFileInChat={quoteFileInChat}
           onConfigureBot={(deviceId, botId) => {
             const target = allBotItems.find(item =>
               item.botId === botId &&
@@ -8119,10 +8387,18 @@ ${newer}` : draftSnapshot;
                   if (activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current) {
                     setPendingRemoteQuote(prev => ({ seq: (prev?.seq ?? 0) + 1, text: textToUse }));
                   } else {
-                    const next = chatDraft ? `${chatDraft.trimEnd()}\n${quoted}` : quoted;
-                    setChatDraft(next);
-                    if (currentChatScope.current) writeChatDraft(currentChatScope.current, next);
-                    requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                    const prevParts =
+                      chatDraftBodyParts.length > 0 ? chatDraftBodyParts : plainTextToBodyParts(chatDraft);
+                    const nextParts = hasCenterFileRefs(prevParts)
+                      ? appendTextToBodyParts(prevParts, quoted, '\n')
+                      : plainTextToBodyParts(chatDraft ? `${chatDraft.trimEnd()}\n${quoted}` : quoted);
+                    const nextText = hasCenterFileRefs(nextParts)
+                      ? flattenBodyParts(nextParts)
+                      : (chatDraft ? `${chatDraft.trimEnd()}\n${quoted}` : quoted);
+                    setChatDraft(nextText);
+                    setChatDraftBodyParts(nextParts);
+                    if (currentChatScope.current) writeChatDraftContent(currentChatScope.current, nextText, nextParts);
+                    requestAnimationFrame(() => composerEditorRef.current?.focus());
                   }
                 },
               });
@@ -8141,9 +8417,12 @@ ${newer}` : draftSnapshot;
                   scopeKey: activeChatScope,
                   entryId: turn.entryId,
                   text: turn.text,
+                  ...(turn.bodyParts && hasCenterFileRefs(turn.bodyParts)
+                    ? { bodyParts: normalizeBodyParts(turn.bodyParts) }
+                    : {}),
                   attachments: turn.attachments ? turn.attachments.map(a => ({ ...a })) : [],
                 });
-                requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                requestAnimationFrame(() => composerEditorRef.current?.focus());
               },
             });
           }
@@ -8170,7 +8449,7 @@ ${newer}` : draftSnapshot;
                 bubbleSheetSkipAutoFocusRef.current = false;
                 event.preventDefault();
                 if (activeBot?.hostKind !== 'remote') {
-                  requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                  requestAnimationFrame(() => composerEditorRef.current?.focus());
                 }
               }
             }}

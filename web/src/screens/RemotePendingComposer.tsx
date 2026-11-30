@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Mic, RefreshCw, Square, X, Zap } from 'lucide-react';
+import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
+import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
 import {
   BotHost,
   type HostSubmission,
@@ -17,6 +18,21 @@ import type {
   PendingListPage,
   PendingRecord,
 } from '../../../host-core/index.js';
+import {
+  FileMentionEditor,
+  UploadProgressStrip,
+  bodyPartsEqual,
+  createCenterFileRefPart,
+  flattenBodyParts,
+  hasCenterFileRefs,
+  mergeBodyPartsList,
+  normalizeBodyParts,
+  plainTextToBodyParts,
+  transformBodyPartsWithPrefix,
+  type CenterFileUploadProgress,
+  type CenterFilesTransport,
+  type FileMentionEditorHandle,
+} from '../center-files';
 import {
   canSteerBotActivity,
   resolveComposerActionKind,
@@ -38,7 +54,6 @@ import {
   SentAttachments,
   attachmentFileName,
   attachmentIdOf,
-  extractPastedImageFiles,
   normalizeImageFile,
   pickImagesFromInput,
   type AttachmentFetcher,
@@ -50,7 +65,10 @@ import { LabelStack, SmoothExpand } from '../layout';
 import { useNotice, type NoticeTone } from '../notice';
 import { SendButtonIcon } from '../SendButtonIcon';
 import {
+  appendTextToBodyParts,
   parseSlashCommand,
+  stripTrailingHostAttachmentLinesFromBodyParts,
+  trimBodyParts,
   useSlashAutocomplete,
   uuid,
   type SlashCommandName,
@@ -65,24 +83,11 @@ import {
 } from '../components/ui';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
-  isCoarsePointer,
   useIsCoarsePointer,
   type ActiveEditingTurn,
   type ChatPending,
   type RemoteTaskContext,
 } from './types';
-
-type FieldSizingCSSProperties = CSSProperties & {
-  fieldSizing?: 'content' | 'fixed';
-};
-
-function supportsFieldSizingContent(): boolean {
-  return (
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    CSS.supports('field-sizing', 'content')
-  );
-}
 
 export interface RemotePendingComposerProps {
   api: DesktopPanelApi;
@@ -94,7 +99,7 @@ export interface RemotePendingComposerProps {
   liveQueuedItems?: readonly QueuedTurnItem[];
   editingTurn?: ActiveEditingTurn | null;
   editSubmitting?: boolean;
-  onChangeEditTurn?: (patch: Partial<Pick<ActiveEditingTurn, 'text' | 'attachments'>>) => void;
+  onChangeEditTurn?: (patch: Partial<Pick<ActiveEditingTurn, 'text' | 'bodyParts' | 'attachments'>>) => void;
   onCancelEditTurn?: () => void;
   onSubmitEditTurn?: () => void;
   /** 统一活动状态允许停止（排队/准备/运行/让位/失败受理）。 */
@@ -112,11 +117,18 @@ export interface RemotePendingComposerProps {
   /** 停止此 Bot：调用方等待 Promise；失败由调用方统一提示，此处不吞错。 */
   onAbort(): Promise<unknown>;
   onAccepted(receipt: HostSubmission): void;
-  onStarted(requestId: string, text: string, draft: DesktopDraftEntry, delivery?: TurnDeliveryMode): void;
+  onStarted(
+    requestId: string,
+    text: string,
+    draft: DesktopDraftEntry,
+    delivery?: TurnDeliveryMode,
+    bodyParts?: BodyPart[],
+  ): void;
   onPersist(requestId: string): boolean;
   onQueued(requestId: string, pendingId: string): void;
   pending?: ChatPending;
   fallbackDraft: string;
+  fallbackBodyParts?: BodyPart[];
   onFallbackTransferred(): void;
   blocked: boolean;
   onUnconfirmed(requestId: string): void;
@@ -124,6 +136,10 @@ export interface RemotePendingComposerProps {
   onUserSend?(): void;
   pendingQuote?: { seq: number; text: string; mode?: 'quote' | 'append' } | null;
   onConsumedQuote?: () => void;
+  pendingFileQuote?: { seq: number; files: CenterFileRecord[] } | null;
+  onConsumedFileQuote?: () => void;
+  filesTransport?: CenterFilesTransport | null;
+  onPreviewFile?: (ref: CenterFileRefPart) => void;
   taskContext?: RemoteTaskContext;
   onTaskMessageSent?: (rawText: string, capturedContext?: RemoteTaskContext) => void;
   floatingDockContainer?: HTMLElement | null;
@@ -159,6 +175,7 @@ export function RemotePendingComposer({
   onQueued,
   pending,
   fallbackDraft,
+  fallbackBodyParts,
   onFallbackTransferred,
   blocked,
   onUnconfirmed,
@@ -166,6 +183,10 @@ export function RemotePendingComposer({
   onUserSend,
   pendingQuote,
   onConsumedQuote,
+  pendingFileQuote,
+  onConsumedFileQuote,
+  filesTransport = null,
+  onPreviewFile,
   taskContext,
   onTaskMessageSent,
   floatingDockContainer,
@@ -175,16 +196,6 @@ export function RemotePendingComposer({
   const t = useText();
   const { notify, dismiss } = useNotice();
   const coarsePointer = useIsCoarsePointer();
-  const supportsFieldSizing = useMemo(() => supportsFieldSizingContent(), []);
-  const textareaStyle = useMemo<FieldSizingCSSProperties | undefined>(() => {
-    if (!supportsFieldSizing) return undefined;
-    return {
-      fieldSizing: 'content',
-      height: 'auto',
-      minHeight: '36px',
-      maxHeight: '110px',
-    };
-  }, [supportsFieldSizing]);
   const target = useMemo(() => ({ kind: 'primary' as const, id: botId }), [botId]);
   const drafts = useDrafts({ api, identity, target });
   const [noticeState, setNoticeState] = useState<{ text: string; tone: NoticeTone; seq: number }>({
@@ -226,10 +237,34 @@ export function RemotePendingComposer({
   retrySaveRef.current = drafts.retrySave;
 
   const effectiveText = editingTurn ? editingTurn.text : drafts.text;
+  const effectiveBodyParts = useMemo<BodyPart[]>(() => {
+    if (editingTurn) {
+      return editingTurn.bodyParts && editingTurn.bodyParts.length > 0
+        ? editingTurn.bodyParts
+        : plainTextToBodyParts(editingTurn.text);
+    }
+    return drafts.bodyParts;
+  }, [editingTurn, drafts.bodyParts]);
+  const hasRemoteFileRefs = hasCenterFileRefs(effectiveBodyParts);
   const effectiveAttachments = editingTurn ? editingTurn.attachments : drafts.attachments;
   const editingTurnRef = useRef(editingTurn);
   editingTurnRef.current = editingTurn;
   const [editBannerMounted, setEditBannerMounted] = useState(Boolean(editingTurn));
+  const mountedRef = useRef(true);
+  const draftSessionRef = useRef(0);
+  const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
+  const [fileUploading, setFileUploading] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    draftSessionRef.current += 1;
+  }, [botId, identity.targetDeviceId, identity.generation, editingTurn?.entryId]);
 
   useEffect(() => {
     if (editingTurn) {
@@ -313,16 +348,38 @@ export function RemotePendingComposer({
             .slice(0, 6)
             .map(line => `> ${line}`)
             .join('\n') + '\n\n';
-    const next = drafts.text ? `${drafts.text.trimEnd()}\n${insertion}` : insertion;
-    drafts.editText(next);
+    if (hasCenterFileRefs(drafts.bodyParts)) {
+      drafts.editBodyParts(appendTextToBodyParts(drafts.bodyParts, insertion, '\n'));
+    } else {
+      const next = drafts.text ? `${drafts.text.trimEnd()}\n${insertion}` : insertion;
+      drafts.editText(next);
+    }
     onConsumedQuote?.();
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    requestAnimationFrame(() => editorRef.current?.focus());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingQuote?.seq]);
 
   useEffect(() => {
+    if (!pendingFileQuote || pendingFileQuote.files.length === 0) return;
+    if (editorRef.current) {
+      editorRef.current.insertFileChips(pendingFileQuote.files);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    } else {
+      const refs = pendingFileQuote.files.map(createCenterFileRefPart);
+      const nextParts = normalizeBodyParts([
+        ...drafts.bodyParts,
+        ...(drafts.bodyParts.length > 0 ? [{ type: 'text' as const, text: ' ' }] : []),
+        ...refs,
+      ]);
+      drafts.editBodyParts(nextParts);
+    }
+    onConsumedFileQuote?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingFileQuote?.seq]);
+
+  useEffect(() => {
     if (editingTurn?.entryId) {
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => editorRef.current?.focus());
     }
   }, [editingTurn?.entryId]);
 
@@ -455,8 +512,80 @@ export function RemotePendingComposer({
   const sending = useRef(false);
   const [sendingNow, setSendingNow] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<FileMentionEditorHandle | null>(null);
   const composerRowRef = useRef<HTMLDivElement | null>(null);
+
+  const handlePickCenterFiles = useCallback(async () => {
+    if (!filesTransport?.pickAndUpload || fileUploading) return;
+    const capturedSession = draftSessionRef.current;
+    const capturedEditEntryId = editingTurnRef.current?.entryId;
+    setFileUploading(true);
+    try {
+      const uploaded = await filesTransport.pickAndUpload(progress => {
+        if (!mountedRef.current) return;
+        setUploadItems(prev => {
+          const idx = prev.findIndex(item => item.taskId === progress.taskId);
+          if (idx === -1) return [...prev, progress];
+          const next = [...prev];
+          next[idx] = progress;
+          return next;
+        });
+      });
+      if (!mountedRef.current) return;
+      setUploadItems(prev => prev.filter(item => item.status !== 'done'));
+      if (uploaded.length === 0) return;
+      const stillSameSession =
+        draftSessionRef.current === capturedSession &&
+        editingTurnRef.current?.entryId === capturedEditEntryId;
+      if (stillSameSession) {
+        if (editorRef.current) {
+          editorRef.current.insertFileChips(uploaded);
+        } else {
+          const refs = uploaded.map(createCenterFileRefPart);
+          const curEdit = editingTurnRef.current;
+          if (curEdit) {
+            const base = curEdit.bodyParts && curEdit.bodyParts.length > 0
+              ? curEdit.bodyParts
+              : plainTextToBodyParts(curEdit.text);
+            const nextParts = normalizeBodyParts([
+              ...base,
+              ...(base.length > 0 ? [{ type: 'text' as const, text: ' ' }] : []),
+              ...refs,
+            ]);
+            onChangeEditTurn?.({ text: flattenBodyParts(nextParts), bodyParts: nextParts });
+          } else {
+            const nextParts = normalizeBodyParts([
+              ...drafts.bodyParts,
+              ...(drafts.bodyParts.length > 0 ? [{ type: 'text' as const, text: ' ' }] : []),
+              ...refs,
+            ]);
+            drafts.editBodyParts(nextParts);
+          }
+        }
+      } else {
+        notify({
+          id: `remote-file-not-inserted:${botNoticeKey}`,
+          tone: 'info',
+          title: t(
+            `已入库 ${uploaded.length} 个文件，未插入当前输入框`,
+            `Uploaded ${uploaded.length} file(s) to Center; not inserted into current draft`,
+          ),
+          durationMs: 4000,
+        });
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        notify({
+          id: `remote-file-upload-error:${botNoticeKey}`,
+          tone: 'error',
+          title: t('上传中心文件失败', 'Failed to upload file to Center'),
+          detail: errorText(error),
+        });
+      }
+    } finally {
+      if (mountedRef.current) setFileUploading(false);
+    }
+  }, [filesTransport, fileUploading, drafts, onChangeEditTurn, notify, botNoticeKey, t]);
   /** 停止与发送并存、独立：不被 attempt/上传/草稿/action.busy 锁禁，只防重复。 */
   const stopBusy = Boolean(stopping);
   const runAbort = async () => {
@@ -486,6 +615,7 @@ export function RemotePendingComposer({
           withdrawn = [{
             requestId: item.outboxRecord.requestId,
             text: item.outboxRecord.text,
+            ...(item.outboxRecord.bodyParts?.length ? { bodyParts: item.outboxRecord.bodyParts } : {}),
             ...(item.outboxRecord.attachments?.length ? { attachments: item.outboxRecord.attachments } : {}),
             delivery: item.outboxRecord.delivery ?? 'followUp',
           }];
@@ -511,8 +641,13 @@ export function RemotePendingComposer({
           withdrawn.map(w => extractEditableUserText(w.text)),
           resolvedAtts,
           drafts.key ?? undefined,
+          withdrawn.map(w =>
+            w.bodyParts && hasCenterFileRefs(w.bodyParts)
+              ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
+              : undefined,
+          ),
         );
-        requestAnimationFrame(() => textareaRef.current?.focus());
+        requestAnimationFrame(() => editorRef.current?.focus());
       }
       void refreshOutboxPending();
     } catch (error) {
@@ -539,6 +674,7 @@ export function RemotePendingComposer({
           outboxWithdrawn.push({
             requestId: rec.requestId,
             text: rec.text,
+            ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
             ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
             delivery: rec.delivery ?? 'followUp',
           });
@@ -567,8 +703,13 @@ export function RemotePendingComposer({
           combined.map(w => extractEditableUserText(w.text)),
           resolvedAtts,
           drafts.key ?? undefined,
+          combined.map(w =>
+            w.bodyParts && hasCenterFileRefs(w.bodyParts)
+              ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
+              : undefined,
+          ),
         );
-        requestAnimationFrame(() => textareaRef.current?.focus());
+        requestAnimationFrame(() => editorRef.current?.focus());
       }
       void refreshOutboxPending();
     } catch (error) {
@@ -595,18 +736,6 @@ export function RemotePendingComposer({
     }
   };
 
-  useLayoutEffect(() => {
-    if (supportsFieldSizing) return;
-    const el = textareaRef.current;
-    if (!el) return;
-    if (!effectiveText) {
-      el.style.height = '36px';
-    } else {
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, 110)}px`;
-    }
-  }, [effectiveText, supportsFieldSizing]);
-
   const [transfer, setTransfer] = useState<{ source: string; text: string }>();
   useEffect(() => {
     if (!transfer || !drafts.key || drafts.dirty || drafts.text !== transfer.text) return;
@@ -624,7 +753,7 @@ export function RemotePendingComposer({
     const input = attempt.input;
     if (restoredAttempt.current !== attempt.id) {
       restoredAttempt.current = attempt.id;
-      onStarted(input.requestId, input.text, attempt.draft, input.delivery);
+      onStarted(input.requestId, input.text, attempt.draft, input.delivery, input.bodyParts);
       onUnconfirmed(input.requestId);
     }
     if (!online || !api.transportConnected) return;
@@ -651,10 +780,18 @@ export function RemotePendingComposer({
             return;
           }
           if (pendingRecord?.state === 'rejected') {
+            const storedRefs = (parts?: readonly BodyPart[] | null) =>
+              parts && hasCenterFileRefs(parts) ? parts : undefined;
             const newer = drafts.conflict ?? api.snapshot?.state.drafts[handle.key];
             const attEqual = (a: DesktopDraftEntry, b: DesktopDraftEntry) => JSON.stringify(a.attachments ?? []) === JSON.stringify(b.attachments ?? []);
-            const matches = (draft: DesktopDraftEntry) => Boolean(newer && newer.text === draft.text && JSON.stringify(newer.files) === JSON.stringify(draft.files) && attEqual(newer, draft));
-            const changed = newer && (attempt.cleared ? Boolean(newer.text || newer.files.length || (newer.attachments?.length)) && !matches(attempt.draft) : !matches(attempt.draft) && !matches(attempt.baseDraft));
+            const matches = (draft: DesktopDraftEntry) => Boolean(
+              newer &&
+              newer.text === draft.text &&
+              bodyPartsEqual(storedRefs(newer.bodyParts), storedRefs(draft.bodyParts)) &&
+              JSON.stringify(newer.files) === JSON.stringify(draft.files) &&
+              attEqual(newer, draft),
+            );
+            const changed = newer && (attempt.cleared ? Boolean(newer.text || newer.files.length || (newer.attachments?.length) || storedRefs(newer.bodyParts)) && !matches(attempt.draft) : !matches(attempt.draft) && !matches(attempt.baseDraft));
             if (drafts.conflict || changed) {
               setConfirmedConflict({ requestId: input.requestId, pendingId: pendingRecord.id, original: attempt.draft, handle });
               return;
@@ -662,7 +799,7 @@ export function RemotePendingComposer({
             if (attempt.cleared) {
               await api.queueWrite(state => {
                 const current = state.drafts[handle.key];
-                if (current && (current.text || current.files.length || (current.attachments?.length)) && (current.text !== attempt.draft.text || JSON.stringify(current.files) !== JSON.stringify(attempt.draft.files) || JSON.stringify(current.attachments ?? []) !== JSON.stringify(attempt.draft.attachments ?? []))) throw new Error(t('草稿已更新，不能覆盖。', 'Draft was updated and cannot be overwritten.'));
+                if (current && (current.text || current.files.length || (current.attachments?.length) || storedRefs(current.bodyParts)) && (current.text !== attempt.draft.text || !bodyPartsEqual(storedRefs(current.bodyParts), storedRefs(attempt.draft.bodyParts)) || JSON.stringify(current.files) !== JSON.stringify(attempt.draft.files) || JSON.stringify(current.attachments ?? []) !== JSON.stringify(attempt.draft.attachments ?? []))) throw new Error(t('草稿已更新，不能覆盖。', 'Draft was updated and cannot be overwritten.'));
                 return { ...state, drafts: { ...state.drafts, [handle.key]: attempt.draft } };
               });
               if (!alive) return;
@@ -670,11 +807,12 @@ export function RemotePendingComposer({
             drafts.finishSend(handle);
             if (attempt.cleared) {
               attempt.draft.files.forEach(file => drafts.addFile(file));
-              if (attempt.draft.text || (attempt.draft.attachments?.length ?? 0) > 0) {
+              if (attempt.draft.text || (attempt.draft.attachments?.length ?? 0) > 0 || (attempt.draft.bodyParts?.length ?? 0) > 0) {
                 drafts.mergeRecalled(
                   attempt.draft.text ? [attempt.draft.text] : [],
                   attempt.draft.attachments ?? [],
                   handle.key,
+                  attempt.draft.bodyParts?.length ? [attempt.draft.bodyParts] : undefined,
                 );
               }
             }
@@ -730,21 +868,31 @@ export function RemotePendingComposer({
         if (record.state === 'pending') record = await api.pending(identity, 'pending_cancel', { id: record.id });
         if (!alive || record.state !== 'rejected' || !pending.draft) return;
         const draft = pending.draft;
+        const storedRefs = (parts?: readonly BodyPart[] | null) =>
+          parts && hasCenterFileRefs(parts) ? parts : undefined;
         const currentText = drafts.text;
+        const currentRefs = storedRefs(drafts.bodyParts);
+        const draftRefs = storedRefs(draft.bodyParts);
         const newer = api.snapshot?.state.drafts[drafts.key!];
-        if ((currentText && currentText !== draft.text) || (drafts.files.length && JSON.stringify(drafts.files) !== JSON.stringify(draft.files)) ||
+        const newerRefs = storedRefs(newer?.bodyParts);
+        if ((currentText && currentText !== draft.text) || (currentRefs && !bodyPartsEqual(currentRefs, draftRefs)) || (drafts.files.length && JSON.stringify(drafts.files) !== JSON.stringify(draft.files)) ||
           (drafts.attachments.length && JSON.stringify(drafts.attachments) !== JSON.stringify(draft.attachments ?? [])) ||
-          (newer && (newer.text || newer.files.length || (newer.attachments?.length)) && (newer.text !== draft.text || JSON.stringify(newer.files) !== JSON.stringify(draft.files) || JSON.stringify(newer.attachments ?? []) !== JSON.stringify(draft.attachments ?? [])))) {
+          (newer && (newer.text || newer.files.length || (newer.attachments?.length) || newerRefs) && (newer.text !== draft.text || !bodyPartsEqual(newerRefs, draftRefs) || JSON.stringify(newer.files) !== JSON.stringify(draft.files) || JSON.stringify(newer.attachments ?? []) !== JSON.stringify(draft.attachments ?? [])))) {
           setConfirmedConflict({ requestId: pending.requestId, pendingId: record.id, original: draft });
           return;
         }
         await api.queueWrite(state => {
           const existing = state.drafts[drafts.key!];
-          if (existing && (existing.text || existing.files.length || (existing.attachments?.length)) && (existing.text !== draft.text || JSON.stringify(existing.files) !== JSON.stringify(draft.files) || JSON.stringify(existing.attachments ?? []) !== JSON.stringify(draft.attachments ?? []))) throw new Error(t('草稿已更新，不能覆盖。', 'Draft was updated and cannot be overwritten.'));
+          const existingRefs = storedRefs(existing?.bodyParts);
+          if (existing && (existing.text || existing.files.length || (existing.attachments?.length) || existingRefs) && (existing.text !== draft.text || !bodyPartsEqual(existingRefs, draftRefs) || JSON.stringify(existing.files) !== JSON.stringify(draft.files) || JSON.stringify(existing.attachments ?? []) !== JSON.stringify(draft.attachments ?? []))) throw new Error(t('草稿已更新，不能覆盖。', 'Draft was updated and cannot be overwritten.'));
           return { ...state, drafts: { ...state.drafts, [drafts.key!]: draft } };
         });
         if (!alive) return;
-        drafts.editText(draft.text);
+        if (draft.bodyParts && hasCenterFileRefs(draft.bodyParts)) {
+          drafts.editBodyParts(draft.bodyParts);
+        } else {
+          drafts.editText(draft.text);
+        }
         if (!drafts.files.length) draft.files.forEach(file => drafts.addFile(file));
         (draft.attachments ?? []).forEach(att => drafts.addAttachment(att));
         onNotSent(pending.requestId);
@@ -816,6 +964,7 @@ export function RemotePendingComposer({
       // 仅服务端确认成功且当前草稿正是命令文本时清掉命令草稿；保留无关草稿、文件引用与图片附件。
       if (applied) {
         if (draftTextBefore.trim() === command && drafts.text.trim() === command) {
+          draftSessionRef.current += 1;
           drafts.editText('');
         }
         setNotice('');
@@ -831,7 +980,7 @@ export function RemotePendingComposer({
 
   const slash = useSlashAutocomplete({
     text: effectiveText,
-    disabled: Boolean(editingTurn) || Boolean(drafts.attempt) || blocked || commandLocked || Boolean(fallbackDraft),
+    disabled: Boolean(editingTurn) || Boolean(drafts.attempt) || blocked || commandLocked || Boolean(fallbackDraft) || hasRemoteFileRefs,
     onText: text => drafts.editText(text),
     onRun: command => void runCommand(command),
   });
@@ -843,7 +992,7 @@ export function RemotePendingComposer({
     Boolean(editSubmitting) ||
     pending?.phase === 'sending' ||
     Boolean(drafts.attempt && ['locked', 'enqueued', 'cleared'].includes(drafts.attempt.phase));
-  const hasRemoteDraft = Boolean(effectiveText.trim()) || effectiveAttachments.length > 0;
+  const hasRemoteDraft = Boolean(effectiveText.trim()) || hasRemoteFileRefs || effectiveAttachments.length > 0;
   const remoteComposerAction = resolveComposerActionKind({
     phase: activity.phase,
     online,
@@ -877,10 +1026,12 @@ export function RemotePendingComposer({
       return;
     }
     if (isPreLlmPhase || isStoppingPhase || waitingForReceipt || sending.current || commandLocked || blocked || fallbackDraft || imageUploading) return;
-    const trimmed = drafts.text.trim();
+    const hasChips = hasCenterFileRefs(drafts.bodyParts);
+    const trimmedParts = hasChips ? trimBodyParts(drafts.bodyParts) : [];
+    const trimmed = hasChips ? flattenBodyParts(trimmedParts) : drafts.text.trim();
     const attachmentIds = drafts.attachments.map((a) => a.id);
-    if (!trimmed && attachmentIds.length === 0) return;
-    const command = parseSlashCommand(trimmed);
+    if (!trimmed && !hasChips && attachmentIds.length === 0) return;
+    const command = !hasChips ? parseSlashCommand(trimmed) : undefined;
     if (command && attachmentIds.length === 0) {
       await runCommand(command);
       return;
@@ -891,18 +1042,35 @@ export function RemotePendingComposer({
     }
     const frozenTaskContext = taskContext;
     const prefix = frozenTaskContext?.prefix ?? '';
-    const bodyText = prefix ? (trimmed ? `${prefix}${trimmed}` : prefix.trimEnd()) : trimmed;
-    const text =
-      bodyText +
-      (drafts.files.length
-        ? (bodyText ? '\n' : '') + drafts.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`).join('\n')
-        : '');
+    const filesSuffix = drafts.files.length
+      ? drafts.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`).join('\n')
+      : '';
+    let finalBodyParts: BodyPart[] | undefined;
+    let text: string;
+    if (hasChips) {
+      let parts = prefix ? transformBodyPartsWithPrefix(trimmedParts, prefix) : trimmedParts;
+      if (filesSuffix) {
+        parts = normalizeBodyParts([
+          ...parts,
+          { type: 'text', text: `${parts.length > 0 ? '\n' : ''}${filesSuffix}` },
+        ]);
+      } else {
+        parts = normalizeBodyParts(parts);
+      }
+      finalBodyParts = parts;
+      text = flattenBodyParts(parts);
+    } else {
+      const bodyText = prefix ? (trimmed ? `${prefix}${trimmed}` : prefix.trimEnd()) : trimmed;
+      text = bodyText + (filesSuffix ? (bodyText ? '\n' : '') + filesSuffix : '');
+    }
+    draftSessionRef.current += 1;
     const started = drafts.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId,
       requestId: uuid(),
       text,
+      ...(finalBodyParts ? { bodyParts: finalBodyParts } : {}),
       ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     });
@@ -911,7 +1079,7 @@ export function RemotePendingComposer({
     setSendingNow(true);
     if (started.attempt.input.kind !== 'primary') return;
     const requestId = started.attempt.input.requestId;
-    onStarted(requestId, text, started.attempt.draft, started.attempt.input.delivery);
+    onStarted(requestId, text, started.attempt.draft, started.attempt.input.delivery, finalBodyParts);
     onUserSend?.();
     setNotice('');
     try {
@@ -1089,12 +1257,28 @@ export function RemotePendingComposer({
                 disabled={!hasDraftKey || hasDraftAttempt || isTransferring}
                 onClick={() => {
                   const currentDrafts = dockActionsRef.current.drafts;
-                  const text =
-                    currentDrafts.text === fallbackDraft
-                      ? currentDrafts.text
-                      : [currentDrafts.text, fallbackDraft].filter(Boolean).join('\n');
-                  setTransfer({ source: fallbackDraft, text });
-                  currentDrafts.editText(text);
+                  const fallbackHasRefs = Boolean(fallbackBodyParts && hasCenterFileRefs(fallbackBodyParts));
+                  if (fallbackHasRefs || hasCenterFileRefs(currentDrafts.bodyParts)) {
+                    const fallbackParts = fallbackHasRefs
+                      ? fallbackBodyParts!
+                      : plainTextToBodyParts(fallbackDraft);
+                    const mergedParts =
+                      currentDrafts.text === fallbackDraft && !fallbackHasRefs
+                        ? currentDrafts.bodyParts
+                        : currentDrafts.bodyParts.length > 0
+                          ? mergeBodyPartsList([currentDrafts.bodyParts, fallbackParts])
+                          : normalizeBodyParts(fallbackParts);
+                    const text = flattenBodyParts(mergedParts);
+                    setTransfer({ source: fallbackDraft, text });
+                    currentDrafts.editBodyParts(mergedParts);
+                  } else {
+                    const text =
+                      currentDrafts.text === fallbackDraft
+                        ? currentDrafts.text
+                        : [currentDrafts.text, fallbackDraft].filter(Boolean).join('\n');
+                    setTransfer({ source: fallbackDraft, text });
+                    currentDrafts.editText(text);
+                  }
                 }}
               >
                 <LabelStack
@@ -1167,6 +1351,7 @@ export function RemotePendingComposer({
     keepNewerIdleLabel,
     keepNewerBusyLabel,
     fallbackDraft,
+    fallbackBodyParts,
     hasDraftKey,
     hasDraftAttempt,
     isTransferring,
@@ -1220,7 +1405,6 @@ export function RemotePendingComposer({
         activeIndex={slash.activeIndex}
         optionProps={slash.optionProps}
         anchorRef={composerRowRef}
-        returnFocusRef={textareaRef}
       />
 
       {!hideInlineEditBanner ? (
@@ -1234,6 +1418,22 @@ export function RemotePendingComposer({
           ) : null}
         </SmoothExpand>
       ) : null}
+
+      <SmoothExpand open={uploadItems.length > 0}>
+        {uploadItems.length > 0 ? (
+          <div style={{ marginBottom: 6 }}>
+            <UploadProgressStrip
+              items={uploadItems}
+              onCancel={
+                filesTransport?.cancelUpload
+                  ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
+                  : undefined
+              }
+              onDismiss={taskId => setUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
+            />
+          </div>
+        ) : null}
+      </SmoothExpand>
 
       <SmoothExpand open={effectiveAttachments.length > 0}>
         {effectiveAttachments.length > 0 ? (
@@ -1280,61 +1480,73 @@ export function RemotePendingComposer({
         />
 
         <div className={`grok-composer-pill${editingTurn ? ' is-editing' : ''}`}>
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            style={textareaStyle}
-            className={effectiveText ? 'has-text' : 'is-empty'}
-            value={effectiveText}
-            disabled={Boolean(drafts.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
-            {...slash.textareaProps}
-            onChange={event => {
-              if (editingTurn) onChangeEditTurn?.({ text: event.target.value });
-              else drafts.editText(event.target.value);
-            }}
-            aria-label={t('消息', 'Message')}
-            enterKeyHint={coarsePointer ? 'enter' : 'send'}
-            placeholder={
-              editingTurn
-                ? t('修改消息内容…', 'Edit message…')
-                : botRole.length > 8
-                  ? t('发消息…', 'Message…')
-                  : t(`向 ${botRole} 发消息…`, `Message ${botRole}…`)
-            }
-            onPaste={e => {
-              const files = extractPastedImageFiles(e.clipboardData);
-              if (files.length === 0) return;
-              if (!e.clipboardData?.getData('text/plain')?.trim()) {
-                e.preventDefault();
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <FileMentionEditor
+              editorRef={editorRef}
+              valueParts={effectiveBodyParts}
+              onChange={(nextParts, plainText) => {
+                if (editingTurn) {
+                  onChangeEditTurn?.({
+                    text: plainText,
+                    bodyParts: hasCenterFileRefs(nextParts) ? nextParts : undefined,
+                  });
+                } else {
+                  drafts.editBodyParts(nextParts);
+                }
+              }}
+              transport={filesTransport}
+              disabled={Boolean(drafts.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+              placeholder={
+                editingTurn
+                  ? t('修改消息内容…', 'Edit message…')
+                  : botRole.length > 8
+                    ? t('发消息…', 'Message…')
+                    : t(`向 ${botRole} 发消息…`, `Message ${botRole}…`)
               }
-              pickRemoteImages('photos', files);
-            }}
-            onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Escape' && editingTurn && !editSubmitting) {
-                e.preventDefault();
-                onCancelEditTurn?.();
-                return;
-              }
-              if (e.altKey && e.key === 'ArrowUp' && !editingTurn && queuedStripItems.length > 0 && !queueBusy) {
-                e.preventDefault();
-                void recallRemoteQueuedItem(queuedStripItems[queuedStripItems.length - 1], true);
-                return;
-              }
-              if (slash.onKeyDown(e)) return;
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                if (editingTurn) onSubmitEditTurn?.();
-                else if (!isPreLlmPhase && !isStoppingPhase) void send(canSteerRemote ? 'steer' : 'followUp');
-                return;
-              }
-              if (e.key === 'Enter' && !e.shiftKey && !isCoarsePointer()) {
-                e.preventDefault();
+              slashActive={slash.open}
+              submitOnEnter={!coarsePointer}
+              onSubmit={() => {
                 if (editingTurn) onSubmitEditTurn?.();
                 else if (!isPreLlmPhase && !isStoppingPhase) void send('followUp');
-              }
-            }}
-          />
+              }}
+              onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickCenterFiles() : undefined}
+              onClickFile={onPreviewFile}
+              onPasteImages={files => pickRemoteImages('photos', files)}
+              ariaLabel={t('消息', 'Message')}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Escape' && editingTurn && !editSubmitting) {
+                  e.preventDefault();
+                  onCancelEditTurn?.();
+                  return;
+                }
+                if (e.altKey && e.key === 'ArrowUp' && !editingTurn && queuedStripItems.length > 0 && !queueBusy) {
+                  e.preventDefault();
+                  void recallRemoteQueuedItem(queuedStripItems[queuedStripItems.length - 1], true);
+                  return;
+                }
+                if (slash.onKeyDown(e)) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  if (editingTurn) onSubmitEditTurn?.();
+                  else if (!isPreLlmPhase && !isStoppingPhase) void send(canSteerRemote ? 'steer' : 'followUp');
+                }
+              }}
+            />
+          </div>
+
+          {filesTransport?.pickAndUpload ? (
+            <button
+              type="button"
+              className="grok-composer-mic-inline"
+              aria-label={t('上传中心文件', 'Upload file to Center')}
+              title={coarsePointer ? undefined : t('上传中心文件', 'Upload file to Center')}
+              disabled={fileUploading || Boolean(drafts.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+              onClick={() => void handlePickCenterFiles()}
+            >
+              <Paperclip size={18} aria-hidden="true" />
+            </button>
+          ) : null}
 
           {!editingTurn && !hasRemoteDraft && !showRemoteComposerStop && !isStoppingPhase && (
             <button
@@ -1397,7 +1609,7 @@ export function RemotePendingComposer({
                     <button
                       type="button"
                       className="grok-composer-action-pill send"
-                      disabled={waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && effectiveAttachments.length === 0) || imageUploading || (!editingTurn && (Boolean(drafts.attempt) || blocked || Boolean(fallbackDraft))) || commandLocked}
+                      disabled={waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0) || imageUploading || (!editingTurn && (Boolean(drafts.attempt) || blocked || Boolean(fallbackDraft))) || commandLocked}
                       onClick={() => void send('followUp')}
                       aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
                     >
