@@ -41,6 +41,7 @@ const OPERATION_ERRORS = Object.freeze({
   FILE_CONFLICT: Object.freeze({ status: 409, message: 'File conflict' }),
   FILE_IN_USE: Object.freeze({ status: 409, message: 'File is currently in use' }),
   INVALID_STATE: Object.freeze({ status: 409, message: 'Invalid state' }),
+  EXTENSION_DISABLED: Object.freeze({ status: 409, message: 'Extension is disabled' }),
   BOT_ARCHIVED: Object.freeze({ status: 409, message: 'Bot is archived' }),
   PRIMARY_BOT_PROTECTED: Object.freeze({ status: 409, message: 'Primary bot is protected' }),
   RUNTIME_BUSY: Object.freeze({ status: 409, message: 'Runtime busy' }),

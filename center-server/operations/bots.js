@@ -3,6 +3,11 @@ import { BOT_PRESETS, BOT_PRESET_SKILLS } from '../../center-contract/bot-preset
 
 const MAX_SOUL_BYTES = 64 * 1024;
 const MAX_ID_BYTES = 256;
+const FILE_MEMORY_PACKAGE_ID = 'e-launcher.file-memory';
+const MAX_FILE_MEMORY_KEY_CHARS = 100;
+const MAX_FILE_MEMORY_TEXT_CHARS = 2000;
+const MAX_FILE_MEMORY_QUERY_CHARS = 200;
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MODEL_REF_RE = /^[^/\s]+\/.+$/u;
@@ -84,6 +89,9 @@ const SET_SOUL_ARGS_KEYS = new Set(['deviceId', 'botId', 'expectedRevision', 'te
 const SET_CWD_ARGS_KEYS = new Set(['deviceId', 'botId', 'expectedRevision', 'cwd']);
 const SET_AVATAR_ARGS_KEYS = new Set(['deviceId', 'botId', 'expectedRevision', 'avatar']);
 const SESSION_CONTROL_ARGS_KEYS = new Set(['deviceId', 'botId', 'action']);
+const FILE_MEMORY_READ_ARGS_KEYS = new Set(['deviceId', 'botId', 'query']);
+const FILE_MEMORY_PUT_ARGS_KEYS = new Set(['deviceId', 'botId', 'key', 'text']);
+const FILE_MEMORY_FORGET_ARGS_KEYS = new Set(['deviceId', 'botId', 'key']);
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -113,7 +121,7 @@ function isInternalDeviceId(deviceId, bridge) {
   return false;
 }
 
-function assertDeviceTarget(value, bridge) {
+function assertDeviceIdFormat(value) {
   if (
     typeof value !== 'string' ||
     !VISIBLE_ASCII_DEVICE_ID_RE.test(value) ||
@@ -124,6 +132,11 @@ function assertDeviceTarget(value, bridge) {
   ) {
     fail('INVALID_ARGUMENT', 'Invalid deviceId');
   }
+  return value;
+}
+
+function assertDeviceTarget(value, bridge) {
+  assertDeviceIdFormat(value);
   if (isInternalDeviceId(value, bridge)) {
     fail('NOT_FOUND', 'Device not found');
   }
@@ -333,6 +346,167 @@ function assertNotSelf(actor, deviceId, botId, actionLabel) {
   }
 }
 
+function assertFileMemoryOAuthActor(actor) {
+  if (!isPlainObject(actor)) {
+    fail('UNAUTHENTICATED', 'Valid actor is required');
+  }
+  if (actor.kind !== 'oauth') {
+    fail('FORBIDDEN', 'File memory Center operations are restricted to authorized OAuth callers');
+  }
+  if (
+    typeof actor.clientId !== 'string' ||
+    !actor.clientId.isWellFormed() ||
+    !actor.clientId.trim() ||
+    actor.clientId.length > 128 ||
+    CONTROL_CHARS_RE.test(actor.clientId)
+  ) {
+    fail('UNAUTHENTICATED', 'Invalid oauth actor identity');
+  }
+  return actor;
+}
+
+function assertAuthorizedBotTarget(actor, deviceId, botId) {
+  if (!Array.isArray(actor.botTargets) || actor.botTargets.length === 0) {
+    fail('FORBIDDEN', 'Target Bot is not authorized for this caller');
+  }
+  const authorized = actor.botTargets.some(
+    (target) =>
+      isPlainObject(target) &&
+      typeof target.deviceId === 'string' &&
+      typeof target.botId === 'string' &&
+      target.deviceId === deviceId &&
+      target.botId === botId,
+  );
+  if (!authorized) {
+    fail('FORBIDDEN', 'Target Bot is not authorized for this caller');
+  }
+}
+
+function assertFileMemoryKey(value) {
+  if (
+    typeof value !== 'string' ||
+    !value.isWellFormed() ||
+    CONTROL_CHARS_RE.test(value) ||
+    value.length > MAX_FILE_MEMORY_KEY_CHARS
+  ) {
+    fail('INVALID_ARGUMENT', 'Invalid key');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > MAX_FILE_MEMORY_KEY_CHARS) {
+    fail('INVALID_ARGUMENT', 'Invalid key');
+  }
+  return trimmed;
+}
+
+function assertFileMemoryText(value) {
+  if (
+    typeof value !== 'string' ||
+    !value.isWellFormed() ||
+    value.trim().length < 1 ||
+    value.length > MAX_FILE_MEMORY_TEXT_CHARS
+  ) {
+    fail('INVALID_ARGUMENT', 'Invalid text');
+  }
+  return value;
+}
+
+function assertOptionalFileMemoryQuery(value) {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    !value.isWellFormed() ||
+    value.trim().length < 1 ||
+    value.length > MAX_FILE_MEMORY_QUERY_CHARS
+  ) {
+    fail('INVALID_ARGUMENT', 'Invalid query');
+  }
+  return value;
+}
+
+function isInstallationActive(store, inst) {
+  if (typeof store?.isActive === 'function') {
+    return Boolean(store.isActive(inst));
+  }
+  return Boolean(inst?.enabled && inst?.activation?.status === 'enabled');
+}
+
+function resolveFileMemoryBinding(store, deviceId, botId) {
+  const deviceBots = store.listDeviceBots(deviceId);
+  if (!Array.isArray(deviceBots) || !deviceBots.some((bot) => bot?.botId === botId)) {
+    fail('NOT_FOUND', 'Bot not found');
+  }
+  const rawInstallations = store.listInstallations();
+  const installations = Array.isArray(rawInstallations) ? rawInstallations : [];
+  const activeBindings = installations.filter(
+    (inst) =>
+      isPlainObject(inst) &&
+      typeof inst.installationId === 'string' &&
+      inst.installationId.length > 0 &&
+      inst.packageId === FILE_MEMORY_PACKAGE_ID &&
+      inst.kind === 'plugin' &&
+      inst.target === 'host' &&
+      !inst.ownerBot &&
+      isInstallationActive(store, inst) &&
+      store.getBotCapability(deviceId, botId, inst.installationId)?.enabled === true,
+  );
+  if (activeBindings.length === 0) {
+    fail('EXTENSION_DISABLED', 'File memory capability is not enabled for this Bot');
+  }
+  if (activeBindings.length > 1) {
+    fail('INVALID_STATE', 'Multiple active file memory bindings found for this Bot');
+  }
+  return activeBindings[0];
+}
+
+async function invokeFileMemoryAction(
+  { store, bridge, callCapabilityAction },
+  actor,
+  args,
+  allowedKeys,
+  actionName,
+  buildInput,
+) {
+  assertFileMemoryOAuthActor(actor);
+  const input = assertArgsObject(args, allowedKeys);
+  const deviceId = assertDeviceIdFormat(input.deviceId);
+  const botId = assertBotId(input.botId);
+  assertAuthorizedBotTarget(actor, deviceId, botId);
+  const actionInput = buildInput(input);
+  if (isInternalDeviceId(deviceId, bridge)) {
+    fail('NOT_FOUND', 'Device not found');
+  }
+  if (
+    !store ||
+    typeof store.listInstallations !== 'function' ||
+    typeof store.listDeviceBots !== 'function' ||
+    typeof store.getBotCapability !== 'function'
+  ) {
+    fail('INTERNAL_ERROR', 'File memory store adapter is unavailable');
+  }
+  if (typeof callCapabilityAction !== 'function') {
+    fail('INTERNAL_ERROR', 'File memory action adapter is unavailable');
+  }
+  const binding = resolveFileMemoryBinding(store, deviceId, botId);
+  let response;
+  try {
+    response = await callCapabilityAction(binding.installationId, actionName, {
+      deviceId,
+      botId,
+      requestId: randomUUID(),
+      input: actionInput,
+    });
+  } catch (err) {
+    const code = typeof err?.code === 'string' && SAFE_ERROR_CODE_RE.test(err.code)
+      ? err.code
+      : 'INTERNAL_ERROR';
+    fail(code, 'File memory action failed');
+  }
+  if (!isPlainObject(response) || !Object.hasOwn(response, 'result') || response.result === undefined) {
+    fail('INVALID_STATE', 'Invalid file memory action response');
+  }
+  return response.result;
+}
+
 function sanitizeDevice(raw) {
   if (!isPlainObject(raw)) return null;
   const deviceId = typeof raw.deviceId === 'string' ? raw.deviceId : '';
@@ -519,7 +693,7 @@ export function createHandlers(deps) {
     throw new Error('createHandlers requires deps.bridge.call');
   }
 
-  const { owner, bridge, store } = deps;
+  const { owner, bridge, store, action: callCapabilityAction } = deps;
 
   return {
     async pibot_bot_presets_list(args, actor) {
@@ -982,6 +1156,47 @@ export function createHandlers(deps) {
         params: { deviceId, botId },
       });
       return { deviceId, botId, deleted: true };
+    },
+
+    async file_memory_read(args, actor) {
+      return invokeFileMemoryAction(
+        { store, bridge, callCapabilityAction },
+        actor,
+        args,
+        FILE_MEMORY_READ_ARGS_KEYS,
+        'file_memory_read',
+        (input) => {
+          const query = assertOptionalFileMemoryQuery(input.query);
+          return query === undefined ? {} : { query };
+        },
+      );
+    },
+
+    async file_memory_put(args, actor) {
+      return invokeFileMemoryAction(
+        { store, bridge, callCapabilityAction },
+        actor,
+        args,
+        FILE_MEMORY_PUT_ARGS_KEYS,
+        'file_memory_put',
+        (input) => ({
+          key: assertFileMemoryKey(input.key),
+          text: assertFileMemoryText(input.text),
+        }),
+      );
+    },
+
+    async file_memory_forget(args, actor) {
+      return invokeFileMemoryAction(
+        { store, bridge, callCapabilityAction },
+        actor,
+        args,
+        FILE_MEMORY_FORGET_ARGS_KEYS,
+        'file_memory_forget',
+        (input) => ({
+          key: assertFileMemoryKey(input.key),
+        }),
+      );
     },
   };
 }
