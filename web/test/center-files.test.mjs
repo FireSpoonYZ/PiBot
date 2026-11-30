@@ -954,7 +954,8 @@ test('Paired device /api/host/files/* works without center:admin, rejects invali
     assert.equal(renameRes.status, 200);
     assert.equal((await renameRes.json()).file.name, 'renamed-by-device.txt');
 
-    // Device cannot update policy via Owner /api/files/policy (401) or non-existent /api/host/files/policy (404)
+    // Device cannot update policy via Owner /api/files/policy (401) or /api/host/files/policy
+    // (no policy write route exists; Fastify matches :fileId="policy" and rejects policy fields with 400).
     const patchOwnerPolicy = await center.request('/api/files/policy', {
       method: 'PATCH',
       headers: deviceHeaders,
@@ -968,7 +969,12 @@ test('Paired device /api/host/files/* works without center:admin, rejects invali
       headers: deviceHeaders,
       body: { maxFileBytes: 1024, quotaBytes: 2048, expectedRevision: 0 },
     });
-    assert.equal(patchHostPolicy.status, 404);
+    assert.equal(patchHostPolicy.status, 400);
+    assert.equal((await patchHostPolicy.json()).error.code, 'INVALID_ARGUMENT');
+
+    const policyUnchangedRes = await center.request('/api/host/files/policy', { headers: deviceHeaders });
+    assert.equal(policyUnchangedRes.status, 200);
+    assert.equal((await policyUnchangedRes.json()).revision, 0);
 
     // Invalid device token is rejected with 401
     const badTokenRes = await center.request('/api/host/files', {
