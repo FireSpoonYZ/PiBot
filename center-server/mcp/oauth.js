@@ -240,7 +240,7 @@ export function registerMcpOAuth(app, options = {}) {
     if (scopes.length === 0) {
       return reject({ error: 'invalid_token', errorDescription: 'Access token has no permitted scopes' });
     }
-    return {
+    const actor = {
       kind: 'oauth',
       clientId: client.clientId,
       scopes,
@@ -249,6 +249,13 @@ export function registerMcpOAuth(app, options = {}) {
         botId: target.botId,
       })),
     };
+    Object.defineProperty(actor, 'grantId', {
+      value: entry.grantId,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    });
+    return actor;
   }
 
   function close() {

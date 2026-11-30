@@ -11,6 +11,11 @@ import { googleRulesStore } from './google-rules.js';
 import { dispatchStore } from './dispatch.js';
 import { pairingStore } from './pairing.js';
 import { createTaskStore } from './tasks.js';
+import { centerFilesStore } from './files.js';
+import {
+  CENTER_FILE_DEFAULT_MAX_BYTES,
+  CENTER_FILE_DEFAULT_QUOTA_BYTES,
+} from '../../center-contract/files.js';
 import {
   GOOGLE_WORKSPACE_DISPLAY_NAME,
   GOOGLE_WORKSPACE_INSTALLATION_ID,
@@ -509,7 +514,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     transaction(() => {
       let version = db.prepare('PRAGMA user_version').get().user_version;
-      if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(version)) throw error('UNSUPPORTED_SCHEMA', 'Unsupported center database schema');
+      if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(version)) throw error('UNSUPPORTED_SCHEMA', 'Unsupported center database schema');
       if (version === 0) {
         db.exec(`
           CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, config_revision INTEGER NOT NULL);
@@ -722,6 +727,38 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         `);
         version = 12;
       }
+      if (version === 12) {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS center_file_policy (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            library_id TEXT NOT NULL,
+            max_file_bytes INTEGER NOT NULL,
+            quota_bytes INTEGER NOT NULL,
+            revision INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS center_files (
+            file_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_center_files_created
+            ON center_files(created_at DESC, file_id DESC);
+          CREATE INDEX IF NOT EXISTS idx_center_files_kind_created
+            ON center_files(kind, created_at DESC, file_id DESC);
+          PRAGMA user_version = 13;
+        `);
+        const existingPolicy = db.prepare('SELECT id FROM center_file_policy WHERE id = 1').get();
+        if (!existingPolicy) {
+          db.prepare(
+            'INSERT INTO center_file_policy (id, library_id, max_file_bytes, quota_bytes, revision) VALUES (1, ?, ?, ?, 0)',
+          ).run(randomUUID(), CENTER_FILE_DEFAULT_MAX_BYTES, CENTER_FILE_DEFAULT_QUOTA_BYTES);
+        }
+        version = 13;
+      }
     });
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -885,6 +922,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ...dispatchMethods,
       ...pairingStore(db, transaction),
       ...createTaskStore({ db, transaction, listBotsSnapshot, listBotCapabilityDirectory }),
+      ...centerFilesStore(db, transaction),
       getInstallationId() {
         const epoch = db.prepare('SELECT epoch FROM sync_meta WHERE id = 1').get()?.epoch;
         if (typeof epoch === 'string' && UUID_RE.test(epoch)) return epoch.toLowerCase();

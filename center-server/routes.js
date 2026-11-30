@@ -15,6 +15,7 @@ import { ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
 import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
+import { registerCenterFileRoutes } from './files-routes.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const required = (value, name) => value ?? fail('NOT_FOUND', `${name} not found`);
@@ -174,7 +175,7 @@ function assertConfigCredentials(schema, value) {
 }
 
 
-export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, createOperations, listReleases, setReleasePublished }) {
+export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
   function notify(deviceId, event = 'config-changed') {
     for (const stream of streams.get(deviceId) || []) {
@@ -934,6 +935,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   };
   registerPairingRoutes(app, { store, bridge, route, notify, publicUrl, deviceRegistration });
   if (vault) registerVaultRoutes(app, { route, host, vault });
+  if (files) registerCenterFileRoutes(app, { files, store, bridge, authenticate });
   const antigravityRoutes = registerAntigravityRoutes({ store, bridge, catalog, host, antigravity, changed });
   // Learning start carries a transcript snapshot the service bounds at 8 MiB;
   // this route's body limit sits just above it — never a global raise.
@@ -1131,7 +1133,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return execution.callTool(req.centerDevice.deviceId, req.params.installationId, body);
   }, GOOGLE_TOOL_CALL_BODY_LIMIT);
   const operations = createOperations?.({
-    store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action,
+    store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action, files,
     // Invoke the same domain callback, not a synthetic HTTP request or an owner session.
     owner: (method, path, input) => invokeOwnerAction(ownerActions, method, path, input),
   });

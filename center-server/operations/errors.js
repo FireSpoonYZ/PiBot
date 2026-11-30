@@ -32,11 +32,14 @@ const OPERATION_ERRORS = Object.freeze({
   BOT_REQUEST_NOT_FOUND: Object.freeze({ status: 404, message: 'Bot request not found' }),
   WORK_CONTEXT_NOT_FOUND: Object.freeze({ status: 404, message: 'Work context not found' }),
   ATTACHMENT_NOT_FOUND: Object.freeze({ status: 404, message: 'Attachment not found' }),
+  FILE_NOT_FOUND: Object.freeze({ status: 404, message: 'File not found' }),
 
   // Conflict & state constraints (409)
   CONFLICT: Object.freeze({ status: 409, message: 'Conflict' }),
   REVISION_CONFLICT: Object.freeze({ status: 409, message: 'Revision conflict' }),
   REQUEST_CONFLICT: Object.freeze({ status: 409, message: 'Request conflict' }),
+  FILE_CONFLICT: Object.freeze({ status: 409, message: 'File conflict' }),
+  FILE_IN_USE: Object.freeze({ status: 409, message: 'File is currently in use' }),
   INVALID_STATE: Object.freeze({ status: 409, message: 'Invalid state' }),
   BOT_ARCHIVED: Object.freeze({ status: 409, message: 'Bot is archived' }),
   PRIMARY_BOT_PROTECTED: Object.freeze({ status: 409, message: 'Primary bot is protected' }),
@@ -59,9 +62,18 @@ const OPERATION_ERRORS = Object.freeze({
   // Size limits (413)
   PAYLOAD_TOO_LARGE: Object.freeze({ status: 413, message: 'Payload too large' }),
   RESPONSE_TOO_LARGE: Object.freeze({ status: 413, message: 'Response exceeds size limit' }),
+  FILE_TOO_LARGE: Object.freeze({ status: 413, message: 'File exceeds maximum allowed size' }),
+  MCP_TRANSFER_TOO_LARGE: Object.freeze({ status: 413, message: 'File exceeds MCP transfer size limit' }),
+
+  // Unsupported media / preview (415)
+  FILE_PREVIEW_UNAVAILABLE: Object.freeze({ status: 415, message: 'File preview is unavailable' }),
 
   // Rate limits (429)
   RATE_LIMITED: Object.freeze({ status: 429, message: 'Rate limit exceeded' }),
+
+  // Storage quota & capacity (507)
+  FILE_QUOTA_EXCEEDED: Object.freeze({ status: 507, message: 'File storage quota exceeded' }),
+  STORAGE_FULL: Object.freeze({ status: 507, message: 'Server storage is full' }),
 
   // Availability & timeouts (503 / 504)
   DEVICE_OFFLINE: Object.freeze({ status: 503, message: 'Device offline' }),

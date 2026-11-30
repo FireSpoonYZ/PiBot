@@ -7,9 +7,12 @@ import { createHandlers as automation } from './automation.js';
 import { createHandlers as center } from './center-admin.js';
 import { createHandlers as observability } from './observability.js';
 import { createHandlers as messages } from './dispatch.js';
+import { createHandlers as files, createPolicyHandlers as filePolicy } from './files.js';
 
 const createGroups = {
   bots, capabilities, collaboration, automation, messages,
+  files,
+  'file-policy': filePolicy,
   center: deps => ({ ...center(deps), ...observability(deps) }),
 };
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };

@@ -18,6 +18,11 @@ import {
   normalizeUserMessage,
 } from '../../host-core/scope-protocol.js';
 import { normalizeControlCall } from '../../host-core/remote-control-protocol.js';
+import {
+  extractCenterFileRefs,
+  flattenBodyParts,
+  normalizeBodyParts,
+} from '../../center-contract/files.js';
 
 const MAX_PAGE_LIMIT = 50;
 const DEFAULT_PAGE_LIMIT = 20;
@@ -123,6 +128,27 @@ function requireOAuthActor(actor, actionDescription) {
   if (actor.kind !== 'oauth') {
     fail('FORBIDDEN', `${actionDescription} is restricted to owner-delegated OAuth callers`);
   }
+}
+
+function assertFileReadPermission(rawActor, store) {
+  if (rawActor?.kind === 'oauth') {
+    if (!Array.isArray(rawActor.scopes) || !rawActor.scopes.includes('pibot:files:read')) {
+      fail('FORBIDDEN', 'pibot:files:read scope is required to attach Center file references');
+    }
+    return;
+  }
+  if (rawActor?.kind === 'bot') {
+    if (
+      typeof store?.isDeviceOAuthGrantEnabled !== 'function'
+      || !store.isDeviceOAuthGrantEnabled(rawActor.deviceId)
+      || typeof store?.listDeviceBots !== 'function'
+      || !store.listDeviceBots(rawActor.deviceId).some((bot) => bot.botId === rawActor.botId && !bot.archivedAt)
+    ) {
+      fail('FORBIDDEN', 'Center file read permission requires an active delegated Bot');
+    }
+    return;
+  }
+  fail('FORBIDDEN', 'Center file read permission is required');
 }
 
 function assertPrimarySessionActor(actor, deviceId, botId, store, actionLabel) {
@@ -245,15 +271,39 @@ function truncateText(rawText, maxUnits) {
   };
 }
 
+function boundBodyParts(bodyParts, maxTextUnits) {
+  if (!Array.isArray(bodyParts)) return undefined;
+  let remaining = maxTextUnits;
+  const out = [];
+  for (const part of bodyParts) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.type === 'centerFile') {
+      out.push(part);
+    } else if (part.type === 'text' && typeof part.text === 'string') {
+      if (remaining <= 0) continue;
+      const sliced = truncateText(part.text, remaining);
+      if (sliced.text.length > 0) {
+        out.push({ type: 'text', text: sliced.text });
+        remaining -= sliced.text.length;
+      }
+    }
+  }
+  return out;
+}
+
 function projectStoredMessage(item, maxTextUnits) {
   const message = item?.message;
   const { text, textTruncated, textLength } = truncateText(message?.text, maxTextUnits);
+  const projectedMessage = {
+    ...message,
+    text,
+  };
+  if (textTruncated && Array.isArray(message?.bodyParts)) {
+    projectedMessage.bodyParts = boundBodyParts(message.bodyParts, maxTextUnits);
+  }
   return {
     localId: item.localId,
-    message: {
-      ...message,
-      text,
-    },
+    message: projectedMessage,
     textTruncated,
     textLength,
     digest: item.digest,
@@ -731,7 +781,7 @@ export function createHandlers(deps = {}) {
         actor,
         'Owner-delegated room publication (Bots must use local send_to in their own turn to preserve Bot identity and reply linkage)',
       );
-      const args = assertPlainArgs(rawArgs, ['deviceId', 'scopeId', 'text', 'messageId', 'replyTo']);
+      const args = assertPlainArgs(rawArgs, ['deviceId', 'scopeId', 'text', 'bodyParts', 'messageId', 'replyTo']);
       assertId(args.deviceId, 'deviceId');
       assertId(args.scopeId, 'scopeId');
       assertNonBlankWellFormedText(args.text, 'text');
@@ -740,10 +790,27 @@ export function createHandlers(deps = {}) {
       if (replyTo !== undefined) assertId(replyTo, 'replyTo');
 
       const provenancePrefix = formatOwnerDelegatedPrefix(actor.clientId);
-      const publishedText = provenancePrefix + args.text;
+      let publishedText = provenancePrefix + args.text;
+      let publishedBodyParts;
+      if (args.bodyParts !== undefined) {
+        const userParts = normalizeBodyParts(args.bodyParts, args.text);
+        const fileRefs = extractCenterFileRefs(userParts);
+        if (fileRefs.length > 0) {
+          assertFileReadPermission(rawActor, store);
+        }
+        const prefixedRaw = userParts.length > 0 && userParts[0].type === 'text'
+          ? [{ type: 'text', text: provenancePrefix + userParts[0].text }, ...userParts.slice(1)]
+          : [{ type: 'text', text: provenancePrefix }, ...userParts];
+        const normalizedPrefixed = normalizeBodyParts(prefixedRaw);
+        publishedText = flattenBodyParts(normalizedPrefixed);
+        if (fileRefs.length > 0) {
+          publishedBodyParts = normalizedPrefixed;
+        }
+      }
       const input = {
         messageId,
         text: publishedText,
+        ...(publishedBodyParts !== undefined ? { bodyParts: publishedBodyParts } : {}),
         ...(replyTo !== undefined ? { replyTo } : {}),
       };
       // Validate final composed text and protocol bounds before hitting the Host relay.
@@ -754,6 +821,9 @@ export function createHandlers(deps = {}) {
         input,
       });
       const message = stored?.message;
+      const resultBodyParts = Array.isArray(message?.bodyParts)
+        ? message.bodyParts
+        : publishedBodyParts;
       return {
         deviceId: args.deviceId,
         scopeId: args.scopeId,
@@ -766,6 +836,7 @@ export function createHandlers(deps = {}) {
         replyTo: message?.replyTo ?? null,
         createdAt: message?.createdAt ?? null,
         storedAt: stored?.storedAt ?? null,
+        ...(resultBodyParts !== undefined ? { bodyParts: resultBodyParts } : {}),
         provenance: {
           kind: 'owner_delegated_oauth',
           clientId: actor.clientId,
@@ -814,6 +885,7 @@ export function createHandlers(deps = {}) {
         'entryId',
         'text',
         'attachments',
+        'bodyParts',
         'requestId',
       ]);
       assertId(args.deviceId, 'deviceId');
@@ -822,6 +894,18 @@ export function createHandlers(deps = {}) {
       if (typeof args.text === 'string' && args.text.length > 262144) {
         fail('INVALID_ARGUMENT', 'text must be at most 262144 characters');
       }
+      let normalizedBodyParts;
+      if (args.bodyParts !== undefined) {
+        if (typeof args.text !== 'string' || !args.text.isWellFormed()) {
+          fail('INVALID_ARGUMENT', 'text must be a well-formed string');
+        }
+        const normalized = normalizeBodyParts(args.bodyParts, args.text);
+        const fileRefs = extractCenterFileRefs(normalized);
+        if (fileRefs.length > 0) {
+          assertFileReadPermission(rawActor, store);
+          normalizedBodyParts = normalized;
+        }
+      }
       const requestId = normalizeOptionalRequestId(args.requestId);
       const params = {
         botId: args.botId,
@@ -829,6 +913,7 @@ export function createHandlers(deps = {}) {
         requestId,
         text: args.text,
         ...(args.attachments !== undefined ? { attachments: args.attachments } : {}),
+        ...(normalizedBodyParts !== undefined ? { bodyParts: normalizedBodyParts } : {}),
       };
       const result = await callHost(bridge, args.deviceId, 'editMessage', params);
       return {

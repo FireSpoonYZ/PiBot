@@ -8,6 +8,7 @@ import { openCenterStore } from './data/index.js';
 import { openPackageManager } from './packages/index.js';
 import { registerAuth } from './auth.js';
 import { registerClientReleaseRoutes } from './client-releases.js';
+import { openCenterFiles } from './files.js';
 import { registerRoutes } from './routes.js';
 import { openOperations } from './operations/index.js';
 import { OPERATION_ERROR_MESSAGES, OPERATION_ERROR_STATUS } from './operations/errors.js';
@@ -107,7 +108,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
   const linkUrl = `wss://${publicOrigin.host}/v1/link`;
   if (!(encryptionKey instanceof Uint8Array) || !(sessionKey instanceof Uint8Array) || encryptionKey.byteLength !== 32 || sessionKey.byteLength !== 32 || Buffer.from(encryptionKey).equals(Buffer.from(sessionKey))) throw new Error('Independent encryption and session keys are required');
   assertRemoteMcpOptions({ mcpEnabled, mcpClients });
-  let store, relay, bridge, packages, execution, oauth, routes, app, skills, learning, botManagement, catalog, providerAuth, antigravity, vault, googleAccounts, googleWorkspaceMcp, googleRules, mcpOAuth;
+  let store, relay, bridge, packages, execution, oauth, routes, app, skills, learning, botManagement, catalog, providerAuth, antigravity, vault, googleAccounts, googleWorkspaceMcp, googleRules, files, mcpOAuth;
   let closing;
   async function close() {
     if (!closing) closing = (async () => {
@@ -117,7 +118,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       // Google rule polling stops first; skill/learning services close before
       // the package manager and store they mutate through; execution closes
       // before the built-in Google MCP adapter and accounts service.
-      for (const fn of [() => googleRules?.close(), () => providerAuth?.close(), () => catalog?.close(), () => routes?.close(), () => antigravity?.close(), () => relay?.close(), () => app?.close(), () => mcpOAuth?.close?.(), () => learning?.close(), () => skills?.close(), () => vault?.close(), () => packages?.close(), () => execution?.close(), () => googleWorkspaceMcp?.close(), () => googleAccounts?.close(), () => oauth?.close(), () => bridge?.close(), () => store?.close()]) {
+      for (const fn of [() => googleRules?.close(), () => providerAuth?.close(), () => catalog?.close(), () => files?.close(), () => routes?.close(), () => antigravity?.close(), () => relay?.close(), () => app?.close(), () => mcpOAuth?.close?.(), () => learning?.close(), () => skills?.close(), () => vault?.close(), () => packages?.close(), () => execution?.close(), () => googleWorkspaceMcp?.close(), () => googleAccounts?.close(), () => oauth?.close(), () => bridge?.close(), () => store?.close()]) {
         try { await fn(); } catch (error) { errors.push(error); }
       }
       if (errors.length) throw new AggregateError(errors, 'Center shutdown failed');
@@ -135,7 +136,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       let code = error.code;
       if (code === 'FST_CSRF_INVALID_TOKEN' || code === 'FST_CSRF_MISSING_SECRET') code = 'CSRF_INVALID';
       else if (error.statusCode === 429) code = 'RATE_LIMITED';
-      else if (error.statusCode === 413) code = 'PAYLOAD_TOO_LARGE';
+      else if (error.statusCode === 413 && !Object.hasOwn(status, code)) code = 'PAYLOAD_TOO_LARGE';
       else if (error.statusCode === 400 && !Object.hasOwn(status, code)) code = 'INVALID_ARGUMENT';
       else if (['OFFLINE', 'NOT_CONNECTED', 'DISCONNECTED', 'CONNECT_FAILED'].includes(code)) code = 'DEVICE_OFFLINE';
       if (!Object.hasOwn(status, code)) code = 'INTERNAL_ERROR';
@@ -162,7 +163,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
     catalog = openModelCatalog({ store, dataRoot, antigravity, onChange: () => routes?.notifyAll() });
     await catalog.ready;
     providerAuth = openProviderAuth({ store, catalog, antigravity, onChange: () => routes?.notifyAll() });
-    await registerAuth(app, { sessionKey, ownerPasswordHash });
+    await registerAuth(app, { sessionKey, ownerPasswordHash, onOwnerLogout: (ownerSessionId) => files?.closeOwnerSession?.(ownerSessionId) });
     // Already configured: unauthenticated read-only probes for setup polling
     // and health checks; no reset or mutation endpoint exists here.
     app.get('/api/setup', () => ({ required: false }));
@@ -182,7 +183,8 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       notify: (deviceId) => routes?.notifyDevice?.(deviceId, 'webhook-ready'),
       bridge,
     });
-    routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google: { accounts: googleAccounts, rules: googleRules }, createOperations: openOperations, listReleases, setReleasePublished });
+    files = openCenterFiles({ dataRoot, store, notifyAll: (event) => routes?.notifyAll?.(event) });
+    routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google: { accounts: googleAccounts, rules: googleRules }, files, createOperations: openOperations, listReleases, setReleasePublished });
     mcpOAuth = await registerRemoteMcpIfEnabled(app, {
       mcpEnabled,
       mcpClients,
