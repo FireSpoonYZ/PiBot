@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -25,8 +26,10 @@ import app.tauri.plugin.Plugin
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.ArrayDeque
+import java.util.LinkedHashSet
 import java.util.UUID
 import java.util.concurrent.CompletionException
 import java.util.concurrent.ExecutionException
@@ -97,6 +100,8 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     private val pairInFlight = AtomicBoolean()
     /** 扫码界面同时只开一个。 */
     private val scanInFlight = AtomicBoolean()
+    /** 中心文件系统选文件（ACTION_OPEN_DOCUMENT）同时只开一个会话。 */
+    private val centerFilePickInFlight = AtomicBoolean()
     /** Bot 屏幕原生覆盖层（懒创建）；只观看/接管已有屏幕，与 Host 事件流无关。 */
     private var screenOverlay: BotScreenOverlay? = null
     private var browserNativeOverlay: BotBrowserNativeOverlay? = null
@@ -275,6 +280,11 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             "onboardingStatus" -> onboardingStatus(invoke)
             "onboardingAction" -> onboardingAction(invoke, params)
             "clipboardSync" -> clipboardSync(invoke, params)
+            "centerFilesPickAndUpload" -> centerFilesPickAndUpload(invoke, params)
+            "centerFilesOpenDownloaded" -> centerFilesOpenDownloaded(invoke, params)
+            "centerFilesGetViewImportEnabled" -> centerFilesGetViewImportEnabled(invoke, params)
+            "centerFilesSetViewImportEnabled" -> centerFilesSetViewImportEnabled(invoke, params)
+            "centerFilesCancel" -> centerFilesCancel(invoke, params)
             else -> dispatchService(invoke, method, params)
         }
     }
@@ -806,6 +816,13 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         if (destroyed || !listening || streamFailure != null) return
         val channel = events ?: return
         if (streamId.isEmpty()) return
+        val isFilesChanged = event == BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED
+        if (isFilesChanged && queue.any { it.payload.optString("event") == BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED }) {
+            return
+        }
+        val droppable = isFilesChanged
+            || (event == BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS
+                && data.optString("status") == "uploading")
         val deliveryId = streamId + ":" + sequence
         sequence++
         val payload = JSObject()
@@ -815,6 +832,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         val bytes = payload.toString().toByteArray(Charsets.UTF_8).size.toLong()
         val live = queue.size + if (inFlight == null) 0 else 1
         if (bytes > MAX_BYTES || live >= MAX_FRAMES || pendingBytes + bytes > MAX_BYTES) {
+            if (droppable) return
             failStream()
             return
         }
@@ -967,6 +985,173 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                 replyOk(invoke, objectOf("images" to org.json.JSONArray(), "cancelled" to true))
             is BotImagePicker.Outcome.Failed -> replyInvalid(invoke, outcome.code, outcome.message)
         }
+    }
+
+    // ---------- 中心文件：原生选文件、打开已下载文件与本机 VIEW alias 开关 ----------
+
+    /**
+     * 应用内选择文件上传：由系统 ACTION_OPEN_DOCUMENT (*/*，支持多选) 获取临时只读 URI，
+     * 校验后经同 UID 私有桥内部操作 centerFilesUploadUris 交默认进程流式直传 Center，
+     * 原始文件字节与 Center 令牌绝不经 WebView 或 Binder 传输。
+     */
+    private fun centerFilesPickAndUpload(invoke: Invoke, params: JSONObject) {
+        if (params.length() != 0) {
+            replyInvalid(invoke, "INVALID_ARGUMENT", "centerFilesPickAndUpload 不接受参数")
+            return
+        }
+        if (!foregroundUi()) {
+            replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台选择上传文件")
+            return
+        }
+        if (!uiReady()) {
+            replyInvalid(invoke, "NOT_READY", "界面未就绪")
+            return
+        }
+        if (!centerFilePickInFlight.compareAndSet(false, true)) {
+            replyInvalid(invoke, "RPC_BUSY", "已有文件选择正在进行")
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val resolved = try {
+            hostActivity.packageManager
+                .queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (resolved.isEmpty()) {
+            centerFilePickInFlight.set(false)
+            replyInvalid(invoke, "NOT_AVAILABLE", "没有可用的系统文件选择器")
+            return
+        }
+        try {
+            startActivityForResult(invoke, intent, "onPickCenterFilesResult")
+        } catch (_: Throwable) {
+            centerFilePickInFlight.set(false)
+            replyInvalid(invoke, "NOT_AVAILABLE", "无法打开系统文件选择器")
+        }
+    }
+
+    @ActivityCallback
+    private fun onPickCenterFilesResult(invoke: Invoke, result: ActivityResult) {
+        centerFilePickInFlight.set(false)
+        onMain(invoke) {
+            if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+                replyOk(invoke, objectOf("files" to JSONArray(), "skipped" to JSONArray(), "cancelled" to true))
+                return@onMain
+            }
+            val data = result.data
+            val picked = LinkedHashSet<Uri>()
+            data?.clipData?.let { clip ->
+                val limit = minOf(clip.itemCount, CenterFileClient.MAX_BATCH_FILES + 1)
+                for (index in 0 until limit) {
+                    clip.getItemAt(index)?.uri?.let(picked::add)
+                }
+            }
+            data?.data?.let(picked::add)
+            if (picked.isEmpty()) {
+                replyOk(invoke, objectOf("files" to JSONArray(), "skipped" to JSONArray(), "cancelled" to true))
+                return@onMain
+            }
+            if (picked.size > CenterFileClient.MAX_BATCH_FILES) {
+                replyInvalid(invoke, "TOO_MANY", "一次最多选择 16 个文件")
+                return@onMain
+            }
+            val validUris = JSONArray()
+            val skipped = JSONArray()
+            for (uri in picked) {
+                if (CenterFileClient.isAllowedExternalContentUri(hostActivity, uri)) {
+                    validUris.put(uri.toString())
+                } else {
+                    val label = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "unsupported-item"
+                    skipped.put(label)
+                }
+            }
+            if (validUris.length() == 0) {
+                replyInvalid(invoke, "INVALID_ARGUMENT", "所选文件不可读取或不受支持")
+                return@onMain
+            }
+            forward(invoke, "centerFilesUploadUris", JSONObject().put("uris", validUris).put("skipped", skipped))
+        }
+    }
+
+    private fun centerFilesOpenDownloaded(invoke: Invoke, params: JSONObject) {
+        val allowedKeys = setOf("contentUri", "mime")
+        val keys = params.keys()
+        while (keys.hasNext()) {
+            if (keys.next() !in allowedKeys) {
+                replyInvalid(invoke, "INVALID_ARGUMENT", "打开参数无效")
+                return
+            }
+        }
+        val rawUri = params.opt("contentUri") as? String
+        if (rawUri.isNullOrBlank() || rawUri.length > 1024) {
+            replyInvalid(invoke, "INVALID_ARGUMENT", "contentUri 无效")
+            return
+        }
+        val rawMime = params.opt("mime")
+        val mime: String? = when {
+            rawMime == null || rawMime === JSONObject.NULL -> null
+            rawMime is String && rawMime.length <= 256 -> rawMime
+            else -> {
+                replyInvalid(invoke, "INVALID_ARGUMENT", "mime 无效")
+                return
+            }
+        }
+        if (!foregroundUi()) {
+            replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台打开已下载文件")
+            return
+        }
+        try {
+            CenterFileClient.openDownloaded(hostActivity, Uri.parse(rawUri), mime)
+            replyOk(invoke, objectOf("opened" to true))
+        } catch (t: Throwable) {
+            replyFailure(invoke, t)
+        }
+    }
+
+    private fun centerFilesGetViewImportEnabled(invoke: Invoke, params: JSONObject) {
+        if (params.length() != 0) {
+            replyInvalid(invoke, "INVALID_ARGUMENT", "centerFilesGetViewImportEnabled 不接受参数")
+            return
+        }
+        try {
+            val enabled = CenterFileClient.isViewImportAliasEnabled(hostActivity.applicationContext)
+            replyOk(invoke, objectOf("enabled" to enabled))
+        } catch (t: Throwable) {
+            replyFailure(invoke, t)
+        }
+    }
+
+    private fun centerFilesSetViewImportEnabled(invoke: Invoke, params: JSONObject) {
+        val enabledValue = params.opt("enabled")
+        if (params.length() != 1 || enabledValue !is Boolean) {
+            replyInvalid(invoke, "INVALID_ARGUMENT", "enabled 必须是布尔值")
+            return
+        }
+        try {
+            val enabled = CenterFileClient.setViewImportAliasEnabled(hostActivity.applicationContext, enabledValue)
+            replyOk(invoke, objectOf("enabled" to enabled))
+        } catch (t: Throwable) {
+            replyFailure(invoke, t)
+        }
+    }
+
+    private fun centerFilesCancel(invoke: Invoke, params: JSONObject) {
+        val taskId = params.opt("taskId") as? String
+        if (params.length() != 1 || taskId.isNullOrBlank() || taskId.length > 128) {
+            replyInvalid(invoke, "INVALID_ARGUMENT", "taskId 无效")
+            return
+        }
+        if (!uiReady()) {
+            replyInvalid(invoke, "NOT_READY", "界面未就绪")
+            return
+        }
+        forward(invoke, "centerFilesCancel", params)
     }
 
     // ---------- 二维码扫描（UI 本地动作，不经 Host 桥） ----------
@@ -1138,6 +1323,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         streamFailure = null
         failedDeliveryId = null
         // destroyed 置位后同步收尾：CANCELLED NativeReply 在主线程立即发出，不遗留悬挂 Promise。
+        centerFilePickInFlight.set(false)
         imagePicker?.destroy()
         imagePicker = null
         screenOverlay?.destroy()
@@ -1269,7 +1455,10 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             // M20 客户端（远端 Host）固定入口；内层 broker 操作另有 16 项白名单。
             "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility",
             // 客户端自更新：固定方法名直达默认进程 ClientUpdater。
-            "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel"
+            "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel",
+            // 中心文件：固定方法直达默认进程 CenterFileClient（绝不含 centerFilesUploadUris）。
+            "centerFilesList", "centerFilesResolve", "centerFilesPolicy", "centerFilesPreview",
+            "centerFilesDownload", "centerFilesRename", "centerFilesDelete"
         )
 
         /**

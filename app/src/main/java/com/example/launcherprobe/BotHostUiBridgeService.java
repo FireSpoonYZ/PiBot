@@ -76,6 +76,19 @@ public final class BotHostUiBridgeService extends Service {
         }
     }
 
+    /** 仅向已连接的活跃 UI 会话推送 center-files-changed 失效提示；绝不冷启动界面或服务。 */
+    static void emitCenterFilesChanged() {
+        BotHostUiBridgeService service = activeService;
+        if (service == null) return;
+        List<Session> copy;
+        synchronized (service.sessions) { copy = new ArrayList<>(service.sessions); }
+        JSONObject frame = BotHostUiProtocol.event(
+                BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED, new JSONObject());
+        for (Session session : copy) {
+            session.sendBestEffort(frame, 2);
+        }
+    }
+
     @Override public void onDestroy() {
         if (activeService == this) activeService = null;
         List<Session> copy;
@@ -278,6 +291,32 @@ public final class BotHostUiBridgeService extends Service {
             }
         }
 
+        /** 尽力推送非关键事件（失效提示/上传进度），为关键帧留出 headroom，拥塞时静默丢弃而不关会话。 */
+        private void sendBestEffort(JSONObject frame, int reserveHeadroom) {
+            if (closed.get()) return;
+            byte[] bytes;
+            try {
+                bytes = BotHostUiProtocol.line(frame);
+            } catch (IOException oversize) {
+                return;
+            }
+            long size = bytes.length;
+            int maxAllowed = Math.max(1, BotHostUiProtocol.MAX_OUTPUT_FRAMES - Math.max(0, reserveHeadroom));
+            if (outputFrames.incrementAndGet() > maxAllowed) {
+                outputFrames.decrementAndGet();
+                return;
+            }
+            if (outputBytes.addAndGet(size) > BotHostUiProtocol.MAX_OUTPUT_BYTES) {
+                outputBytes.addAndGet(-size);
+                outputFrames.decrementAndGet();
+                return;
+            }
+            if (!output.offer(bytes)) {
+                outputBytes.addAndGet(-size);
+                outputFrames.decrementAndGet();
+            }
+        }
+
         /** 只释放本会话登记过的观察/捕获，绝不 manager.stop/abort。 */
         void close(BridgeException failure) {
             if (!closed.compareAndSet(false, true)) return;
@@ -422,6 +461,29 @@ public final class BotHostUiBridgeService extends Service {
                     }
                     return ClipboardSyncController.get(BotHostUiBridgeService.this)
                             .sendNow(required(params, "text"));
+                case "centerFilesList":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).listAsync(params);
+                case "centerFilesResolve":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).resolveAsync(params);
+                case "centerFilesPolicy":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).policyAsync(params);
+                case "centerFilesPreview":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).previewAsync(params);
+                case "centerFilesDownload":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).downloadAsync(params);
+                case "centerFilesRename":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).renameAsync(params);
+                case "centerFilesDelete":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).deleteAsync(params);
+                case "centerFilesCancel":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).cancelAsync(params);
+                case "centerFilesUploadUris":
+                    return CenterFileClient.get(BotHostUiBridgeService.this).uploadPickedUrisAsync(params, progress -> {
+                        boolean terminal = !"uploading".equals(progress.optString("status"));
+                        sendBestEffort(
+                                BotHostUiProtocol.event(BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS, progress),
+                                terminal ? 1 : 2);
+                    });
                 case "clientChatVisibility":
                     String deviceId = required(params, "deviceId");
                     String botId = required(params, "botId");

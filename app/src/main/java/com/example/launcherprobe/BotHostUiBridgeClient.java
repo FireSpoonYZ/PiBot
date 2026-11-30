@@ -61,6 +61,10 @@ public final class BotHostUiBridgeClient {
     private static final long REQUEST_DEADLINE_MS = 25_000L;
     /** 记忆方法外层等待：后端 reflect 最长 120s，留出协议/传输余量。 */
     private static final long MEMORY_REQUEST_DEADLINE_MS = 150_000L;
+    /** 中心文件预览等待（含图片缩略图拉取）。 */
+    private static final long FILE_PREVIEW_DEADLINE_MS = 60_000L;
+    /** 中心文件流式上传/下载外层等待（单连接空闲超时由默认进程 OkHttp 60s 保障）。 */
+    private static final long FILE_TRANSFER_DEADLINE_MS = 30L * 60_000L;
     /** 发送队列（排队+在写）字节预算，与 8 个请求槽独立。 */
     private static final long MAX_WRITER_BYTES = 80L * 1024 * 1024;
     /** 预留给 pause 清理的字节容量：普通请求不得把它挤掉。 */
@@ -207,7 +211,7 @@ public final class BotHostUiBridgeClient {
             job = new Job(id, line, reserved, clientCleanup, new CompletableFuture<>());
             job.bytes = size;
             job.bytesHeld = true;
-            long deadlineMs = memoryCall(method, params) ? MEMORY_REQUEST_DEADLINE_MS : REQUEST_DEADLINE_MS;
+            long deadlineMs = requestDeadlineMs(method, params);
             job.deadline = SystemClock.elapsedRealtime() + deadlineMs;
             queuedBytes += size;
             if (reserved) {
@@ -231,6 +235,16 @@ public final class BotHostUiBridgeClient {
         }
         if (bind != null) connect(bind, session);
         return job.future;
+    }
+
+    private static long requestDeadlineMs(String method, JSONObject params) {
+        if ("centerFilesUploadUris".equals(method) || "centerFilesDownload".equals(method)) {
+            return FILE_TRANSFER_DEADLINE_MS;
+        }
+        if ("centerFilesPreview".equals(method)) {
+            return FILE_PREVIEW_DEADLINE_MS;
+        }
+        return memoryCall(method, params) ? MEMORY_REQUEST_DEADLINE_MS : REQUEST_DEADLINE_MS;
     }
 
     /**
@@ -565,8 +579,14 @@ public final class BotHostUiBridgeClient {
         synchronized (lock) {
             if (session != attempt) return true; // 旧代帧：丢弃
             if (state != State.OPEN && state != State.BINDING) return true;
+            boolean droppableFileEvent = BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED.equals(event)
+                    || (BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS.equals(event)
+                            && "uploading".equals(data.optString("status")));
             if (events.size() >= BotHostUiProtocol.MAX_OUTPUT_FRAMES
                     || eventBytes + bytes > BotHostUiProtocol.MAX_OUTPUT_BYTES) {
+                if (droppableFileEvent) {
+                    return true;
+                }
                 failLocked(session, new BridgeException("BUSY", "unconfirmed", "UI 事件通道拥塞"));
                 return false;
             }

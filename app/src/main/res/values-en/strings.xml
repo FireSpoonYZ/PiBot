@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="client_start_failed">Failed to start client. Please reopen the app.</string>
+    <string name="center_file_import_title">Upload to PiBot Files</string>
+    <string name="center_file_view_alias_label">Upload to PiBot</string>
+    <string name="center_file_share_alias_label">Share to PiBot Files</string>
+    <string name="center_file_import_confirm_single">Upload this file to %1$s?\n\n%2$s (%3$s)</string>
+    <string name="center_file_import_confirm_multi">Upload these %1$d files to %2$s?\n\n%3$s</string>
+    <string name="center_file_import_size_unknown">size unknown</string>
+    <string name="center_file_import_more_files">… and %1$d more</string>
+    <string name="center_file_import_upload_button">Upload</string>
+    <string name="center_file_import_not_configured">Center connection is not configured or enabled. Open PiBot to pair first.</string>
+    <string name="center_file_import_invalid">Cannot import the selected content. Up to 16 readable files are supported.</string>
+    <string name="center_file_import_too_many">Up to 16 files can be uploaded at once.</string>
+    <string name="center_file_import_text_only">Use Send with PiBot for plain text, or select files to import.</string>
+    <string name="center_file_import_started">Uploading to PiBot Files in background</string>
+    <string name="center_file_import_start_failed">Could not start file upload. Please try again.</string>
+    <string name="center_file_transfer_channel">File Transfers</string>
+    <string name="center_file_transfer_title">Uploading to PiBot</string>
+    <string name="center_file_transfer_progress">Uploading %1$s (%2$d/%3$d)</string>
+    <string name="center_file_transfer_preparing">Preparing upload…</string>
+    <string name="center_file_transfer_cancel">Cancel</string>
+    <string name="center_file_transfer_done_single">Uploaded to PiBot Files: %1$s</string>
+    <string name="center_file_transfer_done_multi">Uploaded %1$d files to PiBot Files</string>
+    <string name="center_file_transfer_partial">Uploaded %1$d/%2$d files; some failed</string>
+    <string name="center_file_transfer_failed">Upload failed: %1$s</string>
+    <string name="center_file_transfer_cancelled">File upload cancelled</string>
+    <string name="center_file_open_chooser_title">Open with</string>
 </resources>

@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="client_start_failed">客户端启动失败，请重新打开应用</string>
+    <string name="center_file_import_title">上传到 PiBot 文件库</string>
+    <string name="center_file_view_alias_label">上传到 PiBot</string>
+    <string name="center_file_share_alias_label">分享到 PiBot 文件库</string>
+    <string name="center_file_import_confirm_single">将以下文件上传到 %1$s？\n\n%2$s（%3$s）</string>
+    <string name="center_file_import_confirm_multi">将以下 %1$d 个文件上传到 %2$s？\n\n%3$s</string>
+    <string name="center_file_import_size_unknown">大小未知</string>
+    <string name="center_file_import_more_files">… 另有 %1$d 个文件</string>
+    <string name="center_file_import_upload_button">上传</string>
+    <string name="center_file_import_not_configured">未配置或未启用 Center 连接，请先打开 PiBot 完成配对。</string>
+    <string name="center_file_import_invalid">无法导入所选内容，仅支持最多 16 个可读文件。</string>
+    <string name="center_file_import_too_many">一次最多上传 16 个文件。</string>
+    <string name="center_file_import_text_only">请使用「发送到 PiBot 同步组」分享纯文本，或选择文件导入。</string>
+    <string name="center_file_import_started">已开始在后台上传到 PiBot 文件库</string>
+    <string name="center_file_import_start_failed">无法启动文件上传，请重试。</string>
+    <string name="center_file_transfer_channel">文件传输</string>
+    <string name="center_file_transfer_title">正在上传到 PiBot</string>
+    <string name="center_file_transfer_progress">正在上传 %1$s（%2$d/%3$d）</string>
+    <string name="center_file_transfer_preparing">正在准备上传…</string>
+    <string name="center_file_transfer_cancel">取消</string>
+    <string name="center_file_transfer_done_single">已上传到 PiBot 文件库：%1$s</string>
+    <string name="center_file_transfer_done_multi">已上传 %1$d 个文件到 PiBot 文件库</string>
+    <string name="center_file_transfer_partial">已上传 %1$d/%2$d 个文件，部分失败</string>
+    <string name="center_file_transfer_failed">上传失败：%1$s</string>
+    <string name="center_file_transfer_cancelled">已取消文件上传</string>
+    <string name="center_file_open_chooser_title">用其他应用打开</string>
 </resources>
