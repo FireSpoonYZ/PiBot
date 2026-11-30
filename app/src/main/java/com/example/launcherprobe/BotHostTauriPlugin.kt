@@ -990,7 +990,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     // ---------- 中心文件：原生选文件、打开已下载文件与本机 VIEW alias 开关 ----------
 
     /**
-     * 应用内选择文件上传：由系统 ACTION_OPEN_DOCUMENT (*/*，支持多选) 获取临时只读 URI，
+     * 应用内选择文件上传：由系统 ACTION_OPEN_DOCUMENT（任意 MIME 类型，支持多选）获取临时只读 URI，
      * 校验后经同 UID 私有桥内部操作 centerFilesUploadUris 交默认进程流式直传 Center，
      * 原始文件字节与 Center 令牌绝不经 WebView 或 Binder 传输。
      */
