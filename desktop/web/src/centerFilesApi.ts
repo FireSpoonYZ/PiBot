@@ -64,6 +64,8 @@ export interface DesktopFilesTransportOptions {
   onSkipped?: (skipped: string[]) => void;
 }
 
+const SAFE_PREVIEW_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
 function unavailableError(): DesktopRemoteError {
   return new DesktopRemoteError({
     code: 'CENTER_UNAVAILABLE',
@@ -199,9 +201,13 @@ export function createDesktopFilesTransport(
       try {
         const res = await invoke<DesktopPreviewWireResult>('desktop_files_preview', { fileId });
         if (res.kind === 'image') {
+          const mime = typeof res.mime === 'string' ? res.mime.trim().toLowerCase() : '';
+          if (!SAFE_PREVIEW_IMAGE_MIMES.has(mime) || typeof res.dataBase64 !== 'string' || !res.dataBase64) {
+            return { kind: 'none' };
+          }
           return {
             kind: 'image',
-            dataUrl: `data:${res.mime};base64,${res.dataBase64}`,
+            dataUrl: `data:${mime};base64,${res.dataBase64}`,
           };
         }
         return res;

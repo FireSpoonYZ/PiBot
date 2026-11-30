@@ -108,6 +108,7 @@ export function useCenterFileResolutions(
   const [libraryId, setLibraryId] = useState<string | null>(null);
   const [resolvedMap, setResolvedMap] = useState<Record<string, CenterFileResolveItem>>({});
   const [refreshTick, setRefreshTick] = useState(0);
+  const libraryIdRef = useRef<string | null>(null);
   const resolvedRef = useRef(resolvedMap);
   resolvedRef.current = resolvedMap;
   const lastRefreshTickRef = useRef(0);
@@ -119,7 +120,14 @@ export function useCenterFileResolutions(
   }, []);
 
   useEffect(() => {
-    if (!transport?.subscribeInvalidation) return;
+    if (!transport) {
+      libraryIdRef.current = null;
+      resolvedRef.current = {};
+      setLibraryId(null);
+      setResolvedMap({});
+      return;
+    }
+    if (!transport.subscribeInvalidation) return;
     return transport.subscribeInvalidation(() => {
       setRefreshTick((n) => n + 1);
     });
@@ -142,15 +150,29 @@ export function useCenterFileResolutions(
       .resolve(toFetch)
       .then((res) => {
         if (cancelled) return;
-        if (res.libraryId) setLibraryId(res.libraryId);
-        if (Array.isArray(res.items) && res.items.length > 0) {
+        const nextLibraryId =
+          typeof res.libraryId === 'string' && res.libraryId.length > 0 ? res.libraryId : null;
+        const libraryChanged = Boolean(
+          nextLibraryId && libraryIdRef.current && nextLibraryId !== libraryIdRef.current,
+        );
+        if (nextLibraryId) {
+          libraryIdRef.current = nextLibraryId;
+          setLibraryId(nextLibraryId);
+        }
+        if (libraryChanged || (Array.isArray(res.items) && res.items.length > 0)) {
           setResolvedMap((prev) => {
-            const next = { ...prev };
-            for (const item of res.items) {
-              next[item.fileId] = item;
+            const next = libraryChanged ? {} : { ...prev };
+            if (Array.isArray(res.items)) {
+              for (const item of res.items) {
+                next[item.fileId] = item;
+              }
             }
+            resolvedRef.current = next;
             return next;
           });
+        }
+        if (libraryChanged && toFetch.length < allIds.length) {
+          setRefreshTick((n) => n + 1);
         }
       })
       .catch(() => {

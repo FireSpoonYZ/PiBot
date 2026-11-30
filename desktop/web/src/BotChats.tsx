@@ -3140,6 +3140,7 @@ function PrimaryChatPane({
         (result as { clearedThroughEntryId?: unknown } | null | undefined)?.clearedThroughEntryId,
       ) ?? 0;
       if (!applyConfirmedClear(clearBoardKey, clearedId)) return;
+      draftSessionSeqRef.current += 1;
       setClearDone(true);
       void loadRawLatest();
       window.setTimeout(() => {
@@ -3174,11 +3175,13 @@ function PrimaryChatPane({
   const uploadStrip = useUploadProgressStripState(
     pageActive && chatWorkspaceActive && !isArchived && Boolean(filesTransport),
   );
+  const draftSessionSeqRef = useRef(0);
   const activeComposerCtxRef = useRef({
     sess,
     botId: bot.botId,
     draftKey: drafts.key,
     editEntryId: activeEditing?.entryId ?? null,
+    draftSessionSeq: draftSessionSeqRef.current,
     active: pageActive && chatWorkspaceActive && !isArchived,
     locked: Boolean(drafts.attempt || sendState !== 'idle' || isArchived),
   });
@@ -3187,6 +3190,7 @@ function PrimaryChatPane({
     botId: bot.botId,
     draftKey: drafts.key,
     editEntryId: activeEditing?.entryId ?? null,
+    draftSessionSeq: draftSessionSeqRef.current,
     active: pageActive && chatWorkspaceActive && !isArchived,
     locked: Boolean(drafts.attempt || sendState !== 'idle' || isArchived),
   };
@@ -3194,7 +3198,7 @@ function PrimaryChatPane({
 
   const insertUploadedFilesIfSameContext = useCallback(
     (
-      origin: typeof activeComposerCtxRef.current,
+      origin: typeof activeComposerCtxRef.current | null,
       uploaded: readonly CenterFileRecord[],
       skipped: readonly string[] = [],
     ) => {
@@ -3209,12 +3213,14 @@ function PrimaryChatPane({
       if (uploaded.length === 0) return;
       const cur = activeComposerCtxRef.current;
       const sameTarget =
+        origin !== null &&
         cur.active &&
         !cur.locked &&
         cur.sess === origin.sess &&
         cur.botId === origin.botId &&
         cur.draftKey === origin.draftKey &&
-        cur.editEntryId === origin.editEntryId;
+        cur.editEntryId === origin.editEntryId &&
+        draftSessionSeqRef.current === origin.draftSessionSeq;
       if (sameTarget && composerRef.current) {
         composerRef.current.insertFileChips(uploaded);
         composerRef.current.focus();
@@ -3235,7 +3241,10 @@ function PrimaryChatPane({
 
   const pickCenterFiles = useCallback(() => {
     if (!filesTransport?.pickAndUpload || lockedRef.current || isArchived) return;
-    const origin = { ...activeComposerCtxRef.current };
+    const origin = {
+      ...activeComposerCtxRef.current,
+      draftSessionSeq: draftSessionSeqRef.current,
+    };
     void filesTransport
       .pickAndUpload(uploadStrip.upsert)
       .then((uploaded) => {
@@ -3253,9 +3262,12 @@ function PrimaryChatPane({
   const handleChatDropEvent = useCallback(
     (ev: DesktopMainFileDropEvent) => {
       if (ev.phase === 'enter') {
-        dropOriginCtxRef.current = { ...activeComposerCtxRef.current };
+        dropOriginCtxRef.current = {
+          ...activeComposerCtxRef.current,
+          draftSessionSeq: draftSessionSeqRef.current,
+        };
       } else if (ev.phase === 'done') {
-        const origin = dropOriginCtxRef.current ?? { ...activeComposerCtxRef.current };
+        const origin = dropOriginCtxRef.current;
         dropOriginCtxRef.current = null;
         insertUploadedFilesIfSameContext(origin, ev.files ?? [], ev.skipped ?? []);
       } else if (ev.phase === 'error') {
@@ -3542,6 +3554,7 @@ function PrimaryChatPane({
           (result as ClearHistoryResult | undefined)?.clearedThroughEntryId,
         ) ?? 0;
         if (!applyConfirmedClear(clearBoardKey!, clearedId)) return;
+        draftSessionSeqRef.current += 1;
       }
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
       // 服务端已成功后才清命令草稿：沿用 clearDraft CAS，仅当持久草稿仍是该命令文本且无文件/图片
@@ -3676,6 +3689,7 @@ function PrimaryChatPane({
     if (!msg && attachmentIds.length === 0 && !prepared.bodyParts?.length) return;
     const targetEntryId = activeEditing.entryId;
     const requestId = crypto.randomUUID();
+    draftSessionSeqRef.current += 1;
     lockedRef.current = true;
     setEditSubmitting(true);
     setSendState('sending');
@@ -3794,6 +3808,7 @@ function PrimaryChatPane({
     };
     const started = drafts.beginSend(input);
     if (!started) return;
+    draftSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);

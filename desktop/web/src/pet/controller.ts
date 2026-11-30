@@ -235,6 +235,8 @@ function readPublishedFilePresentation(value: unknown): CenterFilePublishedPrese
   };
 }
 
+const TRUSTED_CENTER_FILE_UPLOAD_TOOL = 'center_file_upload_workspace';
+
 /** The pet shows a small recent primary transcript; full history stays in the main chat. */
 export function projectPetTranscript(history: readonly LiveHistoryItem[]): PetProjectedTranscript {
   const items: readonly LiveHistoryItem[] = Array.isArray(history) ? history : [];
@@ -244,6 +246,16 @@ export function projectPetTranscript(history: readonly LiveHistoryItem[]): PetPr
   let pendingPublished: CenterFilePublishedPresentation[] = [];
   let pendingPublishedIds = new Set<string>();
   let pendingPublishedFallbackId = '';
+
+  const addPendingPublished = (
+    published: CenterFilePublishedPresentation | null,
+    fallbackId: string,
+  ) => {
+    if (!published || pendingPublishedIds.has(published.fileId)) return;
+    pendingPublishedIds.add(published.fileId);
+    pendingPublished.push(published);
+    pendingPublishedFallbackId = fallbackId;
+  };
 
   const flushPendingPublished = () => {
     if (pendingPublished.length === 0) return;
@@ -297,11 +309,21 @@ export function projectPetTranscript(history: readonly LiveHistoryItem[]): PetPr
           });
         }
       } else if (message.role === 'toolResult') {
-        const published = readPublishedFilePresentation((message as { presentation?: unknown }).presentation);
-        if (published && !pendingPublishedIds.has(published.fileId)) {
-          pendingPublishedIds.add(published.fileId);
-          pendingPublished.push(published);
-          pendingPublishedFallbackId = msgId;
+        const rawMsg = message as {
+          toolName?: unknown;
+          isError?: unknown;
+          presentation?: unknown;
+          nestedCalls?: unknown;
+        };
+        if (rawMsg.toolName === TRUSTED_CENTER_FILE_UPLOAD_TOOL && rawMsg.isError !== true) {
+          addPendingPublished(readPublishedFilePresentation(rawMsg.presentation), msgId);
+        }
+        if (Array.isArray(rawMsg.nestedCalls)) {
+          for (const call of rawMsg.nestedCalls) {
+            if (!isRecord(call)) continue;
+            if (call.name !== TRUSTED_CENTER_FILE_UPLOAD_TOOL || call.status !== 'ok') continue;
+            addPendingPublished(readPublishedFilePresentation(call.presentation), msgId);
+          }
         }
       } else if (message.role === 'assistant' && trimmed) {
         lastRole = 'assistant';

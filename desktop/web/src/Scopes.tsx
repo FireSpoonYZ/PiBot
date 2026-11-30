@@ -351,7 +351,8 @@ function RoomComposer({
   const lockedRef = useRef(false);
   const mountedRef = useRef(true);
   const lastConsumedQuoteSeqRef = useRef(0);
-  const dropOriginRef = useRef<{ scopeId: string; draftKey: string | null } | null>(null);
+  const draftSessionSeqRef = useRef(0);
+  const dropOriginRef = useRef<{ scopeId: string; draftKey: string | null; draftSessionSeq: number } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -373,20 +374,28 @@ function RoomComposer({
     (ev: DesktopMainFileDropEvent) => {
       const ctx = contextRef.current;
       if (ev.phase === 'enter') {
-        dropOriginRef.current = { scopeId: ctx.scopeId, draftKey: ctx.draftKey };
+        dropOriginRef.current = {
+          scopeId: ctx.scopeId,
+          draftKey: ctx.draftKey,
+          draftSessionSeq: draftSessionSeqRef.current,
+        };
         return;
       }
       if (ev.phase === 'leave') {
-        dropOriginRef.current = null;
+        // Keep dropOriginRef intact: desktop-rust emits `leave` when the drop begins
+        // (to clear hover overlay while uploading) before emitting `done`/`error`.
         return;
       }
       const origin = dropOriginRef.current;
       dropOriginRef.current = null;
       const sameContext =
+        origin !== null &&
         !ctx.disabled &&
         ctx.pageActive &&
         Boolean(ctx.draftKey) &&
-        (origin === null || (origin.scopeId === ctx.scopeId && origin.draftKey === ctx.draftKey));
+        origin.scopeId === ctx.scopeId &&
+        origin.draftKey === ctx.draftKey &&
+        origin.draftSessionSeq === draftSessionSeqRef.current;
 
       if (ev.phase === 'done') {
         const uploaded = ev.files ?? [];
@@ -471,7 +480,11 @@ function RoomComposer({
 
   async function handleUploadFiles(files: File[]) {
     if (!filesTransport?.uploadFiles || files.length === 0 || uploadBusy) return;
-    const origin = { scopeId: contextRef.current.scopeId, draftKey: contextRef.current.draftKey };
+    const origin = {
+      scopeId: contextRef.current.scopeId,
+      draftKey: contextRef.current.draftKey,
+      draftSessionSeq: draftSessionSeqRef.current,
+    };
     setUploadBusy(true);
     try {
       const uploaded = await filesTransport.uploadFiles(files, uploadStrip.upsert);
@@ -481,6 +494,7 @@ function RoomComposer({
         !ctx.disabled &&
         ctx.scopeId === origin.scopeId &&
         ctx.draftKey === origin.draftKey &&
+        draftSessionSeqRef.current === origin.draftSessionSeq &&
         Boolean(editorRef.current);
       if (uploaded.length > 0) {
         if (sameContext) {
@@ -502,7 +516,11 @@ function RoomComposer({
   async function handlePickUpload() {
     if (!filesTransport || uploadBusy || disabled) return;
     if (filesTransport.pickAndUpload) {
-      const origin = { scopeId: contextRef.current.scopeId, draftKey: contextRef.current.draftKey };
+      const origin = {
+        scopeId: contextRef.current.scopeId,
+        draftKey: contextRef.current.draftKey,
+        draftSessionSeq: draftSessionSeqRef.current,
+      };
       setUploadBusy(true);
       try {
         const uploaded = await filesTransport.pickAndUpload(uploadStrip.upsert);
@@ -512,6 +530,7 @@ function RoomComposer({
           !ctx.disabled &&
           ctx.scopeId === origin.scopeId &&
           ctx.draftKey === origin.draftKey &&
+          draftSessionSeqRef.current === origin.draftSessionSeq &&
           Boolean(editorRef.current);
         if (uploaded.length > 0) {
           if (sameContext) {
@@ -556,6 +575,7 @@ function RoomComposer({
     };
     const started = drafts.beginSend(input);
     if (!started) return;
+    draftSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
