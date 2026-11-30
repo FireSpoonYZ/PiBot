@@ -558,7 +558,7 @@ export function normalizeReplicaListOptions(options) {
  */
 export function normalizeUserMessage(scopeId, input) {
   if (!isPlainObject(input)) throw invalid('user message must be an object');
-  rejectUnknownFields(input, new Set(['messageId', 'text', 'replyTo']), 'user message');
+  rejectUnknownFields(input, new Set(['messageId', 'text', 'replyTo', 'bodyParts']), 'user message');
   return normalizePublish({
     messageId: input.messageId,
     scopeId,
@@ -566,5 +566,6 @@ export function normalizeUserMessage(scopeId, input) {
     category: 'public',
     text: input.text,
     replyTo: input.replyTo,
+    ...(input.bodyParts !== undefined ? { bodyParts: input.bodyParts } : {}),
   });
 }

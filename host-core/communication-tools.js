@@ -79,6 +79,7 @@ function preview(item) {
     rootId: message.rootId,
     replyTo: message.replyTo,
     text: message.text.slice(0, end),
+    ...(Array.isArray(message.bodyParts) && message.bodyParts.length > 0 ? { bodyParts: message.bodyParts } : {}),
     createdAt: message.createdAt,
     selfEcho: item.selfEcho,
     textTruncated: end < message.text.length,

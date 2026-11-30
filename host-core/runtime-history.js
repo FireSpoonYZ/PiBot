@@ -3,6 +3,7 @@
 import { ResetEntry, StorageRequestError } from '@earendil-works/pi-durable';
 import { BotSessionState, augmentSessionTurnByTask, deriveEntryAttribution, questionnaireWaitKey } from './bot-session-context.js';
 import { stripLegacyAttachmentPromptBlocks } from './attachments.js';
+import { HOST_CENTER_FILES_DATA_PREFIX } from './runtime-live-projection.js';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -253,28 +254,113 @@ function assistantText(entry) {
   return texts.join('\n');
 }
 
+const MAX_SANITIZE_DEPTH = 16;
+
+function stripNestedImageData(value, depth = 0) {
+  if (depth > MAX_SANITIZE_DEPTH || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const next = stripNestedImageData(item, depth + 1);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  let changed = false;
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (key === 'data' && value.type === 'image' && typeof value.data === 'string') {
+      changed = true;
+      continue;
+    }
+    const next = stripNestedImageData(value[key], depth + 1);
+    if (next !== value[key]) changed = true;
+    out[key] = next;
+  }
+  return changed ? out : value;
+}
+
+function stripCenterFilesDataBlocks(entry, content) {
+  if (entry?.kind !== 'host.user-message' || !Array.isArray(entry?.data?.bodyParts) || !Array.isArray(content)) {
+    return content;
+  }
+  const userText = typeof entry.data?.userText === 'string' && entry.data.userText.trim() !== ''
+    ? entry.data.userText
+    : null;
+  let stripped = null;
+  for (let i = 0; i < content.length; i++) {
+    const block = content[i];
+    const isInjectedDataBlock =
+      block?.type === 'text' &&
+      typeof block.text === 'string' &&
+      block.text.startsWith(HOST_CENTER_FILES_DATA_PREFIX) &&
+      !(i === 0 && userText !== null && block.text === userText);
+    if (isInjectedDataBlock) {
+      if (stripped === null) stripped = content.slice(0, i);
+      continue;
+    }
+    if (stripped !== null) stripped.push(block);
+  }
+  return stripped ?? content;
+}
+
 /**
- * host.user-message 条目投影：剥掉 user 消息 image 块的 base64 data，
- * 保留 entry.data.attachments 展示元数据与 text 块。durable 存储原内容不动；
- * 非 chunked 与 chunked 历史都先经此函数再序列化/返回，绝不把图片字节放进
- * UI 历史/日志/inspect 传输。
+ * 历史条目投影：
+ * 1) host.user-message：剥掉 user 消息 image 块的 base64 data 以及 Host 注入的辅助数据块，
+ *    保留 entry.data.attachments / entry.data.bodyParts 展示元数据与用户正文；
+ * 2) toolResult：递归剥掉 message.content 与嵌套 details / structuredOutput（含 Code Mode）
+ *    中 image 块的 base64 data，避免图像载荷进入 UI 历史、日志或 inspect 传输。
+ * durable 存储原内容不动；非 chunked 与 chunked 历史都先经此函数再序列化/返回。
  */
 export function stripAttachmentData(entry) {
-  if (entry?.kind !== 'host.user-message' || !Array.isArray(entry?.model)) return entry;
+  if (!Array.isArray(entry?.model)) return entry;
   let changed = false;
   const model = entry.model.map((message) => {
-    if (message?.role !== 'user' || !Array.isArray(message?.content)) return message;
-    let messageChanged = false;
-    const stripped = stripLegacyAttachmentPromptBlocks(entry, message.content);
-    if (stripped !== message.content) messageChanged = true;
-    const content = stripped.map((block) => {
-      if (block?.type !== 'image') return block;
-      messageChanged = true;
-      const { data: _dropped, ...rest } = block;
-      return rest;
-    });
-    if (messageChanged) changed = true;
-    return messageChanged ? { ...message, content } : message;
+    if (!message || typeof message !== 'object') return message;
+    if (entry.kind === 'host.user-message' && message.role === 'user' && Array.isArray(message.content)) {
+      let messageChanged = false;
+      const withoutLegacy = stripLegacyAttachmentPromptBlocks(entry, message.content);
+      if (withoutLegacy !== message.content) messageChanged = true;
+      const stripped = stripCenterFilesDataBlocks(entry, withoutLegacy);
+      if (stripped !== withoutLegacy) messageChanged = true;
+      const content = stripped.map((block) => {
+        if (block?.type !== 'image') return block;
+        messageChanged = true;
+        const { data: _dropped, ...rest } = block;
+        return rest;
+      });
+      if (messageChanged) changed = true;
+      return messageChanged ? { ...message, content } : message;
+    }
+    if (message.role === 'toolResult') {
+      let messageChanged = false;
+      let nextMessage = message;
+      if (Array.isArray(message.content)) {
+        const nextContent = stripNestedImageData(message.content);
+        if (nextContent !== message.content) {
+          messageChanged = true;
+          nextMessage = { ...nextMessage, content: nextContent };
+        }
+      }
+      if (message.details && typeof message.details === 'object') {
+        const nextDetails = stripNestedImageData(message.details);
+        if (nextDetails !== message.details) {
+          messageChanged = true;
+          nextMessage = { ...nextMessage, details: nextDetails };
+        }
+      }
+      if (message.structuredOutput && typeof message.structuredOutput === 'object') {
+        const nextStructured = stripNestedImageData(message.structuredOutput);
+        if (nextStructured !== message.structuredOutput) {
+          messageChanged = true;
+          nextMessage = { ...nextMessage, structuredOutput: nextStructured };
+        }
+      }
+      if (messageChanged) changed = true;
+      return nextMessage;
+    }
+    return message;
   });
   return changed ? { ...entry, model } : entry;
 }

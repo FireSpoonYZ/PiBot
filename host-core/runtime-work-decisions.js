@@ -21,6 +21,7 @@ import {
 import { GroupChatOrchestrator, RoomTurnScheduler } from './group-chat-orchestrator.js';
 import { RequestContext } from './request-context.js';
 import { parseModelRef } from './runtime-models.js';
+import { extractCenterFileRefs } from '../center-contract/files.js';
 
 const CONTROL_ERRORS = new Set(['INVALID_ARGUMENT', 'BOT_NOT_FOUND', 'SCOPE_NOT_FOUND', 'SCOPE_FORBIDDEN', 'SCOPE_DELETED', 'WORK_CONTEXT_INACTIVE', 'NOT_CONNECTED']);
 // NOT_CONNECTED 来自 Bot 准入队列关闭（runtime 已在关闭）：只拒绝新准入，不升级为 fatal。
@@ -1260,10 +1261,33 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
   function toGroupMessage(storedItem, scopeMembersByBotId) {
     const msg = storedItem?.message ?? {};
     const author = msg.author ?? {};
+    let centerFiles = [];
+    let mentionText;
+    if (Array.isArray(msg.bodyParts) && msg.bodyParts.length > 0) {
+      try {
+        centerFiles = extractCenterFileRefs(msg.bodyParts).map(({ libraryId, fileId, nameAtInsert }) => ({
+          libraryId,
+          fileId,
+          nameAtInsert,
+        }));
+        mentionText = msg.bodyParts
+          .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+          .map((part) => part.text)
+          .join(' ');
+      } catch {
+        centerFiles = [];
+        mentionText = undefined;
+      }
+    }
+    const extra = {
+      ...(centerFiles.length > 0 ? { centerFiles } : {}),
+      ...(mentionText !== undefined ? { mentionText } : {}),
+    };
     if (author.kind === 'user') {
       return {
         id: msg.messageId ?? String(storedItem.localId ?? ''),
         content: typeof msg.text === 'string' ? msg.text : '',
+        ...extra,
         speaker: {
           kind: 'user',
           ...(typeof author.name === 'string' && author.name ? { name: author.name } : {}),
@@ -1278,6 +1302,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     return {
       id: msg.messageId ?? String(storedItem.localId ?? ''),
       content: typeof msg.text === 'string' ? msg.text : '',
+      ...extra,
       speaker: {
         kind: 'member',
         id: memberKey(deviceId, botId),

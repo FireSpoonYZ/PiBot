@@ -905,3 +905,14 @@ export async function finishGoogleFileCall(name, result, options) {
   }
   return nextResult;
 }
+
+export {
+  isWithinDir,
+  resolveWorkspaceRoot,
+  resolveReadableHostFile,
+  inspectExplicitWriteTarget,
+  ensureSafeSubdirs,
+  sniffAttachmentImageMime,
+  validatePathSegment,
+  hashFileOnDisk,
+};

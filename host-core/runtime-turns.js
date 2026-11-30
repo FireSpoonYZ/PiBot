@@ -15,8 +15,9 @@ import { WorkDecisionState } from './work-decision-state.js';
 import { clearBotBoardResult } from './runtime-bot-board.js';
 import { BotSessionState, deriveEntryAttribution, isAllowedHostSourceType } from './bot-session-context.js';
 import { canDetachPrimaryWait, DurableWait } from './runtime-waits.js';
-import { buildQueuedPreview, extractUserTextFromContent, MAX_QUEUED_ITEMS } from './runtime-live-projection.js';
+import { buildQueuedPreview, extractUserTextFromContent, HOST_CENTER_FILES_DATA_PREFIX, MAX_QUEUED_ITEMS } from './runtime-live-projection.js';
 import { isTrustedDataBoundary } from './google-workspace-privacy.js';
+import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 
 const MAX_PREPARE_ATTEMPTS = 3;
 // 每条消息图片解码总字节上限（64MiB）：单张合法（≤16MiB）的图仍需满足本条消息总量限制。
@@ -29,6 +30,28 @@ function errWithCode(message, code) {
   const err = new Error(message);
   err.code = code;
   return err;
+}
+
+/**
+ * Construct a bounded untrusted-data block listing user-selected Center files
+ * so the model receives exact (libraryId, fileId, nameAtInsert) references without
+ * eagerly downloading file bytes or injecting system instructions.
+ */
+function buildCenterFilesDataBlock(bodyParts) {
+  if (!Array.isArray(bodyParts) || bodyParts.length === 0) return null;
+  let refs;
+  try {
+    refs = extractCenterFileRefs(bodyParts);
+  } catch {
+    return null;
+  }
+  if (refs.length === 0) return null;
+  const files = refs.map(({ libraryId, fileId, nameAtInsert }) => ({
+    libraryId,
+    fileId,
+    nameAtInsert,
+  }));
+  return HOST_CENTER_FILES_DATA_PREFIX + JSON.stringify({ files });
 }
 
 function continuationMatches(wait, botId, input) {
@@ -142,6 +165,9 @@ export function createTurnAdmission(deps) {
         botId: item.botId,
         ...dataBoundary,
         ...(kind === 'user' && !continuation ? { userText: item.text } : {}),
+        ...(kind === 'user' && !continuation && Array.isArray(item.bodyParts)
+          ? { bodyParts: item.bodyParts.map((part) => ({ ...part })) }
+          : {}),
         attribution: {
           kind,
           deviceId: host.deviceId,
@@ -832,10 +858,14 @@ export function createTurnAdmission(deps) {
     // 带图提交前明确校验模型视觉能力与 provider inputLimits（无声明时按 Host 上限已满足）。
     const attachmentMeta = Array.isArray(item.attachments) ? item.attachments : [];
     assertModelSupportsAttachments(convModelRecord, attachmentMeta);
+    const centerFilesBlock = Array.isArray(item.bodyParts)
+      ? buildCenterFilesDataBlock(item.bodyParts)
+      : null;
     let content = item.text;
-    if (attachmentMeta.length > 0) {
+    if (attachmentMeta.length > 0 || centerFilesBlock !== null) {
       const blocks = [];
       if (item.text.trim() !== '') blocks.push({ type: 'text', text: item.text });
+      if (centerFilesBlock !== null) blocks.push({ type: 'text', text: centerFilesBlock });
       for (const meta of attachmentMeta) {
         const loaded = await attachments.load(bot.botId, meta.id);
         blocks.push({ type: 'image', data: loaded.data, mimeType: meta.mimeType });
@@ -1072,14 +1102,28 @@ export function createTurnAdmission(deps) {
     }
     const delivery = rawDelivery === 'steer' ? 'steer' : 'followUp';
     const attachmentIds = normalizeAttachmentIds(input?.attachments);
-    if (typeof text !== 'string' || (text.trim() === '' && attachmentIds.length === 0)) {
+    if (typeof text !== 'string') {
       throw errWithCode('text must be a non-empty string', 'INVALID_ARGUMENT');
     }
-    // 无附件沿用旧版 SHA256(text) 摘要：升级前排队的旧请求仍能按原摘要幂等/冲突。
-    // 有附件则覆盖 text 与有序 id（同 id 不同 name 仍同摘要，重传幂等）。
-    const turnDigest = attachmentIds.length === 0
-      ? createHash('sha256').update(text).digest('hex')
-      : createHash('sha256').update(JSON.stringify({ text, attachments: attachmentIds })).digest('hex');
+    const bodyParts = input?.bodyParts === undefined
+      ? undefined
+      : normalizeBodyParts(input.bodyParts, text);
+    const hasFileRefs = bodyParts !== undefined && extractCenterFileRefs(bodyParts).length > 0;
+    if (text.trim() === '' && attachmentIds.length === 0 && !hasFileRefs) {
+      throw errWithCode('text must be a non-empty string', 'INVALID_ARGUMENT');
+    }
+    // 无 bodyParts 严格沿用旧版 SHA256(text) / SHA256({text,attachments}) 摘要（字节完全一致）；
+    // 存在 bodyParts 时纳入版本化结构，确保同 requestId 异 bodyParts 冲突。
+    const turnDigest = bodyParts === undefined
+      ? (attachmentIds.length === 0
+          ? createHash('sha256').update(text).digest('hex')
+          : createHash('sha256').update(JSON.stringify({ text, attachments: attachmentIds })).digest('hex'))
+      : createHash('sha256').update(JSON.stringify({
+          v: 1,
+          text,
+          ...(attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
+          bodyParts,
+        })).digest('hex');
     const bot = host.getBot(botId);
     if (!bot) throw errWithCode('bot not found: ' + botId, 'BOT_NOT_FOUND');
     if (bot.archivedAt !== null && bot.archivedAt !== undefined) {
@@ -1216,6 +1260,7 @@ export function createTurnAdmission(deps) {
         ...(input.continuationWaitId ? { continuationWaitId: input.continuationWaitId } : {}),
         ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
         ...(attachmentMeta.length > 0 ? { attachments: attachmentMeta } : {}),
+        ...(bodyParts !== undefined ? { bodyParts } : {}),
         phase: stale ? 'cancelled' : 'queued',
         error: null,
         admissionId: null,
@@ -1272,6 +1317,7 @@ export function createTurnAdmission(deps) {
       delivery: entry.delivery === 'steer' ? 'steer' : 'followUp',
       text: entry.text,
       ...(attIds.length > 0 ? { attachments: attIds } : {}),
+      ...(Array.isArray(entry.bodyParts) ? { bodyParts: entry.bodyParts.map((part) => ({ ...part })) } : {}),
     };
   }
 
@@ -1305,6 +1351,7 @@ export function createTurnAdmission(deps) {
           delivery: inboxItem.mode === 'steer' ? 'steer' : 'followUp',
           text,
           ...(attIds.length > 0 ? { attachments: attIds } : {}),
+          ...(Array.isArray(data.bodyParts) ? { bodyParts: data.bodyParts.map((part) => ({ ...part })) } : {}),
         });
       }
     }

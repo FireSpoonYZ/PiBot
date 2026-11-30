@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 const SCOPE_FORBIDDEN = 'SCOPE_FORBIDDEN';
@@ -68,11 +69,12 @@ export function assertRevision(value, name = 'revision') {
   }
 }
 
-function assertText(value) {
+function assertText(value, bodyParts) {
+  const hasFileRefs = Array.isArray(bodyParts) && extractCenterFileRefs(bodyParts).length > 0;
   if (
     typeof value !== 'string' ||
     !value.isWellFormed() ||
-    value.trim() === '' ||
+    (!hasFileRefs && value.trim() === '') ||
     Buffer.byteLength(value, 'utf8') > MAX_TEXT_BYTES
   ) {
     throw invalid('text must be a well-formed non-blank string of at most 262144 UTF-8 bytes');
@@ -209,18 +211,21 @@ export function normalizeScope(input) {
 
 export function normalizePublish(input) {
   if (!isPlainObject(input)) throw invalid('publish input must be an object');
-  rejectUnknownFields(input, new Set(['messageId', 'scopeId', 'author', 'category', 'text', 'replyTo']), 'publish input');
+  rejectUnknownFields(input, new Set(['messageId', 'scopeId', 'author', 'category', 'text', 'replyTo', 'bodyParts']), 'publish input');
   assertId(input.messageId, 'messageId');
   assertId(input.scopeId, 'scopeId');
   const author = normalizeAuthor(input.author);
   assertCategory(input.category);
-  assertText(input.text);
+  const bodyParts = input.bodyParts === undefined
+    ? undefined
+    : normalizeBodyParts(input.bodyParts, input.text);
+  assertText(input.text, bodyParts);
   let replyTo = null;
   if (input.replyTo !== undefined && input.replyTo !== null) {
     assertId(input.replyTo, 'replyTo');
     replyTo = input.replyTo;
   }
-  return {
+  const normalized = {
     messageId: input.messageId,
     scopeId: input.scopeId,
     author,
@@ -228,6 +233,8 @@ export function normalizePublish(input) {
     text: input.text,
     replyTo,
   };
+  if (bodyParts !== undefined) normalized.bodyParts = bodyParts;
+  return normalized;
 }
 
 export function normalizePublishGuard(value) {
@@ -258,6 +265,7 @@ export function normalizeEnvelope(envelope) {
       'rootId',
       'replyTo',
       'text',
+      'bodyParts',
       'targets',
       'createdAt',
     ]),
@@ -278,14 +286,17 @@ export function normalizeEnvelope(envelope) {
     assertId(envelope.replyTo, 'replyTo');
     replyTo = envelope.replyTo;
   }
-  assertText(envelope.text);
+  const bodyParts = envelope.bodyParts === undefined
+    ? undefined
+    : normalizeBodyParts(envelope.bodyParts, envelope.text);
+  assertText(envelope.text, bodyParts);
   const targets = normalizeMembers(envelope.targets, 'envelope.targets');
   assertIsoMsZ(envelope.createdAt, 'createdAt');
   const expectedStreamId = streamIdForScope(envelope.scopeId, envelope.revision);
   if (envelope.streamId !== expectedStreamId) {
     throw invalid('envelope.streamId does not match scopeId/revision');
   }
-  return {
+  const normalized = {
     protocolVersion: 1,
     messageId: envelope.messageId,
     sourceDeviceId: envelope.sourceDeviceId,
@@ -301,6 +312,8 @@ export function normalizeEnvelope(envelope) {
     targets,
     createdAt: envelope.createdAt,
   };
+  if (bodyParts !== undefined) normalized.bodyParts = bodyParts;
+  return normalized;
 }
 
 export function normalizePeer(peer) {
@@ -482,6 +495,9 @@ export function assertScopeMessage(scope, envelope, localDeviceId) {
   } else {
     if (envelope.category === 'public') {
       throw messageError(SCOPE_FORBIDDEN, 'dm messages must not have category public');
+    }
+    if (envelope.bodyParts !== undefined) {
+      throw messageError(SCOPE_FORBIDDEN, 'dm messages must not carry bodyParts');
     }
     if (envelope.category === 'reply' && envelope.replyTo === null) {
       throw messageError(SCOPE_FORBIDDEN, 'dm reply messages must reference replyTo');

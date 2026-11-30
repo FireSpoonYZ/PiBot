@@ -18,6 +18,19 @@
 // still carries its last published presentation into history.
 
 import { messageError } from './message-protocol.js';
+import {
+  CENTER_FILE_KINDS,
+  CENTER_FILE_PREVIEW_KINDS,
+  CENTER_FILE_PRESENTATION_KIND,
+  isUuid,
+  validateCenterFileName,
+} from '../center-contract/files.js';
+
+const CENTER_FILE_KINDS_SET = new Set(CENTER_FILE_KINDS);
+const CENTER_FILE_PREVIEW_KINDS_SET = new Set(CENTER_FILE_PREVIEW_KINDS);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const MIME_MAX_UNITS = 255;
+const MIME_CONTROL_RE = /[\x00-\x1f\x7f]/;
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 
@@ -146,6 +159,18 @@ const TOP_KEYS = {
     'detail',
     'enableUrl',
     'accounts',
+  ]),
+  [CENTER_FILE_PRESENTATION_KIND]: new Set([
+    'kind',
+    'version',
+    'libraryId',
+    'fileId',
+    'name',
+    'kindCategory',
+    'mime',
+    'sizeBytes',
+    'sha256',
+    'previewKind',
   ]),
 };
 const GOOGLE_SETUP_ACTION_KEYS = new Set(['id', 'label', 'step']);
@@ -502,7 +527,34 @@ function checkPresentation(value, onError) {
     }
     return;
   }
-  onError('presentation kind must be todo, questionnaire, vault-unlock, task or google-*');
+  if (value.kind === CENTER_FILE_PRESENTATION_KIND) {
+    rejectUnknownFields(value, TOP_KEYS[CENTER_FILE_PRESENTATION_KIND], onError);
+    if (!isUuid(value.libraryId)) onError('center-file-published libraryId must be a valid UUID');
+    if (!isUuid(value.fileId)) onError('center-file-published fileId must be a valid UUID');
+    try {
+      validateCenterFileName(value.name);
+    } catch {
+      onError('center-file-published name must be a valid Center file name');
+    }
+    if (!CENTER_FILE_KINDS_SET.has(value.kindCategory)) {
+      onError('center-file-published kindCategory is invalid');
+    }
+    checkText(value.mime, MIME_MAX_UNITS, 1, onError);
+    if (typeof value.mime === 'string' && (value.mime.trim() === '' || MIME_CONTROL_RE.test(value.mime))) {
+      onError('center-file-published mime must be a non-blank MIME type without control characters');
+    }
+    if (!Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 0) {
+      onError('center-file-published sizeBytes must be a nonnegative safe integer');
+    }
+    if (typeof value.sha256 !== 'string' || !SHA256_HEX_RE.test(value.sha256)) {
+      onError('center-file-published sha256 must be a lowercase 64-character hex SHA-256');
+    }
+    if (!CENTER_FILE_PREVIEW_KINDS_SET.has(value.previewKind)) {
+      onError('center-file-published previewKind is invalid');
+    }
+    return;
+  }
+  onError('presentation kind must be todo, questionnaire, vault-unlock, task, google-* or center-file-published');
 }
 
 function buildPresentation(value) {
@@ -613,6 +665,20 @@ function buildPresentation(value) {
     }
     if (value.accounts !== undefined) out.accounts = [...value.accounts];
     return out;
+  }
+  if (value.kind === CENTER_FILE_PRESENTATION_KIND) {
+    return {
+      kind: CENTER_FILE_PRESENTATION_KIND,
+      version: 1,
+      libraryId: value.libraryId,
+      fileId: value.fileId,
+      name: validateCenterFileName(value.name),
+      kindCategory: value.kindCategory,
+      mime: value.mime,
+      sizeBytes: value.sizeBytes,
+      sha256: value.sha256,
+      previewKind: value.previewKind,
+    };
   }
   const questionnaire = {
     kind: 'questionnaire',

@@ -12,6 +12,7 @@ import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
 import { normalizeLeaseToken, normalizePageId } from './bot-browser/protocol.js';
 import { isBrowserStreamId, isBrowserStreamSeq } from './bot-browser/stream-packet.js';
 import { normalizeToolPresentation } from './tool-presentation.js';
+import { normalizeBodyParts, CENTER_FILE_PRESENTATION_KIND } from '../center-contract/files.js';
 import {
   MAX_NESTED_CALLS, MAX_NESTED_CALLS_BYTES, MAX_NESTED_CALL_ID_UNITS,
   MAX_NESTED_CALL_NAME_UNITS, MAX_TOOL_ARGS_PREVIEW_UNITS, MAX_TOOL_ERROR_UNITS,
@@ -35,11 +36,14 @@ export const LIVE_EXT_DURABLE_WAITS = 'durable-waits-v1';
 export const LIVE_EXT_HOST_SOURCES = 'host-sources-v1';
 export const LIVE_EXT_BROWSER_SCREENCAST = 'browser-screencast-v1';
 export const LIVE_EXT_GOOGLE_SETUP_REVISION = 'google-setup-revision-v1';
+export const LIVE_EXT_CENTER_FILES = 'center-files-v1';
+const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
   LIVE_EXT_HOST_SOURCES,
   LIVE_EXT_BROWSER_SCREENCAST,
   LIVE_EXT_GOOGLE_SETUP_REVISION,
+  LIVE_EXT_CENTER_FILES,
 ]);
 export const NO_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: false,
@@ -50,6 +54,7 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   hostSources: true,
   browserScreencast: true,
   googleSetupRevision: true,
+  centerFiles: true,
 });
 
 const MAX_LIVE_EXTENSIONS_HEADER_BYTES = 512;
@@ -61,13 +66,15 @@ export function normalizeLiveExtensions(value) {
   const hostSources = value.hostSources === true;
   const browserScreencast = value.browserScreencast === true;
   const googleSetupRevision = value.googleSetupRevision === true;
-  if (!durableWaits && !hostSources && !browserScreencast && !googleSetupRevision) return NO_LIVE_EXTENSIONS;
-  if (durableWaits && hostSources && browserScreencast && googleSetupRevision) return ALL_LIVE_EXTENSIONS;
+  const centerFiles = value.centerFiles === true;
+  if (!durableWaits && !hostSources && !browserScreencast && !googleSetupRevision && !centerFiles) return NO_LIVE_EXTENSIONS;
+  if (durableWaits && hostSources && browserScreencast && googleSetupRevision && centerFiles) return ALL_LIVE_EXTENSIONS;
   return Object.freeze({
     durableWaits,
     hostSources,
     ...(browserScreencast ? { browserScreencast } : {}),
     ...(googleSetupRevision ? { googleSetupRevision } : {}),
+    ...(centerFiles ? { centerFiles } : {}),
   });
 }
 
@@ -88,6 +95,7 @@ export function parseLiveExtensionsHeader(raw) {
   let hostSources = false;
   let browserScreencast = false;
   let googleSetupRevision = false;
+  let centerFiles = false;
   const parts = joined.split(',');
   if (parts.length > MAX_LIVE_EXTENSIONS_TOKENS) return NO_LIVE_EXTENSIONS;
   for (const part of parts) {
@@ -96,8 +104,9 @@ export function parseLiveExtensionsHeader(raw) {
     else if (token === LIVE_EXT_HOST_SOURCES) hostSources = true;
     else if (token === LIVE_EXT_BROWSER_SCREENCAST) browserScreencast = true;
     else if (token === LIVE_EXT_GOOGLE_SETUP_REVISION) googleSetupRevision = true;
+    else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
   }
-  return normalizeLiveExtensions({ durableWaits, hostSources, browserScreencast, googleSetupRevision });
+  return normalizeLiveExtensions({ durableWaits, hostSources, browserScreencast, googleSetupRevision, centerFiles });
 }
 
 export function formatLiveExtensionsHeader(extensions) {
@@ -107,6 +116,7 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.hostSources) tokens.push(LIVE_EXT_HOST_SOURCES);
   if (ext.browserScreencast) tokens.push(LIVE_EXT_BROWSER_SCREENCAST);
   if (ext.googleSetupRevision) tokens.push(LIVE_EXT_GOOGLE_SETUP_REVISION);
+  if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
   return tokens.length > 0 ? tokens.join(',') : null;
 }
 
@@ -118,6 +128,7 @@ export function intersectLiveExtensions(local, remote) {
     hostSources: a.hostSources && b.hostSources,
     browserScreencast: a.browserScreencast && b.browserScreencast,
     googleSetupRevision: a.googleSetupRevision && b.googleSetupRevision,
+    centerFiles: a.centerFiles && b.centerFiles,
   });
 }
 
@@ -313,7 +324,7 @@ function checkToolSummaryFields(value, label) {
   }
 }
 
-function normalizeNestedCalls(value, parentCallId) {
+function normalizeNestedCalls(value, parentCallId, ext = ALL_LIVE_EXTENSIONS) {
   if (!Array.isArray(value) || value.length > MAX_NESTED_CALLS) {
     throw invalid('message nestedCalls must be an array of at most ' + MAX_NESTED_CALLS + ' items');
   }
@@ -337,7 +348,18 @@ function normalizeNestedCalls(value, parentCallId) {
       if (call[key] !== undefined) out[key] = call[key];
     }
     // Same whitelist as tool/message presentations; an invalid shape rejects the frame.
-    if (call.presentation !== undefined) out.presentation = normalizeToolPresentation(call.presentation);
+    if (call.presentation !== undefined) {
+      const pres = normalizeToolPresentation(call.presentation);
+      if (pres.kind === CENTER_FILE_PRESENTATION_KIND) {
+        if (!ext.centerFiles) {
+          throw invalid('center-file-published presentation requires center-files-v1 extension');
+        }
+        if (call.name !== TRUSTED_CENTER_FILE_PUBLISH_TOOL || call.status !== 'ok') {
+          throw invalid('center-file-published presentation is allowed only on successful center_file_upload_workspace calls');
+        }
+      }
+      out.presentation = pres;
+    }
     return out;
   });
 }
@@ -754,7 +776,9 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
     throw invalid('state has unknown field: googleSetupRevision');
   }
   if (!Array.isArray(state.history)) throw invalid('state.history must be an array');
-  const messageKeys = ext.durableWaits ? EXTENDED_MESSAGE_KEYS : LEGACY_MESSAGE_KEYS;
+  const messageKeys = new Set(LEGACY_MESSAGE_KEYS);
+  if (ext.durableWaits) messageKeys.add('durableWait');
+  if (ext.centerFiles) messageKeys.add('bodyParts');
   for (const item of state.history) {
     if (!isPlainObject(item)) throw invalid('state.history items must be plain objects');
     rejectUnknownFields(item, HISTORY_ITEM_KEYS, 'history item');
@@ -787,12 +811,23 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
           throw invalid('message nestedCallsTruncated must be a boolean');
         }
         if (message.nestedCalls !== undefined) {
-          message.nestedCalls = normalizeNestedCalls(message.nestedCalls, message.toolCallId);
+          message.nestedCalls = normalizeNestedCalls(message.nestedCalls, message.toolCallId, ext);
         }
       }
       // Strict whitelist validation; replaces the value so any extra fields a
       // forged host added inside a presentation cannot reach clients.
-      if (message.presentation !== undefined) message.presentation = normalizeToolPresentation(message.presentation);
+      if (message.presentation !== undefined) {
+        const pres = normalizeToolPresentation(message.presentation);
+        if (pres.kind === CENTER_FILE_PRESENTATION_KIND) {
+          if (!ext.centerFiles) {
+            throw invalid('center-file-published presentation requires center-files-v1 extension');
+          }
+          if (message.role !== 'toolResult' || message.toolName !== TRUSTED_CENTER_FILE_PUBLISH_TOOL || message.isError === true) {
+            throw invalid('center-file-published presentation is allowed only on successful center_file_upload_workspace tool results');
+          }
+        }
+        message.presentation = pres;
+      }
       if (ext.durableWaits) {
         if (message.durableWait !== undefined && message.role !== 'toolResult') throw invalid('durableWait is allowed only on tool results');
         checkDurableWait(message.durableWait, message.presentation, message.toolName);
@@ -802,6 +837,12 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
       if (message.attachments !== undefined) {
         if (message.role !== 'user') throw invalid('attachments are allowed only on user messages');
         message.attachments = normalizeLiveAttachments(message.attachments);
+      }
+      if (message.bodyParts !== undefined) {
+        if (message.role !== 'user') throw invalid('bodyParts are allowed only on user messages');
+        message.bodyParts = message.truncated
+          ? normalizeBodyParts(message.bodyParts)
+          : normalizeBodyParts(message.bodyParts, message.text);
       }
       if (message.toolCalls !== undefined) {
         if (!Array.isArray(message.toolCalls)) throw invalid('message toolCalls must be an array');
@@ -855,7 +896,18 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
     if (tool.outcome !== undefined && !TOOL_OUTCOMES.has(tool.outcome)) {
       throw invalid('tool outcome must be ok, error, cancelled or interrupted');
     }
-    if (tool.presentation !== undefined) tool.presentation = normalizeToolPresentation(tool.presentation);
+    if (tool.presentation !== undefined) {
+      const pres = normalizeToolPresentation(tool.presentation);
+      if (pres.kind === CENTER_FILE_PRESENTATION_KIND) {
+        if (!ext.centerFiles) {
+          throw invalid('center-file-published presentation requires center-files-v1 extension');
+        }
+        if (tool.name !== TRUSTED_CENTER_FILE_PUBLISH_TOOL || tool.status !== 'done' || (tool.outcome !== undefined && tool.outcome !== 'ok')) {
+          throw invalid('center-file-published presentation is allowed only on completed center_file_upload_workspace tools');
+        }
+      }
+      tool.presentation = pres;
+    }
     if (ext.durableWaits) checkDurableWait(tool.durableWait, tool.presentation, tool.name);
   }
   assertNonNegativeSafeInteger(state.queuedCount, 'state.queuedCount');
@@ -915,13 +967,15 @@ function downgradeAttributionForPeer(attribution, allowHostSources) {
  *    task_dispatch -> webhook, and google-workspace-assistant -> google-workspace-rule,
  *    while preserving google-workspace-rule and webhook markers expected on D.
  *  - googleSetupRevision off: omits the setup revision invalidation signal.
+ *  - centerFiles off: strips user message.bodyParts (leaving plain text) and
+ *    center-file-published presentations on messages, nestedCalls, and tools.
  */
 export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   const ext = normalizeLiveExtensions(peerExtensions);
-  if (ext.durableWaits && ext.hostSources && ext.googleSetupRevision) return snapshot;
+  if (ext.durableWaits && ext.hostSources && ext.googleSetupRevision && ext.centerFiles) return snapshot;
   if (!isPlainObject(snapshot) || !isPlainObject(snapshot.state)) return snapshot;
   const state = snapshot.state;
-  if (ext.durableWaits && ext.hostSources) {
+  if (ext.durableWaits && ext.hostSources && ext.centerFiles) {
     if (!Object.prototype.hasOwnProperty.call(state, 'googleSetupRevision')) return snapshot;
     const { googleSetupRevision: _dropped, ...nextState } = state;
     return { ...snapshot, state: nextState };
@@ -945,15 +999,46 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
           changed = true;
         }
       }
-      if (!ext.durableWaits && Array.isArray(item.messages)) {
+      if ((!ext.durableWaits || !ext.centerFiles) && Array.isArray(item.messages)) {
         let msgsChanged = false;
         const nextMessages = item.messages.map((message) => {
-          if (!isPlainObject(message) || !Object.prototype.hasOwnProperty.call(message, 'durableWait')) {
-            return message;
+          if (!isPlainObject(message)) return message;
+          let msgChanged = false;
+          let nextMessage = message;
+          if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(nextMessage, 'durableWait')) {
+            const { durableWait: _dropped, ...rest } = nextMessage;
+            nextMessage = rest;
+            msgChanged = true;
           }
-          msgsChanged = true;
-          const { durableWait: _dropped, ...rest } = message;
-          return rest;
+          if (!ext.centerFiles) {
+            if (Object.prototype.hasOwnProperty.call(nextMessage, 'bodyParts')) {
+              const { bodyParts: _dropped, ...rest } = nextMessage;
+              nextMessage = rest;
+              msgChanged = true;
+            }
+            if (nextMessage.presentation?.kind === CENTER_FILE_PRESENTATION_KIND) {
+              const { presentation: _dropped, ...rest } = nextMessage;
+              nextMessage = rest;
+              msgChanged = true;
+            }
+            if (Array.isArray(nextMessage.nestedCalls)) {
+              let nestedChanged = false;
+              const nextNested = nextMessage.nestedCalls.map((call) => {
+                if (!isPlainObject(call) || call.presentation?.kind !== CENTER_FILE_PRESENTATION_KIND) {
+                  return call;
+                }
+                nestedChanged = true;
+                const { presentation: _dropped, ...rest } = call;
+                return rest;
+              });
+              if (nestedChanged) {
+                nextMessage = { ...nextMessage, nestedCalls: nextNested };
+                msgChanged = true;
+              }
+            }
+          }
+          if (msgChanged) msgsChanged = true;
+          return nextMessage;
         });
         if (msgsChanged) {
           nextItem.messages = nextMessages;
@@ -969,15 +1054,24 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
       nextState.generation = { ...state.generation, attribution: nextAttr };
     }
   }
-  if (!ext.durableWaits && Array.isArray(state.tools)) {
+  if ((!ext.durableWaits || !ext.centerFiles) && Array.isArray(state.tools)) {
     let toolsChanged = false;
     const nextTools = state.tools.map((tool) => {
-      if (!isPlainObject(tool) || !Object.prototype.hasOwnProperty.call(tool, 'durableWait')) {
-        return tool;
+      if (!isPlainObject(tool)) return tool;
+      let toolChanged = false;
+      let nextTool = tool;
+      if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(nextTool, 'durableWait')) {
+        const { durableWait: _dropped, ...rest } = nextTool;
+        nextTool = rest;
+        toolChanged = true;
       }
-      toolsChanged = true;
-      const { durableWait: _dropped, ...rest } = tool;
-      return rest;
+      if (!ext.centerFiles && nextTool.presentation?.kind === CENTER_FILE_PRESENTATION_KIND) {
+        const { presentation: _dropped, ...rest } = nextTool;
+        nextTool = rest;
+        toolChanged = true;
+      }
+      if (toolChanged) toolsChanged = true;
+      return nextTool;
     });
     if (toolsChanged) nextState.tools = nextTools;
   }

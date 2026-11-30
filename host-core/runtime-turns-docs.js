@@ -77,6 +77,9 @@ export function toQueuedReceipt(item) {
     ...(Array.isArray(item.attachments) && item.attachments.length > 0
       ? { attachments: item.attachments.map(({ id, name, mimeType, size, width, height }) => ({ id, name, mimeType, size, width, height })) }
       : {}),
+    ...(Array.isArray(item.bodyParts)
+      ? { bodyParts: item.bodyParts.map((part) => ({ ...part })) }
+      : {}),
     admission: cancelled ? null : toTurnAdmissionStatus(item),
   };
 }

@@ -13,6 +13,7 @@ import { messageError } from './message-protocol.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
 import { createControlClient } from './control-client.js';
 import { openHostService } from './host-service.js';
+import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
 import { openHost } from './host.js';
 import { openHostSettings } from './host-settings.js';
 import { openDesktopClient } from './desktop-client.js';
@@ -909,9 +910,9 @@ export function createAndroidBridge(options = {}) {
   function handleClientEvent(event) {
     if (!isPlainObject(event)) return;
     if (event.type === 'center_event') {
-      if (phase !== 'ready' || event.event !== 'client-release-published') return;
+      if (phase !== 'ready' || (event.event !== 'client-release-published' && event.event !== CENTER_FILES_SSE_EVENT)) return;
       return fire(sendFrameObject(
-        { type: 'center_event', event: 'client-release-published' },
+        { type: 'center_event', event: event.event },
         BRIDGE_MAX_CONTROL_BYTES,
         CENTER_EVENT_LABEL,
       ));
