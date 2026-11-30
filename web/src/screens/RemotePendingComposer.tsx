@@ -566,10 +566,8 @@ export function RemotePendingComposer({
         notify({
           id: `remote-file-not-inserted:${botNoticeKey}`,
           tone: 'info',
-          title: t(
-            `已入库 ${uploaded.length} 个文件，未插入当前输入框`,
-            `Uploaded ${uploaded.length} file(s) to Center; not inserted into current draft`,
-          ),
+          title: t(`已入库 ${uploaded.length} 个文件，未插入当前输入框`,
+            `Uploaded ${uploaded.length} file(s) to Center; not inserted into current draft`),
           durationMs: 4000,
         });
       }

@@ -3003,10 +3003,8 @@ export function HostPage({
         notify({
           id: 'center-file-quote-no-bot',
           tone: 'warning',
-          title: t(
-            '当前没有可引用的活跃 Bot，请先创建或恢复 Bot。',
-            'No active bot available to quote this file. Create or restore a bot first.',
-          ),
+          title: t('当前没有可引用的活跃 Bot，请先创建或恢复 Bot。',
+            'No active bot available to quote this file. Create or restore a bot first.'),
         });
         return;
       }
@@ -7032,10 +7030,8 @@ export function HostPage({
               refreshKey={centerFilesVersion}
               unavailableMessage={
                 inTauriUi
-                  ? t(
-                      '请先在设置中连接中心服务后再使用中心文件库。',
-                      'Connect to a Center server in Settings to use the Center file library.',
-                    )
+                  ? t('请先在设置中连接中心服务后再使用中心文件库。',
+                      'Connect to a Center server in Settings to use the Center file library.')
                   : t('当前浏览器预览不支持原生文件库。', 'Native file library is unavailable in browser preview.')
               }
               onQuoteInChat={quoteFileInChat}
