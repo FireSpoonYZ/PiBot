@@ -19,6 +19,7 @@ const plugins = [
   ['billion-context', 'Billion Context', true],
   ['hindsight', 'Hindsight（需配置服务地址）', false],
   ['webfox', 'Webfox（需配置搜索服务）', false],
+  ['file-memory', '文件记忆', false],
 ];
 const manifest = [];
 for (const [name, displayName, enabled] of plugins) {

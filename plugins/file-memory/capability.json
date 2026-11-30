@@ -1,0 +1,110 @@
+{
+  "manifestVersion": 1,
+  "id": "e-launcher.file-memory",
+  "version": "1.0.0",
+  "kind": "plugin",
+  "displayName": "文件记忆",
+  "hostApi": "^1.0.0",
+  "durableApi": "1.5.2",
+  "components": {
+    "host": {
+      "entry": "entry.js"
+    }
+  },
+  "platforms": ["windows", "linux", "android"],
+  "configSchema": "config.schema.json",
+  "stateVersion": 1,
+  "contributions": ["tools", "context", "actions"],
+  "actions": [
+    {
+      "id": "file_memory_read",
+      "title": "Read file memory notes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": { "type": "string" },
+                "text": { "type": "string" },
+                "updatedAt": { "type": "string" }
+              },
+              "required": ["key", "text", "updatedAt"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "file_memory_put",
+      "title": "Save file memory note",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          }
+        },
+        "required": ["key", "text"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string" },
+          "saved": { "const": true }
+        },
+        "required": ["key", "saved"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "file_memory_forget",
+      "title": "Forget file memory note",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string" },
+          "removed": { "type": "boolean" }
+        },
+        "required": ["key", "removed"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
