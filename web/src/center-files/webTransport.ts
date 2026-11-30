@@ -30,7 +30,7 @@ export class CenterFilesHttpError extends Error {
   }
 }
 
-const MAX_PREVIEW_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
 const RESOLVE_BATCH_LIMIT = 32;
 
 function translate(zh: string, en: string): string {
@@ -166,7 +166,10 @@ export function createWebFilesTransport(options: WebFilesTransportOptions): Cent
       const xhr = new XMLHttpRequest();
       activeUploads.set(taskId, xhr);
 
-      xhr.open('POST', `${baseUrl}/api/files`, true);
+      const uploadUrl = file.name
+        ? `${baseUrl}/api/files?name=${encodeURIComponent(file.name)}`
+        : `${baseUrl}/api/files`;
+      xhr.open('POST', uploadUrl, true);
       xhr.withCredentials = true;
       xhr.setRequestHeader('x-csrf-token', csrfToken);
 

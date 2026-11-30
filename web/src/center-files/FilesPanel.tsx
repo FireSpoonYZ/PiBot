@@ -507,9 +507,14 @@ export function FilesPanel({
         setPolicySavedNotice(t('配额策略已保存', 'Quota policy saved'));
       } catch (err) {
         const code = (err as { code?: string })?.code;
-        if (code === 'FILE_CONFLICT') {
+        if (code === 'REVISION_CONFLICT') {
           setPolicyError(
             t('策略已被其他会话更新，已刷新最新数值，请确认后重试。', 'Policy was updated elsewhere. Reloaded latest values; please confirm and save again.'),
+          );
+          void loadPolicy();
+        } else if (code === 'FILE_CONFLICT') {
+          setPolicyError(
+            t('新的总配额低于当前已用与上传中空间，已刷新最新用量，请调高配额后重试。', 'New quota is below current used and in-flight bytes. Reloaded latest usage; increase quota and try again.'),
           );
           void loadPolicy();
         } else {
