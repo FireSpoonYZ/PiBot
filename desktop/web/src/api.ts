@@ -1,6 +1,7 @@
 // Module 17 core API：Tauri 桥接 + DesktopViewApi 实现（core-owned，stage1 修正）。
 // 仅服务依赖 @tauri-apps/api（Tauri 2，固定 2.12.4）；host-core 只用于类型。
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { BodyPart } from '../../../center-contract/index.js';
 import type {
   LiveTarget,
   RemoteControlMethodMap,
@@ -86,11 +87,35 @@ const REMOTE_BROKER_OPS = new Set<string>([
   'global_tasks',
 ]);
 
-function isEmptyDraft(draft: DesktopDraftEntry): boolean {
-  return draft.text === '' && draft.files.length === 0 && !(draft.attachments?.length);
+function sameBodyParts(a?: readonly BodyPart[], b?: readonly BodyPart[]): boolean {
+  const x = a ?? [];
+  const y = b ?? [];
+  if (x.length !== y.length) return false;
+  for (let i = 0; i < x.length; i += 1) {
+    const p = x[i];
+    const q = y[i];
+    if (p.type !== q.type) return false;
+    if (p.type === 'text' && q.type === 'text') {
+      if (p.text !== q.text) return false;
+    } else if (p.type === 'centerFile' && q.type === 'centerFile') {
+      if (p.libraryId !== q.libraryId || p.fileId !== q.fileId || p.nameAtInsert !== q.nameAtInsert) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
-/** 按 text、files 的 name/path/size、attachments 元数据与元素顺序比较；不依赖 JSON 键顺序。 */
+function isEmptyDraft(draft: DesktopDraftEntry): boolean {
+  return (
+    draft.text === '' &&
+    draft.files.length === 0 &&
+    !(draft.attachments?.length) &&
+    !(draft.bodyParts?.length)
+  );
+}
+
+/** 按 text、files 的 name/path/size、attachments 元数据、bodyParts 与元素顺序比较；不依赖 JSON 键顺序。 */
 function sameDraftContent(a: DesktopDraftEntry, b: DesktopDraftEntry): boolean {
   if (a.text !== b.text || a.files.length !== b.files.length) return false;
   for (let i = 0; i < a.files.length; i += 1) {
@@ -106,6 +131,7 @@ function sameDraftContent(a: DesktopDraftEntry, b: DesktopDraftEntry): boolean {
     const y = bAtt[i];
     if (x.id !== y.id || x.name !== y.name || x.mimeType !== y.mimeType || x.size !== y.size || x.width !== y.width || x.height !== y.height) return false;
   }
+  if (!sameBodyParts(a.bodyParts, b.bodyParts)) return false;
   return true;
 }
 

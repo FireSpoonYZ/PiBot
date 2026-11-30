@@ -1,11 +1,13 @@
 // Module 17 desktop 应用装配（core-owned）：连接管理、设备目录、
 // 导航与全画布工作区渲染。token/CA 仅输入态存在，连接尝试结束后立即清空。
-import { Component, createRef } from 'react';
+import { Component, createRef, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   ArrowLeft,
   ClipboardCheck,
   Download,
+  Folder,
   FolderInput,
   LayoutDashboard,
   MessageSquare,
@@ -13,6 +15,18 @@ import {
   Settings,
 } from 'lucide-react';
 import { DesktopRemoteError, request, toError } from './api';
+import {
+  createDesktopFilesTransport,
+  type DesktopMainFileDropEvent,
+} from './centerFilesApi';
+import { useMainDropZone, useUploadProgressStripState } from './useCenterFilesHooks';
+import {
+  FilePreviewModal,
+  FilesPanel,
+  UploadProgressStrip,
+  type CenterFileRecord,
+  type CenterFilesTransport,
+} from '../../../web/src/center-files';
 import type {
   DesktopClientStatus,
   DesktopConnectionInput,
@@ -44,10 +58,20 @@ import { useClientUpdate } from '../../../web/src/ClientUpdateProvider';
 import { useNotice, type NoticeContextValue, type NoticeTone } from '../../../web/src/notice';
 
 type PrimaryView = 'chat' | 'tasks' | 'board';
-type AppView = PrimaryView | 'pending' | 'settings' | 'center-admin';
+type ReturnableView = PrimaryView | 'files';
+type AppView = ReturnableView | 'pending' | 'settings' | 'center-admin';
 
 function isPrimaryView(view: AppView): view is PrimaryView {
   return view === 'chat' || view === 'tasks' || view === 'board';
+}
+
+function isReturnableView(view: AppView): view is ReturnableView {
+  return isPrimaryView(view) || view === 'files';
+}
+
+export interface QuoteFileRequest {
+  seq: number;
+  file: CenterFileRecord;
 }
 
 interface ProfileFormState {
@@ -77,7 +101,7 @@ interface AppState {
   identity: DesktopIdentity | null;
   transportConnected: boolean;
   view: AppView;
-  returnView: PrimaryView;
+  returnView: ReturnableView;
   token: string;
   ca: string;
   form: ProfileFormState;
@@ -96,6 +120,8 @@ interface AppState {
   profileTokens: Record<string, string>;
   devices: DevicesSectionState;
   archiveBridge: BotChatsArchiveBridge | null;
+  quoteFileRequest: QuoteFileRequest | null;
+  pendingFilesPreview: { seq: number; fileId: string } | null;
 }
 
 interface AppProps {
@@ -112,6 +138,8 @@ interface AppProps {
   t: (zh: string, en: string) => string;
   /** 桌宠点击主动提醒时由宿主桥接切换到目标 Bot 会话。 */
   onRegisterOpenBot?: (handler: ((deviceId: string, botId: string) => void) | null) => void;
+  /** 桌宠点击「查看文件 / 打开文件库」时切换到中心文件视图。 */
+  onRegisterOpenFiles?: (handler: ((fileId?: string) => void) | null) => void;
 }
 
 function runId(): string {
@@ -170,6 +198,195 @@ function ClientUpdateRailButton({ active, onOpen }: { active: boolean; onOpen():
   );
 }
 
+function DesktopFilesWorkspace({
+  transport,
+  centerAvailable,
+  isLocalDirect,
+  active,
+  onQuoteInChat,
+  onOpenConnectionSettings,
+  pendingPreview,
+  onPreviewConsumed,
+  notice,
+  t,
+}: {
+  transport: CenterFilesTransport | null;
+  centerAvailable: boolean;
+  isLocalDirect: boolean;
+  active: boolean;
+  onQuoteInChat: (file: CenterFileRecord) => void;
+  onOpenConnectionSettings: () => void;
+  pendingPreview: { seq: number; fileId: string } | null;
+  onPreviewConsumed: (seq: number) => void;
+  notice: NoticeContextValue;
+  t: (zh: string, en: string) => string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [previewFile, setPreviewFile] = useState<CenterFileRecord | null>(null);
+  const uploadStrip = useUploadProgressStripState(active && centerAvailable && Boolean(transport));
+
+  const handleDropEvent = useCallback(
+    (ev: DesktopMainFileDropEvent) => {
+      if (ev.phase === 'done') {
+        setRefreshKey((n) => n + 1);
+        const count = ev.files?.length ?? 0;
+        const skipped = ev.skipped ?? [];
+        if (count > 0) {
+          notice.notify({
+            id: 'desktop-files-drop-done',
+            tone: skipped.length > 0 ? 'warning' : 'success',
+            title: t(`已上传 ${count} 个文件到中心文件库`, `Uploaded ${count} file(s) to Center Files`),
+            detail:
+              skipped.length > 0
+                ? t(`已跳过不支持项：${skipped.join('、')}`, `Skipped unsupported items: ${skipped.join(', ')}`)
+                : undefined,
+          });
+        } else if (skipped.length > 0) {
+          notice.notify({
+            id: 'desktop-files-drop-skipped',
+            tone: 'warning',
+            title: t('未上传任何文件', 'No files uploaded'),
+            detail: t(`已跳过不支持项：${skipped.join('、')}`, `Skipped unsupported items: ${skipped.join(', ')}`),
+          });
+        }
+      } else if (ev.phase === 'error') {
+        const count = ev.files?.length ?? 0;
+        if (count > 0) setRefreshKey((n) => n + 1);
+        notice.notify({
+          id: 'desktop-files-drop-error',
+          tone: 'error',
+          title: t('拖放上传未完成', 'Drag-and-drop upload failed'),
+          detail: ev.error || undefined,
+        });
+      }
+    },
+    [notice, t],
+  );
+
+  const { dropHover } = useMainDropZone({
+    containerRef,
+    active: active && centerAvailable && Boolean(transport),
+    target: 'files',
+    onDropEvent: handleDropEvent,
+  });
+
+  useEffect(() => {
+    if (!pendingPreview || !transport || !centerAvailable) return;
+    let cancelled = false;
+    const { seq, fileId } = pendingPreview;
+    onPreviewConsumed(seq);
+    void transport
+      .resolve([fileId])
+      .then((res) => {
+        if (cancelled) return;
+        const hit = res.items.find((item) => item.fileId === fileId && item.status === 'active' && item.file);
+        if (hit?.file) {
+          setPreviewFile(hit.file);
+        } else {
+          notice.notify({
+            id: 'desktop-files-preview-missing',
+            tone: 'warning',
+            title: t('该文件已从中心移除或暂不可用', 'This file was removed or is unavailable'),
+          });
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          notice.notify({
+            id: 'desktop-files-preview-error',
+            tone: 'error',
+            title: t('无法加载文件信息', 'Failed to load file details'),
+            detail: toError(e).message,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingPreview, transport, centerAvailable, onPreviewConsumed, notice, t]);
+
+  if (!centerAvailable || !transport) {
+    return (
+      <div className="desktop-center-view desktop-files-view">
+        <div className="desktop-center-inner">
+          <div className="settings-empty-card">
+            <h4>
+              {isLocalDirect
+                ? t('局域网直连模式下中心文件库不可用', 'Center Files unavailable in LAN direct mode')
+                : t('尚未连接到 PiBot 中心', 'Not connected to PiBot Center')}
+            </h4>
+            <p className="metadata">
+              {t(
+                '连接到 PiBot 中心后，无需打开任何智能体即可在此统一浏览、上传、预览、下载并在对话中 @引用文件。',
+                'Connect to a PiBot Center to browse, upload, preview, download, and @mention files across chats.',
+              )}
+            </p>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={onOpenConnectionSettings}
+            >
+              {t('前往连接与本机服务', 'Open Connection & Service')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={`desktop-files-view${dropHover ? ' is-drop-hover' : ''}`}
+    >
+      {uploadStrip.items.length > 0 ? (
+        <div className="desktop-files-upload-bar">
+          <UploadProgressStrip
+            items={uploadStrip.items}
+            onCancel={transport.cancelUpload ? (taskId) => void transport.cancelUpload?.(taskId) : undefined}
+            onDismiss={uploadStrip.dismiss}
+          />
+        </div>
+      ) : null}
+      <div className="desktop-files-panel-host">
+        <FilesPanel
+          transport={transport}
+          canEditPolicy={false}
+          onQuoteInChat={onQuoteInChat}
+          refreshKey={refreshKey}
+        />
+      </div>
+      {dropHover ? (
+        <div className="desktop-drop-overlay" aria-live="polite">
+          <div className="desktop-drop-overlay-card">
+            <Folder size={22} aria-hidden="true" />
+            <span>{t('松手即可上传到中心文件库', 'Drop files to upload to Center Files')}</span>
+          </div>
+        </div>
+      ) : null}
+      <FilePreviewModal
+        file={previewFile}
+        transport={transport}
+        open={Boolean(previewFile)}
+        onClose={() => setPreviewFile(null)}
+        onQuoteInChat={(file) => {
+          setPreviewFile(null);
+          onQuoteInChat(file);
+        }}
+        onDeleted={() => {
+          setPreviewFile(null);
+          setRefreshKey((n) => n + 1);
+        }}
+        onRenamed={(updated) => {
+          setPreviewFile(updated);
+          setRefreshKey((n) => n + 1);
+        }}
+      />
+    </div>
+  );
+}
+
 class App extends Component<AppProps, AppState> {
   private unsub: (() => void) | null = null;
   private unsubErrors: (() => void) | null = null;
@@ -194,6 +411,9 @@ class App extends Component<AppProps, AppState> {
     identity: DesktopIdentity;
     transport: CenterTransport;
   } | null = null;
+  private desktopFilesTransport: CenterFilesTransport | null = null;
+  private quoteFileSeq = 0;
+  private filesPreviewSeq = 0;
   /** 显式断开/connect 进行中不做恢复采纳：不得违背用户意图把 transport 重新置真。 */
   private suppressRecovery = false;
   /** 已应用的 broker generation；变化表示后端已重连，旧 UI 身份代次必须作废。 */
@@ -233,6 +453,67 @@ class App extends Component<AppProps, AppState> {
       this.pushErrorNotice('desktop-action-error', message);
     }
   }
+
+  private isCenterFilesAvailable(): boolean {
+    if (!isTauri()) return false;
+    if (this.state.identity?.kind === 'local') return false;
+    const center = this.props.centerConnection.status;
+    return Boolean(center && (center.state === 'ready' || center.centerUrl));
+  }
+
+  private getDesktopFilesTransport(): CenterFilesTransport {
+    if (!this.desktopFilesTransport) {
+      this.desktopFilesTransport = createDesktopFilesTransport({
+        isAvailable: () => this.isCenterFilesAvailable(),
+        onSkipped: (skipped) => {
+          this.props.notice.notify({
+            id: 'desktop-files-skipped',
+            tone: 'warning',
+            title: this.props.t('部分项目已跳过（不支持文件夹或符号链接）', 'Some items were skipped (folders/symlinks unsupported)'),
+            detail: skipped.join('、'),
+          });
+        },
+      });
+    }
+    return this.desktopFilesTransport;
+  }
+
+  private handleQuoteFileInChat = (file: CenterFileRecord): void => {
+    const seq = ++this.quoteFileSeq;
+    this.setState({
+      view: 'chat',
+      returnView: 'chat',
+      pendingTarget: undefined,
+      globalError: null,
+      quoteFileRequest: { seq, file },
+    });
+  };
+
+  private handleQuoteFileConsumed = (seq: number): void => {
+    this.setState((s) =>
+      s.quoteFileRequest?.seq === seq ? { quoteFileRequest: null } : null,
+    );
+  };
+
+  private handleOpenFilesFromPet = (fileId?: string): void => {
+    const nextPreview =
+      typeof fileId === 'string' && fileId.trim()
+        ? { seq: ++this.filesPreviewSeq, fileId: fileId.trim() }
+        : null;
+    this.setState({
+      view: 'files',
+      returnView: 'files',
+      pendingTarget: undefined,
+      globalError: null,
+      ...(nextPreview ? { pendingFilesPreview: nextPreview } : {}),
+    });
+  };
+
+  private handleFilesPreviewConsumed = (seq: number): void => {
+    this.setState((s) =>
+      s.pendingFilesPreview?.seq === seq ? { pendingFilesPreview: null } : null,
+    );
+  };
 
   private getCenterTransport(): CenterTransport | null {
     const { api, centerConnection } = this.props;
@@ -385,6 +666,8 @@ class App extends Component<AppProps, AppState> {
       profileTokens: {},
       devices: emptyDevices,
       archiveBridge: null,
+      quoteFileRequest: null,
+      pendingFilesPreview: null,
     };
   }
 
@@ -404,7 +687,7 @@ class App extends Component<AppProps, AppState> {
   };
 
   private captureWorkspaceOpener(fallback: HTMLElement | null): void {
-    if (!isPrimaryView(this.state.view)) return;
+    if (!isReturnableView(this.state.view)) return;
     const active = document.activeElement;
     this.workspaceReturnFocusEl =
       active instanceof HTMLElement && active !== document.body ? active : fallback;
@@ -415,7 +698,7 @@ class App extends Component<AppProps, AppState> {
     this.setState((s) => ({
       view: 'settings',
       settingsTab: tab ?? s.settingsTab,
-      returnView: isPrimaryView(s.view) ? s.view : s.returnView,
+      returnView: isReturnableView(s.view) ? s.view : s.returnView,
       pendingTarget: undefined,
     }));
   };
@@ -426,7 +709,7 @@ class App extends Component<AppProps, AppState> {
     this.setState((s) => ({
       view: 'center-admin',
       centerAdminTab: tab ?? 'providers',
-      returnView: isPrimaryView(s.view) ? s.view : s.returnView,
+      returnView: isReturnableView(s.view) ? s.view : s.returnView,
       pendingTarget: undefined,
       globalError: null,
     }));
@@ -627,7 +910,7 @@ class App extends Component<AppProps, AppState> {
     this.setState((state) => ({
       view: 'pending',
       pendingTarget: target,
-      returnView: isPrimaryView(state.view) ? state.view : state.returnView,
+      returnView: isReturnableView(state.view) ? state.view : state.returnView,
       selectedDeviceId: target?.deviceId || attentionDevice || state.selectedDeviceId || identity.targetDeviceId,
       globalError: null,
     }));
@@ -648,6 +931,7 @@ class App extends Component<AppProps, AppState> {
     });
     this.unsubPending = this.props.api.subscribePending(this.schedulePendingRefresh);
     this.props.onRegisterOpenBot?.(this.handleOpenBotFromPet);
+    this.props.onRegisterOpenFiles?.(this.handleOpenFilesFromPet);
     window.addEventListener('keydown', this.handleWorkspaceKeyDown);
     void this.refreshProfiles();
     void this.loadDevices();
@@ -658,6 +942,7 @@ class App extends Component<AppProps, AppState> {
     this.devicesMounted = false;
     this.workspaceReturnFocusEl = null;
     this.props.onRegisterOpenBot?.(null);
+    this.props.onRegisterOpenFiles?.(null);
     if (this.unsub) this.unsub();
     if (this.unsubErrors) this.unsubErrors();
     if (this.unsubPending) this.unsubPending();
@@ -673,6 +958,10 @@ class App extends Component<AppProps, AppState> {
     if (prev.onRegisterOpenBot !== this.props.onRegisterOpenBot) {
       prev.onRegisterOpenBot?.(null);
       this.props.onRegisterOpenBot?.(this.handleOpenBotFromPet);
+    }
+    if (prev.onRegisterOpenFiles !== this.props.onRegisterOpenFiles) {
+      prev.onRegisterOpenFiles?.(null);
+      this.props.onRegisterOpenFiles?.(this.handleOpenFilesFromPet);
     }
     if (
       prevState.globalError !== this.state.globalError ||
@@ -1126,6 +1415,7 @@ class App extends Component<AppProps, AppState> {
                 { key: 'chat', label: t('对话', 'Chat'), Icon: MessageSquare },
                 { key: 'tasks', label: t('任务', 'Tasks'), Icon: ClipboardCheck },
                 { key: 'board', label: t('看板', 'Board'), Icon: LayoutDashboard },
+                { key: 'files', label: t('文件', 'Files'), Icon: Folder },
               ] as const
             ).map(({ key, label, Icon }) => (
               <button
@@ -1438,6 +1728,8 @@ class App extends Component<AppProps, AppState> {
         {headerBar}
         <CenterAdminPanel
           transport={centerTransport}
+          filesTransport={this.isCenterFilesAvailable() ? this.getDesktopFilesTransport() : undefined}
+          onQuoteFileInChat={this.handleQuoteFileInChat}
           activeTab={this.state.centerAdminTab}
           onTabChange={(centerAdminTab) => this.setState({ centerAdminTab })}
           centerUrl={center?.centerUrl}
@@ -1467,12 +1759,29 @@ class App extends Component<AppProps, AppState> {
     const primaryView: AppView =
       view === 'settings' || view === 'center-admin' ? this.state.returnView : view;
     const needsArchiveBridge = view === 'settings' && this.state.settingsTab === 'advanced';
+    const centerFilesAvailable = this.isCenterFilesAvailable();
+    const filesTransport = centerFilesAvailable ? this.getDesktopFilesTransport() : null;
 
     let overlayWorkspaceNode: ReactNode = null;
     if (view === 'settings') {
       overlayWorkspaceNode = this.renderSettingsView();
     } else if (view === 'center-admin') {
       overlayWorkspaceNode = this.renderCenterAdminView();
+    } else if (view === 'files') {
+      overlayWorkspaceNode = (
+        <DesktopFilesWorkspace
+          transport={filesTransport}
+          centerAvailable={centerFilesAvailable}
+          isLocalDirect={identity?.kind === 'local'}
+          active={pageActive}
+          onQuoteInChat={this.handleQuoteFileInChat}
+          onOpenConnectionSettings={() => this.openSettingsView('connection')}
+          pendingPreview={this.state.pendingFilesPreview}
+          onPreviewConsumed={this.handleFilesPreviewConsumed}
+          notice={this.props.notice}
+          t={t}
+        />
+      );
     } else if (view === 'pending' && identity && snapshot) {
       const deviceId = this.state.selectedDeviceId;
       if (!deviceId || (identity.kind === 'local' && deviceId !== identity.targetDeviceId)) {
@@ -1536,6 +1845,9 @@ class App extends Component<AppProps, AppState> {
             onArchiveBridge={this.handleArchiveBridge}
             onOpenSendRecords={this.openSendRecords}
             onOpenCenterAdmin={this.openCenterAdminSettings}
+            filesTransport={filesTransport}
+            quoteFileRequest={this.state.quoteFileRequest}
+            onQuoteFileConsumed={this.handleQuoteFileConsumed}
           />
         </div>
         {overlayWorkspaceNode}
@@ -1549,10 +1861,12 @@ function AppShell({
   api,
   pageActive,
   onRegisterOpenBot,
+  onRegisterOpenFiles,
 }: {
   api: DesktopPanelApi;
   pageActive?: boolean;
   onRegisterOpenBot?: (handler: ((deviceId: string, botId: string) => void) | null) => void;
+  onRegisterOpenFiles?: (handler: ((fileId?: string) => void) | null) => void;
 }) {
   const centerConnection = useCenterConnection();
   const { theme, setTheme } = useDesktopTheme();
@@ -1568,6 +1882,7 @@ function AppShell({
       notice={notice}
       t={t}
       onRegisterOpenBot={onRegisterOpenBot}
+      onRegisterOpenFiles={onRegisterOpenFiles}
     />
   );
 }
@@ -1579,6 +1894,7 @@ export class DesktopApp extends Component<
     api: DesktopPanelApi;
     pageActive?: boolean;
     onRegisterOpenBot?: (handler: ((deviceId: string, botId: string) => void) | null) => void;
+    onRegisterOpenFiles?: (handler: ((fileId?: string) => void) | null) => void;
   },
   { failed: string | null }
 > {
@@ -1619,6 +1935,7 @@ export class DesktopApp extends Component<
           api={this.props.api}
           pageActive={this.props.pageActive}
           onRegisterOpenBot={this.props.onRegisterOpenBot}
+          onRegisterOpenFiles={this.props.onRegisterOpenFiles}
         />
       </CenterGate>
     );

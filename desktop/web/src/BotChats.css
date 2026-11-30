@@ -794,6 +794,13 @@
   transition: border-color var(--dur-fast) var(--ease-out);
 }
 .bot-composer .composer-row:focus-within { border-color: var(--signal-primary); }
+.bot-composer.is-drop-hover .composer-row {
+  border-color: var(--signal-primary);
+  box-shadow: 0 0 0 2px var(--signal-primary-soft);
+}
+.bot-composer .composer-upload-strip {
+  margin-bottom: var(--space-1);
+}
 .composer-input {
   flex: 1;
   min-width: 0;

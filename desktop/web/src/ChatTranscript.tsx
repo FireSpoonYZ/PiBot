@@ -54,6 +54,19 @@ import {
 } from '../../../web/src/ui';
 import { SentAttachments, type AttachmentFetcher } from '../../../web/src/imageAttachments';
 import { isEditablePrimaryUserTurn } from '../../../web/src/composerFlowControl';
+import { useNotice } from '../../../web/src/notice';
+import {
+  FilePreviewModal,
+  InlineFileBody,
+  PublishedFileCard,
+  extractCenterFileRefs,
+  hasCenterFileRefs,
+  type CenterFileRecord,
+  type CenterFileRefPart,
+  type CenterFilesTransport,
+} from '../../../web/src/center-files';
+import { toError } from './api';
+import { useCenterFileResolutions } from './useCenterFilesHooks';
 import './ChatTranscript.css';
 
 export interface ChatTranscriptEntry {
@@ -111,6 +124,8 @@ export interface ChatTranscriptProps {
   onOpenTask?: (taskId: string, openEdit?: boolean) => void;
   onConfirmTaskPlan?: (taskId: string) => Promise<void> | void;
   onAnswerTaskPrompt?: (taskId: string, answer: string) => Promise<void> | void;
+  filesTransport?: CenterFilesTransport | null;
+  onQuoteFileInChat?: (file: CenterFileRecord) => void;
 }
 
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
@@ -160,13 +175,17 @@ export function ChatTranscript({
   onOpenTask,
   onConfirmTaskPlan,
   onAnswerTaskPrompt,
+  filesTransport = null,
+  onQuoteFileInChat,
 }: ChatTranscriptProps) {
   const t = useText();
+  const notice = useNotice();
   const [hideToolOutput] = useHideToolOutput();
   const [collapseToolOutput] = useCollapseToolOutput();
   const [hideBotDm] = useHideBotDm();
   const [collapseBotDm] = useCollapseBotDm();
   const [linkError, setLinkError] = useState('');
+  const [previewFile, setPreviewFile] = useState<CenterFileRecord | null>(null);
   const botKey = avatarKey ?? `${bot.deviceId}:${bot.botId}`;
   const effectiveClearedThrough = useMemo(() => {
     let cutoff =
@@ -302,6 +321,125 @@ export function ChatTranscript({
   }, [turnsAfterDmFilter, search, hideBotDm, hideToolOutput]);
 
   const lastTurn = visibleTurns.at(-1);
+
+  const onscreenFileIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const turn of visibleTurns) {
+      if (turn.bodyParts && turn.bodyParts.length > 0) {
+        for (const ref of extractCenterFileRefs(turn.bodyParts)) {
+          ids.push(ref.fileId);
+        }
+      }
+      if (turn.publishedFiles && turn.publishedFiles.length > 0) {
+        for (const pres of turn.publishedFiles) {
+          ids.push(pres.fileId);
+        }
+      }
+    }
+    return ids;
+  }, [visibleTurns]);
+
+  const {
+    libraryId: centerLibraryId,
+    resolvedMap: resolvedFilesMap,
+    refresh: refreshFileResolutions,
+  } = useCenterFileResolutions(filesTransport, onscreenFileIds);
+
+  const handleDownloadRecord = useCallback(
+    async (file: CenterFileRecord) => {
+      if (!filesTransport) {
+        notice.notify({
+          id: 'transcript-file-unavailable',
+          tone: 'warning',
+          title: t('中心文件库暂不可用', 'Center Files unavailable'),
+        });
+        return;
+      }
+      try {
+        const res = await filesTransport.download(file, { saveAs: false });
+        notice.notify({
+          id: `transcript-file-downloaded:${file.fileId}`,
+          tone: 'success',
+          title: t(`已下载 ${file.name}`, `Downloaded ${file.name}`),
+          detail: res.savedPath || undefined,
+        });
+      } catch (e) {
+        const err = toError(e);
+        if (err.code === 'CANCELLED') return;
+        notice.notify({
+          id: `transcript-file-download-err:${file.fileId}`,
+          tone: 'error',
+          title: t(`下载 ${file.name} 失败`, `Failed to download ${file.name}`),
+          detail: err.message,
+        });
+      }
+    },
+    [filesTransport, notice, t],
+  );
+
+  const resolveOrNotifyFile = useCallback(
+    async (ref: CenterFileRefPart, resolved?: CenterFileRecord): Promise<CenterFileRecord | null> => {
+      const existing = resolved ?? resolvedFilesMap[ref.fileId]?.file;
+      if (existing) return existing;
+      if (resolvedFilesMap[ref.fileId]?.status === 'not_found') {
+        notice.notify({
+          id: `transcript-file-missing:${ref.fileId}`,
+          tone: 'warning',
+          title: t(`「${ref.nameAtInsert}」已从中心移除，不可下载`, `"${ref.nameAtInsert}" was removed from Center`),
+        });
+        return null;
+      }
+      if (!filesTransport) {
+        notice.notify({
+          id: 'transcript-file-unavailable',
+          tone: 'warning',
+          title: t('当前未连接中心文件库，暂无法读取此文件', 'Center Files unavailable'),
+        });
+        return null;
+      }
+      try {
+        const res = await filesTransport.resolve([ref.fileId]);
+        const item = res.items.find((entry) => entry.fileId === ref.fileId);
+        if (item?.status === 'active' && item.file) return item.file;
+        if (item?.status === 'not_found') {
+          refreshFileResolutions();
+          notice.notify({
+            id: `transcript-file-missing:${ref.fileId}`,
+            tone: 'warning',
+            title: t(`「${ref.nameAtInsert}」已从中心移除，不可下载`, `"${ref.nameAtInsert}" was removed from Center`),
+          });
+          return null;
+        }
+      } catch (e) {
+        notice.notify({
+          id: `transcript-file-resolve-err:${ref.fileId}`,
+          tone: 'error',
+          title: t('无法读取文件状态', 'Unable to verify file status'),
+          detail: toError(e).message,
+        });
+      }
+      return null;
+    },
+    [filesTransport, notice, refreshFileResolutions, resolvedFilesMap, t],
+  );
+
+  const handleClickInlineFile = useCallback(
+    (ref: CenterFileRefPart, resolved?: CenterFileRecord) => {
+      void resolveOrNotifyFile(ref, resolved).then((record) => {
+        if (record) setPreviewFile(record);
+      });
+    },
+    [resolveOrNotifyFile],
+  );
+
+  const handleDownloadInlineFile = useCallback(
+    (ref: CenterFileRefPart, resolved?: CenterFileRecord) => {
+      void resolveOrNotifyFile(ref, resolved).then((record) => {
+        if (record) void handleDownloadRecord(record);
+      });
+    },
+    [handleDownloadRecord, resolveOrNotifyFile],
+  );
 
   // 当前执行轮真实开始：共享 helper 取 Host activity.startedAt（冻结轮 frozenAt，
   // 仅忙碌相位返回），旧 Host 返回 null 由 WorkingSlot 的 observed-busy 缓存落锚，
@@ -536,6 +674,37 @@ export function ChatTranscript({
             />
           );
 
+          const renderPublishedFiles = () =>
+            turn.role === 'assistant' && turn.publishedFiles && turn.publishedFiles.length > 0 ? (
+              <div className="turn-published-files">
+                {turn.publishedFiles.map((pres) => (
+                  <PublishedFileCard
+                    key={`${turn.id}:${pres.fileId}`}
+                    presentation={pres}
+                    resolved={resolvedFilesMap[pres.fileId] ?? null}
+                    onPreview={(file) => setPreviewFile(resolvedFilesMap[pres.fileId]?.file ?? file)}
+                    onDownload={(file) => void handleDownloadRecord(resolvedFilesMap[pres.fileId]?.file ?? file)}
+                  />
+                ))}
+              </div>
+            ) : null;
+
+          const renderUserTextOrBodyParts = () => {
+            if (turn.bodyParts && hasCenterFileRefs(turn.bodyParts)) {
+              return (
+                <InlineFileBody
+                  text={turn.text}
+                  bodyParts={turn.bodyParts}
+                  libraryId={centerLibraryId}
+                  resolvedMap={resolvedFilesMap}
+                  onClickFile={handleClickInlineFile}
+                  onDownloadFile={filesTransport ? handleDownloadInlineFile : undefined}
+                />
+              );
+            }
+            return turn.text ? <Markdown text={turn.text} onOpenLink={openLink} /> : null;
+          };
+
           if (isDmTurn) {
             const dmSummary = resolveBotDmTurnSummary(turn, visibleTurns, turnIdx, t);
             return (
@@ -554,6 +723,7 @@ export function ChatTranscript({
                   {turn.role === 'assistant' ? (
                     <>
                       {showArticle ? renderAssistantBody(true) : null}
+                      {renderPublishedFiles()}
                       {isAssistantFailure ? (
                         <GrokBotFailureRow
                           botKey={botKey}
@@ -569,7 +739,7 @@ export function ChatTranscript({
                       {turn.attachments && turn.attachments.length > 0 ? (
                         <SentAttachments attachments={turn.attachments} fetcher={attachmentFetcher} />
                       ) : null}
-                      {turn.text ? <Markdown text={turn.text} onOpenLink={openLink} /> : null}
+                      {renderUserTextOrBodyParts()}
                     </>
                   )}
                   <ChatTurnMeta
@@ -593,10 +763,11 @@ export function ChatTranscript({
                     <MessageAttributionBadge attribution={turnAttr} />
                   ) : null}
                   {turn.role === 'assistant' ? renderAssistantBody(false) : null}
+                  {renderPublishedFiles()}
                   {turn.role === 'user' && turn.attachments && turn.attachments.length > 0 ? (
                     <SentAttachments attachments={turn.attachments} fetcher={attachmentFetcher} />
                   ) : null}
-                  {turn.role === 'user' && turn.text ? <Markdown text={turn.text} onOpenLink={openLink} /> : null}
+                  {turn.role === 'user' ? renderUserTextOrBodyParts() : null}
                 </article>
               ) : null}
               {isAssistantFailure ? (
@@ -640,6 +811,36 @@ export function ChatTranscript({
       <ErrorNotice error={linkError} onDismiss={() => setLinkError('')} compact />
       </section>
       {currentGoogleSetupPortal}
+      <FilePreviewModal
+        file={previewFile}
+        transport={filesTransport}
+        open={Boolean(previewFile)}
+        onClose={() => setPreviewFile(null)}
+        onQuoteInChat={
+          onQuoteFileInChat
+            ? (file) => {
+                setPreviewFile(null);
+                onQuoteFileInChat(file);
+              }
+            : undefined
+        }
+        onDeleted={() => {
+          setPreviewFile(null);
+          refreshFileResolutions();
+        }}
+        onRenamed={(updated) => {
+          setPreviewFile(updated);
+          refreshFileResolutions();
+        }}
+        onDownloaded={(file, res) => {
+          notice.notify({
+            id: `transcript-file-downloaded:${file.fileId}`,
+            tone: 'success',
+            title: t(`已下载 ${file.name}`, `Downloaded ${file.name}`),
+            detail: res.savedPath || undefined,
+          });
+        }}
+      />
     </>
   );
 }

@@ -4,9 +4,11 @@ import {
   ArrowDown,
   MessageSquare,
   Plus,
+  Quote,
   RefreshCw,
   Reply,
   SendHorizontal,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -56,6 +58,28 @@ import {
   sessionKey,
 } from './GroupSettings';
 import type { ScopeBotInfo } from './GroupSettings';
+import {
+  FileMentionEditor,
+  FilePreviewModal,
+  InlineFileBody,
+  UploadProgressStrip,
+  extractCenterFileRefs,
+  flattenBodyParts,
+  hasCenterFileRefs,
+  readBodyParts,
+  type BodyPart,
+  type CenterFileRecord,
+  type CenterFileRefPart,
+  type CenterFileResolveItem,
+  type CenterFilesTransport,
+  type FileMentionEditorHandle,
+} from '../../../web/src/center-files';
+import { trimBodyPartsForSend, type DesktopMainFileDropEvent } from './centerFilesApi';
+import {
+  useCenterFileResolutions,
+  useMainDropZone,
+  useUploadProgressStripState,
+} from './useCenterFilesHooks';
 import './Scopes.css';
 import './scope-ui.css';
 
@@ -122,7 +146,161 @@ function mergeKnownBots(listed: BotRecord[], known: readonly ScopeBotInfo[] | un
 
 type RoomSendRecordsTarget = { deviceId: string; scopeId: string; recordId?: string };
 
-function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName, onOpenSendRecords }: {
+type ScopeQuoteFileRequest = { seq: number; file: CenterFileRecord };
+
+function ScopeFileMessage({
+  message,
+  authorName: senderName,
+  bodyParts,
+  libraryId,
+  resolvedMap,
+  replyQuote,
+  onReply,
+  onClickFile,
+  onDownloadFile,
+}: {
+  message: StoredMessage;
+  authorName: string;
+  bodyParts: readonly BodyPart[];
+  libraryId: string | null;
+  resolvedMap: Readonly<Record<string, CenterFileResolveItem>>;
+  replyQuote?: { author: string; text: string } | null;
+  onReply?: () => void;
+  onClickFile: (ref: CenterFileRefPart, resolved?: CenterFileRecord) => void;
+  onDownloadFile?: (ref: CenterFileRefPart, resolved?: CenterFileRecord) => void;
+}) {
+  const t = useText();
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  useEffect(() => {
+    if (copyState === 'idle') return;
+    const timeout = window.setTimeout(() => setCopyState('idle'), 1_400);
+    return () => window.clearTimeout(timeout);
+  }, [copyState]);
+
+  const envelope = message.message;
+  const isUser = envelope.author.kind === 'user';
+  const copyText = envelope.text || flattenBodyParts(bodyParts);
+
+  const copy = () => {
+    if (!navigator.clipboard || !copyText) {
+      setCopyState('error');
+      return;
+    }
+    void navigator.clipboard
+      .writeText(copyText)
+      .then(() => setCopyState('copied'))
+      .catch(() => setCopyState('error'));
+  };
+
+  const copyLabel =
+    copyState === 'copied'
+      ? t('已复制', 'Copied')
+      : copyState === 'error'
+        ? t('复制失败', 'Copy failed')
+        : t('复制', 'Copy');
+
+  return (
+    <div
+      className={`conversation-chat-message${isUser ? ' conversation-chat-message--user' : ''}`}
+      data-side={isUser ? 'user' : 'agent'}
+    >
+      <div className="conversation-chat-message__origin">
+        <span className="conversation-chat-message__name">{senderName}</span>
+        <span className="conversation-chat-message__badge">
+          {isUser ? t('用户', 'You') : 'Bot'}
+        </span>
+      </div>
+      <div className="conversation-chat-message__body">
+        {replyQuote ? (
+          <blockquote className="conversation-chat-message__quote" title={replyQuote.text}>
+            <span className="conversation-chat-message__quote-head">
+              <Quote aria-hidden="true" className="conversation-chat-message__quote-icon" size={13} />
+              <span className="conversation-chat-message__quote-author">{replyQuote.author}</span>
+            </span>
+            <span className="conversation-chat-message__quote-text">{replyQuote.text}</span>
+          </blockquote>
+        ) : null}
+        <div className="conversation-chat-message__bubble">
+          <InlineFileBody
+            text={envelope.text}
+            bodyParts={bodyParts}
+            libraryId={libraryId}
+            resolvedMap={resolvedMap}
+            onClickFile={onClickFile}
+            onDownloadFile={onDownloadFile}
+          />
+        </div>
+        <div className="conversation-chat-message__actions">
+          <button
+            aria-label={copyLabel}
+            className="conversation-chat-message__action"
+            data-copied={copyState === 'copied' || undefined}
+            onClick={copy}
+            type="button"
+          >
+            <svg aria-hidden="true" fill="none" height="13" viewBox="0 0 16 16" width="13">
+              {copyState === 'copied' ? (
+                <path
+                  d="m3.5 8.25 2.5 2.5 6-6"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1.4"
+                />
+              ) : (
+                <>
+                  <rect
+                    height="8"
+                    rx="1.5"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    width="8"
+                    x="3.5"
+                    y="4.5"
+                  />
+                  <path
+                    d="M6 4.5V3.25A1.25 1.25 0 0 1 7.25 2h5A1.25 1.25 0 0 1 13.5 3.25v5A1.25 1.25 0 0 1 12.25 9.5H11.5"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeWidth="1.2"
+                  />
+                </>
+              )}
+            </svg>
+            <span>{copyLabel}</span>
+          </button>
+          {onReply ? (
+            <button
+              aria-label={t('回复', 'Reply')}
+              className="conversation-chat-message__action"
+              onClick={onReply}
+              type="button"
+            >
+              <Reply size={13} aria-hidden="true" />
+              <span>{t('回复', 'Reply')}</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RoomComposer({
+  api,
+  scopeId,
+  replyTo,
+  onReplyTo,
+  onAccepted,
+  deviceName,
+  onOpenSendRecords,
+  filesTransport,
+  pageActive = true,
+  dropZoneContainerRef,
+  quoteFileRequest,
+  onQuoteFileConsumed,
+  onPreviewFile,
+}: {
   api: DesktopViewApi;
   scopeId: string;
   replyTo: string | null;
@@ -131,6 +309,12 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
   onAccepted: () => void;
   deviceName?: string;
   onOpenSendRecords?: (target: RoomSendRecordsTarget) => void;
+  filesTransport?: CenterFilesTransport | null;
+  pageActive?: boolean;
+  dropZoneContainerRef?: React.RefObject<HTMLElement | null>;
+  quoteFileRequest?: ScopeQuoteFileRequest | null;
+  onQuoteFileConsumed?: (seq: number) => void;
+  onPreviewFile?: (ref: CenterFileRefPart) => void;
 }) {
   const t = useText();
   const identity = api.identity;
@@ -140,6 +324,8 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
   const drafts = useDrafts({ api, identity, target: draftTarget });
   const [sendState, setSendState] = useState<'idle' | 'sending'>('idle');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
   const [lastRecord, setLastRecord] = useState<{ deviceId: string; id: string; accepted: boolean } | null>(null);
   const [recOutcome, setRecOutcome] = useState<{ action: string; found: boolean; recordId: string | null; recordState: string | null } | null>(null);
   const [coarsePointer, setCoarsePointer] = useState(
@@ -159,17 +345,194 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
       return () => mql.removeListener(onChange);
     }
   }, []);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<FileMentionEditorHandle | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lockedRef = useRef(false);
   const mountedRef = useRef(true);
+  const lastConsumedQuoteSeqRef = useRef(0);
+  const dropOriginRef = useRef<{ scopeId: string; draftKey: string | null } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 
-  function onChangeText(v: string) {
-    drafts.editText(v);
+  useEffect(() => {
+    if (!dropNotice) return;
+    const timer = window.setTimeout(() => setDropNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [dropNotice]);
+
+  const disabled = sendState === 'sending' || lockedRef.current || drafts.busy || !!drafts.attempt;
+  const contextRef = useRef({ scopeId, draftKey: drafts.key, disabled, pageActive });
+  contextRef.current = { scopeId, draftKey: drafts.key, disabled, pageActive };
+
+  const uploadStrip = useUploadProgressStripState(Boolean(desktop && pageActive && filesTransport));
+
+  const handleMainDropEvent = useCallback(
+    (ev: DesktopMainFileDropEvent) => {
+      const ctx = contextRef.current;
+      if (ev.phase === 'enter') {
+        dropOriginRef.current = { scopeId: ctx.scopeId, draftKey: ctx.draftKey };
+        return;
+      }
+      if (ev.phase === 'leave') {
+        dropOriginRef.current = null;
+        return;
+      }
+      const origin = dropOriginRef.current;
+      dropOriginRef.current = null;
+      const sameContext =
+        !ctx.disabled &&
+        ctx.pageActive &&
+        Boolean(ctx.draftKey) &&
+        (origin === null || (origin.scopeId === ctx.scopeId && origin.draftKey === ctx.draftKey));
+
+      if (ev.phase === 'done') {
+        const uploaded = ev.files ?? [];
+        const skippedCount = ev.skipped?.length ?? 0;
+        if (uploaded.length > 0) {
+          if (sameContext && editorRef.current) {
+            editorRef.current.insertFileChips(uploaded);
+            editorRef.current.focus();
+            if (skippedCount > 0) {
+              setDropNotice(
+                t(
+                  `已插入 ${uploaded.length} 个文件，已跳过 ${skippedCount} 个不支持项。`,
+                  `Inserted ${uploaded.length} file(s); skipped ${skippedCount} unsupported item(s).`,
+                ),
+              );
+            }
+          } else {
+            setDropNotice(
+              t(
+                '文件已入库，未插入当前输入框。',
+                'Files saved to Center Files, not inserted into the active input.',
+              ),
+            );
+          }
+        } else if (skippedCount > 0) {
+          setDropNotice(
+            t(
+              `已跳过 ${skippedCount} 个不支持拖入的项目（仅支持普通文件）。`,
+              `Skipped ${skippedCount} unsupported item(s) (regular files only).`,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (ev.phase === 'error') {
+        const uploaded = ev.files ?? [];
+        if (uploaded.length > 0) {
+          if (sameContext && editorRef.current) {
+            editorRef.current.insertFileChips(uploaded);
+            editorRef.current.focus();
+            setDropNotice(
+              ev.error
+                ? t(`部分文件已插入，其余失败：${ev.error}`, `Inserted some files; remaining failed: ${ev.error}`)
+                : t('部分文件已入库并插入，其余上传失败或被跳过。', 'Some files uploaded and inserted; others failed or were skipped.'),
+            );
+          } else {
+            setDropNotice(
+              t('部分文件已入库，未插入当前输入框。', 'Some files saved to Center Files, not inserted.'),
+            );
+          }
+        } else if (ev.error) {
+          setDropNotice(ev.error);
+        }
+      }
+    },
+    [t],
+  );
+
+  const { dropHover } = useMainDropZone({
+    containerRef: dropZoneContainerRef ?? composerRef,
+    active: Boolean(desktop && pageActive && filesTransport),
+    target: 'chat',
+    onDropEvent: handleMainDropEvent,
+  });
+
+  useEffect(() => {
+    if (!quoteFileRequest || quoteFileRequest.seq === lastConsumedQuoteSeqRef.current) return;
+    if (disabled || !editorRef.current) return;
+    lastConsumedQuoteSeqRef.current = quoteFileRequest.seq;
+    editorRef.current.insertFileChips([quoteFileRequest.file]);
+    editorRef.current.focus();
+    onQuoteFileConsumed?.(quoteFileRequest.seq);
+  }, [quoteFileRequest, disabled, onQuoteFileConsumed]);
+
+  function onChangeBodyParts(nextParts: BodyPart[]) {
+    drafts.editBodyParts(nextParts);
     if (sendError) setSendError(null);
+    if (dropNotice) setDropNotice(null);
     if (lastRecord?.accepted) setLastRecord(null);
+  }
+
+  async function handleUploadFiles(files: File[]) {
+    if (!filesTransport?.uploadFiles || files.length === 0 || uploadBusy) return;
+    const origin = { scopeId: contextRef.current.scopeId, draftKey: contextRef.current.draftKey };
+    setUploadBusy(true);
+    try {
+      const uploaded = await filesTransport.uploadFiles(files, uploadStrip.upsert);
+      if (!mountedRef.current) return;
+      const ctx = contextRef.current;
+      const sameContext =
+        !ctx.disabled &&
+        ctx.scopeId === origin.scopeId &&
+        ctx.draftKey === origin.draftKey &&
+        Boolean(editorRef.current);
+      if (uploaded.length > 0) {
+        if (sameContext) {
+          editorRef.current?.insertFileChips(uploaded);
+          editorRef.current?.focus();
+        } else {
+          setDropNotice(t('文件已入库，未插入当前输入框。', 'Files saved to Center Files, not inserted.'));
+        }
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setDropNotice(err instanceof Error ? err.message : t('文件上传失败', 'File upload failed'));
+      }
+    } finally {
+      if (mountedRef.current) setUploadBusy(false);
+    }
+  }
+
+  async function handlePickUpload() {
+    if (!filesTransport || uploadBusy || disabled) return;
+    if (filesTransport.pickAndUpload) {
+      const origin = { scopeId: contextRef.current.scopeId, draftKey: contextRef.current.draftKey };
+      setUploadBusy(true);
+      try {
+        const uploaded = await filesTransport.pickAndUpload(uploadStrip.upsert);
+        if (!mountedRef.current) return;
+        const ctx = contextRef.current;
+        const sameContext =
+          !ctx.disabled &&
+          ctx.scopeId === origin.scopeId &&
+          ctx.draftKey === origin.draftKey &&
+          Boolean(editorRef.current);
+        if (uploaded.length > 0) {
+          if (sameContext) {
+            editorRef.current?.insertFileChips(uploaded);
+            editorRef.current?.focus();
+          } else {
+            setDropNotice(t('文件已入库，未插入当前输入框。', 'Files saved to Center Files, not inserted.'));
+          }
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setDropNotice(err instanceof Error ? err.message : t('上传文件失败', 'Failed to upload files'));
+        }
+      } finally {
+        if (mountedRef.current) setUploadBusy(false);
+      }
+      return;
+    }
+    if (filesTransport.uploadFiles) {
+      fileInputRef.current?.click();
+    }
   }
 
   function setReply(id: string | null) {
@@ -179,15 +542,16 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
 
   async function handleSend() {
     if (!identity || sendState !== 'idle' || lockedRef.current) return;
-    const msg = drafts.text.trim();
-    if (!msg) return;
+    const prepared = trimBodyPartsForSend(drafts.bodyParts);
+    if (!prepared.text && !hasCenterFileRefs(prepared.bodyParts)) return;
     const messageId = crypto.randomUUID();
     const input: PendingEnqueueInput = {
       kind: 'room',
       targetDeviceId: identity.targetDeviceId,
       scopeId,
       messageId,
-      text: msg,
+      text: prepared.text,
+      ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
       replyTo: replyTo,
     };
     const started = drafts.beginSend(input);
@@ -363,8 +727,12 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
     }
   }
 
-  const disabled = sendState === 'sending' || lockedRef.current || drafts.busy || !!drafts.attempt;
-  const canSend = !disabled && !!identity && !!drafts.key && !!drafts.text.trim() && !drafts.savePaused;
+  const canSend =
+    !disabled &&
+    !!identity &&
+    !!drafts.key &&
+    (Boolean(drafts.text.trim()) || hasCenterFileRefs(drafts.bodyParts)) &&
+    !drafts.savePaused;
   const attempt = drafts.attempt;
   const recordTarget: RoomSendRecordsTarget | null = attempt
     ? attempt.pendingId || attempt.phase === 'unconfirmed'
@@ -384,7 +752,7 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
         : '')
     : null;
 
-  // 单一优先级状态栏：attempt 冻结/未确认 > 草稿保存失败 > 磁盘草稿冲突 > 移动端发送错误；绝不堆叠多条横幅。
+  // 单一优先级状态栏：attempt 冻结/未确认 > 草稿保存失败 > 磁盘草稿冲突 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
   let composerNotice: ReactNode = null;
   if (attempt) {
     if (attempt.phase === 'not-sent') {
@@ -476,11 +844,33 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
     );
   } else if (!desktop && sendError) {
     composerNotice = <InlineBanner tone="danger" role="alert" compact title={sendError} />;
+  } else if (dropNotice) {
+    composerNotice = <InlineBanner tone="info" role="status" compact title={dropNotice} />;
   }
 
+  const canUploadFiles = Boolean(filesTransport && (filesTransport.pickAndUpload || filesTransport.uploadFiles));
+
   return (
-    <div className="composer scope-composer">
+    <div
+      ref={composerRef}
+      className={`composer scope-composer${dropHover ? ' is-drop-hover' : ''}`}
+    >
       {composerNotice}
+      {uploadStrip.items.length > 0 ? (
+        <div className="scope-composer-upload-strip">
+          <UploadProgressStrip
+            items={uploadStrip.items}
+            onCancel={
+              filesTransport?.cancelUpload
+                ? (taskId) => {
+                    void filesTransport.cancelUpload?.(taskId).catch(() => {});
+                  }
+                : undefined
+            }
+            onDismiss={uploadStrip.dismiss}
+          />
+        </div>
+      ) : null}
       {replyTo ? (
         <div className="message-replyto scope-reply-bar">
           <Reply size={13} aria-hidden="true" />
@@ -498,29 +888,65 @@ function RoomComposer({ api, scopeId, replyTo, onReplyTo, onAccepted, deviceName
         </div>
       ) : null}
       <div className="scope-composer-row">
-        <textarea
+        {canUploadFiles ? (
+          <>
+            <button
+              type="button"
+              className="icon-button scope-upload-btn"
+              onClick={() => void handlePickUpload()}
+              disabled={disabled || uploadBusy}
+              title={t('上传文件到中心并引用', 'Upload file to Center Files')}
+              aria-label={t('上传文件到中心并引用', 'Upload file to Center Files')}
+            >
+              <Upload size={15} aria-hidden="true" />
+            </button>
+            {!filesTransport?.pickAndUpload && filesTransport?.uploadFiles ? (
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const picked = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  if (picked.length > 0) void handleUploadFiles(picked);
+                }}
+              />
+            ) : null}
+          </>
+        ) : null}
+        <FileMentionEditor
+          editorRef={editorRef}
           className="composer-input scope-composer-input"
-          value={drafts.text}
-          onChange={(e) => onChangeText(e.target.value)}
-          aria-label={t('群聊消息输入框', 'Group chat message')}
-          placeholder={t('给群聊发消息…（Enter 发送，Shift+Enter 换行）', 'Message group… (Enter to send, Shift+Enter for newline)')}
-          rows={2}
+          valueParts={drafts.bodyParts}
+          onChange={onChangeBodyParts}
+          transport={filesTransport ?? null}
+          ariaLabel={t('群聊消息输入框', 'Group chat message')}
+          placeholder={
+            filesTransport
+              ? t(
+                  '给群聊发消息… 输入 @ 引用中心文件（Enter 发送，Shift+Enter 换行）',
+                  'Message group… Type @ to mention Center files (Enter to send, Shift+Enter for newline)',
+                )
+              : t(
+                  '给群聊发消息…（Enter 发送，Shift+Enter 换行）',
+                  'Message group… (Enter to send, Shift+Enter for newline)',
+                )
+          }
           disabled={disabled}
-          enterKeyHint={coarsePointer ? 'enter' : 'send'}
+          submitOnEnter={!coarsePointer}
+          onSubmit={() => {
+            void handleSend();
+          }}
+          onPickUpload={canUploadFiles ? () => { void handlePickUpload(); } : undefined}
+          onUploadFiles={filesTransport?.uploadFiles ? (files) => { void handleUploadFiles(files); } : undefined}
+          onClickFile={onPreviewFile}
           onKeyDown={(e) => {
-            // 群聊 Enter 发送 / Shift+Enter 换行；IME 组合态与粗指针设备放行换行。
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
               e.preventDefault();
               void handleSend();
-              return;
             }
-            if (e.key !== 'Enter' || e.shiftKey) return;
-            if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
-              return;
-            }
-            e.preventDefault();
-            void handleSend();
           }}
         />
         <button
@@ -635,6 +1061,9 @@ function ScopeDetail({
   onHistoryViewed,
   settingsOpen,
   onSettingsOpenChange,
+  filesTransport,
+  quoteFileRequest,
+  onQuoteFileConsumed,
 }: {
   api: ScopeReadApi;
   variant: 'desktop' | 'mobile';
@@ -663,6 +1092,9 @@ function ScopeDetail({
   settingsOpen?: boolean;
   /** 群详情设置页开关变更回调。 */
   onSettingsOpenChange?: (open: boolean) => void;
+  filesTransport?: CenterFilesTransport | null;
+  quoteFileRequest?: ScopeQuoteFileRequest | null;
+  onQuoteFileConsumed?: (seq: number) => void;
 }) {
   const t = useText();
   const [hideToolOutput] = useHideToolOutput();
@@ -1213,9 +1645,109 @@ function ScopeDetail({
     </div>
   ) : null;
 
+  const chatSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const [previewFile, setPreviewFile] = useState<CenterFileRecord | null>(null);
+  const [fileNotice, setFileNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!fileNotice) return;
+    const timer = window.setTimeout(() => setFileNotice(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [fileNotice]);
+
+  const onscreenFileIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const msg of history) {
+      const parts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
+      if (!parts) continue;
+      for (const ref of extractCenterFileRefs(parts)) {
+        ids.add(ref.fileId);
+      }
+    }
+    return [...ids];
+  }, [history]);
+
+  const {
+    libraryId: centerLibraryId,
+    resolvedMap: centerResolvedMap,
+    refresh: refreshCenterFiles,
+  } = useCenterFileResolutions(filesTransport, onscreenFileIds);
+
+  const resolveFileRef = useCallback(
+    async (ref: CenterFileRefPart, resolved?: CenterFileRecord): Promise<CenterFileRecord | null> => {
+      if (resolved) return resolved;
+      const cached = centerResolvedMap[ref.fileId];
+      if (cached?.status === 'active' && cached.file) return cached.file;
+      if (cached?.status === 'not_found') {
+        setFileNotice(t(`文件 @${ref.nameAtInsert} 已从中心移除。`, `File @${ref.nameAtInsert} was removed from Center.`));
+        return null;
+      }
+      if (!filesTransport) {
+        setFileNotice(t('中心文件库当前不可用。', 'Center Files is currently unavailable.'));
+        return null;
+      }
+      try {
+        const res = await filesTransport.resolve([ref.fileId]);
+        if (!mountedRef.current) return null;
+        const item = res.items.find((it) => it.fileId === ref.fileId);
+        if (item?.status === 'active' && item.file) return item.file;
+        if (item?.status === 'not_found') {
+          refreshCenterFiles();
+          setFileNotice(t(`文件 @${ref.nameAtInsert} 已从中心移除。`, `File @${ref.nameAtInsert} was removed from Center.`));
+          return null;
+        }
+        setFileNotice(t(`无法读取文件 @${ref.nameAtInsert}。`, `Unable to load file @${ref.nameAtInsert}.`));
+        return null;
+      } catch (err) {
+        if (mountedRef.current) {
+          setFileNotice(err instanceof Error ? err.message : t('读取文件失败。', 'Failed to load file.'));
+        }
+        return null;
+      }
+    },
+    [centerResolvedMap, filesTransport, refreshCenterFiles, t],
+  );
+
+  const handleClickFileRef = useCallback(
+    async (ref: CenterFileRefPart, resolved?: CenterFileRecord) => {
+      const record = await resolveFileRef(ref, resolved);
+      if (record && mountedRef.current) {
+        setPreviewFile(record);
+      }
+    },
+    [resolveFileRef],
+  );
+
+  const handleDownloadFileRef = useCallback(
+    async (ref: CenterFileRefPart, resolved?: CenterFileRecord) => {
+      if (!filesTransport) {
+        setFileNotice(t('中心文件库当前不可用。', 'Center Files is currently unavailable.'));
+        return;
+      }
+      const record = await resolveFileRef(ref, resolved);
+      if (!record || !mountedRef.current) return;
+      try {
+        const result = await filesTransport.download(record, { saveAs: false });
+        if (!mountedRef.current) return;
+        if (result?.savedPath) {
+          setFileNotice(t(`已保存到：${result.savedPath}`, `Saved to: ${result.savedPath}`));
+        } else {
+          setFileNotice(t(`已开始下载 ${record.name}`, `Started downloading ${record.name}`));
+        }
+      } catch (err) {
+        const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+        if (code === 'CANCELLED') return;
+        if (mountedRef.current) {
+          setFileNotice(err instanceof Error ? err.message : t('下载文件失败。', 'Failed to download file.'));
+        }
+      }
+    },
+    [filesTransport, resolveFileRef, t],
+  );
+
   return (
     <div className="scope-detail">
       <div
+        ref={chatSurfaceRef}
         className={showSettings ? 'scope-chat-surface scope-chat-surface-hidden' : 'scope-chat-surface'}
         hidden={showSettings}
         aria-hidden={showSettings || undefined}
@@ -1232,6 +1764,12 @@ function ScopeDetail({
         />
 
         {roomStatusBar}
+
+        {fileNotice ? (
+          <div style={{ flex: 'none', padding: '8px 16px 0' }}>
+            <InlineBanner tone="info" role="status" compact className="scope-inline-banner" title={fileNotice} />
+          </div>
+        ) : null}
 
         {!isRoom && online && dmOfflinePeerNames.length > 0 ? (
           <p className="scope-dm-offline-caption" role="status">
@@ -1264,16 +1802,31 @@ function ScopeDetail({
                 const divider = i === 0
                   ? <ConversationTimeDivider at={msg.message.createdAt} />
                   : <ConversationTimeDivider at={msg.message.createdAt} previousAt={history[i - 1].message.createdAt} />;
+                const msgBodyParts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
                 return (
                   <div key={msg.message.messageId} className="scope-message-wrap">
                     {divider}
-                    <ConversationMessage
-                      message={msg}
-                      authorName={authorName(msg, bots, t)}
-                      replyQuote={replyQuote}
-                      onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
-                      onOpenLink={onOpenLink}
-                    />
+                    {msgBodyParts && hasCenterFileRefs(msgBodyParts) ? (
+                      <ScopeFileMessage
+                        message={msg}
+                        authorName={authorName(msg, bots, t)}
+                        bodyParts={msgBodyParts}
+                        libraryId={centerLibraryId}
+                        resolvedMap={centerResolvedMap}
+                        replyQuote={replyQuote}
+                        onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
+                        onClickFile={(ref, resolved) => { void handleClickFileRef(ref, resolved); }}
+                        onDownloadFile={filesTransport ? (ref, resolved) => { void handleDownloadFileRef(ref, resolved); } : undefined}
+                      />
+                    ) : (
+                      <ConversationMessage
+                        message={msg}
+                        authorName={authorName(msg, bots, t)}
+                        replyQuote={replyQuote}
+                        onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
+                        onOpenLink={onOpenLink}
+                      />
+                    )}
                   </div>
                 );
               })}
@@ -1299,15 +1852,29 @@ function ScopeDetail({
                       ? <ConversationTimeDivider at={msg.message.createdAt} />
                       : <ConversationTimeDivider at={msg.message.createdAt} previousAt={prevLedgerCreatedAt} />;
                     prevLedgerCreatedAt = msg.message.createdAt;
+                    const msgBodyParts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
                     return (
                       <div key={item.key} className="scope-message-wrap">
                         {divider}
-                        <ConversationMessage
-                          message={msg}
-                          authorName={authorName(msg, bots, t)}
-                          replyQuote={replyQuote}
-                          onOpenLink={onOpenLink}
-                        />
+                        {msgBodyParts && hasCenterFileRefs(msgBodyParts) ? (
+                          <ScopeFileMessage
+                            message={msg}
+                            authorName={authorName(msg, bots, t)}
+                            bodyParts={msgBodyParts}
+                            libraryId={centerLibraryId}
+                            resolvedMap={centerResolvedMap}
+                            replyQuote={replyQuote}
+                            onClickFile={(ref, resolved) => { void handleClickFileRef(ref, resolved); }}
+                            onDownloadFile={filesTransport ? (ref, resolved) => { void handleDownloadFileRef(ref, resolved); } : undefined}
+                          />
+                        ) : (
+                          <ConversationMessage
+                            message={msg}
+                            authorName={authorName(msg, bots, t)}
+                            replyQuote={replyQuote}
+                            onOpenLink={onOpenLink}
+                          />
+                        )}
                       </div>
                     );
                   }
@@ -1395,6 +1962,12 @@ function ScopeDetail({
               onAccepted={() => void (desktop ? pollNew() : loadHistory(true))}
               deviceName={desktop ? sendDeviceName : undefined}
               onOpenSendRecords={desktop ? onOpenSendRecords : undefined}
+              filesTransport={filesTransport}
+              pageActive={pageActive && !showSettings}
+              dropZoneContainerRef={chatSurfaceRef}
+              quoteFileRequest={quoteFileRequest}
+              onQuoteFileConsumed={onQuoteFileConsumed}
+              onPreviewFile={(ref) => { void handleClickFileRef(ref); }}
             />
           ) : (
             /* 有 resolver 但写端未就绪：待连接禁用区，不标“只读”。 */
@@ -1450,6 +2023,28 @@ function ScopeDetail({
           />
         </div>
       ) : null}
+
+      <FilePreviewModal
+        file={previewFile}
+        transport={filesTransport ?? null}
+        open={Boolean(previewFile)}
+        onClose={() => setPreviewFile(null)}
+        onDeleted={() => {
+          setPreviewFile(null);
+          refreshCenterFiles();
+        }}
+        onRenamed={(updated) => {
+          setPreviewFile(updated);
+          refreshCenterFiles();
+        }}
+        onDownloaded={(file, result) => {
+          if (result.savedPath) {
+            setFileNotice(t(`已保存到：${result.savedPath}`, `Saved to: ${result.savedPath}`));
+          } else {
+            setFileNotice(t(`已开始下载 ${file.name}`, `Started downloading ${file.name}`));
+          }
+        }}
+      />
     </div>
   );
 }
@@ -1581,6 +2176,9 @@ export function Scopes({
   onHistoryViewed,
   settingsOpen,
   onSettingsOpenChange,
+  filesTransport,
+  quoteFileRequest,
+  onQuoteFileConsumed,
 }: {
   /** 完整视图 API（远端桌面/移动远端）或本机只读窄 API（mobile lane 适配器）。 */
   api: DesktopViewApi | ScopeReadApi;
@@ -1631,6 +2229,11 @@ export function Scopes({
   settingsOpen?: boolean;
   /** 群详情设置页开关变更回调（三点进入 true，设置页返回 false）。 */
   onSettingsOpenChange?: (open: boolean) => void;
+  /** 中心文件库传输层（桌面与支持中心文件的宿主可选传入）。 */
+  filesTransport?: CenterFilesTransport | null;
+  /** 从中心文件库“引用到当前聊天”请求。 */
+  quoteFileRequest?: ScopeQuoteFileRequest | null;
+  onQuoteFileConsumed?: (seq: number) => void;
 }) {
   void initialBotId;
   void onStopBot;
@@ -1984,6 +2587,9 @@ export function Scopes({
             onHistoryViewed={onHistoryViewed}
             settingsOpen={settingsOpen}
             onSettingsOpenChange={onSettingsOpenChange}
+            filesTransport={filesTransport}
+            quoteFileRequest={quoteFileRequest}
+            onQuoteFileConsumed={onQuoteFileConsumed}
           />
         ) : detailError ? (
           <div className="scope-detail-error">

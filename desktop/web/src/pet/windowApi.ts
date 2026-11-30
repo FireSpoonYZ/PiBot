@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  DesktopPetDropAction,
   DesktopPetKdeRuleAction,
   DesktopPetKdeRuleStatus,
   DesktopPetWindowAction,
@@ -13,6 +14,12 @@ export function petWindow(
   layout?: PetWindowLayoutRequest,
 ): Promise<DesktopPetWindowState> {
   return invoke<DesktopPetWindowState>('desktop_pet', { action, expanded, layout });
+}
+
+export function petSetDropAction(
+  action: DesktopPetDropAction,
+): Promise<DesktopPetWindowState> {
+  return invoke<DesktopPetWindowState>('desktop_pet_set_drop_action', { action });
 }
 
 export function petKdeRule(

@@ -52,6 +52,19 @@ import type {
 } from '../../../host-core/index.js';
 
 export type {
+  BodyPart,
+  CenterFileKind,
+  CenterFileListResponse,
+  CenterFilePolicy,
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+  CenterFileRefPart,
+  CenterFileResolveItem,
+  CenterFileResolveResponse,
+  CenterFileTextPart,
+} from '../../../center-contract/index.js';
+
+export type {
   DesktopObservationEvent,
   DesktopUiSnapshot,
   DesktopUiState,

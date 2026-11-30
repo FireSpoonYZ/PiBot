@@ -7,18 +7,36 @@ import {
   AlertTriangle,
   ArrowUp,
   Bell,
+  CheckCircle2,
   ExternalLink,
+  FileText,
+  FolderOpen,
   History,
   Mic,
   RefreshCw,
+  SendHorizontal,
   Settings2,
   ShieldAlert,
   Square,
+  Upload,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import type {
+  BodyPart,
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+} from '../../../../center-contract/index.js';
 import type { QuestionnairePresentation } from '../../../../host-core/index.js';
+import {
+  InlineFileBody,
+  PublishedFileCard,
+  createCenterFileRefPart,
+  flattenBodyParts,
+  hasCenterFileRefs,
+  type CenterFileUploadProgress,
+} from '../../../../web/src/center-files';
 import {
   GrokBotAnimatedMark,
   getDefaultBotAvatarPreset,
@@ -36,9 +54,12 @@ import {
   INITIAL_PET_SNAPSHOT,
   PET_EVENTS,
   type DesktopPetAction,
+  type DesktopPetDropAction,
   type DesktopPetResult,
   type DesktopPetSnapshot,
   type DesktopPetWindowState,
+  type PetFileDropEvent,
+  type PetFileDropFeedback,
   type PetProactiveAlert,
   type PetWindowHitRect,
 } from './protocol';
@@ -125,10 +146,32 @@ type SendFlight = { id: string; key: string; text: string; assistantIds: Set<str
 type Recording = { key: string; start: Promise<void>; released: boolean };
 type PendingRpc = { resolve: (result: DesktopPetResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 
+type PetDropUiState =
+  | { phase: 'enter'; dropAction: DesktopPetDropAction }
+  | {
+      phase: 'uploading';
+      batchId: string;
+      dropAction: DesktopPetDropAction;
+      fileName?: string;
+      percent?: number;
+    }
+  | {
+      phase: 'done' | 'error';
+      batchId: string;
+      dropAction: DesktopPetDropAction;
+      files: CenterFileRecord[];
+      skipped: string[];
+      error?: string;
+      feedback?: PetFileDropFeedback | null;
+      manualSent?: boolean;
+      manualSending?: boolean;
+    };
+
 type BubbleDescriptor =
   | { kind: 'menu'; id: 'menu' }
   | { kind: 'settings'; id: 'settings' }
   | { kind: 'voice'; id: string; text: string }
+  | { kind: 'file-drop'; id: string; drop: PetDropUiState }
   | {
       kind: 'question';
       id: string;
@@ -147,7 +190,16 @@ type BubbleDescriptor =
       actionLabel?: string;
       showRefresh?: boolean;
     }
-  | { kind: 'speech'; id: string; text: string; streaming: boolean; promptQuote?: string; messageId?: string }
+  | {
+      kind: 'speech';
+      id: string;
+      text: string;
+      streaming: boolean;
+      promptQuote?: string;
+      promptBodyParts?: BodyPart[];
+      publishedFiles?: CenterFilePublishedPresentation[];
+      messageId?: string;
+    }
   | { kind: 'proactive-alert'; id: string; alert: PetProactiveAlert };
 
 const PetMarkdown = memo(function PetMarkdown({
@@ -229,6 +281,9 @@ export function PetApp() {
   const [voice] = useState(() => createPetVoice({ onState: setVoiceStatus }));
   const recordingRef = useRef<Recording | null>(null);
   const [pageVisible, setPageVisible] = useState(!document.hidden);
+  const windowDropActionRef = useRef<DesktopPetDropAction>('libraryOnly');
+  const [dropState, setDropState] = useState<PetDropUiState | null>(null);
+  const pendingDropFeedbackRef = useRef<Map<string, PetFileDropFeedback>>(new Map());
 
   // Bubble visibility & settlement tracking
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
@@ -765,6 +820,9 @@ export function PetApp() {
 
       const windowListener = await listen<DesktopPetWindowState>(PET_EVENTS.window, ({ payload }) => {
         if (disposed) return;
+        if (payload.dropAction === 'libraryOnly' || payload.dropAction === 'sendToPetBot') {
+          windowDropActionRef.current = payload.dropAction;
+        }
         applyWindowState(payload);
         if (typeof payload.focused === 'boolean') {
           const result = evaluateComposerFocusEvent(composerStateRef.current, {
@@ -787,13 +845,95 @@ export function PetApp() {
           requestCloseComposer({ immediate: true });
           setSettingsOpen(false);
           setCtxMenuOpen(false);
+          setDropState(null);
         }
       });
       if (disposed) { windowListener(); return; }
       unsubscribe.push(windowListener);
 
+      const fileDropListener = await listen<PetFileDropEvent>(PET_EVENTS.fileDrop, ({ payload }) => {
+        if (disposed) return;
+        const effectiveAction = payload.dropAction ?? windowDropActionRef.current;
+        if (payload.phase === 'enter') {
+          setDropState({ phase: 'enter', dropAction: effectiveAction });
+          return;
+        }
+        if (payload.phase === 'leave') {
+          setDropState((prev) => (prev?.phase === 'enter' ? null : prev));
+          return;
+        }
+        if (payload.phase === 'uploading') {
+          setDropState({
+            phase: 'uploading',
+            batchId: payload.batchId ?? '',
+            dropAction: effectiveAction,
+          });
+          return;
+        }
+        if (payload.phase === 'done' || payload.phase === 'error') {
+          const batchId = payload.batchId ?? '';
+          const cachedFeedback = batchId ? pendingDropFeedbackRef.current.get(batchId) ?? null : null;
+          if (batchId) pendingDropFeedbackRef.current.delete(batchId);
+          setDropState((prev) => ({
+            phase: payload.phase === 'done' ? 'done' : 'error',
+            batchId,
+            dropAction:
+              payload.dropAction ??
+              (prev && 'dropAction' in prev ? prev.dropAction : windowDropActionRef.current),
+            files: Array.isArray(payload.files) ? payload.files : [],
+            skipped: Array.isArray(payload.skipped) ? payload.skipped : [],
+            error: payload.error,
+            feedback: cachedFeedback,
+          }));
+        }
+      });
+      if (disposed) { fileDropListener(); return; }
+      unsubscribe.push(fileDropListener);
+
+      const uploadProgressListener = await listen<CenterFileUploadProgress>(
+        'pibot:files-upload-progress',
+        ({ payload }) => {
+          if (disposed) return;
+          const pct =
+            typeof payload.totalBytes === 'number' && payload.totalBytes > 0
+              ? Math.min(100, Math.max(0, Math.round((payload.loadedBytes / payload.totalBytes) * 100)))
+              : undefined;
+          setDropState((prev) => {
+            if (!prev || prev.phase !== 'uploading') return prev;
+            return {
+              ...prev,
+              fileName: payload.fileName || prev.fileName,
+              percent: pct,
+            };
+          });
+        },
+      );
+      if (disposed) { uploadProgressListener(); return; }
+      unsubscribe.push(uploadProgressListener);
+
+      const dropFeedbackListener = await listen<PetFileDropFeedback>(
+        PET_EVENTS.dropFeedback,
+        ({ payload }) => {
+          if (disposed) return;
+          if (payload.batchId) {
+            pendingDropFeedbackRef.current.set(payload.batchId, payload);
+          }
+          setDropState((prev) => {
+            if (!prev || (prev.phase !== 'done' && prev.phase !== 'error')) return prev;
+            if (payload.batchId && prev.batchId && payload.batchId !== prev.batchId) return prev;
+            if (payload.batchId) pendingDropFeedbackRef.current.delete(payload.batchId);
+            return { ...prev, feedback: payload };
+          });
+        },
+      );
+      if (disposed) { dropFeedbackListener(); return; }
+      unsubscribe.push(dropFeedbackListener);
+
       const windowState = await petWindow('status');
       if (disposed) return;
+      if (windowState.dropAction === 'libraryOnly' || windowState.dropAction === 'sendToPetBot') {
+        windowDropActionRef.current = windowState.dropAction;
+      }
       applyWindowState(windowState, true);
       if (typeof windowState.focused === 'boolean') {
         composerStateRef.current = {
@@ -857,6 +997,7 @@ export function PetApp() {
       else if (ctxMenuOpen) setCtxMenuOpen(false);
       else if (settingsOpen) setSettingsOpen(false);
       else if (composerPhase === 'open' || composerPhase === 'opening') requestCloseComposer();
+      else if (dropState && (dropState.phase === 'done' || dropState.phase === 'error')) setDropState(null);
       else if (revealedProactiveId) {
         const tuckedId = revealedProactiveId;
         setRevealedProactiveId(null);
@@ -870,7 +1011,7 @@ export function PetApp() {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [cancelRecording, composerPhase, ctxMenuOpen, requestCloseComposer, revealedProactiveId, settingsOpen, stopReading, voiceStatus.phase]);
+  }, [cancelRecording, composerPhase, ctxMenuOpen, dropState, requestCloseComposer, revealedProactiveId, settingsOpen, stopReading, voiceStatus.phase]);
 
   // Auto-focus composer textarea without scrolling overflow-clipped containers
   useEffect(() => {
@@ -985,6 +1126,121 @@ export function PetApp() {
     return result.data;
   }, [sendActionAwait, t]);
 
+  const openFilesInMain = useCallback((fileId?: string) => {
+    void postAction({
+      id: crypto.randomUUID(),
+      kind: 'open-files',
+      ...(fileId ? { fileId } : {}),
+    }).catch(report);
+  }, [report]);
+
+  const downloadFileViaMain = useCallback(async (fileId: string, name: string) => {
+    try {
+      const result = await sendActionAwait({
+        id: crypto.randomUUID(),
+        kind: 'download-file',
+        fileId,
+        name,
+      });
+      if (result.message) setNotice(result.message);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg) setNotice(msg);
+    }
+  }, [sendActionAwait]);
+
+  const sendDroppedFiles = useCallback(async (files: CenterFileRecord[], batchId: string) => {
+    const state = snapshotRef.current;
+    if (files.length === 0) return;
+    if (!state.deviceId || !state.botId || state.connection !== 'ready') {
+      setDropState((prev) =>
+        prev && (prev.phase === 'done' || prev.phase === 'error') && prev.batchId === batchId
+          ? {
+              ...prev,
+              manualSending: false,
+              feedback: {
+                batchId,
+                status: 'saved-not-sent',
+                message: t(
+                  '已入库，未发送（本机主助手尚未连接）。',
+                  'Saved to Center Files, not sent (local main bot offline).',
+                ),
+              },
+            }
+          : prev,
+      );
+      return;
+    }
+    const bodyParts: BodyPart[] = [];
+    files.forEach((file, idx) => {
+      if (idx > 0) bodyParts.push({ type: 'text', text: ' ' });
+      bodyParts.push(createCenterFileRefPart(file));
+    });
+    const text = flattenBodyParts(bodyParts);
+    setDropState((prev) =>
+      prev && (prev.phase === 'done' || prev.phase === 'error') && prev.batchId === batchId
+        ? { ...prev, manualSending: true }
+        : prev,
+    );
+    try {
+      await sendActionAwait({
+        id: crypto.randomUUID(),
+        kind: 'send',
+        text,
+        bodyParts,
+        source: 'file-drop',
+        deviceId: state.deviceId,
+        botId: state.botId,
+      });
+      setForcedReplyId(null);
+      clearDismissedStream();
+      setDropState((prev) =>
+        prev && (prev.phase === 'done' || prev.phase === 'error') && prev.batchId === batchId
+          ? {
+              ...prev,
+              manualSending: false,
+              manualSent: true,
+              feedback: {
+                batchId,
+                status: 'sent',
+                message: t(`已发送给 ${state.botName}`, `Sent to ${state.botName}`),
+                botName: state.botName,
+              },
+            }
+          : prev,
+      );
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      setDropState((prev) =>
+        prev && (prev.phase === 'done' || prev.phase === 'error') && prev.batchId === batchId
+          ? {
+              ...prev,
+              manualSending: false,
+              feedback: {
+                batchId,
+                status: 'saved-not-sent',
+                message: t(`已入库，未发送：${errMsg}`, `Saved, not sent: ${errMsg}`),
+              },
+            }
+          : prev,
+      );
+    }
+  }, [clearDismissedStream, sendActionAwait, t]);
+
+  // Dismiss completed "sent" drop bubble automatically once the bot starts streaming or after a brief pause
+  useEffect(() => {
+    if (!dropState || dropState.phase !== 'done') return;
+    const isSent = dropState.manualSent || dropState.feedback?.status === 'sent';
+    if (!isSent) return;
+    if (snapshot.streamingText) {
+      setDropState(null);
+      return;
+    }
+    if (hoveringBubble || bubbleFocused) return;
+    const timer = setTimeout(() => setDropState(null), 4000);
+    return () => clearTimeout(timer);
+  }, [bubbleFocused, dropState, hoveringBubble, snapshot.streamingText]);
+
   // Auto-read TTS for completed replies initiated from pet
   useEffect(() => {
     if (!replyToRead) return;
@@ -1045,18 +1301,26 @@ export function PetApp() {
   const latestReply = useMemo(() => {
     for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
       const item = snapshot.messages[i];
-      if (item.role === 'assistant' && item.text.trim()) {
-        const prev = i > 0 && snapshot.messages[i - 1]?.role === 'user' ? snapshot.messages[i - 1].text : undefined;
-        return { message: item, promptQuote: prev };
+      if (
+        item.role === 'assistant' &&
+        (item.text.trim() || (item.publishedFiles && item.publishedFiles.length > 0))
+      ) {
+        const prevMsg = i > 0 && snapshot.messages[i - 1]?.role === 'user' ? snapshot.messages[i - 1] : undefined;
+        return {
+          message: item,
+          promptQuote: prevMsg?.text,
+          promptBodyParts: prevMsg?.bodyParts,
+        };
       }
     }
     return null;
   }, [snapshot.messages]);
 
-  const latestUserText = useMemo(() => {
+  const latestUserMessage = useMemo(() => {
     for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
-      if (snapshot.messages[i].role === 'user' && snapshot.messages[i].text.trim()) {
-        return snapshot.messages[i].text;
+      const item = snapshot.messages[i];
+      if (item.role === 'user' && (item.text.trim() || hasCenterFileRefs(item.bodyParts))) {
+        return item;
       }
     }
     return undefined;
@@ -1097,6 +1361,13 @@ export function PetApp() {
     }
     if (transcribing) {
       return { kind: 'voice', id: 'voice:stt', text: t('正在转写语音…', 'Transcribing…') };
+    }
+    if (dropState) {
+      const dropKey =
+        dropState.phase === 'enter'
+          ? 'drop:enter'
+          : `drop:${dropState.phase}:${dropState.batchId}`;
+      return { kind: 'file-drop', id: dropKey, drop: dropState };
     }
 
     // Priority 1: Active pending questionnaire (always pops up, even in DND)
@@ -1172,7 +1443,8 @@ export function PetApp() {
         id: `stream:${snapshot.generationId ?? 'live'}`,
         text: snapshot.streamingText,
         streaming: true,
-        promptQuote: latestUserText,
+        promptQuote: latestUserMessage?.text,
+        promptBodyParts: latestUserMessage?.bodyParts,
       };
     }
 
@@ -1196,6 +1468,8 @@ export function PetApp() {
           text: latestReply.message.text,
           streaming: false,
           promptQuote: latestReply.promptQuote,
+          promptBodyParts: latestReply.promptBodyParts,
+          publishedFiles: latestReply.message.publishedFiles,
           messageId: latestReply.message.id,
         };
       }
@@ -1221,10 +1495,11 @@ export function PetApp() {
     dismissedIds,
     dismissedStream,
     dndMode,
+    dropState,
     forcedReplyId,
     hasResolvedAvatar,
     latestReply,
-    latestUserText,
+    latestUserMessage,
     matchingSettledQuestion,
     notice,
     recording,
@@ -1363,7 +1638,7 @@ export function PetApp() {
     if (!hasResolvedAvatar) return;
     if (!shouldSyncNormalNativeLayout(composerStateRef.current.phase)) return;
     syncNativeLayout();
-  }, [syncNativeLayout, hasResolvedAvatar, hoveringDock, activeBubble, composerPhase, ctxMenuOpen, settingsOpen, draft, layout.dockSide, layout.panelSide]);
+  }, [syncNativeLayout, hasResolvedAvatar, hoveringDock, activeBubble, dropState, composerPhase, ctxMenuOpen, settingsOpen, draft, layout.dockSide, layout.panelSide]);
 
   // Keep the native pet window hidden until the real avatar has been resolved
   // and mounted into the DOM (child GrokBotAnimatedMark useEffect runs first).
@@ -1475,6 +1750,7 @@ export function PetApp() {
 
   const canRecallReply = Boolean(latestReply && (!activeBubble || activeBubble.kind !== 'speech'));
   canRecallReplyRef.current = canRecallReply;
+  const dropActive = dropState?.phase === 'enter' || dropState?.phase === 'uploading';
 
   return (
     <main
@@ -1486,6 +1762,7 @@ export function PetApp() {
       data-composer-open={showComposer ? 'true' : 'false'}
       data-composer-phase={composerPhase}
       data-composited={layout.composited ? 'true' : 'false'}
+      data-drop-active={dropActive ? 'true' : 'false'}
       aria-label={t('PiBot 桌宠', 'PiBot desktop pet')}
     >
       <div className="pet-envelope" ref={envelopeRef}>
@@ -1554,6 +1831,18 @@ export function PetApp() {
                   >
                     <span>{t('打开主窗口', 'Open main window')}</span>
                     <ExternalLink size={12} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pet-ctx-item"
+                    onClick={() => {
+                      setCtxMenuOpen(false);
+                      openFilesInMain();
+                    }}
+                  >
+                    <span>{t('打开中心文件库', 'Open Center Files')}</span>
+                    <FolderOpen size={12} aria-hidden="true" />
                   </button>
                   <div className="pet-ctx-sep" />
                   <button
@@ -1643,6 +1932,179 @@ export function PetApp() {
                   </span>
                   <span className="pet-thought-text">{activeBubble.text}</span>
                 </div>
+              ) : activeBubble.kind === 'file-drop' ? (
+                (() => {
+                  const drop = activeBubble.drop;
+                  if (drop.phase === 'enter') {
+                    const willAutoSend = drop.dropAction === 'sendToPetBot' && snapshot.connection === 'ready';
+                    return (
+                      <div className="pet-drop-pill">
+                        <Upload size={14} className="pet-drop-icon" aria-hidden="true" />
+                        <span className="pet-thought-text">
+                          {willAutoSend
+                            ? t(`松手上传并交给 ${snapshot.botName}`, `Drop to upload & send to ${snapshot.botName}`)
+                            : t('松手上传到中心文件库', 'Drop to upload to Center Files')}
+                        </span>
+                      </div>
+                    );
+                  }
+                  if (drop.phase === 'uploading') {
+                    return (
+                      <div className="pet-drop-uploading">
+                        <div className="pet-thought-row">
+                          <span className="pet-thought-dots" aria-hidden="true">
+                            <span /><span /><span />
+                          </span>
+                          <span className="pet-thought-text">
+                            {drop.fileName
+                              ? t(`正在上传 ${drop.fileName}…`, `Uploading ${drop.fileName}…`)
+                              : t('正在上传到中心文件库…', 'Uploading to Center Files…')}
+                          </span>
+                          {typeof drop.percent === 'number' ? (
+                            <span className="pet-drop-pct">{drop.percent}%</span>
+                          ) : null}
+                        </div>
+                        <div className="pet-drop-bar" aria-hidden="true">
+                          <div
+                            className={`pet-drop-bar-fill${typeof drop.percent === 'number' ? '' : ' is-indeterminate'}`}
+                            style={typeof drop.percent === 'number' ? { width: `${drop.percent}%` } : undefined}
+                          />
+                        </div>
+                      </div>
+                    );
+                  }
+                  const uploadedCount = drop.files.length;
+                  const skippedCount = drop.skipped.length;
+                  const isSent = Boolean(drop.manualSent || drop.feedback?.status === 'sent');
+                  const hasFailure = drop.phase === 'error' || Boolean(drop.error) || skippedCount > 0;
+                  const previewNames = drop.files.slice(0, 3).map((f) => f.name);
+                  const remainingCount = Math.max(0, uploadedCount - previewNames.length);
+                  const badgeTone =
+                    uploadedCount === 0
+                      ? 'danger'
+                      : hasFailure || drop.feedback?.status === 'saved-not-sent'
+                        ? 'attention'
+                        : 'info';
+                  const badgeText =
+                    uploadedCount === 0
+                      ? t('上传失败', 'Upload failed')
+                      : isSent
+                        ? t(`已发送 ${uploadedCount} 个文件`, `Sent ${uploadedCount} file(s)`)
+                        : hasFailure
+                          ? t(`已入库 ${uploadedCount} 个（部分异常）`, `Saved ${uploadedCount} (partial)`)
+                          : t(`已上传 ${uploadedCount} 个文件`, `Uploaded ${uploadedCount} file(s)`);
+                  return (
+                    <div className="pet-drop-card">
+                      <div className="pet-handoff-head">
+                        <span className={`pet-handoff-badge is-${badgeTone}`}>
+                          {badgeTone === 'danger' ? (
+                            <AlertTriangle size={12} aria-hidden="true" />
+                          ) : isSent ? (
+                            <CheckCircle2 size={12} aria-hidden="true" />
+                          ) : (
+                            <FileText size={12} aria-hidden="true" />
+                          )}
+                          <span>{badgeText}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="pet-mini-icon"
+                          title={t('收起', 'Dismiss')}
+                          aria-label={t('收起', 'Dismiss')}
+                          onClick={() => setDropState(null)}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                      {previewNames.length > 0 ? (
+                        <ul className="pet-drop-file-list">
+                          {previewNames.map((name, idx) => (
+                            <li key={`${drop.files[idx]?.fileId ?? idx}`} className="pet-drop-file-item" title={name}>
+                              <FileText size={12} aria-hidden="true" />
+                              <span>{name}</span>
+                            </li>
+                          ))}
+                          {remainingCount > 0 ? (
+                            <li className="pet-drop-file-more">
+                              {t(`等共 ${uploadedCount} 个文件`, `+${remainingCount} more (${uploadedCount} total)`)}
+                            </li>
+                          ) : null}
+                        </ul>
+                      ) : null}
+                      {skippedCount > 0 ? (
+                        <p className="pet-drop-note is-warn">
+                          {t(
+                            `已跳过 ${skippedCount} 个不支持的项目（仅支持普通文件）。`,
+                            `Skipped ${skippedCount} unsupported item(s) (regular files only).`,
+                          )}
+                        </p>
+                      ) : null}
+                      {drop.error ? (
+                        <p className="pet-drop-note is-danger">{drop.error}</p>
+                      ) : null}
+                      {drop.feedback?.message ? (
+                        <p
+                          className={`pet-drop-note${
+                            drop.feedback.status === 'saved-not-sent'
+                              ? ' is-warn'
+                              : drop.feedback.status === 'error'
+                                ? ' is-danger'
+                                : ' is-ok'
+                          }`}
+                        >
+                          {drop.feedback.message}
+                        </p>
+                      ) : null}
+                      <div className="pet-drop-actions">
+                        {uploadedCount > 0 && !isSent ? (
+                          <button
+                            type="button"
+                            className="pet-handoff-primary"
+                            disabled={
+                              drop.manualSending ||
+                              snapshot.connection !== 'ready' ||
+                              !snapshot.deviceId ||
+                              !snapshot.botId
+                            }
+                            onClick={() => {
+                              void sendDroppedFiles(drop.files, drop.batchId);
+                            }}
+                          >
+                            <SendHorizontal size={12} aria-hidden="true" />
+                            <span>
+                              {drop.manualSending
+                                ? t('发送中…', 'Sending…')
+                                : t('发给当前助手', 'Send to bot')}
+                            </span>
+                          </button>
+                        ) : null}
+                        {uploadedCount > 0 ? (
+                          <button
+                            type="button"
+                            className="pet-handoff-ghost"
+                            onClick={() => {
+                              openFilesInMain(drop.files[0].fileId);
+                              setDropState(null);
+                            }}
+                          >
+                            <span>{t('查看文件', 'View file')}</span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="pet-handoff-ghost"
+                          onClick={() => {
+                            openFilesInMain();
+                            setDropState(null);
+                          }}
+                        >
+                          <FolderOpen size={12} aria-hidden="true" />
+                          <span>{t('打开文件库', 'Open Files')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()
               ) : activeBubble.kind === 'question' ? (
                 <ToolPresentationCard
                   key={`${activeBubble.presentation.requestId}:${activeBubble.presentation.status}`}
@@ -1766,20 +2228,50 @@ export function PetApp() {
               ) : (
                 /* Speech reply bubble */
                 <div className="pet-speech-wrap">
-                  {activeBubble.promptQuote ? (
-                    <div className="pet-speech-quote" title={activeBubble.promptQuote}>
-                      <span>{t('你：', 'You: ')}{activeBubble.promptQuote}</span>
-                    </div>
+                  {activeBubble.promptQuote || hasCenterFileRefs(activeBubble.promptBodyParts) ? (
+                    hasCenterFileRefs(activeBubble.promptBodyParts) ? (
+                      <div className="pet-speech-quote pet-speech-quote-files">
+                        <span>{t('你：', 'You: ')}</span>
+                        <InlineFileBody
+                          text={activeBubble.promptQuote ?? ''}
+                          bodyParts={activeBubble.promptBodyParts}
+                          onClickFile={(ref) => openFilesInMain(ref.fileId)}
+                          onDownloadFile={(ref, resolved) => {
+                            void downloadFileViaMain(ref.fileId, resolved?.name ?? ref.nameAtInsert);
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <div className="pet-speech-quote" title={activeBubble.promptQuote}>
+                        <span>{t('你：', 'You: ')}{activeBubble.promptQuote}</span>
+                      </div>
+                    )
                   ) : null}
                   <div className={`pet-speech-body${activeBubble.streaming ? ' pet-streaming' : ''}`}>
-                    <PetMarkdown text={activeBubble.text} onCopyLink={copyMarkdownLink} />
+                    {activeBubble.text.trim() ? (
+                      <PetMarkdown text={activeBubble.text} onCopyLink={copyMarkdownLink} />
+                    ) : null}
+                    {activeBubble.publishedFiles && activeBubble.publishedFiles.length > 0 ? (
+                      <div className="pet-speech-files">
+                        {activeBubble.publishedFiles.map((pub) => (
+                          <PublishedFileCard
+                            key={pub.fileId}
+                            presentation={pub}
+                            onPreview={(file) => openFilesInMain(file.fileId)}
+                            onDownload={(file) => {
+                              void downloadFileViaMain(file.fileId, file.name);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="pet-bubble-foot">
                     <span className="pet-bubble-meta">
                       {activeBubble.streaming ? t('正在回复…', 'Replying…') : snapshot.botName}
                     </span>
                     <div className="pet-bubble-actions">
-                      {!activeBubble.streaming && activeBubble.messageId ? (
+                      {!activeBubble.streaming && activeBubble.messageId && activeBubble.text.trim() ? (
                         <button
                           type="button"
                           className={`pet-mini-btn${speaking && speakingMessageId === activeBubble.messageId ? ' is-active' : ''}`}
@@ -1933,6 +2425,7 @@ export function PetApp() {
           <button
             type="button"
             className="pet-avatar"
+            data-drop-active={dropActive ? 'true' : 'false'}
             data-pet-hit="true"
             data-pet-hit-pad="10"
             data-pet-hit-radius="26"

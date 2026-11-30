@@ -1,4 +1,9 @@
-import type { BotAvatar } from '../../../../center-contract/index.js';
+import type {
+  BodyPart,
+  BotAvatar,
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+} from '../../../../center-contract/index.js';
 import type { QuestionnairePresentation } from '../../../../host-core/index.js';
 import type { BotActivity } from '../../../../web/src/botActivity';
 import type { GrokMascotState } from '../../../../web/src/grokMascotEngine';
@@ -8,12 +13,34 @@ export const PET_EVENTS = {
   state: 'pibot:pet-state',
   result: 'pibot:pet-result',
   window: 'pibot:pet-window',
+  fileDrop: 'pibot:pet-file-drop',
+  dropFeedback: 'pibot:pet-drop-feedback',
 } as const;
+
+export type DesktopPetDropAction = 'libraryOnly' | 'sendToPetBot';
+
+export interface PetFileDropEvent {
+  phase: 'enter' | 'leave' | 'uploading' | 'done' | 'error';
+  batchId?: string;
+  files?: CenterFileRecord[];
+  skipped?: string[];
+  dropAction?: DesktopPetDropAction;
+  error?: string;
+}
+
+export interface PetFileDropFeedback {
+  batchId: string;
+  status: 'sent' | 'saved-not-sent' | 'error';
+  message: string;
+  botName?: string;
+}
 
 export interface PetMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  bodyParts?: BodyPart[];
+  publishedFiles?: CenterFilePublishedPresentation[];
 }
 
 /** Object type alias (not interface) to remain assignable to ActionRequest.input (JsonValue). */
@@ -86,7 +113,15 @@ export type DesktopPetAction =
   | { id: string; kind: 'ready' }
   | { id: string; kind: 'refresh' }
   | { id: string; kind: 'stop'; deviceId: string; botId: string }
-  | { id: string; kind: 'send'; text: string; deviceId: string; botId: string }
+  | {
+      id: string;
+      kind: 'send';
+      text: string;
+      bodyParts?: BodyPart[];
+      source?: 'composer' | 'file-drop';
+      deviceId: string;
+      botId: string;
+    }
   | {
       id: string;
       kind: 'answer-questionnaire';
@@ -96,6 +131,8 @@ export type DesktopPetAction =
       input: PetQuestionnaireSubmitPayload;
     }
   | { id: string; kind: 'open-bot'; deviceId: string; botId: string }
+  | { id: string; kind: 'open-files'; fileId?: string }
+  | { id: string; kind: 'download-file'; fileId: string; name: string }
   | { id: string; kind: 'dismiss-proactive-alert'; resultId: string };
 
 export interface DesktopPetResult {
@@ -135,6 +172,7 @@ export interface DesktopPetWindowState {
   composited?: boolean;
   width?: number;
   height?: number;
+  dropAction?: DesktopPetDropAction;
 }
 
 export type DesktopPetWindowAction =

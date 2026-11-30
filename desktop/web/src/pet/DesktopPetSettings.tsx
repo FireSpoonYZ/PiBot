@@ -5,16 +5,19 @@ import { Switch } from '../../../../web/src/bot-settings/primitives';
 import { useText } from '../../../../web/src/ui';
 import {
   PET_EVENTS,
+  type DesktopPetDropAction,
   type DesktopPetKdeRuleAction,
   type DesktopPetKdeRuleStatus,
   type DesktopPetWindowState,
 } from './protocol';
-import { petKdeRule, petWindow } from './windowApi';
+import { petKdeRule, petSetDropAction, petWindow } from './windowApi';
 
 export function DesktopPetSettings() {
   const t = useText();
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dropAction, setDropAction] = useState<DesktopPetDropAction>('libraryOnly');
+  const [dropBusy, setDropBusy] = useState(false);
   const [kdeRule, setKdeRule] = useState<DesktopPetKdeRuleStatus | null>(null);
   const [kdeBusy, setKdeBusy] = useState(false);
   const [error, setError] = useState('');
@@ -23,10 +26,20 @@ export function DesktopPetSettings() {
     if (!isTauri()) return;
     let disposed = false;
     const unlisten = listen<DesktopPetWindowState>(PET_EVENTS.window, ({ payload }) => {
-      if (!disposed) setVisible(payload.visible);
+      if (!disposed) {
+        setVisible(payload.visible);
+        if (payload.dropAction === 'libraryOnly' || payload.dropAction === 'sendToPetBot') {
+          setDropAction(payload.dropAction);
+        }
+      }
     });
     void petWindow('status').then((state) => {
-      if (!disposed) setVisible(state.visible);
+      if (!disposed) {
+        setVisible(state.visible);
+        if (state.dropAction === 'libraryOnly' || state.dropAction === 'sendToPetBot') {
+          setDropAction(state.dropAction);
+        }
+      }
     }).catch((e: unknown) => {
       if (!disposed) setError(e instanceof Error ? e.message : String(e));
     });
@@ -41,6 +54,7 @@ export function DesktopPetSettings() {
   if (!isTauri()) return null;
 
   const title = t('显示本机主助手桌宠', "Show this computer's main bot pet");
+  const dropActionTitle = t('拖入桌宠后交给本机主助手', 'Send files dropped on pet to local main bot');
 
   const runKdeRuleAction = (action: Exclude<DesktopPetKdeRuleAction, 'status'>) => {
     if (kdeBusy) return;
@@ -112,6 +126,43 @@ export function DesktopPetSettings() {
                 })
                 .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
                 .finally(() => setBusy(false));
+            }}
+          />
+        </label>
+        <label className="settings-row settings-row-link">
+          <span className="settings-row-label">
+            <span>{dropActionTitle}</span>
+            <span className="metadata" style={{ display: 'block' }}>
+              {dropAction === 'sendToPetBot'
+                ? t(
+                    '已开启：文件全部上传到中心文件库后自动发给本机主助手；部分失败或主助手离线时仅入库不发送。',
+                    'On: once all dropped files upload to Center Files, send them to the local main bot; on any failure or offline state, files stay saved without sending.',
+                  )
+                : t(
+                    '默认关闭：拖入桌宠的文件仅上传到中心文件库，可在气泡中按需点击“发给当前助手”。',
+                    'Off by default: files dropped on the pet upload to Center Files only; use the bubble button to send manually.',
+                  )}
+            </span>
+          </span>
+          <Switch
+            label={dropActionTitle}
+            checked={dropAction === 'sendToPetBot'}
+            disabled={dropBusy}
+            onChange={(next) => {
+              if (dropBusy) return;
+              const nextAction: DesktopPetDropAction = next ? 'sendToPetBot' : 'libraryOnly';
+              setDropBusy(true);
+              setError('');
+              void petSetDropAction(nextAction)
+                .then((state) => {
+                  if (state.dropAction === 'libraryOnly' || state.dropAction === 'sendToPetBot') {
+                    setDropAction(state.dropAction);
+                  } else {
+                    setDropAction(nextAction);
+                  }
+                })
+                .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+                .finally(() => setDropBusy(false));
             }}
           />
         </label>

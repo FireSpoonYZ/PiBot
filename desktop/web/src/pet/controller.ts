@@ -1,4 +1,9 @@
 import type {
+  BodyPart,
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+} from '../../../../center-contract/index.js';
+import type {
   BotDirectoryEntry,
   BotLiveState,
   LiveHistoryItem,
@@ -17,9 +22,12 @@ import type { DesktopIdentity, DesktopPanelApi, ObservationHandle } from '../typ
 import {
   INITIAL_PET_SNAPSHOT,
   type DesktopPetAction,
+  type DesktopPetDropAction,
   type DesktopPetResult,
   type DesktopPetSnapshot,
   type PetActiveQuestionnaire,
+  type PetFileDropEvent,
+  type PetFileDropFeedback,
   type PetHandoffCard,
   type PetMessage,
   type PetProactiveAlert,
@@ -28,6 +36,7 @@ import {
 export interface DesktopPetControllerDependencies {
   hostStatus?: () => Promise<Pick<HostStatus, 'configured' | 'deviceId'>>;
   onOpenBot?: (deviceId: string, botId: string) => void;
+  onOpenFiles?: (fileId?: string) => void;
   proactivePollIntervalMs?: number;
 }
 
@@ -143,12 +152,123 @@ function questionnaireIdentityKey(q: Pick<QuestionnairePresentation, 'installati
   return `${q.installationId}:${q.conversationId}:${q.requestId}`;
 }
 
+function normalizePetBodyParts(raw: unknown): BodyPart[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: BodyPart[] = [];
+  for (const part of raw) {
+    if (!isRecord(part)) continue;
+    if (part.type === 'text' && typeof part.text === 'string') {
+      if (!part.text) continue;
+      const prev = out[out.length - 1];
+      if (prev && prev.type === 'text') {
+        prev.text += part.text;
+      } else {
+        out.push({ type: 'text', text: part.text });
+      }
+    } else if (
+      part.type === 'centerFile' &&
+      isNonEmpty(part.libraryId) &&
+      isNonEmpty(part.fileId) &&
+      isNonEmpty(part.nameAtInsert)
+    ) {
+      out.push({
+        type: 'centerFile',
+        libraryId: part.libraryId,
+        fileId: part.fileId,
+        nameAtInsert: part.nameAtInsert,
+      });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function hasPetCenterFileRefs(parts: readonly BodyPart[] | undefined): boolean {
+  return Boolean(parts && parts.some((p) => p.type === 'centerFile'));
+}
+
+function flattenPetBodyParts(parts: readonly BodyPart[]): string {
+  let text = '';
+  for (const part of parts) {
+    if (part.type === 'text') text += part.text;
+    else text += `@${part.nameAtInsert}`;
+  }
+  return text;
+}
+
+function buildFileDropBodyParts(files: readonly CenterFileRecord[]): BodyPart[] {
+  const parts: BodyPart[] = [];
+  files.forEach((file, idx) => {
+    if (idx > 0) parts.push({ type: 'text', text: ' ' });
+    parts.push({
+      type: 'centerFile',
+      libraryId: file.libraryId,
+      fileId: file.fileId,
+      nameAtInsert: file.name,
+    });
+  });
+  return parts;
+}
+
+const VALID_PUBLISHED_KINDS = new Set(['image', 'text', 'pdf', 'media', 'archive', 'other']);
+const VALID_PUBLISHED_PREVIEW_KINDS = new Set(['text', 'image', 'none']);
+const PUBLISHED_SHA256_RE = /^[0-9a-f]{64}$/i;
+
+function readPublishedFilePresentation(value: unknown): CenterFilePublishedPresentation | null {
+  if (!isRecord(value) || value.version !== 1 || value.kind !== 'center-file-published') return null;
+  if (!isNonEmpty(value.libraryId) || !isNonEmpty(value.fileId) || !isNonEmpty(value.name)) return null;
+  if (typeof value.kindCategory !== 'string' || !VALID_PUBLISHED_KINDS.has(value.kindCategory)) return null;
+  if (!isNonEmpty(value.mime)) return null;
+  if (typeof value.sizeBytes !== 'number' || !Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 0) return null;
+  if (typeof value.sha256 !== 'string' || !PUBLISHED_SHA256_RE.test(value.sha256)) return null;
+  if (typeof value.previewKind !== 'string' || !VALID_PUBLISHED_PREVIEW_KINDS.has(value.previewKind)) return null;
+  return {
+    kind: 'center-file-published',
+    version: 1,
+    libraryId: value.libraryId,
+    fileId: value.fileId,
+    name: value.name,
+    kindCategory: value.kindCategory as CenterFilePublishedPresentation['kindCategory'],
+    mime: value.mime,
+    sizeBytes: value.sizeBytes,
+    sha256: value.sha256,
+    previewKind: value.previewKind as CenterFilePublishedPresentation['previewKind'],
+  };
+}
+
 /** The pet shows a small recent primary transcript; full history stays in the main chat. */
 export function projectPetTranscript(history: readonly LiveHistoryItem[]): PetProjectedTranscript {
   const items: readonly LiveHistoryItem[] = Array.isArray(history) ? history : [];
   const cutoff = items.reduce((last, item) => item.kind === 'pi.reset' ? Math.max(last, item.id) : last, 0);
   const messages: PetMessage[] = [];
   let lastRole: 'user' | 'assistant' | null = null;
+  let pendingPublished: CenterFilePublishedPresentation[] = [];
+  let pendingPublishedIds = new Set<string>();
+  let pendingPublishedFallbackId = '';
+
+  const flushPendingPublished = () => {
+    if (pendingPublished.length === 0) return;
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === 'assistant') {
+      const existing = prev.publishedFiles ?? [];
+      const seen = new Set(existing.map((f) => f.fileId));
+      const added = pendingPublished.filter((f) => !seen.has(f.fileId));
+      if (added.length > 0) {
+        prev.publishedFiles = [...existing, ...added];
+      }
+    } else {
+      lastRole = 'assistant';
+      messages.push({
+        id: pendingPublishedFallbackId,
+        role: 'assistant',
+        text: '',
+        publishedFiles: pendingPublished,
+      });
+    }
+    pendingPublished = [];
+    pendingPublishedIds = new Set<string>();
+    pendingPublishedFallbackId = '';
+  };
+
   for (const item of items) {
     if (item.id <= cutoff) continue;
     if (item.kind === 'host.scope-message') continue;
@@ -156,18 +276,49 @@ export function projectPetTranscript(history: readonly LiveHistoryItem[]): PetPr
     if (channel === 'room' || channel === 'dm') continue;
     const itemMessages = Array.isArray(item.messages) ? item.messages : [];
     itemMessages.forEach((message, index) => {
+      const msgId = item.id + ':' + index;
       const trimmed = typeof message.text === 'string' ? message.text.trim() : '';
       if (message.role === 'user') {
+        flushPendingPublished();
         lastRole = 'user';
-        if (trimmed) {
-          messages.push({ id: item.id + ':' + index, role: 'user', text: message.text });
+        const rawParts = normalizePetBodyParts((message as { bodyParts?: unknown }).bodyParts);
+        const bodyParts = hasPetCenterFileRefs(rawParts) ? rawParts : undefined;
+        const text = typeof message.text === 'string' && message.text.length > 0
+          ? message.text
+          : bodyParts
+            ? flattenPetBodyParts(bodyParts)
+            : '';
+        if (trimmed || bodyParts) {
+          messages.push({
+            id: msgId,
+            role: 'user',
+            text,
+            ...(bodyParts ? { bodyParts } : {}),
+          });
+        }
+      } else if (message.role === 'toolResult') {
+        const published = readPublishedFilePresentation((message as { presentation?: unknown }).presentation);
+        if (published && !pendingPublishedIds.has(published.fileId)) {
+          pendingPublishedIds.add(published.fileId);
+          pendingPublished.push(published);
+          pendingPublishedFallbackId = msgId;
         }
       } else if (message.role === 'assistant' && trimmed) {
         lastRole = 'assistant';
-        messages.push({ id: item.id + ':' + index, role: 'assistant', text: message.text });
+        const attached = pendingPublished.length > 0 ? pendingPublished : undefined;
+        pendingPublished = [];
+        pendingPublishedIds = new Set<string>();
+        pendingPublishedFallbackId = '';
+        messages.push({
+          id: msgId,
+          role: 'assistant',
+          text: message.text,
+          ...(attached ? { publishedFiles: attached } : {}),
+        });
       }
     });
   }
+  flushPendingPublished();
   return {
     messages: messages.slice(-12),
     hasPendingUserTurn: lastRole === 'user',
@@ -371,6 +522,16 @@ export function createDesktopPetController(
   const botNameByKey = new Map<string, string>();
   const proactiveBaselineIds = new Map<string, string | null>();
   const dismissedProactiveResultIds = new Set<string>();
+  const frozenDropBatches = new Map<
+    string,
+    {
+      deviceId: string | null;
+      botId: string | null;
+      botName: string;
+      connection: DesktopPetSnapshot['connection'];
+      dropAction: DesktopPetDropAction;
+    }
+  >();
 
   function publish(patch: Partial<DesktopPetSnapshot> = {}): void {
     value = { ...value, ...patch, sending, revision: value.revision + 1 };
@@ -770,6 +931,7 @@ export function createDesktopPetController(
   function stop(): void {
     active = false;
     refreshEpoch += 1;
+    frozenDropBatches.clear();
     stopProactivePolling();
     unsubscribe?.();
     unsubscribe = null;
@@ -793,8 +955,12 @@ export function createDesktopPetController(
   }
 
   async function send(action: Extract<DesktopPetAction, { kind: 'send' }>): Promise<DesktopPetResult> {
-    const text = action.text.trim();
-    if (!text) return { id: action.id, ok: false, message: '请输入消息。' };
+    const normalizedParts = normalizePetBodyParts(action.bodyParts);
+    const hasRefs = hasPetCenterFileRefs(normalizedParts);
+    const text = hasRefs && normalizedParts
+      ? (action.text.trim() || flattenPetBodyParts(normalizedParts).trim())
+      : action.text.trim();
+    if (!text && !hasRefs) return { id: action.id, ok: false, message: '请输入消息。' };
     if (sending) return { id: action.id, ok: false, message: '消息正在发送。' };
     if (!active || value.connection !== 'ready' || !identity || !bot) {
       return { id: action.id, ok: false, message: '本机 main bot 尚未连接，消息未发送。' };
@@ -807,7 +973,14 @@ export function createDesktopPetController(
     publish();
     try {
       const record = await api.pending(target, 'pending_enqueue', {
-        input: { kind: 'primary', targetDeviceId: target.targetDeviceId, botId, requestId, text },
+        input: {
+          kind: 'primary',
+          targetDeviceId: target.targetDeviceId,
+          botId,
+          requestId,
+          text,
+          ...(hasRefs && normalizedParts ? { bodyParts: normalizedParts } : {}),
+        },
       });
       pendingId = record.id;
       const result = await api.pending(target, 'pending_send', { id: record.id });
@@ -881,6 +1054,13 @@ export function createDesktopPetController(
       dependencies.onOpenBot?.(action.deviceId, action.botId);
       return { id: action.id, ok: true };
     }
+    if (action.kind === 'open-files') {
+      dependencies.onOpenFiles?.(action.fileId);
+      return { id: action.id, ok: true };
+    }
+    if (action.kind === 'download-file') {
+      return { id: action.id, ok: false, message: '下载操作需由主窗口执行。' };
+    }
     if (action.kind === 'dismiss-proactive-alert') {
       if (isNonEmpty(action.resultId)) {
         dismissedProactiveResultIds.add(action.resultId);
@@ -908,5 +1088,112 @@ export function createDesktopPetController(
     }
   }
 
-  return { start, stop, handleAction, snapshot: () => value };
+  async function handlePetFileDrop(event: PetFileDropEvent): Promise<PetFileDropFeedback | null> {
+    const batchId = typeof event.batchId === 'string' ? event.batchId : '';
+    if (event.phase === 'uploading') {
+      if (batchId) {
+        frozenDropBatches.set(batchId, {
+          deviceId: value.deviceId,
+          botId: value.botId,
+          botName: value.botName,
+          connection: value.connection,
+          dropAction: event.dropAction ?? 'libraryOnly',
+        });
+      }
+      return null;
+    }
+
+    const frozen = batchId ? frozenDropBatches.get(batchId) : undefined;
+    if (batchId) frozenDropBatches.delete(batchId);
+    const effectiveDropAction: DesktopPetDropAction =
+      frozen?.dropAction ?? event.dropAction ?? 'libraryOnly';
+
+    if (event.phase === 'error') {
+      const succeeded = Array.isArray(event.files) ? event.files : [];
+      if (effectiveDropAction === 'sendToPetBot' && succeeded.length > 0) {
+        return {
+          batchId,
+          status: 'saved-not-sent',
+          message: '部分文件已入库，未发送（其余上传失败或被跳过）。',
+        };
+      }
+      return null;
+    }
+
+    if (event.phase !== 'done') return null;
+    if (effectiveDropAction !== 'sendToPetBot') return null;
+
+    const files = Array.isArray(event.files) ? event.files : [];
+    const skipped = Array.isArray(event.skipped) ? event.skipped : [];
+    if (files.length === 0) return null;
+
+    if (skipped.length > 0 || event.error) {
+      return {
+        batchId,
+        status: 'saved-not-sent',
+        message: '部分文件已入库，未发送（存在被跳过或失败的项目）。',
+      };
+    }
+
+    const targetDeviceId = frozen ? frozen.deviceId : value.deviceId;
+    const targetBotId = frozen ? frozen.botId : value.botId;
+    const targetBotName = frozen ? frozen.botName : value.botName;
+    const frozenReady = frozen ? frozen.connection === 'ready' : value.connection === 'ready';
+
+    if (!active || !frozenReady || !targetDeviceId || !targetBotId) {
+      return {
+        batchId,
+        status: 'saved-not-sent',
+        message: '已入库，未发送（本机主助手未就绪或未连接）。',
+      };
+    }
+
+    if (
+      value.connection !== 'ready' ||
+      value.deviceId !== targetDeviceId ||
+      value.botId !== targetBotId
+    ) {
+      return {
+        batchId,
+        status: 'saved-not-sent',
+        message: '已入库，未发送（本机主助手状态已变化）。',
+      };
+    }
+
+    if (sending) {
+      return {
+        batchId,
+        status: 'saved-not-sent',
+        message: '已入库，未发送（主助手正在发送上一条消息）。',
+      };
+    }
+
+    const bodyParts = buildFileDropBodyParts(files);
+    const text = flattenPetBodyParts(bodyParts);
+    const result = await send({
+      id: crypto.randomUUID(),
+      kind: 'send',
+      text,
+      bodyParts,
+      source: 'file-drop',
+      deviceId: targetDeviceId,
+      botId: targetBotId,
+    });
+    if (result.ok) {
+      return {
+        batchId,
+        status: 'sent',
+        message: `已上传并发送给 ${targetBotName}`,
+        botName: targetBotName,
+      };
+    }
+    return {
+      batchId,
+      status: 'saved-not-sent',
+      message: result.message ? `已入库，未发送：${result.message}` : '已入库，未发送。',
+      botName: targetBotName,
+    };
+  }
+
+  return { start, stop, handleAction, handlePetFileDrop, snapshot: () => value };
 }
