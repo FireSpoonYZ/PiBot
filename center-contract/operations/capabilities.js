@@ -1,6 +1,6 @@
 // Capabilities domain operation descriptors: Bot skills, Bot learning,
-// Bot capability bindings, installation catalog/lifecycle, safe non-secret
-// configuration, sharing, and allowlisted read-only diagnostics.
+// Bot capability bindings, unified memory policy, installation catalog/lifecycle,
+// safe non-secret configuration, sharing, and allowlisted read-only diagnostics.
 import { defineOperation } from './schema.js';
 
 export const SAFE_CAPABILITY_ACTIONS = Object.freeze(['listTools', 'validate', 'probe']);
@@ -471,5 +471,64 @@ export const operations = Object.freeze([
     required: ['installationId', 'requestId'],
     readOnly: false,
     destructive: true,
+  }),
+
+  // --- Unified Memory Policy ---
+  defineOperation({
+    name: 'capability_memory_policy_get',
+    description:
+      'Read the Center global 3-tier memory policy ("off", "file", or "hindsight"), CAS revision, sanitized Hindsight safe global config and credential slot readiness (no raw URLs or secrets), and per-Bot memory policy distribution.',
+    properties: {},
+    required: [],
+    readOnly: true,
+    destructive: false,
+  }),
+
+  defineOperation({
+    name: 'capability_memory_policy_set',
+    description:
+      'Update the Center global 3-tier memory policy ("off", "file", or "hindsight") and/or patch validated safe non-secret Hindsight global config fields using CAS expectedRevision. Restricted fields (such as baseUrl and apiKeyRef) are rejected and must be configured in Center UI; existing UI-configured restricted fields are preserved.',
+    properties: {
+      expectedRevision: { ...revisionSchema, description: 'Expected current global memory policy revision for CAS.' },
+      mode: {
+        type: 'string',
+        enum: ['off', 'file', 'hindsight'],
+        description: 'Desired Center global memory tier ("off", "file", or "hindsight").',
+      },
+      safeHindsightConfigPatch: safeConfigPatchSchema,
+    },
+    required: ['expectedRevision', 'mode'],
+    readOnly: false,
+    destructive: false,
+  }),
+
+  defineOperation({
+    name: 'capability_bot_memory_get',
+    description:
+      'Read a Bot memory policy: Center global mode, per-Bot overrideMode (null when inheriting Center default), effectiveMode, CAS revision, sanitized Hindsight safe global/override/effective config, and deployment/runtime convergence for file and Hindsight backends.',
+    properties: {
+      ...botTargetProps,
+    },
+    required: [],
+    readOnly: true,
+    destructive: false,
+  }),
+
+  defineOperation({
+    name: 'capability_bot_memory_set',
+    description:
+      'Update a Bot memory policy override ("off", "file", "hindsight", or null to restore following Center global default) and/or patch validated safe non-secret per-Bot Hindsight override fields using CAS expectedRevision. Restricted fields (such as baseUrl and apiKeyRef) must be configured in Center UI. Switching between "file" and "hindsight" keeps each backend\'s data independent without migration.',
+    properties: {
+      ...botTargetProps,
+      expectedRevision: { ...revisionSchema, description: 'Expected current Bot memory policy revision for CAS.' },
+      overrideMode: {
+        anyOf: [{ type: 'string', enum: ['off', 'file', 'hindsight'] }, { type: 'null' }],
+        description: 'Per-Bot memory tier override ("off", "file", "hindsight"), or null to follow Center global default.',
+      },
+      safeHindsightOverridesPatch: safeConfigPatchSchema,
+    },
+    required: ['expectedRevision', 'overrideMode'],
+    readOnly: false,
+    destructive: false,
   }),
 ]);
