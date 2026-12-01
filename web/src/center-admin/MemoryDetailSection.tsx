@@ -72,7 +72,8 @@ function extractHindsightDraft(
 ): HindsightDraft {
   const cfg = config ?? {};
   const baseUrl = typeof cfg.baseUrl === 'string' ? cfg.baseUrl : '';
-  const slotRef = credentialSlots?.find(slot => slot.path === 'apiKeyRef')?.credentialRef ?? '';
+  const slotRef =
+    credentialSlots?.find(slot => slot.path === '/apiKeyRef' || slot.path === 'apiKeyRef')?.credentialRef ?? '';
   const apiKeyRef = typeof cfg.apiKeyRef === 'string' ? cfg.apiKeyRef : slotRef;
   const projectId =
     typeof cfg.projectId === 'string' && cfg.projectId.trim()
@@ -152,20 +153,32 @@ function formatBotRuntimeStatus(bot: MemoryPolicyBotSummary, t: TranslateFn): st
   if (bot.effectiveMode === 'off') {
     return t('未启用记忆 · 既有数据保留', 'Memory off · Data preserved');
   }
-  if (bot.runtimeApplied) {
-    return t('运行时已生效', 'Applied in runtime');
-  }
   const status = (bot.deploymentStatus || '').trim().toLowerCase();
-  if (status === 'applied' || status === 'ready' || status === 'enabled') {
-    return t('已部署', 'Deployed');
-  }
-  if (status === 'pending' || status === 'installing' || status === 'updating' || status === 'syncing') {
-    return t('等待同步至设备', 'Syncing to device');
-  }
   if (status === 'failed' || status === 'error') {
     return t('部署失败', 'Deployment failed');
   }
-  if (!status || status === 'not_deployed' || status === 'none' || status === 'disabled') {
+  if (bot.runtimeApplied) {
+    return t('运行时已生效', 'Applied in runtime');
+  }
+  if (status === 'deployed' || status === 'applied' || status === 'ready' || status === 'enabled') {
+    return t('已部署', 'Deployed');
+  }
+  if (
+    status === 'stale' ||
+    status === 'pending' ||
+    status === 'installing' ||
+    status === 'updating' ||
+    status === 'syncing'
+  ) {
+    return t('等待同步至设备', 'Syncing to device');
+  }
+  if (status === 'unavailable') {
+    return t('内置插件未就绪', 'Built-in plugin unavailable');
+  }
+  if (status === 'disabled') {
+    return t('未启用', 'Disabled');
+  }
+  if (!status || status === 'not-deployed' || status === 'not_deployed' || status === 'none') {
     return bot.online ? t('待同步', 'Pending sync') : t('上线后自动同步', 'Syncs when online');
   }
   return bot.deploymentStatus;
@@ -976,23 +989,29 @@ export function MemoryDetailSection({
             activeBots.map(bot => {
               const isInherited = bot.overrideMode === null;
               const willChangeOnSave = isInherited && draftMode !== policy.mode;
+              const statusNorm = (bot.deploymentStatus || '').trim().toLowerCase();
               const deployFailed =
-                bot.effectiveMode !== 'off' &&
-                ['failed', 'error'].includes((bot.deploymentStatus || '').trim().toLowerCase());
+                bot.effectiveMode !== 'off' && (statusNorm === 'failed' || statusNorm === 'error');
+              const deployUnavailable =
+                bot.effectiveMode !== 'off' && statusNorm === 'unavailable';
               const dotTone =
                 bot.effectiveMode === 'off'
                   ? 'muted'
                   : deployFailed
                     ? 'danger'
-                    : bot.runtimeApplied
-                      ? 'live'
-                      : 'attention';
+                    : deployUnavailable
+                      ? 'attention'
+                      : bot.runtimeApplied
+                        ? 'live'
+                        : 'attention';
               const effectivePillTone =
                 bot.effectiveMode === 'off'
                   ? 'muted'
                   : deployFailed
                     ? 'danger'
-                    : 'live';
+                    : deployUnavailable
+                      ? 'attention'
+                      : 'live';
               const runtimeStatusText = formatBotRuntimeStatus(bot, t);
 
               return (
