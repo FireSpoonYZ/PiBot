@@ -11,8 +11,11 @@ import {
 } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { LabelStack, ReservedSlot } from '../layout';
+import { formatMemoryModeLabel, validateHindsightBaseUrl } from '../memory/memoryHelpers';
+import { MEMORY_PACKAGE_IDS, isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
+import { MemoryDetailSection } from './MemoryDetailSection';
 import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import {
@@ -46,6 +49,7 @@ import type {
   JsonObject,
   JsonSchema,
   McpOAuthStart,
+  MemoryPolicyView,
   Operation,
   PackageVersion,
   SkillVisibilityScope,
@@ -58,6 +62,7 @@ interface CapabilitiesCacheData {
   devices: CenterDevice[];
   bots: CenterBotRef[];
   enabledBotCounts?: Record<string, number>;
+  memoryPolicy?: MemoryPolicyView | null;
 }
 
 type CapabilitySegment = 'all' | 'skills' | 'tools';
@@ -182,6 +187,9 @@ export function CapabilitiesTab({
   const [enabledBotCounts, setEnabledBotCounts] = useState<Record<string, number>>(
     () => initialCache?.enabledBotCounts ?? {},
   );
+  const [memoryPolicy, setMemoryPolicy] = useState<MemoryPolicyView | null>(() => initialCache?.memoryPolicy ?? null);
+  const [memoryPolicyUnavailable, setMemoryPolicyUnavailable] = useState(false);
+  const [memorySelected, setMemorySelected] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   // Mutually exclusive modal state (never stacked)
@@ -344,10 +352,30 @@ export function CapabilitiesTab({
   }, [clearNotice, operation, selectedId, showNotice]);
 
   const loadAll = useCallback(async () => {
-    const [caps, sync] = await Promise.all([api.listCapabilities(), api.getBotSync()]);
+    const memoryPolicyPromise =
+      typeof api.getMemoryPolicy === 'function'
+        ? api.getMemoryPolicy().then(
+            data => ({ ok: true as const, data }),
+            err => ({ ok: false as const, err }),
+          )
+        : Promise.resolve({ ok: false as const, err: null });
+    const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
     const nextDevices = sync.devices;
     const nextBots = sync.bots ?? [];
     const activeBotList = nextBots.filter(b => !b.archivedAt);
+
+    let hasUnifiedMemory = false;
+    if (memRes.ok) {
+      setMemoryPolicy(memRes.data);
+      setMemoryPolicyUnavailable(false);
+      hasUnifiedMemory = true;
+    } else if (
+      memRes.err === null ||
+      (memRes.err instanceof CenterApiError && (memRes.err.status === 404 || memRes.err.status === 501))
+    ) {
+      setMemoryPolicy(null);
+      setMemoryPolicyUnavailable(true);
+    }
 
     setInstallations(caps);
     setDevices(nextDevices);
@@ -359,9 +387,10 @@ export function CapabilitiesTab({
     clearNotice('load-error');
 
     // Fetch per-installation Bot binding counts without N*M fallback fanout
-    if (caps.length > 0 && activeBotList.length > 0) {
+    const countableCaps = hasUnifiedMemory ? caps.filter(inst => !isMemoryPluginPackageId(inst.packageId)) : caps;
+    if (countableCaps.length > 0 && activeBotList.length > 0) {
       const countEntries = await Promise.all(
-        caps.map(async inst => {
+        countableCaps.map(async inst => {
           try {
             const rec = await api.getInstallationBotBindings(inst.installationId, []);
             return [inst.installationId, countEnabledBots(rec, activeBotList)] as const;
@@ -436,8 +465,9 @@ export function CapabilitiesTab({
       devices,
       bots,
       enabledBotCounts,
+      memoryPolicy,
     });
-  }, [bots, cacheKey, devices, enabledBotCounts, hasLoaded, installations]);
+  }, [bots, cacheKey, devices, enabledBotCounts, hasLoaded, installations, memoryPolicy]);
 
   const activeBots = useMemo(() => bots.filter(b => !b.archivedAt), [bots]);
   const onlineBots = useMemo(
@@ -536,6 +566,7 @@ export function CapabilitiesTab({
     (inst: Installation) => {
       stopTimers();
       setModal(null);
+      setMemorySelected(false);
       setSelectedId(inst.installationId);
       selectedIdRef.current = inst.installationId;
       setDetailInst(inst);
@@ -568,9 +599,23 @@ export function CapabilitiesTab({
     [loadDetail, setDetailError, setDetailNotice, stopTimers],
   );
 
+  const openMemoryDetailView = useCallback(() => {
+    stopTimers();
+    setModal(null);
+    setSelectedId(null);
+    selectedIdRef.current = null;
+    detailBindingsLoadedForRef.current = null;
+    setDetailInst(null);
+    setDetailError('');
+    setDetailNotice('');
+    clearNotice('op-error');
+    setMemorySelected(true);
+  }, [clearNotice, setDetailError, setDetailNotice, stopTimers]);
+
   const closeDetailView = useCallback(() => {
     stopTimers();
     setModal(null);
+    setMemorySelected(false);
     setSelectedId(null);
     selectedIdRef.current = null;
     detailBindingsLoadedForRef.current = null;
@@ -589,7 +634,7 @@ export function CapabilitiesTab({
 
   const closeDetailViewRef = useRef(closeDetailView);
   closeDetailViewRef.current = closeDetailView;
-  const hasDetail = selectedId !== null;
+  const hasDetail = selectedId !== null || memorySelected;
   useEffect(() => {
     if (!active || !hasDetail) return;
     const handleBack = () => {
@@ -1281,9 +1326,76 @@ export function CapabilitiesTab({
     }
   };
 
+  const collapseMemoryPlugins = memoryPolicy !== null && !memoryPolicyUnavailable;
+
+  const memoryRowSummary = useMemo(() => {
+    if (!collapseMemoryPlugins || !memoryPolicy) return null;
+    if (segment === 'skills') return null;
+    const rawMemoryInstallations = installations.filter(inst => isMemoryPluginPackageId(inst.packageId));
+    const q = query.trim().toLowerCase();
+    if (q) {
+      const searchText = [
+        t('记忆能力 记忆 文件记忆 本地文件 笔记', 'memory file notes'),
+        'memory',
+        'hindsight',
+        'file-memory',
+        MEMORY_PACKAGE_IDS.file,
+        MEMORY_PACKAGE_IDS.hindsight,
+        formatMemoryModeLabel(memoryPolicy.mode, t),
+        ...rawMemoryInstallations.map(inst => `${inst.displayName} ${inst.packageId}`),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!searchText.includes(q)) return null;
+    }
+
+    const activePolicyBots = memoryPolicy.bots.filter(b => !b.archivedAt);
+    const inheritCount = activePolicyBots.filter(b => b.overrideMode === null).length;
+    const overrideCount = activePolicyBots.length - inheritCount;
+    const baseUrlRaw =
+      typeof memoryPolicy.hindsight.globalConfig?.baseUrl === 'string'
+        ? memoryPolicy.hindsight.globalConfig.baseUrl
+        : '';
+    const hindsightUrlValid = validateHindsightBaseUrl(baseUrlRaw).ok;
+
+    const modeLabel = formatMemoryModeLabel(memoryPolicy.mode, t);
+    let tone: 'ok' | 'warn' | 'danger' | 'muted' = 'muted';
+    let pillClass = 'ca-pill ca-pill-muted';
+    let badgeText = modeLabel;
+
+    if (memoryPolicy.mode === 'file') {
+      tone = 'ok';
+      pillClass = 'ca-pill ca-pill-ok';
+    } else if (memoryPolicy.mode === 'hindsight') {
+      if (hindsightUrlValid) {
+        tone = 'ok';
+        pillClass = 'ca-pill ca-pill-ok';
+      } else {
+        tone = 'warn';
+        pillClass = 'ca-pill ca-pill-warn';
+        badgeText = t('Hindsight Base（需配置地址）', 'Hindsight Base (URL required)');
+      }
+    }
+
+    const subText =
+      activePolicyBots.length === 0
+        ? t('统一管理全局记忆模式与默认参数 · 暂无 Bot', 'Unified global memory mode & defaults · No Bots yet')
+        : overrideCount === 0
+          ? t(`${inheritCount} / ${activePolicyBots.length} 个 Bot 跟随中心默认 · 设备运行`, `${inheritCount} / ${activePolicyBots.length} Bots following center default · On-device`)
+          : t(`${inheritCount} 个跟随中心 · ${overrideCount} 个独立覆盖（共 ${activePolicyBots.length} 个 Bot） · 设备运行`, `${inheritCount} following center · ${overrideCount} overridden (${activePolicyBots.length} Bots) · On-device`);
+
+    return {
+      tone,
+      pillClass,
+      badgeText,
+      subText,
+    };
+  }, [collapseMemoryPlugins, installations, memoryPolicy, query, segment, t]);
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return installations
+      .filter(inst => !(collapseMemoryPlugins && isMemoryPluginPackageId(inst.packageId)))
       .filter(inst => {
         if (segment === 'skills') {
           if (inst.kind !== 'skill') return false;
@@ -1302,7 +1414,7 @@ export function CapabilitiesTab({
           inst.displayName.toLowerCase().includes(q) ||
           inst.packageId.toLowerCase().includes(q),
       );
-  }, [installations, query, segment, skillFilter]);
+  }, [collapseMemoryPlugins, installations, query, segment, skillFilter]);
 
   const selectedBotKeys = useMemo(() => {
     const set = new Set<string>();
@@ -1352,11 +1464,31 @@ export function CapabilitiesTab({
       ? detailInst ?? installations.find(inst => inst.installationId === selectedId) ?? null
       : null;
 
+  const totalVisibleCount = filteredItems.length + (memoryRowSummary ? 1 : 0);
+
   return (
     <div>
       <CaRefreshBar active={refreshing} />
 
-      {activeDetail ? (
+      {memorySelected && memoryPolicy ? (
+        <MemoryDetailSection
+          api={api}
+          policy={memoryPolicy}
+          onBack={closeDetailView}
+          onPolicyUpdated={nextPolicy => {
+            setMemoryPolicy(nextPolicy);
+            void loadAll().catch(() => {});
+          }}
+          onRefresh={async () => {
+            if (typeof api.getMemoryPolicy === 'function') {
+              const fresh = await api.getMemoryPolicy();
+              setMemoryPolicy(fresh);
+              return fresh;
+            }
+            return memoryPolicy;
+          }}
+        />
+      ) : activeDetail ? (
         /* In-page Capability Detail View (eliminates modal-on-modal stacking) */
         <div className="ca-form-stack">
           <div className="ca-toolbar" style={{ marginBottom: 0 }}>
@@ -2061,11 +2193,11 @@ export function CapabilitiesTab({
                     : t('全部已安装能力', 'Installed Capabilities')}
                 </h3>
               )}
-              <span className="ca-muted ca-num">{t(`${filteredItems.length} 项`, `${filteredItems.length} items`)}</span>
+              <span className="ca-muted ca-num">{t(`${totalVisibleCount} 项`, `${totalVisibleCount} items`)}</span>
             </div>
 
             <div className="ca-list">
-              {filteredItems.length === 0 ? (
+              {totalVisibleCount === 0 ? (
                 <div className="ca-empty">
                   {query.trim()
                     ? t('没有匹配的能力条目', 'No matching capabilities')
@@ -2074,63 +2206,91 @@ export function CapabilitiesTab({
                       : t('暂无已安装能力，点击上方「新建技能」或「安装扩展」。', 'No capabilities yet. Click "New skill" or "Install extension" above.')}
                 </div>
               ) : (
-                filteredItems.map(inst => {
-                  const badge = activationLabel(inst, t);
-                  const enabledCount = enabledBotCounts[inst.installationId];
-                  const ownerLabel = inst.ownerBot
-                    ? botNameByKey.get(botKey(inst.ownerBot.deviceId, inst.ownerBot.botId)) ||
-                      inst.ownerBot.botId
-                    : null;
-
-                  return (
-                    <div key={inst.installationId} className="ca-row ca-row-split">
+                <>
+                  {memoryRowSummary && (
+                    <div key="unified-memory-capability" className="ca-row ca-row-split">
                       <button
                         type="button"
                         className="ca-row-main ca-row-trigger"
-                        onClick={() => openDetailView(inst)}
+                        onClick={openMemoryDetailView}
                       >
                         <span className="ca-row-title">
-                          <StatusDot tone={badge.tone} />
-                          <span>{inst.displayName}</span>
-                          <span className="ca-pill ca-pill-muted">{kindLabel(inst.kind, t)}</span>
-                          {inst.ownerBot && (
-                            <span className="ca-pill ca-pill-info">
-                              <Sparkles size={11} aria-hidden="true" />
-                              <span>{t(`来自 ${ownerLabel}`, `From ${ownerLabel}`)}</span>
-                            </span>
-                          )}
+                          <StatusDot tone={memoryRowSummary.tone} />
+                          <span>{t('记忆能力', 'Memory')}</span>
+                          <span className={memoryRowSummary.pillClass}>{memoryRowSummary.badgeText}</span>
+                          <span className="ca-pill ca-pill-muted">{t('内置插件', 'Built-in')}</span>
                         </span>
-                        <span className="ca-row-sub">
-                          {badge.text}
-                          {typeof enabledCount === 'number'
-                            ? t(` · ${enabledCount} 个 Bot 已启用`, ` · ${enabledCount} ${enabledCount === 1 ? 'Bot' : 'Bots'} enabled`)
-                            : ''}
-                          {inst.kind === 'skill' && inst.visibilityScope
-                            ? ` · ${scopeLabel(inst.visibilityScope, t)}`
-                            : inst.kind !== 'skill'
-                              ? ` · ${inst.target === 'center' ? t('中心托管', 'Center-hosted') : t('设备运行', 'On-device')} · v${inst.targetVersion}`
-                              : ''}
-                          {inst.activation?.error?.message ? ` · ${inst.activation.error.message}` : ''}
-                        </span>
+                        <span className="ca-row-sub">{memoryRowSummary.subText}</span>
                       </button>
                       <div className="ca-row-actions">
-                        <CaSwitch
-                          checked={inst.enabled}
-                          disabled={togglingId === inst.installationId}
-                          label={t(`启用 ${inst.displayName}`, `Enable ${inst.displayName}`)}
-                          onChange={next => void handleToggleGlobalRow(inst, next)}
-                        />
                         <button
                           type="button"
                           className="ca-btn ca-btn-sm"
-                          onClick={() => openDetailView(inst)}
+                          onClick={openMemoryDetailView}
                         >
                           {t('管理', 'Manage')}
                         </button>
                       </div>
                     </div>
-                  );
-                })
+                  )}
+                  {filteredItems.map(inst => {
+                    const badge = activationLabel(inst, t);
+                    const enabledCount = enabledBotCounts[inst.installationId];
+                    const ownerLabel = inst.ownerBot
+                      ? botNameByKey.get(botKey(inst.ownerBot.deviceId, inst.ownerBot.botId)) ||
+                        inst.ownerBot.botId
+                      : null;
+
+                    return (
+                      <div key={inst.installationId} className="ca-row ca-row-split">
+                        <button
+                          type="button"
+                          className="ca-row-main ca-row-trigger"
+                          onClick={() => openDetailView(inst)}
+                        >
+                          <span className="ca-row-title">
+                            <StatusDot tone={badge.tone} />
+                            <span>{inst.displayName}</span>
+                            <span className="ca-pill ca-pill-muted">{kindLabel(inst.kind, t)}</span>
+                            {inst.ownerBot && (
+                              <span className="ca-pill ca-pill-info">
+                                <Sparkles size={11} aria-hidden="true" />
+                                <span>{t(`来自 ${ownerLabel}`, `From ${ownerLabel}`)}</span>
+                              </span>
+                            )}
+                          </span>
+                          <span className="ca-row-sub">
+                            {badge.text}
+                            {typeof enabledCount === 'number'
+                              ? t(` · ${enabledCount} 个 Bot 已启用`, ` · ${enabledCount} ${enabledCount === 1 ? 'Bot' : 'Bots'} enabled`)
+                              : ''}
+                            {inst.kind === 'skill' && inst.visibilityScope
+                              ? ` · ${scopeLabel(inst.visibilityScope, t)}`
+                              : inst.kind !== 'skill'
+                                ? ` · ${inst.target === 'center' ? t('中心托管', 'Center-hosted') : t('设备运行', 'On-device')} · v${inst.targetVersion}`
+                                : ''}
+                            {inst.activation?.error?.message ? ` · ${inst.activation.error.message}` : ''}
+                          </span>
+                        </button>
+                        <div className="ca-row-actions">
+                          <CaSwitch
+                            checked={inst.enabled}
+                            disabled={togglingId === inst.installationId}
+                            label={t(`启用 ${inst.displayName}`, `Enable ${inst.displayName}`)}
+                            onChange={next => void handleToggleGlobalRow(inst, next)}
+                          />
+                          <button
+                            type="button"
+                            className="ca-btn ca-btn-sm"
+                            onClick={() => openDetailView(inst)}
+                          >
+                            {t('管理', 'Manage')}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
               )}
             </div>
           </section>

@@ -68,7 +68,7 @@ function isHiddenPath(uiSchema: JsonObject | undefined, path: string[]): boolean
   return ui?.['ui:widget'] === 'hidden';
 }
 
-function CredentialField({
+export function CredentialField({
   id,
   value,
   disabled,
