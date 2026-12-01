@@ -1206,7 +1206,7 @@ test('plugins/file-memory/capability.json passes manifest.schema.json validation
   assert.equal(outputValidators.get('file_memory_forget')(forgetMissingOut), true);
 });
 
-test('scripts/prepare-builtin-plugins.mjs registers file-memory with enabled: false', () => {
+test('scripts/prepare-builtin-plugins.mjs registers file-memory with enabled: true under unified memory policy', () => {
   const source = readFileSync(PREPARE_BUILTIN_URL, 'utf8');
   const pluginsBlock = source.match(/const\s+plugins\s*=\s*\[([\s\S]*?)\];/);
   assert.ok(pluginsBlock, 'scripts/prepare-builtin-plugins.mjs must define a plugins array');
@@ -1215,7 +1215,9 @@ test('scripts/prepare-builtin-plugins.mjs registers file-memory with enabled: fa
     /\[\s*['"]file-memory['"]\s*,\s*['"]([^'"]+)['"]\s*,\s*(true|false)\s*\]/,
   );
   assert.ok(fileMemoryEntry, 'scripts/prepare-builtin-plugins.mjs must register file-memory');
-  assert.equal(fileMemoryEntry[2], 'false', 'file-memory built-in plugin must default to enabled: false');
+  // Under unified 3-tier Center memory_policy (default mode: 'off'), both built-in memory plugins
+  // ship globally active (enabled: true) while per-Bot bindings remain disabled until selected.
+  assert.equal(fileMemoryEntry[2], 'true', 'file-memory built-in plugin must ship globally active (enabled: true) for unified memory policy');
 });
 
 test('capability.json action inputSchemas match center-contract/operations/bots.js business fields and local tool parameters', async (t) => {
