@@ -22,7 +22,7 @@ import { InlineBanner, Switch } from '../components/ui';
 import { SmoothExpand } from '../layout';
 import { useNotice } from '../notice';
 import { errorText, useText } from '../ui';
-import { createMemoryClient } from './memoryClient';
+import { createMemoryClient, type MemoryRequestMethod } from './memoryClient';
 import {
   formatCrossBackendSwitchMessage,
   formatHindsightBaseUrlError,
@@ -134,7 +134,7 @@ export function BotMemorySection({
 
   const client = useMemo(
     () =>
-      createMemoryClient(<T,>(method, path, body) =>
+      createMemoryClient(<T,>(method: MemoryRequestMethod, path: string, body?: unknown) =>
         centerAdminRequest<T>(api, identity, {
           method,
           path,
