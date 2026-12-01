@@ -11,6 +11,8 @@ import { ActionBar } from '../../../web/src/components/ui';
 import { GoogleCapabilitySection } from '../../../web/src/google/GoogleCapabilitySection';
 import { isSharedGoogleCapabilityEntry } from '../../../web/src/google/googleCopy';
 import type { GoogleSetupControlCall } from '../../../web/src/google/types';
+import { BotMemorySection } from '../../../web/src/memory/BotMemorySection';
+import { isMemoryPluginPackageId } from '../../../web/src/memory/types';
 import { flatFields, globallyReady, initialOverride, isObject, useBotCapabilities } from './useBotCapabilities';
 import './BotCapabilities.css';
 
@@ -69,9 +71,12 @@ export function BotCapabilities({
     capabilityErrors,
   } = useBotCapabilities({ api, identity, deviceId, botId, t, onAuthenticated, waitForFreshRuntime: true });
 
-  // 技能已拆分至独立「技能」页签；中心共享 Google Workspace 由上方独立共享卡片呈现，不设逐 Bot 开关。
+  // 技能已拆分至独立「技能」页签；统一记忆能力与中心共享 Google Workspace 由上方独立卡片呈现，不暴露底层重复开关。
   const toolEntries = entries.filter(
-    (entry) => entry.installation.kind !== 'skill' && !isSharedGoogleCapabilityEntry(entry),
+    (entry) =>
+      entry.installation.kind !== 'skill' &&
+      !isSharedGoogleCapabilityEntry(entry) &&
+      !isMemoryPluginPackageId(entry.installation.packageId),
   );
 
   const statusText = (status: CenterRuntimeApplyStatus): string =>
@@ -104,6 +109,16 @@ export function BotCapabilities({
           {t('工具扩展 (MCP & 插件)', 'Tool Extensions (MCP & Plugins)')}
         </h4>
       ) : null}
+
+      <BotMemorySection
+        api={api}
+        identity={identity}
+        deviceId={deviceId}
+        botId={botId}
+        botName={botName}
+        variant="desktop"
+        onOpenCenterAdmin={onOpenCenterAdmin}
+      />
 
       <GoogleCapabilitySection
         api={api}

@@ -16,6 +16,8 @@ import { useNotice } from '../notice';
 import { GoogleCapabilitySection } from '../google/GoogleCapabilitySection';
 import { isSharedGoogleCapabilityEntry } from '../google/googleCopy';
 import type { GoogleSetupControlCall } from '../google/types';
+import { BotMemorySection } from '../memory/BotMemorySection';
+import { isMemoryPluginPackageId } from '../memory/types';
 import { ErrorNotice, errorText, useText } from '../ui';
 import { centerAdminRequest, newRequestId, pollCenterOperation } from './centerAdminBroker';
 import {
@@ -97,9 +99,11 @@ export function CapabilitiesPage({
   };
 
   const modeEntries = useMemo(() => {
-    const withoutSharedGoogle = state.entries.filter(entry => !isSharedGoogleCapabilityEntry(entry));
-    if (mode === 'all') return withoutSharedGoogle;
-    return withoutSharedGoogle.filter(entry => entry.installation.kind !== 'skill');
+    const withoutDedicated = state.entries.filter(
+      entry => !isSharedGoogleCapabilityEntry(entry) && !isMemoryPluginPackageId(entry.installation.packageId),
+    );
+    if (mode === 'all') return withoutDedicated;
+    return withoutDedicated.filter(entry => entry.installation.kind !== 'skill');
   }, [state.entries, mode]);
 
   const filteredEntries = useMemo(() => {
@@ -317,6 +321,18 @@ export function CapabilitiesPage({
     );
   };
 
+  const memorySection = (
+    <BotMemorySection
+      api={api}
+      identity={identity}
+      deviceId={deviceId}
+      botId={botId}
+      botName={botName}
+      variant="mobile"
+      onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('capabilities') : openCenterProviders}
+    />
+  );
+
   const googleSection = (
     <GoogleCapabilitySection
       api={api}
@@ -337,6 +353,7 @@ export function CapabilitiesPage({
     if (!state.loaded && !state.error && !state.needLogin) {
       return (
         <>
+          {memorySection}
           {googleSection}
           <LoadingState text={t('正在读取工具与插件...', 'Loading tools & plugins...')} />
         </>
@@ -346,6 +363,7 @@ export function CapabilitiesPage({
     if (modeEntries.length === 0) {
       return (
         <>
+          {memorySection}
           {googleSection}
           <EmptyState
             icon={<Plug aria-hidden="true" />}
@@ -390,6 +408,7 @@ export function CapabilitiesPage({
 
     return (
       <>
+        {memorySection}
         {googleSection}
         <StatusLine
           tone={readinessTone}

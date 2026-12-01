@@ -1,0 +1,1600 @@
+/* Shared Unified Memory UI styles (.mem-*).
+ * Consumed by MemorySegmentedControl, BotMemorySection (mobile & desktop),
+ * and Center Admin MemoryDetailSection (including standalone center-web).
+ * Strictly 100% design-system CSS tokens + fallback bridge (zero hardcoded color literals).
+ */
+
+/* =====================================================================
+ * Scoped Token Bridge (works in both tokens.css and standalone center-web)
+ * ===================================================================== */
+.mem-section,
+.mem-seg-wrap,
+.mem-dist-list {
+  /* Surfaces */
+  --mem-ground: var(--ground, var(--color-bg, var(--bg)));
+  --mem-surface-inset: var(--surface-inset, var(--color-surface-3, var(--color-input-bg, var(--surface))));
+  --mem-surface-1: var(--surface-1, var(--color-surface-1, var(--surface)));
+  --mem-surface-raised: var(--surface-raised, var(--color-surface-2, var(--surface-elevated, var(--bg))));
+  --mem-surface-overlay: var(--surface-overlay, var(--color-surface-2, var(--surface-elevated, var(--bg))));
+
+  /* Ink */
+  --mem-ink-primary: var(--ink-primary, var(--color-text, var(--text)));
+  --mem-ink-secondary: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  --mem-ink-tertiary: var(--ink-tertiary, var(--color-text-subtle, var(--color-text-muted, var(--muted))));
+  --mem-ink-muted: var(--ink-muted, var(--color-text-subtle, var(--muted)));
+
+  /* Borders */
+  --mem-border-subtle: var(--border-subtle, var(--color-line, var(--line)));
+  --mem-border-default: var(--border-default, var(--color-line, var(--line)));
+  --mem-border-strong: var(--border-strong, var(--color-line-strong, var(--color-line, var(--line))));
+
+  /* Primary Accent */
+  --mem-primary: var(--signal-primary, var(--color-primary, var(--accent)));
+  --mem-primary-hover: var(
+    --signal-primary-hover,
+    color-mix(in srgb, var(--color-primary, var(--accent)) 88%, var(--color-text, var(--text)))
+  );
+  --mem-primary-ink: var(--signal-primary-ink, var(--color-on-primary, var(--color-bg, var(--bg))));
+  --mem-primary-soft: var(
+    --signal-primary-soft,
+    var(--color-primary-soft, color-mix(in srgb, var(--color-primary, var(--accent)) 12%, transparent))
+  );
+  --mem-primary-border: var(
+    --signal-primary-border,
+    color-mix(in srgb, var(--color-primary, var(--accent)) 28%, transparent)
+  );
+
+  /* Semantic States */
+  --mem-live: var(--state-live, var(--color-success, var(--ok)));
+  --mem-live-soft: var(
+    --state-live-soft,
+    color-mix(in srgb, var(--color-success, var(--ok)) 12%, transparent)
+  );
+  --mem-live-ink: var(--state-live-ink, var(--color-success, var(--ok)));
+  --mem-live-border: var(
+    --state-live-border,
+    color-mix(in srgb, var(--color-success, var(--ok)) 28%, transparent)
+  );
+
+  --mem-attention: var(--state-attention, var(--color-warning, var(--warn)));
+  --mem-attention-soft: var(
+    --state-attention-soft,
+    color-mix(in srgb, var(--color-warning, var(--warn)) 12%, transparent)
+  );
+  --mem-attention-ink: var(--state-attention-ink, var(--color-warning, var(--warn)));
+  --mem-attention-border: var(
+    --state-attention-border,
+    color-mix(in srgb, var(--color-warning, var(--warn)) 28%, transparent)
+  );
+
+  --mem-danger: var(--state-danger, var(--color-danger, var(--danger)));
+  --mem-danger-soft: var(
+    --state-danger-soft,
+    color-mix(in srgb, var(--color-danger, var(--danger)) 12%, transparent)
+  );
+  --mem-danger-ink: var(--state-danger-ink, var(--color-danger, var(--danger)));
+  --mem-danger-border: var(
+    --state-danger-border,
+    color-mix(in srgb, var(--color-danger, var(--danger)) 28%, transparent)
+  );
+
+  --mem-info: var(--state-info, var(--color-info, var(--color-primary, var(--accent))));
+  --mem-info-soft: var(
+    --state-info-soft,
+    color-mix(in srgb, var(--color-info, var(--color-primary, var(--accent))) 11%, transparent)
+  );
+  --mem-info-ink: var(--state-info-ink, var(--color-info, var(--color-primary, var(--accent))));
+  --mem-info-border: var(
+    --state-info-border,
+    color-mix(in srgb, var(--color-info, var(--color-primary, var(--accent))) 26%, transparent)
+  );
+
+  /* Elevation & Motion */
+  --mem-shadow-control: var(
+    --shadow-control,
+    0 1px 2px color-mix(in srgb, var(--color-text, var(--text)) 8%, transparent)
+  );
+  --mem-dur-press: var(--dur-press, 120ms);
+  --mem-dur-fast: var(--dur-fast, 150ms);
+  --mem-dur-base: var(--dur-base, 220ms);
+  --mem-ease-out: var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+:root[data-theme="dark"] .mem-section,
+:root[data-theme="dark"] .mem-seg-wrap,
+:root[data-theme="dark"] .mem-dist-list {
+  --mem-surface-inset: var(--surface-inset, var(--color-input-bg, var(--color-bg, var(--bg))));
+  --mem-surface-overlay: var(--surface-overlay, var(--color-surface-3, var(--color-surface-2, var(--surface-elevated))));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mem-section,
+  :root[data-theme="system"] .mem-seg-wrap,
+  :root[data-theme="system"] .mem-dist-list,
+  :root:not([data-theme]) .mem-section,
+  :root:not([data-theme]) .mem-seg-wrap,
+  :root:not([data-theme]) .mem-dist-list {
+    --mem-surface-inset: var(--surface-inset, var(--color-input-bg, var(--color-bg, var(--bg))));
+    --mem-surface-overlay: var(--surface-overlay, var(--color-surface-3, var(--color-surface-2, var(--surface-elevated))));
+  }
+}
+
+/* =====================================================================
+ * Outer Card & Layout Shell
+ * ===================================================================== */
+.mem-section {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  padding: 14px;
+  border-radius: var(--radius-lg, 16px);
+  background: var(--mem-surface-raised);
+  border: 1px solid var(--mem-border-default);
+  color: var(--mem-ink-primary);
+  font-size: var(--text-sm, 0.8125rem);
+  line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.mem-section.is-mobile {
+  background: var(--mem-surface-raised);
+  border-radius: var(--radius-lg, 16px);
+  padding: 14px;
+}
+
+.mem-section.is-desktop {
+  background: var(--mem-surface-raised);
+  border-radius: var(--radius-lg, 16px);
+  padding: 14px var(--space-4, 16px);
+}
+
+.mem-section.is-center {
+  background: var(--mem-surface-raised);
+  border-radius: var(--radius-md, 12px);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.mem-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px) var(--space-3, 12px);
+  min-width: 0;
+}
+
+.mem-section.is-center .mem-section-head {
+  padding: 13px var(--space-4, 16px);
+  border-bottom: 1px solid var(--mem-border-default);
+}
+
+.mem-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.mem-section.is-center .mem-section-body {
+  padding: 15px var(--space-4, 16px);
+  gap: 14px;
+}
+
+.mem-head-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mem-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mem-title {
+  margin: 0;
+  font-size: var(--text-md, 0.9375rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--mem-ink-primary);
+  letter-spacing: -0.01em;
+}
+
+.mem-sub {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--mem-ink-secondary);
+  line-height: 1.48;
+}
+
+.mem-head-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* =====================================================================
+ * Status Dots, Pills & Effective Runtime Status Bar
+ * ===================================================================== */
+.mem-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full, 999px);
+  display: inline-block;
+  flex: none;
+  background: var(--mem-ink-muted);
+}
+
+.mem-dot.is-live {
+  background: var(--mem-live);
+  box-shadow: 0 0 0 3px var(--mem-live-soft);
+}
+
+.mem-dot.is-attention {
+  background: var(--mem-attention);
+  box-shadow: 0 0 0 3px var(--mem-attention-soft);
+}
+
+.mem-dot.is-danger {
+  background: var(--mem-danger);
+  box-shadow: 0 0 0 3px var(--mem-danger-soft);
+}
+
+.mem-dot.is-muted {
+  background: var(--mem-ink-muted);
+}
+
+.mem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 21px;
+  padding: 2px var(--space-2, 8px);
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--mem-border-subtle);
+  background: var(--mem-surface-1);
+  color: var(--mem-ink-secondary);
+  font-size: var(--text-2xs, 0.6875rem);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mem-pill.is-live {
+  color: var(--mem-live-ink);
+  background: var(--mem-live-soft);
+  border-color: var(--mem-live-border);
+}
+
+.mem-pill.is-attention {
+  color: var(--mem-attention-ink);
+  background: var(--mem-attention-soft);
+  border-color: var(--mem-attention-border);
+}
+
+.mem-pill.is-danger {
+  color: var(--mem-danger-ink);
+  background: var(--mem-danger-soft);
+  border-color: var(--mem-danger-border);
+}
+
+.mem-pill.is-accent {
+  color: var(--mem-primary);
+  background: var(--mem-primary-soft);
+  border-color: var(--mem-primary-border);
+}
+
+.mem-pill.is-info {
+  color: var(--mem-info-ink);
+  background: var(--mem-info-soft);
+  border-color: var(--mem-info-border);
+}
+
+.mem-pill.is-muted {
+  color: var(--mem-ink-secondary);
+  background: var(--mem-surface-1);
+  border-color: var(--mem-border-subtle);
+}
+
+.mem-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-1);
+  border: 1px solid var(--mem-border-subtle);
+  color: var(--mem-ink-primary);
+  transition: background-color var(--mem-dur-base) var(--mem-ease-out);
+}
+
+.mem-status-bar.is-pulse {
+  animation: mem-sync-pulse 480ms var(--mem-ease-out);
+}
+
+@keyframes mem-sync-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--mem-primary-border);
+  }
+  45% {
+    box-shadow: 0 0 0 4px var(--mem-primary-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.mem-status-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mem-status-title {
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--mem-ink-primary);
+  line-height: 1.35;
+}
+
+.mem-status-sub {
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--mem-ink-secondary);
+  line-height: 1.4;
+}
+
+/* =====================================================================
+ * SIGNATURE COMPONENT: 3-Segment Tactile Sliding-Thumb Control
+ * Concentric geometry: outer 12px = padding 3px + inner thumb 9px
+ * ===================================================================== */
+.mem-seg-wrap {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+}
+
+.mem-seg {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-inset);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--mem-ink-primary) 5%, transparent);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-theme="dark"] .mem-seg {
+  box-shadow: inset 0 0 0 1px var(--mem-border-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mem-seg,
+  :root:not([data-theme]) .mem-seg {
+    box-shadow: inset 0 0 0 1px var(--mem-border-subtle);
+  }
+}
+
+.mem-seg.is-disabled {
+  opacity: 0.62;
+}
+
+.mem-seg-divider {
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  width: 1px;
+  background: var(--mem-border-default);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+.mem-seg-divider.is-d1 {
+  left: calc(3px + (100% - 6px) / 3);
+}
+
+.mem-seg-divider.is-d2 {
+  left: calc(3px + (100% - 6px) * 2 / 3);
+}
+
+.mem-seg-divider.is-visible {
+  opacity: 1;
+}
+
+.mem-seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 9px;
+  background: var(--mem-surface-raised);
+  border: 1px solid transparent;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--mem-ink-primary) 6%, transparent),
+    0 1px 2px color-mix(in srgb, var(--mem-ink-primary) 7%, transparent),
+    0 2px 6px color-mix(in srgb, var(--mem-ink-primary) 5%, transparent);
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform;
+  transform: translate3d(0%, 0, 0);
+  transition:
+    transform 210ms var(--mem-ease-out),
+    background-color var(--mem-dur-fast) ease,
+    border-color var(--mem-dur-fast) ease,
+    box-shadow var(--mem-dur-fast) ease;
+}
+
+:root[data-theme="dark"] .mem-seg-thumb {
+  background: var(--mem-surface-overlay);
+  box-shadow: var(--mem-shadow-control);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mem-seg-thumb,
+  :root:not([data-theme]) .mem-seg-thumb {
+    background: var(--mem-surface-overlay);
+    box-shadow: var(--mem-shadow-control);
+  }
+}
+
+/* Inherited visual state: calm dashed primary border so inheritance is unmistakable */
+.mem-seg.is-inherited .mem-seg-thumb {
+  background: color-mix(in srgb, var(--mem-surface-raised) 88%, var(--mem-primary-soft));
+  border-color: var(--mem-primary-border);
+  border-style: dashed;
+  box-shadow: var(--mem-shadow-control);
+}
+
+:root[data-theme="dark"] .mem-seg.is-inherited .mem-seg-thumb {
+  background: color-mix(in srgb, var(--mem-surface-overlay) 84%, var(--mem-primary-soft));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mem-seg.is-inherited .mem-seg-thumb,
+  :root:not([data-theme]) .mem-seg.is-inherited .mem-seg-thumb {
+    background: color-mix(in srgb, var(--mem-surface-overlay) 84%, var(--mem-primary-soft));
+  }
+}
+
+.mem-seg-thumb.is-instant {
+  transition-duration: 0ms;
+}
+
+.mem-seg .mem-seg-btn {
+  position: relative;
+  z-index: 2;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  color: var(--mem-ink-secondary);
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.25;
+  cursor: pointer;
+  touch-action: manipulation;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  transition: color var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+.mem-seg .mem-seg-btn:disabled {
+  cursor: not-allowed;
+}
+
+.mem-seg-btn-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  transition: transform var(--mem-dur-press) var(--mem-ease-out);
+}
+
+.mem-seg .mem-seg-btn:active:not(:disabled) .mem-seg-btn-inner {
+  transform: scale(0.97);
+}
+
+.mem-seg .mem-seg-btn:focus-visible {
+  outline: 2px solid var(--mem-primary);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-seg .mem-seg-btn:hover:not(.is-active):not(:disabled) {
+    color: var(--mem-ink-primary);
+  }
+}
+
+.mem-seg .mem-seg-btn.is-active {
+  color: var(--mem-ink-primary);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.mem-seg .mem-seg-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  stroke-width: 2;
+  color: var(--mem-ink-tertiary);
+  transition: color var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+.mem-seg .mem-seg-btn.is-active[data-mode="file"] .mem-seg-icon,
+.mem-seg .mem-seg-btn.is-active[data-mode="hindsight"] .mem-seg-icon {
+  color: var(--mem-primary);
+}
+
+.mem-seg .mem-seg-btn.is-active[data-mode="off"] .mem-seg-icon {
+  color: var(--mem-ink-secondary);
+}
+
+.mem-seg-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mem-seg.is-compact .mem-seg-btn {
+  min-height: 46px;
+  padding: 6px 4px;
+  font-size: var(--text-xs, 0.75rem);
+}
+
+.mem-seg.is-compact .mem-seg-btn-inner {
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* Container-responsive compact layout at narrow widths:
+   stacks icon cleanly above label so "Hindsight Base" never truncates */
+@container (max-width: 410px) {
+  .mem-seg .mem-seg-btn {
+    min-height: 48px;
+    padding: 6px 4px;
+    font-size: var(--text-xs, 0.75rem);
+  }
+
+  .mem-seg-btn-inner {
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .mem-seg .mem-seg-icon {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+/* =====================================================================
+ * Inheritance Ribbon & Mode Selector Card
+ * ===================================================================== */
+.mem-mode-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--space-3, 12px);
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-1);
+  border: 1px solid var(--mem-border-subtle);
+}
+
+.mem-inherit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.mem-inherit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  padding: 3px 9px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--mem-surface-raised);
+  border: 1px dashed var(--mem-primary-border);
+  color: var(--mem-primary);
+  min-width: 0;
+}
+
+.mem-inherit-pill svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.mem-inherit-pill.is-override {
+  border-style: solid;
+  background: var(--mem-primary-soft);
+  border-color: transparent;
+  font-weight: var(--weight-semibold, 600);
+}
+
+.mem-inherit-hint {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.5;
+  color: var(--mem-ink-secondary);
+}
+
+/* =====================================================================
+ * Inline Notices (Cross-backend isolation / warnings / status)
+ * ===================================================================== */
+.mem-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px var(--space-3, 12px);
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--mem-border-default);
+  background: var(--mem-surface-1);
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.5;
+  color: var(--mem-ink-secondary);
+  animation: mem-panel-enter 190ms var(--mem-ease-out) both;
+}
+
+.mem-notice.is-info {
+  background: var(--mem-info-soft);
+  border-color: var(--mem-info-border);
+  color: var(--mem-info-ink);
+}
+
+.mem-notice.is-attention {
+  background: var(--mem-attention-soft);
+  border-color: var(--mem-attention-border);
+  color: var(--mem-attention-ink);
+}
+
+.mem-notice.is-live {
+  background: var(--mem-live-soft);
+  border-color: var(--mem-live-border);
+  color: var(--mem-live-ink);
+}
+
+.mem-notice.is-danger {
+  background: var(--mem-danger-soft);
+  border-color: var(--mem-danger-border);
+  color: var(--mem-danger-ink);
+}
+
+.mem-notice .mem-notice-icon {
+  margin-top: 1px;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.mem-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.mem-notice .mem-notice-close {
+  appearance: none;
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: var(--radius-full, 999px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  touch-action: manipulation;
+  transition: opacity var(--mem-dur-fast) ease, transform var(--mem-dur-press) var(--mem-ease-out);
+}
+
+.mem-notice .mem-notice-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mem-notice .mem-notice-close::before {
+  content: '';
+  position: absolute;
+  inset: -10px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-notice .mem-notice-close:hover {
+    opacity: 1;
+  }
+}
+
+.mem-notice .mem-notice-close:active {
+  transform: scale(0.95);
+}
+
+.mem-notice .mem-notice-close:focus-visible {
+  outline: 2px solid var(--mem-primary);
+  outline-offset: 2px;
+}
+
+/* =====================================================================
+ * Mode Panels (Off / File Base / Inherited Hindsight / Hindsight Form)
+ * ===================================================================== */
+.mem-mode-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+  animation: mem-panel-enter 190ms var(--mem-ease-out) both;
+}
+
+@keyframes mem-panel-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mem-off-caption {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: var(--space-3, 12px) 14px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-1);
+  border: 1px solid var(--mem-border-subtle);
+  color: var(--mem-ink-secondary);
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.55;
+}
+
+.mem-off-caption svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--mem-ink-tertiary);
+  margin-top: 2px;
+}
+
+/* File Base Lightweight Readiness Card */
+.mem-file-card {
+  border-radius: var(--radius-md, 12px);
+  background: color-mix(in srgb, var(--mem-surface-1) 72%, var(--mem-primary-soft));
+  border: 1px solid var(--mem-primary-border);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.mem-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.mem-file-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--mem-ink-primary);
+}
+
+.mem-file-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--mem-primary-soft);
+  color: var(--mem-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.mem-file-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mem-file-desc {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.5;
+  color: var(--mem-ink-secondary);
+}
+
+.mem-file-kv-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2, 8px);
+  padding-top: 10px;
+  border-top: 1px solid var(--mem-border-subtle);
+}
+
+@container (max-width: 420px) {
+  .mem-file-kv-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+.mem-file-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mem-file-kv dt {
+  font-size: var(--text-2xs, 0.6875rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--mem-ink-tertiary);
+}
+
+.mem-file-kv dd {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--mem-ink-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Inherited Hindsight Read-only Preview */
+.mem-inherited-preview {
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-1);
+  border: 1px dashed var(--mem-border-default);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mem-inherited-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.mem-inherited-title {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--mem-ink-secondary);
+}
+
+.mem-inherited-kv {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mem-inherited-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  font-size: var(--text-xs, 0.75rem);
+}
+
+.mem-inherited-kv-row dt {
+  color: var(--mem-ink-secondary);
+  flex: none;
+}
+
+.mem-inherited-kv-row dd {
+  margin: 0;
+  color: var(--mem-ink-primary);
+  font-weight: var(--weight-medium, 500);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mem-inherited-missing {
+  color: var(--mem-attention);
+}
+
+/* =====================================================================
+ * Hindsight Form Controls (Shared across Center & Bot Override)
+ * ===================================================================== */
+.mem-hindsight-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.mem-hindsight-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-1);
+  border: 1px solid var(--mem-border-subtle);
+  overflow: hidden;
+}
+
+.mem-hindsight-card > .mem-field {
+  position: relative;
+  padding: var(--space-3, 12px) 14px;
+}
+
+.mem-hindsight-card > .mem-field + .mem-field::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 0;
+  height: 1px;
+  background: var(--mem-border-subtle);
+}
+
+.mem-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mem-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mem-field-label {
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--mem-ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mem-field-key {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--mem-ink-muted);
+  font-weight: var(--weight-regular, 400);
+}
+
+.mem-req {
+  color: var(--mem-danger);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.mem-field-help {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.45;
+  color: var(--mem-ink-secondary);
+}
+
+.mem-field-error {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.45;
+  color: var(--mem-danger);
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.mem-field-error svg {
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.mem-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3, 12px);
+}
+
+@container (max-width: 440px) {
+  .mem-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mem-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-input,
+.mem-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--mem-border-default);
+  background: var(--mem-ground);
+  color: var(--mem-ink-primary);
+  font-size: var(--text-sm, 0.8125rem);
+  outline: none;
+  transition:
+    border-color var(--mem-dur-fast) var(--mem-ease-out),
+    box-shadow var(--mem-dur-fast) var(--mem-ease-out),
+    background-color var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+:root[data-theme="dark"] .mem-input,
+:root[data-theme="dark"] .mem-select {
+  background: var(--mem-surface-inset);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mem-input,
+  :root[data-theme="system"] .mem-select,
+  :root:not([data-theme]) .mem-input,
+  :root:not([data-theme]) .mem-select {
+    background: var(--mem-surface-inset);
+  }
+}
+
+.mem-input::placeholder {
+  color: var(--mem-ink-muted);
+}
+
+.mem-input:focus-visible,
+.mem-select:focus-visible {
+  border-color: var(--mem-primary);
+  box-shadow: 0 0 0 3px var(--mem-primary-soft);
+}
+
+.mem-input.is-invalid {
+  border-color: var(--mem-attention);
+  box-shadow: 0 0 0 3px var(--mem-attention-soft);
+}
+
+.mem-input:disabled,
+.mem-select:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.mem-cred-box {
+  padding: 10px var(--space-3, 12px);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--mem-surface-1);
+  border: 1px solid var(--mem-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mem-hindsight-card .mem-cred-box {
+  background: var(--mem-surface-raised);
+}
+
+/* 2-option choice pill row (agentUse & mode) */
+.mem-choice-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--mem-surface-inset);
+}
+
+.mem-choice-group .mem-choice-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--mem-ink-secondary);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-xs, 6px);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--mem-dur-fast) var(--mem-ease-out),
+    color var(--mem-dur-fast) var(--mem-ease-out),
+    box-shadow var(--mem-dur-fast) var(--mem-ease-out),
+    transform var(--mem-dur-press) var(--mem-ease-out);
+}
+
+.mem-choice-group .mem-choice-btn.is-active {
+  background: var(--mem-surface-raised);
+  color: var(--mem-ink-primary);
+  font-weight: var(--weight-semibold, 600);
+  box-shadow: var(--mem-shadow-control);
+}
+
+:root[data-theme="dark"] .mem-choice-group .mem-choice-btn.is-active {
+  background: var(--mem-surface-overlay);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mem-choice-group .mem-choice-btn.is-active,
+  :root:not([data-theme]) .mem-choice-group .mem-choice-btn.is-active {
+    background: var(--mem-surface-overlay);
+  }
+}
+
+.mem-choice-group .mem-choice-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mem-choice-group .mem-choice-btn:focus-visible {
+  outline: 2px solid var(--mem-primary);
+  outline-offset: -2px;
+}
+
+.mem-choice-group .mem-choice-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Switch row */
+.mem-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding: 10px var(--space-3, 12px);
+  border-radius: var(--radius-md, 12px);
+  background: var(--mem-surface-1);
+  border: 1px solid var(--mem-border-subtle);
+}
+
+.mem-hindsight-card .mem-switch-row {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.mem-switch-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Advanced timeout disclosure */
+.mem-adv-disclosure {
+  border-top: 1px solid var(--mem-border-subtle);
+  padding-top: 8px;
+}
+
+.mem-hindsight-card .mem-adv-disclosure {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.mem-adv-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--mem-ink-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  text-align: left;
+}
+
+.mem-adv-trigger:focus-visible {
+  outline: 2px solid var(--mem-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs, 6px);
+}
+
+.mem-adv-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mem-ink-tertiary);
+  font-size: var(--text-2xs, 0.6875rem);
+}
+
+.mem-adv-chev {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  transition: transform var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+.mem-adv-chev.is-open {
+  transform: rotate(180deg);
+}
+
+.mem-adv-body {
+  padding-top: 10px;
+}
+
+/* Probe bar */
+.mem-probe-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: var(--space-3, 12px);
+  border-top: 1px solid var(--mem-border-subtle);
+}
+
+.mem-hindsight-card .mem-probe-bar {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.mem-probe-result {
+  font-size: var(--text-xs, 0.75rem);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  color: var(--mem-ink-secondary);
+}
+
+.mem-probe-result.is-live {
+  color: var(--mem-live);
+}
+
+.mem-probe-result.is-danger {
+  color: var(--mem-danger);
+}
+
+.mem-probe-result.is-attention {
+  color: var(--mem-attention);
+}
+
+.mem-probe-result.is-muted {
+  color: var(--mem-ink-secondary);
+}
+
+/* =====================================================================
+ * Buttons, Utility Flex Rows & Save Bar
+ * ===================================================================== */
+.mem-inline-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-inline-row.is-nowrap {
+  flex-wrap: nowrap;
+}
+
+.mem-inline-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.mem-btn {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px var(--space-3, 12px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--mem-border-default);
+  background: var(--mem-surface-raised);
+  color: var(--mem-ink-primary);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--mem-dur-fast) var(--mem-ease-out),
+    border-color var(--mem-dur-fast) var(--mem-ease-out),
+    color var(--mem-dur-fast) var(--mem-ease-out),
+    transform var(--mem-dur-press) var(--mem-ease-out),
+    opacity var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+.mem-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-btn:hover:not(:disabled) {
+    background: var(--mem-surface-1);
+    border-color: var(--mem-border-strong);
+  }
+}
+
+.mem-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mem-btn:focus-visible {
+  outline: 2px solid var(--mem-primary);
+  outline-offset: 2px;
+}
+
+.mem-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mem-btn.is-primary {
+  background: var(--mem-primary);
+  color: var(--mem-primary-ink);
+  border-color: transparent;
+  box-shadow: var(--mem-shadow-control);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-btn.is-primary:hover:not(:disabled) {
+    background: var(--mem-primary-hover);
+    border-color: transparent;
+  }
+}
+
+.mem-btn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mem-ink-secondary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-btn.is-ghost:hover:not(:disabled) {
+    background: var(--mem-surface-1);
+    color: var(--mem-ink-primary);
+    border-color: transparent;
+  }
+}
+
+.mem-btn.is-link {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mem-primary);
+  min-height: 28px;
+  padding: 2px 6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-btn.is-link:hover:not(:disabled) {
+    background: var(--mem-primary-soft);
+    border-color: transparent;
+  }
+}
+
+.mem-btn.is-sm {
+  min-height: 30px;
+  padding: 4px 10px;
+}
+
+.mem-savebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: var(--space-3, 12px);
+  border-top: 1px solid var(--mem-border-subtle);
+}
+
+.mem-section.is-center .mem-savebar {
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+  border-top: 1px solid var(--mem-border-default);
+  background: color-mix(in srgb, var(--mem-surface-1) 50%, var(--mem-surface-raised));
+}
+
+.mem-savebar-status {
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--mem-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mem-savebar-status.is-dirty {
+  color: var(--mem-ink-primary);
+  font-weight: var(--weight-medium, 500);
+}
+
+.mem-dirty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--mem-attention);
+  flex: none;
+}
+
+.mem-savebar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex-shrink: 0;
+}
+
+/* =====================================================================
+ * Center Bot Memory Policy Distribution List (.mem-dist-*)
+ * ===================================================================== */
+.mem-dist-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.mem-dist-row {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--mem-border-subtle);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 11px var(--space-4, 16px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  transition: background-color var(--mem-dur-fast) var(--mem-ease-out);
+}
+
+.mem-dist-row:last-child {
+  border-bottom: 0;
+}
+
+.mem-dist-row.is-clickable {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mem-dist-row.is-clickable:hover {
+    background: var(--mem-surface-1);
+  }
+}
+
+.mem-dist-row.is-selected {
+  background: color-mix(in srgb, var(--mem-primary-soft) 55%, transparent);
+}
+
+.mem-dist-row.is-clickable:focus-visible {
+  outline: 2px solid var(--mem-primary);
+  outline-offset: -2px;
+}
+
+.mem-dist-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mem-dist-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--mem-ink-primary);
+}
+
+.mem-dist-row-sub {
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--mem-ink-secondary);
+}
+
+.mem-dist-row-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex: none;
+}
+
+@container (max-width: 420px) {
+  .mem-dist-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2, 8px);
+    padding: var(--space-3, 12px) 13px;
+  }
+
+  .mem-dist-row-trailing {
+    justify-content: space-between;
+  }
+}
+
+/* =====================================================================
+ * Animation Helpers & Reduced Motion
+ * ===================================================================== */
+@keyframes mem-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mem-spin {
+  animation: mem-spin 750ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mem-mode-panel,
+  .mem-notice,
+  .mem-status-bar.is-pulse,
+  .mem-spin {
+    animation: none;
+  }
+
+  .mem-seg-thumb,
+  .mem-seg-btn-inner,
+  .mem-choice-group .mem-choice-btn,
+  .mem-btn {
+    transition-property: opacity, background-color, border-color, color;
+  }
+}
