@@ -957,11 +957,36 @@ export function memoryPolicyStore(db, transaction, helpers) {
       return transaction(() => {
         const allBots = db.prepare('SELECT device_id, bot_id FROM device_bots').all()
           .map((row) => ({ deviceId: row.device_id, botId: row.bot_id }));
+        const knownBotKeys = new Set(allBots.map((bot) => `${bot.deviceId}\0${bot.botId}`));
         const compiled = compileMemoryPolicyForBots(allBots, { allowSkipInvalidHindsight: true });
-        if (compiled.changed) {
+        let changed = compiled.changed;
+        const affectedDevices = new Set(compiled.affectedDeviceIds);
+        const { fileInst, hindsightInst } = findBuiltinMemoryInstallations();
+        for (const inst of [fileInst, hindsightInst]) {
+          if (!inst) continue;
+          const rows = db.prepare('SELECT device_id, bot_id, json FROM bindings WHERE installation_id = ?')
+            .all(inst.installationId);
+          for (const row of rows) {
+            if (knownBotKeys.has(`${row.device_id}\0${row.bot_id}`)) continue;
+            const existing = JSON.parse(row.json);
+            const existingOverrides = isPlainObject(existing?.overrides) ? existing.overrides : {};
+            if (existing?.enabled === false && Object.keys(existingOverrides).length === 0) continue;
+            writeRawBinding(row.device_id, row.bot_id, inst.installationId, {
+              deviceId: row.device_id,
+              botId: row.bot_id,
+              installationId: inst.installationId,
+              enabled: false,
+              overrides: {},
+              revision: (existing?.revision ?? 0) + 1,
+            });
+            changed = true;
+            affectedDevices.add(row.device_id);
+          }
+        }
+        if (changed) {
           bump();
         }
-        return compiled;
+        return { changed, affectedDeviceIds: [...affectedDevices] };
       });
     },
   };

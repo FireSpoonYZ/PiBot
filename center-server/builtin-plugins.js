@@ -65,6 +65,9 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
     initialized[retireKey] = true;
     await saveInitialized();
   }
+  // Reconcile stale memory bindings (e.g. legacy disabled Hindsight with a stale enabled binding
+  // lacking baseUrl) before activating built-in memory plugins so checkEnabledBindings cannot fail.
+  store.reconcileMemoryPolicyBindings?.();
   // Ensure built-in memory plugins are globally active on upgraded DBs where they were
   // previously installed while disabled (preserving existing globalConfig & Bot overrides).
   for (const packageId of ['e-launcher.hindsight', 'e-launcher.file-memory']) {
