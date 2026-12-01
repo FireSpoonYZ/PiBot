@@ -467,15 +467,19 @@ export function BotMemorySection({
       }
     }
 
-    const normalizedOverrides = normalizeHindsightDraft(draftOverrides);
-    if (typeof normalizedOverrides.baseUrl === 'string') {
-      const customCheck = validateHindsightBaseUrl(normalizedOverrides.baseUrl);
-      if (!customCheck.ok) {
-        setSaveError(formatHindsightBaseUrlError(customCheck.code, t));
-        urlInputRef.current?.focus();
-        return;
+    let hindsightOverridesPayload: Record<string, unknown> | undefined;
+    if (draftOverrideMode === 'hindsight') {
+      const normalizedOverrides = normalizeHindsightDraft(draftOverrides);
+      if (typeof normalizedOverrides.baseUrl === 'string') {
+        const customCheck = validateHindsightBaseUrl(normalizedOverrides.baseUrl);
+        if (!customCheck.ok) {
+          setSaveError(formatHindsightBaseUrlError(customCheck.code, t));
+          urlInputRef.current?.focus();
+          return;
+        }
+        normalizedOverrides.baseUrl = customCheck.normalized;
       }
-      normalizedOverrides.baseUrl = customCheck.normalized;
+      hindsightOverridesPayload = normalizedOverrides;
     }
 
     setSaving(true);
@@ -485,7 +489,7 @@ export function BotMemorySection({
       const updated = await client.putBotMemoryPolicy(deviceId, botId, {
         expectedRevision: policy.revision,
         overrideMode: draftOverrideMode,
-        ...(draftOverrideMode === 'hindsight' ? { hindsightOverrides: normalizedOverrides } : {}),
+        ...(hindsightOverridesPayload !== undefined ? { hindsightOverrides: hindsightOverridesPayload } : {}),
       });
       if (!mountedRef.current) return;
       applyServerPolicy(updated);
