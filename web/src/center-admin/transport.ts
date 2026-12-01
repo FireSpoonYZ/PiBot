@@ -59,6 +59,8 @@ import type {
   GoogleRuleRemoveRequest,
   GoogleRulesListResponse,
   GoogleStatusResponse,
+  HindsightProbeInput,
+  HindsightProbeResult,
   InstallRequest,
   Installation,
   InstallationBotBindingsResponse,
@@ -68,6 +70,7 @@ import type {
   LoginRequest,
   McpOAuthStart,
   McpOAuthStatus,
+  MemoryPolicyView,
   Model,
   ModelConfig,
   ModelPickerResponse,
@@ -86,6 +89,7 @@ import type {
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
+  PutMemoryPolicyInput,
   QrLoginChallengeResponse,
   QrLoginClaimResponse,
   RevisionWrite,
@@ -398,6 +402,12 @@ export function createCenterApi(transport: CenterTransport) {
     listDeployments: (installationId: string) =>
       req<DeploymentReceipt[]>('GET', `${instPath(installationId)}/deployments`),
     getOperation: (operationId: string) => req<Operation>('GET', `/api/operations/${enc(operationId)}`),
+
+    // Unified 3-Tier Memory Policy
+    getMemoryPolicy: () => req<MemoryPolicyView>('GET', '/api/memory-policy'),
+    putMemoryPolicy: (input: PutMemoryPolicyInput) => req<MemoryPolicyView>('PUT', '/api/memory-policy', input),
+    probeHindsightMemory: (input: HindsightProbeInput) =>
+      req<HindsightProbeResult>('POST', '/api/memory-policy/hindsight/probe', input),
 
     // Devices, Pairing, OAuth Grants & Bots
     listDevices: () => req<CenterDevice[]>('GET', '/api/devices'),

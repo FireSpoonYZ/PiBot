@@ -1017,3 +1017,106 @@ export function safeDownloadFileName(name: string): string;
 export function flattenBodyParts(bodyParts: readonly BodyPart[]): string;
 export function normalizeBodyParts(bodyParts: readonly BodyPart[], expectedText?: string): BodyPart[];
 export function extractCenterFileRefs(bodyParts: readonly BodyPart[] | null | undefined): CenterFileRefPart[];
+
+/**
+ * Unified 3-tier Center Memory Policy ('off' | 'file' | 'hindsight') with per-Bot inherit/override.
+ * Center compiles mutually exclusive Bot bindings for built-in file-memory and hindsight plugins.
+ */
+export type MemoryMode = 'off' | 'file' | 'hindsight';
+export type BotMemoryOverrideMode = MemoryMode | null;
+
+export interface MemoryCredentialSlot {
+  path: string;
+  credentialRef?: string | null;
+  refSet?: boolean;
+  configured: boolean;
+  revision: number | null;
+}
+
+export interface MemoryPolicyBotSummary {
+  deviceId: string;
+  deviceName: string;
+  online: boolean;
+  botId: string;
+  botName: string;
+  archivedAt: string | null;
+  overrideMode: BotMemoryOverrideMode;
+  effectiveMode: MemoryMode;
+  hasCustomHindsightOverrides: boolean;
+  deploymentStatus: string;
+  runtimeApplied: boolean;
+}
+
+export interface MemoryPolicyView {
+  mode: MemoryMode;
+  revision: number;
+  hindsight: {
+    installationId: string | null;
+    available: boolean;
+    activationStatus: ActivationStatus | null;
+    globalConfig: Record<string, unknown>;
+    configSchema: JsonSchema | null;
+    uiSchema?: JsonObject | null;
+    credentialSlots: MemoryCredentialSlot[];
+  };
+  fileMemory: {
+    installationId: string | null;
+    available: boolean;
+    activationStatus: ActivationStatus | null;
+  };
+  bots: MemoryPolicyBotSummary[];
+}
+
+export interface BotMemoryPolicyView {
+  deviceId: string;
+  botId: string;
+  globalMode: MemoryMode;
+  overrideMode: BotMemoryOverrideMode;
+  effectiveMode: MemoryMode;
+  revision: number;
+  hindsight: {
+    installationId: string | null;
+    available: boolean;
+    globalConfig: Record<string, unknown>;
+    overrides: Record<string, unknown>;
+    effectiveConfig: Record<string, unknown>;
+    configSchema: JsonSchema | null;
+    uiSchema?: JsonObject | null;
+    deploymentStatus: string;
+    runtimeApplied: boolean;
+    error: ApiError['error'] | null;
+  };
+  fileMemory: {
+    installationId: string | null;
+    available: boolean;
+    deploymentStatus: string;
+    runtimeApplied: boolean;
+    error: ApiError['error'] | null;
+  };
+}
+
+export interface PutMemoryPolicyRequest {
+  expectedRevision: number;
+  mode: MemoryMode;
+  hindsightGlobalConfig?: Record<string, unknown>;
+}
+
+export interface PutBotMemoryPolicyRequest {
+  expectedRevision: number;
+  overrideMode: BotMemoryOverrideMode;
+  hindsightOverrides?: Record<string, unknown>;
+}
+
+export interface HindsightProbeRequest {
+  baseUrl?: string;
+  apiKeyRef?: string | null;
+  deviceId?: string;
+  botId?: string;
+}
+
+export interface HindsightProbeResult {
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+  code?: string;
+}

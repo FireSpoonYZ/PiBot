@@ -83,6 +83,13 @@ import type {
 } from '../../../center-contract/index.js';
 import type * as React from 'react';
 import type { CenterFileRecord, CenterFilesTransport } from '../center-files/types';
+import type {
+  HindsightProbeInput,
+  HindsightProbeResult,
+  MemoryMode,
+  MemoryPolicyView,
+  PutMemoryPolicyInput,
+} from '../memory/types';
 
 export type {
   Accepted,
@@ -129,6 +136,8 @@ export type {
   DiscoveryResult,
   EnableRequest,
   HealthState,
+  HindsightProbeInput,
+  HindsightProbeResult,
   InstallRequest,
   InstallSource,
   Installation,
@@ -139,6 +148,8 @@ export type {
   JsonSchema,
   JsonValue,
   LoginRequest,
+  MemoryMode,
+  MemoryPolicyView,
   Model,
   ModelCatalogItem,
   ModelConfig,
@@ -159,6 +170,7 @@ export type {
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
+  PutMemoryPolicyInput,
   RevisionWrite,
   RuntimeApplyStatus,
   SessionInfo,
