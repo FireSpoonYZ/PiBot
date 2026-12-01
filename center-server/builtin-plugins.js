@@ -65,6 +65,26 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
     initialized[retireKey] = true;
     await saveInitialized();
   }
+  // Ensure built-in memory plugins are globally active on upgraded DBs where they were
+  // previously installed while disabled (preserving existing globalConfig & Bot overrides).
+  for (const packageId of ['e-launcher.hindsight', 'e-launcher.file-memory']) {
+    const ensureKey = `${packageId}:memory-policy-active`;
+    const installation = store.listInstallations().find(
+      value => value.packageId === packageId && value.target === 'host' && value.kind === 'plugin' && !value.ownerBot,
+    );
+    if (!installation) continue;
+    const active = typeof store.isActive === 'function'
+      ? store.isActive(installation)
+      : Boolean(installation.enabled && installation.activation?.status === 'enabled');
+    if (!active && !initialized[ensureKey]) {
+      await complete(await packages.enable(installation.installationId, { requestId: randomUUID() }));
+    }
+    if (!initialized[ensureKey]) {
+      initialized[ensureKey] = true;
+      await saveInitialized();
+    }
+  }
   // Bots that already existed when a new default capability (e.g. vault) shipped never ran initializeBotDefaults for it; the backfill is idempotent and keeps explicit disables.
   store.backfillDefaultBindings();
+  store.reconcileMemoryPolicyBindings?.();
 }

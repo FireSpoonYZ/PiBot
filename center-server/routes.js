@@ -16,6 +16,7 @@ import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
 import { registerCenterFileRoutes } from './files-routes.js';
+import { MEMORY_PACKAGE_IDS, validateHindsightBaseUrl } from './data/memory-policy.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const required = (value, name) => value ?? fail('NOT_FOUND', `${name} not found`);
@@ -129,6 +130,66 @@ const restoreTurnSchema = {
   properties: { botId: boundedId, admissionId: boundedId },
   additionalProperties: false,
 };
+const memoryModeSchema = { enum: ['off', 'file', 'hindsight'] };
+const putMemoryPolicySchema = {
+  type: 'object',
+  required: ['expectedRevision', 'mode'],
+  properties: {
+    expectedRevision: revision,
+    mode: memoryModeSchema,
+    hindsightGlobalConfig: { type: 'object' },
+  },
+  additionalProperties: false,
+};
+const putBotMemoryPolicySchema = {
+  type: 'object',
+  required: ['expectedRevision', 'overrideMode'],
+  properties: {
+    expectedRevision: revision,
+    overrideMode: { anyOf: [memoryModeSchema, { type: 'null' }] },
+    hindsightOverrides: { type: 'object' },
+  },
+  additionalProperties: false,
+};
+const hindsightProbeBodySchema = {
+  type: 'object',
+  properties: {
+    baseUrl: { type: 'string', maxLength: 2048 },
+    apiKeyRef: { anyOf: [{ type: 'string', maxLength: 256 }, { type: 'null' }] },
+    deviceId: boundedId,
+    botId: boundedId,
+  },
+  additionalProperties: false,
+};
+async function readBoundedResponseText(response, maxBytes) {
+  const contentLength = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const rawText = typeof response.text === 'function' ? await response.text() : '';
+    return Buffer.byteLength(rawText, 'utf8') > maxBytes ? null : rawText;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 function validate(schema, value) { if (!checkSchema(schema, value)) fail('VALIDATION_FAILED', 'Invalid input'); return value; }
 /** Hosts report these; 'pending' is derived by the center and never accepted. */
 const runtimeStatuses = ['applying', 'waiting-idle', 'applied', 'failed'];
@@ -655,6 +716,206 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return result;
   }
   route('POST', '/api/installations/:id/actions/:action', req => action(req.params.id, req.params.action, req.body), true);
+  function findBuiltinHindsightInstallation() {
+    const candidates = store.listInstallations().filter(
+      inst => inst.packageId === MEMORY_PACKAGE_IDS.hindsight && inst.target === 'host' && inst.kind === 'plugin' && !inst.ownerBot,
+    );
+    if (candidates.length === 0) return null;
+    return candidates.find(inst => store.isActive(inst)) ?? candidates[0];
+  }
+  function assertHindsightConfigCredentials(config) {
+    const hsInst = findBuiltinHindsightInstallation();
+    if (hsInst) {
+      assertConfigCredentials(store.getInstallationConfig(hsInst.installationId).configSchema, config);
+    } else if (typeof config?.apiKeyRef === 'string') {
+      assertPublicCredentialId(config.apiKeyRef);
+    }
+  }
+  route('GET', '/api/memory-policy', () => store.getMemoryPolicy({ devices: listOwnerDevices() }));
+  route('PUT', '/api/memory-policy', async req => {
+    const body = validate(putMemoryPolicySchema, object(req.body));
+    if (body.hindsightGlobalConfig !== undefined) {
+      assertHindsightConfigCredentials(body.hindsightGlobalConfig);
+    }
+    const { affectedDeviceIds } = store.putMemoryPolicy(body);
+    for (const deviceId of affectedDeviceIds) {
+      try {
+        if (packages?.reconcileDevice) await packages.reconcileDevice(deviceId);
+      } finally {
+        notify(deviceId);
+      }
+    }
+    return store.getMemoryPolicy({ devices: listOwnerDevices() });
+  }, true);
+  route('GET', '/api/devices/:deviceId/bots/:botId/memory-policy', req =>
+    store.getBotMemoryPolicy(req.params.deviceId, req.params.botId));
+  route('PUT', '/api/devices/:deviceId/bots/:botId/memory-policy', async req => {
+    const { deviceId, botId } = req.params;
+    const body = validate(putBotMemoryPolicySchema, object(req.body));
+    if (body.hindsightOverrides !== undefined) {
+      assertHindsightConfigCredentials(body.hindsightOverrides);
+    }
+    const { affectedDeviceIds } = store.putBotMemoryPolicy(deviceId, botId, body);
+    for (const targetDeviceId of affectedDeviceIds) {
+      try {
+        if (packages?.reconcileDevice) await packages.reconcileDevice(targetDeviceId);
+      } finally {
+        notify(targetDeviceId);
+      }
+    }
+    return store.getBotMemoryPolicy(deviceId, botId);
+  }, true);
+  route('POST', '/api/memory-policy/hindsight/probe', async req => {
+    const body = validate(hindsightProbeBodySchema, object(req.body ?? {}));
+    if ((body.deviceId !== undefined) !== (body.botId !== undefined)) {
+      fail('INVALID_ARGUMENT', 'deviceId and botId must be provided together');
+    }
+    const hsInst = findBuiltinHindsightInstallation();
+    let effectiveBaseUrl;
+    let effectiveApiKeyRef = null;
+    if (body.deviceId && body.botId) {
+      const botPolicy = store.getBotMemoryPolicy(body.deviceId, body.botId);
+      if (typeof botPolicy.hindsight.effectiveConfig?.baseUrl === 'string') {
+        effectiveBaseUrl = botPolicy.hindsight.effectiveConfig.baseUrl;
+      }
+      if (typeof botPolicy.hindsight.effectiveConfig?.apiKeyRef === 'string' && botPolicy.hindsight.effectiveConfig.apiKeyRef) {
+        effectiveApiKeyRef = botPolicy.hindsight.effectiveConfig.apiKeyRef;
+      }
+    } else if (hsInst) {
+      const globalCfg = store.getInstallationConfig(hsInst.installationId).globalConfig;
+      if (typeof globalCfg?.baseUrl === 'string') effectiveBaseUrl = globalCfg.baseUrl;
+      if (typeof globalCfg?.apiKeyRef === 'string' && globalCfg.apiKeyRef) effectiveApiKeyRef = globalCfg.apiKeyRef;
+    }
+    const rawBaseUrl = body.baseUrl !== undefined ? body.baseUrl : effectiveBaseUrl;
+    const rawApiKeyRef = body.apiKeyRef !== undefined
+      ? (typeof body.apiKeyRef === 'string' && body.apiKeyRef.trim() ? body.apiKeyRef.trim() : null)
+      : effectiveApiKeyRef;
+
+    const urlCheck = validateHindsightBaseUrl(rawBaseUrl);
+    if (!urlCheck.ok) fail('VALIDATION_FAILED', urlCheck.message);
+
+    let apiKey;
+    if (rawApiKeyRef !== null) {
+      const safeRef = assertPublicCredentialId(rawApiKeyRef);
+      const credMeta = store.getCredential(safeRef);
+      if (!credMeta || !credMeta.configured) {
+        return {
+          ok: false,
+          message: 'Referenced API key credential is not configured',
+          latencyMs: 0,
+          code: 'CREDENTIAL_NOT_CONFIGURED',
+        };
+      }
+      apiKey = store.resolveCredential(safeRef);
+      if (typeof apiKey !== 'string' || !/^[\x21-\x7e]+$/.test(apiKey)) {
+        return {
+          ok: false,
+          message: 'Referenced API key contains invalid header characters',
+          latencyMs: 0,
+          code: 'INVALID_CREDENTIAL',
+        };
+      }
+    }
+
+    if (body.deviceId && body.botId && hsInst && store.isActive(hsInst)) {
+      const binding = store.getBotCapability(body.deviceId, body.botId, hsInst.installationId);
+      const effectiveUrlCheck = typeof effectiveBaseUrl === 'string'
+        ? validateHindsightBaseUrl(effectiveBaseUrl)
+        : { ok: false };
+      const matchesEffective = Boolean(
+        binding?.enabled
+        && effectiveUrlCheck.ok
+        && effectiveUrlCheck.normalized === urlCheck.normalized
+        && rawApiKeyRef === effectiveApiKeyRef,
+      );
+      if (matchesEffective && actions(hsInst.installationId).some(item => item.id === 'probe')) {
+        const startedAt = Date.now();
+        try {
+          const probeResult = await action(hsInst.installationId, 'probe', {
+            requestId: randomUUID(),
+            deviceId: body.deviceId,
+            botId: body.botId,
+            input: {},
+          });
+          if (probeResult?.result?.ok === true) {
+            return {
+              ok: true,
+              message: 'Connected to Hindsight service',
+              latencyMs: Math.max(0, Date.now() - startedAt),
+            };
+          }
+        } catch {
+          // Fall back to direct Center HTTP probe below when Host is offline or not yet deployed.
+        }
+      }
+    }
+
+    const startedAt = Date.now();
+    const headers = { Accept: 'application/json' };
+    if (apiKey !== undefined) headers.Authorization = `Bearer ${apiKey}`;
+    try {
+      const response = await fetch(`${urlCheck.normalized}/v1/default/banks`, {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      const latencyMs = Math.max(0, Date.now() - startedAt);
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel?.().catch(() => {});
+        return {
+          ok: false,
+          message: `Hindsight authentication failed (HTTP ${response.status})`,
+          latencyMs,
+          code: 'HINDSIGHT_AUTH_FAILED',
+        };
+      }
+      if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
+        return {
+          ok: false,
+          message: `Hindsight service returned HTTP ${response.status}`,
+          latencyMs,
+          code: 'HINDSIGHT_HTTP_ERROR',
+        };
+      }
+      const bodyText = await readBoundedResponseText(response, 2 * 1024 * 1024);
+      if (bodyText === null) {
+        return {
+          ok: false,
+          message: 'Hindsight service response exceeded size limit',
+          latencyMs,
+          code: 'HINDSIGHT_INVALID_RESPONSE',
+        };
+      }
+      if (bodyText.length > 0) {
+        try {
+          JSON.parse(bodyText);
+        } catch {
+          return {
+            ok: false,
+            message: 'Hindsight service returned an invalid JSON response',
+            latencyMs,
+            code: 'HINDSIGHT_INVALID_RESPONSE',
+          };
+        }
+      }
+      return {
+        ok: true,
+        message: 'Connected to Hindsight service',
+        latencyMs,
+      };
+    } catch (err) {
+      const latencyMs = Math.max(0, Date.now() - startedAt);
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return {
+        ok: false,
+        message: timedOut ? 'Connection to Hindsight service timed out' : 'Unable to reach Hindsight service',
+        latencyMs,
+        code: timedOut ? 'TIMEOUT' : 'HINDSIGHT_UNREACHABLE',
+      };
+    }
+  }, true);
   route('POST', '/api/installations/:id/tools/list', async req => {
     const body = object(req.body); const deviceId = text(body.deviceId, 'deviceId'); const botId = text(body.botId, 'botId');
     if (execution.hasBuiltin?.(req.params.id)) {
