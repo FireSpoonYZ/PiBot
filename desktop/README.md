@@ -46,6 +46,17 @@ X11（含 XWayland）下，PiBot 已向窗口管理器请求让桌宠置顶并�
 
 如果你在 KDE「系统设置 → 窗口管理 → 窗口规则」或 PiBot「设置 → 外观与对话 → 悬浮桌宠 → KDE 窗口规则」中移除了该规则，后续启动和更新会尊重选择、不再强行写回；随时可在上述设置项中一键「应用规则 / 重新应用」或「移除规则」。若 `~/.config/kwinrulesrc` 为外部管理的符号链接（如 Nix / dotfiles），PiBot 会跳过自动改写，安装包中仍保留 `/usr/share/pibot/desktop-pet.kwinrule`（源码 [`desktop-pet.kwinrule`](linux/desktop-pet.kwinrule)）供手动导入或声明式引用。
 
+### niri：聊天框只露出一条边，点别处才闪现
+
+即使桌宠已经悬浮，niri 也可能向 GTK 3 发送平铺状态。此时窗口可能要等到失焦才采用聊天框请求的新尺寸，恰好撞上「点外部收起」。[桌宠专用规则](linux/desktop-pet.niri.kdl)同时设置 `open-floating true` 和 `tiled-state false`，只匹配标题为 `PiBot` 的桌宠，不影响 `Pi Bot` 主窗口。
+
+- **niri 25.11 及以上，且安装包包含该规则**：在 `~/.config/niri/config.kdl` 顶层的通用窗口规则之后添加 `include "/usr/share/pibot/desktop-pet.niri.kdl"`。
+- **niri 25.05～25.08，或使用旧安装包**：把上面链接中完整的 `window-rule` 块复制到配置末尾。PiBot 不会自动改写你的 niri 配置。
+
+保存后运行 `niri validate`，再隐藏并重新显示桌宠，让新建窗口应用规则。若规则没有匹配，可用 `niri msg pick-window` 点选桌宠，核对实际的 `app_id` 和 `title`。
+
+原生 Wayland 下由 niri 管理桌宠位置。桌宠从窗口左上向右、向下展开，不再用 GTK 的局部坐标恢复屏幕位置；仍可拖动头像。若拖到屏幕右下边缘，请给聊天框留出展开空间。
+
 ### 语音
 
 先展开桌宠，点击「语音设置」，为语音识别填写 OpenAI 兼容的接口基础地址、模型和服务所需的 API 密钥。

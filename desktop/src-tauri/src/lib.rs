@@ -205,7 +205,6 @@ pub fn run() {
     .manage(updates::UpdateState::default())
     .manage(clipboard_runtime::ClipboardRuntime::new())
     .manage(host_service::HostStartup::default())
-    .manage(desktop_pet::DesktopPet::default())
     .manage(kde_window_rule::KdeWindowRuleManager::default())
     .manage(pet_voice::PetVoiceState::default())
     .on_window_event(|window, event| {
@@ -264,6 +263,7 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
     .setup(|app| {
+      app.manage(desktop_pet::DesktopPet::for_display());
       browser_guest::prepare_main_window(app.handle());
       browser_guest::start_watchdog(app.handle().clone());
       host_service::start_configured_host(app.handle());

@@ -26,6 +26,7 @@
         "files": {
           "/usr/lib/systemd/user/e-launcher-host.service": "../linux/e-launcher-host.service",
           "/usr/share/pibot/desktop-pet.kwinrule": "../linux/desktop-pet.kwinrule",
+          "/usr/share/pibot/desktop-pet.niri.kdl": "../linux/desktop-pet.niri.kdl",
           "/usr/lib/pibot/pibot-hostctl": "../linux/pibot-hostctl",
           "/etc/sudoers.d/pibot-hostctl": "../linux/pibot.sudoers"
         },
@@ -47,7 +48,8 @@
         ],
         "files": {
           "/usr/lib/systemd/user/e-launcher-host.service": "../linux/e-launcher-host.service",
-          "/usr/share/pibot/desktop-pet.kwinrule": "../linux/desktop-pet.kwinrule"
+          "/usr/share/pibot/desktop-pet.kwinrule": "../linux/desktop-pet.kwinrule",
+          "/usr/share/pibot/desktop-pet.niri.kdl": "../linux/desktop-pet.niri.kdl"
         },
         "desktopTemplate": "../linux/pibot.desktop"
       }
