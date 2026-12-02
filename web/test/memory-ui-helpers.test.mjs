@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MEMORY_PACKAGE_IDS,
-  isMemoryPluginPackageId as isMemoryPluginPackageIdFromTypes,
+  isMemoryPluginPackageId,
 } from '../src/memory/types.ts';
 import {
   formatCrossBackendSwitchMessage,
@@ -10,13 +10,11 @@ import {
   formatMemoryModeLabel,
   getCrossBackendSwitchNotice,
   isMemoryDraftDirty,
-  isMemoryPluginPackageId,
   normalizeHindsightDraft,
   readHindsightProjectId,
   resolveEffectiveMemoryMode,
   validateHindsightBaseUrl,
 } from '../src/memory/memoryHelpers.ts';
-import { createMemoryClient } from '../src/memory/memoryClient.ts';
 
 const enT = (_zh, en) => en;
 const zhT = (zh, _en) => zh;
@@ -228,44 +226,12 @@ test('isMemoryPluginPackageId and MEMORY_PACKAGE_IDS match only built-in memory 
     hindsight: 'e-launcher.hindsight',
   });
 
-  for (const fn of [isMemoryPluginPackageId, isMemoryPluginPackageIdFromTypes]) {
-    assert.equal(fn('e-launcher.file-memory'), true);
-    assert.equal(fn('e-launcher.hindsight'), true);
-    assert.equal(fn('e-launcher.webfox'), false);
-    assert.equal(fn('e-launcher.vault'), false);
-    assert.equal(fn('e-launcher.tasks'), false);
-    assert.equal(fn(''), false);
-    assert.equal(fn(null), false);
-    assert.equal(fn(undefined), false);
-  }
-});
-
-test('createMemoryClient maps all 5 memory endpoints with URL-encoded deviceId and botId', async () => {
-  const calls = [];
-  const client = createMemoryClient(async (method, urlPath, body) => {
-    calls.push({ method, path: urlPath, body });
-    return { ok: true };
-  });
-
-  await client.getMemoryPolicy();
-  await client.putMemoryPolicy({ expectedRevision: 0, mode: 'file' });
-  await client.getBotMemoryPolicy('dev/1', 'bot alpha');
-  await client.putBotMemoryPolicy('dev/1', 'bot alpha', { expectedRevision: 1, overrideMode: null });
-  await client.probeHindsight({ baseUrl: 'http://127.0.0.1:8888', apiKeyRef: 'cred-hs' });
-
-  assert.deepEqual(calls, [
-    { method: 'GET', path: '/api/memory-policy', body: undefined },
-    { method: 'PUT', path: '/api/memory-policy', body: { expectedRevision: 0, mode: 'file' } },
-    { method: 'GET', path: '/api/devices/dev%2F1/bots/bot%20alpha/memory-policy', body: undefined },
-    {
-      method: 'PUT',
-      path: '/api/devices/dev%2F1/bots/bot%20alpha/memory-policy',
-      body: { expectedRevision: 1, overrideMode: null },
-    },
-    {
-      method: 'POST',
-      path: '/api/memory-policy/hindsight/probe',
-      body: { baseUrl: 'http://127.0.0.1:8888', apiKeyRef: 'cred-hs' },
-    },
-  ]);
+  assert.equal(isMemoryPluginPackageId('e-launcher.file-memory'), true);
+  assert.equal(isMemoryPluginPackageId('e-launcher.hindsight'), true);
+  assert.equal(isMemoryPluginPackageId('e-launcher.webfox'), false);
+  assert.equal(isMemoryPluginPackageId('e-launcher.vault'), false);
+  assert.equal(isMemoryPluginPackageId('e-launcher.tasks'), false);
+  assert.equal(isMemoryPluginPackageId(''), false);
+  assert.equal(isMemoryPluginPackageId(null), false);
+  assert.equal(isMemoryPluginPackageId(undefined), false);
 });

@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { operationCatalog, operationScopes } from '../../center-contract/operations/index.js';
 import { registerAuth } from '../../center-server/auth.js';
@@ -14,6 +15,8 @@ import { openCenterStore } from '../../center-server/data/index.js';
 import {
   MEMORY_MODES,
   MEMORY_PACKAGE_IDS,
+  compiledHindsightOverrides,
+  mergeEffectiveConfig,
   validateHindsightBaseUrl,
 } from '../../center-server/data/memory-policy.js';
 import { openHostBridge } from '../../center-server/host-bridge.js';
@@ -29,6 +32,7 @@ const hostRequire = createRequire(new URL('../../host-core/package.json', import
 const Fastify = centerRequire('fastify');
 const NPM_CLI = path.join(path.dirname(centerRequire.resolve('npm/package.json')), 'bin', 'npm-cli.js');
 const tar = hostRequire('tar');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const HINDSIGHT_SCHEMA = JSON.parse(
   fs.readFileSync(new URL('../../plugins/hindsight/config.schema.json', import.meta.url), 'utf8'),
@@ -192,26 +196,148 @@ async function makePluginArchive(workDir, { packageId, pkgName, displayName, ver
   return fs.readFileSync(archive);
 }
 
-async function startMockHindsightServer(handler) {
-  const server = http.createServer(handler);
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  const baseUrl = `http://127.0.0.1:${address.port}`;
+function seedAdditionalMemoryInstallation(
+  store,
+  { installationId, packageId, displayName, version, enabled = true },
+) {
+  store.putInstallation({
+    installationId,
+    packageId,
+    displayName,
+    kind: 'plugin',
+    source: { type: 'artifact', artifactRef: `builtin-${installationId}` },
+    target: 'host',
+    targetVersion: version,
+    enabled,
+    activation: {
+      status: enabled ? 'enabled' : 'disabled',
+      error: null,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    revision: 0,
+  }, null);
+}
+
+async function createIsolatedBuiltinPluginsFixture(manifestItems) {
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-builtin-fixture-'));
+  const builtinDir = path.join(fixtureRoot, 'build', 'builtin-plugins');
+  const serverDir = path.join(fixtureRoot, 'center-server');
+  fs.mkdirSync(builtinDir, { recursive: true });
+  fs.mkdirSync(serverDir, { recursive: true });
+  fs.writeFileSync(path.join(fixtureRoot, 'package.json'), JSON.stringify({ type: 'module' }) + '\n');
+
+  const manifest = [];
+  for (const { archiveBuffer, ...entry } of manifestItems) {
+    if (archiveBuffer) {
+      fs.writeFileSync(path.join(builtinDir, entry.file), archiveBuffer);
+    }
+    manifest.push(entry);
+  }
+  fs.writeFileSync(path.join(builtinDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+
+  const builtinPluginsCopy = path.join(serverDir, 'builtin-plugins.js');
+  fs.copyFileSync(path.join(REPO_ROOT, 'center-server', 'builtin-plugins.js'), builtinPluginsCopy);
+  const { initializeBuiltinPlugins } = await import(pathToFileURL(builtinPluginsCopy).href);
+
   return {
-    baseUrl,
-    close() {
-      return new Promise((resolve) => server.close(() => resolve()));
+    fixtureRoot,
+    initializeBuiltinPlugins,
+    cleanup() {
+      fs.rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     },
   };
+}
+
+function openDeviceEventStream(baseUrl, deviceId, token) {
+  return new Promise((resolve, reject) => {
+    const events = [];
+    const waiters = [];
+    let buffer = '';
+    let settled = false;
+
+    const req = http.request(
+      `${baseUrl}/api/host/events`,
+      {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-device-id': deviceId,
+        },
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          if (!settled) {
+            settled = true;
+            reject(new Error(`SSE failed for ${deviceId}: HTTP ${res.statusCode}`));
+          }
+          return;
+        }
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          buffer += chunk;
+          let boundary;
+          while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const match = /^event:\s*(.+)$/m.exec(frame);
+            if (!match) continue;
+            const name = match[1].trim();
+            events.push(name);
+            for (let i = waiters.length - 1; i >= 0; i -= 1) {
+              if (waiters[i].check()) {
+                const { resolve: done, timer } = waiters[i];
+                waiters.splice(i, 1);
+                clearTimeout(timer);
+                done();
+              }
+            }
+          }
+          if (!settled && events.includes('heartbeat')) {
+            settled = true;
+            resolve(handle);
+          }
+        });
+      },
+    );
+
+    const handle = {
+      events,
+      waitForEvent(eventName, minCount = 1, timeoutMs = 3000) {
+        const count = () => events.filter((item) => item === eventName).length;
+        if (count() >= minCount) return Promise.resolve();
+        return new Promise((resWait, rejWait) => {
+          const timer = setTimeout(() => {
+            const idx = waiters.findIndex((item) => item.timer === timer);
+            if (idx !== -1) waiters.splice(idx, 1);
+            rejWait(
+              new Error(`Timed out waiting for ${minCount} '${eventName}' event(s) on ${deviceId}; saw ${JSON.stringify(events)}`),
+            );
+          }, timeoutMs);
+          waiters.push({ check: () => count() >= minCount, resolve: resWait, timer });
+        });
+      },
+      close() {
+        for (const item of waiters.splice(0)) clearTimeout(item.timer);
+        req.destroy();
+      },
+    };
+
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    req.end();
+  });
 }
 
 async function openCenterHarness({
   seedPlugins = true,
   hindsightGlobalConfig = null,
   relayCall = null,
+  reconcileDevice = null,
   mcpClients = [],
 } = {}) {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-memory-policy-http-'));
@@ -259,6 +385,9 @@ async function openCenterHarness({
   const packages = {
     async reconcileDevice(deviceId) {
       reconciledDevices.push(deviceId);
+      if (typeof reconcileDevice === 'function') {
+        return reconcileDevice(deviceId);
+      }
     },
     revalidate() {},
   };
@@ -446,6 +575,7 @@ async function openCenterHarness({
     routes,
     dataRoot,
     pluginIds,
+    deviceTokens: { 'dev-1': dev1Token, 'dev-2': dev2Token },
     relayCalls,
     reconciledDevices,
     login,
@@ -1155,46 +1285,12 @@ test('validation, CAS conflicts, legacy putBotCapability mutual exclusion, and B
   }
 });
 
-test('HTTP memory policy routes, Hindsight probe endpoint, and MCP file_memory_* gating', async () => {
-  const PROBE_SECRET = 'hs-probe-secret-token-771';
-  let serverBehavior = 'ok';
-  const receivedProbeRequests = [];
-
-  const mockHs = await startMockHindsightServer((req, res) => {
-    receivedProbeRequests.push({
-      method: req.method,
-      url: req.url,
-      authorization: req.headers.authorization ?? null,
-    });
-    if (serverBehavior === 'unauthorized') {
-      res.writeHead(401, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'unauthorized' }));
-      return;
-    }
-    if (serverBehavior === 'server-error') {
-      res.writeHead(500, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'boom' }));
-      return;
-    }
-    if (serverBehavior === 'invalid-json') {
-      res.writeHead(200, { 'content-type': 'text/plain' });
-      res.end('not-valid-json');
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ banks: [] }));
-  });
-
+test('HTTP memory policy routes and MCP file_memory_* gating', async () => {
   const fileMemoryNotes = new Map();
-  let hostProbeCalls = 0;
 
   const center = await openCenterHarness({
     relayCall: async ({ method, params }) => {
       assert.equal(method, 'callCapabilityAction');
-      if (params.action === 'probe') {
-        hostProbeCalls += 1;
-        return { result: { ok: true, version: HINDSIGHT_MANIFEST.version, operation: 'listBanks' } };
-      }
       if (params.action === 'file_memory_put') {
         fileMemoryNotes.set(params.request.input.key, {
           key: params.request.input.key,
@@ -1220,16 +1316,11 @@ test('HTTP memory policy routes, Hindsight probe endpoint, and MCP file_memory_*
     assert.equal((await center.app.inject({ method: 'PUT', url: '/api/memory-policy', payload: { expectedRevision: 0, mode: 'file' } })).statusCode, 401);
     assert.equal((await center.app.inject({ method: 'GET', url: '/api/devices/dev-1/bots/bot-1/memory-policy' })).statusCode, 401);
     assert.equal((await center.app.inject({ method: 'PUT', url: '/api/devices/dev-1/bots/bot-1/memory-policy', payload: { expectedRevision: 0, overrideMode: 'file' } })).statusCode, 401);
-    assert.equal((await center.app.inject({ method: 'POST', url: '/api/memory-policy/hindsight/probe', payload: { baseUrl: mockHs.baseUrl } })).statusCode, 401);
 
     const session = await center.login();
     const owner = center.owner(session);
     assert.equal(
       (await center.app.inject({ method: 'PUT', url: '/api/memory-policy', headers: { cookie: session.cookie }, payload: { expectedRevision: 0, mode: 'file' } })).statusCode,
-      403,
-    );
-    assert.equal(
-      (await center.app.inject({ method: 'POST', url: '/api/memory-policy/hindsight/probe', headers: { cookie: session.cookie }, payload: { baseUrl: mockHs.baseUrl } })).statusCode,
       403,
     );
 
@@ -1275,6 +1366,7 @@ test('HTTP memory policy routes, Hindsight probe endpoint, and MCP file_memory_*
     assert.equal(bot1FileRes.statusCode, 200, bot1FileRes.body);
     assert.equal(bot1FileRes.json().effectiveMode, 'file');
     assert.equal(bot1FileRes.json().revision, 1);
+    assert.equal(Object.hasOwn(bot1FileRes.json(), 'affectedDeviceIds'), false);
     assert.ok(center.reconciledDevices.includes('dev-1'));
 
     const putRes = await center.routes.operations.call(fileMemOAuthActor, 'file_memory_put', {
@@ -1308,80 +1400,21 @@ test('HTTP memory policy routes, Hindsight probe endpoint, and MCP file_memory_*
     // Missing Bot -> 404 NOT_FOUND.
     assert.equal((await owner.get('/api/devices/dev-1/bots/no-such-bot/memory-policy')).statusCode, 404);
 
-    // 5. POST /api/memory-policy/hindsight/probe validation, credential resolution, direct HTTP & Host delegation.
-    const badProbe = await owner.post('/api/memory-policy/hindsight/probe', {
-      baseUrl: 'http://remote-hindsight.example:8888',
-    });
-    assert.equal(badProbe.statusCode, 400);
-    assert.equal(badProbe.json().error.code, 'VALIDATION_FAILED');
-
-    const missingCredProbe = await owner.post('/api/memory-policy/hindsight/probe', {
-      baseUrl: mockHs.baseUrl,
-      apiKeyRef: 'missing-cred-ref',
-    });
-    assert.equal(missingCredProbe.statusCode, 200);
-    assert.equal(missingCredProbe.json().ok, false);
-    assert.equal(missingCredProbe.json().code, 'CREDENTIAL_NOT_CONFIGURED');
-
-    center.store.putCredential('cred-hs-probe', { expectedRevision: null, value: PROBE_SECRET });
-    const okProbe = await owner.post('/api/memory-policy/hindsight/probe', {
-      baseUrl: `${mockHs.baseUrl}/`,
-      apiKeyRef: 'cred-hs-probe',
-    });
-    assert.equal(okProbe.statusCode, 200, okProbe.body);
-    assert.equal(okProbe.json().ok, true);
-    assert.equal(typeof okProbe.json().latencyMs, 'number');
-    assert.equal(okProbe.body.includes(PROBE_SECRET), false, 'probe response must never echo API key');
-    assert.equal(receivedProbeRequests.length, 1);
-    assert.equal(receivedProbeRequests[0].url, '/v1/default/banks');
-    assert.equal(receivedProbeRequests[0].authorization, `Bearer ${PROBE_SECRET}`);
-
-    serverBehavior = 'unauthorized';
-    const authFailProbe = await owner.post('/api/memory-policy/hindsight/probe', {
-      baseUrl: mockHs.baseUrl,
-      apiKeyRef: 'cred-hs-probe',
-    });
-    assert.equal(authFailProbe.statusCode, 200);
-    assert.equal(authFailProbe.json().ok, false);
-    assert.equal(authFailProbe.json().code, 'HINDSIGHT_AUTH_FAILED');
-
-    serverBehavior = 'server-error';
-    const err500Probe = await owner.post('/api/memory-policy/hindsight/probe', { baseUrl: mockHs.baseUrl });
-    assert.equal(err500Probe.statusCode, 200);
-    assert.equal(err500Probe.json().ok, false);
-    assert.equal(err500Probe.json().code, 'HINDSIGHT_HTTP_ERROR');
-
-    serverBehavior = 'invalid-json';
-    const invalidJsonProbe = await owner.post('/api/memory-policy/hindsight/probe', { baseUrl: mockHs.baseUrl });
-    assert.equal(invalidJsonProbe.statusCode, 200);
-    assert.equal(invalidJsonProbe.json().ok, false);
-    assert.equal(invalidJsonProbe.json().code, 'HINDSIGHT_INVALID_RESPONSE');
-    serverBehavior = 'ok';
-
-    // 6. Switch Bot 1 to 'hindsight' -> MCP file_memory_* immediately fails with EXTENSION_DISABLED, and Host probe delegates!
+    // 5. Switch Bot 1 to 'hindsight' -> MCP file_memory_* immediately fails with EXTENSION_DISABLED.
+    center.store.putCredential('cred-hs-bot1', { expectedRevision: null, value: 'hs-bot1-secret-token' });
     const bot1HsRes = await owner.put('/api/devices/dev-1/bots/bot-1/memory-policy', {
       expectedRevision: 1,
       overrideMode: 'hindsight',
       hindsightOverrides: {
-        baseUrl: mockHs.baseUrl,
-        apiKeyRef: 'cred-hs-probe',
+        baseUrl: 'http://127.0.0.1:8888',
+        apiKeyRef: 'cred-hs-bot1',
       },
     });
     assert.equal(bot1HsRes.statusCode, 200, bot1HsRes.body);
     assert.equal(bot1HsRes.json().effectiveMode, 'hindsight');
     await assertFileMemoryDisabled();
 
-    const httpRequestsBeforeDelegatedProbe = receivedProbeRequests.length;
-    const delegatedProbe = await owner.post('/api/memory-policy/hindsight/probe', {
-      deviceId: 'dev-1',
-      botId: 'bot-1',
-    });
-    assert.equal(delegatedProbe.statusCode, 200, delegatedProbe.body);
-    assert.equal(delegatedProbe.json().ok, true);
-    assert.equal(hostProbeCalls, 1);
-    assert.equal(receivedProbeRequests.length, httpRequestsBeforeDelegatedProbe);
-
-    // 7. Switch Global to 'file' + reset Bot 1 to inherit (null) -> file_memory_* succeeds; Global -> 'off' -> EXTENSION_DISABLED.
+    // 6. Switch Global to 'file' + reset Bot 1 to inherit (null) -> file_memory_* succeeds; Global -> 'off' -> EXTENSION_DISABLED.
     const globalFileRes = await owner.put('/api/memory-policy', {
       expectedRevision: 0,
       mode: 'file',
@@ -1389,6 +1422,7 @@ test('HTTP memory policy routes, Hindsight probe endpoint, and MCP file_memory_*
     assert.equal(globalFileRes.statusCode, 200, globalFileRes.body);
     assert.equal(globalFileRes.json().mode, 'file');
     assert.equal(globalFileRes.json().revision, 1);
+    assert.equal(Object.hasOwn(globalFileRes.json(), 'affectedDeviceIds'), false);
     // Bot 1 still overrides to 'hindsight', so file_memory_* stays disabled until reset to null.
     await assertFileMemoryDisabled();
 
@@ -1414,7 +1448,6 @@ test('HTTP memory policy routes, Hindsight probe endpoint, and MCP file_memory_*
     await assertFileMemoryDisabled();
   } finally {
     await center.close();
-    await mockHs.close();
   }
 });
 
@@ -1503,7 +1536,7 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
     }
 
     const roWriteDenied = await center.mcpCallTool(roToken, 'capability_memory_policy_set', {
-      expectedRevision: 0,
+      expectedRevision: 1,
       mode: 'file',
     });
     assert.equal(roWriteDenied.isError, true);
@@ -1526,7 +1559,7 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
     const roOAuthActor = { kind: 'oauth', clientId: 'mcp-cap-ro', scopes: ['pibot:capabilities:read'] };
     const unrelatedOAuthActor = { kind: 'oauth', clientId: 'mcp-bots-only', scopes: ['pibot:bots:read', 'pibot:bots:write'] };
     await assert.rejects(
-      () => center.routes.operations.call(roOAuthActor, 'capability_memory_policy_set', { expectedRevision: 0, mode: 'file' }),
+      () => center.routes.operations.call(roOAuthActor, 'capability_memory_policy_set', { expectedRevision: 1, mode: 'file' }),
       (err) => err?.code === 'FORBIDDEN',
     );
     await assert.rejects(
@@ -1551,11 +1584,12 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
     );
 
     // 3. Authorized OAuth MCP read returns sanitized policy with zero secret/URL leaks.
+    // Note: seedBuiltinMemoryPlugins calls putInstallationConfig on built-in Hindsight, advancing memory_policy.revision to 1.
     const mcpGet = await center.mcpCallTool(roToken, 'capability_memory_policy_get', {});
     assert.equal(mcpGet.isError, false, mcpGet.raw);
     assertNoSecrets(mcpGet.raw, 'MCP capability_memory_policy_get');
     assert.equal(mcpGet.data.mode, 'off');
-    assert.equal(mcpGet.data.revision, 0);
+    assert.equal(mcpGet.data.revision, 1);
     assert.equal(mcpGet.data.hindsight.safeGlobalConfig.projectId, 'proj-alpha');
     assert.equal(mcpGet.data.hindsight.safeGlobalConfig.mode, 'read-write');
     assert.equal(mcpGet.data.hindsight.safeGlobalConfig.timeoutMs, 15000);
@@ -1575,7 +1609,7 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
       { apiKeyRef: null },
     ]) {
       const deniedGlobal = await center.mcpCallTool(rwToken, 'capability_memory_policy_set', {
-        expectedRevision: 0,
+        expectedRevision: 1,
         mode: 'hindsight',
         safeHindsightConfigPatch: badPatch,
       });
@@ -1595,14 +1629,14 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
 
     // 5. Authorized OAuth MCP safe global update invokes the same owner route & preserves UI-configured restricted fields!
     const mcpSetGlobal = await center.mcpCallTool(rwToken, 'capability_memory_policy_set', {
-      expectedRevision: 0,
+      expectedRevision: 1,
       mode: 'hindsight',
       safeHindsightConfigPatch: { mode: 'read-only', projectId: 'proj-beta', timeoutMs: 20000 },
     });
     assert.equal(mcpSetGlobal.isError, false, mcpSetGlobal.raw);
     assertNoSecrets(mcpSetGlobal.raw, 'MCP capability_memory_policy_set');
     assert.equal(mcpSetGlobal.data.mode, 'hindsight');
-    assert.equal(mcpSetGlobal.data.revision, 1);
+    assert.equal(mcpSetGlobal.data.revision, 2);
     assert.equal(mcpSetGlobal.data.hindsight.safeGlobalConfig.projectId, 'proj-beta');
     assert.equal(mcpSetGlobal.data.hindsight.safeGlobalConfig.mode, 'read-only');
     assert.equal(mcpSetGlobal.data.hindsight.safeGlobalConfig.timeoutMs, 20000);
@@ -1610,7 +1644,7 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
     // Owner GET confirms exact same underlying state AND restricted fields stayed intact.
     const ownerGlobalAfter = (await owner.get('/api/memory-policy')).json();
     assert.equal(ownerGlobalAfter.mode, 'hindsight');
-    assert.equal(ownerGlobalAfter.revision, 1);
+    assert.equal(ownerGlobalAfter.revision, 2);
     assert.equal(ownerGlobalAfter.hindsight.globalConfig.baseUrl, SECRET_URL);
     assert.equal(ownerGlobalAfter.hindsight.globalConfig.apiKeyRef, SECRET_CRED_REF);
     assert.equal(ownerGlobalAfter.hindsight.globalConfig.projectId, 'proj-beta');
@@ -1632,7 +1666,7 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
 
     // Non-owner Bot cannot mutate global policy while other Bots exist -> 403 FORBIDDEN.
     const botGlobalDenied = await center.hostOperationCall('dev-1', 'bot-1', 'capability_memory_policy_set', {
-      expectedRevision: 1,
+      expectedRevision: 2,
       mode: 'file',
     });
     assert.equal(botGlobalDenied.statusCode, 403);
@@ -1697,13 +1731,1184 @@ test('built-in operations capability_memory_policy_* and capability_bot_memory_*
     center.store.removeDeviceBot('dev-1', 'bot-2');
     center.store.removeDeviceBot('dev-2', 'bot-3');
     const soleBotGlobalSet = await center.hostOperationCall('dev-1', 'bot-1', 'capability_memory_policy_set', {
-      expectedRevision: 1,
+      expectedRevision: 2,
       mode: 'file',
     });
     assert.equal(soleBotGlobalSet.statusCode, 200, soleBotGlobalSet.body);
     assert.equal(soleBotGlobalSet.json().mode, 'file');
     assert.equal((await owner.get('/api/memory-policy')).json().mode, 'file');
   } finally {
+    await center.close();
+  }
+});
+
+test('schema v13 -> v14 preserves real v13 default seed in legacy_project_id across Bot rename, global switches, and off -> inherit round-trip', () => {
+  // Direct unit checks on compiledHindsightOverrides helper.
+  assert.deepEqual(
+    compiledHindsightOverrides({ overrideMode: null, hindsightOverrides: {}, legacyProjectId: 'OriginalName-bot1' }),
+    { projectId: 'OriginalName-bot1' },
+  );
+  assert.deepEqual(
+    compiledHindsightOverrides({ overrideMode: null, hindsightOverrides: { projectId: 'stored-unused' }, legacyProjectId: null }),
+    {},
+  );
+  assert.deepEqual(
+    compiledHindsightOverrides({ overrideMode: 'hindsight', hindsightOverrides: { mode: 'read-only' }, legacyProjectId: 'OriginalName-bot1' }),
+    { mode: 'read-only', projectId: 'OriginalName-bot1' },
+  );
+  assert.deepEqual(
+    compiledHindsightOverrides({ overrideMode: 'hindsight', hindsightOverrides: { topic: 'legacy-topic' }, legacyProjectId: 'OriginalName-bot1' }),
+    { topic: 'legacy-topic' },
+  );
+
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-v13-seed-'));
+  const sql = (fn) => {
+    const db = new DatabaseSync(path.join(dataRoot, 'center.sqlite'));
+    try { return fn(db); } finally { db.close(); }
+  };
+
+  try {
+    let store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+    seedBuiltinMemoryPlugins(store, {
+      hindsightId: 'inst-hs',
+      fileMemoryId: 'inst-fm',
+      hindsightEnabled: true,
+      fileMemoryEnabled: true,
+      hindsightGlobalConfig: {
+        baseUrl: 'https://hs.example.com',
+        projectId: 'global-proj',
+        mode: 'read-write',
+      },
+    });
+    // Bot was originally named 'OriginalName' when v13 seeded its binding, then later renamed to 'RenamedBot'.
+    store.replaceDeviceBots('dev-1', [
+      { deviceId: 'dev-1', botId: 'bot-1', name: 'RenamedBot', isPrimary: true },
+    ]);
+    store.close();
+
+    // Rewind to schema v13 with a real v13 DEFAULT_BINDINGS auto-seed row (no explicitAssigned, revision: 1).
+    sql((db) => {
+      db.exec(`
+        DROP TABLE bot_memory_policies;
+        DROP TABLE memory_policy;
+        DELETE FROM bindings;
+        PRAGMA user_version = 13;
+      `);
+      db.prepare('INSERT INTO bindings (device_id, bot_id, installation_id, json) VALUES (?, ?, ?, ?)').run(
+        'dev-1',
+        'bot-1',
+        'inst-hs',
+        JSON.stringify({
+          deviceId: 'dev-1',
+          botId: 'bot-1',
+          installationId: 'inst-hs',
+          enabled: true,
+          overrides: { projectId: 'OriginalName-bot1' },
+          revision: 1,
+        }),
+      );
+    });
+
+    store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+    try {
+      assert.equal(store.getMemoryPolicy().mode, 'hindsight');
+      assert.equal(store.getMemoryPolicy().revision, 0);
+
+      const rawPolicyRow = sql((db) =>
+        db.prepare(
+          'SELECT override_mode, hindsight_overrides_json, legacy_project_id FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?',
+        ).get('dev-1', 'bot-1'),
+      );
+      assert.equal(rawPolicyRow.override_mode, null);
+      assert.equal(rawPolicyRow.hindsight_overrides_json, '{}');
+      assert.equal(rawPolicyRow.legacy_project_id, 'OriginalName-bot1');
+
+      const migratedView = store.getBotMemoryPolicy('dev-1', 'bot-1');
+      assert.equal(migratedView.overrideMode, null);
+      assert.equal(migratedView.effectiveMode, 'hindsight');
+      assert.deepEqual(migratedView.hindsight.overrides, {});
+      assert.equal(migratedView.hindsight.effectiveConfig.projectId, 'OriginalName-bot1');
+
+      // Switching global to 'off' disables Hindsight on the migrated inheriting Bot.
+      store.putMemoryPolicy({ expectedRevision: 0, mode: 'off' });
+      assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-1').overrideMode, null);
+      assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-1').effectiveMode, 'off');
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').enabled, false);
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-fm').enabled, false);
+
+      // Switching global to 'file' disables Hindsight and enables file-memory on the migrated Bot.
+      store.putMemoryPolicy({ expectedRevision: 1, mode: 'file' });
+      assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-1').effectiveMode, 'file');
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').enabled, false);
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-fm').enabled, true);
+
+      // Switching global back to 'hindsight' preserves 'OriginalName-bot1' in compiled binding.
+      store.putMemoryPolicy({ expectedRevision: 2, mode: 'hindsight' });
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-fm').enabled, false);
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').enabled, true);
+      assert.deepEqual(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').overrides, {
+        projectId: 'OriginalName-bot1',
+      });
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').effectiveConfig.projectId, 'OriginalName-bot1');
+
+      // Per-Bot off -> inherit round-trip increments revision without losing legacy_project_id.
+      const botOff = store.putBotMemoryPolicy('dev-1', 'bot-1', { expectedRevision: 0, overrideMode: 'off' });
+      assert.equal(botOff.revision, 1);
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').enabled, false);
+
+      const botBackInherit = store.putBotMemoryPolicy('dev-1', 'bot-1', { expectedRevision: 1, overrideMode: null });
+      assert.equal(botBackInherit.revision, 2);
+      assert.equal(botBackInherit.overrideMode, null);
+      assert.equal(botBackInherit.effectiveMode, 'hindsight');
+      assert.equal(botBackInherit.hindsight.effectiveConfig.projectId, 'OriginalName-bot1');
+      assert.equal(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').enabled, true);
+      assert.deepEqual(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').overrides, {
+        projectId: 'OriginalName-bot1',
+      });
+
+      // Independent Hindsight override without projectId/topic still keeps legacy_project_id; explicit projectId wins.
+      store.putBotMemoryPolicy('dev-1', 'bot-1', {
+        expectedRevision: 2,
+        overrideMode: 'hindsight',
+        hindsightOverrides: { mode: 'read-only' },
+      });
+      assert.deepEqual(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').overrides, {
+        mode: 'read-only',
+        projectId: 'OriginalName-bot1',
+      });
+
+      store.putBotMemoryPolicy('dev-1', 'bot-1', {
+        expectedRevision: 3,
+        overrideMode: 'hindsight',
+        hindsightOverrides: { projectId: 'explicit-new-bank' },
+      });
+      assert.deepEqual(store.getBotCapability('dev-1', 'bot-1', 'inst-hs').overrides, {
+        projectId: 'explicit-new-bank',
+      });
+
+      // Contrast: a brand-new Bot (no legacy_project_id) returning to overrideMode: null compiles clean {} overrides.
+      store.upsertDeviceBot('dev-1', { deviceId: 'dev-1', botId: 'bot-fresh', name: 'FreshBot', isPrimary: false });
+      store.putBotMemoryPolicy('dev-1', 'bot-fresh', {
+        expectedRevision: 0,
+        overrideMode: 'hindsight',
+        hindsightOverrides: { projectId: 'fresh-custom-bank' },
+      });
+      const freshInherit = store.putBotMemoryPolicy('dev-1', 'bot-fresh', {
+        expectedRevision: 1,
+        overrideMode: null,
+      });
+      assert.equal(freshInherit.overrideMode, null);
+      assert.equal(freshInherit.effectiveMode, 'hindsight');
+      assert.deepEqual(freshInherit.hindsight.overrides, { projectId: 'fresh-custom-bank' });
+      assert.equal(freshInherit.hindsight.effectiveConfig.projectId, 'global-proj');
+      assert.deepEqual(store.getBotCapability('dev-1', 'bot-fresh', 'inst-hs').overrides, {});
+      const freshRow = sql((db) =>
+        db.prepare('SELECT legacy_project_id FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?')
+          .get('dev-1', 'bot-fresh'),
+      );
+      assert.equal(freshRow.legacy_project_id, null);
+    } finally {
+      store.close();
+    }
+  } finally {
+    fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('schema v13 -> v14 when global Hindsight is disabled preserves saved overrides and explicit disables without activating Hindsight, and ignores orphan bindings', () => {
+  const scenarios = [
+    {
+      label: 'hindsight installation disabled',
+      hindsightEnabled: false,
+      hindsightGlobalConfig: { baseUrl: 'https://dormant-global.example.test' },
+      includePerBotUrlBot: true,
+    },
+    {
+      label: 'hindsight enabled without global baseUrl',
+      hindsightEnabled: true,
+      hindsightGlobalConfig: null,
+      includePerBotUrlBot: false,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-v13-disabled-'));
+    const sql = (fn) => {
+      const db = new DatabaseSync(path.join(dataRoot, 'center.sqlite'));
+      try { return fn(db); } finally { db.close(); }
+    };
+
+    try {
+      let store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+      seedBuiltinMemoryPlugins(store, {
+        hindsightId: 'inst-hs',
+        fileMemoryId: 'inst-fm',
+        hindsightEnabled: scenario.hindsightEnabled,
+        fileMemoryEnabled: true,
+        hindsightGlobalConfig: scenario.hindsightGlobalConfig,
+      });
+      const bots = [
+        { deviceId: 'dev-1', botId: 'bot-disabled', name: 'DisabledBot', isPrimary: true },
+        { deviceId: 'dev-1', botId: 'bot-dormant', name: 'DormantBot', isPrimary: false },
+        { deviceId: 'dev-1', botId: 'bot-seed', name: 'SeedBot', isPrimary: false },
+      ];
+      if (scenario.includePerBotUrlBot) {
+        bots.push({ deviceId: 'dev-1', botId: 'bot-dormant-url', name: 'DormantUrlBot', isPrimary: false });
+      }
+      store.replaceDeviceBots('dev-1', bots);
+      store.close();
+
+      sql((db) => {
+        db.exec(`
+          DROP TABLE bot_memory_policies;
+          DROP TABLE memory_policy;
+          DELETE FROM bindings;
+          PRAGMA user_version = 13;
+        `);
+        const insertBinding = db.prepare('INSERT INTO bindings (device_id, bot_id, installation_id, json) VALUES (?, ?, ?, ?)');
+        insertBinding.run(
+          'dev-1',
+          'bot-disabled',
+          'inst-hs',
+          JSON.stringify({
+            deviceId: 'dev-1',
+            botId: 'bot-disabled',
+            installationId: 'inst-hs',
+            enabled: false,
+            overrides: { projectId: 'kept-disabled-proj', mode: 'read-only' },
+            revision: 2,
+          }),
+        );
+        insertBinding.run(
+          'dev-1',
+          'bot-dormant',
+          'inst-hs',
+          JSON.stringify({
+            deviceId: 'dev-1',
+            botId: 'bot-dormant',
+            installationId: 'inst-hs',
+            enabled: true,
+            explicitAssigned: true,
+            overrides: { projectId: 'dormant-custom-proj', mode: 'read-only' },
+            revision: 2,
+          }),
+        );
+        insertBinding.run(
+          'dev-1',
+          'bot-seed',
+          'inst-hs',
+          JSON.stringify({
+            deviceId: 'dev-1',
+            botId: 'bot-seed',
+            installationId: 'inst-hs',
+            enabled: true,
+            overrides: { projectId: 'DormantSeed-bot' },
+            revision: 1,
+          }),
+        );
+        if (scenario.includePerBotUrlBot) {
+          insertBinding.run(
+            'dev-1',
+            'bot-dormant-url',
+            'inst-hs',
+            JSON.stringify({
+              deviceId: 'dev-1',
+              botId: 'bot-dormant-url',
+              installationId: 'inst-hs',
+              enabled: true,
+              explicitAssigned: true,
+              overrides: { baseUrl: 'https://private-hs.example.test', projectId: 'private-dormant' },
+              revision: 2,
+            }),
+          );
+        }
+        // Orphan bindings for Bots absent from device_bots must NOT be imported into bot_memory_policies.
+        insertBinding.run(
+          'dev-1',
+          'bot-orphan-hs',
+          'inst-hs',
+          JSON.stringify({
+            deviceId: 'dev-1',
+            botId: 'bot-orphan-hs',
+            installationId: 'inst-hs',
+            enabled: true,
+            explicitAssigned: true,
+            overrides: { projectId: 'orphan-proj' },
+            revision: 2,
+          }),
+        );
+        insertBinding.run(
+          'dev-1',
+          'bot-orphan-fm',
+          'inst-fm',
+          JSON.stringify({
+            deviceId: 'dev-1',
+            botId: 'bot-orphan-fm',
+            installationId: 'inst-fm',
+            enabled: true,
+            overrides: {},
+            revision: 1,
+          }),
+        );
+      });
+
+      store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+      try {
+        assert.equal(store.getMemoryPolicy().mode, 'off', scenario.label);
+
+        const disabledView = store.getBotMemoryPolicy('dev-1', 'bot-disabled');
+        assert.equal(disabledView.overrideMode, 'off', scenario.label);
+        assert.equal(disabledView.effectiveMode, 'off', scenario.label);
+        assert.deepEqual(disabledView.hindsight.overrides, {
+          projectId: 'kept-disabled-proj',
+          mode: 'read-only',
+        });
+
+        const dormantView = store.getBotMemoryPolicy('dev-1', 'bot-dormant');
+        assert.equal(dormantView.overrideMode, null, scenario.label);
+        assert.equal(dormantView.effectiveMode, 'off', scenario.label);
+        assert.deepEqual(dormantView.hindsight.overrides, {
+          projectId: 'dormant-custom-proj',
+          mode: 'read-only',
+        });
+
+        const seedView = store.getBotMemoryPolicy('dev-1', 'bot-seed');
+        assert.equal(seedView.overrideMode, null, scenario.label);
+        assert.equal(seedView.effectiveMode, 'off', scenario.label);
+        assert.equal(
+          sql((db) => db.prepare('SELECT legacy_project_id FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?')
+            .get('dev-1', 'bot-seed')?.legacy_project_id),
+          'DormantSeed-bot',
+        );
+
+        if (scenario.includePerBotUrlBot) {
+          const dormantUrlView = store.getBotMemoryPolicy('dev-1', 'bot-dormant-url');
+          assert.equal(dormantUrlView.overrideMode, null, scenario.label);
+          assert.equal(dormantUrlView.effectiveMode, 'off', scenario.label);
+          assert.deepEqual(dormantUrlView.hindsight.overrides, {
+            baseUrl: 'https://private-hs.example.test',
+            projectId: 'private-dormant',
+          });
+        }
+
+        // Orphan rows absent from device_bots were NOT imported.
+        const orphanCount = sql((db) =>
+          db.prepare("SELECT COUNT(*) AS count FROM bot_memory_policies WHERE bot_id IN ('bot-orphan-hs', 'bot-orphan-fm')").get().count,
+        );
+        assert.equal(orphanCount, 0, scenario.label);
+
+        // Startup reconciliation clears stale raw bindings without losing saved bot_memory_policies overrides.
+        store.reconcileMemoryPolicyBindings();
+        assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-disabled').overrideMode, 'off');
+        assert.deepEqual(store.getBotMemoryPolicy('dev-1', 'bot-disabled').hindsight.overrides, {
+          projectId: 'kept-disabled-proj',
+          mode: 'read-only',
+        });
+        assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-dormant').overrideMode, null);
+        assert.deepEqual(store.getBotMemoryPolicy('dev-1', 'bot-dormant').hindsight.overrides, {
+          projectId: 'dormant-custom-proj',
+          mode: 'read-only',
+        });
+        assert.equal(store.getBotCapability('dev-1', 'bot-orphan-hs', 'inst-hs').enabled, false);
+        assert.equal(store.getBotCapability('dev-1', 'bot-orphan-fm', 'inst-fm').enabled, false);
+
+        // Recreating a Bot with a former orphan ID starts clean (no leaked policy or overrides).
+        store.upsertDeviceBot('dev-1', { deviceId: 'dev-1', botId: 'bot-orphan-hs', name: 'Recreated', isPrimary: false });
+        const recreated = store.getBotMemoryPolicy('dev-1', 'bot-orphan-hs');
+        assert.equal(recreated.overrideMode, null);
+        assert.equal(recreated.effectiveMode, 'off');
+        assert.deepEqual(recreated.hindsight.overrides, {});
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }
+});
+
+test('Off and tier switches disable all non-selected memory installations, 0 or >1 active installations fail INVALID_STATE, and putInstallationActivation recompiles in the same transaction', () => {
+  // Part 1: 0 active installations -> selecting 'file' or 'hindsight' fails INVALID_STATE.
+  {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-zero-active-'));
+    const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+    try {
+      seedBuiltinMemoryPlugins(store, { hindsightEnabled: false, fileMemoryEnabled: false });
+      store.replaceDeviceBots('dev-1', [
+        { deviceId: 'dev-1', botId: 'bot-a', name: 'Alpha', isPrimary: true },
+      ]);
+
+      const policy = store.getMemoryPolicy();
+      assert.equal(policy.fileMemory.available, false);
+      assert.equal(policy.hindsight.available, false);
+
+      assert.throws(
+        () => store.putMemoryPolicy({ expectedRevision: 0, mode: 'file' }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+      assert.throws(
+        () => store.putMemoryPolicy({
+          expectedRevision: 0,
+          mode: 'hindsight',
+          hindsightGlobalConfig: { baseUrl: 'https://hs.example.test' },
+        }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+      assert.throws(
+        () => store.putBotMemoryPolicy('dev-1', 'bot-a', { expectedRevision: 0, overrideMode: 'file' }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+      assert.throws(
+        () => store.putBotMemoryPolicy('dev-1', 'bot-a', {
+          expectedRevision: 0,
+          overrideMode: 'hindsight',
+          hindsightOverrides: { baseUrl: 'https://hs.example.test' },
+        }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+    } finally {
+      store.close();
+      fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }
+
+  // Part 2: >1 active installations fail INVALID_STATE, and Off / tier switches disable ALL non-selected bindings (including a 2nd file-memory installation).
+  {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-multi-inst-'));
+    const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+    const sql = (fn) => {
+      const db = new DatabaseSync(path.join(dataRoot, 'center.sqlite'));
+      try { return fn(db); } finally { db.close(); }
+    };
+    try {
+      const { hindsightId, fileMemoryId } = seedBuiltinMemoryPlugins(store, {
+        hindsightGlobalConfig: { baseUrl: 'https://hs.example.test' },
+      });
+      const secondFileMemoryId = 'inst-file-memory-2';
+      seedAdditionalMemoryInstallation(store, {
+        installationId: secondFileMemoryId,
+        packageId: MEMORY_PACKAGE_IDS.file,
+        displayName: '文件记忆 2',
+        version: FILE_MEMORY_MANIFEST.version,
+        enabled: true,
+      });
+      store.replaceDeviceBots('dev-1', [
+        { deviceId: 'dev-1', botId: 'bot-a', name: 'Alpha', isPrimary: true },
+      ]);
+
+      const policyAmbiguous = store.getMemoryPolicy();
+      assert.equal(policyAmbiguous.revision, 1);
+      assert.equal(policyAmbiguous.fileMemory.available, false);
+      assert.equal(policyAmbiguous.fileMemory.installationId, null);
+
+      assert.throws(
+        () => store.putMemoryPolicy({ expectedRevision: 1, mode: 'file' }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+      assert.throws(
+        () => store.putBotMemoryPolicy('dev-1', 'bot-a', { expectedRevision: 0, overrideMode: 'file' }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+
+      // Enable BOTH file-memory installations on bot-a via legacy putBotCapability.
+      store.putBotCapability('dev-1', 'bot-a', fileMemoryId, { expectedRevision: 0, enabled: true, overrides: {} });
+      store.putBotCapability('dev-1', 'bot-a', secondFileMemoryId, { expectedRevision: 0, enabled: true, overrides: {} });
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', fileMemoryId).enabled, true);
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', secondFileMemoryId).enabled, true);
+
+      // Switching to 'off' succeeds even while file-memory is ambiguous, and disables BOTH file-memory bindings!
+      let botRev = store.getBotMemoryPolicy('dev-1', 'bot-a').revision;
+      store.putBotMemoryPolicy('dev-1', 'bot-a', { expectedRevision: botRev, overrideMode: 'off' });
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', fileMemoryId).enabled, false);
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', secondFileMemoryId).enabled, false);
+
+      // Re-enable both file-memory bindings, then switch to 'hindsight' -> BOTH file-memory bindings disabled!
+      store.putBotCapability('dev-1', 'bot-a', fileMemoryId, {
+        expectedRevision: store.getBotCapability('dev-1', 'bot-a', fileMemoryId).revision,
+        enabled: true,
+        overrides: {},
+      });
+      store.putBotCapability('dev-1', 'bot-a', secondFileMemoryId, {
+        expectedRevision: store.getBotCapability('dev-1', 'bot-a', secondFileMemoryId).revision,
+        enabled: true,
+        overrides: {},
+      });
+      botRev = store.getBotMemoryPolicy('dev-1', 'bot-a').revision;
+      store.putBotMemoryPolicy('dev-1', 'bot-a', { expectedRevision: botRev, overrideMode: 'hindsight' });
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', hindsightId).enabled, true);
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', fileMemoryId).enabled, false);
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', secondFileMemoryId).enabled, false);
+
+      // Deactivate the 2nd file-memory installation, seed a stale enabled binding on it, then select 'file':
+      // unique active fileMemoryId is enabled while BOTH hindsightId and the 2nd inactive file-memory binding are disabled!
+      store.putInstallationActivation(secondFileMemoryId, { status: 'disabled', error: null });
+      sql((db) => {
+        db.prepare('INSERT INTO bindings VALUES (?, ?, ?, ?) ON CONFLICT(device_id, bot_id, installation_id) DO UPDATE SET json = excluded.json').run(
+          'dev-1',
+          'bot-a',
+          secondFileMemoryId,
+          JSON.stringify({
+            deviceId: 'dev-1',
+            botId: 'bot-a',
+            installationId: secondFileMemoryId,
+            enabled: true,
+            overrides: {},
+            revision: 99,
+          }),
+        );
+      });
+      botRev = store.getBotMemoryPolicy('dev-1', 'bot-a').revision;
+      store.putBotMemoryPolicy('dev-1', 'bot-a', { expectedRevision: botRev, overrideMode: 'file' });
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', fileMemoryId).enabled, true);
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', hindsightId).enabled, false);
+      assert.equal(store.getBotCapability('dev-1', 'bot-a', secondFileMemoryId).enabled, false);
+
+      // >1 active Hindsight installations also fail INVALID_STATE when selecting 'hindsight'.
+      seedAdditionalMemoryInstallation(store, {
+        installationId: 'inst-hindsight-2',
+        packageId: MEMORY_PACKAGE_IDS.hindsight,
+        displayName: 'Hindsight 2',
+        version: HINDSIGHT_MANIFEST.version,
+        enabled: true,
+      });
+      assert.equal(store.getMemoryPolicy().hindsight.available, false);
+      assert.throws(
+        () => store.putMemoryPolicy({ expectedRevision: 1, mode: 'hindsight' }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+      botRev = store.getBotMemoryPolicy('dev-1', 'bot-a').revision;
+      assert.throws(
+        () => store.putBotMemoryPolicy('dev-1', 'bot-a', { expectedRevision: botRev, overrideMode: 'hindsight' }),
+        (err) => err?.code === 'INVALID_STATE',
+      );
+    } finally {
+      store.close();
+      fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }
+
+  // Part 3: Activating a memory installation via putInstallationActivation recompiles memory policy bindings in the same transaction.
+  {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-activation-recompile-'));
+    const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+    try {
+      const { fileMemoryId } = seedBuiltinMemoryPlugins(store);
+      store.putMemoryPolicy({ expectedRevision: 0, mode: 'file' });
+
+      // Put file-memory into 'enabling' (enabled: true, not yet active) before a Bot registers.
+      store.putInstallationActivation(fileMemoryId, { status: 'enabling', error: null });
+      assert.equal(store.getMemoryPolicy().fileMemory.available, false);
+
+      store.upsertDeviceBot('dev-1', { deviceId: 'dev-1', botId: 'bot-late', name: 'LateBot', isPrimary: true });
+      assert.equal(store.getBotCapability('dev-1', 'bot-late', fileMemoryId).enabled, false);
+
+      // Transitioning activation to 'enabled' must recompile bot-late's file-memory binding atomically in the same transaction.
+      store.putInstallationActivation(fileMemoryId, { status: 'enabled', error: null });
+      assert.equal(store.getMemoryPolicy().fileMemory.available, true);
+      assert.equal(store.getBotCapability('dev-1', 'bot-late', fileMemoryId).enabled, true);
+    } finally {
+      store.close();
+      fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }
+});
+
+test('initializeBuiltinPlugins respects disabled Hindsight on upgraded DB without ensure-active crash and tolerates optional memory plugin init failure', async () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-builtin-work-'));
+  try {
+    const hsArchive = await makePluginArchive(workDir, {
+      packageId: MEMORY_PACKAGE_IDS.hindsight,
+      pkgName: 'e-launcher-hindsight',
+      displayName: 'Hindsight（需配置服务地址）',
+      version: '1.2.2',
+      configSchema: HINDSIGHT_SCHEMA,
+      actions: HINDSIGHT_MANIFEST.actions,
+    });
+    const fmArchive = await makePluginArchive(workDir, {
+      packageId: MEMORY_PACKAGE_IDS.file,
+      pkgName: 'e-launcher-file-memory',
+      displayName: '文件记忆',
+      version: '1.0.0',
+      configSchema: FILE_MEMORY_SCHEMA,
+      actions: FILE_MEMORY_MANIFEST.actions,
+    });
+    const tasksArchive = await makePluginArchive(workDir, {
+      packageId: 'e-launcher.tasks',
+      pkgName: 'e-launcher-tasks',
+      displayName: '全局任务',
+      version: '1.0.0',
+      configSchema: { type: 'object', properties: {}, additionalProperties: false },
+    });
+
+    // Part A: Upgraded DB with pre-installed disabled Hindsight (no baseUrl + stale enabled binding) does NOT run ensure-active loop or crash.
+    {
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-builtin-upgrade-'));
+      const fixture = await createIsolatedBuiltinPluginsFixture([
+        {
+          id: MEMORY_PACKAGE_IDS.hindsight,
+          kind: 'plugin',
+          version: '1.2.2',
+          displayName: 'Hindsight（需配置服务地址）',
+          enabled: true,
+          file: 'hindsight.tgz',
+          archiveBuffer: hsArchive,
+        },
+        {
+          id: MEMORY_PACKAGE_IDS.file,
+          kind: 'plugin',
+          version: '1.0.0',
+          displayName: '文件记忆',
+          enabled: true,
+          file: 'file-memory.tgz',
+          archiveBuffer: fmArchive,
+        },
+      ]);
+      const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+      const packages = await openPackageManager({
+        dataRoot,
+        store,
+        npmPath: NPM_CLI,
+        onChange: () => {},
+        withActivation: async (_id, publish) => {
+          await publish();
+          return true;
+        },
+        probeCenterMcp: async () => ({ tools: [] }),
+      });
+
+      try {
+        store.replaceDeviceBots('dev-1', [
+          { deviceId: 'dev-1', botId: 'bot-a', name: 'Alpha', isPrimary: true },
+        ]);
+
+        // Pre-install Hindsight while leaving it globally disabled (user choice on upgraded DB).
+        const hsUpload = await packages.uploadArtifact([hsArchive]);
+        const hsInstall = await packages.install({
+          requestId: randomUUID(),
+          kind: 'plugin',
+          target: 'host',
+          displayName: 'Hindsight（需配置服务地址）',
+          source: { type: 'artifact', artifactRef: hsUpload.artifactRef },
+        });
+        await packages.idle();
+        const hsInstId = store.getOperation(hsInstall.operationId).installationId;
+        assert.equal(store.getInstallation(hsInstId).enabled, false);
+
+        // Seed a stale enabled binding lacking baseUrl that would have crashed any ensure-active enable attempt.
+        const db = new DatabaseSync(path.join(dataRoot, 'center.sqlite'));
+        try {
+          db.prepare('INSERT INTO bindings (device_id, bot_id, installation_id, json) VALUES (?, ?, ?, ?)').run(
+            'dev-1',
+            'bot-a',
+            hsInstId,
+            JSON.stringify({
+              deviceId: 'dev-1',
+              botId: 'bot-a',
+              installationId: hsInstId,
+              enabled: true,
+              overrides: {},
+              revision: 1,
+            }),
+          );
+        } finally {
+          db.close();
+        }
+
+        const enableCalls = [];
+        const wrappedPackages = {
+          uploadArtifact: (...args) => packages.uploadArtifact(...args),
+          install: (...args) => packages.install(...args),
+          update: (...args) => packages.update(...args),
+          disable: (...args) => packages.disable(...args),
+          idle: (...args) => packages.idle(...args),
+          enable: (id, opts) => {
+            enableCalls.push(id);
+            if (id === hsInstId) throw new Error('must not auto-enable disabled Hindsight');
+            return packages.enable(id, opts);
+          },
+        };
+
+        await fixture.initializeBuiltinPlugins({ dataRoot, store, packages: wrappedPackages });
+
+        assert.equal(enableCalls.includes(hsInstId), false);
+        assert.equal(store.getInstallation(hsInstId).enabled, false);
+        assert.equal(store.isActive(store.getInstallation(hsInstId)), false);
+        assert.equal(store.getBotCapability('dev-1', 'bot-a', hsInstId).enabled, false);
+
+        const fmInst = store.listInstallations().find((inst) => inst.packageId === MEMORY_PACKAGE_IDS.file);
+        assert.ok(fmInst);
+        assert.equal(store.isActive(fmInst), true);
+
+        const receipt = JSON.parse(fs.readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(Object.hasOwn(receipt, `${MEMORY_PACKAGE_IDS.hindsight}:memory-policy-active`), false);
+        assert.equal(Object.hasOwn(receipt, `${MEMORY_PACKAGE_IDS.file}:memory-policy-active`), false);
+      } finally {
+        await packages.close();
+        store.close();
+        fixture.cleanup();
+        fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+
+    // Part B: Optional memory plugin install/enable failure logs warning, skips receipt entry, and does NOT crash startup.
+    {
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-builtin-optfail-'));
+      const fixture = await createIsolatedBuiltinPluginsFixture([
+        {
+          id: MEMORY_PACKAGE_IDS.hindsight,
+          kind: 'plugin',
+          version: '1.2.2',
+          displayName: 'Hindsight（需配置服务地址）',
+          enabled: true,
+          file: 'missing-hindsight.tgz',
+        },
+        {
+          id: MEMORY_PACKAGE_IDS.file,
+          kind: 'plugin',
+          version: '1.0.0',
+          displayName: '文件记忆',
+          enabled: true,
+          file: 'file-memory.tgz',
+          archiveBuffer: fmArchive,
+        },
+        {
+          id: 'e-launcher.tasks',
+          kind: 'plugin',
+          version: '1.0.0',
+          displayName: '全局任务',
+          enabled: true,
+          file: 'tasks.tgz',
+          archiveBuffer: tasksArchive,
+        },
+      ]);
+      const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+      const packages = await openPackageManager({
+        dataRoot,
+        store,
+        npmPath: NPM_CLI,
+        onChange: () => {},
+        withActivation: async (_id, publish) => {
+          await publish();
+          return true;
+        },
+        probeCenterMcp: async () => ({ tools: [] }),
+      });
+
+      try {
+        const wrappedPackages = {
+          uploadArtifact: (...args) => packages.uploadArtifact(...args),
+          install: (...args) => packages.install(...args),
+          update: (...args) => packages.update(...args),
+          disable: (...args) => packages.disable(...args),
+          idle: (...args) => packages.idle(...args),
+          enable: (id, opts) => {
+            if (store.getInstallation(id)?.packageId === MEMORY_PACKAGE_IDS.file) {
+              throw new Error('simulated file-memory enable failure');
+            }
+            return packages.enable(id, opts);
+          },
+        };
+
+        await fixture.initializeBuiltinPlugins({ dataRoot, store, packages: wrappedPackages });
+
+        const receipt = JSON.parse(fs.readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receipt[MEMORY_PACKAGE_IDS.hindsight], undefined);
+        assert.equal(receipt[MEMORY_PACKAGE_IDS.file], undefined);
+        assert.equal(receipt['e-launcher.tasks'], '1.0.0');
+
+        const tasksInst = store.listInstallations().find((inst) => inst.packageId === 'e-launcher.tasks');
+        assert.ok(tasksInst);
+        assert.equal(store.isActive(tasksInst), true);
+      } finally {
+        await packages.close();
+        store.close();
+        fixture.cleanup();
+        fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+
+    // Part C: Non-memory built-in plugin install failure still rejects startup.
+    {
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-builtin-reqfail-'));
+      const fixture = await createIsolatedBuiltinPluginsFixture([
+        {
+          id: 'e-launcher.tasks',
+          kind: 'plugin',
+          version: '1.0.0',
+          displayName: '全局任务',
+          enabled: true,
+          file: 'missing-tasks.tgz',
+        },
+      ]);
+      const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+      const packages = await openPackageManager({
+        dataRoot,
+        store,
+        npmPath: NPM_CLI,
+        onChange: () => {},
+        withActivation: async (_id, publish) => {
+          await publish();
+          return true;
+        },
+        probeCenterMcp: async () => ({ tools: [] }),
+      });
+
+      try {
+        await assert.rejects(() => fixture.initializeBuiltinPlugins({ dataRoot, store, packages }));
+      } finally {
+        await packages.close();
+        store.close();
+        fixture.cleanup();
+        fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('mergeEffectiveConfig cross-origin apiKeyRef isolation, whitespace text rejection, configured apiKeyRef enforcement, and post-delete snapshot safety', () => {
+  // 1. Direct mergeEffectiveConfig unit checks.
+  const hsMeta = { packageId: MEMORY_PACKAGE_IDS.hindsight };
+  const globalCfg = {
+    baseUrl: 'https://prod-hs.example.com/v1',
+    apiKeyRef: 'cred-global',
+    mode: 'read-write',
+  };
+
+  const crossOriginDropped = mergeEffectiveConfig(hsMeta, globalCfg, { baseUrl: 'http://127.0.0.1:8888' });
+  assert.equal(crossOriginDropped.baseUrl, 'http://127.0.0.1:8888');
+  assert.equal(crossOriginDropped.apiKeyRef, undefined);
+  assert.equal(crossOriginDropped.mode, 'read-write');
+
+  const crossOriginExplicit = mergeEffectiveConfig(hsMeta, globalCfg, {
+    baseUrl: 'https://other-hs.example.com',
+    apiKeyRef: 'cred-bot',
+  });
+  assert.equal(crossOriginExplicit.baseUrl, 'https://other-hs.example.com');
+  assert.equal(crossOriginExplicit.apiKeyRef, 'cred-bot');
+
+  const sameOriginInherited = mergeEffectiveConfig(hsMeta, globalCfg, {
+    baseUrl: 'https://prod-hs.example.com/v2',
+  });
+  assert.equal(sameOriginInherited.baseUrl, 'https://prod-hs.example.com/v2');
+  assert.equal(sameOriginInherited.apiKeyRef, 'cred-global');
+
+  const nonUrlOverride = mergeEffectiveConfig(hsMeta, globalCfg, { projectId: 'proj-1' });
+  assert.equal(nonUrlOverride.baseUrl, 'https://prod-hs.example.com/v1');
+  assert.equal(nonUrlOverride.apiKeyRef, 'cred-global');
+
+  // 2. Store-level validation & credential safety.
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-cred-safety-'));
+  const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+  try {
+    const { hindsightId, fileMemoryId } = seedBuiltinMemoryPlugins(store);
+
+    // Zero Bots globally: enabling Hindsight with an unconfigured or deleted apiKeyRef MUST fail VALIDATION_FAILED.
+    assert.throws(
+      () => store.putMemoryPolicy({
+        expectedRevision: 0,
+        mode: 'hindsight',
+        hindsightGlobalConfig: { baseUrl: 'https://prod-hs.example.com/v1', apiKeyRef: 'cred-unconfigured' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+    store.putCredential('cred-deleted-before', { expectedRevision: null, value: 'temp-secret' });
+    store.deleteCredential('cred-deleted-before', 0);
+    assert.throws(
+      () => store.putMemoryPolicy({
+        expectedRevision: 0,
+        mode: 'hindsight',
+        hindsightGlobalConfig: { baseUrl: 'https://prod-hs.example.com/v1', apiKeyRef: 'cred-deleted-before' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+
+    // Whitespace-only projectId / topic rejected globally.
+    assert.throws(
+      () => store.putMemoryPolicy({
+        expectedRevision: 0,
+        mode: 'hindsight',
+        hindsightGlobalConfig: { baseUrl: 'https://prod-hs.example.com/v1', projectId: '   ' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+    assert.throws(
+      () => store.putMemoryPolicy({
+        expectedRevision: 0,
+        mode: 'hindsight',
+        hindsightGlobalConfig: { baseUrl: 'https://prod-hs.example.com/v1', topic: '\t\n ' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+
+    // Register 3 Bots on dev-1 and configure global Hindsight with a real credential.
+    store.replaceDeviceBots('dev-1', [
+      { deviceId: 'dev-1', botId: 'bot-cross', name: 'CrossBot', isPrimary: true },
+      { deviceId: 'dev-1', botId: 'bot-same', name: 'SameBot', isPrimary: false },
+      { deviceId: 'dev-1', botId: 'bot-file', name: 'FileBot', isPrimary: false },
+    ]);
+    store.putCredential('cred-global-hs', { expectedRevision: null, value: 'global-secret-token' });
+    store.putMemoryPolicy({
+      expectedRevision: 0,
+      mode: 'hindsight',
+      hindsightGlobalConfig: {
+        baseUrl: 'https://prod-hs.example.com/v1',
+        apiKeyRef: 'cred-global-hs',
+        mode: 'read-write',
+      },
+    });
+
+    // Per-Bot & legacy putBotCapability reject whitespace-only projectId/topic and unconfigured apiKeyRef.
+    assert.throws(
+      () => store.putBotMemoryPolicy('dev-1', 'bot-cross', {
+        expectedRevision: 0,
+        overrideMode: 'hindsight',
+        hindsightOverrides: { projectId: '   ' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+    assert.throws(
+      () => store.putBotMemoryPolicy('dev-1', 'bot-cross', {
+        expectedRevision: 0,
+        overrideMode: 'hindsight',
+        hindsightOverrides: { topic: '  \t ' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+    assert.throws(
+      () => store.putBotMemoryPolicy('dev-1', 'bot-cross', {
+        expectedRevision: 0,
+        overrideMode: 'hindsight',
+        hindsightOverrides: { apiKeyRef: 'cred-unconfigured' },
+      }),
+      (err) => err?.code === 'VALIDATION_FAILED',
+    );
+
+    const legacyCap = store.getBotCapability('dev-1', 'bot-cross', hindsightId);
+    for (const badOverrides of [{ projectId: '   ' }, { topic: '   ' }, { apiKeyRef: 'cred-unconfigured' }]) {
+      assert.throws(
+        () => store.putBotCapability('dev-1', 'bot-cross', hindsightId, {
+          expectedRevision: legacyCap.revision,
+          enabled: true,
+          overrides: badOverrides,
+        }),
+        (err) => err?.code === 'VALIDATION_FAILED',
+      );
+    }
+
+    // Cross-origin Bot drops inherited global apiKeyRef; same-origin Bot keeps it; bot-file uses file-memory.
+    store.putBotMemoryPolicy('dev-1', 'bot-cross', {
+      expectedRevision: 0,
+      overrideMode: 'hindsight',
+      hindsightOverrides: { baseUrl: 'http://127.0.0.1:8888', projectId: 'local-bank' },
+    });
+    store.putBotMemoryPolicy('dev-1', 'bot-same', {
+      expectedRevision: 0,
+      overrideMode: 'hindsight',
+      hindsightOverrides: { baseUrl: 'https://prod-hs.example.com/v2', projectId: 'same-origin-bank' },
+    });
+    store.putBotMemoryPolicy('dev-1', 'bot-file', {
+      expectedRevision: 0,
+      overrideMode: 'file',
+    });
+
+    assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-cross').hindsight.effectiveConfig.apiKeyRef, undefined);
+    assert.equal(store.getBotCapability('dev-1', 'bot-cross', hindsightId).effectiveConfig.apiKeyRef, undefined);
+    assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-same').hindsight.effectiveConfig.apiKeyRef, 'cred-global-hs');
+    assert.equal(store.getBotCapability('dev-1', 'bot-same', hindsightId).effectiveConfig.apiKeyRef, 'cred-global-hs');
+
+    const snapBefore = store.getDeviceSnapshot('dev-1', 'wss://127.0.0.1:1');
+    assert.equal(snapBefore.credentials['cred-global-hs'], 'global-secret-token');
+    const crossSnapCap = snapBefore.bots.find((b) => b.botId === 'bot-cross').capabilities.find((c) => c.installationId === hindsightId);
+    const sameSnapCap = snapBefore.bots.find((b) => b.botId === 'bot-same').capabilities.find((c) => c.installationId === hindsightId);
+    assert.equal(crossSnapCap.effectiveConfig.apiKeyRef, undefined);
+    assert.deepEqual(crossSnapCap.credentialRefs, []);
+    assert.equal(sameSnapCap.effectiveConfig.apiKeyRef, 'cred-global-hs');
+    assert.deepEqual(sameSnapCap.credentialRefs, ['cred-global-hs']);
+
+    // Deleting the configured apiKeyRef AFTER enabling Hindsight must NOT make getDeviceSnapshot throw for dev-1 / bot-file!
+    store.deleteCredential('cred-global-hs', 0);
+    const snapAfter = store.getDeviceSnapshot('dev-1', 'wss://127.0.0.1:1');
+    assert.equal(Object.hasOwn(snapAfter.credentials, 'cred-global-hs'), false);
+    const fileSnapCap = snapAfter.bots.find((b) => b.botId === 'bot-file').capabilities.find((c) => c.installationId === fileMemoryId);
+    assert.equal(fileSnapCap.enabled, true);
+    const sameSnapCapAfter = snapAfter.bots.find((b) => b.botId === 'bot-same').capabilities.find((c) => c.installationId === hindsightId);
+    assert.deepEqual(sameSnapCapAfter.credentialRefs, ['cred-global-hs']);
+
+    // Switching global mode to 'off' remains permitted even after credential deletion.
+    const switchedOff = store.putMemoryPolicy({ expectedRevision: 1, mode: 'off' });
+    assert.equal(switchedOff.mode, 'off');
+  } finally {
+    store.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('legacy putBotCapability rejects nonexistent Bots and preserves saved hindsightOverrides on enable-only toggle; putInstallationConfig advances memory_policy.revision', () => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mem-legacy-cas-'));
+  const store = openCenterStore({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+  const sql = (fn) => {
+    const db = new DatabaseSync(path.join(dataRoot, 'center.sqlite'));
+    try { return fn(db); } finally { db.close(); }
+  };
+
+  try {
+    const { hindsightId, fileMemoryId } = seedBuiltinMemoryPlugins(store);
+    store.replaceDeviceBots('dev-1', [
+      { deviceId: 'dev-1', botId: 'bot-a', name: 'Alpha', isPrimary: true },
+    ]);
+
+    // 1. putInstallationConfig on built-in Hindsight advances memory_policy.revision so stale putMemoryPolicy fails REVISION_CONFLICT.
+    assert.equal(store.getMemoryPolicy().revision, 0);
+    const hsCfg = store.getInstallationConfig(hindsightId);
+    store.putInstallationConfig(hindsightId, {
+      expectedRevision: hsCfg.revision,
+      globalConfig: { baseUrl: 'https://hs-legacy-cas.example.test', projectId: 'global-hs' },
+    });
+    assert.equal(store.getMemoryPolicy().revision, 1);
+
+    assert.throws(
+      () => store.putMemoryPolicy({ expectedRevision: 0, mode: 'file' }),
+      (err) => err?.code === 'REVISION_CONFLICT',
+    );
+    const updatedGlobal = store.putMemoryPolicy({ expectedRevision: 1, mode: 'off' });
+    assert.equal(updatedGlobal.revision, 2);
+
+    // Updating non-Hindsight installation config does NOT advance memory_policy.revision.
+    const fmCfg = store.getInstallationConfig(fileMemoryId);
+    store.putInstallationConfig(fileMemoryId, { expectedRevision: fmCfg.revision, globalConfig: {} });
+    assert.equal(store.getMemoryPolicy().revision, 2);
+
+    // 2. Legacy putBotCapability rejects nonexistent Bots with NOT_FOUND and creates no bot_memory_policies row.
+    for (const [instId, enabled] of [
+      [fileMemoryId, true],
+      [fileMemoryId, false],
+      [hindsightId, true],
+    ]) {
+      assert.throws(
+        () => store.putBotCapability('dev-1', 'bot-ghost', instId, {
+          expectedRevision: 0,
+          enabled,
+          overrides: {},
+        }),
+        (err) => err?.code === 'NOT_FOUND',
+      );
+    }
+    assert.equal(
+      sql((db) => db.prepare('SELECT COUNT(*) AS count FROM bot_memory_policies WHERE bot_id = ?').get('bot-ghost').count),
+      0,
+    );
+
+    // 3. Legacy putBotCapability enable-only toggle ({} overrides) preserves saved hindsightOverrides!
+    store.putBotMemoryPolicy('dev-1', 'bot-a', {
+      expectedRevision: 0,
+      overrideMode: 'hindsight',
+      hindsightOverrides: { projectId: 'saved-hs-bank', mode: 'read-only' },
+    });
+    store.putBotMemoryPolicy('dev-1', 'bot-a', {
+      expectedRevision: 1,
+      overrideMode: 'off',
+    });
+    const beforeCap = store.getBotCapability('dev-1', 'bot-a', hindsightId);
+    assert.equal(beforeCap.enabled, false);
+    assert.deepEqual(beforeCap.overrides, {});
+
+    const afterToggle = store.putBotCapability('dev-1', 'bot-a', hindsightId, {
+      expectedRevision: beforeCap.revision,
+      enabled: true,
+      overrides: {},
+    });
+    assert.equal(afterToggle.enabled, true);
+    assert.deepEqual(afterToggle.overrides, { projectId: 'saved-hs-bank', mode: 'read-only' });
+    assert.equal(afterToggle.effectiveConfig.projectId, 'saved-hs-bank');
+    assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-a').overrideMode, 'hindsight');
+    assert.deepEqual(store.getBotMemoryPolicy('dev-1', 'bot-a').hindsight.overrides, {
+      projectId: 'saved-hs-bank',
+      mode: 'read-only',
+    });
+
+    // Explicit edit while already enabled still updates hindsightOverrides as requested.
+    const afterExplicitEdit = store.putBotCapability('dev-1', 'bot-a', hindsightId, {
+      expectedRevision: afterToggle.revision,
+      enabled: true,
+      overrides: { projectId: 'edited-hs-bank' },
+    });
+    assert.deepEqual(afterExplicitEdit.overrides, { projectId: 'edited-hs-bank' });
+    assert.deepEqual(store.getBotMemoryPolicy('dev-1', 'bot-a').hindsight.overrides, {
+      projectId: 'edited-hs-bank',
+    });
+  } finally {
+    store.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('PUT /api/memory-policy isolates per-device reconcileDevice errors, still notifies remaining devices, and returns HTTP 200 with committed policy', async () => {
+  const reconcileAttempts = [];
+  let failNextDevice = true;
+  let failedDeviceId = null;
+
+  const center = await openCenterHarness({
+    reconcileDevice: async (deviceId) => {
+      reconcileAttempts.push(deviceId);
+      if (failNextDevice) {
+        failNextDevice = false;
+        failedDeviceId = deviceId;
+        throw new Error(`simulated reconciliation error on ${deviceId}`);
+      }
+    },
+  });
+
+  let dev1Stream = null;
+  let dev2Stream = null;
+  try {
+    const baseUrl = await center.app.listen({ host: '127.0.0.1', port: 0 });
+    dev1Stream = await openDeviceEventStream(baseUrl, 'dev-1', center.deviceTokens['dev-1']);
+    dev2Stream = await openDeviceEventStream(baseUrl, 'dev-2', center.deviceTokens['dev-2']);
+
+    const session = await center.login();
+    const owner = center.owner(session);
+
+    reconcileAttempts.length = 0;
+    const putRes = await owner.put('/api/memory-policy', {
+      expectedRevision: 0,
+      mode: 'file',
+    });
+    assert.equal(putRes.statusCode, 200, putRes.body);
+    const body = putRes.json();
+    assert.equal(body.mode, 'file');
+    assert.equal(body.revision, 1);
+    assert.equal(Object.hasOwn(body, 'affectedDeviceIds'), false);
+    assert.equal(body.bots.length, 3);
+    assert.equal(body.bots.every((bot) => bot.effectiveMode === 'file'), true);
+    assert.equal(body.bots.find((bot) => bot.deviceId === 'dev-1').deviceName, 'Workstation');
+    assert.equal(body.bots.find((bot) => bot.deviceId === 'dev-2').deviceName, 'Laptop');
+
+    assert.equal(reconcileAttempts.length, 2);
+    assert.deepEqual([...reconcileAttempts].sort(), ['dev-1', 'dev-2']);
+    assert.equal(failedDeviceId, reconcileAttempts[0]);
+
+    // Both the failing device (via finally) and the second device MUST receive config-changed notifications!
+    await dev1Stream.waitForEvent('config-changed', 1);
+    await dev2Stream.waitForEvent('config-changed', 1);
+
+    // Per-Bot PUT also isolates reconcileDevice failure, still notifies the device, and returns HTTP 200.
+    failNextDevice = true;
+    const botRes = await owner.put('/api/devices/dev-1/bots/bot-1/memory-policy', {
+      expectedRevision: 0,
+      overrideMode: 'off',
+    });
+    assert.equal(botRes.statusCode, 200, botRes.body);
+    const botBody = botRes.json();
+    assert.equal(botBody.overrideMode, 'off');
+    assert.equal(botBody.effectiveMode, 'off');
+    assert.equal(botBody.revision, 1);
+    assert.equal(Object.hasOwn(botBody, 'affectedDeviceIds'), false);
+    await dev1Stream.waitForEvent('config-changed', 2);
+  } finally {
+    dev1Stream?.close();
+    dev2Stream?.close();
     await center.close();
   }
 });

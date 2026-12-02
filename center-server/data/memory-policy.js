@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import deepmerge from 'deepmerge';
 
 export const MEMORY_MODES = Object.freeze(['off', 'file', 'hindsight']);
 export const MEMORY_PACKAGE_IDS = Object.freeze({
@@ -25,10 +26,64 @@ function isMemoryPackageId(packageId) {
   return packageId === MEMORY_PACKAGE_IDS.file || packageId === MEMORY_PACKAGE_IDS.hindsight;
 }
 
-function isBuiltinMemoryInstallation(inst, packageId = null) {
+export function isBuiltinMemoryInstallation(inst, packageId = null) {
   if (!inst || inst.target !== 'host' || inst.kind !== 'plugin' || inst.ownerBot) return false;
   if (packageId !== null) return inst.packageId === packageId;
   return isMemoryPackageId(inst.packageId);
+}
+
+function extractUrlOrigin(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Merges installation globalConfig with per-Bot overrides.
+ * For Hindsight, if a Bot overrides baseUrl to a different URL origin without explicitly
+ * specifying overrides.apiKeyRef, drop the inherited global apiKeyRef so production credentials
+ * are never silently forwarded to another endpoint.
+ */
+export function mergeEffectiveConfig(installation, globalConfig, overrides) {
+  const base = isPlainObject(globalConfig) ? globalConfig : {};
+  const ov = isPlainObject(overrides) ? overrides : {};
+  const effective = deepmerge(base, ov, { arrayMerge: (_target, source) => source });
+  if (
+    installation?.packageId === MEMORY_PACKAGE_IDS.hindsight
+    && typeof ov.baseUrl === 'string'
+    && ov.baseUrl.trim().length > 0
+    && ov.apiKeyRef === undefined
+  ) {
+    const globalOrigin = extractUrlOrigin(base.baseUrl);
+    const overrideOrigin = extractUrlOrigin(ov.baseUrl);
+    if (!overrideOrigin || overrideOrigin !== globalOrigin) {
+      delete effective.apiKeyRef;
+    }
+  }
+  return effective;
+}
+
+/**
+ * Computes the compiled Hindsight overrides for a Bot policy row:
+ * - overrideMode === 'hindsight': returns hindsightOverrides, injecting legacyProjectId when neither projectId nor topic is set.
+ * - overrideMode === null: returns { projectId: legacyProjectId } when migrated from a v13 auto-seed, otherwise {}.
+ */
+export function compiledHindsightOverrides(botPolicy) {
+  const overrides = isPlainObject(botPolicy?.hindsightOverrides) ? botPolicy.hindsightOverrides : {};
+  const legacyProjectId = typeof botPolicy?.legacyProjectId === 'string' && botPolicy.legacyProjectId
+    ? botPolicy.legacyProjectId
+    : null;
+  if (botPolicy?.overrideMode === 'hindsight') {
+    return overrides.projectId === undefined && overrides.topic === undefined && legacyProjectId
+      ? { ...overrides, projectId: legacyProjectId }
+      : overrides;
+  }
+  return botPolicy?.overrideMode === null && legacyProjectId ? { projectId: legacyProjectId } : {};
 }
 
 /**
@@ -73,6 +128,56 @@ export function validateHindsightBaseUrl(raw) {
   return { ok: true, normalized: url.href.replace(/\/+$/, '') };
 }
 
+/** Rejects whitespace-only or malformed Hindsight projectId / topic strings before they reach Host. */
+export function validateHindsightTextFields(config) {
+  if (!isPlainObject(config)) return;
+  for (const field of ['projectId', 'topic']) {
+    if (config[field] !== undefined) {
+      if (
+        typeof config[field] !== 'string'
+        || !config[field].isWellFormed()
+        || config[field].trim().length === 0
+        || config[field].length > 256
+      ) {
+        fail('VALIDATION_FAILED', `Hindsight ${field} must be a non-blank string of at most 256 characters`);
+      }
+    }
+  }
+}
+
+function resolveBuiltinMemoryBackend(allInstallations, packageId, activeInstallation) {
+  const matches = allInstallations.filter((inst) => isBuiltinMemoryInstallation(inst, packageId));
+  const active = matches.filter((inst) => activeInstallation(inst));
+  if (active.length === 1) {
+    return {
+      status: 'ready',
+      available: true,
+      ambiguous: false,
+      activeInst: active[0],
+      displayInst: active[0],
+      allMatches: matches,
+    };
+  }
+  if (active.length > 1) {
+    return {
+      status: 'ambiguous',
+      available: false,
+      ambiguous: true,
+      activeInst: null,
+      displayInst: null,
+      allMatches: matches,
+    };
+  }
+  return {
+    status: 'unavailable',
+    available: false,
+    ambiguous: false,
+    activeInst: null,
+    displayInst: matches.length === 1 ? matches[0] : null,
+    allMatches: matches,
+  };
+}
+
 function collectMemoryCredentialSlots(schema, value, getCredential, pointer = '') {
   if (!schema || typeof schema !== 'object') return [];
   if (schema.format === 'credential-ref') {
@@ -108,9 +213,26 @@ function collectMemoryCredentialSlots(schema, value, getCredential, pointer = ''
 }
 
 /**
+ * Ensures schema v14 tables have the explicit legacy_project_id column and singleton memory_policy row
+ * (handles both fresh/migrated DBs and pre-release v14 DBs cleanly).
+ */
+export function ensureMemoryPolicySchema(db) {
+  const cols = db.prepare('PRAGMA table_info(bot_memory_policies)').all();
+  if (cols.length > 0 && !cols.some((col) => col.name === 'legacy_project_id')) {
+    db.exec('ALTER TABLE bot_memory_policies ADD COLUMN legacy_project_id TEXT DEFAULT NULL');
+  }
+  const existingPolicy = db.prepare('SELECT id FROM memory_policy WHERE id = 1').get();
+  if (!existingPolicy) {
+    db.prepare('INSERT INTO memory_policy (id, mode, revision, updated_at) VALUES (1, ?, 0, ?)')
+      .run('off', new Date().toISOString());
+  }
+}
+
+/**
  * Lossless SQLite schema migration v13 -> v14 for unified 3-tier Memory Policy.
- * Preserves existing Hindsight/file-memory global configs and per-Bot overrides
- * (including Hindsight projectId overrides so hindsightBankId never drifts).
+ * Iterates device_bots only (ignoring orphan bindings), distinguishes v13 auto-seeded projectId
+ * (stored in legacy_project_id so ordinary Bots inherit global switches without bank drift),
+ * and preserves explicit disables and dormant Hindsight overrides without retroactively enabling Hindsight.
  */
 export function migrateMemoryPolicyV13ToV14(db, { withActivation, activeInstallation }) {
   db.exec(`
@@ -125,6 +247,7 @@ export function migrateMemoryPolicyV13ToV14(db, { withActivation, activeInstalla
       bot_id TEXT NOT NULL,
       override_mode TEXT CHECK (override_mode IS NULL OR override_mode IN ('off', 'file', 'hindsight')),
       hindsight_overrides_json TEXT NOT NULL DEFAULT '{}',
+      legacy_project_id TEXT DEFAULT NULL,
       revision INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (device_id, bot_id)
@@ -132,23 +255,23 @@ export function migrateMemoryPolicyV13ToV14(db, { withActivation, activeInstalla
   `);
 
   const existingPolicy = db.prepare('SELECT id FROM memory_policy WHERE id = 1').get();
-  if (existingPolicy) return;
+  if (existingPolicy) {
+    ensureMemoryPolicySchema(db);
+    return;
+  }
 
   const nowIso = new Date().toISOString();
   const installations = db.prepare('SELECT json FROM installations ORDER BY id').all()
     .map((row) => withActivation(JSON.parse(row.json)));
 
-  const findInst = (packageId) => {
-    const matches = installations.filter((inst) => isBuiltinMemoryInstallation(inst, packageId));
-    if (matches.length === 0) return null;
-    return matches.find((inst) => activeInstallation(inst)) ?? matches[0];
-  };
+  const hindsightBackend = resolveBuiltinMemoryBackend(installations, MEMORY_PACKAGE_IDS.hindsight, activeInstallation);
+  const fileBackend = resolveBuiltinMemoryBackend(installations, MEMORY_PACKAGE_IDS.file, activeInstallation);
 
-  const hindsightInst = findInst(MEMORY_PACKAGE_IDS.hindsight);
-  const fileMemoryInst = findInst(MEMORY_PACKAGE_IDS.file);
+  const hindsightInst = hindsightBackend.activeInst ?? hindsightBackend.displayInst;
+  const fileMemoryInst = fileBackend.activeInst ?? fileBackend.displayInst;
 
-  const hindsightActive = Boolean(hindsightInst && activeInstallation(hindsightInst));
-  const fileMemoryActive = Boolean(fileMemoryInst && activeInstallation(fileMemoryInst));
+  const hindsightActive = hindsightBackend.available;
+  const fileMemoryActive = fileBackend.available;
 
   let hindsightGlobalConfig = {};
   if (hindsightInst) {
@@ -180,116 +303,101 @@ export function migrateMemoryPolicyV13ToV14(db, { withActivation, activeInstalla
   const hindsightBindings = readBindingsMap(hindsightInst);
   const fileMemoryBindings = readBindingsMap(fileMemoryInst);
 
-  const botKeyMap = new Map();
-  for (const row of db.prepare('SELECT device_id, bot_id FROM device_bots ORDER BY device_id, bot_id').all()) {
-    botKeyMap.set(`${row.device_id}\0${row.bot_id}`, { deviceId: row.device_id, botId: row.bot_id });
-  }
-  for (const key of hindsightBindings.keys()) {
-    if (!botKeyMap.has(key)) {
-      const sep = key.indexOf('\0');
-      botKeyMap.set(key, { deviceId: key.slice(0, sep), botId: key.slice(sep + 1) });
-    }
-  }
-  for (const key of fileMemoryBindings.keys()) {
-    if (!botKeyMap.has(key)) {
-      const sep = key.indexOf('\0');
-      botKeyMap.set(key, { deviceId: key.slice(0, sep), botId: key.slice(sep + 1) });
-    }
-  }
+  // Iterate device_bots only so orphan binding rows never pollute bot_memory_policies.
+  const allBots = db.prepare('SELECT device_id, bot_id FROM device_bots ORDER BY device_id, bot_id').all()
+    .map((row) => ({ deviceId: row.device_id, botId: row.bot_id }));
 
-  const allBots = [...botKeyMap.values()];
-  const botOverrides = [];
   let globalMode = 'off';
-
   if (hindsightActive && hindsightHasValidBaseUrl) {
     globalMode = 'hindsight';
-    for (const { deviceId, botId } of allBots) {
-      const key = `${deviceId}\0${botId}`;
-      const hsBinding = hindsightBindings.get(key);
-      const fmBinding = fileMemoryBindings.get(key);
-      const hsOverrides = isPlainObject(hsBinding?.overrides) ? hsBinding.overrides : {};
-      const hasCustomHsOverrides = Object.keys(hsOverrides).length > 0;
+  } else if (fileMemoryActive && allBots.length > 0) {
+    const allFileBound = allBots.every(
+      ({ deviceId, botId }) => fileMemoryBindings.get(`${deviceId}\0${botId}`)?.enabled === true,
+    );
+    if (allFileBound) globalMode = 'file';
+  }
 
-      if (hsBinding && hsBinding.enabled === false) {
-        const overrideMode = fileMemoryActive && fmBinding?.enabled === true ? 'file' : 'off';
-        botOverrides.push({
-          deviceId,
-          botId,
-          overrideMode,
-          hindsightOverridesJson: JSON.stringify(hsOverrides),
-        });
-      } else if (!hsBinding && fileMemoryActive && fmBinding?.enabled === true) {
-        botOverrides.push({
-          deviceId,
-          botId,
-          overrideMode: 'file',
-          hindsightOverridesJson: '{}',
-        });
-      } else if (hasCustomHsOverrides) {
-        // Preserve custom Hindsight overrides (e.g. legacy projectId) to prevent hindsightBankId drift.
-        botOverrides.push({
-          deviceId,
-          botId,
-          overrideMode: 'hindsight',
-          hindsightOverridesJson: JSON.stringify(hsOverrides),
-        });
+  const botOverrides = [];
+  for (const { deviceId, botId } of allBots) {
+    const key = `${deviceId}\0${botId}`;
+    const hsBinding = hindsightBindings.get(key) ?? null;
+    const fmBinding = fileMemoryBindings.get(key) ?? null;
+    const hsOverrides = isPlainObject(hsBinding?.overrides) ? hsBinding.overrides : {};
+    const hsKeys = Object.keys(hsOverrides);
+    const hasHsOverrides = hsKeys.length > 0;
+    const fmEnabled = Boolean(fileMemoryActive && fmBinding?.enabled === true);
+
+    const isV13AutoSeed = Boolean(
+      hsBinding
+      && hsBinding.enabled === true
+      && !hsBinding.explicitAssigned
+      && hsBinding.revision === 1
+      && hsKeys.length === 1
+      && hsKeys[0] === 'projectId'
+      && typeof hsOverrides.projectId === 'string'
+      && hsOverrides.projectId.trim().length > 0,
+    );
+
+    let overrideMode = null;
+    let storedHsOverrides = {};
+    let legacyProjectId = null;
+
+    if (isV13AutoSeed) {
+      legacyProjectId = hsOverrides.projectId;
+      if (globalMode !== 'hindsight' && fmEnabled && globalMode !== 'file') {
+        overrideMode = 'file';
       }
-    }
-  } else {
-    const fmBoundBots = fileMemoryActive
-      ? allBots.filter(({ deviceId, botId }) => fileMemoryBindings.get(`${deviceId}\0${botId}`)?.enabled === true)
-      : [];
-
-    if (fileMemoryActive && fmBoundBots.length > 0) {
-      if (fmBoundBots.length === allBots.length) {
-        globalMode = 'file';
-      } else {
-        globalMode = 'off';
-        for (const { deviceId, botId } of fmBoundBots) {
-          botOverrides.push({
-            deviceId,
-            botId,
-            overrideMode: 'file',
-            hindsightOverridesJson: '{}',
-          });
+    } else if (hsBinding && hsBinding.enabled === false) {
+      overrideMode = fmEnabled ? 'file' : 'off';
+      storedHsOverrides = hsOverrides;
+    } else if (hsBinding && hsBinding.enabled === true) {
+      storedHsOverrides = hsOverrides;
+      const effectiveBaseUrl = hsOverrides.baseUrl !== undefined ? hsOverrides.baseUrl : hindsightGlobalConfig.baseUrl;
+      const hsUsableForBot = Boolean(hindsightActive && validateHindsightBaseUrl(effectiveBaseUrl).ok);
+      if (globalMode === 'hindsight') {
+        if (hasHsOverrides && hsUsableForBot) {
+          overrideMode = 'hindsight';
         }
+      } else if (fmEnabled) {
+        overrideMode = globalMode === 'file' ? null : 'file';
+      } else if (hsUsableForBot) {
+        overrideMode = 'hindsight';
       }
+    } else if (fmEnabled && globalMode !== 'file') {
+      overrideMode = 'file';
     }
 
-    // Preserve any Bot that individually had an enabled Hindsight binding with its own valid baseUrl override.
-    if (hindsightActive) {
-      const overrideKeys = new Set(botOverrides.map((entry) => `${entry.deviceId}\0${entry.botId}`));
-      for (const { deviceId, botId } of allBots) {
-        const key = `${deviceId}\0${botId}`;
-        if (overrideKeys.has(key)) continue;
-        const hsBinding = hindsightBindings.get(key);
-        const hsOverrides = isPlainObject(hsBinding?.overrides) ? hsBinding.overrides : {};
-        if (hsBinding?.enabled === true && validateHindsightBaseUrl(hsOverrides.baseUrl).ok) {
-          botOverrides.push({
-            deviceId,
-            botId,
-            overrideMode: 'hindsight',
-            hindsightOverridesJson: JSON.stringify(hsOverrides),
-          });
-        }
-      }
+    if (overrideMode !== null || Object.keys(storedHsOverrides).length > 0 || legacyProjectId !== null) {
+      botOverrides.push({
+        deviceId,
+        botId,
+        overrideMode,
+        hindsightOverridesJson: JSON.stringify(storedHsOverrides),
+        legacyProjectId,
+      });
     }
   }
 
   db.prepare('INSERT INTO memory_policy (id, mode, revision, updated_at) VALUES (1, ?, 0, ?)').run(globalMode, nowIso);
   const insertBotStmt = db.prepare(`
-    INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, revision, updated_at)
-    VALUES (?, ?, ?, ?, 0, ?)
+    INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, legacy_project_id, revision, updated_at)
+    VALUES (?, ?, ?, ?, ?, 0, ?)
   `);
   for (const entry of botOverrides) {
-    insertBotStmt.run(entry.deviceId, entry.botId, entry.overrideMode, entry.hindsightOverridesJson, nowIso);
+    insertBotStmt.run(
+      entry.deviceId,
+      entry.botId,
+      entry.overrideMode,
+      entry.hindsightOverridesJson,
+      entry.legacyProjectId,
+      nowIso,
+    );
   }
 }
 
 export function memoryPolicyStore(db, transaction, helpers) {
   const {
     bump,
-    merge,
     validate,
     configFor,
     credential,
@@ -303,38 +411,25 @@ export function memoryPolicyStore(db, transaction, helpers) {
     getRuntimeReceipt,
   } = helpers;
 
-  function ensurePolicyRow() {
+  function readPolicyRow() {
     const row = db.prepare('SELECT mode, revision, updated_at FROM memory_policy WHERE id = 1').get();
-    if (row) {
-      return {
-        mode: MEMORY_MODE_SET.has(row.mode) ? row.mode : 'off',
-        revision: Number(row.revision),
-        updatedAt: row.updated_at,
-      };
-    }
-    return transaction(() => {
-      const existing = db.prepare('SELECT mode, revision, updated_at FROM memory_policy WHERE id = 1').get();
-      if (existing) {
-        return {
-          mode: MEMORY_MODE_SET.has(existing.mode) ? existing.mode : 'off',
-          revision: Number(existing.revision),
-          updatedAt: existing.updated_at,
-        };
-      }
-      const nowIso = new Date().toISOString();
-      db.prepare('INSERT INTO memory_policy (id, mode, revision, updated_at) VALUES (1, ?, 0, ?)').run('off', nowIso);
-      return { mode: 'off', revision: 0, updatedAt: nowIso };
-    });
+    if (!row) fail('INVALID_STATE', 'Memory policy row is missing');
+    return {
+      mode: MEMORY_MODE_SET.has(row.mode) ? row.mode : 'off',
+      revision: Number(row.revision),
+      updatedAt: row.updated_at,
+    };
   }
 
   function readBotPolicyRow(deviceId, botId) {
     const row = db.prepare(
-      'SELECT override_mode, hindsight_overrides_json, revision, updated_at FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?',
+      'SELECT override_mode, hindsight_overrides_json, legacy_project_id, revision, updated_at FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?',
     ).get(deviceId, botId);
     if (!row) {
       return {
         overrideMode: null,
         hindsightOverrides: {},
+        legacyProjectId: null,
         revision: 0,
         updatedAt: null,
         exists: false,
@@ -348,23 +443,60 @@ export function memoryPolicyStore(db, transaction, helpers) {
     return {
       overrideMode: row.override_mode === null ? null : (MEMORY_MODE_SET.has(row.override_mode) ? row.override_mode : null),
       hindsightOverrides,
+      legacyProjectId: typeof row.legacy_project_id === 'string' && row.legacy_project_id ? row.legacy_project_id : null,
       revision: Number(row.revision),
       updatedAt: row.updated_at,
       exists: true,
     };
   }
 
-  function findBuiltinMemoryInstallations() {
-    const all = listInstallations();
-    const findOne = (packageId) => {
-      const matches = all.filter((inst) => isBuiltinMemoryInstallation(inst, packageId));
-      if (matches.length === 0) return null;
-      return matches.find((inst) => activeInstallation(inst)) ?? matches[0];
-    };
+  function upsertBotPolicyRow({ deviceId, botId, overrideMode, hindsightOverrides, legacyProjectId = null, revision, updatedAt }) {
+    db.prepare(`
+      INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, legacy_project_id, revision, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(device_id, bot_id) DO UPDATE SET
+        override_mode = excluded.override_mode,
+        hindsight_overrides_json = excluded.hindsight_overrides_json,
+        legacy_project_id = excluded.legacy_project_id,
+        revision = excluded.revision,
+        updated_at = excluded.updated_at
+    `).run(deviceId, botId, overrideMode, JSON.stringify(hindsightOverrides), legacyProjectId, revision, updatedAt);
+  }
+
+  function resolveMemoryBackends(allInstallations = listInstallations()) {
     return {
-      fileInst: findOne(MEMORY_PACKAGE_IDS.file),
-      hindsightInst: findOne(MEMORY_PACKAGE_IDS.hindsight),
+      allInstallations,
+      memoryInstallations: allInstallations.filter((inst) => isBuiltinMemoryInstallation(inst)),
+      fileBackend: resolveBuiltinMemoryBackend(allInstallations, MEMORY_PACKAGE_IDS.file, activeInstallation),
+      hindsightBackend: resolveBuiltinMemoryBackend(allInstallations, MEMORY_PACKAGE_IDS.hindsight, activeInstallation),
     };
+  }
+
+  function assertBackendAvailable(tier, backend) {
+    if (backend.available) return;
+    const label = tier === 'hindsight' ? 'Hindsight' : 'File-memory';
+    if (backend.ambiguous) {
+      fail('INVALID_STATE', `Multiple active ${label} plugin installations found`);
+    }
+    fail('INVALID_STATE', `${label} plugin is not active`);
+  }
+
+  function assertConfiguredApiKeyRef(config) {
+    if (!isPlainObject(config)) return;
+    const ref = config.apiKeyRef;
+    if (typeof ref === 'string' && ref.length > 0 && !credential(ref)?.configured) {
+      fail('VALIDATION_FAILED', 'Referenced Hindsight API key credential is not configured');
+    }
+  }
+
+  function validateEffectiveHindsightConfig(configSchema, effectiveConfig) {
+    const urlCheck = validateHindsightBaseUrl(effectiveConfig.baseUrl);
+    if (!urlCheck.ok) fail('VALIDATION_FAILED', urlCheck.message);
+    validateHindsightTextFields(effectiveConfig);
+    if (configSchema) {
+      validate(configSchema, effectiveConfig, false);
+    }
+    assertConfiguredApiKeyRef(effectiveConfig);
   }
 
   function readRawBinding(deviceId, botId, installationId) {
@@ -379,11 +511,46 @@ export function memoryPolicyStore(db, transaction, helpers) {
     ).run(deviceId, botId, installationId, JSON.stringify(binding));
   }
 
-  function computeBackendStatus(inst, deviceId, botId, enabledForBot) {
+  function createStatusCache() {
+    const plansByDevice = new Map();
+    const runtimeByDevice = new Map();
+    const runtimeReceiptByDevice = new Map();
+    const receiptsByInstallation = new Map();
+    return {
+      getPlans(deviceId) {
+        if (!plansByDevice.has(deviceId)) plansByDevice.set(deviceId, listDeploymentPlans(deviceId));
+        return plansByDevice.get(deviceId);
+      },
+      getRuntimeStatus(deviceId) {
+        if (!runtimeByDevice.has(deviceId)) runtimeByDevice.set(deviceId, getDeviceRuntimeStatus(deviceId, false));
+        return runtimeByDevice.get(deviceId);
+      },
+      getRuntimeReceipt(deviceId) {
+        if (!runtimeReceiptByDevice.has(deviceId)) runtimeReceiptByDevice.set(deviceId, getRuntimeReceipt(deviceId));
+        return runtimeReceiptByDevice.get(deviceId);
+      },
+      getReceipts(installationId) {
+        if (!receiptsByInstallation.has(installationId)) {
+          receiptsByInstallation.set(installationId, listDeploymentReceipts(installationId));
+        }
+        return receiptsByInstallation.get(installationId);
+      },
+    };
+  }
+
+  function computeBackendStatus(backend, deviceId, botId, enabledForBot, cache) {
+    if (backend.ambiguous) {
+      return {
+        deploymentStatus: 'failed',
+        runtimeApplied: false,
+        error: { code: 'INVALID_STATE', message: 'Multiple active memory plugin installations found' },
+      };
+    }
+    const inst = backend.activeInst ?? backend.displayInst;
     if (!inst) {
       return { deploymentStatus: 'unavailable', runtimeApplied: false, error: null };
     }
-    if (!activeInstallation(inst)) {
+    if (!backend.available) {
       return {
         deploymentStatus: inst.activation?.status === 'failed' ? 'failed' : 'disabled',
         runtimeApplied: false,
@@ -393,14 +560,13 @@ export function memoryPolicyStore(db, transaction, helpers) {
     if (!enabledForBot) {
       return { deploymentStatus: 'disabled', runtimeApplied: false, error: null };
     }
-    const plan = listDeploymentPlans(deviceId).find((item) => item.installationId === inst.installationId) ?? null;
+    const plan = cache.getPlans(deviceId).find((item) => item.installationId === inst.installationId) ?? null;
     const receipt = plan
-      ? listDeploymentReceipts(inst.installationId)
-          .filter((item) => item.deviceId === deviceId)
-          .find((item) => item.planId === plan.planId) ?? null
+      ? cache.getReceipts(inst.installationId)
+          .find((item) => item.deviceId === deviceId && item.planId === plan.planId) ?? null
       : null;
-    const runtime = getDeviceRuntimeStatus(deviceId, false);
-    const lastRuntime = getRuntimeReceipt(deviceId);
+    const runtime = cache.getRuntimeStatus(deviceId);
+    const lastRuntime = cache.getRuntimeReceipt(deviceId);
     const botReceipt = lastRuntime?.bots?.find((item) => item.botId === botId) ?? null;
     const capError = lastRuntime?.capabilityErrors?.find(
       (item) => item.botId === botId && item.installationId === inst.installationId,
@@ -438,15 +604,14 @@ export function memoryPolicyStore(db, transaction, helpers) {
   }
 
   /**
-   * Deterministically compiles mutually exclusive bindings for built-in file-memory and hindsight
-   * Host plugins for the given Bots. Caller must hold a SQLite transaction.
+   * Deterministically compiles mutually exclusive bindings across ALL built-in memory plugin
+   * installations for the given Bots, disabling every existing binding except the unique selected
+   * active target for each Bot's effectiveMode. Caller must hold a SQLite transaction.
    */
   function compileMemoryPolicyForBots(bots, { allowSkipInvalidHindsight = false } = {}) {
-    const policy = ensurePolicyRow();
-    const { fileInst, hindsightInst } = findBuiltinMemoryInstallations();
-    const fileActive = Boolean(fileInst && activeInstallation(fileInst));
-    const hindsightActive = Boolean(hindsightInst && activeInstallation(hindsightInst));
-    const hsConfig = hindsightInst ? configFor(hindsightInst.installationId) : null;
+    const policy = readPolicyRow();
+    const { memoryInstallations, fileBackend, hindsightBackend } = resolveMemoryBackends();
+    const hsConfig = hindsightBackend.activeInst ? configFor(hindsightBackend.activeInst.installationId) : null;
 
     let changed = false;
     const affectedDevices = new Set();
@@ -487,44 +652,78 @@ export function memoryPolicyStore(db, transaction, helpers) {
       affectedDevices.add(deviceId);
     }
 
+    function disableAllExcept(deviceId, botId, keepInstallationId = null) {
+      for (const inst of memoryInstallations) {
+        if (keepInstallationId !== null && inst.installationId === keepInstallationId) continue;
+        syncBinding(deviceId, botId, inst, false, {});
+      }
+    }
+
     for (const bot of bots) {
       const { deviceId, botId } = bot;
       const botPolicy = readBotPolicyRow(deviceId, botId);
       const effectiveMode = botPolicy.overrideMode ?? policy.mode;
 
       if (effectiveMode === 'off') {
-        syncBinding(deviceId, botId, fileInst, false, {});
-        syncBinding(deviceId, botId, hindsightInst, false, {});
+        disableAllExcept(deviceId, botId, null);
         continue;
       }
 
       if (effectiveMode === 'file') {
-        syncBinding(deviceId, botId, hindsightInst, false, {});
-        if (fileActive) {
-          syncBinding(deviceId, botId, fileInst, true, {});
+        if (fileBackend.available) {
+          disableAllExcept(deviceId, botId, fileBackend.activeInst.installationId);
+          syncBinding(deviceId, botId, fileBackend.activeInst, true, {});
+        } else {
+          disableAllExcept(deviceId, botId, null);
         }
         continue;
       }
 
       // effectiveMode === 'hindsight'
-      syncBinding(deviceId, botId, fileInst, false, {});
-      if (hindsightActive && hsConfig) {
-        const compiledOverrides = botPolicy.overrideMode === 'hindsight' ? botPolicy.hindsightOverrides : {};
-        const effectiveConfig = merge(hsConfig.globalConfig, compiledOverrides);
+      if (hindsightBackend.available && hsConfig) {
+        const targetId = hindsightBackend.activeInst.installationId;
+        disableAllExcept(deviceId, botId, targetId);
+        const compiledOverrides = compiledHindsightOverrides(botPolicy);
+        const effectiveConfig = mergeEffectiveConfig(hindsightBackend.activeInst, hsConfig.globalConfig, compiledOverrides);
         if (allowSkipInvalidHindsight) {
           try {
-            validate(hsConfig.configSchema, effectiveConfig, false);
+            validateEffectiveHindsightConfig(hsConfig.configSchema, effectiveConfig);
           } catch {
             continue;
           }
         } else {
-          validate(hsConfig.configSchema, effectiveConfig, false);
+          validateEffectiveHindsightConfig(hsConfig.configSchema, effectiveConfig);
         }
-        syncBinding(deviceId, botId, hindsightInst, true, compiledOverrides);
+        syncBinding(deviceId, botId, hindsightBackend.activeInst, true, compiledOverrides);
+      } else {
+        disableAllExcept(deviceId, botId, null);
       }
     }
 
     return { changed, affectedDeviceIds: [...affectedDevices] };
+  }
+
+  /**
+   * Resolves the binding and stored policy overrides for legacy putBotCapability enabling Hindsight.
+   * For an enable-only toggle (!currentEnabled && inputEnabled with empty current and input overrides),
+   * preserves existingPolicy.hindsightOverrides (and legacyProjectId if applicable) instead of erasing them.
+   */
+  function prepareLegacyHindsightEnable({ deviceId, botId, currentEnabled, currentOverrides, inputOverrides }) {
+    const existingPolicy = readBotPolicyRow(deviceId, botId);
+    const isEnableOnlyToggle = Boolean(
+      !currentEnabled
+      && Object.keys(isPlainObject(currentOverrides) ? currentOverrides : {}).length === 0
+      && Object.keys(isPlainObject(inputOverrides) ? inputOverrides : {}).length === 0,
+    );
+    const policyHindsightOverrides = isEnableOnlyToggle
+      ? existingPolicy.hindsightOverrides
+      : (isPlainObject(inputOverrides) ? inputOverrides : {});
+    const bindingOverrides = compiledHindsightOverrides({
+      overrideMode: 'hindsight',
+      hindsightOverrides: policyHindsightOverrides,
+      legacyProjectId: existingPolicy.legacyProjectId,
+    });
+    return { bindingOverrides, policyHindsightOverrides };
   }
 
   /**
@@ -563,16 +762,15 @@ export function memoryPolicyStore(db, transaction, helpers) {
       const nextHindsightOverrides = tier === 'hindsight'
         ? (isPlainObject(overrides) ? overrides : {})
         : existingPolicy.hindsightOverrides;
-      const nextRevision = existingPolicy.exists ? existingPolicy.revision + 1 : 1;
-      db.prepare(`
-        INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, revision, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(device_id, bot_id) DO UPDATE SET
-          override_mode = excluded.override_mode,
-          hindsight_overrides_json = excluded.hindsight_overrides_json,
-          revision = excluded.revision,
-          updated_at = excluded.updated_at
-      `).run(deviceId, botId, tier, JSON.stringify(nextHindsightOverrides), nextRevision, nowIso);
+      upsertBotPolicyRow({
+        deviceId,
+        botId,
+        overrideMode: tier,
+        hindsightOverrides: nextHindsightOverrides,
+        legacyProjectId: existingPolicy.legacyProjectId,
+        revision: existingPolicy.revision + 1,
+        updatedAt: nowIso,
+      });
       return;
     }
 
@@ -585,40 +783,40 @@ export function memoryPolicyStore(db, transaction, helpers) {
     });
     if (anotherSameEnabled) return;
 
-    const globalPolicy = ensurePolicyRow();
+    const globalPolicy = readPolicyRow();
     const effective = existingPolicy.overrideMode ?? globalPolicy.mode;
     const nextHindsightOverrides = tier === 'hindsight' && isPlainObject(overrides) && Object.keys(overrides).length > 0
       ? overrides
       : existingPolicy.hindsightOverrides;
 
     if (effective === tier) {
-      const nextRevision = existingPolicy.exists ? existingPolicy.revision + 1 : 1;
-      db.prepare(`
-        INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, revision, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(device_id, bot_id) DO UPDATE SET
-          override_mode = excluded.override_mode,
-          hindsight_overrides_json = excluded.hindsight_overrides_json,
-          revision = excluded.revision,
-          updated_at = excluded.updated_at
-      `).run(deviceId, botId, 'off', JSON.stringify(nextHindsightOverrides), nextRevision, nowIso);
+      upsertBotPolicyRow({
+        deviceId,
+        botId,
+        overrideMode: 'off',
+        hindsightOverrides: nextHindsightOverrides,
+        legacyProjectId: existingPolicy.legacyProjectId,
+        revision: existingPolicy.revision + 1,
+        updatedAt: nowIso,
+      });
     } else if (tier === 'hindsight' && !isDeepStrictEqual(nextHindsightOverrides, existingPolicy.hindsightOverrides)) {
-      const nextRevision = existingPolicy.exists ? existingPolicy.revision + 1 : 1;
-      db.prepare(`
-        INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, revision, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(device_id, bot_id) DO UPDATE SET
-          override_mode = excluded.override_mode,
-          hindsight_overrides_json = excluded.hindsight_overrides_json,
-          revision = excluded.revision,
-          updated_at = excluded.updated_at
-      `).run(deviceId, botId, existingPolicy.overrideMode, JSON.stringify(nextHindsightOverrides), nextRevision, nowIso);
+      upsertBotPolicyRow({
+        deviceId,
+        botId,
+        overrideMode: existingPolicy.overrideMode,
+        hindsightOverrides: nextHindsightOverrides,
+        legacyProjectId: existingPolicy.legacyProjectId,
+        revision: existingPolicy.revision + 1,
+        updatedAt: nowIso,
+      });
     }
   }
 
   function buildMemoryPolicyView({ devices = [] } = {}) {
-    const policy = ensurePolicyRow();
-    const { fileInst, hindsightInst } = findBuiltinMemoryInstallations();
+    const policy = readPolicyRow();
+    const { fileBackend, hindsightBackend } = resolveMemoryBackends();
+    const hindsightInst = hindsightBackend.activeInst ?? hindsightBackend.displayInst;
+    const fileInst = fileBackend.activeInst ?? fileBackend.displayInst;
     const hsConfig = hindsightInst ? configFor(hindsightInst.installationId) : null;
     const hsGlobalConfig = hsConfig?.globalConfig ?? {};
     const hsCredentialSlots = hsConfig
@@ -633,7 +831,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
 
     const botPolicyRows = new Map();
     for (const row of db.prepare(
-      'SELECT device_id, bot_id, override_mode, hindsight_overrides_json, revision, updated_at FROM bot_memory_policies',
+      'SELECT device_id, bot_id, override_mode, hindsight_overrides_json, legacy_project_id, revision, updated_at FROM bot_memory_policies',
     ).all()) {
       let hindsightOverrides = {};
       try {
@@ -643,12 +841,15 @@ export function memoryPolicyStore(db, transaction, helpers) {
       botPolicyRows.set(`${row.device_id}\0${row.bot_id}`, {
         overrideMode: row.override_mode === null ? null : (MEMORY_MODE_SET.has(row.override_mode) ? row.override_mode : null),
         hindsightOverrides,
+        legacyProjectId: typeof row.legacy_project_id === 'string' && row.legacy_project_id ? row.legacy_project_id : null,
       });
     }
 
     const botRecords = db.prepare('SELECT json FROM device_bots').all()
       .map((row) => JSON.parse(row.json))
       .sort((a, b) => (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : compareBotRefs(a, b)));
+
+    const statusCache = createStatusCache();
 
     const bots = botRecords.map((bot) => {
       const devInfo = deviceMap.get(bot.deviceId);
@@ -660,11 +861,15 @@ export function memoryPolicyStore(db, transaction, helpers) {
 
       let status = { deploymentStatus: 'disabled', runtimeApplied: false };
       if (effectiveMode === 'file') {
-        const fmBinding = fileInst ? readRawBinding(bot.deviceId, bot.botId, fileInst.installationId) : null;
-        status = computeBackendStatus(fileInst, bot.deviceId, bot.botId, Boolean(fmBinding?.enabled));
+        const fmBinding = fileBackend.activeInst
+          ? readRawBinding(bot.deviceId, bot.botId, fileBackend.activeInst.installationId)
+          : null;
+        status = computeBackendStatus(fileBackend, bot.deviceId, bot.botId, Boolean(fmBinding?.enabled), statusCache);
       } else if (effectiveMode === 'hindsight') {
-        const hsBinding = hindsightInst ? readRawBinding(bot.deviceId, bot.botId, hindsightInst.installationId) : null;
-        status = computeBackendStatus(hindsightInst, bot.deviceId, bot.botId, Boolean(hsBinding?.enabled));
+        const hsBinding = hindsightBackend.activeInst
+          ? readRawBinding(bot.deviceId, bot.botId, hindsightBackend.activeInst.installationId)
+          : null;
+        status = computeBackendStatus(hindsightBackend, bot.deviceId, bot.botId, Boolean(hsBinding?.enabled), statusCache);
       }
 
       return {
@@ -687,7 +892,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
       revision: policy.revision,
       hindsight: {
         installationId: hindsightInst?.installationId ?? null,
-        available: Boolean(hindsightInst && activeInstallation(hindsightInst)),
+        available: hindsightBackend.available,
         activationStatus: hindsightInst?.activation?.status ?? null,
         globalConfig: hsGlobalConfig,
         configSchema: hsConfig?.configSchema ?? null,
@@ -696,7 +901,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
       },
       fileMemory: {
         installationId: fileInst?.installationId ?? null,
-        available: Boolean(fileInst && activeInstallation(fileInst)),
+        available: fileBackend.available,
         activationStatus: fileInst?.activation?.status ?? null,
       },
       bots,
@@ -707,19 +912,38 @@ export function memoryPolicyStore(db, transaction, helpers) {
     const botRow = db.prepare('SELECT json FROM device_bots WHERE device_id = ? AND bot_id = ?').get(deviceId, botId);
     if (!botRow) fail('NOT_FOUND', 'Bot not found');
 
-    const policy = ensurePolicyRow();
+    const policy = readPolicyRow();
     const botPolicy = readBotPolicyRow(deviceId, botId);
     const effectiveMode = botPolicy.overrideMode ?? policy.mode;
-    const { fileInst, hindsightInst } = findBuiltinMemoryInstallations();
+    const { fileBackend, hindsightBackend } = resolveMemoryBackends();
+    const hindsightInst = hindsightBackend.activeInst ?? hindsightBackend.displayInst;
+    const fileInst = fileBackend.activeInst ?? fileBackend.displayInst;
     const hsConfig = hindsightInst ? configFor(hindsightInst.installationId) : null;
     const hsGlobalConfig = hsConfig?.globalConfig ?? {};
-    const appliedOverrides = botPolicy.overrideMode === 'hindsight' ? botPolicy.hindsightOverrides : {};
-    const hsEffectiveConfig = merge(hsGlobalConfig, appliedOverrides);
+    const appliedOverrides = compiledHindsightOverrides(botPolicy);
+    const hsEffectiveConfig = mergeEffectiveConfig(hindsightInst, hsGlobalConfig, appliedOverrides);
 
-    const hsBinding = hindsightInst ? readRawBinding(deviceId, botId, hindsightInst.installationId) : null;
-    const fmBinding = fileInst ? readRawBinding(deviceId, botId, fileInst.installationId) : null;
-    const hsStatus = computeBackendStatus(hindsightInst, deviceId, botId, Boolean(hsBinding?.enabled));
-    const fmStatus = computeBackendStatus(fileInst, deviceId, botId, Boolean(fmBinding?.enabled));
+    const statusCache = createStatusCache();
+    const hsBinding = hindsightBackend.activeInst
+      ? readRawBinding(deviceId, botId, hindsightBackend.activeInst.installationId)
+      : null;
+    const fmBinding = fileBackend.activeInst
+      ? readRawBinding(deviceId, botId, fileBackend.activeInst.installationId)
+      : null;
+    const hsStatus = computeBackendStatus(
+      hindsightBackend,
+      deviceId,
+      botId,
+      effectiveMode === 'hindsight' && Boolean(hsBinding?.enabled),
+      statusCache,
+    );
+    const fmStatus = computeBackendStatus(
+      fileBackend,
+      deviceId,
+      botId,
+      effectiveMode === 'file' && Boolean(fmBinding?.enabled),
+      statusCache,
+    );
 
     return {
       deviceId,
@@ -730,7 +954,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
       revision: botPolicy.revision,
       hindsight: {
         installationId: hindsightInst?.installationId ?? null,
-        available: Boolean(hindsightInst && activeInstallation(hindsightInst)),
+        available: hindsightBackend.available,
         globalConfig: hsGlobalConfig,
         overrides: botPolicy.hindsightOverrides,
         effectiveConfig: hsEffectiveConfig,
@@ -742,7 +966,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
       },
       fileMemory: {
         installationId: fileInst?.installationId ?? null,
-        available: Boolean(fileInst && activeInstallation(fileInst)),
+        available: fileBackend.available,
         deploymentStatus: fmStatus.deploymentStatus,
         runtimeApplied: fmStatus.runtimeApplied,
         error: fmStatus.error,
@@ -758,6 +982,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
       if (!check.ok) fail('VALIDATION_FAILED', check.message);
       copy.baseUrl = check.normalized;
     }
+    validateHindsightTextFields(copy);
     if (configSchema) {
       validate(configSchema, copy, allowMissing);
     }
@@ -766,6 +991,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
 
   return {
     _compileMemoryPolicyForBots: compileMemoryPolicyForBots,
+    _prepareLegacyHindsightEnable: prepareLegacyHindsightEnable,
     _syncFromLegacyBotCapability: syncFromLegacyBotCapability,
 
     getMemoryPolicy(options = {}) {
@@ -786,23 +1012,31 @@ export function memoryPolicyStore(db, transaction, helpers) {
       }
 
       return transaction(() => {
-        const current = ensurePolicyRow();
+        const current = readPolicyRow();
         if (current.revision !== expectedRevision) {
           fail('REVISION_CONFLICT', 'Memory policy revision does not match');
         }
 
-        const { hindsightInst } = findBuiltinMemoryInstallations();
-        const hsCurrentConfig = hindsightInst ? configFor(hindsightInst.installationId) : null;
+        const { fileBackend, hindsightBackend } = resolveMemoryBackends();
+        if (mode === 'file') assertBackendAvailable('file', fileBackend);
+        if (mode === 'hindsight') assertBackendAvailable('hindsight', hindsightBackend);
+
+        const targetHsInst = hindsightBackend.activeInst ?? hindsightBackend.displayInst;
+        const hsCurrentConfig = targetHsInst ? configFor(targetHsInst.installationId) : null;
 
         let nextGlobalConfig = hsCurrentConfig?.globalConfig ?? {};
         let hsConfigChanged = false;
 
         if (hindsightGlobalConfig !== undefined) {
-          if (!hindsightInst) {
+          if (!targetHsInst) {
+            if (hindsightBackend.ambiguous) {
+              fail('INVALID_STATE', 'Multiple active Hindsight plugin installations found');
+            }
             if (hindsightGlobalConfig.baseUrl !== undefined) {
               const check = validateHindsightBaseUrl(hindsightGlobalConfig.baseUrl);
               if (!check.ok) fail('VALIDATION_FAILED', check.message);
             }
+            validateHindsightTextFields(hindsightGlobalConfig);
             fail('INVALID_STATE', 'Hindsight plugin is not installed');
           }
           nextGlobalConfig = normalizeHindsightConfigObject(
@@ -816,34 +1050,32 @@ export function memoryPolicyStore(db, transaction, helpers) {
         const allBots = db.prepare('SELECT device_id, bot_id FROM device_bots').all()
           .map((row) => ({ deviceId: row.device_id, botId: row.bot_id }));
 
-        // Validate global Hindsight baseUrl whenever the target global mode is 'hindsight'.
+        // Validate global Hindsight config (baseUrl, schema, configured apiKeyRef) whenever enabling global 'hindsight', even with 0 Bots.
         if (mode === 'hindsight') {
-          const globalUrlCheck = validateHindsightBaseUrl(nextGlobalConfig.baseUrl);
-          if (!globalUrlCheck.ok) fail('VALIDATION_FAILED', globalUrlCheck.message);
-          if (hsCurrentConfig) {
-            validate(hsCurrentConfig.configSchema, nextGlobalConfig, false);
-          }
+          validateEffectiveHindsightConfig(hsCurrentConfig?.configSchema ?? null, nextGlobalConfig);
         }
 
-        // Validate every Bot that will resolve to 'hindsight' (including per-Bot overrides when global mode != 'hindsight').
+        // Track devices with Bots resolving to 'hindsight'; validate their effective configs when enabling Hindsight or changing global Hindsight config.
+        const shouldValidateHindsightBots = mode === 'hindsight' || (hsConfigChanged && hindsightBackend.available);
         const hindsightDeviceIds = new Set();
         for (const bot of allBots) {
           const botPolicy = readBotPolicyRow(bot.deviceId, bot.botId);
           const effectiveMode = botPolicy.overrideMode ?? mode;
           if (effectiveMode !== 'hindsight') continue;
           hindsightDeviceIds.add(bot.deviceId);
-          const compiledOverrides = botPolicy.overrideMode === 'hindsight' ? botPolicy.hindsightOverrides : {};
-          const effectiveConfig = merge(nextGlobalConfig, compiledOverrides);
-          const urlCheck = validateHindsightBaseUrl(effectiveConfig.baseUrl);
-          if (!urlCheck.ok) fail('VALIDATION_FAILED', urlCheck.message);
-          if (hsCurrentConfig) {
-            validate(hsCurrentConfig.configSchema, effectiveConfig, false);
-          }
+          if (!shouldValidateHindsightBots) continue;
+          const compiledOverrides = compiledHindsightOverrides(botPolicy);
+          const effectiveConfig = mergeEffectiveConfig(
+            hindsightBackend.activeInst ?? targetHsInst,
+            nextGlobalConfig,
+            compiledOverrides,
+          );
+          validateEffectiveHindsightConfig(hsCurrentConfig?.configSchema ?? null, effectiveConfig);
         }
 
-        if (hsConfigChanged && hindsightInst) {
+        if (hsConfigChanged && targetHsInst) {
           db.prepare('UPDATE installation_configs SET json = ?, revision = ? WHERE installation_id = ?')
-            .run(JSON.stringify(nextGlobalConfig), hsCurrentConfig.revision + 1, hindsightInst.installationId);
+            .run(JSON.stringify(nextGlobalConfig), hsCurrentConfig.revision + 1, targetHsInst.installationId);
         }
 
         const nowIso = new Date().toISOString();
@@ -851,7 +1083,9 @@ export function memoryPolicyStore(db, transaction, helpers) {
         db.prepare('UPDATE memory_policy SET mode = ?, revision = ?, updated_at = ? WHERE id = 1')
           .run(mode, nextRevision, nowIso);
 
-        const compiled = compileMemoryPolicyForBots(allBots);
+        const compiled = compileMemoryPolicyForBots(allBots, {
+          allowSkipInvalidHindsight: !shouldValidateHindsightBots,
+        });
         const affectedDevices = new Set(compiled.affectedDeviceIds);
         if (hsConfigChanged) {
           for (const deviceId of hindsightDeviceIds) affectedDevices.add(deviceId);
@@ -873,7 +1107,7 @@ export function memoryPolicyStore(db, transaction, helpers) {
       return transaction(() => buildBotMemoryPolicyView(deviceId, botId), 'DEFERRED');
     },
 
-    putBotMemoryPolicy(deviceId, botId, input) {
+    putBotMemoryPolicy(deviceId, botId, input, _options = {}) {
       assertId(deviceId);
       assertId(botId);
       if (!isPlainObject(input)) fail('INVALID_ARGUMENT', 'Expected an object');
@@ -892,23 +1126,32 @@ export function memoryPolicyStore(db, transaction, helpers) {
         const botRow = db.prepare('SELECT json FROM device_bots WHERE device_id = ? AND bot_id = ?').get(deviceId, botId);
         if (!botRow) fail('NOT_FOUND', 'Bot not found');
 
-        const globalPolicy = ensurePolicyRow();
+        const globalPolicy = readPolicyRow();
         const current = readBotPolicyRow(deviceId, botId);
         if (current.revision !== expectedRevision) {
           fail('REVISION_CONFLICT', 'Bot memory policy revision does not match');
         }
 
-        const { hindsightInst } = findBuiltinMemoryInstallations();
-        const hsConfig = hindsightInst ? configFor(hindsightInst.installationId) : null;
+        const { fileBackend, hindsightBackend } = resolveMemoryBackends();
+        const effectiveMode = overrideMode ?? globalPolicy.mode;
+        if (effectiveMode === 'file') assertBackendAvailable('file', fileBackend);
+        if (effectiveMode === 'hindsight') assertBackendAvailable('hindsight', hindsightBackend);
+
+        const targetHsInst = hindsightBackend.activeInst ?? hindsightBackend.displayInst;
+        const hsConfig = targetHsInst ? configFor(targetHsInst.installationId) : null;
         const hsGlobalConfig = hsConfig?.globalConfig ?? {};
 
         let nextHindsightOverrides = current.hindsightOverrides;
         if (hindsightOverrides !== undefined) {
-          if (!hindsightInst && Object.keys(hindsightOverrides).length > 0) {
+          if (!targetHsInst && Object.keys(hindsightOverrides).length > 0) {
+            if (hindsightBackend.ambiguous) {
+              fail('INVALID_STATE', 'Multiple active Hindsight plugin installations found');
+            }
             if (hindsightOverrides.baseUrl !== undefined) {
               const check = validateHindsightBaseUrl(hindsightOverrides.baseUrl);
               if (!check.ok) fail('VALIDATION_FAILED', check.message);
             }
+            validateHindsightTextFields(hindsightOverrides);
             fail('INVALID_STATE', 'Hindsight plugin is not installed');
           }
           nextHindsightOverrides = normalizeHindsightConfigObject(
@@ -918,28 +1161,26 @@ export function memoryPolicyStore(db, transaction, helpers) {
           );
         }
 
-        const effectiveMode = overrideMode ?? globalPolicy.mode;
         if (effectiveMode === 'hindsight') {
-          const compiledOverrides = overrideMode === 'hindsight' ? nextHindsightOverrides : {};
-          const effectiveConfig = merge(hsGlobalConfig, compiledOverrides);
-          const urlCheck = validateHindsightBaseUrl(effectiveConfig.baseUrl);
-          if (!urlCheck.ok) fail('VALIDATION_FAILED', urlCheck.message);
-          if (hsConfig) {
-            validate(hsConfig.configSchema, effectiveConfig, false);
-          }
+          const compiledOverrides = compiledHindsightOverrides({
+            overrideMode,
+            hindsightOverrides: nextHindsightOverrides,
+            legacyProjectId: current.legacyProjectId,
+          });
+          const effectiveConfig = mergeEffectiveConfig(hindsightBackend.activeInst, hsGlobalConfig, compiledOverrides);
+          validateEffectiveHindsightConfig(hsConfig?.configSchema ?? null, effectiveConfig);
         }
 
         const nowIso = new Date().toISOString();
-        const nextRevision = current.revision + 1;
-        db.prepare(`
-          INSERT INTO bot_memory_policies (device_id, bot_id, override_mode, hindsight_overrides_json, revision, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(device_id, bot_id) DO UPDATE SET
-            override_mode = excluded.override_mode,
-            hindsight_overrides_json = excluded.hindsight_overrides_json,
-            revision = excluded.revision,
-            updated_at = excluded.updated_at
-        `).run(deviceId, botId, overrideMode, JSON.stringify(nextHindsightOverrides), nextRevision, nowIso);
+        upsertBotPolicyRow({
+          deviceId,
+          botId,
+          overrideMode,
+          hindsightOverrides: nextHindsightOverrides,
+          legacyProjectId: current.legacyProjectId,
+          revision: current.revision + 1,
+          updatedAt: nowIso,
+        });
 
         const compiled = compileMemoryPolicyForBots([{ deviceId, botId }]);
         if (compiled.changed) {
@@ -961,9 +1202,8 @@ export function memoryPolicyStore(db, transaction, helpers) {
         const compiled = compileMemoryPolicyForBots(allBots, { allowSkipInvalidHindsight: true });
         let changed = compiled.changed;
         const affectedDevices = new Set(compiled.affectedDeviceIds);
-        const { fileInst, hindsightInst } = findBuiltinMemoryInstallations();
-        for (const inst of [fileInst, hindsightInst]) {
-          if (!inst) continue;
+        const { memoryInstallations } = resolveMemoryBackends();
+        for (const inst of memoryInstallations) {
           const rows = db.prepare('SELECT device_id, bot_id, json FROM bindings WHERE installation_id = ?')
             .all(inst.installationId);
           for (const row of rows) {

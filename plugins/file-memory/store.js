@@ -11,6 +11,7 @@ export const MAX_NOTES = 100;
 export const MAX_KEY_LENGTH = 100;
 export const MAX_TEXT_LENGTH = 2000;
 export const MAX_QUERY_LENGTH = 200;
+export const MAX_READ_RESPONSE_BYTES = 48 * 1024;
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const NOTES_FILE = 'notes.json';
@@ -114,10 +115,31 @@ export function createFileMemoryStore({ dataDir, botId }) {
     } catch {
       throw errWithCode('INVALID_STATE', 'File memory storage is corrupted.');
     }
-    if (!Array.isArray(parsed) || !parsed.every(isValidStoredItem)) {
+    if (!Array.isArray(parsed) || parsed.length > MAX_NOTES || !parsed.every(isValidStoredItem)) {
       throw errWithCode('INVALID_STATE', 'File memory storage is corrupted.');
     }
+    const seenKeys = new Set();
+    for (const item of parsed) {
+      if (seenKeys.has(item.key)) {
+        throw errWithCode('INVALID_STATE', 'File memory storage is corrupted.');
+      }
+      seenKeys.add(item.key);
+    }
     return { exists: true, items: parsed.map(cloneItem) };
+  }
+
+  function formatReadResult(matched, exactMatch = null) {
+    const full = { items: matched };
+    if (Buffer.byteLength(JSON.stringify(full), 'utf8') <= MAX_READ_RESPONSE_BYTES) {
+      return full;
+    }
+    if (exactMatch) {
+      const single = { items: [exactMatch] };
+      if (Buffer.byteLength(JSON.stringify(single), 'utf8') <= MAX_READ_RESPONSE_BYTES) {
+        return single;
+      }
+    }
+    return { items: [], keys: matched.map((item) => item.key) };
   }
 
   function writeItemsAtomic(items) {
@@ -137,11 +159,11 @@ export function createFileMemoryStore({ dataDir, botId }) {
     const checkedQuery = validateQuery(query);
     const { items } = loadItems();
     if (checkedQuery === undefined) {
-      return { items: items.map(cloneItem) };
+      return formatReadResult(items.map(cloneItem));
     }
     const trimmed = checkedQuery.trim();
     if (trimmed.length === 0) {
-      return { items: items.map(cloneItem) };
+      return formatReadResult(items.map(cloneItem));
     }
     const lower = trimmed.toLowerCase();
     const exactCase = [];
@@ -157,7 +179,7 @@ export function createFileMemoryStore({ dataDir, botId }) {
         partial.push(cloneItem(item));
       }
     }
-    return { items: [...exactCase, ...exactFold, ...partial] };
+    return formatReadResult([...exactCase, ...exactFold, ...partial], exactCase[0] ?? null);
   }
 
   function put(rawKey, rawText) {

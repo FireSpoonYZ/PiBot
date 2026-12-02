@@ -45,6 +45,10 @@
               "required": ["key", "text", "updatedAt"],
               "additionalProperties": false
             }
+          },
+          "keys": {
+            "type": "array",
+            "items": { "type": "string" }
           }
         },
         "required": ["items"],

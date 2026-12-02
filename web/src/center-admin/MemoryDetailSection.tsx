@@ -1,58 +1,27 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  FileCheck2,
-  Info,
-  Loader2,
-  RefreshCw,
-  ShieldAlert,
-  X,
+  AlertTriangle, ArrowLeft, ArrowRight, Brain, CheckCircle2, CircleOff,
+  FileCheck2, FileText, Info, Loader2, RefreshCw, ShieldAlert, X,
 } from 'lucide-react';
+import { Segmented } from '../components/ui';
+import type { SegmentedOption } from '../components/ui';
 import { LabelStack } from '../layout';
 import {
-  formatMemoryModeLabel,
-  getCrossBackendSwitchNotice,
-  normalizeHindsightDraft,
-  validateHindsightBaseUrl,
+  formatCrossBackendSwitchMessage, formatHindsightBaseUrlError, formatMemoryModeLabel,
+  getCrossBackendSwitchNotice, isMemoryDraftDirty, normalizeHindsightDraft, validateHindsightBaseUrl,
 } from '../memory/memoryHelpers';
-import { MemorySegmentedControl } from '../memory/MemorySegmentedControl';
-import type {
-  HindsightProbeInput,
-  MemoryCredentialSlot,
-  MemoryMode,
-  MemoryPolicyBotSummary,
-  MemoryPolicyView,
-  PutMemoryPolicyInput,
-} from '../memory/types';
+import type { MemoryMode, MemoryPolicyBotSummary, MemoryPolicyView, PutMemoryPolicyInput } from '../memory/types';
 import '../memory/memory-ui.css';
 import { useText } from '../ui';
-import { CaSwitch } from './primitives';
-import { CredentialField } from './SchemaConfigForm';
+import { botKey, newRequestId } from './primitives';
+import { SchemaConfigForm } from './SchemaConfigForm';
 import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
+import type { BotInstallationCheck, JsonObject } from './types';
 
 type TranslateFn = (zh: string, en: string) => string;
-
-interface HindsightDraft {
-  baseUrl: string;
-  apiKeyRef: string;
-  projectId: string;
-  agentUse: 'coding' | 'conversation';
-  mode: 'read-write' | 'read-only';
-  sharedMemory: boolean;
-  timeoutMs: string;
-  reflectTimeoutMs: string;
-}
-
-interface ProbeDisplayState {
-  tone: 'muted' | 'live' | 'attention' | 'danger';
-  text: string;
-}
+type BadgeTone = 'muted' | 'live' | 'attention' | 'danger';
 
 export interface MemoryDetailSectionProps {
   api: CenterApi;
@@ -62,126 +31,69 @@ export interface MemoryDetailSectionProps {
   onRefresh?: () => Promise<MemoryPolicyView>;
 }
 
-const DEFAULT_TIMEOUT_MS = 15000;
-const DEFAULT_REFLECT_TIMEOUT_MS = 30000;
-const MAX_TIMEOUT_MS = 120000;
+function asJsonObject(raw: unknown): JsonObject {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as JsonObject) } : {};
+}
 
-function extractHindsightDraft(
-  config: Record<string, unknown> | null | undefined,
-  credentialSlots?: readonly MemoryCredentialSlot[],
-): HindsightDraft {
-  const cfg = config ?? {};
-  const baseUrl = typeof cfg.baseUrl === 'string' ? cfg.baseUrl : '';
-  const slotRef =
-    credentialSlots?.find(slot => slot.path === '/apiKeyRef' || slot.path === 'apiKeyRef')?.credentialRef ?? '';
-  const apiKeyRef = typeof cfg.apiKeyRef === 'string' ? cfg.apiKeyRef : slotRef;
-  const projectId =
-    typeof cfg.projectId === 'string' && cfg.projectId.trim()
-      ? cfg.projectId
-      : typeof cfg.topic === 'string'
-        ? cfg.topic
-        : '';
-  const agentUse = cfg.agentUse === 'conversation' ? 'conversation' : 'coding';
-  const mode = cfg.mode === 'read-only' ? 'read-only' : 'read-write';
-  const sharedMemory = cfg.sharedMemory === true;
-  const timeoutMs =
-    typeof cfg.timeoutMs === 'number' && Number.isFinite(cfg.timeoutMs) ? String(Math.trunc(cfg.timeoutMs)) : '';
-  const reflectTimeoutMs =
-    typeof cfg.reflectTimeoutMs === 'number' && Number.isFinite(cfg.reflectTimeoutMs)
-      ? String(Math.trunc(cfg.reflectTimeoutMs))
-      : '';
+function formatBotDeploymentStatus(bot: MemoryPolicyBotSummary, t: TranslateFn): string {
+  if (bot.effectiveMode === 'off') return t('未启用记忆 · 既有数据保留', 'Memory off · Data preserved');
+  switch ((bot.deploymentStatus || '').trim().toLowerCase()) {
+    case 'failed': return t('部署失败', 'Deployment failed');
+    case 'deployed': return bot.runtimeApplied ? t('运行时已生效', 'Applied in runtime') : t('已部署', 'Deployed');
+    case 'stale': return t('等待同步更新', 'Pending sync update');
+    case 'not-deployed': return bot.online ? t('待同步部署', 'Pending deployment') : t('上线后自动同步', 'Syncs when online');
+    case 'unavailable': return t('内置插件未就绪', 'Built-in plugin unavailable');
+    case 'disabled': return t('未启用', 'Disabled');
+    default: return bot.runtimeApplied ? t('运行时已生效', 'Applied in runtime') : t('待同步', 'Pending sync');
+  }
+}
 
+function resolveEffectiveBadge(
+  draftMode: MemoryMode,
+  policy: MemoryPolicyView,
+  urlValid: boolean,
+  writeMode: unknown,
+  t: TranslateFn,
+): { tone: BadgeTone; label: string } {
+  if (draftMode === 'off') return { tone: 'muted', label: t('全局默认：已关闭', 'Global default: Off') };
+  if (draftMode === 'file') {
+    if (!policy.fileMemory.available) {
+      return {
+        tone: 'attention',
+        label: policy.fileMemory.installationId ? t('文件记忆插件未启用', 'File Memory plugin inactive') : t('文件记忆插件不可用', 'File Memory unavailable'),
+      };
+    }
+    return { tone: 'live', label: t('实际生效：文件 Base', 'Effective: File Base') };
+  }
+  if (!policy.hindsight.available) {
+    return {
+      tone: 'attention',
+      label: policy.hindsight.installationId ? t('Hindsight 插件未启用', 'Hindsight plugin inactive') : t('Hindsight 插件不可用', 'Hindsight unavailable'),
+    };
+  }
+  if (!urlValid) return { tone: 'attention', label: t('需完善 Hindsight 地址', 'Hindsight URL required') };
   return {
-    baseUrl,
-    apiKeyRef,
-    projectId,
-    agentUse,
-    mode,
-    sharedMemory,
-    timeoutMs,
-    reflectTimeoutMs,
+    tone: 'live',
+    label: writeMode === 'read-only' ? t('实际生效：Hindsight Base（只读）', 'Effective: Hindsight Base (Read-only)') : t('实际生效：Hindsight Base', 'Effective: Hindsight Base'),
   };
 }
 
-function parseTimeoutInput(
-  raw: string,
-  t: TranslateFn,
-): { ok: true; value: number | undefined } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: undefined };
-  if (!/^\d+$/.test(trimmed)) {
-    return {
-      ok: false,
-      error: t('请输入 1 至 120000 之间的整数毫秒值。', 'Enter an integer between 1 and 120000 ms.'),
-    };
+function formatProbeOutcome(probe: BotInstallationCheck['probe'] | undefined, botLabel: string, t: TranslateFn): { tone: BadgeTone; text: string } {
+  if (probe?.status === 'verified') {
+    const ver = typeof probe.version === 'string' && probe.version.trim() ? ` · v${probe.version.trim()}` : '';
+    return { tone: 'live', text: t(`连接验证通过（${botLabel}${ver}）`, `Connection verified (${botLabel}${ver})`) };
   }
-  const num = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(num) || num < 1 || num > MAX_TIMEOUT_MS) {
-    return {
-      ok: false,
-      error: t('超时时间必须在 1 至 120000 毫秒之间。', 'Timeout must be between 1 and 120000 ms.'),
-    };
+  if (probe?.status === 'blocked') {
+    return { tone: 'attention', text: probe.reason || t('配置或部署回执尚未同步完成，请等待同步后重试。', 'Configuration or deployment receipt is not synced yet. Retry after sync.') };
   }
-  return { ok: true, value: num };
-}
-
-function hindsightDraftsEqual(a: HindsightDraft, b: HindsightDraft): boolean {
-  return (
-    a.baseUrl.trim() === b.baseUrl.trim() &&
-    a.apiKeyRef.trim() === b.apiKeyRef.trim() &&
-    a.projectId.trim() === b.projectId.trim() &&
-    a.agentUse === b.agentUse &&
-    a.mode === b.mode &&
-    a.sharedMemory === b.sharedMemory &&
-    a.timeoutMs.trim() === b.timeoutMs.trim() &&
-    a.reflectTimeoutMs.trim() === b.reflectTimeoutMs.trim()
-  );
-}
-
-function describeUrlError(code: 'EMPTY' | 'INVALID_URL' | 'HTTPS_REQUIRED', t: TranslateFn): string {
-  switch (code) {
-    case 'EMPTY':
-      return t('请填写有效的 Hindsight 服务地址（如 http://localhost:8888 或 https://…）后方可生效。', 'Enter a valid Hindsight server URL (e.g. http://localhost:8888 or https://…) before saving.');
-    case 'HTTPS_REQUIRED':
-      return t('非本机地址必须使用 https://（仅 localhost / 127.0.0.1 / [::1] 允许 http://）。', 'Remote Hindsight endpoints must use https:// (http:// is allowed only for localhost, 127.0.0.1, or [::1]).');
-    default:
-      return t('服务地址格式无效，请填写标准 URL 且不要包含用户名密码、查询参数或锚点。', 'Invalid URL format. Use a plain origin/path URL without credentials, query strings, or fragments.');
+  if (probe?.status === 'stale') {
+    return { tone: 'attention', text: probe.message || t('配置版本已变化，请等待最新配置同步后重试。', 'Configuration version changed. Retry after sync.') };
   }
-}
-
-function formatBotRuntimeStatus(bot: MemoryPolicyBotSummary, t: TranslateFn): string {
-  if (bot.effectiveMode === 'off') {
-    return t('未启用记忆 · 既有数据保留', 'Memory off · Data preserved');
-  }
-  const status = (bot.deploymentStatus || '').trim().toLowerCase();
-  if (status === 'failed' || status === 'error') {
-    return t('部署失败', 'Deployment failed');
-  }
-  if (bot.runtimeApplied) {
-    return t('运行时已生效', 'Applied in runtime');
-  }
-  if (status === 'deployed' || status === 'applied' || status === 'ready' || status === 'enabled') {
-    return t('已部署', 'Deployed');
-  }
-  if (
-    status === 'stale' ||
-    status === 'pending' ||
-    status === 'installing' ||
-    status === 'updating' ||
-    status === 'syncing'
-  ) {
-    return t('等待同步至设备', 'Syncing to device');
-  }
-  if (status === 'unavailable') {
-    return t('内置插件未就绪', 'Built-in plugin unavailable');
-  }
-  if (status === 'disabled') {
-    return t('未启用', 'Disabled');
-  }
-  if (!status || status === 'not-deployed' || status === 'not_deployed' || status === 'none') {
-    return bot.online ? t('待同步', 'Pending sync') : t('上线后自动同步', 'Syncs when online');
-  }
-  return bot.deploymentStatus;
+  const failMsg = probe?.status === 'failed' ? probe.message : '';
+  return {
+    tone: 'danger',
+    text: failMsg || t('Hindsight 连接验证未通过，请核对地址、凭据与设备网络后重试。', 'Hindsight connection verification failed. Verify URL, credentials, and device network.'),
+  };
 }
 
 export function MemoryDetailSection({
@@ -193,132 +105,106 @@ export function MemoryDetailSection({
 }: MemoryDetailSectionProps): React.JSX.Element {
   const t = useText();
   const idPrefix = useId();
-  const baseUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
-  const savedHindsight = useMemo(
-    () => extractHindsightDraft(policy.hindsight.globalConfig, policy.hindsight.credentialSlots),
-    [policy.hindsight.credentialSlots, policy.hindsight.globalConfig],
-  );
+  const savedHindsightConfig = useMemo(() => asJsonObject(policy.hindsight.globalConfig), [policy.hindsight.globalConfig]);
 
+  // Pin draftBaseRevision to the revision when the draft was initialized, reloaded, or saved.
+  const [draftBaseRevision, setDraftBaseRevision] = useState<number>(policy.revision);
+  const [draftBaseSnapshot, setDraftBaseSnapshot] = useState<{ mode: MemoryMode; hindsightConfig: JsonObject }>(() => ({
+    mode: policy.mode,
+    hindsightConfig: asJsonObject(policy.hindsight.globalConfig),
+  }));
   const [draftMode, setDraftMode] = useState<MemoryMode>(policy.mode);
-  const [draftHindsight, setDraftHindsight] = useState<HindsightDraft>(savedHindsight);
-  const [urlTouched, setUrlTouched] = useState(false);
-  const [saveAttempted, setSaveAttempted] = useState(false);
-  const [switchNotice, setSwitchNotice] = useState('');
-  const [advancedOpen, setAdvancedOpen] = useState(
-    () => Boolean(savedHindsight.timeoutMs || savedHindsight.reflectTimeoutMs),
-  );
+  const [draftHindsightConfig, setDraftHindsightConfig] = useState<JsonObject>(() => asJsonObject(policy.hindsight.globalConfig));
 
+  const [switchNotice, setSwitchNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [enablingPlugin, setEnablingPlugin] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [conflictDetected, setConflictDetected] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState('');
 
+  const [selectedProbeBotKey, setSelectedProbeBotKey] = useState('');
   const [probing, setProbing] = useState(false);
-  const [probeState, setProbeState] = useState<ProbeDisplayState | null>(null);
+  const [probeState, setProbeState] = useState<{ tone: BadgeTone; text: string } | null>(null);
 
-  const hindsightChanged = useMemo(
-    () => !hindsightDraftsEqual(draftHindsight, savedHindsight),
-    [draftHindsight, savedHindsight],
+  const isDirty = useMemo(
+    () =>
+      isMemoryDraftDirty(
+        { mode: draftBaseSnapshot.mode, hindsightConfig: draftBaseSnapshot.mode === 'hindsight' ? draftBaseSnapshot.hindsightConfig : {} },
+        { mode: draftMode, hindsightConfig: draftMode === 'hindsight' ? draftHindsightConfig : {} },
+      ),
+    [draftBaseSnapshot, draftHindsightConfig, draftMode],
   );
-  const isDirty = draftMode !== policy.mode || (draftMode === 'hindsight' && hindsightChanged);
 
-  const lastSyncedRef = useRef<{ revision: number; mode: MemoryMode; hindsight: HindsightDraft }>({
-    revision: policy.revision,
-    mode: policy.mode,
-    hindsight: savedHindsight,
-  });
+  const syncDraftFromPolicy = useCallback((next: MemoryPolicyView, clearFeedback = false) => {
+    const nextConfig = asJsonObject(next.hindsight.globalConfig);
+    setDraftBaseRevision(next.revision);
+    setDraftBaseSnapshot({ mode: next.mode, hindsightConfig: nextConfig });
+    setDraftMode(next.mode);
+    setDraftHindsightConfig(nextConfig);
+    if (clearFeedback) {
+      setSwitchNotice('');
+      setSaveError('');
+      setConflictDetected(false);
+      setProbeState(null);
+    }
+  }, []);
+
+  // Only sync background refreshes when the local draft is clean; never silently rebase dirty edits.
   useEffect(() => {
-    const prev = lastSyncedRef.current;
-    if (
-      prev.revision === policy.revision &&
-      prev.mode === policy.mode &&
-      hindsightDraftsEqual(prev.hindsight, savedHindsight)
-    ) {
-      return;
-    }
-    const hadLocalEdits =
-      draftMode !== prev.mode ||
-      (draftMode === 'hindsight' && !hindsightDraftsEqual(draftHindsight, prev.hindsight));
-    lastSyncedRef.current = {
-      revision: policy.revision,
-      mode: policy.mode,
-      hindsight: savedHindsight,
-    };
-    if (!hadLocalEdits) {
-      setDraftMode(policy.mode);
-      setDraftHindsight(savedHindsight);
-    }
-  }, [draftHindsight, draftMode, policy.mode, policy.revision, savedHindsight]);
+    if (isDirty || policy.revision < draftBaseRevision) return;
+    const unchanged =
+      draftBaseRevision === policy.revision &&
+      draftBaseSnapshot.mode === policy.mode &&
+      !isMemoryDraftDirty(
+        { mode: draftBaseSnapshot.mode, hindsightConfig: draftBaseSnapshot.hindsightConfig },
+        { mode: policy.mode, hindsightConfig: savedHindsightConfig },
+      );
+    if (unchanged) return;
+    syncDraftFromPolicy(policy);
+  }, [draftBaseRevision, draftBaseSnapshot, isDirty, policy, savedHindsightConfig, syncDraftFromPolicy]);
 
-  const urlValidation = useMemo(
-    () => validateHindsightBaseUrl(draftHindsight.baseUrl),
-    [draftHindsight.baseUrl],
-  );
-  const timeoutValidation = useMemo(
-    () => parseTimeoutInput(draftHindsight.timeoutMs, t),
-    [draftHindsight.timeoutMs, t],
-  );
-  const reflectTimeoutValidation = useMemo(
-    () => parseTimeoutInput(draftHindsight.reflectTimeoutMs, t),
-    [draftHindsight.reflectTimeoutMs, t],
-  );
+  const draftBaseUrl = typeof draftHindsightConfig.baseUrl === 'string' ? draftHindsightConfig.baseUrl : '';
+  const urlValidation = useMemo(() => validateHindsightBaseUrl(draftBaseUrl), [draftBaseUrl]);
 
-  const showUrlError =
-    draftMode === 'hindsight' &&
-    !urlValidation.ok &&
-    (urlTouched || saveAttempted || Boolean(draftHindsight.baseUrl.trim()) || policy.mode === 'hindsight');
-  const urlErrorText = !urlValidation.ok ? describeUrlError(urlValidation.code, t) : '';
-
-  const activeBots = useMemo(
-    () => policy.bots.filter(bot => !bot.archivedAt),
-    [policy.bots],
-  );
-  const inheritCount = useMemo(
-    () => activeBots.filter(bot => bot.overrideMode === null).length,
+  const activeBots = useMemo(() => policy.bots.filter(bot => !bot.archivedAt), [policy.bots]);
+  const inheritCount = useMemo(() => activeBots.filter(bot => bot.overrideMode === null).length, [activeBots]);
+  const probeEligibleBots = useMemo(
+    () => activeBots.filter(bot => bot.effectiveMode === 'hindsight' && bot.online && bot.runtimeApplied === true),
     [activeBots],
   );
+  const probeTargetBot = useMemo(
+    () => probeEligibleBots.find(bot => botKey(bot.deviceId, bot.botId) === selectedProbeBotKey) ?? probeEligibleBots[0] ?? null,
+    [probeEligibleBots, selectedProbeBotKey],
+  );
 
-  const effectiveBadge = useMemo(() => {
-    if (draftMode === 'off') {
-      return {
-        dotTone: 'muted' as const,
-        pillTone: 'muted' as const,
-        label: t('全局默认：已关闭', 'Global default: Off'),
-      };
-    }
+  const selectedBackend = useMemo(() => {
     if (draftMode === 'file') {
-      return {
-        dotTone: 'live' as const,
-        pillTone: 'live' as const,
-        label: t('实际生效：文件 Base', 'Effective: File Base'),
-      };
+      return { available: policy.fileMemory.available, installationId: policy.fileMemory.installationId, label: t('本地文件记忆', 'File Memory') };
     }
-    if (!urlValidation.ok) {
-      return {
-        dotTone: 'attention' as const,
-        pillTone: 'attention' as const,
-        label: t('需完善 Hindsight 地址', 'Hindsight URL required'),
-      };
+    if (draftMode === 'hindsight') {
+      return { available: policy.hindsight.available, installationId: policy.hindsight.installationId, label: 'Hindsight' };
     }
-    return {
-      dotTone: 'live' as const,
-      pillTone: 'live' as const,
-      label:
-        draftHindsight.mode === 'read-only'
-          ? t('实际生效：Hindsight Base（只读）', 'Effective: Hindsight Base (Read-only)')
-          : t('实际生效：Hindsight Base', 'Effective: Hindsight Base'),
-    };
-  }, [draftHindsight.mode, draftMode, t, urlValidation.ok]);
+    return null;
+  }, [draftMode, policy.fileMemory, policy.hindsight, t]);
 
-  const updateHindsightField = <K extends keyof HindsightDraft>(key: K, value: HindsightDraft[K]) => {
-    setDraftHindsight(prev => ({ ...prev, [key]: value }));
-    if (key === 'baseUrl' || key === 'apiKeyRef') setProbeState(null);
-    if (saveError) setSaveError('');
-    if (saveSuccess) setSaveSuccess('');
-    if (conflictDetected) setConflictDetected(false);
-  };
+  const effectiveBadge = useMemo(
+    () => resolveEffectiveBadge(draftMode, policy, urlValidation.ok, draftHindsightConfig.mode, t),
+    [draftHindsightConfig.mode, draftMode, policy, t, urlValidation.ok],
+  );
+
+  const modeOptions = useMemo<readonly SegmentedOption<MemoryMode>[]>(() => [
+    { value: 'off', label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><CircleOff size={14} aria-hidden="true" /><span>{t('关闭', 'Off')}</span></span> },
+    { value: 'file', label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><FileText size={14} aria-hidden="true" /><span>{t('文件 Base', 'File Base')}</span></span> },
+    { value: 'hindsight', label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><Brain size={14} aria-hidden="true" /><span>{t('Hindsight Base', 'Hindsight Base')}</span></span> },
+  ], [t]);
 
   const handleModeChange = (nextMode: MemoryMode) => {
     const prevMode = draftMode;
@@ -327,210 +213,147 @@ export function MemoryDetailSection({
     setSaveError('');
     setSaveSuccess('');
     setConflictDetected(false);
-
+    setProbeState(null);
     if (getCrossBackendSwitchNotice(prevMode, nextMode)) {
-      setSwitchNotice(
-        nextMode === 'hindsight'
-          ? t('已切换至 Hindsight Base：原本地文件记忆（notes.json）仍会保留在各设备中，两种后端数据相互独立，切换不会自动迁移或删除。', 'Switched to Hindsight Base: existing local file notes (notes.json) remain untouched on each device. Both backends store data independently and never auto-migrate or delete.')
-          : t('已切换至文件 Base：原 Hindsight 远端记忆库保持不变，两种后端数据相互独立，切换不会自动迁移或删除。', 'Switched to File Base: existing remote Hindsight banks remain untouched. Both backends store data independently and never auto-migrate or delete.'),
-      );
-    } else if (nextMode === 'off' || nextMode === policy.mode) {
+      setSwitchNotice(formatCrossBackendSwitchMessage(prevMode, nextMode, t));
+    } else if (nextMode === 'off' || nextMode === draftBaseSnapshot.mode) {
       setSwitchNotice('');
     }
   };
 
-  const handleDiscard = () => {
-    setDraftMode(policy.mode);
-    setDraftHindsight(savedHindsight);
-    setUrlTouched(false);
-    setSaveAttempted(false);
-    setSwitchNotice('');
-    setSaveError('');
-    setSaveSuccess('');
-    setConflictDetected(false);
+  const handleHindsightConfigChange = (next: JsonObject) => {
+    setDraftHindsightConfig(next);
     setProbeState(null);
+    if (saveError) setSaveError('');
+    if (saveSuccess) setSaveSuccess('');
+    if (conflictDetected) setConflictDetected(false);
+  };
+
+  const handleDiscard = () => {
+    syncDraftFromPolicy(policy, true);
+    setSaveSuccess('');
   };
 
   const handleRefresh = async (resetDraft: boolean) => {
-    if (!onRefresh || refreshing) return;
+    if (refreshing) return;
     setRefreshing(true);
     try {
-      const fresh = await onRefresh();
-      const freshHindsight = extractHindsightDraft(fresh.hindsight.globalConfig, fresh.hindsight.credentialSlots);
-      lastSyncedRef.current = { revision: fresh.revision, mode: fresh.mode, hindsight: freshHindsight };
-      if (resetDraft || !isDirty) {
-        setDraftMode(fresh.mode);
-        setDraftHindsight(freshHindsight);
-        setUrlTouched(false);
-        setSaveAttempted(false);
-        setSwitchNotice('');
-        setProbeState(null);
-      }
-      setConflictDetected(false);
-      setSaveError('');
+      const fresh = onRefresh ? await onRefresh() : await api.getMemoryPolicy();
+      if (!mountedRef.current) return;
+      if (!onRefresh) onPolicyUpdated(fresh);
+      if (resetDraft || !isDirty) syncDraftFromPolicy(fresh, true);
     } catch (err) {
-      setSaveError(errorMessage(err, t('刷新记忆策略失败，请稍后重试。', 'Failed to refresh memory policy. Please retry.')));
+      if (mountedRef.current) setSaveError(errorMessage(err, t('刷新记忆策略失败，请稍后重试。', 'Failed to refresh memory policy. Please retry.')));
     } finally {
-      setRefreshing(false);
+      if (mountedRef.current) setRefreshing(false);
     }
   };
 
-  const handleProbe = async () => {
-    if (probing || saving || typeof api.probeHindsightMemory !== 'function') return;
-    setUrlTouched(true);
-    if (!urlValidation.ok) {
-      setProbeState({
-        tone: 'attention',
-        text: describeUrlError(urlValidation.code, t),
-      });
-      baseUrlInputRef.current?.focus();
-      return;
-    }
-    setProbing(true);
-    setProbeState({
-      tone: 'muted',
-      text: t('正在探测 Hindsight 端点与鉴权…', 'Testing Hindsight endpoint and authentication…'),
-    });
+  const handleEnablePlugin = async (installationId: string) => {
+    if (enablingPlugin || saving) return;
+    setEnablingPlugin(true);
+    setSaveError('');
+    setSaveSuccess('');
     try {
-      const input: HindsightProbeInput = {
-        baseUrl: urlValidation.normalized,
-        apiKeyRef: draftHindsight.apiKeyRef.trim() || null,
-      };
-      const res = await api.probeHindsightMemory(input);
-      if (res.ok) {
-        const latencyPart =
-          typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
-            ? t(` · 延迟 ${Math.round(res.latencyMs)} ms`, ` · ${Math.round(res.latencyMs)} ms`)
-            : '';
-        setProbeState({
-          tone: 'live',
-          text: res.message
-            ? `${res.message}${latencyPart}`
-            : t(`连接正常${latencyPart}`, `Connection OK${latencyPart}`),
-        });
-      } else {
-        const codePrefix = res.code ? `${res.code}: ` : '';
-        setProbeState({
-          tone: 'danger',
-          text: `${codePrefix}${res.message || t('Hindsight 端点探测未通过', 'Hindsight endpoint probe failed')}`,
-        });
+      const accepted = await api.enableInstallation(installationId, { requestId: newRequestId() });
+      if (accepted?.operationId && typeof api.getOperation === 'function') {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const op = await api.getOperation(accepted.operationId).catch(() => null);
+          if (!mountedRef.current) return;
+          if (!op || op.phase === 'applied' || op.phase === 'failed' || op.phase === 'removed') {
+            if (op?.phase === 'failed' && op.error?.message) throw new Error(op.error.message);
+            break;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 350));
+        }
       }
+      const fresh = onRefresh ? await onRefresh() : await api.getMemoryPolicy();
+      if (!mountedRef.current) return;
+      onPolicyUpdated(fresh);
+      setSaveSuccess(t('已启用内置记忆插件', 'Built-in memory plugin enabled'));
     } catch (err) {
-      setProbeState({
-        tone: 'danger',
-        text: errorMessage(err, t('测试连接失败，请核对地址与凭据后重试。', 'Connection test failed. Verify the URL and credential, then retry.')),
-      });
+      if (mountedRef.current) setSaveError(errorMessage(err, t('启用插件失败，请检查配置后重试。', 'Failed to enable plugin. Check configuration and retry.')));
     } finally {
-      setProbing(false);
+      if (mountedRef.current) setEnablingPlugin(false);
+    }
+  };
+
+  const canProbe = !isDirty && !saving && !probing && Boolean(policy.hindsight.installationId) && Boolean(probeTargetBot);
+
+  const handleProbe = async () => {
+    const installationId = policy.hindsight.installationId;
+    if (!canProbe || !installationId || !probeTargetBot) return;
+    const botLabel = probeTargetBot.botName || probeTargetBot.botId;
+    setProbing(true);
+    setProbeState({ tone: 'muted', text: t(`正在通过在线 Bot「${botLabel}」验证连接…`, `Verifying connection via online Bot "${botLabel}"…`) });
+    try {
+      const res = await api.probeBotInstallation(probeTargetBot.deviceId, probeTargetBot.botId, installationId);
+      if (mountedRef.current) setProbeState(formatProbeOutcome(res?.probe, botLabel, t));
+    } catch (err) {
+      if (mountedRef.current) {
+        setProbeState({ tone: 'danger', text: errorMessage(err, t('验证连接失败，请确认设备在线并核对配置后重试。', 'Connection verification failed. Confirm the device is online and retry.')) });
+      }
+    } finally {
+      if (mountedRef.current) setProbing(false);
     }
   };
 
   const handleSave = async () => {
     if (saving || !isDirty) return;
-    setSaveAttempted(true);
     setSaveError('');
     setSaveSuccess('');
     setConflictDetected(false);
 
     let hindsightGlobalConfig: Record<string, unknown> | undefined;
     if (draftMode === 'hindsight') {
-      setUrlTouched(true);
       if (!urlValidation.ok) {
-        setSaveError(describeUrlError(urlValidation.code, t));
-        baseUrlInputRef.current?.focus();
+        setSaveError(formatHindsightBaseUrlError(urlValidation.code, t));
         return;
       }
-      if (!timeoutValidation.ok) {
-        setAdvancedOpen(true);
-        setSaveError(timeoutValidation.error);
-        return;
-      }
-      if (!reflectTimeoutValidation.ok) {
-        setAdvancedOpen(true);
-        setSaveError(reflectTimeoutValidation.error);
-        return;
-      }
-
-      const rawConfig: Record<string, unknown> = {
-        baseUrl: urlValidation.normalized,
-        agentUse: draftHindsight.agentUse,
-        mode: draftHindsight.mode,
-        sharedMemory: draftHindsight.sharedMemory,
-      };
-      const trimmedApiKeyRef = draftHindsight.apiKeyRef.trim();
-      if (trimmedApiKeyRef) rawConfig.apiKeyRef = trimmedApiKeyRef;
-      const trimmedProjectId = draftHindsight.projectId.trim();
-      if (trimmedProjectId) rawConfig.projectId = trimmedProjectId;
-      if (timeoutValidation.value !== undefined) rawConfig.timeoutMs = timeoutValidation.value;
-      if (reflectTimeoutValidation.value !== undefined) rawConfig.reflectTimeoutMs = reflectTimeoutValidation.value;
-
-      hindsightGlobalConfig = normalizeHindsightDraft(rawConfig);
+      hindsightGlobalConfig = normalizeHindsightDraft({ ...draftHindsightConfig, baseUrl: urlValidation.normalized });
     }
 
     setSaving(true);
     try {
       const payload: PutMemoryPolicyInput = {
-        expectedRevision: policy.revision,
+        expectedRevision: draftBaseRevision,
         mode: draftMode,
         ...(hindsightGlobalConfig !== undefined ? { hindsightGlobalConfig } : {}),
       };
       const updated = await api.putMemoryPolicy(payload);
-      const nextHindsight = extractHindsightDraft(updated.hindsight.globalConfig, updated.hindsight.credentialSlots);
-      lastSyncedRef.current = { revision: updated.revision, mode: updated.mode, hindsight: nextHindsight };
-      setDraftMode(updated.mode);
-      setDraftHindsight(nextHindsight);
-      setSaveAttempted(false);
-      setSwitchNotice('');
-      setSaveSuccess(
-        t(`中心全局记忆已保存为「${formatMemoryModeLabel(updated.mode, t)}」`, `Center global memory saved as "${formatMemoryModeLabel(updated.mode, t)}"`),
-      );
+      if (!mountedRef.current) return;
+      syncDraftFromPolicy(updated, true);
+      setSaveSuccess(t(`全局记忆已保存为「${formatMemoryModeLabel(updated.mode, t)}」（待设备同步）`, `Global memory saved as "${formatMemoryModeLabel(updated.mode, t)}" (pending device sync)`));
       onPolicyUpdated(updated);
     } catch (err) {
-      if (err instanceof CenterApiError && err.code === 'REVISION_CONFLICT') {
+      if (!mountedRef.current) return;
+      if (
+        err instanceof CenterApiError &&
+        (err.code === 'REVISION_CONFLICT' || err.code === 'REQUEST_CONFLICT' || err.status === 409)
+      ) {
         setConflictDetected(true);
-        setSaveError(
-          t('配置已被其他端更新，请先刷新最新状态后再保存。', 'Memory policy was updated elsewhere. Reload the latest state before saving.'),
-        );
+        setSaveError(t('配置已被其他端更新，请先重新加载最新配置后再保存。', 'Memory policy was updated elsewhere. Reload the latest policy before saving.'));
       } else {
         setSaveError(errorMessage(err, t('保存全局记忆配置失败，请检查参数后重试。', 'Failed to save global memory policy. Check parameters and retry.')));
       }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
-
-  const timeoutSummaryMs =
-    timeoutValidation.ok && timeoutValidation.value !== undefined ? timeoutValidation.value : DEFAULT_TIMEOUT_MS;
-  const reflectTimeoutSummaryMs =
-    reflectTimeoutValidation.ok && reflectTimeoutValidation.value !== undefined
-      ? reflectTimeoutValidation.value
-      : DEFAULT_REFLECT_TIMEOUT_MS;
 
   return (
     <div className="ca-form-stack">
       <div className="ca-toolbar" style={{ marginBottom: 0 }}>
-        <button
-          type="button"
-          className="ca-btn ca-btn-ghost ca-btn-sm"
-          onClick={onBack}
-        >
+        <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" onClick={onBack}>
           <ArrowLeft size={14} aria-hidden="true" />
           <span>{t('返回能力列表', 'Back to Capabilities')}</span>
         </button>
-
-        {onRefresh && (
-          <div className="ca-toolbar-group">
-            <button
-              type="button"
-              className="ca-btn ca-btn-sm"
-              disabled={refreshing || saving}
-              onClick={() => void handleRefresh(false)}
-            >
-              <RefreshCw size={13} className={refreshing ? 'ca-spin' : undefined} aria-hidden="true" />
-              <span>{t('刷新状态', 'Refresh')}</span>
-            </button>
-          </div>
-        )}
+        <div className="ca-toolbar-group">
+          <button type="button" className="ca-btn ca-btn-sm" disabled={refreshing || saving} onClick={() => void handleRefresh(false)}>
+            <RefreshCw size={13} className={refreshing ? 'ca-spin' : undefined} aria-hidden="true" />
+            <span>{t('刷新状态', 'Refresh')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Section 1: Center Global 3-Tier Memory Policy */}
@@ -538,10 +361,8 @@ export function MemoryDetailSection({
         <div className="ca-section-head mem-section-head">
           <div className="mem-head-main">
             <div className="mem-title-row">
-              <span className={`mem-dot is-${effectiveBadge.dotTone}`} aria-hidden="true" />
-              <h3 id={`${idPrefix}-heading`} className="ca-section-title mem-title">
-                {t('记忆能力', 'Memory')}
-              </h3>
+              <span className={`mem-dot is-${effectiveBadge.tone}`} aria-hidden="true" />
+              <h3 id={`${idPrefix}-heading`} className="ca-section-title mem-title">{t('记忆能力', 'Memory')}</h3>
               <span className="ca-pill ca-pill-muted">{t('内置插件', 'Built-in')}</span>
               <span className="ca-pill ca-pill-muted">{t('设备运行', 'On-device')}</span>
             </div>
@@ -550,347 +371,144 @@ export function MemoryDetailSection({
             </span>
           </div>
           <div className="mem-head-actions">
-            <span className={`mem-pill is-${effectiveBadge.pillTone}`}>
-              {effectiveBadge.label}
-            </span>
+            <span className={`mem-pill is-${effectiveBadge.tone}`}>{effectiveBadge.label}</span>
           </div>
         </div>
 
         <div className="ca-section-body mem-section-body">
-          <div className="mem-field">
-            <div className="mem-field-head">
-              <span id={`${idPrefix}-seg-label`} className="ca-field-label mem-field-label">
-                {t('全局默认记忆模式', 'Global default memory mode')}
-              </span>
+          <div className="ca-field">
+            <div className="ca-field-head">
+              <span className="ca-field-label">{t('全局默认记忆模式', 'Global default memory mode')}</span>
               <span className="mem-sub ca-num">
                 {activeBots.length > 0
                   ? t(`${inheritCount} / ${activeBots.length} 个 Bot 跟随此默认`, `${inheritCount} / ${activeBots.length} Bots follow this default`)
                   : t('暂无活跃 Bot', 'No active Bots')}
               </span>
             </div>
-
-            <MemorySegmentedControl
+            <Segmented<MemoryMode>
+              aria-label={t('全局默认记忆模式', 'Global default memory mode')}
+              options={modeOptions}
               value={draftMode}
-              onChange={handleModeChange}
               disabled={saving}
-              ariaLabel={t('全局默认记忆模式', 'Global default memory mode')}
-              idPrefix={`${idPrefix}-seg`}
+              onChange={handleModeChange}
             />
           </div>
+
+          {selectedBackend && !selectedBackend.available && (
+            <div className="mem-notice is-attention" role="status">
+              <AlertTriangle size={16} className="mem-notice-icon" aria-hidden="true" />
+              <div className="mem-notice-body">
+                {selectedBackend.installationId
+                  ? t(`${selectedBackend.label} 内置插件当前未启用，启用后方可保存并生效。`, `The built-in ${selectedBackend.label} plugin is inactive. Enable it before saving.`)
+                  : t(`中心未检测到唯一可用的 ${selectedBackend.label} 内置插件实例（可能未安装或存在重复活跃实例）。`, `No unique active built-in ${selectedBackend.label} plugin installation is available on Center.`)}
+              </div>
+              {selectedBackend.installationId && (
+                <button
+                  type="button"
+                  className="ca-btn ca-btn-sm"
+                  disabled={enablingPlugin || saving}
+                  aria-busy={enablingPlugin}
+                  onClick={() => void handleEnablePlugin(selectedBackend.installationId!)}
+                >
+                  <LabelStack active={enablingPlugin ? t('启用中…', 'Enabling…') : t('启用插件', 'Enable plugin')} labels={[t('启用插件', 'Enable plugin'), t('启用中…', 'Enabling…')]} />
+                </button>
+              )}
+            </div>
+          )}
 
           {switchNotice && (
             <div className="mem-notice is-info" role="status">
               <Info size={16} className="mem-notice-icon" aria-hidden="true" />
               <div className="mem-notice-body">{switchNotice}</div>
-              <button
-                type="button"
-                className="mem-notice-close"
-                aria-label={t('关闭提示', 'Dismiss notice')}
-                onClick={() => setSwitchNotice('')}
-              >
+              <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" aria-label={t('关闭提示', 'Dismiss notice')} onClick={() => setSwitchNotice('')}>
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
           )}
 
           {draftMode === 'off' && (
-            <div className="mem-mode-panel">
-              <div className="mem-off-caption">
-                <ShieldAlert size={16} aria-hidden="true" />
-                <div>
-                  <strong>{t('全局默认已关闭。', 'Global default is off.')}</strong>{' '}
-                  {t('跟随中心的 Bot 将停止读写记忆；已单独覆盖为「文件 Base」或「Hindsight Base」的 Bot 仍保持独立运行。既有的本地 notes.json 与远端 Hindsight 数据均原样保留，不会被清理。', 'Bots following Center stop reading and writing memory, while Bots overridden to File Base or Hindsight Base keep running independently. Existing local notes.json and remote Hindsight data remain untouched.')}
-                </div>
+            <div className="mem-off-caption">
+              <ShieldAlert size={16} aria-hidden="true" />
+              <div>
+                <strong>{t('全局默认已关闭。', 'Global default is off.')}</strong>{' '}
+                {t('跟随中心的 Bot 将停止读写记忆；已单独覆盖为「文件 Base」或「Hindsight Base」的 Bot 仍保持独立运行。既有的本地 notes.json 与远端 Hindsight 数据均原样保留，不会被清理。', 'Bots following Center stop reading and writing memory, while Bots overridden to File Base or Hindsight Base keep running independently. Existing local notes.json and remote Hindsight data remain untouched.')}
               </div>
             </div>
           )}
 
           {draftMode === 'file' && (
-            <div className="mem-mode-panel">
-              <div className="mem-file-card">
-                <div className="mem-file-head">
-                  <div className="mem-file-title">
-                    <span className="mem-file-icon" aria-hidden="true">
-                      <FileCheck2 size={16} />
-                    </span>
-                    <span>{t('本地文件记忆（零配置即开即用）', 'Local File Memory (Zero-config ready)')}</span>
-                  </div>
-                  <span className="mem-pill is-live">{t('立即可用', 'Ready to use')}</span>
+            <div className="mem-file-card">
+              <div className="mem-file-head">
+                <div className="mem-file-title">
+                  <span className="mem-file-icon" aria-hidden="true"><FileCheck2 size={16} /></span>
+                  <span>{t('本地文件记忆（零配置即开即用）', 'Local File Memory (Zero-config ready)')}</span>
                 </div>
-                <p className="mem-file-desc">
-                  {t('每个 Bot 在所在设备拥有独立的本地 JSON 笔记文件，无需部署外部记忆服务，也不需要填写任何连接地址或密钥。', 'Each Bot gets an isolated local JSON notes file on its device—no external memory server, endpoint URL, or API key required.')}
-                </p>
-                <dl className="mem-file-kv-grid">
-                  <div className="mem-file-kv">
-                    <dt>{t('存储结构', 'Storage')}</dt>
-                    <dd className="mem-mono">{t('notes.json（按 Bot 隔离）', 'notes.json (per Bot)')}</dd>
-                  </div>
-                  <div className="mem-file-kv">
-                    <dt>{t('单 Bot 容量上限', 'Per-Bot capacity')}</dt>
-                    <dd>{t('最多 100 条笔记', 'Up to 100 notes')}</dd>
-                  </div>
-                  <div className="mem-file-kv">
-                    <dt>{t('外部依赖', 'External service')}</dt>
-                    <dd>{t('无外部服务 · 本地直写', 'None · Local storage')}</dd>
-                  </div>
-                </dl>
+                <span className={`mem-pill is-${policy.fileMemory.available ? 'live' : 'attention'}`}>
+                  {policy.fileMemory.available
+                    ? t('立即可用', 'Ready to use')
+                    : policy.fileMemory.installationId ? t('插件未启用', 'Plugin inactive') : t('插件未就绪', 'Plugin unavailable')}
+                </span>
               </div>
+              <p className="mem-file-desc">
+                {t('每个 Bot 在所在设备拥有独立的本地 JSON 笔记文件，无需部署外部记忆服务，也不需要填写任何连接地址或密钥。', 'Each Bot gets an isolated local JSON notes file on its device—no external memory server, endpoint URL, or API key required.')}
+              </p>
+              <dl className="mem-file-kv-grid">
+                <div className="mem-file-kv"><dt>{t('存储结构', 'Storage')}</dt><dd className="ca-mono">{t('notes.json（按 Bot 隔离）', 'notes.json (per Bot)')}</dd></div>
+                <div className="mem-file-kv"><dt>{t('单 Bot 容量上限', 'Per-Bot capacity')}</dt><dd>{t('最多 100 条笔记', 'Up to 100 notes')}</dd></div>
+                <div className="mem-file-kv"><dt>{t('外部依赖', 'External service')}</dt><dd>{t('无外部服务 · 本地直写', 'None · Local storage')}</dd></div>
+              </dl>
             </div>
           )}
 
           {draftMode === 'hindsight' && (
-            <div className="mem-mode-panel mem-hindsight-form">
-              <div className="mem-field">
-                <div className="mem-field-head">
-                  <label className="ca-field-label mem-field-label" htmlFor={`${idPrefix}-hs-url`}>
-                    <span>{t('Hindsight 服务地址', 'Hindsight server URL')}</span>
-                    <span className="ca-req mem-req">*</span>
-                  </label>
-                  {!draftHindsight.baseUrl.trim() && (
-                    <button
-                      type="button"
-                      className="ca-btn ca-btn-ghost ca-btn-sm"
-                      disabled={saving}
-                      onClick={() => updateHindsightField('baseUrl', 'http://localhost:8888')}
-                    >
-                      {t('填入本地示例', 'Fill localhost example')}
-                    </button>
-                  )}
-                </div>
-                <input
-                  ref={baseUrlInputRef}
-                  id={`${idPrefix}-hs-url`}
-                  type="url"
-                  className={`ca-input ca-mono mem-input mem-mono${showUrlError ? ' is-invalid' : ''}`}
-                  placeholder="http://localhost:8888"
-                  autoComplete="off"
-                  disabled={saving}
-                  aria-invalid={showUrlError || undefined}
-                  aria-describedby={showUrlError ? `${idPrefix}-hs-url-err` : `${idPrefix}-hs-url-help`}
-                  value={draftHindsight.baseUrl}
-                  onChange={e => updateHindsightField('baseUrl', e.target.value)}
-                  onBlur={() => setUrlTouched(true)}
-                />
-                {showUrlError && (
-                  <p id={`${idPrefix}-hs-url-err`} className="ca-error-text mem-field-error" role="alert">
-                    <AlertTriangle size={13} aria-hidden="true" />
-                    <span>{urlErrorText}</span>
-                  </p>
-                )}
-                <p id={`${idPrefix}-hs-url-help`} className="ca-field-help mem-field-help">
-                  {t('Hindsight 服务端点地址；远端地址须使用 https://，本机允许 http://localhost:8888。', 'Hindsight service endpoint URL. Remote hosts require https://; loopback allows http://localhost:8888.')}
-                </p>
-              </div>
-
-              <div className="mem-field">
-                <label className="ca-field-label mem-field-label" htmlFor={`${idPrefix}-hs-apikey`}>
-                  {t('API 密钥引用', 'API key credential')}
-                </label>
-                <CredentialField
-                  id={`${idPrefix}-hs-apikey`}
-                  value={draftHindsight.apiKeyRef}
-                  disabled={saving}
-                  placeholder={t('例如 hindsight-api-key（留空表示无需鉴权）', 'e.g. hindsight-api-key (leave blank if no auth)')}
+            <div className="ca-form-stack">
+              {policy.hindsight.configSchema !== null ? (
+                <SchemaConfigForm
+                  schema={policy.hindsight.configSchema}
+                  uiSchema={policy.hindsight.uiSchema ?? undefined}
+                  formData={draftHindsightConfig}
+                  onChange={handleHindsightConfigChange}
                   api={api}
-                  onChange={next => updateHindsightField('apiKeyRef', next ?? '')}
-                />
-                <p className="ca-field-help mem-field-help">
-                  {t('引用中心凭据库中已保存密钥的名称；配置仅存引用，不保存密钥明文。', 'References a credential ID stored in Center; only the reference name is saved in config, never the plaintext secret.')}
-                </p>
-              </div>
-
-              <div className="ca-grid-2 mem-grid-2">
-                <div className="mem-field">
-                  <label className="ca-field-label mem-field-label" htmlFor={`${idPrefix}-hs-project`}>
-                    <span>{t('项目标识', 'Project ID')}</span>
-                    <span className="mem-field-key mem-mono">projectId</span>
-                  </label>
-                  <input
-                    id={`${idPrefix}-hs-project`}
-                    type="text"
-                    className="ca-input ca-mono mem-input mem-mono"
-                    maxLength={256}
-                    disabled={saving}
-                    placeholder={t('如 pibot-workspace（可选）', 'e.g. pibot-workspace (optional)')}
-                    value={draftHindsight.projectId}
-                    onChange={e => updateHindsightField('projectId', e.target.value)}
-                  />
-                  <p className="ca-field-help mem-field-help">
-                    {t('兼容旧字段 topic；与旧值一致时沿用原记忆库，修改会切换到另一套项目记忆。', 'Compatible with legacy "topic"; keeping the same value reuses existing banks, while changing it switches to a new project bank.')}
-                  </p>
-                </div>
-
-                <div className="mem-field">
-                  <span id={`${idPrefix}-hs-use-label`} className="ca-field-label mem-field-label">
-                    {t('记忆用途', 'Memory purpose')}
-                  </span>
-                  <div className="mem-choice-group" role="radiogroup" aria-labelledby={`${idPrefix}-hs-use-label`}>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={draftHindsight.agentUse === 'coding'}
-                      disabled={saving}
-                      className={`mem-choice-btn${draftHindsight.agentUse === 'coding' ? ' is-active' : ''}`}
-                      onClick={() => updateHindsightField('agentUse', 'coding')}
-                    >
-                      {t('编程', 'Coding')}
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={draftHindsight.agentUse === 'conversation'}
-                      disabled={saving}
-                      className={`mem-choice-btn${draftHindsight.agentUse === 'conversation' ? ' is-active' : ''}`}
-                      onClick={() => updateHindsightField('agentUse', 'conversation')}
-                    >
-                      {t('生活对话', 'Conversation')}
-                    </button>
-                  </div>
-                  <p className="ca-field-help mem-field-help">
-                    {t('影响记忆库模板与上下文标签，不改写已有内容。', 'Tunes bank templates and context labels without rewriting existing memories.')}
-                  </p>
-                </div>
-              </div>
-
-              <div className="mem-field">
-                <span id={`${idPrefix}-hs-mode-label`} className="ca-field-label mem-field-label">
-                  {t('读写权限', 'Read / write permissions')}
-                </span>
-                <div className="mem-choice-group" role="radiogroup" aria-labelledby={`${idPrefix}-hs-mode-label`}>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={draftHindsight.mode === 'read-write'}
-                    disabled={saving}
-                    className={`mem-choice-btn${draftHindsight.mode === 'read-write' ? ' is-active' : ''}`}
-                    onClick={() => updateHindsightField('mode', 'read-write')}
-                  >
-                    {t('读写（自动留存 + 写入）', 'Read-write (retain + write)')}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={draftHindsight.mode === 'read-only'}
-                    disabled={saving}
-                    className={`mem-choice-btn${draftHindsight.mode === 'read-only' ? ' is-active' : ''}`}
-                    onClick={() => updateHindsightField('mode', 'read-only')}
-                  >
-                    {t('只读（仅检索已有记忆）', 'Read-only (recall only)')}
-                  </button>
-                </div>
-              </div>
-
-              <div className="mem-switch-row">
-                <div className="mem-switch-text">
-                  <span className="ca-field-label mem-field-label">
-                    <span>{t('共享笔记库', 'Shared notes bank')}</span>
-                    <span className="mem-field-key mem-mono">sharedMemory</span>
-                  </span>
-                  <span className="ca-field-help mem-field-help">
-                    {t('在当前项目下增加显式笔记库，仅存显式写入笔记，不自动保存全量对话。', 'Adds an explicit notes bank under the current project for saved notes only without auto-capturing full conversations.')}
-                  </span>
-                </div>
-                <CaSwitch
-                  checked={draftHindsight.sharedMemory}
                   disabled={saving}
-                  label={t('启用共享笔记库', 'Enable shared notes bank')}
-                  onChange={next => updateHindsightField('sharedMemory', next)}
+                  hideRawJson
+                  onSubmit={() => void handleSave()}
                 />
-              </div>
-
-              <div className="mem-adv-disclosure">
-                <button
-                  type="button"
-                  className="mem-adv-trigger"
-                  aria-expanded={advancedOpen}
-                  onClick={() => setAdvancedOpen(prev => !prev)}
-                >
-                  <span>{t('高级超时参数', 'Advanced timeouts')}</span>
-                  <span className="mem-inline-row">
-                    <span className="mem-adv-summary mem-mono">
-                      {`${timeoutSummaryMs}ms / ${reflectTimeoutSummaryMs}ms`}
-                    </span>
-                    <ChevronDown
-                      size={15}
-                      className={`mem-adv-chev${advancedOpen ? ' is-open' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </span>
-                </button>
-                {advancedOpen && (
-                  <div className="mem-adv-body ca-grid-2 mem-grid-2">
-                    <div className="mem-field">
-                      <label className="ca-field-label mem-field-label" htmlFor={`${idPrefix}-hs-timeout`}>
-                        {t('请求超时（毫秒）', 'Request timeout (ms)')}
-                      </label>
-                      <input
-                        id={`${idPrefix}-hs-timeout`}
-                        type="number"
-                        min={1}
-                        max={MAX_TIMEOUT_MS}
-                        step={1}
-                        className={`ca-input ca-mono mem-input mem-mono${!timeoutValidation.ok ? ' is-invalid' : ''}`}
-                        disabled={saving}
-                        placeholder={String(DEFAULT_TIMEOUT_MS)}
-                        value={draftHindsight.timeoutMs}
-                        onChange={e => updateHindsightField('timeoutMs', e.target.value)}
-                      />
-                      {!timeoutValidation.ok && (
-                        <p className="ca-error-text mem-field-error" role="alert">
-                          {timeoutValidation.error}
-                        </p>
-                      )}
-                    </div>
-                    <div className="mem-field">
-                      <label className="ca-field-label mem-field-label" htmlFor={`${idPrefix}-hs-rtimeout`}>
-                        {t('反思超时（毫秒）', 'Reflect timeout (ms)')}
-                      </label>
-                      <input
-                        id={`${idPrefix}-hs-rtimeout`}
-                        type="number"
-                        min={1}
-                        max={MAX_TIMEOUT_MS}
-                        step={1}
-                        className={`ca-input ca-mono mem-input mem-mono${!reflectTimeoutValidation.ok ? ' is-invalid' : ''}`}
-                        disabled={saving}
-                        placeholder={String(DEFAULT_REFLECT_TIMEOUT_MS)}
-                        value={draftHindsight.reflectTimeoutMs}
-                        onChange={e => updateHindsightField('reflectTimeoutMs', e.target.value)}
-                      />
-                      {!reflectTimeoutValidation.ok && (
-                        <p className="ca-error-text mem-field-error" role="alert">
-                          {reflectTimeoutValidation.error}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
+              ) : (
+                <div className="ca-empty-hint">
+                  {t('未读取到 Hindsight 配置 Schema，请先确认内置 Hindsight 插件已安装并启用。', 'Hindsight configuration schema is unavailable. Ensure the built-in Hindsight plugin is installed and enabled.')}
+                </div>
+              )}
 
               <div className="mem-probe-bar">
                 <div className={`mem-probe-result is-${probeState?.tone ?? 'muted'}`} role="status">
                   <span>
                     {probeState?.text ??
-                      t('可随时验证 Hindsight 端点与凭据连通性', 'Verify Hindsight endpoint and credential connectivity at any time')}
+                      (canProbe && probeTargetBot
+                        ? t(`将通过在线 Bot「${probeTargetBot.botName || probeTargetBot.botId}」验证 Hindsight 连接`, `Verify Hindsight connectivity via online Bot "${probeTargetBot.botName || probeTargetBot.botId}"`)
+                        : t('保存并同步到在线 Bot 后可验证连接', 'Save and sync to an online Bot before verifying connection'))}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-sm"
-                  disabled={probing || saving || typeof api.probeHindsightMemory !== 'function'}
-                  aria-busy={probing}
-                  onClick={() => void handleProbe()}
-                >
-                  {probing ? (
-                    <Loader2 size={13} className="mem-spin" aria-hidden="true" />
-                  ) : (
-                    <ArrowRight size={13} aria-hidden="true" />
+                <div className="ca-inline-row">
+                  {probeEligibleBots.length > 1 && probeTargetBot && (
+                    <select
+                      aria-label={t('选择验证连接的 Bot', 'Select Bot for connection check')}
+                      className="ca-select ca-probe-select"
+                      disabled={probing || saving || isDirty}
+                      value={botKey(probeTargetBot.deviceId, probeTargetBot.botId)}
+                      onChange={e => { setSelectedProbeBotKey(e.target.value); setProbeState(null); }}
+                    >
+                      {probeEligibleBots.map(bot => (
+                        <option key={botKey(bot.deviceId, bot.botId)} value={botKey(bot.deviceId, bot.botId)}>
+                          {`${bot.deviceName || bot.deviceId} / ${bot.botName || bot.botId}`}
+                        </option>
+                      ))}
+                    </select>
                   )}
-                  <LabelStack
-                    active={probing ? t('探测中…', 'Testing…') : t('测试连接', 'Test connection')}
-                    labels={[t('测试连接', 'Test connection'), t('探测中…', 'Testing…')]}
-                  />
-                </button>
+                  <button type="button" className="ca-btn ca-btn-sm" disabled={!canProbe} aria-busy={probing} onClick={() => void handleProbe()}>
+                    {probing ? <Loader2 size={13} className="ca-spin" aria-hidden="true" /> : <ArrowRight size={13} aria-hidden="true" />}
+                    <LabelStack active={probing ? t('验证中…', 'Verifying…') : t('验证连接', 'Verify connection')} labels={[t('验证连接', 'Verify connection'), t('验证中…', 'Verifying…')]} />
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -899,20 +517,15 @@ export function MemoryDetailSection({
             <div className="mem-notice is-danger" role="alert">
               <AlertTriangle size={16} className="mem-notice-icon" aria-hidden="true" />
               <div className="mem-notice-body">{saveError}</div>
-              {conflictDetected && onRefresh && (
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-sm"
-                  disabled={refreshing}
-                  onClick={() => void handleRefresh(true)}
-                >
-                  {t('刷新最新配置', 'Reload latest')}
+              {conflictDetected && (
+                <button type="button" className="ca-btn ca-btn-sm" disabled={refreshing} onClick={() => void handleRefresh(true)}>
+                  {t('重新加载最新配置', 'Reload latest')}
                 </button>
               )}
             </div>
           )}
 
-          {saveSuccess && !saveError && !isDirty && (
+          {saveSuccess && !saveError && (
             <div className="mem-notice is-live" role="status">
               <CheckCircle2 size={16} className="mem-notice-icon" aria-hidden="true" />
               <div className="mem-notice-body">{saveSuccess}</div>
@@ -932,31 +545,17 @@ export function MemoryDetailSection({
                 </span>
               </>
             ) : (
-              <span>{t('全局配置已保存并同步', 'Global policy saved and synced')}</span>
+              <span>{t('已保存（待设备同步）', 'Saved (pending device sync)')}</span>
             )}
           </div>
           <div className="mem-savebar-actions">
             {isDirty && (
-              <button
-                type="button"
-                className="ca-btn ca-btn-ghost ca-btn-sm"
-                disabled={saving}
-                onClick={handleDiscard}
-              >
+              <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" disabled={saving} onClick={handleDiscard}>
                 {t('撤销', 'Discard')}
               </button>
             )}
-            <button
-              type="button"
-              className="ca-btn ca-btn-primary ca-btn-sm"
-              disabled={!isDirty || saving}
-              aria-busy={saving}
-              onClick={() => void handleSave()}
-            >
-              <LabelStack
-                active={saving ? t('保存中…', 'Saving…') : t('保存全局配置', 'Save global policy')}
-                labels={[t('保存全局配置', 'Save global policy'), t('保存中…', 'Saving…')]}
-              />
+            <button type="button" className="ca-btn ca-btn-primary ca-btn-sm" disabled={!isDirty || saving} aria-busy={saving} onClick={() => void handleSave()}>
+              <LabelStack active={saving ? t('保存中…', 'Saving…') : t('保存全局配置', 'Save global policy')} labels={[t('保存全局配置', 'Save global policy'), t('保存中…', 'Saving…')]} />
             </button>
           </div>
         </div>
@@ -966,56 +565,32 @@ export function MemoryDetailSection({
       <section className="ca-section mem-section is-center" aria-labelledby={`${idPrefix}-bots-heading`}>
         <div className="ca-section-head mem-section-head">
           <div className="mem-head-main">
-            <h3 id={`${idPrefix}-bots-heading`} className="ca-section-title mem-title">
-              {t('Bot 记忆策略分布', 'Bot Memory Policy Distribution')}
-            </h3>
+            <h3 id={`${idPrefix}-bots-heading`} className="ca-section-title mem-title">{t('Bot 记忆策略分布', 'Bot Memory Policy Distribution')}</h3>
             <span className="mem-sub">
               {t('展示各 Bot 跟随中心默认或独立覆盖后的实际生效档位与同步状态；独立覆盖可在各 Bot 的设置中调整。', 'Overview of each Bot’s effective memory tier and sync status. Per-Bot overrides can be adjusted in each Bot’s settings.')}
             </span>
           </div>
           <div className="mem-head-actions">
-            <span className="ca-pill ca-pill-muted ca-num">
-              {t(`${activeBots.length} 个 Bot`, `${activeBots.length} Bots`)}
-            </span>
+            <span className="ca-pill ca-pill-muted ca-num">{t(`${activeBots.length} 个 Bot`, `${activeBots.length} Bots`)}</span>
           </div>
         </div>
 
         <div className="mem-dist-list">
           {activeBots.length === 0 ? (
-            <div className="ca-empty">
-              {t('暂无活跃 Bot', 'No active Bots yet')}
-            </div>
+            <div className="ca-empty">{t('暂无活跃 Bot', 'No active Bots yet')}</div>
           ) : (
             activeBots.map(bot => {
               const isInherited = bot.overrideMode === null;
               const willChangeOnSave = isInherited && draftMode !== policy.mode;
               const statusNorm = (bot.deploymentStatus || '').trim().toLowerCase();
-              const deployFailed =
-                bot.effectiveMode !== 'off' && (statusNorm === 'failed' || statusNorm === 'error');
-              const deployUnavailable =
-                bot.effectiveMode !== 'off' && statusNorm === 'unavailable';
-              const dotTone =
-                bot.effectiveMode === 'off'
-                  ? 'muted'
-                  : deployFailed
-                    ? 'danger'
-                    : deployUnavailable
-                      ? 'attention'
-                      : bot.runtimeApplied
-                        ? 'live'
-                        : 'attention';
-              const effectivePillTone =
-                bot.effectiveMode === 'off'
-                  ? 'muted'
-                  : deployFailed
-                    ? 'danger'
-                    : deployUnavailable
-                      ? 'attention'
-                      : 'live';
-              const runtimeStatusText = formatBotRuntimeStatus(bot, t);
+              const deployFailed = bot.effectiveMode !== 'off' && statusNorm === 'failed';
+              const deployUnavailable = bot.effectiveMode !== 'off' && (statusNorm === 'unavailable' || statusNorm === 'disabled');
+              const dotTone: BadgeTone = bot.effectiveMode === 'off' ? 'muted' : deployFailed ? 'danger' : deployUnavailable || !bot.runtimeApplied ? 'attention' : 'live';
+              const pillTone: BadgeTone = bot.effectiveMode === 'off' ? 'muted' : deployFailed ? 'danger' : deployUnavailable ? 'attention' : 'live';
+              const runtimeStatusText = formatBotDeploymentStatus(bot, t);
 
               return (
-                <div key={`${bot.deviceId}::${bot.botId}`} className="mem-dist-row">
+                <div key={botKey(bot.deviceId, bot.botId)} className="mem-dist-row">
                   <div className="mem-dist-row-main">
                     <div className="mem-dist-row-title">
                       <span className={`mem-dot is-${dotTone}`} aria-hidden="true" />
@@ -1024,9 +599,7 @@ export function MemoryDetailSection({
                         {isInherited ? t('跟随中心', 'Following center') : t('独立覆盖', 'Overridden')}
                       </span>
                       {bot.hasCustomHindsightOverrides && (
-                        <span className="mem-pill is-info">
-                          {t('自定义 Hindsight', 'Custom Hindsight')}
-                        </span>
+                        <span className="mem-pill is-info">{t('自定义 Hindsight', 'Custom Hindsight')}</span>
                       )}
                     </div>
                     <span className="mem-dist-row-sub">
@@ -1039,9 +612,7 @@ export function MemoryDetailSection({
                         {t(`保存后 → ${formatMemoryModeLabel(draftMode, t)}`, `After save → ${formatMemoryModeLabel(draftMode, t)}`)}
                       </span>
                     )}
-                    <span className={`mem-pill is-${effectivePillTone}`}>
-                      {formatMemoryModeLabel(bot.effectiveMode, t)}
-                    </span>
+                    <span className={`mem-pill is-${pillTone}`}>{formatMemoryModeLabel(bot.effectiveMode, t)}</span>
                   </div>
                 </div>
               );

@@ -1106,17 +1106,3 @@ export interface PutBotMemoryPolicyRequest {
   overrideMode: BotMemoryOverrideMode;
   hindsightOverrides?: Record<string, unknown>;
 }
-
-export interface HindsightProbeRequest {
-  baseUrl?: string;
-  apiKeyRef?: string | null;
-  deviceId?: string;
-  botId?: string;
-}
-
-export interface HindsightProbeResult {
-  ok: boolean;
-  message: string;
-  latencyMs?: number;
-  code?: string;
-}
