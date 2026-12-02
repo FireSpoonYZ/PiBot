@@ -7,10 +7,15 @@ import {
   type TaskListCursor,
 } from './types';
 import {
+  clearPendingPinChecks,
+  createPendingPinCheckState,
   pickNewerTask,
+  queuePendingPinChecksForReset,
   reconcilePinnedTasksAfterReset,
+  settlePendingPinChecks,
   sortTasksDesc,
   upsertTaskList,
+  type PendingPinCheckState,
 } from './taskSyncHelpers';
 
 export type TaskTransportFn = (input: Record<string, unknown>) => Promise<any>;
@@ -256,6 +261,7 @@ export function useGlobalTasks({
     promise: Promise<RefreshOutcome>;
   } | null>(null);
   const pinnedByGetRef = useRef<Map<string, GlobalTask>>(new Map());
+  const pendingPinChecksRef = useRef<PendingPinCheckState>(createPendingPinCheckState());
   const deletedAtSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
   const includeHistoryRef = useRef(includeHistory);
@@ -287,6 +293,7 @@ export function useGlobalTasks({
     activeScopeRef.current = effectiveScopeKey;
     inFlightRefreshRef.current = null;
     pinnedByGetRef.current.clear();
+    clearPendingPinChecks(pendingPinChecksRef.current);
     deletedAtSeqRef.current.clear();
     feedCursorRef.current = null;
     loadedRef.current = false;
@@ -305,6 +312,7 @@ export function useGlobalTasks({
       scopeEpochRef.current += 1;
       inFlightRefreshRef.current = null;
       pinnedByGetRef.current.clear();
+      clearPendingPinChecks(pendingPinChecksRef.current);
       deletedAtSeqRef.current.clear();
       feedCursorRef.current = null;
       loadedRef.current = false;
@@ -504,6 +512,7 @@ export function useGlobalTasks({
         };
 
         const returnedTasks = buildMergedTasks(tasksRef.current);
+        settlePendingPinChecks(pendingPinChecksRef.current, listedIds);
         loadedRef.current = true;
         historyLoadedRef.current = withHistory;
         setScopedState(prev => {
@@ -572,6 +581,7 @@ export function useGlobalTasks({
           pinnedByGetRef.current.delete(id);
           deletedAtSeqRef.current.set(id, deleteSeq);
         }
+        settlePendingPinChecks(pendingPinChecksRef.current, removed);
         mutationSeqRef.current += 1;
       }
       const incoming = changed.filter(task => {
@@ -583,6 +593,9 @@ export function useGlobalTasks({
         if (pinnedByGetRef.current.has(task.id)) {
           pinnedByGetRef.current.set(task.id, pickNewerTask(pinnedByGetRef.current.get(task.id), task));
         }
+      }
+      if (incoming.length > 0) {
+        settlePendingPinChecks(pendingPinChecksRef.current, incoming.map(task => task.id));
       }
       if (!removed.size && !incoming.length) return;
       setScopedState(prev => {
@@ -617,6 +630,9 @@ export function useGlobalTasks({
         return deletedSeq === undefined || seqAtStart > deletedSeq;
       });
       historyLoadedRef.current = true;
+      if (incoming.length > 0) {
+        settlePendingPinChecks(pendingPinChecksRef.current, incoming.map(task => task.id));
+      }
       setScopedState(prev => {
         if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) return prev;
         let next = prev.tasks;
@@ -654,6 +670,7 @@ export function useGlobalTasks({
         }
         const winner = pickNewerTask(pinnedByGetRef.current.get(task.id), task);
         pinnedByGetRef.current.set(task.id, winner);
+        settlePendingPinChecks(pendingPinChecksRef.current, [winner.id]);
         setScopedState(prev => {
           if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) {
             return prev;
@@ -681,6 +698,7 @@ export function useGlobalTasks({
               }
             }
             pinnedByGetRef.current.delete(taskId);
+            settlePendingPinChecks(pendingPinChecksRef.current, [taskId]);
             setScopedState(prev => {
               if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) return prev;
               if (!prev.tasks.some(item => item.id === taskId)) return prev;
@@ -700,18 +718,26 @@ export function useGlobalTasks({
   );
 
   /**
-   * Targeted post-reset check for pinned tasks missing from the reloaded list
-   * window: confirms real history/truncated pins and drops offline-deleted ones
-   * (404 TASK_NOT_FOUND only; transient failures keep the pin). Never called
-   * in steady state.
+   * Targeted post-reset check for unresolved pinned tasks missing from the
+   * reloaded list window under `feedEpoch`: confirms real history/truncated
+   * pins and drops offline-deleted ones (404 TASK_NOT_FOUND only). Transient
+   * failures leave only the failed IDs pending for the next normal sync; empty
+   * pending set performs zero reads in steady state.
    */
-  const reconcileResetPins = useCallback(
-    async (listedIds: ReadonlySet<string>, scopeAtStart: string, epochAtStart: number): Promise<void> => {
+  const reconcilePendingPins = useCallback(
+    async (feedEpoch: string, scopeAtStart: string, epochAtStart: number): Promise<void> => {
       const fn = transportRef.current;
-      if (!fn || pinnedByGetRef.current.size === 0) return;
+      if (
+        !fn ||
+        pendingPinChecksRef.current.epoch !== feedEpoch ||
+        pendingPinChecksRef.current.ids.size === 0
+      ) {
+        return;
+      }
       await reconcilePinnedTasksAfterReset({
         pinnedByGet: pinnedByGetRef.current,
-        listedIds,
+        pendingState: pendingPinChecksRef.current,
+        expectedEpoch: feedEpoch,
         fetchTask: async (taskId) => {
           const res = await fn({ action: 'get', taskId });
           return (res?.task as GlobalTask | undefined) ?? null;
@@ -783,6 +809,7 @@ export function useGlobalTasks({
       if (!isCurrentScope(scopeAtStart, epochAtStart) || !result) return 'error';
       if (!result.supported) {
         feedCursorRef.current = null;
+        clearPendingPinChecks(pendingPinChecksRef.current);
         return 'unsupported';
       }
       if (result.reset) {
@@ -790,15 +817,28 @@ export function useGlobalTasks({
         // cursor predates it, so changes racing with it arrive next round.
         const outcome = await runRefresh(includeHistoryRef.current);
         if (!outcome.applied || !isCurrentScope(scopeAtStart, epochAtStart)) return 'error';
-        await reconcileResetPins(outcome.listedIds, scopeAtStart, epochAtStart);
+        queuePendingPinChecksForReset(
+          pendingPinChecksRef.current,
+          result.epoch,
+          pinnedByGetRef.current,
+          outcome.listedIds,
+        );
+        await reconcilePendingPins(result.epoch, scopeAtStart, epochAtStart);
         if (!isCurrentScope(scopeAtStart, epochAtStart)) return 'error';
       } else {
         applyTaskChanges(result.tasks, result.removedIds, scopeAtStart, epochAtStart, seqAtStart);
+        if (
+          pendingPinChecksRef.current.epoch === result.epoch &&
+          pendingPinChecksRef.current.ids.size > 0
+        ) {
+          await reconcilePendingPins(result.epoch, scopeAtStart, epochAtStart);
+          if (!isCurrentScope(scopeAtStart, epochAtStart)) return 'error';
+        }
       }
       feedCursorRef.current = { epoch: result.epoch, seq: result.seq };
       return 'synced';
     },
-    [effectiveScopeKey, isCurrentScope, runRefresh, reconcileResetPins, applyTaskChanges],
+    [effectiveScopeKey, isCurrentScope, runRefresh, reconcilePendingPins, applyTaskChanges],
   );
 
   useEffect(() => {
@@ -833,6 +873,10 @@ export function useGlobalTasks({
           next = CHANGE_FEED_SAFETY_INTERVAL_MS;
           if (includeHistoryRef.current && !historyLoadedRef.current) void loadHistory();
         } else if (outcome === 'unsupported' || !loadedRef.current) {
+          if (outcome === 'unsupported') {
+            feedCursorRef.current = null;
+            clearPendingPinChecks(pendingPinChecksRef.current);
+          }
           await refresh();
         }
       } finally {
@@ -904,6 +948,7 @@ export function useGlobalTasks({
           pickNewerTask(pinnedByGetRef.current.get(task.id), task),
         );
       }
+      settlePendingPinChecks(pendingPinChecksRef.current, [task.id]);
       setScopedState(prev => {
         if (prev.scopeKey !== scopeAtStart) return prev;
         return {
@@ -1067,6 +1112,7 @@ export function useGlobalTasks({
       // Requests started after delete completes use seq > mySeq; older in-flight ones stay <= mySeq.
       mutationSeqRef.current += 1;
       pinnedByGetRef.current.delete(taskId);
+      settlePendingPinChecks(pendingPinChecksRef.current, [taskId]);
       setScopedState(prev =>
         prev.scopeKey === scopeAtStart
           ? {
