@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import { requireOwner, assertPublicCredentialId, setOwnerOAuthVerifier } from './auth.js';
@@ -848,6 +848,26 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     for (const id of Object.keys(value.credentials)) assertPublicCredentialId(id);
     return value;
   }
+  // Host 配置/部署条件读：标签是进程内随机密钥对 (域, 设备, 正文) 的 HMAC，不含也不可反推
+  // 凭据；密钥不落盘，Center 重启后所有标签自然失效，Host 全量重读一次。标签覆盖完整正文，
+  // 同一 revision 下 linkUrl、授权、凭据或计划（manifest/lockfile）变化都会换标签。
+  const configTagKey = randomBytes(32);
+  function configTag(kind, deviceId, value) {
+    const digest = createHmac('sha256', configTagKey).update(`${kind}\0${deviceId}\0`).update(JSON.stringify(value) ?? 'null').digest('base64url');
+    return `"${kind}-${digest}"`;
+  }
+  function configTagMatches(header, tag) {
+    // 只认精确标签（允许代理改写的 W/ 前缀）；不接受 "*"，避免未持有标签就被判未变。
+    if (typeof header !== 'string' || header.length > 2048) return false;
+    return header.split(',').some(part => part.trim().replace(/^W\//, '') === tag);
+  }
+  /** 已通过设备鉴权（onRequest）后才到这里：未变回 304 空正文，变化或旧 Host（无 If-None-Match）回整包。 */
+  function sendHostConfig(req, reply, kind, value) {
+    const tag = configTag(kind, req.centerDevice.deviceId, value);
+    reply.header('ETag', tag).header('Cache-Control', 'no-store');
+    if (configTagMatches(req.headers['if-none-match'], tag)) return reply.code(304).send();
+    return value;
+  }
 
 
   function authenticate(req, reply, done) {
@@ -1027,7 +1047,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     store.replaceDeviceBots(id, body.bots.filter(bot => typeof bot.isPrimary === 'boolean'), { bumpRevision: true });
     await packages.reconcileDevice(id);
     scheduleTaskReconcile(id);
-    return { snapshot: snapshot(id) };
+    // snapshotTag 与 GET /api/host/snapshot 的 ETag 同口径；旧 Host 忽略该字段。
+    const value = snapshot(id);
+    return { snapshot: value, snapshotTag: configTag('snapshot', id, value) };
   });
   host('POST', '/api/host/bots-sync', async req => {
     const body = object(req.body); const id = req.centerDevice.deviceId;
@@ -1126,7 +1148,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return learning.execute(scope, object(req.body));
   }, LEARNING_BODY_LIMIT);
   host('POST', '/api/host/devices/:deviceId/bots/:botId/installations', req => botManagement.execute(botScope(req), object(req.body), { callAction: action }));
-  host('GET', '/api/host/snapshot', req => snapshot(req.centerDevice.deviceId));
+  host('GET', '/api/host/snapshot', async (req, reply) => sendHostConfig(req, reply, 'snapshot', snapshot(req.centerDevice.deviceId)));
   host('POST', '/api/host/receipt', (req, reply) => {
     const body = object(req.body);
     if (body.deviceId !== req.centerDevice.deviceId) fail('FORBIDDEN', 'Device mismatch');
@@ -1142,7 +1164,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     });
     return reply.code(204).send();
   });
-  host('GET', '/api/host/deployments', req => packages.listDeploymentPlans(req.centerDevice.deviceId));
+  host('GET', '/api/host/deployments', async (req, reply) => sendHostConfig(req, reply, 'deployments', await packages.listDeploymentPlans(req.centerDevice.deviceId)));
   host('POST', '/api/host/deployments/receipt', async (req, reply) => {
     const body = object(req.body), deviceId = req.centerDevice.deviceId;
     const plan = store.listDeploymentPlans(deviceId).find(p => p.installationId === body.installationId);
