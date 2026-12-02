@@ -857,6 +857,10 @@ export interface Runtime {
   notifyWebhookReady(): void;
   /** Internal Center notification; wakes global task dispatch delivery without accepting public input. */
   notifyTaskReady(): void;
+  /** Internal Center `tasks-changed` notification (opaque `{ epoch, seq }` hint); refreshes the task cache by delta. */
+  notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal: the current Center connection sent its capabilities handshake. */
+  notifyCenterCapabilities?(): void;
   /** Idempotently resume native tasks AND activate automatic room/DM/webhook processing; may submit new work. */
   resume(): void;
   close(): Promise<void>;
@@ -1576,6 +1580,10 @@ export interface ControlServer {
   notifyWebhookReady(): void;
   /** Internal Center SSE wakeup; wakes global task dispatch delivery. */
   notifyTaskReady(): void;
+  /** Internal Center SSE wakeup; task list changed (cursor hint only). */
+  notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center SSE capabilities handshake on a new connection. */
+  notifyCenterCapabilities?(): void;
   /** Forwards runtime.restoreTurns(): cold-start pinned-turn recovery before resume. */
   restoreTurns(): Promise<void>;
 }

@@ -11,6 +11,10 @@ const MAX_LIST_LIMIT = 500;
 const DEFAULT_POLL_LIMIT = 50;
 const MAX_POLL_LIMIT = 50;
 const MAX_LOGS = 200;
+/** Journal entries kept for change cursors; older cursors fall back to a full reload. */
+const TASK_CHANGE_LOG_LIMIT = 5000;
+/** Larger deltas are answered with `reset` so the caller reloads through the paginated list. */
+const TASK_CHANGES_MAX_ITEMS = 200;
 const DISPATCHER_BOT_NAME = '任务分派';
 
 function isUserActor(actor) {
@@ -551,7 +555,7 @@ function buildDispatchInstruction({ kind, task, step = null, bots = [], devices 
   return `请处理任务「${task.title}」(taskId=${task.id}, kind=${kind})。`;
 }
 
-export function createTaskStore({ db, transaction, listBotsSnapshot, listBotCapabilityDirectory = null }) {
+export function createTaskStore({ db, transaction, afterCommit = null, listBotsSnapshot, listBotCapabilityDirectory = null }) {
   const selectTaskStmt = db.prepare('SELECT json FROM tasks WHERE id = ?');
   const upsertTaskStmt = db.prepare(`
     INSERT INTO tasks (id, status, coordinator_device_id, coordinator_bot_id, revision, created_at, updated_at, json)
@@ -634,6 +638,9 @@ export function createTaskStore({ db, transaction, listBotsSnapshot, listBotCapa
   }
 
   function saveTask(task) {
+    const json = JSON.stringify(task);
+    // Identical rewrites are not changes: they must not wake every subscriber.
+    if (selectTaskStmt.get(task.id)?.json === json) return;
     upsertTaskStmt.run(
       task.id,
       task.status,
@@ -642,8 +649,94 @@ export function createTaskStore({ db, transaction, listBotsSnapshot, listBotCapa
       task.revision,
       task.createdAt,
       task.updatedAt,
-      JSON.stringify(task),
+      json,
     );
+    recordTaskChange(task.id, false);
+  }
+
+  // ---- Committed task change journal -------------------------------------
+  // In-memory, per-process: a restart changes the epoch, so every subscriber
+  // performs one full reload. Entries are recorded only after the outermost
+  // COMMIT (rolled-back writes never appear) and keyed by task id, so the
+  // journal holds at most one entry per touched task, deletions included.
+  const changeEpoch = randomUUID();
+  let changeSeq = 0;
+  // Cursors below the floor may have lost pruned entries and must reset.
+  let changeFloorSeq = 0;
+  const changeLog = new Map();
+  const changeListeners = new Set();
+  let changeNotifyQueued = false;
+
+  function applyCommittedTaskChange(taskId, deleted) {
+    changeSeq += 1;
+    changeLog.delete(taskId);
+    changeLog.set(taskId, { seq: changeSeq, deleted });
+    if (changeLog.size > TASK_CHANGE_LOG_LIMIT) {
+      const target = Math.floor(TASK_CHANGE_LOG_LIMIT * 0.8);
+      for (const [id, entry] of changeLog) {
+        if (changeLog.size <= target) break;
+        changeLog.delete(id);
+        if (entry.seq > changeFloorSeq) changeFloorSeq = entry.seq;
+      }
+    }
+    if (changeNotifyQueued) return;
+    changeNotifyQueued = true;
+    queueMicrotask(() => {
+      changeNotifyQueued = false;
+      const cursor = { epoch: changeEpoch, seq: changeSeq };
+      for (const listener of [...changeListeners]) {
+        try { listener(cursor); } catch { /* A listener never affects others. */ }
+      }
+    });
+  }
+
+  function recordTaskChange(taskId, deleted) {
+    if (typeof afterCommit === 'function') {
+      afterCommit(() => applyCommittedTaskChange(taskId, deleted));
+    } else {
+      applyCommittedTaskChange(taskId, deleted);
+    }
+  }
+
+  function getTaskChangeCursor() {
+    return { epoch: changeEpoch, seq: changeSeq };
+  }
+
+  /**
+   * Changes committed after `{ epoch, sinceSeq }`. `reset: true` means the
+   * caller must reload through the paginated list (first load, Center restart,
+   * pruned history or too many changes); the returned cursor is taken before
+   * that reload, so changes racing with it are delivered by the next call.
+   */
+  function getTaskChanges({ epoch, sinceSeq, limit } = {}) {
+    const maxItems = Number.isSafeInteger(limit) && limit > 0
+      ? Math.min(limit, TASK_CHANGES_MAX_ITEMS)
+      : TASK_CHANGES_MAX_ITEMS;
+    const cursor = { epoch: changeEpoch, seq: changeSeq };
+    const reset = { ...cursor, reset: true, tasks: [], removedIds: [] };
+    if (epoch !== changeEpoch || !Number.isSafeInteger(sinceSeq) || sinceSeq < changeFloorSeq || sinceSeq > changeSeq) {
+      return reset;
+    }
+    const tasks = [];
+    const removedIds = [];
+    if (sinceSeq === changeSeq) return { ...cursor, reset: false, tasks, removedIds };
+    const changed = [];
+    for (const [taskId, entry] of changeLog) {
+      if (entry.seq > sinceSeq) changed.push([taskId, entry]);
+    }
+    if (changed.length > maxItems) return reset;
+    for (const [taskId, entry] of changed) {
+      const task = entry.deleted ? null : parseJson(selectTaskStmt.get(taskId));
+      if (task) tasks.push(task);
+      else removedIds.push(taskId);
+    }
+    return { ...cursor, reset: false, tasks, removedIds };
+  }
+
+  function onTasksChanged(listener) {
+    if (typeof listener !== 'function') return () => {};
+    changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
   }
 
   function invalidateTaskDispatches(taskId, predicate, now, targetDeviceIds) {
@@ -1846,6 +1939,7 @@ export function createTaskStore({ db, transaction, listBotsSnapshot, listBotCapa
 
     invalidateTaskDispatches(task.id, () => true, now, targetDeviceIds);
     deleteTaskStmt.run(task.id);
+    recordTaskChange(task.id, true);
     return { deleted: true, taskId: task.id };
   }
 
@@ -2172,6 +2266,9 @@ export function createTaskStore({ db, transaction, listBotsSnapshot, listBotCapa
   }
 
   return {
+    getTaskChangeCursor,
+    getTaskChanges,
+    onTasksChanged,
     getActiveTaskDispatcher,
     findExistingDispatcherBot,
     setTaskDispatcher,

@@ -9,6 +9,37 @@ import {
 
 export type TaskTransportFn = (input: Record<string, unknown>) => Promise<any>;
 
+/** Opaque Center task change cursor. */
+export interface TaskChangeCursor {
+  epoch: string;
+  seq: number;
+}
+
+/**
+ * One change-feed read. `supported: false` means this connection has not
+ * explicitly confirmed `tasks-changed` (older Center/broker): the hook keeps
+ * its legacy poll. `reset: true` asks for one paginated reload.
+ */
+export type TaskChangesResult =
+  | { supported: false }
+  | {
+      supported: true;
+      epoch: string;
+      seq: number;
+      reset: boolean;
+      tasks: GlobalTask[];
+      removedIds: string[];
+    };
+
+export type TaskChangeSignal = 'changed' | 'capabilities';
+
+/** Optional push source; callers without one keep the legacy poll unchanged. */
+export interface TaskChangeFeed {
+  fetchChanges: (cursor: TaskChangeCursor | null) => Promise<TaskChangesResult>;
+  /** `changed`: tasks changed; `capabilities`: connection/capability state changed, re-probe. */
+  subscribe: (listener: (signal: TaskChangeSignal) => void) => () => void;
+}
+
 export interface UseGlobalTasksOptions {
   transport: TaskTransportFn | null;
   enabled: boolean;
@@ -16,6 +47,13 @@ export interface UseGlobalTasksOptions {
   draftStorageKey?: string;
   /** 隔离当前 Center/工作区任务缓存与异步响应的稳定键；默认回退为 draftStorageKey。 */
   scopeKey?: string;
+  /**
+   * 是否加载已完成历史（status=done）。默认 true 保持旧行为；聊天后台可传 false，
+   * 仅在任务看板打开时加载一次历史。
+   */
+  includeHistory?: boolean;
+  /** 显式确认的任务变化推送；未提供或未确认时保持旧轮询。 */
+  changeFeed?: TaskChangeFeed | null;
 }
 
 export interface GlobalTasksController {
@@ -47,6 +85,8 @@ export interface GlobalTasksController {
 
 const DEFAULT_DRAFT_STORAGE_KEY = 'pibot-global-task-draft:v1';
 const DEFAULT_POLL_INTERVAL_MS = 4000;
+/** Change-feed mode: an idle page only re-reads an (empty) delta this often. */
+const CHANGE_FEED_SAFETY_INTERVAL_MS = 60000;
 const ACTIVE_PAGE_LIMIT = 500;
 const HISTORY_DONE_LIMIT = 200;
 const MAX_ACTIVE_PAGES = 20;
@@ -69,6 +109,35 @@ interface ScopedDraftState {
   storageKey: string;
   value: string;
   showSaved: boolean;
+}
+
+/** Full reload result; `applied` is false when it was discarded (scope switch, racing mutation, error). */
+interface RefreshOutcome {
+  tasks: GlobalTask[];
+  applied: boolean;
+}
+
+function readTaskChangesResult(raw: unknown): TaskChangesResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  if (value.supported === false) return { supported: false };
+  if (value.supported !== true) return null;
+  if (typeof value.epoch !== 'string' || !value.epoch || typeof value.seq !== 'number' || !Number.isSafeInteger(value.seq) || value.seq < 0) {
+    return null;
+  }
+  if (typeof value.reset !== 'boolean') return null;
+  const tasks = Array.isArray(value.tasks) ? value.tasks : [];
+  const removedIds = Array.isArray(value.removedIds) ? value.removedIds : [];
+  if (tasks.some(task => !task || typeof task !== 'object' || typeof (task as { id?: unknown }).id !== 'string')) return null;
+  if (removedIds.some(id => typeof id !== 'string')) return null;
+  return {
+    supported: true,
+    epoch: value.epoch,
+    seq: value.seq,
+    reset: value.reset,
+    tasks: tasks as GlobalTask[],
+    removedIds: removedIds as string[],
+  };
 }
 
 function readDraftStorage(key: string): string {
@@ -141,6 +210,8 @@ export function useGlobalTasks({
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   draftStorageKey = DEFAULT_DRAFT_STORAGE_KEY,
   scopeKey,
+  includeHistory = true,
+  changeFeed = null,
 }: UseGlobalTasksOptions): GlobalTasksController {
   const t = useText();
   const tRef = useRef(t);
@@ -199,11 +270,21 @@ export function useGlobalTasks({
   const inFlightRefreshRef = useRef<{
     scopeKey: string;
     epoch: number;
-    promise: Promise<GlobalTask[]>;
+    withHistory: boolean;
+    promise: Promise<RefreshOutcome>;
   } | null>(null);
   const pinnedByGetRef = useRef<Map<string, GlobalTask>>(new Map());
   const deletedAtSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
+  const includeHistoryRef = useRef(includeHistory);
+  includeHistoryRef.current = includeHistory;
+  /** Change-feed cursor of the data currently held for this scope (null: none yet). */
+  const feedCursorRef = useRef<TaskChangeCursor | null>(null);
+  /** Whether the current scope has completed at least one authoritative load. */
+  const loadedRef = useRef(false);
+  /** Whether the done-history page is merged into the current list. */
+  const historyLoadedRef = useRef(false);
+  const historyInFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -225,6 +306,10 @@ export function useGlobalTasks({
     inFlightRefreshRef.current = null;
     pinnedByGetRef.current.clear();
     deletedAtSeqRef.current.clear();
+    feedCursorRef.current = null;
+    loadedRef.current = false;
+    historyLoadedRef.current = false;
+    historyInFlightRef.current = false;
     setScopedState({
       scopeKey: effectiveScopeKey,
       tasks: EMPTY_TASKS,
@@ -239,6 +324,10 @@ export function useGlobalTasks({
       inFlightRefreshRef.current = null;
       pinnedByGetRef.current.clear();
       deletedAtSeqRef.current.clear();
+      feedCursorRef.current = null;
+      loadedRef.current = false;
+      historyLoadedRef.current = false;
+      historyInFlightRef.current = false;
     };
   }, [effectiveScopeKey]);
 
@@ -288,16 +377,17 @@ export function useGlobalTasks({
     }));
   }, [effectiveScopeKey, draftStorageKey]);
 
-  const refresh = useCallback(async (): Promise<GlobalTask[]> => {
+  const runRefresh = useCallback(async (withHistory: boolean): Promise<RefreshOutcome> => {
     const fn = transportRef.current;
-    if (!fn) return tasksRef.current;
+    if (!fn) return { tasks: tasksRef.current, applied: false };
 
     const scopeAtStart = effectiveScopeKey;
     const epochAtStart = scopeEpochRef.current;
     if (
       inFlightRefreshRef.current &&
       inFlightRefreshRef.current.scopeKey === scopeAtStart &&
-      inFlightRefreshRef.current.epoch === epochAtStart
+      inFlightRefreshRef.current.epoch === epochAtStart &&
+      (inFlightRefreshRef.current.withHistory || !withHistory)
     ) {
       return inFlightRefreshRef.current.promise;
     }
@@ -311,10 +401,11 @@ export function useGlobalTasks({
     let flightEntry: {
       scopeKey: string;
       epoch: number;
-      promise: Promise<GlobalTask[]>;
+      withHistory: boolean;
+      promise: Promise<RefreshOutcome>;
     } | null = null;
 
-    const promise = (async () => {
+    const promise = (async (): Promise<RefreshOutcome> => {
       try {
         // Center keyset pagination contract:
         // list input: { status, limit, cursor?: { updatedAt: number, id: string } | null }
@@ -362,11 +453,13 @@ export function useGlobalTasks({
           return { tasks: collected, truncated };
         };
 
-        const historyPromise = fn({
-          action: 'list',
-          status: 'done',
-          limit: HISTORY_DONE_LIMIT,
-        });
+        const historyPromise = withHistory
+          ? fn({
+              action: 'list',
+              status: 'done',
+              limit: HISTORY_DONE_LIMIT,
+            })
+          : Promise.resolve(null);
 
         const [activeResult, doneRes] = await Promise.all([
           fetchAllActivePages(),
@@ -374,17 +467,18 @@ export function useGlobalTasks({
         ]);
 
         if (!isCurrentScope(scopeAtStart, epochAtStart)) {
-          return EMPTY_TASKS;
+          return { tasks: EMPTY_TASKS, applied: false };
         }
 
         const doneTasks: GlobalTask[] = Array.isArray(doneRes?.tasks) ? doneRes.tasks : [];
-        const historyTruncated =
-          doneRes && typeof doneRes === 'object' && 'nextCursor' in doneRes
+        const historyTruncated = !withHistory
+          ? false
+          : doneRes && typeof doneRes === 'object' && 'nextCursor' in doneRes
             ? Boolean((doneRes as { nextCursor?: unknown }).nextCursor)
             : doneTasks.length >= HISTORY_DONE_LIMIT;
 
         if (mutationSeqRef.current !== seqAtStart) {
-          return tasksRef.current;
+          return { tasks: tasksRef.current, applied: false };
         }
 
         const buildMergedTasks = (baseTasks: GlobalTask[]): GlobalTask[] => {
@@ -420,6 +514,8 @@ export function useGlobalTasks({
         };
 
         const returnedTasks = buildMergedTasks(tasksRef.current);
+        loadedRef.current = true;
+        historyLoadedRef.current = withHistory;
         setScopedState(prev => {
           if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) {
             return prev;
@@ -434,14 +530,14 @@ export function useGlobalTasks({
             historyTruncated,
           };
         });
-        return returnedTasks;
+        return { tasks: returnedTasks, applied: true };
       } catch (err) {
         if (isCurrentScope(scopeAtStart, epochAtStart) && mutationSeqRef.current === seqAtStart) {
           setScopedState(prev =>
             prev.scopeKey === scopeAtStart ? { ...prev, error: errorMessageOf(err, tRef.current) } : prev,
           );
         }
-        return tasksRef.current;
+        return { tasks: tasksRef.current, applied: false };
       } finally {
         settled = true;
         if (flightEntry && inFlightRefreshRef.current === flightEntry) {
@@ -456,10 +552,92 @@ export function useGlobalTasks({
     })();
 
     if (!settled) {
-      flightEntry = { scopeKey: scopeAtStart, epoch: epochAtStart, promise };
+      flightEntry = { scopeKey: scopeAtStart, epoch: epochAtStart, withHistory, promise };
       inFlightRefreshRef.current = flightEntry;
     }
     return promise;
+  }, [effectiveScopeKey, isCurrentScope]);
+
+  const refresh = useCallback(
+    async (): Promise<GlobalTask[]> => (await runRefresh(includeHistoryRef.current)).tasks,
+    [runRefresh],
+  );
+
+  /** Merges changed tasks / deletions from the change feed into the current scope. */
+  const applyTaskChanges = useCallback(
+    (
+      changed: GlobalTask[],
+      removedIds: string[],
+      scopeAtStart: string,
+      epochAtStart: number,
+      seqAtStart: number,
+    ) => {
+      if (!isCurrentScope(scopeAtStart, epochAtStart)) return;
+      const removed = new Set(removedIds);
+      if (removed.size > 0) {
+        // Remote deletion: any older in-flight list must not resurrect it,
+        // while subsequent requests start with seq > deleteSeq.
+        const deleteSeq = (mutationSeqRef.current += 1);
+        for (const id of removed) {
+          pinnedByGetRef.current.delete(id);
+          deletedAtSeqRef.current.set(id, deleteSeq);
+        }
+        mutationSeqRef.current += 1;
+      }
+      const incoming = changed.filter(task => {
+        if (!task || !task.id || removed.has(task.id)) return false;
+        const deletedSeq = deletedAtSeqRef.current.get(task.id);
+        return deletedSeq === undefined || seqAtStart > deletedSeq;
+      });
+      for (const task of incoming) {
+        if (pinnedByGetRef.current.has(task.id)) {
+          pinnedByGetRef.current.set(task.id, pickNewerTask(pinnedByGetRef.current.get(task.id), task));
+        }
+      }
+      if (!removed.size && !incoming.length) return;
+      setScopedState(prev => {
+        if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) return prev;
+        let next = removed.size ? prev.tasks.filter(item => !removed.has(item.id)) : prev.tasks;
+        for (const task of incoming) next = upsertTaskList(next, task);
+        return next === prev.tasks ? prev : { ...prev, tasks: sortTasksDesc(next), error: null };
+      });
+    },
+    [isCurrentScope],
+  );
+
+  /** One done-history page, merged without dropping active tasks (board open). */
+  const loadHistory = useCallback(async (): Promise<void> => {
+    const fn = transportRef.current;
+    if (!fn || historyInFlightRef.current) return;
+    const scopeAtStart = effectiveScopeKey;
+    const epochAtStart = scopeEpochRef.current;
+    const seqAtStart = mutationSeqRef.current;
+    historyInFlightRef.current = true;
+    try {
+      const doneRes = await fn({ action: 'list', status: 'done', limit: HISTORY_DONE_LIMIT });
+      if (!isCurrentScope(scopeAtStart, epochAtStart)) return;
+      const doneTasks: GlobalTask[] = Array.isArray(doneRes?.tasks) ? doneRes.tasks : [];
+      const historyTruncated =
+        doneRes && typeof doneRes === 'object' && 'nextCursor' in doneRes
+          ? Boolean((doneRes as { nextCursor?: unknown }).nextCursor)
+          : doneTasks.length >= HISTORY_DONE_LIMIT;
+      const incoming = doneTasks.filter(task => {
+        if (!task || !task.id) return false;
+        const deletedSeq = deletedAtSeqRef.current.get(task.id);
+        return deletedSeq === undefined || seqAtStart > deletedSeq;
+      });
+      historyLoadedRef.current = true;
+      setScopedState(prev => {
+        if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) return prev;
+        let next = prev.tasks;
+        for (const task of incoming) next = upsertTaskList(next, task);
+        return { ...prev, tasks: next === prev.tasks ? prev.tasks : sortTasksDesc(next), historyTruncated };
+      });
+    } catch {
+      // History stays unloaded; the next board open or refresh retries.
+    } finally {
+      if (isCurrentScope(scopeAtStart, epochAtStart)) historyInFlightRef.current = false;
+    }
   }, [effectiveScopeKey, isCurrentScope]);
 
   const getTask = useCallback(
@@ -518,27 +696,111 @@ export function useGlobalTasks({
     [effectiveScopeKey, hasTransport, isCurrentScope],
   );
 
+  /**
+   * One change-feed step. 'synced': the feed is explicitly confirmed and the
+   * list is current; 'unsupported': not confirmed (older Center/broker), use
+   * the legacy poll; 'error': transient failure, fall back for this round.
+   */
+  const syncViaFeed = useCallback(
+    async (feed: TaskChangeFeed): Promise<'synced' | 'unsupported' | 'error'> => {
+      const scopeAtStart = effectiveScopeKey;
+      const epochAtStart = scopeEpochRef.current;
+      const seqAtStart = mutationSeqRef.current;
+      let result: TaskChangesResult | null;
+      try {
+        result = readTaskChangesResult(await feed.fetchChanges(feedCursorRef.current));
+      } catch {
+        return 'error';
+      }
+      if (!isCurrentScope(scopeAtStart, epochAtStart) || !result) return 'error';
+      if (!result.supported) {
+        feedCursorRef.current = null;
+        return 'unsupported';
+      }
+      if (result.reset) {
+        // First load / Center restart / stale cursor: one paginated reload. The
+        // cursor predates it, so changes racing with it arrive next round.
+        const outcome = await runRefresh(includeHistoryRef.current);
+        if (!outcome.applied || !isCurrentScope(scopeAtStart, epochAtStart)) return 'error';
+      } else {
+        applyTaskChanges(result.tasks, result.removedIds, scopeAtStart, epochAtStart, seqAtStart);
+      }
+      feedCursorRef.current = { epoch: result.epoch, seq: result.seq };
+      return 'synced';
+    },
+    [effectiveScopeKey, isCurrentScope, runRefresh, applyTaskChanges],
+  );
+
   useEffect(() => {
     if (!enabled || !transport || !visible) return;
     let disposed = false;
+    let running = false;
+    let rerun = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const interval = Math.max(1000, pollIntervalMs);
+    const feed = changeFeed;
 
-    const loop = async () => {
-      await refresh();
-      if (!disposed) {
-        timer = setTimeout(() => {
-          void loop();
-        }, interval);
+    // Legacy: full poll every `interval`. Change feed (explicitly confirmed):
+    // pull only deltas on `changed`, re-probe on `capabilities`, and re-read an
+    // (empty) delta at a low safety interval. Becoming visible again restarts
+    // this effect, which catches up from the stored cursor.
+    const run = async () => {
+      if (disposed) return;
+      if (running) {
+        rerun = true;
+        return;
       }
+      running = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      let next = interval;
+      try {
+        const outcome = feed ? await syncViaFeed(feed) : 'unsupported';
+        if (disposed) return;
+        if (outcome === 'synced') {
+          next = CHANGE_FEED_SAFETY_INTERVAL_MS;
+          if (includeHistoryRef.current && !historyLoadedRef.current) void loadHistory();
+        } else if (outcome === 'unsupported' || !loadedRef.current) {
+          await refresh();
+        }
+      } finally {
+        running = false;
+      }
+      if (disposed) return;
+      if (rerun) {
+        rerun = false;
+        void run();
+        return;
+      }
+      timer = setTimeout(() => {
+        void run();
+      }, next);
     };
 
-    void loop();
+    const unsubscribe = feed ? feed.subscribe(() => { void run(); }) : undefined;
+    void run();
     return () => {
       disposed = true;
       if (timer) clearTimeout(timer);
+      unsubscribe?.();
     };
-  }, [enabled, transport, visible, pollIntervalMs, refresh]);
+  }, [enabled, transport, visible, pollIntervalMs, refresh, changeFeed, syncViaFeed, loadHistory]);
+
+  // Done history only when asked for (e.g. task board open), once per load.
+  // Skips the initial mount when runRefresh(true) is already starting; runs
+  // immediately when switching from chat background to task board.
+  useEffect(() => {
+    if (!includeHistory || !enabled || !transport || !visible) return;
+    if (
+      !historyLoadedRef.current &&
+      !inFlightRefreshRef.current?.withHistory &&
+      (feedCursorRef.current !== null || loadedRef.current)
+    ) {
+      void loadHistory();
+    }
+  }, [includeHistory, enabled, transport, visible, loadHistory]);
 
   const runTaskAction = useCallback(
     async (
@@ -732,6 +994,8 @@ export function useGlobalTasks({
         return;
       }
       deletedAtSeqRef.current.set(taskId, mySeq);
+      // Requests started after delete completes use seq > mySeq; older in-flight ones stay <= mySeq.
+      mutationSeqRef.current += 1;
       pinnedByGetRef.current.delete(taskId);
       setScopedState(prev =>
         prev.scopeKey === scopeAtStart

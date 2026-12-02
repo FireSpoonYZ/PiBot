@@ -168,16 +168,35 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
 
   let transactionDepth = 0;
   let savepointSeq = 0;
+  // Post-commit hooks, one frame per open transaction/savepoint. A released
+  // savepoint hands its hooks to the parent frame; a rolled-back one drops
+  // them, so only work that reaches the outermost COMMIT is ever announced.
+  let commitHookFrames = [];
+  function runCommitHook(hook) {
+    try { hook(); } catch { /* Listeners must never affect committed data. */ }
+  }
+  function afterCommit(hook) {
+    if (typeof hook !== 'function') return;
+    if (transactionDepth === 0 || commitHookFrames.length === 0) {
+      runCommitHook(hook);
+      return;
+    }
+    commitHookFrames[commitHookFrames.length - 1].push(hook);
+  }
   function transaction(fn, mode = 'IMMEDIATE') {
     if (transactionDepth > 0) {
       const sp = `sp_${++savepointSeq}`;
       db.exec(`SAVEPOINT ${sp}`);
       transactionDepth += 1;
+      commitHookFrames.push([]);
       try {
         const result = fn();
         db.exec(`RELEASE SAVEPOINT ${sp}`);
+        const frame = commitHookFrames.pop() || [];
+        commitHookFrames[commitHookFrames.length - 1]?.push(...frame);
         return result;
       } catch (err) {
+        commitHookFrames.pop();
         try {
           db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
           db.exec(`RELEASE SAVEPOINT ${sp}`);
@@ -189,16 +208,22 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     }
     db.exec('BEGIN ' + mode);
     transactionDepth += 1;
+    commitHookFrames = [[]];
+    let result;
+    let hooks = [];
     try {
-      const result = fn();
+      result = fn();
       db.exec('COMMIT');
-      return result;
+      hooks = commitHookFrames[0] || [];
     } catch (err) {
       try { db.exec('ROLLBACK'); } catch { /* Preserve original error. */ }
       throw err;
     } finally {
       transactionDepth -= 1;
+      commitHookFrames = [];
     }
+    for (const hook of hooks) runCommitHook(hook);
+    return result;
   }
   /** Advances the execution-configuration revision used by device snapshots; status-only writes must not call it. */
   function bump() {
@@ -970,7 +995,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ...googleRuleMethods,
       ...dispatchMethods,
       ...pairingStore(db, transaction),
-      ...createTaskStore({ db, transaction, listBotsSnapshot, listBotCapabilityDirectory }),
+      ...createTaskStore({ db, transaction, afterCommit, listBotsSnapshot, listBotCapabilityDirectory }),
       ...centerFilesStore(db, transaction),
       ...memoryPolicyMethods,
       getInstallationId() {

@@ -16,7 +16,25 @@ import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
 import { registerCenterFileRoutes } from './files-routes.js';
+import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
 import { MEMORY_PACKAGE_IDS } from './data/memory-policy.js';
+import {
+  CENTER_HOST_ADVERTISED_EVENTS,
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_HOST_EVENTS_PROTOCOL,
+  CENTER_TASKS_CHANGED_EVENT,
+} from '../center-contract/host-events.js';
+
+const HOST_EVENT_CAPABILITIES = JSON.stringify({ protocol: CENTER_HOST_EVENTS_PROTOCOL, events: [...CENTER_HOST_ADVERTISED_EVENTS] });
+// Explicit whitelist of SSE event names permitted on /api/host/events.
+const ALLOWED_HOST_SSE_EVENTS = new Set([
+  'config-changed',
+  'webhook-ready',
+  'task-ready',
+  'client-release-published',
+  CENTER_FILES_SSE_EVENT,
+  ...CENTER_HOST_ADVERTISED_EVENTS,
+]);
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const required = (value, name) => value ?? fail('NOT_FOUND', `${name} not found`);
@@ -199,13 +217,17 @@ function assertConfigCredentials(schema, value) {
 
 export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
-  function notify(deviceId, event = 'config-changed') {
+  // Named events carry at most a small JSON hint (never business content);
+  // only explicitly listed event names may be written to /api/host/events.
+  function notify(deviceId, event = 'config-changed', data = '{}') {
+    if (!ALLOWED_HOST_SSE_EVENTS.has(event)) return;
+    const payload = typeof data === 'string' && !/[\r\n]/.test(data) ? data : '{}';
     for (const stream of streams.get(deviceId) || []) {
       if (!bridge.registry.authenticate(deviceId, stream.token)) stream.reply.end();
-      else stream.reply.write(`event: ${event}\ndata: {}\n\n`);
+      else stream.reply.write(`event: ${event}\ndata: ${payload}\n\n`);
     }
   }
-  function notifyAll(event = 'config-changed') { for (const deviceId of streams.keys()) notify(deviceId, event); }
+  function notifyAll(event = 'config-changed', data = '{}') { for (const deviceId of streams.keys()) notify(deviceId, event, data); }
   function notifyInstallation(id) { for (const deviceId of new Set(store.listBotBindings({ installationId: id }).map(b => b.deviceId))) notify(deviceId); }
   setOwnerOAuthVerifier(app, (token) => {
     const grant = store.verifyOAuthAdminToken(sha256(token));
@@ -1016,6 +1038,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     notify,
     notifyConfig: deviceId => notify(deviceId),
     notifyTaskReady: deviceId => notify(deviceId, 'task-ready'),
+    // Task list invalidation for every authenticated Host stream (tasks are
+    // owner-global); only the opaque change cursor travels in the frame.
+    notifyTasksChanged: cursor => notifyAll(CENTER_TASKS_CHANGED_EVENT, JSON.stringify({ epoch: cursor.epoch, seq: cursor.seq })),
     isAbsolutePath,
   });
   const scheduleTaskReconcile = (deviceId) => {
@@ -1035,6 +1060,8 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     reply.hijack();
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     reply.raw.write('event: heartbeat\ndata: {}\n\n');
+    // Explicit per-connection capability handshake; older clients ignore it.
+    reply.raw.write(`event: ${CENTER_HOST_CAPABILITIES_EVENT}\ndata: ${HOST_EVENT_CAPABILITIES}\n\n`);
     const set = streams.get(deviceId) || new Set(); const stream = { reply: reply.raw, token }; set.add(stream); streams.set(deviceId, set);
     scheduleTaskReconcile(deviceId);
     const timer = setInterval(() => { if (!bridge.registry.authenticate(deviceId, token)) return reply.raw.end(); reply.raw.write('event: heartbeat\ndata: {}\n\n'); }, 15000);
@@ -1246,5 +1273,5 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       return operations.call({ kind: 'bot', deviceId, botId }, name, object(body.args));
     });
   }
-  return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { antigravityRoutes.close(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };
+  return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { antigravityRoutes.close(); taskCoordinator.close?.(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };
 }
