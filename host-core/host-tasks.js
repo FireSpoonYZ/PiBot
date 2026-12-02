@@ -213,6 +213,8 @@ export function createTaskDispatchConsumer({
   let lastTaskSyncAt = 0;
   let taskSyncInflight = null;
   let taskSyncController = null;
+  let taskSyncClient = null;
+  let taskSyncGen = 0;
 
   const ready = () => (typeof isReady === 'function' ? Boolean(isReady()) : Boolean(getClient?.()));
 
@@ -222,6 +224,10 @@ export function createTaskDispatchConsumer({
     if (!client || typeof client.globalTaskChanges !== 'function' || typeof client.supportsEvent !== 'function') return null;
     return client.supportsEvent(CENTER_TASKS_CHANGED_EVENT) === true ? client : null;
   };
+
+  const isSyncingClient = (client) => Boolean(
+    taskSyncInflight && taskSyncClient === client && !taskSyncController?.signal.aborted,
+  );
 
   async function syncTaskChanges(client, signal) {
     const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
@@ -255,16 +261,28 @@ export function createTaskDispatchConsumer({
   // Serialized, coalesced task cache sync on the change feed. A failure leaves
   // the cache dirty; the regular dispatch poll retries it.
   function scheduleTaskSync() {
-    if (closed || paused || !ready() || taskSyncInflight) return;
+    if (closed || paused || !ready()) return;
     const client = changeFeedClient();
     if (!client) return;
+    if (taskSyncInflight) {
+      // Abort a superseded client's in-flight sync so the new client catches up immediately.
+      if (taskSyncClient !== client) taskSyncController?.abort();
+      return;
+    }
+    const myGen = ++taskSyncGen;
+    taskSyncClient = client;
     taskSyncController = new AbortController();
     const { signal } = taskSyncController;
     taskSyncInflight = syncTaskChanges(client, signal).then((ok) => ok, () => false).then((ok) => {
+      if (taskSyncGen !== myGen) return;
       taskSyncInflight = null;
       taskSyncController = null;
-      // A change announced while the request was in flight: catch up now.
-      if (ok && tasksDirty) scheduleTaskSync();
+      taskSyncClient = null;
+      if (!tasksDirty || closed || paused || !ready()) return;
+      // Follow up immediately on concurrent changes (ok), superseded client switch,
+      // or pause/resume abort. On a real error for the same client, leave tasksDirty
+      // for the next wake/poll retry instead of tight-looping.
+      if (ok || signal.aborted || changeFeedClient() !== client) scheduleTaskSync();
     });
   }
 
@@ -278,10 +296,16 @@ export function createTaskDispatchConsumer({
 
   function notifyCapabilities() {
     if (closed) return;
-    // New connection: catch up everything missed while disconnected.
-    tasksDirty = true;
-    if (changeFeedClient()) scheduleTaskSync();
-    else wake();
+    const client = changeFeedClient();
+    if (client) {
+      // Don't re-dirty an in-flight sync already running for this same client.
+      if (isSyncingClient(client)) return;
+      tasksDirty = true;
+      scheduleTaskSync();
+    } else {
+      tasksDirty = true;
+      wake();
+    }
   }
 
   function isChangeFeedActive() {
@@ -300,10 +324,20 @@ export function createTaskDispatchConsumer({
     if (taskCursor && taskCursorClient === client && !tasksDirty && !taskSyncInflight) {
       return Promise.resolve(true);
     }
-    if (taskCursorClient !== client || !taskCursor) tasksDirty = true;
-    scheduleTaskSync();
+    // Join an in-flight sync for the same client without re-dirtying it.
+    if (!isSyncingClient(client)) {
+      if (taskCursorClient !== client || !taskCursor) tasksDirty = true;
+      scheduleTaskSync();
+    }
     if (!taskSyncInflight) return Promise.resolve(isChangeFeedActive());
-    return taskSyncInflight.then(() => isChangeFeedActive());
+    return (async () => {
+      while (taskSyncInflight) {
+        const current = taskSyncInflight;
+        await current;
+        if (changeFeedClient() !== client) break;
+      }
+      return isChangeFeedActive();
+    })();
   }
 
   async function consume(event, stopState, hasStopSnapshot, client, signal) {
@@ -418,17 +452,21 @@ export function createTaskDispatchConsumer({
     if (!active() || typeof onTasksSynced !== 'function') return;
     if (changeFeedClient() === client) {
       // Change feed confirmed: an empty dispatch poll never downloads the task
-      // list. Catch up only when changes were announced, the connection is new
-      // or the low-frequency safety check is due (an empty delta otherwise).
-      if (taskCursorClient !== client || Date.now() - lastTaskSyncAt >= TASK_CHANGES_SAFETY_INTERVAL_MS) {
-        tasksDirty = true;
+      // list. Never re-dirty a sync already in flight for this same client;
+      // catch up only when idle and either dirty, on a new client, or past the
+      // low-frequency safety interval.
+      if (!isSyncingClient(client)) {
+        if (taskCursorClient !== client || Date.now() - lastTaskSyncAt >= TASK_CHANGES_SAFETY_INTERVAL_MS) {
+          tasksDirty = true;
+        }
+        if (tasksDirty) scheduleTaskSync();
       }
-      if (tasksDirty) scheduleTaskSync();
       await syncDirectory(client, signal);
       return;
     }
     // Legacy path (older Center or unconfirmed stream): drop any cursor from a
     // previous Center so a later confirmed stream starts with a clean reload.
+    taskSyncController?.abort();
     taskCursor = null;
     taskCursorClient = null;
     tasksDirty = true;
