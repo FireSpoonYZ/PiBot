@@ -35,9 +35,13 @@ import { openRuntime } from '../../host-core/runtime.js';
 import { openRelayRegistry } from '../../host-core/relay-registry.js';
 import { openRelayServer } from '../../host-core/relay-server.js';
 import {
+  clearPendingPinChecks,
+  createPendingPinCheckState,
   pickNewerTask,
+  queuePendingPinChecksForReset,
   reconcilePinnedTasksAfterReset,
   selectPinnedIdsForResetCheck,
+  settlePendingPinChecks,
 } from '../src/tasks/taskSyncHelpers.ts';
 
 const Fastify = createRequire(new URL('../../center-server/package.json', import.meta.url))('fastify');
@@ -1239,7 +1243,15 @@ test('desktop Rust bridge, desktop UI, shared Host.tsx and Android runtime prese
   assert.match(useGlobalTasksTs, /includeHistory\s*=\s*true/);
   assert.match(useGlobalTasksTs, /changeFeed\s*=\s*null/);
   assert.match(useGlobalTasksTs, /if\s*\(!result\.supported\)/);
-  assert.match(useGlobalTasksTs, /if\s*\(result\.reset\)\s*\{[\s\S]*?reconcileResetPins\(outcome\.listedIds,\s*scopeAtStart,\s*epochAtStart\)/);
+  assert.match(
+    useGlobalTasksTs,
+    /if\s*\(result\.reset\)\s*\{[\s\S]*?queuePendingPinChecksForReset\([\s\S]*?reconcilePendingPins\(result\.epoch,\s*scopeAtStart,\s*epochAtStart\)/,
+  );
+  assert.match(
+    useGlobalTasksTs,
+    /pendingPinChecksRef\.current\.epoch\s*===\s*result\.epoch\s*&&[\s\S]*?pendingPinChecksRef\.current\.ids\.size\s*>\s*0[\s\S]*?reconcilePendingPins\(result\.epoch,\s*scopeAtStart,\s*epochAtStart\)/,
+  );
+  assert.match(useGlobalTasksTs, /clearPendingPinChecks\(pendingPinChecksRef\.current\)/);
 
   // Shared/Android UI caller does not wire desktop changeFeed and keeps legacy polling untouched.
   const hostTsx = fs.readFileSync(new URL('../src/Host.tsx', import.meta.url), 'utf8');
@@ -1373,4 +1385,103 @@ test('reconcilePinnedTasksAfterReset checks only pins absent from reset window, 
 
   assert.deepEqual(raceConfirmed, []);
   assert.deepEqual(raceNotFound, []);
+});
+
+test('pending post-reset pin checks retry only unresolved IDs on next normal sync and perform zero reads once healthy', async () => {
+  const taskA = makeTaskFixture('pin-deleted-A', { status: 'done', revision: 2 });
+  const taskB = makeTaskFixture('pin-history-B', { status: 'done', revision: 3 });
+  const taskC = makeTaskFixture('pin-active-C', { status: 'working', revision: 1 });
+  const pinned = new Map([
+    [taskA.id, taskA],
+    [taskB.id, taskB],
+    [taskC.id, taskC],
+  ]);
+  const pendingState = createPendingPinCheckState();
+  let cursor = { epoch: 'epoch-1', seq: 5 };
+  let listCalls = 0;
+  const getCounts = new Map();
+  let failAWith503 = true;
+
+  const bumpGet = (id) => getCounts.set(id, (getCounts.get(id) ?? 0) + 1);
+  const runSyncStep = async (delta) => {
+    if (delta.reset) {
+      listCalls += 1;
+      const listedIds = new Set([taskC.id]);
+      queuePendingPinChecksForReset(pendingState, delta.epoch, pinned, listedIds);
+    } else {
+      for (const id of delta.removedIds) pinned.delete(id);
+      settlePendingPinChecks(pendingState, [...delta.removedIds, ...delta.tasks.map((t) => t.id)]);
+    }
+    if (pendingState.epoch === delta.epoch && pendingState.ids.size > 0) {
+      await reconcilePinnedTasksAfterReset({
+        pinnedByGet: pinned,
+        pendingState,
+        expectedEpoch: delta.epoch,
+        fetchTask: async (taskId) => {
+          bumpGet(taskId);
+          if (taskId === taskA.id) {
+            if (failAWith503) {
+              failAWith503 = false;
+              throw Object.assign(new Error('503 Service Unavailable'), { code: 'CENTER_UNAVAILABLE' });
+            }
+            throw Object.assign(new Error('TASK_NOT_FOUND: deleted'), { code: 'TASK_NOT_FOUND' });
+          }
+          if (taskId === taskB.id) return taskB;
+          return null;
+        },
+        isCurrentScope: () => true,
+        getMutationSeq: () => 0,
+        isDeletedSince: () => false,
+        onConfirmed: (task) => { pinned.set(task.id, pickNewerTask(pinned.get(task.id), task)); },
+        onNotFound: (taskId) => { pinned.delete(taskId); },
+      });
+    }
+    cursor = { epoch: delta.epoch, seq: delta.seq };
+  };
+
+  // 1. Epoch reset: list succeeds once, cursor advances, B confirms, A hits 503 -> A kept & stays pending.
+  await runSyncStep({ epoch: 'epoch-2', seq: 0, reset: true, tasks: [], removedIds: [] });
+  assert.deepEqual(cursor, { epoch: 'epoch-2', seq: 0 });
+  assert.equal(listCalls, 1);
+  assert.equal(pinned.has(taskA.id), true, '503 must not delete A');
+  assert.equal(pinned.has(taskB.id), true);
+  assert.deepEqual([...pendingState.ids], [taskA.id]);
+  assert.equal(getCounts.get(taskA.id), 1);
+  assert.equal(getCounts.get(taskB.id), 1);
+  assert.equal(getCounts.get(taskC.id) ?? 0, 0);
+
+  // 2. Next normal sync (empty delta): retries ONLY A -> TASK_NOT_FOUND removes A; no extra list or GET B.
+  await runSyncStep({ epoch: 'epoch-2', seq: 0, reset: false, tasks: [], removedIds: [] });
+  assert.equal(listCalls, 1);
+  assert.equal(pinned.has(taskA.id), false, 'A removed after retry confirms TASK_NOT_FOUND');
+  assert.equal(pinned.has(taskB.id), true);
+  assert.equal(pendingState.ids.size, 0);
+  assert.equal(getCounts.get(taskA.id), 2);
+  assert.equal(getCounts.get(taskB.id), 1, 'confirmed B must not be re-fetched');
+
+  // 3. Steady state after recovery: empty delta triggers zero list and zero get calls.
+  await runSyncStep({ epoch: 'epoch-2', seq: 0, reset: false, tasks: [], removedIds: [] });
+  assert.equal(listCalls, 1);
+  assert.equal(getCounts.get(taskA.id), 2);
+  assert.equal(getCounts.get(taskB.id), 1);
+
+  // 4. Invalid/null payload keeps a pin pending without deleting it, delta settles it without GET, and clear resets state.
+  const taskD = makeTaskFixture('pin-delta-D', { status: 'done', revision: 1 });
+  pinned.set(taskD.id, taskD);
+  queuePendingPinChecksForReset(pendingState, 'epoch-2', pinned, new Set([taskC.id, taskB.id]));
+  assert.deepEqual([...pendingState.ids], [taskD.id]);
+  await runSyncStep({ epoch: 'epoch-2', seq: 0, reset: false, tasks: [], removedIds: [] });
+  assert.equal(pinned.has(taskD.id), true, 'null/invalid payload must not delete D');
+  assert.deepEqual([...pendingState.ids], [taskD.id]);
+  assert.equal(getCounts.get(taskD.id), 1);
+
+  await runSyncStep({ epoch: 'epoch-2', seq: 1, reset: false, tasks: [taskD], removedIds: [] });
+  assert.equal(pendingState.ids.size, 0);
+  assert.equal(getCounts.get(taskD.id), 1, 'delta settles pending pin without another GET');
+
+  queuePendingPinChecksForReset(pendingState, 'epoch-2', pinned, new Set());
+  assert.ok(pendingState.ids.size > 0);
+  clearPendingPinChecks(pendingState);
+  assert.equal(pendingState.epoch, null);
+  assert.equal(pendingState.ids.size, 0);
 });
