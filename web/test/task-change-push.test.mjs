@@ -34,6 +34,11 @@ import { openHost } from '../../host-core/host.js';
 import { openRuntime } from '../../host-core/runtime.js';
 import { openRelayRegistry } from '../../host-core/relay-registry.js';
 import { openRelayServer } from '../../host-core/relay-server.js';
+import {
+  pickNewerTask,
+  reconcilePinnedTasksAfterReset,
+  selectPinnedIdsForResetCheck,
+} from '../src/tasks/taskSyncHelpers.ts';
 
 const Fastify = createRequire(new URL('../../center-server/package.json', import.meta.url))('fastify');
 const PASSWORD = 'owner-password-for-task-change-push-tests';
@@ -1223,11 +1228,18 @@ test('desktop Rust bridge, desktop UI, shared Host.tsx and Android runtime prese
   assert.match(botChatsTsx, /api\.taskChangeFeedAvailable/);
   assert.match(botChatsTsx, /api\.broker\(identity,\s*'global_task_changes'/);
   assert.match(botChatsTsx, /return\s*\{\s*supported:\s*false\s*\}/);
+  // No redundant fetchedTasksById/effectiveGlobalTasks cache that could resurrect removedIds.
+  assert.doesNotMatch(botChatsTsx, /\bfetchedTasksById\b/);
+  assert.doesNotMatch(botChatsTsx, /\beffectiveGlobalTasks\b/);
+  assert.match(botChatsTsx, /tasks=\{globalTasks\.tasks\}/);
+  assert.match(botChatsTsx, /taskFetchAttemptedRef\.current\.has\(attemptKey\)/);
+  assert.match(botChatsTsx, /globalTasks\.getTask\(tid\)/);
 
   const useGlobalTasksTs = fs.readFileSync(new URL('../src/tasks/useGlobalTasks.ts', import.meta.url), 'utf8');
   assert.match(useGlobalTasksTs, /includeHistory\s*=\s*true/);
   assert.match(useGlobalTasksTs, /changeFeed\s*=\s*null/);
   assert.match(useGlobalTasksTs, /if\s*\(!result\.supported\)/);
+  assert.match(useGlobalTasksTs, /if\s*\(result\.reset\)\s*\{[\s\S]*?reconcileResetPins\(outcome\.listedIds,\s*scopeAtStart,\s*epochAtStart\)/);
 
   // Shared/Android UI caller does not wire desktop changeFeed and keeps legacy polling untouched.
   const hostTsx = fs.readFileSync(new URL('../src/Host.tsx', import.meta.url), 'utf8');
@@ -1236,4 +1248,129 @@ test('desktop Rust bridge, desktop UI, shared Host.tsx and Android runtime prese
   // Android runtime keeps its existing center_event filter unchanged.
   const androidRuntimeJs = fs.readFileSync(new URL('../../host-core/android-runtime.js', import.meta.url), 'utf8');
   assert.doesNotMatch(androidRuntimeJs, /tasks-changed/);
+});
+
+test('reconcilePinnedTasksAfterReset checks only pins absent from reset window, drops 404s, preserves existing/failed pins and guards scope & concurrent mutations', async () => {
+  const inWindow = makeTaskFixture('pin-in-window', { status: 'working', revision: 2 });
+  const deletedOffline = makeTaskFixture('pin-deleted-offline', { status: 'done', revision: 3 });
+  const stillHistory = makeTaskFixture('pin-history', { status: 'done', revision: 2 });
+  const transientFail = makeTaskFixture('pin-transient-fail', { status: 'done', revision: 4 });
+
+  const pinned = new Map([
+    [inWindow.id, inWindow],
+    [deletedOffline.id, deletedOffline],
+    [stillHistory.id, stillHistory],
+    [transientFail.id, transientFail],
+  ]);
+  const listedIds = new Set([inWindow.id, 'other-active']);
+  assert.deepEqual(selectPinnedIdsForResetCheck(pinned, listedIds), [
+    deletedOffline.id,
+    stillHistory.id,
+    transientFail.id,
+  ]);
+
+  // Empty pins or all pins already in listedIds perform zero fetches.
+  let emptyFetches = 0;
+  await reconcilePinnedTasksAfterReset({
+    pinnedByGet: new Map([[inWindow.id, inWindow]]),
+    listedIds,
+    fetchTask: async () => { emptyFetches += 1; return null; },
+    isCurrentScope: () => true,
+    getMutationSeq: () => 0,
+    isDeletedSince: () => false,
+    onConfirmed: () => {},
+    onNotFound: () => {},
+  });
+  assert.equal(emptyFetches, 0);
+
+  // Main reset verification: 404 removes pin, existing history updates, transient error preserves pin.
+  const fetchedIds = [];
+  const confirmed = [];
+  const notFound = [];
+  const historyUpdated = makeTaskFixture('pin-history', { status: 'done', revision: 5, summary: 'Refreshed summary' });
+
+  await reconcilePinnedTasksAfterReset({
+    pinnedByGet: pinned,
+    listedIds,
+    fetchTask: async (taskId) => {
+      fetchedIds.push(taskId);
+      if (taskId === deletedOffline.id) {
+        throw Object.assign(new Error('TASK_NOT_FOUND: deleted offline'), { code: 'TASK_NOT_FOUND' });
+      }
+      if (taskId === stillHistory.id) return historyUpdated;
+      if (taskId === transientFail.id) {
+        throw Object.assign(new Error('CENTER_OFFLINE: temporary failure'), { code: 'CENTER_OFFLINE' });
+      }
+      return null;
+    },
+    isCurrentScope: () => true,
+    getMutationSeq: () => 0,
+    isDeletedSince: () => false,
+    onConfirmed: (task) => {
+      const winner = pickNewerTask(pinned.get(task.id), task);
+      pinned.set(task.id, winner);
+      confirmed.push(winner);
+    },
+    onNotFound: (taskId) => {
+      pinned.delete(taskId);
+      notFound.push(taskId);
+    },
+  });
+
+  assert.equal(fetchedIds.includes(inWindow.id), false, 'pin already in list window must not be refetched');
+  assert.deepEqual(notFound, [deletedOffline.id]);
+  assert.equal(pinned.has(deletedOffline.id), false);
+  assert.equal(confirmed.length, 1);
+  assert.equal(pinned.get(stillHistory.id)?.revision, 5);
+  assert.equal(pinned.get(transientFail.id)?.revision, 4, 'transient fetch error must not delete pin');
+
+  // Scope switch mid-flight and concurrent deletion mid-flight must never mutate state or resurrect deleted tasks.
+  const racePin = makeTaskFixture('pin-race-del', { status: 'done', revision: 1 });
+  const scopePin = makeTaskFixture('pin-scope-switch', { status: 'done', revision: 1 });
+  const raceMap = new Map([
+    [racePin.id, racePin],
+    [scopePin.id, scopePin],
+  ]);
+  const delGate = createDeferred();
+  const scopeGate = createDeferred();
+  let scopeActive = true;
+  let seq = 1;
+  const deletedAt = new Map();
+  const raceConfirmed = [];
+  const raceNotFound = [];
+
+  const runPromise = reconcilePinnedTasksAfterReset({
+    pinnedByGet: raceMap,
+    listedIds: new Set(),
+    fetchTask: async (taskId) => {
+      if (taskId === racePin.id) {
+        await delGate.promise;
+        return racePin;
+      }
+      await scopeGate.promise;
+      throw Object.assign(new Error('TASK_NOT_FOUND: stale scope'), { code: 'TASK_NOT_FOUND' });
+    },
+    isCurrentScope: () => scopeActive,
+    getMutationSeq: () => seq,
+    isDeletedSince: (taskId, seqAtStart) => {
+      const d = deletedAt.get(taskId);
+      return d !== undefined && seqAtStart <= d;
+    },
+    onConfirmed: (task) => raceConfirmed.push(task.id),
+    onNotFound: (taskId) => raceNotFound.push(taskId),
+  });
+
+  // Delete racePin while its get is still in flight -> older get must not resurrect it.
+  seq += 1;
+  deletedAt.set(racePin.id, seq);
+  raceMap.delete(racePin.id);
+  delGate.resolve();
+  await delay(10);
+  // Switch scope before scopePin's 404 resolves -> must ignore completely.
+  scopeActive = false;
+  scopeGate.resolve();
+  await runPromise;
+
+  assert.deepEqual(raceConfirmed, []);
+  assert.deepEqual(raceNotFound, []);
 });

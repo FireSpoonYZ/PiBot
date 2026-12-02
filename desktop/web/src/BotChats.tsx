@@ -6492,7 +6492,6 @@ export function BotChats({
   const [waitingTaskOffsetByBot, setWaitingTaskOffsetByBot] = useState<Record<string, number>>({});
   const [returnTaskId, setReturnTaskId] = useState<string | null>(null);
   const [taskBoardNotice, setTaskBoardNotice] = useState('');
-  const [fetchedTasksById, setFetchedTasksById] = useState<Record<string, GlobalTask>>({});
   const taskFetchAttemptedRef = useRef<Set<string>>(new Set());
   const [taskActionFailures, setTaskActionFailures] = useState<Record<string, PendingTaskChatAction>>({});
   const [retryingTaskActionKey, setRetryingTaskActionKey] = useState<string | null>(null);
@@ -6597,28 +6596,18 @@ export function BotChats({
     changeFeed: taskChangeFeed,
   });
 
-  const effectiveGlobalTasks = useMemo(() => {
-    const existingIds = new Set(globalTasks.tasks.map((item) => item.id));
-    const extras = Object.values(fetchedTasksById).filter((item) => !existingIds.has(item.id));
-    return extras.length ? [...globalTasks.tasks, ...extras] : globalTasks.tasks;
-  }, [globalTasks.tasks, fetchedTasksById]);
-
   const executeTaskChatAction = useCallback(
     async (action: PendingTaskChatActionInput, options?: { rethrow?: boolean }): Promise<boolean> => {
       const failureKey = `${action.scopeKey}|${action.botKey}`;
       try {
-        let updated: GlobalTask;
         if (action.kind === 'answer_prompt') {
-          updated = await globalTasks.answerPrompt(action.taskId, action.answer, action.expectedRevision);
+          await globalTasks.answerPrompt(action.taskId, action.answer, action.expectedRevision);
         } else if (action.kind === 'confirm_plan') {
-          updated = await globalTasks.confirmPlan(action.taskId, action.expectedRevision);
+          await globalTasks.confirmPlan(action.taskId, action.expectedRevision);
         } else {
-          updated = await globalTasks.updateTask(action.payload);
+          await globalTasks.updateTask(action.payload);
         }
         if (taskScopeRef.current !== action.scopeKey) return false;
-        if (updated) {
-          setFetchedTasksById((prev) => ({ ...prev, [updated.id]: updated }));
-        }
         setTaskActionFailures((prev) => {
           if (!prev[failureKey]) return prev;
           const next = { ...prev };
@@ -6971,7 +6960,6 @@ export function BotChats({
       setWaitingTaskOffsetByBot({});
       setReturnTaskId(null);
       setTaskBoardNotice('');
-      setFetchedTasksById({});
       taskFetchAttemptedRef.current.clear();
       setTaskActionFailures({});
       setRetryingTaskActionKey(null);
@@ -7457,22 +7445,14 @@ export function BotChats({
     const candidateIds = [selectedBotJumpedTaskId, returnTaskId].filter((id): id is string => Boolean(id));
     for (const tid of candidateIds) {
       if (globalTasks.tasks.some((item) => item.id === tid)) continue;
-      if (fetchedTasksById[tid]) continue;
       const attemptKey = `${taskScopeKey}|${tid}`;
       if (taskFetchAttemptedRef.current.has(attemptKey)) continue;
       taskFetchAttemptedRef.current.add(attemptKey);
-      const capturedScope = taskScopeKey;
-      void globalTasks
-        .getTask(tid)
-        .then((fetched) => {
-          if (taskScopeRef.current !== capturedScope || !fetched) return;
-          setFetchedTasksById((prev) => ({ ...prev, [fetched.id]: fetched }));
-        })
-        .catch(() => {
-          // 列表截断补充查询失败时保留静态回退，不阻塞聊天主流程。
-        });
+      void globalTasks.getTask(tid).catch(() => {
+        // 列表截断补充查询失败时保留静态回退，不阻塞聊天主流程。
+      });
     }
-  }, [online, pageActive, taskTransport, selectedBotJumpedTaskId, returnTaskId, globalTasks, fetchedTasksById, taskScopeKey]);
+  }, [online, pageActive, taskTransport, selectedBotJumpedTaskId, returnTaskId, globalTasks.tasks, globalTasks.getTask, taskScopeKey]);
 
   const onlineDevices = useMemo(() => devices.filter((d) => d.online), [devices]);
 
@@ -8717,7 +8697,7 @@ export function BotChats({
             onOpenPrivateChats={(bot) =>
               openDmList({ deviceId: bot.deviceId, botId: bot.botId })
             }
-            tasks={effectiveGlobalTasks}
+            tasks={globalTasks.tasks}
             taskBots={taskBotOptions}
             taskScopeKey={taskScopeKey}
             jumpedTaskId={

@@ -6,6 +6,12 @@ import {
   type GlobalTask,
   type TaskListCursor,
 } from './types';
+import {
+  pickNewerTask,
+  reconcilePinnedTasksAfterReset,
+  sortTasksDesc,
+  upsertTaskList,
+} from './taskSyncHelpers';
 
 export type TaskTransportFn = (input: Record<string, unknown>) => Promise<any>;
 
@@ -115,6 +121,8 @@ interface ScopedDraftState {
 interface RefreshOutcome {
   tasks: GlobalTask[];
   applied: boolean;
+  /** Task IDs returned in this reload's active/done list window. */
+  listedIds: Set<string>;
 }
 
 function readTaskChangesResult(raw: unknown): TaskChangesResult | null {
@@ -157,32 +165,6 @@ function writeDraftStorage(key: string, value: string): void {
   } catch {
     // Ignore storage quota / privacy mode errors
   }
-}
-
-function pickNewerTask(existing: GlobalTask | undefined, incoming: GlobalTask): GlobalTask {
-  if (!existing) return incoming;
-  if (incoming.revision !== existing.revision) {
-    return incoming.revision > existing.revision ? incoming : existing;
-  }
-  return incoming.updatedAt >= existing.updatedAt ? incoming : existing;
-}
-
-function sortTasksDesc(tasks: GlobalTask[]): GlobalTask[] {
-  return tasks.slice().sort((a, b) => {
-    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
-    if (a.id === b.id) return 0;
-    return a.id < b.id ? 1 : -1;
-  });
-}
-
-function upsertTaskList(list: GlobalTask[], task: GlobalTask): GlobalTask[] {
-  const index = list.findIndex(item => item.id === task.id);
-  if (index === -1) return [task, ...list];
-  const merged = pickNewerTask(list[index], task);
-  if (merged === list[index]) return list;
-  const next = list.slice();
-  next[index] = merged;
-  return next;
 }
 
 function parseListCursor(raw: unknown): TaskListCursor | null {
@@ -379,7 +361,7 @@ export function useGlobalTasks({
 
   const runRefresh = useCallback(async (withHistory: boolean): Promise<RefreshOutcome> => {
     const fn = transportRef.current;
-    if (!fn) return { tasks: tasksRef.current, applied: false };
+    if (!fn) return { tasks: tasksRef.current, applied: false, listedIds: new Set() };
 
     const scopeAtStart = effectiveScopeKey;
     const epochAtStart = scopeEpochRef.current;
@@ -467,7 +449,7 @@ export function useGlobalTasks({
         ]);
 
         if (!isCurrentScope(scopeAtStart, epochAtStart)) {
-          return { tasks: EMPTY_TASKS, applied: false };
+          return { tasks: EMPTY_TASKS, applied: false, listedIds: new Set() };
         }
 
         const doneTasks: GlobalTask[] = Array.isArray(doneRes?.tasks) ? doneRes.tasks : [];
@@ -478,7 +460,15 @@ export function useGlobalTasks({
             : doneTasks.length >= HISTORY_DONE_LIMIT;
 
         if (mutationSeqRef.current !== seqAtStart) {
-          return { tasks: tasksRef.current, applied: false };
+          return { tasks: tasksRef.current, applied: false, listedIds: new Set() };
+        }
+
+        const listedIds = new Set<string>();
+        for (const task of activeResult.tasks) {
+          if (task && task.id) listedIds.add(task.id);
+        }
+        for (const task of doneTasks) {
+          if (task && task.id) listedIds.add(task.id);
         }
 
         const buildMergedTasks = (baseTasks: GlobalTask[]): GlobalTask[] => {
@@ -530,14 +520,14 @@ export function useGlobalTasks({
             historyTruncated,
           };
         });
-        return { tasks: returnedTasks, applied: true };
+        return { tasks: returnedTasks, applied: true, listedIds };
       } catch (err) {
         if (isCurrentScope(scopeAtStart, epochAtStart) && mutationSeqRef.current === seqAtStart) {
           setScopedState(prev =>
             prev.scopeKey === scopeAtStart ? { ...prev, error: errorMessageOf(err, tRef.current) } : prev,
           );
         }
-        return { tasks: tasksRef.current, applied: false };
+        return { tasks: tasksRef.current, applied: false, listedIds: new Set() };
       } finally {
         settled = true;
         if (flightEntry && inFlightRefreshRef.current === flightEntry) {
@@ -677,9 +667,22 @@ export function useGlobalTasks({
       } catch (err) {
         if (isTaskNotFoundError(err)) {
           if (isCurrentScope(scopeAtStart, epochAtStart)) {
+            const hadLocal =
+              pinnedByGetRef.current.has(taskId) ||
+              tasksRef.current.some(item => item.id === taskId);
+            if (hadLocal) {
+              const deleteSeq = (mutationSeqRef.current += 1);
+              deletedAtSeqRef.current.set(taskId, deleteSeq);
+              mutationSeqRef.current += 1;
+            } else {
+              const known = deletedAtSeqRef.current.get(taskId);
+              if (known === undefined || known < seqAtStart) {
+                deletedAtSeqRef.current.set(taskId, seqAtStart);
+              }
+            }
             pinnedByGetRef.current.delete(taskId);
             setScopedState(prev => {
-              if (prev.scopeKey !== scopeAtStart) return prev;
+              if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) return prev;
               if (!prev.tasks.some(item => item.id === taskId)) return prev;
               return {
                 ...prev,
@@ -694,6 +697,71 @@ export function useGlobalTasks({
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [effectiveScopeKey, hasTransport, isCurrentScope],
+  );
+
+  /**
+   * Targeted post-reset check for pinned tasks missing from the reloaded list
+   * window: confirms real history/truncated pins and drops offline-deleted ones
+   * (404 TASK_NOT_FOUND only; transient failures keep the pin). Never called
+   * in steady state.
+   */
+  const reconcileResetPins = useCallback(
+    async (listedIds: ReadonlySet<string>, scopeAtStart: string, epochAtStart: number): Promise<void> => {
+      const fn = transportRef.current;
+      if (!fn || pinnedByGetRef.current.size === 0) return;
+      await reconcilePinnedTasksAfterReset({
+        pinnedByGet: pinnedByGetRef.current,
+        listedIds,
+        fetchTask: async (taskId) => {
+          const res = await fn({ action: 'get', taskId });
+          return (res?.task as GlobalTask | undefined) ?? null;
+        },
+        isCurrentScope: () => isCurrentScope(scopeAtStart, epochAtStart),
+        getMutationSeq: () => mutationSeqRef.current,
+        isDeletedSince: (taskId, seqAtStart) => {
+          const deletedSeq = deletedAtSeqRef.current.get(taskId);
+          return deletedSeq !== undefined && seqAtStart <= deletedSeq;
+        },
+        onConfirmed: (fetched) => {
+          const winner = pickNewerTask(pinnedByGetRef.current.get(fetched.id), fetched);
+          pinnedByGetRef.current.set(fetched.id, winner);
+          setScopedState(prev => {
+            if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) {
+              return prev;
+            }
+            const next = upsertTaskList(prev.tasks, winner);
+            return next === prev.tasks ? prev : { ...prev, tasks: sortTasksDesc(next) };
+          });
+        },
+        onNotFound: (taskId, pinnedBefore) => {
+          const currentPin = pinnedByGetRef.current.get(taskId);
+          if (
+            currentPin &&
+            pinnedBefore &&
+            (currentPin.revision > pinnedBefore.revision ||
+              (currentPin.revision === pinnedBefore.revision &&
+                currentPin.updatedAt > pinnedBefore.updatedAt))
+          ) {
+            return;
+          }
+          const deleteSeq = (mutationSeqRef.current += 1);
+          deletedAtSeqRef.current.set(taskId, deleteSeq);
+          mutationSeqRef.current += 1;
+          pinnedByGetRef.current.delete(taskId);
+          setScopedState(prev => {
+            if (prev.scopeKey !== scopeAtStart || !isCurrentScope(scopeAtStart, epochAtStart)) {
+              return prev;
+            }
+            if (!prev.tasks.some(item => item.id === taskId)) return prev;
+            return {
+              ...prev,
+              tasks: prev.tasks.filter(item => item.id !== taskId),
+            };
+          });
+        },
+      });
+    },
+    [isCurrentScope],
   );
 
   /**
@@ -722,13 +790,15 @@ export function useGlobalTasks({
         // cursor predates it, so changes racing with it arrive next round.
         const outcome = await runRefresh(includeHistoryRef.current);
         if (!outcome.applied || !isCurrentScope(scopeAtStart, epochAtStart)) return 'error';
+        await reconcileResetPins(outcome.listedIds, scopeAtStart, epochAtStart);
+        if (!isCurrentScope(scopeAtStart, epochAtStart)) return 'error';
       } else {
         applyTaskChanges(result.tasks, result.removedIds, scopeAtStart, epochAtStart, seqAtStart);
       }
       feedCursorRef.current = { epoch: result.epoch, seq: result.seq };
       return 'synced';
     },
-    [effectiveScopeKey, isCurrentScope, runRefresh, applyTaskChanges],
+    [effectiveScopeKey, isCurrentScope, runRefresh, reconcileResetPins, applyTaskChanges],
   );
 
   useEffect(() => {
