@@ -1777,11 +1777,10 @@ export function openDesktopClient(options) {
         // keep prior cursor/cache intact while reloading a snapshot once.
         central = await myClient.getBotSync({}, reqSignal);
         if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
-        if (central && typeof central === 'object' && central.mode !== 'diff') {
-          applied = cache.syncState.apply(central);
-        }
+        if (central?.mode !== 'diff') applied = cache.syncState.apply(central);
+        if (!applied.ok) throw brokerError('BAD_FRAME', 'responded', 'invalid Center bot directory snapshot');
       }
-      if (!applied.ok || !cache.syncState.hasAuthoritativeDevices || !cache.syncState.hasSnapshot) {
+      if (!cache.syncState.hasAuthoritativeDevices || !cache.syncState.hasSnapshot) {
         if (!cache.syncState.hasSnapshot && directoryCache === cache) directoryCache = null;
         return null;
       }

@@ -321,11 +321,10 @@ export function createTaskDispatchConsumer({
       if (!active()) return false;
       let applied = directoryState.apply(raw);
       if (!applied.ok && applied.needsSnapshot) {
-        // Window expired, epoch mismatch, or unexpected diff without snapshot base: reload snapshot once.
-        directoryState.reset();
+        // Keep the last good cursor and directory until a replacement snapshot succeeds.
         raw = await client.getBotSync({}, signal);
         if (!active()) return false;
-        applied = directoryState.apply(raw);
+        if (raw?.mode !== 'diff') applied = directoryState.apply(raw);
       }
       if (!applied.ok) throw new Error('invalid bot directory sync response');
       onTasksSynced({ bots: directoryState.getBots() });

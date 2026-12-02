@@ -997,6 +997,24 @@ test('createTaskDispatchConsumer stops full directory pulls on empty polls, stay
       'window-expired catch-up must reload snapshot and include post-eviction bot',
     );
 
+    // A failed snapshot repair must not clear the Host's last good cursor or publish an empty directory.
+    const healthyRead = currentClient.getBotSync;
+    const rejectedCursors = [];
+    const publishedBefore = syncedBotsHistory.length;
+    currentClient.getBotSync = async (cursor) => {
+      rejectedCursors.push(cursor);
+      return { mode: 'diff', epoch: serverEpoch, seq: serverSeq + 1, devices: [], events: [] };
+    };
+    consumer.notifyBotDirectoryChanged();
+    await waitFor(() => rejectedCursors.length === 2, { label: 'single snapshot repair attempt' });
+    assert.deepEqual(rejectedCursors, [{ epoch: serverEpoch, sinceSeq: serverSeq }, {}]);
+    assert.equal(syncedBotsHistory.length, publishedBefore);
+    assert.equal(consumer.isDirectoryFeedActive(), true);
+    currentClient.getBotSync = healthyRead;
+    consumer.notifyBotDirectoryChanged();
+    await waitFor(() => syncedBotsHistory.length > publishedBefore, { label: 'healthy read after failed repair' });
+    assert.deepEqual(botSyncCalls.at(-1), { epoch: serverEpoch, sinceSeq: serverSeq });
+
     // 7. Old Center (no bot-directory-changed): falls back to legacy uncursored syncDirectory on wake.
     currentClient = makeClient({ supportsDirFeed: false, supportsTaskFeed: true });
     const countBeforeLegacy = botSyncCalls.length;
@@ -1461,6 +1479,17 @@ test('openDesktopClient clears directoryCache and recovers via snapshot on dropp
       ['/api/host/bot-directory?epoch=recon-ep-1&sinceSeq=2', '/api/host/bot-directory'],
       'gapped diff must trigger at most one uncursored snapshot reload',
     );
+    // A malformed 200 response to the snapshot request is not a legacy Center:
+    // fail once rather than doing a third read and fanning out to unverified Hosts.
+    const beforeBadSnapshot = requestedUrls.length;
+    customBotDirResponder = ({ res }) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ mode: 'diff', epoch: serverEpoch, seq: 4, events: [] }));
+      return true;
+    };
+    await assert.rejects(() => desktop.request('bot_directory', {}), { code: 'BAD_FRAME' });
+    assert.deepEqual(requestedUrls.slice(beforeBadSnapshot), ['/api/host/bot-directory?epoch=recon-ep-1&sinceSeq=2', '/api/host/bot-directory']);
+    customBotDirResponder = null;
     // Next healthy read still starts from preserved cursor sinceSeq=2 and keeps ['b1', 'b2'].
     const urlsBeforePreserved = requestedUrls.length;
     const dirPreserved = await desktop.request('bot_directory', {});
