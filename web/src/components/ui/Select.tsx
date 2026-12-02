@@ -17,6 +17,11 @@ import {
   useTopLayerClose,
   useViewportInsetEffect,
 } from './Overlay';
+import {
+  EMPTY_ACTIVE_TARGET,
+  resolveActiveIndex,
+  type SelectActiveTarget,
+} from './selectState';
 
 export interface SelectOption<V extends string = string> {
   value: V;
@@ -51,6 +56,19 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
   }
 }
 
+function sameListboxStyle(a: CSSProperties, b: CSSProperties): boolean {
+  return (
+    a.position === b.position &&
+    a.top === b.top &&
+    a.left === b.left &&
+    a.minWidth === b.minWidth &&
+    a.maxWidth === b.maxWidth &&
+    a.maxHeight === b.maxHeight &&
+    a.transformOrigin === b.transformOrigin &&
+    a.visibility === b.visibility
+  );
+}
+
 export function Select<V extends string = string>({
   value,
   onChange,
@@ -65,7 +83,7 @@ export function Select<V extends string = string>({
 }: SelectProps<V>) {
   const listboxId = useId();
   const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState<number>(-1);
+  const [activeTarget, setActiveTarget] = useState<SelectActiveTarget<V>>(EMPTY_ACTIVE_TARGET);
   const [listboxStyle, setListboxStyle] = useState<CSSProperties>({ visibility: 'hidden' });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -79,6 +97,15 @@ export function Select<V extends string = string>({
     [options, value],
   );
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+
+  const activeIndex = useMemo(
+    () => (open ? resolveActiveIndex(options, selectedIndex, activeTarget) : -1),
+    [open, options, selectedIndex, activeTarget],
+  );
+  const activeValue: V | null = activeIndex >= 0 ? options[activeIndex].value : null;
+
+  const latestActiveIndexRef = useRef(activeIndex);
+  latestActiveIndexRef.current = activeIndex;
 
   const setTriggerNode = useCallback(
     (node: HTMLButtonElement | null) => {
@@ -96,6 +123,19 @@ export function Select<V extends string = string>({
       });
     }
   }, []);
+
+  const activateIndex = useCallback(
+    (index: number) => {
+      const opt = options[index];
+      if (!opt || opt.disabled) return;
+      setActiveTarget(prev =>
+        prev.index === index && prev.value === opt.value
+          ? prev
+          : { value: opt.value, index },
+      );
+    },
+    [options],
+  );
 
   const findNextEnabled = useCallback(
     (startIndex: number, step: 1 | -1): number => {
@@ -144,14 +184,14 @@ export function Select<V extends string = string>({
           if (commitDirectly) {
             onChange(opt.value);
           } else {
-            setActiveIndex(idx);
+            activateIndex(idx);
             optionRefs.current[idx]?.scrollIntoView({ block: 'nearest' });
           }
           return;
         }
       }
     },
-    [activeIndex, onChange, options, selectedIndex],
+    [activeIndex, activateIndex, onChange, options, selectedIndex],
   );
 
   useEffect(() => {
@@ -195,7 +235,7 @@ export function Select<V extends string = string>({
       Math.max(bounds.left, vw - bounds.right - width),
     );
 
-    setListboxStyle({
+    const nextStyle: CSSProperties = {
       position: 'fixed',
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
@@ -204,27 +244,42 @@ export function Select<V extends string = string>({
       maxHeight: `${Math.round(maxHeight)}px`,
       transformOrigin: placeAbove ? 'bottom left' : 'top left',
       visibility: 'visible',
-    });
+    };
+    setListboxStyle(prev => (sameListboxStyle(prev, nextStyle) ? prev : nextStyle));
   }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
     computePosition();
-    const initial =
-      selectedIndex >= 0 && !options[selectedIndex]?.disabled
-        ? selectedIndex
-        : findBoundaryEnabled(false);
-    setActiveIndex(initial);
+  });
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setActiveTarget(prev =>
+        prev.index === -1 && prev.value === null ? prev : EMPTY_ACTIVE_TARGET,
+      );
+      return;
+    }
 
     const rafId = requestAnimationFrame(() => {
       computePosition();
       listboxRef.current?.focus();
-      if (initial >= 0) {
-        optionRefs.current[initial]?.scrollIntoView({ block: 'nearest' });
+      const targetIndex = latestActiveIndexRef.current;
+      if (targetIndex >= 0) {
+        optionRefs.current[targetIndex]?.scrollIntoView({ block: 'nearest' });
       }
     });
     return () => cancelAnimationFrame(rafId);
-  }, [open, selectedIndex, options, findBoundaryEnabled, computePosition]);
+  }, [open, computePosition]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    setActiveTarget(prev =>
+      prev.index === activeIndex && prev.value === activeValue
+        ? prev
+        : { value: activeValue, index: activeIndex },
+    );
+  }, [open, activeIndex, activeValue]);
 
   useTopLayerClose(open, {
     kind: 'floating',
@@ -291,28 +346,28 @@ export function Select<V extends string = string>({
         event.preventDefault();
         const next = findNextEnabled(activeIndex >= 0 ? activeIndex : -1, 1);
         if (next >= 0) {
-          setActiveIndex(next);
+          activateIndex(next);
           optionRefs.current[next]?.scrollIntoView({ block: 'nearest' });
         }
       } else if (event.key === 'ArrowUp') {
         event.preventDefault();
         const prev = findNextEnabled(activeIndex >= 0 ? activeIndex : 0, -1);
         if (prev >= 0) {
-          setActiveIndex(prev);
+          activateIndex(prev);
           optionRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
         }
       } else if (event.key === 'Home') {
         event.preventDefault();
         const first = findBoundaryEnabled(false);
         if (first >= 0) {
-          setActiveIndex(first);
+          activateIndex(first);
           optionRefs.current[first]?.scrollIntoView({ block: 'nearest' });
         }
       } else if (event.key === 'End') {
         event.preventDefault();
         const last = findBoundaryEnabled(true);
         if (last >= 0) {
-          setActiveIndex(last);
+          activateIndex(last);
           optionRefs.current[last]?.scrollIntoView({ block: 'nearest' });
         }
       } else if (event.key === 'Enter' || event.key === ' ') {
@@ -325,7 +380,7 @@ export function Select<V extends string = string>({
         runTypeahead(event.key, false);
       }
     },
-    [activeIndex, close, commitIndex, findBoundaryEnabled, findNextEnabled, runTypeahead],
+    [activeIndex, activateIndex, close, commitIndex, findBoundaryEnabled, findNextEnabled, runTypeahead],
   );
 
   const activeOptionId = activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined;
@@ -395,7 +450,7 @@ export function Select<V extends string = string>({
                       option.disabled ? 'is-disabled' : '',
                     ].filter(Boolean).join(' ')}
                     onMouseEnter={() => {
-                      if (!option.disabled) setActiveIndex(index);
+                      if (!option.disabled) activateIndex(index);
                     }}
                     onClick={() => {
                       if (!option.disabled) commitIndex(index);

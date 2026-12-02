@@ -1516,9 +1516,84 @@ export function openDesktopClient(options) {
     }
   }
 
+  function nonEmptyText(value) {
+    return typeof value === 'string' && value.trim() !== '' ? value : '';
+  }
+
+  function alignCenterDirectory(directory, central) {
+    const hasAuthoritativeDevices = Boolean(
+      central &&
+      typeof central === 'object' &&
+      Array.isArray(central.devices) &&
+      (central.mode === undefined || central.mode === 'snapshot'),
+    );
+    if (!hasAuthoritativeDevices) return directory;
+
+    const relayById = new Map();
+    for (const device of Array.isArray(directory.devices) ? directory.devices : []) {
+      if (device && typeof device === 'object' && typeof device.deviceId === 'string' && device.deviceId !== '') {
+        relayById.set(device.deviceId, device);
+      }
+    }
+    const seen = new Set();
+    const devices = [];
+    for (const centerDevice of central.devices) {
+      if (!centerDevice || typeof centerDevice !== 'object') continue;
+      const deviceId = nonEmptyText(centerDevice.deviceId);
+      if (!deviceId || seen.has(deviceId)) continue;
+      seen.add(deviceId);
+
+      const relayDevice = relayById.get(deviceId);
+      const relayName = nonEmptyText(relayDevice?.displayName);
+      const centerName = nonEmptyText(centerDevice.displayName) || nonEmptyText(centerDevice.name);
+      const displayName =
+        (centerName && centerName !== deviceId ? centerName : '') ||
+        (relayName && relayName !== deviceId ? relayName : '') ||
+        centerName ||
+        relayName ||
+        deviceId;
+      const platform = nonEmptyText(relayDevice?.platform) || nonEmptyText(centerDevice.platform);
+
+      if (relayDevice) {
+        const next = { ...relayDevice, deviceId, displayName };
+        if (platform) next.platform = platform;
+        else delete next.platform;
+        devices.push(next);
+      } else {
+        devices.push({
+          deviceId,
+          displayName,
+          ...(platform ? { platform } : {}),
+          online: false,
+          controlProtocol: 0,
+          scopeProtocol: 0,
+        });
+      }
+    }
+    const allowedDeviceIds = new Set(devices.map((device) => device.deviceId));
+    return {
+      devices,
+      bots: Array.isArray(directory.bots)
+        ? directory.bots.filter((bot) => bot && allowedDeviceIds.has(bot.deviceId))
+        : [],
+      errors: Array.isArray(directory.errors)
+        ? directory.errors.filter((err) => err && allowedDeviceIds.has(err.deviceId))
+        : [],
+    };
+  }
+
   async function opBotDirectory(params, reqSignal) {
     rejectUnknownFields(params, new Set(), 'bot_directory params');
-    const [directory, central] = await Promise.all([
+    const isCenterRelaySession = Boolean(
+      centerState === 'ready' &&
+      centerClient &&
+      activeSession?.kind === 'relay' &&
+      centerRelayConnection &&
+      redactedConn?.kind === 'relay' &&
+      redactedConn.url === centerRelayConnection.url &&
+      redactedConn.deviceId === centerRelayConnection.deviceId,
+    );
+    const [rawDirectory, central] = await Promise.all([
       collectBotDirectory({
         listDevices: (options) => opDevices(options, reqSignal),
         listBots: (deviceId) => opCall({ targetDeviceId: deviceId, method: 'listBots', params: {} }, reqSignal),
@@ -1526,7 +1601,7 @@ export function openDesktopClient(options) {
       centerState === 'ready' ? centerClient.getBotSync({}, reqSignal) : null,
     ]);
     if (!central) {
-      directory.bots = directory.bots.map((bot) => {
+      rawDirectory.bots = rawDirectory.bots.map((bot) => {
         const ref = typeof bot.modelRef === 'string' && bot.modelRef.trim() !== '' ? bot.modelRef : null;
         const resolvedModel = ref
           ? {
@@ -1548,17 +1623,25 @@ export function openDesktopClient(options) {
           resolvedModel,
         };
       });
-      return directory;
+      return rawDirectory;
     }
-    const known = new Map(central.bots.map(bot => [JSON.stringify([bot.deviceId, bot.botId]), bot]));
+    const directory = isCenterRelaySession
+      ? alignCenterDirectory(rawDirectory, central)
+      : rawDirectory;
+    const centralBots = Array.isArray(central.bots) ? central.bots : [];
+    const deviceById = new Map(directory.devices.map(device => [device.deviceId, device]));
+    const known = new Map(centralBots.map(bot => [JSON.stringify([bot.deviceId, bot.botId]), bot]));
     directory.bots = directory.bots.map(bot => {
       const shared = known.get(JSON.stringify([bot.deviceId, bot.botId]));
-      if (!shared) return bot;
+      const device = deviceById.get(bot.deviceId);
+      const deviceName = device?.displayName || bot.deviceName || bot.deviceId;
+      if (!shared) return deviceName === bot.deviceName ? bot : { ...bot, deviceName };
       const resolvedModel = shared.resolvedModel ?? undefined;
       const effectiveRef = resolvedModel ? resolvedModel.effectiveModelRef : (shared.modelRef ?? bot.modelRef ?? null);
       // 中心权威字段覆盖 Host 本地报告：avatar、cwd 与模型真值都以中心为准。
       return {
         ...bot,
+        deviceName,
         avatar: shared.avatar ?? null, avatarRevision: shared.avatarRevision ?? 0,
         ...(shared.cwd !== undefined ? { cwd: shared.cwd } : {}),
         cwdRevision: shared.cwdRevision ?? 0,
@@ -1568,8 +1651,9 @@ export function openDesktopClient(options) {
     });
     const unavailable = new Set(directory.devices.filter(device => !device.online).map(device => device.deviceId));
     for (const err of directory.errors) unavailable.add(err.deviceId);
-    for (const bot of central.bots) {
+    for (const bot of centralBots) {
       if (!unavailable.has(bot.deviceId)) continue;
+      const device = deviceById.get(bot.deviceId);
       directory.bots.push({
         ...bot, role: bot.name, description: bot.description ?? '', cwd: bot.cwd ?? '',
         modelRef: bot.resolvedModel?.effectiveModelRef ?? bot.modelRef ?? null,
@@ -1577,7 +1661,9 @@ export function openDesktopClient(options) {
         primaryConversationId: bot.primaryConversationId ?? '',
         createdAt: bot.createdAt ?? '', isPrimary: Boolean(bot.isPrimary),
         lastActivityAt: bot.lastActivityAt ?? null, lastPreview: bot.lastPreview ?? null,
-        archivedAt: bot.archivedAt ?? null, deviceName: bot.deviceName || bot.deviceId, online: false,
+        archivedAt: bot.archivedAt ?? null,
+        deviceName: device?.displayName || bot.deviceName || bot.deviceId,
+        online: false,
         avatar: bot.avatar ?? null, avatarRevision: bot.avatarRevision ?? 0,
         cwdRevision: bot.cwdRevision ?? 0,
       });
