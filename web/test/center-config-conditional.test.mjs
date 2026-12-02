@@ -159,25 +159,53 @@ test('config sync: baseline recording and reuse reject non-success, pin-pending,
 // ---------------------------------------------------------------------------
 
 async function startFakeCenter(handler) {
+  const sseStreams = [];
   const server = http.createServer((req, res) => {
     if (req.url === '/api/host/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
       res.write('event: heartbeat\ndata: {}\n\n');
+      sseStreams.push(res);
       return;
     }
     handler(req, res);
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const client = await connectCenter({ centerUrl: `http://127.0.0.1:${port}`, deviceId: DEVICE_ID, deviceToken: DEVICE_TOKEN });
-  return {
-    client,
-    async close() {
-      await client.close();
+  let serverListening = false;
+  let client = null;
+  const closeAll = async ({ swallow = false } = {}) => {
+    const errors = [];
+    const run = async (fn) => {
+      try { await fn(); }
+      catch (err) { if (!swallow) errors.push(err); }
+    };
+    if (client) { const c = client; client = null; await run(() => c.close()); }
+    for (const stream of sseStreams) { try { stream.end(); } catch { /* ignore */ } }
+    sseStreams.length = 0;
+    if (serverListening) {
+      serverListening = false;
+      await run(() => {
+        const closing = new Promise((resolve) => server.close(resolve));
+        server.closeAllConnections?.();
+        return closing;
+      });
+    } else {
       server.closeAllConnections?.();
-      await new Promise((resolve) => server.close(resolve));
-    },
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'fake center close failed');
   };
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+    });
+    serverListening = true;
+    const { port } = server.address();
+    client = await connectCenter({ centerUrl: `http://127.0.0.1:${port}`, deviceId: DEVICE_ID, deviceToken: DEVICE_TOKEN });
+  } catch (err) {
+    await closeAll({ swallow: true });
+    throw err;
+  }
+  return { client, close: () => closeAll() };
 }
 
 test('center-client: conditional reads send If-None-Match, accept strong/weak-equivalent 304, and keep legacy methods', async () => {
@@ -304,25 +332,48 @@ function cookieOf(res, previous = '') {
 
 async function openCenter() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-center-config-tags-'));
-  const store = openCenterStore({ dataRoot, encryptionKey: new Uint8Array(32).fill(9) });
-  const bridge = openHostBridge({ dataRoot, store, linkUrl: 'wss://127.0.0.1:1', relay: { getStatus: () => ({ onlineDeviceIds: [] }) } });
-  const plans = new Map();
-  const packages = {
-    reconcileDevice: async () => {},
-    listDeploymentPlans: async (deviceId) => structuredClone(plans.get(deviceId) ?? []),
+  let store = null;
+  let bridge = null;
+  let app = null;
+  let routes = null;
+  const closeAll = async ({ swallow = false } = {}) => {
+    const errors = [];
+    const run = async (fn) => {
+      try { await fn(); }
+      catch (err) { if (!swallow) errors.push(err); }
+    };
+    if (routes) { const r = routes; routes = null; await run(() => r.close()); }
+    if (app) { const a = app; app = null; await run(() => a.close()); }
+    if (bridge) { const b = bridge; bridge = null; await run(() => b.close()); }
+    if (store) { const s = store; store = null; await run(() => s.close()); }
+    await run(() => removeDirSafe(dataRoot));
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'center close failed');
   };
-  const app = Fastify({ logger: false });
-  const status = { INVALID_ARGUMENT: 400, VALIDATION_FAILED: 400, UNAUTHENTICATED: 401, FORBIDDEN: 403, CSRF_INVALID: 403 };
-  app.setErrorHandler((error, req, reply) => {
-    let code = error.code;
-    if (code === 'FST_CSRF_INVALID_TOKEN' || code === 'FST_CSRF_MISSING_SECRET') code = 'CSRF_INVALID';
-    else if (error.statusCode === 400 && !status[code]) code = 'INVALID_ARGUMENT';
-    if (!status[code]) code = 'INTERNAL_ERROR';
-    reply.code(status[code] || 500).send({ error: { code } });
-  });
-  await registerAuth(app, { sessionKey: randomBytes(32), ownerPasswordHash: ownerPasswordHash(PASSWORD) });
-  const routes = registerRoutes(app, { store, packages, bridge, execution: {}, oauth: {}, linkUrl: 'wss://127.0.0.1:1', turns: {} });
-  await app.ready();
+  const plans = new Map();
+  try {
+    store = openCenterStore({ dataRoot, encryptionKey: new Uint8Array(32).fill(9) });
+    bridge = openHostBridge({ dataRoot, store, linkUrl: 'wss://127.0.0.1:1', relay: { getStatus: () => ({ onlineDeviceIds: [] }) } });
+    const packages = {
+      reconcileDevice: async () => {},
+      listDeploymentPlans: async (deviceId) => structuredClone(plans.get(deviceId) ?? []),
+    };
+    app = Fastify({ logger: false });
+    const status = { INVALID_ARGUMENT: 400, VALIDATION_FAILED: 400, UNAUTHENTICATED: 401, FORBIDDEN: 403, CSRF_INVALID: 403 };
+    app.setErrorHandler((error, req, reply) => {
+      let code = error.code;
+      if (code === 'FST_CSRF_INVALID_TOKEN' || code === 'FST_CSRF_MISSING_SECRET') code = 'CSRF_INVALID';
+      else if (error.statusCode === 400 && !status[code]) code = 'INVALID_ARGUMENT';
+      if (!status[code]) code = 'INTERNAL_ERROR';
+      reply.code(status[code] || 500).send({ error: { code } });
+    });
+    await registerAuth(app, { sessionKey: randomBytes(32), ownerPasswordHash: ownerPasswordHash(PASSWORD) });
+    routes = registerRoutes(app, { store, packages, bridge, execution: {}, oauth: {}, linkUrl: 'wss://127.0.0.1:1', turns: {} });
+    await app.ready();
+  } catch (err) {
+    await closeAll({ swallow: true });
+    throw err;
+  }
   return {
     app, store, plans,
     async registerDevice() {
@@ -337,13 +388,7 @@ async function openCenter() {
       assert.equal(res.statusCode, 201);
       return res.json();
     },
-    async close() {
-      routes.close();
-      await app.close();
-      bridge.close();
-      store.close();
-      removeDirSafe(dataRoot);
-    },
+    close: () => closeAll(),
   };
 }
 
@@ -437,23 +482,12 @@ async function openHarness(makeSnapshot) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'el-host-config-sync-'));
   const dataRoot = path.join(root, 'host');
   const relayRoot = path.join(root, 'relay');
-  fs.mkdirSync(dataRoot, { recursive: true });
-  fs.mkdirSync(relayRoot, { recursive: true });
-
-  const probe = openHost({ dataRoot });
-  const deviceId = probe.deviceId;
-  const bot = probe.listBots()[0] ?? probe.createBot({ requestId: 'req-init-bot', role: 'Tester', cwd: dataRoot, makePrimary: true });
-  probe.close();
-
-  const deviceToken = 'd'.repeat(40);
-  const controlToken = 'c'.repeat(40);
-  const registry = openRelayRegistry({ dataRoot: relayRoot });
-  try { registry.register({ deviceId, token: deviceToken }); }
-  finally { registry.close(); }
-  const relay = await openRelayServer({ dataRoot: relayRoot, port: 0 });
-
+  let relay = null;
+  let server = null;
+  let serverListening = false;
+  let service = null;
   const state = {
-    snapshot: makeSnapshot({ deviceId, bot, linkUrl: relay.url }),
+    snapshot: null,
     deployments: [],
     deploymentsTagOverride: null,
     onDeployments: null,
@@ -464,106 +498,167 @@ async function openHarness(makeSnapshot) {
     webhookPolls: 0,
     taskPolls: 0,
   };
+  const closeAll = async ({ swallow = false } = {}) => {
+    const errors = [];
+    const run = async (fn) => {
+      try { await fn(); }
+      catch (err) { if (!swallow) errors.push(err); }
+    };
+    if (service) { const s = service; service = null; await run(() => s.close()); }
+    for (const stream of state.sseStreams) { try { stream.end(); } catch { /* ignore */ } }
+    state.sseStreams.length = 0;
+    if (server) {
+      const srv = server;
+      const listening = serverListening;
+      server = null;
+      serverListening = false;
+      if (listening) {
+        await run(() => {
+          const closing = new Promise((resolve) => srv.close(resolve));
+          srv.closeAllConnections?.();
+          return closing;
+        });
+      } else {
+        srv.closeAllConnections?.();
+      }
+    }
+    if (relay) { const r = relay; relay = null; await run(() => r.close()); }
+    await run(() => removeDirSafe(root));
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'harness close failed');
+  };
+
+  let deviceId;
+  let bot;
+  const deviceToken = 'd'.repeat(40);
+  const controlToken = 'c'.repeat(40);
   const currentSnapshotTag = () => tagOf('snapshot', state.snapshot);
   const currentDeploymentsTag = () => state.deploymentsTagOverride ?? tagOf('deployments', state.deployments);
 
-  const server = http.createServer(async (req, res) => {
+  try {
+    fs.mkdirSync(dataRoot, { recursive: true });
+    fs.mkdirSync(relayRoot, { recursive: true });
+
+    const probe = openHost({ dataRoot });
     try {
-      if (req.url === '/api/host/events') {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
-        res.write('event: heartbeat\ndata: {}\n\n');
-        state.sseStreams.push(res);
-        return;
-      }
-      if (req.url === '/api/host/bootstrap') {
-        await readJsonBody(req);
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ snapshot: state.snapshot, snapshotTag: currentSnapshotTag() }));
-        return;
-      }
-      if (req.url === '/api/host/snapshot') {
-        const ifNoneMatch = req.headers['if-none-match'] ?? null;
-        if (ifNoneMatch && state.nextBadSnapshot304 !== null) {
-          const badTag = state.nextBadSnapshot304;
-          state.nextBadSnapshot304 = null;
-          state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 304, badTag });
-          const headers = badTag ? { ETag: badTag, 'Cache-Control': 'no-store' } : { 'Cache-Control': 'no-store' };
-          res.writeHead(304, headers);
-          res.end();
-          return;
-        }
-        const tag = currentSnapshotTag();
-        if (ifNoneMatch?.replace(/^W\//, '') === tag) {
-          state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 304 });
-          res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' });
-          res.end();
-          return;
-        }
-        state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 200 });
-        res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(state.snapshot));
-        return;
-      }
-      if (req.url === '/api/host/deployments') {
-        const ifNoneMatch = req.headers['if-none-match'] ?? null;
-        if (state.onDeployments) {
-          await state.onDeployments(req, res, ifNoneMatch);
-          return;
-        }
-        const tag = currentDeploymentsTag();
-        if (ifNoneMatch?.replace(/^W\//, '') === tag) {
-          state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 304 });
-          res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' });
-          res.end();
-          return;
-        }
-        state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 200 });
-        res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(state.deployments));
-        return;
-      }
-      if (req.url === '/api/host/receipt') {
-        const body = await readJsonBody(req);
-        state.receipts.push(body);
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      if (req.url?.startsWith('/api/host/capabilities/') && req.url.endsWith('/tools/list')) {
-        await readJsonBody(req);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ tools: [] }));
-        return;
-      }
-      if (req.url === '/api/host/webhook-events/poll') {
-        await readJsonBody(req);
-        state.webhookPolls += 1;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ items: [], nextCursor: null }));
-        return;
-      }
-      if (req.url === '/api/host/task-dispatches/poll') {
-        await readJsonBody(req);
-        state.taskPolls += 1;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ items: [], nextCursor: null }));
-        return;
-      }
-      await readJsonBody(req);
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { code: 'NOT_FOUND' } }));
-    } catch {
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
+      deviceId = probe.deviceId;
+      bot = probe.listBots()[0] ?? probe.createBot({ requestId: 'req-init-bot', role: 'Tester', cwd: dataRoot, makePrimary: true });
+    } finally {
+      probe.close();
     }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const service = await openHostService({
-    dataRoot, token: controlToken, port: 0,
-    nativeBridge: async () => ({}),
-    center: { url: `http://127.0.0.1:${port}`, deviceToken },
-  });
+
+    const registry = openRelayRegistry({ dataRoot: relayRoot });
+    try { registry.register({ deviceId, token: deviceToken }); }
+    finally { registry.close(); }
+    relay = await openRelayServer({ dataRoot: relayRoot, port: 0 });
+    state.snapshot = makeSnapshot({ deviceId, bot, linkUrl: relay.url });
+
+    server = http.createServer(async (req, res) => {
+      try {
+        if (req.url === '/api/host/events') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+          res.write('event: heartbeat\ndata: {}\n\n');
+          state.sseStreams.push(res);
+          return;
+        }
+        if (req.url === '/api/host/bootstrap') {
+          await readJsonBody(req);
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ snapshot: state.snapshot, snapshotTag: currentSnapshotTag() }));
+          return;
+        }
+        if (req.url === '/api/host/snapshot') {
+          const ifNoneMatch = req.headers['if-none-match'] ?? null;
+          if (ifNoneMatch && state.nextBadSnapshot304 !== null) {
+            const badTag = state.nextBadSnapshot304;
+            state.nextBadSnapshot304 = null;
+            state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 304, badTag });
+            const headers = badTag ? { ETag: badTag, 'Cache-Control': 'no-store' } : { 'Cache-Control': 'no-store' };
+            res.writeHead(304, headers);
+            res.end();
+            return;
+          }
+          const tag = currentSnapshotTag();
+          if (ifNoneMatch?.replace(/^W\//, '') === tag) {
+            state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 304 });
+            res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+          state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 200 });
+          res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(state.snapshot));
+          return;
+        }
+        if (req.url === '/api/host/deployments') {
+          const ifNoneMatch = req.headers['if-none-match'] ?? null;
+          if (state.onDeployments) {
+            await state.onDeployments(req, res, ifNoneMatch);
+            return;
+          }
+          const tag = currentDeploymentsTag();
+          if (ifNoneMatch?.replace(/^W\//, '') === tag) {
+            state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 304 });
+            res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+          state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 200 });
+          res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(state.deployments));
+          return;
+        }
+        if (req.url === '/api/host/receipt') {
+          const body = await readJsonBody(req);
+          state.receipts.push(body);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (req.url?.startsWith('/api/host/capabilities/') && req.url.endsWith('/tools/list')) {
+          await readJsonBody(req);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ tools: [] }));
+          return;
+        }
+        if (req.url === '/api/host/webhook-events/poll') {
+          await readJsonBody(req);
+          state.webhookPolls += 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ items: [], nextCursor: null }));
+          return;
+        }
+        if (req.url === '/api/host/task-dispatches/poll') {
+          await readJsonBody(req);
+          state.taskPolls += 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ items: [], nextCursor: null }));
+          return;
+        }
+        await readJsonBody(req);
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'NOT_FOUND' } }));
+      } catch {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      }
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+    });
+    serverListening = true;
+    const { port } = server.address();
+    service = await openHostService({
+      dataRoot, token: controlToken, port: 0,
+      nativeBridge: async () => ({}),
+      center: { url: `http://127.0.0.1:${port}`, deviceToken },
+    });
+  } catch (err) {
+    // 夹具或 openHostService 初始化失败时必须释放已打开的 server/relay/目录，避免事件循环挂住整套测试。
+    await closeAll({ swallow: true });
+    throw err;
+  }
 
   return {
     deviceId, bot, controlToken, service, state, relay,
@@ -578,14 +673,7 @@ async function openHarness(makeSnapshot) {
         installationId, action: 'probe', request: { requestId, deviceId, botId: bot.botId, input: {} },
       });
     },
-    async close() {
-      await service.close();
-      for (const stream of state.sseStreams) stream.end();
-      server.closeAllConnections?.();
-      await new Promise((resolve) => server.close(resolve));
-      await relay.close();
-      removeDirSafe(root);
-    },
+    close: () => closeAll(),
   };
 }
 
@@ -597,7 +685,7 @@ test('host-service assembly: config-changed revokes capability before deployment
   });
   const h = await openHarness(({ deviceId, bot, linkUrl }) => ({
     protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
-    bots: [{ botId: bot.botId, cwd: bot.cwd, model: null, capabilities: [capEntry(true)] }],
+    bots: [{ botId: bot.botId, cwd: bot.cwd, model: {}, capabilities: [capEntry(true)] }],
     credentials: {},
   }));
   try {
@@ -634,7 +722,7 @@ test('host-service assembly: config-changed revokes capability before deployment
     const rev1Tag = h.currentSnapshotTag();
     h.state.snapshot = {
       ...h.state.snapshot, revision: 2,
-      bots: [{ botId: h.bot.botId, cwd: h.bot.cwd, model: null, capabilities: [capEntry(false)] }],
+      bots: [{ botId: h.bot.botId, cwd: h.bot.cwd, model: {}, capabilities: [capEntry(false)] }],
     };
     let probeDuringDeployments = null;
     let deploymentsHeaderOnFail = 'unset';
@@ -695,7 +783,7 @@ test('host-service assembly: config-changed revokes capability before deployment
 test('host-service assembly: deployments-only change re-reads snapshot without double deployments read; mismatched 304 recovers', async () => {
   const h = await openHarness(({ deviceId, bot, linkUrl }) => ({
     protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
-    bots: [{ botId: bot.botId, cwd: bot.cwd, model: null, capabilities: [] }],
+    bots: [{ botId: bot.botId, cwd: bot.cwd, model: {}, capabilities: [] }],
     credentials: {},
   }));
   try {
