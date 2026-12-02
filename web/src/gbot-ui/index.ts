@@ -27,8 +27,10 @@ export type {
 export {
   applyScopeDirectorySnapshot,
   applyScopeDirectoryUpdate,
+  applyTruncatedDirectoryFrameToItems,
   createScopeDetailSyncState,
   createSourceDirectoryState,
+  createTruncatedCatchUpState,
   errorCodeOf,
   hasScopeSummary,
   isBoundScopeTailCursor,
@@ -40,6 +42,10 @@ export {
   onScopeDetailLiveMode,
   onScopeDetailReadFinished,
   onScopeDetailReadStarted,
+  onTruncatedCatchUpFinished,
+  onTruncatedCatchUpRetryStart,
+  onTruncatedSourceDirty,
+  resetTruncatedCatchUpState,
   scopeInfoFromDirectoryEntry,
   shouldPollScopeDetailLegacy,
 } from './scopeDirectorySync';
@@ -50,6 +56,8 @@ export type {
   ScopeDetailSyncState,
   ScopeLiveMode,
   SourceDirectoryState,
+  TruncatedCatchUpFinishResult,
+  TruncatedCatchUpState,
 } from './scopeDirectorySync';
 export {
   ACTIVE_CENTER_URL_STORAGE_KEY,

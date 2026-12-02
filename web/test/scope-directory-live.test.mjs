@@ -55,8 +55,10 @@ import { createHandlers as createCollaborationHandlers } from '../../center-serv
 import {
   applyScopeDirectorySnapshot,
   applyScopeDirectoryUpdate,
+  applyTruncatedDirectoryFrameToItems,
   createScopeDetailSyncState,
   createSourceDirectoryState,
+  createTruncatedCatchUpState,
   hasScopeSummary,
   isBoundScopeTailCursor,
   isScopeDirectoryUnsupportedError,
@@ -66,6 +68,9 @@ import {
   onScopeDetailLiveMode,
   onScopeDetailReadFinished,
   onScopeDetailReadStarted,
+  onTruncatedCatchUpFinished,
+  onTruncatedCatchUpRetryStart,
+  onTruncatedSourceDirty,
   scopeInfoFromDirectoryEntry,
   shouldPollScopeDetailLegacy,
 } from '../src/gbot-ui/scopeDirectorySync.ts';
@@ -1876,4 +1881,676 @@ test('real openControlServer + createControlClient streams scopesLive snapshot, 
     await control?.close().catch(() => {});
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+// ============================================================================
+// 8. Center collaboration write-receipt summary redaction & truncated (>200) sync
+// ============================================================================
+
+test('Center collaboration write receipts redact summary for non-member Bots (including leave_room and idempotent replays) while preserving member/OAuth behavior', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-center-write-redact-'));
+  let log = null;
+  try {
+    const hostInfo = createHostWithBots(root, 'host-c', ['Bot1', 'Bot2', 'Bot3', 'Outsider']);
+    log = openMessageLog({ dataRoot: hostInfo.dir });
+    const [bot1, bot2, bot3, outsider] = hostInfo.bots;
+    const deviceId = hostInfo.deviceId;
+
+    const bridge = {
+      deviceId: 'center-local',
+      listDevices: () => [{ deviceId, online: true }],
+      async call(_deviceId, method, params) {
+        if (method === 'listScopeStates') return log.listScopeStates(params);
+        if (method === 'getScopeState') return log.getScopeState(params.scopeId);
+        if (method === 'createScope') return log.createScope(params.input);
+        if (method === 'updateScope') return log.updateScope(params.scopeId, params.input);
+        if (method === 'deleteScope') return log.deleteScope(params.scopeId, params.input);
+        throw new Error(`unexpected host method: ${method}`);
+      },
+    };
+    const handlers = createCollaborationHandlers({ bridge });
+    const outsiderActor = { kind: 'bot', deviceId, botId: outsider.botId };
+    const member1Actor = { kind: 'bot', deviceId, botId: bot1.botId };
+    const member3Actor = { kind: 'bot', deviceId, botId: bot3.botId };
+    const oauthActor = { kind: 'oauth', clientId: 'owner-client-write' };
+
+    // 1) collaboration_create_room: non-member Bot omits summary (initial + idempotent replay after messages exist);
+    //    member Bot and OAuth retain summary.
+    const createReqId = randomUUID();
+    const createArgs = {
+      deviceId,
+      requestId: createReqId,
+      title: 'Delegated Room',
+      members: [
+        { deviceId, botId: bot1.botId },
+        { deviceId, botId: bot2.botId },
+      ],
+    };
+    const createdByOutsider = await handlers.collaboration_create_room(createArgs, outsiderActor);
+    assert.equal(createdByOutsider.requestId, createReqId);
+    assert.equal(createdByOutsider.scope.title, 'Delegated Room');
+    assert.equal('summary' in createdByOutsider, false);
+
+    const roomId = createdByOutsider.scope.scopeId;
+    log.publish({
+      messageId: randomUUID(),
+      scopeId: roomId,
+      author: { kind: 'user' },
+      category: 'public',
+      text: 'PRIVATE_ROOM_SECRET_MESSAGE',
+    });
+
+    // Idempotent replay after room already has messages must still omit summary for non-member Bot.
+    const createReplay = await handlers.collaboration_create_room(createArgs, outsiderActor);
+    assert.equal(createReplay.requestId, createReqId);
+    assert.equal(createReplay.scope.scopeId, roomId);
+    assert.equal('summary' in createReplay, false);
+
+    const createdByMember = await handlers.collaboration_create_room(
+      {
+        deviceId,
+        requestId: randomUUID(),
+        title: 'Member Room',
+        members: [
+          { deviceId, botId: bot1.botId },
+          { deviceId, botId: bot2.botId },
+        ],
+      },
+      member1Actor,
+    );
+    assert.equal(hasScopeSummary(createdByMember), true);
+
+    const createdByOAuth = await handlers.collaboration_create_room(
+      {
+        deviceId,
+        requestId: randomUUID(),
+        title: 'OAuth Room',
+        members: [
+          { deviceId, botId: bot1.botId },
+          { deviceId, botId: bot2.botId },
+        ],
+      },
+      oauthActor,
+    );
+    assert.equal(hasScopeSummary(createdByOAuth), true);
+
+    // 2) collaboration_rename_room: non-member Bot omits summary (initial + replay); member/OAuth retain it.
+    const renameReqId = randomUUID();
+    const renameArgs = {
+      deviceId,
+      scopeId: roomId,
+      expectedRevision: 1,
+      title: 'Renamed By Outsider',
+      requestId: renameReqId,
+    };
+    const renamedByOutsider = await handlers.collaboration_rename_room(renameArgs, outsiderActor);
+    assert.equal(renamedByOutsider.requestId, renameReqId);
+    assert.equal(renamedByOutsider.scope.revision, 2);
+    assert.equal(renamedByOutsider.scope.title, 'Renamed By Outsider');
+    assert.equal('summary' in renamedByOutsider, false);
+
+    const renameReplay = await handlers.collaboration_rename_room(renameArgs, outsiderActor);
+    assert.equal(renameReplay.requestId, renameReqId);
+    assert.equal('summary' in renameReplay, false);
+
+    const renamedByMember = await handlers.collaboration_rename_room(
+      {
+        deviceId,
+        scopeId: roomId,
+        expectedRevision: 2,
+        title: 'Renamed By Member',
+        requestId: randomUUID(),
+      },
+      member1Actor,
+    );
+    assert.equal(renamedByMember.scope.revision, 3);
+    assert.equal(renamedByMember.summary.lastPreview, 'PRIVATE_ROOM_SECRET_MESSAGE');
+
+    const renamedByOAuth = await handlers.collaboration_rename_room(
+      {
+        deviceId,
+        scopeId: roomId,
+        expectedRevision: 3,
+        title: 'Renamed By OAuth',
+        requestId: randomUUID(),
+      },
+      oauthActor,
+    );
+    assert.equal(renamedByOAuth.scope.revision, 4);
+    assert.equal(renamedByOAuth.summary.lastPreview, 'PRIVATE_ROOM_SECRET_MESSAGE');
+
+    // 3) collaboration_update_room_members: evaluated on RETURNED membership state.
+    const addBot3ReqId = randomUUID();
+    const addBot3Args = {
+      deviceId,
+      scopeId: roomId,
+      expectedRevision: 4,
+      members: [
+        { deviceId, botId: bot1.botId },
+        { deviceId, botId: bot2.botId },
+        { deviceId, botId: bot3.botId },
+      ],
+      requestId: addBot3ReqId,
+    };
+    const updatedByOutsider = await handlers.collaboration_update_room_members(addBot3Args, outsiderActor);
+    assert.equal(updatedByOutsider.requestId, addBot3ReqId);
+    assert.equal(updatedByOutsider.scope.revision, 5);
+    assert.equal('summary' in updatedByOutsider, false);
+
+    const updateReplay = await handlers.collaboration_update_room_members(addBot3Args, outsiderActor);
+    assert.equal(updateReplay.requestId, addBot3ReqId);
+    assert.equal('summary' in updateReplay, false);
+
+    // Outsider adds itself -> returned state includes outsider -> summary retained.
+    const addedSelf = await handlers.collaboration_update_room_members(
+      {
+        deviceId,
+        scopeId: roomId,
+        expectedRevision: 5,
+        members: [
+          { deviceId, botId: bot1.botId },
+          { deviceId, botId: bot2.botId },
+          { deviceId, botId: bot3.botId },
+          { deviceId, botId: outsider.botId },
+        ],
+        requestId: randomUUID(),
+      },
+      outsiderActor,
+    );
+    assert.equal(addedSelf.scope.revision, 6);
+    assert.equal(addedSelf.summary.lastPreview, 'PRIVATE_ROOM_SECRET_MESSAGE');
+
+    // Outsider removes itself -> returned state excludes outsider -> summary redacted.
+    const removedSelf = await handlers.collaboration_update_room_members(
+      {
+        deviceId,
+        scopeId: roomId,
+        expectedRevision: 6,
+        members: [
+          { deviceId, botId: bot1.botId },
+          { deviceId, botId: bot2.botId },
+          { deviceId, botId: bot3.botId },
+        ],
+        requestId: randomUUID(),
+      },
+      outsiderActor,
+    );
+    assert.equal(removedSelf.scope.revision, 7);
+    assert.equal('summary' in removedSelf, false);
+
+    // 4) collaboration_leave_room: leaving Bot is no longer a member in returned state -> summary omitted (initial + replay),
+    //    while leftMember and requestId are preserved; OAuth retains summary.
+    const leaveReqId = randomUUID();
+    const leaveArgs = {
+      deviceId,
+      scopeId: roomId,
+      expectedRevision: 7,
+      requestId: leaveReqId,
+    };
+    const leftReceipt = await handlers.collaboration_leave_room(leaveArgs, member3Actor);
+    assert.equal(leftReceipt.requestId, leaveReqId);
+    assert.deepEqual(leftReceipt.leftMember, { deviceId, botId: bot3.botId });
+    assert.equal(leftReceipt.scope.revision, 8);
+    assert.equal('summary' in leftReceipt, false);
+
+    const leaveReplay = await handlers.collaboration_leave_room(leaveArgs, member3Actor);
+    assert.equal(leaveReplay.requestId, leaveReqId);
+    assert.deepEqual(leaveReplay.leftMember, { deviceId, botId: bot3.botId });
+    assert.equal('summary' in leaveReplay, false);
+
+    // Re-add bot3 via OAuth, then have OAuth remove bot3 via leave_room -> OAuth retains summary.
+    await handlers.collaboration_update_room_members(
+      {
+        deviceId,
+        scopeId: roomId,
+        expectedRevision: 8,
+        members: [
+          { deviceId, botId: bot1.botId },
+          { deviceId, botId: bot2.botId },
+          { deviceId, botId: bot3.botId },
+        ],
+        requestId: randomUUID(),
+      },
+      oauthActor,
+    );
+    const oauthLeave = await handlers.collaboration_leave_room(
+      {
+        deviceId,
+        scopeId: roomId,
+        expectedRevision: 9,
+        member: { deviceId, botId: bot3.botId },
+        requestId: randomUUID(),
+      },
+      oauthActor,
+    );
+    assert.deepEqual(oauthLeave.leftMember, { deviceId, botId: bot3.botId });
+    assert.equal(oauthLeave.summary.lastPreview, 'PRIVATE_ROOM_SECRET_MESSAGE');
+
+    // 5) collaboration_delete_room: non-member Bot omits summary (initial + replay); member and OAuth keep it.
+    const deleteReqId = randomUUID();
+    const deleteArgs = {
+      deviceId,
+      scopeId: roomId,
+      expectedRevision: 10,
+      requestId: deleteReqId,
+    };
+    const deletedByOutsider = await handlers.collaboration_delete_room(deleteArgs, outsiderActor);
+    assert.equal(deletedByOutsider.requestId, deleteReqId);
+    assert.ok(deletedByOutsider.scope.deletedAt);
+    assert.equal('summary' in deletedByOutsider, false);
+
+    const deleteReplay = await handlers.collaboration_delete_room(deleteArgs, outsiderActor);
+    assert.equal(deleteReplay.requestId, deleteReqId);
+    assert.equal('summary' in deleteReplay, false);
+
+    const deletedByMember = await handlers.collaboration_delete_room(
+      {
+        deviceId,
+        scopeId: createdByMember.scope.scopeId,
+        expectedRevision: 1,
+        requestId: randomUUID(),
+      },
+      member1Actor,
+    );
+    assert.deepEqual(deletedByMember.summary, emptyScopeSummary());
+
+    const deletedByOAuth = await handlers.collaboration_delete_room(
+      {
+        deviceId,
+        scopeId: createdByOAuth.scope.scopeId,
+        expectedRevision: 1,
+        requestId: randomUUID(),
+      },
+      oauthActor,
+    );
+    assert.deepEqual(deletedByOAuth.summary, emptyScopeSummary());
+  } finally {
+    log?.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('truncated (>200 rooms) scope live emits body-free invalidation on out-of-window changes, stays silent on idle/unrelated writes, and settles on shrink', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-scope-truncated-live-'));
+  let logA = null;
+  let logA2 = null;
+  let scopeLive = null;
+  try {
+    const hostA = createHostWithBots(root, 'host-a', ['A1', 'A2']);
+    const hostB = createHostWithBots(root, 'host-b', ['B1']);
+    logA = openMessageLog({ dataRoot: hostA.dir });
+    logA2 = openMessageLog({ dataRoot: hostA.dir });
+
+    const createdIds = [];
+    for (let i = 0; i < 205; i += 1) {
+      const created = logA.createScope({
+        requestId: `req-trunc-${i}`,
+        kind: 'room',
+        title: `Room ${i}`,
+        members: [
+          { deviceId: hostA.deviceId, botId: hostA.bots[0].botId },
+          { deviceId: hostB.deviceId, botId: hostB.bots[0].botId },
+        ],
+      });
+      createdIds.push(created.scope.scopeId);
+    }
+    createdIds.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const inWindowId = createdIds[0];
+    const outWindowMsgId = createdIds[204];
+    const outWindowRenameId = createdIds[203];
+    const outWindowDeleteId = createdIds[202];
+    const remainingExtraIds = [createdIds[200], createdIds[201], outWindowRenameId, outWindowMsgId];
+
+    scopeLive = createScopeLive({
+      host: { deviceId: hostA.deviceId, dataRoot: hostA.dir },
+      runMessageOperation: (fn) => Promise.resolve(fn(logA)),
+    });
+    const roomWatch = await scopeLive.watchScopes({ scopeKind: 'room' });
+    const collector = makeWatchCollector(roomWatch);
+
+    const initial = await collector.next();
+    assert.equal(initial.type, 'scope-snapshot');
+    assert.equal(initial.sequence, 0);
+    assert.equal(initial.truncated, true);
+    assert.equal(initial.items.length, 200);
+    assert.equal(initial.items.some((item) => item.scope.scopeId === outWindowMsgId), false);
+
+    // Unrelated SQLite writes (DM creation/message + scope delivery ACK on a second connection
+    // that bumps PRAGMA data_version) must emit ZERO frames even across the 500ms data_version tick.
+    const dm = logA2.createScope({
+      requestId: randomUUID(),
+      kind: 'dm',
+      members: [
+        { deviceId: hostA.deviceId, botId: hostA.bots[0].botId },
+        { deviceId: hostA.deviceId, botId: hostA.bots[1].botId },
+      ],
+    });
+    logA2.publish({
+      messageId: randomUUID(),
+      scopeId: dm.scope.scopeId,
+      author: { kind: 'bot', botId: hostA.bots[0].botId },
+      category: 'request',
+      text: 'dm unrelated to room directory',
+    });
+    const offer = logA2.scopeOffers({ limit: 1 }).items[0];
+    assert.ok(offer);
+    logA2.acknowledgeScope(
+      { deviceId: offer.targetDeviceId },
+      {
+        scopeId: offer.record.scope.scopeId,
+        revision: offer.record.scope.revision,
+        digest: offer.digest,
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assert.equal(collector.frames.length, 0);
+
+    // Out-of-window (#205) 40 KB message emits tiny body-free invalidation with truncated: true.
+    const outMsg = logA.publish({
+      messageId: randomUUID(),
+      scopeId: outWindowMsgId,
+      author: { kind: 'user' },
+      category: 'public',
+      text: 'OUT_WINDOW_40KB ' + 'Q'.repeat(42_000) + ' END_SECRET',
+    });
+    const fOutMsg = await collector.next();
+    assert.equal(fOutMsg.type, 'scope-update');
+    assert.equal(fOutMsg.baseSequence, 0);
+    assert.equal(fOutMsg.sequence, 1);
+    assert.equal(fOutMsg.truncated, true);
+    assert.deepEqual(fOutMsg.upsert, []);
+    assert.deepEqual(fOutMsg.removedScopeIds, []);
+    assert.deepEqual(fOutMsg.deletedScopeIds, []);
+    assert.ok(Buffer.byteLength(JSON.stringify(fOutMsg), 'utf8') < 512);
+
+    // Paginated listScopeStates catch-up retrieves all 205 rooms with bounded summary (zero scopeHistory needed).
+    const allRooms = [];
+    let cursor = null;
+    do {
+      const page = logA.listScopeStates({ limit: 100, cursor });
+      for (const item of page.items) {
+        if (item.scope.kind === 'room') allRooms.push(item);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.equal(allRooms.length, 205);
+    assert.equal(allRooms.every((item) => hasScopeSummary(item)), true);
+    const outRoomState = allRooms.find((item) => item.scope.scopeId === outWindowMsgId);
+    assert.equal(outRoomState.summary.lastLocalId, outMsg.localId);
+    assert.equal(outRoomState.summary.previewTruncated, true);
+    assert.equal(outRoomState.summary.lastPreview.includes('END_SECRET'), false);
+
+    // Out-of-window (#204) rename emits body-free invalidation with truncated: true.
+    logA.updateScope(outWindowRenameId, {
+      requestId: randomUUID(),
+      expectedRevision: 1,
+      title: 'Renamed Beyond 200',
+    });
+    const fOutRename = await collector.next();
+    assert.equal(fOutRename.type, 'scope-update');
+    assert.equal(fOutRename.baseSequence, 1);
+    assert.equal(fOutRename.sequence, 2);
+    assert.equal(fOutRename.truncated, true);
+    assert.deepEqual(fOutRename.upsert, []);
+
+    // In-window (#1) message emits direct upsert while keeping truncated: true.
+    logA.publish({
+      messageId: randomUUID(),
+      scopeId: inWindowId,
+      author: { kind: 'user' },
+      category: 'public',
+      text: 'in-window update',
+    });
+    const fInMsg = await collector.next();
+    assert.equal(fInMsg.type, 'scope-update');
+    assert.equal(fInMsg.baseSequence, 2);
+    assert.equal(fInMsg.sequence, 3);
+    assert.equal(fInMsg.truncated, true);
+    assert.equal(fInMsg.upsert.length, 1);
+    assert.equal(fInMsg.upsert[0].scope.scopeId, inWindowId);
+    assert.equal(fInMsg.upsert[0].summary.lastPreview, 'in-window update');
+
+    // Out-of-window (#203) delete emits deletedScopeIds with truncated: true (still 204 rooms).
+    logA.deleteScope(outWindowDeleteId, {
+      requestId: randomUUID(),
+      expectedRevision: 1,
+    });
+    const fOutDel = await collector.next();
+    assert.equal(fOutDel.type, 'scope-update');
+    assert.equal(fOutDel.truncated, true);
+    assert.deepEqual(fOutDel.deletedScopeIds, [outWindowDeleteId]);
+
+    // Deleting 4 more rooms shrinks 204 -> 200 and transitions truncated: true -> false.
+    let lastShrinkFrame = null;
+    for (const sid of remainingExtraIds) {
+      const expectedRevision = sid === outWindowRenameId ? 2 : 1;
+      logA.deleteScope(sid, { requestId: randomUUID(), expectedRevision });
+      lastShrinkFrame = await collector.next();
+    }
+    assert.equal(lastShrinkFrame.type, 'scope-update');
+    assert.equal(lastShrinkFrame.truncated, false);
+
+    // Idle after shrinking must emit zero frames.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(collector.frames.length, 0);
+
+    await roomWatch.stop();
+  } finally {
+    await scopeLive?.close();
+    logA?.close();
+    logA2?.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('frontend truncated directory overlay and single-flight catch-up keep extra (>200) rooms across updates, discard stale races, and recover on retry', () => {
+  const makeEntry = (idx, overrides = {}) => {
+    const scopeId = `room-${String(idx).padStart(3, '0')}`;
+    const lastLocalId = overrides.lastLocalId ?? 0;
+    return {
+      scope: {
+        scopeId,
+        kind: 'room',
+        revision: overrides.revision ?? 1,
+        title: overrides.title ?? `Room ${idx}`,
+        members: [
+          { deviceId: 'host-big', botId: 'b1' },
+          { deviceId: 'host-big', botId: 'b2' },
+        ],
+      },
+      authorityDeviceId: 'host-big',
+      isAuthority: true,
+      summary: lastLocalId === 0
+        ? emptyScopeSummary()
+        : {
+            lastLocalId,
+            lastMessageId: `m-${scopeId}-${lastLocalId}`,
+            lastActivityAt: overrides.lastActivityAt ?? '2026-06-01T12:00:00.000Z',
+            lastPreview: overrides.lastPreview ?? `preview ${idx}`,
+            previewTruncated: false,
+          },
+    };
+  };
+  const toItem = (entry) => ({
+    scope: scopeInfoFromDirectoryEntry(entry),
+    lastPreview: entry.summary.lastPreview,
+    lastActivityAt: entry.summary.lastActivityAt,
+  });
+
+  // 1) Initial >200 snapshot renders first 200 rooms immediately and starts single-flight catch-up v1.
+  const first200 = Array.from({ length: 200 }, (_, i) => makeEntry(i + 1));
+  const extra5 = Array.from({ length: 5 }, (_, i) => makeEntry(201 + i));
+  const snapFrame = {
+    type: 'scope-snapshot',
+    deviceId: 'host-big',
+    scopeKind: 'room',
+    sequence: 0,
+    items: first200,
+    deletedScopeIds: [],
+    truncated: true,
+  };
+  let items = applyTruncatedDirectoryFrameToItems([], snapFrame, {
+    kind: 'room',
+    deletedScopeIds: new Set(),
+    toItem,
+  });
+  assert.equal(items.length, 200);
+
+  let catchUp = createTruncatedCatchUpState();
+  let dirty = onTruncatedSourceDirty(catchUp);
+  catchUp = dirty.state;
+  assert.equal(dirty.startFetch, true);
+  assert.equal(dirty.fetchVersion, 1);
+
+  // Full paginated listScopeStates returns all 205 rooms.
+  let settled = onTruncatedCatchUpFinished(catchUp, {
+    fetchedVersion: 1,
+    ok: true,
+    stillTruncated: true,
+  });
+  catchUp = settled.state;
+  assert.equal(settled.action, 'idle');
+  assert.equal(settled.applyItems, true);
+  items = [...first200, ...extra5].map(toItem);
+  assert.equal(items.length, 205);
+
+  // 2) In-window scope-update updates room-001 in-place and MUST NOT drop rooms 201..205.
+  const inWindowUpdate = {
+    type: 'scope-update',
+    deviceId: 'host-big',
+    scopeKind: 'room',
+    sequence: 1,
+    baseSequence: 0,
+    upsert: [makeEntry(1, { lastLocalId: 10, lastPreview: 'fresh in-window' })],
+    removedScopeIds: [],
+    deletedScopeIds: [],
+    truncated: true,
+  };
+  items = applyTruncatedDirectoryFrameToItems(items, inWindowUpdate, {
+    kind: 'room',
+    deletedScopeIds: new Set(),
+    toItem,
+  });
+  assert.equal(items.length, 205);
+  assert.equal(items.find((i) => i.scope.scope.scopeId === 'room-001').lastPreview, 'fresh in-window');
+  assert.equal(items.some((i) => i.scope.scope.scopeId === 'room-205'), true);
+
+  // Start single-flight catch-up v2.
+  dirty = onTruncatedSourceDirty(catchUp);
+  catchUp = dirty.state;
+  assert.equal(dirty.startFetch, true);
+  assert.equal(dirty.fetchVersion, 2);
+
+  // 3) Out-of-window invalidation arrives WHILE v2 is in-flight -> coalesces to v3 (no concurrent fetch),
+  //    keeps all 205 items, and when stale v2 completes it is DISCARDED and immediately refetches v3!
+  const outWindowUpdate = {
+    type: 'scope-update',
+    deviceId: 'host-big',
+    scopeKind: 'room',
+    sequence: 2,
+    baseSequence: 1,
+    upsert: [],
+    removedScopeIds: [],
+    deletedScopeIds: [],
+    truncated: true,
+  };
+  items = applyTruncatedDirectoryFrameToItems(items, outWindowUpdate, {
+    kind: 'room',
+    deletedScopeIds: new Set(),
+    toItem,
+  });
+  assert.equal(items.length, 205);
+
+  dirty = onTruncatedSourceDirty(catchUp);
+  catchUp = dirty.state;
+  assert.equal(dirty.startFetch, false);
+  assert.equal(dirty.fetchVersion, 3);
+
+  settled = onTruncatedCatchUpFinished(catchUp, {
+    fetchedVersion: 2,
+    ok: true,
+    stillTruncated: true,
+  });
+  catchUp = settled.state;
+  assert.equal(settled.applyItems, false);
+  assert.equal(settled.action, 'refetch');
+  assert.equal(settled.fetchVersion, 3);
+
+  // 4) Transient failure during v3 keeps existing 205 rooms and backs off cleanly, then succeeds on retry.
+  settled = onTruncatedCatchUpFinished(catchUp, {
+    fetchedVersion: 3,
+    ok: false,
+    stillTruncated: true,
+    initialRetryMs: 1500,
+    maxRetryMs: 15000,
+  });
+  catchUp = settled.state;
+  assert.equal(settled.applyItems, false);
+  assert.equal(settled.action, 'retry');
+  assert.equal(settled.retryDelayMs, 1500);
+
+  let retry = onTruncatedCatchUpRetryStart(catchUp);
+  catchUp = retry.state;
+  assert.equal(retry.startFetch, true);
+  assert.equal(retry.fetchVersion, 3);
+
+  settled = onTruncatedCatchUpFinished(catchUp, {
+    fetchedVersion: 3,
+    ok: false,
+    stillTruncated: true,
+    initialRetryMs: 1500,
+    maxRetryMs: 15000,
+  });
+  catchUp = settled.state;
+  assert.equal(settled.action, 'retry');
+  assert.equal(settled.retryDelayMs, 3000);
+
+  retry = onTruncatedCatchUpRetryStart(catchUp);
+  catchUp = retry.state;
+  assert.equal(retry.startFetch, true);
+  settled = onTruncatedCatchUpFinished(catchUp, {
+    fetchedVersion: 3,
+    ok: true,
+    stillTruncated: true,
+  });
+  catchUp = settled.state;
+  assert.equal(settled.action, 'idle');
+  assert.equal(settled.applyItems, true);
+  assert.equal(catchUp.syncedVersion, 3);
+  assert.equal(catchUp.consecutiveFailures, 0);
+
+  // 5) Window shift (removedScopeIds) keeps shifted room-200 until pagination settles; deletedScopeIds removes room-205 immediately.
+  const shiftAndDelete = {
+    type: 'scope-update',
+    deviceId: 'host-big',
+    scopeKind: 'room',
+    sequence: 3,
+    baseSequence: 2,
+    upsert: [makeEntry(0, { title: 'Room 000' })],
+    removedScopeIds: ['room-200'],
+    deletedScopeIds: ['room-205'],
+    truncated: true,
+  };
+  items = applyTruncatedDirectoryFrameToItems(items, shiftAndDelete, {
+    kind: 'room',
+    deletedScopeIds: new Set(['room-205']),
+    toItem,
+  });
+  assert.equal(items.length, 205);
+  assert.equal(items.some((i) => i.scope.scope.scopeId === 'room-000'), true);
+  assert.equal(items.some((i) => i.scope.scope.scopeId === 'room-200'), true);
+  assert.equal(items.some((i) => i.scope.scope.scopeId === 'room-205'), false);
+
+  // 6) If source shrinks to non-truncated while a catch-up fetch is in-flight, stale fetch is discarded cleanly.
+  dirty = onTruncatedSourceDirty(catchUp);
+  catchUp = dirty.state;
+  settled = onTruncatedCatchUpFinished(catchUp, {
+    fetchedVersion: dirty.fetchVersion,
+    ok: true,
+    stillTruncated: false,
+  });
+  assert.equal(settled.action, 'idle');
+  assert.equal(settled.applyItems, false);
+  assert.equal(settled.state.dirtyVersion, 0);
+  assert.equal(settled.state.inFlight, false);
 });

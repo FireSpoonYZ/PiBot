@@ -178,6 +178,30 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
       ORDER BY r.deleted_at DESC, s.scope_id ASC
       LIMIT ?`
   );
+  // 截断目录（>200 项或字节截断）专用持久化目录水位：仅追踪 scope 元数据修订与消息事件，
+  // 屏蔽 outbox/ACK/副本扫描等无关 SQLite 写入，确保窗口外变更发轻量化失效、空闲零重传。
+  const stmtMaxRevRowidAll = db.prepare(
+    'SELECT COALESCE(MAX(rowid), 0) AS max_rev_rowid FROM message_scope_revisions'
+  );
+  const stmtMaxRevRowidByKind = db.prepare(
+    `SELECT r.rowid AS max_rev_rowid
+       FROM message_scope_revisions r
+       JOIN message_scopes s ON s.scope_id = r.scope_id
+      WHERE s.kind = ?
+      ORDER BY r.rowid DESC
+      LIMIT 1`
+  );
+  const stmtMaxEventLocalIdAll = db.prepare(
+    'SELECT COALESCE(MAX(local_id), 0) AS max_local_id FROM message_events'
+  );
+  const stmtMaxEventLocalIdByKind = db.prepare(
+    `SELECT e.local_id AS max_local_id
+       FROM message_events e
+       JOIN message_scopes s ON s.scope_id = e.scope_id
+      WHERE s.kind = ?
+      ORDER BY e.local_id DESC
+      LIMIT 1`
+  );
 
   // 有界整项前缀：逐条追加直到最终序列化页（UTF-8 字节）达到控制上限；
   // 仅当单条本身即超限时报 RESPONSE_TOO_LARGE，否则截断并让游标指向最后实际返回项。
@@ -323,6 +347,21 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
     }
 
     return { deviceId, items, deletedScopeIds, truncated };
+  }
+
+  function readScopeDirectoryWatermark(scopeKind = null) {
+    if (scopeKind !== null && scopeKind !== 'room' && scopeKind !== 'dm') {
+      throw messageError('INVALID_ARGUMENT', "scopeKind must be 'room' or 'dm'");
+    }
+    const revRow = scopeKind !== null
+      ? stmtMaxRevRowidByKind.get(scopeKind)
+      : stmtMaxRevRowidAll.get();
+    const eventRow = scopeKind !== null
+      ? stmtMaxEventLocalIdByKind.get(scopeKind)
+      : stmtMaxEventLocalIdAll.get();
+    const maxRevRowid = revRow?.max_rev_rowid ?? 0;
+    const maxLocalId = eventRow?.max_local_id ?? 0;
+    return `${maxRevRowid}:${maxLocalId}`;
   }
 
   function getAuthority(scopeId) {
@@ -685,6 +724,7 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
     getScopeState,
     listScopeStates,
     readScopeDirectorySnapshot,
+    readScopeDirectoryWatermark,
     acceptScopeOffer,
     acknowledgeScope,
     recordScopeError,
