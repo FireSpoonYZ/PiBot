@@ -3447,6 +3447,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       const historyOptions = normalizeHistoryOptions(options);
       const conversation = await getPrimaryConversation(harness, bot, {}, CTX);
       if (!conversation) {
+        if (historyOptions.cursor?.kind === 'primary-history-tail') {
+          throw errWithCode('history tail cursor is no longer valid', 'INVALID_ARGUMENT');
+        }
         return { botId, conversationId: bot.primaryConversationId, items: [], nextCursor: null, clearedThroughEntryId: 0 };
       }
       // 传 harness 让 helper 读取 BotSessionState 并给原始 entry 补 data.attribution；

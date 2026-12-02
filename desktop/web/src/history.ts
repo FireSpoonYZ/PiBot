@@ -6,6 +6,8 @@ export interface HistoryPage<T> {
   nextCursor: Cursor;
   entryChunk?: HistoryEntryChunk;
   clearedThroughEntryId?: number;
+  historyLineage?: string;
+  tailCursor?: Cursor;
 }
 
 export class HistoryEpochChangedError extends Error {
@@ -22,6 +24,10 @@ function readClearedThroughEntryId(value: unknown): number | undefined {
     : undefined;
 }
 
+function readHistoryLineage(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 /** 一次返回完整条目；传输中的分片不进入聊天状态，也不截断原文。 */
 export async function readHistoryPage<T>(
   fetchPage: (cursor: Cursor, limit: number, chunked: boolean) => Promise<HistoryPage<T> | null>,
@@ -34,6 +40,8 @@ export async function readHistoryPage<T>(
   let chunked = true;
   let seenCleared = false;
   let clearedThroughEntryId: number | undefined;
+  let seenLineage = false;
+  let historyLineage: string | undefined;
   for (;;) {
     let page: HistoryPage<T> | null;
     try {
@@ -41,7 +49,8 @@ export async function readHistoryPage<T>(
     } catch (error) {
       const code = (error as { code?: string })?.code;
       // 兼容尚未更新的远端 Host；新 Host 的大条目仍由无损分片处理。
-      if (chunked && code === 'INVALID_ARGUMENT' && chunks.length === 0) {
+      // primary-history-tail 仅由新 Host 签发，其 INVALID_ARGUMENT 表示尾游标已过期，直接上抛走全量回退。
+      if (chunked && code === 'INVALID_ARGUMENT' && chunks.length === 0 && cursor?.kind !== 'primary-history-tail') {
         chunked = false;
         continue;
       }
@@ -58,6 +67,13 @@ export async function readHistoryPage<T>(
       clearedThroughEntryId = pageCleared;
     } else if (pageCleared !== clearedThroughEntryId) {
       throw new HistoryEpochChangedError();
+    }
+    const pageLineage = readHistoryLineage(page.historyLineage);
+    if (!seenLineage && chunks.length === 0) {
+      seenLineage = true;
+      historyLineage = pageLineage;
+    } else if (pageLineage !== historyLineage) {
+      throw new HistoryEpochChangedError('History lineage changed during read');
     }
     const chunk = page.entryChunk;
     if (!chunk && chunks.length === 0) return page;
@@ -76,6 +92,8 @@ export async function readHistoryPage<T>(
         items: [entry as T],
         nextCursor: page.nextCursor,
         ...(clearedThroughEntryId !== undefined ? { clearedThroughEntryId } : {}),
+        ...(historyLineage !== undefined ? { historyLineage } : {}),
+        ...(page.tailCursor !== undefined ? { tailCursor: page.tailCursor } : {}),
       };
     }
     if (!page.nextCursor) throw new Error('Incomplete history entry');
