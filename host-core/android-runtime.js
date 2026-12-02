@@ -22,6 +22,7 @@ import {
   BRIDGE_MAX_CONTROL_BYTES,
   BRIDGE_MAX_CONTROL_CALLS,
   BRIDGE_MAX_OBSERVERS,
+  BRIDGE_MAX_SCOPE_OBSERVERS,
   BRIDGE_MAX_NATIVE_CALLS,
   BRIDGE_NATIVE_TIMEOUT_MS,
   BRIDGE_CLIENT_OPERATIONS,
@@ -762,12 +763,15 @@ export function createAndroidBridge(options = {}) {
 
   function runObserve(cmd) {
     assertFreshId(cmd.id);
-    if (observers.size >= BRIDGE_MAX_OBSERVERS || !adapter) {
+    const isScope = isPlainObject(cmd.target) && cmd.target.kind === 'scopes';
+    const activeSameBucket = [...observers.values()].filter((rec) => Boolean(rec.isScope) === isScope).length;
+    const maxObservers = isScope ? BRIDGE_MAX_SCOPE_OBSERVERS : BRIDGE_MAX_OBSERVERS;
+    if (activeSameBucket >= maxObservers || !adapter) {
       void busyError(cmd.id);
       return;
     }
     const controller = new AbortController();
-    const rec = { controller, done: false, op: null, terminal: null };
+    const rec = { controller, done: false, op: null, terminal: null, isScope };
     observers.set(cmd.id, rec);
     rec.op = (async () => {
       let iter;
@@ -870,13 +874,17 @@ export function createAndroidBridge(options = {}) {
       return;
     }
     const connection = liveTarget.kind === 'connection';
-    if (!broker || (connection ? [...observers.values()].some((rec) => rec.connection)
-      : [...observers.values()].filter((rec) => !rec.connection).length >= BRIDGE_MAX_OBSERVERS)) {
+    const isScope = !connection && liveTarget.kind === 'scopes';
+    const atLimit = connection
+      ? [...observers.values()].some((rec) => rec.connection)
+      : [...observers.values()].filter((rec) => !rec.connection && Boolean(rec.isScope) === isScope).length >=
+        (isScope ? BRIDGE_MAX_SCOPE_OBSERVERS : BRIDGE_MAX_OBSERVERS);
+    if (!broker || atLimit) {
       void busyError(cmd.id);
       return;
     }
     const controller = new AbortController();
-    const rec = { controller, done: false, op: null, terminal: null, connection };
+    const rec = { controller, done: false, op: null, terminal: null, connection, isScope };
     // Register before dispatch so an immediate snapshot cannot arrive unrouted.
     observers.set(cmd.id, rec);
     rec.op = (async () => {

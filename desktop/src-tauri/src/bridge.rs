@@ -26,6 +26,7 @@ use tokio::sync::oneshot;
 
 const MAX_LINE_BYTES: usize = 40 * 1024 * 1024;
 const MAX_OBSERVERS: usize = 8;
+const MAX_SCOPE_OBSERVERS: usize = 32;
 const WRITER_QUEUE_CAP: usize = 16;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -193,6 +194,7 @@ struct InflightObservationEvent {
 
 struct ObserverState {
   connection: bool,
+  is_scope: bool,
   channel: Channel<Value>,
   fifo: VecDeque<ObserverFrame>,
   fifo_bytes: usize,
@@ -203,9 +205,16 @@ struct ObserverState {
 }
 
 impl ObserverState {
-  fn new(channel: Channel<Value>, generation: u64, instance_nonce: u64, connection: bool) -> Self {
+  fn new(
+    channel: Channel<Value>,
+    generation: u64,
+    instance_nonce: u64,
+    connection: bool,
+    is_scope: bool,
+  ) -> Self {
     Self {
       connection,
+      is_scope,
       channel,
       fifo: VecDeque::new(),
       fifo_bytes: 0,
@@ -370,7 +379,9 @@ impl DesktopBridge {
       ));
     }
 
-    let connection = target.get("kind").and_then(Value::as_str) == Some("connection");
+    let target_kind = target.get("kind").and_then(Value::as_str);
+    let connection = target_kind == Some("connection");
+    let is_scope = target_kind == Some("scopes");
     let session = self.ensure_session(app).await?;
     {
       let mut guard = session.lock().unwrap();
@@ -389,8 +400,14 @@ impl DesktopBridge {
           "not-sent",
         ));
       }
-      if (connection && guard.observers.values().any(|o| o.connection))
-        || (!connection && guard.observers.values().filter(|o| !o.connection).count() >= MAX_OBSERVERS) {
+      let at_limit = if connection {
+        guard.observers.values().any(|o| o.connection)
+      } else if is_scope {
+        guard.observers.values().filter(|o| !o.connection && o.is_scope).count() >= MAX_SCOPE_OBSERVERS
+      } else {
+        guard.observers.values().filter(|o| !o.connection && !o.is_scope).count() >= MAX_OBSERVERS
+      };
+      if at_limit {
         return Err(BridgeError::new(
           "RPC_BUSY",
           "maximum active observations reached",
@@ -407,7 +424,7 @@ impl DesktopBridge {
       let session_generation = guard.generation;
       guard.observers.insert(
         observation_id.clone(),
-        ObserverState::new(on_event, session_generation, instance_nonce, connection),
+        ObserverState::new(on_event, session_generation, instance_nonce, connection, is_scope),
       );
     }
 

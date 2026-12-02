@@ -33,7 +33,10 @@ import {
   openLiveRoutes,
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
   LIVE_MAX_HOST_SUBSCRIPTIONS,
-  LIVE_MAX_SUBSCRIPTIONS
+  LIVE_MAX_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_SCOPE_SUBSCRIPTIONS
 } from './relay-live.js';
 import {
   ALL_LIVE_EXTENSIONS,
@@ -744,11 +747,22 @@ export async function openRelayServer(options = {}) {
     if (frame.target.kind === 'browser' && !peer.liveExtensions.browserScreencast) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
     }
-    if (
-      liveRoutes.size() >= LIVE_MAX_SUBSCRIPTIONS ||
-      liveRoutes.countClient(conn) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
-      liveRoutes.countHost(peer) >= LIVE_MAX_HOST_SUBSCRIPTIONS
-    ) {
+    if (frame.target.kind === 'scopes' && !peer.liveExtensions.scopeDirectory) {
+      return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
+    }
+    const isScope = frame.target.kind === 'scopes';
+    const atLimit = isScope
+      ? (
+        liveRoutes.scopeSize() >= LIVE_MAX_SCOPE_SUBSCRIPTIONS ||
+        liveRoutes.countClientScopes(conn) >= LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS ||
+        liveRoutes.countHostScopes(peer) >= LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS
+      )
+      : (
+        liveRoutes.size() >= LIVE_MAX_SUBSCRIPTIONS ||
+        liveRoutes.countClient(conn) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
+        liveRoutes.countHost(peer) >= LIVE_MAX_HOST_SUBSCRIPTIONS
+      );
+    if (atLimit) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
     // Field deltas only when the watching client and the Host both negotiated
@@ -844,9 +858,12 @@ export async function openRelayServer(options = {}) {
     if (!applied.ok) {
       return closeWith(conn, RELAY_CLOSE.BAD_FRAME);
     }
-    const outboundSnapshot = applied.snapshot.type === 'update'
-      ? projectLiveUpdateForPeer(applied.snapshot, record.client.liveExtensions)
-      : projectLiveSnapshotForPeer(applied.snapshot, record.client.liveExtensions);
+    const outboundSnapshot =
+      applied.snapshot.type === 'scope-snapshot' || applied.snapshot.type === 'scope-update'
+        ? applied.snapshot
+        : applied.snapshot.type === 'update'
+          ? projectLiveUpdateForPeer(applied.snapshot, record.client.liveExtensions)
+          : projectLiveSnapshotForPeer(applied.snapshot, record.client.liveExtensions);
     if (!writeFrame(record.client.ws, {
       type: 'live-frame',
       watchId: record.watchId,

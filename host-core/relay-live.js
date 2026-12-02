@@ -10,26 +10,40 @@ import {
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
   LIVE_MAX_HOST_SUBSCRIPTIONS,
   LIVE_MAX_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_SCOPE_SUBSCRIPTIONS,
   normalizeLiveSnapshot,
-  normalizeLiveUpdate
+  normalizeLiveUpdate,
+  normalizeScopeSnapshot,
+  normalizeScopeUpdate,
 } from './remote-live-protocol.js';
 
 export {
   LIVE_OPEN_TIMEOUT_MS,
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
   LIVE_MAX_HOST_SUBSCRIPTIONS,
-  LIVE_MAX_SUBSCRIPTIONS
+  LIVE_MAX_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_SCOPE_SUBSCRIPTIONS,
 };
 
+function isScopeRecord(record) {
+  return record.target?.kind === 'scopes';
+}
+
 export function openLiveRoutes() {
-  // No per-client index: reads scan the bounded byRouteId table (<=128 rows)
-  // like controlRoutes, so no per-connection map survives a disconnect.
+  // No per-client index: reads scan the bounded byRouteId table like
+  // controlRoutes, so no per-connection map survives a disconnect.
+  // Scope directory routes use an isolated bounded quota so they never starve
+  // primary / work / browser live subscriptions.
   const byRouteId = new Map();
 
   function countClient(client) {
     let n = 0;
     for (const record of byRouteId.values()) {
-      if (record.client === client) n += 1;
+      if (!isScopeRecord(record) && record.client === client) n += 1;
     }
     return n;
   }
@@ -37,15 +51,56 @@ export function openLiveRoutes() {
   function countHost(host) {
     let n = 0;
     for (const record of byRouteId.values()) {
-      if (record.host === host) n += 1;
+      if (!isScopeRecord(record) && record.host === host) n += 1;
+    }
+    return n;
+  }
+
+  function countClientScopes(client) {
+    let n = 0;
+    for (const record of byRouteId.values()) {
+      if (isScopeRecord(record) && record.client === client) n += 1;
+    }
+    return n;
+  }
+
+  function countHostScopes(host) {
+    let n = 0;
+    for (const record of byRouteId.values()) {
+      if (isScopeRecord(record) && record.host === host) n += 1;
+    }
+    return n;
+  }
+
+  function size() {
+    let n = 0;
+    for (const record of byRouteId.values()) {
+      if (!isScopeRecord(record)) n += 1;
+    }
+    return n;
+  }
+
+  function scopeSize() {
+    let n = 0;
+    for (const record of byRouteId.values()) {
+      if (isScopeRecord(record)) n += 1;
     }
     return n;
   }
 
   return {
     open(client, watchId, host, targetDeviceId, target, delta = false) {
-      if (
-        byRouteId.size >= LIVE_MAX_SUBSCRIPTIONS ||
+      const isScope = target?.kind === 'scopes';
+      if (isScope) {
+        if (
+          scopeSize() >= LIVE_MAX_SCOPE_SUBSCRIPTIONS ||
+          countClientScopes(client) >= LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS ||
+          countHostScopes(host) >= LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS
+        ) {
+          return null;
+        }
+      } else if (
+        size() >= LIVE_MAX_SUBSCRIPTIONS ||
         countClient(client) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
         countHost(host) >= LIVE_MAX_HOST_SUBSCRIPTIONS
       ) {
@@ -91,9 +146,10 @@ export function openLiveRoutes() {
     },
     countClient,
     countHost,
-    size() {
-      return byRouteId.size;
-    },
+    countClientScopes,
+    countHostScopes,
+    size,
+    scopeSize,
     expiredOpening(now) {
       return [...byRouteId.values()].filter(
         (record) => record.opening && record.openingDeadline <= now
@@ -107,6 +163,43 @@ export function openLiveRoutes() {
     // baseSequence is exactly the last forwarded sequence (ordered hop, so any
     // gap is a Host protocol error, never something to patch up here).
     applyFrame(record, frame, options) {
+      if (isScopeRecord(record)) {
+        if (frame !== null && typeof frame === 'object' && frame.type === 'scope-update') {
+          let update;
+          try {
+            update = normalizeScopeUpdate(frame, record.target, options);
+          } catch {
+            return { ok: false };
+          }
+          if (
+            update.deviceId !== record.targetDeviceId ||
+            record.seq === null ||
+            update.baseSequence !== record.seq
+          ) {
+            return { ok: false };
+          }
+          record.seq = update.sequence;
+          return { ok: true, snapshot: update };
+        }
+        let snapshot;
+        try {
+          snapshot = normalizeScopeSnapshot(frame, record.target, options);
+        } catch {
+          return { ok: false };
+        }
+        if (snapshot.deviceId !== record.targetDeviceId) {
+          return { ok: false };
+        }
+        if (record.seq !== null && snapshot.sequence <= record.seq) {
+          return { ok: false };
+        }
+        record.seq = snapshot.sequence;
+        if (record.opening) {
+          record.opening = false;
+          delete record.openingDeadline;
+        }
+        return { ok: true, snapshot };
+      }
       if (frame !== null && typeof frame === 'object' && frame.type === 'update') {
         let update;
         try {

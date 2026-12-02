@@ -6,7 +6,13 @@
 // raw docs/task memory/thinking/arguments/signatures are rejected here;
 // nested-call argument previews are a separate bounded string whitelist.
 
-import { messageError, assertId } from './message-protocol.js';
+import { messageError, assertId, normalizeScope } from './message-protocol.js';
+import {
+  MAX_SCOPE_DIRECTORY_ITEMS,
+  MAX_SCOPE_DIRECTORY_DELETED,
+  MAX_SCOPE_LIVE_JSON_BYTES,
+  normalizeScopeSummary,
+} from './scope-protocol.js';
 import { normalizeDeviceName, normalizeDevicePlatform } from './device-metadata.js';
 import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
 import { normalizeLeaseToken, normalizePageId } from './bot-browser/protocol.js';
@@ -24,8 +30,14 @@ const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 export const LIVE_MAX_CLIENT_SUBSCRIPTIONS = 8;
 export const LIVE_MAX_HOST_SUBSCRIPTIONS = 8;
 export const LIVE_MAX_SUBSCRIPTIONS = 128;
+// Scope directory watches use a separate bounded quota so one directory stream
+// per online Host never starves primary / work / browser live slots.
+export const LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS = 32;
+export const LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS = 16;
+export const LIVE_MAX_SCOPE_SUBSCRIPTIONS = 256;
 export const LIVE_OPEN_TIMEOUT_MS = 20000;
 export const MAX_LIVE_JSON_BYTES = 8388608; // 8 MiB per frame, UTF-8 bytes
+export { MAX_SCOPE_LIVE_JSON_BYTES };
 
 // Backwards-compatible WebSocket HTTP Upgrade header negotiation for rolling
 // upgrades. Legacy peers ignore unknown request headers and omit the response
@@ -41,6 +53,9 @@ export const LIVE_EXT_CENTER_FILES = 'center-files-v1';
 // strict field-replacement updates chained by baseSequence. Only routes where the
 // relay saw both hops negotiate it (live-request delta:true) ever carry updates.
 export const LIVE_EXT_PRIMARY_DELTA = 'primary-delta-v1';
+// Host-scoped directory summaries & change hints (bounded preview, local watermark,
+// revision, tombstones) over authenticated Host/Relay routes; never broadcast globally.
+export const LIVE_EXT_SCOPE_DIRECTORY = 'scope-directory-v1';
 const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
@@ -49,6 +64,7 @@ export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_GOOGLE_SETUP_REVISION,
   LIVE_EXT_CENTER_FILES,
   LIVE_EXT_PRIMARY_DELTA,
+  LIVE_EXT_SCOPE_DIRECTORY,
 ]);
 export const NO_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: false,
@@ -61,6 +77,7 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   googleSetupRevision: true,
   centerFiles: true,
   primaryDelta: true,
+  scopeDirectory: true,
 });
 
 const MAX_LIVE_EXTENSIONS_HEADER_BYTES = 512;
@@ -74,10 +91,27 @@ export function normalizeLiveExtensions(value) {
   const googleSetupRevision = value.googleSetupRevision === true;
   const centerFiles = value.centerFiles === true;
   const primaryDelta = value.primaryDelta === true;
-  if (!durableWaits && !hostSources && !browserScreencast && !googleSetupRevision && !centerFiles && !primaryDelta) {
+  const scopeDirectory = value.scopeDirectory === true;
+  if (
+    !durableWaits &&
+    !hostSources &&
+    !browserScreencast &&
+    !googleSetupRevision &&
+    !centerFiles &&
+    !primaryDelta &&
+    !scopeDirectory
+  ) {
     return NO_LIVE_EXTENSIONS;
   }
-  if (durableWaits && hostSources && browserScreencast && googleSetupRevision && centerFiles && primaryDelta) {
+  if (
+    durableWaits &&
+    hostSources &&
+    browserScreencast &&
+    googleSetupRevision &&
+    centerFiles &&
+    primaryDelta &&
+    scopeDirectory
+  ) {
     return ALL_LIVE_EXTENSIONS;
   }
   return Object.freeze({
@@ -87,6 +121,7 @@ export function normalizeLiveExtensions(value) {
     ...(googleSetupRevision ? { googleSetupRevision } : {}),
     ...(centerFiles ? { centerFiles } : {}),
     ...(primaryDelta ? { primaryDelta } : {}),
+    ...(scopeDirectory ? { scopeDirectory } : {}),
   });
 }
 
@@ -109,6 +144,7 @@ export function parseLiveExtensionsHeader(raw) {
   let googleSetupRevision = false;
   let centerFiles = false;
   let primaryDelta = false;
+  let scopeDirectory = false;
   const parts = joined.split(',');
   if (parts.length > MAX_LIVE_EXTENSIONS_TOKENS) return NO_LIVE_EXTENSIONS;
   for (const part of parts) {
@@ -119,8 +155,17 @@ export function parseLiveExtensionsHeader(raw) {
     else if (token === LIVE_EXT_GOOGLE_SETUP_REVISION) googleSetupRevision = true;
     else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
     else if (token === LIVE_EXT_PRIMARY_DELTA) primaryDelta = true;
+    else if (token === LIVE_EXT_SCOPE_DIRECTORY) scopeDirectory = true;
   }
-  return normalizeLiveExtensions({ durableWaits, hostSources, browserScreencast, googleSetupRevision, centerFiles, primaryDelta });
+  return normalizeLiveExtensions({
+    durableWaits,
+    hostSources,
+    browserScreencast,
+    googleSetupRevision,
+    centerFiles,
+    primaryDelta,
+    scopeDirectory,
+  });
 }
 
 export function formatLiveExtensionsHeader(extensions) {
@@ -132,6 +177,7 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.googleSetupRevision) tokens.push(LIVE_EXT_GOOGLE_SETUP_REVISION);
   if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
   if (ext.primaryDelta) tokens.push(LIVE_EXT_PRIMARY_DELTA);
+  if (ext.scopeDirectory) tokens.push(LIVE_EXT_SCOPE_DIRECTORY);
   return tokens.length > 0 ? tokens.join(',') : null;
 }
 
@@ -145,6 +191,7 @@ export function intersectLiveExtensions(local, remote) {
     googleSetupRevision: a.googleSetupRevision && b.googleSetupRevision,
     centerFiles: a.centerFiles && b.centerFiles,
     primaryDelta: a.primaryDelta && b.primaryDelta,
+    scopeDirectory: a.scopeDirectory && b.scopeDirectory,
   });
 }
 
@@ -663,7 +710,30 @@ export function normalizeLiveTarget(target) {
       ...(target.lease === undefined ? {} : { lease: normalizeLeaseToken(target.lease) }),
     };
   }
-  throw invalid("live target.kind must be 'primary', 'work' or 'browser'");
+  if (target.kind === 'scopes') {
+    rejectUnknownFields(target, new Set(['kind', 'scopeKind', 'scopeId']), 'live target');
+    let scopeKind;
+    if (target.scopeKind !== undefined) {
+      if (target.scopeKind !== 'room' && target.scopeKind !== 'dm') {
+        throw invalid("target.scopeKind must be 'room' or 'dm'");
+      }
+      scopeKind = target.scopeKind;
+    }
+    let scopeId;
+    if (target.scopeId !== undefined) {
+      assertId(target.scopeId, 'target.scopeId');
+      scopeId = target.scopeId;
+    }
+    if (scopeKind !== undefined && scopeId !== undefined) {
+      throw invalid('target.scopeKind and target.scopeId are mutually exclusive');
+    }
+    return {
+      kind: 'scopes',
+      ...(scopeKind !== undefined ? { scopeKind } : {}),
+      ...(scopeId !== undefined ? { scopeId } : {}),
+    };
+  }
+  throw invalid("live target.kind must be 'primary', 'work', 'browser' or 'scopes'");
 }
 
 const LEARNING_KEYS = new Set([
@@ -1158,6 +1228,7 @@ export function normalizeLiveSnapshot(frame, target, options) {
   if (isWork) snapshot.scopeId = frame.scopeId;
   if (target) {
     if (target.kind === 'browser') throw invalid('browser routes require browser frame packets');
+    if (target.kind === 'scopes') throw invalid('scopes routes require scope-snapshot or scope-update frames');
     if (frame.botId !== target.botId) throw invalid('snapshot botId does not match target');
     if (target.kind === 'work') {
       if (!isWork) throw invalid('work snapshot must carry scopeId');
@@ -1247,9 +1318,261 @@ export function normalizeLiveUpdate(frame, target, options) {
   };
 }
 
-/** Normalize either a snapshot or (primary-delta-v1) update live frame. */
+const SCOPE_DIRECTORY_ENTRY_KEYS = new Set(['scope', 'authorityDeviceId', 'isAuthority', 'summary']);
+const SCOPE_SNAPSHOT_FRAME_KEYS = new Set([
+  'type',
+  'deviceId',
+  'sequence',
+  'scopeKind',
+  'scopeId',
+  'items',
+  'deletedScopeIds',
+  'truncated',
+]);
+const SCOPE_UPDATE_FRAME_KEYS = new Set([
+  'type',
+  'deviceId',
+  'sequence',
+  'baseSequence',
+  'scopeKind',
+  'scopeId',
+  'upsert',
+  'removedScopeIds',
+  'deletedScopeIds',
+  'truncated',
+]);
+
+function normalizeScopeFilterFields(frame, label) {
+  let scopeKind;
+  if (frame.scopeKind !== undefined) {
+    if (frame.scopeKind !== 'room' && frame.scopeKind !== 'dm') {
+      throw invalid(`${label} scopeKind must be 'room' or 'dm'`);
+    }
+    scopeKind = frame.scopeKind;
+  }
+  let scopeId;
+  if (frame.scopeId !== undefined) {
+    assertId(frame.scopeId, `${label} scopeId`);
+    scopeId = frame.scopeId;
+  }
+  if (scopeKind !== undefined && scopeId !== undefined) {
+    throw invalid(`${label} scopeKind and scopeId are mutually exclusive`);
+  }
+  return { scopeKind, scopeId };
+}
+
+function assertScopeIdList(value, maxLen, label, expectedScopeId) {
+  if (!Array.isArray(value) || value.length > maxLen) {
+    throw invalid(`${label} must be an array of at most ${maxLen} scopeIds`);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of value) {
+    assertId(raw, `${label} item`);
+    if (seen.has(raw)) throw invalid(`${label} contains duplicate scopeId`);
+    if (expectedScopeId !== undefined && raw !== expectedScopeId) {
+      throw invalid(`${label} scopeId does not match frame scopeId filter`);
+    }
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
+export function normalizeScopeDirectoryEntry(entry, label = 'scope directory entry') {
+  if (!isPlainObject(entry)) throw invalid(`${label} must be a plain object`);
+  rejectUnknownFields(entry, SCOPE_DIRECTORY_ENTRY_KEYS, label);
+  const scope = normalizeScope(entry.scope);
+  if (scope.deletedAt !== undefined) {
+    throw invalid(`${label} active entry must not carry deletedAt`);
+  }
+  const authorityDeviceId = entry.authorityDeviceId === null ? null : entry.authorityDeviceId;
+  if (authorityDeviceId !== null) {
+    assertId(authorityDeviceId, `${label}.authorityDeviceId`);
+  }
+  if (typeof entry.isAuthority !== 'boolean') {
+    throw invalid(`${label}.isAuthority must be a boolean`);
+  }
+  const summary = normalizeScopeSummary(entry.summary, `${label}.summary`);
+  return { scope, authorityDeviceId, isAuthority: entry.isAuthority, summary };
+}
+
+function normalizeScopeEntriesList(value, { scopeKind, scopeId }, label) {
+  if (!Array.isArray(value) || value.length > MAX_SCOPE_DIRECTORY_ITEMS) {
+    throw invalid(`${label} must be an array of at most ${MAX_SCOPE_DIRECTORY_ITEMS} entries`);
+  }
+  if (scopeId !== undefined && value.length > 1) {
+    throw invalid(`${label} for a single scopeId must contain at most 1 entry`);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of value) {
+    const entry = normalizeScopeDirectoryEntry(raw, label);
+    const sid = entry.scope.scopeId;
+    if (seen.has(sid)) throw invalid(`${label} contains duplicate scopeId`);
+    if (scopeKind !== undefined && entry.scope.kind !== scopeKind) {
+      throw invalid(`${label} entry kind does not match frame scopeKind filter`);
+    }
+    if (scopeId !== undefined && sid !== scopeId) {
+      throw invalid(`${label} entry scopeId does not match frame scopeId filter`);
+    }
+    seen.add(sid);
+    out.push(entry);
+  }
+  return out;
+}
+
+function assertScopeLiveTargetMatch(target, scopeKind, scopeId, label) {
+  if (!target) return;
+  if (target.kind !== 'scopes') throw invalid(`${label} is allowed only on scopes routes`);
+  if (target.scopeKind !== scopeKind || target.scopeId !== scopeId) {
+    throw invalid(`${label} filter does not match target`);
+  }
+}
+
+export function normalizeScopeSnapshot(frame, target, options) {
+  if (!isPlainObject(frame)) throw invalid('scope-snapshot frame must be a plain object');
+  rejectUnknownFields(frame, SCOPE_SNAPSHOT_FRAME_KEYS, 'scope-snapshot frame');
+  if (frame.type !== 'scope-snapshot') throw invalid('scope-snapshot frame type must be scope-snapshot');
+  const ext = resolveValidationExtensions(options);
+  if (!ext.scopeDirectory) {
+    throw invalid('scope-snapshot frames require the scope-directory-v1 extension');
+  }
+  assertId(frame.deviceId, 'scope-snapshot deviceId');
+  assertNonNegativeSafeInteger(frame.sequence, 'scope-snapshot sequence');
+  const { scopeKind, scopeId } = normalizeScopeFilterFields(frame, 'scope-snapshot');
+  if (typeof frame.truncated !== 'boolean') {
+    throw invalid('scope-snapshot truncated must be a boolean');
+  }
+  let json;
+  try {
+    json = JSON.stringify({
+      type: frame.type,
+      deviceId: frame.deviceId,
+      sequence: frame.sequence,
+      ...(scopeKind !== undefined ? { scopeKind } : {}),
+      ...(scopeId !== undefined ? { scopeId } : {}),
+      items: frame.items,
+      deletedScopeIds: frame.deletedScopeIds,
+      truncated: frame.truncated,
+    });
+  } catch {
+    throw invalid('scope-snapshot frame must be JSON-serializable');
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_SCOPE_LIVE_JSON_BYTES) {
+    throw messageError('REQUEST_TOO_LARGE', 'scope live frame exceeds 512 KiB');
+  }
+  const items = normalizeScopeEntriesList(frame.items, { scopeKind, scopeId }, 'scope-snapshot items');
+  const deletedScopeIds = assertScopeIdList(
+    frame.deletedScopeIds,
+    MAX_SCOPE_DIRECTORY_DELETED,
+    'scope-snapshot deletedScopeIds',
+    scopeId
+  );
+  const itemIds = new Set(items.map((item) => item.scope.scopeId));
+  for (const sid of deletedScopeIds) {
+    if (itemIds.has(sid)) {
+      throw invalid('scope-snapshot scopeId cannot be both active and deleted');
+    }
+  }
+  assertScopeLiveTargetMatch(target, scopeKind, scopeId, 'scope-snapshot');
+  return {
+    type: 'scope-snapshot',
+    deviceId: frame.deviceId,
+    sequence: frame.sequence,
+    ...(scopeKind !== undefined ? { scopeKind } : {}),
+    ...(scopeId !== undefined ? { scopeId } : {}),
+    items,
+    deletedScopeIds,
+    truncated: frame.truncated,
+  };
+}
+
+export function normalizeScopeUpdate(frame, target, options) {
+  if (!isPlainObject(frame)) throw invalid('scope-update frame must be a plain object');
+  rejectUnknownFields(frame, SCOPE_UPDATE_FRAME_KEYS, 'scope-update frame');
+  if (frame.type !== 'scope-update') throw invalid('scope-update frame type must be scope-update');
+  const ext = resolveValidationExtensions(options);
+  if (!ext.scopeDirectory) {
+    throw invalid('scope-update frames require the scope-directory-v1 extension');
+  }
+  assertId(frame.deviceId, 'scope-update deviceId');
+  assertNonNegativeSafeInteger(frame.sequence, 'scope-update sequence');
+  assertNonNegativeSafeInteger(frame.baseSequence, 'scope-update baseSequence');
+  if (frame.sequence <= frame.baseSequence) {
+    throw invalid('scope-update sequence must advance past baseSequence');
+  }
+  const { scopeKind, scopeId } = normalizeScopeFilterFields(frame, 'scope-update');
+  if (frame.truncated !== undefined && typeof frame.truncated !== 'boolean') {
+    throw invalid('scope-update truncated must be a boolean');
+  }
+  let json;
+  try {
+    json = JSON.stringify({
+      type: frame.type,
+      deviceId: frame.deviceId,
+      sequence: frame.sequence,
+      baseSequence: frame.baseSequence,
+      ...(scopeKind !== undefined ? { scopeKind } : {}),
+      ...(scopeId !== undefined ? { scopeId } : {}),
+      upsert: frame.upsert,
+      removedScopeIds: frame.removedScopeIds,
+      deletedScopeIds: frame.deletedScopeIds,
+      ...(frame.truncated !== undefined ? { truncated: frame.truncated } : {}),
+    });
+  } catch {
+    throw invalid('scope-update frame must be JSON-serializable');
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_SCOPE_LIVE_JSON_BYTES) {
+    throw messageError('REQUEST_TOO_LARGE', 'scope live frame exceeds 512 KiB');
+  }
+  const upsert = normalizeScopeEntriesList(frame.upsert, { scopeKind, scopeId }, 'scope-update upsert');
+  const removedScopeIds = assertScopeIdList(
+    frame.removedScopeIds,
+    MAX_SCOPE_DIRECTORY_ITEMS,
+    'scope-update removedScopeIds',
+    scopeId
+  );
+  const deletedScopeIds = assertScopeIdList(
+    frame.deletedScopeIds,
+    MAX_SCOPE_DIRECTORY_DELETED,
+    'scope-update deletedScopeIds',
+    scopeId
+  );
+  const upsertIds = new Set(upsert.map((item) => item.scope.scopeId));
+  const removedSet = new Set(removedScopeIds);
+  for (const sid of removedScopeIds) {
+    if (upsertIds.has(sid)) {
+      throw invalid('scope-update scopeId cannot appear in both upsert and removedScopeIds');
+    }
+  }
+  for (const sid of deletedScopeIds) {
+    if (upsertIds.has(sid) || removedSet.has(sid)) {
+      throw invalid('scope-update scopeId cannot appear in deletedScopeIds alongside upsert or removedScopeIds');
+    }
+  }
+  assertScopeLiveTargetMatch(target, scopeKind, scopeId, 'scope-update');
+  return {
+    type: 'scope-update',
+    deviceId: frame.deviceId,
+    sequence: frame.sequence,
+    baseSequence: frame.baseSequence,
+    ...(scopeKind !== undefined ? { scopeKind } : {}),
+    ...(scopeId !== undefined ? { scopeId } : {}),
+    upsert,
+    removedScopeIds,
+    deletedScopeIds,
+    ...(frame.truncated !== undefined ? { truncated: frame.truncated } : {}),
+  };
+}
+
+/** Normalize a snapshot, primary-delta update, or scope-directory live frame. */
 export function normalizeLiveFrame(frame, target, options) {
-  if (isPlainObject(frame) && frame.type === 'update') return normalizeLiveUpdate(frame, target, options);
+  if (isPlainObject(frame)) {
+    if (frame.type === 'update') return normalizeLiveUpdate(frame, target, options);
+    if (frame.type === 'scope-snapshot') return normalizeScopeSnapshot(frame, target, options);
+    if (frame.type === 'scope-update') return normalizeScopeUpdate(frame, target, options);
+  }
   return normalizeLiveSnapshot(frame, target, options);
 }
 
@@ -1372,6 +1695,9 @@ function normalizeWireLiveTarget(frame, idField, options) {
   if (target.kind === 'browser' && (!resolveValidationExtensions(options).browserScreencast ||
       !isBrowserStreamId(frame[idField]))) {
     throw invalid('browser screencast extension or stream ID is missing');
+  }
+  if (target.kind === 'scopes' && !resolveValidationExtensions(options).scopeDirectory) {
+    throw invalid('scope-directory-v1 extension is required for scopes live target');
   }
   return target;
 }

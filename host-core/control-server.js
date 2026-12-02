@@ -15,7 +15,7 @@ import {
   writeControlJson,
   writeControlError,
 } from './control-http.js';
-import { serveBotLive, serveWorkLive } from './control-live.js';
+import { serveBotLive, serveWorkLive, serveScopesLive } from './control-live.js';
 import { resolveRuntimeExtensions } from './extension-manager.js';
 import { MEMORY_HTTP_INACTIVITY_MS, normalizeControlCall } from './remote-control-protocol.js';
 import {
@@ -127,6 +127,7 @@ const routes = [
   { method: 'GET', key: '/v1/bots/:botId/work-contexts/:scopeKey/live', pattern: /^\/v1\/bots\/([^/]+)\/work-contexts\/([^/]+)\/live\/?$/, params: ['botId', 'scopeKey'], hasBody: false, handler: workLive },
   { method: 'GET', key: '/v1/scopes', pattern: /^\/v1\/scopes\/?$/, params: [], hasBody: false, handler: listScopes },
   { method: 'POST', key: '/v1/scopes', pattern: /^\/v1\/scopes\/?$/, params: [], hasBody: true, handler: createScope },
+  { method: 'GET', key: '/v1/scopes/live', pattern: /^\/v1\/scopes\/live\/?$/, params: [], hasBody: false, handler: scopesLive },
   { method: 'GET', key: '/v1/scopes/:scopeKey/history', pattern: /^\/v1\/scopes\/([^/]+)\/history\/?$/, params: ['scopeKey'], hasBody: false, handler: scopeHistory },
   { method: 'GET', key: '/v1/scopes/:scopeKey/messages/:messageKey', pattern: /^\/v1\/scopes\/([^/]+)\/messages\/([^/]+)\/?$/, params: ['scopeKey', 'messageKey'], hasBody: false, handler: scopeMessage },
   { method: 'GET', key: '/v1/scopes/:scopeKey/messages/:messageKey/delivery', pattern: /^\/v1\/scopes\/([^/]+)\/messages\/([^/]+)\/delivery\/?$/, params: ['scopeKey', 'messageKey'], hasBody: false, handler: scopeMessageDelivery },
@@ -789,6 +790,11 @@ async function workLive(host, runtime, params, body, req, res) {
   await serveWorkLive(req, res, runtime, params.botId, workScopeId(params.scopeKey));
 }
 
+async function scopesLive(host, runtime, params, body, req, res) {
+  const options = parseScopeLiveQuery(new URL(req.url, 'http://' + BIND_HOST).searchParams);
+  await serveScopesLive(req, res, runtime, options);
+}
+
 async function scopeHistory(host, runtime, params, body, req, res) {
   const options = parseScopeQuery(
     new URL(req.url, 'http://' + BIND_HOST).searchParams,
@@ -1000,6 +1006,35 @@ function parseScopeQuery(searchParams, allowed) {
         throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'cursor must be a JSON object');
       }
     }
+  }
+  return options;
+}
+
+function parseScopeLiveQuery(searchParams) {
+  const seen = new Set();
+  const options = {};
+  for (const [key, value] of searchParams) {
+    if (key !== 'scopeKind' && key !== 'scopeId') {
+      throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'unknown query parameter: ' + key);
+    }
+    if (seen.has(key)) {
+      throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'query parameter may appear at most once: ' + key);
+    }
+    seen.add(key);
+    if (key === 'scopeKind') {
+      if (value !== 'room' && value !== 'dm') {
+        throw new ControlHttpError(400, 'INVALID_ARGUMENT', "scopeKind must be 'room' or 'dm'");
+      }
+      options.scopeKind = value;
+    } else {
+      if (value.trim() === '') {
+        throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'scopeId must be a non-empty string');
+      }
+      options.scopeId = value;
+    }
+  }
+  if (options.scopeKind !== undefined && options.scopeId !== undefined) {
+    throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'scopeKind and scopeId are mutually exclusive');
   }
   return options;
 }

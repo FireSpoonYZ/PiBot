@@ -1,6 +1,9 @@
 import type {
   BotLiveFrame,
   WorkLiveFrame,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeDirectoryEndFrame,
   RemoteLiveSnapshot,
   RemoteLiveEnd,
   RemoteControlMethodMap,
@@ -50,6 +53,7 @@ export type {
 } from '../center-contract/index.js';
 
 export const DESKTOP_MAX_OBSERVATIONS: 8;
+export const DESKTOP_MAX_SCOPE_OBSERVATIONS: 32;
 export const DESKTOP_CALL_TIMEOUT_MS: 25000;
 export const INTENT_METHODS: ReadonlySet<DesktopIntentMethod>;
 
@@ -179,7 +183,15 @@ export interface DesktopUiStore {
   close(): void;
 }
 
-export type DesktopLiveFrame = BotLiveFrame | WorkLiveFrame | RemoteLiveSnapshot | RemoteLiveEnd | BrowserLiveFrame;
+export type DesktopLiveFrame =
+  | BotLiveFrame
+  | WorkLiveFrame
+  | RemoteLiveSnapshot
+  | RemoteLiveEnd
+  | BrowserLiveFrame
+  | ScopeDirectorySnapshotFrame
+  | ScopeDirectoryUpdateFrame
+  | ScopeDirectoryEndFrame;
 
 export type DesktopObservationEvent =
   | {

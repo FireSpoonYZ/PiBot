@@ -17,7 +17,7 @@ import type {
   CenterFileResolveResponse,
 } from '../../../center-contract/index.js';
 import type { DesktopObservationEvent } from '../../../host-core/desktop-client.js';
-import type { LiveTarget } from '../../../host-core/index.js';
+import type { LiveTarget, ScopesLiveTarget } from '../../../host-core/index.js';
 import type { CenterFileUploadProgress, CenterFilesTransport } from '../center-files';
 import type {
   BotHostPickImagesResult, BotHostPlugin, CenterSettings, HostCallResult, HostFrameEvent,
@@ -182,7 +182,7 @@ class MobileBotHost implements BotHostPlugin {
   }
   async observe(options: {
     observationId: string;
-    target: { kind: 'primary'; botId: string } | { kind: 'work'; botId: string; scopeId: string };
+    target: { kind: 'primary'; botId: string } | { kind: 'work'; botId: string; scopeId: string } | ScopesLiveTarget;
   }): Promise<{ observationId: string }> {
     // 显式观察要求就绪流；id 在异步请求前预占，失败/终态帧移除。
     // 失败闩锁不裸拒绝：先经单飞行重连重建传输，仍不就绪才按未就绪拒绝。

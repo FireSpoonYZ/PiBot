@@ -45,8 +45,13 @@ import type {
   RemoteControlMethodMap,
   RemoteControlOutcome,
   ScopeCreateInput,
+  ScopeDirectoryEntry,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeMessageSummary,
   ScopeUpdateInput,
   ScopeDeleteInput,
+  ScopesLiveTarget,
   SettingsUpdate,
   TurnAdmissionStatus,
 } from '../../../host-core/index.js';
@@ -108,8 +113,13 @@ export type {
   SettingsUpdate,
   CreateBotInput,
   ScopeCreateInput,
+  ScopeDirectoryEntry,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeMessageSummary,
   ScopeUpdateInput,
   ScopeDeleteInput,
+  ScopesLiveTarget,
 } from '../../../host-core/index.js';
 
 /** 前端冻结的操作身份：generation 标识连接，目标设备独立路由。 */

@@ -25,6 +25,33 @@ export type {
   UseScopeConversationsResult,
 } from './useScopeConversations';
 export {
+  applyScopeDirectorySnapshot,
+  applyScopeDirectoryUpdate,
+  createScopeDetailSyncState,
+  createSourceDirectoryState,
+  errorCodeOf,
+  hasScopeSummary,
+  isBoundScopeTailCursor,
+  isScopeDeletedInfo,
+  isScopeDirectoryUnsupportedError,
+  isScopeLiveRevokedError,
+  mergeScopeDirectoryRecords,
+  onScopeDetailHint,
+  onScopeDetailLiveMode,
+  onScopeDetailReadFinished,
+  onScopeDetailReadStarted,
+  scopeInfoFromDirectoryEntry,
+  shouldPollScopeDetailLegacy,
+} from './scopeDirectorySync';
+export type {
+  BoundScopeTailCursor,
+  MergeableScopeRecord,
+  ScopeDetailSyncAction,
+  ScopeDetailSyncState,
+  ScopeLiveMode,
+  SourceDirectoryState,
+} from './scopeDirectorySync';
+export {
   ACTIVE_CENTER_URL_STORAGE_KEY,
   SCOPE_CONVERSATIONS_CACHE_KEY_PREFIX,
   SCOPE_CONVERSATIONS_CACHE_VERSION,
