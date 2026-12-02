@@ -43,7 +43,8 @@ import {
   parseLiveExtensionsHeader,
   formatLiveExtensionsHeader,
   intersectLiveExtensions,
-  projectLiveSnapshotForPeer
+  projectLiveSnapshotForPeer,
+  projectLiveUpdateForPeer
 } from './remote-live-protocol.js';
 import { controlMethodTimeoutMs, controlMethodVersion, normalizeControlCall } from './remote-control-protocol.js';
 import { addressBrowserStreamPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
@@ -750,7 +751,11 @@ export async function openRelayServer(options = {}) {
     ) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
-    const record = liveRoutes.open(conn, frame.watchId, peer, frame.targetDeviceId, frame.target);
+    // Field deltas only when the watching client and the Host both negotiated
+    // primary-delta-v1 with this relay; any legacy hop keeps full snapshots.
+    const delta = frame.target.kind === 'primary' &&
+      conn.liveExtensions.primaryDelta === true && peer.liveExtensions.primaryDelta === true;
+    const record = liveRoutes.open(conn, frame.watchId, peer, frame.targetDeviceId, frame.target, delta);
     if (!record) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
@@ -758,7 +763,8 @@ export async function openRelayServer(options = {}) {
       type: 'live-request',
       routeId: record.routeId,
       fromDeviceId: conn.deviceId,
-      target: record.target
+      target: record.target,
+      ...(record.delta ? { delta: true } : {})
     }, (err) => {
       if (err) {
         try { peer.ws.terminate(); } catch { /* socket gone */ }
@@ -838,7 +844,9 @@ export async function openRelayServer(options = {}) {
     if (!applied.ok) {
       return closeWith(conn, RELAY_CLOSE.BAD_FRAME);
     }
-    const outboundSnapshot = projectLiveSnapshotForPeer(applied.snapshot, record.client.liveExtensions);
+    const outboundSnapshot = applied.snapshot.type === 'update'
+      ? projectLiveUpdateForPeer(applied.snapshot, record.client.liveExtensions)
+      : projectLiveSnapshotForPeer(applied.snapshot, record.client.liveExtensions);
     if (!writeFrame(record.client.ws, {
       type: 'live-frame',
       watchId: record.watchId,

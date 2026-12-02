@@ -298,6 +298,10 @@ export interface HistoryPage {
   entryChunk?: HistoryEntryChunk;
   /** Latest pi.reset entry id on primary history replies (0 = no known reset on a new Host; absent on old Hosts). */
   clearedThroughEntryId?: number;
+  /** Opaque primary-conversation fork-lineage fingerprint; changes on edit fork even though conversationId stays fixed. */
+  historyLineage?: string;
+  /** Opaque tail continuation cursor emitted on the terminal page (nextCursor === null) of primary history. */
+  tailCursor?: Record<string, unknown> | null;
 }
 
 /** /clear 结果：SDK 用 pi.reset 开新上下文，conversationId 不变。 */
@@ -2919,8 +2923,18 @@ export interface RemoteControl {
   /** Active device directory over the same authenticated relay connection; reads only. */
   listDevices(options?: { limit?: number; cursor?: { afterDeviceId: string } | null; signal?: AbortSignal }): Promise<DevicesDirectoryPage>;
   renameDevice(input: { deviceId: string; displayName: string }, options?: { signal?: AbortSignal }): Promise<DevicesDirectoryItem>;
-  /** Live preview subscription; error ends throw RemoteControlError instead of being yielded. */
-  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget>, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
+  /**
+   * Live preview subscription; error ends throw RemoteControlError instead of being yielded.
+   * With `deltas: true` a primary watch over a primary-delta-v1 route yields BotLiveUpdate
+   * field replacements after the first snapshot (slow consumers get merged updates); without
+   * it, every frame is expanded to a full snapshot as before.
+   */
+  live(
+    targetDeviceId: string,
+    target: { kind: 'primary'; botId: string },
+    options: { signal?: AbortSignal; deltas: true },
+  ): AsyncIterable<RemoteLiveSnapshot | BotLiveUpdate | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
   live(targetDeviceId: string, target: BrowserLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<BrowserLiveFrame | RemoteLiveEnd>;
   live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | RemoteLiveEnd>;
   close(): void;

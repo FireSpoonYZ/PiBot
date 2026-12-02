@@ -10,7 +10,7 @@ import {
   LIVE_OPEN_TIMEOUT_MS,
   normalizeLiveExtensions,
   normalizeLiveTarget,
-  normalizeLiveSnapshot,
+  normalizeLiveFrame,
 } from './remote-live-protocol.js';
 
 function isAbortSignal(signal) {
@@ -49,6 +49,7 @@ export function installRemoteLive(client, hooks) {
   function clearBuffers(sub) {
     sub.pendingSnapshot = null;
     sub.endPayload = null;
+    sub.baseState = null;
   }
 
   function rejectWaiting(sub, err) {
@@ -128,7 +129,7 @@ export function installRemoteLive(client, hooks) {
     }
     let snapshot;
     try {
-      snapshot = normalizeLiveSnapshot(frame.frame, sub.target, {
+      snapshot = normalizeLiveFrame(frame.frame, sub.target, {
         liveExtensions: normalizeLiveExtensions(client.liveExtensions),
       });
     } catch {
@@ -137,6 +138,35 @@ export function installRemoteLive(client, hooks) {
     }
     if (sub.lastSeq !== null && snapshot.sequence <= sub.lastSeq) {
       protocolViolation();
+      return;
+    }
+    if (snapshot.type === 'update') {
+      // 字段增量必须接在本订阅上一帧之后：缺基线/跳帧/换会话均为协议违规，绝不猜测修补。
+      if (sub.baseState === null || snapshot.baseSequence !== sub.lastSeq || snapshot.conversationId !== sub.convId) {
+        protocolViolation();
+        return;
+      }
+      sub.lastSeq = snapshot.sequence;
+      sub.baseState = { ...sub.baseState, ...snapshot.changes };
+      if (Object.keys(snapshot.changes).length === 0) return;
+      if (sub.deltas) {
+        publishUpdate(sub, {
+          type: 'update',
+          botId: snapshot.botId,
+          conversationId: snapshot.conversationId,
+          sequence: snapshot.sequence,
+          changes: snapshot.changes,
+        });
+      } else {
+        // 未选用增量的消费者保持旧契约：按最新基线展开为完整快照。
+        publish(sub, {
+          type: 'snapshot',
+          botId: snapshot.botId,
+          conversationId: snapshot.conversationId,
+          sequence: snapshot.sequence,
+          state: sub.baseState,
+        });
+      }
       return;
     }
     if (sub.convId !== null) {
@@ -148,7 +178,29 @@ export function installRemoteLive(client, hooks) {
       sub.convId = snapshot.conversationId;
     }
     sub.lastSeq = snapshot.sequence;
+    if (sub.target.kind === 'primary') sub.baseState = snapshot.state;
     publish(sub, snapshot);
+  }
+
+  // 增量消费者的慢速合并：只保留一个待交付帧。待交付为快照则并为最新完整快照，
+  // 为更新则按字段整体替换合并 changes（结合律成立），绝不丢弃已累积的增量。
+  function publishUpdate(sub, update) {
+    const pending = sub.pendingSnapshot;
+    if (sub.waitingResolve !== null || pending === null) {
+      publish(sub, update);
+      return;
+    }
+    if (pending.type === 'update') {
+      publish(sub, { ...update, changes: { ...pending.changes, ...update.changes } });
+    } else {
+      publish(sub, {
+        type: 'snapshot',
+        botId: update.botId,
+        conversationId: update.conversationId,
+        sequence: update.sequence,
+        state: sub.baseState,
+      });
+    }
   }
 
   function onBrowserFrame(packet) {
@@ -237,6 +289,7 @@ export function installRemoteLive(client, hooks) {
   function live(targetDeviceId, target, options) {
     if (client.closed || client.violated) throw makeError('NOT_CONNECTED', 'not-sent');
     let liveSignal;
+    let deltas = false;
     if (options !== undefined && options !== null) {
       if (typeof options !== 'object' || Array.isArray(options)) {
         throw makeError('INVALID_ARGUMENT', 'not-sent');
@@ -245,6 +298,10 @@ export function installRemoteLive(client, hooks) {
       if (liveSignal !== undefined && !isAbortSignal(liveSignal)) {
         throw makeError('INVALID_ARGUMENT', 'not-sent');
       }
+      if (options.deltas !== undefined && typeof options.deltas !== 'boolean') {
+        throw makeError('INVALID_ARGUMENT', 'not-sent');
+      }
+      deltas = options.deltas === true;
     }
     if (liveSignal && liveSignal.aborted) {
       throw makeError('CANCELLED', 'not-sent');
@@ -279,6 +336,10 @@ export function installRemoteLive(client, hooks) {
       endPayload: null,
       receivedSnapshot: false,
       lastSeq: null,
+      // 主私聊最新完整状态基线（仅用于接续字段增量；每订阅一份，受订阅上限约束）。
+      baseState: null,
+      // 消费者选用：交付 update 帧；否则展开为完整快照（旧契约）。
+      deltas: deltas && norm.kind === 'primary',
       yieldedBrowserSeq: null,
       convId: null,
       openTimer: null,
