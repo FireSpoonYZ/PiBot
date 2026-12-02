@@ -1,5 +1,6 @@
 // Bot 工具扩展面板（MCP & 插件，已过滤 skill）。
 // 免密直连中心，不再弹出管理员密码框或暴露 revision / Center / Host 等底层黑话。
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Plug, Save } from 'lucide-react';
 import type {
   CenterBotCapabilityEntry,
@@ -8,6 +9,7 @@ import type {
 } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { ActionBar } from '../../../web/src/components/ui';
+import { createBrokerCenterTransport, createCenterApi } from '../../../web/src/center-admin/transport';
 import { GoogleCapabilitySection } from '../../../web/src/google/GoogleCapabilitySection';
 import { isSharedGoogleCapabilityEntry } from '../../../web/src/google/googleCopy';
 import type { GoogleSetupControlCall } from '../../../web/src/google/types';
@@ -71,12 +73,33 @@ export function BotCapabilities({
     capabilityErrors,
   } = useBotCapabilities({ api, identity, deviceId, botId, t, onAuthenticated, waitForFreshRuntime: true });
 
-  // 技能已拆分至独立「技能」页签；统一记忆能力与中心共享 Google Workspace 由上方独立卡片呈现，不暴露底层重复开关。
+  const [memoryPolicySupported, setMemoryPolicySupported] = useState(false);
+
+  useEffect(() => {
+    setMemoryPolicySupported(false);
+  }, [deviceId, botId]);
+
+  const memoryApi = useMemo(
+    () =>
+      createCenterApi(
+        createBrokerCenterTransport((op, params) =>
+          api.broker(
+            identity,
+            op as 'center_admin_request',
+            params as { method: string; path: string; body?: unknown },
+          ),
+        ),
+      ),
+    [api, identity],
+  );
+
+  // 技能已拆分至独立「技能」页签；中心共享 Google Workspace 由上方独立卡片呈现；
+  // 仅在确认 Center 支持统一记忆策略接口后隐藏底层重复记忆插件开关（兼容旧 Center 回退）。
   const toolEntries = entries.filter(
     (entry) =>
       entry.installation.kind !== 'skill' &&
       !isSharedGoogleCapabilityEntry(entry) &&
-      !isMemoryPluginPackageId(entry.installation.packageId),
+      (!memoryPolicySupported || !isMemoryPluginPackageId(entry.installation.packageId)),
   );
 
   const statusText = (status: CenterRuntimeApplyStatus): string =>
@@ -111,12 +134,12 @@ export function BotCapabilities({
       ) : null}
 
       <BotMemorySection
-        api={api}
-        identity={identity}
+        api={memoryApi}
         deviceId={deviceId}
         botId={botId}
         botName={botName}
         variant="desktop"
+        onSupportChange={setMemoryPolicySupported}
         onOpenCenterAdmin={onOpenCenterAdmin}
       />
 
