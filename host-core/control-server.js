@@ -176,7 +176,7 @@ const SLOW_ROUTE_KEYS = new Set([
  * 只固定绑定 127.0.0.1；单个 openRuntime + 单独 openHost 登记连接。
  */
 export async function openControlServer(options) {
-  const { token, port = DEFAULT_PORT, settings, getServiceStatus, deferResume, onBotsChanged, onBotsSync, ...runtimeOptions } = options ?? {};
+  const { token, port = DEFAULT_PORT, settings, getServiceStatus, deferResume, onBotsChanged, onBotsSync, onUpdateStateChanged, ...runtimeOptions } = options ?? {};
   // 可选 settings/callback 一旦提供必须完整合法，否则 INVALID_ARGUMENT，不静默当未配置。
   let settingsStore = null;
   let activeRevision = null;
@@ -198,6 +198,9 @@ export async function openControlServer(options) {
   if (getServiceStatus !== undefined && typeof getServiceStatus !== 'function') {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'getServiceStatus must be a function');
   }
+  if (onUpdateStateChanged !== undefined && typeof onUpdateStateChanged !== 'function') {
+    throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'onUpdateStateChanged must be a function');
+  }
   const ctx = {
     settingsStore,
     activeRevision,
@@ -205,6 +208,7 @@ export async function openControlServer(options) {
     centerManaged: Boolean(runtimeOptions.centerRuntime),
     onBotsChanged,
     onBotsSync,
+    onUpdateStateChanged: onUpdateStateChanged ?? null,
   };
   assertPort(port);
   // token 格式由 createControlAuthorizer 校验；在打开任何数据前调用并保留结果。
@@ -904,7 +908,7 @@ async function discoverModels(host, runtime, params, body, req, res) {
   writeControlJson(res, 200, await runtime.discoverProviderModels(body));
 }
 
-async function updateService(host, runtime, params, body, req, res) {
+async function updateService(host, runtime, params, body, req, res, ctx) {
   assertNoQuery(req);
   if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some(key => !['action', 'stopActive'].includes(key))
@@ -912,9 +916,14 @@ async function updateService(host, runtime, params, body, req, res) {
       || (body.stopActive !== undefined && typeof body.stopActive !== 'boolean')) {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'invalid update operation');
   }
-  writeControlJson(res, 200, await (body.action === 'prepare'
-    ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })
-    : runtime.cancelUpdate()));
+  try {
+    writeControlJson(res, 200, await (body.action === 'prepare'
+      ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })
+      : runtime.cancelUpdate()));
+  } finally {
+    // 维护状态可能已改变（即使操作中途失败）：只在进程内通知 HostService 作废配置稳定基准。
+    try { ctx?.onUpdateStateChanged?.(body.action); } catch { /* 通知失败不影响更新操作 */ }
+  }
 }
 
 async function serviceStatus(host, runtime, params, body, req, res, ctx) {

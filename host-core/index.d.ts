@@ -1560,6 +1560,8 @@ export interface OpenControlServerOptions extends OpenRuntimeOptions {
   /** Optional local settings store backing /v1/settings; when absent those routes return CONTROL_UNAVAILABLE. */
   settings?: { store: HostSettingsStore; activeRevision: number };
   getServiceStatus?: () => HostServiceStatus;
+  /** In-process notice after POST /v1/service/update prepare/cancel; HostService drops its config reuse baseline. */
+  onUpdateStateChanged?: (action: 'prepare' | 'cancel') => void;
 }
 
 export interface ControlServer {

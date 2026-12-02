@@ -5,6 +5,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertDeviceToken } from './relay-protocol.js';
 import { assertId } from './message-protocol.js';
+import { normalizeConfigTag } from './center-config-sync.js';
 import {
   MCP_DISPATCH_CAPABILITY_HEADER,
   MCP_DISPATCH_SESSION_ISOLATION,
@@ -192,9 +193,16 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     return { code: null, message: null };
   };
   const request = async (path, options = {}) => {
-    const req = start(path, options);
+    // 条件读（仅配置快照/部署计划）：只在调用方给出有界标签时发送 If-None-Match；
+    // 304 只在发送过标签时才接受，服务端在设备鉴权通过后才会回 304。
+    const conditionalTag = options.conditional ? normalizeConfigTag(options.ifNoneMatch) : null;
+    const req = start(path, conditionalTag ? { ...options, headers: { ...(options.headers ?? {}), 'If-None-Match': conditionalTag } } : options);
     req.setTimeout(30000, () => req.destroy(centerError('CENTER_OFFLINE', 'center request timed out')));
     const response = await new Promise((resolve, reject) => { req.once('response', resolve); req.once('error', reject); });
+    if (conditionalTag && response.statusCode === 304) {
+      response.resume();
+      return { notModified: true, etag: conditionalTag };
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       const isOAuthTokenPath = path === '/api/oauth/token';
       const isTaskPath = path.startsWith('/api/host/tasks/') || path.startsWith('/api/host/task-dispatches/');
@@ -268,8 +276,12 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     const result = Buffer.concat(chunks);
     if (options.binary) return result;
     if (response.statusCode === 204) return;
-    try { return JSON.parse(result.toString('utf8')); }
+    let parsed;
+    try { parsed = JSON.parse(result.toString('utf8')); }
     catch { throw centerError('CENTER_REQUEST_FAILED', 'invalid center response'); }
+    // 旧 Center 不回 ETag：etag 为 null，调用方按原契约每次完整应用。
+    if (options.conditional) return { notModified: false, etag: normalizeConfigTag(response.headers.etag), value: parsed };
+    return parsed;
   };
   const ensureOAuthToken = async (signal) => {
     if (closed || signal?.aborted) throw centerError('CENTER_OFFLINE', 'center is disconnected');
@@ -570,8 +582,12 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     },
     getConnection: (signal) => request('/api/host/connection', { signal }),
     getSnapshot: () => request('/api/host/snapshot'),
+    /** 条件读配置快照：返回 { notModified, etag, value }；etag 只是服务端不透明标签，仅存内存。 */
+    getSnapshotIfChanged: (etag) => request('/api/host/snapshot', { conditional: true, ifNoneMatch: etag }),
     reportRuntime: (receipt) => request('/api/host/receipt', { method: 'POST', body: receipt }),
     getDeployments: () => request('/api/host/deployments'),
+    /** 条件读部署计划：与配置快照分开校验，返回 { notModified, etag, value }。 */
+    getDeploymentsIfChanged: (etag) => request('/api/host/deployments', { conditional: true, ifNoneMatch: etag }),
     reportDeployment: (receipt) => request('/api/host/deployments/receipt', { method: 'POST', body: receipt }),
     fetchArtifact: (ref, options = {}) => {
       const query = typeof options.admissionId === 'string' && options.admissionId

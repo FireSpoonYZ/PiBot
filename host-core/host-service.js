@@ -5,6 +5,7 @@ import { openHost } from './host.js';
 import { openHostSettings, normalizeHostSettings } from './host-settings.js';
 import { applyCenterModels, parseExecutionOptions } from './runtime-models.js';
 import { connectCenter } from './center-client.js';
+import { canReuseStable, isStableApply, normalizeConfigTag, readCenterConfig, readCenterDeployments } from './center-config-sync.js';
 import { openManagedInstaller } from './managed-install/index.js';
 import { createTurnSynchronizer } from './turn-sync.js';
 import { openControlServer } from './control-server.js';
@@ -73,6 +74,10 @@ export async function openHostService(options) {
   let pendingTurnRestore = null;
   // 初次全局 resume 是否已发生：pin 恢复失败时保持 false，恢复成功的刷新中补一次。
   let schedulerResumed = false;
+  // 上次完全稳定成功应用的基准（仅内存：服务端不透明标签 + 回执，不含快照正文/凭据，不落盘）。
+  // 任一应用开始、失败、断线或更新维护状态变化都置空；只有它存在且状态未变时，
+  // 普通核对才带 If-None-Match，两域都 304 时跳过重复 apply/回执/额外唤醒。
+  let stableConfig = null;
   let serial = Promise.resolve();
   const RECONCILE_INTERVAL_MS = 30000;
   const RETRY_INTERVAL_MS = 1000;
@@ -110,6 +115,7 @@ export async function openHostService(options) {
     retryTimer = null;
     lastReported = null;
     lastApplyingRevision = null;
+    stableConfig = null;
     state = { ...state, state: 'disconnected', appliedRevision: null, error: { code: 'CENTER_OFFLINE', message: 'center disconnected' } };
     if (control) void control.setCenterOnline(false).catch(() => {});
     if (!closed) scheduleReconnect();
@@ -173,19 +179,22 @@ export async function openHostService(options) {
       throw err;
     }
   }
-  async function applyPlans(current) {
+  /** fetched 为本轮已读取的部署计划（含标签）；缺省时整包读取。每个计划仍逐个 apply 并回报。 */
+  async function applyPlans(current, fetched = null) {
     let waiting = false;
     const planned = [];
     const failed = [];
-    for (const plan of await current.getDeployments()) {
+    const deployments = fetched ?? await readCenterDeployments(current);
+    for (const plan of deployments.value) {
       if (current !== client) throw offlineError();
       planned.push(plan.installationId);
       // 失败已由 installer 按计划回报中心；单个部署失败不再令整个 Host 断线。
+      // 回执上报失败会抛出或转为 failed：本轮不会被记为稳定，后续核对会重新 apply 并补报。
       const receipt = await installer.apply(plan);
       if (receipt.phase === 'waiting-idle') waiting = true;
       if (receipt.phase === 'failed') failed.push(plan.installationId);
     }
-    return { waiting, planned, failed };
+    return { waiting, planned, failed, deploymentsTag: deployments.etag ?? null };
   }
   /** 合并在线激活阶段的能力失败：只有真的全部应用才算 applied，不伪报。 */
   function mergeActivation(result, activation) {
@@ -202,8 +211,10 @@ export async function openHostService(options) {
       error: failed ? { code: 'RUNTIME_APPLY_FAILED', message: 'runtime configuration was only partially applied' } : result.error,
       capabilityErrors: [...result.capabilityErrors, ...errors] };
   }
-  async function apply(snapshot, current, gen, { plansApplied = false, resume = false, planning = null } = {}) {
+  async function apply(snapshot, current, gen, { plansApplied = false, resume = false, planning = null, deployments = null, snapshotTag = null } = {}) {
     if (snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
+    // 完整应用开始即作废旧基准；只有本轮完全稳定成功才重新记录。
+    stableConfig = null;
     // 冷启动 pin 恢复未完成时，每次刷新先重试恢复：成功才继续普通应用。
     // 恢复暂停期间绝不 revoke/plan/apply/setCenterOnline/resume——撤销与部署同样会
     // 在未钉的旧 set 上写授权/关实例，且在线激活会重开准入并唤醒 SDK 隐式 resume。
@@ -226,7 +237,7 @@ export async function openHostService(options) {
     }
     // 新快照已校验：在此同步撤销该撤销的授权（同步删 policy，先于部署/空闲检查）。
     void control.revokeCenterCapabilities(snapshot);
-    const plans = plansApplied ? (planning ?? { waiting: false, planned: [], failed: [] }) : await applyPlans(current);
+    const plans = plansApplied ? (planning ?? { waiting: false, planned: [], failed: [], deploymentsTag: null }) : await applyPlans(current, deployments);
     if (gen !== generation || current !== client) throw offlineError();
     await ensureLinkOnline(snapshot.linkUrl);
     if (gen !== generation || current !== client) throw offlineError();
@@ -252,17 +263,50 @@ export async function openHostService(options) {
     if (gen !== generation || current !== client) throw offlineError();
     state = { state: 'ready', centerUrl: center.url, appliedRevision: receipt.appliedRevision, error: receipt.error ?? null };
     scheduleRetry(plans.waiting || receipt.bots.some((bot) => bot.status === 'waiting-idle'));
+    stableConfig = isStableApply({ snapshot, snapshotTag, deploymentsTag: plans.deploymentsTag, planning: plans, receipt, pendingTurnRestore })
+      ? { client: current, generation: gen, revision: snapshot.revision, linkUrl: snapshot.linkUrl,
+        snapshotTag, deploymentsTag: plans.deploymentsTag, receipt }
+      : null;
     return receipt;
+  }
+  function reuseContext(current, gen) {
+    return { client: current, generation: gen, state, pendingTurnRestore, schedulerResumed,
+      linkUrl, linkOnline: Boolean(link) && link.getStatus().phase === 'online' };
   }
   async function refresh(bootstrap = false) {
     const current = client;
     const gen = generation;
     if (!current) throw offlineError();
-    let snapshot = bootstrap ? (await current.bootstrap(readBots())).snapshot : await current.getSnapshot();
+    let snapshot;
+    let snapshotTag = null;
+    let deployments = null;
+    if (bootstrap) {
+      // 初次/重连/新 Bot 登记总是整包读取并完整应用；部署计划在 apply 内整包读取。
+      const booted = await current.bootstrap(readBots());
+      snapshot = booted.snapshot;
+      snapshotTag = normalizeConfigTag(booted.snapshotTag);
+    } else {
+      // 只有仍处在同一稳定成功状态时才带标签；否则两域整包读取、完整应用（含重试与 waiting-idle）。
+      const reusable = canReuseStable(stableConfig, reuseContext(current, gen)) ? stableConfig : null;
+      let read = await readCenterConfig(current, reusable);
+      if (read.unchanged) {
+        // 304 仅在设备鉴权通过后返回：两域均未变且稳定状态仍成立时，不重复 apply/回执/唤醒。
+        if (stableConfig === reusable && canReuseStable(reusable, reuseContext(current, gen))) return reusable.receipt;
+        // 读取期间状态已变（失败/挂起/链路变化）：退回整包读取与完整应用。
+        read = await readCenterConfig(current, null);
+      }
+      snapshot = read.snapshot;
+      snapshotTag = read.snapshotTag;
+      deployments = read.deploymentsRead;
+    }
     try {
-      snapshot = await initializeBotCwd(snapshot, current, gen);
-      return await apply(snapshot, current, gen);
+      const initialized = await initializeBotCwd(snapshot, current, gen);
+      // cwd 初始化重读过快照时标签已不对应：本轮不记为稳定，下一次核对整包重读。
+      if (initialized !== snapshot) snapshotTag = null;
+      snapshot = initialized;
+      return await apply(snapshot, current, gen, { deployments, snapshotTag });
     } catch (err) {
+      stableConfig = null;
       if (current !== client || closed) throw err;
       // 应用失败不改写已在线状态：旧执行内容仍在服务，交给核对/重试恢复。
       const error = { code: 'CENTER_APPLY_FAILED', message: 'center configuration could not be applied' };
@@ -365,8 +409,10 @@ export async function openHostService(options) {
     try {
       current = await connect();
       const connectedGeneration = generation;
-      const snapshot = await initializeBotCwd((await current.bootstrap(readBots())).snapshot, current, connectedGeneration);
-      await apply(snapshot, current, connectedGeneration);
+      const booted = await current.bootstrap(readBots());
+      const snapshot = await initializeBotCwd(booted.snapshot, current, connectedGeneration);
+      await apply(snapshot, current, connectedGeneration,
+        { snapshotTag: snapshot === booted.snapshot ? normalizeConfigTag(booted.snapshotTag) : null });
     } catch (err) {
       if (!current || isOffline(err)) {
         if (current) await current.close().catch(() => {});
@@ -387,7 +433,9 @@ export async function openHostService(options) {
     activeRevision = lastRevision = settings.revision;
     const current = await connect();
     const initialGeneration = generation;
-    const snapshot = await initializeBotCwd((await current.bootstrap(readBots())).snapshot, current, initialGeneration);
+    const booted = await current.bootstrap(readBots());
+    const snapshot = await initializeBotCwd(booted.snapshot, current, initialGeneration);
+    const bootSnapshotTag = snapshot === booted.snapshot ? normalizeConfigTag(booted.snapshotTag) : null;
     if (snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
     parseRelayUrl(snapshot.linkUrl);
     let installedNpmPath = npmPath;
@@ -474,6 +522,11 @@ export async function openHostService(options) {
         if (!client || closed) return;
         try { await client.syncBots(readBots()); } catch { /* ignore transient sync error */ }
       }),
+      // 更新维护开始/取消会挂起或重置运行时能力：作废稳定基准；取消时立即完整核对以重新上线。
+      onUpdateStateChanged: (action) => {
+        stableConfig = null;
+        if (action === 'cancel' && phase === 'running' && !closed) changed();
+      },
     });
     if (current !== client) throw offlineError();
     await ensureLinkOnline(snapshot.linkUrl);
@@ -489,7 +542,7 @@ export async function openHostService(options) {
         message: typeof err?.message === 'string' && err.message ? err.message.slice(0, 200) : 'turn restoration incomplete',
       };
     }
-    await apply(snapshot, current, initialGeneration, { plansApplied: true, resume: true, planning: bootPlans });
+    await apply(snapshot, current, initialGeneration, { plansApplied: true, resume: true, planning: bootPlans, snapshotTag: bootSnapshotTag });
     if (pendingTurnRestore) {
       state = { ...state, error: pendingTurnRestore };
       scheduleRetry(true);
