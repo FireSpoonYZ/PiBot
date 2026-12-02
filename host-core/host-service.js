@@ -5,7 +5,7 @@ import { openHost } from './host.js';
 import { openHostSettings, normalizeHostSettings } from './host-settings.js';
 import { applyCenterModels, parseExecutionOptions } from './runtime-models.js';
 import { connectCenter } from './center-client.js';
-import { canReuseStable, isStableApply, normalizeConfigTag, readCenterConfig, readCenterDeployments } from './center-config-sync.js';
+import { canReuseStable, isStableApply, normalizeConfigTag, sameConfigTag } from './center-config-sync.js';
 import { openManagedInstaller } from './managed-install/index.js';
 import { createTurnSynchronizer } from './turn-sync.js';
 import { openControlServer } from './control-server.js';
@@ -179,12 +179,13 @@ export async function openHostService(options) {
       throw err;
     }
   }
-  /** fetched 为本轮已读取的部署计划（含标签）；缺省时整包读取。每个计划仍逐个 apply 并回报。 */
+  /** fetched 为本轮已条件读到的新部署计划；缺省时在此（撤权之后）整包读取。每个计划仍逐个 apply 并回报。 */
   async function applyPlans(current, fetched = null) {
     let waiting = false;
     const planned = [];
     const failed = [];
-    const deployments = fetched ?? await readCenterDeployments(current);
+    const deployments = fetched ?? await current.getDeploymentsIfChanged(null);
+    if (!Array.isArray(deployments?.value)) throw invalidArgument('invalid center deployments');
     for (const plan of deployments.value) {
       if (current !== client) throw offlineError();
       planned.push(plan.installationId);
@@ -212,7 +213,7 @@ export async function openHostService(options) {
       capabilityErrors: [...result.capabilityErrors, ...errors] };
   }
   async function apply(snapshot, current, gen, { plansApplied = false, resume = false, planning = null, deployments = null, snapshotTag = null } = {}) {
-    if (snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
     // 完整应用开始即作废旧基准；只有本轮完全稳定成功才重新记录。
     stableConfig = null;
     // 冷启动 pin 恢复未完成时，每次刷新先重试恢复：成功才继续普通应用。
@@ -280,34 +281,49 @@ export async function openHostService(options) {
     let snapshot;
     let snapshotTag = null;
     let deployments = null;
-    if (bootstrap) {
-      // 初次/重连/新 Bot 登记总是整包读取并完整应用；部署计划在 apply 内整包读取。
-      const booted = await current.bootstrap(readBots());
-      snapshot = booted.snapshot;
-      snapshotTag = normalizeConfigTag(booted.snapshotTag);
-    } else {
-      // 只有仍处在同一稳定成功状态时才带标签；否则两域整包读取、完整应用（含重试与 waiting-idle）。
-      const reusable = canReuseStable(stableConfig, reuseContext(current, gen)) ? stableConfig : null;
-      let read = await readCenterConfig(current, reusable);
-      if (read.unchanged) {
-        // 304 仅在设备鉴权通过后返回：两域均未变且稳定状态仍成立时，不重复 apply/回执/唤醒。
-        if (stableConfig === reusable && canReuseStable(reusable, reuseContext(current, gen))) return reusable.receipt;
-        // 读取期间状态已变（失败/挂起/链路变化）：退回整包读取与完整应用。
-        read = await readCenterConfig(current, null);
-      }
-      snapshot = read.snapshot;
-      snapshotTag = read.snapshotTag;
-      deployments = read.deploymentsRead;
-    }
     try {
-      const initialized = await initializeBotCwd(snapshot, current, gen);
-      // cwd 初始化重读过快照时标签已不对应：本轮不记为稳定，下一次核对整包重读。
-      if (initialized !== snapshot) snapshotTag = null;
-      snapshot = initialized;
+      if (bootstrap) {
+        // 初次/重连/新 Bot 登记总是整包读取并完整应用；部署计划在 apply 内撤权之后整包读取。
+        const booted = await current.bootstrap(readBots());
+        snapshot = booted.snapshot;
+        snapshotTag = normalizeConfigTag(booted.snapshotTag);
+      } else {
+        // 只有仍处在同一稳定成功状态时才带快照标签；否则整包读取，先走原 apply/撤权顺序，绝不先碰部署。
+        const reusable = canReuseStable(stableConfig, reuseContext(current, gen)) ? stableConfig : null;
+        const read = await current.getSnapshotIfChanged(reusable?.snapshotTag ?? null);
+        if (gen !== generation || current !== client || closed) throw offlineError();
+        if (!read.notModified) {
+          snapshot = read.value;
+          snapshotTag = read.etag;
+        } else {
+          // 快照 304：上次稳定应用已对同一快照撤权且 pin 已恢复（canReuseStable 保证），
+          // 此时才条件核对部署；任一步失败都落入下方统一错误路径（作废基准、暴露错误、回报失败、安排重试）。
+          let plans = null;
+          if (stableConfig === reusable && canReuseStable(reusable, reuseContext(current, gen))) {
+            plans = await current.getDeploymentsIfChanged(reusable.deploymentsTag);
+            if (gen !== generation || current !== client || closed) throw offlineError();
+            if (plans.notModified && stableConfig === reusable && canReuseStable(reusable, reuseContext(current, gen))) {
+              return reusable.receipt;
+            }
+          }
+          const fresh = await current.getSnapshotIfChanged(null);
+          if (gen !== generation || current !== client || closed) throw offlineError();
+          snapshot = fresh.value;
+          snapshotTag = fresh.etag;
+          // 仅部署变化时沿用已读计划；快照也变了或状态已变则丢弃，回到原顺序：撤权后再读部署。
+          if (plans && !plans.notModified && sameConfigTag(snapshotTag, reusable.snapshotTag)) deployments = plans;
+        }
+      }
+      const initialized = await initializeBotCwd(snapshot, snapshotTag, current, gen);
+      // cwd 初始化重读过快照时，部署计划也随之重读以保持撤权后一致。
+      if (initialized.snapshot !== snapshot) deployments = null;
+      snapshot = initialized.snapshot;
+      snapshotTag = initialized.snapshotTag;
       return await apply(snapshot, current, gen, { deployments, snapshotTag });
     } catch (err) {
       stableConfig = null;
-      if (current !== client || closed) throw err;
+      if (gen !== generation || current !== client || closed) throw err;
+      if (bootstrap && !snapshot) bootstrapPending = true;
       // 应用失败不改写已在线状态：旧执行内容仍在服务，交给核对/重试恢复。
       const error = { code: 'CENTER_APPLY_FAILED', message: 'center configuration could not be applied' };
       state = { ...state, error };
@@ -318,21 +334,21 @@ export async function openHostService(options) {
     }
   }
   /** 一次性 cwd 初始化：只对本次快照中缺值的本机 Bot 各尝试一次 expectedRevision:0 CAS；
-   * 冲突即中心值胜出、绝不重试覆盖。发生过写入时返回一次最新快照，否则原样返回。 */
-  async function initializeBotCwd(snapshot, current, gen) {
+   * 冲突即中心值胜出、绝不重试覆盖。发生过写入时返回一次最新快照及标签，否则原样返回。 */
+  async function initializeBotCwd(snapshot, snapshotTag, current, gen) {
     if (gen !== generation || current !== client || closed) throw offlineError();
-    if (snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
     const pending = new Set();
     for (const bot of snapshot.bots ?? []) {
       if ((bot.cwd === undefined || bot.cwd === null) && typeof bot.botId === 'string' && bot.botId) pending.add(bot.botId);
     }
-    if (pending.size === 0) return snapshot;
+    if (pending.size === 0) return { snapshot, snapshotTag };
     const localCwds = new Map();
     const host = openHost({ dataRoot });
     try {
       for (const bot of host.listBots()) if (pending.has(bot.botId)) localCwds.set(bot.botId, bot.cwd);
     } finally { host.close(); }
-    if (localCwds.size === 0) return snapshot;
+    if (localCwds.size === 0) return { snapshot, snapshotTag };
     for (const [botId, cwd] of localCwds) {
       if (gen !== generation || current !== client || closed) throw offlineError();
       try {
@@ -341,9 +357,9 @@ export async function openHostService(options) {
         if (err?.code !== 'REQUEST_CONFLICT' && err?.code !== 'REVISION_CONFLICT') throw err;
       }
     }
-    const updatedSnapshot = await current.getSnapshot();
+    const updated = await current.getSnapshotIfChanged(null);
     if (gen !== generation || current !== client || closed) throw offlineError();
-    return updatedSnapshot;
+    return { snapshot: updated.value, snapshotTag: updated.etag };
   }
   /** 串行合并刷新：刷新期间的新事件只置脏，本轮结束后补拉最新一次。 */
   function requestRefresh({ bootstrap = false } = {}) {
@@ -410,9 +426,8 @@ export async function openHostService(options) {
       current = await connect();
       const connectedGeneration = generation;
       const booted = await current.bootstrap(readBots());
-      const snapshot = await initializeBotCwd(booted.snapshot, current, connectedGeneration);
-      await apply(snapshot, current, connectedGeneration,
-        { snapshotTag: snapshot === booted.snapshot ? normalizeConfigTag(booted.snapshotTag) : null });
+      const { snapshot, snapshotTag } = await initializeBotCwd(booted.snapshot, normalizeConfigTag(booted.snapshotTag), current, connectedGeneration);
+      await apply(snapshot, current, connectedGeneration, { snapshotTag });
     } catch (err) {
       if (!current || isOffline(err)) {
         if (current) await current.close().catch(() => {});
@@ -434,8 +449,7 @@ export async function openHostService(options) {
     const current = await connect();
     const initialGeneration = generation;
     const booted = await current.bootstrap(readBots());
-    const snapshot = await initializeBotCwd(booted.snapshot, current, initialGeneration);
-    const bootSnapshotTag = snapshot === booted.snapshot ? normalizeConfigTag(booted.snapshotTag) : null;
+    const { snapshot, snapshotTag: bootSnapshotTag } = await initializeBotCwd(booted.snapshot, normalizeConfigTag(booted.snapshotTag), current, initialGeneration);
     if (snapshot.deviceId !== deviceId || snapshot.protocol !== 1) throw invalidArgument('invalid center snapshot');
     parseRelayUrl(snapshot.linkUrl);
     let installedNpmPath = npmPath;

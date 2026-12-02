@@ -5,7 +5,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertDeviceToken } from './relay-protocol.js';
 import { assertId } from './message-protocol.js';
-import { normalizeConfigTag } from './center-config-sync.js';
+import { normalizeConfigTag, sameConfigTag } from './center-config-sync.js';
 import {
   MCP_DISPATCH_CAPABILITY_HEADER,
   MCP_DISPATCH_SESSION_ISOLATION,
@@ -201,7 +201,13 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     const response = await new Promise((resolve, reject) => { req.once('response', resolve); req.once('error', reject); });
     if (conditionalTag && response.statusCode === 304) {
       response.resume();
-      return { notModified: true, etag: conditionalTag };
+      // 保守策略：304 必须回显与请求等价的 ETag（强/弱形式等价）；缺失或显式不同均拒绝，
+      // 不在此盲目重复请求，由调用方作废稳定基准并在下一轮无条件整包读取。
+      const responseTag = normalizeConfigTag(response.headers.etag);
+      if (!sameConfigTag(responseTag, conditionalTag)) {
+        throw centerError('CENTER_REQUEST_FAILED', 'center not-modified response is not verifiable');
+      }
+      return { notModified: true, etag: responseTag };
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       const isOAuthTokenPath = path === '/api/oauth/token';
@@ -275,7 +281,10 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     }
     const result = Buffer.concat(chunks);
     if (options.binary) return result;
-    if (response.statusCode === 204) return;
+    if (response.statusCode === 204) {
+      if (options.conditional) throw centerError('CENTER_REQUEST_FAILED', 'invalid center response');
+      return;
+    }
     let parsed;
     try { parsed = JSON.parse(result.toString('utf8')); }
     catch { throw centerError('CENTER_REQUEST_FAILED', 'invalid center response'); }
