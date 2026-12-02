@@ -1452,14 +1452,14 @@ export async function openRelayServer(options = {}) {
       return { onlineDeviceIds, pendingConnections };
     },
     getOnlineHosts() {
-      const hosts = {};
+      const hosts = new Map();
       for (const [deviceId, conn] of deviceMap) {
         if (peerUsable(conn)) {
-          hosts[deviceId] = {
+          hosts.set(deviceId, {
             controlProtocol: conn.controlProtocol,
             scopeProtocol: conn.scopeProtocol,
             sessionSeq: conn.sessionSeq,
-          };
+          });
         }
       }
       return hosts;

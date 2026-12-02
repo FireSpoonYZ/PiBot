@@ -165,6 +165,43 @@ async function openRawRelayPeer(relayUrl, hello) {
   };
 }
 
+// Network-layer probe on outbound WebSocket client frames: records ONLY
+// `{ method, target }` for `control-call` frames and counts `devices-list`
+// frames, never logging frame params/body or credentials.
+function startRelayWireTrace() {
+  const origSend = WebSocket.prototype.send;
+  const controlCalls = [];
+  let devicesListCalls = 0;
+  WebSocket.prototype.send = function tracedSend(data, ...rest) {
+    if (!this._isServer && typeof data === 'string') {
+      try {
+        const frame = JSON.parse(data);
+        if (frame && frame.type === 'control-call') {
+          controlCalls.push({ method: frame.method, target: frame.targetDeviceId });
+        } else if (frame && frame.type === 'devices-list') {
+          devicesListCalls += 1;
+        }
+      } catch {
+        /* ignore non-JSON frames */
+      }
+    }
+    return origSend.call(this, data, ...rest);
+  };
+  return {
+    takeControlCalls() {
+      return controlCalls.splice(0, controlCalls.length);
+    },
+    takeDevicesListCalls() {
+      const count = devicesListCalls;
+      devicesListCalls = 0;
+      return count;
+    },
+    stop() {
+      WebSocket.prototype.send = origSend;
+    },
+  };
+}
+
 async function createCenterFixture(prefix) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `pibot-${prefix}-`));
   const store = openCenterStore({ dataRoot: root, encryptionKey: randomBytes(32) });
@@ -243,7 +280,6 @@ async function createCenterFixture(prefix) {
 
 async function createHostControl(hostDataRoot, centerUrl) {
   const controlToken = randomBytes(32).toString('base64url');
-  let serviceStatusCalls = 0;
   let statusCenterUrl = centerUrl;
   const control = await openControlServer({
     dataRoot: hostDataRoot,
@@ -251,10 +287,7 @@ async function createHostControl(hostDataRoot, centerUrl) {
     port: 0,
     deferResume: true,
     nativeBridge: async () => ({}),
-    getServiceStatus: () => {
-      serviceStatusCalls += 1;
-      return { center: { state: 'ready', centerUrl: statusCenterUrl } };
-    },
+    getServiceStatus: () => ({ center: { state: 'ready', centerUrl: statusCenterUrl } }),
     centerRuntime: {
       snapshot: { protocol: 1 },
       centerUrl,
@@ -278,8 +311,6 @@ async function createHostControl(hostDataRoot, centerUrl) {
     control,
     controlToken,
     localControl,
-    getServiceStatusCalls: () => serviceStatusCalls,
-    resetServiceStatusCalls: () => { serviceStatusCalls = 0; },
     setStatusCenterUrl: (url) => { statusCenterUrl = url; },
   };
 }
@@ -385,31 +416,118 @@ test('center-contract/host-events and host-core/bot-directory-sync handle snapsh
   assert.equal(delAndRevoke.removedDeviceIds.has('dev-b'), true);
   assert.deepEqual(state.getBots().map((b) => `${b.deviceId}:${b.botId}`), ['dev-a:b1']);
 
-  // 6. Epoch mismatch, regressed seq, or malformed event returns needsSnapshot without corrupting state.
-  assert.deepEqual(
-    state.apply({ epoch: 'ep-2', seq: 1, mode: 'diff', devices: [], events: [] }),
-    { ok: false, needsSnapshot: true },
-  );
-  assert.deepEqual(
-    state.apply({ epoch: 'ep-1', seq: 2, mode: 'diff', devices: [], events: [] }),
-    { ok: false, needsSnapshot: true },
-  );
-  assert.deepEqual(
-    state.apply({
+  // 6. Epoch mismatch, regressed seq, sequence gaps, out-of-order/duplicate/missing ev.seq,
+  //    rawSeq/events length mismatch, malformed events, and upsert bot identity mismatch
+  //    all return needsSnapshot without mutating prior cursor, devices, or bots.
+  const devicesBeforeReject = state.getDevices();
+  const botsBeforeReject = state.getBots();
+  const rejectedDiffs = [
+    // Epoch mismatch
+    { epoch: 'ep-2', seq: 1, mode: 'diff', devices: [], events: [] },
+    // Regressed seq
+    { epoch: 'ep-1', seq: 2, mode: 'diff', devices: [], events: [] },
+    // Advanced rawSeq with empty events (missed events / missed delete)
+    { epoch: 'ep-1', seq: 5, mode: 'diff', devices: [], events: [] },
+    // Unchanged rawSeq with non-empty events
+    { epoch: 'ep-1', seq: 4, mode: 'diff', devices: [], events: [{ seq: 4, deviceId: 'dev-a', botId: 'b1', op: 'delete', bot: null }] },
+    // Sequence gap (missed delete at seq 5)
+    {
+      epoch: 'ep-1',
+      seq: 6,
+      mode: 'diff',
+      devices: [],
+      events: [{ seq: 6, deviceId: 'dev-a', botId: 'b4', op: 'upsert', bot: { deviceId: 'dev-a', botId: 'b4', name: 'Skip' } }],
+    },
+    // Gap with matching count (seq 5 then seq 7 when rawSeq=6)
+    {
+      epoch: 'ep-1',
+      seq: 6,
+      mode: 'diff',
+      devices: [],
+      events: [
+        { seq: 5, deviceId: 'dev-a', botId: 'b1', op: 'delete', bot: null },
+        { seq: 7, deviceId: 'dev-a', botId: 'b4', op: 'upsert', bot: { deviceId: 'dev-a', botId: 'b4', name: 'Jump' } },
+      ],
+    },
+    // Out-of-order events (seq 6 before seq 5)
+    {
+      epoch: 'ep-1',
+      seq: 6,
+      mode: 'diff',
+      devices: [],
+      events: [
+        { seq: 6, deviceId: 'dev-a', botId: 'b4', op: 'upsert', bot: { deviceId: 'dev-a', botId: 'b4', name: 'OOB' } },
+        { seq: 5, deviceId: 'dev-a', botId: 'b1', op: 'delete', bot: null },
+      ],
+    },
+    // Duplicate event seq (5, 5)
+    {
+      epoch: 'ep-1',
+      seq: 6,
+      mode: 'diff',
+      devices: [],
+      events: [
+        { seq: 5, deviceId: 'dev-a', botId: 'b1', op: 'delete', bot: null },
+        { seq: 5, deviceId: 'dev-a', botId: 'b4', op: 'upsert', bot: { deviceId: 'dev-a', botId: 'b4', name: 'Dup' } },
+      ],
+    },
+    // Missing ev.seq
+    {
       epoch: 'ep-1',
       seq: 5,
+      mode: 'diff',
+      devices: [],
+      events: [{ deviceId: 'dev-a', botId: 'b1', op: 'delete', bot: null }],
+    },
+    // Malformed upsert payload
+    {
+      epoch: 'ep-1',
+      seq: 6,
       mode: 'diff',
       devices: [],
       events: [
         { seq: 5, deviceId: 'dev-a', botId: 'b1', op: 'delete', bot: null },
         { seq: 6, deviceId: 'dev-a', botId: 'bad', op: 'upsert', bot: null },
       ],
-    }),
-    { ok: false, needsSnapshot: true },
-  );
-  // Prior state stays intact until caller reloads a snapshot.
-  assert.deepEqual(state.getBots().map((b) => `${b.deviceId}:${b.botId}`), ['dev-a:b1']);
+    },
+    // Upsert bot.deviceId !== ev.deviceId
+    {
+      epoch: 'ep-1',
+      seq: 5,
+      mode: 'diff',
+      devices: [],
+      events: [{ seq: 5, deviceId: 'dev-a', botId: 'b1', op: 'upsert', bot: { deviceId: 'dev-other', botId: 'b1', name: 'Wrong Dev' } }],
+    },
+    // Upsert bot.botId !== ev.botId
+    {
+      epoch: 'ep-1',
+      seq: 5,
+      mode: 'diff',
+      devices: [],
+      events: [{ seq: 5, deviceId: 'dev-a', botId: 'b1', op: 'upsert', bot: { deviceId: 'dev-a', botId: 'b-other', name: 'Wrong Bot' } }],
+    },
+  ];
+  for (const badDiff of rejectedDiffs) {
+    assert.deepEqual(state.apply(badDiff), { ok: false, needsSnapshot: true });
+  }
+  // Prior cursor, devices, and bots remain completely intact after rejected diffs.
   assert.deepEqual(state.getCursor(), { epoch: 'ep-1', sinceSeq: 4 });
+  assert.deepEqual(state.getDevices(), devicesBeforeReject);
+  assert.deepEqual(state.getBots(), botsBeforeReject);
+
+  // 7. Empty diff at unchanged seq=4 still validly updates device online status.
+  const emptyOnlineDiff = state.apply({
+    epoch: 'ep-1',
+    seq: 4,
+    mode: 'diff',
+    devices: [
+      { deviceId: 'dev-a', name: 'Host A Renamed', platform: 'linux', online: true, controlProtocol: 2, scopeProtocol: 1, hostSessionSeq: 9 },
+    ],
+    events: [],
+  });
+  assert.equal(emptyOnlineDiff.ok, true);
+  assert.deepEqual(state.getCursor(), { epoch: 'ep-1', sinceSeq: 4 });
+  assert.equal(state.getBots()[0].online, true);
 });
 
 test('Center bot-directory-changed covers store commit/rollback, registration, pairing, rename, revocation, bot CRUD, Host online/offline/replacement/protocol changes, bot-seq-unchanged offline diff, window expiry, and full-table bots-sync', { timeout: 20_000 }, async () => {
@@ -428,6 +546,9 @@ test('Center bot-directory-changed covers store commit/rollback, registration, p
     const hostDev = center.registerDevice('dev-host-1', 'Workstation One', 'linux');
     const zeroBotDev = center.registerDevice('dev-zero-bot', 'Zero Bot Phone', 'android');
     const revokedDev = center.registerDevice('dev-revoked', 'Revoked Device', 'linux');
+    // Prototype-key device IDs stay strictly offline when not connected to Relay.
+    const protoCtorDev = center.registerDevice('constructor', 'Offline Ctor Device', 'linux');
+    const protoToStringDev = center.registerDevice('toString', 'Offline ToString Device', 'macos');
 
     // Verify store commit vs rollback & silent no-op replaceDeviceBots.
     const storeEvents = [];
@@ -546,11 +667,30 @@ test('Center bot-directory-changed covers store commit/rollback, registration, p
     assert.equal(syncRes2.statusCode, 200);
     await waitFor(() => dirChangedCount > beforeDelete, { label: 'bots-sync delete emits bot-directory-changed' });
 
-    // 3. Initial snapshot + verify internal center-* relay client is excluded.
+    // 3. Initial snapshot + verify internal center-* relay client is excluded,
+    //    existing listOwnerDevices fields (oauthAdminEnabled) are preserved on
+    //    /api/host/bot-directory, and prototype-named offline IDs stay offline.
+    const onlineHostsMap = center.relay.getOnlineHosts();
+    assert.equal(onlineHostsMap instanceof Map, true);
+    assert.equal(onlineHostsMap.has(protoCtorDev.deviceId), false);
+    assert.equal(onlineHostsMap.has(protoToStringDev.deviceId), false);
+
     const initialSnap = await viewerClient.getBotSync({});
     assert.equal(initialSnap.mode, 'snapshot');
     assert.equal(initialSnap.devices.some((d) => d.deviceId === center.bridge.deviceId), false);
     assert.deepEqual(initialSnap.bots.map((b) => b.botId), ['bot-a']);
+    const snapHostDev = initialSnap.devices.find((d) => d.deviceId === hostDev.deviceId);
+    assert.equal(typeof snapHostDev.oauthAdminEnabled, 'boolean', '/api/host/bot-directory must preserve existing listOwnerDevices fields');
+    assert.equal(snapHostDev.controlProtocol, 0);
+    assert.equal(snapHostDev.scopeProtocol, 0);
+    for (const protoId of [protoCtorDev.deviceId, protoToStringDev.deviceId]) {
+      const entry = initialSnap.devices.find((d) => d.deviceId === protoId);
+      assert.ok(entry, `Expected offline prototype-key device ${protoId}`);
+      assert.equal(entry.online, false, `Offline device ${protoId} must not falsely appear online`);
+      assert.equal(entry.controlProtocol, 0);
+      assert.equal(entry.scopeProtocol, 0);
+      assert.equal(entry.hostSessionSeq, 0);
+    }
     const cursorEpoch = initialSnap.epoch;
     const seqBeforeOnline = initialSnap.seq;
 
@@ -885,9 +1025,11 @@ test('openDesktopClient uses incremental bot_directory push without relay/Host f
   let incompleteLink;
   let desktop;
   let oldServer;
+  let wireTrace;
   const oldSseStreams = [];
 
   try {
+    wireTrace = startRelayWireTrace();
     completeHost = await createHostControl(completeHostRoot, center.baseUrl);
     incompleteHost = await createHostControl(incompleteHostRoot, center.baseUrl);
 
@@ -988,20 +1130,37 @@ test('openDesktopClient uses incremental bot_directory push without relay/Host f
       { label: 'desktop broker capabilities ready' },
     );
 
-    // 1. First bot_directory:
+    // Independent bot_sync preserves existing Center device fields (including oauthAdminEnabled)
+    // alongside incremental protocol metadata, while bot_directory strips oauthAdminEnabled.
+    const rawBotSync = await desktop.request('bot_sync', {});
+    const rawCompleteDev = rawBotSync.devices.find((d) => d.deviceId === completeCred.deviceId);
+    assert.equal(typeof rawCompleteDev?.oauthAdminEnabled, 'boolean');
+    assert.equal(rawCompleteDev.controlProtocol, 2);
+    assert.equal(rawCompleteDev.scopeProtocol, 1);
+
+    // 1. First bot_directory (measured on outbound client WebSocket control-call frames):
     //    - returns changeFeed: 'push'
     //    - excludes internal center-* relay peer
     //    - preserves offline device/bot + cwd/avatar metadata
-    //    - complete Host receives ZERO getServiceStatus/listBots probes!
-    //    - incomplete Host receives targeted probe (going through requireTargetReady -> getServiceStatus)
-    completeHost.resetServiceStatusCalls();
-    incompleteHost.resetServiceStatusCalls();
+    //    - sends ZERO Relay devices-list calls
+    //    - sends ZERO control-calls to complete online Host
+    //    - sends EXACTLY 1 getServiceStatus + 1 listBots to incomplete online Host
+    wireTrace.takeControlCalls();
+    wireTrace.takeDevicesListCalls();
     const dir1 = await desktop.request('bot_directory', {});
     assert.equal(dir1.changeFeed, 'push');
     assert.deepEqual(dir1.errors, []);
     assert.equal(dir1.devices.some((d) => d.deviceId === center.bridge.deviceId), false);
-    assert.equal(completeHost.getServiceStatusCalls(), 0, 'complete online Host must not be probed in push mode');
-    assert.equal(incompleteHost.getServiceStatusCalls(), 1, 'incomplete online Host must be targetedly verified via requireTargetReady');
+    assert.equal('oauthAdminEnabled' in dir1.devices[0], false);
+    assert.equal(wireTrace.takeDevicesListCalls(), 0, 'Center-supplied protocols must avoid Relay devices-list calls');
+    assert.deepEqual(
+      wireTrace.takeControlCalls(),
+      [
+        { method: 'getServiceStatus', target: incompleteCred.deviceId },
+        { method: 'listBots', target: incompleteCred.deviceId },
+      ],
+      'first read must probe only the incomplete Host with 1 getServiceStatus + 1 listBots, and 0 on complete Host',
+    );
 
     const completeEntry = dir1.bots.find((b) => b.deviceId === completeCred.deviceId && b.botId === completeBot.botId);
     assert.ok(completeEntry);
@@ -1019,14 +1178,15 @@ test('openDesktopClient uses incremental bot_directory push without relay/Host f
     assert.ok(offlineEntry);
     assert.equal(offlineEntry.online, false);
 
-    // 2. Steady-state repeat bot_directory does NOT re-probe either Host.
+    // 2. Steady-state repeat bot_directory sends 0 remote Host control-calls and 0 devices-list calls.
     const dir2 = await desktop.request('bot_directory', {});
     assert.equal(dir2.changeFeed, 'push');
-    assert.equal(completeHost.getServiceStatusCalls(), 0);
-    assert.equal(incompleteHost.getServiceStatusCalls(), 1, 'steady state must not repeat incomplete Host probe');
+    assert.deepEqual(wireTrace.takeControlCalls(), [], 'steady state must send 0 remote Host control-calls');
+    assert.equal(wireTrace.takeDevicesListCalls(), 0);
 
     // 3. Targeted Host probe NEVER skips identity/auth readiness: if Center URL mismatches,
-    //    host reconnect invalidates cached probe and requireTargetReady rejects with error.
+    //    host reconnect invalidates cached probe and requireTargetReady rejects on getServiceStatus
+    //    before listBots is ever called (and unrelated complete Host still gets 0 calls).
     incompleteHost.setStatusCenterUrl('https://wrong-center.example.test');
     const dirEventsBeforeOfflineInc = events.filter((e) => e.event === CENTER_BOT_DIRECTORY_CHANGED_EVENT).length;
     await incompleteLink.close();
@@ -1050,9 +1210,16 @@ test('openDesktopClient uses incremental bot_directory push without relay/Host f
         events.filter((e) => e.event === CENTER_BOT_DIRECTORY_CHANGED_EVENT).length > dirEventsBeforeOnlineInc,
       { timeoutMs: 6000, label: 'incomplete Host back online event' },
     );
+    wireTrace.takeControlCalls();
+    wireTrace.takeDevicesListCalls();
     const dirAuthFail = await desktop.request('bot_directory', {});
     assert.equal(dirAuthFail.errors.some((e) => e.deviceId === incompleteCred.deviceId), true, 'requireTargetReady auth check must not be skipped');
-    assert.equal(completeHost.getServiceStatusCalls(), 0, 'unrelated complete Host still gets zero probes');
+    assert.deepEqual(
+      wireTrace.takeControlCalls(),
+      [{ method: 'getServiceStatus', target: incompleteCred.deviceId }],
+      'mismatched Center URL must fail in requireTargetReady without calling listBots or probing complete Host',
+    );
+    assert.equal(wireTrace.takeDevicesListCalls(), 0);
     // Restore Center URL so subsequent checks succeed cleanly.
     incompleteHost.setStatusCenterUrl(center.baseUrl);
 
@@ -1068,27 +1235,35 @@ test('openDesktopClient uses incremental bot_directory push without relay/Host f
     assert.deepEqual(dirEventFrame, { type: 'center_event', event: 'bot-directory-changed' });
     assert.deepEqual(Object.keys(dirEventFrame).sort(), ['event', 'type']);
 
+    wireTrace.takeControlCalls();
     const dirAfterOffline = await desktop.request('bot_directory', {});
     assert.equal(dirAfterOffline.devices.find((d) => d.deviceId === completeCred.deviceId).online, false);
     assert.equal(
       dirAfterOffline.bots.find((b) => b.deviceId === completeCred.deviceId && b.botId === completeBot.botId).online,
       false,
     );
-    assert.equal(completeHost.getServiceStatusCalls(), 0);
+    // incomplete Host recovers its probe now that centerUrl is restored; complete Host gets 0 calls.
+    assert.deepEqual(wireTrace.takeControlCalls(), [
+      { method: 'getServiceStatus', target: incompleteCred.deviceId },
+      { method: 'listBots', target: incompleteCred.deviceId },
+    ]);
 
-    // 5. Bot add & delete via Center store update desktop directory incrementally.
+    // 5. Bot add & delete via Center store update desktop directory incrementally with 0 remote Host calls.
     center.store.upsertDeviceBot(offlineCred.deviceId, {
       deviceId: offlineCred.deviceId,
       botId: 'bot-offline-2',
       name: 'Second Offline Bot',
       primaryConversationId: 'conv-offline-2',
     });
+    wireTrace.takeControlCalls();
     const dirAfterAdd = await desktop.request('bot_directory', {});
     assert.equal(dirAfterAdd.bots.some((b) => b.deviceId === offlineCred.deviceId && b.botId === 'bot-offline-2'), true);
+    assert.deepEqual(wireTrace.takeControlCalls(), []);
 
     center.store.removeDeviceBot(offlineCred.deviceId, 'bot-offline-2');
     const dirAfterDelete = await desktop.request('bot_directory', {});
     assert.equal(dirAfterDelete.bots.some((b) => b.deviceId === offlineCred.deviceId && b.botId === 'bot-offline-2'), false);
+    assert.deepEqual(wireTrace.takeControlCalls(), []);
 
     // 6. Local Host switch preserves local device scope, merges Center metadata, and omits changeFeed: 'push'.
     await desktop.request('connect', {
@@ -1133,6 +1308,7 @@ test('openDesktopClient uses incremental bot_directory push without relay/Host f
     assert.equal(oldDir.changeFeed, undefined, 'old Center must not report push changeFeed');
     assert.equal(oldDir.bots.some((b) => b.deviceId === offlineCred.deviceId), false, 'previous Center cache must not leak across Center switches');
   } finally {
+    wireTrace?.stop();
     await desktop?.close?.().catch(() => {});
     for (const s of oldSseStreams) {
       try { s.destroy(); } catch { /* ignore */ }
@@ -1178,6 +1354,7 @@ test('openDesktopClient clears directoryCache and recovers via snapshot on dropp
     { deviceId: 'dev-a', name: 'Host A', online: false, controlProtocol: 0, scopeProtocol: 0, hostSessionSeq: 0 },
   ];
   let diffEvents = [];
+  let customBotDirResponder = null;
 
   try {
     relay = await openRelayServer({ dataRoot: relayRoot, port: 0 });
@@ -1198,6 +1375,10 @@ test('openDesktopClient clears directoryCache and recovers via snapshot on dropp
         const parsed = new URL(req.url, 'http://127.0.0.1');
         const qEpoch = parsed.searchParams.get('epoch');
         const qSince = parsed.searchParams.get('sinceSeq');
+        if (customBotDirResponder) {
+          const handled = customBotDirResponder({ req, res, qEpoch, qSince });
+          if (handled) return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         if (qEpoch === serverEpoch && qSince !== null && Number(qSince) <= serverSeq) {
           res.end(JSON.stringify({
@@ -1254,6 +1435,71 @@ test('openDesktopClient clears directoryCache and recovers via snapshot on dropp
     assert.match(requestedUrls[1], /epoch=recon-ep-1&sinceSeq=1/);
     assert.deepEqual(dir2.bots.map((b) => b.botId).sort(), ['b1', 'b2']);
 
+    // Corrupted/gapped diff where the single snapshot retry fails: prior cursor & cache MUST remain intact!
+    const urlsBeforeGapFail = requestedUrls.length;
+    customBotDirResponder = ({ res, qSince }) => {
+      if (qSince !== null) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          epoch: serverEpoch,
+          seq: 4,
+          mode: 'diff',
+          devices: deviceList,
+          // Missing seq=3 (missed delete) -> must reject without advancing cursor.
+          events: [{ seq: 4, deviceId: 'dev-a', botId: 'b-skip', op: 'upsert', bot: { deviceId: 'dev-a', botId: 'b-skip', name: 'Skip', primaryConversationId: 'cs' } }],
+        }));
+        return true;
+      }
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }));
+      return true;
+    };
+    await assert.rejects(() => desktop.request('bot_directory', {}));
+    customBotDirResponder = null;
+    assert.deepEqual(
+      requestedUrls.slice(urlsBeforeGapFail),
+      ['/api/host/bot-directory?epoch=recon-ep-1&sinceSeq=2', '/api/host/bot-directory'],
+      'gapped diff must trigger at most one uncursored snapshot reload',
+    );
+    // Next healthy read still starts from preserved cursor sinceSeq=2 and keeps ['b1', 'b2'].
+    const urlsBeforePreserved = requestedUrls.length;
+    const dirPreserved = await desktop.request('bot_directory', {});
+    assert.deepEqual(
+      requestedUrls.slice(urlsBeforePreserved),
+      ['/api/host/bot-directory?epoch=recon-ep-1&sinceSeq=2'],
+      'failed diff + failed snapshot must leave prior cursor intact',
+    );
+    assert.deepEqual(dirPreserved.bots.map((b) => b.botId).sort(), ['b1', 'b2']);
+
+    // Identity-mismatched diff triggers exactly ONE uncursored snapshot reload and recovers cleanly.
+    const urlsBeforeIdMismatch = requestedUrls.length;
+    serverSeq = 3;
+    const b2Renamed = { deviceId: 'dev-a', botId: 'b2', name: 'Beta Recovered', primaryConversationId: 'c2', online: false };
+    botList = [botList[0], b2Renamed];
+    customBotDirResponder = ({ res, qSince }) => {
+      if (qSince !== null) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          epoch: serverEpoch,
+          seq: 3,
+          mode: 'diff',
+          devices: deviceList,
+          events: [{ seq: 3, deviceId: 'dev-a', botId: 'b2', op: 'upsert', bot: { deviceId: 'dev-wrong', botId: 'b2', name: 'Poison' } }],
+        }));
+        return true;
+      }
+      return false;
+    };
+    const dirRecovered = await desktop.request('bot_directory', {});
+    customBotDirResponder = null;
+    assert.equal(dirRecovered.changeFeed, 'push');
+    assert.deepEqual(
+      requestedUrls.slice(urlsBeforeIdMismatch),
+      ['/api/host/bot-directory?epoch=recon-ep-1&sinceSeq=2', '/api/host/bot-directory'],
+      'identity-mismatched diff must fall back to exactly one snapshot reload',
+    );
+    assert.equal(dirRecovered.bots.find((b) => b.botId === 'b2')?.role, 'Beta Recovered');
+
     // SSE stream drops and Center restarts with a new epoch while disconnected -> cache cleared, capabilities re-announced, clean snapshot reload!
     const capCountBeforeDrop = events.filter((e) => e.event === CENTER_HOST_CAPABILITIES_EVENT).length;
     serverEpoch = 'recon-ep-2';
@@ -1272,9 +1518,14 @@ test('openDesktopClient clears directoryCache and recovers via snapshot on dropp
       { label: 'capabilities announced on drop + reconnect' },
     );
 
+    const urlsBeforeReconnectRead = requestedUrls.length;
     const dir3 = await desktop.request('bot_directory', {});
     assert.equal(dir3.changeFeed, 'push');
-    assert.equal(requestedUrls[2], '/api/host/bot-directory', 'reconnected session resets cache and reloads uncursored snapshot');
+    assert.deepEqual(
+      requestedUrls.slice(urlsBeforeReconnectRead),
+      ['/api/host/bot-directory'],
+      'reconnected session resets cache and reloads uncursored snapshot',
+    );
     assert.deepEqual(dir3.bots.map((b) => b.botId), ['b3']);
   } finally {
     await desktop?.close?.().catch(() => {});

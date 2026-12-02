@@ -2426,7 +2426,7 @@ export interface RelayServer {
   readonly url: string | null;
   readonly httpServer?: import('node:http').Server;
   getStatus(): RelayServerStatus;
-  getOnlineHosts?(): Record<string, { controlProtocol: 0 | 1 | 2; scopeProtocol: 0 | 1; sessionSeq: number }>;
+  getOnlineHosts?(): Map<string, { controlProtocol: 0 | 1 | 2; scopeProtocol: 0 | 1; sessionSeq: number }>;
   onDirectoryChange?(listener: (event: { kind: 'host-online' | 'host-offline' | 'host-replaced' | 'device-renamed'; deviceId: string }) => void): () => void;
   call<K extends keyof RemoteControlMethodMap>(
     clientDeviceId: string,

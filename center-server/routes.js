@@ -282,7 +282,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   };
   const listOwnerDevices = () => bridge.listDevices().map(presentDevice);
   const listHostDirectoryDevices = () => (typeof bridge.listDirectoryDevices === 'function'
-    ? bridge.listDirectoryDevices()
+    ? bridge.listDirectoryDevices().map(presentDevice)
     : listOwnerDevices());
   const changed = (result, deviceId) => { deviceId ? notify(deviceId) : notifyAll(); return result; };
 
