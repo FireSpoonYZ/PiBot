@@ -10,7 +10,8 @@ import {
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
   LIVE_MAX_HOST_SUBSCRIPTIONS,
   LIVE_MAX_SUBSCRIPTIONS,
-  normalizeLiveSnapshot
+  normalizeLiveSnapshot,
+  normalizeLiveUpdate
 } from './remote-live-protocol.js';
 
 export {
@@ -42,7 +43,7 @@ export function openLiveRoutes() {
   }
 
   return {
-    open(client, watchId, host, targetDeviceId, target) {
+    open(client, watchId, host, targetDeviceId, target, delta = false) {
       if (
         byRouteId.size >= LIVE_MAX_SUBSCRIPTIONS ||
         countClient(client) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
@@ -56,6 +57,9 @@ export function openLiveRoutes() {
         host,
         targetDeviceId,
         target,
+        // true only when both hops negotiated primary-delta-v1 on a primary
+        // route; the Host is told so in live-request and may then send updates.
+        delta: delta === true && target?.kind === 'primary',
         routeId: randomUUID(),
         seq: null,
         conversationId: null,
@@ -95,11 +99,33 @@ export function openLiveRoutes() {
         (record) => record.opening && record.openingDeadline <= now
       );
     },
-    // Validate a host-supplied snapshot against the stored target and per-route
-    // monotonic sequence / conversationId transition rules. Returns the
-    // normalized snapshot on success; on violation the caller closes the host
-    // and nothing is forwarded. No payload is retained in the record.
+    // Validate a host-supplied snapshot/update against the stored target and
+    // per-route monotonic sequence / conversationId transition rules. Returns
+    // the normalized frame on success; on violation the caller closes the host
+    // and nothing is forwarded. No payload is retained in the record: an update
+    // is only accepted on a delta route, after a snapshot, and when its
+    // baseSequence is exactly the last forwarded sequence (ordered hop, so any
+    // gap is a Host protocol error, never something to patch up here).
     applyFrame(record, frame, options) {
+      if (frame !== null && typeof frame === 'object' && frame.type === 'update') {
+        let update;
+        try {
+          update = normalizeLiveUpdate(frame, record.target, options);
+        } catch {
+          return { ok: false };
+        }
+        if (
+          !record.delta ||
+          record.seq === null ||
+          record.conversationId === null ||
+          update.baseSequence !== record.seq ||
+          update.conversationId !== record.conversationId
+        ) {
+          return { ok: false };
+        }
+        record.seq = update.sequence;
+        return { ok: true, snapshot: update };
+      }
       let snapshot;
       try {
         snapshot = normalizeLiveSnapshot(frame, record.target, options);

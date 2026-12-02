@@ -37,6 +37,10 @@ export const LIVE_EXT_HOST_SOURCES = 'host-sources-v1';
 export const LIVE_EXT_BROWSER_SCREENCAST = 'browser-screencast-v1';
 export const LIVE_EXT_GOOGLE_SETUP_REVISION = 'google-setup-revision-v1';
 export const LIVE_EXT_CENTER_FILES = 'center-files-v1';
+// Primary chat field deltas: first frame is a full snapshot, later frames may be
+// strict field-replacement updates chained by baseSequence. Only routes where the
+// relay saw both hops negotiate it (live-request delta:true) ever carry updates.
+export const LIVE_EXT_PRIMARY_DELTA = 'primary-delta-v1';
 const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
@@ -44,6 +48,7 @@ export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_BROWSER_SCREENCAST,
   LIVE_EXT_GOOGLE_SETUP_REVISION,
   LIVE_EXT_CENTER_FILES,
+  LIVE_EXT_PRIMARY_DELTA,
 ]);
 export const NO_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: false,
@@ -55,6 +60,7 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   browserScreencast: true,
   googleSetupRevision: true,
   centerFiles: true,
+  primaryDelta: true,
 });
 
 const MAX_LIVE_EXTENSIONS_HEADER_BYTES = 512;
@@ -67,14 +73,20 @@ export function normalizeLiveExtensions(value) {
   const browserScreencast = value.browserScreencast === true;
   const googleSetupRevision = value.googleSetupRevision === true;
   const centerFiles = value.centerFiles === true;
-  if (!durableWaits && !hostSources && !browserScreencast && !googleSetupRevision && !centerFiles) return NO_LIVE_EXTENSIONS;
-  if (durableWaits && hostSources && browserScreencast && googleSetupRevision && centerFiles) return ALL_LIVE_EXTENSIONS;
+  const primaryDelta = value.primaryDelta === true;
+  if (!durableWaits && !hostSources && !browserScreencast && !googleSetupRevision && !centerFiles && !primaryDelta) {
+    return NO_LIVE_EXTENSIONS;
+  }
+  if (durableWaits && hostSources && browserScreencast && googleSetupRevision && centerFiles && primaryDelta) {
+    return ALL_LIVE_EXTENSIONS;
+  }
   return Object.freeze({
     durableWaits,
     hostSources,
     ...(browserScreencast ? { browserScreencast } : {}),
     ...(googleSetupRevision ? { googleSetupRevision } : {}),
     ...(centerFiles ? { centerFiles } : {}),
+    ...(primaryDelta ? { primaryDelta } : {}),
   });
 }
 
@@ -96,6 +108,7 @@ export function parseLiveExtensionsHeader(raw) {
   let browserScreencast = false;
   let googleSetupRevision = false;
   let centerFiles = false;
+  let primaryDelta = false;
   const parts = joined.split(',');
   if (parts.length > MAX_LIVE_EXTENSIONS_TOKENS) return NO_LIVE_EXTENSIONS;
   for (const part of parts) {
@@ -105,8 +118,9 @@ export function parseLiveExtensionsHeader(raw) {
     else if (token === LIVE_EXT_BROWSER_SCREENCAST) browserScreencast = true;
     else if (token === LIVE_EXT_GOOGLE_SETUP_REVISION) googleSetupRevision = true;
     else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
+    else if (token === LIVE_EXT_PRIMARY_DELTA) primaryDelta = true;
   }
-  return normalizeLiveExtensions({ durableWaits, hostSources, browserScreencast, googleSetupRevision, centerFiles });
+  return normalizeLiveExtensions({ durableWaits, hostSources, browserScreencast, googleSetupRevision, centerFiles, primaryDelta });
 }
 
 export function formatLiveExtensionsHeader(extensions) {
@@ -117,6 +131,7 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.browserScreencast) tokens.push(LIVE_EXT_BROWSER_SCREENCAST);
   if (ext.googleSetupRevision) tokens.push(LIVE_EXT_GOOGLE_SETUP_REVISION);
   if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
+  if (ext.primaryDelta) tokens.push(LIVE_EXT_PRIMARY_DELTA);
   return tokens.length > 0 ? tokens.join(',') : null;
 }
 
@@ -129,6 +144,7 @@ export function intersectLiveExtensions(local, remote) {
     browserScreencast: a.browserScreencast && b.browserScreencast,
     googleSetupRevision: a.googleSetupRevision && b.googleSetupRevision,
     centerFiles: a.centerFiles && b.centerFiles,
+    primaryDelta: a.primaryDelta && b.primaryDelta,
   });
 }
 
@@ -1155,6 +1171,99 @@ export function normalizeLiveSnapshot(frame, target, options) {
   return snapshot;
 }
 
+// Strict update envelope; primary-only (no scopeId), conversationId never null.
+const UPDATE_FRAME_KEYS = new Set(['type', 'botId', 'conversationId', 'sequence', 'baseSequence', 'changes']);
+
+// Smallest state accepted by normalizeLiveState; update changes are overlaid on
+// it so each changed field gets exactly the same validation as in a snapshot.
+function minimalLiveStateBase() {
+  return {
+    history: [],
+    historyTruncated: false,
+    lastEntryId: null,
+    generation: null,
+    tools: [],
+    toolsTruncated: false,
+    busy: false,
+    queuedCount: 0,
+  };
+}
+
+/**
+ * Normalize a primary field-replacement update frame (primary-delta-v1 only).
+ * Every changed key must be a known state field (extension-gated like a
+ * snapshot) and each value is validated by the snapshot validator; there is
+ * no removal semantics: a field that disappears forces a full snapshot.
+ * sequence must advance past baseSequence; whether baseSequence matches the
+ * receiver's last frame is checked by each hop, never repaired silently.
+ */
+export function normalizeLiveUpdate(frame, target, options) {
+  if (!isPlainObject(frame)) throw invalid('update frame must be a plain object');
+  rejectUnknownFields(frame, UPDATE_FRAME_KEYS, 'update frame');
+  if (frame.type !== 'update') throw invalid('update frame type must be update');
+  const ext = resolveValidationExtensions(options);
+  if (!ext.primaryDelta) throw invalid('update frames require the primary-delta-v1 extension');
+  assertId(frame.botId, 'botId');
+  assertId(frame.conversationId, 'conversationId');
+  assertNonNegativeSafeInteger(frame.sequence, 'update sequence');
+  assertNonNegativeSafeInteger(frame.baseSequence, 'update baseSequence');
+  if (frame.sequence <= frame.baseSequence) throw invalid('update sequence must advance past baseSequence');
+  if (!isPlainObject(frame.changes)) throw invalid('update changes must be a plain object');
+  let json;
+  try {
+    json = JSON.stringify({
+      type: frame.type,
+      botId: frame.botId,
+      conversationId: frame.conversationId,
+      sequence: frame.sequence,
+      baseSequence: frame.baseSequence,
+      changes: frame.changes,
+    });
+  } catch {
+    throw invalid('update frame must be JSON-serializable');
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_LIVE_JSON_BYTES) {
+    throw messageError('REQUEST_TOO_LARGE', 'live frame exceeds 8 MiB');
+  }
+  const keys = Object.keys(frame.changes);
+  for (const key of keys) {
+    if (!EXTENDED_STATE_KEYS.has(key)) throw invalid(`update changes has unknown field: ${key}`);
+    if (frame.changes[key] === undefined) throw invalid(`update change ${key} must carry a value`);
+  }
+  const merged = normalizeLiveState({ ...minimalLiveStateBase(), ...frame.changes }, ext);
+  const changes = {};
+  for (const key of keys) changes[key] = merged[key];
+  if (target) {
+    if (target.kind !== 'primary') throw invalid('update frames are allowed only on primary routes');
+    if (frame.botId !== target.botId) throw invalid('update botId does not match target');
+  }
+  return {
+    type: 'update',
+    botId: frame.botId,
+    conversationId: frame.conversationId,
+    sequence: frame.sequence,
+    baseSequence: frame.baseSequence,
+    changes,
+  };
+}
+
+/** Normalize either a snapshot or (primary-delta-v1) update live frame. */
+export function normalizeLiveFrame(frame, target, options) {
+  if (isPlainObject(frame) && frame.type === 'update') return normalizeLiveUpdate(frame, target, options);
+  return normalizeLiveSnapshot(frame, target, options);
+}
+
+/**
+ * Project an update for a peer's negotiated extensions with the same rules as
+ * projectLiveSnapshotForPeer, applied only to the changed fields. A field the
+ * peer cannot see (e.g. durableWaits) is dropped; the result may be empty.
+ */
+export function projectLiveUpdateForPeer(update, peerExtensions) {
+  if (!isPlainObject(update) || !isPlainObject(update.changes)) return update;
+  const projected = projectLiveSnapshotForPeer({ state: update.changes }, peerExtensions);
+  return projected.state === update.changes ? update : { ...update, changes: projected.state };
+}
+
 function normalizeLiveEnd(frame, label) {
   if (typeof frame.reason !== 'string' || !END_REASONS.has(frame.reason)) {
     throw invalid(`${label} reason must be an allowed live end reason`);
@@ -1320,7 +1429,7 @@ export function readLiveHostFrame(parsed, options) {
     case 'live-frame': {
       rejectUnknownFields(parsed, new Set(['type', 'routeId', 'frame']), 'live-frame frame');
       assertId(parsed.routeId, 'routeId');
-      return { type: 'live-frame', routeId: parsed.routeId, frame: normalizeLiveSnapshot(parsed.frame, undefined, options) };
+      return { type: 'live-frame', routeId: parsed.routeId, frame: normalizeLiveFrame(parsed.frame, undefined, options) };
     }
     case 'live-end': {
       rejectUnknownFields(parsed, new Set(['type', 'routeId', 'reason', 'code']), 'live-end frame');
@@ -1341,14 +1450,22 @@ export function readLiveServerFrame(parsed, options) {
   if (!isPlainObject(parsed)) throw invalid('live frame must be an object');
   switch (parsed.type) {
     case 'live-request': {
-      rejectUnknownFields(parsed, new Set(['type', 'routeId', 'fromDeviceId', 'target']), 'live-request frame');
+      rejectUnknownFields(parsed, new Set(['type', 'routeId', 'fromDeviceId', 'target', 'delta']), 'live-request frame');
       assertId(parsed.routeId, 'routeId');
       assertId(parsed.fromDeviceId, 'fromDeviceId');
+      const target = normalizeWireLiveTarget(parsed, 'routeId', options);
+      // delta:true is the relay's statement that both hops negotiated
+      // primary-delta-v1 for this primary route; it is never implied.
+      if (parsed.delta !== undefined &&
+          (parsed.delta !== true || !resolveValidationExtensions(options).primaryDelta || target.kind !== 'primary')) {
+        throw invalid('live-request delta requires primary-delta-v1 on a primary route');
+      }
       return {
         type: 'live-request',
         routeId: parsed.routeId,
         fromDeviceId: parsed.fromDeviceId,
-        target: normalizeWireLiveTarget(parsed, 'routeId', options),
+        target,
+        ...(parsed.delta === true ? { delta: true } : {}),
       };
     }
     case 'live-cancel': {
@@ -1366,7 +1483,7 @@ export function readLiveServerFrame(parsed, options) {
         type: 'live-frame',
         watchId: parsed.watchId,
         targetDeviceId: parsed.targetDeviceId,
-        frame: normalizeLiveSnapshot(parsed.frame, undefined, options),
+        frame: normalizeLiveFrame(parsed.frame, undefined, options),
       };
     }
     case 'live-end': {

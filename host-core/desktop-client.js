@@ -2234,7 +2234,12 @@ export function openDesktopClient(options) {
           ...(normTarget.kind === 'browser' ? { caller: { transport: 'local', clientId: `local:${clientId}` } } : {}),
         });
       } else {
-        iterable = session.remote.live(params.targetDeviceId, normTarget, { signal: controller.signal });
+        // 主私聊选用字段增量：UI 已按 snapshot/update 合并本机流，同一契约用于远端，
+        // 避免小字段变化在 broker→UI 再展开为完整快照。
+        iterable = session.remote.live(params.targetDeviceId, normTarget, {
+          signal: controller.signal,
+          ...(normTarget.kind === 'primary' ? { deltas: true } : {}),
+        });
       }
     } catch (err) {
       observations.delete(observationId);
