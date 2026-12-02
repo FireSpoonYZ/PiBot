@@ -9,7 +9,6 @@ import {
   type PetFileDropEvent,
 } from './protocol';
 import { petWindow } from './windowApi';
-import { completePetAction } from './drafts';
 
 export interface StartDesktopPetHostOptions {
   onOpenBot?: (deviceId: string, botId: string) => void;
@@ -70,7 +69,7 @@ export async function startDesktopPetHost(
     }
     start();
     void controller.handleAction(payload).then(
-      (result) => emitTo('pet', PET_EVENTS.result, completePetAction(payload, result, localStorage)),
+      (result) => emitTo('pet', PET_EVENTS.result, result),
       (error: unknown) => emitTo('pet', PET_EVENTS.result, {
         id: payload.id, ok: false,
         message: error instanceof Error ? error.message : String(error),

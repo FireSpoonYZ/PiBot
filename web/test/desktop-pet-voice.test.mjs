@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createPetVoice, encodeVoiceWav, stripMarkdownForSpeech } from '../../desktop/web/src/pet/voice.ts';
-import { completePetAction } from '../../desktop/web/src/pet/drafts.ts';
+import {
+  consumePetSendResult,
+  resolvePetVoiceTranscript,
+} from '../../desktop/web/src/pet/composerInput.ts';
 import { resolvePetTheme } from '../../desktop/web/src/pet/theme.ts';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -156,17 +159,26 @@ test('stop reading pauses current playback and resolves the speech queue', async
   assert.equal(env.audios[0].srcRemoved, true);
 });
 
-test('main clears confirmed pet drafts even when the pet window has closed, preserving newer edits', () => {
-  const key = 'pibot-desktop-pet-draft:v1:device:bot';
-  const values = new Map([[key, 'Queued text']]);
-  const storage = { getItem: name => values.get(name) ?? null, removeItem: name => values.delete(name) };
-  const action = { id: 'send', kind: 'send', deviceId: 'device', botId: 'bot', text: 'Queued text' };
-  const result = completePetAction(action, { id: 'send', ok: false, pendingId: 'durable-record' }, storage);
-  assert.equal(values.has(key), false);
-  assert.deepEqual(result.queuedDraft, { deviceId: 'device', botId: 'bot', text: 'Queued text' });
-  values.set(key, 'New draft written while sending');
-  completePetAction(action, { id: 'send', ok: true, pendingId: 'durable-record' }, storage);
-  assert.equal(values.get(key), 'New draft written while sending');
+test('only a confirmed enqueue clears the exact input that was sent', () => {
+  const flight = { id: 'send', key: 'bot', text: 'hello', source: 'composer', inputRevision: 3 };
+  const active = { open: true, key: 'bot', text: 'hello', revision: 3, composing: false };
+  const queued = { id: 'send', ok: false, pendingId: 'one' };
+  assert.equal(consumePetSendResult(flight, queued, active).shouldClearInput, true);
+  assert.equal(consumePetSendResult(flight, { id: 'send', ok: false }, active).shouldClearInput, false);
+  for (const changed of [{ key: 'other' }, { open: false }, { revision: 4 }, { composing: true }]) {
+    assert.equal(consumePetSendResult(flight, queued, { ...active, ...changed }).shouldClearInput, false);
+  }
+  assert.equal(consumePetSendResult(flight, { ...queued, id: 'file-drop' }, active).matched, false);
+});
+
+test('late pet dictation cannot send to a different bot or replace a newer edit', () => {
+  const rec = { key: 'bot', fromComposer: true, inputRevision: 2 };
+  const active = { key: 'bot', open: true, windowVisible: true, text: 'start', revision: 2, composing: false, stillActive: true };
+  for (const changed of [{ key: 'other' }, { open: false }, { stillActive: false }]) {
+    assert.deepEqual(resolvePetVoiceTranscript(rec, 'end', { ...active, ...changed }), { kind: 'drop' });
+  }
+  assert.deepEqual(resolvePetVoiceTranscript(rec, 'end', active), { kind: 'send', text: 'start\nend', updateComposer: true });
+  assert.deepEqual(resolvePetVoiceTranscript(rec, 'end', { ...active, revision: 3 }), { kind: 'send', text: 'end', updateComposer: false });
 });
 
 test('stripMarkdownForSpeech removes syntax, code fences, and raw URLs while preserving prose and identifiers', () => {

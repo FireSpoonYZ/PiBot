@@ -237,13 +237,6 @@
   backdrop-filter: none;
 }
 
-.ui-condition-dock-body .remote-conflict-slip,
-.ui-condition-dock-body .remote-fallback-banner {
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-
 .ui-condition-dock-body .gws-dock {
   margin: 0;
   border: 0;
@@ -263,28 +256,6 @@
 
 .remote-composer-inline-dock > .remote-condition-dock {
   animation: grok-composer-capsule-in var(--dur-fast, 150ms) var(--ease-out) both;
-}
-
-/* Remote conflict textarea & file rows inside ActionSlip. */
-.remote-conflict-textarea {
-  width: 100%;
-  min-width: 0;
-  padding: var(--space-2, 8px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset);
-  color: var(--ink-primary);
-  font-family: var(--font-sans);
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.5;
-  resize: vertical;
-}
-
-.remote-conflict-file {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
 }
 
 /* Remote referenced files row (token CSS, zero inline styles). */

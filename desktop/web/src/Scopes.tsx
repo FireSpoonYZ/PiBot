@@ -26,7 +26,7 @@ import type {
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
-import { useDrafts } from './drafts';
+import { useChatComposer } from './chatComposer';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -84,10 +84,6 @@ import './Scopes.css';
 import './scope-ui.css';
 
 export type { ScopeBotInfo } from './GroupSettings';
-
-function truncate(s: string, n: number): string {
-  return s.length > n ? `${s.slice(0, n)}…` : s;
-}
 
 /**
  * 消息作者可读名：bot 作者用可信 sourceDeviceId + botId 匹配已知目录，
@@ -320,14 +316,13 @@ function RoomComposer({
   const identity = api.identity;
   const desktop = deviceName !== undefined;
   const recordsLabel = desktop ? t('发送记录', 'Send records') : t('待发送面板', 'Pending queue');
-  const draftTarget = useMemo(() => ({ kind: 'room' as const, id: scopeId }), [scopeId]);
-  const drafts = useDrafts({ api, identity, target: draftTarget });
+  const composerTarget = useMemo(() => ({ kind: 'room' as const, id: scopeId }), [scopeId]);
+  const composer = useChatComposer({ api, identity: pageActive ? identity : null, target: composerTarget });
   const [sendState, setSendState] = useState<'idle' | 'sending'>('idle');
   const [sendError, setSendError] = useState<string | null>(null);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [lastRecord, setLastRecord] = useState<{ deviceId: string; id: string; accepted: boolean } | null>(null);
-  const [recOutcome, setRecOutcome] = useState<{ action: string; found: boolean; recordId: string | null; recordState: string | null } | null>(null);
   const [coarsePointer, setCoarsePointer] = useState(
     () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
   );
@@ -351,8 +346,8 @@ function RoomComposer({
   const lockedRef = useRef(false);
   const mountedRef = useRef(true);
   const lastConsumedQuoteSeqRef = useRef(0);
-  const draftSessionSeqRef = useRef(0);
-  const dropOriginRef = useRef<{ scopeId: string; draftKey: string | null; draftSessionSeq: number } | null>(null);
+  const composerSessionSeqRef = useRef(0);
+  const dropOriginRef = useRef<{ scopeId: string; composerKey: string | null; composerSessionSeq: number } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -364,9 +359,9 @@ function RoomComposer({
     return () => window.clearTimeout(timer);
   }, [dropNotice]);
 
-  const disabled = sendState === 'sending' || lockedRef.current || drafts.busy || !!drafts.attempt;
-  const contextRef = useRef({ scopeId, draftKey: drafts.key, disabled, pageActive });
-  contextRef.current = { scopeId, draftKey: drafts.key, disabled, pageActive };
+  const disabled = sendState === 'sending' || lockedRef.current || composer.busy || !!composer.attempt;
+  const contextRef = useRef({ scopeId, composerKey: composer.key, disabled, pageActive });
+  contextRef.current = { scopeId, composerKey: composer.key, disabled, pageActive };
 
   const uploadStrip = useUploadProgressStripState(Boolean(desktop && pageActive && filesTransport));
 
@@ -376,8 +371,8 @@ function RoomComposer({
       if (ev.phase === 'enter') {
         dropOriginRef.current = {
           scopeId: ctx.scopeId,
-          draftKey: ctx.draftKey,
-          draftSessionSeq: draftSessionSeqRef.current,
+          composerKey: ctx.composerKey,
+          composerSessionSeq: composerSessionSeqRef.current,
         };
         return;
       }
@@ -392,10 +387,10 @@ function RoomComposer({
         origin !== null &&
         !ctx.disabled &&
         ctx.pageActive &&
-        Boolean(ctx.draftKey) &&
+        Boolean(ctx.composerKey) &&
         origin.scopeId === ctx.scopeId &&
-        origin.draftKey === ctx.draftKey &&
-        origin.draftSessionSeq === draftSessionSeqRef.current;
+        origin.composerKey === ctx.composerKey &&
+        origin.composerSessionSeq === composerSessionSeqRef.current;
 
       if (ev.phase === 'done') {
         const uploaded = ev.files ?? [];
@@ -472,7 +467,7 @@ function RoomComposer({
   }, [quoteFileRequest, disabled, onQuoteFileConsumed]);
 
   function onChangeBodyParts(nextParts: BodyPart[]) {
-    drafts.editBodyParts(nextParts);
+    composer.editBodyParts(nextParts);
     if (sendError) setSendError(null);
     if (dropNotice) setDropNotice(null);
     if (lastRecord?.accepted) setLastRecord(null);
@@ -482,8 +477,8 @@ function RoomComposer({
     if (!filesTransport?.uploadFiles || files.length === 0 || uploadBusy) return;
     const origin = {
       scopeId: contextRef.current.scopeId,
-      draftKey: contextRef.current.draftKey,
-      draftSessionSeq: draftSessionSeqRef.current,
+      composerKey: contextRef.current.composerKey,
+      composerSessionSeq: composerSessionSeqRef.current,
     };
     setUploadBusy(true);
     try {
@@ -493,8 +488,8 @@ function RoomComposer({
       const sameContext =
         !ctx.disabled &&
         ctx.scopeId === origin.scopeId &&
-        ctx.draftKey === origin.draftKey &&
-        draftSessionSeqRef.current === origin.draftSessionSeq &&
+        ctx.composerKey === origin.composerKey &&
+        composerSessionSeqRef.current === origin.composerSessionSeq &&
         Boolean(editorRef.current);
       if (uploaded.length > 0) {
         if (sameContext) {
@@ -518,8 +513,8 @@ function RoomComposer({
     if (filesTransport.pickAndUpload) {
       const origin = {
         scopeId: contextRef.current.scopeId,
-        draftKey: contextRef.current.draftKey,
-        draftSessionSeq: draftSessionSeqRef.current,
+        composerKey: contextRef.current.composerKey,
+        composerSessionSeq: composerSessionSeqRef.current,
       };
       setUploadBusy(true);
       try {
@@ -529,8 +524,8 @@ function RoomComposer({
         const sameContext =
           !ctx.disabled &&
           ctx.scopeId === origin.scopeId &&
-          ctx.draftKey === origin.draftKey &&
-          draftSessionSeqRef.current === origin.draftSessionSeq &&
+          ctx.composerKey === origin.composerKey &&
+          composerSessionSeqRef.current === origin.composerSessionSeq &&
           Boolean(editorRef.current);
         if (uploaded.length > 0) {
           if (sameContext) {
@@ -561,7 +556,7 @@ function RoomComposer({
 
   async function handleSend() {
     if (!identity || sendState !== 'idle' || lockedRef.current) return;
-    const prepared = trimBodyPartsForSend(drafts.bodyParts);
+    const prepared = trimBodyPartsForSend(composer.bodyParts);
     if (!prepared.text && !hasCenterFileRefs(prepared.bodyParts)) return;
     const messageId = crypto.randomUUID();
     const input: PendingEnqueueInput = {
@@ -573,15 +568,13 @@ function RoomComposer({
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
       replyTo: replyTo,
     };
-    const started = drafts.beginSend(input);
+    const started = composer.beginSend(input);
     if (!started) return;
-    draftSessionSeqRef.current += 1;
+    composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
-    setRecOutcome(null);
     setLastRecord(null);
-    await drafts.waitQuiet(started.handle);
     // 只发送冻结副本：await 后不重组 replyTo/业务 ID。
     const frozen = started.attempt.input;
     try {
@@ -596,40 +589,25 @@ function RoomComposer({
             '发送未入队。原消息未产生队列记录，可恢复编辑后重试。',
             'Message was not queued. You can resume editing and try again.',
           );
-          drafts.markNotSent(started.handle, errMsg);
+          composer.markNotSent(started.handle, errMsg);
           setSendError(errMsg);
         } else {
           const errMsg = t(
             '发送结果未确认。已冻结原发送记录，不会自动补发；请查询发送状态确认。',
             'Send result is unconfirmed. The original record is frozen and will not auto-resend; check send status to verify.',
           );
-          drafts.markUnconfirmed(started.handle);
+          composer.markUnconfirmed(started.handle);
           setSendError(errMsg);
         }
         return;
       }
       if (!rec) return;
-      drafts.setPending(started.handle, rec.id);
+      composer.setPending(started.handle, rec.id);
       const pendingId = rec.id;
       if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: pendingId, accepted: false });
-      const cleared = await drafts.confirmCleared(started.handle);
-      if (cleared !== 'cleared') {
-        const errMsg = cleared === 'conflict'
-          ? t(
-              '草稿尚未清空：磁盘草稿已被更新。原发送记录保留且未发送；请查看新版草稿并选择“保留新版草稿，结束旧尝试”，不会自动清空或补发。',
-              'Draft not cleared: a newer draft exists on disk. The queued message was not sent; review the newer draft and choose “Keep newer draft & end attempt”.',
-            )
-          : t(
-              `草稿尚未清空：消息已入队但未远程发送，请在${recordsLabel}中处理。`,
-              `Draft not cleared: the message is queued locally and not yet sent remotely. Handle it in ${recordsLabel}.`,
-            );
-        drafts.markFailed(started.handle, errMsg);
-        setSendError(errMsg);
-        return;
-      }
       if (mountedRef.current) onReplyTo(null);
       if (!api.transportConnected || (desktop && sessionKey(api.identity) !== sessionKey(identity))) {
-        drafts.finishSend(started.handle);
+        composer.finishSend(started.handle);
         setSendError(desktop
           ? t(
               `消息已入队。${deviceName}可用后，请从发送记录继续发送。`,
@@ -647,7 +625,7 @@ function RoomComposer({
       } catch (e) {
         // 回执丢失/超时/未知：已入队，保留原 ID 锁，绝不标未入队。
         api.reportError(e);
-        drafts.markUnconfirmed(started.handle);
+        composer.markUnconfirmed(started.handle);
         setSendError(t(
           '发送回执未确认。消息已入队，不会自动补发；请查询发送状态确认。',
           'Send receipt unconfirmed. The message is queued and will not auto-resend; check send status to verify.',
@@ -655,41 +633,41 @@ function RoomComposer({
       }
     } finally {
       lockedRef.current = false;
-      setSendState('idle');
+      if (mountedRef.current) setSendState('idle');
     }
   }
 
   function reportSendRecord(handle: { key: string; attemptId: string }, rec: PendingRecord) {
     if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: rec.id, accepted: rec.state === 'accepted' });
     if (rec.state === 'accepted') {
-      drafts.finishSend(handle);
+      composer.finishSend(handle);
       // 受理只说明已受理；完成与否以 live/原回执为准，界面不断言。
       // 已受理是成功路径：清错误条并刷新只读历史，不用 error-banner 展示。
       setSendError(null);
       if (mountedRef.current) onAccepted();
     } else if (rec.state === 'rejected') {
       // 确定终态：本地 attempt 结束，原记录保留在待发送面板
-      drafts.finishSend(handle);
+      composer.finishSend(handle);
       setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
     } else if (rec.state === 'unconfirmed') {
       const errMsg = desktop
         ? t('发送结果未确认，可在发送记录核对。', 'Send result unconfirmed; verify in Send records.')
         : t('发送结果未确认，请等待待发送面板对账。', 'Send result unconfirmed; reconcile in Pending queue.');
-      drafts.markUnconfirmed(handle);
+      composer.markUnconfirmed(handle);
       setSendError(errMsg);
     } else {
-      drafts.finishSend(handle);
+      composer.finishSend(handle);
       setSendError(t('消息已入队，等待发送结果。', 'Message queued; awaiting send result.'));
     }
   }
 
   async function queryPending() {
-    if (!identity || !drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const deviceId = drafts.attempt.owner.targetDeviceId;
-    const outcome = await drafts.reconcile(handle);
+    if (!identity || !composer.attempt || !composer.key || lockedRef.current) return;
+    const handle = { key: composer.key, attemptId: composer.attempt.id };
+    const deviceId = composer.attempt.owner.targetDeviceId;
+    lockedRef.current = true;
+    const outcome = await composer.reconcile(handle).finally(() => { lockedRef.current = false; });
     if (!mountedRef.current) return;
-    setRecOutcome(outcome);
     if (desktop && outcome.recordId) {
       setLastRecord({ deviceId, id: outcome.recordId, accepted: outcome.recordState === 'accepted' });
     }
@@ -699,48 +677,16 @@ function RoomComposer({
       if (outcome.recordState === 'accepted') onAccepted();
     } else if (outcome.action === 'kept') {
       setSendError(t('已找到原发送记录，仍在等待终态。', 'Found original send record; still awaiting final status.'));
-    } else if (outcome.action === 'ready-clear-retry') {
-      setSendError(t('已确认原发送记录，可重试清空本地草稿。', 'Original send record confirmed; you can retry clearing the local draft.'));
     } else {
       setSendError(t('未找到匹配的发送记录；保持未确认状态，不会自动补发。', 'No matching send record found; staying unconfirmed without auto-resending.'));
     }
   }
 
-  async function retryClearVerified() {
-    if (!identity || !drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const r = await drafts.retryClearAfterVerify(handle);
-    if (r === 'cleared') {
-      setRecOutcome(null);
-      setSendError(t(`本地草稿已清空，可从${recordsLabel}继续发送。`, `Local draft cleared; continue sending from ${recordsLabel}.`));
-    } else if (r === 'conflict') {
-      setSendError(t(
-        '草稿尚未清空：磁盘草稿已被更新；请查看新版草稿并选择“保留新版草稿，结束旧尝试”。',
-        'Draft not cleared: disk draft updated. Review it and choose “Keep newer draft & end attempt”.',
-      ));
-    } else {
-      setSendError(t('重试本地清空失败，仍保持当前状态。', 'Failed to retry clearing local draft; keeping current state.'));
-    }
-  }
-
-  function adoptNewerDraft() {
-    if (!drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const r = drafts.adoptNewerDraftAndFinish(handle);
-    if (r.ok) {
-      setRecOutcome(null);
-      setSendError(t(`已保留新版草稿。旧消息尚未发送，可在${recordsLabel}查看。`, `Kept newer draft. The earlier message was not sent and can be inspected in ${recordsLabel}.`));
-    } else {
-      setSendError(r.error ?? t('无法采用新版草稿', 'Unable to adopt newer draft'));
-    }
-  }
-
   function releaseNotSent() {
-    if (!drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const r = drafts.releaseIfNotSent(handle);
+    if (!composer.attempt || !composer.key) return;
+    const handle = { key: composer.key, attemptId: composer.attempt.id };
+    const r = composer.releaseIfNotSent(handle);
     if (r.ok) {
-      setRecOutcome(null);
       setSendError(t('已恢复编辑（确认未入队）。', 'Editing restored (confirmed not queued).'));
     } else {
       setSendError(r.error ?? t('无法恢复编辑', 'Unable to restore editing'));
@@ -750,10 +696,9 @@ function RoomComposer({
   const canSend =
     !disabled &&
     !!identity &&
-    !!drafts.key &&
-    (Boolean(drafts.text.trim()) || hasCenterFileRefs(drafts.bodyParts)) &&
-    !drafts.savePaused;
-  const attempt = drafts.attempt;
+    !!composer.key &&
+    (Boolean(composer.text.trim()) || hasCenterFileRefs(composer.bodyParts));
+  const attempt = composer.attempt;
   const recordTarget: RoomSendRecordsTarget | null = attempt
     ? attempt.pendingId || attempt.phase === 'unconfirmed'
       ? { deviceId: attempt.owner.targetDeviceId, scopeId, recordId: attempt.pendingId ?? undefined }
@@ -764,15 +709,8 @@ function RoomComposer({
       {t('查看发送记录', 'View send records')}
     </button>
   ) : null;
-  const conflictSummary = drafts.conflict
-    ? t('磁盘上的新版草稿：', 'Newer draft on disk: ')
-      + (truncate(drafts.conflict.text, 160) || t('（空文本）', '(empty text)'))
-      + (drafts.conflict.files.length > 0
-        ? t(`（${drafts.conflict.files.length} 个文件引用）`, ` (${drafts.conflict.files.length} file refs)`)
-        : '')
-    : null;
 
-  // 单一优先级状态栏：attempt 冻结/未确认 > 草稿保存失败 > 磁盘草稿冲突 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
+  // 单一优先级状态栏：attempt 冻结/未确认 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
   let composerNotice: ReactNode = null;
   if (attempt) {
     if (attempt.phase === 'not-sent') {
@@ -784,52 +722,27 @@ function RoomComposer({
           title={t('发送未入队。', 'Message was not queued.')}
           detail={sendError ?? t('原消息未产生队列记录，可恢复编辑后重试。', 'No queue record was created; resume editing to retry.')}
           actions={
-            <>
-              <Button variant="secondary" size="sm" onClick={() => releaseNotSent()}>
-                {t('恢复编辑', 'Resume editing')}
-              </Button>
-              {drafts.error ? (
-                <Button variant="secondary" size="sm" onClick={drafts.retrySave}>
-                  {t('重试保存', 'Retry save')}
-                </Button>
-              ) : null}
-            </>
+            <Button variant="secondary" size="sm" onClick={() => releaseNotSent()}>
+              {t('恢复编辑', 'Resume editing')}
+            </Button>
           }
         />
       );
     } else {
-      const canQuery = attempt.phase === 'cleared' || attempt.phase === 'failed' || attempt.phase === 'unconfirmed';
-      const detailLines = [sendError, conflictSummary].filter((line): line is string => Boolean(line));
-      const hasNoticeActions = Boolean(
-        canQuery || (drafts.conflict && recOutcome?.found) || recOutcome?.action === 'ready-clear-retry' || drafts.error || (onOpenSendRecords && recordTarget),
-      );
+      const canQuery = attempt.phase === 'enqueued' || attempt.phase === 'unconfirmed';
+      const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
       composerNotice = (
         <InlineBanner
-          tone={attempt.phase === 'unconfirmed' ? 'attention' : 'danger'}
+          tone="attention"
           role="alert"
           compact
           title={t('正在确认发送状态，消息不会自动补发。', 'Confirming send status; message will not auto-resend.')}
-          detail={detailLines.length > 0 ? detailLines.join(' ') : undefined}
+          detail={sendError ?? undefined}
           actions={hasNoticeActions ? (
             <>
               {canQuery ? (
                 <Button variant="secondary" size="sm" onClick={() => void queryPending()}>
                   {t('查询发送状态', 'Check status')}
-                </Button>
-              ) : null}
-              {drafts.conflict && recOutcome?.found ? (
-                <Button variant="secondary" size="sm" onClick={() => adoptNewerDraft()}>
-                  {t('保留新版草稿，结束旧尝试', 'Keep newer draft & finish')}
-                </Button>
-              ) : null}
-              {recOutcome?.action === 'ready-clear-retry' ? (
-                <Button variant="secondary" size="sm" onClick={() => void retryClearVerified()}>
-                  {t('重试清空草稿', 'Retry clear draft')}
-                </Button>
-              ) : null}
-              {drafts.error ? (
-                <Button variant="secondary" size="sm" onClick={drafts.retrySave}>
-                  {t('重试保存', 'Retry save')}
                 </Button>
               ) : null}
               {recordLinkAction}
@@ -838,30 +751,6 @@ function RoomComposer({
         />
       );
     }
-  } else if (drafts.error) {
-    composerNotice = (
-      <InlineBanner
-        tone="danger"
-        role="alert"
-        compact
-        title={t('草稿保存失败，本地输入已保留。', 'Failed to save draft; your input is kept locally.')}
-        actions={
-          <Button variant="secondary" size="sm" onClick={drafts.retrySave}>
-            {t('重试保存', 'Retry save')}
-          </Button>
-        }
-      />
-    );
-  } else if (conflictSummary) {
-    composerNotice = (
-      <InlineBanner
-        tone="attention"
-        role="status"
-        compact
-        title={t('磁盘上的新版草稿', 'Newer draft on disk')}
-        detail={conflictSummary}
-      />
-    );
   } else if (!desktop && sendError) {
     composerNotice = <InlineBanner tone="danger" role="alert" compact title={sendError} />;
   } else if (dropNotice) {
@@ -936,9 +825,10 @@ function RoomComposer({
           </>
         ) : null}
         <FileMentionEditor
+          key={composer.key}
           editorRef={editorRef}
           className="composer-input scope-composer-input"
-          valueParts={drafts.bodyParts}
+          valueParts={composer.bodyParts}
           onChange={onChangeBodyParts}
           transport={filesTransport ?? null}
           ariaLabel={t('群聊消息输入框', 'Group chat message')}
@@ -980,13 +870,13 @@ function RoomComposer({
           {sendState === 'sending' ? t('发送中…', 'Sending…') : t('发送', 'Send')}
         </button>
       </div>
-      {desktop ? (
+      {desktop && (!api.transportConnected || (!attempt && (sendError || lastRecord?.accepted || recordLinkAction))) ? (
         <div className="scope-composer-footnote">
-          <span>
-            {api.transportConnected
-              ? t('草稿保存在本机。', 'Draft saved locally.')
-              : t(`${deviceName}暂时不可用。草稿保存在本机。`, `${deviceName} is temporarily unavailable. Draft saved locally.`)}
-          </span>
+          {!api.transportConnected ? (
+            <span>
+              {t(`${deviceName}暂时不可用。`, `${deviceName} is temporarily unavailable.`)}
+            </span>
+          ) : null}
           {!attempt && (sendError || lastRecord?.accepted || recordLinkAction) ? (
             <span role="status">
               {sendError ?? (lastRecord?.accepted ? t('消息已受理。', 'Message accepted.') : '')}
@@ -1147,7 +1037,7 @@ function ScopeDetail({
   const [settingsOpenState, setSettingsOpenState] = useState(false);
   const isSettingsControlled = settingsOpen !== undefined;
   const showSettings = isRoom && (isSettingsControlled ? Boolean(settingsOpen) : settingsOpenState);
-  /** 同一群聊内首次打开设置后保持挂载（切换回聊天时用 CSS 隐藏），避免丢弃未确认的 CAS 冻结状态或编辑草稿；切换不同 scopeId 时重置。 */
+  /** 同一群聊内首次打开设置后保持挂载（切换回聊天时用 CSS 隐藏），避免丢弃未确认的 CAS 冻结状态或设置表单编辑；切换不同 scopeId 时重置。 */
   const [settingsMounted, setSettingsMounted] = useState(() => isRoom && showSettings);
   useEffect(() => {
     if (showSettings && isRoom) setSettingsMounted(true);
@@ -1997,7 +1887,7 @@ function ScopeDetail({
                 role="status"
                 compact
                 title={desktop
-                  ? t('暂时连不上群聊的成员设备。草稿保存在本机。', 'Temporarily unable to reach a member device. Drafts are saved locally.')
+                  ? t('暂时连不上群聊的成员设备。', 'Temporarily unable to reach a member device.')
                   : t('写通道待连接，暂不能发送；连接后可正常输入。', 'Send channel not connected yet; you can type once connected.')}
               />
               <div className="scope-composer-row">
@@ -2350,7 +2240,7 @@ export function Scopes({
   useEffect(() => () => { scopesSeqRef.current += 1; }, []);
 
   useEffect(() => {
-    // 断开（generation 变化）保留同 profile+target 已加载列表/选择，供离线草稿与入队；
+    // 断开（generation 变化）保留同 profile+target 已加载列表/选择，供离线查看与入队；
     // 真正换 profile/target 才清旧显示。
     // 换目标/断开时清选择；列表项由 useScopeConversations 的账户快照机制管理。
     if (targetKey === null) {

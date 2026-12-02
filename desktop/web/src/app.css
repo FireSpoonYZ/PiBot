@@ -1326,7 +1326,7 @@ dialog::backdrop { background: var(--scrim); }
 .grok-advanced-details[open] > summary::after { transform: rotate(90deg); }
 .grok-advanced-body { border-top: 1px solid var(--line-subtle); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 
-/* pending freeze card (draft CAS / unconfirmed send states) */
+/* pending freeze card (unconfirmed operations) */
 .grok-pending-freeze-card { padding: 14px 16px; gap: 10px; border-radius: var(--radius-md); border: 1px solid var(--state-attention-border); background: var(--state-attention-soft); display: flex; flex-direction: column; }
 .grok-pending-freeze-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .grok-pending-freeze-badge { font-size: .78rem; font-weight: 650; padding: 2px 9px; border-radius: var(--radius-full); background: var(--state-attention-soft); color: var(--state-attention); white-space: nowrap; flex-shrink: 0; }

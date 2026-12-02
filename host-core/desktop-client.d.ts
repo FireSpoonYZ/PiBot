@@ -129,7 +129,7 @@ export interface DesktopDraftEntry {
   files: DesktopDraftFileRef[];
   /** Previously-uploaded image attachment metadata; sending uses the `id` list only. */
   attachments?: ImageAttachment[];
-  /** Structured body parts carrying inline Center file references; omitted on plain-text drafts. */
+  /** Structured body parts carrying inline Center file references; omitted on plain-text sends. */
   bodyParts?: BodyPart[];
 }
 
@@ -157,7 +157,6 @@ export interface DesktopUiIntent<M extends DesktopIntentMethod = DesktopIntentMe
 export interface DesktopUiState {
   version: 1;
   profiles: DesktopUiProfile[];
-  drafts: Record<string, DesktopDraftEntry>;
   intents: DesktopUiIntent[];
 }
 

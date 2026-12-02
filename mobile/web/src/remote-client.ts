@@ -16,7 +16,7 @@ export interface MobileRemoteClient {
   api: DesktopPanelApi;
   /** 只释放本页的本地订阅，不关闭原生 client child、不停止任何 Host。 */
   dispose(): void;
-  /** 主动重连前同步作废旧身份与观察：保持离线，不自动 connect/重放，也不清任何草稿。 */
+  /** 主动重连前同步作废旧身份与观察：保持离线，不自动 connect/重放。 */
   invalidate(): void;
 }
 
@@ -149,7 +149,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
   const api = createDesktopClient(transport);
 
   // 流故障与主动重连共用：旧身份立即失效，旧观察收束为错误帧，要求用户显式重新连接；
-  // 不重连、不重发观察、不重放变更，也不清草稿（草稿留在本页内存与磁盘）。
+  // 不重连、不重发观察、不重放变更。
   const failStream = (code: string, message: string): void => {
     // 会话代前进：旧代的待取消任务执行前失效，不会取消新会话的观察。
     sessionEpoch += 1;

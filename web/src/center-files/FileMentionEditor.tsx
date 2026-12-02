@@ -20,6 +20,7 @@ import { registerTopLayer, type TopLayerCloseOptions } from '../components/ui/ov
 import { useText } from '../ui';
 import {
   bodyPartsEqual,
+  pendingCompositionParts,
   createCenterFileRefPart,
   extractCenterFileRefs,
   flattenBodyParts,
@@ -639,6 +640,10 @@ export function FileMentionEditor({
     const root = editorDomRef.current;
     if (!root) return;
     const incoming = compactParts(valueParts);
+    if (composingRef.current) {
+      pendingExternalPartsRef.current = pendingCompositionParts(incoming, lastEmittedPartsRef.current, pendingExternalPartsRef.current);
+      return;
+    }
     if (root.childNodes.length === 0 && incoming.length === 0) {
       lastEmittedPartsRef.current = [];
       setIsEmpty(true);
@@ -648,10 +653,6 @@ export function FileMentionEditor({
     if (bodyPartsEqual(incoming, domParts)) {
       lastEmittedPartsRef.current = incoming;
       setIsEmpty(incoming.length === 0);
-      return;
-    }
-    if (composingRef.current) {
-      pendingExternalPartsRef.current = incoming;
       return;
     }
     const hadFocus = document.activeElement === root;

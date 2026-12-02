@@ -141,7 +141,6 @@ export interface DesktopPetResult {
   message?: string;
   pendingId?: string;
   data?: unknown;
-  queuedDraft?: { deviceId: string; botId: string; text: string };
 }
 
 export type PetDockSide = 'left' | 'right' | 'center';

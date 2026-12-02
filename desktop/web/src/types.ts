@@ -6,7 +6,6 @@
 import type {
   DesktopClientStatus,
   DesktopConnectionInput,
-  DesktopDraftEntry,
   DesktopDraftFileRef,
   DesktopErrorShape,
   DesktopIntentMethod,
@@ -204,17 +203,6 @@ export interface DesktopViewApi {
     target: LiveTarget,
     onEvent: (event: DesktopObservationEvent) => void,
   ): ObservationHandle;
-  saveDraft(key: string, draft: DesktopDraftEntry): Promise<void>;
-  /**
-   * 清空草稿（CAS）：同一 ui_set 串行闭包内比较当前持久草稿，仅当其为空草稿或等于 expected
-   * 之一（按 name/path/size 与值顺序比较，不依赖 JSON 键顺序）时写空草稿并取得持久化回执；
-   * 否则 DRAFT_CONFLICT/not-sent，绝不清空。
-   */
-  clearDraft(key: string, expected: readonly DesktopDraftEntry[]): Promise<void>;
-  draftKey(
-    identity: DesktopIdentity,
-    target: { kind: 'primary' | 'room'; id: string },
-  ): Promise<string>;
   pickFile(): Promise<DesktopDraftFileRef | null>;
   pickImages?(source: DesktopImagePickSource): Promise<DesktopPickedImage[]>;
   reportError(error: unknown): void;

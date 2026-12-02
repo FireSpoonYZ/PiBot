@@ -56,7 +56,6 @@ import {
 } from '../native';
 import { mobileLocalRequest, onMobileStreamFailure } from '../native/tauri-host';
 import { ActiveCenter, useCenterConnection } from '../native/CenterGate';
-import { useDrafts } from '../../../desktop/web/src/drafts';
 import { PendingPanel } from '../../../desktop/web/src/PendingPanel';
 import { readHistoryPage } from '../../../desktop/web/src/history';
 import { Scopes } from '../../../desktop/web/src/Scopes';
@@ -78,7 +77,7 @@ import { SortablePinnedChat } from '../gbot-ui/SortablePinnedChat';
 import type { MessageMember } from '../../../host-core/index.js';
 import { createLocalScopeReadApi } from '../local-scope-api';
 import { MessageAttribution } from '../MessageAttribution';
-import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import type { DesktopConnectionInput, DesktopUiProfile } from '../../../host-core/desktop-client.js';
 import type { BotLiveState, ClearHistoryResult, CompactResult, DevicesDirectoryItem, PendingCursor, PendingListPage, ScopeInfo, ShowerTarget } from '../../../host-core/index.js';
 import type { ShowerCall } from '../ShowerPreview';
@@ -130,7 +129,6 @@ import {
   type ImageAttachmentData,
   type PickedImageSource,
 } from '../imageAttachments';
-import type { ImageAttachment } from '../../../host-core/index.js';
 import type { BodyPart } from '../../../center-contract/index.js';
 import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
 import { ErrorNotice, FloatingPillToast, array, errorText, record, useAction, useText } from '../ui';
@@ -470,7 +468,6 @@ export interface ChatPending {
   afterEntryId: number;
   submittedAt?: number;
   pendingId?: string;
-  draft?: DesktopDraftEntry;
   admission?: TurnAdmissionStatus | null;
   phase: 'sending' | 'recovering' | 'accepted';
 }
@@ -483,92 +480,9 @@ export function readChatPending(key: string): ChatPendingEntry | undefined {
   try {
     const entry = JSON.parse(localStorage.getItem(`${key}:pending`) || 'null') as ChatPendingEntry | null;
     if (!entry?.pending?.requestId || entry.pending.scopeKey !== key) return undefined;
-    return { ...entry, pending: { ...entry.pending, phase: entry.receipt ? 'accepted' : 'recovering' } };
+    const { draft: _legacyDraft, ...pending } = entry.pending as ChatPending & { draft?: unknown };
+    return { ...entry, pending: { ...pending, phase: entry.receipt ? 'accepted' : 'recovering' } };
   } catch { return undefined; }
-}
-export function readChatDraft(key: string): string {
-  try { return localStorage.getItem(`${key}:draft`) || ''; } catch { return ''; }
-}
-export function writeChatDraft(key: string, text: string): boolean {
-  try { if (text) localStorage.setItem(`${key}:draft`, text); else localStorage.removeItem(`${key}:draft`); return true; }
-  catch { return false; }
-}
-
-function flattenStoredBodyParts(parts: readonly BodyPart[]): string {
-  return parts.map(part => (part.type === 'text' ? part.text : `@${part.nameAtInsert}`)).join('');
-}
-
-function parseStoredBodyParts(raw: unknown): BodyPart[] | null {
-  if (!Array.isArray(raw)) return null;
-  const out: BodyPart[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    const part = item as Record<string, unknown>;
-    if (part.type === 'text') {
-      if (typeof part.text !== 'string') return null;
-      if (part.text) out.push({ type: 'text', text: part.text });
-    } else if (part.type === 'centerFile') {
-      if (
-        typeof part.libraryId !== 'string' || !part.libraryId ||
-        typeof part.fileId !== 'string' || !part.fileId ||
-        typeof part.nameAtInsert !== 'string' || !part.nameAtInsert
-      ) {
-        return null;
-      }
-      out.push({
-        type: 'centerFile',
-        libraryId: part.libraryId,
-        fileId: part.fileId,
-        nameAtInsert: part.nameAtInsert,
-      });
-    } else {
-      return null;
-    }
-  }
-  return out;
-}
-
-/** 读取本机结构化草稿片段；与旧纯文本键 `${key}:draft` 兼容，缺省或不一致时自动回退为纯文本片段。 */
-export function readChatDraftBodyParts(key: string): BodyPart[] {
-  const plain = readChatDraft(key);
-  try {
-    const raw = localStorage.getItem(`${key}:draft-parts`);
-    if (raw) {
-      const parsed = parseStoredBodyParts(JSON.parse(raw));
-      if (parsed && parsed.some(part => part.type === 'centerFile') && flattenStoredBodyParts(parsed) === plain) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Ignore malformed stored bodyParts and fall back to plain text draft
-  }
-  return plain ? [{ type: 'text', text: plain }] : [];
-}
-
-/** 仅在存在 centerFile 芯片时写入 `${key}:draft-parts`，纯文本草稿保持旧存储格式不冗余写入。 */
-export function writeChatDraftBodyParts(key: string, bodyParts: readonly BodyPart[] | undefined): boolean {
-  try {
-    const hasChips = Boolean(bodyParts?.some(part => part.type === 'centerFile'));
-    if (hasChips && bodyParts) {
-      localStorage.setItem(`${key}:draft-parts`, JSON.stringify(bodyParts));
-    } else {
-      localStorage.removeItem(`${key}:draft-parts`);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 原子同步写入纯文本投影与可选内联文件片段。 */
-export function writeChatDraftContent(
-  key: string,
-  text: string,
-  bodyParts?: readonly BodyPart[],
-): boolean {
-  const savedText = writeChatDraft(key, text);
-  const savedParts = writeChatDraftBodyParts(key, bodyParts);
-  return savedText && savedParts;
 }
 
 /** 去除 BodyPart[] 首尾空白文本（保留 centerFile 芯片与中间文本），保证展平后与 text.trim() 严格一致。 */
@@ -647,44 +561,6 @@ export function stripTrailingHostAttachmentLinesFromBodyParts(
     }
   }
   return copy;
-}
-
-/** 本机草稿附件引用只存 ImageAttachment 元数据；base64 绝不进 localStorage/pending。 */
-export function readChatDraftAttachments(key: string): ImageAttachment[] {
-  try {
-    const raw = localStorage.getItem(`${key}:draft-attachments`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const out: ImageAttachment[] = [];
-    for (const item of parsed) {
-      const att = item as Record<string, unknown> | null;
-      if (!att || typeof att.id !== 'string' || !att.id) continue;
-      const mime = att.mimeType === 'image/jpeg' || att.mimeType === 'image/png' ? att.mimeType : 'image/jpeg';
-      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-      out.push({
-        id: att.id,
-        name: typeof att.name === 'string' ? att.name : '',
-        mimeType: mime,
-        size: num(att.size),
-        width: num(att.width),
-        height: num(att.height),
-      });
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-export function writeChatDraftAttachments(key: string, attachments: ImageAttachment[]): boolean {
-  try {
-    if (attachments.length) localStorage.setItem(`${key}:draft-attachments`, JSON.stringify(attachments));
-    else localStorage.removeItem(`${key}:draft-attachments`);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function readBotMetaMap(): Record<string, BotPreviewMeta> {

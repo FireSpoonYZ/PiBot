@@ -313,6 +313,11 @@ export function bodyPartsEqual(
   return true;
 }
 
+/** Preedit is not committed text. Only a changed parent value may replace the IME commit. */
+export function pendingCompositionParts(incoming: BodyPart[], lastCommitted: BodyPart[], pending: BodyPart[] | null): BodyPart[] | null {
+  return bodyPartsEqual(incoming, pending ?? lastCommitted) ? pending : incoming;
+}
+
 export function readCenterFilePublishedPresentation(value: unknown): CenterFilePublishedPresentation | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const rec = value as Record<string, unknown>;

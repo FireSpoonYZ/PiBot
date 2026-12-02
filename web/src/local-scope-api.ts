@@ -1,6 +1,6 @@
 // Lane 7 mobile：本机 Bot 通信的只读浏览适配器。
 // 真能力只走 BotHost.call/observe（本地 Host ledger / work 观察），不连远端、不伪造写操作。
-// 写入口（pending/mutateIntent/草稿/文件）一律不存在于本对象——Scopes 以 readOnly 渲染时
+// 写入口（pending/mutateIntent/pickFile）一律不存在于本对象——Scopes 以 readOnly 渲染时
 // 不会触碰它们；若被误调用即抛 NOT_CONNECTED，绝不假装成功。
 import { BotHost } from './native';
 import type { HostFrameEvent, HostLiveFrame, PluginListenerHandle } from './native';

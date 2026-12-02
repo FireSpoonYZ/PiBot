@@ -312,7 +312,6 @@ test('volatile RPC registration, slow timeout budgets, real error codes, and out
       normalizeDesktopUiState({
         version: 1,
         profiles: [],
-        drafts: [],
         intents: [
           {
             id: 'intent-1',

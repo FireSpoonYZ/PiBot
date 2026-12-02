@@ -6,7 +6,7 @@ import type { ScopeInfo } from '../../../host-core/index.js';
 
 /**
  * 只读能力：list/history/message 读取、live 观察与错误上报。
- * 不含 pending/mutateIntent/草稿等 mutation 方法，类型层面排除写路径。
+ * 不含 pending/mutateIntent/pickFile 等写方法，类型层面排除写路径。
  */
 export type ScopeReadApi = Pick<
   DesktopViewApi,
@@ -30,7 +30,7 @@ export type RoomApiResolver = (scope: ScopeInfo, purpose: 'send' | 'members') =>
  */
 export type MemberApiResolver = (deviceId: string) => ScopeReadApi | null;
 
-const WRITE_METHODS = ['pending', 'mutateIntent', 'saveDraft', 'clearDraft', 'draftKey', 'pickFile'] as const;
+const WRITE_METHODS = ['pending', 'mutateIntent', 'pickFile'] as const;
 
 /** 真实能力检查：对象同时具备全部写方法才是可写 API；只读适配器自然返回 false。 */
 export function isScopeWritableApi(api: ScopeReadApi): api is DesktopViewApi {
