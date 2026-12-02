@@ -1125,6 +1125,10 @@ export function FileMentionEditor({
   const handleCompositionStart = useCallback((_event: ReactCompositionEvent<HTMLDivElement>) => {
     composingRef.current = true;
     setMention(null);
+    // Inline preedit (fcitx5 on WebKitGTK, etc.) lands in the DOM while `input` sync is paused;
+    // hide the absolutely-positioned placeholder now so it never overlaps the preedit text.
+    // `compositionend` re-syncs and restores it if the composition was cancelled empty.
+    setIsEmpty(false);
   }, []);
 
   const handleCompositionEnd = useCallback((_event: ReactCompositionEvent<HTMLDivElement>) => {
