@@ -530,8 +530,10 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
   function desiredFor(deviceId) { return deviceDesired(deviceId, executionContent(deviceId)); }
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    let migratedMemoryPolicyV14 = false;
     transaction(() => {
-      let version = db.prepare('PRAGMA user_version').get().user_version;
+      const initialVersion = db.prepare('PRAGMA user_version').get().user_version;
+      let version = initialVersion;
       if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(version)) throw error('UNSUPPORTED_SCHEMA', 'Unsupported center database schema');
       if (version === 0) {
         db.exec(`
@@ -781,6 +783,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         migrateMemoryPolicyV13ToV14(db, { withActivation, activeInstallation });
         db.exec('PRAGMA user_version = 14;');
         version = 14;
+        migratedMemoryPolicyV14 = initialVersion > 0;
       }
       if (version === 14) {
         ensureMemoryPolicySchema(db);
@@ -2194,6 +2197,9 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       },
       close() { db.close(); },
     };
+    if (migratedMemoryPolicyV14) {
+      memoryPolicy.reconcileMemoryPolicyBindings();
+    }
     return store;
   } catch (err) {
     try { db.close(); } catch { /* Preserve original error. */ }

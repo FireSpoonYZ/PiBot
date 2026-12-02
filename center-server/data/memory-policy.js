@@ -930,8 +930,20 @@ export function memoryPolicyStore(db, transaction, helpers) {
     const fmBinding = fileBackend.activeInst
       ? readRawBinding(deviceId, botId, fileBackend.activeInst.installationId)
       : null;
-    const hsStatus = computeBackendStatus(hindsightBackend, deviceId, botId, Boolean(hsBinding?.enabled), statusCache);
-    const fmStatus = computeBackendStatus(fileBackend, deviceId, botId, Boolean(fmBinding?.enabled), statusCache);
+    const hsStatus = computeBackendStatus(
+      hindsightBackend,
+      deviceId,
+      botId,
+      effectiveMode === 'hindsight' && Boolean(hsBinding?.enabled),
+      statusCache,
+    );
+    const fmStatus = computeBackendStatus(
+      fileBackend,
+      deviceId,
+      botId,
+      effectiveMode === 'file' && Boolean(fmBinding?.enabled),
+      statusCache,
+    );
 
     return {
       deviceId,
