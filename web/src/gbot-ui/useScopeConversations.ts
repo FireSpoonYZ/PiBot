@@ -1,6 +1,7 @@
 // gbot-ui lane：跨来源 scope 会话列表 hook（只读）。
-// 数据来源为既有 listScopeStates/scopeHistory 读取 API，不改 host 协议；
-// 每来源显式冻结 DesktopIdentity，不修改全局 identity。
+// 在已认证 Host/Relay 路径上优先经 scope-directory-v1 live 流接收按 Host/kind 过滤的有界短摘要
+// 与删除墓碑，无变化不拉正文也不跑 5s 轮询；旧端回退到 listScopeStates（带 summary 时仍跳过
+// 每群 scopeHistory，仅真正旧 Host 逐群兜底）。每来源显式冻结 DesktopIdentity，不修改全局 identity。
 // 传入 partitionKey 时支持首帧同步从 localStorage 恢复同分区缓存，在线刷新后原地更新并写回缓存（F4 / H3 / H5）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopIdentity, ScopeReadApi } from '../../../desktop/web/src/scope-api';
@@ -29,6 +30,19 @@ import {
   type CachedScopeConversation,
   type ScopeCacheStorage,
 } from './scopeCache';
+import {
+  applyScopeDirectorySnapshot,
+  applyScopeDirectoryUpdate,
+  createSourceDirectoryState,
+  hasScopeSummary,
+  isScopeDeletedInfo,
+  isScopeDirectoryUnsupportedError,
+  isScopeLiveRevokedError,
+  mergeScopeDirectoryRecords,
+  scopeInfoFromDirectoryEntry,
+  type ScopeLiveMode,
+  type SourceDirectoryState,
+} from './scopeDirectorySync';
 
 export interface ScopeConversationSource {
   api: ScopeReadApi;
@@ -85,6 +99,8 @@ export interface UseScopeConversationsResult {
 }
 
 const POLL_INTERVAL_MS = 5_000;
+const LIVE_RECONNECT_INITIAL_MS = 1_500;
+const LIVE_RECONNECT_MAX_MS = 15_000;
 // 单轮历史并发上限 3：原生 RPC 共 8 槽，余量留给中心状态/本机列表/用户操作。
 const HISTORY_CONCURRENCY = 3;
 const LIST_PAGE_LIMIT = 20;
@@ -135,8 +151,7 @@ function previewOf(message: StoredMessage): string {
 
 /** 判定 scope 是否带有删除墓碑（deletedAt 非空字符串）。 */
 function isScopeDeleted(info: ScopeInfo): boolean {
-  const raw = (info.scope as { deletedAt?: unknown }).deletedAt;
-  return typeof raw === 'string' && raw.trim().length > 0;
+  return isScopeDeletedInfo(info);
 }
 
 /** 来源稳定键：冻结身份四元组。 */
@@ -262,8 +277,10 @@ function sameConversationList(
       x.lastActivityAt !== y.lastActivityAt ||
       x.scope.scope.scopeId !== y.scope.scope.scopeId ||
       x.scope.scope.revision !== y.scope.scope.revision ||
+      x.scope.scope.title !== y.scope.scope.title ||
       x.scope.isAuthority !== y.scope.isAuthority ||
-      x.scope.authorityDeviceId !== y.scope.authorityDeviceId
+      x.scope.authorityDeviceId !== y.scope.authorityDeviceId ||
+      x.scope.summary?.lastLocalId !== y.scope.summary?.lastLocalId
     ) {
       return false;
     }
@@ -328,39 +345,85 @@ async function loadSource(
 
   const history = new Map<string, { preview: string; at: string | null }>();
   let firstError: string | null = null;
-  // 并发上限 3：游标池逐条取 scope，失败只记首个错误并保留旧预览。
-  const queue = [...filtered];
-  const workers = Array.from(
-    { length: Math.min(HISTORY_CONCURRENCY, queue.length) },
-    async () => {
-      for (;;) {
-        const scope = queue.shift();
-        if (!scope || !stillValid()) return;
-        const scopeId = scope.scope.scopeId;
-        const prev = prevHistory?.get(scopeId);
-        try {
-          const page: MessageHistoryPage = await api.call(identity, 'scopeHistory', {
-            scopeId,
-            limit: 1,
-            order: 'descending',
-          });
-          if (!stillValid()) return;
-          const last = page.items[0];
-          history.set(scopeId, {
-            preview: last ? previewOf(last) : '',
-            at: last ? last.message.createdAt : null,
-          });
-        } catch (e) {
-          if (!stillValid()) return;
-          // 失败保留该 scope 此前预览/时间，避免列表项在时间轴上乱跳。
-          if (prev) history.set(scopeId, prev);
-          if (firstError === null && !isPeerOfflineError(e)) firstError = errText(e);
+  // 新 Host 已在 listScopeStates 附带 Bounded ScopeMessageSummary，直接复用，不再逐群拉 scopeHistory 正文；
+  // 仅真正缺少 summary 的旧 Host 走有界并发兜底。
+  const legacyQueue: ScopeInfo[] = [];
+  for (const scope of filtered) {
+    const scopeId = scope.scope.scopeId;
+    if (hasScopeSummary(scope)) {
+      history.set(scopeId, {
+        preview: scope.summary.lastPreview,
+        at: scope.summary.lastActivityAt,
+      });
+    } else {
+      legacyQueue.push(scope);
+    }
+  }
+  if (legacyQueue.length > 0) {
+    const workers = Array.from(
+      { length: Math.min(HISTORY_CONCURRENCY, legacyQueue.length) },
+      async () => {
+        for (;;) {
+          const scope = legacyQueue.shift();
+          if (!scope || !stillValid()) return;
+          const scopeId = scope.scope.scopeId;
+          const prev = prevHistory?.get(scopeId);
+          try {
+            const page: MessageHistoryPage = await api.call(identity, 'scopeHistory', {
+              scopeId,
+              limit: 1,
+              order: 'descending',
+            });
+            if (!stillValid()) return;
+            const last = page.items[0];
+            history.set(scopeId, {
+              preview: last ? previewOf(last) : '',
+              at: last ? last.message.createdAt : null,
+            });
+          } catch (e) {
+            if (!stillValid()) return;
+            // 失败保留该 scope 此前预览/时间，避免列表项在时间轴上乱跳。
+            if (prev) history.set(scopeId, prev);
+            if (firstError === null && !isPeerOfflineError(e)) firstError = errText(e);
+          }
         }
-      }
-    },
-  );
-  await Promise.all(workers);
+      },
+    );
+    await Promise.all(workers);
+  }
   return { scopes: filtered, deletedScopeIds, history, error: firstError };
+}
+
+function buildSnapshotFromDirectory(
+  source: ScopeConversationSource,
+  dir: SourceDirectoryState,
+  kind: ScopeKind | undefined,
+  deletedScopeIds: ReadonlySet<string>,
+  t?: (zh: string, en: string) => string,
+): AccountSnapshot {
+  const bots = source.bots ?? [];
+  const items: ScopeConversation[] = [];
+  const history = new Map<string, { preview: string; at: string | null }>();
+  for (const entry of dir.entries.values()) {
+    const scopeId = entry.scope.scopeId;
+    if (deletedScopeIds.has(scopeId) || dir.deletedScopeIds.has(scopeId)) continue;
+    if (kind && entry.scope.kind !== kind) continue;
+    const scopeInfo = scopeInfoFromDirectoryEntry(entry);
+    history.set(scopeId, {
+      preview: entry.summary.lastPreview,
+      at: entry.summary.lastActivityAt,
+    });
+    items.push({
+      key: sourceKey(source) + ':' + scopeId,
+      api: source.api,
+      identity: source.identity,
+      scope: scopeInfo,
+      title: conversationTitle(scopeInfo.scope, bots, t),
+      lastPreview: entry.summary.lastPreview,
+      lastActivityAt: entry.summary.lastActivityAt,
+    });
+  }
+  return { items, history };
 }
 
 function buildItems(
@@ -394,32 +457,11 @@ function mergeItems(
   list: ScopeConversation[],
   deletedScopeIds?: ReadonlySet<string>,
 ): ScopeConversation[] {
-  const merged = new Map<string, ScopeConversation>();
-  for (const item of list) {
-    const scopeId = item.scope.scope.scopeId;
-    if (isScopeDeleted(item.scope) || deletedScopeIds?.has(scopeId)) {
-      merged.delete(scopeId);
-      continue;
-    }
-    const existing = merged.get(scopeId);
-    if (!existing) {
-      merged.set(scopeId, item);
-      continue;
-    }
-    const itemRev = item.scope.scope.revision ?? 0;
-    const existingRev = existing.scope.scope.revision ?? 0;
-    if (
-      itemRev > existingRev ||
-      (itemRev === existingRev && item.scope.isAuthority && !existing.scope.isAuthority)
-    ) {
-      merged.set(scopeId, item);
-    }
-  }
-  return [...merged.values()].sort((a, b) => {
-    const at = a.lastActivityAt ? Date.parse(a.lastActivityAt) : 0;
-    const bt = b.lastActivityAt ? Date.parse(b.lastActivityAt) : 0;
-    return bt - at;
-  });
+  const tagged = list.map((item) => ({
+    ...item,
+    online: item.api.transportConnected,
+  }));
+  return mergeScopeDirectoryRecords(tagged, deletedScopeIds).map(({ online: _online, ...rest }) => rest);
 }
 
 export function useScopeConversations(
@@ -534,16 +576,37 @@ export function useScopeConversations(
   const [loading, setLoading] = useState(false);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** 是否有在线来源处于旧端/异常降级轮询态；全部在线来源已接入 live 时不启 5s 定时器。 */
+  const [fallbackPollingActive, setFallbackPollingActive] = useState(false);
+  /** 在线状态纳入订阅键：对端设备上下线不改变 generation，但必须同步启停 live 观察。 */
+  const liveTargetsKey = sources
+    .map((s) => `${sourceKey(s)}|${s.api.transportConnected ? '1' : '0'}`)
+    .join('\n');
+  const botsKey = sources
+    .map((s) => (s.bots ?? []).map((b) => `${b.deviceId}:${b.botId}:${b.role ?? ''}`).join(','))
+    .join('\n');
   /** 顺序号：每轮开始/作废 +1；旧响应一律抛弃。 */
   const seqRef = useRef(0);
   /** 唯一串行刷新链：在途时所有调用（含首轮）共享同一 Promise，链内末轮结束才 resolve。 */
   const flightRef = useRef<Promise<void> | null>(null);
-  /** 唯一待刷新槽：在途被 force 置位，当前轮结算后链内续一轮；单个布尔非队列。 */
-  const pendingRef = useRef(false);
+  /** 唯一待刷新槽：在途被 force/fallback 置位，当前轮结算后链内续一轮；null 表示无待续。 */
+  const pendingModeRef = useRef<'all' | 'fallback' | null>(null);
+  /** 每在线来源的 live 模式（connecting / live / fallback / revoked）。 */
+  const liveModesRef = useRef<Map<string, ScopeLiveMode>>(new Map());
+  /** 每在线来源的 live 目录状态（按 sourceKey）。 */
+  const liveDirsRef = useRef<Map<string, SourceDirectoryState>>(new Map());
+  /** 每在线来源的 live 错误（按 sourceKey）。 */
+  const liveErrorsRef = useRef<Map<string, string | null>>(new Map());
+  /** 当前 resultKey 下至少完成过首帧快照/回退/终态的在线来源集合。 */
+  const settledSourcesRef = useRef<Set<string>>(new Set());
+  /** 已单点核实过权威删除状态的滞后副本键（分区|权威设备|scopeId），避免重复 getScopeState。 */
+  const probedOrphansRef = useRef<Set<string>>(new Set());
   /** 最新单轮读取体：链内每轮经 ref 取最新 kind/pageActive/docVisible/sources/cacheKey。 */
-  const readRoundRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const readRoundRef = useRef<(mode: 'all' | 'fallback') => Promise<void>>(() => Promise.resolve());
+  /** 从内存快照与缓存重新归并提交（不发网络请求；live 增量帧与 bots 更新共用）。 */
+  const reconcileRef = useRef<(opts?: { anyOnlineSucceeded?: boolean }) => void>(() => {});
   const mountedRef = useRef(true);
-  /** 文档可见性：隐藏时暂停读取与定时，恢复时立即刷新一轮。 */
+  /** 文档可见性：隐藏时暂停读取、live 订阅与定时，恢复时自动重连。 */
   const [docVisible, setDocVisible] = useState(() =>
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
   );
@@ -557,43 +620,25 @@ export function useScopeConversations(
     return () => { mountedRef.current = false; };
   }, []);
 
-  /**
-   * 单轮真实读取体：每轮开始 bump seq（旧响应一律抛弃），stillValid 守卫每个 await 后早退；
-   * pageActive/docVisible 关闭或全部来源离线时不发网络请求，保留当前分区缓存与账户快照。
-   * 渲染期写入 ref，刷新链内每轮经它取最新 kind/pageActive/docVisible/sources/cacheKey。
-   */
-  readRoundRef.current = async () => {
+  const syncFallbackFlag = useCallback(() => {
     if (!mountedRef.current) return;
-    const seq = ++seqRef.current;
+    const online = sourcesRef.current.filter((s) => s.api.transportConnected);
+    const anyFallback = online.some(
+      (s) => liveModesRef.current.get(sourceKey(s)) === 'fallback',
+    );
+    setFallbackPollingActive((prev) => (prev === anyFallback ? prev : anyFallback));
+  }, []);
+
+  reconcileRef.current = ({ anyOnlineSucceeded = false } = {}) => {
+    if (!mountedRef.current) return;
     const roundCacheKey = cacheKeyRef.current;
     const roundAwaitingSources = awaitingSourcesRef.current;
-    const stillValid = () =>
-      mountedRef.current && seq === seqRef.current && roundCacheKey === cacheKeyRef.current;
     const snapshots = getSnapshotsMap(roundCacheKey);
     const deletedScopeIds = getDeletedSet(roundCacheKey);
     const all = sourcesRef.current;
     const currentKind = kind;
     const translate = tRef.current;
-    const mergedPool: ScopeConversation[] = [];
-    const errors: string[] = [];
-    /** 是否有在线来源参与读取：有则 mergedPool 为权威（空列表也覆盖旧快照）。 */
-    let onlineAttempted = false;
-    /** 本轮是否至少有一个在线来源成功返回（全失败时不覆盖本地持久缓存）。 */
-    let anyOnlineSucceeded = false;
 
-    const purgeSnapshots = (idsToPurge: ReadonlySet<string>) => {
-      if (idsToPurge.size === 0) return;
-      for (const snap of snapshots.values()) {
-        snap.items = snap.items.filter(
-          (item) => !idsToPurge.has(item.scope.scope.scopeId) && !isScopeDeleted(item.scope),
-        );
-        for (const id of idsToPurge) {
-          snap.history.delete(id);
-        }
-      }
-    };
-
-    // 读取当前分区已持久化的缓存项，按账户分组供离线回退、历史回退与首屏保活。
     const cachedItemsForPartition: ScopeConversation[] = roundCacheKey
       ? (partitionCacheRef.current.cacheKey === roundCacheKey
           ? partitionCacheRef.current.items
@@ -617,8 +662,185 @@ export function useScopeConversations(
       all.find((s) => (s.bots?.length ?? 0) > 0)?.bots ?? [];
     const presentAccounts = new Set(all.map(accountKey));
     const online = pageActive && docVisible ? all.filter((s) => s.api.transportConnected) : [];
+    const onlineActiveByDevice = new Map<string, { truncated: boolean; activeIds: Set<string> }>();
+    for (const s of online) {
+      const sk = sourceKey(s);
+      const dir = liveDirsRef.current.get(sk);
+      if (dir && dir.sequence !== null) {
+        onlineActiveByDevice.set(s.identity.targetDeviceId, {
+          truncated: dir.truncated,
+          activeIds: new Set(dir.entries.keys()),
+        });
+      }
+    }
 
-    // 当前账户快照集（不含本轮网络结果）：结合内存快照与同分区持久化缓存，避免冷启动首帧被清空。
+    const pool: ScopeConversation[] = [];
+    for (const s of all) {
+      const acc = accountKey(s);
+      const snap = snapshots.get(acc);
+      const bots = s.bots ?? [];
+      if (snap) {
+        for (const item of snap.items) {
+          const scopeId = item.scope.scope.scopeId;
+          if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
+          if (currentKind && item.scope.scope.kind !== currentKind) continue;
+          pool.push({
+            ...item,
+            api: s.api,
+            identity: s.identity,
+            title: conversationTitle(item.scope.scope, bots, translate),
+          });
+        }
+      } else {
+        const cachedAcc = cachedByAccount.get(acc);
+        if (cachedAcc) {
+          for (const item of cachedAcc) {
+            pool.push({
+              ...item,
+              api: s.api,
+              identity: s.identity,
+              title: resolveCachedTitle(item, bots, translate),
+            });
+          }
+        }
+      }
+    }
+    if (
+      roundCacheKey !== null &&
+      (!pageActive || !docVisible || online.length === 0 || roundAwaitingSources || !anyOnlineSucceeded)
+    ) {
+      for (const [acc, list] of cachedByAccount) {
+        if (presentAccounts.has(acc)) continue;
+        for (const item of list) {
+          const scopeId = item.scope.scope.scopeId;
+          if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
+          const authOnline = item.scope.authorityDeviceId
+            ? onlineActiveByDevice.get(item.scope.authorityDeviceId)
+            : undefined;
+          if (authOnline && !authOnline.truncated && !authOnline.activeIds.has(scopeId)) {
+            continue;
+          }
+          pool.push({
+            ...item,
+            title: resolveCachedTitle(item, fallbackBots, translate),
+          });
+        }
+      }
+    }
+
+    const finalItems = mergeItems(pool, deletedScopeIds);
+    const allOnlineSettled =
+      online.length > 0 && online.every((s) => settledSourcesRef.current.has(sourceKey(s)));
+
+    if (roundCacheKey !== null) {
+      const shouldPersist = anyOnlineSucceeded && (!roundAwaitingSources || finalItems.length > 0);
+      if (shouldPersist) {
+        partitionCacheRef.current = { cacheKey: roundCacheKey, items: finalItems };
+        writeCachedScopeConversations(roundCacheKey, finalItems, storageRef.current);
+      } else if (finalItems.length > 0) {
+        partitionCacheRef.current = { cacheKey: roundCacheKey, items: finalItems };
+      }
+      const nextHydrated = finalItems.length > 0 || (allOnlineSettled && !roundAwaitingSources);
+      setPartitionState((prev) => {
+        const sameKey = prev.cacheKey === roundCacheKey;
+        const hydrated = (sameKey && prev.hydrated) || nextHydrated;
+        if (sameKey && prev.hydrated === hydrated && sameConversationList(prev.items, finalItems)) {
+          return prev;
+        }
+        return { cacheKey: roundCacheKey, items: finalItems, hydrated };
+      });
+    } else {
+      setPartitionState((prev) => {
+        const sameKey = prev.cacheKey === roundCacheKey;
+        const hydrated = (sameKey && prev.hydrated) || allOnlineSettled;
+        if (sameKey && prev.hydrated === hydrated && sameConversationList(prev.items, finalItems)) {
+          return prev;
+        }
+        return { cacheKey: roundCacheKey, items: finalItems, hydrated };
+      });
+    }
+
+    let firstErr: string | null = null;
+    for (const s of online) {
+      const err = liveErrorsRef.current.get(sourceKey(s));
+      if (err) {
+        firstErr = err;
+        break;
+      }
+    }
+    setError(firstErr);
+    if (allOnlineSettled) {
+      setLoadedKey(resultKey);
+      if (!flightRef.current) setLoading(false);
+    }
+  };
+
+  /**
+   * 单轮拉取读取体：
+   * - mode='all'：显式 refresh() 调用，拉取全部在线来源（新 Host 经 ScopeInfo.summary 不拉 scopeHistory）；
+   * - mode='fallback'：仅拉取处于 fallback 降级态的旧端在线来源，live 来源零 RPC。
+   */
+  readRoundRef.current = async (mode: 'all' | 'fallback') => {
+    if (!mountedRef.current) return;
+    const seq = ++seqRef.current;
+    const roundCacheKey = cacheKeyRef.current;
+    const roundAwaitingSources = awaitingSourcesRef.current;
+    const stillValid = () =>
+      mountedRef.current && seq === seqRef.current && roundCacheKey === cacheKeyRef.current;
+    const snapshots = getSnapshotsMap(roundCacheKey);
+    const deletedScopeIds = getDeletedSet(roundCacheKey);
+    const all = sourcesRef.current;
+    const currentKind = kind;
+    const translate = tRef.current;
+    const mergedPool: ScopeConversation[] = [];
+    const errors: string[] = [];
+    let onlineAttempted = false;
+    let anyOnlineSucceeded = false;
+
+    const purgeSnapshots = (idsToPurge: ReadonlySet<string>) => {
+      if (idsToPurge.size === 0) return;
+      for (const snap of snapshots.values()) {
+        snap.items = snap.items.filter(
+          (item) => !idsToPurge.has(item.scope.scope.scopeId) && !isScopeDeleted(item.scope),
+        );
+        for (const id of idsToPurge) {
+          snap.history.delete(id);
+        }
+      }
+    };
+
+    const cachedItemsForPartition: ScopeConversation[] = roundCacheKey
+      ? (partitionCacheRef.current.cacheKey === roundCacheKey
+          ? partitionCacheRef.current.items
+          : hydrateCachedScopeConversations(
+              readScopeConversationsCacheEntry(roundCacheKey, storageRef.current).items,
+              currentKind,
+              deletedScopeIds,
+            ))
+      : [];
+    const cachedByAccount = new Map<string, ScopeConversation[]>();
+    for (const item of cachedItemsForPartition) {
+      const scopeId = item.scope.scope.scopeId;
+      if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
+      if (currentKind && item.scope.scope.kind !== currentKind) continue;
+      const acc = accountKeyOfIdentity(item.identity);
+      const bucket = cachedByAccount.get(acc);
+      if (bucket) bucket.push(item);
+      else cachedByAccount.set(acc, [item]);
+    }
+    const fallbackBots: readonly ConversationBot[] =
+      all.find((s) => (s.bots?.length ?? 0) > 0)?.bots ?? [];
+    const presentAccounts = new Set(all.map(accountKey));
+    const online = pageActive && docVisible ? all.filter((s) => s.api.transportConnected) : [];
+    const targetsToFetch =
+      mode === 'all'
+        ? online
+        : online.filter((s) => liveModesRef.current.get(sourceKey(s)) === 'fallback');
+
+    if (mode === 'fallback' && targetsToFetch.length === 0) {
+      return;
+    }
+
     const snapPool: ScopeConversation[] = [];
     for (const s of all) {
       const acc = accountKey(s);
@@ -648,7 +870,6 @@ export function useScopeConversations(
         }
       }
     }
-    // 离线、页面未激活、或仍在等待更多来源接入时，保留同分区缓存中尚未出现在 sources 里的其他账号项。
     if (
       roundCacheKey !== null &&
       (!pageActive || !docVisible || online.length === 0 || roundAwaitingSources)
@@ -683,31 +904,49 @@ export function useScopeConversations(
     };
 
     if (pageActive && docVisible) {
-      if (roundCacheKey === null) {
-        // 未启用分区缓存（如 Desktop 旧路径）：保持既有行为，网络读取前先收敛到当前账户快照不留旧账户项。
-        commitItems(mergeItems(snapPool, deletedScopeIds), false);
-      } else if (snapPool.length > 0) {
-        // 启用分区缓存时绝不先清空为空数组；仅在已有快照/缓存时原地刷新标题与实时 api 引用。
-        commitItems(mergeItems(snapPool, deletedScopeIds), true);
-      }
-
       if (online.length === 0) {
-        // 无在线来源：离线快照/同分区缓存即最终结果。
         mergedPool.push(...snapPool);
       } else {
         onlineAttempted = true;
-        // loading 由整条刷新链持有，链末统一释放。
-        setLoading(true);
+        if (mode === 'all') setLoading(true);
         const roundRemovedIds = new Set<string>();
         const onlineAuthorityMap = new Map<
           string,
           { source: ScopeConversationSource; activeIds: Set<string> }
         >();
+        const fetchSet = new Set(targetsToFetch.map(sourceKey));
         for (const source of online) {
+          const sk = sourceKey(source);
           const label = source.label ?? source.identity.targetDeviceId;
           const acc = accountKey(source);
           const prev = snapshots.get(acc);
           const cachedAcc = cachedByAccount.get(acc);
+          if (!fetchSet.has(sk)) {
+            // Live-managed source: reuse its in-memory live snapshot with zero RPC.
+            const liveItems = prev?.items ?? cachedAcc ?? [];
+            const activeIds = new Set<string>();
+            const bots = source.bots ?? [];
+            for (const item of liveItems) {
+              const scopeId = item.scope.scope.scopeId;
+              if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
+              if (currentKind && item.scope.scope.kind !== currentKind) continue;
+              activeIds.add(scopeId);
+              mergedPool.push({
+                ...item,
+                api: source.api,
+                identity: source.identity,
+                title: conversationTitle(item.scope.scope, bots, translate),
+              });
+            }
+            const dir = liveDirsRef.current.get(sk);
+            if (!dir || !dir.truncated) {
+              onlineAuthorityMap.set(source.identity.targetDeviceId, { source, activeIds });
+            }
+            const liveErr = liveErrorsRef.current.get(sk);
+            if (liveErr) errors.push(liveErr);
+            else if (liveModesRef.current.get(sk) === 'live') anyOnlineSucceeded = true;
+            continue;
+          }
           let prevHistory = prev?.history;
           if (!prevHistory && cachedAcc && cachedAcc.length > 0) {
             prevHistory = new Map<string, { preview: string; at: string | null }>();
@@ -730,6 +969,8 @@ export function useScopeConversations(
             );
             if (!stillValid()) return;
             anyOnlineSucceeded = true;
+            settledSourcesRef.current.add(sk);
+            liveErrorsRef.current.set(sk, snap.error ? label + ': ' + snap.error : null);
             for (const deletedId of snap.deletedScopeIds) {
               deletedScopeIds.add(deletedId);
               roundRemovedIds.add(deletedId);
@@ -753,7 +994,6 @@ export function useScopeConversations(
               }
             }
             const produced = buildItems(source, snap, translate);
-            // 成功结果即权威（含空列表），快照替换，不回退旧快照。
             snapshots.set(acc, { items: produced, history: snap.history });
             mergedPool.push(...produced);
             if (snap.error) errors.push(label + ': ' + snap.error);
@@ -761,7 +1001,7 @@ export function useScopeConversations(
             if (!stillValid()) return;
             const msg = errText(e);
             if (msg === 'stale') return;
-            // 单来源失败：保留同账户未删除旧项（优先内存快照，次选本地持久化缓存）。
+            settledSourcesRef.current.add(sk);
             const bots = source.bots ?? [];
             const fallbackItems = prev?.items ?? cachedAcc;
             if (fallbackItems) {
@@ -780,12 +1020,13 @@ export function useScopeConversations(
               }
             }
             if (!isPeerOfflineError(e)) {
-              errors.push(label + ': ' + msg);
+              const errStr = label + ': ' + msg;
+              liveErrorsRef.current.set(sk, errStr);
+              errors.push(errStr);
             }
           }
         }
-        // 冷启动或重连时若滞后副本仍返回某群聊，而该群在线权威节点的 listScopeStates 已不含它，
-        // 向权威节点单点核实 getScopeState：确认携带 deletedAt 墓碑后立即压制滞后副本，避免僵尸群常驻。
+        // 滞后副本孤儿核实：在线权威节点已不含某群时单点核实 getScopeState，确认墓碑即压制。
         const probedOrphans = new Set<string>();
         for (const item of mergedPool) {
           const scopeId = item.scope.scope.scopeId;
@@ -821,7 +1062,6 @@ export function useScopeConversations(
           }
         }
         purgeSnapshots(deletedScopeIds);
-        // 离线来源的同账户缓存项并入结果（排除本轮在线已确认删除或移除的群聊，防止离线快照复活）。
         for (const s of all) {
           if (s.api.transportConnected) continue;
           const acc = accountKey(s);
@@ -864,7 +1104,6 @@ export function useScopeConversations(
             }
           }
         }
-        // 仍有远端来源待接入或本轮全部在线来源均失败时，保留同分区缓存里尚未进入 sources 的其他账号项。
         if (roundCacheKey !== null && (roundAwaitingSources || !anyOnlineSucceeded)) {
           for (const [acc, list] of cachedByAccount) {
             if (presentAccounts.has(acc)) continue;
@@ -893,8 +1132,6 @@ export function useScopeConversations(
       }
     }
     if (!stillValid()) return;
-    // 隐藏/页面非激活：不发请求；离线来源快照已在上方并入 mergedPool，
-    // 隐藏时 mergedPool 为空，改用当前账户快照与同分区缓存收敛显示。
     const finalItems = mergeItems(
       onlineAttempted || mergedPool.length > 0 ? mergedPool : snapPool,
       deletedScopeIds,
@@ -914,36 +1151,37 @@ export function useScopeConversations(
       commitItems(finalItems, onlineAttempted);
     }
 
-    // 只上报第一条来源错误：多来源拼接（"A: …；B: …"）会把原始异常整串暴露给用户，
-    // 单条错误也能保持 humanizeError 的 KNOWN_CODE_PREFIX（"CODE: message"）可解析。
     setError(errors.length > 0 ? errors[0] : null);
-    if (onlineAttempted) setLoadedKey(resultKey);
+    if (onlineAttempted && online.every((s) => settledSourcesRef.current.has(sourceKey(s)))) {
+      setLoadedKey(resultKey);
+    }
   };
 
   /**
    * 单一读取通道：任意时刻至多一条串行刷新链（flight）。
-   * 链在途：非 force（定时）直接共享链不占槽；force 立即 bump seq 作废旧轮 + 占唯一
-   * pending 槽，不并行重启（旧请求仍占原生槽位），返回同一 flight——所有调用方
-   * （含首轮 refresh）都等到链内末轮结束。无在途：开启新链，do/while 逐轮 await
-   * 最新 readRoundRef；链自身只 await 单轮、不 await flight。链末统一清
-   * flight/loading（含隐藏、离线、stale、卸载各出口）。
+   * force=true 强制读全量在线来源（显式 refresh()）；force=false 仅读 fallback 旧端来源。
    */
   const load = useCallback((force: boolean): Promise<void> => {
     if (!mountedRef.current) return Promise.resolve();
+    const requestedMode: 'all' | 'fallback' = force ? 'all' : 'fallback';
     const current = flightRef.current;
     if (current) {
       if (force) {
         seqRef.current += 1;
-        pendingRef.current = true;
+        pendingModeRef.current = 'all';
+      } else if (pendingModeRef.current === null) {
+        pendingModeRef.current = 'fallback';
       }
       return current;
     }
+    pendingModeRef.current = requestedMode;
     const flight = (async () => {
       try {
-        do {
-          pendingRef.current = false;
-          await readRoundRef.current();
-        } while (pendingRef.current && mountedRef.current);
+        while (pendingModeRef.current !== null && mountedRef.current) {
+          const nextMode = pendingModeRef.current;
+          pendingModeRef.current = null;
+          await readRoundRef.current(nextMode);
+        }
       } finally {
         flightRef.current = null;
         if (mountedRef.current) setLoading(false);
@@ -964,6 +1202,10 @@ export function useScopeConversations(
       for (const snap of snapshots.values()) {
         snap.items = snap.items.filter((item) => item.scope.scope.scopeId !== scopeId);
         snap.history.delete(scopeId);
+      }
+      for (const dir of liveDirsRef.current.values()) {
+        dir.entries.delete(scopeId);
+        dir.deletedScopeIds.add(scopeId);
       }
       if (partitionCacheRef.current.cacheKey === activeCacheKey) {
         partitionCacheRef.current = {
@@ -986,18 +1228,307 @@ export function useScopeConversations(
     [getDeletedSet, getSnapshotsMap],
   );
 
-  // 初次/换来源（sourcesKey）/换 kind/换分区/待接入来源状态变化/pageActive/可见性恢复：请求一轮合并刷新——
-  // 无在途链立即开启；有则作废旧轮并入唯一待刷新槽，链内续读最新闭包的一轮。
+  // 主实时路径：为每台在线 Host 建立按 kind 过滤的 scope-directory-v1 live 订阅；
+  // 隐藏/失活立即停流；新端零 5s 轮询与零每群 scopeHistory；旧端自动转入单源 fallback 降级。
   useEffect(() => {
-    void load(true);
-  }, [load, sourcesKey, kind, pageActive, docVisible, cacheKey, awaitingSources]);
+    liveModesRef.current.clear();
+    liveDirsRef.current.clear();
+    liveErrorsRef.current.clear();
+    settledSourcesRef.current.clear();
+    setFallbackPollingActive(false);
 
-  // 可见且 pageActive 时每 5 秒刷新；定时在途直接丢弃，不占待刷新槽。
+    if (!pageActive || !docVisible) {
+      setLoading(false);
+      reconcileRef.current({ anyOnlineSucceeded: false });
+      return;
+    }
+
+    const online = sourcesRef.current.filter((s) => s.api.transportConnected);
+    if (online.length === 0) {
+      setLoading(false);
+      reconcileRef.current({ anyOnlineSucceeded: false });
+      return;
+    }
+
+    let disposed = false;
+    const cleanups: Array<() => void> = [];
+    const target: LiveTarget = kind ? { kind: 'scopes', scopeKind: kind } : { kind: 'scopes' };
+    const activeCacheKey = cacheKeyRef.current;
+    const snapshots = getSnapshotsMap(activeCacheKey);
+    const deletedScopeIds = getDeletedSet(activeCacheKey);
+
+    setLoading(true);
+    reconcileRef.current({ anyOnlineSucceeded: false });
+
+    const purgeAllSnapshots = (idsToPurge: ReadonlySet<string>) => {
+      if (idsToPurge.size === 0) return;
+      for (const snap of snapshots.values()) {
+        snap.items = snap.items.filter(
+          (item) => !idsToPurge.has(item.scope.scope.scopeId) && !isScopeDeleted(item.scope),
+        );
+        for (const id of idsToPurge) snap.history.delete(id);
+      }
+    };
+
+    const probeOrphansAgainstAuthority = (
+      authSource: ScopeConversationSource,
+      authDir: SourceDirectoryState,
+    ) => {
+      if (authDir.truncated) return;
+      const authDeviceId = authSource.identity.targetDeviceId;
+      for (const snap of snapshots.values()) {
+        for (const item of snap.items) {
+          const sid = item.scope.scope.scopeId;
+          if (
+            item.scope.isAuthority ||
+            item.scope.authorityDeviceId !== authDeviceId ||
+            deletedScopeIds.has(sid) ||
+            authDir.entries.has(sid)
+          ) {
+            continue;
+          }
+          const probeKey = `${activeCacheKey ?? ''}|${authDeviceId}|${sid}`;
+          if (probedOrphansRef.current.has(probeKey)) continue;
+          probedOrphansRef.current.add(probeKey);
+          void authSource.api
+            .call(authSource.identity, 'getScopeState', { scopeId: sid })
+            .then((latest) => {
+              if (disposed || !mountedRef.current || cacheKeyRef.current !== activeCacheKey) return;
+              if (isScopeDeleted(latest)) {
+                deletedScopeIds.add(sid);
+                purgeAllSnapshots(new Set([sid]));
+                reconcileRef.current({ anyOnlineSucceeded: true });
+              }
+            })
+            .catch((checkErr) => {
+              if (disposed || !mountedRef.current || cacheKeyRef.current !== activeCacheKey) return;
+              if ((checkErr as { code?: unknown })?.code === 'SCOPE_DELETED') {
+                deletedScopeIds.add(sid);
+                purgeAllSnapshots(new Set([sid]));
+                reconcileRef.current({ anyOnlineSucceeded: true });
+              }
+            });
+        }
+      }
+    };
+
+    const runTruncatedCatchUp = (source: ScopeConversationSource, acc: string, sk: string) => {
+      const stillValid = () =>
+        !disposed && mountedRef.current && cacheKeyRef.current === activeCacheKey;
+      const prevHistory = snapshots.get(acc)?.history;
+      void loadSource(source, kind, prevHistory, deletedScopeIds, stillValid)
+        .then((snap) => {
+          if (!stillValid()) return;
+          for (const deletedId of snap.deletedScopeIds) deletedScopeIds.add(deletedId);
+          purgeAllSnapshots(deletedScopeIds);
+          const produced = buildItems(source, snap, tRef.current);
+          snapshots.set(acc, { items: produced, history: snap.history });
+          liveErrorsRef.current.set(sk, snap.error ? `${source.label ?? source.identity.targetDeviceId}: ${snap.error}` : null);
+          reconcileRef.current({ anyOnlineSucceeded: true });
+        })
+        .catch(() => {
+          // 截断补页失败保留当前 200 条 live 视图，不退回 5s 全量轮询。
+        });
+    };
+
+    for (const source of online) {
+      const sk = sourceKey(source);
+      const acc = accountKey(source);
+      const deviceId = source.identity.targetDeviceId;
+      const label = source.label ?? deviceId;
+      liveModesRef.current.set(sk, 'connecting');
+      liveDirsRef.current.set(sk, createSourceDirectoryState(deviceId));
+      liveErrorsRef.current.set(sk, null);
+
+      let handle: ObservationHandle | null = null;
+      let reconnectTimer: number | null = null;
+      let backoffMs = LIVE_RECONNECT_INITIAL_MS;
+      let sourceDisposed = false;
+
+      const closeHandle = () => {
+        const current = handle;
+        handle = null;
+        if (current) void current.close().catch(() => {});
+      };
+
+      const clearReconnect = () => {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+      };
+
+      const scheduleReconnect = () => {
+        if (disposed || sourceDisposed || !mountedRef.current || !source.api.transportConnected) return;
+        if (reconnectTimer !== null) return;
+        const delayMs = backoffMs;
+        backoffMs = Math.min(backoffMs * 2, LIVE_RECONNECT_MAX_MS);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          if (!disposed && !sourceDisposed && mountedRef.current && source.api.transportConnected) {
+            openWatch();
+          }
+        }, delayMs);
+      };
+
+      const handleFailure = (err: unknown) => {
+        if (disposed || sourceDisposed || !mountedRef.current) return;
+        closeHandle();
+        if (isScopeLiveRevokedError(err)) {
+          liveModesRef.current.set(sk, 'revoked');
+          liveErrorsRef.current.set(sk, label + ': ' + errText(err));
+          settledSourcesRef.current.add(sk);
+          syncFallbackFlag();
+          reconcileRef.current({ anyOnlineSucceeded: false });
+          return;
+        }
+        if (isScopeDirectoryUnsupportedError(err)) {
+          liveModesRef.current.set(sk, 'fallback');
+          liveErrorsRef.current.set(sk, null);
+          syncFallbackFlag();
+          void load(false);
+          return;
+        }
+        if (!isPeerOfflineError(err)) {
+          liveErrorsRef.current.set(sk, label + ': ' + errText(err));
+        }
+        settledSourcesRef.current.add(sk);
+        reconcileRef.current({ anyOnlineSucceeded: false });
+        scheduleReconnect();
+      };
+
+      const openWatch = () => {
+        if (disposed || sourceDisposed || !mountedRef.current || !source.api.transportConnected) return;
+        closeHandle();
+        liveModesRef.current.set(sk, 'connecting');
+        const onEvent = (ev: DesktopObservationEvent) => {
+          if (disposed || sourceDisposed || !mountedRef.current || cacheKeyRef.current !== activeCacheKey) {
+            return;
+          }
+          if ('error' in ev) {
+            handleFailure(ev.error);
+            return;
+          }
+          const frame = ev.frame;
+          if (frame.type === 'end') {
+            closeHandle();
+            if (frame.reason === 'retired') {
+              settledSourcesRef.current.add(sk);
+              reconcileRef.current({ anyOnlineSucceeded: false });
+              return;
+            }
+            scheduleReconnect();
+            return;
+          }
+          if (frame.type === 'scope-snapshot') {
+            backoffMs = LIVE_RECONNECT_INITIAL_MS;
+            const prevDir = liveDirsRef.current.get(sk) ?? createSourceDirectoryState(deviceId);
+            const applied = applyScopeDirectorySnapshot(prevDir, frame);
+            if (!applied.ok) {
+              closeHandle();
+              scheduleReconnect();
+              return;
+            }
+            liveDirsRef.current.set(sk, applied.next);
+            liveModesRef.current.set(sk, 'live');
+            liveErrorsRef.current.set(sk, null);
+            settledSourcesRef.current.add(sk);
+            syncFallbackFlag();
+            for (const sid of applied.next.deletedScopeIds) deletedScopeIds.add(sid);
+            purgeAllSnapshots(deletedScopeIds);
+            const latestSource =
+              sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? source;
+            snapshots.set(
+              acc,
+              buildSnapshotFromDirectory(latestSource, applied.next, kind, deletedScopeIds, tRef.current),
+            );
+            probeOrphansAgainstAuthority(latestSource, applied.next);
+            reconcileRef.current({ anyOnlineSucceeded: true });
+            if (applied.next.truncated) {
+              runTruncatedCatchUp(latestSource, acc, sk);
+            }
+            return;
+          }
+          if (frame.type === 'scope-update') {
+            const prevDir = liveDirsRef.current.get(sk);
+            if (!prevDir) {
+              closeHandle();
+              scheduleReconnect();
+              return;
+            }
+            const applied = applyScopeDirectoryUpdate(prevDir, frame);
+            if (!applied.ok) {
+              closeHandle();
+              scheduleReconnect();
+              return;
+            }
+            liveDirsRef.current.set(sk, applied.next);
+            if (applied.addedDeletedIds.length > 0) {
+              for (const sid of applied.addedDeletedIds) deletedScopeIds.add(sid);
+              purgeAllSnapshots(deletedScopeIds);
+            }
+            const latestSource =
+              sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? source;
+            snapshots.set(
+              acc,
+              buildSnapshotFromDirectory(latestSource, applied.next, kind, deletedScopeIds, tRef.current),
+            );
+            reconcileRef.current({ anyOnlineSucceeded: true });
+            if (!prevDir.truncated && applied.next.truncated) {
+              runTruncatedCatchUp(latestSource, acc, sk);
+            }
+          }
+        };
+
+        try {
+          handle = source.api.observe(source.identity, target, onEvent);
+        } catch (err) {
+          handleFailure(err);
+          return;
+        }
+        const currentHandle = handle;
+        void currentHandle.ready.catch((err) => {
+          if (handle === currentHandle) handleFailure(err);
+        });
+      };
+
+      openWatch();
+      cleanups.push(() => {
+        sourceDisposed = true;
+        clearReconnect();
+        closeHandle();
+      });
+    }
+
+    return () => {
+      disposed = true;
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [
+    pageActive,
+    docVisible,
+    liveTargetsKey,
+    kind,
+    cacheKey,
+    resultKey,
+    awaitingSources,
+    getDeletedSet,
+    getSnapshotsMap,
+    load,
+    syncFallbackFlag,
+  ]);
+
+  // bots 目录更新时仅重算标题，不重连 live 流也不发网络请求。
   useEffect(() => {
-    if (!pageActive || !docVisible) return;
+    reconcileRef.current({ anyOnlineSucceeded: false });
+  }, [botsKey]);
+
+  // 仅存在旧端 fallback 来源时才启用 5s 降级轮询；所有在线来源均走 live 时零定时器。
+  useEffect(() => {
+    if (!pageActive || !docVisible || !fallbackPollingActive) return;
     const timer = window.setInterval(() => { void load(false); }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [load, pageActive, docVisible, sourcesKey, kind, cacheKey]);
+  }, [load, pageActive, docVisible, fallbackPollingActive, liveTargetsKey, kind, cacheKey]);
 
   // 卸载时作废旧响应；在途链经 mountedRef/while 条件自然终止，不再续网络。
   useEffect(() => () => { seqRef.current += 1; }, []);

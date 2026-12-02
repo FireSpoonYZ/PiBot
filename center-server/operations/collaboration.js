@@ -389,6 +389,14 @@ function boundHistoryPage(page, { deviceId, scopeId, order }) {
   };
 }
 
+function redactScopeStateForActor(state, actor) {
+  if (!state || actor.kind !== 'bot') return state;
+  if (isScopeMember(state.scope, actor)) return state;
+  if (!('summary' in state)) return state;
+  const { summary: _redacted, ...rest } = state;
+  return rest;
+}
+
 function boundScopeListPage(page, { deviceId, actor }) {
   const rawItems = Array.isArray(page?.items) ? page.items : [];
   let kept = [];
@@ -397,10 +405,11 @@ function boundScopeListPage(page, { deviceId, actor }) {
   let nextCursor = page?.nextCursor ?? null;
 
   for (let i = 0; i < rawItems.length; i += 1) {
-    const item = rawItems[i];
-    if (actor.kind === 'bot' && item?.scope?.kind === 'dm' && !isScopeMember(item.scope, actor)) {
+    const rawItem = rawItems[i];
+    if (actor.kind === 'bot' && rawItem?.scope?.kind === 'dm' && !isScopeMember(rawItem.scope, actor)) {
       continue;
     }
+    const item = redactScopeStateForActor(rawItem, actor);
     const candidateItems = kept.concat([item]);
     const hasRemaining = i + 1 < rawItems.length;
     const candidateNextCursor = hasRemaining
@@ -510,7 +519,7 @@ export function createHandlers(deps = {}) {
       assertId(args.scopeId, 'scopeId');
       const state = await callHost(bridge, args.deviceId, 'getScopeState', { scopeId: args.scopeId });
       assertActorScopeRead(state, actor, { allowNonMemberRoom: true });
-      return state;
+      return redactScopeStateForActor(state, actor);
     },
 
     async collaboration_list_scope_replicas(rawArgs, rawActor) {

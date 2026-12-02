@@ -807,6 +807,8 @@ export interface Runtime {
   watch(botId: string, options?: { signal?: AbortSignal }): Promise<BotWatch>;
   /** Module 14: work-context live preview; same handle shape as primary watch, full snapshots only. */
   watchWork(botId: string, scopeId: string, options?: { signal?: AbortSignal }): Promise<WorkWatch>;
+  /** Scope directory live watch; bounded summaries & tombstones filtered by scopeKind or scopeId. */
+  watchScopes(options?: { scopeKind?: ScopeKind; scopeId?: string; signal?: AbortSignal }): Promise<ScopeDirectoryWatch>;
   /**
    * Publish the next waiting primary-turn admission on every live watch for the Bot.
    * status null clears it (nothing Host-queued/waiting/failed). queuedCount counts only
@@ -1541,6 +1543,78 @@ export interface WorkWatch {
   readonly closed: Promise<BotWatchEnd>;
 }
 
+/** Bounded message summary attached to ScopeInfo and scope-directory live entries. */
+export interface ScopeMessageSummary {
+  /** Monotonic local message watermark (0 when no messages exist in this scope). */
+  lastLocalId: number;
+  lastMessageId: string | null;
+  lastActivityAt: string | null;
+  /** Single-line preview bounded to <= 160 UTF-16 code units and <= 640 UTF-8 bytes. */
+  lastPreview: string;
+  previewTruncated: boolean;
+}
+
+export interface ScopeDirectoryEntry {
+  scope: MessageScope;
+  authorityDeviceId: string | null;
+  isAuthority: boolean;
+  summary: ScopeMessageSummary;
+}
+
+export interface ScopeDirectorySnapshotFrame {
+  type: 'scope-snapshot';
+  deviceId: string;
+  sequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  items: ScopeDirectoryEntry[];
+  deletedScopeIds: string[];
+  truncated: boolean;
+}
+
+export interface ScopeDirectoryUpdateFrame {
+  type: 'scope-update';
+  deviceId: string;
+  sequence: number;
+  baseSequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  upsert: ScopeDirectoryEntry[];
+  removedScopeIds: string[];
+  deletedScopeIds: string[];
+  truncated?: boolean;
+}
+
+export interface ScopeDirectoryEndFrame {
+  type: 'end';
+  deviceId: string;
+  sequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  reason: BotWatchEndReason;
+}
+
+export type ScopeDirectoryLiveFrame =
+  | ScopeDirectorySnapshotFrame
+  | ScopeDirectoryUpdateFrame
+  | ScopeDirectoryEndFrame;
+
+export interface ScopeDirectoryWatch {
+  readonly value: {
+    deviceId: string;
+    sequence: number;
+    scopeKind: ScopeKind | null;
+    scopeId: string | null;
+    items: ScopeDirectoryEntry[];
+    deletedScopeIds: string[];
+    truncated: boolean;
+  };
+  snapshotFrame(): ScopeDirectorySnapshotFrame;
+  start(listener: (frame: ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame) => void | Promise<void>): void;
+  stop(): Promise<void>;
+  readonly closed: Promise<{ reason: BotWatchEndReason }>;
+}
+
 /** Chat model catalog projection; ordered by modelRef UTF-8 bytes. */
 export interface ModelCatalogEntry {
   modelRef: string;
@@ -1649,6 +1723,7 @@ export interface ControlClient {
   listScopeReplicas(scopeId: string, options?: ReplicaListOptions & ControlClientCallOptions): Promise<ReplicaListPage>;
   live(botId: string, options?: ControlClientCallOptions): AsyncIterable<BotLiveFrame>;
   workLive(botId: string, scopeId: string, options?: ControlClientCallOptions): AsyncIterable<WorkLiveFrame>;
+  scopesLive(options?: { scopeKind?: ScopeKind; scopeId?: string } & ControlClientCallOptions): AsyncIterable<ScopeDirectoryLiveFrame>;
   getModelCatalog(options?: ControlClientCallOptions): Promise<ModelCatalog>;
   scopeHistory(scopeId: string, options?: ScopeHistoryOptions & ControlClientCallOptions): Promise<MessageHistoryPage>;
   getScopeMessage(scopeId: string, messageId: string, options?: ControlClientCallOptions): Promise<StoredMessage>;
@@ -2149,6 +2224,8 @@ export interface ScopeInfo {
       lastErrorCode: string | null;
     }[];
   } | null;
+  /** Bounded latest-message summary; absent on legacy Hosts. */
+  summary?: ScopeMessageSummary;
 }
 
 export interface ScopeListCursor {
@@ -2897,10 +2974,17 @@ export interface DevicesDirectoryPage {
   nextCursor: { afterDeviceId: string } | null;
 }
 
+export interface ScopesLiveTarget {
+  kind: 'scopes';
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+}
+
 export type LiveTarget =
   | { kind: 'primary'; botId: string }
   | { kind: 'work'; botId: string; scopeId: string }
-  | BrowserLiveTarget;
+  | BrowserLiveTarget
+  | ScopesLiveTarget;
 
 export interface BrowserLiveTarget {
   kind: 'browser';
@@ -2950,9 +3034,10 @@ export interface RemoteControl {
     target: { kind: 'primary'; botId: string },
     options: { signal?: AbortSignal; deltas: true },
   ): AsyncIterable<RemoteLiveSnapshot | BotLiveUpdate | RemoteLiveEnd>;
-  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget | ScopesLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
   live(targetDeviceId: string, target: BrowserLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<BrowserLiveFrame | RemoteLiveEnd>;
-  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: ScopesLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
   close(): void;
 }
 

@@ -37,6 +37,7 @@ import {
 } from './remote-control-protocol.js';
 import {
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
   normalizeLiveTarget,
 } from './remote-live-protocol.js';
 import { parseRelayUrl, assertDeviceToken, isCertificateError } from './relay-protocol.js';
@@ -47,6 +48,7 @@ import {
 } from './desktop-ui-store.js';
 
 export const DESKTOP_MAX_OBSERVATIONS = LIVE_MAX_CLIENT_SUBSCRIPTIONS; // 8
+export const DESKTOP_MAX_SCOPE_OBSERVATIONS = LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS; // 32
 export const DESKTOP_CALL_TIMEOUT_MS = CONTROL_CLIENT_TIMEOUT_MS; // 25000 for ordinary calls
 export const INTENT_METHODS = new Set([
   'createBot',
@@ -2663,6 +2665,7 @@ export function openDesktopClient(options) {
     if (observations.has(params.observationId)) {
       throw invalid(`observationId already active: ${params.observationId}`);
     }
+    const isScope = !connection && normTarget?.kind === 'scopes';
     if (connection) {
       for (const obs of observations.values()) {
         if (obs.connection) {
@@ -2671,7 +2674,10 @@ export function openDesktopClient(options) {
           observations.delete(obs.id);
         }
       }
-    } else if ([...observations.values()].filter((obs) => !obs.connection).length >= DESKTOP_MAX_OBSERVATIONS) {
+    } else if (
+      [...observations.values()].filter((obs) => !obs.connection && Boolean(obs.isScope) === isScope).length >=
+      (isScope ? DESKTOP_MAX_SCOPE_OBSERVATIONS : DESKTOP_MAX_OBSERVATIONS)
+    ) {
       throw brokerError('RPC_BUSY', 'not-sent', 'maximum concurrent observations reached');
     }
 
@@ -2691,6 +2697,7 @@ export function openDesktopClient(options) {
       id: observationId,
       controller,
       generation: sessionGen,
+      isScope,
       promise: null,
       settled: false,
     };

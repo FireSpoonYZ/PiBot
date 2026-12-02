@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createMessageQueries } from './message-queries.js';
 import {
@@ -15,6 +15,47 @@ import { createReplicaQueries } from './replica-queries.js';
 
 const SCHEMA_VERSION = 3;
 const DB_FILE = 'messages.sqlite';
+
+// 同进程多连接事务提交后的变更通知总线（按规范化 dataRoot 分桶）：
+// 仅在真正修改 scope 元数据/墓碑或 message_events 的事务 COMMIT 之后触发，
+// 让 scope 目录 live 流在 publish / receive / replica import / 建群更名删群后 0ms 响应。
+const storeChangeListeners = new Map();
+
+function storeBusKey(dataRoot) {
+  const normalized = resolve(dataRoot);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+export function onMessageStoreChange(dataRoot, listener) {
+  if (typeof listener !== 'function') {
+    throw messageError('INVALID_ARGUMENT', 'listener must be a function');
+  }
+  const key = storeBusKey(dataRoot);
+  let set = storeChangeListeners.get(key);
+  if (!set) {
+    set = new Set();
+    storeChangeListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = storeChangeListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) storeChangeListeners.delete(key);
+  };
+}
+
+function emitMessageStoreChange(dataRoot) {
+  const set = storeChangeListeners.get(storeBusKey(dataRoot));
+  if (!set || set.size === 0) return;
+  for (const listener of [...set]) {
+    try {
+      listener();
+    } catch {
+      // 监听器异常不得影响已提交的存储操作。
+    }
+  }
+}
 
 // 模块 7 消息账本 schema：7 张表 + queries 需要的索引，参数化 SQL 各处使用。
 const SCHEMA_SQL = `
@@ -158,6 +199,25 @@ export function openMessageStore(dataRoot, deviceId) {
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec('PRAGMA busy_timeout = 5000;');
     initSchema(db, deviceId);
+
+    let txDirectoryChanged = false;
+    const markDirectoryChanged = () => {
+      txDirectoryChanged = true;
+    };
+    const runTransaction = (fn) => {
+      txDirectoryChanged = false;
+      let shouldEmit = false;
+      try {
+        const result = inTransaction(db, fn);
+        shouldEmit = txDirectoryChanged;
+        return result;
+      } finally {
+        txDirectoryChanged = false;
+        if (shouldEmit) emitMessageStoreChange(dataRoot);
+      }
+    };
+    const stmtDataVersion = db.prepare('PRAGMA data_version');
+    const getDataVersion = () => stmtDataVersion.get().data_version;
 
     const stmtGetScopeRev = db.prepare('SELECT * FROM message_scope_revisions WHERE scope_id = ? AND revision = ?');
     const stmtGetScopeKind = db.prepare('SELECT kind FROM message_scopes WHERE scope_id = ?');
@@ -368,6 +428,7 @@ export function openMessageStore(dataRoot, deviceId) {
         publishFingerprint,
         storedAt
       );
+      markDirectoryChanged();
       for (const member of envelope.targets) {
         if (member.deviceId === deviceId) {
           stmtInsertLocalTarget.run(envelope.messageId, member.botId);
@@ -432,13 +493,14 @@ export function openMessageStore(dataRoot, deviceId) {
       // 墓碑落定即清该 scope 本地账本数据：权威删除与 peer 接收/导入同口径，
       // 之后旧 replica/晚到消息在接收侧被墓碑检查拦截，本地不再残留可复活数据。
       if (input.deletedAt !== undefined) purgeScopeData(input.scopeId);
+      markDirectoryChanged();
       return { scopeId: input.scopeId, kind: input.kind, revision: input.revision, members: input.members,
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.deletedAt !== undefined ? { deletedAt: input.deletedAt } : {}) };
     };
 
     // 公开遗留安装仍走自己的事务；托管 scope 仅接受完全一致的已装版本幂等重试。
-    const installScope = (input) => inTransaction(db, () => {
+    const installScope = (input) => runTransaction(() => {
       const authorityRow = stmtGetAuthPublic.get(input.scopeId);
       if (authorityRow) {
         const existing = stmtGetScopeRev.get(input.scopeId, input.revision);
@@ -453,13 +515,13 @@ export function openMessageStore(dataRoot, deviceId) {
 
     const scopeStore = createScopeStore(db, {
       deviceId,
-      transaction: (fn) => inTransaction(db, fn),
+      transaction: runTransaction,
       queries,
       installScopeRevision,
     });
     const replicaQueries = createReplicaQueries(db, { deviceId, queries, scopeStore });
 
-    const publish = (input, guard = null) => inTransaction(db, () => {
+    const publish = (input, guard = null) => runTransaction(() => {
       const fingerprint = digest(input);
       // 去重先于目标/来源 scope 与新输入检查：同请求重试返回原封套（保留老目标/序号）。
       const existing = stmtGetEventByMsg.get(input.messageId);
@@ -550,6 +612,7 @@ export function openMessageStore(dataRoot, deviceId) {
         fingerprint,
         storedAt
       );
+      markDirectoryChanged();
       const localTargets = [];
       const remoteHosts = new Set();
       for (const member of envelope.targets) {
@@ -569,7 +632,7 @@ export function openMessageStore(dataRoot, deviceId) {
       return queries.getMessage(envelope.messageId);
     });
 
-    const receive = (peer, envelope) => inTransaction(db, () => {
+    const receive = (peer, envelope) => runTransaction(() => {
       if (peer.deviceId !== envelope.sourceDeviceId) {
         throw messageError('PEER_MISMATCH', 'peer deviceId does not match envelope sourceDeviceId');
       }
@@ -737,7 +800,7 @@ export function openMessageStore(dataRoot, deviceId) {
       if (page.record.scope.deletedAt !== undefined) {
         throw messageError('SCOPE_DELETED', 'deleted scope has no valid history pages');
       }
-      return inTransaction(db, () => {
+      return runTransaction(() => {
         // 已删除 scope 的副本历史同样拒绝：墓碑是终态，旧 history 导入不得复活。
         const latestScope = stmtGetLatestScope.get(page.record.scope.scopeId);
         if (latestScope && latestScope.deleted_at !== null && latestScope.deleted_at !== undefined) {
@@ -815,6 +878,9 @@ export function openMessageStore(dataRoot, deviceId) {
       deleteScope: scopeStore.deleteScope,
       getScopeState: scopeStore.getScopeState,
       listScopeStates: scopeStore.listScopeStates,
+      readScopeDirectorySnapshot: scopeStore.readScopeDirectorySnapshot,
+      getDataVersion,
+      onChange: (listener) => onMessageStoreChange(dataRoot, listener),
       getScopeRecord: scopeStore.getScopeRecord,
       acceptScopeOffer: scopeStore.acceptScopeOffer,
       acknowledgeScope: scopeStore.acknowledgeScope,

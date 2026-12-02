@@ -6,6 +6,7 @@
 
 // SSE 帧/行上限 = 快照 JSON 上限 8 MiB + SSE 行封套余量 8192（与 MAX_LIVE_JSON_BYTES 对齐）。
 const MAX_FRAME_BYTES = 8 * 1024 * 1024 + 8192; // 8 MiB + 8 KiB per SSE frame/event (UTF-8 bytes)
+const MAX_SCOPE_FRAME_BYTES = 512 * 1024 + 8192; // 512 KiB + 8 KiB per scope directory SSE frame
 const END_REASONS = new Set([
   'stopped',
   'cancelled',
@@ -38,22 +39,106 @@ export async function* readWorkLive(response, { botId, scopeId, signal } = {}) {
   yield* readLive(response, { botId, scopeId, signal });
 }
 
+export async function* readScopesLive(response, { scopeKind = null, scopeId = null, signal } = {}) {
+  if (scopeKind !== null && scopeKind !== 'room' && scopeKind !== 'dm') {
+    throw protocolError("scopeKind must be 'room' or 'dm'");
+  }
+  if (scopeId !== null && (typeof scopeId !== 'string' || scopeId.length === 0)) {
+    throw protocolError('scopeId must be a non-empty string');
+  }
+  if (scopeKind !== null && scopeId !== null) {
+    throw protocolError('scopeKind and scopeId are mutually exclusive');
+  }
+  let frameCount = 0;
+  let prevSequence = null;
+  let expectedDeviceId = null;
+
+  function validateScopeFrame(frame) {
+    if (!frame || typeof frame !== 'object' || Array.isArray(frame)) {
+      throw protocolError('frame is not an object');
+    }
+    const { type } = frame;
+    if (type !== 'scope-snapshot' && type !== 'scope-update' && type !== 'end') {
+      throw protocolError('unknown scope live frame type');
+    }
+    if (frameCount === 0 && type !== 'scope-snapshot') {
+      throw protocolError('first scope live frame must be a scope-snapshot');
+    }
+    if (typeof frame.deviceId !== 'string' || frame.deviceId.length === 0) {
+      throw protocolError('scope live frame deviceId is missing or empty');
+    }
+    if (expectedDeviceId === null) {
+      expectedDeviceId = frame.deviceId;
+    } else if (frame.deviceId !== expectedDeviceId) {
+      throw protocolError('scope live frame deviceId changed mid-stream');
+    }
+    if (scopeKind !== null) {
+      if (frame.scopeKind !== scopeKind || frame.scopeId !== undefined) {
+        throw protocolError('scope live frame scopeKind/scopeId filter mismatch');
+      }
+    } else if (scopeId !== null) {
+      if (frame.scopeId !== scopeId || frame.scopeKind !== undefined) {
+        throw protocolError('scope live frame scopeId/scopeKind filter mismatch');
+      }
+    } else if (frame.scopeKind !== undefined || frame.scopeId !== undefined) {
+      throw protocolError('unfiltered scope live frame must not carry scopeKind or scopeId');
+    }
+    if (!Number.isSafeInteger(frame.sequence) || frame.sequence < 0) {
+      throw protocolError('scope live frame sequence is not a safe nonnegative integer');
+    }
+    if (type === 'scope-update') {
+      if (prevSequence === null || frame.sequence <= prevSequence) {
+        throw protocolError('scope-update sequence must advance strictly');
+      }
+      if (!Number.isSafeInteger(frame.baseSequence) || frame.baseSequence !== prevSequence) {
+        throw protocolError('scope-update baseSequence does not match previous sequence');
+      }
+      if (
+        !Array.isArray(frame.upsert) ||
+        !Array.isArray(frame.removedScopeIds) ||
+        !Array.isArray(frame.deletedScopeIds)
+      ) {
+        throw protocolError('scope-update arrays are invalid');
+      }
+      if (frame.truncated !== undefined && typeof frame.truncated !== 'boolean') {
+        throw protocolError('scope-update truncated must be a boolean');
+      }
+    } else if (type === 'scope-snapshot') {
+      if (prevSequence !== null && frame.sequence < prevSequence) {
+        throw protocolError('scope-snapshot sequence went backwards');
+      }
+      if (
+        !Array.isArray(frame.items) ||
+        !Array.isArray(frame.deletedScopeIds) ||
+        typeof frame.truncated !== 'boolean'
+      ) {
+        throw protocolError('scope-snapshot payload is invalid');
+      }
+    } else {
+      if (prevSequence !== null && frame.sequence < prevSequence) {
+        throw protocolError('scope live end sequence went backwards');
+      }
+      if (!END_REASONS.has(frame.reason)) {
+        throw protocolError('end frame reason is invalid');
+      }
+    }
+    prevSequence = frame.sequence;
+    frameCount++;
+    return frame;
+  }
+
+  yield* readSseFrames(response, {
+    maxFrameBytes: MAX_SCOPE_FRAME_BYTES,
+    signal,
+    validateFrame: validateScopeFrame,
+  });
+}
+
 async function* readLive(response, { botId, scopeId, signal }) {
   const isWork = scopeId !== null;
   if (typeof botId !== 'string' || botId.length === 0) {
     throw protocolError('botId is required');
   }
-  if (!response || !response.body || typeof response.body.getReader !== 'function') {
-    throw protocolError('response body is not a readable stream');
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let buffer = '';
-  let dataLines = null;
-  let eventBytes = 0;
-  let commentBytes = 0;
-  let ended = false;
   let frameCount = 0;
   let prevSequence = null;
   let expectedConversationId = null;
@@ -125,6 +210,26 @@ async function* readLive(response, { botId, scopeId, signal }) {
     return frame;
   }
 
+  yield* readSseFrames(response, {
+    maxFrameBytes: MAX_FRAME_BYTES,
+    signal,
+    validateFrame,
+  });
+}
+
+async function* readSseFrames(response, { maxFrameBytes, signal, validateFrame }) {
+  if (!response || !response.body || typeof response.body.getReader !== 'function') {
+    throw protocolError('response body is not a readable stream');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let buffer = '';
+  let dataLines = null;
+  let eventBytes = 0;
+  let commentBytes = 0;
+  let ended = false;
+
   function dispatch() {
     eventBytes = 0;
     commentBytes = 0;
@@ -157,13 +262,13 @@ async function* readLive(response, { botId, scopeId, signal }) {
       }
       if (line.startsWith(':')) {
         commentBytes += lineBytes;
-        if (commentBytes > MAX_FRAME_BYTES) {
+        if (commentBytes > maxFrameBytes) {
           throw protocolError('comments exceed frame size limit');
         }
         continue;
       }
       eventBytes += lineBytes;
-      if (eventBytes > MAX_FRAME_BYTES) {
+      if (eventBytes > maxFrameBytes) {
         throw protocolError('frame exceeds frame size limit');
       }
       const colon = line.indexOf(':');
@@ -175,7 +280,7 @@ async function* readLive(response, { botId, scopeId, signal }) {
       }
       // id/retry/unknown fields are ignored
     }
-    if (utf8Length(buffer) > MAX_FRAME_BYTES) {
+    if (utf8Length(buffer) > maxFrameBytes) {
       throw protocolError('line exceeds frame size limit');
     }
     return frames;

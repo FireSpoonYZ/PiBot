@@ -17,7 +17,7 @@ import type {
 } from '../../desktop/web/src/types';
 // DesktopLiveFrame 的真实导出在 host-core/desktop-client（types.ts 不 re-export 该名字）。
 import type { DesktopLiveFrame } from '../../host-core/desktop-client.js';
-import type { RemoteLiveEnd } from '../../host-core/index.js';
+import type { RemoteLiveEnd, ScopesLiveTarget } from '../../host-core/index.js';
 import type { ScopeReadApi } from '../../desktop/web/src/scope-api';
 
 export interface LocalScopeApiOptions {
@@ -211,8 +211,8 @@ export function createLocalScopeReadApi(options: LocalScopeApiOptions): LocalSco
           Object.assign(new Error('会话已过期'), toErrorShape('SESSION_EXPIRED', '会话已过期', 'not-sent')),
         );
       }
-      // 只支持已有两类 target；其余类型立即报错，不假装订阅成功。
-      if (!target || (target.kind !== 'primary' && target.kind !== 'work')) {
+      // 支持 primary / work / scopes 目标；其余类型立即报错，不假装订阅成功。
+      if (!target || (target.kind !== 'primary' && target.kind !== 'work' && target.kind !== 'scopes')) {
         return rejectedHandle(
           Object.assign(
             new Error('unsupported observe target'),
@@ -236,7 +236,10 @@ export function createLocalScopeReadApi(options: LocalScopeApiOptions): LocalSco
         try {
           await BotHost.observe({
             observationId,
-            target: target as { kind: 'primary'; botId: string } | { kind: 'work'; botId: string; scopeId: string },
+            target: target as
+              | { kind: 'primary'; botId: string }
+              | { kind: 'work'; botId: string; scopeId: string }
+              | ScopesLiveTarget,
           });
         } catch (e) {
           listeners.delete(observationId);

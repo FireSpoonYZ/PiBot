@@ -42,6 +42,7 @@ import { GenerationFailureState } from './generation-failure.js';
 import { resolveBotIdentity } from './bot-identity.js';
 import { createPluginManager } from './plugins/manager.js';
 import { createRuntimeLive } from './runtime-live.js';
+import { createScopeLive } from './runtime-scope-live.js';
 import {
   botBoardResultHooks,
   clearBotBoardResult,
@@ -1341,6 +1342,7 @@ export async function openRuntime(options) {
     // work watch 授权复用共享 MessageLog 的只读 resolveWorkContext（含 former-member 定向历史）。
     resolveWorkContext: (botId, scopeId) => workContexts.resolveWorkContext(botId, scopeId),
   });
+  let scopeLive = null;
   try {
     releaseOwner = acquireRuntimeOwner(host.dataRoot);
     // Cua inventory：对固定 Driver 二进制跑一次只读 CLI metadata（list-tools +
@@ -2042,6 +2044,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       // 排空已接纳导入，但共享消息账本须保留到原生工具退出。
       try { await workContexts.quiesce(); } catch (err) { errors.push(err); }
       try { await live.close(); } catch (err) { errors.push(err); }
+      try { await scopeLive?.close(); } catch (err) { errors.push(err); }
       try { await collaboration.close(); } catch (err) { errors.push(err); }
       // Seal Durable before stopping plugin resources.
       const nativeClose = harness.close(CTX);
@@ -2065,6 +2068,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     if (closing) return Promise.reject(new Error('work context runtime is closed'));
     return workContexts.runMessageOperation(operation);
   };
+  scopeLive = createScopeLive({ host, runMessageOperation });
 
   const profileFor = (botId, workMeta) => botProfile(host, plugins, getBotModels(), coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions);
 
@@ -4183,6 +4187,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       return live.watchWork(botId, scopeId, options);
     },
 
+    watchScopes(options) {
+      return scopeLive.watchScopes(options);
+    },
+
     close,
   };
   taskConsumer = createTaskDispatchConsumer({
@@ -4317,7 +4325,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
   // 模型、工具、问卷等执行路径仍受 Center 门禁（运行时本就对 SDK 抛离线错）。
   // scope 查询是纯本地账本读取（不调度、不触碰模型），离线也放行给被动浏览 UI；
   // createScope/updateScope/publishUserMessage 等写路径仍受 Center 门禁。
-  const offlineMethods = new Set(['vaultControl', 'browserControl', 'googleSetupControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'getBotBoard',
+  const offlineMethods = new Set(['vaultControl', 'browserControl', 'googleSetupControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'watchScopes', 'getBotBoard',
     'uploadAttachment', 'getAttachment',
     'scopeHistory', 'getScopeMessage', 'getScopeMessageDelivery', 'getScopeState', 'listScopeStates', 'listScopeReplicas']);
   const maintenanceAllowed = new Set([...offlineMethods, 'getCurrentDevice', 'getBot', 'getModelCatalog', 'getBotSoul', 'listScopes']);

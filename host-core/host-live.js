@@ -7,10 +7,13 @@
 // 连接，reset 后旧代回调不会发到新连接。
 import {
   LIVE_MAX_HOST_SUBSCRIPTIONS,
+  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
   NO_LIVE_EXTENSIONS,
   normalizeLiveExtensions,
   normalizeLiveSnapshot,
   normalizeLiveUpdate,
+  normalizeScopeSnapshot,
+  normalizeScopeUpdate,
   projectLiveSnapshotForPeer,
   projectLiveUpdateForPeer,
 } from './remote-live-protocol.js';
@@ -93,6 +96,14 @@ export function createHostLiveReceiver({
   function releaseSlot(rec) {
     if (active.get(rec.routeId) === rec) active.delete(rec.routeId);
     if (rec.promise) inflight.delete(rec.promise);
+  }
+
+  function countActiveByScope(isScope) {
+    let count = 0;
+    for (const rec of active.values()) {
+      if (rec.isScope === isScope) count += 1;
+    }
+    return count;
   }
 
   // 校验 snapshot/update 帧：botId/scopeId 对齐、序号严格递增、conversationId 稳定
@@ -288,6 +299,116 @@ export function createHostLiveReceiver({
     promise.finally(() => releaseSlot(rec)).catch(() => {});
   }
 
+  function validateScopeEnd(rec, frame, target) {
+    if (!END_REASONS.has(frame.reason)) return false;
+    if (frame.deviceId !== deviceId) return false;
+    if (!Number.isSafeInteger(frame.sequence) || frame.sequence < 0) return false;
+    if (rec.prevSequence !== null && frame.sequence < rec.prevSequence) return false;
+    if (frame.scopeKind !== target.scopeKind || frame.scopeId !== target.scopeId) return false;
+    return true;
+  }
+
+  function runScopeSubscription(rec, target) {
+    let controller;
+    try {
+      controller = new AbortController();
+    } catch (err) {
+      finish(rec, { reason: 'error', code: fixedCode(err) });
+      releaseSlot(rec);
+      return;
+    }
+    rec.controller = controller;
+    let iter;
+    try {
+      iter = observe(target, { signal: controller.signal });
+    } catch (err) {
+      finish(rec, { reason: 'error', code: fixedCode(err) });
+      releaseSlot(rec);
+      return;
+    }
+
+    const promise = (async () => {
+      try {
+        for await (const frame of iter) {
+          if (rec.done) return;
+          if (frame.type === 'end') {
+            if (!rec.gotSnapshot || !validateScopeEnd(rec, frame, target)) {
+              finish(rec, { reason: 'error', code: 'BAD_RESPONSE' });
+              return;
+            }
+            finish(rec, { reason: frame.reason });
+            return;
+          }
+          if (frame.type === 'scope-snapshot') {
+            if (frame.deviceId !== deviceId) {
+              finish(rec, { reason: 'error', code: 'BAD_FRAME' });
+              return;
+            }
+            if (rec.prevSequence !== null && frame.sequence === rec.prevSequence) {
+              continue;
+            }
+            if (rec.prevSequence !== null && frame.sequence < rec.prevSequence) {
+              finish(rec, { reason: 'error', code: 'BAD_FRAME' });
+              return;
+            }
+            let normalized;
+            try {
+              normalized = normalizeScopeSnapshot(frame, target, { liveExtensions: rec.liveExtensions });
+            } catch {
+              finish(rec, { reason: 'error', code: 'BAD_FRAME' });
+              return;
+            }
+            if (!canSend(rec)) return;
+            if (!send({ type: 'live-frame', routeId: rec.routeId, frame: normalized })) {
+              finish(rec, { reason: 'error', code: 'BACKPRESSURE' });
+              return;
+            }
+            rec.gotSnapshot = true;
+            rec.prevSequence = normalized.sequence;
+            rec.sentSequence = normalized.sequence;
+            continue;
+          }
+          if (frame.type === 'scope-update') {
+            if (
+              !rec.gotSnapshot ||
+              frame.deviceId !== deviceId ||
+              rec.sentSequence === null ||
+              frame.baseSequence !== rec.sentSequence ||
+              frame.sequence <= rec.sentSequence
+            ) {
+              finish(rec, { reason: 'error', code: 'BAD_FRAME' });
+              return;
+            }
+            let normalized;
+            try {
+              normalized = normalizeScopeUpdate(frame, target, { liveExtensions: rec.liveExtensions });
+            } catch {
+              finish(rec, { reason: 'error', code: 'BAD_FRAME' });
+              return;
+            }
+            if (!canSend(rec)) return;
+            if (!send({ type: 'live-frame', routeId: rec.routeId, frame: normalized })) {
+              finish(rec, { reason: 'error', code: 'BACKPRESSURE' });
+              return;
+            }
+            rec.prevSequence = normalized.sequence;
+            rec.sentSequence = normalized.sequence;
+            continue;
+          }
+          finish(rec, { reason: 'error', code: 'BAD_FRAME' });
+          return;
+        }
+        if (!rec.done) finish(rec, { reason: 'error', code: 'BAD_RESPONSE' });
+      } catch (err) {
+        if (!rec.done) finish(rec, { reason: 'error', code: fixedCode(err) });
+      } finally {
+        try { rec.controller?.abort(); } catch { /* abort 已触发 */ }
+        try { await iter.return?.(); } catch { /* teardown 错误不致命 */ }
+      }
+    })();
+    track(rec, promise);
+  }
+
   function runBrowserSubscription(rec, frame) {
     const controller = new AbortController();
     rec.controller = controller;
@@ -370,19 +491,28 @@ export function createHostLiveReceiver({
   function handleRequest(frame) {
     if (closed) return;
     const isBrowser = frame.target.kind === 'browser';
-    if (isBrowser ? (!negotiatedExtensions.browserScreencast || !prepareBrowserFrames || !sendBrowserFrame) : !observe) {
+    const isScope = frame.target.kind === 'scopes';
+    if (
+      isBrowser
+        ? (!negotiatedExtensions.browserScreencast || !prepareBrowserFrames || !sendBrowserFrame)
+        : isScope
+          ? (!negotiatedExtensions.scopeDirectory || !observe)
+          : !observe
+    ) {
       send({ type: 'live-end', routeId: frame.routeId, reason: 'error', code: 'CONTROL_UNAVAILABLE' });
       return;
     }
-    // 活动期重复 routeId 绝不双启动；容量 8 按仍未收尾记录计数（含跨代次）。
+    // 活动期重复 routeId 绝不双启动；scope 目录与 primary/work/browser 独立配额。
     if (active.has(frame.routeId)) return;
-    if (active.size >= LIVE_MAX_HOST_SUBSCRIPTIONS) {
+    const limit = isScope ? LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS : LIVE_MAX_HOST_SUBSCRIPTIONS;
+    if (countActiveByScope(isScope) >= limit) {
       send({ type: 'live-end', routeId: frame.routeId, reason: 'error', code: 'RPC_BUSY' });
       return;
     }
     const rec = {
       routeId: frame.routeId,
       gen: generation,
+      isScope,
       liveExtensions: negotiatedExtensions,
       // 中继声明双端均协商 primary-delta-v1 才发字段增量；否则保持完整快照。
       delta: frame.delta === true && frame.target.kind === 'primary' && negotiatedExtensions.primaryDelta === true,
@@ -398,6 +528,7 @@ export function createHostLiveReceiver({
     };
     active.set(rec.routeId, rec);
     if (isBrowser) runBrowserSubscription(rec, frame);
+    else if (isScope) runScopeSubscription(rec, frame.target);
     else runSubscription(rec, frame.target);
   }
 
