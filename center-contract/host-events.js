@@ -12,21 +12,24 @@
 //
 // Event frames carry no business payload. `tasks-changed` carries only the
 // opaque change cursor `{ epoch, seq }` so a consumer can skip a delta fetch
-// it has already performed.
+// it has already performed. `bot-directory-changed` carries no cursor (`{}`)
+// because device online/capability/membership changes do not advance bot seq.
 //
-// Extension point: later lines (for example the bot directory) add their own
-// event name constant here and append it to CENTER_HOST_ADVERTISED_EVENTS; the
-// Center routes, center-client and desktop bridge forward only listed names.
+// Extension point: later lines add their own event name constant here and
+// append it to CENTER_HOST_ADVERTISED_EVENTS; the Center routes, center-client
+// and desktop bridge forward only listed names.
 
 export const CENTER_HOST_EVENTS_PROTOCOL = 1;
 export const CENTER_HOST_CAPABILITIES_EVENT = 'capabilities';
 export const CENTER_TASKS_CHANGED_EVENT = 'tasks-changed';
+export const CENTER_BOT_DIRECTORY_CHANGED_EVENT = 'bot-directory-changed';
 /** Device-authenticated delta endpoint for the task change cursor. */
 export const CENTER_TASK_CHANGES_PATH = '/api/host/tasks/changes';
 
 /** Named change events this contract version knows; the Center advertises the ones it emits. */
 export const CENTER_HOST_ADVERTISED_EVENTS = Object.freeze([
   CENTER_TASKS_CHANGED_EVENT,
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
 ]);
 
 const KNOWN_CHANGE_EVENTS = new Set(CENTER_HOST_ADVERTISED_EVENTS);

@@ -416,6 +416,8 @@ export async function openHostService(options) {
     const current = await connectCenter({ centerUrl: center.url, deviceId, deviceToken: center.deviceToken, ca: center.ca, onDisconnect: disconnect, onChange: changed, onWebhookReady: () => control?.notifyWebhookReady(), onTaskReady: () => control?.notifyTaskReady?.(),
       // Task list invalidation is separate from dispatch wakeups (task-ready).
       onTasksChanged: (hint) => control?.notifyTasksChanged?.(hint),
+      // Bot directory / device online invalidation is independent from tasks.
+      onBotDirectoryChanged: () => control?.notifyBotDirectoryChanged?.(),
       onCapabilities: () => control?.notifyCenterCapabilities?.() });
     if (closed || gen !== generation) { await current.close(); throw offlineError(); }
     client = current;

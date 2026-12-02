@@ -231,6 +231,8 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
   private readonly transport: DesktopTransport;
   /** True when `global_task_changes` + `pibot:tasks-changed` are wired (desktop Tauri broker). */
   readonly taskChangeFeedAvailable: boolean;
+  /** True when `pibot:bot-directory-changed` is wired (desktop Tauri broker). */
+  readonly botDirectoryChangeFeedAvailable: boolean;
   readonly pickImages?: (source: DesktopImagePickSource) => Promise<DesktopPickedImage[]>;
   private identityValue: DesktopIdentity | null = null;
   private snapshotValue: DesktopUiSnapshot | null = null;
@@ -245,9 +247,10 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
 
   constructor(transport: DesktopTransport = tauriTransport) {
     this.transport = transport;
-    // Only the desktop Tauri broker forwards Center task change events; injected
-    // transports (mobile remote page) keep the legacy task poll.
+    // Only the desktop Tauri broker forwards Center change events; injected
+    // transports (mobile remote page) keep the legacy polls.
     this.taskChangeFeedAvailable = transport === tauriTransport;
+    this.botDirectoryChangeFeedAvailable = transport === tauriTransport;
     if (transport.pickImages) {
       const pick = transport.pickImages.bind(transport);
       this.pickImages = (source) => pick(source);

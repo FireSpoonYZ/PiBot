@@ -19,6 +19,7 @@ import { registerCenterFileRoutes } from './files-routes.js';
 import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
 import { MEMORY_PACKAGE_IDS } from './data/memory-policy.js';
 import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
   CENTER_HOST_ADVERTISED_EVENTS,
   CENTER_HOST_CAPABILITIES_EVENT,
   CENTER_HOST_EVENTS_PROTOCOL,
@@ -217,6 +218,7 @@ function assertConfigCredentials(schema, value) {
 
 export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
+  let closed = false;
   // Named events carry at most a small JSON hint (never business content);
   // only explicitly listed event names may be written to /api/host/events.
   function notify(deviceId, event = 'config-changed', data = '{}') {
@@ -228,6 +230,24 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }
   }
   function notifyAll(event = 'config-changed', data = '{}') { for (const deviceId of streams.keys()) notify(deviceId, event, data); }
+  // Bot directory / device membership / online / protocol capability invalidation.
+  // Payload-free (`{}`) because online/device mutations do not advance bot seq;
+  // microtask-coalesced so paired registry + store writes emit one frame.
+  let botDirectoryNotifyScheduled = false;
+  function notifyBotDirectoryChanged() {
+    if (closed || botDirectoryNotifyScheduled) return;
+    botDirectoryNotifyScheduled = true;
+    queueMicrotask(() => {
+      botDirectoryNotifyScheduled = false;
+      if (!closed) notifyAll(CENTER_BOT_DIRECTORY_CHANGED_EVENT);
+    });
+  }
+  const unsubscribeBotDirectoryStore = typeof store?.onBotDirectoryChanged === 'function'
+    ? store.onBotDirectoryChanged(() => notifyBotDirectoryChanged())
+    : null;
+  const unsubscribeBridgeDirectory = typeof bridge?.onDirectoryChange === 'function'
+    ? bridge.onDirectoryChange(() => notifyBotDirectoryChanged())
+    : null;
   function notifyInstallation(id) { for (const deviceId of new Set(store.listBotBindings({ installationId: id }).map(b => b.deviceId))) notify(deviceId); }
   setOwnerOAuthVerifier(app, (token) => {
     const grant = store.verifyOAuthAdminToken(sha256(token));
@@ -261,6 +281,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     };
   };
   const listOwnerDevices = () => bridge.listDevices().map(presentDevice);
+  const listHostDirectoryDevices = () => (typeof bridge.listDirectoryDevices === 'function'
+    ? bridge.listDirectoryDevices()
+    : listOwnerDevices());
   const changed = (result, deviceId) => { deviceId ? notify(deviceId) : notifyAll(); return result; };
 
   function putBotModelConfig(req) {
@@ -445,6 +468,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       bridge.registry.register({ deviceId, token: deviceToken, displayName });
       bridge.registry.updateMetadata(deviceId, { platform });
       store.ensureDeviceOAuthGrant(deviceId);
+      notifyBotDirectoryChanged();
       return reply.code(existing === null ? 201 : 200).send({ deviceId, deviceToken, displayName, platform });
     }
     // 以既有身份重绑：轮换新令牌（仅存哈希），保留 Bot/会话/全部记录，按输入
@@ -454,6 +478,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     bridge.registry.updateMetadata(deviceId, { platform });
     store.ensureDeviceOAuthGrant(deviceId, { resetToken: true });
     notify(deviceId);
+    notifyBotDirectoryChanged();
     return reply.code(200).send({ deviceId, deviceToken, displayName, platform });
   }, true);
   route('PUT', '/api/devices/:deviceId/oauth-grant', req => {
@@ -473,6 +498,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     if (deviceId === bridge.deviceId || !bridge.listDevices().some(device => device.deviceId === deviceId)) fail('NOT_FOUND', 'Device not found');
     const device = bridge.registry.rename(deviceId, object(req.body).name);
     store.replaceDeviceBots(deviceId, store.listDeviceBots(deviceId).map(bot => ({ ...bot, deviceName: device.displayName })), { bumpRevision: false });
+    notifyBotDirectoryChanged();
     return { deviceId, name: device.displayName, online: bridge.listDevices().find(item => item.deviceId === deviceId).online };
   }, true);
   route('DELETE', '/api/devices/:deviceId', (req, reply) => {
@@ -482,6 +508,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     store.revokeDeviceOAuthGrant(deviceId);
     store.replaceDeviceBots(deviceId, []);
     notify(deviceId);
+    notifyBotDirectoryChanged();
     return reply.code(204).send();
   }, true);
   const botPresets = () => ({ presets: listBotPresets(store) });
@@ -1048,7 +1075,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       void taskCoordinator.reconcilePendingTasks(deviceId).catch(() => {});
     });
   };
-  registerPairingRoutes(app, { store, bridge, route, notify, publicUrl, deviceRegistration });
+  registerPairingRoutes(app, { store, bridge, route, notify, notifyBotDirectoryChanged, publicUrl, deviceRegistration });
   if (vault) registerVaultRoutes(app, { route, host, vault });
   if (files) registerCenterFileRoutes(app, { files, store, bridge, authenticate });
   const antigravityRoutes = registerAntigravityRoutes({ store, bridge, catalog, host, antigravity, changed });
@@ -1092,9 +1119,10 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   });
   host('GET', '/api/host/bot-presets', botPresets);
   host('GET', '/api/host/bot-directory', req => {
-    const epoch = typeof req.query?.epoch === 'string' ? req.query.epoch : undefined;
-    const sinceSeq = req.query?.sinceSeq !== undefined ? Number(req.query.sinceSeq) : undefined;
-    return store.getBotSync({ epoch, sinceSeq, devices: listOwnerDevices() });
+    const epoch = typeof req.query?.epoch === 'string' && req.query.epoch.length > 0 ? req.query.epoch : undefined;
+    const rawSinceSeq = typeof req.query?.sinceSeq === 'string' ? req.query.sinceSeq.trim() : '';
+    const sinceSeq = /^\d+$/.test(rawSinceSeq) ? Number(rawSinceSeq) : undefined;
+    return store.getBotSync({ epoch, sinceSeq, devices: listHostDirectoryDevices() });
   });
   if (google?.accounts) {
     // The setup wizard reads readiness; configuring clients and grants remains owner-only.
@@ -1273,5 +1301,5 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       return operations.call({ kind: 'bot', deviceId, botId }, name, object(body.args));
     });
   }
-  return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { antigravityRoutes.close(); taskCoordinator.close?.(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };
+  return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { closed = true; unsubscribeBotDirectoryStore?.(); unsubscribeBridgeDirectory?.(); antigravityRoutes.close(); taskCoordinator.close?.(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };
 }

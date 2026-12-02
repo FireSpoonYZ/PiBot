@@ -54,10 +54,10 @@ const DESKTOP_CLIENT_RELEASE_PUBLISHED_EVENT: &str = "desktop-client-release-pub
 const CENTER_EVENT_FILES_CHANGED: &str = "files-changed";
 const DESKTOP_FILES_CHANGED_EVENT: &str = "pibot:files-changed";
 /// Payload-free Center change notifications forwarded to the main window by
-/// explicit name only; anything not listed here is dropped. Later lines (for
-/// example the bot directory) add their own `(center, desktop)` pair.
+/// explicit name only; anything not listed here is dropped.
 const CENTER_CHANGE_EVENT_FORWARDS: &[(&str, &str)] = &[
   ("tasks-changed", "pibot:tasks-changed"),
+  ("bot-directory-changed", "pibot:bot-directory-changed"),
   ("capabilities", "pibot:center-capabilities"),
 ];
 const SIDECAR_NAME: &str = "pibot-node";
@@ -1673,6 +1673,11 @@ mod tests {
       forwarded_center_change_event(tasks.as_object().unwrap()),
       Some("pibot:tasks-changed")
     );
+    let directory = json!({ "type": "center_event", "event": "bot-directory-changed" });
+    assert_eq!(
+      forwarded_center_change_event(directory.as_object().unwrap()),
+      Some("pibot:bot-directory-changed")
+    );
     let caps = json!({ "type": "center_event", "event": "capabilities" });
     assert_eq!(
       forwarded_center_change_event(caps.as_object().unwrap()),
@@ -1683,6 +1688,7 @@ mod tests {
       json!({ "type": "center_event", "event": "task-ready" }),
       json!({ "type": "center_event", "event": "config-changed" }),
       json!({ "type": "center_event", "event": "TASKS-CHANGED" }),
+      json!({ "type": "center_event", "event": "BOT-DIRECTORY-CHANGED" }),
       json!({ "type": "center_event", "event": "files-changed" }),
       json!({ "type": "center_event", "event": "" }),
       json!({ "type": "center_event", "event": 123 }),

@@ -240,6 +240,8 @@ export interface DesktopPanelApi extends DesktopViewApi {
   setTransportConnected(connected: boolean): void;
   /** 仅桌面 Tauri broker 转发中心任务变化事件；缺省/false 时任务列表保持旧轮询。 */
   readonly taskChangeFeedAvailable?: boolean;
+  /** 仅桌面 Tauri broker 转发中心 Bot 目录变化事件；缺省/false 时目录保持旧轮询。 */
+  readonly botDirectoryChangeFeedAvailable?: boolean;
   broker<K extends PublicBrokerOperation>(
     identity: DesktopIdentity,
     op: K,

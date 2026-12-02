@@ -224,7 +224,20 @@ export async function openRelayServer(options = {}) {
   const upgradeSockets = new Set();
   const controlRoutes = openControlRoutes(); // control-call correlation
   const liveRoutes = openLiveRoutes(); // bounded live-observation correlation
+  const directoryChangeListeners = new Set();
+  let nextHostSessionSeq = 0;
   let closed = false;
+
+  function notifyDirectoryChange(event) {
+    if (closed || directoryChangeListeners.size === 0) return;
+    for (const listener of directoryChangeListeners) {
+      try {
+        listener(event);
+      } catch {
+        /* callback must not break relay routing/teardown */
+      }
+    }
+  }
 
   // Report once when the registered host conn leaves deviceMap so the center can cancel its learning jobs.
   function notifyHostDisconnect(conn) {
@@ -242,7 +255,10 @@ export async function openRelayServer(options = {}) {
     clearTimeout(conn.helloTimer);
     if (conn.deviceId !== null && deviceMap.get(conn.deviceId) === conn) {
       deviceMap.delete(conn.deviceId);
-      if (!closed) notifyHostDisconnect(conn);
+      if (!closed) {
+        notifyHostDisconnect(conn);
+        notifyDirectoryChange({ kind: 'host-offline', deviceId: conn.deviceId });
+      }
     }
     // A leaving client abandons its pending calls and live watches (best-effort
     // host cancel); a leaving host fails its pending calls and live watches.
@@ -890,8 +906,10 @@ export async function openRelayServer(options = {}) {
 
   function routeDeviceRename(conn, frame) {
     let result;
+    let renamedDeviceId = null;
     try {
       const device = registry.rename(frame.deviceId, frame.displayName);
+      renamedDeviceId = device.deviceId;
       result = { type: 'device-renamed', callId: frame.callId, ok: true, item: directoryItem(device, true) };
     } catch (err) {
       result = { type: 'device-renamed', callId: frame.callId, ok: false,
@@ -899,6 +917,9 @@ export async function openRelayServer(options = {}) {
     }
     if (!writeFrame(conn.ws, result, noop)) {
       try { conn.ws.terminate(); } catch { /* socket gone */ }
+    }
+    if (renamedDeviceId !== null && !closed) {
+      notifyDirectoryChange({ kind: 'device-renamed', deviceId: renamedDeviceId });
     }
   }
 
@@ -1001,8 +1022,11 @@ export async function openRelayServer(options = {}) {
 
       // One host conn per device (legacy REPLACED semantics); clients of the
       // same registered device are independent peers and never replace it.
+      let replacedHost = false;
       if (conn.role === 'host') {
+        conn.sessionSeq = ++nextHostSessionSeq;
         const previous = deviceMap.get(conn.deviceId);
+        replacedHost = Boolean(previous);
         deviceMap.set(conn.deviceId, conn);
         if (previous) {
           previous.replaced = true;
@@ -1021,6 +1045,11 @@ export async function openRelayServer(options = {}) {
       if (conn.controlProtocol === 2) ready.controlProtocol = 2;
       if (!writeFrame(conn.ws, ready, noop)) {
         closeWith(conn, 1009);
+      } else if (conn.role === 'host' && !closed) {
+        notifyDirectoryChange({
+          kind: replacedHost ? 'host-replaced' : 'host-online',
+          deviceId: conn.deviceId,
+        });
       }
       return;
     }
@@ -1150,6 +1179,7 @@ export async function openRelayServer(options = {}) {
       role: 'host',
       controlProtocol: 0,
       scopeProtocol: 0,
+      sessionSeq: 0,
       liveExtensions,
       browserEgress,
       helloTimer: null,
@@ -1293,6 +1323,7 @@ export async function openRelayServer(options = {}) {
     if (closing === null) {
       closing = (async () => {
         closed = true;
+        directoryChangeListeners.clear();
         const errors = [];
         const capture = (fn) => {
           try { fn(); } catch (err) { errors.push(err); }
@@ -1419,6 +1450,24 @@ export async function openRelayServer(options = {}) {
         if (!conn.dead && conn.deviceId === null) pendingConnections += 1;
       }
       return { onlineDeviceIds, pendingConnections };
+    },
+    getOnlineHosts() {
+      const hosts = {};
+      for (const [deviceId, conn] of deviceMap) {
+        if (peerUsable(conn)) {
+          hosts[deviceId] = {
+            controlProtocol: conn.controlProtocol,
+            scopeProtocol: conn.scopeProtocol,
+            sessionSeq: conn.sessionSeq,
+          };
+        }
+      }
+      return hosts;
+    },
+    onDirectoryChange(listener) {
+      if (typeof listener !== 'function') return () => {};
+      directoryChangeListeners.add(listener);
+      return () => { directoryChangeListeners.delete(listener); };
     },
     // In-process control call: same whitelist/identity/timeouts as a
     // remote client conn. Rejects with an Error carrying {code, outcome}.

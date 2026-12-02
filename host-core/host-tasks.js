@@ -1,5 +1,7 @@
 import { assertId } from './message-protocol.js';
+import { createBotSyncState } from './bot-directory-sync.js';
 import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
   CENTER_TASKS_CHANGED_EVENT,
   normalizeTaskChangesResult,
   parseTaskChangeCursor,
@@ -10,6 +12,8 @@ const POLL_INTERVAL_MS = 15000;
 // With the change feed, an idle Host only re-checks the (empty) delta this
 // often as a safety net; the full active list is never re-downloaded on a timer.
 const TASK_CHANGES_SAFETY_INTERVAL_MS = 60000;
+// Bot directory change feed uses its own independent cursor and safety interval.
+const DIRECTORY_CHANGES_SAFETY_INTERVAL_MS = 60000;
 const ACTIVE_TASKS_PAGE_LIMIT = 200;
 const MAX_ACTIVE_TASK_PAGES = 25;
 const DELIVERY_STATUSES = new Set(['dispatching', 'queued', 'running']);
@@ -213,6 +217,15 @@ export function createTaskDispatchConsumer({
   let lastTaskSyncAt = 0;
   let taskSyncInflight = null;
   let taskSyncController = null;
+  // Bot directory change feed (Center bot-directory-changed + getBotSync cursor).
+  // Kept independent from task state/events so empty dispatch polls and task
+  // updates never pull the full directory on confirmed Centers.
+  const directoryState = createBotSyncState();
+  let directoryCursorClient = null;
+  let directoryDirty = true;
+  let lastDirectorySyncAt = 0;
+  let directorySyncInflight = null;
+  let directorySyncController = null;
 
   const ready = () => (typeof isReady === 'function' ? Boolean(isReady()) : Boolean(getClient?.()));
 
@@ -221,6 +234,13 @@ export function createTaskDispatchConsumer({
     const client = getClient?.();
     if (!client || typeof client.globalTaskChanges !== 'function' || typeof client.supportsEvent !== 'function') return null;
     return client.supportsEvent(CENTER_TASKS_CHANGED_EVENT) === true ? client : null;
+  };
+
+  const directoryFeedClient = () => {
+    if (typeof onTasksSynced !== 'function') return null;
+    const client = getClient?.();
+    if (!client || typeof client.getBotSync !== 'function' || typeof client.supportsEvent !== 'function') return null;
+    return client.supportsEvent(CENTER_BOT_DIRECTORY_CHANGED_EVENT) === true ? client : null;
   };
 
   async function syncTaskChanges(client, signal) {
@@ -268,6 +288,46 @@ export function createTaskDispatchConsumer({
     });
   }
 
+  async function syncDirectoryChanges(client, signal) {
+    const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
+    directoryDirty = false;
+    let ok = false;
+    try {
+      const cursor = directoryState.getCursor();
+      let raw = await client.getBotSync(cursor, signal);
+      if (!active()) return false;
+      let applied = directoryState.apply(raw);
+      if (!applied.ok && applied.needsSnapshot) {
+        // Window expired, epoch mismatch, or unexpected diff without snapshot base: reload snapshot once.
+        directoryState.reset();
+        raw = await client.getBotSync({}, signal);
+        if (!active()) return false;
+        applied = directoryState.apply(raw);
+      }
+      if (!applied.ok) throw new Error('invalid bot directory sync response');
+      onTasksSynced({ bots: directoryState.getBots() });
+      directoryCursorClient = client;
+      lastDirectorySyncAt = Date.now();
+      ok = true;
+      return true;
+    } finally {
+      if (!ok) directoryDirty = true;
+    }
+  }
+
+  function scheduleDirectorySync() {
+    if (closed || paused || !ready() || directorySyncInflight) return;
+    const client = directoryFeedClient();
+    if (!client) return;
+    directorySyncController = new AbortController();
+    const { signal } = directorySyncController;
+    directorySyncInflight = syncDirectoryChanges(client, signal).then((ok) => ok, () => false).then((ok) => {
+      directorySyncInflight = null;
+      directorySyncController = null;
+      if (ok && directoryDirty) scheduleDirectorySync();
+    });
+  }
+
   function notifyTasksChanged(hint) {
     if (closed) return;
     const parsed = parseTaskChangeCursor(hint);
@@ -276,17 +336,32 @@ export function createTaskDispatchConsumer({
     scheduleTaskSync();
   }
 
+  function notifyBotDirectoryChanged() {
+    if (closed) return;
+    directoryDirty = true;
+    scheduleDirectorySync();
+  }
+
   function notifyCapabilities() {
     if (closed) return;
     // New connection: catch up everything missed while disconnected.
     tasksDirty = true;
-    if (changeFeedClient()) scheduleTaskSync();
-    else wake();
+    directoryDirty = true;
+    const hasTaskFeed = Boolean(changeFeedClient());
+    const hasDirFeed = Boolean(directoryFeedClient());
+    if (hasTaskFeed) scheduleTaskSync();
+    if (hasDirFeed) scheduleDirectorySync();
+    if (!hasTaskFeed || !hasDirFeed) wake();
   }
 
   function isChangeFeedActive() {
     const client = changeFeedClient();
     return Boolean(client && taskCursor && taskCursorClient === client);
+  }
+
+  function isDirectoryFeedActive() {
+    const client = directoryFeedClient();
+    return Boolean(client && directoryState.hasSnapshot && directoryCursorClient === client);
   }
 
   /**
@@ -416,7 +491,10 @@ export function createTaskDispatchConsumer({
   async function syncCaches(client, signal) {
     const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
     if (!active() || typeof onTasksSynced !== 'function') return;
-    if (changeFeedClient() === client) {
+    const useTaskFeed = changeFeedClient() === client;
+    const useDirectoryFeed = directoryFeedClient() === client;
+
+    if (useTaskFeed) {
       // Change feed confirmed: an empty dispatch poll never downloads the task
       // list. Catch up only when changes were announced, the connection is new
       // or the low-frequency safety check is due (an empty delta otherwise).
@@ -424,14 +502,45 @@ export function createTaskDispatchConsumer({
         tasksDirty = true;
       }
       if (tasksDirty) scheduleTaskSync();
+    } else {
+      // Legacy path (older Center or unconfirmed stream): drop any cursor from a
+      // previous Center so a later confirmed stream starts with a clean reload.
+      taskCursor = null;
+      taskCursorClient = null;
+      tasksDirty = true;
+    }
+
+    if (useDirectoryFeed) {
+      // Directory feed confirmed: an empty dispatch poll never downloads the
+      // full bot directory. Catch up only when invalidated, reconnected, or on
+      // the low-frequency safety check (via incremental getBotSync cursor).
+      if (
+        directoryCursorClient !== client ||
+        !directoryState.hasSnapshot ||
+        Date.now() - lastDirectorySyncAt >= DIRECTORY_CHANGES_SAFETY_INTERVAL_MS
+      ) {
+        directoryDirty = true;
+      }
+      if (directoryDirty) scheduleDirectorySync();
+    } else {
+      directoryState.reset();
+      directoryCursorClient = null;
+      directoryDirty = true;
+    }
+
+    if (useTaskFeed && useDirectoryFeed) return;
+    if (useTaskFeed && !useDirectoryFeed) {
       await syncDirectory(client, signal);
       return;
     }
-    // Legacy path (older Center or unconfirmed stream): drop any cursor from a
-    // previous Center so a later confirmed stream starts with a clean reload.
-    taskCursor = null;
-    taskCursorClient = null;
-    tasksDirty = true;
+    if (!useTaskFeed && useDirectoryFeed) {
+      if (typeof client.globalTasks !== 'function') return;
+      const tasks = await fetchAllActiveGlobalTasks((body, sig) => client.globalTasks(body, sig), { signal });
+      if (!active()) return;
+      if (Array.isArray(tasks)) onTasksSynced({ tasks });
+      return;
+    }
+
     const [tasksResult, directoryResult] = await Promise.allSettled([
       typeof client.globalTasks === 'function'
         ? fetchAllActiveGlobalTasks((body, sig) => client.globalTasks(body, sig), { signal })
@@ -529,12 +638,14 @@ export function createTaskDispatchConsumer({
     timer = null;
     controller?.abort();
     taskSyncController?.abort();
+    directorySyncController?.abort();
   }
 
   function resume() {
     if (closed) return;
     paused = false;
     if (tasksDirty && changeFeedClient()) scheduleTaskSync();
+    if (directoryDirty && directoryFeedClient()) scheduleDirectorySync();
     wake();
   }
 
@@ -543,14 +654,17 @@ export function createTaskDispatchConsumer({
     pause,
     resume,
     notifyTasksChanged,
+    notifyBotDirectoryChanged,
     notifyCapabilities,
     isChangeFeedActive,
+    isDirectoryFeedActive,
     ensureTaskCacheSynced,
     async close() {
       closed = true;
       pause();
       await inflight;
       await taskSyncInflight;
+      await directorySyncInflight;
     },
   };
 }

@@ -41,7 +41,7 @@ export function normalizeCaBundle(value) {
   return certs.map(cert => cert.toString().trim()).join('\n') + '\n';
 }
 
-export function registerPairingRoutes(app, { store, bridge, route, notify, publicUrl, deviceRegistration }) {
+export function registerPairingRoutes(app, { store, bridge, route, notify, notifyBotDirectoryChanged, publicUrl, deviceRegistration }) {
   const caValue = () => {
     const ca = store.getPairingCa();
     return { ca, certificates: ca === null ? [] : summarize(certificates(ca)) };
@@ -166,6 +166,7 @@ export function registerPairingRoutes(app, { store, bridge, route, notify, publi
     }
     // A rebound device invalidates streams still holding its previous credential.
     if (existing !== null) notify(deviceId);
+    if (!claim.replay) notifyBotDirectoryChanged?.();
     return reply.code(added ? 201 : 200).send({ deviceId, deviceToken, displayName: registered.displayName ?? displayName, platform });
   });
 }

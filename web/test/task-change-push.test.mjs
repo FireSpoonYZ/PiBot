@@ -310,8 +310,9 @@ function makeTaskFixture(id, overrides = {}) {
 
 test('center-contract/host-events validates capabilities, change cursor, delta payloads and known event whitelist', () => {
   assert.equal(CENTER_HOST_EVENTS_PROTOCOL, 1);
-  assert.deepEqual([...CENTER_HOST_ADVERTISED_EVENTS], ['tasks-changed']);
+  assert.deepEqual([...CENTER_HOST_ADVERTISED_EVENTS], ['tasks-changed', 'bot-directory-changed']);
   assert.equal(isKnownCenterChangeEvent('tasks-changed'), true);
+  assert.equal(isKnownCenterChangeEvent('bot-directory-changed'), true);
   assert.equal(isKnownCenterChangeEvent('task-ready'), false);
   assert.equal(isKnownCenterChangeEvent('config-changed'), false);
   assert.equal(isKnownCenterChangeEvent('unknown-event'), false);
@@ -497,7 +498,7 @@ test('Center tasks-changed covers committed mutations, no-dispatch updates, clai
     await waitFor(() => client1.supportsEvent(CENTER_TASKS_CHANGED_EVENT), {
       label: 'client1 explicit capabilities handshake',
     });
-    assert.deepEqual(capabilitiesReceived, { protocol: 1, events: ['tasks-changed'] });
+    assert.deepEqual(capabilitiesReceived, { protocol: 1, events: ['tasks-changed', 'bot-directory-changed'] });
     assert.equal(unwiredClient.supportsEvent(CENTER_TASKS_CHANGED_EVENT), false);
 
     // Unauthenticated & revoked devices are rejected from /api/host/tasks/changes.
