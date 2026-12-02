@@ -310,6 +310,9 @@ export async function openControlServer(options) {
     // Internal SSE wakeup only; no public route or caller-supplied origin.
     notifyWebhookReady: () => runtime.notifyWebhookReady(),
     notifyTaskReady: () => runtime.notifyTaskReady?.(),
+    // Center tasks-changed hint / per-connection capability confirmation (internal only).
+    notifyTasksChanged: (hint) => runtime.notifyTasksChanged?.(hint),
+    notifyCenterCapabilities: () => runtime.notifyCenterCapabilities?.(),
     // In-process schedule bridge only. Track accepted work so close waits for
     // durable handoffs; never register these methods as HTTP/control routes.
     getScheduleFence: (botId) => {

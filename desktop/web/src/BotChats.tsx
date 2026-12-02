@@ -173,8 +173,10 @@ import {
   resolveBotChatTaskContext,
   type GlobalTask,
   type TaskBotOption,
+  type TaskChangeFeed,
   type TaskTransportFn,
 } from '../../../web/src/tasks';
+import { createDesktopTaskChangeFeed } from './taskChangeFeed';
 import {
   BOT_PRESET_CATEGORIES,
   BOT_PRESET_SKILLS,
@@ -6378,11 +6380,40 @@ export function BotChats({
     };
   }, [api, identity, onlineDeviceId, taskScopeKey]);
 
+  // Center push for the task list (desktop broker only). Without explicit
+  // support on the current connection the hook keeps its legacy poll.
+  const taskChangeFeed = useMemo<TaskChangeFeed | null>(() => {
+    if (!identity || identity.kind === 'local' || !api.taskChangeFeedAvailable) return null;
+    const expectedScope = taskScopeKey;
+    return createDesktopTaskChangeFeed(async (params) => {
+      if (taskScopeRef.current !== expectedScope) throw new Error('任务作用域已切换');
+      try {
+        const res = await api.broker(identity, 'global_task_changes', params);
+        if (taskScopeRef.current !== expectedScope) throw new Error('任务作用域已切换');
+        return res;
+      } catch (err) {
+        if (taskScopeRef.current !== expectedScope) throw new Error('任务作用域已切换');
+        const e = err as { code?: unknown; message?: unknown } | null;
+        const msg = typeof e?.message === 'string' ? e.message : String(err ?? '');
+        if (
+          e?.code === 'INVALID_ARGUMENT' ||
+          /unsupported desktop broker operation|unknown desktop client operation/i.test(msg)
+        ) {
+          return { supported: false };
+        }
+        throw err;
+      }
+    });
+  }, [api, identity, taskScopeKey]);
+
   const globalTasks = useGlobalTasks({
     transport: taskTransport,
     enabled: online && pageActive,
     scopeKey: taskScopeKey,
     draftStorageKey: `e-launcher:task-create-draft:v1:${profileKey || 'default'}`,
+    // Done history is for the task board only; the chat background never pulls it.
+    includeHistory: tasksActive,
+    changeFeed: taskChangeFeed,
   });
 
   const effectiveGlobalTasks = useMemo(() => {

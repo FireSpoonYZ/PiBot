@@ -353,7 +353,10 @@ export async function openHostService(options) {
   }
   async function connect() {
     const gen = ++generation;
-    const current = await connectCenter({ centerUrl: center.url, deviceId, deviceToken: center.deviceToken, ca: center.ca, onDisconnect: disconnect, onChange: changed, onWebhookReady: () => control?.notifyWebhookReady(), onTaskReady: () => control?.notifyTaskReady?.() });
+    const current = await connectCenter({ centerUrl: center.url, deviceId, deviceToken: center.deviceToken, ca: center.ca, onDisconnect: disconnect, onChange: changed, onWebhookReady: () => control?.notifyWebhookReady(), onTaskReady: () => control?.notifyTaskReady?.(),
+      // Task list invalidation is separate from dispatch wakeups (task-ready).
+      onTasksChanged: (hint) => control?.notifyTasksChanged?.(hint),
+      onCapabilities: () => control?.notifyCenterCapabilities?.() });
     if (closed || gen !== generation) { await current.close(); throw offlineError(); }
     client = current;
     return current;

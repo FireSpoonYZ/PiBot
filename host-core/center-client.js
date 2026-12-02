@@ -21,6 +21,14 @@ import {
   isUuid,
   validateCenterFileName,
 } from '../center-contract/files.js';
+import {
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+  CENTER_TASK_CHANGES_PATH,
+  isKnownCenterChangeEvent,
+  parseCenterHostCapabilities,
+  parseTaskChangeCursor,
+} from '../center-contract/host-events.js';
 
 const GOOGLE_ASSISTANT_POLL_HEADER = 'x-pibot-google-assistant';
 const GOOGLE_ASSISTANT_POLL_VALUE = 'batch-v1';
@@ -102,7 +110,7 @@ export function validateCenterUrl(centerUrl) {
   return base;
 }
 
-export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged }) {
+export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged, onTasksChanged, onCapabilities }) {
   const base = validateCenterUrl(centerUrl);
   assertId(deviceId, 'deviceId');
   assertDeviceToken(deviceToken);
@@ -119,6 +127,12 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
   let currentOAuthToken = typeof oauthToken === 'string' && oauthToken.trim() !== '' ? oauthToken : '';
   let oauthTokenPromise = null;
   let ownerQueue = Promise.resolve();
+  // Named events the Center explicitly advertised on THIS stream (capabilities
+  // frame). An event counts as supported only when it is also delivered to a
+  // consumer here, so unwired callers keep their legacy polling.
+  let advertisedEvents = new Set();
+  const deliveredEvents = new Set();
+  if (typeof onTasksChanged === 'function') deliveredEvents.add(CENTER_TASKS_CHANGED_EVENT);
   const disconnect = (error) => {
     if (closed) return;
     closed = true;
@@ -480,11 +494,23 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         buffer = buffer.slice(end + separator.length);
         const lines = frame.split(/\r?\n/);
         const hasEvent = (name) => lines.includes(`event: ${name}`) || lines.includes(`event:${name}`);
+        const frameData = () => lines
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).replace(/^ /, ''))
+          .join('\n');
         if (hasEvent('config-changed')) onChange?.();
         if (hasEvent('webhook-ready')) onWebhookReady?.();
         if (hasEvent('task-ready')) onTaskReady?.();
         if (hasEvent('client-release-published')) onClientReleasePublished?.();
         if (hasEvent(CENTER_FILES_SSE_EVENT)) onFilesChanged?.();
+        if (hasEvent(CENTER_HOST_CAPABILITIES_EVENT)) {
+          const capabilities = parseCenterHostCapabilities(frameData());
+          advertisedEvents = new Set((capabilities?.events ?? []).filter(isKnownCenterChangeEvent));
+          try { onCapabilities?.({ protocol: capabilities?.protocol ?? 0, events: [...advertisedEvents] }); } catch { /* listener errors stay local */ }
+        }
+        if (hasEvent(CENTER_TASKS_CHANGED_EVENT)) {
+          try { onTasksChanged?.(parseTaskChangeCursor(frameData())); } catch { /* listener errors stay local */ }
+        }
       }
     });
     events.once('end', disconnected);
@@ -812,6 +838,10 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
       };
     },
     globalTasks: (body, signal) => request('/api/host/tasks/action', { method: 'POST', body, signal }),
+    /** True only after this stream's capabilities frame listed a known `name` and a consumer for it was wired. */
+    supportsEvent: (name) => !closed && isKnownCenterChangeEvent(name) && advertisedEvents.has(name) && deliveredEvents.has(name),
+    // Task change cursor (new Centers only: call after supportsEvent('tasks-changed')).
+    globalTaskChanges: (body, signal) => request(CENTER_TASK_CHANGES_PATH, { method: 'POST', body, signal }),
     pollTaskDispatches: (body, signal) => request('/api/host/task-dispatches/poll', { method: 'POST', body, signal }),
     reportTaskDispatch: (id, body, signal) => request('/api/host/task-dispatches/' + encodeURIComponent(id) + '/receipt', { method: 'POST', body, signal }),
     // 中心外部密码库：device 认证固定路径，typed VAULT_* 码透传；密码路径不自动重试。

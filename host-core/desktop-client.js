@@ -8,6 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { connectCenter, validateCenterUrl } from './center-client.js';
 import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
+import {
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+  normalizeTaskChangesResult,
+} from '../center-contract/host-events.js';
 import { createHash } from 'node:crypto';
 import { assertId, assertRevision, messageError } from './message-protocol.js';
 import { assertUuid } from './pending-store.js';
@@ -271,6 +276,31 @@ export function openDesktopClient(options) {
   const uiStore = openDesktopUiStore({ dataRoot: resolvedDataRoot });
   const clientId = uiStore.clientId;
   const emitEvent = onEvent ?? (() => {});
+  // Payload-free Center change notification for the page (names only).
+  const emitCenterEvent = (event) => {
+    if (closed) return;
+    try {
+      void Promise.resolve(emitEvent({ type: 'center_event', event })).catch(() => {});
+    } catch {
+      /* ignore event listener errors */
+    }
+  };
+  // Enumerated Center change events forwarded through this broker. Later lines
+  // (for example bot-directory) append their event constant here and reuse the
+  // same per-connection capabilities announcement lifecycle.
+  const DESKTOP_ADVERTISED_CHANGE_EVENTS = [CENTER_TASKS_CHANGED_EVENT];
+  let changeFeedAnnounced = false;
+  const announceChangeFeed = (client) => {
+    if (closed || !client || centerClient !== client || centerState !== 'ready') return;
+    if (!DESKTOP_ADVERTISED_CHANGE_EVENTS.some((name) => client.supportsEvent?.(name) === true)) return;
+    changeFeedAnnounced = true;
+    emitCenterEvent(CENTER_HOST_CAPABILITIES_EVENT);
+  };
+  const endChangeFeed = () => {
+    if (!changeFeedAnnounced) return;
+    changeFeedAnnounced = false;
+    emitCenterEvent(CENTER_HOST_CAPABILITIES_EVENT);
+  };
 
   let closed = false;
   let closePromise = null;
@@ -449,6 +479,9 @@ export function openDesktopClient(options) {
     const previous = centerClient;
     centerClient = null;
     if (previous) void previous.close();
+    // The confirmed change feed ended with this connection: pages fall back to
+    // their legacy poll until a new connection confirms it again.
+    endChangeFeed();
     if (failure.permanent) {
       centerCredentials = null;
       cancelCenterRetry();
@@ -520,6 +553,17 @@ export function openDesktopClient(options) {
               /* ignore event listener errors */
             }
           },
+          // Task list invalidation (no payload); the page pulls the delta itself.
+          onTasksChanged: () => {
+            if (closed || !client || centerClient !== client || myGeneration !== centerGeneration || centerState !== 'ready') return;
+            emitCenterEvent(CENTER_TASKS_CHANGED_EVENT);
+          },
+          // Per-connection handshake: the page re-probes global_task_changes.
+          // Before `ready` it is announced when the connection becomes ready.
+          onCapabilities: () => {
+            if (closed || myGeneration !== centerGeneration) return;
+            announceChangeFeed(client);
+          },
         });
         if (closed || myGeneration !== centerGeneration || attempt.controller.signal.aborted) {
           await client.close();
@@ -542,6 +586,8 @@ export function openDesktopClient(options) {
         centerRetryCount = 0;
         writeCenterPendingProfile(centerKey, credentials, linkUrl);
         writeSavedCenterCredentials(credentials);
+        // Capability may have been confirmed before `ready`; let the page re-probe.
+        announceChangeFeed(client);
         return centerStatus();
       } catch (error) {
         if (client && centerClient !== client) await client.close();
@@ -630,6 +676,7 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    endChangeFeed();
     if (previous) await previous.close();
     if (closed || myGeneration !== centerGeneration || reqSignal?.aborted) {
       throw brokerError('CANCELLED', 'not-sent', 'center connection superseded');
@@ -717,6 +764,7 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    endChangeFeed();
     if (previous) await previous.close();
     return centerStatus();
   }
@@ -767,6 +815,7 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    endChangeFeed();
     if (previous) await previous.close();
     // A concurrent connect/store could have bumped the generation while we were
     // closing — if so, let it win instead of overwriting it with this record.
@@ -1431,6 +1480,7 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    endChangeFeed();
     if (previous) await previous.close();
     await Promise.allSettled(oldObservations);
     return buildStatusSnapshot();
@@ -1711,6 +1761,31 @@ export function openDesktopClient(options) {
       }
       return client.globalTasks(params, reqSignal);
     });
+  }
+
+  // Task change cursor for pages. `supported: false` (older Center, or no
+  // capabilities handshake on this connection yet) keeps the caller on its
+  // legacy poll; support is never inferred from timing.
+  async function opGlobalTaskChanges(params, reqSignal) {
+    rejectUnknownFields(params, new Set(['epoch', 'seq']), 'global_task_changes params');
+    if (params.epoch !== undefined && params.epoch !== null && (typeof params.epoch !== 'string' || params.epoch.length === 0 || params.epoch.length > 128)) {
+      throw invalid('invalid task change epoch');
+    }
+    if (params.seq !== undefined && params.seq !== null && (!Number.isSafeInteger(params.seq) || params.seq < 0)) {
+      throw invalid('invalid task change seq');
+    }
+    requireCenter();
+    const client = centerClient;
+    if (!client || typeof client.globalTaskChanges !== 'function' || client.supportsEvent?.(CENTER_TASKS_CHANGED_EVENT) !== true) {
+      return { supported: false };
+    }
+    const since = typeof params.epoch === 'string' && Number.isSafeInteger(params.seq)
+      ? { epoch: params.epoch, seq: params.seq }
+      : {};
+    const raw = await runCenterAction((current) => current.globalTaskChanges(since, reqSignal));
+    const result = normalizeTaskChangesResult(raw);
+    if (!result) throw brokerError('BAD_RESPONSE', 'responded', 'invalid task changes response');
+    return { supported: true, ...result };
   }
 
   async function opRenameDevice(params, reqSignal) {
@@ -2336,6 +2411,7 @@ export function openDesktopClient(options) {
     ['bot_directory', opBotDirectory],
     ['bot_sync', opBotSync],
     ['global_tasks', opGlobalTasks],
+    ['global_task_changes', opGlobalTaskChanges],
     ['rename_device', opRenameDevice],
     ['call', opCall],
     ['browser_local_route', opBrowserLocalRoute],

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { CENTER_TASK_CHANGES_PATH } from '../center-contract/host-events.js';
+
+const TASKS_CHANGED_COALESCE_MS = 100;
 
 const DISPATCHER_BOT_NAME = '任务分派';
 const DISPATCHER_BOT_DESCRIPTION = '全局任务分派协调 Bot：根据需求描述与各设备在线 Bot 的职责能力，通过 assign 决定由哪位 Bot 作为任务负责人。';
@@ -74,11 +77,33 @@ async function handleTaskAction(reply, fn) {
   }
 }
 
-export function registerTaskRoutes({ route, host, store, bridge, packages, notify, notifyConfig, notifyTaskReady, isAbsolutePath }) {
+export function registerTaskRoutes({ route, host, store, bridge, packages, notify, notifyConfig, notifyTaskReady, notifyTasksChanged, isAbsolutePath }) {
   let ensurePromise = null;
   let reconcilePromise = null;
   let reconcileAgain = false;
   const pendingReconcileDeviceIds = new Set();
+
+  // tasks-changed is a list invalidation, separate from task-ready (dispatch
+  // only). The store reports committed changes only, so reads, duplicate
+  // lease renewals and rolled-back writes never reach here; bursts are
+  // coalesced into one trailing frame carrying the newest cursor.
+  let tasksChangedTimer = null;
+  let tasksChangedCursor = null;
+  const flushTasksChanged = () => {
+    tasksChangedTimer = null;
+    const cursor = tasksChangedCursor;
+    tasksChangedCursor = null;
+    if (!cursor) return;
+    try { notifyTasksChanged(cursor); } catch { /* Delivery is best effort; cursors catch up. */ }
+  };
+  const unsubscribeTaskChanges = typeof notifyTasksChanged === 'function' && typeof store?.onTasksChanged === 'function'
+    ? store.onTasksChanged((cursor) => {
+      tasksChangedCursor = cursor;
+      if (tasksChangedTimer) return;
+      tasksChangedTimer = setTimeout(flushTasksChanged, TASKS_CHANGED_COALESCE_MS);
+      tasksChangedTimer.unref?.();
+    })
+    : () => {};
 
   const sendConfigNotify = (deviceId) => {
     if (!deviceId) return;
@@ -273,8 +298,34 @@ export function registerTaskRoutes({ route, host, store, bridge, packages, notif
     return store.reportTaskDispatch(req.centerDevice.deviceId, req.params.id, input);
   });
 
+  // Change cursor for task caches: same device authorization and visibility as
+  // `list` on /api/host/tasks/action. `reset` tells the caller to reload via
+  // the paginated list; otherwise only changed tasks and deleted ids return.
+  if (typeof store.getTaskChanges === 'function') {
+    host('POST', CENTER_TASK_CHANGES_PATH, (req, reply) => {
+      const body = fields(req.body ?? {}, ['epoch', 'seq']);
+      if (body.epoch !== undefined && body.epoch !== null && (typeof body.epoch !== 'string' || body.epoch.length === 0 || body.epoch.length > 128)) {
+        fail('INVALID_ARGUMENT', 'Invalid epoch');
+      }
+      if (body.seq !== undefined && body.seq !== null && (!Number.isSafeInteger(body.seq) || body.seq < 0)) {
+        fail('INVALID_ARGUMENT', 'Invalid seq');
+      }
+      reply.header('Cache-Control', 'no-store');
+      return store.getTaskChanges({
+        epoch: typeof body.epoch === 'string' ? body.epoch : undefined,
+        sinceSeq: Number.isSafeInteger(body.seq) ? body.seq : undefined,
+      });
+    }, 4 * 1024);
+  }
+
   return {
     ensureDispatcher,
     reconcilePendingTasks,
+    close() {
+      unsubscribeTaskChanges();
+      clearTimeout(tasksChangedTimer);
+      tasksChangedTimer = null;
+      tasksChangedCursor = null;
+    },
   };
 }

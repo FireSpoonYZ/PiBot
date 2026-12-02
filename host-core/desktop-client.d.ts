@@ -195,8 +195,21 @@ export type DesktopObservationEvent =
 
 export type DesktopCenterEvent = {
   type: 'center_event';
-  event: 'client-release-published' | 'files-changed';
+  /** `tasks-changed` / `capabilities` carry no payload: the page re-reads `global_task_changes`. */
+  event: 'client-release-published' | 'files-changed' | 'tasks-changed' | 'capabilities';
 };
+
+/** `global_task_changes` result; `supported: false` keeps the caller on its legacy poll. */
+export type DesktopTaskChangesResult =
+  | { supported: false }
+  | {
+      supported: true;
+      epoch: string;
+      seq: number;
+      reset: boolean;
+      tasks: Array<Record<string, unknown> & { id: string }>;
+      removedIds: string[];
+    };
 
 export interface DesktopCenterStatus {
   state: 'disconnected' | 'connecting' | 'ready';
@@ -321,6 +334,7 @@ export interface DesktopOperationMap {
   };
   bot_directory: { params: Record<string, never>; result: BotDirectorySnapshot };
   global_tasks: { params: TaskActionInput; result: Record<string, unknown> };
+  global_task_changes: { params: { epoch?: string | null; seq?: number | null }; result: DesktopTaskChangesResult };
   rename_device: { params: { deviceId: string; displayName: string }; result: DevicesDirectoryItem };
   call: {
     params: {
