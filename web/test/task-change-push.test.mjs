@@ -143,6 +143,10 @@ async function openListeningCenter() {
   };
 }
 
+function isSseEvent(frame, eventName) {
+  return frame.split(/\r?\n/).some((line) => line === `event: ${eventName}` || line === `event:${eventName}`);
+}
+
 function openRawSseStream(baseUrl, { deviceId, deviceToken }) {
   const frames = [];
   let buffer = '';
@@ -532,7 +536,7 @@ test('Center tasks-changed covers committed mutations, no-dispatch updates, clai
     center.routes.notifyAll();
     await waitFor(() => configChangedCount === 1, { label: 'sentinel after read-only operations' });
     assert.equal(taskChangedCursors.length, 0);
-    assert.equal(rawStream.frames.some((f) => f.includes('not-in-whitelist-event')), false);
+    assert.equal(rawStream.frames.some((f) => isSseEvent(f, 'not-in-whitelist-event')), false);
 
     // 2. Web create -> tasks-changed with cursor only (no title/requirement body in SSE frame).
     const secretTitle = 'SecretTaskTitleOnlyInDeltaBody';
@@ -554,11 +558,12 @@ test('Center tasks-changed covers committed mutations, no-dispatch updates, clai
     const createdTask = createRes.json().task;
     await waitFor(() => taskChangedCursors.length >= 1, { label: 'tasks-changed after web create' });
     await waitFor(
-      () => rawStream.frames.some((f) => f.includes('event: tasks-changed')),
+      () => rawStream.frames.some((f) => isSseEvent(f, CENTER_TASKS_CHANGED_EVENT)),
       { label: 'rawStream tasks-changed frame' },
     );
     assert.equal(revokedStream.isEnded(), true);
-    assert.equal(revokedStream.frames.some((f) => f.includes('tasks-changed')), false);
+    assert.equal(revokedStream.frames.some((f) => isSseEvent(f, CENTER_TASKS_CHANGED_EVENT)), false);
+    assert.equal(revokedStream.frames.some((f) => f.includes(secretTitle) || f.includes('SecretRequirementPayload')), false);
     assert.equal(rawStream.frames.some((f) => f.includes(secretTitle) || f.includes('SecretRequirementPayload')), false);
     const deltaAfterCreate = await client1.globalTaskChanges(cursor);
     assert.equal(deltaAfterCreate.reset, false);
@@ -691,6 +696,21 @@ test('createTaskDispatchConsumer uses change feed without full downloads on idle
   let directoryCalls = 0;
   let receiptCalls = [];
   let listGate = null;
+  let changesGate = null;
+  let failNextChanges = false;
+
+  const awaitWithAbort = (gate, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    gate.promise.then(
+      (value) => { signal?.removeEventListener('abort', onAbort); resolve(value); },
+      (err) => { signal?.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
 
   const makeClient = ({ supportsFeed }) => ({
     supportsEvent: (name) => supportsFeed && name === CENTER_TASKS_CHANGED_EVENT,
@@ -701,10 +721,10 @@ test('createTaskDispatchConsumer uses change feed without full downloads on idle
       receiptCalls.push({ id, receipt });
       return { id, status: receipt.status, cancelRequested: false };
     },
-    async globalTasks(body) {
+    async globalTasks(body, signal) {
       if (body.action === 'list') {
         listCalls += 1;
-        if (listGate) await listGate.promise;
+        if (listGate) await awaitWithAbort(listGate, signal);
         return { tasks: [...serverTasks.values()], nextCursor: null };
       }
       if (body.action === 'get') {
@@ -712,8 +732,13 @@ test('createTaskDispatchConsumer uses change feed without full downloads on idle
       }
       return {};
     },
-    async globalTaskChanges(body) {
+    async globalTaskChanges(body, signal) {
       changesCalls += 1;
+      if (changesGate) await awaitWithAbort(changesGate, signal);
+      if (failNextChanges) {
+        failNextChanges = false;
+        throw new Error('transient changes failure');
+      }
       if (body.epoch !== serverEpoch || typeof body.seq !== 'number') {
         return { epoch: serverEpoch, seq: serverSeq, reset: true, tasks: [], removedIds: [] };
       }
@@ -763,11 +788,23 @@ test('createTaskDispatchConsumer uses change feed without full downloads on idle
   });
 
   try {
-    // 1. Initial sync on confirmed change feed: 1 delta (reset: true) + 1 full active list.
+    // 1. Initial sync on confirmed change feed: hold initial delta while resume()'s
+    // wake()->syncCaches, ensureTaskCacheSynced and notifyCapabilities all run on the
+    // SAME client — none of them may re-dirty the in-flight sync into a duplicate call.
+    changesGate = createDeferred();
     consumer.resume();
-    await waitFor(() => consumer.isChangeFeedActive() && cachedTasks.length === 1, {
+    await waitFor(() => changesCalls === 1 && directoryCalls === 1, {
+      label: 'initial sync in-flight while syncCaches already ran',
+    });
+    const ensuredInitial = consumer.ensureTaskCacheSynced();
+    consumer.notifyCapabilities();
+    changesGate.resolve();
+    changesGate = null;
+    assert.equal(await ensuredInitial, true);
+    await waitFor(() => consumer.isChangeFeedActive() && cachedTasks.length === 1 && cachedBots.length === 1, {
       label: 'initial change-feed load',
     });
+    await delay(30);
     assert.equal(listCalls, 1);
     assert.equal(changesCalls, 1);
     assert.equal(cachedBots.length, 1);
@@ -858,6 +895,42 @@ test('createTaskDispatchConsumer uses change feed without full downloads on idle
     });
     assert.equal(listCalls, 2);
 
+    // 7b. Client replacement while an old client's sync is still in flight aborts stale sync
+    // and immediately catches up on the new client.
+    const t5 = makeTaskFixture('t5', { revision: 1 });
+    serverTasks.set('t5', t5);
+    serverSeq = 3;
+    pendingDelta = { tasks: [t5], removedIds: [] };
+    changesGate = createDeferred();
+    const staleGate = changesGate;
+    const changesBeforeStale = changesCalls;
+    consumer.notifyTasksChanged({ epoch: serverEpoch, seq: 3 });
+    await waitFor(() => changesCalls === changesBeforeStale + 1, { label: 'stale sync started' });
+    changesGate = null;
+    currentClient = makeClient({ supportsFeed: true });
+    consumer.notifyCapabilities();
+    await waitFor(() => cachedTasks.some((t) => t.id === 't5'), {
+      label: 'new client catch-up after aborting stale client sync',
+    });
+    staleGate.resolve();
+    assert.equal(listCalls, 2);
+
+    // 7c. Transient failure leaves cache dirty without tight-looping; next wake retries and succeeds.
+    const t6 = makeTaskFixture('t6', { revision: 1 });
+    serverTasks.set('t6', t6);
+    serverSeq = 4;
+    pendingDelta = { tasks: [t6], removedIds: [] };
+    failNextChanges = true;
+    const changesBeforeFailure = changesCalls;
+    consumer.notifyTasksChanged({ epoch: serverEpoch, seq: 4 });
+    await waitFor(() => changesCalls === changesBeforeFailure + 1, { label: 'failed delta attempt' });
+    await delay(30);
+    assert.equal(changesCalls, changesBeforeFailure + 1, 'same-client failure must not tight-loop');
+    assert.equal(cachedTasks.some((t) => t.id === 't6'), false);
+    consumer.wake();
+    await waitFor(() => cachedTasks.some((t) => t.id === 't6'), { label: 'retry delta after failure on next wake' });
+    assert.equal(listCalls, 2);
+
     // 8. Fallback to old Center (supportsEvent === false): legacy list sync resumes and ensureTaskCacheSynced returns null.
     currentClient = makeClient({ supportsFeed: false });
     assert.equal(consumer.isChangeFeedActive(), false);
@@ -871,54 +944,57 @@ test('createTaskDispatchConsumer uses change feed without full downloads on idle
 
 test('runtime.getBotBoard skips full task downloads on confirmed change feed and keeps legacy refresh on old Center', { timeout: 15_000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-runtime-board-tasks-'));
-  const dataRoot = path.join(root, 'host');
-  const cwd = path.join(root, 'workspace');
-  fs.mkdirSync(cwd, { recursive: true });
-  const storedHost = openHost({ dataRoot });
-  const { deviceId } = storedHost;
-  storedHost.close();
-
-  let supportsFeed = true;
-  let serverSeq = 1;
-  let serverTasks = [];
-  let pendingDelta = { tasks: [], removedIds: [] };
-  let listCalls = 0;
-  let changesCalls = 0;
-
-  const client = {
-    supportsEvent: (name) => supportsFeed && name === CENTER_TASKS_CHANGED_EVENT,
-    async pollTaskDispatches() { return { items: [], nextCursor: null }; },
-    async reportTaskDispatch() { return { status: 'running', cancelRequested: false }; },
-    async globalTasks(body) {
-      if (body.action === 'list') {
-        listCalls += 1;
-        return { tasks: serverTasks, nextCursor: null };
-      }
-      return {};
-    },
-    async globalTaskChanges(body) {
-      changesCalls += 1;
-      if (body.epoch !== 'rt-epoch-1' || typeof body.seq !== 'number') {
-        return { epoch: 'rt-epoch-1', seq: serverSeq, reset: true, tasks: [], removedIds: [] };
-      }
-      const delta = { epoch: 'rt-epoch-1', seq: serverSeq, reset: false, tasks: [...pendingDelta.tasks], removedIds: [...pendingDelta.removedIds] };
-      pendingDelta = { tasks: [], removedIds: [] };
-      return delta;
-    },
-    async getBotSync() { return { bots: [] }; },
-  };
-
-  const runtime = await openRuntime({
-    dataRoot,
-    centerRuntime: {
-      snapshot: { protocol: 1 },
-      installer: {},
-      getClient: () => client,
-      globalTasks: (input) => client.globalTasks(input),
-    },
-  });
+  let runtime = null;
+  let legacyRuntime = null;
 
   try {
+    const dataRoot = path.join(root, 'host');
+    const cwd = path.join(root, 'workspace');
+    fs.mkdirSync(cwd, { recursive: true });
+    const storedHost = openHost({ dataRoot });
+    const { deviceId } = storedHost;
+    storedHost.close();
+
+    let serverSeq = 1;
+    let serverTasks = [];
+    let pendingDelta = { tasks: [], removedIds: [] };
+    let listCalls = 0;
+    let changesCalls = 0;
+
+    const client = {
+      supportsEvent: (name) => name === CENTER_TASKS_CHANGED_EVENT,
+      async pollTaskDispatches() { return { items: [], nextCursor: null }; },
+      async reportTaskDispatch() { return { status: 'running', cancelRequested: false }; },
+      async globalTasks(body) {
+        if (body.action === 'list') {
+          listCalls += 1;
+          return { tasks: serverTasks, nextCursor: null };
+        }
+        return {};
+      },
+      async globalTaskChanges(body) {
+        changesCalls += 1;
+        if (body.epoch !== 'rt-epoch-1' || typeof body.seq !== 'number') {
+          return { epoch: 'rt-epoch-1', seq: serverSeq, reset: true, tasks: [], removedIds: [] };
+        }
+        const delta = { epoch: 'rt-epoch-1', seq: serverSeq, reset: false, tasks: [...pendingDelta.tasks], removedIds: [...pendingDelta.removedIds] };
+        pendingDelta = { tasks: [], removedIds: [] };
+        return delta;
+      },
+      async getBotSync() { return { bots: [] }; },
+    };
+
+    runtime = await openRuntime({
+      dataRoot,
+      nativeBridge: async () => ({}),
+      centerRuntime: {
+        snapshot: { protocol: 1 },
+        installer: { async getInstalled() { return null; } },
+        getClient: () => client,
+        globalTasks: (input) => client.globalTasks(input),
+      },
+    });
+
     const applied = await runtime.applyCenterSnapshot({
       protocol: 1,
       deviceId,
@@ -941,6 +1017,7 @@ test('runtime.getBotBoard skips full task downloads on confirmed change feed and
     assert.equal(boardEmpty.errors.length, 0);
     assert.equal(boardEmpty.items[0].taskId, null);
     await runtime.getBotBoard({ botIds: [bot.botId] });
+    await delay(30);
     assert.equal(listCalls, 1);
     assert.equal(changesCalls, 1);
 
@@ -964,8 +1041,79 @@ test('runtime.getBotBoard skips full task downloads on confirmed change feed and
     const boardAfterDelete = await runtime.getBotBoard({ botIds: [bot.botId] });
     assert.equal(boardAfterDelete.items[0].taskId, null);
     assert.equal(listCalls, 1);
+
+    // Old Center fallback: without confirmed tasks-changed, getBotBoard and resume keep legacy full list refresh.
+    const legacyDataRoot = path.join(root, 'host-legacy');
+    const legacyStoredHost = openHost({ dataRoot: legacyDataRoot });
+    const legacyDeviceId = legacyStoredHost.deviceId;
+    legacyStoredHost.close();
+
+    let legacyServerTasks = [];
+    let legacyListCalls = 0;
+    let legacyChangesCalls = 0;
+    const legacyClient = {
+      supportsEvent: () => false,
+      async pollTaskDispatches() { return { items: [], nextCursor: null }; },
+      async reportTaskDispatch() { return { status: 'running', cancelRequested: false }; },
+      async globalTasks(body) {
+        if (body.action === 'list') {
+          legacyListCalls += 1;
+          return { tasks: legacyServerTasks, nextCursor: null };
+        }
+        return {};
+      },
+      async globalTaskChanges() {
+        legacyChangesCalls += 1;
+        throw new Error('old Center does not support /api/host/tasks/changes');
+      },
+      async getBotSync() { return { bots: [] }; },
+    };
+
+    legacyRuntime = await openRuntime({
+      dataRoot: legacyDataRoot,
+      nativeBridge: async () => ({}),
+      centerRuntime: {
+        snapshot: { protocol: 1 },
+        installer: { async getInstalled() { return null; } },
+        getClient: () => legacyClient,
+        globalTasks: (input) => legacyClient.globalTasks(input),
+      },
+    });
+    const legacyApplied = await legacyRuntime.applyCenterSnapshot({
+      protocol: 1,
+      deviceId: legacyDeviceId,
+      revision: 1,
+      providers: [],
+      models: {},
+      credentials: {},
+      bots: [],
+    });
+    assert.equal(legacyApplied.status, 'applied');
+    await legacyRuntime.restoreTurns();
+    await legacyRuntime.setCenterOnline(true);
+
+    const legacyBot = await legacyRuntime.createBot({ requestId: 'req-legacy-bot', role: 'Legacy Bot', cwd, makePrimary: true });
+    legacyServerTasks = [makeTaskFixture('t-legacy-1', { coordinatorDeviceId: legacyDeviceId, coordinatorBotId: legacyBot.botId })];
+
+    // Before resume(), lastTasksSyncAt is 0 so getBotBoard triggers legacy refreshGlobalTasksCache().
+    const legacyBoard1 = await legacyRuntime.getBotBoard({ botIds: [legacyBot.botId] });
+    assert.equal(legacyBoard1.errors.length, 0);
+    assert.equal(legacyBoard1.items[0].taskId, 't-legacy-1');
+    assert.equal(legacyListCalls, 1);
+    assert.equal(legacyChangesCalls, 0);
+
+    // After resume(), legacy syncCaches refreshes via globalTasks(list) without touching globalTaskChanges.
+    legacyServerTasks = [makeTaskFixture('t-legacy-2', { coordinatorDeviceId: legacyDeviceId, coordinatorBotId: legacyBot.botId })];
+    legacyRuntime.resume();
+    await waitFor(
+      async () => (await legacyRuntime.getBotBoard({ botIds: [legacyBot.botId] })).items[0]?.taskId === 't-legacy-2',
+      { label: 'old Center legacy syncCaches refresh reflected in board' },
+    );
+    assert.equal(legacyListCalls, 2);
+    assert.equal(legacyChangesCalls, 0);
   } finally {
-    await runtime.close().catch(() => {});
+    await legacyRuntime?.close().catch(() => {});
+    await runtime?.close().catch(() => {});
     removeDirSafe(root);
   }
 });
