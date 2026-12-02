@@ -380,7 +380,7 @@ async function dispatch(host, runtime, authorize, req, res, ctx) {
     '/v1/bots/:botId/attachments/:attachmentId',
     // 被动 scope 只读浏览：与 runtime proxy offlineMethods 同一批纯账本读，
     // 不写、不推理（createScope/updateScopeMembers/publishUserMessage 仍受 Center 门禁）。
-    '/v1/scopes', '/v1/scopes/:scopeKey', '/v1/scopes/:scopeKey/history',
+    '/v1/scopes', '/v1/scopes/live', '/v1/scopes/:scopeKey', '/v1/scopes/:scopeKey/history',
     '/v1/scopes/:scopeKey/messages/:messageKey',
     '/v1/scopes/:scopeKey/messages/:messageKey/delivery',
     '/v1/scopes/:scopeKey/replicas',
