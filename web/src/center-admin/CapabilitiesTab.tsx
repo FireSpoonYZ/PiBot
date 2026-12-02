@@ -351,30 +351,32 @@ export function CapabilitiesTab({
     }
   }, [clearNotice, operation, selectedId, showNotice]);
 
+  const runLoadRef = useRef<() => Promise<void>>(async () => {});
+
   const loadAll = useCallback(async () => {
-    const memoryPolicyPromise =
-      typeof api.getMemoryPolicy === 'function'
-        ? api.getMemoryPolicy().then(
-            data => ({ ok: true as const, data }),
-            err => ({ ok: false as const, err }),
-          )
-        : Promise.resolve({ ok: false as const, err: null });
+    const memoryPolicyPromise = api.getMemoryPolicy().then(
+      data => ({ ok: true as const, data }),
+      err => ({ ok: false as const, err }),
+    );
     const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
     const nextDevices = sync.devices;
     const nextBots = sync.bots ?? [];
     const activeBotList = nextBots.filter(b => !b.archivedAt);
 
-    let hasUnifiedMemory = false;
+    const memoryPolicyNotSupported =
+      !memRes.ok &&
+      memRes.err instanceof CenterApiError &&
+      (memRes.err.status === 404 || memRes.err.status === 501);
+    const memoryPolicyFailed = !memRes.ok && !memoryPolicyNotSupported;
+
     if (memRes.ok) {
       setMemoryPolicy(memRes.data);
       setMemoryPolicyUnavailable(false);
-      hasUnifiedMemory = true;
-    } else if (
-      memRes.err === null ||
-      (memRes.err instanceof CenterApiError && (memRes.err.status === 404 || memRes.err.status === 501))
-    ) {
+    } else if (memoryPolicyNotSupported) {
       setMemoryPolicy(null);
       setMemoryPolicyUnavailable(true);
+    } else {
+      setMemoryPolicyUnavailable(false);
     }
 
     setInstallations(caps);
@@ -384,10 +386,30 @@ export function CapabilitiesTab({
     cacheKeyRef.current = cacheKey;
     setHasLoaded(true);
     setInitialError('');
-    clearNotice('load-error');
+
+    if (memoryPolicyFailed) {
+      if (activeRef.current) {
+        const t = tRef.current;
+        const msg = errorMessage(
+          memRes.err,
+          t('加载记忆策略失败，请检查中心连接后重试', 'Failed to load memory policy. Check center connectivity and retry.'),
+        );
+        showNotice('load-error', msg, {
+          tone: 'danger',
+          action: {
+            label: t('重试', 'Retry'),
+            onClick: () => void runLoadRef.current(),
+          },
+        });
+      }
+    } else {
+      clearNotice('load-error');
+    }
 
     // Fetch per-installation Bot binding counts without N*M fallback fanout
-    const countableCaps = hasUnifiedMemory ? caps.filter(inst => !isMemoryPluginPackageId(inst.packageId)) : caps;
+    const countableCaps = memoryPolicyNotSupported
+      ? caps
+      : caps.filter(inst => !isMemoryPluginPackageId(inst.packageId));
     if (countableCaps.length > 0 && activeBotList.length > 0) {
       const countEntries = await Promise.all(
         countableCaps.map(async inst => {
@@ -411,7 +433,7 @@ export function CapabilitiesTab({
       for (const inst of caps) zeroed[inst.installationId] = 0;
       setEnabledBotCounts(zeroed);
     }
-  }, [api, cacheKey, clearNotice]);
+  }, [api, cacheKey, clearNotice, showNotice]);
 
   const runLoad = useCallback(async () => {
     const gen = ++loadGenRef.current;
@@ -439,6 +461,7 @@ export function CapabilitiesTab({
       if (gen === loadGenRef.current) setRefreshing(false);
     }
   }, [loadAll, showNotice]);
+  runLoadRef.current = runLoad;
 
   useEffect(() => {
     void runLoad();
@@ -1326,10 +1349,10 @@ export function CapabilitiesTab({
     }
   };
 
-  const collapseMemoryPlugins = memoryPolicy !== null && !memoryPolicyUnavailable;
+  const hideRawMemoryPlugins = !memoryPolicyUnavailable;
 
   const memoryRowSummary = useMemo(() => {
-    if (!collapseMemoryPlugins || !memoryPolicy) return null;
+    if (memoryPolicyUnavailable || !memoryPolicy) return null;
     if (segment === 'skills') return null;
     const rawMemoryInstallations = installations.filter(inst => isMemoryPluginPackageId(inst.packageId));
     const q = query.trim().toLowerCase();
@@ -1364,10 +1387,20 @@ export function CapabilitiesTab({
     let badgeText = modeLabel;
 
     if (memoryPolicy.mode === 'file') {
-      tone = 'ok';
-      pillClass = 'ca-pill ca-pill-ok';
+      if (memoryPolicy.fileMemory.available) {
+        tone = 'ok';
+        pillClass = 'ca-pill ca-pill-ok';
+      } else {
+        tone = 'warn';
+        pillClass = 'ca-pill ca-pill-warn';
+        badgeText = t('文件 Base（插件未就绪）', 'File Base (Plugin unavailable)');
+      }
     } else if (memoryPolicy.mode === 'hindsight') {
-      if (hindsightUrlValid) {
+      if (!memoryPolicy.hindsight.available) {
+        tone = 'warn';
+        pillClass = 'ca-pill ca-pill-warn';
+        badgeText = t('Hindsight Base（插件未就绪）', 'Hindsight Base (Plugin unavailable)');
+      } else if (hindsightUrlValid) {
         tone = 'ok';
         pillClass = 'ca-pill ca-pill-ok';
       } else {
@@ -1390,12 +1423,12 @@ export function CapabilitiesTab({
       badgeText,
       subText,
     };
-  }, [collapseMemoryPlugins, installations, memoryPolicy, query, segment, t]);
+  }, [installations, memoryPolicy, memoryPolicyUnavailable, query, segment, t]);
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return installations
-      .filter(inst => !(collapseMemoryPlugins && isMemoryPluginPackageId(inst.packageId)))
+      .filter(inst => !(hideRawMemoryPlugins && isMemoryPluginPackageId(inst.packageId)))
       .filter(inst => {
         if (segment === 'skills') {
           if (inst.kind !== 'skill') return false;
@@ -1414,7 +1447,7 @@ export function CapabilitiesTab({
           inst.displayName.toLowerCase().includes(q) ||
           inst.packageId.toLowerCase().includes(q),
       );
-  }, [collapseMemoryPlugins, installations, query, segment, skillFilter]);
+  }, [hideRawMemoryPlugins, installations, query, segment, skillFilter]);
 
   const selectedBotKeys = useMemo(() => {
     const set = new Set<string>();
