@@ -150,6 +150,15 @@ function actionHasInputFields(schema: JsonSchema): boolean {
   return false;
 }
 
+function isUnsupportedMemoryPolicyError(err: unknown): boolean {
+  if (!(err instanceof CenterApiError)) return false;
+  if (err.status === 404 || err.status === 501) return true;
+  if (err.code === 'NOT_FOUND' || err.code === 'NOT_IMPLEMENTED' || err.code === 'METHOD_NOT_FOUND') {
+    return true;
+  }
+  return /(?:^|\D)\(501\)/.test(err.message) || /\bnot implemented\b/i.test(err.message);
+}
+
 export function CapabilitiesTab({
   api,
   active = true,
@@ -363,10 +372,7 @@ export function CapabilitiesTab({
     const nextBots = sync.bots ?? [];
     const activeBotList = nextBots.filter(b => !b.archivedAt);
 
-    const memoryPolicyNotSupported =
-      !memRes.ok &&
-      memRes.err instanceof CenterApiError &&
-      (memRes.err.status === 404 || memRes.err.status === 501);
+    const memoryPolicyNotSupported = !memRes.ok && isUnsupportedMemoryPolicyError(memRes.err);
     const memoryPolicyFailed = !memRes.ok && !memoryPolicyNotSupported;
 
     if (memRes.ok) {

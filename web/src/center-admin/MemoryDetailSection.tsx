@@ -327,7 +327,10 @@ export function MemoryDetailSection({
       onPolicyUpdated(updated);
     } catch (err) {
       if (!mountedRef.current) return;
-      if (err instanceof CenterApiError && err.code === 'REVISION_CONFLICT') {
+      if (
+        err instanceof CenterApiError &&
+        (err.code === 'REVISION_CONFLICT' || err.code === 'REQUEST_CONFLICT' || err.status === 409)
+      ) {
         setConflictDetected(true);
         setSaveError(t('配置已被其他端更新，请先重新加载最新配置后再保存。', 'Memory policy was updated elsewhere. Reload the latest policy before saving.'));
       } else {
