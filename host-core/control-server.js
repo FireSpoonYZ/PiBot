@@ -916,6 +916,10 @@ async function updateService(host, runtime, params, body, req, res, ctx) {
       || (body.stopActive !== undefined && typeof body.stopActive !== 'boolean')) {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'invalid update operation');
   }
+  if (body.action === 'prepare') {
+    // 维护开始前即作废配置稳定基准，避免 prepareUpdate 排空期间并发核对走 304 快速路径。
+    try { ctx?.onUpdateStateChanged?.('prepare'); } catch { /* 通知失败不影响更新操作 */ }
+  }
   try {
     writeControlJson(res, 200, await (body.action === 'prepare'
       ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })

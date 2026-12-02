@@ -1,5 +1,5 @@
-// Host 配置快照与部署计划按变化下载：服务端条件读（鉴权后 304）、center-client 条件读方法、
-// Host 侧读取编排与“稳定成功才跳过”判定。覆盖首次 200 / 未变 / 仅一域变化 / 重连与非成功态 / 旧端兼容。
+// Host 配置快照与部署计划按变化下载：纯规则、center-client HTTP 条件读（含强弱 304 与不一致拒绝）、
+// Center 鉴权后按域 HMAC ETag、以及真实 openHostService 装配回归（撤权顺序/部署失败恢复/标签不一致恢复/稳定 304）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,222 +17,146 @@ import {
   canReuseStable,
   isStableApply,
   normalizeConfigTag,
-  readCenterConfig,
-  readCenterDeployments,
-  readCenterSnapshot,
+  sameConfigTag,
 } from '../../host-core/center-config-sync.js';
+import { openHost } from '../../host-core/host.js';
+import { openHostService } from '../../host-core/host-service.js';
+import { openRelayRegistry } from '../../host-core/relay-registry.js';
+import { openRelayServer } from '../../host-core/relay-server.js';
 
 const Fastify = createRequire(new URL('../../center-server/package.json', import.meta.url))('fastify');
 const PASSWORD = 'owner-password-for-config-tags';
 const SNAPSHOT_TAG_RE = /^"snapshot-[A-Za-z0-9_-]{43}"$/;
 const DEPLOYMENTS_TAG_RE = /^"deployments-[A-Za-z0-9_-]{43}"$/;
-
-// ---------------------------------------------------------------------------
-// Host 侧读取编排与稳定判定（纯逻辑，假 client）
-// ---------------------------------------------------------------------------
+const DEVICE_ID = 'device-config-tags';
+const DEVICE_TOKEN = 'd'.repeat(40);
 
 function tagOf(kind, value) {
   return `"${kind}-${createHash('sha256').update(JSON.stringify(value)).digest('base64url')}"`;
 }
 
-function fakeClient(initial, { legacy = false } = {}) {
-  const data = { snapshot: structuredClone(initial.snapshot), plans: structuredClone(initial.plans) };
-  const calls = [];
-  const legacyRead = (kind) => async () => {
-    calls.push({ kind, legacy: true });
-    return structuredClone(kind === 'snapshot' ? data.snapshot : data.plans);
-  };
-  const conditionalRead = (kind) => async (etag) => {
-    const value = kind === 'snapshot' ? data.snapshot : data.plans;
-    const tag = tagOf(kind, value);
-    calls.push({ kind, ifNoneMatch: etag ?? null });
-    if (etag && etag === tag) return { notModified: true, etag };
-    return { notModified: false, etag: tag, value: structuredClone(value) };
-  };
-  const client = legacy
-    ? { getSnapshot: legacyRead('snapshot'), getDeployments: legacyRead('deployments') }
-    : {
-      getSnapshot: legacyRead('snapshot'),
-      getDeployments: legacyRead('deployments'),
-      getSnapshotIfChanged: conditionalRead('snapshot'),
-      getDeploymentsIfChanged: conditionalRead('deployments'),
-    };
-  return { client, data, calls };
+function removeDirSafe(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
-const baseSnapshot = () => ({
-  protocol: 1, deviceId: 'device-a', revision: 7, linkUrl: 'wss://center.example/link',
-  providers: [], models: {}, bots: [{ botId: 'bot-a', capabilities: [{ installationId: 'cap-1', enabled: true, authorized: true }] }],
-  credentials: {},
-});
-const basePlans = () => ([{
-  deviceId: 'device-a', installationId: 'cap-1', operationId: 'op-1', planId: 'plan-1', desiredRevision: 3,
-  action: 'install', targetVersion: '1.0.0', manifest: { name: 'cap' }, lockfile: { lockfileVersion: 3, packages: {} },
-}]);
+async function waitFor(predicate, { timeoutMs = 8000, intervalMs = 20, label = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = predicate();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
 
-test('config sync: first refresh downloads both domains without If-None-Match and returns server tags', async () => {
-  const { client, calls } = fakeClient({ snapshot: baseSnapshot(), plans: basePlans() });
-  const read = await readCenterConfig(client, null);
-  assert.equal(read.unchanged, false);
-  assert.deepEqual(read.snapshot, baseSnapshot());
-  assert.deepEqual(read.deploymentsRead.value, basePlans());
-  assert.equal(read.snapshotTag, tagOf('snapshot', baseSnapshot()));
-  assert.equal(read.deploymentsRead.etag, tagOf('deployments', basePlans()));
-  assert.deepEqual(calls, [{ kind: 'snapshot', ifNoneMatch: null }, { kind: 'deployments', ifNoneMatch: null }]);
-});
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+}
 
-test('config sync: unchanged content with a stable baseline reports unchanged and transfers no body', async () => {
-  const { client, calls } = fakeClient({ snapshot: baseSnapshot(), plans: basePlans() });
-  const first = await readCenterConfig(client, null);
-  calls.length = 0;
-  const stable = { snapshotTag: first.snapshotTag, deploymentsTag: first.deploymentsRead.etag };
-  const second = await readCenterConfig(client, stable);
-  assert.deepEqual(second, { unchanged: true });
-  assert.deepEqual(calls, [
-    { kind: 'snapshot', ifNoneMatch: stable.snapshotTag },
-    { kind: 'deployments', ifNoneMatch: stable.deploymentsTag },
-  ]);
-});
+function postLocalJson(urlString, bearerToken, body) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request(urlString, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, json: text ? JSON.parse(text) : null });
+      });
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
 
-test('config sync: only the snapshot changed (same revision, new linkUrl) re-reads deployments in full too', async () => {
-  const { client, data, calls } = fakeClient({ snapshot: baseSnapshot(), plans: basePlans() });
-  const first = await readCenterConfig(client, null);
-  const stable = { snapshotTag: first.snapshotTag, deploymentsTag: first.deploymentsRead.etag };
-  data.snapshot = { ...data.snapshot, linkUrl: 'wss://center.example/link-2' };
-  calls.length = 0;
-  const read = await readCenterConfig(client, stable);
-  assert.equal(read.unchanged, false);
-  assert.equal(read.snapshot.revision, 7);
-  assert.equal(read.snapshot.linkUrl, 'wss://center.example/link-2');
-  assert.notEqual(read.snapshotTag, stable.snapshotTag);
-  assert.equal(read.deploymentsRead.notModified, false);
-  assert.deepEqual(read.deploymentsRead.value, basePlans());
-  assert.equal(read.deploymentsRead.etag, stable.deploymentsTag);
-  assert.deepEqual(calls, [
-    { kind: 'snapshot', ifNoneMatch: stable.snapshotTag },
-    { kind: 'deployments', ifNoneMatch: stable.deploymentsTag },
-    { kind: 'deployments', ifNoneMatch: null },
-  ]);
-});
+// ---------------------------------------------------------------------------
+// 1. 标签校验与稳定基准门禁（纯规则）
+// ---------------------------------------------------------------------------
 
-test('config sync: only an authorization flip or plan content change is detected per domain', async () => {
-  const { client, data, calls } = fakeClient({ snapshot: baseSnapshot(), plans: basePlans() });
-  const first = await readCenterConfig(client, null);
-  const stable = { snapshotTag: first.snapshotTag, deploymentsTag: first.deploymentsRead.etag };
-
-  // 同一 desiredRevision/planId 下 lockfile 变化：部署域变化，快照域整包补读。
-  data.plans = [{ ...data.plans[0], lockfile: { lockfileVersion: 3, packages: { '': { version: '1.0.1' } } } }];
-  calls.length = 0;
-  const plansChanged = await readCenterConfig(client, stable);
-  assert.equal(plansChanged.unchanged, false);
-  assert.notEqual(plansChanged.deploymentsRead.etag, stable.deploymentsTag);
-  assert.deepEqual(plansChanged.snapshot, baseSnapshot());
-  assert.deepEqual(calls.map((call) => call.kind + ':' + (call.ifNoneMatch ? 'tag' : 'full')), ['snapshot:tag', 'deployments:tag', 'snapshot:full']);
-
-  // 同一 revision 下撤销授权：快照域变化，必须完整应用（撤权不能被标签跳过）。
-  data.plans = basePlans();
-  data.snapshot = { ...baseSnapshot(), bots: [{ botId: 'bot-a', capabilities: [{ installationId: 'cap-1', enabled: true, authorized: false }] }] };
-  const revoked = await readCenterConfig(client, stable);
-  assert.equal(revoked.unchanged, false);
-  assert.equal(revoked.snapshot.bots[0].capabilities[0].authorized, false);
-});
-
-test('config sync: legacy Center/client without tags always reads full bodies and never becomes reusable', async () => {
-  const { client, calls } = fakeClient({ snapshot: baseSnapshot(), plans: basePlans() }, { legacy: true });
-  const stale = { snapshotTag: tagOf('snapshot', baseSnapshot()), deploymentsTag: tagOf('deployments', basePlans()) };
-  const read = await readCenterConfig(client, stale);
-  assert.equal(read.unchanged, false);
-  assert.equal(read.snapshotTag, null);
-  assert.equal(read.deploymentsRead.etag, null);
-  assert.deepEqual(calls, [{ kind: 'snapshot', legacy: true }, { kind: 'deployments', legacy: true }]);
-  const receipt = { status: 'applied', appliedRevision: 7, error: null, bots: [{ botId: 'bot-a', status: 'applied' }], capabilityErrors: [] };
-  assert.equal(isStableApply({ snapshot: read.snapshot, snapshotTag: read.snapshotTag, deploymentsTag: read.deploymentsRead.etag,
-    planning: { waiting: false, failed: [] }, receipt, pendingTurnRestore: null }), false);
-});
-
-test('config sync: an untrusted not-modified answer is rejected instead of treated as unchanged', async () => {
-  const lying = {
-    getSnapshotIfChanged: async () => ({ notModified: true, etag: '"snapshot-' + 'x'.repeat(43) + '"' }),
-    getDeploymentsIfChanged: async () => ({ notModified: false, etag: null, value: [] }),
-  };
-  await assert.rejects(readCenterSnapshot(lying, null), { code: 'CENTER_REQUEST_FAILED' });
-  await assert.rejects(readCenterSnapshot(lying, '"snapshot-' + 'y'.repeat(43) + '"'), { code: 'CENTER_REQUEST_FAILED' });
-  const badBody = { getDeploymentsIfChanged: async () => ({ notModified: false, etag: null, value: { not: 'an array' } }) };
-  await assert.rejects(readCenterDeployments(badBody, null), { code: 'CENTER_REQUEST_FAILED' });
-});
-
-test('config sync: normalizeConfigTag only accepts bounded opaque tags', () => {
-  assert.equal(normalizeConfigTag('"snapshot-' + 'a'.repeat(43) + '"'), '"snapshot-' + 'a'.repeat(43) + '"');
-  assert.equal(normalizeConfigTag('W/"deployments-' + 'b'.repeat(43) + '"'), 'W/"deployments-' + 'b'.repeat(43) + '"');
-  for (const bad of [null, undefined, '', '*', '"short"', '"has space in it ok?"', '"' + 'a'.repeat(200) + '"', 'unquoted-' + 'a'.repeat(40), 42]) {
+test('config sync: tag format and strong/weak equivalence', () => {
+  const strong = '"snapshot-' + 'a'.repeat(43) + '"';
+  const weak = 'W/' + strong;
+  const other = '"snapshot-' + 'b'.repeat(43) + '"';
+  assert.equal(normalizeConfigTag(strong), strong);
+  assert.equal(normalizeConfigTag(weak), weak);
+  assert.equal(sameConfigTag(strong, strong), true);
+  assert.equal(sameConfigTag(strong, weak), true);
+  assert.equal(sameConfigTag(weak, strong), true);
+  assert.equal(sameConfigTag(strong, other), false);
+  assert.equal(sameConfigTag(strong, undefined), false);
+  for (const bad of [null, undefined, '', '*', '"short"', '"has space in it ok?"', '"' + 'a'.repeat(200) + '"', 'w/' + strong, 'unquoted-' + 'a'.repeat(40), 42]) {
     assert.equal(normalizeConfigTag(bad), null, String(bad));
+    assert.equal(sameConfigTag(bad, strong), false, String(bad));
   }
 });
 
-const stableInputs = () => ({
-  snapshot: baseSnapshot(),
-  snapshotTag: tagOf('snapshot', baseSnapshot()),
-  deploymentsTag: tagOf('deployments', basePlans()),
-  planning: { waiting: false, planned: ['cap-1'], failed: [] },
-  receipt: { status: 'applied', appliedRevision: 7, error: null, bots: [{ botId: 'bot-a', status: 'applied' }], capabilityErrors: [] },
-  pendingTurnRestore: null,
-});
-
-test('config sync: only a fully applied round is recorded as stable', () => {
-  assert.equal(isStableApply(stableInputs()), true);
-  const cases = {
-    'waiting-idle runtime': (input) => { input.receipt = { ...input.receipt, status: 'waiting-idle', appliedRevision: null }; },
-    'waiting-idle bot': (input) => { input.receipt = { ...input.receipt, bots: [{ botId: 'bot-a', status: 'waiting-idle' }] }; },
-    'failed bot': (input) => { input.receipt = { ...input.receipt, bots: [{ botId: 'bot-a', status: 'failed' }] }; },
-    'deployment waiting-idle': (input) => { input.planning = { ...input.planning, waiting: true }; },
-    'deployment failed (incl. missed receipt)': (input) => { input.planning = { ...input.planning, failed: ['cap-1'] }; },
-    'capability activation error': (input) => { input.receipt = { ...input.receipt, capabilityErrors: [{ botId: 'bot-a', installationId: 'cap-1' }] }; },
-    'receipt error': (input) => { input.receipt = { ...input.receipt, error: { code: 'X', message: 'x' } }; },
-    'applied revision mismatch': (input) => { input.receipt = { ...input.receipt, appliedRevision: 6 }; },
-    'pending cold-start pin restore': (input) => { input.pendingTurnRestore = { code: 'TURN_RECOVERY_REQUIRED', message: 'x' }; },
-    'missing snapshot tag': (input) => { input.snapshotTag = null; },
-    'missing deployments tag (legacy Center)': (input) => { input.deploymentsTag = null; },
-  };
-  for (const [name, mutate] of Object.entries(cases)) {
-    const input = stableInputs();
+test('config sync: baseline recording and reuse reject non-success, pin-pending, legacy and reconnect states', () => {
+  const snapTag = '"snapshot-' + 'a'.repeat(43) + '"';
+  const depTag = '"deployments-' + 'b'.repeat(43) + '"';
+  const makeApply = () => ({
+    snapshot: { revision: 7 },
+    snapshotTag: snapTag,
+    deploymentsTag: depTag,
+    planning: { waiting: false, planned: ['cap-1'], failed: [] },
+    receipt: { status: 'applied', appliedRevision: 7, error: null, bots: [{ botId: 'bot-a', status: 'applied' }], capabilityErrors: [] },
+    pendingTurnRestore: null,
+  });
+  assert.equal(isStableApply(makeApply()), true);
+  for (const [name, mutate] of Object.entries({
+    'waiting-idle runtime': (i) => { i.receipt = { ...i.receipt, status: 'waiting-idle', appliedRevision: null }; },
+    'waiting-idle bot': (i) => { i.receipt = { ...i.receipt, bots: [{ botId: 'bot-a', status: 'waiting-idle' }] }; },
+    'failed bot': (i) => { i.receipt = { ...i.receipt, bots: [{ botId: 'bot-a', status: 'failed' }] }; },
+    'deployment waiting-idle': (i) => { i.planning = { ...i.planning, waiting: true }; },
+    'deployment failed': (i) => { i.planning = { ...i.planning, failed: ['cap-1'] }; },
+    'capability activation error': (i) => { i.receipt = { ...i.receipt, capabilityErrors: [{ botId: 'bot-a', installationId: 'cap-1' }] }; },
+    'receipt error': (i) => { i.receipt = { ...i.receipt, error: { code: 'X', message: 'x' } }; },
+    'revision mismatch': (i) => { i.receipt = { ...i.receipt, appliedRevision: 6 }; },
+    'pending pin restore': (i) => { i.pendingTurnRestore = { code: 'TURN_RECOVERY_REQUIRED', message: 'x' }; },
+    'legacy Center without tags': (i) => { i.deploymentsTag = null; },
+  })) {
+    const input = makeApply();
     mutate(input);
     assert.equal(isStableApply(input), false, name);
   }
-});
 
-test('config sync: reuse requires the same connection, ready state, resumed scheduler and online link', () => {
   const client = {};
-  const stable = { client, generation: 3, revision: 7, linkUrl: 'wss://center.example/link',
-    snapshotTag: tagOf('snapshot', baseSnapshot()), deploymentsTag: tagOf('deployments', basePlans()), receipt: {} };
-  const context = () => ({ client, generation: 3, state: { state: 'ready', appliedRevision: 7, error: null },
-    pendingTurnRestore: null, schedulerResumed: true, linkUrl: 'wss://center.example/link', linkOnline: true });
-  assert.equal(canReuseStable(stable, context()), true);
-  assert.equal(canReuseStable(null, context()), false);
-  const cases = {
-    'reconnected client': (ctx) => { ctx.client = {}; },
-    'new generation': (ctx) => { ctx.generation = 4; },
-    'disconnected': (ctx) => { ctx.client = null; },
-    'apply failure visible': (ctx) => { ctx.state = { ...ctx.state, error: { code: 'CENTER_APPLY_FAILED' } }; },
-    'activation in progress': (ctx) => { ctx.state = { ...ctx.state, state: 'connecting', appliedRevision: null }; },
-    'applied revision rewritten': (ctx) => { ctx.state = { ...ctx.state, appliedRevision: 6 }; },
-    'pin restore pending': (ctx) => { ctx.pendingTurnRestore = { code: 'TURN_RECOVERY_REQUIRED' }; },
-    'scheduler not resumed': (ctx) => { ctx.schedulerResumed = false; },
-    'relay link offline (autonomous reconnect)': (ctx) => { ctx.linkOnline = false; },
-    'relay link moved': (ctx) => { ctx.linkUrl = 'wss://center.example/other'; },
-  };
-  for (const [name, mutate] of Object.entries(cases)) {
-    const ctx = context();
+  const stable = { client, generation: 3, revision: 7, linkUrl: 'wss://center.example/link', snapshotTag: snapTag, deploymentsTag: depTag, receipt: {} };
+  const makeCtx = () => ({
+    client, generation: 3, state: { state: 'ready', appliedRevision: 7, error: null },
+    pendingTurnRestore: null, schedulerResumed: true, linkUrl: 'wss://center.example/link', linkOnline: true,
+  });
+  assert.equal(canReuseStable(stable, makeCtx()), true);
+  assert.equal(canReuseStable(null, makeCtx()), false);
+  for (const [name, mutate] of Object.entries({
+    'reconnected client': (c) => { c.client = {}; },
+    'new generation': (c) => { c.generation = 4; },
+    'disconnected': (c) => { c.client = null; },
+    'error visible': (c) => { c.state = { ...c.state, error: { code: 'CENTER_APPLY_FAILED' } }; },
+    'not ready': (c) => { c.state = { ...c.state, state: 'connecting', appliedRevision: null }; },
+    'appliedRevision changed': (c) => { c.state = { ...c.state, appliedRevision: 6 }; },
+    'pin restore pending': (c) => { c.pendingTurnRestore = { code: 'TURN_RECOVERY_REQUIRED' }; },
+    'scheduler not resumed': (c) => { c.schedulerResumed = false; },
+    'relay offline': (c) => { c.linkOnline = false; },
+    'linkUrl changed': (c) => { c.linkUrl = 'wss://center.example/other'; },
+  })) {
+    const ctx = makeCtx();
     mutate(ctx);
     assert.equal(canReuseStable(stable, ctx), false, name);
   }
 });
 
 // ---------------------------------------------------------------------------
-// center-client 条件读方法（假 HTTP Center）
+// 2. center-client 真实 HTTP 条件读（强弱 304 等价、不一致/缺标签拒绝且不盲目重试、旧 Center 兼容）
 // ---------------------------------------------------------------------------
-
-const DEVICE_ID = 'device-config-tags';
-const DEVICE_TOKEN = 'd'.repeat(40);
 
 async function startFakeCenter(handler) {
   const server = http.createServer((req, res) => {
@@ -256,37 +180,46 @@ async function startFakeCenter(handler) {
   };
 }
 
-test('center-client: conditional snapshot/deployments reads send If-None-Match only with a tag and map 304', async () => {
+test('center-client: conditional reads send If-None-Match, accept strong/weak-equivalent 304, and keep legacy methods', async () => {
   const snapshotTag = '"snapshot-' + 'S'.repeat(43) + '"';
   const deploymentsTag = '"deployments-' + 'D'.repeat(43) + '"';
   const seen = [];
+  let weak304 = false;
   const center = await startFakeCenter((req, res) => {
     seen.push({ url: req.url, ifNoneMatch: req.headers['if-none-match'] ?? null, authorization: req.headers.authorization, deviceId: req.headers['x-device-id'] });
     const [tag, body] = req.url === '/api/host/snapshot' ? [snapshotTag, { protocol: 1, deviceId: DEVICE_ID, revision: 1 }] : [deploymentsTag, []];
-    if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ETag: tag }); res.end(); return; }
+    if (req.headers['if-none-match']?.replace(/^W\//, '') === tag) {
+      res.writeHead(304, { ETag: weak304 ? 'W/' + tag : tag, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
   });
   try {
     const first = await center.client.getSnapshotIfChanged(null);
     assert.deepEqual(first, { notModified: false, etag: snapshotTag, value: { protocol: 1, deviceId: DEVICE_ID, revision: 1 } });
-    const again = await center.client.getSnapshotIfChanged(first.etag);
-    assert.deepEqual(again, { notModified: true, etag: snapshotTag });
-    const plans = await center.client.getDeploymentsIfChanged(undefined);
-    assert.deepEqual(plans, { notModified: false, etag: deploymentsTag, value: [] });
-    assert.deepEqual(await center.client.getDeploymentsIfChanged(deploymentsTag), { notModified: true, etag: deploymentsTag });
-    // 旧方法保持原契约：返回裸正文、不发条件头。
+    assert.deepEqual(await center.client.getSnapshotIfChanged(first.etag), { notModified: true, etag: snapshotTag });
+    // 代理把 304 的 ETag 改写为弱标签（强/弱等价）时同样接受。
+    weak304 = true;
+    const weakRes = await center.client.getSnapshotIfChanged(first.etag);
+    assert.equal(weakRes.notModified, true);
+    assert.equal(weakRes.etag, 'W/' + snapshotTag);
+    assert.equal(sameConfigTag(weakRes.etag, first.etag), true);
+    // 请求带弱标签、服务端回强标签同样等价。
+    weak304 = false;
+    assert.deepEqual(await center.client.getDeploymentsIfChanged('W/' + deploymentsTag), { notModified: true, etag: deploymentsTag });
+    // 旧方法保持原契约：不发 If-None-Match、返回裸正文。
     assert.deepEqual(await center.client.getSnapshot(), { protocol: 1, deviceId: DEVICE_ID, revision: 1 });
     assert.deepEqual(await center.client.getDeployments(), []);
     assert.deepEqual(seen.map((item) => [item.url, item.ifNoneMatch]), [
       ['/api/host/snapshot', null],
       ['/api/host/snapshot', snapshotTag],
-      ['/api/host/deployments', null],
-      ['/api/host/deployments', deploymentsTag],
+      ['/api/host/snapshot', snapshotTag],
+      ['/api/host/deployments', 'W/' + deploymentsTag],
       ['/api/host/snapshot', null],
       ['/api/host/deployments', null],
     ]);
-    // 条件读与普通读一样携带设备凭据；凭据只在 Authorization 头，不进入标签。
     for (const item of seen) {
       assert.equal(item.authorization, `Bearer ${DEVICE_TOKEN}`);
       assert.equal(item.deviceId, DEVICE_ID);
@@ -297,17 +230,27 @@ test('center-client: conditional snapshot/deployments reads send If-None-Match o
   }
 });
 
-test('center-client: legacy Center without ETag keeps full-body semantics; unsolicited 304 and 401 are not "unchanged"', async () => {
+test('center-client: 304 mismatched or missing ETag rejects without blind retry; legacy Center and 401 handled', async () => {
+  const sentTag = '"snapshot-' + 'S'.repeat(43) + '"';
+  const wrongTag = '"snapshot-' + 'W'.repeat(43) + '"';
   let mode = 'legacy';
+  let hits = 0;
   const center = await startFakeCenter((req, res) => {
+    hits += 1;
     if (mode === 'legacy') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ protocol: 1, deviceId: DEVICE_ID, revision: 2 }));
-    } else if (mode === 'bad-tag') {
+    } else if (mode === 'bad-200-tag') {
       res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"not a valid tag"' });
       res.end('[]');
-    } else if (mode === 'unsolicited-304') {
+    } else if (mode === '304-mismatch') {
+      res.writeHead(304, { ETag: wrongTag });
+      res.end();
+    } else if (mode === '304-missing-etag') {
       res.writeHead(304);
+      res.end();
+    } else if (mode === '204') {
+      res.writeHead(204);
       res.end();
     } else {
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -315,21 +258,37 @@ test('center-client: legacy Center without ETag keeps full-body semantics; unsol
     }
   });
   try {
-    const legacy = await center.client.getSnapshotIfChanged('"snapshot-' + 'S'.repeat(43) + '"');
-    assert.deepEqual(legacy, { notModified: false, etag: null, value: { protocol: 1, deviceId: DEVICE_ID, revision: 2 } });
-    mode = 'bad-tag';
+    assert.deepEqual(await center.client.getSnapshotIfChanged(sentTag), { notModified: false, etag: null, value: { protocol: 1, deviceId: DEVICE_ID, revision: 2 } });
+    mode = 'bad-200-tag';
     assert.deepEqual(await center.client.getDeploymentsIfChanged(null), { notModified: false, etag: null, value: [] });
-    mode = 'unsolicited-304';
+
+    // 真实 HTTP 304 回显不同标签 -> 明确拒绝，且只发 1 次请求不盲目重试。
+    mode = '304-mismatch';
+    hits = 0;
+    await assert.rejects(center.client.getSnapshotIfChanged(sentTag), { code: 'CENTER_REQUEST_FAILED' });
+    assert.equal(hits, 1);
+
+    // 真实 HTTP 304 缺失 ETag -> 保守拒绝，且只发 1 次请求不盲目重试。
+    mode = '304-missing-etag';
+    hits = 0;
+    await assert.rejects(center.client.getSnapshotIfChanged(sentTag), { code: 'CENTER_REQUEST_FAILED' });
+    assert.equal(hits, 1);
+
+    // 未发 If-None-Match 却收到 304 或 204 -> 拒绝。
     await assert.rejects(center.client.getSnapshotIfChanged(null), { code: 'CENTER_REQUEST_FAILED' });
+    mode = '204';
+    await assert.rejects(center.client.getDeploymentsIfChanged(null), { code: 'CENTER_REQUEST_FAILED' });
+
+    // 401 走鉴权失败断连，绝不当作未变。
     mode = 'unauthorized';
-    await assert.rejects(center.client.getSnapshotIfChanged('"snapshot-' + 'S'.repeat(43) + '"'), { code: 'UNAUTHORIZED' });
+    await assert.rejects(center.client.getSnapshotIfChanged(sentTag), { code: 'UNAUTHORIZED' });
   } finally {
     await center.close();
   }
 });
 
 // ---------------------------------------------------------------------------
-// Center 路由：鉴权后条件读、两域独立标签、旧 Host 兼容
+// 3. Center 路由：鉴权后按域 HMAC ETag、no-store、304 与单域变化、旧 Host 兼容
 // ---------------------------------------------------------------------------
 
 function ownerPasswordHash(password) {
@@ -374,8 +333,7 @@ async function openCenter() {
       cookie = cookieOf(res, cookie);
       res = await app.inject({ method: 'GET', url: '/api/session', headers: { cookie } });
       cookie = cookieOf(res, cookie);
-      const csrfToken = res.json().csrfToken;
-      res = await app.inject({ method: 'POST', url: '/api/devices', headers: { cookie, 'x-csrf-token': csrfToken }, payload: { displayName: 'config-tags', platform: 'linux' } });
+      res = await app.inject({ method: 'POST', url: '/api/devices', headers: { cookie, 'x-csrf-token': res.json().csrfToken }, payload: { displayName: 'config-tags', platform: 'linux' } });
       assert.equal(res.statusCode, 201);
       return res.json();
     },
@@ -384,12 +342,12 @@ async function openCenter() {
       await app.close();
       bridge.close();
       store.close();
-      fs.rmSync(dataRoot, { recursive: true, force: true });
+      removeDirSafe(dataRoot);
     },
   };
 }
 
-test('center routes: snapshot/deployments return opaque per-domain ETags and 304 only after device auth', async () => {
+test('center routes: snapshot/deployments return opaque per-domain ETags, no-store, and 304 only after device auth', async () => {
   const center = await openCenter();
   try {
     const { deviceId, deviceToken } = await center.registerDevice();
@@ -397,11 +355,11 @@ test('center routes: snapshot/deployments return opaque per-domain ETags and 304
     center.plans.set(deviceId, [{ deviceId, installationId: 'cap-1', operationId: 'op-1', planId: 'plan-1', desiredRevision: 1,
       action: 'install', targetVersion: '1.0.0', manifest: { name: 'cap' }, lockfile: { lockfileVersion: 3 } }]);
 
-    // 首次：bootstrap 返回 snapshotTag，与 GET /api/host/snapshot 的 ETag 同口径。
     const boot = await center.app.inject({ method: 'POST', url: '/api/host/bootstrap', headers,
       payload: { deviceId, capabilityProtocol: 1, bots: [{ deviceId, botId: 'bot-a', name: 'Alpha', isPrimary: true }] } });
     assert.equal(boot.statusCode, 200);
     assert.match(boot.json().snapshotTag, SNAPSHOT_TAG_RE);
+
     const first = await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers });
     assert.equal(first.statusCode, 200);
     assert.equal(first.headers.etag, boot.json().snapshotTag);
@@ -413,22 +371,25 @@ test('center routes: snapshot/deployments return opaque per-domain ETags and 304
     const plansFirst = await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers });
     assert.equal(plansFirst.statusCode, 200);
     assert.match(plansFirst.headers.etag, DEPLOYMENTS_TAG_RE);
-    assert.equal(plansFirst.json().length, 1);
+    assert.equal(plansFirst.headers['cache-control'], 'no-store');
     const deploymentsTag = plansFirst.headers.etag;
 
-    // 未变：鉴权通过的条件读回 304 空正文（含代理改写的弱标签形式）。
+    // 未变：鉴权通过的条件读回 304 空正文并携带 ETag 与 no-store（含 W/ 与列表形式）。
     for (const ifNoneMatch of [snapshotTag, `W/${snapshotTag}`, `"other-${'x'.repeat(43)}", ${snapshotTag}`]) {
       const res = await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: { ...headers, 'if-none-match': ifNoneMatch } });
       assert.equal(res.statusCode, 304, ifNoneMatch);
       assert.equal(res.body, '');
+      assert.equal(res.headers.etag, snapshotTag);
+      assert.equal(res.headers['cache-control'], 'no-store');
     }
     const plans304 = await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers: { ...headers, 'if-none-match': deploymentsTag } });
     assert.equal(plans304.statusCode, 304);
     assert.equal(plans304.body, '');
+    assert.equal(plans304.headers.etag, deploymentsTag);
+    assert.equal(plans304.headers['cache-control'], 'no-store');
 
-    // "*" 不等于持有标签；旧 Host（无 If-None-Match）照旧拿整包。
-    const star = await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: { ...headers, 'if-none-match': '*' } });
-    assert.equal(star.statusCode, 200);
+    // "*" 不判未变；旧 Host（无 If-None-Match）拿整包。
+    assert.equal((await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: { ...headers, 'if-none-match': '*' } })).statusCode, 200);
     const legacyHost = await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers });
     assert.equal(legacyHost.statusCode, 200);
     assert.deepEqual(legacyHost.json(), first.json());
@@ -450,24 +411,340 @@ test('center routes: snapshot/deployments return opaque per-domain ETags and 304
     const snapChanged = await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: { ...headers, 'if-none-match': snapshotTag } });
     assert.equal(snapChanged.statusCode, 200);
     assert.notEqual(snapChanged.headers.etag, snapshotTag);
-    assert.match(snapChanged.headers.etag, SNAPSHOT_TAG_RE);
-    const plansSame = await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers: { ...headers, 'if-none-match': deploymentsTag } });
-    assert.equal(plansSame.statusCode, 304);
+    assert.equal((await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers: { ...headers, 'if-none-match': deploymentsTag } })).statusCode, 304);
 
-    // 仅计划内容变化（同一 planId/desiredRevision，lockfile 不同）：部署换标签，快照 304。
+    // 仅计划内容变化（同一 planId/desiredRevision，lockfile 不同）：部署换标签，快照仍 304。
     const newSnapshotTag = snapChanged.headers.etag;
     center.plans.set(deviceId, [{ ...center.plans.get(deviceId)[0], lockfile: { lockfileVersion: 3, packages: { '': { version: '1.0.1' } } } }]);
     const plansChanged = await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers: { ...headers, 'if-none-match': deploymentsTag } });
     assert.equal(plansChanged.statusCode, 200);
     assert.notEqual(plansChanged.headers.etag, deploymentsTag);
     assert.equal(plansChanged.json()[0].lockfile.packages[''].version, '1.0.1');
-    const snapSame = await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: { ...headers, 'if-none-match': newSnapshotTag } });
-    assert.equal(snapSame.statusCode, 304);
+    assert.equal((await center.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: { ...headers, 'if-none-match': newSnapshotTag } })).statusCode, 304);
 
-    // 标签按域隔离：快照标签不能让部署域判未变。
-    const crossDomain = await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers: { ...headers, 'if-none-match': newSnapshotTag } });
-    assert.equal(crossDomain.statusCode, 200);
+    // 跨域标签隔离：快照标签不能让部署域判未变。
+    assert.equal((await center.app.inject({ method: 'GET', url: '/api/host/deployments', headers: { ...headers, 'if-none-match': newSnapshotTag } })).statusCode, 200);
   } finally {
     await center.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. 真实 openHostService 装配回归：撤权顺序、部署失败恢复、单域变化、304 标签不一致恢复
+// ---------------------------------------------------------------------------
+
+async function openHarness(makeSnapshot) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'el-host-config-sync-'));
+  const dataRoot = path.join(root, 'host');
+  const relayRoot = path.join(root, 'relay');
+  fs.mkdirSync(dataRoot, { recursive: true });
+  fs.mkdirSync(relayRoot, { recursive: true });
+
+  const probe = openHost({ dataRoot });
+  const deviceId = probe.deviceId;
+  const bot = probe.listBots()[0] ?? probe.createBot({ requestId: 'req-init-bot', role: 'Tester', cwd: dataRoot, makePrimary: true });
+  probe.close();
+
+  const deviceToken = 'd'.repeat(40);
+  const controlToken = 'c'.repeat(40);
+  const registry = openRelayRegistry({ dataRoot: relayRoot });
+  try { registry.register({ deviceId, token: deviceToken }); }
+  finally { registry.close(); }
+  const relay = await openRelayServer({ dataRoot: relayRoot, port: 0 });
+
+  const state = {
+    snapshot: makeSnapshot({ deviceId, bot, linkUrl: relay.url }),
+    deployments: [],
+    deploymentsTagOverride: null,
+    onDeployments: null,
+    nextBadSnapshot304: null,
+    sseStreams: [],
+    requests: [],
+    receipts: [],
+    webhookPolls: 0,
+    taskPolls: 0,
+  };
+  const currentSnapshotTag = () => tagOf('snapshot', state.snapshot);
+  const currentDeploymentsTag = () => state.deploymentsTagOverride ?? tagOf('deployments', state.deployments);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.url === '/api/host/events') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+        res.write('event: heartbeat\ndata: {}\n\n');
+        state.sseStreams.push(res);
+        return;
+      }
+      if (req.url === '/api/host/bootstrap') {
+        await readJsonBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ snapshot: state.snapshot, snapshotTag: currentSnapshotTag() }));
+        return;
+      }
+      if (req.url === '/api/host/snapshot') {
+        const ifNoneMatch = req.headers['if-none-match'] ?? null;
+        if (ifNoneMatch && state.nextBadSnapshot304 !== null) {
+          const badTag = state.nextBadSnapshot304;
+          state.nextBadSnapshot304 = null;
+          state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 304, badTag });
+          const headers = badTag ? { ETag: badTag, 'Cache-Control': 'no-store' } : { 'Cache-Control': 'no-store' };
+          res.writeHead(304, headers);
+          res.end();
+          return;
+        }
+        const tag = currentSnapshotTag();
+        if (ifNoneMatch?.replace(/^W\//, '') === tag) {
+          state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 304 });
+          res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        state.requests.push({ url: '/api/host/snapshot', ifNoneMatch, status: 200 });
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(state.snapshot));
+        return;
+      }
+      if (req.url === '/api/host/deployments') {
+        const ifNoneMatch = req.headers['if-none-match'] ?? null;
+        if (state.onDeployments) {
+          await state.onDeployments(req, res, ifNoneMatch);
+          return;
+        }
+        const tag = currentDeploymentsTag();
+        if (ifNoneMatch?.replace(/^W\//, '') === tag) {
+          state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 304 });
+          res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 200 });
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag, 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(state.deployments));
+        return;
+      }
+      if (req.url === '/api/host/receipt') {
+        const body = await readJsonBody(req);
+        state.receipts.push(body);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url?.startsWith('/api/host/capabilities/') && req.url.endsWith('/tools/list')) {
+        await readJsonBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ tools: [] }));
+        return;
+      }
+      if (req.url === '/api/host/webhook-events/poll') {
+        await readJsonBody(req);
+        state.webhookPolls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ items: [], nextCursor: null }));
+        return;
+      }
+      if (req.url === '/api/host/task-dispatches/poll') {
+        await readJsonBody(req);
+        state.taskPolls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ items: [], nextCursor: null }));
+        return;
+      }
+      await readJsonBody(req);
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'NOT_FOUND' } }));
+    } catch {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const service = await openHostService({
+    dataRoot, token: controlToken, port: 0,
+    nativeBridge: async () => ({}),
+    center: { url: `http://127.0.0.1:${port}`, deviceToken },
+  });
+
+  return {
+    deviceId, bot, controlToken, service, state, relay,
+    currentSnapshotTag, currentDeploymentsTag,
+    pushConfigChanged() {
+      for (const stream of state.sseStreams) {
+        if (!stream.destroyed && !stream.writableEnded) stream.write('event: config-changed\ndata: {}\n\n');
+      }
+    },
+    probeCapAction(installationId, requestId) {
+      return postLocalJson(`${service.url}/v1/center/action`, controlToken, {
+        installationId, action: 'probe', request: { requestId, deviceId, botId: bot.botId, input: {} },
+      });
+    },
+    async close() {
+      await service.close();
+      for (const stream of state.sseStreams) stream.end();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      await relay.close();
+      removeDirSafe(root);
+    },
+  };
+}
+
+test('host-service assembly: config-changed revokes capability before deployments fetch, surfaces failure and recovers', async () => {
+  const capEntry = (authorized) => ({
+    installationId: 'cap-mcp', kind: 'mcp', target: 'center', targetVersion: '1.0.0',
+    enabled: authorized, authorized, revision: authorized ? 1 : 2,
+    effectiveConfig: {}, credentialRefs: [], credentialRevisions: {},
+  });
+  const h = await openHarness(({ deviceId, bot, linkUrl }) => ({
+    protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
+    bots: [{ botId: bot.botId, cwd: bot.cwd, model: null, capabilities: [capEntry(true)] }],
+    credentials: {},
+  }));
+  try {
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    assert.equal(h.service.getStatus().center.appliedRevision, 1);
+    assert.equal(h.service.getStatus().center.error, null);
+    // 初始已授权：通过 assertCapabilityAllowed 门禁，走到 action 未定义（404 NOT_FOUND）。
+    const beforeRevoke = await h.probeCapAction('cap-mcp', 'req-before');
+    assert.equal(beforeRevoke.status, 404);
+    assert.equal(beforeRevoke.json.error.code, 'NOT_FOUND');
+
+    // 等待冷启动首轮 webhook/task 轮询落定，再验证稳定态 304/304 不重报回执、不额外唤醒。
+    await waitFor(() => h.state.webhookPolls >= 1 && h.state.taskPolls >= 1, { label: 'boot polls' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    h.state.requests.length = 0;
+    h.state.receipts.length = 0;
+    const stablePollsBefore = { webhook: h.state.webhookPolls, task: h.state.taskPolls };
+    h.pushConfigChanged();
+    await waitFor(() => h.state.requests.length >= 2, { label: 'first 304 pair' });
+    h.pushConfigChanged();
+    await waitFor(() => h.state.requests.length >= 4, { label: 'second 304 pair' });
+    assert.deepEqual(h.state.requests.slice(0, 2), [
+      { url: '/api/host/snapshot', ifNoneMatch: h.currentSnapshotTag(), status: 304 },
+      { url: '/api/host/deployments', ifNoneMatch: h.currentDeploymentsTag(), status: 304 },
+    ]);
+    assert.equal(h.state.receipts.length, 0);
+    assert.equal(h.state.webhookPolls, stablePollsBefore.webhook);
+    assert.equal(h.state.taskPolls, stablePollsBefore.task);
+
+    // 收到配置变化（撤销 cap-mcp）+ 部署端点返回 500：
+    // 必须在访问 /api/host/deployments 之前就完成撤权，且部署失败必须暴露错误、发失败回执并作废旧基准。
+    h.state.requests.length = 0;
+    h.state.receipts.length = 0;
+    const rev1Tag = h.currentSnapshotTag();
+    h.state.snapshot = {
+      ...h.state.snapshot, revision: 2,
+      bots: [{ botId: h.bot.botId, cwd: h.bot.cwd, model: null, capabilities: [capEntry(false)] }],
+    };
+    let probeDuringDeployments = null;
+    let deploymentsHeaderOnFail = 'unset';
+    h.state.onDeployments = async (_req, res, ifNoneMatch) => {
+      deploymentsHeaderOnFail = ifNoneMatch;
+      // 此时部署尚未返回：若原契约保持，revokeCenterCapabilities 已先同步删除授权。
+      probeDuringDeployments = await h.probeCapAction('cap-mcp', 'req-during-dep');
+      h.state.requests.push({ url: '/api/host/deployments', ifNoneMatch, status: 500 });
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }));
+    };
+    h.pushConfigChanged();
+
+    const failedReceipt = await waitFor(
+      () => h.state.receipts.find((item) => item.status === 'failed'),
+      { label: 'failed runtime receipt' },
+    );
+    assert.equal(deploymentsHeaderOnFail, null);
+    assert.equal(probeDuringDeployments?.status, 409);
+    assert.equal(probeDuringDeployments?.json?.error?.code, 'EXTENSION_DISABLED');
+    assert.equal(failedReceipt.revision, 2);
+    assert.equal(failedReceipt.appliedRevision, 1);
+    assert.equal(h.service.getStatus().center.error?.code, 'CENTER_APPLY_FAILED');
+    assert.deepEqual(h.state.requests.slice(0, 2), [
+      { url: '/api/host/snapshot', ifNoneMatch: rev1Tag, status: 200 },
+      { url: '/api/host/deployments', ifNoneMatch: null, status: 500 },
+    ]);
+
+    // 恢复部署端点：自动 1s 重试必须无条件全读（旧基准已作废），最终收敛至 revision 2 并恢复稳定 304。
+    h.state.onDeployments = null;
+    await waitFor(
+      () => h.state.receipts.some((item) => item.revision === 2 && item.status === 'applied')
+        && h.service.getStatus().center.appliedRevision === 2
+        && h.service.getStatus().center.error === null,
+      { label: 'recovered applied state' },
+    );
+    const recoverySnaps = h.state.requests.slice(2).filter((item) => item.url === '/api/host/snapshot');
+    const recoveryDeps = h.state.requests.slice(2).filter((item) => item.url === '/api/host/deployments');
+    assert.ok(recoverySnaps.length >= 1 && recoverySnaps.every((item) => item.ifNoneMatch === null));
+    assert.ok(recoveryDeps.length >= 1 && recoveryDeps.every((item) => item.ifNoneMatch === null));
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    assert.equal(h.service.getStatus().center.appliedRevision, 2);
+    assert.equal(h.service.getStatus().center.error, null);
+
+    // 恢复稳定后再次核对回到两域 304。
+    h.state.requests.length = 0;
+    h.pushConfigChanged();
+    await waitFor(() => h.state.requests.length >= 2, { label: 'post-recovery 304 pair' });
+    assert.deepEqual(h.state.requests.slice(0, 2), [
+      { url: '/api/host/snapshot', ifNoneMatch: h.currentSnapshotTag(), status: 304 },
+      { url: '/api/host/deployments', ifNoneMatch: h.currentDeploymentsTag(), status: 304 },
+    ]);
+  } finally {
+    await h.close();
+  }
+});
+
+test('host-service assembly: deployments-only change re-reads snapshot without double deployments read; mismatched 304 recovers', async () => {
+  const h = await openHarness(({ deviceId, bot, linkUrl }) => ({
+    protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
+    bots: [{ botId: bot.botId, cwd: bot.cwd, model: null, capabilities: [] }],
+    credentials: {},
+  }));
+  try {
+    const rev1Tag = h.currentSnapshotTag();
+    const depTag1 = h.currentDeploymentsTag();
+    const depTag2 = '"deployments-' + 'N'.repeat(43) + '"';
+
+    // 仅部署域变化：snapshot 304 -> deployments 200(新标签) -> snapshot 全读 -> 直接应用（不重复读 deployments）。
+    h.state.requests.length = 0;
+    h.state.deploymentsTagOverride = depTag2;
+    h.pushConfigChanged();
+    await waitFor(() => h.state.requests.length >= 3, { label: 'deployments-only refresh' });
+    // 再推一次 config-changed：证明首轮应用完成并记录了新部署标签，本轮回到两域 304。
+    h.pushConfigChanged();
+    await waitFor(
+      () => h.state.requests.some((item) => item.url === '/api/host/deployments' && item.ifNoneMatch === depTag2 && item.status === 304),
+      { label: '304 with new deployments tag' },
+    );
+    assert.deepEqual(h.state.requests.slice(0, 5), [
+      { url: '/api/host/snapshot', ifNoneMatch: rev1Tag, status: 304 },
+      { url: '/api/host/deployments', ifNoneMatch: depTag1, status: 200 },
+      { url: '/api/host/snapshot', ifNoneMatch: null, status: 200 },
+      { url: '/api/host/snapshot', ifNoneMatch: rev1Tag, status: 304 },
+      { url: '/api/host/deployments', ifNoneMatch: depTag2, status: 304 },
+    ]);
+
+    // 真实 HTTP 304 回显不一致 ETag：拒判未变、不触碰 deployments、作废基准并走重试全读恢复至 revision 2。
+    h.state.requests.length = 0;
+    h.state.receipts.length = 0;
+    h.state.snapshot = { ...h.state.snapshot, revision: 2 };
+    h.state.nextBadSnapshot304 = '"snapshot-' + 'X'.repeat(43) + '"';
+    h.pushConfigChanged();
+
+    await waitFor(
+      () => h.state.receipts.some((item) => item.revision === 2 && item.status === 'applied')
+        && h.service.getStatus().center.appliedRevision === 2
+        && h.service.getStatus().center.error === null,
+      { label: 'recovery after mismatched 304 ETag' },
+    );
+    assert.ok(h.state.receipts.some((item) => item.status === 'failed'), 'mismatched 304 should surface failure before retry');
+    assert.deepEqual(h.state.requests.slice(0, 3).map(({ url, ifNoneMatch, status }) => ({ url, ifNoneMatch, status })), [
+      { url: '/api/host/snapshot', ifNoneMatch: rev1Tag, status: 304 },
+      { url: '/api/host/snapshot', ifNoneMatch: null, status: 200 },
+      { url: '/api/host/deployments', ifNoneMatch: null, status: 200 },
+    ]);
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    assert.equal(h.service.getStatus().center.appliedRevision, 2);
+    assert.equal(h.service.getStatus().center.error, null);
+  } finally {
+    await h.close();
   }
 });
