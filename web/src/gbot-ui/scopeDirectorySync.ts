@@ -21,6 +21,18 @@ export interface SourceDirectoryState {
   truncated: boolean;
 }
 
+export interface TruncatedCatchUpState {
+  dirtyVersion: number;
+  syncedVersion: number;
+  inFlight: boolean;
+  consecutiveFailures: number;
+}
+
+export type TruncatedCatchUpFinishResult =
+  | { state: TruncatedCatchUpState; applyItems: boolean; action: 'idle' }
+  | { state: TruncatedCatchUpState; applyItems: false; action: 'refetch'; fetchVersion: number }
+  | { state: TruncatedCatchUpState; applyItems: false; action: 'retry'; retryDelayMs: number };
+
 export interface BoundScopeTailCursor {
   deviceId: string;
   kind: 'history';
@@ -124,6 +136,149 @@ export function createSourceDirectoryState(deviceId: string): SourceDirectorySta
     deletedScopeIds: new Set(),
     truncated: false,
   };
+}
+
+export function createTruncatedCatchUpState(): TruncatedCatchUpState {
+  return {
+    dirtyVersion: 0,
+    syncedVersion: 0,
+    inFlight: false,
+    consecutiveFailures: 0,
+  };
+}
+
+export function resetTruncatedCatchUpState(): TruncatedCatchUpState {
+  return createTruncatedCatchUpState();
+}
+
+export function onTruncatedSourceDirty(
+  state: TruncatedCatchUpState,
+): { state: TruncatedCatchUpState; startFetch: boolean; fetchVersion: number } {
+  const nextDirty = state.dirtyVersion + 1;
+  if (state.inFlight) {
+    return {
+      state: { ...state, dirtyVersion: nextDirty, consecutiveFailures: 0 },
+      startFetch: false,
+      fetchVersion: nextDirty,
+    };
+  }
+  return {
+    state: {
+      ...state,
+      dirtyVersion: nextDirty,
+      inFlight: true,
+      consecutiveFailures: 0,
+    },
+    startFetch: true,
+    fetchVersion: nextDirty,
+  };
+}
+
+export function onTruncatedCatchUpRetryStart(
+  state: TruncatedCatchUpState,
+): { state: TruncatedCatchUpState; startFetch: boolean; fetchVersion: number } {
+  if (state.inFlight || state.dirtyVersion <= state.syncedVersion) {
+    return { state, startFetch: false, fetchVersion: state.dirtyVersion };
+  }
+  return {
+    state: { ...state, inFlight: true },
+    startFetch: true,
+    fetchVersion: state.dirtyVersion,
+  };
+}
+
+export function onTruncatedCatchUpFinished(
+  state: TruncatedCatchUpState,
+  result: {
+    fetchedVersion: number;
+    ok: boolean;
+    stillTruncated: boolean;
+    initialRetryMs?: number;
+    maxRetryMs?: number;
+  },
+): TruncatedCatchUpFinishResult {
+  if (!result.stillTruncated) {
+    return {
+      state: createTruncatedCatchUpState(),
+      applyItems: false,
+      action: 'idle',
+    };
+  }
+  if (!result.ok) {
+    const failures = state.consecutiveFailures + 1;
+    const base = result.initialRetryMs ?? 1500;
+    const cap = result.maxRetryMs ?? 15000;
+    const retryDelayMs = Math.min(base * 2 ** (failures - 1), cap);
+    return {
+      state: {
+        ...state,
+        inFlight: false,
+        consecutiveFailures: failures,
+      },
+      applyItems: false,
+      action: 'retry',
+      retryDelayMs,
+    };
+  }
+  if (result.fetchedVersion < state.dirtyVersion) {
+    // A newer live frame arrived while pagination was in-flight: do not overwrite
+    // newer state with stale pages; immediately coalesce one follow-up refetch.
+    return {
+      state: {
+        ...state,
+        inFlight: true,
+        consecutiveFailures: 0,
+      },
+      applyItems: false,
+      action: 'refetch',
+      fetchVersion: state.dirtyVersion,
+    };
+  }
+  return {
+    state: {
+      ...state,
+      syncedVersion: Math.max(state.syncedVersion, result.fetchedVersion),
+      inFlight: false,
+      consecutiveFailures: 0,
+    },
+    applyItems: true,
+    action: 'idle',
+  };
+}
+
+/**
+ * Overlay a truncated live scope-snapshot / scope-update frame onto the source's
+ * already-loaded full item list without dropping rooms outside the 200-item prefix.
+ * Entries in removedScopeIds are preserved until paginated catch-up settles because
+ * an item leaving the prefix may simply have shifted past slot #200.
+ */
+export function applyTruncatedDirectoryFrameToItems<T extends { scope: ScopeInfo }>(
+  existingItems: readonly T[],
+  frame: ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame,
+  options: {
+    kind?: 'room' | 'dm';
+    deletedScopeIds: ReadonlySet<string>;
+    toItem: (entry: ScopeDirectoryEntry) => T;
+  },
+): T[] {
+  const byId = new Map<string, T>();
+  for (const item of existingItems) {
+    const sid = item.scope.scope.scopeId;
+    if (options.deletedScopeIds.has(sid) || isScopeDeletedInfo(item.scope)) continue;
+    if (options.kind && item.scope.scope.kind !== options.kind) continue;
+    byId.set(sid, item);
+  }
+  for (const sid of frame.deletedScopeIds) {
+    byId.delete(sid);
+  }
+  const entries = frame.type === 'scope-snapshot' ? frame.items : frame.upsert;
+  for (const entry of entries) {
+    const sid = entry.scope.scopeId;
+    if (options.deletedScopeIds.has(sid) || frame.deletedScopeIds.includes(sid)) continue;
+    if (options.kind && entry.scope.kind !== options.kind) continue;
+    byId.set(sid, options.toItem(entry));
+  }
+  return [...byId.values()];
 }
 
 export function applyScopeDirectorySnapshot(

@@ -173,6 +173,9 @@ export function openMessageLog(options) {
     return store.readScopeDirectorySnapshot(options);
   };
 
+  const readScopeDirectoryWatermark = (scopeKind = null) =>
+    store.readScopeDirectoryWatermark(scopeKind);
+
   const getDataVersion = () => store.getDataVersion();
 
   const onChange = (listener) => store.onChange(listener);
@@ -304,6 +307,7 @@ export function openMessageLog(options) {
     getScopeState,
     listScopeStates,
     readScopeDirectorySnapshot,
+    readScopeDirectoryWatermark,
     getDataVersion,
     onChange,
     getScopeRecord,

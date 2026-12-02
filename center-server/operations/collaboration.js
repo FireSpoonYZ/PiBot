@@ -622,7 +622,7 @@ export function createHandlers(deps = {}) {
 
     // ── Room Lifecycle Management (write / destructive) ─────────────────────
     async collaboration_create_room(rawArgs, rawActor) {
-      assertTrustedActor(rawActor, bridge);
+      const actor = assertTrustedActor(rawActor, bridge);
       const args = assertPlainArgs(rawArgs, ['deviceId', 'members', 'title', 'requestId']);
       assertId(args.deviceId, 'deviceId');
       const requestId = normalizeOptionalRequestId(args.requestId);
@@ -637,11 +637,11 @@ export function createHandlers(deps = {}) {
         fail('SCOPE_FORBIDDEN', 'Authority deviceId must have at least one local member in members');
       }
       const created = await callHost(bridge, args.deviceId, 'createScope', { input });
-      return { ...created, requestId };
+      return { ...redactScopeStateForActor(created, actor), requestId };
     },
 
     async collaboration_rename_room(rawArgs, rawActor) {
-      assertTrustedActor(rawActor, bridge);
+      const actor = assertTrustedActor(rawActor, bridge);
       const args = assertPlainArgs(rawArgs, ['deviceId', 'scopeId', 'expectedRevision', 'title', 'requestId']);
       assertId(args.deviceId, 'deviceId');
       assertId(args.scopeId, 'scopeId');
@@ -659,11 +659,11 @@ export function createHandlers(deps = {}) {
         scopeId: args.scopeId,
         input,
       });
-      return { ...updated, requestId };
+      return { ...redactScopeStateForActor(updated, actor), requestId };
     },
 
     async collaboration_update_room_members(rawArgs, rawActor) {
-      assertTrustedActor(rawActor, bridge);
+      const actor = assertTrustedActor(rawActor, bridge);
       const args = assertPlainArgs(rawArgs, ['deviceId', 'scopeId', 'expectedRevision', 'members', 'requestId']);
       assertId(args.deviceId, 'deviceId');
       assertId(args.scopeId, 'scopeId');
@@ -688,7 +688,7 @@ export function createHandlers(deps = {}) {
         scopeId: args.scopeId,
         input,
       });
-      return { ...updated, requestId };
+      return { ...redactScopeStateForActor(updated, actor), requestId };
     },
 
     async collaboration_leave_room(rawArgs, rawActor) {
@@ -762,11 +762,11 @@ export function createHandlers(deps = {}) {
         scopeId: args.scopeId,
         input,
       });
-      return { ...updated, leftMember: leavingMember, requestId };
+      return { ...redactScopeStateForActor(updated, actor), leftMember: leavingMember, requestId };
     },
 
     async collaboration_delete_room(rawArgs, rawActor) {
-      assertTrustedActor(rawActor, bridge);
+      const actor = assertTrustedActor(rawActor, bridge);
       const args = assertPlainArgs(rawArgs, ['deviceId', 'scopeId', 'expectedRevision', 'requestId']);
       assertId(args.deviceId, 'deviceId');
       assertId(args.scopeId, 'scopeId');
@@ -780,7 +780,7 @@ export function createHandlers(deps = {}) {
         scopeId: args.scopeId,
         input,
       });
-      return { ...deleted, requestId };
+      return { ...redactScopeStateForActor(deleted, actor), requestId };
     },
 
     // ── Owner-Delegated Room Message Publish (OAuth-only, room-only) ────────

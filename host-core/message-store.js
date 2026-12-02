@@ -879,6 +879,7 @@ export function openMessageStore(dataRoot, deviceId) {
       getScopeState: scopeStore.getScopeState,
       listScopeStates: scopeStore.listScopeStates,
       readScopeDirectorySnapshot: scopeStore.readScopeDirectorySnapshot,
+      readScopeDirectoryWatermark: scopeStore.readScopeDirectoryWatermark,
       getDataVersion,
       onChange: (listener) => onMessageStoreChange(dataRoot, listener),
       getScopeRecord: scopeStore.getScopeRecord,

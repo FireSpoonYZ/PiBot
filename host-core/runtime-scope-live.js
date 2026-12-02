@@ -156,16 +156,17 @@ export function createScopeLive({ host, runMessageOperation }) {
           result = await runMessageOperation((log) => {
             const snapshots = new Map();
             for (const [key, group] of groups) {
-              snapshots.set(
-                key,
-                log.readScopeDirectorySnapshot({
-                  scopeKind: group.scopeKind,
-                  scopeId: group.scopeId,
-                  maxItems: MAX_SCOPE_DIRECTORY_ITEMS,
-                  maxDeleted: MAX_SCOPE_DIRECTORY_DELETED,
-                  maxBytes: SNAPSHOT_BUDGET_BYTES,
-                })
-              );
+              const snapshot = log.readScopeDirectorySnapshot({
+                scopeKind: group.scopeKind,
+                scopeId: group.scopeId,
+                maxItems: MAX_SCOPE_DIRECTORY_ITEMS,
+                maxDeleted: MAX_SCOPE_DIRECTORY_DELETED,
+                maxBytes: SNAPSHOT_BUDGET_BYTES,
+              });
+              const watermark = snapshot.truncated && group.scopeId === null
+                ? log.readScopeDirectoryWatermark(group.scopeKind)
+                : null;
+              snapshots.set(key, { snapshot, watermark });
             }
             return { dataVersion: log.getDataVersion(), snapshots };
           });
@@ -178,11 +179,11 @@ export function createScopeLive({ host, runMessageOperation }) {
         if (closed) break;
         lastDataVersion = result.dataVersion;
         for (const [key, group] of groups) {
-          const snapshot = result.snapshots.get(key);
-          if (!snapshot) continue;
+          const entry = result.snapshots.get(key);
+          if (!entry) continue;
           for (const watch of group.watches) {
             if (!watches.has(watch)) continue;
-            watch._applySnapshot(snapshot);
+            watch._applySnapshot(entry.snapshot, entry.watermark);
           }
         }
         if (!refreshQueued) break;
@@ -196,7 +197,7 @@ export function createScopeLive({ host, runMessageOperation }) {
     }
   }
 
-  function createWatch(initialSnapshot, { scopeKind, scopeId, signal }) {
+  function createWatch(initialSnapshot, { scopeKind, scopeId, signal }, initialWatermark = null) {
     let sequence = 0;
     let currentMap = new Map();
     for (const entry of initialSnapshot.items) {
@@ -204,6 +205,7 @@ export function createScopeLive({ host, runMessageOperation }) {
     }
     let currentDeleted = new Set(initialSnapshot.deletedScopeIds);
     let currentTruncated = Boolean(initialSnapshot.truncated);
+    let currentWatermark = currentTruncated ? initialWatermark : null;
 
     let started = false;
     let ended = false;
@@ -253,7 +255,7 @@ export function createScopeLive({ host, runMessageOperation }) {
       }
     };
 
-    const applySnapshot = (nextSnapshot) => {
+    const applySnapshot = (nextSnapshot, nextWatermark = null) => {
       if (ended) return;
       const nextMap = new Map();
       const upsert = [];
@@ -282,12 +284,21 @@ export function createScopeLive({ host, runMessageOperation }) {
       removedScopeIds.sort(compareCodeUnit);
 
       const nextTruncated = Boolean(nextSnapshot.truncated);
+      const effectiveNextWatermark = nextTruncated ? nextWatermark : null;
       const truncatedChanged = nextTruncated !== currentTruncated;
+      // 仅截断目录（>200 项或字节受限）比较持久化目录水位，窗口外有真实变更时发无正文轻量化失效；
+      // 未截断目录与无关 SQLite 写（ACK/outbox/其它 kind）不触发重传。
+      const truncatedWatermarkChanged =
+        nextTruncated &&
+        currentTruncated &&
+        effectiveNextWatermark !== null &&
+        effectiveNextWatermark !== currentWatermark;
       if (
         upsert.length === 0 &&
         removedScopeIds.length === 0 &&
         deletedScopeIds.length === 0 &&
-        !truncatedChanged
+        !truncatedChanged &&
+        !truncatedWatermarkChanged
       ) {
         return;
       }
@@ -297,9 +308,11 @@ export function createScopeLive({ host, runMessageOperation }) {
       currentMap = nextMap;
       currentDeleted = nextDeleted;
       currentTruncated = nextTruncated;
+      currentWatermark = effectiveNextWatermark;
 
       if (!started) return;
 
+      const includeTruncated = truncatedChanged || nextTruncated;
       const updateFrame = {
         type: 'scope-update',
         deviceId: host.deviceId,
@@ -309,7 +322,7 @@ export function createScopeLive({ host, runMessageOperation }) {
         upsert,
         removedScopeIds,
         deletedScopeIds,
-        ...(truncatedChanged ? { truncated: nextTruncated } : {}),
+        ...(includeTruncated ? { truncated: nextTruncated } : {}),
       };
       if (Buffer.byteLength(JSON.stringify(updateFrame), 'utf8') > MAX_SCOPE_LIVE_JSON_BYTES) {
         deliver(buildSnapshotFrame());
@@ -387,20 +400,23 @@ export function createScopeLive({ host, runMessageOperation }) {
       });
       let initial;
       try {
-        initial = await runMessageOperation((log) => ({
-          snapshot: log.readScopeDirectorySnapshot({
+        initial = await runMessageOperation((log) => {
+          const snapshot = log.readScopeDirectorySnapshot({
             scopeKind: norm.scopeKind,
             scopeId: norm.scopeId,
             maxItems: MAX_SCOPE_DIRECTORY_ITEMS,
             maxDeleted: MAX_SCOPE_DIRECTORY_DELETED,
             maxBytes: SNAPSHOT_BUDGET_BYTES,
-          }),
-          dataVersion: log.getDataVersion(),
-        }));
+          });
+          const watermark = snapshot.truncated && norm.scopeId === null
+            ? log.readScopeDirectoryWatermark(norm.scopeKind)
+            : null;
+          return { snapshot, watermark, dataVersion: log.getDataVersion() };
+        });
       } finally {
         preUnsub();
       }
-      const watch = createWatch(initial.snapshot, norm);
+      const watch = createWatch(initial.snapshot, norm, initial.watermark);
       if (closed) {
         watch._shutdown('session_closed');
         return watch;
