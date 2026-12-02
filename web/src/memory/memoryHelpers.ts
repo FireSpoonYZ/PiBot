@@ -15,13 +15,6 @@ export interface MemoryDraftSnapshot {
   hindsightConfig?: Record<string, unknown> | null;
 }
 
-const FILE_MEMORY_PACKAGE_ID = 'e-launcher.file-memory';
-const HINDSIGHT_PACKAGE_ID = 'e-launcher.hindsight';
-
-export function isMemoryPluginPackageId(packageId?: string | null): boolean {
-  return packageId === FILE_MEMORY_PACKAGE_ID || packageId === HINDSIGHT_PACKAGE_ID;
-}
-
 /**
  * Validate a Hindsight service base URL matching plugins/hindsight/hindsight-client.js:79-102:
  * - Allows https:// or loopback http:// (localhost, 127.0.0.1, [::1])
