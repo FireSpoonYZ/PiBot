@@ -11,6 +11,7 @@ import type {
   BotCapabilityConfig,
   BotCapabilityEntry,
   BotCwdConfig,
+  BotInstallationCheck,
   BotLearningCounters,
   BotLearningJobSummary,
   BotLearningSettings,
@@ -84,10 +85,11 @@ import type {
 import type * as React from 'react';
 import type { CenterFileRecord, CenterFilesTransport } from '../center-files/types';
 import type {
-  HindsightProbeInput,
-  HindsightProbeResult,
+  BotMemoryOverrideMode,
+  BotMemoryPolicyView,
   MemoryMode,
   MemoryPolicyView,
+  PutBotMemoryPolicyInput,
   PutMemoryPolicyInput,
 } from '../memory/types';
 
@@ -104,10 +106,13 @@ export type {
   BotCapabilityConfig,
   BotCapabilityEntry,
   BotCwdConfig,
+  BotInstallationCheck,
   BotLearningCounters,
   BotLearningJobSummary,
   BotLearningSettings,
   BotLearningStatus,
+  BotMemoryOverrideMode,
+  BotMemoryPolicyView,
   BotModelConfig,
   BotRef,
   BotSyncResponse,
@@ -136,8 +141,6 @@ export type {
   DiscoveryResult,
   EnableRequest,
   HealthState,
-  HindsightProbeInput,
-  HindsightProbeResult,
   InstallRequest,
   InstallSource,
   Installation,
@@ -167,6 +170,7 @@ export type {
   ProviderCheckRequest,
   ProviderCheckResult,
   PutBotCapability,
+  PutBotMemoryPolicyInput,
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
@@ -178,6 +182,8 @@ export type {
   SkillVisibilityScope,
   UpdateRequest,
 };
+
+export type BotInstallationProbeResult = BotInstallationCheck & Record<string, unknown>;
 
 export interface CenterTransport {
   request<T = unknown>(
