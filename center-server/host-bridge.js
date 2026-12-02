@@ -34,10 +34,15 @@ export function openHostBridge({ dataRoot, store, relay }) {
         const hasOnlineHosts = typeof relay.getOnlineHosts === 'function';
         const onlineHosts = hasOnlineHosts ? relay.getOnlineHosts() : null;
         const onlineIds = hasOnlineHosts ? null : new Set(relay.getStatus().onlineDeviceIds);
+        const lookupOnlineHost = (id) => {
+          if (!onlineHosts) return null;
+          if (onlineHosts instanceof Map) return onlineHosts.get(id) ?? null;
+          return Object.prototype.hasOwnProperty.call(onlineHosts, id) ? (onlineHosts[id] ?? null) : null;
+        };
         return registry.list()
           .filter(d => d.deviceId !== deviceId && d.revokedAt === null)
           .map(d => {
-            const host = onlineHosts ? onlineHosts[d.deviceId] : null;
+            const host = lookupOnlineHost(d.deviceId);
             const online = onlineHosts ? Boolean(host) : onlineIds.has(d.deviceId);
             return {
               deviceId: d.deviceId,

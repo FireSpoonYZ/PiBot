@@ -193,22 +193,44 @@ export function createBotSyncState() {
       return { ok: false, needsSnapshot: true };
     }
 
+    // Center getBotSync returns every bot_event strictly sequentially from (seq + 1)
+    // through rawSeq with no filtering or pagination. Enforce exact contiguity,
+    // terminal seq match, and upsert bot-key identity before mutating any state;
+    // an empty diff at rawSeq === seq remains valid for device-only/online updates.
+    const expectedCount = rawSeq - seq;
+    if (raw.events.length !== expectedCount) {
+      return { ok: false, needsSnapshot: true };
+    }
+
     // Validate every event before mutating cached state so a malformed diff is atomic.
     const validatedEvents = [];
+    let expectedSeq = seq;
     for (const ev of raw.events) {
       if (!isPlainObject(ev)) return { ok: false, needsSnapshot: true };
+      expectedSeq += 1;
+      if (!Number.isSafeInteger(ev.seq) || ev.seq !== expectedSeq) {
+        return { ok: false, needsSnapshot: true };
+      }
       const evDeviceId = nonEmptyText(ev.deviceId);
       const evBotId = nonEmptyText(ev.botId);
       if (!evDeviceId || !evBotId) return { ok: false, needsSnapshot: true };
       if (ev.op !== 'upsert' && ev.op !== 'delete') return { ok: false, needsSnapshot: true };
-      if (ev.op === 'upsert' && !isValidBotRecord(ev.bot)) return { ok: false, needsSnapshot: true };
+      if (ev.op === 'upsert') {
+        if (!isValidBotRecord(ev.bot)) return { ok: false, needsSnapshot: true };
+        if (ev.bot.deviceId !== evDeviceId || ev.bot.botId !== evBotId) {
+          return { ok: false, needsSnapshot: true };
+        }
+      }
       validatedEvents.push({
-        seq: Number.isSafeInteger(ev.seq) ? ev.seq : null,
+        seq: ev.seq,
         deviceId: evDeviceId,
         botId: evBotId,
         op: ev.op,
         bot: ev.op === 'upsert' ? { ...ev.bot } : null,
       });
+    }
+    if (expectedSeq !== rawSeq) {
+      return { ok: false, needsSnapshot: true };
     }
 
     const changedDeviceIds = new Set();

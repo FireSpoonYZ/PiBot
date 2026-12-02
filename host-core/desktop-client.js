@@ -1773,16 +1773,16 @@ export function openDesktopClient(options) {
 
       let applied = cache.syncState.apply(central);
       if (!applied.ok && applied.needsSnapshot) {
-        // Never accept an unanchored or mismatched diff as a full directory: reload snapshot once.
-        cache.syncState.reset();
-        cache.hostProbes.clear();
-        cache.relayDevicesDirty = true;
+        // Never accept an unanchored, gapped, or mismatched diff as a full directory:
+        // keep prior cursor/cache intact while reloading a snapshot once.
         central = await myClient.getBotSync({}, reqSignal);
         if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
-        applied = cache.syncState.apply(central);
+        if (central && typeof central === 'object' && central.mode !== 'diff') {
+          applied = cache.syncState.apply(central);
+        }
       }
       if (!applied.ok || !cache.syncState.hasAuthoritativeDevices || !cache.syncState.hasSnapshot) {
-        if (directoryCache === cache) directoryCache = null;
+        if (!cache.syncState.hasSnapshot && directoryCache === cache) directoryCache = null;
         return null;
       }
       if (applied.mode === 'snapshot') {
