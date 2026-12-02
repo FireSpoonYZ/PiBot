@@ -30,7 +30,7 @@ pub const MANAGED_RULE_ID: &str = "c8a5f2b0-7d1e-4b3a-9e6c-5069426f7450";
 pub const RULE_DESCRIPTION: &str = "PiBot desktop pet";
 pub const RULE_WMCLASS: &str = "pibot";
 pub const RULE_TITLE: &str = "PiBot";
-pub const CURRENT_RULE_VERSION: u32 = 1;
+pub const CURRENT_RULE_VERSION: u32 = 2;
 
 const STATE_FILE_NAME: &str = "kde-kwin-rule-state.json";
 const KWINRULES_FILE_NAME: &str = "kwinrulesrc";
@@ -135,7 +135,7 @@ enum AutoEnsurePlan {
   SkipNotKde,
   SkipExternallyManaged,
   SkipAlreadyConfigured,
-  AdoptExistingRule,
+  CompleteExistingRule,
   InstallRule,
 }
 
@@ -547,6 +547,38 @@ fn section_is_up_to_date(section: &IniSection) -> bool {
   })
 }
 
+fn complete_missing_behaviors(section: &mut IniSection) -> bool {
+  if !section_matches_pibot_pet(section)
+    || section
+      .get("Enabled")
+      .is_some_and(|v| !v.eq_ignore_ascii_case("true"))
+    || section
+      .get("wmclasscomplete")
+      .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+  {
+    return false;
+  }
+
+  let mut changed = false;
+  for &(mode_key, default_mode) in MANAGED_RULE_ENTRIES {
+    let Some(value_key) = mode_key.strip_suffix("rule") else {
+      continue;
+    };
+    // A mode without a value already means "No" to KWin, not a missing preference.
+    if section.get(mode_key).is_some() {
+      continue;
+    }
+    match section.get(value_key) {
+      None => section.set(value_key, "true"),
+      Some(value) if value.eq_ignore_ascii_case("true") => (),
+      Some(_) => continue,
+    }
+    section.set(mode_key, default_mode);
+    changed = true;
+  }
+  changed
+}
+
 fn plan_auto_ensure(
   session: DesktopSessionInfo,
   state: &PersistedKdeRuleState,
@@ -563,10 +595,11 @@ fn plan_auto_ensure(
     return AutoEnsurePlan::SkipExternallyManaged;
   }
   if inspection.installed {
-    if inspection.managed_by_pibot && !inspection.up_to_date {
-      return AutoEnsurePlan::InstallRule;
-    }
-    return AutoEnsurePlan::AdoptExistingRule;
+    return AutoEnsurePlan::CompleteExistingRule;
+  }
+  // Do not recreate a missing rule after earlier setup; the user may have removed it.
+  if state.auto_configured_rule_version > 0 {
+    return AutoEnsurePlan::SkipAlreadyConfigured;
   }
   AutoEnsurePlan::InstallRule
 }
@@ -751,38 +784,38 @@ fn ensure_auto_configured_sync(
   let (mut doc, externally_managed) = read_kwinrulesrc(kwin_path)?;
   let inspection = doc.inspect();
 
-  match plan_auto_ensure(session, &state, externally_managed, &inspection) {
+  let (managed_rule_id, changed) = match plan_auto_ensure(session, &state, externally_managed, &inspection) {
     AutoEnsurePlan::SkipNotKde
     | AutoEnsurePlan::SkipExternallyManaged
-    | AutoEnsurePlan::SkipAlreadyConfigured => Ok(false),
-    AutoEnsurePlan::AdoptExistingRule => {
-      let next = PersistedKdeRuleState {
-        auto_configured_rule_version: CURRENT_RULE_VERSION,
-        managed_rule_id: inspection
-          .managed_by_pibot
-          .then(|| inspection.rule_id.unwrap_or_else(|| MANAGED_RULE_ID.to_string())),
-      };
-      let _ = save_persisted_state(state_path, &next);
-      Ok(false)
+    | AutoEnsurePlan::SkipAlreadyConfigured => return Ok(false),
+    AutoEnsurePlan::CompleteExistingRule => {
+      let changed = inspection
+        .rule_id
+        .as_deref()
+        .and_then(|id| doc.section_mut(id))
+        .is_some_and(complete_missing_behaviors);
+      let managed_rule_id = inspection.rule_id.filter(|id| {
+        inspection.managed_by_pibot || state.managed_rule_id.as_ref() == Some(id)
+      });
+      (managed_rule_id, changed)
     }
     AutoEnsurePlan::InstallRule => {
       let (rule_id, changed) = doc.upsert_pibot_rule();
-      if changed {
-        write_kwinrulesrc_atomic(kwin_path, &doc).map_err(|err| match err {
-          KwinFileError::ExternallyManaged => {
-            "kwinrulesrc is a symlink managed externally".to_string()
-          }
-          KwinFileError::Io(message) => message,
-        })?;
-      }
-      let next = PersistedKdeRuleState {
-        auto_configured_rule_version: CURRENT_RULE_VERSION,
-        managed_rule_id: Some(rule_id),
-      };
-      let _ = save_persisted_state(state_path, &next);
-      Ok(changed)
+      (Some(rule_id), changed)
     }
+  };
+  if changed {
+    write_kwinrulesrc_atomic(kwin_path, &doc).map_err(|err| match err {
+      KwinFileError::ExternallyManaged => "kwinrulesrc is a symlink managed externally".to_string(),
+      KwinFileError::Io(message) => message,
+    })?;
   }
+  let next = PersistedKdeRuleState {
+    auto_configured_rule_version: CURRENT_RULE_VERSION,
+    managed_rule_id,
+  };
+  let _ = save_persisted_state(state_path, &next);
+  Ok(changed)
 }
 
 fn status_sync(session: DesktopSessionInfo, kwin_path: &Path) -> Result<KdeWindowRuleStatus, String> {
@@ -907,7 +940,7 @@ fn remove_sync(
   })
 }
 
-/// Ensures the KDE desktop pet window rule has been auto-imported at least once for this user.
+/// Installs the KDE desktop pet rule on first use and fills missing behaviors on rule upgrades.
 /// Fast-paths immediately after the first check in this process lifetime or on non-KDE sessions.
 pub async fn ensure_auto_configured(app: &AppHandle) {
   let session = current_session();
@@ -1262,7 +1295,7 @@ skiptaskbarrule=2
   }
 
   #[test]
-  fn auto_ensure_respects_manual_import_and_user_deletion_across_restarts() {
+  fn auto_ensure_respects_user_deletion_across_restarts_and_upgrades() {
     let dir = tempfile::tempdir().unwrap();
     let kwin_path = dir.path().join("kwinrulesrc");
     let state_path = dir.path().join(STATE_FILE_NAME);
@@ -1287,11 +1320,11 @@ skiptaskbarrule=2
     let st_deleted = status_sync(kde_wayland, &kwin_path).unwrap();
     assert!(!st_deleted.installed);
 
-    // 4. Next startup / update respects user's deletion and does NOT resurrect the rule
-    assert_eq!(
-      ensure_auto_configured_sync(kde_wayland, &kwin_path, &state_path).unwrap(),
-      false
-    );
+    // An upgrade from rule version 1 must not resurrect a rule deleted in KDE.
+    let mut state = load_persisted_state(&state_path);
+    state.auto_configured_rule_version = 1;
+    save_persisted_state(&state_path, &state).unwrap();
+    assert!(!ensure_auto_configured_sync(kde_wayland, &kwin_path, &state_path).unwrap());
     assert!(!status_sync(kde_wayland, &kwin_path).unwrap().installed);
 
     // 5. Explicit apply restores the rule
@@ -1309,39 +1342,92 @@ skiptaskbarrule=2
   }
 
   #[test]
-  fn auto_ensure_adopts_existing_manual_rule_without_modifying_kwinrulesrc() {
-    let dir = tempfile::tempdir().unwrap();
-    let kwin_path = dir.path().join("kwinrulesrc");
-    let state_path = dir.path().join(STATE_FILE_NAME);
-    let kde_x11 = DesktopSessionInfo { is_kde: true, session_type: "x11" };
+  fn auto_ensure_completes_manual_rule_on_first_start_and_upgrade() {
+    let kde = DesktopSessionInfo { is_kde: true, session_type: "wayland" };
     let original = "\
 [General]
-count=1
-rules=custom-uuid-1
+count=2
+rules=main,custom-pet
 
-[custom-uuid-1]
-Description=PiBot desktop pet
+[main]
+wmclass=pibot
+wmclassmatch=1
+title=Pi Bot
+titlematch=1
+
+[custom-pet]
+Description=My pet rule
 wmclass=pibot
 wmclassmatch=1
 title=PiBot
 titlematch=1
 above=true
 aboverule=2
-skiptaskbar=true
-skiptaskbarrule=2
 ";
-    fs::write(&kwin_path, original).unwrap();
+    let expected = format!(
+      "{original}skiptaskbar=true\nskiptaskbarrule=2\nskippager=true\nskippagerrule=2\n\
+       skipswitcher=true\nskipswitcherrule=2\n"
+    );
+    for previous_version in [0, 1] {
+      let dir = tempfile::tempdir().unwrap();
+      let kwin_path = dir.path().join(KWINRULES_FILE_NAME);
+      let state_path = dir.path().join(STATE_FILE_NAME);
+      fs::write(&kwin_path, original).unwrap();
+      if previous_version == 1 {
+        let state = PersistedKdeRuleState {
+          auto_configured_rule_version: previous_version,
+          managed_rule_id: None, // v1 adopted the manual rule without filling it in.
+        };
+        save_persisted_state(&state_path, &state).unwrap();
+      }
 
-    // Auto-ensure adopts the existing rule without modifying disk
-    assert_eq!(
-      ensure_auto_configured_sync(kde_x11, &kwin_path, &state_path).unwrap(),
-      false
-    );
-    assert_eq!(fs::read_to_string(&kwin_path).unwrap(), original);
-    assert_eq!(
-      load_persisted_state(&state_path).auto_configured_rule_version,
-      CURRENT_RULE_VERSION
-    );
+      assert!(ensure_auto_configured_sync(kde, &kwin_path, &state_path).unwrap());
+      assert_eq!(fs::read_to_string(&kwin_path).unwrap(), expected);
+      assert!(status_sync(kde, &kwin_path).unwrap().up_to_date);
+      assert_eq!(
+        load_persisted_state(&state_path).auto_configured_rule_version,
+        CURRENT_RULE_VERSION
+      );
+      assert!(!ensure_auto_configured_sync(kde, &kwin_path, &state_path).unwrap());
+    }
+  }
+
+  #[test]
+  fn auto_ensure_preserves_explicit_preferences_and_disabled_rules() {
+    let kde = DesktopSessionInfo { is_kde: true, session_type: "wayland" };
+    let original = "\
+[General]
+rules=custom-pet
+
+[custom-pet]
+wmclass=pibot
+wmclassmatch=1
+title=PiBot
+titlematch=1
+aboverule=2
+skiptaskbar=false
+skiptaskbarrule=2
+skippager=true
+";
+    for disabled in [false, true] {
+      let dir = tempfile::tempdir().unwrap();
+      let kwin_path = dir.path().join(KWINRULES_FILE_NAME);
+      let state_path = dir.path().join(STATE_FILE_NAME);
+      let input = if disabled {
+        format!("{original}Enabled=false\n")
+      } else {
+        original.to_string()
+      };
+      fs::write(&kwin_path, &input).unwrap();
+      assert_eq!(ensure_auto_configured_sync(kde, &kwin_path, &state_path).unwrap(), !disabled);
+      let expected = if disabled {
+        input
+      } else {
+        // KWin omits `above` when its value is explicitly No.
+        format!("{input}skippagerrule=2\nskipswitcher=true\nskipswitcherrule=2\n")
+      };
+      assert_eq!(fs::read_to_string(&kwin_path).unwrap(), expected);
+    }
   }
 
   #[test]
@@ -1362,7 +1448,7 @@ skiptaskbarrule=2
   fn plan_auto_ensure_upgrades_older_pibot_managed_rule_when_version_bumps() {
     let kde = DesktopSessionInfo { is_kde: true, session_type: "wayland" };
     let old_state = PersistedKdeRuleState {
-      auto_configured_rule_version: 0,
+      auto_configured_rule_version: 1,
       managed_rule_id: Some(MANAGED_RULE_ID.to_string()),
     };
     let outdated_managed = RuleInspection {
@@ -1373,7 +1459,7 @@ skiptaskbarrule=2
     };
     assert_eq!(
       plan_auto_ensure(kde, &old_state, false, &outdated_managed),
-      AutoEnsurePlan::InstallRule
+      AutoEnsurePlan::CompleteExistingRule
     );
 
     let external_symlink = RuleInspection {

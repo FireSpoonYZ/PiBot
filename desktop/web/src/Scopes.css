@@ -335,6 +335,29 @@
   padding: var(--space-2) 14px calc(var(--space-3) + var(--bottom, env(safe-area-inset-bottom, 0px)));
   border-top: 1px solid var(--border-subtle);
   background: var(--ground);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.scope-shell .scope-composer.is-drop-hover {
+  border-top-color: var(--signal-primary);
+  background: var(--signal-primary-soft);
+}
+
+.scope-shell .scope-composer-upload-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.scope-shell .scope-upload-btn {
+  width: 38px;
+  height: 38px;
+  min-height: 38px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-raised);
+  color: var(--ink-secondary);
 }
 
 .scope-shell .scope-composer .error-banner {
@@ -383,7 +406,8 @@
     border-color var(--dur-fast) var(--ease-out);
 }
 
-.scope-shell .scope-composer-input:focus {
+.scope-shell .scope-composer-input:focus,
+.scope-shell .scope-composer-input:focus-within {
   background: var(--surface-raised);
   border-color: var(--signal-primary);
 }

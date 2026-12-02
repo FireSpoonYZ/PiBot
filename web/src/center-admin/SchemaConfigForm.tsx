@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import { LabelStack, ReservedSlot } from '../layout';
 import { useText } from '../ui';
@@ -6,7 +6,10 @@ import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import type { JsonObject, JsonSchema, JsonValue } from './types';
 
+export type SchemaConfigFormApi = Pick<CenterApi, 'getCredential' | 'putCredential'>;
+
 const CREDENTIAL_LOOKUP_DEBOUNCE_MS = 350;
+const WHOLE_INTEGER_RE = /^-?\d+$/;
 
 function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -68,7 +71,7 @@ function isHiddenPath(uiSchema: JsonObject | undefined, path: string[]): boolean
   return ui?.['ui:widget'] === 'hidden';
 }
 
-function CredentialField({
+export function CredentialField({
   id,
   value,
   disabled,
@@ -82,7 +85,7 @@ function CredentialField({
   disabled?: boolean;
   required?: boolean;
   placeholder?: string;
-  api: CenterApi;
+  api: Pick<CenterApi, 'getCredential' | 'putCredential'>;
   onChange: (next: string | undefined) => void;
 }): React.JSX.Element {
   const t = useText();
@@ -328,13 +331,182 @@ function StringArrayField({
   );
 }
 
+function parseNumericInput(
+  raw: string,
+  options: {
+    integer: boolean;
+    min?: number;
+    max?: number;
+    badInput?: boolean;
+  },
+  t: (zh: string, en: string) => string,
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  if (options.badInput) {
+    return {
+      ok: false,
+      error: options.integer
+        ? t('请输入有效的整数。', 'Enter a valid whole integer.')
+        : t('请输入有效的数字。', 'Enter a valid number.'),
+    };
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { ok: true, value: undefined };
+  }
+
+  let parsed: number;
+  if (options.integer) {
+    if (!WHOLE_INTEGER_RE.test(trimmed)) {
+      return {
+        ok: false,
+        error: t('请输入整数，不支持小数或科学计数法。', 'Enter a whole integer (decimals and scientific notation are not allowed).'),
+      };
+    }
+    parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed)) {
+      return {
+        ok: false,
+        error: t('整数超出安全范围。', 'Integer is outside the safe range.'),
+      };
+    }
+  } else {
+    parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      return {
+        ok: false,
+        error: t('请输入有效的数字。', 'Enter a valid number.'),
+      };
+    }
+  }
+
+  const normalized = parsed === 0 ? 0 : parsed;
+  if (options.min !== undefined && normalized < options.min) {
+    return {
+      ok: false,
+      error:
+        options.max !== undefined
+          ? t(`数值需在 ${options.min} 到 ${options.max} 之间。`, `Value must be between ${options.min} and ${options.max}.`)
+          : t(`数值不能小于 ${options.min}。`, `Value must be at least ${options.min}.`),
+    };
+  }
+  if (options.max !== undefined && normalized > options.max) {
+    return {
+      ok: false,
+      error:
+        options.min !== undefined
+          ? t(`数值需在 ${options.min} 到 ${options.max} 之间。`, `Value must be between ${options.min} and ${options.max}.`)
+          : t(`数值不能大于 ${options.max}。`, `Value must be at most ${options.max}.`),
+    };
+  }
+
+  return { ok: true, value: normalized };
+}
+
+function NumericField({
+  id,
+  fieldKey,
+  integer,
+  value,
+  disabled,
+  required,
+  placeholder,
+  min,
+  max,
+  onChange,
+  onValidityChange,
+}: {
+  id: string;
+  fieldKey: string;
+  integer: boolean;
+  value: number | undefined;
+  disabled?: boolean;
+  required?: boolean;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  onChange: (next: number | undefined) => void;
+  onValidityChange?: (fieldKey: string, valid: boolean) => void;
+}): React.JSX.Element {
+  const t = useText();
+  const externalText = value !== undefined && Number.isFinite(value) ? String(value) : '';
+  const [text, setText] = useState(externalText);
+  const [errorMsg, setErrorMsg] = useState('');
+  const committedRef = useRef<number | undefined>(value);
+
+  useEffect(() => {
+    if (disabled || value !== committedRef.current) {
+      committedRef.current = value;
+      setText(externalText);
+      setErrorMsg('');
+    }
+  }, [disabled, externalText, value]);
+
+  useEffect(() => {
+    onValidityChange?.(fieldKey, errorMsg === '');
+  }, [fieldKey, errorMsg, onValidityChange]);
+
+  useEffect(() => {
+    return () => {
+      onValidityChange?.(fieldKey, true);
+    };
+  }, [fieldKey, onValidityChange]);
+
+  const errorId = `${id}-error`;
+
+  return (
+    <>
+      <input
+        id={id}
+        type="number"
+        inputMode={integer ? 'numeric' : 'decimal'}
+        step={integer ? 1 : 'any'}
+        min={min}
+        max={max}
+        className="ca-input ca-num"
+        disabled={disabled}
+        required={required}
+        placeholder={placeholder}
+        aria-invalid={errorMsg ? true : undefined}
+        aria-describedby={errorMsg ? errorId : undefined}
+        value={text}
+        onChange={e => {
+          const raw = e.target.value;
+          const badInput = Boolean(e.target.validity?.badInput);
+          setText(raw);
+          const result = parseNumericInput(raw, { integer, min, max, badInput }, t);
+          if (result.ok) {
+            setErrorMsg('');
+            committedRef.current = result.value;
+            onChange(result.value);
+          } else {
+            setErrorMsg(result.error);
+          }
+        }}
+        onInput={e => {
+          if (errorMsg && !e.currentTarget.validity?.badInput && e.currentTarget.value === '') {
+            setText('');
+            setErrorMsg('');
+            committedRef.current = undefined;
+            onChange(undefined);
+          }
+        }}
+      />
+      {errorMsg && (
+        <p id={errorId} className="ca-error-text" role="alert">
+          {errorMsg}
+        </p>
+      )}
+    </>
+  );
+}
+
 export interface SchemaConfigFormProps {
   schema: JsonSchema;
   uiSchema?: JsonObject;
   formData: JsonObject;
   baseConfig?: JsonObject;
   onChange: (next: JsonObject) => void;
-  api: CenterApi;
+  api: Pick<CenterApi, 'getCredential' | 'putCredential'>;
   disabled?: boolean;
   hideRawJson?: boolean;
   submitLabel?: string;
@@ -369,6 +541,20 @@ export function SchemaConfigForm({
   const [rawOpen, setRawOpen] = useState(false);
   const [rawText, setRawText] = useState(() => JSON.stringify(formData ?? {}, null, 2));
   const [rawError, setRawError] = useState('');
+  const [invalidFields, setInvalidFields] = useState<Record<string, boolean>>({});
+  const hasInvalidFields = Object.keys(invalidFields).length > 0;
+
+  const setFieldValidity = useCallback((fieldKey: string, valid: boolean) => {
+    setInvalidFields(prev => {
+      const wasInvalid = Boolean(prev[fieldKey]);
+      if (valid && !wasInvalid) return prev;
+      if (!valid && wasInvalid) return prev;
+      const next = { ...prev };
+      if (valid) delete next[fieldKey];
+      else next[fieldKey] = true;
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     setRawText(JSON.stringify(formData ?? {}, null, 2));
@@ -474,8 +660,17 @@ export function SchemaConfigForm({
       onChange(setAtPath(formData, path, next));
     };
 
+    const minVal = typeof node.minimum === 'number' && Number.isFinite(node.minimum) ? node.minimum : undefined;
+    const maxVal = typeof node.maximum === 'number' && Number.isFinite(node.maximum) ? node.maximum : undefined;
+
     const toggleOverride = (checked: boolean) => {
       if (checked) {
+        const defaultNumericSeed =
+          minVal !== undefined && 0 < minVal
+            ? minVal
+            : maxVal !== undefined && 0 > maxVal
+              ? maxVal
+              : 0;
         const seed =
           inheritedValue !== undefined
             ? inheritedValue
@@ -486,7 +681,7 @@ export function SchemaConfigForm({
                 : node.type === 'array'
                   ? []
                   : node.type === 'number' || node.type === 'integer'
-                    ? 0
+                    ? defaultNumericSeed
                     : '';
         onChange(setAtPath(formData, path, seed as JsonValue));
       } else {
@@ -495,6 +690,9 @@ export function SchemaConfigForm({
     };
 
     const enumValues = Array.isArray(node.enum) ? node.enum : null;
+    const enumNames = Array.isArray(node.enumNames)
+      ? node.enumNames.map(v => (typeof v === 'string' && v.trim() ? v : null))
+      : null;
     const itemsNode = isJsonObject(node.items) ? resolveSchemaRef(node.items, schema) : null;
     const itemEnums =
       itemsNode && isJsonObject(itemsNode) && Array.isArray(itemsNode.enum)
@@ -518,11 +716,12 @@ export function SchemaConfigForm({
           }}
         >
           {!required && <option value="">{t('（未设置）', '(Unset)')}</option>}
-          {enumValues.map(item => {
+          {enumValues.map((item, idx) => {
             const s = String(item);
+            const label = enumNames?.[idx] ?? s;
             return (
               <option key={s} value={s}>
-                {s}
+                {label}
               </option>
             );
           })}
@@ -545,25 +744,19 @@ export function SchemaConfigForm({
         </button>
       );
     } else if (node.type === 'number' || node.type === 'integer') {
-      const numStr = typeof effectiveVal === 'number' ? String(effectiveVal) : '';
       control = (
-        <input
+        <NumericField
           id={inputId}
-          type="number"
-          step={node.type === 'integer' ? 1 : 'any'}
-          className="ca-input ca-num"
+          fieldKey={safePath}
+          integer={node.type === 'integer'}
+          value={typeof effectiveVal === 'number' && Number.isFinite(effectiveVal) ? effectiveVal : undefined}
           disabled={fieldDisabled}
           required={required}
           placeholder={placeholder}
-          value={numStr}
-          onChange={e => {
-            const v = e.target.value;
-            if (v === '') updateField(undefined);
-            else {
-              const parsed = node.type === 'integer' ? parseInt(v, 10) : Number(v);
-              if (!Number.isNaN(parsed)) updateField(parsed);
-            }
-          }}
+          min={minVal}
+          max={maxVal}
+          onChange={next => updateField(next)}
+          onValidityChange={setFieldValidity}
         />
       );
     } else if (node.type === 'array') {
@@ -721,7 +914,7 @@ export function SchemaConfigForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (formDisabled) return;
+    if (formDisabled || hasInvalidFields) return;
     onSubmit?.();
   };
 
@@ -810,7 +1003,7 @@ export function SchemaConfigForm({
             <button
               type="submit"
               className="ca-btn ca-btn-primary"
-              disabled={formDisabled}
+              disabled={formDisabled || hasInvalidFields}
               aria-busy={Boolean(submitBusy)}
             >
               <LabelStack

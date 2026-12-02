@@ -6,6 +6,7 @@ import './center-admin.css';
 import { clearCenterAdminCache, getCenterAdminScopeKey } from './cache';
 import { CapabilitiesTab } from './CapabilitiesTab';
 import { DevicesTab } from './DevicesTab';
+import { FilesTab } from './FilesTab';
 import { GoogleTab, clearPendingGoogleFlow } from './GoogleTab';
 import { ProvidersTab } from './ProvidersTab';
 import { ReleasesTab } from './ReleasesTab';
@@ -103,6 +104,7 @@ const VALID_TABS: ReadonlySet<string> = new Set<CenterAdminTab>([
   'google',
   'vault',
   'webhooks',
+  'files',
   'releases',
 ]);
 
@@ -115,6 +117,9 @@ function normalizeCenterAdminTab(tab: CenterAdminTab | string | undefined): Cent
 
 export function CenterAdminPanel({
   transport,
+  filesTransport,
+  canEditFilePolicy,
+  onQuoteFileInChat,
   embedded = false,
   initialTab = 'providers',
   activeTab,
@@ -198,6 +203,7 @@ export function CenterAdminPanel({
       { id: 'google', label: 'Google' },
       { id: 'vault', label: t('密码库', 'Vault') },
       { id: 'webhooks', label: 'Webhook' },
+      { id: 'files', label: t('文件', 'Files') },
       { id: 'releases', label: t('客户端发布', 'Releases') },
     ],
     [t],
@@ -284,6 +290,17 @@ export function CenterAdminPanel({
             onRegisterNavGuard={registerNavGuard}
             onNavigateTab={commitTabChange}
             onRegisterBackHandler={registerBackHandler}
+          />
+        );
+      case 'files':
+        return (
+          <FilesTab
+            transport={transport}
+            filesTransport={filesTransport}
+            canEditPolicy={canEditFilePolicy}
+            embedded={embedded}
+            onQuoteInChat={onQuoteFileInChat}
+            onOpenExternal={onOpenExternal}
           />
         );
       case 'releases':

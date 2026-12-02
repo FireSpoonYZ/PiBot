@@ -48,6 +48,10 @@ final class BotHostUiProtocol {
     static final String EVENT_VOICE = "voiceEvent";
     /** M20 客户端模式观察事件：data 即 DesktopObservationEvent {type,observationId,frame|error}。 */
     static final String EVENT_CLIENT_FRAME = "clientFrame";
+    /** 中心文件失效通知：data 为空对象 {}，仅通知活跃 UI 重新拉取。 */
+    static final String EVENT_CENTER_FILES_CHANGED = "center-files-changed";
+    /** 中心文件应用内上传轻量进度：data 为 CenterFileUploadProgress。 */
+    static final String EVENT_CENTER_FILES_UPLOAD_PROGRESS = "center-files-upload-progress";
 
     /** 只撤销本 UI 会话的观察/捕获，不关闭 Host。 */
     static final String OP_PAUSE = "pause";
@@ -62,11 +66,11 @@ final class BotHostUiProtocol {
     }
 
     /**
-     * 客户端观察清理和更新取消：不占普通 8 槽，改用与 Rust
+     * 客户端观察清理、更新取消和文件传输取消：不占普通 8 槽，改用与 Rust
      * {@code CLIENT_CLEANUP_METHODS} 对齐的独立小额度；额度满立即拒绝，不排队。
      */
     static boolean isClientCleanupOperation(String op) {
-        return "clientUnobserve".equals(op) || "updateCancel".equals(op);
+        return "clientUnobserve".equals(op) || "updateCancel".equals(op) || "centerFilesCancel".equals(op);
     }
 
     /**
@@ -88,7 +92,13 @@ final class BotHostUiProtocol {
             "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel",
             // 剪贴板同步：clipboardSync 处理状态/开关/组码操作；clipboardSyncSend 仅由原生聚焦 Activity
             // 的 sendNow 经私有同 UID 桥送达默认进程，不加入 Rust ALLOWED_METHODS / Kotlin SERVICE_METHODS。
-            "clipboardSync", "clipboardSyncSend")));
+            "clipboardSync", "clipboardSyncSend",
+            // 中心文件：固定方法直达默认进程 CenterFileClient（流式读写与凭据隔离在默认进程）；
+            // centerFilesUploadUris 仅由 BotHostTauriPlugin 在原生 ACTION_OPEN_DOCUMENT 回调后内部调用，
+            // 不加入 Rust ALLOWED_METHODS / Kotlin SERVICE_METHODS，WebView 无法传入任意 URI。
+            "centerFilesList", "centerFilesResolve", "centerFilesPolicy", "centerFilesPreview",
+            "centerFilesDownload", "centerFilesRename", "centerFilesDelete", "centerFilesCancel",
+            "centerFilesUploadUris")));
 
     private BotHostUiProtocol() {
     }

@@ -7,8 +7,9 @@ import { join, isAbsolute } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { messageError, assertId } from './message-protocol.js';
+import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const DB_FILE = 'client-pending.sqlite';
 const OWNER_DB = 'pending-owner.sqlite';
 const STATES = new Set(['pending', 'sending', 'unconfirmed', 'accepted', 'rejected']);
@@ -56,7 +57,7 @@ const REQUIRED_COLUMNS = {
   pending_identity: ['id', 'device_id'],
   pending_rows: ['id', 'device_id', 'kind', 'target_device_id', 'bot_id', 'scope_id', 'request_id',
     'message_id', 'text', 'reply_to', 'fingerprint', 'state', 'receipt_json', 'last_error_json',
-    'created_at', 'updated_at', 'attachments_json', 'delivery'],
+    'created_at', 'updated_at', 'attachments_json', 'delivery', 'body_parts_json'],
 };
 const REQUIRED_UNIQUE_INDEXES = ['idx_pending_primary_key', 'idx_pending_room_key'];
 
@@ -78,17 +79,19 @@ function rejectUnknownFields(input, allowed, label) {
   }
 }
 
-function assertPendingText(value, attachments) {
+function assertPendingText(value, attachments, bodyParts) {
   const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+  const hasFileRefs = Array.isArray(bodyParts) && extractCenterFileRefs(bodyParts).length > 0;
+  const allowBlank = hasAttachments || hasFileRefs;
   if (
     typeof value !== 'string' ||
     !value.isWellFormed() ||
-    (!hasAttachments && value.trim() === '') ||
+    (!allowBlank && value.trim() === '') ||
     Buffer.byteLength(value, 'utf8') > MAX_TEXT_BYTES
   ) {
     throw messageError(
       'INVALID_ARGUMENT',
-      hasAttachments
+      allowBlank
         ? 'text must be a well-formed string of at most 262144 UTF-8 bytes'
         : 'text must be a well-formed non-blank string of at most 262144 UTF-8 bytes'
     );
@@ -130,6 +133,8 @@ function toRecord(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  const bodyParts = parseJson(row.body_parts_json);
+  if (bodyParts !== null) record.bodyParts = bodyParts;
   if (row.kind === 'primary') {
     record.botId = row.bot_id;
     record.requestId = row.request_id;
@@ -149,15 +154,19 @@ function normalizeEnqueue(input) {
     throw messageError('INVALID_ARGUMENT', 'enqueue input must be an object');
   }
   if (input.kind === 'primary') {
-    rejectUnknownFields(input, new Set(['kind', 'targetDeviceId', 'botId', 'requestId', 'text', 'attachments', 'delivery']), 'enqueue input');
+    rejectUnknownFields(input, new Set(['kind', 'targetDeviceId', 'botId', 'requestId', 'text', 'attachments', 'delivery', 'bodyParts']), 'enqueue input');
     assertId(input.targetDeviceId, 'targetDeviceId');
     assertId(input.botId, 'botId');
     assertId(input.requestId, 'requestId');
     if (input.delivery !== undefined && input.delivery !== 'followUp' && input.delivery !== 'steer') {
       throw messageError('INVALID_ARGUMENT', "delivery must be 'followUp' or 'steer'");
     }
+    if (typeof input.text !== 'string' || !input.text.isWellFormed()) {
+      throw messageError('INVALID_ARGUMENT', 'text must be a well-formed string of at most 262144 UTF-8 bytes');
+    }
     const attachments = input.attachments === undefined ? null : normalizeAttachments(input.attachments);
-    assertPendingText(input.text, attachments);
+    const bodyParts = input.bodyParts === undefined ? null : normalizeBodyParts(input.bodyParts, input.text);
+    assertPendingText(input.text, attachments, bodyParts);
     const normalized = {
       kind: 'primary',
       targetDeviceId: input.targetDeviceId,
@@ -167,20 +176,25 @@ function normalizeEnqueue(input) {
     };
     if (attachments !== null) normalized.attachments = attachments;
     if (input.delivery === 'steer') normalized.delivery = 'steer';
+    if (bodyParts !== null) normalized.bodyParts = bodyParts;
     return normalized;
   }
   if (input.kind === 'room') {
-    rejectUnknownFields(input, new Set(['kind', 'targetDeviceId', 'scopeId', 'messageId', 'text', 'replyTo']), 'enqueue input');
+    rejectUnknownFields(input, new Set(['kind', 'targetDeviceId', 'scopeId', 'messageId', 'text', 'replyTo', 'bodyParts']), 'enqueue input');
     assertId(input.targetDeviceId, 'targetDeviceId');
     assertId(input.scopeId, 'scopeId');
     assertId(input.messageId, 'messageId');
-    assertPendingText(input.text, null);
+    if (typeof input.text !== 'string' || !input.text.isWellFormed()) {
+      throw messageError('INVALID_ARGUMENT', 'text must be a well-formed string of at most 262144 UTF-8 bytes');
+    }
+    const bodyParts = input.bodyParts === undefined ? null : normalizeBodyParts(input.bodyParts, input.text);
+    assertPendingText(input.text, null, bodyParts);
     let replyTo = null;
     if (input.replyTo !== undefined && input.replyTo !== null) {
       assertId(input.replyTo, 'replyTo');
       replyTo = input.replyTo;
     }
-    return {
+    const normalized = {
       kind: 'room',
       targetDeviceId: input.targetDeviceId,
       scopeId: input.scopeId,
@@ -188,6 +202,8 @@ function normalizeEnqueue(input) {
       text: input.text,
       replyTo,
     };
+    if (bodyParts !== null) normalized.bodyParts = bodyParts;
+    return normalized;
   }
   throw messageError('INVALID_ARGUMENT', "kind must be 'primary' or 'room'");
 }
@@ -203,6 +219,7 @@ function fingerprintFor(normalized) {
         text: normalized.text,
         ...(normalized.attachments !== undefined ? { attachments: normalized.attachments } : {}),
         ...(normalized.delivery === 'steer' ? { delivery: 'steer' } : {}),
+        ...(normalized.bodyParts !== undefined ? { bodyParts: normalized.bodyParts } : {}),
       }
     : {
         kind: 'room',
@@ -211,6 +228,7 @@ function fingerprintFor(normalized) {
         messageId: normalized.messageId,
         text: normalized.text,
         replyTo: normalized.replyTo,
+        ...(normalized.bodyParts !== undefined ? { bodyParts: normalized.bodyParts } : {}),
       };
   return createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
 }
@@ -243,7 +261,7 @@ function initSchema(db, deviceId) {
   let committed = false;
   try {
     const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (version !== 0 && version !== SCHEMA_VERSION) {
+    if (version !== 0 && version !== 1 && version !== SCHEMA_VERSION) {
       throw messageError('UNSUPPORTED_SCHEMA', 'pending database schema version is not supported');
     }
     if (version === 0) {
@@ -255,18 +273,30 @@ function initSchema(db, deviceId) {
       }
       db.exec(SCHEMA_SQL);
       db.prepare('INSERT INTO pending_identity (id, device_id) VALUES (1, ?)').run(deviceId);
-      db.exec('PRAGMA user_version = ' + SCHEMA_VERSION);
-      // 新建库即含附件列与投递模式列；既有 schema v1 库走下方平滑迁移。
+      // 新建库即含附件列、投递模式列与 bodyParts 列；user_version 升至 2 阻止旧写入端丢弃 bodyParts。
       db.exec('ALTER TABLE pending_rows ADD COLUMN attachments_json TEXT');
       db.exec('ALTER TABLE pending_rows ADD COLUMN delivery TEXT');
+      db.exec('ALTER TABLE pending_rows ADD COLUMN body_parts_json TEXT');
+      db.exec('PRAGMA user_version = ' + SCHEMA_VERSION);
     } else {
-      // schema v1 平滑迁移：旧库没有扩展列时补列；assertInventory 只要求列存在。
-      const columns = new Set(db.prepare('PRAGMA table_info(pending_rows)').all().map((row) => row.name));
-      if (!columns.has('attachments_json')) {
-        db.exec('ALTER TABLE pending_rows ADD COLUMN attachments_json TEXT');
+      const existingTables = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+      ).all().map((row) => row.name);
+      if (existingTables.length !== REQUIRED_TABLES.length || !REQUIRED_TABLES.every((t) => existingTables.includes(t))) {
+        throw messageError('UNSUPPORTED_SCHEMA', 'pending database table inventory does not match schema');
       }
-      if (!columns.has('delivery')) {
-        db.exec('ALTER TABLE pending_rows ADD COLUMN delivery TEXT');
+      if (version === 1) {
+        // schema v1 -> v2 平滑迁移：补齐扩展列并升级 user_version=2，防止旧版写入器静默重放丢失 bodyParts。
+        const columns = new Set(db.prepare('PRAGMA table_info(pending_rows)').all().map((row) => row.name));
+        if (!columns.has('attachments_json')) {
+          db.exec('ALTER TABLE pending_rows ADD COLUMN attachments_json TEXT');
+        }
+        if (!columns.has('delivery')) {
+          db.exec('ALTER TABLE pending_rows ADD COLUMN delivery TEXT');
+        }
+        if (!columns.has('body_parts_json')) {
+          db.exec('ALTER TABLE pending_rows ADD COLUMN body_parts_json TEXT');
+        }
       }
       // 既有库先校验准确 inventory 与设备绑定，再恢复；失败不重置。
       assertInventory(db);
@@ -276,6 +306,9 @@ function initSchema(db, deviceId) {
       }
       if (row.device_id !== deviceId) {
         throw messageError('REQUEST_CONFLICT', 'pending database owner deviceId does not match client deviceId');
+      }
+      if (version !== SCHEMA_VERSION) {
+        db.exec('PRAGMA user_version = ' + SCHEMA_VERSION);
       }
     }
     db.exec('COMMIT');
@@ -399,8 +432,9 @@ export function openPendingStore(dataRoot, deviceId) {
     const stmtInsert = db.prepare(
       `INSERT INTO pending_rows (id, device_id, kind, target_device_id, bot_id, scope_id, request_id,
                                  message_id, text, reply_to, fingerprint, state, receipt_json,
-                                 last_error_json, created_at, updated_at, attachments_json, delivery)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?, ?, ?)`
+                                 last_error_json, created_at, updated_at, attachments_json, delivery,
+                                 body_parts_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?, ?, ?, ?)`
     );
     const stmtFindPrimary = db.prepare(
       "SELECT * FROM pending_rows WHERE target_device_id = ? AND kind = 'primary' AND bot_id = ? AND request_id = ?"
@@ -454,6 +488,9 @@ export function openPendingStore(dataRoot, deviceId) {
             : null,
           normalized.kind === 'primary' && normalized.delivery === 'steer'
             ? 'steer'
+            : null,
+          normalized.bodyParts !== undefined
+            ? JSON.stringify(normalized.bodyParts)
             : null
         );
         db.exec('COMMIT');

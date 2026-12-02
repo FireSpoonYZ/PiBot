@@ -72,71 +72,74 @@ a { color: var(--color-primary); text-decoration: underline; text-underline-offs
 code { font-family: var(--font-mono); font-size: .92em; overflow-wrap: anywhere; }
 pre { margin: 0; font-family: var(--font-mono); }
 
-button, input, select, textarea {
-  font: inherit;
-  color: inherit;
-}
-button {
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
-  border-radius: var(--radius-xs);
-  padding: 7px 12px;
-  min-height: 34px;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-button:where([role="switch"]) {
-  min-height: 0;
-  border: 0;
-}
-input, select, textarea {
-  background: var(--surface-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xs);
-  padding: 7px 10px;
-  min-height: 34px;
-  min-width: 0;
-  width: 100%;
-  caret-color: var(--signal-primary);
-}
-textarea { resize: vertical; min-height: 72px; }
-select {
-  cursor: pointer;
-  background-color: var(--surface-raised);
-  color: var(--ink-primary);
-}
-select option,
-select optgroup {
-  background-color: var(--surface-raised);
-  color: var(--ink-primary);
-}
-:root[data-theme="dark"] select,
-:root[data-theme="dark"] select option,
-:root[data-theme="dark"] select optgroup {
-  background-color: var(--surface-raised);
-  color: var(--ink-primary);
-}
-@media (prefers-color-scheme: dark) {
-  :root[data-theme="system"] select,
-  :root[data-theme="system"] select option,
-  :root[data-theme="system"] select optgroup,
-  :root:not([data-theme]) select,
-  :root:not([data-theme]) select option,
-  :root:not([data-theme]) select optgroup {
+/* Layered base form/button defaults — keeps Tailwind preflight overridden for bare elements
+ * while never clobbering unlayered component styles (.ca-* / .ui-* / .bs-*) or breaking
+ * Flexbox automatic min-height sizing on buttons inside scrollable flex columns. */
+@layer base {
+  button, input, select, textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    border: 1px solid var(--border-default);
+    background: var(--surface-raised);
+    border-radius: var(--radius-xs);
+    padding: 7px 12px;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      opacity var(--dur-fast) var(--ease-out),
+      transform var(--dur-press) var(--ease-out);
+  }
+  button[role="switch"] {
+    border: 0;
+  }
+  input, select, textarea {
+    background: var(--surface-raised);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-xs);
+    padding: 7px 10px;
+    min-height: 34px;
+    min-width: 0;
+    width: 100%;
+    caret-color: var(--signal-primary);
+  }
+  textarea { resize: vertical; min-height: 72px; }
+  select {
+    cursor: pointer;
     background-color: var(--surface-raised);
     color: var(--ink-primary);
   }
-}
-label { font-weight: 600; }
-input[type="checkbox"], input[type="radio"] {
-  width: auto;
-  min-height: 0;
-  accent-color: var(--signal-primary);
+  select option,
+  select optgroup {
+    background-color: var(--surface-raised);
+    color: var(--ink-primary);
+  }
+  :root[data-theme="dark"] select,
+  :root[data-theme="dark"] select option,
+  :root[data-theme="dark"] select optgroup {
+    background-color: var(--surface-raised);
+    color: var(--ink-primary);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme="system"] select,
+    :root[data-theme="system"] select option,
+    :root[data-theme="system"] select optgroup,
+    :root:not([data-theme]) select,
+    :root:not([data-theme]) select option,
+    :root:not([data-theme]) select optgroup {
+      background-color: var(--surface-raised);
+      color: var(--ink-primary);
+    }
+  }
+  label { font-weight: 600; }
+  input[type="checkbox"], input[type="radio"] {
+    width: auto;
+    min-height: auto;
+    accent-color: var(--signal-primary);
+  }
 }
 
 :where(button, input, select, textarea, summary, a, [tabindex]):focus-visible {
@@ -780,7 +783,7 @@ dialog::backdrop { background: var(--scrim); }
 .bot-chat-bubble.user:not(.is-peer) + .bot-chat-turn-meta { align-self: flex-end; }
 .bot-chat-turn-duration { display: inline-flex; align-items: center; gap: 4px; }
 .bot-chat-turn-clock { width: 11px; height: 11px; flex-shrink: 0; opacity: .85; }
-.bot-chat-turn-action { display: inline-flex; align-items: center; justify-content: center; min-height: 0; padding: 2px 4px; margin: -2px 0; border: 0; border-radius: 6px; background: transparent; color: inherit; line-height: 1; }
+.bot-chat-turn-action { display: inline-flex; align-items: center; justify-content: center; min-height: auto; padding: 2px 4px; margin: -2px 0; border: 0; border-radius: 6px; background: transparent; color: inherit; line-height: 1; }
 .bot-chat-turn-action:focus-visible { color: var(--text); background: color-mix(in srgb, var(--surface) 82%, var(--text) 8%); outline: 2px solid var(--signal-primary); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .bot-chat-turn-action:hover:not(:disabled) { color: var(--text); background: color-mix(in srgb, var(--surface) 82%, var(--text) 8%); }
@@ -820,7 +823,7 @@ dialog::backdrop { background: var(--scrim); }
 /* composer (grok pill family) */
 .grok-chat-composer-area { flex: none; position: relative; padding: 6px 14px 12px; background: var(--bg); }
 .bot-plus-popover, .bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up var(--dur-base) var(--ease-out) both; }
-.bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 8px 12px; border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; font-size: .92rem; font-weight: 500; }
+.bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 42px; padding: 8px 12px; border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; font-size: .92rem; font-weight: 500; }
 @media (hover: hover) and (pointer: fine) {
   .bot-plus-popover button:hover, .bot-slash-item:hover { background: var(--surface-1); }
 }
@@ -913,7 +916,7 @@ dialog::backdrop { background: var(--scrim); }
   z-index: 2;
   width: 20px;
   height: 20px;
-  min-height: 0;
+  min-height: auto;
   padding: 0;
   border: 1.5px solid var(--media-badge-border);
   border-radius: var(--radius-full);
@@ -1077,7 +1080,7 @@ dialog::backdrop { background: var(--scrim); }
 /* floating menus / circle buttons */
 .grok-menu-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-popover) - 1); background: transparent; }
 .grok-floating-menu { position: absolute; top: calc(100% + 4px); right: 16px; z-index: var(--z-popover); min-width: 220px; padding: 8px; border-radius: var(--radius-lg); background: var(--surface-overlay); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: top right; animation: grok-pop-in var(--dur-base) var(--ease-out) both; }
-.grok-floating-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 8px 14px; border: 0; border-radius: var(--radius-md); background: transparent; font-size: .95rem; font-weight: 500; text-align: left; color: var(--ink-primary); }
+.grok-floating-menu button { display: flex; align-items: center; gap: 12px; flex-shrink: 0; width: 100%; min-height: 42px; padding: 8px 14px; border: 0; border-radius: var(--radius-md); background: transparent; font-size: .95rem; font-weight: 500; text-align: left; color: var(--ink-primary); }
 @media (hover: hover) and (pointer: fine) {
   .grok-floating-menu button:hover { background: var(--surface-1); }
 }

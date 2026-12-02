@@ -46,6 +46,7 @@ import java.util.function.Consumer;
 final class BotHostProcess {
 
     static final String CENTER_EVENT_RELEASE_PUBLISHED = "client-release-published";
+    static final String CENTER_EVENT_FILES_CHANGED = "files-changed";
 
     interface Listener {
         /** 同步于 launch 调用 start() 之前；为 Manager 提供尚未 ready 的对象。 */
@@ -809,7 +810,8 @@ final class BotHostProcess {
         Object rawEvent = message.opt("event");
         if (!(rawEvent instanceof String)) return;
         String event = (String) rawEvent;
-        if (!CENTER_EVENT_RELEASE_PUBLISHED.equals(event)) return;
+        if (!CENTER_EVENT_RELEASE_PUBLISHED.equals(event)
+                && !CENTER_EVENT_FILES_CHANGED.equals(event)) return;
         notifyCenterEvent(event);
     }
 

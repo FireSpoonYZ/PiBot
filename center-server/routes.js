@@ -15,6 +15,8 @@ import { ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
 import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
+import { registerCenterFileRoutes } from './files-routes.js';
+import { MEMORY_PACKAGE_IDS } from './data/memory-policy.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const required = (value, name) => value ?? fail('NOT_FOUND', `${name} not found`);
@@ -128,6 +130,27 @@ const restoreTurnSchema = {
   properties: { botId: boundedId, admissionId: boundedId },
   additionalProperties: false,
 };
+const memoryModeSchema = { enum: ['off', 'file', 'hindsight'] };
+const putMemoryPolicySchema = {
+  type: 'object',
+  required: ['expectedRevision', 'mode'],
+  properties: {
+    expectedRevision: revision,
+    mode: memoryModeSchema,
+    hindsightGlobalConfig: { type: 'object' },
+  },
+  additionalProperties: false,
+};
+const putBotMemoryPolicySchema = {
+  type: 'object',
+  required: ['expectedRevision', 'overrideMode'],
+  properties: {
+    expectedRevision: revision,
+    overrideMode: { anyOf: [memoryModeSchema, { type: 'null' }] },
+    hindsightOverrides: { type: 'object' },
+  },
+  additionalProperties: false,
+};
 function validate(schema, value) { if (!checkSchema(schema, value)) fail('VALIDATION_FAILED', 'Invalid input'); return value; }
 /** Hosts report these; 'pending' is derived by the center and never accepted. */
 const runtimeStatuses = ['applying', 'waiting-idle', 'applied', 'failed'];
@@ -174,7 +197,7 @@ function assertConfigCredentials(schema, value) {
 }
 
 
-export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, createOperations, listReleases, setReleasePublished }) {
+export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
   function notify(deviceId, event = 'config-changed') {
     for (const stream of streams.get(deviceId) || []) {
@@ -654,6 +677,54 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return result;
   }
   route('POST', '/api/installations/:id/actions/:action', req => action(req.params.id, req.params.action, req.body), true);
+  function findBuiltinHindsightInstallation() {
+    const candidates = store.listInstallations().filter(
+      inst => inst.packageId === MEMORY_PACKAGE_IDS.hindsight && inst.target === 'host' && inst.kind === 'plugin' && !inst.ownerBot,
+    );
+    if (candidates.length === 0) return null;
+    return candidates.find(inst => store.isActive(inst)) ?? candidates[0];
+  }
+  function assertHindsightConfigCredentials(config) {
+    const hsInst = findBuiltinHindsightInstallation();
+    if (hsInst) {
+      assertConfigCredentials(store.getInstallationConfig(hsInst.installationId).configSchema, config);
+    } else if (typeof config?.apiKeyRef === 'string') {
+      assertPublicCredentialId(config.apiKeyRef);
+    }
+  }
+  async function reconcileAffectedDevices(req, affectedDeviceIds) {
+    for (const deviceId of affectedDeviceIds) {
+      try {
+        if (packages?.reconcileDevice) await packages.reconcileDevice(deviceId);
+      } catch (err) {
+        req.log?.warn?.({ err, deviceId }, 'Memory policy device reconciliation failed');
+      } finally {
+        notify(deviceId);
+      }
+    }
+  }
+  route('GET', '/api/memory-policy', () => store.getMemoryPolicy({ devices: listOwnerDevices() }));
+  route('PUT', '/api/memory-policy', async req => {
+    const body = validate(putMemoryPolicySchema, object(req.body));
+    if (body.hindsightGlobalConfig !== undefined) {
+      assertHindsightConfigCredentials(body.hindsightGlobalConfig);
+    }
+    const { affectedDeviceIds = [], ...view } = store.putMemoryPolicy(body, { devices: listOwnerDevices() });
+    await reconcileAffectedDevices(req, affectedDeviceIds);
+    return view;
+  }, true);
+  route('GET', '/api/devices/:deviceId/bots/:botId/memory-policy', req =>
+    store.getBotMemoryPolicy(req.params.deviceId, req.params.botId));
+  route('PUT', '/api/devices/:deviceId/bots/:botId/memory-policy', async req => {
+    const { deviceId, botId } = req.params;
+    const body = validate(putBotMemoryPolicySchema, object(req.body));
+    if (body.hindsightOverrides !== undefined) {
+      assertHindsightConfigCredentials(body.hindsightOverrides);
+    }
+    const { affectedDeviceIds = [], ...view } = store.putBotMemoryPolicy(deviceId, botId, body);
+    await reconcileAffectedDevices(req, affectedDeviceIds);
+    return view;
+  }, true);
   route('POST', '/api/installations/:id/tools/list', async req => {
     const body = object(req.body); const deviceId = text(body.deviceId, 'deviceId'); const botId = text(body.botId, 'botId');
     if (execution.hasBuiltin?.(req.params.id)) {
@@ -934,6 +1005,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   };
   registerPairingRoutes(app, { store, bridge, route, notify, publicUrl, deviceRegistration });
   if (vault) registerVaultRoutes(app, { route, host, vault });
+  if (files) registerCenterFileRoutes(app, { files, store, bridge, authenticate });
   const antigravityRoutes = registerAntigravityRoutes({ store, bridge, catalog, host, antigravity, changed });
   // Learning start carries a transcript snapshot the service bounds at 8 MiB;
   // this route's body limit sits just above it — never a global raise.
@@ -1131,7 +1203,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return execution.callTool(req.centerDevice.deviceId, req.params.installationId, body);
   }, GOOGLE_TOOL_CALL_BODY_LIMIT);
   const operations = createOperations?.({
-    store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action,
+    store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action, files,
     // Invoke the same domain callback, not a synthetic HTTP request or an owner session.
     owner: (method, path, input) => invokeOwnerAction(ownerActions, method, path, input),
   });

@@ -3,16 +3,17 @@ use std::{
   fs,
   path::PathBuf,
   sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     Mutex,
   },
   time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{
   webview::{NewWindowResponse, PermissionKind, PermissionResponse},
-  AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
+  AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
   Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
 
@@ -20,6 +21,7 @@ use crate::BridgeError;
 
 pub const PET_LABEL: &str = "pet";
 const WINDOW_EVENT: &str = "pibot:pet-window";
+const PET_FILE_DROP_EVENT: &str = "pibot:pet-file-drop";
 /// Ambient mascot window: holds the 96px mascot + hover rail + shadow breathing room.
 const COLLAPSED_SIZE: (f64, f64) = (164.0, 128.0);
 const EXPANDED_SIZE: (f64, f64) = (380.0, 560.0);
@@ -168,12 +170,40 @@ impl Default for PetGeometry {
   }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PetDropAction {
+  #[default]
+  LibraryOnly,
+  SendToPetBot,
+}
+
+impl PetDropAction {
+  const fn to_u8(self) -> u8 {
+    match self {
+      Self::LibraryOnly => 0,
+      Self::SendToPetBot => 1,
+    }
+  }
+
+  const fn from_u8(raw: u8) -> Self {
+    match raw {
+      1 => Self::SendToPetBot,
+      _ => Self::LibraryOnly,
+    }
+  }
+}
+
 #[derive(Default)]
 pub struct DesktopPet {
+  compositor_positioned: bool,
   visible: AtomicBool,
   revealed: AtomicBool,
   expanded: AtomicBool,
   focused: AtomicBool,
+  drop_action: AtomicU8,
+  file_drop_active: AtomicBool,
+  drop_hovered: AtomicBool,
   layout_in_progress: AtomicUsize,
   geometry: Mutex<PetGeometry>,
   operation: tokio::sync::Mutex<()>,
@@ -199,6 +229,31 @@ fn should_track_native_geometry(state: PetRevealState) -> bool {
 }
 
 impl DesktopPet {
+  /// Called from Tauri setup on the GTK thread. A Wayland session may still run GTK on X11.
+  pub fn for_display() -> Self {
+    #[cfg(target_os = "linux")]
+    {
+      use gtk::gdk::{prelude::DisplayExtManual, Display};
+      let niri = std::env::var_os("NIRI_SOCKET").is_some_and(|s| !s.is_empty())
+        || std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':')
+          .any(|desktop| desktop.eq_ignore_ascii_case("niri"));
+      Self {
+        compositor_positioned: niri && Display::default().is_some_and(|d| d.backend().is_wayland()),
+        ..Self::default()
+      }
+    }
+    #[cfg(not(target_os = "linux"))]
+    Self::default()
+  }
+
+  fn drop_action(&self) -> PetDropAction {
+    PetDropAction::from_u8(self.drop_action.load(Ordering::Acquire))
+  }
+
+  fn set_drop_action(&self, action: PetDropAction) {
+    self.drop_action.store(action.to_u8(), Ordering::Release);
+  }
+
   fn is_applying_layout(&self) -> bool {
     self.layout_in_progress.load(Ordering::Acquire) > 0
   }
@@ -232,6 +287,8 @@ struct PersistedPetState {
   x: Option<i32>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   y: Option<i32>,
+  #[serde(default)]
+  drop_action: PetDropAction,
 }
 
 fn persisted_state_path(app: &AppHandle) -> Option<PathBuf> {
@@ -273,12 +330,14 @@ fn save_persisted_state(app: &AppHandle, state: &PersistedPetState) {
 fn save_current_preference(app: &AppHandle, visible: bool) {
   let pet = app.state::<DesktopPet>();
   let pos = pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).last_collapsed_pos;
+  let drop_action = pet.drop_action();
   save_persisted_state(
     app,
     &PersistedPetState {
       visible,
       x: pos.map(|p| p.x),
       y: pos.map(|p| p.y),
+      drop_action,
     },
   );
 }
@@ -295,6 +354,7 @@ pub struct DesktopPetWindowState {
   composited: bool,
   width: u32,
   height: u32,
+  drop_action: PetDropAction,
 }
 
 fn state_with_focus(
@@ -313,6 +373,7 @@ fn state_with_focus(
     composited: geo.composited,
     width: geo.current_logical_size.0.round().max(1.0) as u32,
     height: geo.current_logical_size.1.round().max(1.0) as u32,
+    drop_action: pet.drop_action(),
   }
 }
 
@@ -540,6 +601,29 @@ struct DynamicResizePlan {
   collapsed_pos: PhysicalPosition<i32>,
 }
 
+impl PetGeometry {
+  fn apply_placement(&mut self, plan: Option<DynamicResizePlan>) {
+    if let Some(plan) = plan {
+      self.dock_side = plan.dock_side;
+      self.panel_side = plan.panel_side;
+      self.anchor_pos = Some(plan.anchor_pos);
+      self.last_collapsed_pos = Some(plan.collapsed_pos);
+      self.expected_window_pos = Some(plan.window_pos);
+    } else {
+      // niri owns the toplevel origin. Grow right/down from the same local avatar center
+      // rather than treating GTK's surface-local (0, 0) as a screen position or a drag.
+      self.dock_side = DockSide::Left;
+      self.panel_side = PanelSide::Bottom;
+      self.anchor_pos = None;
+      self.expected_window_pos = None;
+    }
+  }
+}
+
+fn is_expanded_size(target: PhysicalSize<u32>, collapsed: PhysicalSize<u32>) -> bool {
+  target.width > collapsed.width + 2 || target.height > collapsed.height + 2
+}
+
 /// Plans a dynamic resize while locking the mascot avatar center on screen.
 #[allow(clippy::too_many_arguments)]
 fn plan_dynamic_resize(
@@ -576,8 +660,7 @@ fn plan_dynamic_resize(
     collapsed_pos.y + collapsed_offset.y,
   );
 
-  let next_expanded = target_size.width > collapsed_size.width + 2
-    || target_size.height > collapsed_size.height + 2;
+  let next_expanded = is_expanded_size(target_size, collapsed_size);
 
   let (next_dock, next_panel) = if !next_expanded {
     (collapsed_dock, PanelSide::Top)
@@ -1418,58 +1501,52 @@ async fn apply_layout(
   );
   let composited = detect_composited(window);
   let current_size = window.outer_size().unwrap_or(collapsed_size);
-  let old_position = window.outer_position().ok();
+  let old_position = if pet.compositor_positioned { None } else { window.outer_position().ok() };
   let was_expanded = pet.expanded.load(Ordering::Acquire);
 
-  let (plan, size_changed, pos_changed) = {
+  let (plan, size_changed) = {
     let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
     geo.composited = composited;
     geo.hit_rects = request.hit_rects.clone();
-    let cur_pos = old_position
-      .or(geo.last_collapsed_pos)
-      .unwrap_or_else(|| PhysicalPosition::new(0, 0));
-    let cur_composer_h_phys = (geo.current_composer_height * scale).round() as i32;
-    let plan = plan_dynamic_resize(
-      cur_pos,
-      current_size,
-      collapsed_size,
-      target_size,
-      probe_size,
-      was_expanded,
-      geo.dock_side,
-      geo.panel_side,
-      cur_composer_h_phys,
-      next_composer_h_phys,
-      geo.anchor_pos,
-      geo.expected_window_pos,
-      area,
-      scale,
-    );
+    let plan = (!pet.compositor_positioned).then(|| {
+      let cur_pos = old_position.or(geo.last_collapsed_pos).unwrap_or_default();
+      let cur_composer_h_phys = (geo.current_composer_height * scale).round() as i32;
+      plan_dynamic_resize(
+        cur_pos,
+        current_size,
+        collapsed_size,
+        target_size,
+        probe_size,
+        was_expanded,
+        geo.dock_side,
+        geo.panel_side,
+        cur_composer_h_phys,
+        next_composer_h_phys,
+        geo.anchor_pos,
+        geo.expected_window_pos,
+        area,
+        scale,
+      )
+    });
     let size_changed = current_size.width.abs_diff(target_size.width) > 1
       || current_size.height.abs_diff(target_size.height) > 1
-      || plan.dock_side != geo.dock_side
-      || plan.panel_side != geo.panel_side;
-    let pos_changed = old_position != Some(plan.window_pos);
-    geo.dock_side = plan.dock_side;
-    geo.panel_side = plan.panel_side;
-    geo.anchor_pos = Some(plan.anchor_pos);
-    geo.last_collapsed_pos = Some(plan.collapsed_pos);
-    geo.expected_window_pos = Some(plan.window_pos);
+      || plan.is_some_and(|p| p.dock_side != geo.dock_side || p.panel_side != geo.panel_side);
+    geo.apply_placement(plan);
     geo.current_logical_size = applied_logical;
     geo.current_composer_height = composer_h_logical;
-    (plan, size_changed, pos_changed)
+    (plan, size_changed)
   };
 
-  pet.expanded.store(plan.expanded, Ordering::Release);
+  pet.expanded.store(is_expanded_size(target_size, collapsed_size), Ordering::Release);
 
   let probed_focused = {
     let _guard = pet.begin_layout_apply();
     #[cfg(windows)]
     {
-      let _ = (size_changed, pos_changed);
+      let _ = size_changed;
       apply_windows_layout_atomic(
         window,
-        plan.window_pos,
+        plan.expect("Windows owns pet placement").window_pos,
         target_size,
         scale,
         request.hit_rects,
@@ -1479,24 +1556,29 @@ async fn apply_layout(
     }
     #[cfg(not(windows))]
     {
+      let target_pos = plan.map(|p| p.window_pos);
+      let move_to = target_pos.filter(|p| Some(*p) != old_position);
       if size_changed {
         let growing =
           target_size.width > current_size.width || target_size.height > current_size.height;
         apply_linux_size_lock(window, None);
-        if growing && pos_changed {
-          let _ = window.set_position(plan.window_pos);
+        if let Some(pos) = move_to.filter(|_| growing) {
+          let _ = window.set_position(pos);
         }
         window
           .set_size(target_size)
           .map_err(|_| native_error("Could not resize desktop pet"))?;
         apply_linux_size_lock(window, Some(target_size));
-        if !growing && pos_changed {
-          let _ = window.set_position(plan.window_pos);
-        } else if growing && window.outer_position().ok() != Some(plan.window_pos) {
-          let _ = window.set_position(plan.window_pos);
+        let post_resize_pos = if growing {
+          target_pos.filter(|pos| window.outer_position().ok() != Some(*pos))
+        } else {
+          move_to
+        };
+        if let Some(pos) = post_resize_pos {
+          let _ = window.set_position(pos);
         }
-      } else if pos_changed {
-        let _ = window.set_position(plan.window_pos);
+      } else if let Some(pos) = move_to {
+        let _ = window.set_position(pos);
       }
 
       apply_window_region(window, &request.hit_rects, composited);
@@ -1517,8 +1599,9 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
   // Ensure KDE Plasma has the KWin window rule loaded before creating the pet window so
   // native Wayland (and KDE X11) apply keep-above and skip-taskbar immediately on map.
   crate::kde_window_rule::ensure_auto_configured(app).await;
-  let window = WebviewWindowBuilder::new(app, PET_LABEL, WebviewUrl::App("index.html?view=pet".into()))
-    // desktop-pet.kwinrule matches "PiBot" exactly; the main window is "Pi Bot".
+  let pet = app.state::<DesktopPet>();
+  let builder = WebviewWindowBuilder::new(app, PET_LABEL, WebviewUrl::App("index.html?view=pet".into()))
+    // The KWin and niri rules match "PiBot" exactly; the main window is "Pi Bot".
     .title("PiBot")
     .inner_size(COLLAPSED_SIZE.0, COLLAPSED_SIZE.1)
     .decorations(false)
@@ -1542,16 +1625,25 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
       } else {
         PermissionResponse::Default
       }
-    })
-    .build()
-    .map_err(|_| native_error("Could not create desktop pet"))?;
+    });
+  let builder = if pet.compositor_positioned {
+    // Advertise a fixed size before map so niri floats the pet by default.
+    builder.min_inner_size(COLLAPSED_SIZE.0, COLLAPSED_SIZE.1)
+      .max_inner_size(COLLAPSED_SIZE.0, COLLAPSED_SIZE.1)
+  } else {
+    builder
+  };
+  let window = builder.build().map_err(|_| native_error("Could not create desktop pet"))?;
 
-  let pet = app.state::<DesktopPet>();
   let saved_pos = pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).last_collapsed_pos;
-  let monitor = saved_pos
-    .and_then(|pos| monitor_for_position(&window, pos))
-    .or_else(|| app.get_window("main").and_then(|main| monitor_of_window(&main)))
-    .or_else(|| window_monitor(&window));
+  let monitor = if pet.compositor_positioned {
+    None
+  } else {
+    saved_pos
+      .and_then(|pos| monitor_for_position(&window, pos))
+      .or_else(|| app.get_window("main").and_then(|main| monitor_of_window(&main)))
+      .or_else(|| window_monitor(&window))
+  };
 
   let composited = detect_composited(&window);
   let mut initial_pos = saved_pos;
@@ -1595,16 +1687,18 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
 
   {
     let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-    geo.dock_side = initial_dock;
-    geo.panel_side = PanelSide::Top;
     geo.composited = composited;
     geo.current_logical_size = initial_logical;
     geo.current_composer_height = 0.0;
-    geo.anchor_pos = initial_anchor;
-    geo.expected_window_pos = initial_pos;
     geo.hit_rects.clear();
-    if let Some(pos) = initial_pos {
-      geo.last_collapsed_pos = Some(pos);
+    if pet.compositor_positioned {
+      geo.apply_placement(None);
+    } else {
+      geo.dock_side = initial_dock;
+      geo.panel_side = PanelSide::Top;
+      geo.anchor_pos = initial_anchor;
+      geo.expected_window_pos = initial_pos;
+      geo.last_collapsed_pos = initial_pos;
     }
   }
   pet.revealed.store(false, Ordering::Release);
@@ -1615,6 +1709,7 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
 
 fn snapshot_collapsed_pos_before_hide(app: &AppHandle, window: &WebviewWindow) {
   let pet = app.state::<DesktopPet>();
+  if pet.compositor_positioned { return; }
   let (Ok(pos), Ok(cur_size)) = (window.outer_position(), window.outer_size()) else { return };
   let monitor = window_monitor(window);
   let scale = resolve_scale_factor(monitor.as_ref(), window).unwrap_or(1.0);
@@ -1647,13 +1742,16 @@ fn snapshot_collapsed_pos_before_hide(app: &AppHandle, window: &WebviewWindow) {
   geo.hit_rects.clear();
 }
 
-/// Restores saved position and re-opens the pet if it was enabled before exit.
+/// Restores saved position, drop action, and re-opens the pet if it was enabled before exit.
 pub fn restore_if_enabled(app: &AppHandle) {
   let saved = load_persisted_state(app);
-  if let (Some(x), Some(y)) = (saved.x, saved.y) {
+  {
     let pet = app.state::<DesktopPet>();
-    let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-    geo.last_collapsed_pos = Some(PhysicalPosition::new(x, y));
+    pet.set_drop_action(saved.drop_action);
+    if let (Some(x), Some(y)) = (saved.x, saved.y) {
+      let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+      geo.last_collapsed_pos = Some(PhysicalPosition::new(x, y));
+    }
   }
   if saved.visible {
     let app = app.clone();
@@ -1797,6 +1895,8 @@ pub async fn control_with_layout(
       pet.revealed.store(false, Ordering::Release);
       pet.expanded.store(false, Ordering::Release);
       pet.focused.store(false, Ordering::Release);
+      pet.file_drop_active.store(false, Ordering::Release);
+      pet.drop_hovered.store(false, Ordering::Release);
       save_current_preference(app, false);
     }
     "set-expanded" => {
@@ -1831,6 +1931,9 @@ pub async fn control_with_layout(
     }
     "show-main" => crate::show_main_window(app),
     "drag" => {
+      if pet.file_drop_active.load(Ordering::Acquire) {
+        return Ok(state(app));
+      }
       if let Some(window) = app.get_webview_window(PET_LABEL) {
         window
           .start_dragging()
@@ -1882,6 +1985,319 @@ pub async fn desktop_pet(
   control_with_layout(&app, &action, expanded, layout).await
 }
 
+#[tauri::command]
+pub async fn desktop_pet_set_drop_action(
+  app: AppHandle,
+  webview: Webview,
+  action: PetDropAction,
+) -> Result<DesktopPetWindowState, BridgeError> {
+  let label = webview.label();
+  if !matches!(label, "main" | PET_LABEL) || webview.window().label() != label {
+    return Err(BridgeError::new(
+      "UNAUTHORIZED",
+      "desktop pet commands require a local app window",
+      "not-sent",
+    ));
+  }
+  let pet = app.state::<DesktopPet>();
+  let _operation = pet.operation.lock().await;
+  pet.set_drop_action(action);
+  let visible = pet.visible.load(Ordering::Acquire);
+  save_current_preference(&app, visible);
+  Ok(publish(&app))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PetFileDropPayload {
+  phase: &'static str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  batch_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  files: Option<Vec<Value>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  skipped: Option<Vec<String>>,
+  drop_action: PetDropAction,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  error: Option<String>,
+}
+
+fn emit_pet_file_drop(app: &AppHandle, payload: &PetFileDropPayload) {
+  let _ = app.emit_to(PET_LABEL, PET_FILE_DROP_EVENT, payload);
+  let _ = app.emit_to("main", PET_FILE_DROP_EVENT, payload);
+}
+
+fn point_hits_rounded_rect(x: f64, y: f64, r: &LogicalHitRect) -> bool {
+  if !r.x.is_finite() || !r.y.is_finite() || !r.width.is_finite() || !r.height.is_finite() {
+    return false;
+  }
+  if r.width <= 1.0 || r.height <= 1.0 {
+    return false;
+  }
+  if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
+    return false;
+  }
+  let rad = (r.radius.max(0) as f64).min(r.width / 2.0).min(r.height / 2.0);
+  if rad <= 0.0 {
+    return true;
+  }
+  let left = r.x + rad;
+  let right = r.x + r.width - rad;
+  let top = r.y + rad;
+  let bottom = r.y + r.height - rad;
+  let dx = if x < left {
+    left - x
+  } else if x > right {
+    x - right
+  } else {
+    0.0
+  };
+  let dy = if y < top {
+    top - y
+  } else if y > bottom {
+    y - bottom
+  } else {
+    0.0
+  };
+  dx * dx + dy * dy <= rad * rad
+}
+
+fn point_hits_pet_rects(logical_x: f64, logical_y: f64, hit_rects: &[LogicalHitRect]) -> bool {
+  if !logical_x.is_finite() || !logical_y.is_finite() || hit_rects.is_empty() {
+    return false;
+  }
+  hit_rects.iter().any(|r| point_hits_rounded_rect(logical_x, logical_y, r))
+}
+
+fn is_pet_drop_hit(window: &Window, position: PhysicalPosition<f64>) -> bool {
+  let app = window.app_handle();
+  let pet = app.state::<DesktopPet>();
+  if !pet.visible.load(Ordering::Acquire) || !pet.revealed.load(Ordering::Acquire) {
+    return false;
+  }
+  let scale = window
+    .scale_factor()
+    .ok()
+    .filter(|s| s.is_finite() && *s > 0.0)
+    .unwrap_or(1.0);
+  let logical_x = position.x / scale;
+  let logical_y = position.y / scale;
+  let geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+  point_hits_pet_rects(logical_x, logical_y, &geo.hit_rects)
+}
+
+fn handle_pet_drag_drop(window: &Window, event: &DragDropEvent) {
+  let app = window.app_handle();
+  let pet = app.state::<DesktopPet>();
+  match event {
+    DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+      let hit = is_pet_drop_hit(window, *position);
+      let drop_action = pet.drop_action();
+      if hit {
+        pet.file_drop_active.store(true, Ordering::Release);
+        if !pet.drop_hovered.swap(true, Ordering::AcqRel) {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "enter",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+      } else {
+        pet.file_drop_active.store(false, Ordering::Release);
+        if pet.drop_hovered.swap(false, Ordering::AcqRel) {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "leave",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+      }
+    }
+    DragDropEvent::Leave => {
+      pet.file_drop_active.store(false, Ordering::Release);
+      if pet.drop_hovered.swap(false, Ordering::AcqRel) {
+        emit_pet_file_drop(
+          app,
+          &PetFileDropPayload {
+            phase: "leave",
+            batch_id: None,
+            files: None,
+            skipped: None,
+            drop_action: pet.drop_action(),
+            error: None,
+          },
+        );
+      }
+    }
+    DragDropEvent::Drop { paths, position } => {
+      pet.file_drop_active.store(false, Ordering::Release);
+      let was_hovered = pet.drop_hovered.swap(false, Ordering::AcqRel);
+      let drop_action = pet.drop_action();
+
+      if !is_pet_drop_hit(window, *position) {
+        if was_hovered {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "leave",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+        return;
+      }
+
+      if paths.is_empty() {
+        if was_hovered {
+          emit_pet_file_drop(
+            app,
+            &PetFileDropPayload {
+              phase: "leave",
+              batch_id: None,
+              files: None,
+              skipped: None,
+              drop_action,
+              error: None,
+            },
+          );
+        }
+        return;
+      }
+
+      let app = app.clone();
+      let dropped_paths = paths.clone();
+      tauri::async_runtime::spawn(async move {
+        let batch_id = app
+          .state::<crate::center_files::CenterFilesState>()
+          .next_id("pet-drop");
+        let opened_result = tauri::async_runtime::spawn_blocking(move || {
+          crate::center_files::open_validated_drop_files(&dropped_paths)
+        })
+        .await;
+
+        let (opened, skipped) = match opened_result {
+          Ok(res) => res,
+          Err(_) => {
+            emit_pet_file_drop(
+              &app,
+              &PetFileDropPayload {
+                phase: "error",
+                batch_id: Some(batch_id),
+                files: Some(Vec::new()),
+                skipped: Some(Vec::new()),
+                drop_action,
+                error: Some("failed to validate dropped files".to_string()),
+              },
+            );
+            return;
+          }
+        };
+
+        if opened.is_empty() {
+          if !skipped.is_empty() {
+            emit_pet_file_drop(
+              &app,
+              &PetFileDropPayload {
+                phase: "error",
+                batch_id: Some(batch_id),
+                files: Some(Vec::new()),
+                skipped: Some(skipped),
+                drop_action,
+                error: Some(
+                  "Only regular files can be uploaded (folders and symlinks were skipped)"
+                    .to_string(),
+                ),
+              },
+            );
+          } else if was_hovered {
+            emit_pet_file_drop(
+              &app,
+              &PetFileDropPayload {
+                phase: "leave",
+                batch_id: None,
+                files: None,
+                skipped: None,
+                drop_action,
+                error: None,
+              },
+            );
+          }
+          return;
+        }
+
+        emit_pet_file_drop(
+          &app,
+          &PetFileDropPayload {
+            phase: "uploading",
+            batch_id: Some(batch_id.clone()),
+            files: Some(Vec::new()),
+            skipped: Some(skipped.clone()),
+            drop_action,
+            error: None,
+          },
+        );
+
+        let outcome =
+          crate::center_files::upload_opened_batch(&app, opened, skipped, batch_id).await;
+        if let Some(err) = outcome.first_error {
+          emit_pet_file_drop(
+            &app,
+            &PetFileDropPayload {
+              phase: "error",
+              batch_id: Some(outcome.batch_id),
+              files: Some(outcome.files),
+              skipped: Some(outcome.skipped),
+              drop_action,
+              error: Some(err.message),
+            },
+          );
+        } else if outcome.any_cancelled {
+          emit_pet_file_drop(
+            &app,
+            &PetFileDropPayload {
+              phase: "error",
+              batch_id: Some(outcome.batch_id),
+              files: Some(outcome.files),
+              skipped: Some(outcome.skipped),
+              drop_action,
+              error: Some("upload cancelled".to_string()),
+            },
+          );
+        } else {
+          emit_pet_file_drop(
+            &app,
+            &PetFileDropPayload {
+              phase: "done",
+              batch_id: Some(outcome.batch_id),
+              files: Some(outcome.files),
+              skipped: Some(outcome.skipped),
+              drop_action,
+              error: None,
+            },
+          );
+        }
+      });
+    }
+    _ => {}
+  }
+}
+
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
   match event {
     WindowEvent::CloseRequested { api, .. } => {
@@ -1901,6 +2317,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     WindowEvent::Moved(_) => {
       let app = window.app_handle().clone();
       let pet = app.state::<DesktopPet>();
+      if pet.compositor_positioned { return; }
       let seq = {
         let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
         geo.move_seq = geo.move_seq.wrapping_add(1);
@@ -2011,6 +2428,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         apply_window_region(&win, &[], composited);
       }
     }
+    WindowEvent::DragDrop(drag_event) => {
+      handle_pet_drag_drop(window, drag_event);
+    }
     WindowEvent::Destroyed => {
       let app = window.app_handle();
       crate::pet_voice::cancel_window_jobs(app, PET_LABEL);
@@ -2019,6 +2439,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
       pet.revealed.store(false, Ordering::Release);
       pet.expanded.store(false, Ordering::Release);
       pet.focused.store(false, Ordering::Release);
+      pet.file_drop_active.store(false, Ordering::Release);
+      pet.drop_hovered.store(false, Ordering::Release);
       {
         let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
         geo.dock_side = DockSide::Right;
@@ -2043,6 +2465,26 @@ mod tests {
   const WORK_1080: WorkArea = WorkArea { x: 0, y: 0, width: 1920, height: 1040 };
   const COLLAPSED_1X: PhysicalSize<u32> = PhysicalSize::new(164, 128);
   const PROBE_1X: PhysicalSize<u32> = PhysicalSize::new(380, 480);
+
+  #[test]
+  fn compositor_placement_keeps_avatar_at_one_local_origin_and_preserves_saved_screen_position() {
+    let saved = Some(PhysicalPosition::new(1750, 880));
+    let mut geo = PetGeometry {
+      last_collapsed_pos: saved,
+      anchor_pos: saved,
+      expected_window_pos: saved,
+      ..PetGeometry::default()
+    };
+    for (size, composer_height) in [
+      (COLLAPSED_1X, 0), (PhysicalSize::new(320, 180), 52), (PROBE_1X, 79), (COLLAPSED_1X, 0),
+    ] {
+      geo.apply_placement(None);
+      let center = mascot_anchor_in_window(size, geo.dock_side, geo.panel_side, composer_height, 1.0);
+      assert_eq!(center, PhysicalPosition::new(60, 64));
+      assert_eq!(geo.last_collapsed_pos, saved);
+      assert_eq!((geo.expected_window_pos, geo.anchor_pos), (None, None));
+    }
+  }
 
   #[test]
   fn dynamic_resize_locks_dock_across_all_four_corners_and_returns_cleanly() {
@@ -2325,13 +2767,26 @@ mod tests {
 
   #[test]
   fn persisted_pet_state_round_trips_and_defaults_safely() {
-    let state = PersistedPetState { visible: true, x: Some(1740), y: Some(896) };
+    let state = PersistedPetState {
+      visible: true,
+      x: Some(1740),
+      y: Some(896),
+      drop_action: PetDropAction::SendToPetBot,
+    };
     let json = serde_json::to_string(&state).unwrap();
     let decoded: PersistedPetState = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, state);
 
     let minimal: PersistedPetState = serde_json::from_str(r#"{"visible":true}"#).unwrap();
-    assert_eq!(minimal, PersistedPetState { visible: true, x: None, y: None });
+    assert_eq!(
+      minimal,
+      PersistedPetState {
+        visible: true,
+        x: None,
+        y: None,
+        drop_action: PetDropAction::LibraryOnly,
+      }
+    );
   }
 
   #[test]
@@ -2880,6 +3335,7 @@ mod tests {
       composited: true,
       width: 320,
       height: 180,
+      drop_action: PetDropAction::LibraryOnly,
     };
     let v = serde_json::to_value(focused_state).unwrap();
     assert_eq!(v["visible"], true);
@@ -2890,16 +3346,41 @@ mod tests {
     assert_eq!(v["composited"], true);
     assert_eq!(v["width"], 320);
     assert_eq!(v["height"], 180);
+    assert_eq!(v["dropAction"], "libraryOnly");
 
     // During focus:true transition before OS confirms focus, `focused` is omitted instead of `false`
     let transitioning = DesktopPetWindowState {
       focused: None,
+      drop_action: PetDropAction::SendToPetBot,
       ..focused_state
     };
     let v2 = serde_json::to_value(transitioning).unwrap();
     assert!(v2.get("focused").is_none());
     assert_eq!(v2["width"], 320);
     assert_eq!(v2["height"], 180);
+    assert_eq!(v2["dropAction"], "sendToPetBot");
+  }
+
+  #[test]
+  fn pet_drop_hit_testing_rejects_empty_transparent_edges_and_rounded_corners() {
+    assert!(!point_hits_pet_rects(50.0, 50.0, &[]));
+    let rects = vec![LogicalHitRect {
+      x: 20.0,
+      y: 20.0,
+      width: 100.0,
+      height: 100.0,
+      radius: 24,
+    }];
+    // Center hits
+    assert!(point_hits_pet_rects(70.0, 70.0, &rects));
+    // Transparent outer margin misses
+    assert!(!point_hits_pet_rects(5.0, 70.0, &rects));
+    // Outer corner of bounding box outside the 24px corner radius misses
+    assert!(!point_hits_pet_rects(21.0, 21.0, &rects));
+    // Inside the rounded corner arc hits
+    assert!(point_hits_pet_rects(35.0, 35.0, &rects));
+    // Non-finite misses
+    assert!(!point_hits_pet_rects(f64::NAN, 70.0, &rects));
   }
 
   #[test]

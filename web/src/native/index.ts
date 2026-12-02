@@ -178,3 +178,26 @@ export async function openCenterManagement(): Promise<void> {
   const { url } = await BotHost.centerSettings();
   await openCenterUrl(localStorage.getItem('active-center-url') ?? url);
 }
+
+export {
+  centerFilesCancel,
+  centerFilesDelete,
+  centerFilesDownload,
+  centerFilesGetViewImportEnabled,
+  centerFilesList,
+  centerFilesOpenDownloaded,
+  centerFilesPickAndUpload,
+  centerFilesPolicy,
+  centerFilesPreview,
+  centerFilesRename,
+  centerFilesResolve,
+  centerFilesSetViewImportEnabled,
+  createMobileFilesTransport,
+  listenCenterFilesChanged,
+  listenCenterFilesUploadProgress,
+  type CenterFilesListParams,
+  type MobileCenterFileDownloadResult,
+  type MobileCenterFilePreviewRaw,
+  type MobileCenterFilesPickAndUploadResult,
+  type MobileFilesTransportOptions,
+} from './tauri-host';

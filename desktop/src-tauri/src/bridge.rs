@@ -51,6 +51,8 @@ const MAX_OBSERVER_FIFO_BYTES: usize = 80 * 1024 * 1024;
 const OBSERVE_ACK_OP: &str = "observe_ack";
 const CENTER_EVENT_CLIENT_RELEASE_PUBLISHED: &str = "client-release-published";
 const DESKTOP_CLIENT_RELEASE_PUBLISHED_EVENT: &str = "desktop-client-release-published";
+const CENTER_EVENT_FILES_CHANGED: &str = "files-changed";
+const DESKTOP_FILES_CHANGED_EVENT: &str = "pibot:files-changed";
 const SIDECAR_NAME: &str = "pibot-node";
 const CLIENT_SCRIPT_NAME: &str = "desktop-client.mjs";
 
@@ -1215,6 +1217,10 @@ fn is_client_release_published_event(obj: &Map<String, Value>) -> bool {
   obj.get("event").and_then(Value::as_str) == Some(CENTER_EVENT_CLIENT_RELEASE_PUBLISHED)
 }
 
+fn is_files_changed_event(obj: &Map<String, Value>) -> bool {
+  obj.get("event").and_then(Value::as_str) == Some(CENTER_EVENT_FILES_CHANGED)
+}
+
 fn handle_stdout_frame(
   bridge_inner: &Arc<BridgeInner>,
   app: &AppHandle,
@@ -1344,8 +1350,13 @@ fn handle_stdout_frame(
       Ok(())
     }
     "center_event" => {
-      if is_client_release_published_event(obj) && is_session_current(bridge_inner, session) {
-        let _ = app.emit_to("main", DESKTOP_CLIENT_RELEASE_PUBLISHED_EVENT, json!({}));
+      if is_session_current(bridge_inner, session) {
+        if is_client_release_published_event(obj) {
+          let _ = app.emit_to("main", DESKTOP_CLIENT_RELEASE_PUBLISHED_EVENT, json!({}));
+        } else if is_files_changed_event(obj) {
+          let _ = app.emit_to("main", DESKTOP_FILES_CHANGED_EVENT, json!({}));
+          let _ = app.emit_to(crate::desktop_pet::PET_LABEL, DESKTOP_FILES_CHANGED_EVENT, json!({}));
+        }
       }
       Ok(())
     }
@@ -1634,6 +1645,22 @@ mod tests {
       json!({ "type": "center_event" }),
     ] {
       assert!(!is_client_release_published_event(raw.as_object().unwrap()));
+    }
+  }
+
+  #[test]
+  fn center_event_filter_matches_files_changed() {
+    let valid = json!({ "type": "center_event", "event": "files-changed" });
+    assert!(is_files_changed_event(valid.as_object().unwrap()));
+
+    for raw in [
+      json!({ "type": "center_event", "event": "client-release-published" }),
+      json!({ "type": "center_event", "event": "FILES-CHANGED" }),
+      json!({ "type": "center_event", "event": "" }),
+      json!({ "type": "center_event", "event": 123 }),
+      json!({ "type": "center_event" }),
+    ] {
+      assert!(!is_files_changed_event(raw.as_object().unwrap()));
     }
   }
 

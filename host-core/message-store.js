@@ -509,6 +509,7 @@ export function openMessageStore(dataRoot, deviceId) {
         rootId,
         replyTo: input.replyTo,
         text: input.text,
+        ...(input.bodyParts !== undefined ? { bodyParts: input.bodyParts } : {}),
         targets: members,
         createdAt: new Date().toISOString(),
       });
@@ -761,6 +762,7 @@ export function openMessageStore(dataRoot, deviceId) {
                   category: envelope.category,
                   text: envelope.text,
                   replyTo: envelope.replyTo,
+                  ...(envelope.bodyParts !== undefined ? { bodyParts: envelope.bodyParts } : {}),
                 })
               )
             : null;

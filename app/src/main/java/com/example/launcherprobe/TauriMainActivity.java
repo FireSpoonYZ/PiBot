@@ -62,6 +62,8 @@ public class TauriMainActivity extends TauriActivity {
                 finishAndRemoveTask();
             } else if (ClientUpdateNotifications.ACTION_STATUS_CHANGED.equals(intent.getAction()) && activeWebView != null) {
                 activeWebView.evaluateJavascript("window.dispatchEvent(new Event('assistant-update-changed'))", null);
+            } else if (CenterFileClient.ACTION_FILES_CHANGED.equals(intent.getAction()) && activeWebView != null) {
+                activeWebView.evaluateJavascript("window.dispatchEvent(new Event('center-files-changed'))", null);
             }
         }
     };
@@ -89,6 +91,7 @@ public class TauriMainActivity extends TauriActivity {
         super.onCreate(savedInstanceState);
         IntentFilter events = new IntentFilter(BotClientService.ACTION_CLOSE_UI);
         events.addAction(ClientUpdateNotifications.ACTION_STATUS_CHANGED);
+        events.addAction(CenterFileClient.ACTION_FILES_CHANGED);
         registerReceiver(clientEvents, events, Context.RECEIVER_NOT_EXPORTED);
         startClient();
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);

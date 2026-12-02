@@ -157,6 +157,41 @@ restore_states() {
 }
 
 
+# The hicolor package trigger does not evict icons already loaded by Plasma or KRunner.
+refresh_desktop_icons() {
+  command -v dbus-send >/dev/null 2>&1 || return 0
+  for _bus in /run/user/[0-9]*/bus; do
+    [ -S "$_bus" ] || continue
+    _uid=${_bus%/bus}
+    _uid=${_uid##*/}
+    case "$_uid" in 0|*[!0-9]*) continue ;; esac
+    _name=$(user_name "$_uid")
+    [ -n "$_name" ] || continue
+    _address="unix:path=$_bus"
+    timeout -k 1 2 "$RUNUSER" -u "$_name" -- dbus-send --bus="$_address" \
+      --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 \
+      </dev/null >/dev/null 2>&1 || continue
+
+    # Plasma's pinned icons only repaint after KService refreshes its application index.
+    _runtime="/run/user/$_uid"
+    [ -S "$_runtime/systemd/private" ] && [ -x /usr/bin/systemd-run ] || continue
+    _plasma=$(timeout -k 1 2 "$RUNUSER" -u "$_name" -- dbus-send --bus="$_address" \
+      --print-reply=literal --reply-timeout=1000 --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+      org.freedesktop.DBus.NameHasOwner string:org.kde.plasmashell </dev/null 2>/dev/null) || continue
+    case "$_plasma" in *'boolean true'*) ;; *) continue ;; esac
+
+    # The user manager supplies the same locale and XDG paths as the running desktop.
+    timeout -k 1 2 "$RUNUSER" -u "$_name" -- env "XDG_RUNTIME_DIR=$_runtime" "DBUS_SESSION_BUS_ADDRESS=$_address" \
+      /usr/bin/systemd-run --user --quiet --collect --no-block --property=RuntimeMaxSec=15s /bin/sh -c '
+        builder=/usr/bin/kbuildsycoca6
+        if [ "${KDE_SESSION_VERSION:-}" = 5 ] || [ ! -x "$builder" ]; then
+          builder=/usr/bin/kbuildsycoca5
+        fi
+        [ ! -x "$builder" ] || exec "$builder" --noincremental
+      ' </dev/null >/dev/null 2>&1 || :
+  done
+}
+
 # The helper script and sudoers entry may land with loose modes depending on
 # the bundler; enforce the intended permissions. A chmod failure is logged,
 # not fatal to configure.
@@ -169,8 +204,11 @@ fi
 
 case "${1:-}" in
   configure)
-    [ -n "$SYSTEMCTL" ] && [ -n "$RUNUSER" ] || exit 0
-    restore_states yes || exit 1
+    [ -n "$RUNUSER" ] || exit 0
+    if [ -n "$SYSTEMCTL" ]; then
+      restore_states yes || exit 1
+    fi
+    refresh_desktop_icons
     ;;
   abort-upgrade|abort-install|abort-remove|abort-deconfigure)
     restore_states no || :

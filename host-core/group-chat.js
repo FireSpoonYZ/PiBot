@@ -133,7 +133,9 @@ export function resolveResponders(members, history) {
   let everyone = false;
   const mentioned = new Set();
   for (const message of items.slice(start)) {
-    const content = typeof message?.content === 'string' ? message.content : '';
+    const content = typeof message?.mentionText === 'string'
+      ? message.mentionText
+      : (typeof message?.content === 'string' ? message.content : '');
     const targets = parseGroupMentions(content, members);
     everyone ||= targets.isEveryone;
     for (const id of targets.memberIds) mentioned.add(id);
@@ -196,7 +198,10 @@ export function evaluateGroupTurnEligibility({
   let unreadOpenUserMessage = false;
   const unreadMentioned = new Set();
   for (const msg of unread) {
-    const parsed = parseGroupMentions(typeof msg?.content === 'string' ? msg.content : '', members);
+    const mentionSource = typeof msg?.mentionText === 'string'
+      ? msg.mentionText
+      : (typeof msg?.content === 'string' ? msg.content : '');
+    const parsed = parseGroupMentions(mentionSource, members);
     unreadEveryone ||= parsed.isEveryone;
     if (msg?.speaker?.kind === 'user' && !parsed.isEveryone && parsed.memberIds.length === 0) {
       unreadOpenUserMessage = true;
@@ -241,11 +246,15 @@ export function buildGroupRedriveNote(_scopeId) {
 
 export function formatGroupLine(message, viewerId) {
   const content = clampBlock(message?.content ?? '', 1_200);
+  const filesSuffix = Array.isArray(message?.centerFiles) && message.centerFiles.length > 0
+    ? `\n  [User-selected Center files data: ${JSON.stringify(message.centerFiles)}]`
+    : '';
   if (message?.speaker?.kind === 'user') {
-    return message.speaker.name ? `${message.speaker.name} (user): ${content}` : `User: ${content}`;
+    const header = message.speaker.name ? `${message.speaker.name} (user): ${content}` : `User: ${content}`;
+    return header + filesSuffix;
   }
   const speakerName = message?.speaker?.name || 'Peer Bot';
-  return `${speakerName}${message?.speaker?.id === viewerId ? ' (you)' : ''}: ${content}`;
+  return `${speakerName}${message?.speaker?.id === viewerId ? ' (you)' : ''}: ${content}${filesSuffix}`;
 }
 
 export function formatGroupHistory(history, viewerId, limit = GROUP_PROMPT_HISTORY_LIMIT) {

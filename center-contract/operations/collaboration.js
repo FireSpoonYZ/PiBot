@@ -130,6 +130,66 @@ const ATTACHMENT_ID_SCHEMA = {
   description: 'Lowercase 64-character SHA-256 ID of an image attachment already uploaded on the target Host.',
 };
 
+const UUID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+
+const BODY_PART_TEXT_SCHEMA = {
+  type: 'object',
+  properties: {
+    type: {
+      type: 'string',
+      enum: ['text'],
+      description: 'Plain text message segment.',
+    },
+    text: {
+      type: 'string',
+      maxLength: 262144,
+      description: 'Text content for this segment.',
+    },
+  },
+  required: ['type', 'text'],
+  additionalProperties: false,
+};
+
+const BODY_PART_CENTER_FILE_SCHEMA = {
+  type: 'object',
+  properties: {
+    type: {
+      type: 'string',
+      enum: ['centerFile'],
+      description: 'Inline reference to a file stored in the Center file library.',
+    },
+    libraryId: {
+      type: 'string',
+      pattern: UUID_PATTERN,
+      description: 'Center file library UUID.',
+    },
+    fileId: {
+      type: 'string',
+      pattern: UUID_PATTERN,
+      description: 'Center file UUID.',
+    },
+    nameAtInsert: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 255,
+      description: 'Display file name snapshot at insert time (flattened as "@" + nameAtInsert).',
+    },
+  },
+  required: ['type', 'libraryId', 'fileId', 'nameAtInsert'],
+  additionalProperties: false,
+};
+
+const BODY_PARTS_SCHEMA = {
+  type: 'array',
+  items: {
+    anyOf: [BODY_PART_TEXT_SCHEMA, BODY_PART_CENTER_FILE_SCHEMA],
+  },
+  minItems: 1,
+  maxItems: 64,
+  description:
+    'Optional structured inline message parts (text and up to 16 centerFile references, max 64 parts). When provided, its flattened text must match text (text -> part.text, centerFile -> "@" + nameAtInsert).',
+};
+
 export const operations = Object.freeze([
   // ── Scope / Room Queries (read-only) ──────────────────────────────────────
   defineOperation({
@@ -354,7 +414,7 @@ export const operations = Object.freeze([
   defineOperation({
     name: 'collaboration_publish_room_message',
     description:
-      'Publish an owner-delegated user message (author: { kind: "user" }, category: "public") to an explicit room scope (room-only; DMs are rejected by protocol) through a Host that has a member Bot in that room. Restricted strictly to authorized OAuth callers acting on behalf of the owner; Bot callers are rejected and must use their local send_to tool inside their own turn so Bot identity and reply linkage are preserved. Rejects arbitrary authors, Bot impersonation, and file-path attachments. Always prepends a fixed provenance header "[Owner-delegated via OAuth: <clientId>]\\n" to published text so room members see the exact source. Returns only a local stored receipt (not proof of remote delivery or Bot replies); inspect collaboration_get_scope_message_delivery for peer ACK status.',
+      'Publish an owner-delegated user message (author: { kind: "user" }, category: "public") to an explicit room scope (room-only; DMs are rejected by protocol) through a Host that has a member Bot in that room. Restricted strictly to authorized OAuth callers acting on behalf of the owner; Bot callers are rejected and must use their local send_to tool inside their own turn so Bot identity and reply linkage are preserved. Rejects arbitrary authors, Bot impersonation, and file-path attachments. Supports optional structured bodyParts referencing Center files (when provided, flattened bodyParts must match text and the fixed provenance header "[Owner-delegated via OAuth: <clientId>]\\n" is prepended as the first text segment). Returns only a local stored receipt (not proof of remote delivery or Bot replies); inspect collaboration_get_scope_message_delivery for peer ACK status.',
     properties: {
       deviceId: {
         ...DEVICE_ID_SCHEMA,
@@ -368,8 +428,9 @@ export const operations = Object.freeze([
         type: 'string',
         minLength: 1,
         maxLength: 262144,
-        description: 'Plain message text to publish as an owner-delegated room user message (no arbitrary file-path attachments).',
+        description: 'Plain message text to publish as an owner-delegated room user message (must match flattened bodyParts when bodyParts is provided; no arbitrary file-path attachments).',
       },
+      bodyParts: BODY_PARTS_SCHEMA,
       messageId: {
         ...ID_SCHEMA,
         description: 'Optional idempotency key for this publication. Reuse on uncertain retries; generated automatically if omitted.',
@@ -423,7 +484,7 @@ export const operations = Object.freeze([
   defineOperation({
     name: 'collaboration_edit_message',
     description:
-      'Edit a historical primary-chat user message (entryId) of an idle, non-archived Bot, fork the conversation before that entry, and enqueue regeneration as a new turn. Preserves all Host checks (RUNTIME_BUSY, BOT_ARCHIVED, primary user entry only, post-reset only, model vision checks). Optional attachments accept only already-uploaded 64-character SHA-256 Host attachment IDs — arbitrary file paths are rejected. Allowed for owner-delegated OAuth callers and active Bots on a device with management delegation targeting another Bot (self-targeting is forbidden).',
+      'Edit a historical primary-chat user message (entryId) of an idle, non-archived Bot, fork the conversation before that entry, and enqueue regeneration as a new turn. Preserves all Host checks (RUNTIME_BUSY, BOT_ARCHIVED, primary user entry only, post-reset only, model vision checks). Optional attachments accept only already-uploaded 64-character SHA-256 Host attachment IDs — arbitrary file paths are rejected. Optional bodyParts carries structured inline Center file references whose flattened text matches text. Allowed for owner-delegated OAuth callers and active Bots on a device with management delegation targeting another Bot (self-targeting is forbidden).',
     properties: {
       deviceId: DEVICE_ID_SCHEMA,
       botId: BOT_ID_SCHEMA,
@@ -435,7 +496,7 @@ export const operations = Object.freeze([
       text: {
         type: 'string',
         maxLength: 262144,
-        description: 'Replacement message text (must be non-blank unless attachments are provided).',
+        description: 'Replacement message text (must be non-blank unless attachments are provided; must match flattened bodyParts when bodyParts is provided).',
       },
       attachments: {
         type: 'array',
@@ -444,6 +505,7 @@ export const operations = Object.freeze([
         maxItems: 16,
         description: 'Optional list of 1-16 already-uploaded Host attachment IDs (lowercase 64-hex SHA-256). Arbitrary file paths are not allowed.',
       },
+      bodyParts: BODY_PARTS_SCHEMA,
       requestId: REQUEST_ID_SCHEMA,
     },
     required: ['deviceId', 'botId', 'entryId', 'text'],

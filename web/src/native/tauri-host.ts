@@ -8,8 +8,17 @@
 // native/index.ts 装配此 Tauri 适配器。
 // 本适配器只转发 start/stop 原生动作；客户端生命周期负责自动启动 Host，snapshot 仅读状态。
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type {
+  CenterFileKind,
+  CenterFileListResponse,
+  CenterFilePolicy,
+  CenterFileRecord,
+  CenterFileResolveItem,
+  CenterFileResolveResponse,
+} from '../../../center-contract/index.js';
 import type { DesktopObservationEvent } from '../../../host-core/desktop-client.js';
 import type { LiveTarget } from '../../../host-core/index.js';
+import type { CenterFileUploadProgress, CenterFilesTransport } from '../center-files';
 import type {
   BotHostPickImagesResult, BotHostPlugin, CenterSettings, HostCallResult, HostFrameEvent,
   HostSettings, HostSettingsPayload, HostSnapshot, HostStatus, HostVoiceEvent,
@@ -17,8 +26,13 @@ import type {
   PairCenterResult, PluginListenerHandle,
 } from './index';
 
-// clientFrame 只给手机远端页内部使用。
-type HostEvent = 'hostFrame' | 'voiceEvent' | 'clientFrame';
+// clientFrame 只给手机远端页内部使用；center-files-* 给中心文件库失效与上传进度事件使用。
+type HostEvent =
+  | 'hostFrame'
+  | 'voiceEvent'
+  | 'clientFrame'
+  | 'center-files-changed'
+  | 'center-files-upload-progress';
 type EnvelopeEvent = HostEvent | 'streamError';
 type Envelope = { deliveryId: string; event: EnvelopeEvent; data: unknown };
 type StreamFailure = (error: MobileHostError) => void;
@@ -125,7 +139,11 @@ async function request<T>(method: string, params: Record<string, unknown> = {}):
 class MobileBotHost implements BotHostPlugin {
   // 监听器注册在流失败后保留，直到各自的 remove 句柄运行；显式重连只为其修复传输。
   private readonly listeners: Record<HostEvent, Set<(event: any) => void>> = {
-    hostFrame: new Set(), voiceEvent: new Set(), clientFrame: new Set(),
+    hostFrame: new Set(),
+    voiceEvent: new Set(),
+    clientFrame: new Set(),
+    'center-files-changed': new Set(),
+    'center-files-upload-progress': new Set(),
   };
   // 本 UI 预占/打开的观察 id：流失败时据此分发既有 hostFrame error DTO。
   private readonly observations = new Set<string>();
@@ -217,6 +235,10 @@ class MobileBotHost implements BotHostPlugin {
   addListener(event: 'voiceEvent', listener: (event: HostVoiceEvent) => void): Promise<PluginListenerHandle>;
   /** 远端观察帧：与 hostFrame/voiceEvent 共用同一个原生事件流（内部，不扩公共插件接口）。 */
   addListener(event: 'clientFrame', listener: (event: DesktopObservationEvent) => void): Promise<PluginListenerHandle>;
+  /** 中心文件失效通知：由原生经同一事件流转发，无 payload。 */
+  addListener(event: 'center-files-changed', listener: (event: Record<string, never>) => void): Promise<PluginListenerHandle>;
+  /** 中心文件原生上传进度：由原生经同一事件流转发。 */
+  addListener(event: 'center-files-upload-progress', listener: (event: CenterFileUploadProgress) => void): Promise<PluginListenerHandle>;
   addListener(event: HostEvent, listener: (event: any) => void): Promise<PluginListenerHandle> {
     const set = this.listeners[event];
     set.add(listener);
@@ -236,6 +258,16 @@ class MobileBotHost implements BotHostPlugin {
     });
   }
 
+  private hasAnyListeners(): boolean {
+    return (
+      this.listeners.hostFrame.size > 0 ||
+      this.listeners.voiceEvent.size > 0 ||
+      this.listeners.clientFrame.size > 0 ||
+      this.listeners['center-files-changed'].size > 0 ||
+      this.listeners['center-files-upload-progress'].size > 0
+    );
+  }
+
   /** 显式重连后清 latch 并只为保留的注册重建事件传输；不重发观察/提交、不重放 mutation。 */
   async resetStream(): Promise<void> {
     this.failed = false;
@@ -247,8 +279,7 @@ class MobileBotHost implements BotHostPlugin {
     this.generation += 1;
     this.observations.clear();
     this.capture = undefined;
-    if (this.listeners.hostFrame.size === 0 && this.listeners.voiceEvent.size === 0
-      && this.listeners.clientFrame.size === 0) return;
+    if (!this.hasAnyListeners()) return;
     // 在同一个串行转换里直接开新流：不 await 旧的 starting，也不把自己排回队列后面。
     await this.serialize(() => this.openStream());
   }
@@ -349,8 +380,7 @@ class MobileBotHost implements BotHostPlugin {
   /** 最后一个本地注册移除后的清理：执行时复查注册数，期间新增的注册不会被删掉。 */
   private unlistenIfUnused(): Promise<void> {
     return this.serialize(async () => {
-      if (this.listeners.hostFrame.size > 0 || this.listeners.voiceEvent.size > 0
-        || this.listeners.clientFrame.size > 0) return;
+      if (this.hasAnyListeners()) return;
       await this.closeLocked();
     });
   }
@@ -408,12 +438,14 @@ class MobileBotHost implements BotHostPlugin {
         this.failStream(streamErrorOf(envelope.data), stream.epoch);
         return;
       }
-      // 接下来只能是已注册的事件名：hostFrame/voiceEvent 为本机公开 listener，clientFrame 只给远端页。
-      const set = envelope.event === 'hostFrame' ? this.listeners.hostFrame
-        : envelope.event === 'voiceEvent' ? this.listeners.voiceEvent
-          : this.listeners.clientFrame;
-      for (const listener of set) {
-        try { listener(envelope.data); } catch { /* 监听器自身错误不外溢成传输故障 */ }
+      // 接下来只能是已注册的事件名：按 event 精确分发，未知事件名不落入 clientFrame。
+      const set = Object.prototype.hasOwnProperty.call(this.listeners, envelope.event)
+        ? this.listeners[envelope.event as HostEvent]
+        : undefined;
+      if (set) {
+        for (const listener of set) {
+          try { listener(envelope.data); } catch { /* 监听器自身错误不外溢成传输故障 */ }
+        }
       }
       this.forget(envelope);
     } finally {
@@ -424,8 +456,8 @@ class MobileBotHost implements BotHostPlugin {
 
   /** 终态帧移除观察/语音簿记，避免把已结束的 id 当作仍在途。 */
   private forget(envelope: Envelope): void {
-    // 远端观察不参与本机观察/语音簿记。
-    if (envelope.event === 'clientFrame') return;
+    // 远端观察与中心文件通知不参与本机观察/语音簿记。
+    if (envelope.event !== 'hostFrame' && envelope.event !== 'voiceEvent') return;
     if (envelope.event === 'hostFrame') {
       const frame = envelope.data as HostFrameEvent | undefined;
       if (typeof frame?.observationId === 'string' && (frame.error || frame.frame?.type === 'end')) {
@@ -603,4 +635,343 @@ export function listenMobileClientFrames(
 ): Promise<PluginListenerHandle> {
   if (!active) return Promise.reject(streamClosed());
   return active.addListener('clientFrame', listener);
+}
+
+// ---------- Center Files (Section 7 Android Native Plugin Commands & Events) ----------
+
+export interface CenterFilesListParams {
+  q?: string;
+  kind?: CenterFileKind | 'all';
+  cursor?: string | null;
+  limit?: number;
+}
+
+export type MobileCenterFilePreviewRaw =
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'image'; mime: string; dataBase64: string }
+  | { kind: 'none' };
+
+export interface MobileCenterFilesPickAndUploadResult {
+  files: CenterFileRecord[];
+  skipped: string[];
+  cancelled: boolean;
+}
+
+export interface MobileCenterFileDownloadResult {
+  contentUri: string;
+  displayName: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export interface MobileFilesTransportOptions {
+  /** 可选探针：当明确尚未绑定中心时直接返回可读错误，不发起无效原生请求。 */
+  isCenterConfigured?: () => boolean;
+}
+
+const CENTER_FILES_NOT_CONFIGURED_CODES = new Set([
+  'NOT_CONFIGURED',
+  'NOT_PAIRED',
+  'CENTER_NOT_CONFIGURED',
+  'CREDENTIALS_NOT_FOUND',
+  'UNPAIRED',
+]);
+const CENTER_FILES_RESOLVE_CHUNK = 32;
+const DOWNLOADED_MIME_CACHE_LIMIT = 64;
+const CENTER_FILE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isTauriMobileRuntime(): boolean {
+  return (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+}
+
+function centerFilesUnavailableError(message = '当前环境不支持移动端原生中心文件服务'): MobileHostError {
+  return new MobileHostError({ code: 'UNAVAILABLE', message, outcome: 'not-sent' });
+}
+
+function centerNotConfiguredError(): MobileHostError {
+  return new MobileHostError({
+    code: 'NOT_CONFIGURED',
+    message: '尚未绑定中心，请先在设置中完成中心配对。',
+    outcome: 'not-sent',
+  });
+}
+
+function normalizeCenterFilesError(error: unknown): MobileHostError {
+  const err = toError(error);
+  if (CENTER_FILES_NOT_CONFIGURED_CODES.has(err.code) && !err.message.replace(`${err.code}:`, '').trim()) {
+    return new MobileHostError({
+      code: err.code,
+      message: '尚未绑定中心，请先在设置中完成中心配对。',
+      outcome: err.outcome,
+    });
+  }
+  return err;
+}
+
+async function callCenterFilesCommand<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  if (!isTauriMobileRuntime()) throw centerFilesUnavailableError();
+  try {
+    return await mobileLocalRequest<T>(method, params);
+  } catch (error) {
+    throw normalizeCenterFilesError(error);
+  }
+}
+
+export function centerFilesList(params?: CenterFilesListParams): Promise<CenterFileListResponse> {
+  const payload: Record<string, unknown> = {};
+  if (params?.q) payload.q = params.q;
+  if (params?.kind && params.kind !== 'all') payload.kind = params.kind;
+  if (params?.cursor) payload.cursor = params.cursor;
+  if (typeof params?.limit === 'number' && Number.isFinite(params.limit)) payload.limit = params.limit;
+  return callCenterFilesCommand<CenterFileListResponse>('centerFilesList', payload);
+}
+
+export function centerFilesResolve(ids: readonly string[]): Promise<CenterFileResolveResponse> {
+  return callCenterFilesCommand<CenterFileResolveResponse>('centerFilesResolve', { ids: [...ids] });
+}
+
+export function centerFilesPolicy(): Promise<CenterFilePolicy> {
+  return callCenterFilesCommand<CenterFilePolicy>('centerFilesPolicy', {});
+}
+
+export function centerFilesPreview(fileId: string): Promise<MobileCenterFilePreviewRaw> {
+  return callCenterFilesCommand<MobileCenterFilePreviewRaw>('centerFilesPreview', { fileId });
+}
+
+export function centerFilesPickAndUpload(): Promise<MobileCenterFilesPickAndUploadResult> {
+  return callCenterFilesCommand<MobileCenterFilesPickAndUploadResult>('centerFilesPickAndUpload', {});
+}
+
+export function centerFilesDownload(params: {
+  fileId: string;
+  name: string;
+  mime?: string;
+}): Promise<MobileCenterFileDownloadResult> {
+  const payload: Record<string, unknown> = { fileId: params.fileId, name: params.name };
+  if (params.mime) payload.mime = params.mime;
+  return callCenterFilesCommand<MobileCenterFileDownloadResult>('centerFilesDownload', payload);
+}
+
+export function centerFilesOpenDownloaded(params: {
+  contentUri: string;
+  mime?: string;
+}): Promise<{ opened: boolean }> {
+  const payload: Record<string, unknown> = { contentUri: params.contentUri };
+  if (params.mime) payload.mime = params.mime;
+  return callCenterFilesCommand<{ opened: boolean }>('centerFilesOpenDownloaded', payload);
+}
+
+export function centerFilesRename(params: {
+  fileId: string;
+  name: string;
+}): Promise<{ libraryId: string; file: CenterFileRecord }> {
+  return callCenterFilesCommand<{ libraryId: string; file: CenterFileRecord }>('centerFilesRename', {
+    fileId: params.fileId,
+    name: params.name,
+  });
+}
+
+export function centerFilesDelete(fileId: string): Promise<{ libraryId: string; fileId: string; deleted: boolean }> {
+  return callCenterFilesCommand<{ libraryId: string; fileId: string; deleted: boolean }>('centerFilesDelete', {
+    fileId,
+  });
+}
+
+export function centerFilesCancel(taskId: string): Promise<{ cancelled: boolean }> {
+  return callCenterFilesCommand<{ cancelled: boolean }>('centerFilesCancel', { taskId });
+}
+
+export function centerFilesGetViewImportEnabled(): Promise<{ enabled: boolean }> {
+  return callCenterFilesCommand<{ enabled: boolean }>('centerFilesGetViewImportEnabled', {});
+}
+
+export function centerFilesSetViewImportEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
+  return callCenterFilesCommand<{ enabled: boolean }>('centerFilesSetViewImportEnabled', { enabled });
+}
+
+/** 订阅原生转发的中心文件失效事件（`center-files-changed`）；复用本 UI 唯一事件流。 */
+export function listenCenterFilesChanged(listener: () => void): Promise<PluginListenerHandle> {
+  if (!isTauriMobileRuntime()) return Promise.reject(centerFilesUnavailableError());
+  if (!active) return Promise.reject(streamClosed());
+  return active.addListener('center-files-changed', () => listener());
+}
+
+/** 订阅原生上传进度事件（`center-files-upload-progress`）；复用本 UI 唯一事件流。 */
+export function listenCenterFilesUploadProgress(
+  listener: (progress: CenterFileUploadProgress) => void,
+): Promise<PluginListenerHandle> {
+  if (!isTauriMobileRuntime()) return Promise.reject(centerFilesUnavailableError());
+  if (!active) return Promise.reject(streamClosed());
+  return active.addListener('center-files-upload-progress', listener);
+}
+
+/** 构造 Android 端 `CenterFilesTransport`：文件原件完全经原生流式传输，不经 WebView/Binder。 */
+export function createMobileFilesTransport(options?: MobileFilesTransportOptions): CenterFilesTransport {
+  const downloadedMimeByUri = new Map<string, string>();
+
+  const rememberDownloadedMime = (contentUri: string, mime: string | undefined) => {
+    if (!contentUri || !mime) return;
+    if (downloadedMimeByUri.has(contentUri)) {
+      downloadedMimeByUri.delete(contentUri);
+    } else if (downloadedMimeByUri.size >= DOWNLOADED_MIME_CACHE_LIMIT) {
+      const oldest = downloadedMimeByUri.keys().next().value;
+      if (oldest !== undefined) downloadedMimeByUri.delete(oldest);
+    }
+    downloadedMimeByUri.set(contentUri, mime);
+  };
+
+  const assertReady = () => {
+    if (!isTauriMobileRuntime()) throw centerFilesUnavailableError();
+    if (options?.isCenterConfigured && !options.isCenterConfigured()) {
+      throw centerNotConfiguredError();
+    }
+  };
+
+  return {
+    async list(params) {
+      assertReady();
+      return centerFilesList(params);
+    },
+
+    async resolve(ids) {
+      assertReady();
+      const unique = [
+        ...new Set(
+          ids.filter((id): id is string => typeof id === 'string' && CENTER_FILE_UUID_RE.test(id)),
+        ),
+      ];
+      if (unique.length === 0) return { libraryId: '', items: [] };
+      if (unique.length <= CENTER_FILES_RESOLVE_CHUNK) {
+        return centerFilesResolve(unique);
+      }
+      let libraryId = '';
+      const items: CenterFileResolveItem[] = [];
+      for (let offset = 0; offset < unique.length; offset += CENTER_FILES_RESOLVE_CHUNK) {
+        const res = await centerFilesResolve(unique.slice(offset, offset + CENTER_FILES_RESOLVE_CHUNK));
+        if (!libraryId && res.libraryId) libraryId = res.libraryId;
+        if (Array.isArray(res.items)) items.push(...res.items);
+      }
+      return { libraryId, items };
+    },
+
+    async getPolicy() {
+      assertReady();
+      return centerFilesPolicy();
+    },
+
+    async preview(fileId) {
+      assertReady();
+      const raw = await centerFilesPreview(fileId);
+      if (raw.kind === 'text') {
+        return { kind: 'text', text: raw.text, truncated: Boolean(raw.truncated) };
+      }
+      if (raw.kind === 'image' && typeof raw.dataBase64 === 'string' && raw.dataBase64.length > 0) {
+        const safeMime = raw.mime === 'image/png' ? 'image/png' : 'image/jpeg';
+        return { kind: 'image', dataUrl: `data:${safeMime};base64,${raw.dataBase64}` };
+      }
+      return { kind: 'none' };
+    },
+
+    async pickAndUpload(onProgress) {
+      assertReady();
+      let progressHandle: PluginListenerHandle | null = null;
+      if (onProgress) {
+        try {
+          progressHandle = await listenCenterFilesUploadProgress(onProgress);
+        } catch {
+          // 事件流尚未打开时仍允许执行上传，完成后返回正式文件列表。
+        }
+      }
+      try {
+        const result = await centerFilesPickAndUpload();
+        if (result.cancelled) return [];
+        return Array.isArray(result.files) ? result.files : [];
+      } finally {
+        if (progressHandle) {
+          void progressHandle.remove().catch(() => {});
+        }
+      }
+    },
+
+    async cancelUpload(taskId) {
+      assertReady();
+      await centerFilesCancel(taskId);
+    },
+
+    async download(file) {
+      assertReady();
+      const result = await centerFilesDownload({
+        fileId: file.fileId,
+        name: file.name,
+        ...(file.mime ? { mime: file.mime } : {}),
+      });
+      rememberDownloadedMime(result.contentUri, file.mime);
+      return { savedPath: result.contentUri, opened: false };
+    },
+
+    async openDownloaded(savedPath) {
+      assertReady();
+      const mime = downloadedMimeByUri.get(savedPath);
+      await centerFilesOpenDownloaded({
+        contentUri: savedPath,
+        ...(mime ? { mime } : {}),
+      });
+    },
+
+    async rename(fileId, name) {
+      assertReady();
+      const result = await centerFilesRename({ fileId, name });
+      return result.file;
+    },
+
+    async remove(fileId) {
+      assertReady();
+      await centerFilesDelete(fileId);
+    },
+
+    subscribeInvalidation(cb) {
+      if (!isTauriMobileRuntime()) return () => {};
+      let disposed = false;
+      let handle: PluginListenerHandle | null = null;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const trigger = () => {
+        if (disposed || timer !== null) return;
+        timer = setTimeout(() => {
+          timer = null;
+          if (!disposed) cb();
+        }, 50);
+      };
+      const onWindowEvent = () => trigger();
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('center-files-changed', onWindowEvent);
+      }
+      void listenCenterFilesChanged(trigger).then(
+        listenerHandle => {
+          if (disposed) {
+            void listenerHandle.remove().catch(() => {});
+          } else {
+            handle = listenerHandle;
+          }
+        },
+        () => {
+          // 流未就绪或非 Tauri 环境时静默跳过；DOM 广播与页面切回前台仍会触发拉取。
+        },
+      );
+      return () => {
+        disposed = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('center-files-changed', onWindowEvent);
+        }
+        if (handle) {
+          const toRemove = handle;
+          handle = null;
+          void toRemove.remove().catch(() => {});
+        }
+      };
+    },
+  };
 }

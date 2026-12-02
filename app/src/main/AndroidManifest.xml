@@ -11,6 +11,7 @@
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -84,6 +85,11 @@
         <service
             android:name=".BotScreenService"
             android:exported="false" />
+        <!-- 中心文件外部导入短生命周期 dataSync 前台服务：默认进程、非导出、纯内存，仅在用户确认后启动。 -->
+        <service
+            android:name=".CenterFileTransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- 客户端更新安装结果回执：默认进程、非导出；PackageInstaller status 回调。 -->
         <receiver
             android:name=".ClientUpdateResultReceiver"
@@ -112,6 +118,46 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!-- 中心文件外部导入确认页：默认进程、非导出，绝不唤起 MainActivity/:tauri_ui；由下方两个独立 alias 暴露。 -->
+        <activity
+            android:name=".CenterFileImportActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/center_file_import_title" />
+        <!-- 系统「打开方式」入口：可由本机设置通过 PackageManager 独立停用，不影响下方分享入口。 -->
+        <activity-alias
+            android:name=".CenterFileViewAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/center_file_view_alias_label"
+            android:targetActivity=".CenterFileImportActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:mimeType="*/*"
+                    android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 系统「分享」入口：支持单文件与多文件分享；不限定 data scheme，纯文本仍由 ClipboardSyncShareActivity 承接。 -->
+        <activity-alias
+            android:name=".CenterFileShareAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/center_file_share_alias_label"
+            android:targetActivity=".CenterFileImportActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity-alias>
         <!-- 拍照输出：:tauri_ui 私有 cache 的 FileProvider，仅本次相机 Intent 按包名授权读写。 -->
         <provider
             android:name="androidx.core.content.FileProvider"

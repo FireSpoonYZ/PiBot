@@ -11,11 +11,14 @@ import {
   type Field,
 } from '../../../desktop/web/src/useBotCapabilities';
 import { ActionBar } from '../components/ui';
+import { createBrokerCenterTransport, createCenterApi } from '../center-admin/transport';
 import { openCenterManagement } from '../native';
 import { useNotice } from '../notice';
 import { GoogleCapabilitySection } from '../google/GoogleCapabilitySection';
 import { isSharedGoogleCapabilityEntry } from '../google/googleCopy';
 import type { GoogleSetupControlCall } from '../google/types';
+import { BotMemorySection } from '../memory/BotMemorySection';
+import { isMemoryPluginPackageId } from '../memory/types';
 import { ErrorNotice, errorText, useText } from '../ui';
 import { centerAdminRequest, newRequestId, pollCenterOperation } from './centerAdminBroker';
 import {
@@ -81,6 +84,25 @@ export function CapabilitiesPage({
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [enablingId, setEnablingId] = useState<string | null>(null);
+  const [memoryPolicySupported, setMemoryPolicySupported] = useState(false);
+
+  useEffect(() => {
+    setMemoryPolicySupported(false);
+  }, [deviceId, botId]);
+
+  const memoryApi = useMemo(
+    () =>
+      createCenterApi(
+        createBrokerCenterTransport((op, params) =>
+          api.broker(
+            identity,
+            op as 'center_admin_request',
+            params as { method: string; path: string; body?: unknown },
+          ),
+        ),
+      ),
+    [api, identity],
+  );
 
   useEffect(() => {
     if (!state.notice) return;
@@ -97,10 +119,14 @@ export function CapabilitiesPage({
   };
 
   const modeEntries = useMemo(() => {
-    const withoutSharedGoogle = state.entries.filter(entry => !isSharedGoogleCapabilityEntry(entry));
-    if (mode === 'all') return withoutSharedGoogle;
-    return withoutSharedGoogle.filter(entry => entry.installation.kind !== 'skill');
-  }, [state.entries, mode]);
+    const withoutDedicated = state.entries.filter(
+      entry =>
+        !isSharedGoogleCapabilityEntry(entry) &&
+        (!memoryPolicySupported || !isMemoryPluginPackageId(entry.installation.packageId)),
+    );
+    if (mode === 'all') return withoutDedicated;
+    return withoutDedicated.filter(entry => entry.installation.kind !== 'skill');
+  }, [state.entries, mode, memoryPolicySupported]);
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -317,6 +343,18 @@ export function CapabilitiesPage({
     );
   };
 
+  const memorySection = (
+    <BotMemorySection
+      api={memoryApi}
+      deviceId={deviceId}
+      botId={botId}
+      botName={botName}
+      variant="mobile"
+      onSupportChange={setMemoryPolicySupported}
+      onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('capabilities') : openCenterProviders}
+    />
+  );
+
   const googleSection = (
     <GoogleCapabilitySection
       api={api}
@@ -337,6 +375,7 @@ export function CapabilitiesPage({
     if (!state.loaded && !state.error && !state.needLogin) {
       return (
         <>
+          {memorySection}
           {googleSection}
           <LoadingState text={t('正在读取工具与插件...', 'Loading tools & plugins...')} />
         </>
@@ -346,6 +385,7 @@ export function CapabilitiesPage({
     if (modeEntries.length === 0) {
       return (
         <>
+          {memorySection}
           {googleSection}
           <EmptyState
             icon={<Plug aria-hidden="true" />}
@@ -390,6 +430,7 @@ export function CapabilitiesPage({
 
     return (
       <>
+        {memorySection}
         {googleSection}
         <StatusLine
           tone={readinessTone}

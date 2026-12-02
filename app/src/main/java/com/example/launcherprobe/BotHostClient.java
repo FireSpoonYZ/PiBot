@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import okhttp3.HttpUrl;
+
 /**
  * M20 Android 独立客户端子进程：复用 libnode_launcher/BotHostProcess，以 mode=client 懒启动
  * 桌面 broker（openDesktopClient），dataRoot 固定 files/bot-client，与 files/bot-host 隔离。
@@ -46,6 +48,7 @@ final class BotHostClient {
     private final CenterClientCredentials credentials;
     private final BooleanSupplier serviceActive;
     private final Runnable releasePublishedAction;
+    private final Runnable filesChangedAction;
     private long centerRevision;
     // 更新代次也随 broker 断线/重连变化，不改变 center_connect 的在途修订号。
     private long updateGeneration;
@@ -109,14 +112,21 @@ final class BotHostClient {
     private BotHostClient(Context context) {
         this(context.getApplicationContext(),
                 BotClientService::isActive,
-                () -> ClientUpdater.get(context.getApplicationContext()).onReleasePublished());
+                () -> ClientUpdater.get(context.getApplicationContext()).onReleasePublished(),
+                () -> CenterFileClient.notifyFilesChanged(context.getApplicationContext()));
     }
 
     BotHostClient(Context context, BooleanSupplier serviceActive, Runnable releasePublishedAction) {
+        this(context, serviceActive, releasePublishedAction, null);
+    }
+
+    BotHostClient(Context context, BooleanSupplier serviceActive, Runnable releasePublishedAction,
+                  Runnable filesChangedAction) {
         this.context = context.getApplicationContext();
         this.credentials = new CenterClientCredentials(this.context);
         this.serviceActive = serviceActive;
         this.releasePublishedAction = releasePublishedAction;
+        this.filesChangedAction = filesChangedAction;
         this.control = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(CONTROL_QUEUE_CAPACITY),
                 runnable -> {
@@ -649,6 +659,73 @@ final class BotHostClient {
         }
     }
 
+    /**
+     * 中心文件专用的默认进程凭据快照（仅默认进程包内可见，绝不经 UI 桥或 WebView 暴露）。
+     * 不要求剪贴板同步开启或活 broker（支持冷启动外部 VIEW/SEND Intent），但在显式断连、
+     * 永久错误阻断或中心连接切换期间拒绝返回陈旧凭据。
+     */
+    static final class CenterFilesCredentials {
+        final String origin;
+        final String hostDisplay;
+        final String deviceId;
+        final String deviceToken;
+        final String caPem;
+
+        CenterFilesCredentials(String origin, String hostDisplay, String deviceId,
+                               String deviceToken, String caPem) {
+            this.origin = origin;
+            this.hostDisplay = hostDisplay;
+            this.deviceId = deviceId;
+            this.deviceToken = deviceToken;
+            this.caPem = caPem;
+        }
+    }
+
+    CenterFilesCredentials centerFilesCredentials() throws BridgeException {
+        synchronized (lock) {
+            if (!context.getSharedPreferences("bot_client_connection", Context.MODE_PRIVATE)
+                    .getBoolean("enabled", true)) {
+                throw new BridgeException("NOT_CONNECTED", "not-sent", "中心连接未启用");
+            }
+            if (centerBlocked) {
+                String code = centerBlockedErrorCode != null ? centerBlockedErrorCode : "NOT_CONNECTED";
+                throw new BridgeException(code, "not-sent", "中心连接已受限，请重新连接中心");
+            }
+            if (centerPending) {
+                throw new BridgeException("NOT_CONNECTED", "not-sent", "中心连接正在切换，请稍后重试");
+            }
+            JSONObject saved;
+            try {
+                saved = credentials.read();
+            } catch (Exception failure) {
+                throw new BridgeException("CREDENTIALS", "not-sent", "已保存的中心凭据无法读取，请重新连接中心");
+            }
+            if (saved == null) {
+                throw new BridgeException("NOT_CONNECTED", "not-sent", "尚未配置中心连接，请先完成配对");
+            }
+            if (pendingCredentials != null && !sameCenterCredentials(saved, pendingCredentials)) {
+                throw new BridgeException("NOT_CONNECTED", "not-sent", "中心连接正在切换，请稍后重试");
+            }
+            String rawUrl = saved.optString("url", "").trim();
+            String deviceId = saved.optString("deviceId", "").trim();
+            String deviceToken = saved.optString("deviceToken", "");
+            String caPem = saved.optString("ca", "").trim();
+            HttpUrl parsed = HttpUrl.parse(rawUrl);
+            if (parsed == null || !"https".equals(parsed.scheme())
+                    || !parsed.username().isEmpty() || !parsed.password().isEmpty()
+                    || parsed.host().isEmpty()
+                    || deviceId.isEmpty() || deviceToken.isEmpty()) {
+                throw new BridgeException("CREDENTIALS", "not-sent", "中心凭据不完整或地址无效");
+            }
+            String origin = parsed.newBuilder().encodedPath("/").query(null).fragment(null).build().toString();
+            if (origin.endsWith("/")) {
+                origin = origin.substring(0, origin.length() - 1);
+            }
+            String hostDisplay = parsed.port() == 443 ? parsed.host() : (parsed.host() + ":" + parsed.port());
+            return new CenterFilesCredentials(origin, hostDisplay, deviceId, deviceToken, caPem);
+        }
+    }
+
     private static boolean sameCenterCredentials(JSONObject a, JSONObject b) {
         if (a == null || b == null) return false;
         return ClipboardSyncStorage.normalizeOrigin(a.optString("url", ""))
@@ -984,7 +1061,10 @@ final class BotHostClient {
     };
 
     void handleCenterEvent(BotHostProcess process, String event) {
-        if (process == null || !BotHostProcess.CENTER_EVENT_RELEASE_PUBLISHED.equals(event)) return;
+        if (process == null) return;
+        boolean releasePublished = BotHostProcess.CENTER_EVENT_RELEASE_PUBLISHED.equals(event);
+        boolean filesChanged = BotHostProcess.CENTER_EVENT_FILES_CHANGED.equals(event);
+        if (!releasePublished && !filesChanged) return;
         if (!serviceActive.getAsBoolean()) return;
         boolean valid;
         synchronized (lock) {
@@ -994,8 +1074,11 @@ final class BotHostClient {
                     && !centerBlocked && !centerPending
                     && centerReadyObserved && pendingCredentials == null;
         }
-        if (valid && releasePublishedAction != null) {
+        if (!valid) return;
+        if (releasePublished && releasePublishedAction != null) {
             releasePublishedAction.run();
+        } else if (filesChanged && filesChangedAction != null) {
+            filesChangedAction.run();
         }
     }
 

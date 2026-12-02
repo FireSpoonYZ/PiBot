@@ -22,6 +22,7 @@ import type {
   TaskActionInput,
 } from './index.js';
 import type {
+  BodyPart,
   BotAvatar,
   BotAvatarConfig,
   BotCapabilityConfig,
@@ -29,16 +30,19 @@ import type {
   CenterBotPreset,
   CenterBotPresetSkill,
   CenterBotPresetsResponse,
+  CenterFilePublishedPresentation,
   Installation,
   JsonObject,
 } from '../center-contract/index.js';
 
 /** Re-exported contract shapes so UI files only need this module. */
 export type {
+  BodyPart,
   BotCapabilityConfig,
   CenterBotPreset,
   CenterBotPresetSkill,
   CenterBotPresetsResponse,
+  CenterFilePublishedPresentation,
   Installation,
   JsonObject,
   JsonSchema,
@@ -125,6 +129,8 @@ export interface DesktopDraftEntry {
   files: DesktopDraftFileRef[];
   /** Previously-uploaded image attachment metadata; sending uses the `id` list only. */
   attachments?: ImageAttachment[];
+  /** Structured body parts carrying inline Center file references; omitted on plain-text drafts. */
+  bodyParts?: BodyPart[];
 }
 
 export type DesktopIntentMethod =
@@ -186,6 +192,11 @@ export type DesktopObservationEvent =
       observationId: string;
       error: DesktopErrorShape;
     };
+
+export type DesktopCenterEvent = {
+  type: 'center_event';
+  event: 'client-release-published' | 'files-changed';
+};
 
 export interface DesktopCenterStatus {
   state: 'disconnected' | 'connecting' | 'ready';

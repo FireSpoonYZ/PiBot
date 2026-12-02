@@ -1,7 +1,13 @@
 import type { Models, ModelCost, ModelInputLimits, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import type { CenterConnectionStatus, Provider, Model as CenterModel, ProviderCheckResult, DiscoveryResult, ActionRequest, ActionResult } from '../center-contract/index.js';
 import type { EntryRecord } from '@earendil-works/pi-durable';
-import type { BotAvatar, BotLearningSettingsPatch } from '../center-contract/index.js';
+import type {
+  BodyPart,
+  BotAvatar,
+  BotLearningSettingsPatch,
+  CenterFilePublishedPresentation,
+} from '../center-contract/index.js';
+export type { BodyPart, CenterFilePublishedPresentation } from '../center-contract/index.js';
 import type {
   ShowerCreateOptions,
   ShowerFrame,
@@ -105,6 +111,8 @@ export interface PrimarySubmission {
   admission?: TurnAdmissionStatus | null;
   /** Metadata only (no base64) echoing the submitted image attachments; lets UI render attachment-only pending turns. */
   attachments?: ImageAttachment[];
+  /** Normalized structured body parts when submitted with Center file references. */
+  bodyParts?: BodyPart[];
   answerText: string | null;
   reason: string | null;
 }
@@ -113,12 +121,14 @@ export type TurnDeliveryMode = 'followUp' | 'steer';
 
 export interface SubmissionInput {
   requestId: string;
-  /** With attachments present this may be an empty/blank string; text-only submits still require non-empty text. */
+  /** With attachments or Center file refs in bodyParts this may be blank/mention-only; text-only submits require non-empty text. */
   text: string;
   /** Ordered previously-uploaded image attachment IDs (lowercase hex SHA-256), at most 16. */
   attachments?: string[];
   /** Queue delivery mode when Bot is busy; defaults to 'followUp'. 'steer' injects at the active turn's postTools boundary. */
   delivery?: TurnDeliveryMode;
+  /** Optional structured body parts carrying inline Center file references; flattened text must match `text`. */
+  bodyParts?: BodyPart[];
 }
 
 export interface TaskDispatchContext {
@@ -143,6 +153,7 @@ export interface WithdrawnTurnItem {
   delivery: TurnDeliveryMode;
   text: string;
   attachments?: string[];
+  bodyParts?: BodyPart[];
 }
 
 export interface AbortBotResult {
@@ -174,6 +185,7 @@ export interface EditMessageInput {
   requestId: string;
   text: string;
   attachments?: string[];
+  bodyParts?: BodyPart[];
 }
 
 /** Uploaded image attachment record; `id` is the decoded bytes' lowercase hex SHA-256. */
@@ -1191,7 +1203,8 @@ export type ToolPresentation =
   | TodoPresentation
   | QuestionnairePresentation
   | VaultUnlockPresentation
-  | TaskPresentation;
+  | TaskPresentation
+  | CenterFilePublishedPresentation;
 
 /**
  * Live preview types (module 6): bounded, non-durable projection frames for a
@@ -1273,6 +1286,8 @@ export interface LiveMessage {
   durableWait?: boolean;
   /** Metadata only (no base64) on user messages carrying image attachments. */
   attachments?: ImageAttachment[];
+  /** Structured body parts on user messages carrying Center file references (requires center-files-v1). */
+  bodyParts?: BodyPart[];
 }
 
 export interface LiveHistoryItem {
@@ -1903,6 +1918,8 @@ export interface PublishMessageInput {
   category: 'public' | 'notice' | 'request' | 'reply';
   text: string;
   replyTo?: string | null;
+  /** Optional structured body parts carrying inline Center file references (room messages only). */
+  bodyParts?: BodyPart[];
 }
 
 /** Optional local publication fence; not part of the message envelope or fingerprint. */
@@ -1926,6 +1943,8 @@ export interface MessageEnvelope {
   rootId: string;
   replyTo: string | null;
   text: string;
+  /** Optional structured body parts carrying inline Center file references (room messages only). */
+  bodyParts?: BodyPart[];
   /** Whole canonical scope-revision member list, frozen with the message; not caller-chosen. */
   targets: MessageMember[];
   createdAt: string;
@@ -2266,6 +2285,7 @@ export interface UserMessageInput {
   messageId: string;
   text: string;
   replyTo?: string | null;
+  bodyParts?: BodyPart[];
 }
 
 export interface MessageLog {
@@ -2714,7 +2734,7 @@ export interface RemoteControlMethodMap {
   deleteBot: { params: { botId: string }; result: DeleteBotResult };
   getBot: { params: { botId: string }; result: BotRecord };
   findByRequest: { params: { requestId: string }; result: BotRecord };
-  submit: { params: { botId: string; requestId: string; text: string; attachments?: string[]; delivery?: TurnDeliveryMode }; result: PrimarySubmission };
+  submit: { params: { botId: string; requestId: string; text: string; attachments?: string[]; delivery?: TurnDeliveryMode; bodyParts?: BodyPart[] }; result: PrimarySubmission };
   getSubmission: { params: { botId: string; requestId: string }; result: PrimarySubmission };
   history: { params: HistoryOptions & { botId: string }; result: HistoryPage };
   getBotBoard: { params: BotBoardParams; result: BotBoardSnapshot };
@@ -2725,7 +2745,7 @@ export interface RemoteControlMethodMap {
   abort: { params: { botId: string }; result: AbortBotResult };
   withdrawQueued: { params: { botId: string; requestId?: string }; result: WithdrawQueuedResult };
   steerQueued: { params: { botId: string; requestId: string }; result: SteerQueuedResult };
-  editMessage: { params: { botId: string; entryId: number; requestId: string; text: string; attachments?: string[] }; result: PrimarySubmission };
+  editMessage: { params: { botId: string; entryId: number; requestId: string; text: string; attachments?: string[]; bodyParts?: BodyPart[] }; result: PrimarySubmission };
   contextStatus: { params: { botId: string }; result: ContextStatus };
   /* Module 14 v2 additions; memory wire params are always {botId,input}. */
   getModelCatalog: { params: Record<string, never>; result: ModelCatalog };
@@ -2957,19 +2977,29 @@ export type PendingEnqueueInput =
       targetDeviceId: string;
       botId: string;
       requestId: string;
-      /** Blank text is allowed only together with a non-empty attachments list. */
+      /** Blank text is allowed only together with a non-empty attachments list or Center file refs in bodyParts. */
       text: string;
       /** Ordered previously-uploaded image attachment IDs (lowercase hex SHA-256), at most 16. */
       attachments?: string[];
       delivery?: TurnDeliveryMode;
+      bodyParts?: BodyPart[];
     }
-  | { kind: 'room'; targetDeviceId: string; scopeId: string; messageId: string; text: string; replyTo?: string | null };
+  | {
+      kind: 'room';
+      targetDeviceId: string;
+      scopeId: string;
+      messageId: string;
+      text: string;
+      replyTo?: string | null;
+      bodyParts?: BodyPart[];
+    };
 
 export interface PendingRecordBase {
   id: string;
   deviceId: string;
   targetDeviceId: string;
   text: string;
+  bodyParts?: BodyPart[];
   state: PendingState;
   receipt: Record<string, unknown> | null;
   lastError: { code: string; outcome: RemoteControlOutcome } | null;
@@ -3000,7 +3030,7 @@ export interface PendingListPage {
 
 /** Fixed injected transport: four business operations only, never an arbitrary proxy. */
 export interface PendingCall {
-  (targetDeviceId: string, method: 'submit', params: { botId: string; requestId: string; text: string; attachments?: string[]; delivery?: TurnDeliveryMode }, options?: { signal?: AbortSignal }): Promise<PrimarySubmission>;
+  (targetDeviceId: string, method: 'submit', params: { botId: string; requestId: string; text: string; attachments?: string[]; delivery?: TurnDeliveryMode; bodyParts?: BodyPart[] }, options?: { signal?: AbortSignal }): Promise<PrimarySubmission>;
   (targetDeviceId: string, method: 'getSubmission', params: { botId: string; requestId: string }, options?: { signal?: AbortSignal }): Promise<PrimarySubmission | null>;
   (targetDeviceId: string, method: 'publishUserMessage', params: { scopeId: string; input: UserMessageInput }, options?: { signal?: AbortSignal }): Promise<StoredMessage>;
   (targetDeviceId: string, method: 'getScopeMessage', params: { scopeId: string; messageId: string }, options?: { signal?: AbortSignal }): Promise<StoredMessage | null>;

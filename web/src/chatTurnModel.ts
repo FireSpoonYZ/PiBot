@@ -1,10 +1,19 @@
 import type { ImageAttachment } from '../../host-core/index.js';
 import { resolveActiveActivityStartedAt, type BotActivity } from './botActivity.ts';
 import {
+  flattenBodyParts,
+  hasCenterFileRefs,
+  readBodyParts,
+  readCenterFilePublishedPresentation,
+} from './center-files/bodyParts.ts';
+import type { BodyPart, CenterFilePublishedPresentation } from './center-files/types.ts';
+import {
   HOST_ATTACHED_IMAGE_LINE_PREFIX,
   isHostInjectedAttachmentLine,
   stripTrailingHostAttachmentLines,
 } from './composerFlowControl.ts';
+
+export type { BodyPart, CenterFilePublishedPresentation };
 
 /**
  * Unified Bot session UI attribution (contract: safe projection of backend
@@ -92,6 +101,10 @@ export interface ChatTurn {
   assistantTextEntryIds?: string[];
   /** 用户消息已上传图片附件（host.user-message 的 data.attachments / live user message 的 attachments）。 */
   attachments?: ImageAttachment[];
+  /** 用户消息内联中心文件引用结构（host.user-message 的 data.bodyParts / live user message 的 bodyParts）。 */
+  bodyParts?: BodyPart[];
+  /** 本轮助手由可信内置工具正式入库的中心文件列表（按 fileId 去重，保留首次出现顺序）。 */
+  publishedFiles?: CenterFilePublishedPresentation[];
   error?: string;
   thinking?: string;
   toolSummary?: string[];
@@ -162,6 +175,55 @@ function readMessageAttachments(value: unknown): ImageAttachment[] {
     });
   }
   return out;
+}
+
+/** 安全读取用户消息的内联中心文件引用结构；无芯片或与展示正文不符时省略，保持纯文本轮次向后兼容。 */
+function readUserBodyParts(
+  raw: unknown,
+  joinedText: string,
+): { bodyParts?: BodyPart[]; text: string } {
+  const parsed = readBodyParts(raw);
+  if (!parsed || !hasCenterFileRefs(parsed)) {
+    return { text: joinedText };
+  }
+  const flattened = flattenBodyParts(parsed);
+  const flattenedTrimmed = flattened.trim();
+  if (!joinedText) {
+    return { bodyParts: parsed, text: flattenedTrimmed };
+  }
+  if (flattened === joinedText || flattenedTrimmed === joinedText) {
+    return { bodyParts: parsed, text: joinedText };
+  }
+  return { text: joinedText };
+}
+
+/** 递归收集本轮顶层与 codemode 嵌套工具中已成功入库的 `center-file-published` 卡片，按 `fileId` 去重。 */
+export function collectPublishedFiles(
+  tools: readonly ChatToolCallItem[],
+): CenterFilePublishedPresentation[] {
+  const byFileId = new Map<string, CenterFilePublishedPresentation>();
+  const visit = (list: readonly ChatToolCallItem[]) => {
+    for (const tool of list) {
+      const failed =
+        tool.status === 'error' ||
+        tool.status === 'cancelled' ||
+        tool.status === 'interrupted' ||
+        tool.outcome === 'error' ||
+        tool.outcome === 'cancelled' ||
+        tool.outcome === 'interrupted';
+      if (!failed && tool.presentation) {
+        const parsed = readCenterFilePublishedPresentation(tool.presentation);
+        if (parsed) {
+          byFileId.set(parsed.fileId, parsed);
+        }
+      }
+      if (tool.children && tool.children.length > 0) {
+        visit(tool.children);
+      }
+    }
+  };
+  visit(tools);
+  return [...byFileId.values()];
 }
 
 function compactSingleLine(value: string, maxLen = 56): string {
@@ -1756,6 +1818,8 @@ export function parseHistoryEntries(
     acc.turn.thinking = acc.thinkingParts.length > 0 ? acc.thinkingParts.join('\n\n') : undefined;
     acc.turn.tools = acc.tools.length > 0 ? acc.tools : undefined;
     acc.turn.toolSummary = acc.tools.length > 0 ? acc.tools.map((tool) => tool.name) : undefined;
+    const publishedFiles = acc.tools.length > 0 ? collectPublishedFiles(acc.tools) : [];
+    acc.turn.publishedFiles = publishedFiles.length > 0 ? publishedFiles : undefined;
     // 稳定的块 key：
     // - 按类型独立编号且空块照样占位递增，避免空块转非空或 raw 历史补入 thinking 时
     //   导致后续 text/tools 块的 key 漂移与 React 重挂；
@@ -1886,8 +1950,11 @@ export function parseHistoryEntries(
           : typeof projectedFirst.text === 'string'
             ? projectedFirst.text
             : '';
-        const cleanText = rawText.trim();
-        if (cleanText) {
+        const dmResolved = readUserBodyParts(
+          rawMsg.bodyParts ?? projectedFirst.bodyParts,
+          rawText.trim(),
+        );
+        if (dmResolved.text || dmResolved.bodyParts) {
           const ts =
             typeof projectedFirst.timestamp === 'number' &&
             Number.isFinite(projectedFirst.timestamp) &&
@@ -1902,7 +1969,8 @@ export function parseHistoryEntries(
             id: `${String(item.id ?? i)}-dm-in`,
             role: 'user',
             entryId: Number.isFinite(numericId) ? numericId : 0,
-            text: cleanText,
+            text: dmResolved.text,
+            ...(dmResolved.bodyParts ? { bodyParts: dmResolved.bodyParts } : {}),
             startedAt: ts,
             timestamp: ts,
             attribution: itemAttr,
@@ -1994,7 +2062,11 @@ export function parseHistoryEntries(
             ? stripTrailingHostAttachmentLines(rawJoined, attachments.length)
             : rawJoined).trim();
         }
-        if (!joinedText && attachments.length === 0) continue;
+        const userResolved = readUserBodyParts(
+          entry.bodyParts ?? itemData.bodyParts,
+          joinedText,
+        );
+        if (!userResolved.text && attachments.length === 0 && !userResolved.bodyParts) continue;
 
         finalizeCurrentAssistant(false);
         activeUserStartMs = msgTimestamp;
@@ -2002,8 +2074,9 @@ export function parseHistoryEntries(
           id: `${String(item.id ?? i)}-${mIdx}`,
           role: 'user',
           entryId: Number.isFinite(numericId) ? numericId : 0,
-          text: joinedText,
+          text: userResolved.text,
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(userResolved.bodyParts ? { bodyParts: userResolved.bodyParts } : {}),
           startedAt: msgTimestamp,
           timestamp: msgTimestamp,
           ...(itemAttr ? { attribution: itemAttr } : {}),
@@ -2603,6 +2676,7 @@ export function parseHistoryEntries(
       (turn.role === 'user' ||
         Boolean(turn.text) ||
         Boolean(turn.tools && turn.tools.length > 0) ||
+        Boolean(turn.publishedFiles && turn.publishedFiles.length > 0) ||
         Boolean(turn.error) ||
         Boolean(turn.thinking)),
   );
@@ -2781,7 +2855,7 @@ export function chatTurnsWithoutBotDm(turns: readonly ChatTurn[]): ChatTurn[] {
     if (!anyChanged) return [turn];
     const hasTools = Boolean(tools && tools.length > 0);
     const hasBlocks = Boolean(blocks && blocks.length > 0);
-    if (!turn.text.trim() && !turn.thinking?.trim() && !turn.error && !hasTools && !hasBlocks) {
+    if (!turn.text.trim() && !turn.thinking?.trim() && !turn.error && !hasTools && !hasBlocks && !turn.publishedFiles?.length) {
       return [];
     }
     return [{
@@ -2830,7 +2904,7 @@ export function chatTurnsWithoutToolOutput(
     const keptTools = blocks
       ? blocks.flatMap(block => block.kind === 'tools' ? block.tools : [])
       : keepTools(turn.tools ?? []);
-    if (!turn.text.trim() && !turn.error && keptTools.length === 0) return [];
+    if (!turn.text.trim() && !turn.error && keptTools.length === 0 && !turn.publishedFiles?.length) return [];
     return [{
       ...turn,
       blocks: blocks?.length ? blocks : undefined,
@@ -2847,7 +2921,8 @@ export function hasAssistantVisibleContent(turn: ChatTurn): boolean {
   return Boolean(
     turn.text.trim() ||
       turn.thinking?.trim() ||
-      (turn.tools && turn.tools.length > 0),
+      (turn.tools && turn.tools.length > 0) ||
+      (turn.publishedFiles && turn.publishedFiles.length > 0),
   );
 }
 

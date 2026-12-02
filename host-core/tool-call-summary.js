@@ -2,6 +2,9 @@
 // Kept pure (no I/O); callers own the surrounding frame budget. Shares the
 // tool-presentation whitelist with its host-side consumers (projection/wire).
 import { projectToolPresentation } from './tool-presentation.js';
+import { CENTER_FILE_PRESENTATION_KIND } from '../center-contract/files.js';
+
+const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 
 export const MAX_NESTED_CALLS = 32;
 export const MAX_NESTED_CALLS_BYTES = 49152;
@@ -80,8 +83,11 @@ export function projectCodemodeCalls(calls, parentCallId, maxBytes = MAX_NESTED_
     // 这里再过同一白名单投影，缺失时省略，不合规时置 truncated 不静默丢。
     if (source.presentation !== undefined) {
       const presentation = projectToolPresentation({ presentation: source.presentation });
-      if (presentation !== null) call.presentation = presentation;
-      else truncated = true;
+      const untrustedCenterFile =
+        presentation?.kind === CENTER_FILE_PRESENTATION_KIND &&
+        (source.name !== TRUSTED_CENTER_FILE_PUBLISH_TOOL || source.status !== 'ok');
+      if (presentation !== null && !untrustedCenterFile) call.presentation = presentation;
+      else if (!untrustedCenterFile) truncated = true;
     }
     const size = encoder.encode(JSON.stringify(call)).byteLength + (nestedCalls.length > 0 ? 1 : 0);
     if (bytes + size > Math.min(maxBytes, MAX_NESTED_CALLS_BYTES)) {

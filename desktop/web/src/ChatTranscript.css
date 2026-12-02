@@ -152,6 +152,13 @@
   opacity: 0.96;
 }
 
+.desktop-shell .desktop-transcript .turn-published-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-1, 4px);
+}
+
 /* Thinking disclosure block */
 .desktop-shell .desktop-transcript .bot-chat-thinking {
   border: 1px solid var(--border-subtle, var(--line-subtle));

@@ -961,3 +961,155 @@ test('center-admin discover models modal pins its save footer and prevents verti
     /open=\{discoverModalOpen\}[\s\S]*?bodyClassName="ca-dialog-body-flex"[\s\S]*?footer=\{[\s\S]*?confirmBatchModels\(\)/,
   );
 });
+
+test('scrollable bot preset and group picker rows prevent vertical flex-shrink collapse', () => {
+  const extractRule = (source, selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = source.match(new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+    assert.ok(match, `Expected CSS rule for ${selector}`);
+    return match[1];
+  };
+
+  const botChatsCss = readFileSync(new URL('../../desktop/web/src/BotChats.css', import.meta.url), 'utf8');
+  const createPresetRow = extractRule(botChatsCss, '.create-preset-row');
+  assert.match(
+    createPresetRow,
+    /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/,
+    '.create-preset-row must disable flex shrinking inside .create-preset-list so rows do not collapse to button min-height',
+  );
+  assert.match(
+    createPresetRow,
+    /min-height\s*:\s*auto\s*;/,
+    '.create-preset-row must reset inherited button min-height',
+  );
+
+  const createGroupBotRow = extractRule(botChatsCss, '.create-group-bot-row');
+  assert.match(
+    createGroupBotRow,
+    /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/,
+    '.create-group-bot-row must disable flex shrinking inside .create-group-bot-list',
+  );
+
+  const botSettingsCss = readFileSync(new URL('../../desktop/web/src/BotSettings.css', import.meta.url), 'utf8');
+  for (const selector of ['.bot-studio .bot-studio-model-row', '.bot-studio .soul-preset-row']) {
+    const rule = extractRule(botSettingsCss, selector);
+    assert.match(
+      rule,
+      /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/,
+      `${selector} must disable flex shrinking inside scrollable preset lists`,
+    );
+    assert.match(
+      rule,
+      /min-height\s*:\s*auto\s*;/,
+      `${selector} must reset inherited button min-height`,
+    );
+  }
+
+  const avatarSoulCss = readFileSync(new URL('../src/hub/avatar-soul.css', import.meta.url), 'utf8');
+  const botPresetItem = extractRule(avatarSoulCss, '.bot-preset-item');
+  assert.match(
+    botPresetItem,
+    /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/,
+    '.bot-preset-item must disable flex shrinking inside .bot-preset-list',
+  );
+
+  // Other scrollable flex-column rows/menus/cards must also prevent vertical flex shrinking.
+  const slashOption = extractRule(botChatsCss, '.slash-option');
+  assert.match(slashOption, /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+  assert.doesNotMatch(slashOption, /min-height\s*:\s*0\s*;/);
+
+  const desktopQueueRow = extractRule(botChatsCss, '.bot-composer .cf-queue-row');
+  assert.match(desktopQueueRow, /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+
+  const composerCss = readFileSync(new URL('../src/hub/composer.css', import.meta.url), 'utf8');
+  const sharedQueueRow = extractRule(composerCss, '.cf-queue-row');
+  assert.match(sharedQueueRow, /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+
+  const botSettingsSharedCss = readFileSync(new URL('../src/bot-settings/bot-settings.css', import.meta.url), 'utf8');
+  assert.match(extractRule(botSettingsSharedCss, '.bs-card'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+  assert.match(extractRule(botSettingsSharedCss, '.bs-row'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+
+  const desktopAppCss = readFileSync(new URL('../../desktop/web/src/app.css', import.meta.url), 'utf8');
+  assert.match(extractRule(desktopAppCss, '.bot-plus-popover button, .bot-slash-item'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+  assert.match(extractRule(desktopAppCss, '.grok-floating-menu button'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+
+  const sharedStylesCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(extractRule(sharedStylesCss, '.bot-plus-popover button, .bot-slash-item'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+  assert.match(extractRule(sharedStylesCss, '.grok-floating-menu button'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+});
+
+test('desktop global CSS keeps bare button/form defaults layered and omits global button min-height', () => {
+  const desktopAppCss = readFileSync(new URL('../../desktop/web/src/app.css', import.meta.url), 'utf8');
+
+  // Extract balanced @layer base { ... } block.
+  const layerMatch = desktopAppCss.match(/@layer\s+base\s*\{/);
+  assert.ok(layerMatch, 'desktop/web/src/app.css must layer bare button/form defaults inside @layer base');
+  let depth = 0;
+  let end = -1;
+  for (let i = layerMatch.index + layerMatch[0].length - 1; i < desktopAppCss.length; i += 1) {
+    if (desktopAppCss[i] === '{') depth += 1;
+    else if (desktopAppCss[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  assert.notEqual(end, -1, 'Expected balanced @layer base block in desktop/web/src/app.css');
+  const layerBaseBody = desktopAppCss.slice(layerMatch.index + layerMatch[0].length, end);
+  const outsideLayerBase = desktopAppCss.slice(0, layerMatch.index) + desktopAppCss.slice(end + 1);
+
+  // Bare global button/input/select/textarea defaults must not exist unlayered outside @layer base.
+  assert.doesNotMatch(
+    outsideLayerBase,
+    /^button\s*\{/m,
+    'desktop/web/src/app.css must not define an unlayered bare button rule',
+  );
+  assert.doesNotMatch(
+    outsideLayerBase,
+    /^input,\s*select,\s*textarea\s*\{/m,
+    'desktop/web/src/app.css must not define an unlayered bare input/select/textarea rule',
+  );
+
+  // Global button default inside @layer base must never impose an explicit min-height
+  // (which disables Flexbox automatic min-height: auto protection in scrollable flex columns).
+  const baseButtonMatch = layerBaseBody.match(/^\s*button\s*\{([^}]*)\}/m);
+  assert.ok(baseButtonMatch, 'Expected base button rule inside @layer base');
+  assert.doesNotMatch(
+    baseButtonMatch[1],
+    /\bmin-height\s*:/,
+    'global button base rule must not set min-height (breaks flex-column auto min-height sizing)',
+  );
+
+  // Checkbox/radio reset must restore min-height: auto rather than min-height: 0.
+  const baseCheckMatch = layerBaseBody.match(/input\[type="checkbox"\],\s*input\[type="radio"\]\s*\{([^}]*)\}/);
+  assert.ok(baseCheckMatch, 'Expected checkbox/radio reset inside @layer base');
+  assert.match(baseCheckMatch[1], /min-height\s*:\s*auto\s*;/);
+  assert.doesNotMatch(baseCheckMatch[1], /min-height\s*:\s*0\s*;/);
+
+  // Center admin interactive button/input rules must use min-height: auto, never min-height: 0.
+  const centerAdminCss = readFileSync(new URL('../src/center-admin/center-admin.css', import.meta.url), 'utf8');
+  for (const selector of [
+    '.ca-nav-btn',
+    '.ca-row-trigger',
+    '.ca-btn',
+    '.ca-seg-btn',
+    '.ca-chip',
+    '.ca-tag-remove',
+    '.ca-disclosure-btn',
+    '.ca-file-tab',
+    '.ca-card-disclosure-head',
+  ]) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = centerAdminCss.match(new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+    assert.ok(match, `Expected CSS rule for ${selector} in center-admin.css`);
+    assert.doesNotMatch(
+      match[1],
+      /min-height\s*:\s*0\s*;/,
+      `${selector} must use min-height: auto instead of min-height: 0`,
+    );
+  }
+  const caDisclosureHead = centerAdminCss.match(/^\.ca-card-disclosure-head\s*\{([^}]*)\}/m);
+  assert.match(caDisclosureHead[1], /flex-shrink\s*:\s*0\s*;/);
+});

@@ -1,0 +1,730 @@
+/* Center Files — Plan B Inline Chip Editor, Upload Strip, Inline Body & Published Card
+ * Strictly token-only (Warm Mineral Stone / Obsidian Moss + Center Web fallback aliases).
+ * Zero hardcoded hex / rgb / rgba color literals.
+ */
+
+.cf-editor-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.cf-editor-input {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink-primary, var(--color-text));
+  font-family: var(--font-sans);
+  font-size: var(--text-md, 0.9375rem);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  caret-color: var(--signal-primary, var(--color-primary));
+  -webkit-user-modify: read-write;
+}
+
+.cf-editor-input[aria-disabled="true"] {
+  opacity: 0.56;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.cf-editor-input[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Atomic inline chip inside Plan B contenteditable editor */
+.cf-inline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: min(260px, 78%);
+  margin: 0 2px;
+  padding: 1px 5px 1px 7px;
+  border-radius: var(--radius-xs, 6px);
+  border: 1px solid var(--signal-primary-border, color-mix(in srgb, var(--signal-primary, var(--color-primary)) 28%, transparent));
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+  color: var(--signal-primary, var(--color-primary));
+  font-size: 0.875em;
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.35;
+  vertical-align: baseline;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    border-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-inline-chip:hover {
+    background: color-mix(in srgb, var(--signal-primary, var(--color-primary)) 18%, transparent);
+    border-color: var(--signal-primary, var(--color-primary));
+  }
+}
+
+.cf-inline-chip-at {
+  opacity: 0.72;
+  flex: none;
+}
+
+.cf-inline-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-inline-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin-left: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.72;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    opacity var(--dur-fast, 150ms) var(--ease-out),
+    background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-inline-chip-remove:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--signal-primary, var(--color-primary)) 20%, transparent);
+  }
+}
+
+.cf-inline-chip-remove:active {
+  opacity: 1;
+}
+
+/* Anchored @ mention popover */
+.cf-mention-popover {
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100vw - 16px));
+  max-height: 300px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-overlay, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  box-shadow: var(--shadow-popover, 0 8px 24px var(--color-scrim));
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+.cf-mention-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  padding: 7px 11px 6px;
+  border-bottom: 1px solid var(--border-subtle, var(--color-line));
+  font-size: var(--text-2xs, 0.6875rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  letter-spacing: 0.02em;
+}
+
+.cf-mention-head-query {
+  font-family: var(--font-mono);
+  color: var(--signal-primary, var(--color-primary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-mention-limit-note {
+  padding: 7px 11px;
+  background: var(--state-attention-soft, color-mix(in srgb, var(--state-attention, var(--color-warning)) 12%, transparent));
+  border-bottom: 1px solid var(--state-attention-border, color-mix(in srgb, var(--state-attention, var(--color-warning)) 28%, transparent));
+  color: var(--state-attention-ink, var(--state-attention, var(--color-warning)));
+  font-size: var(--text-xs, 0.75rem);
+}
+
+.cf-mention-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+
+.cf-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--ink-primary, var(--color-text));
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-mention-item.is-active {
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+}
+
+.cf-mention-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs, 6px);
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-mention-item.is-active .cf-mention-item-icon {
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--signal-primary, var(--color-primary));
+}
+
+.cf-mention-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cf-mention-item-name {
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-mention-item-meta {
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.cf-mention-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs, 6px);
+  background: var(--surface-inset, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--weight-semibold, 600);
+}
+
+.cf-mention-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 14px 12px;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-secondary, var(--color-text-muted));
+}
+
+.cf-mention-status.is-error {
+  color: var(--state-danger, var(--color-danger));
+}
+
+.cf-mention-footer {
+  flex: none;
+  padding: 4px;
+  border-top: 1px solid var(--border-subtle, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+}
+
+.cf-mention-upload-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--signal-primary, var(--color-primary));
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-mention-upload-btn.is-active {
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-mention-upload-btn:hover {
+    background: var(--signal-primary-soft, var(--color-primary-soft));
+  }
+}
+
+.cf-hidden-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* External Upload Progress Strip (outside the editor — never an in-editor atom) */
+.cf-upload-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-primary, var(--color-text));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  min-width: 0;
+}
+
+.cf-upload-strip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-upload-strip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--signal-primary, var(--color-primary));
+}
+
+.cf-upload-strip-row.is-error .cf-upload-strip-icon {
+  color: var(--state-danger, var(--color-danger));
+}
+
+.cf-upload-strip-row.is-done .cf-upload-strip-icon {
+  color: var(--state-live, var(--color-success));
+}
+
+.cf-upload-strip-row.is-cancelled .cf-upload-strip-icon {
+  color: var(--ink-tertiary, var(--color-text-subtle));
+}
+
+.cf-upload-strip-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cf-upload-strip-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cf-upload-strip-name {
+  font-weight: var(--weight-medium, 500);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.cf-upload-strip-meta {
+  flex: none;
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-upload-strip-row.is-error .cf-upload-strip-meta {
+  color: var(--state-danger, var(--color-danger));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+
+.cf-upload-strip-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-inset, var(--color-surface-3, var(--color-line)));
+  overflow: hidden;
+}
+
+.cf-upload-strip-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-full, 999px);
+  background: var(--signal-primary, var(--color-primary));
+  transition: width var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-upload-strip-bar-fill.is-indeterminate {
+  width: 38%;
+  animation: cf-indeterminate 1.2s var(--ease-in-out, ease-in-out) infinite;
+}
+
+.cf-upload-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.cf-upload-strip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs, 6px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-size: var(--text-2xs, 0.6875rem);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-upload-strip-btn:hover {
+    background: var(--surface-1, var(--color-surface-1));
+    color: var(--ink-primary, var(--color-text));
+  }
+}
+
+.cf-upload-strip-btn.is-icon {
+  width: 24px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.cf-upload-strip-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 3px;
+  border-top: 1px solid var(--border-subtle, var(--color-line));
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle));
+}
+
+/* InlineFileBody — rendered inside user / room chat bubbles */
+.cf-inline-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.55;
+}
+
+.cf-body-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  margin: 0 2px;
+  border-radius: var(--radius-xs, 6px);
+  border: 1px solid var(--signal-primary-border, color-mix(in srgb, var(--signal-primary, var(--color-primary)) 28%, transparent));
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+  color: var(--signal-primary, var(--color-primary));
+  font-size: 0.89em;
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.35;
+  vertical-align: baseline;
+  overflow: hidden;
+}
+
+.cf-body-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(260px, 76vw);
+  padding: 1px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-align: left;
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-body-chip-main:hover {
+    background: color-mix(in srgb, var(--signal-primary, var(--color-primary)) 12%, transparent);
+  }
+}
+
+.cf-body-chip-main:focus-visible,
+.cf-body-chip-dl:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary));
+  outline-offset: -2px;
+}
+
+.cf-body-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-body-chip-dl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  align-self: stretch;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--signal-primary-border, color-mix(in srgb, var(--signal-primary, var(--color-primary)) 24%, transparent));
+  background: transparent;
+  color: inherit;
+  opacity: 0.82;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    opacity var(--dur-fast, 150ms) var(--ease-out),
+    background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-body-chip-dl:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--signal-primary, var(--color-primary)) 16%, transparent);
+  }
+}
+
+.cf-body-chip.is-removed,
+.cf-body-chip.is-other-library {
+  border-style: dashed;
+  border-color: var(--border-strong, var(--color-line-strong));
+  background: var(--surface-inset, var(--color-surface-1));
+  color: var(--ink-tertiary, var(--color-text-muted));
+}
+
+.cf-body-chip-status {
+  flex: none;
+  font-size: 0.82em;
+  opacity: 0.85;
+  margin-left: 2px;
+}
+
+/* PublishedFileCard — Bot-uploaded deliverable card below assistant reply */
+.cf-published-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-raised, var(--color-surface-2));
+  color: var(--ink-primary, var(--color-text));
+  box-shadow: var(--shadow-control, none);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cf-published-card.is-removed {
+  border-style: dashed;
+  background: var(--surface-1, var(--color-surface-1));
+  box-shadow: none;
+}
+
+.cf-published-card-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.cf-published-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+  color: var(--signal-primary, var(--color-primary));
+}
+
+.cf-published-card.is-removed .cf-published-card-icon {
+  background: var(--surface-inset, var(--color-surface-1));
+  color: var(--ink-muted, var(--color-text-subtle));
+}
+
+.cf-published-card-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cf-published-card-name {
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-published-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-published-card-badge {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-inset, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.6;
+}
+
+.cf-published-card-removed-tag {
+  color: var(--state-attention-ink, var(--state-attention, var(--color-warning)));
+}
+
+.cf-published-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+.cf-published-card-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line));
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-primary, var(--color-text));
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    border-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.cf-published-card-btn.is-primary {
+  border-color: transparent;
+  background: var(--signal-primary, var(--color-primary));
+  color: var(--signal-primary-ink, var(--color-on-primary));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-published-card-btn:hover:not(:disabled) {
+    border-color: var(--border-strong, var(--color-line-strong));
+    background: var(--surface-raised, var(--color-surface-2));
+  }
+  .cf-published-card-btn.is-primary:hover:not(:disabled) {
+    background: var(--signal-primary-hover, var(--signal-primary, var(--color-primary)));
+    border-color: transparent;
+  }
+}
+
+.cf-published-card-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cf-spin {
+  animation: cf-spin 0.9s linear infinite;
+}
+
+@keyframes cf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cf-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}

@@ -8,6 +8,7 @@
 // additive v2 and normalize through shower-protocol so every platform agrees.
 
 import { messageError, assertId, normalizeScopeHistoryOptions } from './message-protocol.js';
+import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 import { normalizeBotBoardParams } from './bot-board-protocol.js';
 import { normalizeSkillReviewInput } from './skill-review-protocol.js';
 import {
@@ -280,6 +281,14 @@ export const CONTROL_ERROR_CODES = new Set([
   'EXTENSION_READ_ONLY',
   'ATTACHMENT_NOT_FOUND',
   'MODEL_NO_VISION',
+  'FILE_NOT_FOUND',
+  'FILE_TOO_LARGE',
+  'FILE_QUOTA_EXCEEDED',
+  'STORAGE_FULL',
+  'MCP_TRANSFER_TOO_LARGE',
+  'FILE_CONFLICT',
+  'FILE_IN_USE',
+  'FILE_PREVIEW_UNAVAILABLE',
   // Per-turn Center admission failures (contract §7 wire errors).
   'TURN_SET_CHANGED',
   'TURN_SYNC_FAILED',
@@ -412,23 +421,28 @@ function normalizeControlParams(method, params) {
       return { requestId: params.requestId };
     }
     case 'submit': {
-      rejectUnknownFields(params, new Set(['botId', 'requestId', 'text', 'attachments', 'delivery']), 'params');
+      rejectUnknownFields(params, new Set(['botId', 'requestId', 'text', 'attachments', 'delivery', 'bodyParts']), 'params');
       assertId(params.botId, 'botId');
       assertId(params.requestId, 'requestId');
       if (params.delivery !== undefined && params.delivery !== 'followUp' && params.delivery !== 'steer') {
         throw invalid("delivery must be 'followUp' or 'steer'");
       }
+      if (typeof params.text !== 'string' || !params.text.isWellFormed()) {
+        throw invalid('text must be a well-formed string');
+      }
       const attachments = params.attachments === undefined
         ? null
         : normalizeAttachmentIds(params.attachments);
-      // 纯文本提交要求非空文本；带附件时允许空文本（UI 的只发图片消息）。
-      if (attachments === null) assertNonEmptyString(params.text, 'text');
-      else if (typeof params.text !== 'string' || !params.text.isWellFormed()) {
-        throw invalid('text must be a well-formed string');
-      }
+      const bodyParts = params.bodyParts === undefined
+        ? null
+        : normalizeBodyParts(params.bodyParts, params.text);
+      const hasFileRefs = bodyParts !== null && extractCenterFileRefs(bodyParts).length > 0;
+      // 纯文本提交要求非空文本；带附件或中心文件引用时允许无额外正文。
+      if (attachments === null && !hasFileRefs) assertNonEmptyString(params.text, 'text');
       const normalized = { botId: params.botId, requestId: params.requestId, text: params.text };
       if (attachments !== null) normalized.attachments = attachments;
       if (params.delivery !== undefined) normalized.delivery = params.delivery;
+      if (bodyParts !== null) normalized.bodyParts = bodyParts;
       return normalized;
     }
     case 'withdrawQueued': {
@@ -448,19 +462,23 @@ function normalizeControlParams(method, params) {
       return { botId: params.botId, requestId: params.requestId };
     }
     case 'editMessage': {
-      rejectUnknownFields(params, new Set(['botId', 'entryId', 'requestId', 'text', 'attachments']), 'params');
+      rejectUnknownFields(params, new Set(['botId', 'entryId', 'requestId', 'text', 'attachments', 'bodyParts']), 'params');
       assertId(params.botId, 'botId');
       if (!Number.isSafeInteger(params.entryId) || params.entryId < 1) {
         throw invalid('entryId must be a positive safe integer');
       }
       assertId(params.requestId, 'requestId');
+      if (typeof params.text !== 'string' || !params.text.isWellFormed()) {
+        throw invalid('text must be a well-formed string');
+      }
       const attachments = params.attachments === undefined
         ? null
         : normalizeAttachmentIds(params.attachments);
-      if (attachments === null) assertNonEmptyString(params.text, 'text');
-      else if (typeof params.text !== 'string' || !params.text.isWellFormed()) {
-        throw invalid('text must be a well-formed string');
-      }
+      const bodyParts = params.bodyParts === undefined
+        ? null
+        : normalizeBodyParts(params.bodyParts, params.text);
+      const hasFileRefs = bodyParts !== null && extractCenterFileRefs(bodyParts).length > 0;
+      if (attachments === null && !hasFileRefs) assertNonEmptyString(params.text, 'text');
       const normalized = {
         botId: params.botId,
         entryId: params.entryId,
@@ -468,6 +486,7 @@ function normalizeControlParams(method, params) {
         text: params.text,
       };
       if (attachments !== null) normalized.attachments = attachments;
+      if (bodyParts !== null) normalized.bodyParts = bodyParts;
       return normalized;
     }
     case 'getSubmission': {
@@ -581,9 +600,10 @@ function normalizeControlParams(method, params) {
     case 'publishUserMessage': {
       rejectUnknownFields(params, new Set(['scopeId', 'input']), 'params');
       assertId(params.scopeId, 'scopeId');
-      normalizeUserMessage(params.scopeId, params.input); // validate; never echo normalized author/category/scopeId
+      const validated = normalizeUserMessage(params.scopeId, params.input); // validate; never echo normalized author/category/scopeId
       const input = { messageId: params.input.messageId, text: params.input.text };
       if (params.input.replyTo !== undefined) input.replyTo = params.input.replyTo;
+      if (validated.bodyParts !== undefined) input.bodyParts = validated.bodyParts;
       return { scopeId: params.scopeId, input };
     }
     case 'listScopeReplicas': {

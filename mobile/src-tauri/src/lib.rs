@@ -100,6 +100,19 @@ const ALLOWED_METHODS: &[&str] = &[
   "updateCancel",
   // 剪贴板同步：固定入口（sendNow 仅在 Kotlin 侧聚焦 Activity 原生读取并经私有桥送达默认进程）。
   "clipboardSync",
+  // 中心文件：固定入口（流式上传/下载与凭据隔离在默认进程，绝不含内部 centerFilesUploadUris）。
+  "centerFilesList",
+  "centerFilesResolve",
+  "centerFilesPolicy",
+  "centerFilesPreview",
+  "centerFilesPickAndUpload",
+  "centerFilesDownload",
+  "centerFilesOpenDownloaded",
+  "centerFilesRename",
+  "centerFilesDelete",
+  "centerFilesCancel",
+  "centerFilesGetViewImportEnabled",
+  "centerFilesSetViewImportEnabled",
 ];
 
 /// 不占普通准入槽的本地 UI 动作：普通槽满时仍可执行，不产生 bridge 请求堆积。
@@ -116,8 +129,8 @@ const CLEANUP_METHODS: &[&str] = &[
   "screenClose",
 ];
 
-/// 客户端观察清理与更新取消共用独立小额度，超限立即拒绝不排队。
-const CLIENT_CLEANUP_METHODS: &[&str] = &["clientUnobserve", "updateCancel"];
+/// 客户端观察清理、更新取消与中心文件取消共用独立小额度，超限立即拒绝不排队。
+const CLIENT_CLEANUP_METHODS: &[&str] = &["clientUnobserve", "updateCancel", "centerFilesCancel"];
 
 /// 归一化后的错误形状，前端按固定三态处理，不重试。
 #[derive(Debug, Clone, Serialize)]

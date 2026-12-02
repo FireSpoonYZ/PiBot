@@ -421,12 +421,20 @@ test('contract operations and server handlers have exact 1-to-1 correspondence a
   const opNames = operations.map((op) => op.name);
   const handlerNames = Object.keys(handlers);
 
-  assert.equal(opNames.length, 15);
+  assert.equal(opNames.length, 18);
   assert.ok(opNames.includes('pibot_bot_presets_list'));
   assert.deepEqual([...opNames].sort(), [...handlerNames].sort());
 
+  const botManagementOps = operations.filter((op) => op.name.startsWith('pibot_bot'));
+  const fileMemoryOps = operations.filter((op) => op.name.startsWith('file_memory_'));
+  assert.equal(botManagementOps.length, 15);
+  assert.deepEqual(
+    fileMemoryOps.map((op) => op.name).sort(),
+    ['file_memory_forget', 'file_memory_put', 'file_memory_read'],
+  );
+
   for (const op of operations) {
-    assert.match(op.name, /^pibot_bots?_[a-z_]+$/);
+    assert.match(op.name, /^(?:pibot_bots?_[a-z_]+|file_memory_[a-z_]+)$/);
     assert.equal(typeof op.description, 'string');
     assert.ok(op.description.length > 10);
     assert.equal(typeof op.readOnly, 'boolean');
@@ -437,6 +445,9 @@ test('contract operations and server handlers have exact 1-to-1 correspondence a
     assert.equal(op.inputSchema.type, 'object');
     assert.equal(typeof op.inputSchema.properties, 'object');
     assert.equal(typeof handlers[op.name], 'function');
+  }
+  for (const op of fileMemoryOps) {
+    assert.deepEqual([...op.audiences], ['oauth']);
   }
 
   // Verify strict structured avatar schema (no raw arbitrary object)

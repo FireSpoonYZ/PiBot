@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": { "types": "./index.d.ts", "import": "./protocol.js" },
+    "./files": { "types": "./files.d.ts", "import": "./files.js" },
     "./manifest.schema.json": "./manifest.schema.json"
   }
 }

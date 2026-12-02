@@ -524,7 +524,7 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 }
 .grok-menu-backdrop { position: fixed; inset: 0; z-index: var(--z-dropdown); background: transparent; }
 .grok-floating-menu { position: absolute; top: calc(100% + var(--space-1)); right: var(--space-4); z-index: calc(var(--z-dropdown) + 1); min-width: 220px; padding: var(--space-2); border-radius: var(--radius-lg); background: var(--surface-overlay); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: top right; animation: grok-pop-in 160ms var(--ease-out) both; }
-.grok-floating-menu button { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 46px; padding: 10px 14px; border-radius: var(--radius-md); font-size: var(--text-md); font-weight: var(--weight-medium); text-align: left; color: var(--text); transition: background-color var(--dur-fast) ease; }
+.grok-floating-menu button { display: flex; align-items: center; gap: var(--space-3); flex-shrink: 0; width: 100%; min-height: 46px; padding: 10px 14px; border-radius: var(--radius-md); font-size: var(--text-md); font-weight: var(--weight-medium); text-align: left; color: var(--text); transition: background-color var(--dur-fast) ease; }
 @media (hover: hover) and (pointer: fine) { .grok-floating-menu button:hover { background: var(--surface); } }
 .grok-floating-menu button:active { background: var(--surface); transform: none; }
 .grok-floating-menu button.danger { color: var(--danger); }
@@ -621,7 +621,7 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .grok-pill-toast-close { position: relative; width: 24px; height: 24px; border-radius: var(--radius-full); display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex-shrink: 0; }
 .grok-pill-toast-close::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: var(--tap-min); height: var(--tap-min); }
 .bot-plus-popover, .bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up 160ms var(--ease-out) both; }
-.bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); text-align: left; font-size: var(--text-md); font-weight: var(--weight-medium); }
+.bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 46px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); text-align: left; font-size: var(--text-md); font-weight: var(--weight-medium); }
 @media (hover: hover) and (pointer: fine) { .bot-plus-popover button:hover, .bot-slash-item:hover { background: var(--surface-1); } }
 .bot-plus-popover button:active, .bot-slash-item:active { background: var(--surface-1); transform: none; }
 .bot-plus-popover button.danger { color: var(--danger); }

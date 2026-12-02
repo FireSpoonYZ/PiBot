@@ -3,6 +3,11 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const OPTIONAL_MEMORY_PACKAGE_IDS = new Set([
+  'e-launcher.hindsight',
+  'e-launcher.file-memory',
+]);
+
 export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
   const directory = fileURLToPath(new URL('../build/builtin-plugins/', import.meta.url));
   const manifest = JSON.parse(await readFile(path.join(directory, 'manifest.json'), 'utf8'));
@@ -44,13 +49,20 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
         }
       }
     } else if (!installation) {
-      const artifact = await packages.uploadArtifact([await readFile(path.join(directory, item.file))]);
-      const operation = await complete(await packages.install({
-        requestId: randomUUID(), kind, target: 'host',
-        displayName: item.displayName, source: { type: 'artifact', artifactRef: artifact.artifactRef },
-      }));
-      installation = store.getInstallation(operation.installationId);
-      if (item.enabled) await complete(await packages.enable(installation.installationId, { requestId: randomUUID() }));
+      const isOptionalMemory = kind === 'plugin' && OPTIONAL_MEMORY_PACKAGE_IDS.has(item.id);
+      try {
+        const artifact = await packages.uploadArtifact([await readFile(path.join(directory, item.file))]);
+        const operation = await complete(await packages.install({
+          requestId: randomUUID(), kind, target: 'host',
+          displayName: item.displayName, source: { type: 'artifact', artifactRef: artifact.artifactRef },
+        }));
+        installation = store.getInstallation(operation.installationId);
+        if (item.enabled) await complete(await packages.enable(installation.installationId, { requestId: randomUUID() }));
+      } catch (err) {
+        if (!isOptionalMemory) throw err;
+        console.warn(`[center] Optional built-in memory plugin ${item.id} initialization failed; continuing startup:`, err?.message || err);
+        continue;
+      }
     }
     // User choices, including uninstalling or disabling a bundled item, survive restarts.
     initialized[item.id] = item.version;
@@ -67,4 +79,5 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
   }
   // Bots that already existed when a new default capability (e.g. vault) shipped never ran initializeBotDefaults for it; the backfill is idempotent and keeps explicit disables.
   store.backfillDefaultBindings();
+  store.reconcileMemoryPolicyBindings?.();
 }

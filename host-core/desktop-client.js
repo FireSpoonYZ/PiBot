@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { connectCenter, validateCenterUrl } from './center-client.js';
+import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
 import { createHash } from 'node:crypto';
 import { assertId, assertRevision, messageError } from './message-protocol.js';
 import { assertUuid } from './pending-store.js';
@@ -507,6 +508,14 @@ export function openDesktopClient(options) {
             if (closed || !client || centerClient !== client || myGeneration !== centerGeneration || centerState !== 'ready') return;
             try {
               void Promise.resolve(emitEvent({ type: 'center_event', event: 'client-release-published' })).catch(() => {});
+            } catch {
+              /* ignore event listener errors */
+            }
+          },
+          onFilesChanged: () => {
+            if (closed || !client || centerClient !== client || myGeneration !== centerGeneration || centerState !== 'ready') return;
+            try {
+              void Promise.resolve(emitEvent({ type: 'center_event', event: CENTER_FILES_SSE_EVENT })).catch(() => {});
             } catch {
               /* ignore event listener errors */
             }

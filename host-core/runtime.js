@@ -78,8 +78,10 @@ import { createBotLearning } from './bot-learning.js';
 import { createBotManagementSkillSection } from './bot-management-skill.js';
 import { SOUL_MAX_BYTES } from './bot-soul.js';
 import { normalizeUserMessage } from './scope-protocol.js';
+import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 import { createCommunicationTools } from './communication-tools.js';
 import { createOperationTools } from './operation-tools.js';
+import { createCenterFilesTools } from './center-files-tools.js';
 import { createSessionSearchTool } from './session-search-tool.js';
 import { createCollaborationService } from './collaboration-service.js';
 import { BASE_BEHAVIOR_PROMPT } from './bot-prompt.js';
@@ -904,6 +906,16 @@ export async function openRuntime(options) {
   registry.install(defineExtension({
     name: 'host.operations',
     tools: createOperationTools({ host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy }),
+  }));
+  registry.install(defineExtension({
+    name: 'host.center-files',
+    tools: createCenterFilesTools({
+      host,
+      getHarness: () => harness,
+      getCenterClient: () => centerRuntime.getClient(),
+      models,
+      dataPrivacy,
+    }),
   }));
   const botManagementSection = createBotManagementSkillSection();
   registry.install(defineExtension({
@@ -3662,7 +3674,14 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       }
       assertNonBlank(requestId, 'requestId');
       const attachmentIds = normalizeAttachmentIds(input.attachments);
-      if (typeof text !== 'string' || (text.trim() === '' && attachmentIds.length === 0)) {
+      if (typeof text !== 'string') {
+        throw errWithCode('text must be a non-empty string', 'INVALID_ARGUMENT');
+      }
+      const bodyParts = input.bodyParts === undefined
+        ? undefined
+        : normalizeBodyParts(input.bodyParts, text);
+      const hasFileRefs = bodyParts !== undefined && extractCenterFileRefs(bodyParts).length > 0;
+      if (text.trim() === '' && attachmentIds.length === 0 && !hasFileRefs) {
         throw errWithCode('text must be a non-empty string', 'INVALID_ARGUMENT');
       }
       const capturedStopEpoch = turns.stopEpoch(botId);
@@ -3881,6 +3900,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
             requestId,
             text,
             ...(attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
+            ...(bodyParts !== undefined ? { bodyParts } : {}),
             delivery: 'followUp',
             stopEpoch: capturedStopEpoch,
             origin: {

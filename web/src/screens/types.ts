@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TurnDeliveryMode } from '../native';
 import type { ImageAttachment } from '../../../host-core/index.js';
+import type { BodyPart } from '../../../center-contract/index.js';
 import type { ScopeConversation } from '../gbot-ui';
 import type { BotModelDisplayInput } from '../bot-settings/modelDisplay';
 import type { ChatTurn } from '../chatTurnModel';
@@ -67,6 +68,7 @@ export interface ActiveEditingTurn {
   scopeKey: string;
   entryId: number;
   text: string;
+  bodyParts?: BodyPart[];
   attachments: ImageAttachment[];
 }
 

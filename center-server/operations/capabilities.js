@@ -64,6 +64,7 @@ const SKILL_LIFECYCLE_ACTIONS = new Set(['pin', 'lock', 'archive', 'restore']);
 const VISIBILITY_SCOPES = new Set(['private', 'assigned', 'global']);
 const CAPABILITY_KINDS = new Set(['plugin', 'mcp', 'skill']);
 const CAPABILITY_TARGETS = new Set(['host', 'center']);
+const MEMORY_MODES = new Set(['off', 'file', 'hindsight']);
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -952,6 +953,106 @@ function enrichSkillSummary(store, target, skillItem, reviewItem) {
     effectivelyEnabled,
     deployment,
     deploymentApplied: deployment?.status === 'applied',
+  };
+}
+
+function assertGlobalMemoryPolicyMutableByActor(rawPolicy, store, actor) {
+  if (actor.kind === 'oauth') return;
+  const policyBots = Array.isArray(rawPolicy?.bots) ? rawPolicy.bots : [];
+  if (policyBots.some((bot) => bot.deviceId !== actor.deviceId || bot.botId !== actor.botId)) {
+    fail('FORBIDDEN', 'Center global memory policy affects other Bots; global mutation requires owner authority');
+  }
+  if (typeof store?.listBotBindings === 'function') {
+    for (const installationId of [rawPolicy?.hindsight?.installationId, rawPolicy?.fileMemory?.installationId]) {
+      if (!installationId) continue;
+      const bindings = store.listBotBindings({ installationId });
+      if (bindings.some((binding) => binding.deviceId !== actor.deviceId || binding.botId !== actor.botId)) {
+        fail('FORBIDDEN', 'Center global memory policy affects other Bots; global mutation requires owner authority');
+      }
+    }
+  }
+}
+
+function sanitizeMemoryPolicyResponse(rawPolicy, store) {
+  const hs = isPlainObject(rawPolicy?.hindsight) ? rawPolicy.hindsight : {};
+  const fm = isPlainObject(rawPolicy?.fileMemory) ? rawPolicy.fileMemory : {};
+  const sanitized = inspectAndSanitizeConfig(hs.configSchema, hs.globalConfig, store);
+  const credentialSlots = sanitized.credentialSlots.length > 0
+    ? sanitized.credentialSlots
+    : sanitizeCredentialRefsList(hs.credentialSlots);
+  return {
+    mode: rawPolicy?.mode ?? 'off',
+    revision: Number.isSafeInteger(rawPolicy?.revision) ? rawPolicy.revision : 0,
+    hindsight: {
+      installationId: hs.installationId ?? null,
+      available: Boolean(hs.available),
+      activationStatus: hs.activationStatus ?? null,
+      safeGlobalConfig: sanitized.safeConfig,
+      safeConfigSchema: sanitized.safeConfigSchema,
+      editableFields: sanitized.editableFields,
+      restrictedFields: sanitized.restrictedFields,
+      configuredRestrictedFields: sanitized.configuredRestrictedFields,
+      credentialSlots,
+    },
+    fileMemory: {
+      installationId: fm.installationId ?? null,
+      available: Boolean(fm.available),
+      activationStatus: fm.activationStatus ?? null,
+    },
+    bots: Array.isArray(rawPolicy?.bots)
+      ? rawPolicy.bots.map((bot) => ({
+          deviceId: bot.deviceId,
+          deviceName: bot.deviceName,
+          online: Boolean(bot.online),
+          botId: bot.botId,
+          botName: bot.botName,
+          archivedAt: bot.archivedAt ?? null,
+          overrideMode: bot.overrideMode ?? null,
+          effectiveMode: bot.effectiveMode ?? 'off',
+          hasCustomHindsightOverrides: Boolean(bot.hasCustomHindsightOverrides),
+          deploymentStatus: bot.deploymentStatus ?? 'unknown',
+          runtimeApplied: Boolean(bot.runtimeApplied),
+        }))
+      : [],
+  };
+}
+
+function sanitizeBotMemoryPolicyResponse(rawPolicy, store) {
+  const hs = isPlainObject(rawPolicy?.hindsight) ? rawPolicy.hindsight : {};
+  const fm = isPlainObject(rawPolicy?.fileMemory) ? rawPolicy.fileMemory : {};
+  const schema = hs.configSchema ?? null;
+  const globalSanitized = inspectAndSanitizeConfig(schema, hs.globalConfig, store);
+  const overridesSanitized = inspectAndSanitizeConfig(schema, hs.overrides, store);
+  const effectiveSanitized = inspectAndSanitizeConfig(schema, hs.effectiveConfig, store);
+  return {
+    deviceId: rawPolicy.deviceId,
+    botId: rawPolicy.botId,
+    globalMode: rawPolicy.globalMode ?? 'off',
+    overrideMode: rawPolicy.overrideMode ?? null,
+    effectiveMode: rawPolicy.effectiveMode ?? 'off',
+    revision: Number.isSafeInteger(rawPolicy?.revision) ? rawPolicy.revision : 0,
+    hindsight: {
+      installationId: hs.installationId ?? null,
+      available: Boolean(hs.available),
+      safeGlobalConfig: globalSanitized.safeConfig,
+      safeOverrides: overridesSanitized.safeConfig,
+      safeEffectiveConfig: effectiveSanitized.safeConfig,
+      safeConfigSchema: effectiveSanitized.safeConfigSchema,
+      editableFields: effectiveSanitized.editableFields,
+      restrictedFields: effectiveSanitized.restrictedFields,
+      configuredRestrictedFields: effectiveSanitized.configuredRestrictedFields,
+      credentialSlots: effectiveSanitized.credentialSlots,
+      deploymentStatus: hs.deploymentStatus ?? 'unknown',
+      runtimeApplied: Boolean(hs.runtimeApplied),
+      error: hs.error ?? null,
+    },
+    fileMemory: {
+      installationId: fm.installationId ?? null,
+      available: Boolean(fm.available),
+      deploymentStatus: fm.deploymentStatus ?? 'unknown',
+      runtimeApplied: Boolean(fm.runtimeApplied),
+      error: fm.error ?? null,
+    },
   };
 }
 
@@ -1981,6 +2082,100 @@ export function createHandlers(deps) {
             query: {},
           });
       return formatAcceptedOperation(store, 'uninstall', installationId, accepted);
+    },
+
+    // --- Unified Memory Policy ---
+    async capability_memory_policy_get(rawArgs, rawActor) {
+      assertActor(rawActor);
+      assertArgsObject(rawArgs);
+      const policy = await owner('GET', '/api/memory-policy', { params: {}, query: {} });
+      return sanitizeMemoryPolicyResponse(policy, store);
+    },
+
+    async capability_memory_policy_set(rawArgs, rawActor) {
+      const actor = assertActor(rawActor);
+      const args = assertArgsObject(rawArgs);
+      const expectedRevision = requireRevision(args.expectedRevision);
+      const mode = args.mode;
+      if (typeof mode !== 'string' || !MEMORY_MODES.has(mode)) {
+        fail('INVALID_ARGUMENT', 'mode must be one of: off, file, hindsight');
+      }
+
+      const current = await owner('GET', '/api/memory-policy', { params: {}, query: {} });
+      assertGlobalMemoryPolicyMutableByActor(current, store, actor);
+
+      const nextHindsightGlobalConfig = args.safeHindsightConfigPatch !== undefined
+        ? applySafeConfigPatch(
+            current.hindsight?.configSchema,
+            current.hindsight?.globalConfig,
+            args.safeHindsightConfigPatch,
+          )
+        : undefined;
+
+      if (Number.isSafeInteger(current?.revision) && current.revision !== expectedRevision) {
+        fail('REVISION_CONFLICT', 'Revision does not match');
+      }
+
+      const body = {
+        expectedRevision,
+        mode,
+        ...(nextHindsightGlobalConfig !== undefined ? { hindsightGlobalConfig: nextHindsightGlobalConfig } : {}),
+      };
+      const updated = await owner('PUT', '/api/memory-policy', { params: {}, body, query: {} });
+      return sanitizeMemoryPolicyResponse(updated, store);
+    },
+
+    async capability_bot_memory_get(rawArgs, rawActor) {
+      const actor = assertActor(rawActor);
+      const args = assertArgsObject(rawArgs);
+      const target = resolveBotTarget(args, actor, bridge);
+      assertTargetBotExists(target);
+      const policy = await owner('GET', '/api/devices/:deviceId/bots/:botId/memory-policy', {
+        params: target,
+        query: {},
+      });
+      return sanitizeBotMemoryPolicyResponse(policy, store);
+    },
+
+    async capability_bot_memory_set(rawArgs, rawActor) {
+      const actor = assertActor(rawActor);
+      const args = assertArgsObject(rawArgs);
+      const target = resolveBotTarget(args, actor, bridge);
+      const expectedRevision = requireRevision(args.expectedRevision);
+      const overrideMode = args.overrideMode;
+      if (overrideMode !== null && (typeof overrideMode !== 'string' || !MEMORY_MODES.has(overrideMode))) {
+        fail('INVALID_ARGUMENT', 'overrideMode must be null or one of: off, file, hindsight');
+      }
+
+      assertTargetBotExists(target);
+      const current = await owner('GET', '/api/devices/:deviceId/bots/:botId/memory-policy', {
+        params: target,
+        query: {},
+      });
+
+      const nextHindsightOverrides = args.safeHindsightOverridesPatch !== undefined
+        ? applySafeConfigPatch(
+            current.hindsight?.configSchema,
+            current.hindsight?.overrides,
+            args.safeHindsightOverridesPatch,
+          )
+        : undefined;
+
+      if (Number.isSafeInteger(current?.revision) && current.revision !== expectedRevision) {
+        fail('REVISION_CONFLICT', 'Revision does not match');
+      }
+
+      const body = {
+        expectedRevision,
+        overrideMode,
+        ...(nextHindsightOverrides !== undefined ? { hindsightOverrides: nextHindsightOverrides } : {}),
+      };
+      const updated = await owner('PUT', '/api/devices/:deviceId/bots/:botId/memory-policy', {
+        params: target,
+        body,
+        query: {},
+      });
+      return sanitizeBotMemoryPolicyResponse(updated, store);
     },
   };
 }

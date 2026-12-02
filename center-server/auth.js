@@ -33,7 +33,7 @@ function verifyOAuthBearer(req, appOverride = null) {
   return verifier(token) || null;
 }
 
-export async function registerAuth(app, { sessionKey, ownerPasswordHash }) {
+export async function registerAuth(app, { sessionKey, ownerPasswordHash, onOwnerLogout }) {
   const match = /^scrypt\$([0-9a-f]{32})\$([0-9a-f]{128})$/i.exec(ownerPasswordHash ?? '');
   if (!match) throw new Error('invalid owner password hash');
   const salt = Buffer.from(match[1], 'hex');
@@ -65,7 +65,14 @@ export async function registerAuth(app, { sessionKey, ownerPasswordHash }) {
       }
       return { authenticated: false, csrfToken: reply.generateCsrf() };
     }
-    return { authenticated: req.session.get('owner') === true, csrfToken: reply.generateCsrf() };
+    const authenticated = req.session.get('owner') === true;
+    if (authenticated) {
+      const ownerSessionId = req.session.get('ownerSessionId');
+      if (typeof ownerSessionId !== 'string' || !ownerSessionId) {
+        req.session.set('ownerSessionId', randomBytes(16).toString('base64url'));
+      }
+    }
+    return { authenticated, csrfToken: reply.generateCsrf() };
   });
   app.post('/api/session', { onRequest: app.csrfProtection, config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
     const password = req.body?.password;
@@ -78,7 +85,11 @@ export async function registerAuth(app, { sessionKey, ownerPasswordHash }) {
     return { authenticated: true, csrfToken: reply.generateCsrf() };
   });
   app.delete('/api/session', { onRequest: [requireOwner, app.csrfProtection] }, async (req, reply) => {
+    const ownerSessionId = req.session?.get?.('ownerSessionId');
     req.session.delete();
+    if (typeof ownerSessionId === 'string' && ownerSessionId) {
+      try { onOwnerLogout?.(ownerSessionId); } catch { /* Best-effort logout stream teardown. */ }
+    }
     return reply.code(204).send();
   });
 }

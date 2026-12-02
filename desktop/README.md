@@ -42,9 +42,20 @@ Windows 和 Linux 在系统托盘可用时显示 PiBot 托盘。关闭主窗口�
 
 X11（含 XWayland）下，PiBot 已向窗口管理器请求让桌宠置顶并跳过任务栏/分页器，并在窗口显示后补设提示以兼容不同窗口管理器的映射时序。原生 Wayland 下，GTK 3 的普通窗口不会向 KWin 传递这些提示，需要通过 KWin 窗口规则生效。
 
-**自动配置与设置入口**：在 KDE Plasma（同时覆盖原生 Wayland 与 KDE X11，兼容 Plasma 5.27 与 Plasma 6）中，PiBot 启动及首次创建桌宠前会自动把桌宠规则幂等写入 `$XDG_CONFIG_HOME/kwinrulesrc`（默认 `~/.config/kwinrulesrc`），并通过 D-Bus 通知 KWin 重载配置（使用应用内更新升级并重启客户端后同样自动生效，不会重复覆盖此前手动导入的规则）。规则精确匹配应用 `pibot` 和桌宠标题 `PiBot`，保持置顶并从任务栏、分页器与窗口切换器隐藏，不影响标题为 `Pi Bot` 的主窗口。无需切换到 XWayland。
+**自动配置与设置入口**：在使用 `rules=` 保存规则的 KDE Plasma（如 5.27 和 6.7，覆盖原生 Wayland 与 KDE X11）中，PiBot 首次启动时会在 `$XDG_CONFIG_HOME/kwinrulesrc`（默认 `~/.config/kwinrulesrc`）添加桌宠规则。首次配置或规则版本更新时，如果已有相同桌宠的规则，PiBot 只补齐未设置的属性，不覆盖显式设置或重新启用已禁用的规则。写入后会通过 D-Bus 通知 KWin 重载。规则精确匹配应用 `pibot` 和桌宠标题 `PiBot`，默认保持置顶并从任务栏、分页器与窗口切换器隐藏，不影响标题为 `Pi Bot` 的主窗口。无需切换到 XWayland。
 
 如果你在 KDE「系统设置 → 窗口管理 → 窗口规则」或 PiBot「设置 → 外观与对话 → 悬浮桌宠 → KDE 窗口规则」中移除了该规则，后续启动和更新会尊重选择、不再强行写回；随时可在上述设置项中一键「应用规则 / 重新应用」或「移除规则」。若 `~/.config/kwinrulesrc` 为外部管理的符号链接（如 Nix / dotfiles），PiBot 会跳过自动改写，安装包中仍保留 `/usr/share/pibot/desktop-pet.kwinrule`（源码 [`desktop-pet.kwinrule`](linux/desktop-pet.kwinrule)）供手动导入或声明式引用。
+
+### niri：聊天框只露出一条边，点别处才闪现
+
+即使桌宠已经悬浮，niri 也可能向 GTK 3 发送平铺状态。此时窗口可能要等到失焦才采用聊天框请求的新尺寸，恰好撞上「点外部收起」。[桌宠专用规则](linux/desktop-pet.niri.kdl)同时设置 `open-floating true` 和 `tiled-state false`，只匹配标题为 `PiBot` 的桌宠，不影响 `Pi Bot` 主窗口。
+
+- **niri 25.11 及以上，且安装包包含该规则**：在 `~/.config/niri/config.kdl` 顶层的通用窗口规则之后添加 `include "/usr/share/pibot/desktop-pet.niri.kdl"`。
+- **niri 25.05～25.08，或使用旧安装包**：把上面链接中完整的 `window-rule` 块复制到配置末尾。PiBot 不会自动改写你的 niri 配置。
+
+保存后运行 `niri validate`，再隐藏并重新显示桌宠，让新建窗口应用规则。若规则没有匹配，可用 `niri msg pick-window` 点选桌宠，核对实际的 `app_id` 和 `title`。
+
+原生 Wayland 下由 niri 管理桌宠位置。桌宠从窗口左上向右、向下展开，不再用 GTK 的局部坐标恢复屏幕位置；仍可拖动头像。若拖到屏幕右下边缘，请给聊天框留出展开空间。
 
 ### 语音
 
@@ -103,6 +114,8 @@ Tauri 窗口只运行界面。独立 Node broker 处理客户端连接与观察�
 连接中心后自动检查，持续在线时每 24 小时最多自动检查一次，也可手动检查。Windows 有可用更新时，在左侧导航的「设置」上方显示下载图标，点击直达「客户端更新」。只有用户发起才下载。Rust updater 使用原生保存的中心认证，检查同源地址、大小、SHA-256、发布公钥签名及签名中的应用版本。
 
 下载和验签不停止 Host。安装准备经本机认证控制端点暂停新任务准入，并检查真实活动；可等待，也可显式停止后继续。取消准备恢复准入。安装后的服务恢复由 DEB/NSIS 生命周期负责；Windows 完整安装恢复仍未完成验收。
+
+**Linux**：DEB 安装成功后会通知已运行的 KDE Plasma 会话清除图标缓存，并在该用户的桌面环境下重建应用索引，让任务栏和 `Alt+Space` 搜索使用新图标，不需要注销或重启桌面。从 PiBot 内发起的更新，在安装成功并解除 Host 更新准备后会自动退出旧客户端并打开新版；用 `apt` / `dpkg` 安装不会替用户启动或重启图形客户端。从尚未支持自动重启的旧版升级，仍需手动重开一次。
 
 macOS 没有安装器生命周期：安装准备通过后，客户端先用当前启动器停止 Host，再原位替换 `PiBot.app`；随后在自启动开启时刷新登录项，并用新启动器重新启动原本运行的 Host，最后提示重启客户端。只有启动器确认 Host 已停止且登录项任务已卸载（`status: stopped`、`launchdLoaded: false`）才替换 App；停止失败或缺少确认时不替换，报告“update not installed”，并尝试恢复原本运行的 Host。替换后的恢复失败作为提示附在更新结果中，可在设置页重试。DMG 只用于首次安装，中心分发的是 `PiBot.app.tar.gz`（格式 `app`）。
 

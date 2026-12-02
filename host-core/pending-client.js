@@ -12,9 +12,11 @@
 // 传输错误 reject 为 {code, outcome, status?}：outcome ∈ not-sent/unconfirmed/responded；
 // code 非 CONTROL_ERROR_CODES∪REPLACED 白名单一律按 INTERNAL 过滤；本机
 // ControlApiError status 4xx 且 code 属明确拒绝/missing 集合时视为 responded。
+import { isDeepStrictEqual } from 'node:util';
 import { openPendingStore, assertUuid } from './pending-store.js';
 import { messageError, normalizeEnvelope, assertId } from './message-protocol.js';
 import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
+import { normalizeBodyParts } from '../center-contract/files.js';
 
 // 固定本机连接码（relay 4409 REPLACED 替换关闭）并入白名单；其余非白名单码一律 INTERNAL。
 const STABLE_CODES = new Set([...CONTROL_ERROR_CODES, 'REPLACED']);
@@ -103,6 +105,15 @@ function attachmentsValid(value) {
   return Array.isArray(value) && value.length <= 16 && value.every(attachmentMetaValid);
 }
 
+function parseReceiptBodyParts(value) {
+  if (value === undefined || value === null) return { valid: true, value: null };
+  try {
+    return { valid: true, value: normalizeBodyParts(value) };
+  } catch {
+    return { valid: false, value: null };
+  }
+}
+
 // Host-queued turn admission on the receipt: id/phase/可选 error 的严格形状，
 // 不带文本或凭据。缺失/形状坏使整条回执畸形（读路径保留 unconfirmed，不永久拒绝）。
 function admissionValid(value) {
@@ -118,6 +129,7 @@ function admissionValid(value) {
 
 function validatePrimaryReceipt(result, record) {
   if (!isPlainObject(result)) return { kind: 'malformed' };
+  const parsedBodyParts = parseReceiptBodyParts(result.bodyParts);
   if (
     !idValid(result.botId) ||
     !idValid(result.requestId) ||
@@ -131,12 +143,16 @@ function validatePrimaryReceipt(result, record) {
     !PRIMARY_STATUSES.has(result.status) ||
     (result.admission !== undefined && result.admission !== null && !admissionValid(result.admission)) ||
     !attachmentsValid(result.attachments) ||
+    !parsedBodyParts.valid ||
     !(result.answerText === null || textValid(result.answerText)) ||
     !(result.reason === null || textValid(result.reason))
   ) {
     return { kind: 'malformed' };
   }
   if (result.botId !== record.botId || result.requestId !== record.requestId) {
+    return { kind: 'contradiction' };
+  }
+  if (parsedBodyParts.value !== null && !isDeepStrictEqual(parsedBodyParts.value, record.bodyParts ?? null)) {
     return { kind: 'contradiction' };
   }
   return {
@@ -149,6 +165,7 @@ function validatePrimaryReceipt(result, record) {
       status: result.status,
       ...(result.admission !== undefined && result.admission !== null ? { admission: result.admission } : {}),
       ...(result.attachments !== undefined && result.attachments !== null ? { attachments: result.attachments } : {}),
+      ...(parsedBodyParts.value !== null ? { bodyParts: parsedBodyParts.value } : {}),
       answerText: result.answerText,
       reason: result.reason,
     },
@@ -156,7 +173,7 @@ function validatePrimaryReceipt(result, record) {
 }
 
 // room 回执校验：从 StoredMessage.message 或直接 Envelope 经 normalizeEnvelope 严格校验，
-// 再比较 source/scope/message/作者/类别/text/replyTo。
+// 再比较 source/scope/message/作者/类别/text/replyTo/bodyParts。
 function validateRoomReceipt(result, record) {
   const candidate = isPlainObject(result) && isPlainObject(result.message) ? result.message : result;
   let env;
@@ -172,7 +189,8 @@ function validateRoomReceipt(result, record) {
     env.author.kind === 'user' &&
     env.category === 'public' &&
     env.text === record.text &&
-    (env.replyTo ?? null) === record.replyTo;
+    (env.replyTo ?? null) === record.replyTo &&
+    isDeepStrictEqual(env.bodyParts ?? null, record.bodyParts ?? null);
   return matches ? { kind: 'accepted', receipt: env } : { kind: 'contradiction' };
 }
 
@@ -346,6 +364,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
             text: record.text,
             ...(record.attachments !== undefined ? { attachments: record.attachments } : {}),
             ...(record.delivery === 'steer' ? { delivery: 'steer' } : {}),
+            ...(record.bodyParts !== undefined ? { bodyParts: record.bodyParts } : {}),
           },
           { signal }
         );
@@ -355,7 +374,12 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
           'publishUserMessage',
           {
             scopeId: record.scopeId,
-            input: { messageId: record.messageId, text: record.text, replyTo: record.replyTo },
+            input: {
+              messageId: record.messageId,
+              text: record.text,
+              replyTo: record.replyTo,
+              ...(record.bodyParts !== undefined ? { bodyParts: record.bodyParts } : {}),
+            },
           },
           { signal }
         );

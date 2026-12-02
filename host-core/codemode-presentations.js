@@ -9,6 +9,9 @@
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode';
 import { projectToolPresentation, toolPresentationBytes } from './tool-presentation.js';
 import { MAX_NESTED_CALLS, MAX_NESTED_CALLS_BYTES } from './tool-call-summary.js';
+import { CENTER_FILE_PRESENTATION_KIND } from '../center-contract/files.js';
+
+const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 
 /** SDK callTool 只传 key `c<VM call id>`（call.id 为 1,2,...）；其他形状不猜 id。 */
 function rowIdFromKey(key) {
@@ -50,6 +53,12 @@ function wrapCodemodeExecute(execute) {
         if (id === undefined) return result;
         const presentation = projectToolPresentation(result.details);
         if (presentation === null) return result;
+        if (
+          presentation.kind === CENTER_FILE_PRESENTATION_KIND &&
+          (name !== TRUSTED_CENTER_FILE_PUBLISH_TOOL || result.isError === true)
+        ) {
+          return result;
+        }
         if (presentations.has(id)) {
           // 同 key 重捕获（safe-rerun 返回同一嵌套结果）：覆盖，不重复计预算。
           presentations.set(id, presentation);

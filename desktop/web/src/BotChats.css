@@ -736,7 +736,7 @@
   border: 0;
   background: transparent;
   color: var(--ink-tertiary);
-  min-height: 0;
+  min-height: auto;
   padding: 1px;
   border-radius: var(--radius-full);
   cursor: pointer;
@@ -763,13 +763,14 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
+  flex-shrink: 0;
   width: 100%;
   text-align: left;
   border: 0;
   background: transparent;
   border-radius: var(--radius-sm);
   padding: var(--space-2) 10px;
-  min-height: 0;
+  min-height: auto;
   color: var(--ink-primary);
   cursor: pointer;
 }
@@ -793,6 +794,13 @@
   transition: border-color var(--dur-fast) var(--ease-out);
 }
 .bot-composer .composer-row:focus-within { border-color: var(--signal-primary); }
+.bot-composer.is-drop-hover .composer-row {
+  border-color: var(--signal-primary);
+  box-shadow: 0 0 0 2px var(--signal-primary-soft);
+}
+.bot-composer .composer-upload-strip {
+  margin-bottom: var(--space-1);
+}
 .composer-input {
   flex: 1;
   min-width: 0;
@@ -892,6 +900,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex-shrink: 0;
   min-height: 32px;
   padding: 3px 6px 3px 10px;
 }
@@ -1536,7 +1545,9 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  flex-shrink: 0;
   width: 100%;
+  min-height: auto;
   padding: 7px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -1728,6 +1739,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
   width: 100%;
   min-height: 48px;
   padding: 7px 10px;

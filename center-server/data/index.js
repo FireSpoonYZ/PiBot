@@ -11,6 +11,20 @@ import { googleRulesStore } from './google-rules.js';
 import { dispatchStore } from './dispatch.js';
 import { pairingStore } from './pairing.js';
 import { createTaskStore } from './tasks.js';
+import { centerFilesStore } from './files.js';
+import {
+  MEMORY_PACKAGE_IDS,
+  ensureMemoryPolicySchema,
+  isBuiltinMemoryInstallation,
+  memoryPolicyStore,
+  mergeEffectiveConfig,
+  migrateMemoryPolicyV13ToV14,
+  validateHindsightTextFields,
+} from './memory-policy.js';
+import {
+  CENTER_FILE_DEFAULT_MAX_BYTES,
+  CENTER_FILE_DEFAULT_QUOTA_BYTES,
+} from '../../center-contract/files.js';
 import {
   GOOGLE_WORKSPACE_DISPLAY_NAME,
   GOOGLE_WORKSPACE_INSTALLATION_ID,
@@ -127,6 +141,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
   const db = new DatabaseSync(join(dataRoot, 'center.sqlite'));
   // Declared here because the snapshot helpers below run before the store object literal is built.
   let store;
+  let memoryPolicy;
   function createValidatorAjv(useDefaults) {
     const instance = new Ajv({ allErrors: true, strict: false, ...(useDefaults ? { useDefaults: true } : {}) });
     instance.addFormat('credential-ref', { type: 'string', validate: (value) => value.length > 0 });
@@ -259,13 +274,18 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ?? { deviceId, botId, installationId: id, enabled: false, overrides: {}, revision: 0 };
   }
   function capabilityFor(deviceId, botId, id) {
+    const installation = requireInstallation(id);
     const config = configFor(id);
     const binding = publicBinding(bindingFor(deviceId, botId, id));
-    return { ...binding, globalConfig: config.globalConfig, effectiveConfig: merge(config.globalConfig, binding.overrides), configSchema: config.configSchema };
+    return {
+      ...binding,
+      globalConfig: config.globalConfig,
+      effectiveConfig: mergeEffectiveConfig(installation, config.globalConfig, binding.overrides),
+      configSchema: config.configSchema,
+    };
   }
   /** Managed capabilities that get an enabled binding by default; overrides() can supply per-Bot defaults. */
   const DEFAULT_BINDINGS = {
-    'e-launcher.hindsight': { overrides: (bot) => ({ projectId: `${bot.name}-${bot.botId}` }) },
     'e-launcher.billion-context': {},
     'e-launcher.ask-user-question': {},
     'e-launcher.tasks': {},
@@ -284,7 +304,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     if (installation.visibilityScope === 'global') return {};
     return null;
   }
-  /** Default bindings for a newly registered Bot: Hindsight projectId is name-botId; Billion Context uses the global config; global skills enable automatically. Existing rows (incl. explicit disables) are kept. Caller must hold a transaction. */
+  /** Default bindings for a newly registered Bot: default plugins + global skills, plus compiled unified memory policy bindings. Existing rows (incl. explicit disables) are kept. Caller must hold a transaction. */
   function initializeBotDefaults(bot) {
     let added = false;
     for (const installation of store.listInstallations()) {
@@ -294,7 +314,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       if (existing.revision !== 0 && !existing.autoRevoked) continue;
       const overrides = existing.revision !== 0 ? existing.overrides : (defaults.overrides?.(bot) ?? {});
       const config = configFor(installation.installationId);
-      validate(config.configSchema, merge(config.globalConfig, overrides));
+      validate(config.configSchema, mergeEffectiveConfig(installation, config.globalConfig, overrides));
       const binding = {
         deviceId: bot.deviceId,
         botId: bot.botId,
@@ -305,6 +325,9 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         ...(isGlobalAutoSeed(installation) ? { autoSeeded: true } : {}),
       };
       db.prepare('INSERT INTO bindings VALUES (?, ?, ?, ?) ON CONFLICT(device_id, bot_id, installation_id) DO UPDATE SET json = excluded.json').run(bot.deviceId, bot.botId, installation.installationId, json(binding));
+      added = true;
+    }
+    if (memoryPolicy?._compileMemoryPolicyForBots([bot], { allowSkipInvalidHindsight: true }).changed) {
       added = true;
     }
     return added;
@@ -320,7 +343,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       if (existing.revision !== 0 && !existing.autoRevoked) continue;
       const overrides = existing.revision !== 0 ? existing.overrides : (defaults.overrides?.(bot) ?? {});
       const config = configFor(installation.installationId);
-      validate(config.configSchema, merge(config.globalConfig, overrides));
+      validate(config.configSchema, mergeEffectiveConfig(installation, config.globalConfig, overrides));
       const binding = {
         deviceId: bot.deviceId,
         botId: bot.botId,
@@ -339,7 +362,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     if (!installation.enabled) return;
     const bindings = db.prepare('SELECT json FROM bindings WHERE installation_id = ?').all(id).map(parse);
     for (const binding of bindings) {
-      if (binding.enabled) validate(config.configSchema, merge(config.globalConfig, binding.overrides));
+      if (binding.enabled) validate(config.configSchema, mergeEffectiveConfig(installation, config.globalConfig, binding.overrides));
     }
   }
   function credential(id) {
@@ -413,7 +436,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       collectCredentialRefs(config.configSchema, config.effectiveConfig, capabilityRefs);
       if (enabled) {
         validate(config.configSchema, config.effectiveConfig);
-        if (installation.target === 'host') for (const ref of capabilityRefs) refs.add(ref);
+        if (installation.target === 'host') for (const ref of capabilityRefs) if (credential(ref)?.configured) refs.add(ref);
       }
       return {
         installationId: installation.installationId, kind: installation.kind, target: installation.target,
@@ -507,9 +530,11 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
   function desiredFor(deviceId) { return deviceDesired(deviceId, executionContent(deviceId)); }
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    let migratedMemoryPolicyV14 = false;
     transaction(() => {
-      let version = db.prepare('PRAGMA user_version').get().user_version;
-      if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(version)) throw error('UNSUPPORTED_SCHEMA', 'Unsupported center database schema');
+      const initialVersion = db.prepare('PRAGMA user_version').get().user_version;
+      let version = initialVersion;
+      if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(version)) throw error('UNSUPPORTED_SCHEMA', 'Unsupported center database schema');
       if (version === 0) {
         db.exec(`
           CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, config_revision INTEGER NOT NULL);
@@ -722,6 +747,47 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         `);
         version = 12;
       }
+      if (version === 12) {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS center_file_policy (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            library_id TEXT NOT NULL,
+            max_file_bytes INTEGER NOT NULL,
+            quota_bytes INTEGER NOT NULL,
+            revision INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS center_files (
+            file_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_center_files_created
+            ON center_files(created_at DESC, file_id DESC);
+          CREATE INDEX IF NOT EXISTS idx_center_files_kind_created
+            ON center_files(kind, created_at DESC, file_id DESC);
+          PRAGMA user_version = 13;
+        `);
+        const existingPolicy = db.prepare('SELECT id FROM center_file_policy WHERE id = 1').get();
+        if (!existingPolicy) {
+          db.prepare(
+            'INSERT INTO center_file_policy (id, library_id, max_file_bytes, quota_bytes, revision) VALUES (1, ?, ?, ?, 0)',
+          ).run(randomUUID(), CENTER_FILE_DEFAULT_MAX_BYTES, CENTER_FILE_DEFAULT_QUOTA_BYTES);
+        }
+        version = 13;
+      }
+      if (version === 13) {
+        migrateMemoryPolicyV13ToV14(db, { withActivation, activeInstallation });
+        db.exec('PRAGMA user_version = 14;');
+        version = 14;
+        migratedMemoryPolicyV14 = initialVersion > 0;
+      }
+      if (version === 14) {
+        ensureMemoryPolicySchema(db);
+      }
     });
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -879,12 +945,34 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ...googleRuleMethods
     } = googleRulesStore(db, transaction, { onAssistantChanged: bump });
     const { _delivery: dispatchDelivery, ...dispatchMethods } = dispatchStore(db, transaction);
+    memoryPolicy = memoryPolicyStore(db, transaction, {
+      bump,
+      validate,
+      configFor,
+      credential,
+      assertId,
+      compareBotRefs,
+      activeInstallation,
+      listInstallations: () => store.listInstallations(),
+      listDeploymentPlans: (deviceId) => store.listDeploymentPlans(deviceId),
+      listDeploymentReceipts: (installationId) => store.listDeploymentReceipts(installationId),
+      getDeviceRuntimeStatus: (deviceId, online) => store.getDeviceRuntimeStatus(deviceId, online),
+      getRuntimeReceipt: (deviceId) => store.getRuntimeReceipt(deviceId),
+    });
+    const {
+      _compileMemoryPolicyForBots: _compileMemoryPolicy,
+      _prepareLegacyHindsightEnable: _prepareLegacyHindsight,
+      _syncFromLegacyBotCapability: _syncMemoryPolicy,
+      ...memoryPolicyMethods
+    } = memoryPolicy;
     store = {
       ...webhookStore(db, transaction, { extraDeliveries: [googleRuleDelivery, googleAssistantDelivery, dispatchDelivery] }),
       ...googleRuleMethods,
       ...dispatchMethods,
       ...pairingStore(db, transaction),
       ...createTaskStore({ db, transaction, listBotsSnapshot, listBotCapabilityDirectory }),
+      ...centerFilesStore(db, transaction),
+      ...memoryPolicyMethods,
       getInstallationId() {
         const epoch = db.prepare('SELECT epoch FROM sync_meta WHERE id = 1').get()?.epoch;
         if (typeof epoch === 'string' && UUID_RE.test(epoch)) return epoch.toLowerCase();
@@ -1149,6 +1237,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           const deleteBotStmt = db.prepare('DELETE FROM device_bots WHERE device_id = ? AND bot_id = ?');
           const deleteModelStmt = db.prepare('DELETE FROM bot_models WHERE device_id = ? AND bot_id = ?');
           const deleteBindingStmt = db.prepare('DELETE FROM bindings WHERE device_id = ? AND bot_id = ?');
+          const deleteMemoryPolicyStmt = db.prepare('DELETE FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?');
           for (const removedBotId of existingMap.keys()) {
             seq += 1;
             deleteBotStmt.run(deviceId, removedBotId);
@@ -1157,6 +1246,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             store.cancelTaskDispatchesForBot(deviceId, removedBotId);
             deleteModelStmt.run(deviceId, removedBotId);
             deleteBindingStmt.run(deviceId, removedBotId);
+            deleteMemoryPolicyStmt.run(deviceId, removedBotId);
             insertEventStmt.run(seq, deviceId, removedBotId, 'delete', null, nowIso);
           }
           if (seq !== meta.seq) {
@@ -1277,6 +1367,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           store.cancelTaskDispatchesForBot(deviceId, botId);
           db.prepare('DELETE FROM bot_models WHERE device_id = ? AND bot_id = ?').run(deviceId, botId);
           db.prepare('DELETE FROM bindings WHERE device_id = ? AND bot_id = ?').run(deviceId, botId);
+          db.prepare('DELETE FROM bot_memory_policies WHERE device_id = ? AND bot_id = ?').run(deviceId, botId);
           db.prepare('INSERT INTO bot_events (seq, device_id, bot_id, op, json, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(seq, deviceId, botId, 'delete', null, nowIso);
           db.prepare('UPDATE sync_meta SET seq = ? WHERE id = 1').run(seq);
           if (seq > 5000) {
@@ -1372,10 +1463,19 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         return transaction(() => {
           const current = requireInstallation(id);
           const result = { ...current, activation: { status: activation.status, error: safeActivationError(activation.error, activation.status), updatedAt: new Date().toISOString() } };
-          // An installation becoming active seeds default bindings for existing Bots that never chose.
-          if (!activeInstallation(current) && activeInstallation(result)) seedBotDefaults(result);
-          if (activeInstallation(current) !== activeInstallation(result)) bump();
+          const becameActive = !activeInstallation(current) && activeInstallation(result);
+          const activeChanged = activeInstallation(current) !== activeInstallation(result);
           save('installations', id, result);
+          // An installation becoming active seeds default bindings for existing Bots that never chose
+          // and recompiles unified memory policy bindings when a built-in memory plugin activates.
+          let reconciledChanged = false;
+          if (becameActive) {
+            seedBotDefaults(result);
+            if (isBuiltinMemoryInstallation(result)) {
+              reconciledChanged = memoryPolicy.reconcileMemoryPolicyBindings().changed;
+            }
+          }
+          if (activeChanged && !reconciledChanged) bump();
           return result;
         });
       },
@@ -1401,6 +1501,10 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           validate(current.configSchema, input.globalConfig, true);
           checkEnabledBindings(id, { ...current, globalConfig: input.globalConfig }, installation);
           db.prepare('UPDATE installation_configs SET json = ?, revision = ? WHERE installation_id = ?').run(json(input.globalConfig), current.revision + 1, id);
+          if (isBuiltinMemoryInstallation(installation, MEMORY_PACKAGE_IDS.hindsight)) {
+            db.prepare('UPDATE memory_policy SET revision = revision + 1, updated_at = ? WHERE id = 1')
+              .run(new Date().toISOString());
+          }
           bump(); return configFor(id);
         });
       },
@@ -1423,6 +1527,10 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         if (typeof input.enabled !== 'boolean') throw error('INVALID_ARGUMENT', 'enabled must be boolean');
         return transaction(() => {
           const installation = requireInstallation(id);
+          if (isBuiltinMemoryInstallation(installation)) {
+            const botExists = db.prepare('SELECT 1 FROM device_bots WHERE device_id = ? AND bot_id = ?').get(deviceId, botId);
+            if (!botExists) throw error('NOT_FOUND', 'Bot not found');
+          }
           const config = configFor(id);
           const current = bindingFor(deviceId, botId, id);
           assertRevision(input.expectedRevision, current.revision);
@@ -1433,9 +1541,38 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           if (input.enabled && !current.enabled && !activeInstallation(installation)) {
             throw error('FORBIDDEN', 'Capability is not globally enabled');
           }
-          validate(config.configSchema, merge(config.globalConfig, input.overrides), !input.enabled);
-          const binding = { deviceId, botId, installationId: id, enabled: input.enabled, overrides: input.overrides, revision: current.revision + 1, explicitAssigned: true };
+          const isHindsightPlugin = isBuiltinMemoryInstallation(installation, MEMORY_PACKAGE_IDS.hindsight);
+          let bindingOverrides = input.overrides;
+          let policyOverrides = input.overrides;
+          if (isHindsightPlugin && input.enabled) {
+            const prepared = memoryPolicy._prepareLegacyHindsightEnable({
+              deviceId,
+              botId,
+              currentEnabled: current.enabled,
+              currentOverrides: current.overrides,
+              inputOverrides: input.overrides,
+            });
+            bindingOverrides = prepared.bindingOverrides;
+            policyOverrides = prepared.policyHindsightOverrides;
+          }
+          const effectiveConfig = mergeEffectiveConfig(installation, config.globalConfig, bindingOverrides);
+          validate(config.configSchema, effectiveConfig, !input.enabled);
+          if (isHindsightPlugin && input.enabled) {
+            validateHindsightTextFields(bindingOverrides);
+            validateHindsightTextFields(effectiveConfig);
+            if (typeof effectiveConfig.apiKeyRef === 'string' && effectiveConfig.apiKeyRef.length > 0 && !credential(effectiveConfig.apiKeyRef)?.configured) {
+              throw error('VALIDATION_FAILED', 'Referenced Hindsight API key credential is not configured');
+            }
+          }
+          const binding = { deviceId, botId, installationId: id, enabled: input.enabled, overrides: bindingOverrides, revision: current.revision + 1, explicitAssigned: true };
           db.prepare('INSERT INTO bindings VALUES (?, ?, ?, ?) ON CONFLICT(device_id, bot_id, installation_id) DO UPDATE SET json = excluded.json').run(deviceId, botId, id, json(binding));
+          memoryPolicy._syncFromLegacyBotCapability({
+            deviceId,
+            botId,
+            installation,
+            enabled: input.enabled,
+            overrides: policyOverrides,
+          });
           bump(); return capabilityFor(deviceId, botId, id);
         });
       },
@@ -2060,6 +2197,9 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       },
       close() { db.close(); },
     };
+    if (migratedMemoryPolicyV14) {
+      memoryPolicy.reconcileMemoryPolicyBindings();
+    }
     return store;
   } catch (err) {
     try { db.close(); } catch { /* Preserve original error. */ }

@@ -3,6 +3,8 @@ import type * as React from 'react';
 import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { LabelStack } from '../layout';
+import { BotMemorySection } from '../memory/BotMemorySection';
+import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
@@ -271,6 +273,7 @@ export function DevicesTab({
   });
   const [cfgModel, setCfgModel] = useState<BotModelConfig | null>(null);
   const [cfgCaps, setCfgCaps] = useState<BotCapabilityEntry[]>([]);
+  const [memoryPolicySupported, setMemoryPolicySupported] = useState(false);
   const [cfgLearning, setCfgLearning] = useState<BotLearningStatus | null>(null);
   const [learnMemoryEvery, setLearnMemoryEvery] = useState(5);
   const [learnSkillEvery, setLearnSkillEvery] = useState(10);
@@ -497,6 +500,7 @@ export function DevicesTab({
   const closeBuiltinBotConfig = useCallback(() => {
     botEditorGenRef.current += 1;
     setCfgBot(null);
+    setMemoryPolicySupported(false);
     setCfgLoading(false);
     setCfgProfileBusy(false);
     setCfgModelBusy(false);
@@ -749,6 +753,7 @@ export function DevicesTab({
     setActiveModal(null);
     setCfgBot(bot);
     setCfgTab('basic');
+    setMemoryPolicySupported(false);
     setCfgProfileBusy(false);
     setCfgModelBusy(false);
     setCfgLearningBusy(false);
@@ -916,6 +921,21 @@ export function DevicesTab({
     }
   };
 
+  const reloadBotCaps = useCallback(
+    async (deviceId: string, botId: string) => {
+      const gen = botEditorGenRef.current;
+      try {
+        const capsList = await api.listBotCapabilities(deviceId, botId);
+        if (botEditorGenRef.current === gen) {
+          setCfgCaps(capsList);
+        }
+      } catch {
+        // Keep current capability rows if background reload fails transiently.
+      }
+    },
+    [api],
+  );
+
   const handleToggleBotCap = async (entry: BotCapabilityEntry, nextEnabled: boolean) => {
     if (!cfgBot) return;
     const targetDeviceId = cfgBot.deviceId;
@@ -935,13 +955,17 @@ export function DevicesTab({
         },
       );
       if (botEditorGenRef.current === gen) {
-        setCfgCaps(prev =>
-          prev.map(item =>
-            item.installation.installationId === entry.installation.installationId
-              ? { ...item, config: updated }
-              : item,
-          ),
-        );
+        if (isMemoryPluginPackageId(entry.installation.packageId)) {
+          await reloadBotCaps(targetDeviceId, targetBotId);
+        } else {
+          setCfgCaps(prev =>
+            prev.map(item =>
+              item.installation.installationId === entry.installation.installationId
+                ? { ...item, config: updated }
+                : item,
+            ),
+          );
+        }
       }
     } catch (err) {
       if (botEditorGenRef.current === gen) {
@@ -1360,36 +1384,57 @@ export function DevicesTab({
             )}
 
             {cfgTab === 'caps' && (
-              <section className="ca-section">
-                <div className="ca-section-head">
-                  <h3 className="ca-section-title">{t('技能与扩展授权', 'Skills & extensions')}</h3>
-                </div>
-                <div className="ca-list">
-                  {cfgCaps.length === 0 ? (
-                    <div className="ca-empty">{t('中心暂无已安装的技能或工具扩展', 'No skills or extensions installed in center yet')}</div>
-                  ) : (
-                    cfgCaps.map(entry => (
-                      <div key={entry.installation.installationId} className="ca-row">
-                        <div className="ca-row-main">
-                          <div className="ca-row-title">
-                            <span>{entry.installation.displayName}</span>
-                            <span className="ca-pill ca-pill-muted">{entry.installation.kind}</span>
+              <>
+                <BotMemorySection
+                  key={botKey(cfgBot.deviceId, cfgBot.botId)}
+                  api={api}
+                  deviceId={cfgBot.deviceId}
+                  botId={cfgBot.botId}
+                  variant="center"
+                  onSupportChange={setMemoryPolicySupported}
+                  onChanged={() => {
+                    void reloadBotCaps(cfgBot.deviceId, cfgBot.botId);
+                  }}
+                />
+                <section className="ca-section">
+                  <div className="ca-section-head">
+                    <h3 className="ca-section-title">{t('技能与扩展授权', 'Skills & extensions')}</h3>
+                  </div>
+                  <div className="ca-list">
+                    {(() => {
+                      const visibleCfgCaps = memoryPolicySupported
+                        ? cfgCaps.filter(entry => !isMemoryPluginPackageId(entry.installation.packageId))
+                        : cfgCaps;
+                      if (visibleCfgCaps.length === 0) {
+                        return (
+                          <div className="ca-empty">
+                            {t('中心暂无已安装的技能或工具扩展', 'No skills or extensions installed in center yet')}
                           </div>
-                          <div className="ca-row-sub">{entry.installation.packageId}</div>
+                        );
+                      }
+                      return visibleCfgCaps.map(entry => (
+                        <div key={entry.installation.installationId} className="ca-row">
+                          <div className="ca-row-main">
+                            <div className="ca-row-title">
+                              <span>{entry.installation.displayName}</span>
+                              <span className="ca-pill ca-pill-muted">{entry.installation.kind}</span>
+                            </div>
+                            <div className="ca-row-sub">{entry.installation.packageId}</div>
+                          </div>
+                          <div className="ca-row-actions">
+                            <CaSwitch
+                              checked={entry.config.enabled}
+                              disabled={togglingCapId === entry.installation.installationId}
+                              label={t(`为 ${liveBot.name} 启用 ${entry.installation.displayName}`, `Enable ${entry.installation.displayName} for ${liveBot.name}`)}
+                              onChange={next => void handleToggleBotCap(entry, next)}
+                            />
+                          </div>
                         </div>
-                        <div className="ca-row-actions">
-                          <CaSwitch
-                            checked={entry.config.enabled}
-                            disabled={togglingCapId === entry.installation.installationId}
-                            label={t(`为 ${liveBot.name} 启用 ${entry.installation.displayName}`, `Enable ${entry.installation.displayName} for ${liveBot.name}`)}
-                            onChange={next => void handleToggleBotCap(entry, next)}
-                          />
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+                      ));
+                    })()}
+                  </div>
+                </section>
+              </>
             )}
 
             {cfgTab === 'learning' && (

@@ -7,3 +7,5 @@ export const DEPLOYMENT_PHASES = Object.freeze([
 export const HEALTH_STATES = Object.freeze(['ready', 'disconnected', 'needs-auth', 'unsupported', 'disabled']);
 export const RUNTIME_APPLY_STATUSES = Object.freeze(['pending', 'applying', 'waiting-idle', 'applied', 'failed']);
 export const ACTIVATION_STATUSES = Object.freeze(['disabled', 'enabling', 'enabled', 'failed']);
+
+export * from './files.js';

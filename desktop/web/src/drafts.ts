@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  BodyPart,
   DesktopDraftEntry,
   DesktopDraftFileRef,
   DesktopIdentity,
@@ -16,11 +17,16 @@ import {
   dedupeAttachmentMetas,
   mergeWithdrawnIntoDraft,
 } from '../../../web/src/composerFlowControl';
+import {
+  extractCenterFileRefs,
+  flattenBodyParts,
+} from '../../../web/src/center-files';
 
 export interface DraftSnapshot {
   text: string;
   files: DesktopDraftFileRef[];
   attachments?: ImageAttachment[];
+  bodyParts?: BodyPart[];
 }
 
 export type DraftAttemptPhase =
@@ -71,6 +77,7 @@ export interface ReconcileOutcome {
 export interface DraftWidgetState {
   key: string | null;
   text: string;
+  bodyParts: BodyPart[];
   files: DesktopDraftFileRef[];
   attachments: ImageAttachment[];
   dirty: boolean;
@@ -82,17 +89,19 @@ export interface DraftWidgetState {
   conflict: DraftSnapshot | null;
   attempt: DraftAttempt | null;
   editText(v: string): void;
+  editBodyParts(parts: readonly BodyPart[]): void;
   addFile(ref: DesktopDraftFileRef): void;
   removeFile(index: number): void;
   /** 仅已成功上传到目标 Host 的附件才允许进入草稿（按 id 元数据排序保留）。
    *  expectedKey 提供原子归属校验：当前 keyRef 不匹配/同 id 已存在/超限（16 张）均拒绝并返回 false。 */
   addAttachment(att: ImageAttachment, expectedKey?: string): boolean;
   removeAttachment(index: number): void;
-  /** 将撤回的排队消息文本与已上传图片原子合并至当前草稿最前（不覆盖未发草稿）。 */
+  /** 将撤回的排队消息文本、内联中心文件引用与已上传图片原子合并至当前草稿最前（不覆盖未发草稿）。 */
   mergeRecalled(
     recalledTexts: readonly string[],
     recalledAttachments?: readonly ImageAttachment[],
     expectedKey?: string,
+    recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
   ): boolean;
   retrySave(): void;
   /** 同步取得唯一发送锁并冻结完整输入（首 await 前调用），返回实际冻结副本。 */
@@ -139,14 +148,136 @@ function errText(e: unknown): string {
 }
 
 const MAX_DRAFT_ATTACHMENTS = 16;
+const MAX_DRAFT_CENTER_FILE_REFS = 16;
+
+function cloneBodyParts(parts?: readonly BodyPart[]): BodyPart[] {
+  if (!parts || parts.length === 0) return [];
+  return parts.map((p) =>
+    p.type === 'text'
+      ? { type: 'text', text: p.text }
+      : { type: 'centerFile', libraryId: p.libraryId, fileId: p.fileId, nameAtInsert: p.nameAtInsert },
+  );
+}
+
+/** 轻量安全规范化：合并相邻文本、去除空文本、超 16 个芯片时将多余项降级为纯文本，绝不抛异常。 */
+function safeNormalizeDraftParts(parts?: readonly BodyPart[]): BodyPart[] {
+  if (!parts || parts.length === 0) return [];
+  const out: BodyPart[] = [];
+  let refCount = 0;
+  const pushText = (text: string) => {
+    if (!text) return;
+    const prev = out[out.length - 1];
+    if (prev && prev.type === 'text') prev.text += text;
+    else out.push({ type: 'text', text });
+  };
+  for (const part of parts) {
+    if (part.type === 'text') {
+      pushText(part.text);
+    } else if (part.type === 'centerFile') {
+      if (refCount < MAX_DRAFT_CENTER_FILE_REFS) {
+        refCount += 1;
+        out.push({
+          type: 'centerFile',
+          libraryId: part.libraryId,
+          fileId: part.fileId,
+          nameAtInsert: part.nameAtInsert,
+        });
+      } else {
+        pushText(`@${part.nameAtInsert}`);
+      }
+    }
+  }
+  return out;
+}
+
+function partsFromDraftTextOrParts(text: string, bodyParts?: readonly BodyPart[]): BodyPart[] {
+  if (bodyParts && bodyParts.length > 0) {
+    return safeNormalizeDraftParts(bodyParts);
+  }
+  return text ? [{ type: 'text', text }] : [];
+}
+
+/** 仅当包含 centerFile 芯片时返回持久化 bodyParts，纯文本草稿省略以保持字节兼容。 */
+function persistableBodyParts(parts?: readonly BodyPart[]): BodyPart[] | undefined {
+  if (!parts || parts.length === 0) return undefined;
+  const normalized = safeNormalizeDraftParts(parts);
+  return extractCenterFileRefs(normalized).length > 0 ? normalized : undefined;
+}
+
+function sameBodyParts(a?: readonly BodyPart[], b?: readonly BodyPart[]): boolean {
+  const x = a ?? [];
+  const y = b ?? [];
+  if (x.length !== y.length) return false;
+  for (let i = 0; i < x.length; i += 1) {
+    const p = x[i];
+    const q = y[i];
+    if (p.type !== q.type) return false;
+    if (p.type === 'text' && q.type === 'text') {
+      if (p.text !== q.text) return false;
+    } else if (p.type === 'centerFile' && q.type === 'centerFile') {
+      if (p.libraryId !== q.libraryId || p.fileId !== q.fileId || p.nameAtInsert !== q.nameAtInsert) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function mergeRecalledDraftParts(
+  existingText: string,
+  existingParts: readonly BodyPart[],
+  recalledTexts: readonly string[],
+  recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
+): { text: string; bodyParts: BodyPart[] } {
+  const count = Math.max(recalledTexts.length, recalledBodyParts?.length ?? 0);
+  const chunks: BodyPart[][] = [];
+  let anyCenterFile = extractCenterFileRefs(existingParts).length > 0;
+  for (let i = 0; i < count; i += 1) {
+    const bp = recalledBodyParts?.[i];
+    if (bp && bp.length > 0) {
+      const norm = safeNormalizeDraftParts(bp);
+      const hasRefs = extractCenterFileRefs(norm).length > 0;
+      if (hasRefs || flattenBodyParts(norm).trim().length > 0) {
+        if (hasRefs) anyCenterFile = true;
+        chunks.push(norm);
+        continue;
+      }
+    }
+    const t = recalledTexts[i];
+    if (typeof t === 'string' && t.trim().length > 0) {
+      chunks.push([{ type: 'text', text: t }]);
+    }
+  }
+  if (!anyCenterFile) {
+    const nextText = mergeWithdrawnIntoDraft(existingText, recalledTexts);
+    return { text: nextText, bodyParts: nextText ? [{ type: 'text', text: nextText }] : [] };
+  }
+  if (chunks.length === 0) {
+    const normExisting = safeNormalizeDraftParts(existingParts);
+    return { text: flattenBodyParts(normExisting), bodyParts: normExisting };
+  }
+  const existingNorm = safeNormalizeDraftParts(existingParts);
+  const hasExisting =
+    extractCenterFileRefs(existingNorm).length > 0 || flattenBodyParts(existingNorm).trim().length > 0;
+  const ordered = hasExisting ? [...chunks, existingNorm] : chunks;
+  const combined: BodyPart[] = [];
+  ordered.forEach((chunk, idx) => {
+    if (idx > 0) combined.push({ type: 'text', text: '\n' });
+    combined.push(...chunk);
+  });
+  const merged = safeNormalizeDraftParts(combined);
+  return { text: flattenBodyParts(merged), bodyParts: merged };
+}
 
 interface RecalledDraftBuffer {
   texts: string[];
+  bodyPartsList: (BodyPart[] | undefined)[];
   attachments: ImageAttachment[];
 }
 
 interface MemoryDraft {
   text: string;
+  bodyParts: BodyPart[];
   files: DesktopDraftFileRef[];
   attachments: ImageAttachment[];
   dirty: boolean;
@@ -273,6 +404,7 @@ function getMem(key: string): MemoryDraft {
   if (!m) {
     m = {
       text: '',
+      bodyParts: [],
       files: [],
       attachments: [],
       dirty: false,
@@ -318,25 +450,28 @@ function isMidFlight(m: MemoryDraft): boolean {
   return !!m.attempt && (m.attempt.phase === 'locked' || m.attempt.phase === 'enqueued' || m.attempt.phase === 'cleared');
 }
 
-/** 拷贝草稿（files/attachments 逐项复制，保持原字段与顺序）。 */
+/** 拷贝草稿（files/attachments/bodyParts 逐项复制，保持原字段与顺序）。 */
 function copyDraft(entry: DesktopDraftEntry): DesktopDraftEntry {
+  const bp = persistableBodyParts(entry.bodyParts);
   return {
     text: entry.text,
     files: entry.files.map((f) => ({ ...f })),
     ...(entry.attachments?.length ? { attachments: entry.attachments.map((a) => ({ ...a })) } : {}),
+    ...(bp ? { bodyParts: bp } : {}),
   };
 }
 
 /** client 已知的持久草稿副本（冲突后用于查看/采用；core 写失败会 ui_get 回读刷新）。 */
 function latestPersistedDraft(api: DesktopViewApi, key: string): DraftSnapshot | null {
   const saved = api.snapshot?.state.drafts[key];
-  return saved
-    ? {
-        text: saved.text,
-        files: saved.files.map((f) => ({ ...f })),
-        ...(saved.attachments?.length ? { attachments: saved.attachments.map((a) => ({ ...a })) } : {}),
-      }
-    : null;
+  if (!saved) return null;
+  const bp = persistableBodyParts(saved.bodyParts);
+  return {
+    text: saved.text,
+    files: saved.files.map((f) => ({ ...f })),
+    ...(saved.attachments?.length ? { attachments: saved.attachments.map((a) => ({ ...a })) } : {}),
+    ...(bp ? { bodyParts: bp } : {}),
+  };
 }
 
 /** core 的已知版本冲突：clearDraft 直接抛 DRAFT_CONFLICT，saveDraft→ui_set CAS 抛 REQUEST_CONFLICT。 */
@@ -359,10 +494,11 @@ function currentAttempt(handle: DraftHandle): AttemptRef | null {
   return { mem, attempt };
 }
 
-/** 按冻结输入匹配待发送记录（kind/target/bot 或 scope/业务 ID，并核对文本与 room replyTo）。 */
+/** 按冻结输入匹配待发送记录（kind/target/bot 或 scope/业务 ID，并核对文本、bodyParts 与 room replyTo）。 */
 function matchesInput(item: PendingRecord, input: PendingEnqueueInput): boolean {
   if (item.targetDeviceId !== input.targetDeviceId) return false;
   if (item.text !== input.text) return false;
+  if (!sameBodyParts(item.bodyParts, input.bodyParts)) return false;
   if (input.kind === 'primary') {
     return item.kind === 'primary' && item.botId === input.botId && item.requestId === input.requestId;
   }
@@ -382,10 +518,11 @@ function recordStateOf(item: PendingRecord): string {
 }
 
 function hydrateMemFromSnapshotIfClean(api: DesktopViewApi, key: string, mem: MemoryDraft): void {
-  if (!mem.attempt && mem.text === '' && mem.files.length === 0 && mem.attachments.length === 0 && !mem.dirty) {
+  if (!mem.attempt && mem.text === '' && mem.bodyParts.length === 0 && mem.files.length === 0 && mem.attachments.length === 0 && !mem.dirty) {
     const saved = api.snapshot?.state.drafts[key];
     if (saved) {
       mem.text = saved.text;
+      mem.bodyParts = partsFromDraftTextOrParts(saved.text, saved.bodyParts);
       mem.files = saved.files.map((f) => ({ ...f }));
       mem.attachments = saved.attachments ? saved.attachments.map((a) => ({ ...a })) : [];
       mem.savedVersion = mem.version;
@@ -397,8 +534,21 @@ function stashRecalledBuffer(
   mem: MemoryDraft,
   recalledTexts: readonly string[],
   recalledAttachments: readonly ImageAttachment[],
+  recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
 ): boolean {
-  const validTexts = recalledTexts.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+  const count = Math.max(recalledTexts.length, recalledBodyParts?.length ?? 0);
+  const validTexts: string[] = [];
+  const validParts: (BodyPart[] | undefined)[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const bp = recalledBodyParts?.[i];
+    const normBp = bp && bp.length > 0 ? safeNormalizeDraftParts(bp) : undefined;
+    const rawText = typeof recalledTexts[i] === 'string' ? recalledTexts[i] : '';
+    const effectiveText = normBp ? flattenBodyParts(normBp) : rawText;
+    if ((normBp && extractCenterFileRefs(normBp).length > 0) || effectiveText.trim().length > 0) {
+      validTexts.push(effectiveText);
+      validParts.push(normBp && extractCenterFileRefs(normBp).length > 0 ? normBp : undefined);
+    }
+  }
   const validAtts = dedupeAttachmentMetas(
     [],
     recalledAttachments.map((a) => ({ ...a })),
@@ -407,7 +557,8 @@ function stashRecalledBuffer(
   if (validTexts.length === 0 && validAtts.length === 0) return false;
   const prev = mem.recalledBuffer;
   mem.recalledBuffer = {
-    texts: prev ? [...validTexts, ...prev.texts] : [...validTexts],
+    texts: prev ? [...validTexts, ...prev.texts] : validTexts,
+    bodyPartsList: prev ? [...validParts, ...prev.bodyPartsList] : validParts,
     attachments: dedupeAttachmentMetas(prev ? prev.attachments : [], validAtts, MAX_DRAFT_ATTACHMENTS),
   };
   return true;
@@ -429,10 +580,12 @@ function persistMemDraft(
     // 否则会用读回的新 revision 覆盖更新的磁盘草稿。
     if (mem.savePaused) return;
     if (mem.attempt && !force) return; // 发送 attempt 冻结中：不让迟到 autosave 写回旧草稿
+    const bp = persistableBodyParts(content.bodyParts);
     await api.saveDraft(k, {
       text: content.text,
       files: [...content.files],
       ...(content.attachments?.length ? { attachments: content.attachments.map((a) => ({ ...a })) } : {}),
+      ...(bp ? { bodyParts: bp } : {}),
     } satisfies DesktopDraftEntry);
     mem.savedVersion = Math.max(mem.savedVersion, versionAtSchedule);
     if (mem.version <= mem.savedVersion) {
@@ -469,6 +622,7 @@ function scheduleExternalDraftSave(api: DesktopViewApi, key: string, mem: Memory
     text: mem.text,
     files: [...mem.files],
     attachments: [...mem.attachments],
+    bodyParts: persistableBodyParts(mem.bodyParts),
   };
   void persistMemDraft(api, key, content, v, false);
 }
@@ -477,14 +631,16 @@ function flushRecalledBuffer(api: DesktopViewApi, key: string, mem: MemoryDraft)
   const buf = mem.recalledBuffer;
   if (!buf) return false;
   mem.recalledBuffer = null;
-  const nextText = mergeWithdrawnIntoDraft(mem.text, buf.texts);
+  const merged = mergeRecalledDraftParts(mem.text, mem.bodyParts, buf.texts, buf.bodyPartsList);
   const nextAtts = dedupeAttachmentMetas(mem.attachments, buf.attachments, MAX_DRAFT_ATTACHMENTS);
   const changed =
-    nextText !== mem.text ||
+    merged.text !== mem.text ||
+    !sameBodyParts(merged.bodyParts, mem.bodyParts) ||
     nextAtts.length !== mem.attachments.length ||
     !nextAtts.every((a, i) => a.id === mem.attachments[i]?.id);
   if (!changed) return false;
-  mem.text = nextText;
+  mem.text = merged.text;
+  mem.bodyParts = merged.bodyParts;
   mem.attachments = nextAtts;
   scheduleExternalDraftSave(api, key, mem);
   return true;
@@ -496,27 +652,30 @@ export function mergeRecalledByTarget(
   target: { kind: 'primary'; id: string } | { kind: 'room'; id: string },
   recalledTexts: readonly string[],
   recalledAttachments: readonly ImageAttachment[] = [],
+  recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
 ): boolean {
   const key = resolveTargetDraftKeySync(identity, target);
   if (!key) return false;
   const mem = getMem(key);
   if (mem.attempt) {
-    const buffered = stashRecalledBuffer(mem, recalledTexts, recalledAttachments);
+    const buffered = stashRecalledBuffer(mem, recalledTexts, recalledAttachments, recalledBodyParts);
     if (buffered) notify(key);
     return buffered;
   }
   hydrateMemFromSnapshotIfClean(api, key, mem);
   const incomingAtts = recalledAttachments.map((a) => ({ ...a }));
-  const nextText = mergeWithdrawnIntoDraft(mem.text, recalledTexts);
+  const merged = mergeRecalledDraftParts(mem.text, mem.bodyParts, recalledTexts, recalledBodyParts);
   const nextAtts = dedupeAttachmentMetas(mem.attachments, incomingAtts, MAX_DRAFT_ATTACHMENTS);
   if (
-    nextText === mem.text &&
+    merged.text === mem.text &&
+    sameBodyParts(merged.bodyParts, mem.bodyParts) &&
     nextAtts.length === mem.attachments.length &&
     nextAtts.every((a, i) => a.id === mem.attachments[i]?.id)
   ) {
     return false;
   }
-  mem.text = nextText;
+  mem.text = merged.text;
+  mem.bodyParts = merged.bodyParts;
   mem.attachments = nextAtts;
   scheduleExternalDraftSave(api, key, mem);
   notify(key);
@@ -542,6 +701,7 @@ export function useDrafts(opts: {
   const { api, identity, target } = opts;
   const [key, setKey] = useState<string | null>(null);
   const [text, setText] = useState('');
+  const [bodyParts, setBodyParts] = useState<BodyPart[]>([]);
   const [files, setFiles] = useState<DesktopDraftFileRef[]>([]);
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -578,9 +738,12 @@ export function useDrafts(opts: {
     if (!key) return;
     const mem = getMem(key);
     if (pendingBuf.current) {
-      mem.text = mem.text
-        ? mergeWithdrawnIntoDraft(pendingBuf.current.text, [mem.text])
-        : pendingBuf.current.text;
+      const bufParts = partsFromDraftTextOrParts(pendingBuf.current.text, pendingBuf.current.bodyParts);
+      const merged = mem.text || mem.bodyParts.length > 0
+        ? mergeRecalledDraftParts(pendingBuf.current.text, bufParts, [mem.text], [mem.bodyParts])
+        : { text: pendingBuf.current.text, bodyParts: bufParts };
+      mem.text = merged.text;
+      mem.bodyParts = merged.bodyParts;
       mem.files = [...mem.files, ...pendingBuf.current.files];
       mem.attachments = dedupeAttachmentMetas(
         pendingBuf.current.attachments ?? [],
@@ -594,6 +757,7 @@ export function useDrafts(opts: {
       hydrateMemFromSnapshotIfClean(api, key, mem);
     }
     setText(mem.text);
+    setBodyParts(cloneBodyParts(mem.bodyParts));
     setFiles([...mem.files]);
     setAttachments([...mem.attachments]);
     setDirty(mem.dirty);
@@ -610,6 +774,7 @@ export function useDrafts(opts: {
     return subscribe(key, () => {
       const mem = getMem(key);
       setText(mem.text);
+      setBodyParts(cloneBodyParts(mem.bodyParts));
       setFiles([...mem.files]);
       setAttachments([...mem.attachments]);
       setDirty(mem.dirty);
@@ -653,7 +818,12 @@ export function useDrafts(opts: {
     const v = ++mem.version;
     mem.dirty = true;
     setDirty(true);
-    const content = { text: mem.text, files: [...mem.files], attachments: [...mem.attachments] };
+    const content: DraftSnapshot = {
+      text: mem.text,
+      files: [...mem.files],
+      attachments: [...mem.attachments],
+      bodyParts: persistableBodyParts(mem.bodyParts),
+    };
     mem.timer = setTimeout(() => {
       mem.timer = null;
       void persist(k, content, v, false);
@@ -664,12 +834,38 @@ export function useDrafts(opts: {
     const k = keyRef.current;
     const mem = k ? getMem(k) : null;
     if (mem && mem.attempt) return; // attempt 未结束：不可修改/生成新 ID
+    const nextParts: BodyPart[] = v ? [{ type: 'text', text: v }] : [];
     setText(v);
+    setBodyParts(nextParts);
     if (mem) {
       mem.text = v;
+      mem.bodyParts = nextParts;
     } else {
-      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [] };
-      pendingBuf.current = { text: v, files: prev.files, attachments: prev.attachments };
+      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
+      pendingBuf.current = { text: v, files: prev.files, attachments: prev.attachments, bodyParts: nextParts };
+    }
+    scheduleAutoSave();
+  }, [scheduleAutoSave]);
+
+  const editBodyParts = useCallback((parts: readonly BodyPart[]) => {
+    const k = keyRef.current;
+    const mem = k ? getMem(k) : null;
+    if (mem && mem.attempt) return;
+    const normalized = safeNormalizeDraftParts(parts);
+    const nextText = flattenBodyParts(normalized);
+    setBodyParts(cloneBodyParts(normalized));
+    setText(nextText);
+    if (mem) {
+      mem.bodyParts = normalized;
+      mem.text = nextText;
+    } else {
+      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
+      pendingBuf.current = {
+        text: nextText,
+        files: prev.files,
+        attachments: prev.attachments,
+        bodyParts: normalized,
+      };
     }
     scheduleAutoSave();
   }, [scheduleAutoSave]);
@@ -682,8 +878,8 @@ export function useDrafts(opts: {
       mem.files = [...mem.files, ref];
       setFiles(mem.files);
     } else {
-      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [] };
-      pendingBuf.current = { text: prev.text, files: [...prev.files, ref], attachments: prev.attachments };
+      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
+      pendingBuf.current = { text: prev.text, files: [...prev.files, ref], attachments: prev.attachments, bodyParts: prev.bodyParts };
       setFiles(pendingBuf.current.files);
     }
     scheduleAutoSave();
@@ -697,8 +893,8 @@ export function useDrafts(opts: {
       mem.files = mem.files.filter((_, i) => i !== index);
       setFiles(mem.files);
     } else {
-      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [] };
-      pendingBuf.current = { text: prev.text, files: prev.files.filter((_, i) => i !== index), attachments: prev.attachments };
+      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
+      pendingBuf.current = { text: prev.text, files: prev.files.filter((_, i) => i !== index), attachments: prev.attachments, bodyParts: prev.bodyParts };
       setFiles(pendingBuf.current.files);
     }
     scheduleAutoSave();
@@ -717,11 +913,11 @@ export function useDrafts(opts: {
       mem.attachments = [...mem.attachments, copy];
       setAttachments(mem.attachments);
     } else {
-      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [] };
+      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
       const prevAtt = prev.attachments ?? [];
       if (prevAtt.some((a) => a.id === att.id)) return false;
       if (prevAtt.length >= MAX_DRAFT_ATTACHMENTS) return false;
-      pendingBuf.current = { text: prev.text, files: prev.files, attachments: [...prevAtt, copy] };
+      pendingBuf.current = { text: prev.text, files: prev.files, attachments: [...prevAtt, copy], bodyParts: prev.bodyParts };
       setAttachments(pendingBuf.current.attachments ?? []);
     }
     scheduleAutoSave();
@@ -736,8 +932,8 @@ export function useDrafts(opts: {
       mem.attachments = mem.attachments.filter((_, i) => i !== index);
       setAttachments(mem.attachments);
     } else {
-      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [] };
-      pendingBuf.current = { text: prev.text, files: prev.files, attachments: (prev.attachments ?? []).filter((_, i) => i !== index) };
+      const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
+      pendingBuf.current = { text: prev.text, files: prev.files, attachments: (prev.attachments ?? []).filter((_, i) => i !== index), bodyParts: prev.bodyParts };
       setAttachments(pendingBuf.current.attachments ?? []);
     }
     scheduleAutoSave();
@@ -747,39 +943,54 @@ export function useDrafts(opts: {
     recalledTexts: readonly string[],
     recalledAttachments: readonly ImageAttachment[] = [],
     expectedKey?: string,
+    recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
   ): boolean => {
     const k = keyRef.current;
     if (expectedKey !== undefined && k !== expectedKey) return false;
     const mem = k ? getMem(k) : null;
     if (mem && mem.attempt) {
-      const buffered = stashRecalledBuffer(mem, recalledTexts, recalledAttachments);
+      const buffered = stashRecalledBuffer(mem, recalledTexts, recalledAttachments, recalledBodyParts);
       if (buffered && k) notify(k);
       return buffered;
     }
     const incomingAtts = recalledAttachments.map((a) => ({ ...a }));
     if (mem && k) {
-      const nextText = mergeWithdrawnIntoDraft(mem.text, recalledTexts);
+      const merged = mergeRecalledDraftParts(mem.text, mem.bodyParts, recalledTexts, recalledBodyParts);
       const nextAtts = dedupeAttachmentMetas(mem.attachments, incomingAtts, MAX_DRAFT_ATTACHMENTS);
-      if (nextText === mem.text && nextAtts.length === mem.attachments.length && nextAtts.every((a, i) => a.id === mem.attachments[i]?.id)) {
+      if (
+        merged.text === mem.text &&
+        sameBodyParts(merged.bodyParts, mem.bodyParts) &&
+        nextAtts.length === mem.attachments.length &&
+        nextAtts.every((a, i) => a.id === mem.attachments[i]?.id)
+      ) {
         return false;
       }
-      mem.text = nextText;
+      mem.text = merged.text;
+      mem.bodyParts = merged.bodyParts;
       mem.attachments = nextAtts;
-      setText(nextText);
+      setText(merged.text);
+      setBodyParts(cloneBodyParts(merged.bodyParts));
       setAttachments(nextAtts);
       scheduleAutoSave();
       notify(k);
       return true;
     }
-    const prev = pendingBuf.current ?? { text: '', files: [], attachments: [] };
-    const nextText = mergeWithdrawnIntoDraft(prev.text, recalledTexts);
+    const prev = pendingBuf.current ?? { text: '', files: [], attachments: [], bodyParts: [] };
+    const prevParts = partsFromDraftTextOrParts(prev.text, prev.bodyParts);
+    const merged = mergeRecalledDraftParts(prev.text, prevParts, recalledTexts, recalledBodyParts);
     const nextAtts = dedupeAttachmentMetas(prev.attachments ?? [], incomingAtts, MAX_DRAFT_ATTACHMENTS);
     const prevAtts = prev.attachments ?? [];
-    if (nextText === prev.text && nextAtts.length === prevAtts.length && nextAtts.every((a, i) => a.id === prevAtts[i]?.id)) {
+    if (
+      merged.text === prev.text &&
+      sameBodyParts(merged.bodyParts, prevParts) &&
+      nextAtts.length === prevAtts.length &&
+      nextAtts.every((a, i) => a.id === prevAtts[i]?.id)
+    ) {
       return false;
     }
-    pendingBuf.current = { text: nextText, files: prev.files, attachments: nextAtts };
-    setText(nextText);
+    pendingBuf.current = { text: merged.text, files: prev.files, attachments: nextAtts, bodyParts: merged.bodyParts };
+    setText(merged.text);
+    setBodyParts(cloneBodyParts(merged.bodyParts));
     setAttachments(nextAtts);
     scheduleAutoSave();
     return true;
@@ -795,7 +1006,17 @@ export function useDrafts(opts: {
     mem.conflict = null;
     setSavePaused(false);
     setConflict(null);
-    void persist(k, { text: mem.text, files: [...mem.files], attachments: [...mem.attachments] }, mem.version, true);
+    void persist(
+      k,
+      {
+        text: mem.text,
+        files: [...mem.files],
+        attachments: [...mem.attachments],
+        bodyParts: persistableBodyParts(mem.bodyParts),
+      },
+      mem.version,
+      true,
+    );
   }, [persist]);
 
   /** 同步加锁 + 冻结完整输入与清稿 expected（首 await 前）。 */
@@ -804,10 +1025,11 @@ export function useDrafts(opts: {
     if (!k) return null;
     if (!identity) return null;
     if (input.kind === 'primary' ? !input.requestId : !input.messageId) return null;
-    // 图片-only 提交允许 text 为空；仍要求 kind 对应业务 ID。
+    // 图片-only 或中心文件芯片-only 提交允许纯文本为空；仍要求 kind 对应业务 ID。
     const primaryInput = input.kind === 'primary' ? input : null;
     const hasAttachments = primaryInput ? (primaryInput.attachments?.length ?? 0) > 0 : false;
-    if (!input.text.trim() && !hasAttachments) return null;
+    const hasFileRefs = Boolean(input.bodyParts && extractCenterFileRefs(input.bodyParts).length > 0);
+    if (!input.text.trim() && !hasAttachments && !hasFileRefs) return null;
     const mem = getMem(k);
     if (mem.attempt) return null;
     // 未解决的草稿冲突下不允许发送：否则清稿 expected 会包含别人更新的版本。
@@ -818,12 +1040,16 @@ export function useDrafts(opts: {
     }
     const attemptId = crypto.randomUUID();
     const persisted = latestPersistedDraft(api, k);
+    const frozenDraftParts = persistableBodyParts(mem.bodyParts);
+    const frozenInput: PendingEnqueueInput = input.bodyParts
+      ? { ...input, bodyParts: cloneBodyParts(input.bodyParts) }
+      : { ...input };
     const attemptRecord: DraftAttempt = {
       id: attemptId,
       owner: { ...identity },
       kind: input.kind,
       phase: 'locked',
-      input: { ...input },
+      input: frozenInput,
       pendingId: null,
       error: null,
       cleared: false,
@@ -832,6 +1058,7 @@ export function useDrafts(opts: {
         text: mem.text,
         files: mem.files.map((f) => ({ ...f })),
         ...(mem.attachments.length ? { attachments: mem.attachments.map((a) => ({ ...a })) } : {}),
+        ...(frozenDraftParts ? { bodyParts: frozenDraftParts } : {}),
       },
     };
     mem.attempt = attemptRecord;
@@ -884,6 +1111,7 @@ export function useDrafts(opts: {
     if (!cur) return 'cleared';
     const mem = cur.mem;
     mem.text = '';
+    mem.bodyParts = [];
     mem.files = [];
     mem.attachments = [];
     mem.dirty = false;
@@ -893,6 +1121,7 @@ export function useDrafts(opts: {
     mem.savedVersion = mem.version;
     mem.attempt = { ...cur.attempt, phase: 'cleared', cleared: true };
     setText('');
+    setBodyParts([]);
     setFiles([]);
     setAttachments([]);
     setDirty(false);
@@ -914,6 +1143,7 @@ export function useDrafts(opts: {
     setBusy(false);
     if (flushed) {
       setText(cur.mem.text);
+      setBodyParts(cloneBodyParts(cur.mem.bodyParts));
       setAttachments([...cur.mem.attachments]);
       setDirty(cur.mem.dirty);
     }
@@ -1096,6 +1326,7 @@ export function useDrafts(opts: {
     setBusy(false);
     if (flushed) {
       setText(cur.mem.text);
+      setBodyParts(cloneBodyParts(cur.mem.bodyParts));
       setAttachments([...cur.mem.attachments]);
       setDirty(cur.mem.dirty);
     }
@@ -1132,6 +1363,7 @@ export function useDrafts(opts: {
     const again = currentAttempt(handle);
     if (!again) return 'failed';
     again.mem.text = '';
+    again.mem.bodyParts = [];
     again.mem.files = [];
     again.mem.attachments = [];
     again.mem.dirty = false;
@@ -1141,6 +1373,7 @@ export function useDrafts(opts: {
     again.mem.savedVersion = again.mem.version;
     again.mem.attempt = { ...again.attempt, phase: 'cleared', cleared: true };
     setText('');
+    setBodyParts([]);
     setFiles([]);
     setAttachments([]);
     setDirty(false);
@@ -1170,6 +1403,7 @@ export function useDrafts(opts: {
       return { ok: false, error: '请先只读核实原队列记录，未知记录不能释放' };
     }
     cur.mem.text = newer.text;
+    cur.mem.bodyParts = partsFromDraftTextOrParts(newer.text, newer.bodyParts);
     cur.mem.files = newer.files.map((f) => ({ ...f }));
     cur.mem.attachments = (newer.attachments ?? []).map((a) => ({ ...a }));
     cur.mem.dirty = false;
@@ -1182,6 +1416,7 @@ export function useDrafts(opts: {
     verifiedRecords.delete(cur.attempt.id);
     flushRecalledBuffer(api, handle.key, cur.mem);
     setText(cur.mem.text);
+    setBodyParts(cloneBodyParts(cur.mem.bodyParts));
     setFiles(cur.mem.files);
     setAttachments([...cur.mem.attachments]);
     setDirty(cur.mem.dirty);
@@ -1204,6 +1439,7 @@ export function useDrafts(opts: {
     const saved = snapshot.state.drafts[key] ?? { text: '', files: [] };
     if (mem.timer !== null) { clearTimeout(mem.timer); mem.timer = null; }
     mem.text = saved.text;
+    mem.bodyParts = partsFromDraftTextOrParts(saved.text, saved.bodyParts);
     mem.files = saved.files.map(file => ({ ...file }));
     mem.attachments = (saved.attachments ?? []).map(a => ({ ...a }));
     mem.dirty = false;
@@ -1214,6 +1450,7 @@ export function useDrafts(opts: {
     mem.savedVersion = mem.version;
     flushRecalledBuffer(api, key, mem);
     setText(mem.text);
+    setBodyParts(cloneBodyParts(mem.bodyParts));
     setFiles([...mem.files]);
     setAttachments([...mem.attachments]);
     setDirty(mem.dirty);
@@ -1235,7 +1472,19 @@ export function useDrafts(opts: {
       }
       if (mem.attempt) return; // 发送 attempt 冻结中：不写回旧内容
       if (mem.savePaused) return; // 冲突未解决：即使卸载也不自动覆盖别人更新的草稿
-      if (mem.dirty) void persistRef.current(k, { text: mem.text, files: [...mem.files], attachments: [...mem.attachments] }, mem.version, true);
+      if (mem.dirty) {
+        void persistRef.current(
+          k,
+          {
+            text: mem.text,
+            files: [...mem.files],
+            attachments: [...mem.attachments],
+            bodyParts: persistableBodyParts(mem.bodyParts),
+          },
+          mem.version,
+          true,
+        );
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1243,6 +1492,7 @@ export function useDrafts(opts: {
   return {
     key,
     text,
+    bodyParts,
     files,
     attachments,
     dirty,
@@ -1252,6 +1502,7 @@ export function useDrafts(opts: {
     conflict,
     attempt,
     editText,
+    editBodyParts,
     addFile,
     removeFile,
     addAttachment,

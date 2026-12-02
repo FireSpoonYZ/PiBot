@@ -11,6 +11,7 @@ import type {
   BotCapabilityConfig,
   BotCapabilityEntry,
   BotCwdConfig,
+  BotInstallationCheck,
   BotLearningCounters,
   BotLearningJobSummary,
   BotLearningSettings,
@@ -82,6 +83,15 @@ import type {
   UpdateRequest,
 } from '../../../center-contract/index.js';
 import type * as React from 'react';
+import type { CenterFileRecord, CenterFilesTransport } from '../center-files/types';
+import type {
+  BotMemoryOverrideMode,
+  BotMemoryPolicyView,
+  MemoryMode,
+  MemoryPolicyView,
+  PutBotMemoryPolicyInput,
+  PutMemoryPolicyInput,
+} from '../memory/types';
 
 export type {
   Accepted,
@@ -96,10 +106,13 @@ export type {
   BotCapabilityConfig,
   BotCapabilityEntry,
   BotCwdConfig,
+  BotInstallationCheck,
   BotLearningCounters,
   BotLearningJobSummary,
   BotLearningSettings,
   BotLearningStatus,
+  BotMemoryOverrideMode,
+  BotMemoryPolicyView,
   BotModelConfig,
   BotRef,
   BotSyncResponse,
@@ -138,6 +151,8 @@ export type {
   JsonSchema,
   JsonValue,
   LoginRequest,
+  MemoryMode,
+  MemoryPolicyView,
   Model,
   ModelCatalogItem,
   ModelConfig,
@@ -155,9 +170,11 @@ export type {
   ProviderCheckRequest,
   ProviderCheckResult,
   PutBotCapability,
+  PutBotMemoryPolicyInput,
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
+  PutMemoryPolicyInput,
   RevisionWrite,
   RuntimeApplyStatus,
   SessionInfo,
@@ -165,6 +182,8 @@ export type {
   SkillVisibilityScope,
   UpdateRequest,
 };
+
+export type BotInstallationProbeResult = BotInstallationCheck & Record<string, unknown>;
 
 export interface CenterTransport {
   request<T = unknown>(
@@ -174,10 +193,13 @@ export interface CenterTransport {
   ): Promise<T>;
 }
 
-export type CenterAdminTab = 'providers' | 'devices' | 'capabilities' | 'google' | 'vault' | 'webhooks' | 'releases';
+export type CenterAdminTab = 'providers' | 'devices' | 'capabilities' | 'google' | 'vault' | 'webhooks' | 'files' | 'releases';
 
 export interface CenterAdminPanelProps {
   transport: CenterTransport;
+  filesTransport?: CenterFilesTransport | null;
+  canEditFilePolicy?: boolean;
+  onQuoteFileInChat?: (file: CenterFileRecord) => void;
   embedded?: boolean;
   initialTab?: CenterAdminTab;
   activeTab?: CenterAdminTab;

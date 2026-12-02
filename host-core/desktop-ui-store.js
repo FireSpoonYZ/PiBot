@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { messageError, assertId, assertRevision } from './message-protocol.js';
+import { normalizeBodyParts } from '../center-contract/files.js';
 import { parseRelayUrl } from './relay-protocol.js';
 import {
   CONTROL_ERROR_CODES,
@@ -218,7 +219,7 @@ function normalizeDrafts(raw) {
     assertId(key, 'draft target key');
     const entry = raw[key];
     if (!isPlainObject(entry)) throw invalid('draft entry must be a plain object');
-    rejectUnknownFields(entry, new Set(['text', 'files', 'attachments']), 'draft entry');
+    rejectUnknownFields(entry, new Set(['text', 'files', 'attachments', 'bodyParts']), 'draft entry');
     const text = assertBoundedText(entry.text, 'draft.text', MAX_DRAFT_TEXT_BYTES);
     if (!Array.isArray(entry.files) || entry.files.length > MAX_DRAFT_FILES) {
       throw invalid(`draft.files must be an array of at most ${MAX_DRAFT_FILES} items`);
@@ -231,6 +232,9 @@ function normalizeDrafts(raw) {
         throw invalid(`draft.attachments must be an array of at most ${MAX_DRAFT_ATTACHMENTS} items`);
       }
       outEntry.attachments = entry.attachments.map(normalizeDraftAttachment);
+    }
+    if (entry.bodyParts !== undefined) {
+      outEntry.bodyParts = normalizeBodyParts(entry.bodyParts, text);
     }
     out[key] = outEntry;
   }

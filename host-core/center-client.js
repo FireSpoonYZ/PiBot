@@ -1,5 +1,8 @@
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { assertDeviceToken } from './relay-protocol.js';
 import { assertId } from './message-protocol.js';
 import {
@@ -13,9 +16,77 @@ import {
   ANTIGRAVITY_CANCEL_PATH,
   ANTIGRAVITY_MAX_FRAME_BYTES,
 } from '../center-contract/antigravity.js';
+import {
+  CENTER_FILES_SSE_EVENT,
+  isUuid,
+  validateCenterFileName,
+} from '../center-contract/files.js';
 
 const GOOGLE_ASSISTANT_POLL_HEADER = 'x-pibot-google-assistant';
 const GOOGLE_ASSISTANT_POLL_VALUE = 'batch-v1';
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function parseSha256FromEtag(etag) {
+  if (typeof etag !== 'string') return null;
+  let cleaned = etag.trim();
+  if (cleaned.startsWith('W/')) cleaned = cleaned.slice(2).trim();
+  if (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (cleaned.toLowerCase().startsWith('sha256:')) {
+    cleaned = cleaned.slice(7).trim();
+  }
+  const lower = cleaned.toLowerCase();
+  return SHA256_HEX_RE.test(lower) ? lower : null;
+}
+
+function parseFilenameFromContentDisposition(header) {
+  if (typeof header !== 'string' || !header.trim()) return null;
+  const starMatch = /;\s*filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/i.exec(header);
+  if (starMatch) {
+    try {
+      const decoded = decodeURIComponent(starMatch[1]);
+      if (decoded.trim()) return decoded;
+    } catch { /* fall back to quoted filename */ }
+  }
+  const quotedMatch = /;\s*filename\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(header);
+  if (quotedMatch) {
+    const unescaped = quotedMatch[1].replace(/\\(.)/g, '$1');
+    if (unescaped.trim()) return unescaped;
+  }
+  const bareMatch = /;\s*filename\s*=\s*([^;\s]+)/i.exec(header);
+  if (bareMatch && bareMatch[1].trim()) return bareMatch[1].trim();
+  return null;
+}
+
+function waitForStreamDrain(req, signal) {
+  return new Promise((resolve, reject) => {
+    if (req.destroyed || req.writableEnded) {
+      resolve();
+      return;
+    }
+    const cleanup = () => {
+      req.removeListener('drain', onDrain);
+      req.removeListener('response', onResponse);
+      req.removeListener('close', onClose);
+      req.removeListener('error', onError);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onResponse = () => { cleanup(); resolve(); };
+    const onClose = () => { cleanup(); resolve(); };
+    const onError = (err) => { cleanup(); reject(err); };
+    const onAbort = () => {
+      cleanup();
+      reject(Object.assign(new Error('Request was aborted'), { name: 'AbortError' }));
+    };
+    req.once('drain', onDrain);
+    req.once('response', onResponse);
+    req.once('close', onClose);
+    req.once('error', onError);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function centerError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -31,7 +102,7 @@ export function validateCenterUrl(centerUrl) {
   return base;
 }
 
-export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished }) {
+export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged }) {
   const base = validateCenterUrl(centerUrl);
   assertId(deviceId, 'deviceId');
   assertDeviceToken(deviceToken);
@@ -413,6 +484,7 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         if (hasEvent('webhook-ready')) onWebhookReady?.();
         if (hasEvent('task-ready')) onTaskReady?.();
         if (hasEvent('client-release-published')) onClientReleasePublished?.();
+        if (hasEvent(CENTER_FILES_SSE_EVENT)) onFilesChanged?.();
       }
     });
     events.once('end', disconnected);
@@ -521,6 +593,224 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     confirmTurn: (input, options = {}) => request('/api/host/turns/confirm', { method: 'POST', body: input, signal: options.signal }),
     restoreTurn: (input, options = {}) => request('/api/host/turns/restore', { method: 'POST', body: input, signal: options.signal }),
     callOperation: (body, signal) => request('/api/host/operations/call', { method: 'POST', body, signal }),
+    /**
+     * Stream a Bot workspace file as multipart/form-data to POST /api/host/bots/:botId/files
+     * without buffering the whole file in memory.
+     */
+    async uploadBotCenterFile(botId, stream, meta = {}) {
+      if (closed) throw centerError('CENTER_OFFLINE', 'center is disconnected');
+      assertId(botId, 'botId');
+      if (!stream || typeof stream.pipe !== 'function' || typeof stream[Symbol.asyncIterator] !== 'function') {
+        throw centerError('INVALID_ARGUMENT', 'upload stream must be a Readable stream');
+      }
+      const name = validateCenterFileName(meta?.name);
+      const signal = meta?.signal;
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Request was aborted'), { name: 'AbortError' });
+      }
+      const boundary = '----PiBotCenterFile' + randomBytes(16).toString('hex');
+      const asciiFilename = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'file';
+      const encodedName = encodeURIComponent(name);
+      const rfc5987Name = encodedName.replace(
+        /[!'()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+      );
+      const preamble = Buffer.from(
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="${asciiFilename}"; filename*=UTF-8''${rfc5987Name}\r\n` +
+        'Content-Type: application/octet-stream\r\n\r\n',
+        'utf8',
+      );
+      const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+      const knownSize = Number.isSafeInteger(meta?.sizeBytes) && meta.sizeBytes >= 0 ? meta.sizeBytes : null;
+      const contentLength = knownSize !== null ? preamble.length + knownSize + epilogue.length : null;
+      const path = `/api/host/bots/${encodeURIComponent(botId)}/files?name=${encodedName}`;
+      const req = transport.request(new URL(path, base), {
+        method: 'POST',
+        agent,
+        ca,
+        signal,
+        headers: {
+          ...headers,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          ...(contentLength !== null ? { 'Content-Length': String(contentLength) } : {}),
+        },
+      });
+      requests.add(req);
+      req.once('close', () => requests.delete(req));
+
+      let earlyResponse = null;
+      const responsePromise = new Promise((resolve, reject) => {
+        req.once('response', (res) => {
+          earlyResponse = res;
+          resolve(res);
+        });
+        req.once('error', reject);
+      });
+      responsePromise.catch(() => {});
+
+      let writeErr = null;
+      try {
+        if (!req.write(preamble)) {
+          await waitForStreamDrain(req, signal);
+        }
+        for await (const chunk of stream) {
+          if (closed) throw centerError('CENTER_OFFLINE', 'center is disconnected');
+          if (signal?.aborted) {
+            throw Object.assign(new Error('Request was aborted'), { name: 'AbortError' });
+          }
+          if (earlyResponse !== null || req.destroyed) {
+            if (typeof stream.destroy === 'function') stream.destroy();
+            break;
+          }
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (buf.length === 0) continue;
+          if (!req.write(buf)) {
+            await waitForStreamDrain(req, signal);
+          }
+        }
+        if (earlyResponse === null && !req.destroyed) {
+          if (!req.write(epilogue)) {
+            await waitForStreamDrain(req, signal);
+          }
+          req.end();
+        }
+      } catch (err) {
+        writeErr = err;
+        if (typeof stream.destroy === 'function') stream.destroy();
+        if (earlyResponse === null) req.destroy(err);
+      }
+
+      let response;
+      try {
+        response = earlyResponse ?? await responsePromise;
+      } catch (err) {
+        if (typeof stream.destroy === 'function') stream.destroy();
+        throw writeErr ?? err;
+      }
+      req.on('error', () => {});
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (typeof stream.destroy === 'function') stream.destroy();
+        const { code, message } = await readStructuredError(response);
+        if (response.statusCode === 401) {
+          const authErr = centerError('UNAUTHORIZED', message ?? 'center authentication failed');
+          disconnect(authErr);
+          throw authErr;
+        }
+        if (code) throw centerError(code, message ?? `center file upload failed (${response.statusCode})`);
+        if (response.statusCode === 413) throw centerError('FILE_TOO_LARGE', message ?? 'file exceeds Center size limit');
+        if (response.statusCode === 507) throw centerError('FILE_QUOTA_EXCEEDED', message ?? 'Center file storage quota exceeded');
+        if (response.statusCode === 404) throw centerError('FILE_NOT_FOUND', message ?? 'bot or file target not found');
+        if (response.statusCode === 409) throw centerError('FILE_CONFLICT', message ?? 'Center file conflict');
+        throw centerError('CENTER_REQUEST_FAILED', message ?? `center file upload failed (${response.statusCode})`);
+      }
+
+      if (writeErr) {
+        response.resume();
+        throw writeErr;
+      }
+
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        size += buf.length;
+        if (size > 1024 * 1024) {
+          response.destroy();
+          throw centerError('BAD_RESPONSE', 'center file upload response too large');
+        }
+        chunks.push(buf);
+      }
+      try {
+        return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+      } catch {
+        throw centerError('BAD_RESPONSE', 'invalid center file upload response');
+      }
+    },
+    /**
+     * Stream GET /api/host/bots/:botId/files/:fileId/content directly into destStream
+     * while computing SHA-256 and byte count without buffering the whole file in memory.
+     */
+    async downloadBotCenterFile(botId, fileId, destStream, options = {}) {
+      if (closed) throw centerError('CENTER_OFFLINE', 'center is disconnected');
+      assertId(botId, 'botId');
+      if (!isUuid(fileId)) throw centerError('INVALID_ARGUMENT', 'fileId must be a valid UUID');
+      if (!destStream || typeof destStream.write !== 'function') {
+        throw centerError('INVALID_ARGUMENT', 'destStream must be a Writable stream');
+      }
+      const signal = options?.signal;
+      const maxBytes = options?.maxBytes;
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Request was aborted'), { name: 'AbortError' });
+      }
+      const path = `/api/host/bots/${encodeURIComponent(botId)}/files/${encodeURIComponent(fileId)}/content`;
+      const req = start(path, { method: 'GET', signal });
+      req.setTimeout(30000, () => req.destroy(centerError('CENTER_OFFLINE', 'center file download timed out')));
+      const response = await new Promise((resolve, reject) => {
+        req.once('response', resolve);
+        req.once('error', reject);
+      });
+      req.setTimeout(0);
+      req.on('error', () => {});
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        const { code, message } = await readStructuredError(response);
+        if (response.statusCode === 401) {
+          const authErr = centerError('UNAUTHORIZED', message ?? 'center authentication failed');
+          disconnect(authErr);
+          throw authErr;
+        }
+        if (code) throw centerError(code, message ?? `center file download failed (${response.statusCode})`);
+        if (response.statusCode === 404) throw centerError('FILE_NOT_FOUND', message ?? 'Center file not found');
+        throw centerError('CENTER_REQUEST_FAILED', message ?? `center file download failed (${response.statusCode})`);
+      }
+
+      const rawLength = response.headers['content-length'];
+      const parsedLength = typeof rawLength === 'string' && /^\d+$/.test(rawLength.trim())
+        ? Number(rawLength.trim())
+        : null;
+      const contentLength = parsedLength !== null && Number.isSafeInteger(parsedLength) ? parsedLength : null;
+      if (Number.isSafeInteger(maxBytes) && contentLength !== null && contentLength > maxBytes) {
+        response.destroy();
+        throw centerError('FILE_TOO_LARGE', `Center file exceeds the ${maxBytes} byte limit`);
+      }
+
+      const etag = typeof response.headers.etag === 'string' ? response.headers.etag : null;
+      const expectedSha256 = parseSha256FromEtag(etag);
+      const filename = parseFilenameFromContentDisposition(response.headers['content-disposition']);
+      const contentType = String(response.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || null;
+
+      const hash = createHash('sha256');
+      let sizeBytes = 0;
+      const meter = new Transform({
+        transform(chunk, _encoding, callback) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          sizeBytes += buf.length;
+          if (Number.isSafeInteger(maxBytes) && sizeBytes > maxBytes) {
+            callback(centerError('FILE_TOO_LARGE', `Center file exceeds the ${maxBytes} byte limit`));
+            return;
+          }
+          hash.update(buf);
+          callback(null, buf);
+        },
+      });
+
+      await pipeline(response, meter, destStream, { signal });
+
+      if (contentLength !== null && sizeBytes !== contentLength) {
+        throw centerError('BAD_RESPONSE', 'Center file download ended before expected Content-Length');
+      }
+      return {
+        sizeBytes,
+        sha256: hash.digest('hex'),
+        expectedSha256,
+        etag,
+        filename,
+        contentType,
+        contentLength,
+      };
+    },
     globalTasks: (body, signal) => request('/api/host/tasks/action', { method: 'POST', body, signal }),
     pollTaskDispatches: (body, signal) => request('/api/host/task-dispatches/poll', { method: 'POST', body, signal }),
     reportTaskDispatch: (id, body, signal) => request('/api/host/task-dispatches/' + encodeURIComponent(id) + '/receipt', { method: 'POST', body, signal }),

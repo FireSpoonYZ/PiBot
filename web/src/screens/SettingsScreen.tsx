@@ -10,6 +10,7 @@ import {
   Code2,
   Download,
   ExternalLink,
+  FileUp,
   Globe,
   LayoutDashboard,
   Loader2,
@@ -24,6 +25,8 @@ import {
 } from 'lucide-react';
 import {
   BotHost,
+  centerFilesGetViewImportEnabled,
+  centerFilesSetViewImportEnabled,
   openCenterUrl,
   type HostVoiceSaveInput,
   type HostVoiceSettings,
@@ -31,11 +34,14 @@ import {
 import { mobileHaptic } from '../native/tauri-host';
 import { useCenterConnection } from '../native/CenterGate';
 import { OnboardingPanel, OnboardingPermissions, QuickQrScanButton } from '../native/OnboardingPanel';
+import type { CenterFileRecord } from '../../../center-contract/index.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import type { DesktopConnectionInput, DesktopUiProfile } from '../../../host-core/desktop-client.js';
 import type { DevicesDirectoryItem } from '../../../host-core/index.js';
 import { CenterAdminPanel, type CenterTransport } from '../center-admin';
+import type { CenterFilesTransport } from '../center-files';
 import {
+  errorText,
   humanizeError,
   useAction,
   useCollapseBotDm,
@@ -56,20 +62,24 @@ import type { CenterAdminTab, HubSettingsPage } from './types';
 
 export interface SettingsCenterAdminScreenProps {
   transport: CenterTransport;
+  filesTransport?: CenterFilesTransport | null;
   initialTab: CenterAdminTab;
   onBack(): void;
   onOpenCenterSettings(): void;
   onConfigureBot(deviceId: string, botId: string): void;
   onStartGoogleSetupWizard(deviceId: string, botId: string): void;
+  onQuoteFileInChat?: (file: CenterFileRecord) => void;
 }
 
 export function SettingsCenterAdminScreen({
   transport,
+  filesTransport,
   initialTab,
   onBack,
   onOpenCenterSettings,
   onConfigureBot,
   onStartGoogleSetupWizard,
+  onQuoteFileInChat,
 }: SettingsCenterAdminScreenProps) {
   const t = useText();
   const centerConn = useCenterConnection();
@@ -150,6 +160,7 @@ export function SettingsCenterAdminScreen({
             >
               <CenterAdminPanel
                 transport={transport}
+                filesTransport={filesTransport ?? undefined}
                 embedded
                 hideTopbarExternal
                 initialTab={initialTab}
@@ -160,6 +171,7 @@ export function SettingsCenterAdminScreen({
                 onOpenExternalUrl={url => openCenterUrl(url)}
                 onConfigureBot={onConfigureBot}
                 onStartGoogleSetupWizard={onStartGoogleSetupWizard}
+                onQuoteFileInChat={onQuoteFileInChat}
                 backHandlerRef={centerAdminBackRef}
               />
             </div>
@@ -267,6 +279,53 @@ export function HubSettingsView({
   const [collapseToolOutput, setCollapseToolOutput] = useCollapseToolOutput();
   const [hideBotDm, setHideBotDm] = useHideBotDm();
   const [collapseBotDm, setCollapseBotDm] = useCollapseBotDm();
+  const inTauriUi = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+  const [viewImportSupported, setViewImportSupported] = useState(inTauriUi);
+  const [viewImportEnabled, setViewImportEnabled] = useState<boolean | null>(null);
+  const [viewImportBusy, setViewImportBusy] = useState(false);
+
+  useEffect(() => {
+    if (!inTauriUi || page !== 'overview') return;
+    let alive = true;
+    void centerFilesGetViewImportEnabled()
+      .then(res => {
+        if (!alive) return;
+        setViewImportSupported(true);
+        setViewImportEnabled(Boolean(res?.enabled));
+      })
+      .catch(err => {
+        if (!alive) return;
+        const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
+        if (code === 'INVALID_ARGUMENT' || code === 'INVALID_ARGS' || code === 'UNSUPPORTED' || code === 'UNAVAILABLE') {
+          setViewImportSupported(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [inTauriUi, page]);
+
+  const handleToggleViewImport = useCallback(async (next: boolean) => {
+    if (viewImportBusy || viewImportEnabled === null) return;
+    setViewImportBusy(true);
+    try {
+      const res = await centerFilesSetViewImportEnabled(next);
+      setViewImportEnabled(Boolean(res?.enabled));
+      mobileHaptic('tick');
+    } catch (err) {
+      notify({
+        id: 'settings:view-import-error',
+        tone: 'error',
+        title: t('更新系统「打开方式」开关失败', 'Failed to update system "Open with" setting'),
+        detail: errorText(err),
+      });
+      void centerFilesGetViewImportEnabled()
+        .then(res => setViewImportEnabled(Boolean(res?.enabled)))
+        .catch(() => {});
+    } finally {
+      setViewImportBusy(false);
+    }
+  }, [viewImportBusy, viewImportEnabled, notify, t]);
 
   const pageHydrated =
     page === 'overview'
@@ -596,6 +655,7 @@ export function HubSettingsView({
     return () => {
       dismiss('settings:action-error');
       dismiss('center:connection-error');
+      dismiss('settings:view-import-error');
     };
   }, [dismiss]);
 
@@ -979,6 +1039,21 @@ export function HubSettingsView({
               chevron
               onClick={() => onOpenPage('clipboard')}
             />
+            {viewImportSupported && (
+              <ListRow
+                leading={<FileUp />}
+                title={t('在系统「打开方式」中显示 PiBot', 'Show PiBot in system "Open with"')}
+                subtitle={t('仅影响本机系统「打开方式」入口；关闭后仍可通过其他应用的系统「分享」上传文件到中心文件库', 'Local to this device only. System "Share" to PiBot stays enabled even when turned off.')}
+                trailing={(
+                  <Switch
+                    label={t('在系统「打开方式」中显示 PiBot', 'Show PiBot in system "Open with"')}
+                    checked={Boolean(viewImportEnabled)}
+                    disabled={viewImportBusy || viewImportEnabled === null}
+                    onCheckedChange={next => void handleToggleViewImport(next)}
+                  />
+                )}
+              />
+            )}
           </Section>
 
           {/* 3. 偏好与资料 */}

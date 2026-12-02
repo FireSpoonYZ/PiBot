@@ -7,6 +7,7 @@ export function completePetAction(
   storage: Pick<Storage, 'getItem' | 'removeItem'>,
 ): DesktopPetResult {
   if (action.kind !== 'send' || !result.pendingId) return result;
+  if (action.source === 'file-drop') return result;
   const queuedDraft = { deviceId: action.deviceId, botId: action.botId, text: action.text };
   const key = 'pibot-desktop-pet-draft:v1:' + action.deviceId + ':' + action.botId;
   try {

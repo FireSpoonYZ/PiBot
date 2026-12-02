@@ -40,6 +40,8 @@ const MAX_RATE_LIMIT_ENTRIES = 10_000;
 const TRUNCATED_SUFFIX = '\n[truncated]';
 
 const VALID_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
+const BINARY_DOWNLOAD_TOOL_NAME = 'files_download_part';
+const BASE64_BLOB_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const SENSITIVE_KEY_NAMES = new Set([
@@ -69,6 +71,7 @@ const SENSITIVE_KEY_NAMES = new Set([
   'setcookie',
   'xcsrftoken',
   'xbridgetoken',
+  'grantid',
 ]);
 
 const OFFLINE_ERROR_CODES = new Set(['OFFLINE', 'NOT_CONNECTED', 'DISCONNECTED', 'CONNECT_FAILED']);
@@ -351,7 +354,54 @@ function truncateTextToJsonByteBudget(text, maxJsonBytes) {
   return best;
 }
 
-function formatToolResult(rawResult, maxToolJsonBytes) {
+function formatDownloadPartToolResult(rawResult, maxToolJsonBytes) {
+  const { dataBase64, ...meta } = rawResult;
+  if (
+    typeof dataBase64 !== 'string'
+    || (dataBase64.length > 0 && (dataBase64.length % 4 !== 0 || !BASE64_BLOB_RE.test(dataBase64)))
+  ) {
+    return formatToolError({ code: 'INTERNAL_ERROR' });
+  }
+  const safeMeta = sanitizeOutputValue(meta);
+  const metaText = JSON.stringify(safeMeta) ?? '{}';
+  const fileIdPart = typeof safeMeta?.fileId === 'string' ? encodeURIComponent(safeMeta.fileId) : 'unknown';
+  const offsetPart = Number.isSafeInteger(safeMeta?.offset) && safeMeta.offset >= 0 ? safeMeta.offset : 0;
+  const nextOffsetPart = Number.isSafeInteger(safeMeta?.nextOffset) && safeMeta.nextOffset >= offsetPart
+    ? safeMeta.nextOffset
+    : offsetPart;
+  const mimeType = typeof safeMeta?.mime === 'string'
+    && safeMeta.mime.length > 0
+    && safeMeta.mime.length <= 128
+    && !/[\r\n\x00-\x1f\x7f]/.test(safeMeta.mime)
+    ? safeMeta.mime
+    : 'application/octet-stream';
+  const payload = {
+    content: [
+      { type: 'text', text: metaText },
+      {
+        type: 'resource',
+        resource: {
+          uri: `pibot-center-file:///${fileIdPart}?offset=${offsetPart}&nextOffset=${nextOffsetPart}`,
+          mimeType,
+          blob: dataBase64,
+        },
+      },
+    ],
+  };
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > Math.max(32, maxToolJsonBytes)) {
+    return formatToolError({ code: 'RESPONSE_TOO_LARGE' });
+  }
+  return payload;
+}
+
+function formatToolResult(rawResult, maxToolJsonBytes, toolName) {
+  if (
+    toolName === BINARY_DOWNLOAD_TOOL_NAME
+    && isPlainObject(rawResult)
+    && typeof rawResult.dataBase64 === 'string'
+  ) {
+    return formatDownloadPartToolResult(rawResult, maxToolJsonBytes);
+  }
   const textBudget = Math.max(32, maxToolJsonBytes);
   if (rawResult === undefined || rawResult === null) {
     return { content: [{ type: 'text', text: '' }] };
@@ -649,7 +699,7 @@ function createStatelessMcpServer({ actor, operations, serverInfo, maxResponseBy
       const result = await operations.call(actor, toolName, cleanArgs);
       const envelopeAllowance = 160 + requestIdBytes;
       const toolBudget = Math.max(32, maxResponseBytes - envelopeAllowance);
-      return formatToolResult(result, toolBudget);
+      return formatToolResult(result, toolBudget, toolName);
     } catch (error) {
       return formatToolError(error);
     }

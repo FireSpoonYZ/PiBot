@@ -35,6 +35,7 @@ import {
   Square,
   Star,
   Trash2,
+  Upload,
   User,
   Users,
   X,
@@ -185,6 +186,25 @@ import {
   type BotPresetItem,
 } from '../../../web/src/botPresets';
 import { useNotice } from '../../../web/src/notice';
+import {
+  FileMentionEditor,
+  FilePreviewModal,
+  UploadProgressStrip,
+  hasCenterFileRefs,
+  type BodyPart,
+  type CenterFileRecord,
+  type CenterFileRefPart,
+  type CenterFileUploadProgress,
+  type CenterFilesTransport,
+  type FileMentionEditorHandle,
+} from '../../../web/src/center-files';
+import {
+  decorateBodyPartsForSend,
+  trimBodyPartsForSend,
+  type DesktopMainFileDropEvent,
+} from './centerFilesApi';
+import { useMainDropZone, useUploadProgressStripState } from './useCenterFilesHooks';
+import type { QuoteFileRequest } from './App';
 import './BotChats.css';
 
 type PendingTaskChatAction =
@@ -1527,10 +1547,18 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, canPick, onPick, draftError, draftHint, draftConflict, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, onRetryDraft, attempt, recOutcome, onReleaseNotSent, onRetryClearVerified, onAdoptNewerDraft, onAdoptPersistedDraft, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, onInsertSlash, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, extraDockItems }: {
-  textareaRef: RefObject<HTMLTextAreaElement | null>;
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, canPick, onPick, draftError, draftHint, draftConflict, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, onRetryDraft, attempt, recOutcome, onReleaseNotSent, onRetryClearVerified, onAdoptNewerDraft, onAdoptPersistedDraft, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, onInsertSlash, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, extraDockItems }: {
+  editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
-  onChangeText: (v: string) => void;
+  bodyParts: readonly BodyPart[];
+  onChangeBodyParts: (nextParts: BodyPart[], plainText: string) => void;
+  filesTransport?: CenterFilesTransport | null;
+  onPickCenterFiles?: () => void;
+  onClickEditorFile?: (ref: CenterFileRefPart) => void;
+  uploadItems?: readonly CenterFileUploadProgress[];
+  onCancelUpload?: (taskId: string) => void;
+  onDismissUpload?: (taskId: string) => void;
+  dropHover?: boolean;
   files: { name: string; path: string; size: number }[];
   onRemoveFile: (i: number) => void;
   attachments: ImageAttachment[];
@@ -1589,39 +1617,16 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
   const t = useText();
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
-  const composingRef = useRef(false);
-
-  const autosize = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  }, [textareaRef]);
-
-  useLayoutEffect(() => {
-    autosize();
-  }, [text, autosize]);
-
-  useEffect(() => {
-    const row = textareaRef.current?.parentElement;
-    if (!row) return;
-    let width: number | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width === width) return;
-      width = entry.contentRect.width;
-      autosize();
-    });
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, [textareaRef, autosize]);
+  const hasFileChips = hasCenterFileRefs(bodyParts);
 
   const slashMatches = useMemo(() => {
+    if (hasFileChips) return [];
     const firstLine = text.split('\n', 1)[0] ?? '';
     if (!firstLine.startsWith('/')) return [];
     const q = firstLine.slice(1).toLowerCase();
     if (firstLine.includes(' ')) return [];
     return SLASH_COMMANDS.filter((c) => c.label.slice(1).startsWith(q));
-  }, [text]);
+  }, [text, hasFileChips]);
 
   const slashOpen = !isEditingTurn && slashMatches.length > 0 && !disabled && dismissedSlash !== text;
 
@@ -1632,11 +1637,11 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
   function pickSlash(command: string) {
     setDismissedSlash(command);
     onInsertSlash(command);
-    textareaRef.current?.focus();
+    editorRef.current?.focus();
   }
 
-  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (composingRef.current || e.nativeEvent.isComposing) return;
+  function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (slashOpen) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1689,7 +1694,7 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
       }
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey && !composingRef.current && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (canSend && !receiptBusy && !disabled && !isPreLlm && !isStopping) onSend('followUp');
     }
@@ -1706,22 +1711,24 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
         ? 'Enter 排队 · Ctrl+Enter 立即插入 · Shift+Enter 换行'
         : isLlmRunning
           ? 'Enter 排队 · Shift+Enter 换行'
-          : 'Enter 发送 · Shift+Enter 换行 · / 呼出命令');
+          : filesTransport
+            ? 'Enter 发送 · Shift+Enter 换行 · @ 引用文件 · / 呼出命令'
+            : 'Enter 发送 · Shift+Enter 换行 · / 呼出命令');
   const footerRecordAction = sendState === 'idle' && sendNotice?.showRecordAction &&
     !recoveringAttempt && !sendError
     ? onOpenSendRecord
     : undefined;
-  const hasDraftContent = text.trim().length > 0 || attachments.length > 0;
+  const hasDraftContent = text.trim().length > 0 || attachments.length > 0 || hasFileChips;
 
   const composerPlusMenuItems = useMemo<PopoverMenuItem[]>(() => {
     const items: PopoverMenuItem[] = [];
-    if (canPick) {
+    if (filesTransport && onPickCenterFiles) {
       items.push({
-        key: 'pick-file',
-        label: '添加本地路径引用',
-        icon: <FileText size={16} aria-hidden="true" />,
+        key: 'upload-center-file',
+        label: '上传文件到中心…',
+        icon: <Upload size={16} aria-hidden="true" />,
         disabled,
-        onSelect: onPick,
+        onSelect: onPickCenterFiles,
       });
     }
     items.push({
@@ -1731,10 +1738,20 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
       disabled: disabled || attachments.length >= IMAGE_MAX_COUNT,
       onSelect: () => onPickImage(),
     });
+    if (canPick) {
+      items.push({
+        key: 'pick-file',
+        label: '引用本机路径（不上传）',
+        icon: <FileText size={16} aria-hidden="true" />,
+        disabled,
+        separatorBefore: Boolean(filesTransport && onPickCenterFiles),
+        onSelect: onPick,
+      });
+    }
     if (!canPick && !isEditingTurn) {
       items.push({
         key: 'local-path-note',
-        label: '本地路径仅本机设备可用',
+        label: '引用本机路径（不上传）仅本机设备可用',
         icon: <FileText size={16} aria-hidden="true" />,
         disabled: true,
         separatorBefore: true,
@@ -1742,7 +1759,7 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
       });
     }
     return items;
-  }, [canPick, disabled, onPick, attachments.length, onPickImage, isEditingTurn]);
+  }, [filesTransport, onPickCenterFiles, canPick, disabled, onPick, attachments.length, onPickImage, isEditingTurn]);
 
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     const items: ConditionDockItem[] = [...(extraDockItems ?? [])];
@@ -1967,8 +1984,17 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
   ]);
 
   return (
-    <div className="composer bot-composer">
+    <div className={`composer bot-composer${dropHover ? ' is-drop-hover' : ''}`}>
       <ConditionDock items={dockItems} className="bot-condition-dock" />
+      {uploadItems.length > 0 ? (
+        <div className="composer-upload-strip">
+          <UploadProgressStrip
+            items={uploadItems}
+            onCancel={onCancelUpload}
+            onDismiss={onDismissUpload}
+          />
+        </div>
+      ) : null}
       {files.length > 0 || attachments.length > 0 ? (
         <div className="composer-extras">
           {files.length > 0 ? (
@@ -2024,7 +2050,18 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
             ))}
           </div>
         ) : null}
-        <div className="composer-row">
+        <div
+          className="composer-row"
+          onPaste={(e) => {
+            const decision = decideImagePasteAction(e.clipboardData, {
+              isDesktopLinux: isDesktopLinuxPlatform(),
+              hasNativeClipboard: hasNativeClipboardImage,
+            });
+            if (decision.useNativeClipboardFallback) {
+              onPickImage('clipboard');
+            }
+          }}
+        >
           <PopoverMenu
             align="start"
             side="top"
@@ -2043,34 +2080,27 @@ function Composer({ textareaRef, text, onChangeText, files, onRemoveFile, attach
               </button>
             )}
           />
-          <textarea
-            ref={textareaRef}
+          <FileMentionEditor
+            editorRef={editorRef}
             className="composer-input"
-            value={text}
-            onChange={(e) => onChangeText(e.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={(e) => {
-              const decision = decideImagePasteAction(e.clipboardData, {
-                isDesktopLinux: isDesktopLinuxPlatform(),
-                hasNativeClipboard: hasNativeClipboardImage,
-              });
-              if (decision.files.length > 0) {
-                if (decision.preventDefault) {
-                  e.preventDefault();
-                }
-                onPickImage(decision.files);
-                return;
-              }
-              if (decision.useNativeClipboardFallback) {
-                onPickImage('clipboard');
-              }
-            }}
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; }}
-            aria-label={isEditingTurn ? '编辑历史消息' : '输入消息'}
-            placeholder={isEditingTurn ? '编辑消息内容…' : '输入消息，/ 呼出命令…'}
-            rows={1}
+            valueParts={bodyParts}
+            onChange={onChangeBodyParts}
+            transport={filesTransport}
             disabled={disabled}
+            placeholder={
+              isEditingTurn
+                ? '编辑消息内容…'
+                : filesTransport
+                  ? '输入消息，@ 引用文件，/ 呼出命令…'
+                  : '输入消息，/ 呼出命令…'
+            }
+            ariaLabel={isEditingTurn ? '编辑历史消息' : '输入消息'}
+            slashActive={slashOpen}
+            submitOnEnter={false}
+            onKeyDown={onKeyDown}
+            onPickUpload={filesTransport && onPickCenterFiles ? onPickCenterFiles : undefined}
+            onClickFile={onClickEditorFile}
+            onPasteImages={(pastedFiles) => onPickImage(pastedFiles)}
           />
           {isStopping ? (
             <button
@@ -2519,6 +2549,9 @@ function PrimaryChatPane({
   onRunTaskAction,
   onRetryTaskAction,
   onDismissTaskAction,
+  filesTransport = null,
+  quoteFileRequest = null,
+  onQuoteFileConsumed,
 }: {
   api: DesktopPanelApi;
   /** 未按目标在线收窄的原 api：仅中心权威操作（cwd get/set）使用。 */
@@ -2568,8 +2601,12 @@ function PrimaryChatPane({
   onRunTaskAction?: (action: PendingTaskChatActionInput, options?: { rethrow?: boolean }) => Promise<boolean>;
   onRetryTaskAction?: () => void;
   onDismissTaskAction?: () => void;
+  filesTransport?: CenterFilesTransport | null;
+  quoteFileRequest?: QuoteFileRequest | null;
+  onQuoteFileConsumed?: (seq: number) => void;
 }) {
   const t = useText();
+  const notice = useNotice();
   const identity = api.identity;
   const sess = sessionKey(identity);
   const readRevision = useSyncExternalStore(readScope.subscribe, readScope.snapshot);
@@ -2621,7 +2658,7 @@ function PrimaryChatPane({
   const inspectorTriggerRef = useRef<HTMLElement | null>(null);
   const browserTriggerRef = useRef<HTMLElement | null>(null);
   const confirmTriggerRef = useRef<HTMLElement | null>(null);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<FileMentionEditorHandle | null>(null);
   const googleSetupSlotEl = useMemo(() => {
     if (typeof document === 'undefined') return null;
     const el = document.createElement('div');
@@ -2676,6 +2713,7 @@ function PrimaryChatPane({
     botId: string;
     requestId: string;
     text: string;
+    bodyParts?: BodyPart[];
     attachments: string[];
   } | null>(null);
   /** 抽屉 Portal 容器：回调 ref + state 保证首帧即挂到 stageEl，避免先落 document.body 再跳迁。 */
@@ -3102,6 +3140,7 @@ function PrimaryChatPane({
         (result as { clearedThroughEntryId?: unknown } | null | undefined)?.clearedThroughEntryId,
       ) ?? 0;
       if (!applyConfirmedClear(clearBoardKey, clearedId)) return;
+      draftSessionSeqRef.current += 1;
       setClearDone(true);
       void loadRawLatest();
       window.setTimeout(() => {
@@ -3124,6 +3163,7 @@ function PrimaryChatPane({
     botId: string;
     entryId: number;
     text: string;
+    bodyParts: BodyPart[];
     attachments: ImageAttachment[];
   } | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -3131,11 +3171,197 @@ function PrimaryChatPane({
     editingTurn && editingTurn.sess === sess && editingTurn.botId === bot.botId
       ? editingTurn
       : null;
+  const [editorPreviewFile, setEditorPreviewFile] = useState<CenterFileRecord | null>(null);
+  const uploadStrip = useUploadProgressStripState(
+    pageActive && chatWorkspaceActive && !isArchived && Boolean(filesTransport),
+  );
+  const draftSessionSeqRef = useRef(0);
+  const activeComposerCtxRef = useRef({
+    sess,
+    botId: bot.botId,
+    draftKey: drafts.key,
+    editEntryId: activeEditing?.entryId ?? null,
+    draftSessionSeq: draftSessionSeqRef.current,
+    active: pageActive && chatWorkspaceActive && !isArchived,
+    locked: Boolean(drafts.attempt || sendState !== 'idle' || isArchived),
+  });
+  activeComposerCtxRef.current = {
+    sess,
+    botId: bot.botId,
+    draftKey: drafts.key,
+    editEntryId: activeEditing?.entryId ?? null,
+    draftSessionSeq: draftSessionSeqRef.current,
+    active: pageActive && chatWorkspaceActive && !isArchived,
+    locked: Boolean(drafts.attempt || sendState !== 'idle' || isArchived),
+  };
+  const dropOriginCtxRef = useRef<typeof activeComposerCtxRef.current | null>(null);
+
+  const insertUploadedFilesIfSameContext = useCallback(
+    (
+      origin: typeof activeComposerCtxRef.current | null,
+      uploaded: readonly CenterFileRecord[],
+      skipped: readonly string[] = [],
+    ) => {
+      if (skipped.length > 0) {
+        notice.notify({
+          id: 'chat-files-drop-skipped',
+          tone: 'warning',
+          title: t('部分项目已跳过（不支持文件夹或符号链接）', 'Some items were skipped (folders/symlinks unsupported)'),
+          detail: skipped.join('、'),
+        });
+      }
+      if (uploaded.length === 0) return;
+      const cur = activeComposerCtxRef.current;
+      const sameTarget =
+        origin !== null &&
+        cur.active &&
+        !cur.locked &&
+        cur.sess === origin.sess &&
+        cur.botId === origin.botId &&
+        cur.draftKey === origin.draftKey &&
+        cur.editEntryId === origin.editEntryId &&
+        draftSessionSeqRef.current === origin.draftSessionSeq;
+      if (sameTarget && composerRef.current) {
+        composerRef.current.insertFileChips(uploaded);
+        composerRef.current.focus();
+      } else {
+        notice.notify({
+          id: 'chat-files-not-inserted',
+          tone: 'info',
+          title: t('文件已入库，未插入', 'Uploaded to Center Files (not inserted)'),
+          detail: t(
+            '当前草稿或会话已切换，已上传文件保留在中心文件库中，可随时 @引用。',
+            'The draft or session changed. Files remain in Center Files and can be @mentioned anytime.',
+          ),
+        });
+      }
+    },
+    [notice, t],
+  );
+
+  const pickCenterFiles = useCallback(() => {
+    if (!filesTransport?.pickAndUpload || lockedRef.current || isArchived) return;
+    const origin = {
+      ...activeComposerCtxRef.current,
+      draftSessionSeq: draftSessionSeqRef.current,
+    };
+    void filesTransport
+      .pickAndUpload(uploadStrip.upsert)
+      .then((uploaded) => {
+        if (!mountedRef.current) return;
+        insertUploadedFilesIfSameContext(origin, uploaded);
+      })
+      .catch((e) => {
+        if (!mountedRef.current) return;
+        const err = toError(e);
+        if (err.code === 'CANCELLED') return;
+        setSendError('上传文件到中心失败：' + err.message);
+      });
+  }, [filesTransport, insertUploadedFilesIfSameContext, isArchived, uploadStrip.upsert]);
+
+  const handleChatDropEvent = useCallback(
+    (ev: DesktopMainFileDropEvent) => {
+      if (ev.phase === 'enter') {
+        dropOriginCtxRef.current = {
+          ...activeComposerCtxRef.current,
+          draftSessionSeq: draftSessionSeqRef.current,
+        };
+      } else if (ev.phase === 'done') {
+        const origin = dropOriginCtxRef.current;
+        dropOriginCtxRef.current = null;
+        insertUploadedFilesIfSameContext(origin, ev.files ?? [], ev.skipped ?? []);
+      } else if (ev.phase === 'error') {
+        dropOriginCtxRef.current = null;
+        const uploaded = ev.files ?? [];
+        notice.notify({
+          id: 'chat-files-drop-error',
+          tone: uploaded.length > 0 ? 'warning' : 'error',
+          title:
+            uploaded.length > 0
+              ? t('部分文件已入库，未插入（其余上传失败）', 'Some files uploaded (not inserted); others failed')
+              : t('拖放上传失败', 'Drag-and-drop upload failed'),
+          detail: ev.error || undefined,
+        });
+      }
+    },
+    [insertUploadedFilesIfSameContext, notice, t],
+  );
+
+  const { dropHover: chatDropHover } = useMainDropZone({
+    containerRef: stageRef,
+    active:
+      pageActive &&
+      chatWorkspaceActive &&
+      transcriptVisible &&
+      !isArchived &&
+      !inspectorTab &&
+      Boolean(filesTransport),
+    target: 'chat',
+    onDropEvent: handleChatDropEvent,
+  });
+
+  useEffect(() => {
+    if (!quoteFileRequest) return;
+    if (!pageActive || !chatWorkspaceActive || isArchived || drafts.attempt) return;
+    if (composerRef.current) {
+      composerRef.current.insertFileChips([quoteFileRequest.file]);
+      composerRef.current.focus();
+      onQuoteFileConsumed?.(quoteFileRequest.seq);
+    }
+  }, [quoteFileRequest, pageActive, chatWorkspaceActive, isArchived, drafts.attempt, onQuoteFileConsumed]);
+
+  const handleClickEditorFile = useCallback(
+    (ref: CenterFileRefPart) => {
+      if (!filesTransport) return;
+      void filesTransport
+        .resolve([ref.fileId])
+        .then((res) => {
+          if (!mountedRef.current) return;
+          const item = res.items.find((entry) => entry.fileId === ref.fileId);
+          if (item?.status === 'active' && item.file) {
+            setEditorPreviewFile(item.file);
+          } else if (item?.status === 'not_found') {
+            notice.notify({
+              id: `editor-file-missing:${ref.fileId}`,
+              tone: 'warning',
+              title: t(`「${ref.nameAtInsert}」已从中心移除，不可下载`, `"${ref.nameAtInsert}" was removed from Center`),
+            });
+          }
+        })
+        .catch((e) => {
+          if (!mountedRef.current) return;
+          notice.notify({
+            id: `editor-file-err:${ref.fileId}`,
+            tone: 'error',
+            title: t('无法读取文件信息', 'Unable to load file details'),
+            detail: toError(e).message,
+          });
+        });
+    },
+    [filesTransport, notice, t],
+  );
+
+  function onChangeBodyParts(nextParts: BodyPart[], plainText: string) {
+    if (activeEditing) {
+      setEditingTurn((cur) =>
+        cur && cur.sess === sess && cur.botId === bot.botId
+          ? { ...cur, text: plainText, bodyParts: nextParts }
+          : cur,
+      );
+      if (sendError) setSendError(null);
+      return;
+    }
+    drafts.editBodyParts(nextParts);
+    if (sendError) setSendError(null);
+    if (lastSendRecordId) setSendNotice(null);
+  }
 
   function onChangeText(v: string) {
     if (activeEditing) {
       setEditingTurn((cur) =>
-        cur && cur.sess === sess && cur.botId === bot.botId ? { ...cur, text: v } : cur,
+        cur && cur.sess === sess && cur.botId === bot.botId
+          ? { ...cur, text: v, bodyParts: v ? [{ type: 'text', text: v }] : [] }
+          : cur,
       );
       if (sendError) setSendError(null);
       return;
@@ -3328,6 +3554,7 @@ function PrimaryChatPane({
           (result as ClearHistoryResult | undefined)?.clearedThroughEntryId,
         ) ?? 0;
         if (!applyConfirmedClear(clearBoardKey!, clearedId)) return;
+        draftSessionSeqRef.current += 1;
       }
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
       // 服务端已成功后才清命令草稿：沿用 clearDraft CAS，仅当持久草稿仍是该命令文本且无文件/图片
@@ -3337,7 +3564,8 @@ function PrimaryChatPane({
         persisted &&
         persisted.text === draftText &&
         persisted.files.length === 0 &&
-        !(persisted.attachments?.length)
+        !(persisted.attachments?.length) &&
+        !(persisted.bodyParts?.length)
       ) {
         try {
           await api.clearDraft(draftKey, [{ text: draftText, files: [] }]);
@@ -3345,7 +3573,8 @@ function PrimaryChatPane({
             isCurrentSession() &&
             drafts.text === draftText &&
             drafts.files.length === 0 &&
-            drafts.attachments.length === 0
+            drafts.attachments.length === 0 &&
+            !hasCenterFileRefs(drafts.bodyParts)
           ) {
             drafts.editText('');
           }
@@ -3355,7 +3584,8 @@ function PrimaryChatPane({
       } else if (
         drafts.text === draftText &&
         drafts.files.length === 0 &&
-        drafts.attachments.length === 0
+        drafts.attachments.length === 0 &&
+        !hasCenterFileRefs(drafts.bodyParts)
       ) {
         drafts.editText('');
       }
@@ -3453,11 +3683,13 @@ function PrimaryChatPane({
       setSendError('Bot 忙碌时无法编辑历史消息，草稿已保留，请稍后重试或按 Esc 取消。');
       return;
     }
-    const msg = activeEditing.text.trim();
+    const prepared = trimBodyPartsForSend(activeEditing.bodyParts);
+    const msg = prepared.text;
     const attachmentIds = activeEditing.attachments.map((a) => a.id);
-    if (!msg && attachmentIds.length === 0) return;
+    if (!msg && attachmentIds.length === 0 && !prepared.bodyParts?.length) return;
     const targetEntryId = activeEditing.entryId;
     const requestId = crypto.randomUUID();
+    draftSessionSeqRef.current += 1;
     lockedRef.current = true;
     setEditSubmitting(true);
     setSendState('sending');
@@ -3469,6 +3701,7 @@ function PrimaryChatPane({
         requestId,
         entryId: targetEntryId,
         text: msg,
+        ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
         ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
       })) as PrimarySubmission;
       if (!isCurrentSession()) return;
@@ -3480,6 +3713,7 @@ function PrimaryChatPane({
           botId: bot.botId,
           requestId,
           text: msg,
+          ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
           attachments: attachmentIds,
         };
       }
@@ -3523,12 +3757,14 @@ function PrimaryChatPane({
         return;
       }
     }
-    const msg = drafts.text.trim();
+    const prepared = trimBodyPartsForSend(drafts.bodyParts);
+    const msg = prepared.text;
+    const hasFileChips = Boolean(prepared.bodyParts && prepared.bodyParts.length > 0);
     const attachmentIds = drafts.attachments.map((a) => a.id);
-    if (!msg && attachmentIds.length === 0) return;
+    if (!msg && attachmentIds.length === 0 && !hasFileChips) return;
     setLastSendRecordId(undefined);
     setSendNotice(null);
-    const command = parseSlashCommand(msg);
+    const command = hasFileChips ? null : parseSlashCommand(msg);
     if (command && attachmentIds.length === 0) {
       if (
         live?.busy ||
@@ -3552,22 +3788,27 @@ function PrimaryChatPane({
     const capturedTaskScopeKey = taskScopeKey;
     const capturedBotSnapshot = { deviceId: bot.deviceId, botId: bot.botId, role: bot.role };
     const taskPrefix = resolvedTaskContext.taskPrefix;
-    const bodyText = taskPrefix ? (msg ? `${taskPrefix}${msg}` : taskPrefix.trimEnd()) : msg;
-    const composed = filesNow.length
-      ? (bodyText ? `${bodyText}\n` : '') + filesNow.map((f) => `[文件路径引用，未上传] ${f.path}`).join('\n')
-      : bodyText;
+    const localFilesSuffix = filesNow.length
+      ? (msg || taskPrefix ? '\n' : '') + filesNow.map((f) => `[文件路径引用，未上传] ${f.path}`).join('\n')
+      : '';
+    const decorated = decorateBodyPartsForSend(prepared, {
+      prefix: taskPrefix || '',
+      suffix: localFilesSuffix,
+    });
     const requestId = crypto.randomUUID();
     const input: PendingEnqueueInput = {
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId: bot.botId,
       requestId,
-      text: composed,
+      text: decorated.text,
+      ...(decorated.bodyParts ? { bodyParts: decorated.bodyParts } : {}),
       ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     };
     const started = drafts.beginSend(input);
     if (!started) return;
+    draftSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
@@ -3825,6 +4066,7 @@ function PrimaryChatPane({
             botId: rec.botId,
             requestId: rec.requestId,
             text: rec.text,
+            ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
             ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
             ...(rec.delivery ? { delivery: rec.delivery } : {}),
           }
@@ -3832,6 +4074,7 @@ function PrimaryChatPane({
             botId: editedFallback!.botId,
             requestId: editedFallback!.requestId,
             text: editedFallback!.text,
+            ...(editedFallback!.bodyParts?.length ? { bodyParts: editedFallback!.bodyParts } : {}),
             ...(editedFallback!.attachments.length ? { attachments: editedFallback!.attachments } : {}),
           };
       const receipt = await api.call(current, 'submit', submitParams);
@@ -3875,12 +4118,12 @@ function PrimaryChatPane({
       const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
       if (withdrawn.length > 0) {
         const texts = withdrawn
-          .map((w) => (w.attachments?.length ? stripTrailingHostAttachmentLines(w.text, w.attachments.length) : w.text))
-          .filter((s) => typeof s === 'string' && s.trim().length > 0);
+          .map((w) => (w.attachments?.length ? stripTrailingHostAttachmentLines(w.text, w.attachments.length) : w.text));
+        const recalledParts = withdrawn.map((w) => w.bodyParts);
         const attIds = withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
         const resolvedAtts = await resolveAttachmentMetasByIds(attIds, attachmentFetcher);
         if (!isCurrentSession()) return;
-        drafts.mergeRecalled(texts, resolvedAtts, frozenDraftKey);
+        drafts.mergeRecalled(texts, resolvedAtts, frozenDraftKey, recalledParts);
         setTurnAdmission((cur) => (cur?.requestId === targetRequestId ? null : cur));
         if (lastEditedAdmissionRef.current?.requestId === targetRequestId) {
           lastEditedAdmissionRef.current = null;
@@ -4174,6 +4417,7 @@ function PrimaryChatPane({
     setStoppingSession(sess);
     try {
       const localTexts: string[] = [];
+      const localParts: (BodyPart[] | undefined)[] = [];
       const localAttIds: string[] = [];
       try {
         let cursor: PendingCursor | null = null;
@@ -4196,7 +4440,10 @@ function PrimaryChatPane({
         for (const item of localPending) {
           try {
             await api.pending(identity, 'pending_cancel', { id: item.id });
-            if (item.text.trim()) localTexts.push(item.text);
+            if (item.text.trim() || item.bodyParts?.length) {
+              localTexts.push(item.text);
+              localParts.push(item.bodyParts);
+            }
             if (item.attachments?.length) localAttIds.push(...item.attachments);
           } catch {
             // 若刚进入 sending/accepted 则交由下方 Host abort 撤回
@@ -4208,18 +4455,24 @@ function PrimaryChatPane({
       const res = (await api.call(identity, 'abort', { botId: bot.botId })) as AbortBotResult;
       if (!isCurrentSession()) return;
       const hostWithdrawn: WithdrawnTurnItem[] = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-      const hostTexts = hostWithdrawn
-        .map((w) => w.text)
-        .filter((s) => typeof s === 'string' && s.trim().length > 0);
+      const hostTexts: string[] = [];
+      const hostParts: (BodyPart[] | undefined)[] = [];
+      for (const w of hostWithdrawn) {
+        if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
+          hostTexts.push(typeof w.text === 'string' ? w.text : '');
+          hostParts.push(w.bodyParts);
+        }
+      }
       const hostAttIds = hostWithdrawn.flatMap((w) =>
         Array.isArray(w.attachments) ? w.attachments : [],
       );
       const allTexts = [...hostTexts, ...localTexts];
+      const allParts = [...hostParts, ...localParts];
       const allAttIds = [...hostAttIds, ...localAttIds];
       if (allTexts.length > 0 || allAttIds.length > 0) {
         const resolvedAtts = await resolveAttachmentMetasByIds(allAttIds, attachmentFetcher);
         if (!isCurrentSession()) return;
-        if (drafts.mergeRecalled(allTexts, resolvedAtts, frozenDraftKey)) {
+        if (drafts.mergeRecalled(allTexts, resolvedAtts, frozenDraftKey, allParts)) {
           window.setTimeout(() => composerRef.current?.focus(), 0);
         }
       }
@@ -4251,10 +4504,12 @@ function PrimaryChatPane({
         await api.pending(identity, 'pending_cancel', { id: item.outboxRecord.id });
         if (!isCurrentSession()) return;
         if (mergeIntoDraft) {
-          const texts = item.outboxRecord.text.trim() ? [item.outboxRecord.text] : [];
+          const hasTextOrParts = item.outboxRecord.text.trim().length > 0 || Boolean(item.outboxRecord.bodyParts?.length);
+          const texts = hasTextOrParts ? [item.outboxRecord.text] : [];
+          const parts = hasTextOrParts ? [item.outboxRecord.bodyParts] : [];
           const resolvedAtts = await resolveAttachmentMetasByIds(item.outboxRecord.attachments, attachmentFetcher);
           if (!isCurrentSession()) return;
-          if (drafts.mergeRecalled(texts, resolvedAtts, frozenDraftKey)) {
+          if (drafts.mergeRecalled(texts, resolvedAtts, frozenDraftKey, parts)) {
             window.setTimeout(() => composerRef.current?.focus(), 0);
           }
         }
@@ -4267,13 +4522,18 @@ function PrimaryChatPane({
       })) as WithdrawQueuedResult;
       if (!isCurrentSession()) return;
       if (mergeIntoDraft && Array.isArray(res?.withdrawn) && res.withdrawn.length > 0) {
-        const texts = res.withdrawn
-          .map((w) => w.text)
-          .filter((s) => typeof s === 'string' && s.trim().length > 0);
+        const texts: string[] = [];
+        const parts: (BodyPart[] | undefined)[] = [];
+        for (const w of res.withdrawn) {
+          if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
+            texts.push(typeof w.text === 'string' ? w.text : '');
+            parts.push(w.bodyParts);
+          }
+        }
         const attIds = res.withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
         const resolvedAtts = await resolveAttachmentMetasByIds(attIds, attachmentFetcher);
         if (!isCurrentSession()) return;
-        if (drafts.mergeRecalled(texts, resolvedAtts, frozenDraftKey)) {
+        if (drafts.mergeRecalled(texts, resolvedAtts, frozenDraftKey, parts)) {
           window.setTimeout(() => composerRef.current?.focus(), 0);
         }
       }
@@ -4297,18 +4557,23 @@ function PrimaryChatPane({
     setQueueBusy(true);
     try {
       const localTexts: string[] = [];
+      const localParts: (BodyPart[] | undefined)[] = [];
       const localAttIds: string[] = [];
       for (const rec of outboxPendingItems) {
         if (rec.kind !== 'primary' || rec.state !== 'pending') continue;
         try {
           await api.pending(identity, 'pending_cancel', { id: rec.id });
-          if (rec.text.trim()) localTexts.push(rec.text);
+          if (rec.text.trim() || rec.bodyParts?.length) {
+            localTexts.push(rec.text);
+            localParts.push(rec.bodyParts);
+          }
           if (rec.attachments?.length) localAttIds.push(...rec.attachments);
         } catch {
           // 已发送则交由 Host withdrawQueued 处理
         }
       }
-      let hostTexts: string[] = [];
+      const hostTexts: string[] = [];
+      const hostParts: (BodyPart[] | undefined)[] = [];
       let hostAttIds: string[] = [];
       if (online && (live?.queuedItems?.length ?? 0) > 0) {
         const res = (await api.call(identity, 'withdrawQueued', {
@@ -4316,17 +4581,21 @@ function PrimaryChatPane({
         })) as WithdrawQueuedResult;
         if (!isCurrentSession()) return;
         const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-        hostTexts = withdrawn
-          .map((w) => w.text)
-          .filter((s) => typeof s === 'string' && s.trim().length > 0);
+        for (const w of withdrawn) {
+          if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
+            hostTexts.push(typeof w.text === 'string' ? w.text : '');
+            hostParts.push(w.bodyParts);
+          }
+        }
         hostAttIds = withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
       }
       const allTexts = [...hostTexts, ...localTexts];
+      const allParts = [...hostParts, ...localParts];
       const allAttIds = [...hostAttIds, ...localAttIds];
       if (allTexts.length > 0 || allAttIds.length > 0) {
         const resolvedAtts = await resolveAttachmentMetasByIds(allAttIds, attachmentFetcher);
         if (!isCurrentSession()) return;
-        if (drafts.mergeRecalled(allTexts, resolvedAtts, frozenDraftKey)) {
+        if (drafts.mergeRecalled(allTexts, resolvedAtts, frozenDraftKey, allParts)) {
           window.setTimeout(() => composerRef.current?.focus(), 0);
         }
       }
@@ -4517,19 +4786,23 @@ function PrimaryChatPane({
       if (!canEditTurns) return;
       setSendError(null);
       setSendNotice(null);
+      const nextText = turn.text ?? '';
+      const nextParts: BodyPart[] =
+        turn.bodyParts && turn.bodyParts.length > 0
+          ? turn.bodyParts.map((p) => (p.type === 'text' ? { ...p } : { ...p }))
+          : nextText
+            ? [{ type: 'text', text: nextText }]
+            : [];
       setEditingTurn({
         sess,
         botId: bot.botId,
         entryId: turn.entryId,
-        text: turn.text ?? '',
+        text: nextText,
+        bodyParts: nextParts,
         attachments: (turn.attachments ?? []).map((a) => ({ ...a })),
       });
       window.setTimeout(() => {
-        const el = composerRef.current;
-        if (!el) return;
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
+        composerRef.current?.focus();
       }, 0);
     },
     [canEditTurns, sess, bot.botId],
@@ -4546,6 +4819,7 @@ function PrimaryChatPane({
     return hiddenIds.size > 0 ? items.filter((item) => !hiddenIds.has(item.requestId)) : items;
   }, [live?.queuedItems, outboxPendingItems, bot.botId, identity?.targetDeviceId, effectiveTurnAdmission, liveActivity.phase, liveActivity.requestId]);
   const composerText = activeEditing ? activeEditing.text : drafts.text;
+  const composerBodyParts = activeEditing ? activeEditing.bodyParts : drafts.bodyParts;
   const composerAttachments = activeEditing ? activeEditing.attachments : drafts.attachments;
   const composerFiles = activeEditing ? [] : drafts.files;
   const desktopComposerAction = resolveComposerActionKind({
@@ -4555,7 +4829,7 @@ function PrimaryChatPane({
     isSending: isSendingMessage,
     isStopping: stopping,
     pendingAdmissionWaiting: live === null && effectiveTurnAdmission !== null && effectiveTurnAdmission.phase !== 'failed',
-    hasDraft: composerText.trim().length > 0 || composerAttachments.length > 0,
+    hasDraft: composerText.trim().length > 0 || composerAttachments.length > 0 || hasCenterFileRefs(composerBodyParts),
     canStop,
   });
   const isStoppingPhase = desktopComposerAction === 'stopping';
@@ -5203,6 +5477,15 @@ function PrimaryChatPane({
         canEditTurns={canEditTurns}
         editingEntryId={activeEditing?.entryId ?? null}
         onEditTurn={startEditTurn}
+        filesTransport={filesTransport}
+        onQuoteFileInChat={
+          !isArchived && !drafts.attempt
+            ? (file) => {
+                composerRef.current?.insertFileChips([file]);
+                composerRef.current?.focus();
+              }
+            : undefined
+        }
         onOpenTask={onOpenTask}
         onConfirmTaskPlan={
           !isArchived && onRunTaskAction
@@ -5296,9 +5579,17 @@ function PrimaryChatPane({
         </>
       ) : (
         <Composer
-          textareaRef={composerRef}
+          editorRef={composerRef}
           text={composerText}
-          onChangeText={onChangeText}
+          bodyParts={composerBodyParts}
+          onChangeBodyParts={onChangeBodyParts}
+          filesTransport={filesTransport}
+          onPickCenterFiles={filesTransport?.pickAndUpload ? pickCenterFiles : undefined}
+          onClickEditorFile={filesTransport ? handleClickEditorFile : undefined}
+          uploadItems={uploadStrip.items}
+          onCancelUpload={filesTransport?.cancelUpload ? (taskId) => void filesTransport.cancelUpload?.(taskId) : undefined}
+          onDismissUpload={uploadStrip.dismiss}
+          dropHover={chatDropHover}
           files={composerFiles}
           onRemoveFile={removeFile}
           attachments={composerAttachments}
@@ -5323,13 +5614,17 @@ function PrimaryChatPane({
                 !isBusyForEdit &&
                 !editSubmitting &&
                 !imageUploading &&
-                (activeEditing.text.trim().length > 0 || activeEditing.attachments.length > 0)
+                (activeEditing.text.trim().length > 0 ||
+                  activeEditing.attachments.length > 0 ||
+                  hasCenterFileRefs(activeEditing.bodyParts))
               : !isArchived &&
                 !isPreLlmPhase &&
                 !isStoppingPhase &&
                 !!identity &&
                 !!drafts.key &&
-                (drafts.text.trim().length > 0 || drafts.attachments.length > 0) &&
+                (drafts.text.trim().length > 0 ||
+                  drafts.attachments.length > 0 ||
+                  hasCenterFileRefs(drafts.bodyParts)) &&
                 !drafts.attempt &&
                 !drafts.savePaused &&
                 !imageUploading
@@ -5372,6 +5667,14 @@ function PrimaryChatPane({
           extraDockItems={primaryDockItems}
         />
       )}
+      <FilePreviewModal
+        file={editorPreviewFile}
+        transport={filesTransport}
+        open={Boolean(editorPreviewFile)}
+        onClose={() => setEditorPreviewFile(null)}
+        onDeleted={() => setEditorPreviewFile(null)}
+        onRenamed={(updated) => setEditorPreviewFile(updated)}
+      />
       </div>
 
       <Dialog.Root open={stopConfirmOpen} onOpenChange={open => {
@@ -5909,6 +6212,9 @@ export function BotChats({
   onTaskWaitingCountChange,
   onOpenSendRecords,
   onOpenCenterAdmin,
+  filesTransport = null,
+  quoteFileRequest = null,
+  onQuoteFileConsumed,
 }: {
   api: DesktopPanelApi;
   currentDeviceId: string;
@@ -5927,8 +6233,12 @@ export function BotChats({
   onTaskWaitingCountChange?: (count: number) => void;
   onOpenSendRecords?: (target?: SendRecordsTarget) => void;
   onOpenCenterAdmin?: (tab?: CenterAdminTab) => void;
+  filesTransport?: CenterFilesTransport | null;
+  quoteFileRequest?: QuoteFileRequest | null;
+  onQuoteFileConsumed?: (seq: number) => void;
 }) {
   const t = useText();
+  const notice = useNotice();
   const identity = api.identity;
   const sess = sessionKey(identity);
   const online = api.transportConnected;
@@ -6757,6 +7067,51 @@ export function BotChats({
       ? targetApi(api, stage.deviceId, stageOnline) : null),
     [api, identity, profileReady, sess, stage?.deviceId, stageOnline],
   );
+
+  useEffect(() => {
+    if (!quoteFileRequest || !chatWorkspaceActive || !profileReady) return;
+    if (stage?.kind === 'scope' && stageApi) return;
+    if (!stage && scopedApi && selectedBot && !selectedBot.archivedAt) return;
+    if (stage?.kind === 'dm') {
+      setStage(null);
+      return;
+    }
+    const fallbackBot =
+      bots.find((b) => !b.archivedAt && b.deviceId === currentDeviceId && b.isPrimary) ??
+      bots.find((b) => !b.archivedAt && b.online) ??
+      bots.find((b) => !b.archivedAt) ??
+      null;
+    if (fallbackBot && (!selectedBot || selectedBot.archivedAt)) {
+      setSelected({ deviceId: fallbackBot.deviceId, botId: fallbackBot.botId, focusComposer: true });
+      setStage(null);
+      return;
+    }
+    if (!loading) {
+      notice.notify({
+        id: 'quote-file-no-chat',
+        tone: 'info',
+        title: t(
+          `请先打开一个可发送的对话或群聊，再引用 @${quoteFileRequest.file.name}`,
+          `Open an active chat or group first to @mention ${quoteFileRequest.file.name}`,
+        ),
+      });
+      onQuoteFileConsumed?.(quoteFileRequest.seq);
+    }
+  }, [
+    quoteFileRequest,
+    chatWorkspaceActive,
+    profileReady,
+    stage,
+    stageApi,
+    scopedApi,
+    selectedBot,
+    bots,
+    currentDeviceId,
+    loading,
+    notice,
+    t,
+    onQuoteFileConsumed,
+  ]);
   // Scopes 目录：bots 已含远端与归档记录，透传 deviceName/hostLabel/platform/description，
   // 跨设备群成员与 DM 成员/作者名均显示自然设备名，不回退 UUID。
   const scopeDeviceMetaSig = devices
@@ -8003,6 +8358,7 @@ export function BotChats({
               onBack={() => setStage(null)}
               knownBots={scopeKnownBots}
               onOpenLink={openScopeLink}
+              filesTransport={filesTransport}
               onOpenBot={(botId, deviceId) => {
                 setDeviceFilter(deviceId);
                 setSelected({ deviceId, botId });
@@ -8046,6 +8402,9 @@ export function BotChats({
               memberCandidates={scopeMemberCandidates}
               settingsOpen={roomSettingsOpen}
               onSettingsOpenChange={setRoomSettingsOpen}
+              filesTransport={filesTransport}
+              quoteFileRequest={stage.kind === 'scope' ? quoteFileRequest : null}
+              onQuoteFileConsumed={onQuoteFileConsumed}
               onDeleted={() => {
                 removePin(roomPinKey(stage.scopeId));
                 markGroupDeleted(stage.scopeId);
@@ -8202,6 +8561,9 @@ export function BotChats({
             transcriptVisible={activeModal === null}
             pageActive={chatWorkspaceActive && !stage}
             chatWorkspaceActive={chatWorkspaceActive}
+            filesTransport={filesTransport}
+            quoteFileRequest={!stage ? quoteFileRequest : null}
+            onQuoteFileConsumed={onQuoteFileConsumed}
           />
           </div>
           );
