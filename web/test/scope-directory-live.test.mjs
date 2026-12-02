@@ -20,6 +20,8 @@ import {
   normalizeScopeSummary,
 } from '../../host-core/scope-protocol.js';
 import { createScopeLive } from '../../host-core/runtime-scope-live.js';
+import { openRuntime } from '../../host-core/runtime.js';
+import { openControlServer } from '../../host-core/control-server.js';
 import { serveScopesLive } from '../../host-core/control-live.js';
 import { createControlClient } from '../../host-core/control-client.js';
 import { openDeviceLink } from '../../host-core/device-link.js';
@@ -1659,4 +1661,219 @@ test('directory snapshot/update and multi-Host merge preserve authority metadata
   assert.equal(merged[0].scope.isAuthority, true);
   assert.equal(merged[0].lastPreview, 'fresher replica msg');
   assert.equal(merged[0].lastActivityAt, '2026-06-01T10:09:00.000Z');
+});
+
+// ============================================================================
+// 7. Real openRuntime & openControlServer lifecycle / isolation regressions
+// ============================================================================
+
+function minimalCenterRuntime() {
+  return {
+    snapshot: { protocol: 1 },
+    centerUrl: 'https://center.example.test',
+    installer: {},
+    getClient: () => ({
+      providerAuth: async () => ({ auth: { apiKey: 'fixture' }, source: 'center' }),
+    }),
+  };
+}
+
+test('real openRuntime isolates per-runtime scopeLive producers, emits snapshot + write updates, and closes watches cleanly', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-real-runtime-scope-live-'));
+  let runtimeA = null;
+  let runtimeB = null;
+  try {
+    const hostA = createHostWithBots(root, 'host-a', ['A1', 'A2']);
+    const hostB = createHostWithBots(root, 'host-b', ['B1', 'B2']);
+
+    runtimeA = await openRuntime({
+      dataRoot: hostA.dir,
+      nativeBridge: async () => ({}),
+      centerRuntime: minimalCenterRuntime(),
+    });
+    runtimeB = await openRuntime({
+      dataRoot: hostB.dir,
+      nativeBridge: async () => ({}),
+      centerRuntime: minimalCenterRuntime(),
+    });
+
+    await runtimeA.applyCenterSnapshot({
+      protocol: 1,
+      deviceId: hostA.deviceId,
+      revision: 1,
+      providers: [],
+      models: {},
+      bots: [],
+    });
+    await runtimeA.restoreTurns();
+    await runtimeA.setCenterOnline(true);
+
+    await runtimeB.applyCenterSnapshot({
+      protocol: 1,
+      deviceId: hostB.deviceId,
+      revision: 1,
+      providers: [],
+      models: {},
+      bots: [],
+    });
+    await runtimeB.restoreTurns();
+    await runtimeB.setCenterOnline(true);
+
+    const watchA = await runtimeA.watchScopes({ scopeKind: 'room' });
+    const watchB = await runtimeB.watchScopes({ scopeKind: 'room' });
+    const collectorA = makeWatchCollector(watchA);
+    const collectorB = makeWatchCollector(watchB);
+
+    const snapA = await collectorA.next();
+    assert.equal(snapA.type, 'scope-snapshot');
+    assert.equal(snapA.deviceId, hostA.deviceId);
+    assert.equal(snapA.scopeKind, 'room');
+    assert.equal(snapA.sequence, 0);
+    assert.deepEqual(snapA.items, []);
+
+    const snapB = await collectorB.next();
+    assert.equal(snapB.type, 'scope-snapshot');
+    assert.equal(snapB.deviceId, hostB.deviceId);
+    assert.equal(snapB.scopeKind, 'room');
+    assert.equal(snapB.sequence, 0);
+    assert.deepEqual(snapB.items, []);
+
+    const createdA = await runtimeA.createScope({
+      requestId: randomUUID(),
+      kind: 'room',
+      title: 'Real Runtime Room',
+      members: [
+        { deviceId: hostA.deviceId, botId: hostA.bots[0].botId },
+        { deviceId: hostA.deviceId, botId: hostA.bots[1].botId },
+      ],
+    });
+    const updCreateA = await collectorA.next();
+    assert.equal(updCreateA.type, 'scope-update');
+    assert.equal(updCreateA.baseSequence, 0);
+    assert.equal(updCreateA.sequence, 1);
+    assert.equal(updCreateA.upsert.length, 1);
+    assert.equal(updCreateA.upsert[0].scope.scopeId, createdA.scope.scopeId);
+    assert.equal(updCreateA.upsert[0].summary.lastLocalId, 0);
+
+    const pubA = await runtimeA.publishUserMessage(createdA.scope.scopeId, {
+      messageId: randomUUID(),
+      text: 'real runtime write ' + 'W'.repeat(1024),
+    });
+    const updPubA = await collectorA.next();
+    assert.equal(updPubA.type, 'scope-update');
+    assert.equal(updPubA.baseSequence, 1);
+    assert.equal(updPubA.sequence, 2);
+    assert.equal(updPubA.upsert[0].summary.lastLocalId, pubA.localId);
+    assert.equal(updPubA.upsert[0].summary.previewTruncated, true);
+    assert.equal(updPubA.upsert[0].summary.lastPreview.length, MAX_SCOPE_PREVIEW_CHARS);
+
+    // No cross-Host producer sharing: writes on runtimeA must not emit on runtimeB.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(collectorB.frames.length, 0);
+
+    // Closing runtimeA cleanly shuts down watchA without disturbing runtimeB.
+    await runtimeA.close();
+    runtimeA = null;
+    const closedA = await watchA.closed;
+    assert.equal(closedA.reason, 'session_closed');
+
+    const createdB = await runtimeB.createScope({
+      requestId: randomUUID(),
+      kind: 'room',
+      title: 'Host B Room',
+      members: [
+        { deviceId: hostB.deviceId, botId: hostB.bots[0].botId },
+        { deviceId: hostB.deviceId, botId: hostB.bots[1].botId },
+      ],
+    });
+    const updCreateB = await collectorB.next();
+    assert.equal(updCreateB.type, 'scope-update');
+    assert.equal(updCreateB.upsert[0].scope.scopeId, createdB.scope.scopeId);
+
+    await runtimeB.close();
+    runtimeB = null;
+    const closedB = await watchB.closed;
+    assert.equal(closedB.reason, 'session_closed');
+  } finally {
+    await runtimeA?.close().catch(() => {});
+    await runtimeB?.close().catch(() => {});
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('real openControlServer + createControlClient streams scopesLive snapshot, write updates, and closes cleanly', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-real-control-scope-live-'));
+  const token = makeToken();
+  const ac = new AbortController();
+  let control = null;
+  let iter = null;
+  try {
+    const hostInfo = createHostWithBots(root, 'host-ctrl', ['C1', 'C2']);
+    control = await openControlServer({
+      dataRoot: hostInfo.dir,
+      token,
+      port: 0,
+      deferResume: true,
+      nativeBridge: async () => ({}),
+      centerRuntime: minimalCenterRuntime(),
+    });
+    await control.applyCenterSnapshot({
+      protocol: 1,
+      deviceId: control.deviceId,
+      revision: 1,
+      providers: [],
+      models: {},
+      bots: [],
+    });
+    await control.restoreTurns();
+    await control.setCenterOnline(true);
+
+    const local = createControlClient({ url: control.url, token });
+    iter = local.scopesLive({ scopeKind: 'room', signal: ac.signal })[Symbol.asyncIterator]();
+
+    const first = (await iter.next()).value;
+    assert.equal(first.type, 'scope-snapshot');
+    assert.equal(first.deviceId, control.deviceId);
+    assert.equal(first.scopeKind, 'room');
+    assert.equal(first.sequence, 0);
+    assert.deepEqual(first.items, []);
+
+    const created = await local.createScope({
+      requestId: randomUUID(),
+      kind: 'room',
+      title: 'Control SSE Room',
+      members: [
+        { deviceId: control.deviceId, botId: hostInfo.bots[0].botId },
+        { deviceId: control.deviceId, botId: hostInfo.bots[1].botId },
+      ],
+    });
+    const upd1 = (await iter.next()).value;
+    assert.equal(upd1.type, 'scope-update');
+    assert.equal(upd1.baseSequence, 0);
+    assert.equal(upd1.sequence, 1);
+    assert.equal(upd1.upsert.length, 1);
+    assert.equal(upd1.upsert[0].scope.scopeId, created.scope.scopeId);
+
+    const stored = await local.publishUserMessage(created.scope.scopeId, {
+      messageId: randomUUID(),
+      text: 'hello over real control SSE',
+    });
+    const upd2 = (await iter.next()).value;
+    assert.equal(upd2.type, 'scope-update');
+    assert.equal(upd2.baseSequence, 1);
+    assert.equal(upd2.sequence, 2);
+    assert.equal(upd2.upsert[0].summary.lastLocalId, stored.localId);
+    assert.equal(upd2.upsert[0].summary.lastPreview, 'hello over real control SSE');
+
+    ac.abort();
+    await iter.return().catch(() => {});
+    iter = null;
+    await control.close();
+    control = null;
+  } finally {
+    ac.abort();
+    await iter?.return().catch(() => {});
+    await control?.close().catch(() => {});
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
