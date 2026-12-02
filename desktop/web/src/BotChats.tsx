@@ -191,6 +191,14 @@ import {
   type TaskTransportFn,
 } from '../../../web/src/tasks';
 import { createDesktopTaskChangeFeed } from './taskChangeFeed';
+import { createDesktopBotDirectoryChangeFeed } from './botDirectoryFeed';
+import {
+  createBotDirectorySyncScheduler,
+  mergeBotDirectoryEntries,
+  type BotDirectoryChangeFeed,
+  type BotDirectorySyncOutcome,
+  type BotDirectorySyncScheduler,
+} from './botDirectorySync';
 import {
   BOT_PRESET_CATEGORIES,
   BOT_PRESET_SKILLS,
@@ -370,7 +378,6 @@ function useInspectorCompact(): boolean {
   return compact;
 }
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const DIRECTORY_POLL_INTERVAL_MS = 2000;
 
 interface CachedBotDirectory {
   bots: BotDirectoryEntry[];
@@ -6470,7 +6477,6 @@ export function BotChats({
   const [frozenGroupAttempt, setFrozenGroupAttempt] = useState<FrozenGroupCreateAttempt | null>(null);
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
-  const [refreshVersion, setRefreshVersion] = useState(0);
   const [listCollapsed, setListCollapsed] = useState(false);
   const [query, setQuery] = useState('');
   const [deviceFilter, setDeviceFilter] = useState<string>('all');
@@ -6572,6 +6578,14 @@ export function BotChats({
       }
     });
   }, [api, identity, taskScopeKey]);
+
+  // Center push for the bot directory (desktop broker only). Without explicit
+  // `changeFeed: 'push'` confirmation from the current broker + Center, the
+  // scheduler keeps the legacy 2s poll.
+  const botDirectoryChangeFeed = useMemo<BotDirectoryChangeFeed | null>(() => {
+    if (!identity || identity.kind === 'local' || !api.botDirectoryChangeFeedAvailable) return null;
+    return createDesktopBotDirectoryChangeFeed();
+  }, [api, identity]);
 
   const globalTasks = useGlobalTasks({
     transport: taskTransport,
@@ -6818,8 +6832,8 @@ export function BotChats({
       setMenu(null);
     }
   }, [chatWorkspaceActive]);
-  const refreshQueued = useRef(false);
-  const inFlight = useRef(false);
+  const inFlightSeq = useRef(0);
+  const directorySchedulerRef = useRef<BotDirectorySyncScheduler | null>(null);
   const seq = useRef(0);
   const sessionRef = useRef(sess);
   sessionRef.current = sess;
@@ -6836,34 +6850,20 @@ export function BotChats({
       : current);
   }, [stage, sess]);
 
-  const loadBots = useCallback(async () => {
-    if (!identity || !api.transportConnected || !pageActive || !visible || inFlight.current) return;
+  const loadBots = useCallback(async (): Promise<BotDirectorySyncOutcome> => {
+    if (!identity || !api.transportConnected || !pageActive || !visible) return 'ignored';
     const localSess = sess;
     const localProfileKey = profileKey;
     const n = ++seq.current;
-    inFlight.current = true;
+    inFlightSeq.current = n;
     setLoading(true);
     try {
       const directory = await api.broker(identity, 'bot_directory', {});
-      if (seq.current !== n || sessionRef.current !== localSess) return;
+      if (seq.current !== n || sessionRef.current !== localSess) return 'ignored';
       await syncBotAvatarConfigs(api, directory.bots, currentDeviceId);
-      if (seq.current !== n || sessionRef.current !== localSess) return;
-      const unavailable = new Set(directory.devices.filter((d) => !d.online).map((d) => d.deviceId));
-      for (const error of directory.errors) unavailable.add(error.deviceId);
+      if (seq.current !== n || sessionRef.current !== localSess) return 'ignored';
       setBots((old) => {
-        const merged = [
-          ...directory.bots,
-          ...old
-            .filter(
-              (b) =>
-                (unavailable.has(b.deviceId) ||
-                  !directory.devices.some((d) => d.deviceId === b.deviceId)) &&
-                !directory.bots.some(
-                  (next) => next.deviceId === b.deviceId && next.botId === b.botId,
-                ),
-            )
-            .map((b) => ({ ...b, online: false })),
-        ];
+        const merged = mergeBotDirectoryEntries<DesktopBotDirectoryEntry>(old, directory);
         writeDirectoryCache(localProfileKey, merged, directory.devices);
         return merged;
       });
@@ -6882,27 +6882,26 @@ export function BotChats({
               .join('；')
           : null,
       );
+      return botDirectoryChangeFeed && directory.changeFeed === 'push' ? 'push' : 'poll';
     } catch (e) {
       if (seq.current === n && sessionRef.current === localSess) {
         setBotsError(`目录读取失败：${errText(e)}`);
         // 整体目录失败：旧缓存不得继续冒充在线，绿点全部熄灭；下次成功刷新自然恢复。
         setBots((old) => old.map((b) => ({ ...b, online: false })));
         setDevices((old) => old.map((d) => ({ ...d, online: false })));
+        return 'error';
       }
+      return 'ignored';
     } finally {
-      inFlight.current = false;
+      if (inFlightSeq.current === n) inFlightSeq.current = 0;
       if (seq.current === n && sessionRef.current === localSess) setLoading(false);
-      if (refreshQueued.current) {
-        refreshQueued.current = false;
-        setRefreshVersion((v) => v + 1);
-      }
     }
-  }, [api, sess, profileKey, online, pageActive, visible, currentDeviceId]);
+  }, [api, identity, botDirectoryChangeFeed, sess, profileKey, online, pageActive, visible, currentDeviceId]);
 
   const triggerLoadBots = useCallback(() => {
-    if (inFlight.current) {
-      refreshQueued.current = true;
-    } else {
+    if (directorySchedulerRef.current) {
+      directorySchedulerRef.current.trigger();
+    } else if (inFlightSeq.current === 0) {
       void loadBots();
     }
   }, [loadBots]);
@@ -6910,7 +6909,7 @@ export function BotChats({
   const handleLiveActivity = useCallback(() => {
     const now = Date.now();
     if (now - lastLiveRefreshRef.current < 400) {
-      refreshQueued.current = true;
+      if (inFlightSeq.current !== 0) directorySchedulerRef.current?.trigger();
       return;
     }
     lastLiveRefreshRef.current = now;
@@ -6979,16 +6978,26 @@ export function BotChats({
     }
     seq.current += 1;
     setLoading(false);
-    if (online && pageActive && visible) void loadBots();
-    const timer =
-      online && pageActive && visible
-        ? window.setInterval(() => void loadBots(), DIRECTORY_POLL_INTERVAL_MS)
-        : null;
+    if (!online || !pageActive || !visible) {
+      directorySchedulerRef.current = null;
+      return () => {
+        seq.current += 1;
+      };
+    }
+    const scheduler = createBotDirectorySyncScheduler({
+      load: loadBots,
+      feed: botDirectoryChangeFeed,
+    });
+    directorySchedulerRef.current = scheduler;
+    scheduler.start();
     return () => {
       seq.current += 1;
-      if (timer !== null) window.clearInterval(timer);
+      if (directorySchedulerRef.current === scheduler) {
+        directorySchedulerRef.current = null;
+      }
+      scheduler.dispose();
     };
-  }, [loadBots, profileKey, online, pageActive, visible, refreshVersion]);
+  }, [loadBots, botDirectoryChangeFeed, profileKey, online, pageActive, visible]);
 
   // Ctrl/Cmd+K 聚焦搜索 · Ctrl/Cmd+B 折叠列表 · Ctrl/Cmd+F 会话内搜索 · Ctrl/Cmd+. 工作台
   // 严格限定在对话工作台生效：任务/看板/模态弹窗/全屏浏览器或桌面/图片灯箱/输入焦点中不消费。

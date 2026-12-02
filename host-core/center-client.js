@@ -23,6 +23,7 @@ import {
   validateCenterFileName,
 } from '../center-contract/files.js';
 import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
   CENTER_HOST_CAPABILITIES_EVENT,
   CENTER_TASKS_CHANGED_EVENT,
   CENTER_TASK_CHANGES_PATH,
@@ -111,7 +112,7 @@ export function validateCenterUrl(centerUrl) {
   return base;
 }
 
-export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged, onTasksChanged, onCapabilities }) {
+export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged, onTasksChanged, onBotDirectoryChanged, onCapabilities }) {
   const base = validateCenterUrl(centerUrl);
   assertId(deviceId, 'deviceId');
   assertDeviceToken(deviceToken);
@@ -134,6 +135,7 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
   let advertisedEvents = new Set();
   const deliveredEvents = new Set();
   if (typeof onTasksChanged === 'function') deliveredEvents.add(CENTER_TASKS_CHANGED_EVENT);
+  if (typeof onBotDirectoryChanged === 'function') deliveredEvents.add(CENTER_BOT_DIRECTORY_CHANGED_EVENT);
   const disconnect = (error) => {
     if (closed) return;
     closed = true;
@@ -531,6 +533,9 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         }
         if (hasEvent(CENTER_TASKS_CHANGED_EVENT)) {
           try { onTasksChanged?.(parseTaskChangeCursor(frameData())); } catch { /* listener errors stay local */ }
+        }
+        if (hasEvent(CENTER_BOT_DIRECTORY_CHANGED_EVENT)) {
+          try { onBotDirectoryChanged?.(); } catch { /* listener errors stay local */ }
         }
       }
     });

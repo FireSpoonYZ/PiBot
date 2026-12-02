@@ -4136,9 +4136,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
     notifyWebhookReady: () => webhooks.wake(),
     notifyTaskReady: () => taskConsumer?.wake(),
-    // Center tasks-changed (cursor hint only) and per-connection capability
+    // Center tasks-changed / bot-directory-changed and per-connection capability
     // confirmation: internal SSE wakeups, never HTTP/control routes.
     notifyTasksChanged: (hint) => taskConsumer?.notifyTasksChanged?.(hint),
+    notifyBotDirectoryChanged: () => taskConsumer?.notifyBotDirectoryChanged?.(),
     notifyCenterCapabilities: () => taskConsumer?.notifyCapabilities?.(),
 
     async getBotBoard(params) {
@@ -4310,7 +4311,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     },
     listDirectoryBots: () => directoryBotsCache,
   });
-  const lifecycleMethods = new Set(['initializeBots', 'applyCenterSnapshot', 'setCenterOnline', 'withCapabilityActivation', 'revokeCenterCapabilities', 'restoreTurns', 'prepareUpdate', 'cancelUpdate', 'getUpdateState', 'notifyWebhookReady', 'notifyTaskReady', 'notifyTasksChanged', 'notifyCenterCapabilities', 'close']);
+  const lifecycleMethods = new Set(['initializeBots', 'applyCenterSnapshot', 'setCenterOnline', 'withCapabilityActivation', 'revokeCenterCapabilities', 'restoreTurns', 'prepareUpdate', 'cancelUpdate', 'getUpdateState', 'notifyWebhookReady', 'notifyTaskReady', 'notifyTasksChanged', 'notifyBotDirectoryChanged', 'notifyCenterCapabilities', 'close']);
   // 离线/恢复暂停只放行本地已鉴权动作：持久 enqueue、被动回执/状态与取消。
   // 这些路径只用 Harness snapshot/commit/abortTask，不隐式 resume 调度器；
   // 模型、工具、问卷等执行路径仍受 Center 门禁（运行时本就对 SDK 抛离线错）。

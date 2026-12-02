@@ -859,6 +859,8 @@ export interface Runtime {
   notifyTaskReady(): void;
   /** Internal Center `tasks-changed` notification (opaque `{ epoch, seq }` hint); refreshes the task cache by delta. */
   notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center `bot-directory-changed` notification; refreshes the Host bot directory cache incrementally. */
+  notifyBotDirectoryChanged?(): void;
   /** Internal: the current Center connection sent its capabilities handshake. */
   notifyCenterCapabilities?(): void;
   /** Idempotently resume native tasks AND activate automatic room/DM/webhook processing; may submit new work. */
@@ -1582,6 +1584,8 @@ export interface ControlServer {
   notifyTaskReady(): void;
   /** Internal Center SSE wakeup; task list changed (cursor hint only). */
   notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center SSE wakeup; bot directory or device online/capability state changed. */
+  notifyBotDirectoryChanged?(): void;
   /** Internal Center SSE capabilities handshake on a new connection. */
   notifyCenterCapabilities?(): void;
   /** Forwards runtime.restoreTurns(): cold-start pinned-turn recovery before resume. */
@@ -2422,6 +2426,8 @@ export interface RelayServer {
   readonly url: string | null;
   readonly httpServer?: import('node:http').Server;
   getStatus(): RelayServerStatus;
+  getOnlineHosts?(): Record<string, { controlProtocol: 0 | 1 | 2; scopeProtocol: 0 | 1; sessionSeq: number }>;
+  onDirectoryChange?(listener: (event: { kind: 'host-online' | 'host-offline' | 'host-replaced' | 'device-renamed'; deviceId: string }) => void): () => void;
   call<K extends keyof RemoteControlMethodMap>(
     clientDeviceId: string,
     targetDeviceId: string,
@@ -2877,6 +2883,8 @@ export interface BotDirectorySnapshot {
   devices: DevicesDirectoryItem[];
   bots: BotDirectoryEntry[];
   errors: Array<{ deviceId: string; code: string; message?: string }>;
+  /** Present and `'push'` only when the active Center relay session confirmed `bot-directory-changed`. */
+  changeFeed?: 'push';
 }
 
 export function collectBotDirectory(options: {

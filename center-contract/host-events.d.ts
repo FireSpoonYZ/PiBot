@@ -3,6 +3,7 @@
 export const CENTER_HOST_EVENTS_PROTOCOL: 1;
 export const CENTER_HOST_CAPABILITIES_EVENT: 'capabilities';
 export const CENTER_TASKS_CHANGED_EVENT: 'tasks-changed';
+export const CENTER_BOT_DIRECTORY_CHANGED_EVENT: 'bot-directory-changed';
 export const CENTER_TASK_CHANGES_PATH: '/api/host/tasks/changes';
 export const CENTER_HOST_ADVERTISED_EVENTS: readonly string[];
 

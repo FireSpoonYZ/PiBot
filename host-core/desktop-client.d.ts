@@ -195,8 +195,8 @@ export type DesktopObservationEvent =
 
 export type DesktopCenterEvent = {
   type: 'center_event';
-  /** `tasks-changed` / `capabilities` carry no payload: the page re-reads `global_task_changes`. */
-  event: 'client-release-published' | 'files-changed' | 'tasks-changed' | 'capabilities';
+  /** `tasks-changed` / `bot-directory-changed` / `capabilities` carry no payload. */
+  event: 'client-release-published' | 'files-changed' | 'tasks-changed' | 'bot-directory-changed' | 'capabilities';
 };
 
 /** `global_task_changes` result; `supported: false` keeps the caller on its legacy poll. */

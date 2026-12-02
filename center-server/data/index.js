@@ -856,6 +856,14 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     }
     const modelStoreFields = ['name', 'api', 'baseUrl', 'headers', 'contextWindow', 'maxTokens', 'input', 'reasoning', 'thinkingLevelMap', 'cost', 'compat', 'inputLimits', 'promptCache', 'samplingParams', 'samplingParamsByThinkingLevel', 'source', 'enabled'];
     const listBotsSnapshot = () => db.prepare('SELECT json FROM device_bots').all().map(parse);
+    const botDirectoryChangeListeners = new Set();
+    function scheduleBotDirectoryChanged(epoch, seq) {
+      afterCommit(() => {
+        for (const listener of botDirectoryChangeListeners) {
+          try { listener({ epoch, seq }); } catch { /* Listeners must never break store writes. */ }
+        }
+      });
+    }
     function emitBotSyncEvents(deviceId = null, botId = null) {
       const targetRows = (deviceId !== null && botId !== null)
         ? db.prepare('SELECT device_id, bot_id, json FROM device_bots WHERE device_id = ? AND bot_id = ?').all(deviceId, botId)
@@ -863,7 +871,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           ? db.prepare('SELECT device_id, bot_id, json FROM device_bots WHERE device_id = ? ORDER BY bot_id').all(deviceId)
           : db.prepare('SELECT device_id, bot_id, json FROM device_bots ORDER BY device_id, bot_id').all());
       if (targetRows.length === 0) return;
-      const meta = db.prepare('SELECT seq FROM sync_meta WHERE id = 1').get();
+      const meta = db.prepare('SELECT epoch, seq FROM sync_meta WHERE id = 1').get();
       let seq = meta.seq;
       const nowIso = new Date().toISOString();
       const updateSeqStmt = db.prepare('UPDATE device_bots SET seq = ? WHERE device_id = ? AND bot_id = ?');
@@ -877,6 +885,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       if (seq > 5000) {
         db.prepare('DELETE FROM bot_events WHERE seq <= ?').run(seq - 5000);
       }
+      scheduleBotDirectoryChanged(meta.epoch, seq);
     }
     function resolveBotModelSummary(deviceId, botId) {
       const config = store.getBotModelConfig(deviceId, botId);
@@ -1279,6 +1288,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             if (seq > 5000) {
               db.prepare('DELETE FROM bot_events WHERE seq <= ?').run(seq - 5000);
             }
+            scheduleBotDirectoryChanged(meta.epoch, seq);
           }
           if ((bumpRevision && seq !== meta.seq) || defaultsAdded) bump();
           return { epoch: meta.epoch, seq };
@@ -1371,6 +1381,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             }
             // Only a real Bot addition or an execution-field change bumps; profile edits stay display-only.
             if (!existingRow || executionChanged) bump();
+            scheduleBotDirectoryChanged(meta.epoch, seq);
           }
           if (!existingRow) initializeBotDefaults(merged);
           if (merged.archivedAt) {
@@ -1399,8 +1410,14 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             db.prepare('DELETE FROM bot_events WHERE seq <= ?').run(seq - 5000);
           }
           bump();
+          scheduleBotDirectoryChanged(meta.epoch, seq);
           return { epoch: meta.epoch, seq };
         });
+      },
+      onBotDirectoryChanged(listener) {
+        if (typeof listener !== 'function') return () => {};
+        botDirectoryChangeListeners.add(listener);
+        return () => { botDirectoryChangeListeners.delete(listener); };
       },
       resolveBotModelSummary,
       withResolvedModel,
@@ -1430,6 +1447,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             !Number.isSafeInteger(sinceSeq) ||
             sinceSeq < 0 ||
             sinceSeq > curSeq ||
+            (minSeq === null && sinceSeq < curSeq) ||
             (minSeq !== null && sinceSeq < minSeq - 1)
           ) {
             const bots = db.prepare('SELECT json, seq FROM device_bots').all()
@@ -1464,6 +1482,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
                   modelRef: resolvedModel.effectiveModelRef,
                   resolvedModel,
                   ...(deviceMap.has(row.device_id) ? { deviceName: deviceMap.get(row.device_id).name || deviceMap.get(row.device_id).displayName || row.device_id } : {}),
+                  ...(parsed.platform ? {} : deviceMap.get(row.device_id)?.platform ? { platform: deviceMap.get(row.device_id).platform } : {}),
                   online: onlineMap.get(row.device_id) ?? false,
                   seq: row.seq,
                 } : null,
