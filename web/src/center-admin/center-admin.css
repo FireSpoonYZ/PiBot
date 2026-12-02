@@ -1,5 +1,6 @@
 .ca-root,
-.ca-modal-portal {
+.ca-modal-portal,
+.ca-schema-form {
   --ca-bg: var(--color-bg, var(--bg));
   --ca-surface: var(--color-surface-2, var(--surface-elevated, var(--card, var(--surface))));
   --ca-surface-2: var(--color-surface-1, var(--surface));
@@ -31,12 +32,14 @@
 }
 
 .ca-root *,
-.ca-modal-portal * {
+.ca-modal-portal *,
+.ca-schema-form * {
   box-sizing: border-box;
 }
 
 .ca-root svg,
-.ca-modal-portal svg {
+.ca-modal-portal svg,
+.ca-schema-form svg {
   width: auto;
   height: auto;
   flex-shrink: 0;
@@ -2480,7 +2483,8 @@ a.ca-btn:focus {
 /* Coarse pointer (mobile/touch): >= 44px tap targets & >= --text-md body text */
 @media (pointer: coarse) {
   .ca-root,
-  .ca-modal-portal {
+  .ca-modal-portal,
+  .ca-schema-form {
     font-size: var(--text-md, 0.9375rem);
   }
 

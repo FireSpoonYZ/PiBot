@@ -10,9 +10,11 @@ import type {
   BotCapabilityConfig,
   BotCapabilityEntry,
   BotCwdConfig,
+  BotInstallationProbeResult,
   BotLearningPatchConfig,
   BotLearningStatus,
   BotLearningTriggerResult,
+  BotMemoryPolicyView,
   BotModelConfig,
   CapabilityToolsListResponse,
   CenterBotRef,
@@ -59,8 +61,6 @@ import type {
   GoogleRuleRemoveRequest,
   GoogleRulesListResponse,
   GoogleStatusResponse,
-  HindsightProbeInput,
-  HindsightProbeResult,
   InstallRequest,
   Installation,
   InstallationBotBindingsResponse,
@@ -86,6 +86,7 @@ import type {
   ProviderCheckRequest,
   ProviderCheckResult,
   PutBotCapability,
+  PutBotMemoryPolicyInput,
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
@@ -406,8 +407,15 @@ export function createCenterApi(transport: CenterTransport) {
     // Unified 3-Tier Memory Policy
     getMemoryPolicy: () => req<MemoryPolicyView>('GET', '/api/memory-policy'),
     putMemoryPolicy: (input: PutMemoryPolicyInput) => req<MemoryPolicyView>('PUT', '/api/memory-policy', input),
-    probeHindsightMemory: (input: HindsightProbeInput) =>
-      req<HindsightProbeResult>('POST', '/api/memory-policy/hindsight/probe', input),
+    getBotMemoryPolicy: (deviceId: string, botId: string) =>
+      req<BotMemoryPolicyView>('GET', `${botPath(deviceId, botId)}/memory-policy`),
+    putBotMemoryPolicy: (deviceId: string, botId: string, input: PutBotMemoryPolicyInput) =>
+      req<BotMemoryPolicyView>('PUT', `${botPath(deviceId, botId)}/memory-policy`, input),
+    probeBotInstallation: (deviceId: string, botId: string, installationId: string) =>
+      req<BotInstallationProbeResult>('POST', `${botPath(deviceId, botId)}/installations`, {
+        action: 'probe',
+        installationId,
+      }),
 
     // Devices, Pairing, OAuth Grants & Bots
     listDevices: () => req<CenterDevice[]>('GET', '/api/devices'),
