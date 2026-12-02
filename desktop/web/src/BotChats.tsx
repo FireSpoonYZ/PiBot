@@ -120,6 +120,20 @@ import { GrokBotAvatar } from '../../../web/src/GrokBotAvatar';
 import { BotBoard } from '../../../web/src/BotBoard';
 import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget } from '../../../web/src/useBotBoard';
 import {
+  advanceChatBoardRefresh,
+  appendPrimaryHistoryTail,
+  durableWaitsSignature,
+  hasPendingWaitOverlay,
+  mergePrimaryHistoryTail,
+  primaryHistoryTailKey,
+  readHistoryLineage,
+  readPrimaryHistoryTailCursor,
+  trackLiveEntryForDirectory,
+  type ChatBoardSyncState,
+  type LiveEntryBaseline,
+  type PrimaryHistoryTail,
+} from './primaryChatSync';
+import {
   botActivityText,
   canSteerBotActivity,
   canStopBotActivity,
@@ -172,8 +186,18 @@ import {
   resolveBotChatTaskContext,
   type GlobalTask,
   type TaskBotOption,
+  type TaskChangeFeed,
   type TaskTransportFn,
 } from '../../../web/src/tasks';
+import { createDesktopTaskChangeFeed } from './taskChangeFeed';
+import { createDesktopBotDirectoryChangeFeed } from './botDirectoryFeed';
+import {
+  createBotDirectorySyncScheduler,
+  mergeBotDirectoryEntries,
+  type BotDirectoryChangeFeed,
+  type BotDirectorySyncOutcome,
+  type BotDirectorySyncScheduler,
+} from './botDirectorySync';
 import {
   BOT_PRESET_CATEGORIES,
   BOT_PRESET_SKILLS,
@@ -353,7 +377,6 @@ function useInspectorCompact(): boolean {
   return compact;
 }
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const DIRECTORY_POLL_INTERVAL_MS = 2000;
 
 interface CachedBotDirectory {
   bots: BotDirectoryEntry[];
@@ -3052,7 +3075,7 @@ function PrimaryChatPane({
       if (!applyConfirmedClear(clearBoardKey, clearedId)) return;
       composerSessionSeqRef.current += 1;
       setClearDone(true);
-      void loadRawLatest();
+      void loadRawLatest('full');
       window.setTimeout(() => {
         if (mountedRef.current) setClearDone(false);
       }, 2200);
@@ -3060,7 +3083,7 @@ function PrimaryChatPane({
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
       const { message, isUnknown } = describeClearError('清空对话', e, api.transportConnected, tErr);
       setManageError(message);
-      if (isUnknown && api.transportConnected) void loadRawLatest();
+      if (isUnknown && api.transportConnected) void loadRawLatest('full');
       reportUnlessTargetOffline(api, e);
     } finally {
       manageInFlightRef.current = false;
@@ -3516,7 +3539,7 @@ function PrimaryChatPane({
       }
       // 服务端成功后立即重读完整可见历史（busy 下降沿兜底也会补跑）。
       if (!isCurrentSession()) return;
-      void loadRawLatest();
+      void loadRawLatest('full');
       setSendNotice({
         text: command === '/clear'
           ? '已清空当前对话并重置上下文'
@@ -3533,7 +3556,7 @@ function PrimaryChatPane({
       if (command === '/clear') {
         const { message, isUnknown } = describeClearError('/clear', e, api.transportConnected, tErr);
         setSendError(message);
-        if (isUnknown && api.transportConnected) void loadRawLatest();
+        if (isUnknown && api.transportConnected) void loadRawLatest('full');
         reportUnlessTargetOffline(api, e);
       } else {
         setSendError(command + ' 失败：' + tErr(e) + '；当前输入与历史保留，不会当普通消息发送。');
@@ -3643,7 +3666,7 @@ function PrimaryChatPane({
         };
       }
       setTurnAdmission(nextAdmission);
-      void loadRawLatest();
+      void loadRawLatest('full');
       onLiveActivityRef.current?.();
     } catch (e) {
       if (!isCurrentSession()) return;
@@ -4027,6 +4050,16 @@ function PrimaryChatPane({
   }
 
   const [rawItems, setRawItems] = useState<AnyRawEntry[]>([]);
+  const rawTailKey = primaryHistoryTailKey(sess, bot.botId);
+  const boardSyncRef = useRef<ChatBoardSyncState | null>(null);
+  const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
+  const hasLive = live !== null;
+  useEffect(() => {
+    const next = advanceChatBoardRefresh(boardSyncRef.current, rawTailKey, live);
+    boardSyncRef.current = next;
+    setBoardRefreshSeq(next.seq);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawTailKey, hasLive, live?.busy, live?.lastEntryId]);
   const boardTarget: BotBoardTarget | undefined = identity ? {
     key: botBoardKey(`${identity.profileId}|${identity.kind}`, identity.targetDeviceId, bot.botId),
     hostKey: identity.targetDeviceId,
@@ -4038,7 +4071,12 @@ function PrimaryChatPane({
     online,
     read: botIds => api.call(identity, 'getBotBoard', { botIds }),
   } : undefined;
-  const chatBoard = useBotBoard(boardTarget ? [boardTarget] : [], pageActive);
+  // 选中聊天只按需读取权威 lastResult.id：进入时一次，之后仅在轮次收束或空闲态末条目变化时重读；
+  // 不在忙碌/流式期间请求，也不每 2s 轮询。看板页仍由自身轮询读取，不订阅各 Bot 完整历史。
+  const chatBoard = useBotBoard(boardTarget ? [boardTarget] : [], pageActive, undefined, {
+    pollMs: null,
+    refreshKey: String(boardRefreshSeq),
+  });
   const transcriptActive = pageActive && transcriptVisible && online && chatBoard.visible &&
     !inspectorTab && !liveEnded && !liveError;
   const boardRecord = boardTarget ? chatBoard.records.get(boardTarget.key) : undefined;
@@ -4054,21 +4092,32 @@ function PrimaryChatPane({
   const [rawLoading, setRawLoading] = useState(false);
   const [rawError, setRawError] = useState<string | null>(null);
   const rawCursorRef = useRef<Record<string, unknown> | null>(null);
+  // 上次已核对读取的尾游标（新 Host 用 primary-history-tail 只补新增，旧 Host 回退末页锚点续读）。
+  const rawTailRef = useRef<PrimaryHistoryTail | null>(null);
+  const rawItemsRef = useRef<AnyRawEntry[]>(rawItems);
+  rawItemsRef.current = rawItems;
+  const hasLiveDurableWaitsRef = useRef(false);
+  hasLiveDurableWaitsRef.current = live?.durableWaits !== undefined;
   /**
-   * 每轮任务完结（busy true→false）或观察结束时，沿升序游标逐页读完整可见历史
-   * （与手机端 Host.tsx fetchBotHistoryPages 一致：首帧=最早页，继续翻页到尽头才包含最新条目），
-   * 成功后整体替换本地可见历史——/clear 之后服务端已按 reset 裁剪，旧条目随之消失。
-   * 单飞：busy 期间 token 级 update 不触发；turns 之间间隔靠飞行中标记+补跑标志合并。
+   * 历史读取两种模式，均按升序游标单飞：
+   * - full：首次进入、重连/重试、/clear、压缩、编辑重发、存在未决等待覆盖或续读核对失败时，
+   *   从头读完整可见历史并整体替换——/clear 后 reset 裁剪与编辑分叉截断均即时生效。
+   * - tail：普通轮次完结（busy 下降沿）或观察结束时，新 Host 用 primary-history-tail 仅补新增
+   *   条目（含分块大条目，服务端校验清空/分叉谱系/等待摘要），旧 Host 用末页游标+锚点续读；
+   *   任意核对失败自动回落 full。不把短 live 窗口当可靠历史。
+   * 单飞：busy 期间 token 级 update 不触发；飞行中标记+补跑标志合并（full 请求优先）。
    * 失败保留旧数据并置可见错误（聊天流顶部重试条），不静默丢弃。
    */
   // 重连后的读取属于新代次，旧请求既不能覆盖它，也不能吞掉这次刷新。
-  const latestFlightRef = useRef<{ session: string; dirty: boolean } | null>(null);
+  const latestFlightRef = useRef<{ session: string; dirty: boolean; full: boolean } | null>(null);
   const prevBusyRef = useRef(false);
 
   const applyCutoff = useCallback((candidate: number, invalidateFlight = true): boolean => {
     const normalized = readClearedThroughEntryId(candidate) ?? 0;
     if (normalized <= cutoffRef.current) return false;
     cutoffRef.current = normalized;
+    // 清空边界前移：尾游标不再可信，下一次读取必须从头。
+    rawTailRef.current = null;
     setClearedThroughEntryId(normalized);
     onClearedThroughEntryIdRef.current?.(normalized);
     setRawItems((prev) => {
@@ -4077,24 +4126,44 @@ function PrimaryChatPane({
     });
     setEditingTurn((cur) => (cur && cur.entryId <= normalized ? null : cur));
     setTurnAdmission(null);
-    if (invalidateFlight && latestFlightRef.current) latestFlightRef.current.dirty = true;
+    if (invalidateFlight && latestFlightRef.current) {
+      latestFlightRef.current.dirty = true;
+      latestFlightRef.current.full = true;
+    }
     return true;
   }, []);
 
-  const loadRawLatest = useCallback(async () => {
+  const loadRawLatest = useCallback(async (mode: 'tail' | 'full' = 'tail') => {
     if (!identity || !api.transportConnected || !isCurrentSession()) return;
     if (latestFlightRef.current?.session === sess) {
       latestFlightRef.current.dirty = true;
+      if (mode === 'full') latestFlightRef.current.full = true;
       return;
     }
-    const flight = { session: sess, dirty: false };
+    const flight = { session: sess, dirty: false, full: false };
     latestFlightRef.current = flight;
+    const candidateTail = mode === 'tail' && rawTailRef.current?.key === rawTailKey ? rawTailRef.current : null;
+    // 缓存中仍有未决问卷等待覆盖时走 full，避免旧中继/旧 Host 下较早页的等待状态滞后。
+    const tail = candidateTail && !hasPendingWaitOverlay(rawItemsRef.current, hasLiveDurableWaitsRef.current)
+      ? candidateTail
+      : null;
+    // 续读核对失败：丢弃尾游标并补跑一次 full，绝不把不确定的拼接结果交给界面。
+    const fallBackToFull = () => {
+      rawTailRef.current = null;
+      flight.dirty = true;
+      flight.full = true;
+    };
     try {
       const all: AnyRawEntry[] = [];
-      let cursor: Record<string, unknown> | null = null;
+      let cursor: Record<string, unknown> | null = tail ? tail.cursor : null;
+      let lastPageCursor: Record<string, unknown> | null = tail?.mode === 'page' ? tail.cursor : null;
+      let lastPageAnchor: number | null = null;
+      let serverTail: { cursor: Record<string, unknown>; afterEntryId: number } | null = null;
       const startCutoff = cutoffRef.current;
       let hasEpoch = false;
       let passEpoch: number | undefined;
+      let hasLineage = false;
+      let passLineage: string | undefined;
       try {
         for (;;) {
           const page: Awaited<ReturnType<typeof readHistoryPage<AnyRawEntry>>> = await readHistoryPage<AnyRawEntry>(async (c, limit, chunked) => {
@@ -4111,24 +4180,45 @@ function PrimaryChatPane({
             passEpoch = pageCleared;
           } else if (pageCleared !== passEpoch) {
             if (pageCleared !== undefined) applyCutoff(pageCleared, false);
-            flight.dirty = true;
+            fallBackToFull();
             return;
           }
           if (pageCleared !== undefined) applyCutoff(pageCleared, false);
+
+          const pageLineage = readHistoryLineage(page.historyLineage);
+          if (!hasLineage) {
+            hasLineage = true;
+            passLineage = pageLineage;
+          } else if (pageLineage !== passLineage) {
+            fallBackToFull();
+            return;
+          }
 
           const items = page.items;
           const resetInItems = latestResetEntryIdFromItems(items);
           if (resetInItems > cutoffRef.current) {
             applyCutoff(resetInItems, false);
-            flight.dirty = true;
+            fallBackToFull();
             return;
           }
           if (cutoffRef.current > Math.max(startCutoff, passEpoch ?? 0)) {
-            flight.dirty = true;
+            fallBackToFull();
             return;
           }
 
+          const pageTail = readPrimaryHistoryTailCursor(page.tailCursor);
+          if (pageTail) serverTail = pageTail;
+
           if (items.length === 0) break;
+          // 旧 Host 末页续读必须从记录的锚点开始；否则锚点之前的历史已变（编辑分叉等）。
+          if (tail?.mode === 'page' && all.length === 0 && numericRawEntryId(items[0]) !== tail.anchorId) {
+            fallBackToFull();
+            return;
+          }
+          if (cursor === null || cursor.kind !== 'primary-history-tail') {
+            lastPageCursor = cursor;
+            lastPageAnchor = numericRawEntryId(items[0]);
+          }
           all.push(...items);
           if (!page.nextCursor || typeof page.nextCursor !== 'object' || Array.isArray(page.nextCursor)) break;
           cursor = page.nextCursor;
@@ -4138,7 +4228,12 @@ function PrimaryChatPane({
           pageErr instanceof HistoryEpochChangedError ||
           (cursor !== null && toError(pageErr).code === 'INVALID_ARGUMENT' && cutoffRef.current > Math.max(startCutoff, passEpoch ?? 0))
         ) {
-          flight.dirty = true;
+          fallBackToFull();
+          return;
+        }
+        // 尾游标失效（清空/编辑分叉/等待变更/Host 重启）：改为从头完整读取。
+        if (tail && toError(pageErr).code === 'INVALID_ARGUMENT') {
+          fallBackToFull();
           return;
         }
         throw pageErr;
@@ -4147,11 +4242,52 @@ function PrimaryChatPane({
       if (!isCurrentSession()) return;
       const effectiveCutoff = cutoffRef.current;
       if (effectiveCutoff > Math.max(startCutoff, passEpoch ?? 0)) {
-        flight.dirty = true;
+        fallBackToFull();
         return;
       }
-      // 完整可见历史整体替换：/clear 后 reset 之前的条目不再回归，不再依赖截断的 live 窗口。
-      setRawItems(effectiveCutoff > 0 ? all.filter((item) => numericRawEntryId(item) > effectiveCutoff) : all);
+      const visible = effectiveCutoff > 0 ? all.filter((item) => numericRawEntryId(item) > effectiveCutoff) : all;
+      if (tail?.mode === 'tail') {
+        const appended = appendPrimaryHistoryTail(rawItemsRef.current, visible, tail.afterEntryId, numericRawEntryId);
+        if (appended === null) {
+          fallBackToFull();
+          return;
+        }
+        if (appended !== rawItemsRef.current) {
+          const nextItems = [...appended];
+          rawItemsRef.current = nextItems;
+          setRawItems(nextItems);
+        }
+      } else if (tail?.mode === 'page') {
+        // 旧 Host 兼容：只替换锚点及其后的条目，锚点之前保持不动；缓存已不含锚点则改走 full。
+        const merged = mergePrimaryHistoryTail(rawItemsRef.current, visible, tail.anchorId, numericRawEntryId);
+        if (merged === null) {
+          fallBackToFull();
+          return;
+        }
+        rawItemsRef.current = merged;
+        setRawItems(merged);
+      } else {
+        // 完整可见历史整体替换：/clear 后 reset 之前的条目不再回归，不再依赖截断的 live 窗口。
+        rawItemsRef.current = visible;
+        setRawItems(visible);
+      }
+      if (serverTail && serverTail.afterEntryId >= effectiveCutoff) {
+        rawTailRef.current = {
+          key: rawTailKey,
+          mode: 'tail',
+          cursor: serverTail.cursor,
+          afterEntryId: serverTail.afterEntryId,
+        };
+      } else if (lastPageCursor !== null && lastPageAnchor !== null && lastPageAnchor > effectiveCutoff) {
+        rawTailRef.current = {
+          key: rawTailKey,
+          mode: 'page',
+          cursor: lastPageCursor,
+          anchorId: lastPageAnchor,
+        };
+      } else {
+        rawTailRef.current = null;
+      }
       rawCursorRef.current = null;
       setRawError(null);
     } catch (e) {
@@ -4167,20 +4303,20 @@ function PrimaryChatPane({
     } finally {
       if (latestFlightRef.current === flight) {
         latestFlightRef.current = null;
-        if (flight.dirty && isCurrentSession()) void loadRawLatest();
+        if (flight.dirty && isCurrentSession()) void loadRawLatest(flight.full ? 'full' : 'tail');
       }
     }
-  }, [api, applyCutoff, bot.botId, identity, isCurrentSession, sess]);
+  }, [api, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, sess]);
 
   /**
-   * 历史只读路径只有一条：无论首次进入、重连、重试或 busy 下降沿，都复用 loadRawLatest
-   * 的完整分页单飞读取；这里只保留 loading 标记，失败错误由 loadRawLatest 自身置位。
+   * 首次进入、重连与手动重试走完整读取；这里只保留 loading 标记，失败错误由 loadRawLatest
+   * 自身置位。busy 下降沿与观察结束只续读尾页（核对失败自动回落 full）。
    */
   const loadRaw = useCallback(async () => {
     if (!identity || !api.transportConnected || !isCurrentSession()) return;
     setRawLoading(true);
     try {
-      await loadRawLatest();
+      await loadRawLatest('full');
     } finally {
       if (isCurrentSession()) setRawLoading(false);
     }
@@ -4193,6 +4329,18 @@ function PrimaryChatPane({
     prevBusyRef.current = busy;
     if (wasBusy && !busy) void loadRawLatest();
   }, [live?.busy, loadRawLatest]);
+
+  // 问卷等待集合变化后，尾页之前条目的等待覆盖可能已过期：下一次读取改为完整读取。
+  const liveWaitsSignature = durableWaitsSignature(live?.durableWaits);
+  const prevWaitsSignatureRef = useRef<{ key: string; signature: string | null } | null>(null);
+  useEffect(() => {
+    const prev = prevWaitsSignatureRef.current;
+    prevWaitsSignatureRef.current = { key: rawTailKey, signature: liveWaitsSignature };
+    if (prev && prev.key === rawTailKey && prev.signature !== liveWaitsSignature) rawTailRef.current = null;
+  }, [liveWaitsSignature, rawTailKey]);
+
+  // 目录刷新基线：只在同一会话内 lastEntryId 变化时通知上层。
+  const liveEntryBaselineRef = useRef<LiveEntryBaseline | null>(null);
 
   useEffect(() => {
     // 离线/页面不可见（远端页切回本机）不发 observe：保留最后读取的 live 数据，重连后被动重建。
@@ -4238,9 +4386,20 @@ function PrimaryChatPane({
             setObservedLive({ session: localSess, state: f.state });
             // 快照帧可能带整字段 turnAdmission；缺省/形状非法一律清空显示。
             setTurnAdmission(readTurnAdmission((f.state as { turnAdmission?: unknown }).turnAdmission));
-            if (advanced) void loadRawLatest();
-            onLiveActivityRef.current?.();
-          } else {
+            if (advanced) void loadRawLatest('full');
+            // 目录只含历史派生字段：首帧只记基线，重建快照仅在末条目变化时才触发目录刷新。
+            const baselineKey = primaryHistoryTailKey(localSess, bot.botId);
+            const prevBaselineId = liveEntryBaselineRef.current?.session === baselineKey
+              ? liveEntryBaselineRef.current.lastEntryId
+              : null;
+            const tracked = trackLiveEntryForDirectory(liveEntryBaselineRef.current, baselineKey, f.state.lastEntryId);
+            liveEntryBaselineRef.current = tracked.baseline;
+            if (prevBaselineId !== null && tracked.baseline.lastEntryId !== null && tracked.baseline.lastEntryId < prevBaselineId) {
+              // 编辑分叉导致末条目号回退：作废本地尾游标，下次读取走全量快照。
+              rawTailRef.current = null;
+            }
+            if (advanced || tracked.changed) onLiveActivityRef.current?.();
+          } else if (f.type === 'update') {
             const changes = (f as { changes?: Partial<BotLiveState> }).changes;
             if (changes) {
               const resetFromChanges = 'history' in changes ? latestResetEntryIdFromItems(changes.history) : 0;
@@ -4251,8 +4410,23 @@ function PrimaryChatPane({
               setObservedLive(prev => prev?.session === localSess
                 ? { session: localSess, state: { ...prev.state, ...changes } }
                 : prev);
-              if (advanced) void loadRawLatest();
-              if (advanced || 'history' in changes || 'busy' in changes || 'generation' in changes) {
+              if (advanced) void loadRawLatest('full');
+              // token/generation、busy/activity、队列与工具等小更新与目录无关，不重读全部设备；
+              // 仅新提交条目（lastEntryId 前移）可能改变目录的最近活动/预览。
+              let entryChanged = false;
+              if ('lastEntryId' in changes) {
+                const baselineKey = primaryHistoryTailKey(localSess, bot.botId);
+                const prevBaselineId = liveEntryBaselineRef.current?.session === baselineKey
+                  ? liveEntryBaselineRef.current.lastEntryId
+                  : null;
+                const tracked = trackLiveEntryForDirectory(liveEntryBaselineRef.current, baselineKey, changes.lastEntryId);
+                liveEntryBaselineRef.current = tracked.baseline;
+                if (prevBaselineId !== null && tracked.baseline.lastEntryId !== null && tracked.baseline.lastEntryId < prevBaselineId) {
+                  rawTailRef.current = null;
+                }
+                entryChanged = tracked.changed;
+              }
+              if (advanced || entryChanged) {
                 onLiveActivityRef.current?.();
               }
             }
@@ -4511,6 +4685,8 @@ function PrimaryChatPane({
   // 只换 Bot 才清旧显示；断开保留最后读取的数据。
   useEffect(() => {
     rawCursorRef.current = null;
+    rawTailRef.current = null;
+    rawItemsRef.current = [];
     setRawItems([]);
     setRawError(null);
   }, [bot.botId]);
@@ -6160,7 +6336,6 @@ export function BotChats({
   const [frozenGroupAttempt, setFrozenGroupAttempt] = useState<FrozenGroupCreateAttempt | null>(null);
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
-  const [refreshVersion, setRefreshVersion] = useState(0);
   const [listCollapsed, setListCollapsed] = useState(false);
   const [query, setQuery] = useState('');
   const [deviceFilter, setDeviceFilter] = useState<string>('all');
@@ -6176,7 +6351,6 @@ export function BotChats({
   const [waitingTaskOffsetByBot, setWaitingTaskOffsetByBot] = useState<Record<string, number>>({});
   const [returnTaskId, setReturnTaskId] = useState<string | null>(null);
   const [taskBoardNotice, setTaskBoardNotice] = useState('');
-  const [fetchedTasksById, setFetchedTasksById] = useState<Record<string, GlobalTask>>({});
   const taskFetchAttemptedRef = useRef<Set<string>>(new Set());
   const [taskActionFailures, setTaskActionFailures] = useState<Record<string, PendingTaskChatAction>>({});
   const [retryingTaskActionKey, setRetryingTaskActionKey] = useState<string | null>(null);
@@ -6237,35 +6411,62 @@ export function BotChats({
     };
   }, [api, identity, onlineDeviceId, taskScopeKey]);
 
+  // Center push for the task list (desktop broker only). Without explicit
+  // support on the current connection the hook keeps its legacy poll.
+  const taskChangeFeed = useMemo<TaskChangeFeed | null>(() => {
+    if (!identity || identity.kind === 'local' || !api.taskChangeFeedAvailable) return null;
+    const expectedScope = taskScopeKey;
+    return createDesktopTaskChangeFeed(async (params) => {
+      if (taskScopeRef.current !== expectedScope) throw new Error('任务作用域已切换');
+      try {
+        const res = await api.broker(identity, 'global_task_changes', params);
+        if (taskScopeRef.current !== expectedScope) throw new Error('任务作用域已切换');
+        return res;
+      } catch (err) {
+        if (taskScopeRef.current !== expectedScope) throw new Error('任务作用域已切换');
+        const e = err as { code?: unknown; message?: unknown } | null;
+        const msg = typeof e?.message === 'string' ? e.message : String(err ?? '');
+        if (
+          e?.code === 'INVALID_ARGUMENT' ||
+          /unsupported desktop broker operation|unknown desktop client operation/i.test(msg)
+        ) {
+          return { supported: false };
+        }
+        throw err;
+      }
+    });
+  }, [api, identity, taskScopeKey]);
+
+  // Center push for the bot directory (desktop broker only). Without explicit
+  // `changeFeed: 'push'` confirmation from the current broker + Center, the
+  // scheduler keeps the legacy 2s poll.
+  const botDirectoryChangeFeed = useMemo<BotDirectoryChangeFeed | null>(() => {
+    if (!identity || identity.kind === 'local' || !api.botDirectoryChangeFeedAvailable) return null;
+    return createDesktopBotDirectoryChangeFeed();
+  }, [api, identity]);
+
   const globalTasks = useGlobalTasks({
     transport: taskTransport,
     enabled: online && pageActive,
     scopeKey: taskScopeKey,
     draftStorageKey: `e-launcher:task-create-draft:v1:${profileKey || 'default'}`,
+    // Done history is for the task board only; the chat background never pulls it.
+    includeHistory: tasksActive,
+    changeFeed: taskChangeFeed,
   });
-
-  const effectiveGlobalTasks = useMemo(() => {
-    const existingIds = new Set(globalTasks.tasks.map((item) => item.id));
-    const extras = Object.values(fetchedTasksById).filter((item) => !existingIds.has(item.id));
-    return extras.length ? [...globalTasks.tasks, ...extras] : globalTasks.tasks;
-  }, [globalTasks.tasks, fetchedTasksById]);
 
   const executeTaskChatAction = useCallback(
     async (action: PendingTaskChatActionInput, options?: { rethrow?: boolean }): Promise<boolean> => {
       const failureKey = `${action.scopeKey}|${action.botKey}`;
       try {
-        let updated: GlobalTask;
         if (action.kind === 'answer_prompt') {
-          updated = await globalTasks.answerPrompt(action.taskId, action.answer, action.expectedRevision);
+          await globalTasks.answerPrompt(action.taskId, action.answer, action.expectedRevision);
         } else if (action.kind === 'confirm_plan') {
-          updated = await globalTasks.confirmPlan(action.taskId, action.expectedRevision);
+          await globalTasks.confirmPlan(action.taskId, action.expectedRevision);
         } else {
-          updated = await globalTasks.updateTask(action.payload);
+          await globalTasks.updateTask(action.payload);
         }
         if (taskScopeRef.current !== action.scopeKey) return false;
-        if (updated) {
-          setFetchedTasksById((prev) => ({ ...prev, [updated.id]: updated }));
-        }
         setTaskActionFailures((prev) => {
           if (!prev[failureKey]) return prev;
           const next = { ...prev };
@@ -6479,8 +6680,8 @@ export function BotChats({
       setMenu(null);
     }
   }, [chatWorkspaceActive]);
-  const refreshQueued = useRef(false);
-  const inFlight = useRef(false);
+  const inFlightSeq = useRef(0);
+  const directorySchedulerRef = useRef<BotDirectorySyncScheduler | null>(null);
   const seq = useRef(0);
   const sessionRef = useRef(sess);
   sessionRef.current = sess;
@@ -6497,34 +6698,20 @@ export function BotChats({
       : current);
   }, [stage, sess]);
 
-  const loadBots = useCallback(async () => {
-    if (!identity || !api.transportConnected || !pageActive || !visible || inFlight.current) return;
+  const loadBots = useCallback(async (): Promise<BotDirectorySyncOutcome> => {
+    if (!identity || !api.transportConnected || !pageActive || !visible) return 'ignored';
     const localSess = sess;
     const localProfileKey = profileKey;
     const n = ++seq.current;
-    inFlight.current = true;
+    inFlightSeq.current = n;
     setLoading(true);
     try {
       const directory = await api.broker(identity, 'bot_directory', {});
-      if (seq.current !== n || sessionRef.current !== localSess) return;
+      if (seq.current !== n || sessionRef.current !== localSess) return 'ignored';
       await syncBotAvatarConfigs(api, directory.bots, currentDeviceId);
-      if (seq.current !== n || sessionRef.current !== localSess) return;
-      const unavailable = new Set(directory.devices.filter((d) => !d.online).map((d) => d.deviceId));
-      for (const error of directory.errors) unavailable.add(error.deviceId);
+      if (seq.current !== n || sessionRef.current !== localSess) return 'ignored';
       setBots((old) => {
-        const merged = [
-          ...directory.bots,
-          ...old
-            .filter(
-              (b) =>
-                (unavailable.has(b.deviceId) ||
-                  !directory.devices.some((d) => d.deviceId === b.deviceId)) &&
-                !directory.bots.some(
-                  (next) => next.deviceId === b.deviceId && next.botId === b.botId,
-                ),
-            )
-            .map((b) => ({ ...b, online: false })),
-        ];
+        const merged = mergeBotDirectoryEntries<DesktopBotDirectoryEntry>(old, directory);
         writeDirectoryCache(localProfileKey, merged, directory.devices);
         return merged;
       });
@@ -6543,27 +6730,26 @@ export function BotChats({
               .join('；')
           : null,
       );
+      return botDirectoryChangeFeed && directory.changeFeed === 'push' ? 'push' : 'poll';
     } catch (e) {
       if (seq.current === n && sessionRef.current === localSess) {
         setBotsError(`目录读取失败：${errText(e)}`);
         // 整体目录失败：旧缓存不得继续冒充在线，绿点全部熄灭；下次成功刷新自然恢复。
         setBots((old) => old.map((b) => ({ ...b, online: false })));
         setDevices((old) => old.map((d) => ({ ...d, online: false })));
+        return 'error';
       }
+      return 'ignored';
     } finally {
-      inFlight.current = false;
+      if (inFlightSeq.current === n) inFlightSeq.current = 0;
       if (seq.current === n && sessionRef.current === localSess) setLoading(false);
-      if (refreshQueued.current) {
-        refreshQueued.current = false;
-        setRefreshVersion((v) => v + 1);
-      }
     }
-  }, [api, sess, profileKey, online, pageActive, visible, currentDeviceId]);
+  }, [api, identity, botDirectoryChangeFeed, sess, profileKey, online, pageActive, visible, currentDeviceId]);
 
   const triggerLoadBots = useCallback(() => {
-    if (inFlight.current) {
-      refreshQueued.current = true;
-    } else {
+    if (directorySchedulerRef.current) {
+      directorySchedulerRef.current.trigger();
+    } else if (inFlightSeq.current === 0) {
       void loadBots();
     }
   }, [loadBots]);
@@ -6571,7 +6757,7 @@ export function BotChats({
   const handleLiveActivity = useCallback(() => {
     const now = Date.now();
     if (now - lastLiveRefreshRef.current < 400) {
-      refreshQueued.current = true;
+      if (inFlightSeq.current !== 0) directorySchedulerRef.current?.trigger();
       return;
     }
     lastLiveRefreshRef.current = now;
@@ -6633,23 +6819,32 @@ export function BotChats({
       setWaitingTaskOffsetByBot({});
       setReturnTaskId(null);
       setTaskBoardNotice('');
-      setFetchedTasksById({});
       taskFetchAttemptedRef.current.clear();
       setTaskActionFailures({});
       setRetryingTaskActionKey(null);
     }
     seq.current += 1;
     setLoading(false);
-    if (online && pageActive && visible) void loadBots();
-    const timer =
-      online && pageActive && visible
-        ? window.setInterval(() => void loadBots(), DIRECTORY_POLL_INTERVAL_MS)
-        : null;
+    if (!online || !pageActive || !visible) {
+      directorySchedulerRef.current = null;
+      return () => {
+        seq.current += 1;
+      };
+    }
+    const scheduler = createBotDirectorySyncScheduler({
+      load: loadBots,
+      feed: botDirectoryChangeFeed,
+    });
+    directorySchedulerRef.current = scheduler;
+    scheduler.start();
     return () => {
       seq.current += 1;
-      if (timer !== null) window.clearInterval(timer);
+      if (directorySchedulerRef.current === scheduler) {
+        directorySchedulerRef.current = null;
+      }
+      scheduler.dispose();
     };
-  }, [loadBots, profileKey, online, pageActive, visible, refreshVersion]);
+  }, [loadBots, botDirectoryChangeFeed, profileKey, online, pageActive, visible]);
 
   // Ctrl/Cmd+K 聚焦搜索 · Ctrl/Cmd+B 折叠列表 · Ctrl/Cmd+F 会话内搜索 · Ctrl/Cmd+. 工作台
   // 严格限定在对话工作台生效：任务/看板/模态弹窗/全屏浏览器或桌面/图片灯箱/输入焦点中不消费。
@@ -7109,22 +7304,14 @@ export function BotChats({
     const candidateIds = [selectedBotJumpedTaskId, returnTaskId].filter((id): id is string => Boolean(id));
     for (const tid of candidateIds) {
       if (globalTasks.tasks.some((item) => item.id === tid)) continue;
-      if (fetchedTasksById[tid]) continue;
       const attemptKey = `${taskScopeKey}|${tid}`;
       if (taskFetchAttemptedRef.current.has(attemptKey)) continue;
       taskFetchAttemptedRef.current.add(attemptKey);
-      const capturedScope = taskScopeKey;
-      void globalTasks
-        .getTask(tid)
-        .then((fetched) => {
-          if (taskScopeRef.current !== capturedScope || !fetched) return;
-          setFetchedTasksById((prev) => ({ ...prev, [fetched.id]: fetched }));
-        })
-        .catch(() => {
-          // 列表截断补充查询失败时保留静态回退，不阻塞聊天主流程。
-        });
+      void globalTasks.getTask(tid).catch(() => {
+        // 列表截断补充查询失败时保留静态回退，不阻塞聊天主流程。
+      });
     }
-  }, [online, pageActive, taskTransport, selectedBotJumpedTaskId, returnTaskId, globalTasks, fetchedTasksById, taskScopeKey]);
+  }, [online, pageActive, taskTransport, selectedBotJumpedTaskId, returnTaskId, globalTasks.tasks, globalTasks.getTask, taskScopeKey]);
 
   const onlineDevices = useMemo(() => devices.filter((d) => d.online), [devices]);
 
@@ -8369,7 +8556,7 @@ export function BotChats({
             onOpenPrivateChats={(bot) =>
               openDmList({ deviceId: bot.deviceId, botId: bot.botId })
             }
-            tasks={effectiveGlobalTasks}
+            tasks={globalTasks.tasks}
             taskBots={taskBotOptions}
             taskScopeKey={taskScopeKey}
             jumpedTaskId={

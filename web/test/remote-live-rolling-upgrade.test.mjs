@@ -646,6 +646,105 @@ test('new Host -> new Relay serves downgraded legacy frames to old Client and fu
   }
 });
 
+test('new Host -> new Relay sends primary field deltas to delta clients while legacy and snapshot consumers keep full frames', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-live-delta-'));
+  const relayDir = join(root, 'relay');
+  mkdirSync(relayDir, { recursive: true });
+  const { dir: hostDir, deviceId: hostDeviceId } = createHostIdentity(root, 'host');
+  const oldClientId = 'client-old-delta';
+  const newClientId = 'client-new-delta';
+  const bystanderClientId = 'client-bystander-delta';
+  const hostToken = makeToken();
+  const oldClientToken = makeToken();
+  const newClientToken = makeToken();
+  const bystanderToken = makeToken();
+  const controlToken = makeToken();
+
+  const reg = openRelayRegistry({ dataRoot: relayDir });
+  reg.register({ deviceId: hostDeviceId, token: hostToken });
+  reg.register({ deviceId: oldClientId, token: oldClientToken });
+  reg.register({ deviceId: newClientId, token: newClientToken });
+  reg.register({ deviceId: bystanderClientId, token: bystanderToken });
+  reg.close();
+
+  const { pendingState } = buildLiveStates();
+  const control = await startMockControlServer({
+    deviceId: hostDeviceId,
+    token: controlToken,
+    defaultWorkspace: hostDir,
+    initialState: pendingState,
+  });
+  const relay = await openRelayServer({ dataRoot: relayDir, port: 0, listenHost: '127.0.0.1' });
+  let link = null;
+  let newClient = null;
+  let oldClient = null;
+  let bystander = null;
+  try {
+    link = await openDeviceLink({
+      dataRoot: hostDir,
+      url: relay.url,
+      token: hostToken,
+      control: { url: control.url, token: controlToken },
+    });
+    await waitForOnline(link);
+
+    oldClient = await connectRawLegacyPeer({
+      url: relay.url,
+      hello: { type: 'hello', protocolVersion: 1, deviceId: oldClientId, token: oldClientToken, role: 'client', controlProtocol: 2 },
+    });
+    bystander = await connectRawLegacyPeer({
+      url: relay.url,
+      hello: { type: 'hello', protocolVersion: 1, deviceId: bystanderClientId, token: bystanderToken, role: 'client', controlProtocol: 2 },
+    });
+    let bystanderReceivedLive = false;
+    bystander.ws.on('message', () => { bystanderReceivedLive = true; });
+    newClient = await openRemoteControl({ deviceId: newClientId, url: relay.url, token: newClientToken });
+
+    oldClient.sendRaw({ type: 'live-open', watchId: 'watch-old-delta', targetDeviceId: hostDeviceId, target: { kind: 'primary', botId: BOT_ID } });
+    const oldFirst = await oldClient.nextFrame();
+    assert.equal(oldFirst.frame.type, 'snapshot');
+    const deltaStream = newClient.live(hostDeviceId, { kind: 'primary', botId: BOT_ID }, { deltas: true });
+    const deltaFirst = (await deltaStream.next()).value;
+    assert.equal(deltaFirst.type, 'snapshot');
+    const fullStream = newClient.live(hostDeviceId, { kind: 'primary', botId: BOT_ID });
+    const fullFirst = (await fullStream.next()).value;
+    assert.equal(fullFirst.type, 'snapshot');
+
+    control.pushUpdate({ googleSetupRevision: 5 });
+
+    // Delta client: only the changed field crosses Host -> Relay -> client.
+    const deltaUpdate = (await deltaStream.next()).value;
+    assert.equal(deltaUpdate.type, 'update');
+    assert.deepEqual(deltaUpdate.changes, { googleSetupRevision: 5 });
+    assert.ok(JSON.stringify(deltaUpdate).length < 512);
+
+    // Same connection, consumer without opt-in: still a full snapshot.
+    const fullUpdate = (await fullStream.next()).value;
+    assert.equal(fullUpdate.type, 'snapshot');
+    assert.equal(fullUpdate.state.googleSetupRevision, 5);
+    assert.deepEqual(fullUpdate.state.history, fullFirst.state.history);
+
+    // Legacy client on the new relay: never sees an update frame.
+    const oldUpdate = await oldClient.nextFrame();
+    assert.equal(oldUpdate.type, 'live-frame');
+    assert.equal(oldUpdate.frame.type, 'snapshot');
+    assert.equal(oldUpdate.frame.state.history.length, oldFirst.frame.state.history.length);
+
+    control.pushEnd('stopped');
+    assert.deepEqual((await deltaStream.next()).value, { type: 'end', reason: 'stopped' });
+    assert.deepEqual((await fullStream.next()).value, { type: 'end', reason: 'stopped' });
+    assert.equal(bystanderReceivedLive, false, 'private chat live frames must never be broadcast to other devices');
+  } finally {
+    bystander?.close();
+    oldClient?.close();
+    newClient?.close();
+    await link?.close();
+    await relay.close();
+    await control.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('old Host -> new Relay -> new Client delivers durableWaits: undefined and rejects unnegotiated/forged extensions', async () => {
   const root = mkdtempSync(join(tmpdir(), 'pibot-live-old-host-'));
   const relayDir = join(root, 'relay');

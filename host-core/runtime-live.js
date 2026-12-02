@@ -14,6 +14,7 @@ import {
   emptyLiveState,
   projectLiveState,
   diffLiveState,
+  liveChangesNeedSnapshot,
   projectInboxQueuedItems,
   projectInboxHeadActivity,
   buildQueuedPreview,
@@ -530,7 +531,14 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
           if (state.endReason !== null || !state.started) break;
           if (state.nativeId !== null && !state.initialized) break;
           let frame;
-          if (state.delivered === null || state.forceFrame || (work && state.current !== state.delivered)) {
+          const needsFull = state.delivered === null || state.forceFrame || (work && state.current !== state.delivered);
+          let changes = null;
+          if (!needsFull && state.current !== state.delivered) {
+            changes = diffLiveState(state.delivered, state.current);
+            if (changes === null) { state.delivered = state.current; continue; }
+          }
+          // 可选字段被移除时 update 无法表达（JSON 丢 undefined），改发完整快照重建基线。
+          if (needsFull || liveChangesNeedSnapshot(changes)) {
             frame = {
               type: 'snapshot',
               botId,
@@ -541,10 +549,8 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
             };
             state.delivered = state.current;
             state.forceFrame = false;
-          } else if (state.current !== state.delivered) {
-            const changes = deepFreeze(diffLiveState(state.delivered, state.current));
-            if (changes === null) { state.delivered = state.current; continue; }
-            frame = { type: 'update', botId, conversationId: state.conversationId, sequence: state.seq, changes };
+          } else if (changes !== null) {
+            frame = { type: 'update', botId, conversationId: state.conversationId, sequence: state.seq, changes: deepFreeze(changes) };
             state.delivered = state.current;
           } else {
             continue;
@@ -979,6 +985,10 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
         await previousNative.stop().catch(() => {});
       }
       if (state.endReason !== null) return;
+      // 编辑分叉切到新原生会话：强制重发完整快照重建下游增量基线，并保证序号单调递增。
+      state.initialized = false;
+      state.forceFrame = true;
+      if (state.delivered !== null) state.seq++;
       await attach(conversation);
       while (state.attachPromise !== null || state.attributionLoad !== null) {
         await (state.attachPromise ?? state.attributionLoad);

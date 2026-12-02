@@ -1,6 +1,9 @@
 import type {
   BotLiveFrame,
   WorkLiveFrame,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeDirectoryEndFrame,
   RemoteLiveSnapshot,
   RemoteLiveEnd,
   RemoteControlMethodMap,
@@ -50,6 +53,7 @@ export type {
 } from '../center-contract/index.js';
 
 export const DESKTOP_MAX_OBSERVATIONS: 8;
+export const DESKTOP_MAX_SCOPE_OBSERVATIONS: 32;
 export const DESKTOP_CALL_TIMEOUT_MS: 25000;
 export const INTENT_METHODS: ReadonlySet<DesktopIntentMethod>;
 
@@ -178,7 +182,15 @@ export interface DesktopUiStore {
   close(): void;
 }
 
-export type DesktopLiveFrame = BotLiveFrame | WorkLiveFrame | RemoteLiveSnapshot | RemoteLiveEnd | BrowserLiveFrame;
+export type DesktopLiveFrame =
+  | BotLiveFrame
+  | WorkLiveFrame
+  | RemoteLiveSnapshot
+  | RemoteLiveEnd
+  | BrowserLiveFrame
+  | ScopeDirectorySnapshotFrame
+  | ScopeDirectoryUpdateFrame
+  | ScopeDirectoryEndFrame;
 
 export type DesktopObservationEvent =
   | {
@@ -194,8 +206,21 @@ export type DesktopObservationEvent =
 
 export type DesktopCenterEvent = {
   type: 'center_event';
-  event: 'client-release-published' | 'files-changed';
+  /** `tasks-changed` / `bot-directory-changed` / `capabilities` carry no payload. */
+  event: 'client-release-published' | 'files-changed' | 'tasks-changed' | 'bot-directory-changed' | 'capabilities';
 };
+
+/** `global_task_changes` result; `supported: false` keeps the caller on its legacy poll. */
+export type DesktopTaskChangesResult =
+  | { supported: false }
+  | {
+      supported: true;
+      epoch: string;
+      seq: number;
+      reset: boolean;
+      tasks: Array<Record<string, unknown> & { id: string }>;
+      removedIds: string[];
+    };
 
 export interface DesktopCenterStatus {
   state: 'disconnected' | 'connecting' | 'ready';
@@ -320,6 +345,7 @@ export interface DesktopOperationMap {
   };
   bot_directory: { params: Record<string, never>; result: BotDirectorySnapshot };
   global_tasks: { params: TaskActionInput; result: Record<string, unknown> };
+  global_task_changes: { params: { epoch?: string | null; seq?: number | null }; result: DesktopTaskChangesResult };
   rename_device: { params: { deviceId: string; displayName: string }; result: DevicesDirectoryItem };
   call: {
     params: {

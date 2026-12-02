@@ -7,11 +7,13 @@ import { randomUUID } from 'node:crypto';
 import { assertId } from './message-protocol.js';
 import {
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
   LIVE_OPEN_TIMEOUT_MS,
   normalizeLiveExtensions,
   normalizeLiveTarget,
-  normalizeLiveSnapshot,
+  normalizeLiveFrame,
 } from './remote-live-protocol.js';
+import { MAX_SCOPE_DIRECTORY_DELETED } from './scope-protocol.js';
 
 function isAbortSignal(signal) {
   return (
@@ -49,6 +51,7 @@ export function installRemoteLive(client, hooks) {
   function clearBuffers(sub) {
     sub.pendingSnapshot = null;
     sub.endPayload = null;
+    sub.baseState = null;
   }
 
   function rejectWaiting(sub, err) {
@@ -128,7 +131,7 @@ export function installRemoteLive(client, hooks) {
     }
     let snapshot;
     try {
-      snapshot = normalizeLiveSnapshot(frame.frame, sub.target, {
+      snapshot = normalizeLiveFrame(frame.frame, sub.target, {
         liveExtensions: normalizeLiveExtensions(client.liveExtensions),
       });
     } catch {
@@ -137,6 +140,57 @@ export function installRemoteLive(client, hooks) {
     }
     if (sub.lastSeq !== null && snapshot.sequence <= sub.lastSeq) {
       protocolViolation();
+      return;
+    }
+    if (sub.target.kind === 'scopes') {
+      if (snapshot.deviceId !== sub.targetDeviceId) {
+        protocolViolation();
+        return;
+      }
+      if (snapshot.type === 'scope-update') {
+        if (!sub.receivedSnapshot || sub.lastSeq === null || snapshot.baseSequence !== sub.lastSeq) {
+          protocolViolation();
+          return;
+        }
+        sub.lastSeq = snapshot.sequence;
+        publishScopeUpdate(sub, snapshot);
+        return;
+      }
+      if (snapshot.type !== 'scope-snapshot') {
+        protocolViolation();
+        return;
+      }
+      sub.lastSeq = snapshot.sequence;
+      publish(sub, snapshot);
+      return;
+    }
+    if (snapshot.type === 'update') {
+      // 字段增量必须接在本订阅上一帧之后：缺基线/跳帧/换会话均为协议违规，绝不猜测修补。
+      if (sub.baseState === null || snapshot.baseSequence !== sub.lastSeq || snapshot.conversationId !== sub.convId) {
+        protocolViolation();
+        return;
+      }
+      sub.lastSeq = snapshot.sequence;
+      sub.baseState = { ...sub.baseState, ...snapshot.changes };
+      if (Object.keys(snapshot.changes).length === 0) return;
+      if (sub.deltas) {
+        publishUpdate(sub, {
+          type: 'update',
+          botId: snapshot.botId,
+          conversationId: snapshot.conversationId,
+          sequence: snapshot.sequence,
+          changes: snapshot.changes,
+        });
+      } else {
+        // 未选用增量的消费者保持旧契约：按最新基线展开为完整快照。
+        publish(sub, {
+          type: 'snapshot',
+          botId: snapshot.botId,
+          conversationId: snapshot.conversationId,
+          sequence: snapshot.sequence,
+          state: sub.baseState,
+        });
+      }
       return;
     }
     if (sub.convId !== null) {
@@ -148,7 +202,93 @@ export function installRemoteLive(client, hooks) {
       sub.convId = snapshot.conversationId;
     }
     sub.lastSeq = snapshot.sequence;
+    if (sub.target.kind === 'primary') sub.baseState = snapshot.state;
     publish(sub, snapshot);
+  }
+
+  // 增量消费者的慢速合并：只保留一个待交付帧。待交付为快照则并为最新完整快照，
+  // 为更新则按字段整体替换合并 changes（结合律成立），绝不丢弃已累积的增量。
+  function publishUpdate(sub, update) {
+    const pending = sub.pendingSnapshot;
+    if (sub.waitingResolve !== null || pending === null) {
+      publish(sub, update);
+      return;
+    }
+    if (pending.type === 'update') {
+      publish(sub, { ...update, changes: { ...pending.changes, ...update.changes } });
+    } else {
+      publish(sub, {
+        type: 'snapshot',
+        botId: update.botId,
+        conversationId: update.conversationId,
+        sequence: update.sequence,
+        state: sub.baseState,
+      });
+    }
+  }
+
+  // scope 目录流的慢速消费者合并：最多保留一个待交付帧，同时完整保留所有
+  // upsert / removedScopeIds / deletedScopeIds，不丢失删除墓碑或消息水位前进。
+  function publishScopeUpdate(sub, update) {
+    const pending = sub.pendingSnapshot;
+    if (sub.waitingResolve !== null || pending === null) {
+      publish(sub, update);
+      return;
+    }
+    const compareId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    if (pending.type === 'scope-snapshot') {
+      const itemsMap = new Map();
+      for (const item of pending.items) itemsMap.set(item.scope.scopeId, item);
+      for (const sid of update.removedScopeIds) itemsMap.delete(sid);
+      for (const sid of update.deletedScopeIds) itemsMap.delete(sid);
+      for (const item of update.upsert) itemsMap.set(item.scope.scopeId, item);
+      const deletedSet = new Set(pending.deletedScopeIds);
+      for (const item of update.upsert) deletedSet.delete(item.scope.scopeId);
+      for (const sid of update.deletedScopeIds) deletedSet.add(sid);
+      const items = [...itemsMap.values()].sort((a, b) => compareId(a.scope.scopeId, b.scope.scopeId));
+      const deletedScopeIds = [...deletedSet].sort(compareId).slice(0, MAX_SCOPE_DIRECTORY_DELETED);
+      publish(sub, {
+        ...pending,
+        sequence: update.sequence,
+        items,
+        deletedScopeIds,
+        truncated: update.truncated !== undefined ? update.truncated : pending.truncated,
+      });
+      return;
+    }
+    if (pending.type === 'scope-update') {
+      const upsertMap = new Map();
+      for (const item of pending.upsert) upsertMap.set(item.scope.scopeId, item);
+      const removedSet = new Set(pending.removedScopeIds);
+      const deletedSet = new Set(pending.deletedScopeIds);
+      for (const sid of update.removedScopeIds) {
+        upsertMap.delete(sid);
+        if (!deletedSet.has(sid)) removedSet.add(sid);
+      }
+      for (const sid of update.deletedScopeIds) {
+        upsertMap.delete(sid);
+        removedSet.delete(sid);
+        deletedSet.add(sid);
+      }
+      for (const item of update.upsert) {
+        const sid = item.scope.scopeId;
+        removedSet.delete(sid);
+        deletedSet.delete(sid);
+        upsertMap.set(sid, item);
+      }
+      const nextTruncated = update.truncated !== undefined ? update.truncated : pending.truncated;
+      const merged = {
+        ...pending,
+        sequence: update.sequence,
+        upsert: [...upsertMap.values()].sort((a, b) => compareId(a.scope.scopeId, b.scope.scopeId)),
+        removedScopeIds: [...removedSet].sort(compareId),
+        deletedScopeIds: [...deletedSet].sort(compareId).slice(0, MAX_SCOPE_DIRECTORY_DELETED),
+      };
+      if (nextTruncated !== undefined) merged.truncated = nextTruncated;
+      publish(sub, merged);
+      return;
+    }
+    publish(sub, update);
   }
 
   function onBrowserFrame(packet) {
@@ -237,6 +377,7 @@ export function installRemoteLive(client, hooks) {
   function live(targetDeviceId, target, options) {
     if (client.closed || client.violated) throw makeError('NOT_CONNECTED', 'not-sent');
     let liveSignal;
+    let deltas = false;
     if (options !== undefined && options !== null) {
       if (typeof options !== 'object' || Array.isArray(options)) {
         throw makeError('INVALID_ARGUMENT', 'not-sent');
@@ -245,6 +386,10 @@ export function installRemoteLive(client, hooks) {
       if (liveSignal !== undefined && !isAbortSignal(liveSignal)) {
         throw makeError('INVALID_ARGUMENT', 'not-sent');
       }
+      if (options.deltas !== undefined && typeof options.deltas !== 'boolean') {
+        throw makeError('INVALID_ARGUMENT', 'not-sent');
+      }
+      deltas = options.deltas === true;
     }
     if (liveSignal && liveSignal.aborted) {
       throw makeError('CANCELLED', 'not-sent');
@@ -263,7 +408,16 @@ export function installRemoteLive(client, hooks) {
     if (norm.kind === 'browser' && !client.liveExtensions?.browserScreencast) {
       throw makeError('CONTROL_UNAVAILABLE', 'not-sent');
     }
-    if (subscriptions.size >= LIVE_MAX_CLIENT_SUBSCRIPTIONS) {
+    if (norm.kind === 'scopes' && !client.liveExtensions?.scopeDirectory) {
+      throw makeError('CONTROL_UNAVAILABLE', 'not-sent');
+    }
+    const isScope = norm.kind === 'scopes';
+    let activeSameBucket = 0;
+    for (const existing of subscriptions.values()) {
+      if ((existing.target.kind === 'scopes') === isScope) activeSameBucket += 1;
+    }
+    const maxSubs = isScope ? LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS : LIVE_MAX_CLIENT_SUBSCRIPTIONS;
+    if (activeSameBucket >= maxSubs) {
       throw makeError('RPC_BUSY', 'not-sent');
     }
 
@@ -279,6 +433,10 @@ export function installRemoteLive(client, hooks) {
       endPayload: null,
       receivedSnapshot: false,
       lastSeq: null,
+      // 主私聊最新完整状态基线（仅用于接续字段增量；每订阅一份，受订阅上限约束）。
+      baseState: null,
+      // 消费者选用：交付 update 帧；否则展开为完整快照（旧契约）。
+      deltas: deltas && norm.kind === 'primary',
       yieldedBrowserSeq: null,
       convId: null,
       openTimer: null,

@@ -28,6 +28,7 @@ interface OwnedObservation {
   readonly observationId: string;
   readonly epoch: number;
   readonly connection: boolean;
+  readonly isScope: boolean;
   readonly emit: (event: DesktopObservationEvent) => void;
   stopListener: () => Promise<void>;
   /** 按 id 合并的取消完成 Promise（在途或已失败待再次关闭）。 */
@@ -36,6 +37,8 @@ interface OwnedObservation {
 
 /** 本页同时拥有的远端观察上限（与原生观察上限一致）。 */
 const MAX_OWNED_OBSERVATIONS = 8;
+/** 群目录/单群变化观察独立配额，不与 primary/work/browser 争抢 8 槽。 */
+const MAX_OWNED_SCOPE_OBSERVATIONS = 32;
 
 export function createMobileRemoteClient(): MobileRemoteClient {
   // observationId → 本页拥有的观察：它同时是 8 槽准入与取消责任表。
@@ -91,6 +94,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
     async observe(observationId, targetDeviceId, target, onEvent) {
       // 任何 await 之前预占 8 槽之一：opening/已关闭未确认都算，满则明确未派发。
       const connection = target.kind === 'connection';
+      const isScope = target.kind === 'scopes';
       if (connection) {
         for (const [id, sink] of sinks.entries()) {
           if (sink.connection && id !== observationId) {
@@ -100,7 +104,9 @@ export function createMobileRemoteClient(): MobileRemoteClient {
         }
       }
       if ((connection ? [...sinks.values()].some((sink) => sink.connection)
-        : [...sinks.values()].filter((sink) => !sink.connection).length >= MAX_OWNED_OBSERVATIONS) || sinks.has(observationId)) {
+        : isScope
+          ? [...sinks.values()].filter((sink) => !sink.connection && sink.isScope).length >= MAX_OWNED_SCOPE_OBSERVATIONS
+          : [...sinks.values()].filter((sink) => !sink.connection && !sink.isScope).length >= MAX_OWNED_OBSERVATIONS) || sinks.has(observationId)) {
         throw new DesktopRemoteError({
           code: 'RPC_BUSY',
           message: '远端观察数已达上限',
@@ -109,7 +115,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
       }
       const epoch = sessionEpoch;
       const record: OwnedObservation = {
-        observationId, epoch, connection, emit: onEvent, stopListener: () => Promise.resolve(), closing: null,
+        observationId, epoch, connection, isScope, emit: onEvent, stopListener: () => Promise.resolve(), closing: null,
       };
       sinks.set(observationId, record);
       const owned = (): boolean => epoch === sessionEpoch && sinks.get(observationId) === record;

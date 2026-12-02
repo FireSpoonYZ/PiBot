@@ -1,6 +1,6 @@
 // Control API client for the standalone Host control server (web-standard fetch only; no Node/Host imports).
 
-import { readControlLive, readWorkLive } from './control-live-client.js';
+import { readControlLive, readWorkLive, readScopesLive } from './control-live-client.js';
 import { normalizeVaultControl, safeVaultError } from './vault-protocol.js';
 import {
   normalizeBrowserControl,
@@ -134,9 +134,10 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
     return data;
   }
 
-  // 共用 live 端点发送/错误清理：primary live 与 work live 只差路径与解析器。
-  async function* liveStream(segments, parser, { botId, scopeId, signal } = {}) {
+  // 共用 live 端点发送/错误清理：primary / work / scopes live 只差路径、查询与解析器。
+  async function* liveStream(segments, parser, { botId, scopeId, scopeKind, query, signal } = {}) {
     const target = new URL(segments.map(encodeURIComponent).join('/'), base);
+    if (query && query.size > 0) target.search = query.toString();
     const headers = {
       Accept: 'text/event-stream',
       Authorization: `Bearer ${token}`
@@ -163,7 +164,7 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       );
     }
     try {
-      for await (const frame of parser(response, { botId, scopeId, signal })) {
+      for await (const frame of parser(response, { botId, scopeId, scopeKind, signal })) {
         yield frame;
       }
     } catch (err) {
@@ -353,6 +354,19 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
     },
     async *workLive(botId, scopeId, options = {}) {
       for await (const frame of liveStream(['v1', 'bots', botId, 'work-contexts', '~' + scopeId, 'live'], readWorkLive, { botId, scopeId, signal: options.signal })) {
+        yield frame;
+      }
+    },
+    async *scopesLive(options = {}) {
+      const query = new URLSearchParams();
+      if (options && options.scopeKind != null) query.set('scopeKind', options.scopeKind);
+      if (options && options.scopeId != null) query.set('scopeId', options.scopeId);
+      for await (const frame of liveStream(['v1', 'scopes', 'live'], readScopesLive, {
+        query,
+        scopeKind: options && options.scopeKind != null ? options.scopeKind : null,
+        scopeId: options && options.scopeId != null ? options.scopeId : null,
+        signal: options && options.signal,
+      })) {
         yield frame;
       }
     },

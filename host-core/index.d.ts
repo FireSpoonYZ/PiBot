@@ -298,6 +298,10 @@ export interface HistoryPage {
   entryChunk?: HistoryEntryChunk;
   /** Latest pi.reset entry id on primary history replies (0 = no known reset on a new Host; absent on old Hosts). */
   clearedThroughEntryId?: number;
+  /** Opaque primary-conversation fork-lineage fingerprint; changes on edit fork even though conversationId stays fixed. */
+  historyLineage?: string;
+  /** Opaque tail continuation cursor emitted on the terminal page (nextCursor === null) of primary history. */
+  tailCursor?: Record<string, unknown> | null;
 }
 
 /** /clear 结果：SDK 用 pi.reset 开新上下文，conversationId 不变。 */
@@ -803,6 +807,8 @@ export interface Runtime {
   watch(botId: string, options?: { signal?: AbortSignal }): Promise<BotWatch>;
   /** Module 14: work-context live preview; same handle shape as primary watch, full snapshots only. */
   watchWork(botId: string, scopeId: string, options?: { signal?: AbortSignal }): Promise<WorkWatch>;
+  /** Scope directory live watch; bounded summaries & tombstones filtered by scopeKind or scopeId. */
+  watchScopes(options?: { scopeKind?: ScopeKind; scopeId?: string; signal?: AbortSignal }): Promise<ScopeDirectoryWatch>;
   /**
    * Publish the next waiting primary-turn admission on every live watch for the Bot.
    * status null clears it (nothing Host-queued/waiting/failed). queuedCount counts only
@@ -853,6 +859,12 @@ export interface Runtime {
   notifyWebhookReady(): void;
   /** Internal Center notification; wakes global task dispatch delivery without accepting public input. */
   notifyTaskReady(): void;
+  /** Internal Center `tasks-changed` notification (opaque `{ epoch, seq }` hint); refreshes the task cache by delta. */
+  notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center `bot-directory-changed` notification; refreshes the Host bot directory cache incrementally. */
+  notifyBotDirectoryChanged?(): void;
+  /** Internal: the current Center connection sent its capabilities handshake. */
+  notifyCenterCapabilities?(): void;
   /** Idempotently resume native tasks AND activate automatic room/DM/webhook processing; may submit new work. */
   resume(): void;
   close(): Promise<void>;
@@ -1531,6 +1543,78 @@ export interface WorkWatch {
   readonly closed: Promise<BotWatchEnd>;
 }
 
+/** Bounded message summary attached to ScopeInfo and scope-directory live entries. */
+export interface ScopeMessageSummary {
+  /** Monotonic local message watermark (0 when no messages exist in this scope). */
+  lastLocalId: number;
+  lastMessageId: string | null;
+  lastActivityAt: string | null;
+  /** Single-line preview bounded to <= 160 UTF-16 code units and <= 640 UTF-8 bytes. */
+  lastPreview: string;
+  previewTruncated: boolean;
+}
+
+export interface ScopeDirectoryEntry {
+  scope: MessageScope;
+  authorityDeviceId: string | null;
+  isAuthority: boolean;
+  summary: ScopeMessageSummary;
+}
+
+export interface ScopeDirectorySnapshotFrame {
+  type: 'scope-snapshot';
+  deviceId: string;
+  sequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  items: ScopeDirectoryEntry[];
+  deletedScopeIds: string[];
+  truncated: boolean;
+}
+
+export interface ScopeDirectoryUpdateFrame {
+  type: 'scope-update';
+  deviceId: string;
+  sequence: number;
+  baseSequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  upsert: ScopeDirectoryEntry[];
+  removedScopeIds: string[];
+  deletedScopeIds: string[];
+  truncated?: boolean;
+}
+
+export interface ScopeDirectoryEndFrame {
+  type: 'end';
+  deviceId: string;
+  sequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  reason: BotWatchEndReason;
+}
+
+export type ScopeDirectoryLiveFrame =
+  | ScopeDirectorySnapshotFrame
+  | ScopeDirectoryUpdateFrame
+  | ScopeDirectoryEndFrame;
+
+export interface ScopeDirectoryWatch {
+  readonly value: {
+    deviceId: string;
+    sequence: number;
+    scopeKind: ScopeKind | null;
+    scopeId: string | null;
+    items: ScopeDirectoryEntry[];
+    deletedScopeIds: string[];
+    truncated: boolean;
+  };
+  snapshotFrame(): ScopeDirectorySnapshotFrame;
+  start(listener: (frame: ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame) => void | Promise<void>): void;
+  stop(): Promise<void>;
+  readonly closed: Promise<{ reason: BotWatchEndReason }>;
+}
+
 /** Chat model catalog projection; ordered by modelRef UTF-8 bytes. */
 export interface ModelCatalogEntry {
   modelRef: string;
@@ -1560,6 +1644,8 @@ export interface OpenControlServerOptions extends OpenRuntimeOptions {
   /** Optional local settings store backing /v1/settings; when absent those routes return CONTROL_UNAVAILABLE. */
   settings?: { store: HostSettingsStore; activeRevision: number };
   getServiceStatus?: () => HostServiceStatus;
+  /** In-process notice after POST /v1/service/update prepare/cancel; HostService drops its config reuse baseline. */
+  onUpdateStateChanged?: (action: 'prepare' | 'cancel') => void;
 }
 
 export interface ControlServer {
@@ -1570,6 +1656,12 @@ export interface ControlServer {
   notifyWebhookReady(): void;
   /** Internal Center SSE wakeup; wakes global task dispatch delivery. */
   notifyTaskReady(): void;
+  /** Internal Center SSE wakeup; task list changed (cursor hint only). */
+  notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center SSE wakeup; bot directory or device online/capability state changed. */
+  notifyBotDirectoryChanged?(): void;
+  /** Internal Center SSE capabilities handshake on a new connection. */
+  notifyCenterCapabilities?(): void;
   /** Forwards runtime.restoreTurns(): cold-start pinned-turn recovery before resume. */
   restoreTurns(): Promise<void>;
 }
@@ -1631,6 +1723,7 @@ export interface ControlClient {
   listScopeReplicas(scopeId: string, options?: ReplicaListOptions & ControlClientCallOptions): Promise<ReplicaListPage>;
   live(botId: string, options?: ControlClientCallOptions): AsyncIterable<BotLiveFrame>;
   workLive(botId: string, scopeId: string, options?: ControlClientCallOptions): AsyncIterable<WorkLiveFrame>;
+  scopesLive(options?: { scopeKind?: ScopeKind; scopeId?: string } & ControlClientCallOptions): AsyncIterable<ScopeDirectoryLiveFrame>;
   getModelCatalog(options?: ControlClientCallOptions): Promise<ModelCatalog>;
   scopeHistory(scopeId: string, options?: ScopeHistoryOptions & ControlClientCallOptions): Promise<MessageHistoryPage>;
   getScopeMessage(scopeId: string, messageId: string, options?: ControlClientCallOptions): Promise<StoredMessage>;
@@ -2131,6 +2224,8 @@ export interface ScopeInfo {
       lastErrorCode: string | null;
     }[];
   } | null;
+  /** Bounded latest-message summary; absent on legacy Hosts. */
+  summary?: ScopeMessageSummary;
 }
 
 export interface ScopeListCursor {
@@ -2408,6 +2503,8 @@ export interface RelayServer {
   readonly url: string | null;
   readonly httpServer?: import('node:http').Server;
   getStatus(): RelayServerStatus;
+  getOnlineHosts?(): Map<string, { controlProtocol: 0 | 1 | 2; scopeProtocol: 0 | 1; sessionSeq: number }>;
+  onDirectoryChange?(listener: (event: { kind: 'host-online' | 'host-offline' | 'host-replaced' | 'device-renamed'; deviceId: string }) => void): () => void;
   call<K extends keyof RemoteControlMethodMap>(
     clientDeviceId: string,
     targetDeviceId: string,
@@ -2863,6 +2960,8 @@ export interface BotDirectorySnapshot {
   devices: DevicesDirectoryItem[];
   bots: BotDirectoryEntry[];
   errors: Array<{ deviceId: string; code: string; message?: string }>;
+  /** Present and `'push'` only when the active Center relay session confirmed `bot-directory-changed`. */
+  changeFeed?: 'push';
 }
 
 export function collectBotDirectory(options: {
@@ -2875,10 +2974,17 @@ export interface DevicesDirectoryPage {
   nextCursor: { afterDeviceId: string } | null;
 }
 
+export interface ScopesLiveTarget {
+  kind: 'scopes';
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+}
+
 export type LiveTarget =
   | { kind: 'primary'; botId: string }
   | { kind: 'work'; botId: string; scopeId: string }
-  | BrowserLiveTarget;
+  | BrowserLiveTarget
+  | ScopesLiveTarget;
 
 export interface BrowserLiveTarget {
   kind: 'browser';
@@ -2917,10 +3023,21 @@ export interface RemoteControl {
   /** Active device directory over the same authenticated relay connection; reads only. */
   listDevices(options?: { limit?: number; cursor?: { afterDeviceId: string } | null; signal?: AbortSignal }): Promise<DevicesDirectoryPage>;
   renameDevice(input: { deviceId: string; displayName: string }, options?: { signal?: AbortSignal }): Promise<DevicesDirectoryItem>;
-  /** Live preview subscription; error ends throw RemoteControlError instead of being yielded. */
-  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget>, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
+  /**
+   * Live preview subscription; error ends throw RemoteControlError instead of being yielded.
+   * With `deltas: true` a primary watch over a primary-delta-v1 route yields BotLiveUpdate
+   * field replacements after the first snapshot (slow consumers get merged updates); without
+   * it, every frame is expanded to a full snapshot as before.
+   */
+  live(
+    targetDeviceId: string,
+    target: { kind: 'primary'; botId: string },
+    options: { signal?: AbortSignal; deltas: true },
+  ): AsyncIterable<RemoteLiveSnapshot | BotLiveUpdate | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget | ScopesLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
   live(targetDeviceId: string, target: BrowserLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<BrowserLiveFrame | RemoteLiveEnd>;
-  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: ScopesLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
   close(): void;
 }
 

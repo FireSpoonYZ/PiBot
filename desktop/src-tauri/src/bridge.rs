@@ -26,6 +26,7 @@ use tokio::sync::oneshot;
 
 const MAX_LINE_BYTES: usize = 40 * 1024 * 1024;
 const MAX_OBSERVERS: usize = 8;
+const MAX_SCOPE_OBSERVERS: usize = 32;
 const WRITER_QUEUE_CAP: usize = 16;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,6 +54,13 @@ const CENTER_EVENT_CLIENT_RELEASE_PUBLISHED: &str = "client-release-published";
 const DESKTOP_CLIENT_RELEASE_PUBLISHED_EVENT: &str = "desktop-client-release-published";
 const CENTER_EVENT_FILES_CHANGED: &str = "files-changed";
 const DESKTOP_FILES_CHANGED_EVENT: &str = "pibot:files-changed";
+/// Payload-free Center change notifications forwarded to the main window by
+/// explicit name only; anything not listed here is dropped.
+const CENTER_CHANGE_EVENT_FORWARDS: &[(&str, &str)] = &[
+  ("tasks-changed", "pibot:tasks-changed"),
+  ("bot-directory-changed", "pibot:bot-directory-changed"),
+  ("capabilities", "pibot:center-capabilities"),
+];
 const SIDECAR_NAME: &str = "pibot-node";
 const CLIENT_SCRIPT_NAME: &str = "desktop-client.mjs";
 
@@ -84,6 +92,7 @@ const PUBLIC_OPERATIONS: &[&str] = &[
   "bot_directory",
   "bot_sync",
   "global_tasks",
+  "global_task_changes",
   "rename_device",
   "call",
   "browser_egress_open",
@@ -185,6 +194,7 @@ struct InflightObservationEvent {
 
 struct ObserverState {
   connection: bool,
+  is_scope: bool,
   channel: Channel<Value>,
   fifo: VecDeque<ObserverFrame>,
   fifo_bytes: usize,
@@ -195,9 +205,16 @@ struct ObserverState {
 }
 
 impl ObserverState {
-  fn new(channel: Channel<Value>, generation: u64, instance_nonce: u64, connection: bool) -> Self {
+  fn new(
+    channel: Channel<Value>,
+    generation: u64,
+    instance_nonce: u64,
+    connection: bool,
+    is_scope: bool,
+  ) -> Self {
     Self {
       connection,
+      is_scope,
       channel,
       fifo: VecDeque::new(),
       fifo_bytes: 0,
@@ -362,7 +379,9 @@ impl DesktopBridge {
       ));
     }
 
-    let connection = target.get("kind").and_then(Value::as_str) == Some("connection");
+    let target_kind = target.get("kind").and_then(Value::as_str);
+    let connection = target_kind == Some("connection");
+    let is_scope = target_kind == Some("scopes");
     let session = self.ensure_session(app).await?;
     {
       let mut guard = session.lock().unwrap();
@@ -381,8 +400,14 @@ impl DesktopBridge {
           "not-sent",
         ));
       }
-      if (connection && guard.observers.values().any(|o| o.connection))
-        || (!connection && guard.observers.values().filter(|o| !o.connection).count() >= MAX_OBSERVERS) {
+      let at_limit = if connection {
+        guard.observers.values().any(|o| o.connection)
+      } else if is_scope {
+        guard.observers.values().filter(|o| !o.connection && o.is_scope).count() >= MAX_SCOPE_OBSERVERS
+      } else {
+        guard.observers.values().filter(|o| !o.connection && !o.is_scope).count() >= MAX_OBSERVERS
+      };
+      if at_limit {
         return Err(BridgeError::new(
           "RPC_BUSY",
           "maximum active observations reached",
@@ -399,7 +424,7 @@ impl DesktopBridge {
       let session_generation = guard.generation;
       guard.observers.insert(
         observation_id.clone(),
-        ObserverState::new(on_event, session_generation, instance_nonce, connection),
+        ObserverState::new(on_event, session_generation, instance_nonce, connection, is_scope),
       );
     }
 
@@ -1221,6 +1246,14 @@ fn is_files_changed_event(obj: &Map<String, Value>) -> bool {
   obj.get("event").and_then(Value::as_str) == Some(CENTER_EVENT_FILES_CHANGED)
 }
 
+fn forwarded_center_change_event(obj: &Map<String, Value>) -> Option<&'static str> {
+  let event = obj.get("event").and_then(Value::as_str)?;
+  CENTER_CHANGE_EVENT_FORWARDS
+    .iter()
+    .find(|(center, _)| *center == event)
+    .map(|(_, desktop)| *desktop)
+}
+
 fn handle_stdout_frame(
   bridge_inner: &Arc<BridgeInner>,
   app: &AppHandle,
@@ -1356,6 +1389,8 @@ fn handle_stdout_frame(
         } else if is_files_changed_event(obj) {
           let _ = app.emit_to("main", DESKTOP_FILES_CHANGED_EVENT, json!({}));
           let _ = app.emit_to(crate::desktop_pet::PET_LABEL, DESKTOP_FILES_CHANGED_EVENT, json!({}));
+        } else if let Some(desktop_event) = forwarded_center_change_event(obj) {
+          let _ = app.emit_to("main", desktop_event, json!({}));
         }
       }
       Ok(())
@@ -1645,6 +1680,38 @@ mod tests {
       json!({ "type": "center_event" }),
     ] {
       assert!(!is_client_release_published_event(raw.as_object().unwrap()));
+    }
+  }
+
+  #[test]
+  fn center_event_forwards_only_listed_change_events() {
+    let tasks = json!({ "type": "center_event", "event": "tasks-changed" });
+    assert_eq!(
+      forwarded_center_change_event(tasks.as_object().unwrap()),
+      Some("pibot:tasks-changed")
+    );
+    let directory = json!({ "type": "center_event", "event": "bot-directory-changed" });
+    assert_eq!(
+      forwarded_center_change_event(directory.as_object().unwrap()),
+      Some("pibot:bot-directory-changed")
+    );
+    let caps = json!({ "type": "center_event", "event": "capabilities" });
+    assert_eq!(
+      forwarded_center_change_event(caps.as_object().unwrap()),
+      Some("pibot:center-capabilities")
+    );
+
+    for raw in [
+      json!({ "type": "center_event", "event": "task-ready" }),
+      json!({ "type": "center_event", "event": "config-changed" }),
+      json!({ "type": "center_event", "event": "TASKS-CHANGED" }),
+      json!({ "type": "center_event", "event": "BOT-DIRECTORY-CHANGED" }),
+      json!({ "type": "center_event", "event": "files-changed" }),
+      json!({ "type": "center_event", "event": "" }),
+      json!({ "type": "center_event", "event": 123 }),
+      json!({ "type": "center_event" }),
+    ] {
+      assert_eq!(forwarded_center_change_event(raw.as_object().unwrap()), None);
     }
   }
 

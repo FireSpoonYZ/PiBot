@@ -83,6 +83,7 @@ const REMOTE_BROKER_OPS = new Set<string>([
   'settings_set',
   'service_status',
   'global_tasks',
+  'global_task_changes',
 ]);
 
 type WireEvent = DesktopObservationEvent & { deliveryId?: string };
@@ -178,6 +179,10 @@ export function pickImages(source: DesktopImagePickSource): Promise<DesktopPicke
 export class DesktopViewApiImpl implements DesktopPanelApi {
   /** 传输按实例注入：默认桌面 Tauri；手机远端页注入自己的 client* 实现。 */
   private readonly transport: DesktopTransport;
+  /** True when `global_task_changes` + `pibot:tasks-changed` are wired (desktop Tauri broker). */
+  readonly taskChangeFeedAvailable: boolean;
+  /** True when `pibot:bot-directory-changed` is wired (desktop Tauri broker). */
+  readonly botDirectoryChangeFeedAvailable: boolean;
   readonly pickImages?: (source: DesktopImagePickSource) => Promise<DesktopPickedImage[]>;
   private identityValue: DesktopIdentity | null = null;
   private snapshotValue: DesktopUiSnapshot | null = null;
@@ -192,6 +197,10 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
 
   constructor(transport: DesktopTransport = tauriTransport) {
     this.transport = transport;
+    // Only the desktop Tauri broker forwards Center change events; injected
+    // transports (mobile remote page) keep the legacy polls.
+    this.taskChangeFeedAvailable = transport === tauriTransport;
+    this.botDirectoryChangeFeedAvailable = transport === tauriTransport;
     if (transport.pickImages) {
       const pick = transport.pickImages.bind(transport);
       this.pickImages = (source) => pick(source);

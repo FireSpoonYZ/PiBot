@@ -15,7 +15,7 @@ import {
   writeControlJson,
   writeControlError,
 } from './control-http.js';
-import { serveBotLive, serveWorkLive } from './control-live.js';
+import { serveBotLive, serveWorkLive, serveScopesLive } from './control-live.js';
 import { resolveRuntimeExtensions } from './extension-manager.js';
 import { MEMORY_HTTP_INACTIVITY_MS, normalizeControlCall } from './remote-control-protocol.js';
 import {
@@ -127,6 +127,7 @@ const routes = [
   { method: 'GET', key: '/v1/bots/:botId/work-contexts/:scopeKey/live', pattern: /^\/v1\/bots\/([^/]+)\/work-contexts\/([^/]+)\/live\/?$/, params: ['botId', 'scopeKey'], hasBody: false, handler: workLive },
   { method: 'GET', key: '/v1/scopes', pattern: /^\/v1\/scopes\/?$/, params: [], hasBody: false, handler: listScopes },
   { method: 'POST', key: '/v1/scopes', pattern: /^\/v1\/scopes\/?$/, params: [], hasBody: true, handler: createScope },
+  { method: 'GET', key: '/v1/scopes/live', pattern: /^\/v1\/scopes\/live\/?$/, params: [], hasBody: false, handler: scopesLive },
   { method: 'GET', key: '/v1/scopes/:scopeKey/history', pattern: /^\/v1\/scopes\/([^/]+)\/history\/?$/, params: ['scopeKey'], hasBody: false, handler: scopeHistory },
   { method: 'GET', key: '/v1/scopes/:scopeKey/messages/:messageKey', pattern: /^\/v1\/scopes\/([^/]+)\/messages\/([^/]+)\/?$/, params: ['scopeKey', 'messageKey'], hasBody: false, handler: scopeMessage },
   { method: 'GET', key: '/v1/scopes/:scopeKey/messages/:messageKey/delivery', pattern: /^\/v1\/scopes\/([^/]+)\/messages\/([^/]+)\/delivery\/?$/, params: ['scopeKey', 'messageKey'], hasBody: false, handler: scopeMessageDelivery },
@@ -176,7 +177,7 @@ const SLOW_ROUTE_KEYS = new Set([
  * 只固定绑定 127.0.0.1；单个 openRuntime + 单独 openHost 登记连接。
  */
 export async function openControlServer(options) {
-  const { token, port = DEFAULT_PORT, settings, getServiceStatus, deferResume, onBotsChanged, onBotsSync, ...runtimeOptions } = options ?? {};
+  const { token, port = DEFAULT_PORT, settings, getServiceStatus, deferResume, onBotsChanged, onBotsSync, onUpdateStateChanged, ...runtimeOptions } = options ?? {};
   // 可选 settings/callback 一旦提供必须完整合法，否则 INVALID_ARGUMENT，不静默当未配置。
   let settingsStore = null;
   let activeRevision = null;
@@ -198,6 +199,9 @@ export async function openControlServer(options) {
   if (getServiceStatus !== undefined && typeof getServiceStatus !== 'function') {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'getServiceStatus must be a function');
   }
+  if (onUpdateStateChanged !== undefined && typeof onUpdateStateChanged !== 'function') {
+    throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'onUpdateStateChanged must be a function');
+  }
   const ctx = {
     settingsStore,
     activeRevision,
@@ -205,6 +209,7 @@ export async function openControlServer(options) {
     centerManaged: Boolean(runtimeOptions.centerRuntime),
     onBotsChanged,
     onBotsSync,
+    onUpdateStateChanged: onUpdateStateChanged ?? null,
   };
   assertPort(port);
   // token 格式由 createControlAuthorizer 校验；在打开任何数据前调用并保留结果。
@@ -310,6 +315,10 @@ export async function openControlServer(options) {
     // Internal SSE wakeup only; no public route or caller-supplied origin.
     notifyWebhookReady: () => runtime.notifyWebhookReady(),
     notifyTaskReady: () => runtime.notifyTaskReady?.(),
+    // Center tasks-changed / bot-directory-changed / per-connection capability confirmation (internal only).
+    notifyTasksChanged: (hint) => runtime.notifyTasksChanged?.(hint),
+    notifyBotDirectoryChanged: () => runtime.notifyBotDirectoryChanged?.(),
+    notifyCenterCapabilities: () => runtime.notifyCenterCapabilities?.(),
     // In-process schedule bridge only. Track accepted work so close waits for
     // durable handoffs; never register these methods as HTTP/control routes.
     getScheduleFence: (botId) => {
@@ -371,7 +380,7 @@ async function dispatch(host, runtime, authorize, req, res, ctx) {
     '/v1/bots/:botId/attachments/:attachmentId',
     // 被动 scope 只读浏览：与 runtime proxy offlineMethods 同一批纯账本读，
     // 不写、不推理（createScope/updateScopeMembers/publishUserMessage 仍受 Center 门禁）。
-    '/v1/scopes', '/v1/scopes/:scopeKey', '/v1/scopes/:scopeKey/history',
+    '/v1/scopes', '/v1/scopes/live', '/v1/scopes/:scopeKey', '/v1/scopes/:scopeKey/history',
     '/v1/scopes/:scopeKey/messages/:messageKey',
     '/v1/scopes/:scopeKey/messages/:messageKey/delivery',
     '/v1/scopes/:scopeKey/replicas',
@@ -782,6 +791,11 @@ async function workLive(host, runtime, params, body, req, res) {
   await serveWorkLive(req, res, runtime, params.botId, workScopeId(params.scopeKey));
 }
 
+async function scopesLive(host, runtime, params, body, req, res) {
+  const options = parseScopeLiveQuery(new URL(req.url, 'http://' + BIND_HOST).searchParams);
+  await serveScopesLive(req, res, runtime, options);
+}
+
 async function scopeHistory(host, runtime, params, body, req, res) {
   const options = parseScopeQuery(
     new URL(req.url, 'http://' + BIND_HOST).searchParams,
@@ -904,7 +918,7 @@ async function discoverModels(host, runtime, params, body, req, res) {
   writeControlJson(res, 200, await runtime.discoverProviderModels(body));
 }
 
-async function updateService(host, runtime, params, body, req, res) {
+async function updateService(host, runtime, params, body, req, res, ctx) {
   assertNoQuery(req);
   if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some(key => !['action', 'stopActive'].includes(key))
@@ -912,9 +926,18 @@ async function updateService(host, runtime, params, body, req, res) {
       || (body.stopActive !== undefined && typeof body.stopActive !== 'boolean')) {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'invalid update operation');
   }
-  writeControlJson(res, 200, await (body.action === 'prepare'
-    ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })
-    : runtime.cancelUpdate()));
+  if (body.action === 'prepare') {
+    // 维护开始前即作废配置稳定基准，避免 prepareUpdate 排空期间并发核对走 304 快速路径。
+    try { ctx?.onUpdateStateChanged?.('prepare'); } catch { /* 通知失败不影响更新操作 */ }
+  }
+  try {
+    writeControlJson(res, 200, await (body.action === 'prepare'
+      ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })
+      : runtime.cancelUpdate()));
+  } finally {
+    // 维护状态可能已改变（即使操作中途失败）：只在进程内通知 HostService 作废配置稳定基准。
+    try { ctx?.onUpdateStateChanged?.(body.action); } catch { /* 通知失败不影响更新操作 */ }
+  }
 }
 
 async function serviceStatus(host, runtime, params, body, req, res, ctx) {
@@ -984,6 +1007,35 @@ function parseScopeQuery(searchParams, allowed) {
         throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'cursor must be a JSON object');
       }
     }
+  }
+  return options;
+}
+
+function parseScopeLiveQuery(searchParams) {
+  const seen = new Set();
+  const options = {};
+  for (const [key, value] of searchParams) {
+    if (key !== 'scopeKind' && key !== 'scopeId') {
+      throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'unknown query parameter: ' + key);
+    }
+    if (seen.has(key)) {
+      throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'query parameter may appear at most once: ' + key);
+    }
+    seen.add(key);
+    if (key === 'scopeKind') {
+      if (value !== 'room' && value !== 'dm') {
+        throw new ControlHttpError(400, 'INVALID_ARGUMENT', "scopeKind must be 'room' or 'dm'");
+      }
+      options.scopeKind = value;
+    } else {
+      if (value.trim() === '') {
+        throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'scopeId must be a non-empty string');
+      }
+      options.scopeId = value;
+    }
+  }
+  if (options.scopeKind !== undefined && options.scopeId !== undefined) {
+    throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'scopeKind and scopeId are mutually exclusive');
   }
   return options;
 }

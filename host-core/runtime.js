@@ -42,6 +42,7 @@ import { GenerationFailureState } from './generation-failure.js';
 import { resolveBotIdentity } from './bot-identity.js';
 import { createPluginManager } from './plugins/manager.js';
 import { createRuntimeLive } from './runtime-live.js';
+import { createScopeLive } from './runtime-scope-live.js';
 import {
   botBoardResultHooks,
   clearBotBoardResult,
@@ -1606,10 +1607,44 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
   function updateCachedTask(task) {
     if (!task || typeof task.id !== 'string') return;
+    const cached = activeGlobalTasks.find((item) => item?.id === task.id);
+    if (cached && taskRevisionOf(cached) > taskRevisionOf(task)) return;
     const isActive = task.status !== 'done' && task.status !== 'cancelled';
     const next = activeGlobalTasks.filter((item) => item?.id !== task.id);
     if (isActive) next.push(task);
     activeGlobalTasks = next;
+    lastTasksSyncAt = Date.now();
+  }
+
+  const taskRevisionOf = (task) => (Number.isSafeInteger(task?.revision) ? task.revision : -1);
+
+  // Full reload from the change feed / legacy sync. A cached entry that is
+  // already newer (a Bot's own write racing the reload) is kept.
+  function replaceCachedTasks(tasks) {
+    const cachedById = new Map(activeGlobalTasks.filter((item) => item && typeof item.id === 'string').map((item) => [item.id, item]));
+    activeGlobalTasks = tasks.filter((task) => task && typeof task.id === 'string').map((task) => {
+      const cached = cachedById.get(task.id);
+      return cached && taskRevisionOf(cached) > taskRevisionOf(task) ? cached : task;
+    });
+    lastTasksSyncAt = Date.now();
+  }
+
+  // Delta from the change feed: newer-or-equal revisions replace, terminal
+  // tasks leave the active cache, deletions are removed.
+  function applyCachedTaskChanges(tasks, removedIds) {
+    const removed = new Set(Array.isArray(removedIds) ? removedIds.filter((id) => typeof id === 'string') : []);
+    const byId = new Map();
+    for (const item of activeGlobalTasks) {
+      if (item && typeof item.id === 'string' && !removed.has(item.id)) byId.set(item.id, item);
+    }
+    for (const task of Array.isArray(tasks) ? tasks : []) {
+      if (!task || typeof task.id !== 'string' || removed.has(task.id)) continue;
+      const cached = byId.get(task.id);
+      if (cached && taskRevisionOf(cached) > taskRevisionOf(task)) continue;
+      if (task.status === 'done' || task.status === 'cancelled') byId.delete(task.id);
+      else byId.set(task.id, task);
+    }
+    activeGlobalTasks = [...byId.values()];
     lastTasksSyncAt = Date.now();
   }
 
@@ -1641,9 +1676,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     if (typeof centerRuntime.globalTasks !== 'function' || !centerOnline || closing) return null;
     const tasks = await fetchAllActiveGlobalTasks((body) => centerRuntime.globalTasks(body));
     if (!centerOnline || closing) return null;
-    activeGlobalTasks = tasks;
-    lastTasksSyncAt = Date.now();
-    return { tasks };
+    replaceCachedTasks(tasks);
+    return { tasks: activeGlobalTasks };
   }
   // 每 Bot 已应用的执行内容摘要与版本：只用于判断“无需重建”，不参与授权。
   const botFingerprints = new Map();
@@ -2009,6 +2043,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       // 排空已接纳导入，但共享消息账本须保留到原生工具退出。
       try { await workContexts.quiesce(); } catch (err) { errors.push(err); }
       try { await live.close(); } catch (err) { errors.push(err); }
+      try { await scopeLive.close(); } catch (err) { errors.push(err); }
       try { await collaboration.close(); } catch (err) { errors.push(err); }
       // Seal Durable before stopping plugin resources.
       const nativeClose = harness.close(CTX);
@@ -2032,6 +2067,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     if (closing) return Promise.reject(new Error('work context runtime is closed'));
     return workContexts.runMessageOperation(operation);
   };
+  const scopeLive = createScopeLive({ host, runMessageOperation });
 
   const profileFor = (botId, workMeta) => botProfile(host, plugins, getBotModels(), coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions);
 
@@ -3447,6 +3483,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       const historyOptions = normalizeHistoryOptions(options);
       const conversation = await getPrimaryConversation(harness, bot, {}, CTX);
       if (!conversation) {
+        if (historyOptions.cursor?.kind === 'primary-history-tail') {
+          throw errWithCode('history tail cursor is no longer valid', 'INVALID_ARGUMENT');
+        }
         return { botId, conversationId: bot.primaryConversationId, items: [], nextCursor: null, clearedThroughEntryId: 0 };
       }
       // 传 harness 让 helper 读取 BotSessionState 并给原始 entry 补 data.attribution；
@@ -4100,15 +4139,30 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
     notifyWebhookReady: () => webhooks.wake(),
     notifyTaskReady: () => taskConsumer?.wake(),
+    // Center tasks-changed / bot-directory-changed and per-connection capability
+    // confirmation: internal SSE wakeups, never HTTP/control routes.
+    notifyTasksChanged: (hint) => taskConsumer?.notifyTasksChanged?.(hint),
+    notifyBotDirectoryChanged: () => taskConsumer?.notifyBotDirectoryChanged?.(),
+    notifyCenterCapabilities: () => taskConsumer?.notifyCapabilities?.(),
 
     async getBotBoard(params) {
-      const refreshPromise = (
-        centerOnline &&
-        !closing &&
-        !isMaintenance() &&
-        typeof centerRuntime.globalTasks === 'function' &&
-        Date.now() - lastTasksSyncAt > TASKS_BOARD_REFRESH_MS
-      ) ? refreshGlobalTasksCache().catch(() => {}) : Promise.resolve();
+      // With a confirmed change feed the cache follows Center changes; the
+      // board never re-downloads the task list on its own timer.
+      let refreshPromise = Promise.resolve();
+      if (centerOnline && !closing && !isMaintenance() && typeof centerRuntime.globalTasks === 'function') {
+        const synced = taskConsumer?.ensureTaskCacheSynced?.();
+        if (synced) {
+          refreshPromise = synced
+            .then((ok) => {
+              if (!ok && !taskConsumer?.isChangeFeedActive?.() && Date.now() - lastTasksSyncAt > TASKS_BOARD_REFRESH_MS) {
+                return refreshGlobalTasksCache();
+              }
+            })
+            .catch(() => {});
+        } else if (Date.now() - lastTasksSyncAt > TASKS_BOARD_REFRESH_MS) {
+          refreshPromise = refreshGlobalTasksCache().catch(() => {});
+        }
+      }
       const [board] = await Promise.all([
         live.getBotBoard(params, async (botId) => {
           await turns.refreshActivity(botId);
@@ -4132,6 +4186,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       return live.watchWork(botId, scopeId, options);
     },
 
+    watchScopes(options) {
+      return scopeLive.watchScopes(options);
+    },
+
     close,
   };
   taskConsumer = createTaskDispatchConsumer({
@@ -4142,12 +4200,14 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     getStopStates: turns.getStopStates,
     onTasksSynced: ({ tasks, bots }) => {
       if (Array.isArray(tasks)) {
-        activeGlobalTasks = tasks;
-        lastTasksSyncAt = Date.now();
+        replaceCachedTasks(tasks);
       }
       if (Array.isArray(bots)) {
         directoryBotsCache = bots;
       }
+    },
+    onTaskChanges: ({ tasks, removedIds }) => {
+      applyCachedTaskChanges(tasks, removedIds);
     },
   });
   setTasksBridge?.({
@@ -4258,13 +4318,13 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     },
     listDirectoryBots: () => directoryBotsCache,
   });
-  const lifecycleMethods = new Set(['initializeBots', 'applyCenterSnapshot', 'setCenterOnline', 'withCapabilityActivation', 'revokeCenterCapabilities', 'restoreTurns', 'prepareUpdate', 'cancelUpdate', 'getUpdateState', 'notifyWebhookReady', 'notifyTaskReady', 'close']);
+  const lifecycleMethods = new Set(['initializeBots', 'applyCenterSnapshot', 'setCenterOnline', 'withCapabilityActivation', 'revokeCenterCapabilities', 'restoreTurns', 'prepareUpdate', 'cancelUpdate', 'getUpdateState', 'notifyWebhookReady', 'notifyTaskReady', 'notifyTasksChanged', 'notifyBotDirectoryChanged', 'notifyCenterCapabilities', 'close']);
   // 离线/恢复暂停只放行本地已鉴权动作：持久 enqueue、被动回执/状态与取消。
   // 这些路径只用 Harness snapshot/commit/abortTask，不隐式 resume 调度器；
   // 模型、工具、问卷等执行路径仍受 Center 门禁（运行时本就对 SDK 抛离线错）。
   // scope 查询是纯本地账本读取（不调度、不触碰模型），离线也放行给被动浏览 UI；
   // createScope/updateScope/publishUserMessage 等写路径仍受 Center 门禁。
-  const offlineMethods = new Set(['vaultControl', 'browserControl', 'googleSetupControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'getBotBoard',
+  const offlineMethods = new Set(['vaultControl', 'browserControl', 'googleSetupControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'watchScopes', 'getBotBoard',
     'uploadAttachment', 'getAttachment',
     'scopeHistory', 'getScopeMessage', 'getScopeMessageDelivery', 'getScopeState', 'listScopeStates', 'listScopeReplicas']);
   const maintenanceAllowed = new Set([...offlineMethods, 'getCurrentDevice', 'getBot', 'getModelCatalog', 'getBotSoul', 'listScopes']);

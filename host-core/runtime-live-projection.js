@@ -1224,3 +1224,15 @@ export function diffLiveState(previous, next) {
   }
   return Object.keys(changes).length === 0 ? null : changes;
 }
+
+/**
+ * 整字段替换没有“删除字段”语义：JSON 会丢掉 undefined，消费者合并后会保留旧值。
+ * 可选字段从有变无时必须改发完整快照，让本机 SSE 与中继增量都从新基线开始。
+ */
+export function liveChangesNeedSnapshot(changes) {
+  if (changes === null || typeof changes !== 'object') return false;
+  for (const key of Object.keys(changes)) {
+    if (changes[key] === undefined) return true;
+  }
+  return false;
+}

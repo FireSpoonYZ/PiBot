@@ -33,7 +33,10 @@ import {
   openLiveRoutes,
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
   LIVE_MAX_HOST_SUBSCRIPTIONS,
-  LIVE_MAX_SUBSCRIPTIONS
+  LIVE_MAX_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
+  LIVE_MAX_SCOPE_SUBSCRIPTIONS
 } from './relay-live.js';
 import {
   ALL_LIVE_EXTENSIONS,
@@ -43,7 +46,8 @@ import {
   parseLiveExtensionsHeader,
   formatLiveExtensionsHeader,
   intersectLiveExtensions,
-  projectLiveSnapshotForPeer
+  projectLiveSnapshotForPeer,
+  projectLiveUpdateForPeer
 } from './remote-live-protocol.js';
 import { controlMethodTimeoutMs, controlMethodVersion, normalizeControlCall } from './remote-control-protocol.js';
 import { addressBrowserStreamPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
@@ -223,7 +227,20 @@ export async function openRelayServer(options = {}) {
   const upgradeSockets = new Set();
   const controlRoutes = openControlRoutes(); // control-call correlation
   const liveRoutes = openLiveRoutes(); // bounded live-observation correlation
+  const directoryChangeListeners = new Set();
+  let nextHostSessionSeq = 0;
   let closed = false;
+
+  function notifyDirectoryChange(event) {
+    if (closed || directoryChangeListeners.size === 0) return;
+    for (const listener of directoryChangeListeners) {
+      try {
+        listener(event);
+      } catch {
+        /* callback must not break relay routing/teardown */
+      }
+    }
+  }
 
   // Report once when the registered host conn leaves deviceMap so the center can cancel its learning jobs.
   function notifyHostDisconnect(conn) {
@@ -241,7 +258,10 @@ export async function openRelayServer(options = {}) {
     clearTimeout(conn.helloTimer);
     if (conn.deviceId !== null && deviceMap.get(conn.deviceId) === conn) {
       deviceMap.delete(conn.deviceId);
-      if (!closed) notifyHostDisconnect(conn);
+      if (!closed) {
+        notifyHostDisconnect(conn);
+        notifyDirectoryChange({ kind: 'host-offline', deviceId: conn.deviceId });
+      }
     }
     // A leaving client abandons its pending calls and live watches (best-effort
     // host cancel); a leaving host fails its pending calls and live watches.
@@ -743,14 +763,29 @@ export async function openRelayServer(options = {}) {
     if (frame.target.kind === 'browser' && !peer.liveExtensions.browserScreencast) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
     }
-    if (
-      liveRoutes.size() >= LIVE_MAX_SUBSCRIPTIONS ||
-      liveRoutes.countClient(conn) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
-      liveRoutes.countHost(peer) >= LIVE_MAX_HOST_SUBSCRIPTIONS
-    ) {
+    if (frame.target.kind === 'scopes' && !peer.liveExtensions.scopeDirectory) {
+      return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
+    }
+    const isScope = frame.target.kind === 'scopes';
+    const atLimit = isScope
+      ? (
+        liveRoutes.scopeSize() >= LIVE_MAX_SCOPE_SUBSCRIPTIONS ||
+        liveRoutes.countClientScopes(conn) >= LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS ||
+        liveRoutes.countHostScopes(peer) >= LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS
+      )
+      : (
+        liveRoutes.size() >= LIVE_MAX_SUBSCRIPTIONS ||
+        liveRoutes.countClient(conn) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
+        liveRoutes.countHost(peer) >= LIVE_MAX_HOST_SUBSCRIPTIONS
+      );
+    if (atLimit) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
-    const record = liveRoutes.open(conn, frame.watchId, peer, frame.targetDeviceId, frame.target);
+    // Field deltas only when the watching client and the Host both negotiated
+    // primary-delta-v1 with this relay; any legacy hop keeps full snapshots.
+    const delta = frame.target.kind === 'primary' &&
+      conn.liveExtensions.primaryDelta === true && peer.liveExtensions.primaryDelta === true;
+    const record = liveRoutes.open(conn, frame.watchId, peer, frame.targetDeviceId, frame.target, delta);
     if (!record) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
@@ -758,7 +793,8 @@ export async function openRelayServer(options = {}) {
       type: 'live-request',
       routeId: record.routeId,
       fromDeviceId: conn.deviceId,
-      target: record.target
+      target: record.target,
+      ...(record.delta ? { delta: true } : {})
     }, (err) => {
       if (err) {
         try { peer.ws.terminate(); } catch { /* socket gone */ }
@@ -838,7 +874,12 @@ export async function openRelayServer(options = {}) {
     if (!applied.ok) {
       return closeWith(conn, RELAY_CLOSE.BAD_FRAME);
     }
-    const outboundSnapshot = projectLiveSnapshotForPeer(applied.snapshot, record.client.liveExtensions);
+    const outboundSnapshot =
+      applied.snapshot.type === 'scope-snapshot' || applied.snapshot.type === 'scope-update'
+        ? applied.snapshot
+        : applied.snapshot.type === 'update'
+          ? projectLiveUpdateForPeer(applied.snapshot, record.client.liveExtensions)
+          : projectLiveSnapshotForPeer(applied.snapshot, record.client.liveExtensions);
     if (!writeFrame(record.client.ws, {
       type: 'live-frame',
       watchId: record.watchId,
@@ -882,8 +923,10 @@ export async function openRelayServer(options = {}) {
 
   function routeDeviceRename(conn, frame) {
     let result;
+    let renamedDeviceId = null;
     try {
       const device = registry.rename(frame.deviceId, frame.displayName);
+      renamedDeviceId = device.deviceId;
       result = { type: 'device-renamed', callId: frame.callId, ok: true, item: directoryItem(device, true) };
     } catch (err) {
       result = { type: 'device-renamed', callId: frame.callId, ok: false,
@@ -891,6 +934,9 @@ export async function openRelayServer(options = {}) {
     }
     if (!writeFrame(conn.ws, result, noop)) {
       try { conn.ws.terminate(); } catch { /* socket gone */ }
+    }
+    if (renamedDeviceId !== null && !closed) {
+      notifyDirectoryChange({ kind: 'device-renamed', deviceId: renamedDeviceId });
     }
   }
 
@@ -993,8 +1039,11 @@ export async function openRelayServer(options = {}) {
 
       // One host conn per device (legacy REPLACED semantics); clients of the
       // same registered device are independent peers and never replace it.
+      let replacedHost = false;
       if (conn.role === 'host') {
+        conn.sessionSeq = ++nextHostSessionSeq;
         const previous = deviceMap.get(conn.deviceId);
+        replacedHost = Boolean(previous);
         deviceMap.set(conn.deviceId, conn);
         if (previous) {
           previous.replaced = true;
@@ -1013,6 +1062,11 @@ export async function openRelayServer(options = {}) {
       if (conn.controlProtocol === 2) ready.controlProtocol = 2;
       if (!writeFrame(conn.ws, ready, noop)) {
         closeWith(conn, 1009);
+      } else if (conn.role === 'host' && !closed) {
+        notifyDirectoryChange({
+          kind: replacedHost ? 'host-replaced' : 'host-online',
+          deviceId: conn.deviceId,
+        });
       }
       return;
     }
@@ -1142,6 +1196,7 @@ export async function openRelayServer(options = {}) {
       role: 'host',
       controlProtocol: 0,
       scopeProtocol: 0,
+      sessionSeq: 0,
       liveExtensions,
       browserEgress,
       helloTimer: null,
@@ -1285,6 +1340,7 @@ export async function openRelayServer(options = {}) {
     if (closing === null) {
       closing = (async () => {
         closed = true;
+        directoryChangeListeners.clear();
         const errors = [];
         const capture = (fn) => {
           try { fn(); } catch (err) { errors.push(err); }
@@ -1411,6 +1467,24 @@ export async function openRelayServer(options = {}) {
         if (!conn.dead && conn.deviceId === null) pendingConnections += 1;
       }
       return { onlineDeviceIds, pendingConnections };
+    },
+    getOnlineHosts() {
+      const hosts = new Map();
+      for (const [deviceId, conn] of deviceMap) {
+        if (peerUsable(conn)) {
+          hosts.set(deviceId, {
+            controlProtocol: conn.controlProtocol,
+            scopeProtocol: conn.scopeProtocol,
+            sessionSeq: conn.sessionSeq,
+          });
+        }
+      }
+      return hosts;
+    },
+    onDirectoryChange(listener) {
+      if (typeof listener !== 'function') return () => {};
+      directoryChangeListeners.add(listener);
+      return () => { directoryChangeListeners.delete(listener); };
     },
     // In-process control call: same whitelist/identity/timeouts as a
     // remote client conn. Rejects with an Error carrying {code, outcome}.

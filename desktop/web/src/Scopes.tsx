@@ -12,7 +12,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { DesktopViewApi } from './types';
+import type { DesktopObservationEvent, DesktopViewApi, ObservationHandle } from './types';
 import { isScopeWritableApi } from './scope-api';
 import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from './scope-api';
 import type {
@@ -43,11 +43,24 @@ import {
   ConversationTimeDivider,
   conversationMemberName,
   conversationTitle,
+  createScopeDetailSyncState,
+  errorCodeOf,
+  isBoundScopeTailCursor,
+  isScopeDirectoryUnsupportedError,
+  isScopeLiveRevokedError,
+  onScopeDetailHint,
+  onScopeDetailLiveMode,
+  onScopeDetailReadFinished,
+  onScopeDetailReadStarted,
+  scopeInfoFromDirectoryEntry,
   useScopeConversations,
 } from '../../../web/src/gbot-ui';
 import type {
   ConversationBot,
   ScopeConversationSource,
+  ScopeDetailSyncAction,
+  ScopeDetailSyncState,
+  ScopeLiveMode,
 } from '../../../web/src/gbot-ui';
 import {
   GroupSettings,
@@ -1060,8 +1073,23 @@ function ScopeDetail({
   const [histLoading, setHistLoading] = useState(() => Boolean(identity && online));
   const [histError, setHistError] = useState<string | null>(null);
   const histCursorRef = useRef<MessageHistoryPage['nextCursor']>(null);
-  /** 增量轮询锚点：最新一页 tailCursor（最高 localId 的 ascending 'history' 游标）。 */
+  /** 增量接续锚点：严格绑定 (targetDeviceId, scopeId) 的最新 ascending 'history' 游标。 */
   const tailCursorRef = useRef<MessageCursor | null>(null);
+  const targetDeviceId = identity?.targetDeviceId ?? '';
+  /** 详情同步状态机（水位、在途通知合并、重连/撤权/旧端降级）。 */
+  const syncStateRef = useRef<ScopeDetailSyncState>(
+    createScopeDetailSyncState(targetDeviceId, scope.scope.scopeId, scope.scope.revision),
+  );
+  const [liveMode, setLiveMode] = useState<ScopeLiveMode>('connecting');
+  const [authorityFallback, setAuthorityFallback] = useState(false);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const onDeletedRef = useRef(onDeleted);
+  onDeletedRef.current = onDeleted;
+  const loadHistoryRef = useRef<(reset: boolean) => Promise<void>>(async () => {});
+  const pollNewRef = useRef<() => Promise<void>>(async () => {});
   /** scopeHistory 请求序号：旧 reset/分页/轮询结果不得覆盖新请求或新视图。 */
   const histSeqRef = useRef(0);
   /** 同步在途标记：history 读取（reset/loadOlder/poll）合计最多一个在途；
@@ -1112,45 +1140,78 @@ function ScopeDetail({
     return el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   }
 
+  const runDetailAction = useCallback((action: ScopeDetailSyncAction) => {
+    if (!mountedRef.current) return;
+    if (action.type === 'deleted') {
+      onDeletedRef.current?.();
+    } else if (action.type === 'reload_history') {
+      void loadHistoryRef.current(true);
+    } else if (action.type === 'poll_new') {
+      void pollNewRef.current();
+    }
+  }, []);
+
   /**
-   * 全量重载：倒序取最新一页再反转为正序渲染，tailCursor 指向页内最高 localId。
-   * reset 不保留旧条目（换 scope/显式刷新语义一致），由 useLayoutEffect 吸底。
+   * 全量重载：倒序取最新一页再反转为正序渲染，tailCursor 严格绑定 (deviceId, scopeId)。
+   * reset 不保留旧条目（换 scope/换设备/显式刷新语义一致），由 useLayoutEffect 吸底。
    */
   const loadHistory = useCallback(async (reset: boolean) => {
     // 卸载后（包括迟到的 onAccepted）不再发新读取。
     if (!identity || !api.transportConnected || !mountedRef.current) return;
     const localSess = sess;
     const localScope = scope.scope.scopeId;
+    const localDeviceId = identity.targetDeviceId;
     const seq = ++histSeqRef.current;
     histBusyRef.current = true;
+    syncStateRef.current = onScopeDetailReadStarted(syncStateRef.current);
     if (reset) stickBottomRef.current = true;
     setHistLoading(true);
+    let readOk = false;
+    let readDeleted = false;
     try {
       const params: ScopeHistoryParams = { scopeId: localScope, limit: 30, order: 'descending' };
       const page = await api.call(identity, 'scopeHistory', params);
       if (seq !== histSeqRef.current || !mountedRef.current) return;
       if (sessionKey(api.identity) !== localSess) return;
-      // items 倒序到达，渲染统一为正序；tailCursor 始终绑定最高 localId。
+      // items 倒序到达，渲染统一为正序；tailCursor 严格校验设备与 scope 绑定。
       const items = [...page.items].reverse();
       setHistory(items);
       histCursorRef.current = page.nextCursor;
       setHistCursor(page.nextCursor);
-      tailCursorRef.current = pageTail(page);
+      const rawTail = pageTail(page);
+      tailCursorRef.current = isBoundScopeTailCursor(rawTail, localDeviceId, localScope) ? rawTail : null;
       setHistError(null);
+      readOk = true;
     } catch (e) {
       if (seq !== histSeqRef.current || !mountedRef.current) return;
       if (sessionKey(api.identity) === localSess) {
-        setHistError(t('消息加载失败，请重试。', 'Failed to load messages. Please retry.'));
-        api.reportError(e);
+        const code = errorCodeOf(e);
+        if (code === 'SCOPE_NOT_FOUND' || code === 'SCOPE_DELETED') {
+          readDeleted = true;
+        } else {
+          setHistError(t('消息加载失败，请重试。', 'Failed to load messages. Please retry.'));
+          api.reportError(e);
+        }
       }
     } finally {
-      // 只有自己仍是当前 seq 时才释放同步标记与 loading（否则已被新读取接管）。
+      // 只有自己仍是当前 seq 时才释放同步标记、结算读中通知并更新 loading。
       if (seq === histSeqRef.current) {
         histBusyRef.current = false;
         setHistLoading(false);
+        if (mountedRef.current && sessionKey(api.identity) === localSess) {
+          const settled = onScopeDetailReadFinished(syncStateRef.current, {
+            ok: readOk,
+            tailCursor: tailCursorRef.current,
+            deleted: readDeleted,
+          });
+          syncStateRef.current = settled.state;
+          if (settled.action.type !== 'noop') {
+            queueMicrotask(() => runDetailAction(settled.action));
+          }
+        }
       }
     }
-  }, [api, scope.scope.scopeId, identity, sess, t]);
+  }, [api, scope.scope.scopeId, identity, sess, t, runDetailAction]);
 
   /** 向更早翻页：prepend 渲染前冻结滚动位置，layout 里恢复。 */
   const loadOlder = useCallback(async () => {
@@ -1161,9 +1222,11 @@ function ScopeDetail({
     const localScope = scope.scope.scopeId;
     const seq = ++histSeqRef.current;
     histBusyRef.current = true;
+    syncStateRef.current = onScopeDetailReadStarted(syncStateRef.current);
     const el = msgListRef.current;
     if (el) prependScrollRef.current = { height: el.scrollHeight, top: el.scrollTop };
     setHistLoading(true);
+    let readOk = false;
     try {
       const page = await api.call(identity, 'scopeHistory', {
         scopeId: localScope,
@@ -1181,9 +1244,9 @@ function ScopeDetail({
         histCursorRef.current = page.nextCursor;
         setHistCursor(page.nextCursor);
       }
-      // tailCursor 只由最新页/增量轮询维护；旧页（历史更小的 localId）绝不回写，
-      // 否则下次增量读取会从旧锚点回读整段历史。
+      // tailCursor 只由最新页/增量读取维护；旧页（历史更小的 localId）绝不回写。
       setHistError(null);
+      readOk = true;
     } catch (e) {
       prependScrollRef.current = null;
       if (seq !== histSeqRef.current || !mountedRef.current) return;
@@ -1195,38 +1258,58 @@ function ScopeDetail({
       if (seq === histSeqRef.current) {
         histBusyRef.current = false;
         setHistLoading(false);
+        if (mountedRef.current && sessionKey(api.identity) === localSess) {
+          const settled = onScopeDetailReadFinished(syncStateRef.current, {
+            ok: readOk,
+            tailCursor: tailCursorRef.current,
+          });
+          syncStateRef.current = settled.state;
+          if (settled.action.type !== 'noop') {
+            queueMicrotask(() => runDetailAction(settled.action));
+          }
+        }
       }
     }
-  }, [api, scope.scope.scopeId, identity, sess, t]);
+  }, [api, scope.scope.scopeId, identity, sess, t, runDetailAction]);
 
   /**
-   * 增量轮询：tailCursor 之后 ascending 逐页 drain 到空；
-   * seq 复用 histSeqRef —— 与 reset/loadOlder 同通道串行，跨 scope/节点切换立即过期。
-   * histBusyRef 保证不与显式读取并发（并发时旧请求 seq 过期丢 finally 导致永久 loading）。
-   * 空历史 tailCursor 为 null 时改为无游标 ascending 首页读取（含重试标记位：
-   * 空页不推进 tail，但每轮 poll 都重试，新消息到达后第一次轮询即可发现）。
+   * 增量接续：沿绑定到 (deviceId, scopeId) 的 tailCursor ascending 逐页 drain 到 nextCursor === null；
+   * 空群首条（tailCursor 为 null）无游标 ascending 读取并同样按 nextCursor drain 完突发多页。
+   * 读取期间到达的新通知记录在 syncStateRef，在 finally 中按最新水位决定是否补读，既不丢消息也不重复读。
    */
   const pollNew = useCallback(async () => {
     if (!identity || !api.transportConnected) return;
-    // 已有 history 读取在途（reset/loadOlder 或上一轮 poll）：本轮跳过，
-    // 显式 loader 仍可抢占旧 poll（其 seq 过期自然作废旧请求）。
-    if (histBusyRef.current) return;
-    const tail = tailCursorRef.current;
     const localSess = sess;
     const localScope = scope.scope.scopeId;
+    const localDeviceId = identity.targetDeviceId;
+    if (histBusyRef.current) {
+      syncStateRef.current = { ...syncStateRef.current, pendingCatchUp: true };
+      return;
+    }
+    const rawTail = tailCursorRef.current;
+    if (rawTail && !isBoundScopeTailCursor(rawTail, localDeviceId, localScope)) {
+      tailCursorRef.current = null;
+      void loadHistory(true);
+      return;
+    }
+    const tail = rawTail && isBoundScopeTailCursor(rawTail, localDeviceId, localScope) ? rawTail : null;
     const seq = ++histSeqRef.current;
     histBusyRef.current = true;
+    syncStateRef.current = onScopeDetailReadStarted(syncStateRef.current);
     let cursor: MessageHistoryCursor | null = tail;
+    let firstPage = true;
     let guard = 0;
+    let readOk = false;
+    let invalidCursor = false;
+    let readDeleted = false;
     try {
-      // tail 为 null（历史仍为空）：无游标 ascending 读一页即可覆盖“第一条新消息”。
-      // 该页 tailCursor 为 null 时保持空态，下轮继续重试。
-      while ((cursor || tail === null) && guard < 20) {
+      while ((cursor !== null || firstPage) && guard < 20) {
+        firstPage = false;
         guard += 1;
         const page: MessageHistoryPage = await api.call(identity, 'scopeHistory', {
           scopeId: localScope,
           limit: 30,
-          cursor,
+          ...(cursor ? { cursor } : {}),
         });
         if (seq !== histSeqRef.current || !mountedRef.current) return;
         if (sessionKey(api.identity) !== localSess) return;
@@ -1238,20 +1321,46 @@ function ScopeDetail({
           else setNewCount((n) => n + page.items.length);
         }
         const itemTail = pageTail(page);
-        if (itemTail) tailCursorRef.current = itemTail;
-        if (tail === null) break; // 空起始只读首页，不走链式翻页。
+        if (itemTail && isBoundScopeTailCursor(itemTail, localDeviceId, localScope)) {
+          tailCursorRef.current = itemTail;
+        }
         cursor = page.nextCursor;
       }
+      readOk = true;
     } catch (e) {
-      // 轮询失败不打断列表：只上报，下一 tick 继续从同一 tailCursor 重试。
       if (seq === histSeqRef.current && mountedRef.current && sessionKey(api.identity) === localSess) {
-        api.reportError(e);
+        const code = errorCodeOf(e);
+        if (code === 'SCOPE_NOT_FOUND' || code === 'SCOPE_DELETED') {
+          readDeleted = true;
+        } else if (code === 'INVALID_ARGUMENT' && tail !== null) {
+          tailCursorRef.current = null;
+          invalidCursor = true;
+        } else {
+          api.reportError(e);
+        }
       }
     } finally {
-      if (seq === histSeqRef.current) histBusyRef.current = false;
+      if (seq === histSeqRef.current) {
+        histBusyRef.current = false;
+        if (mountedRef.current && sessionKey(api.identity) === localSess) {
+          const settled = onScopeDetailReadFinished(syncStateRef.current, {
+            ok: readOk,
+            tailCursor: tailCursorRef.current,
+            invalidCursor,
+            deleted: readDeleted,
+          });
+          syncStateRef.current = settled.state;
+          if (settled.action.type !== 'noop') {
+            queueMicrotask(() => runDetailAction(settled.action));
+          }
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, scope.scope.scopeId, identity, sess, showSettings]);
+  }, [api, scope.scope.scopeId, identity, sess, showSettings, loadHistory, runDetailAction]);
+
+  loadHistoryRef.current = loadHistory;
+  pollNewRef.current = pollNew;
 
   /** 被动元数据检查：及时发现远端群解散（deletedAt）或群名/成员版本更新。 */
   const pollScopeState = useCallback(async () => {
@@ -1475,16 +1584,36 @@ function ScopeDetail({
     changeSettingsOpen(true);
   }
 
-  const prevScopeIdRef = useRef(scope.scope.scopeId);
-  // 真正换 scope：重置内部设置视图并使旧历史/轮询请求全部过期。
+  const prevBindingRef = useRef({ scopeId: scope.scope.scopeId, targetDeviceId });
+  // 切换 scope 或切换目标设备：重置绑定到旧 (deviceId, scopeId) 的 tailCursor 与历史；
+  // 同设备/同 scope 仅 generation 变化（重连）时不清空已加载历史与 tailCursor。
   useEffect(() => {
-    if (prevScopeIdRef.current === scope.scope.scopeId) return;
-    prevScopeIdRef.current = scope.scope.scopeId;
+    const prev = prevBindingRef.current;
+    const scopeChanged = prev.scopeId !== scope.scope.scopeId;
+    const deviceChanged = targetDeviceId !== '' && prev.targetDeviceId !== '' && prev.targetDeviceId !== targetDeviceId;
+    if (targetDeviceId !== '' && prev.targetDeviceId === '') {
+      prevBindingRef.current = { scopeId: scope.scope.scopeId, targetDeviceId };
+      if (syncStateRef.current.deviceId === '') {
+        syncStateRef.current = { ...syncStateRef.current, deviceId: targetDeviceId };
+      }
+    }
+    if (!scopeChanged && !deviceChanged) return;
+    prevBindingRef.current = {
+      scopeId: scope.scope.scopeId,
+      targetDeviceId: targetDeviceId || prev.targetDeviceId,
+    };
     histSeqRef.current += 1;
     histBusyRef.current = false;
     statePollBusyRef.current = false;
     histCursorRef.current = null;
     tailCursorRef.current = null;
+    syncStateRef.current = createScopeDetailSyncState(
+      targetDeviceId,
+      scope.scope.scopeId,
+      scope.scope.revision,
+    );
+    setLiveMode('connecting');
+    setAuthorityFallback(false);
     prependScrollRef.current = null;
     savedScrollTopRef.current = null;
     wasAtBottomRef.current = true;
@@ -1495,27 +1624,291 @@ function ScopeDetail({
     setHistLoading(Boolean(identity && online));
     setNewCount(0);
     setReplyQuotes({});
-    setSettingsOpenState(false);
-    setSettingsMounted(false);
+    if (scopeChanged) {
+      setSettingsOpenState(false);
+      setSettingsMounted(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope.scope.scopeId]);
+  }, [scope.scope.scopeId, targetDeviceId]);
 
-  // 同一会话重连时从已读位置增量接续，保留已翻看的旧页和当前视口。
-  useEffect(() => {
-    if (!identity || !online) return;
-    if (tailCursorRef.current) void pollNew();
-    else void loadHistory(true);
-  }, [loadHistory, pollNew, identity, online]);
-
-  // 可见 + 在线 + 文档可见时每 2s 沿 tailCursor 增量轮询并核对群状态；隐藏/离线停表。
+  // 详情页单 scope live 观察（按水位触发 tailCursor 增量读，无变化零 scopeHistory / getScopeState）。
   useEffect(() => {
     if (!identity || !online || !pageActive || !docVisible) return;
-    const timer = window.setInterval(() => {
+    const localScope = scope.scope.scopeId;
+    const localSess = sess;
+    const localDeviceId = identity.targetDeviceId;
+    let disposed = false;
+    let handle: ObservationHandle | null = null;
+    let reconnectTimer: number | null = null;
+    let backoffMs = 1500;
+
+    const updateMode = (nextMode: ScopeLiveMode) => {
+      syncStateRef.current = onScopeDetailLiveMode(syncStateRef.current, nextMode);
+      setLiveMode((prev) => (prev === nextMode ? prev : nextMode));
+    };
+
+    const closeHandle = () => {
+      const current = handle;
+      handle = null;
+      if (current) void current.close().catch(() => {});
+    };
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || !mountedRef.current || !api.transportConnected || sessionKey(api.identity) !== localSess) {
+        return;
+      }
+      if (reconnectTimer !== null) return;
+      const delayMs = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 15000);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed && mountedRef.current && api.transportConnected && sessionKey(api.identity) === localSess) {
+          openWatch();
+        }
+      }, delayMs);
+    };
+
+    const handleFailure = (err: unknown) => {
+      if (disposed || !mountedRef.current || sessionKey(api.identity) !== localSess) return;
+      closeHandle();
+      if (isScopeLiveRevokedError(err)) {
+        updateMode('revoked');
+        api.reportError(err);
+        return;
+      }
+      if (isScopeDirectoryUnsupportedError(err)) {
+        updateMode('fallback');
+        return;
+      }
+      scheduleReconnect();
+    };
+
+    const openWatch = () => {
+      if (disposed || !mountedRef.current || !api.transportConnected || sessionKey(api.identity) !== localSess) return;
+      closeHandle();
+      updateMode('connecting');
+      const onEvent = (ev: DesktopObservationEvent) => {
+        if (disposed || !mountedRef.current || sessionKey(api.identity) !== localSess) return;
+        if ('error' in ev) {
+          handleFailure(ev.error);
+          return;
+        }
+        const frame = ev.frame;
+        if (frame.type === 'end') {
+          closeHandle();
+          if (frame.reason !== 'retired') scheduleReconnect();
+          return;
+        }
+        if (frame.type !== 'scope-snapshot' && frame.type !== 'scope-update') return;
+        if (frame.deviceId !== localDeviceId) return;
+        backoffMs = 1500;
+        updateMode('live');
+
+        if (frame.deletedScopeIds.includes(localScope)) {
+          const res = onScopeDetailHint(syncStateRef.current, { deleted: true });
+          syncStateRef.current = res.state;
+          runDetailAction(res.action);
+          return;
+        }
+        const entry =
+          frame.type === 'scope-snapshot'
+            ? frame.items.find((item) => item.scope.scopeId === localScope)
+            : frame.upsert.find((item) => item.scope.scopeId === localScope);
+        if (!entry) return;
+
+        const curScope = scopeRef.current;
+        if (
+          entry.scope.revision !== curScope.scope.revision ||
+          entry.scope.title !== curScope.scope.title ||
+          entry.isAuthority !== curScope.isAuthority ||
+          entry.authorityDeviceId !== curScope.authorityDeviceId
+        ) {
+          onChangedRef.current(scopeInfoFromDirectoryEntry(entry));
+        }
+
+        const res = onScopeDetailHint(syncStateRef.current, {
+          summary: entry.summary,
+          revision: entry.scope.revision,
+        });
+        syncStateRef.current = res.state;
+        if (res.action.type !== 'noop') {
+          runDetailAction(res.action);
+        }
+      };
+
+      try {
+        handle = api.observe(identity, { kind: 'scopes', scopeId: localScope }, onEvent);
+      } catch (err) {
+        handleFailure(err);
+        return;
+      }
+      const currentHandle = handle;
+      void currentHandle.ready.catch((err) => {
+        if (handle === currentHandle) handleFailure(err);
+      });
+    };
+
+    openWatch();
+    return () => {
+      disposed = true;
+      clearReconnect();
+      closeHandle();
+    };
+  }, [api, identity, sess, online, pageActive, docVisible, scope.scope.scopeId, runDetailAction]);
+
+  // 详情读取自非权威副本且权威节点在线时，单独监听权威节点的元数据/墓碑变更（不触碰本地 tailCursor）。
+  const authorityWatchId =
+    isRoom &&
+    membersApi &&
+    membersApi.identity &&
+    membersApi.transportConnected &&
+    membersApi.identity.targetDeviceId !== targetDeviceId
+      ? membersApi.identity
+      : null;
+  const authorityWatchSess = sessionKey(authorityWatchId);
+  useEffect(() => {
+    setAuthorityFallback(false);
+    if (!isRoom || !membersApi || !authorityWatchId || !pageActive || !docVisible) return;
+    const localScope = scope.scope.scopeId;
+    const localAuthDeviceId = authorityWatchId.targetDeviceId;
+    let disposed = false;
+    let handle: ObservationHandle | null = null;
+    let reconnectTimer: number | null = null;
+    let backoffMs = 1500;
+
+    const closeHandle = () => {
+      const current = handle;
+      handle = null;
+      if (current) void current.close().catch(() => {});
+    };
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || !mountedRef.current || !membersApi.transportConnected) return;
+      if (reconnectTimer !== null) return;
+      const delayMs = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 15000);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed && mountedRef.current && membersApi.transportConnected) openAuthWatch();
+      }, delayMs);
+    };
+
+    const handleFailure = (err: unknown) => {
+      if (disposed || !mountedRef.current) return;
+      closeHandle();
+      if (isScopeLiveRevokedError(err)) return;
+      if (isScopeDirectoryUnsupportedError(err)) {
+        setAuthorityFallback(true);
+        return;
+      }
+      scheduleReconnect();
+    };
+
+    const openAuthWatch = () => {
+      if (disposed || !mountedRef.current || !membersApi.transportConnected) return;
+      closeHandle();
+      const onEvent = (ev: DesktopObservationEvent) => {
+        if (disposed || !mountedRef.current || sessionKey(membersApi.identity) !== authorityWatchSess) return;
+        if ('error' in ev) {
+          handleFailure(ev.error);
+          return;
+        }
+        const frame = ev.frame;
+        if (frame.type === 'end') {
+          closeHandle();
+          if (frame.reason !== 'retired') scheduleReconnect();
+          return;
+        }
+        if (frame.type !== 'scope-snapshot' && frame.type !== 'scope-update') return;
+        if (frame.deviceId !== localAuthDeviceId) return;
+        backoffMs = 1500;
+        setAuthorityFallback(false);
+        if (frame.deletedScopeIds.includes(localScope)) {
+          onDeletedRef.current?.();
+          return;
+        }
+        const entry =
+          frame.type === 'scope-snapshot'
+            ? frame.items.find((item) => item.scope.scopeId === localScope)
+            : frame.upsert.find((item) => item.scope.scopeId === localScope);
+        if (!entry) return;
+        const curScope = scopeRef.current;
+        if (
+          entry.scope.revision > curScope.scope.revision ||
+          (entry.scope.revision === curScope.scope.revision && entry.scope.title !== curScope.scope.title)
+        ) {
+          onChangedRef.current(scopeInfoFromDirectoryEntry(entry));
+        }
+      };
+
+      try {
+        handle = membersApi.observe(authorityWatchId, { kind: 'scopes', scopeId: localScope }, onEvent);
+      } catch (err) {
+        handleFailure(err);
+        return;
+      }
+      const currentHandle = handle;
+      void currentHandle.ready.catch((err) => {
+        if (handle === currentHandle) handleFailure(err);
+      });
+    };
+
+    openAuthWatch();
+    return () => {
+      disposed = true;
+      clearReconnect();
+      closeHandle();
+    };
+  }, [isRoom, membersApi, authorityWatchId, authorityWatchSess, pageActive, docVisible, scope.scope.scopeId]);
+
+  // 初始加载与旧端重连：首次进入（尚未 loaded）读取首屏历史；同设备重连在 live 路径由 scope-snapshot
+  // 比对水位决定是否增量读（无新消息零读取），仅 fallback 路径立即沿 tailCursor 增量接续。
+  useEffect(() => {
+    if (!identity || !online) return;
+    if (!syncStateRef.current.loaded) {
+      void loadHistory(true);
+      return;
+    }
+    if (syncStateRef.current.liveMode === 'fallback') {
       void pollNew();
+      if (isRoom) void pollScopeState();
+    }
+  }, [loadHistory, pollNew, pollScopeState, identity, online, isRoom]);
+
+  // 仅旧端 fallback 模式才启用 2s 轮询；live 健康或已撤权时完全停表。
+  useEffect(() => {
+    if (!identity || !online || !pageActive || !docVisible) return;
+    if (liveMode !== 'fallback' && !authorityFallback) return;
+    if (liveMode === 'fallback' && syncStateRef.current.loaded) {
+      void pollNew();
+      if (isRoom) void pollScopeState();
+    } else if (authorityFallback && isRoom) {
       void pollScopeState();
+    }
+    const timer = window.setInterval(() => {
+      if (liveMode === 'fallback') {
+        void pollNew();
+        if (isRoom) void pollScopeState();
+      } else if (authorityFallback && isRoom) {
+        void pollScopeState();
+      }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [pollNew, pollScopeState, identity, online, pageActive, docVisible]);
+  }, [pollNew, pollScopeState, identity, online, pageActive, docVisible, liveMode, authorityFallback, isRoom]);
 
   const memberCount = scope.scope.members.length;
   const title = desktop && !isRoom && participant

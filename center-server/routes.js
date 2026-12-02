@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import { requireOwner, assertPublicCredentialId, setOwnerOAuthVerifier } from './auth.js';
@@ -16,7 +16,26 @@ import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
 import { registerCenterFileRoutes } from './files-routes.js';
+import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
 import { MEMORY_PACKAGE_IDS } from './data/memory-policy.js';
+import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  CENTER_HOST_ADVERTISED_EVENTS,
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_HOST_EVENTS_PROTOCOL,
+  CENTER_TASKS_CHANGED_EVENT,
+} from '../center-contract/host-events.js';
+
+const HOST_EVENT_CAPABILITIES = JSON.stringify({ protocol: CENTER_HOST_EVENTS_PROTOCOL, events: [...CENTER_HOST_ADVERTISED_EVENTS] });
+// Explicit whitelist of SSE event names permitted on /api/host/events.
+const ALLOWED_HOST_SSE_EVENTS = new Set([
+  'config-changed',
+  'webhook-ready',
+  'task-ready',
+  'client-release-published',
+  CENTER_FILES_SSE_EVENT,
+  ...CENTER_HOST_ADVERTISED_EVENTS,
+]);
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const required = (value, name) => value ?? fail('NOT_FOUND', `${name} not found`);
@@ -199,13 +218,36 @@ function assertConfigCredentials(schema, value) {
 
 export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
-  function notify(deviceId, event = 'config-changed') {
+  let closed = false;
+  // Named events carry at most a small JSON hint (never business content);
+  // only explicitly listed event names may be written to /api/host/events.
+  function notify(deviceId, event = 'config-changed', data = '{}') {
+    if (!ALLOWED_HOST_SSE_EVENTS.has(event)) return;
+    const payload = typeof data === 'string' && !/[\r\n]/.test(data) ? data : '{}';
     for (const stream of streams.get(deviceId) || []) {
       if (!bridge.registry.authenticate(deviceId, stream.token)) stream.reply.end();
-      else stream.reply.write(`event: ${event}\ndata: {}\n\n`);
+      else stream.reply.write(`event: ${event}\ndata: ${payload}\n\n`);
     }
   }
-  function notifyAll(event = 'config-changed') { for (const deviceId of streams.keys()) notify(deviceId, event); }
+  function notifyAll(event = 'config-changed', data = '{}') { for (const deviceId of streams.keys()) notify(deviceId, event, data); }
+  // Bot directory / device membership / online / protocol capability invalidation.
+  // Payload-free (`{}`) because online/device mutations do not advance bot seq;
+  // microtask-coalesced so paired registry + store writes emit one frame.
+  let botDirectoryNotifyScheduled = false;
+  function notifyBotDirectoryChanged() {
+    if (closed || botDirectoryNotifyScheduled) return;
+    botDirectoryNotifyScheduled = true;
+    queueMicrotask(() => {
+      botDirectoryNotifyScheduled = false;
+      if (!closed) notifyAll(CENTER_BOT_DIRECTORY_CHANGED_EVENT);
+    });
+  }
+  const unsubscribeBotDirectoryStore = typeof store?.onBotDirectoryChanged === 'function'
+    ? store.onBotDirectoryChanged(() => notifyBotDirectoryChanged())
+    : null;
+  const unsubscribeBridgeDirectory = typeof bridge?.onDirectoryChange === 'function'
+    ? bridge.onDirectoryChange(() => notifyBotDirectoryChanged())
+    : null;
   function notifyInstallation(id) { for (const deviceId of new Set(store.listBotBindings({ installationId: id }).map(b => b.deviceId))) notify(deviceId); }
   setOwnerOAuthVerifier(app, (token) => {
     const grant = store.verifyOAuthAdminToken(sha256(token));
@@ -239,6 +281,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     };
   };
   const listOwnerDevices = () => bridge.listDevices().map(presentDevice);
+  const listHostDirectoryDevices = () => (typeof bridge.listDirectoryDevices === 'function'
+    ? bridge.listDirectoryDevices().map(presentDevice)
+    : listOwnerDevices());
   const changed = (result, deviceId) => { deviceId ? notify(deviceId) : notifyAll(); return result; };
 
   function putBotModelConfig(req) {
@@ -423,6 +468,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       bridge.registry.register({ deviceId, token: deviceToken, displayName });
       bridge.registry.updateMetadata(deviceId, { platform });
       store.ensureDeviceOAuthGrant(deviceId);
+      notifyBotDirectoryChanged();
       return reply.code(existing === null ? 201 : 200).send({ deviceId, deviceToken, displayName, platform });
     }
     // 以既有身份重绑：轮换新令牌（仅存哈希），保留 Bot/会话/全部记录，按输入
@@ -432,6 +478,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     bridge.registry.updateMetadata(deviceId, { platform });
     store.ensureDeviceOAuthGrant(deviceId, { resetToken: true });
     notify(deviceId);
+    notifyBotDirectoryChanged();
     return reply.code(200).send({ deviceId, deviceToken, displayName, platform });
   }, true);
   route('PUT', '/api/devices/:deviceId/oauth-grant', req => {
@@ -451,6 +498,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     if (deviceId === bridge.deviceId || !bridge.listDevices().some(device => device.deviceId === deviceId)) fail('NOT_FOUND', 'Device not found');
     const device = bridge.registry.rename(deviceId, object(req.body).name);
     store.replaceDeviceBots(deviceId, store.listDeviceBots(deviceId).map(bot => ({ ...bot, deviceName: device.displayName })), { bumpRevision: false });
+    notifyBotDirectoryChanged();
     return { deviceId, name: device.displayName, online: bridge.listDevices().find(item => item.deviceId === deviceId).online };
   }, true);
   route('DELETE', '/api/devices/:deviceId', (req, reply) => {
@@ -460,6 +508,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     store.revokeDeviceOAuthGrant(deviceId);
     store.replaceDeviceBots(deviceId, []);
     notify(deviceId);
+    notifyBotDirectoryChanged();
     return reply.code(204).send();
   }, true);
   const botPresets = () => ({ presets: listBotPresets(store) });
@@ -848,6 +897,26 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     for (const id of Object.keys(value.credentials)) assertPublicCredentialId(id);
     return value;
   }
+  // Host 配置/部署条件读：标签是进程内随机密钥对 (域, 设备, 正文) 的 HMAC，不含也不可反推
+  // 凭据；密钥不落盘，Center 重启后所有标签自然失效，Host 全量重读一次。标签覆盖完整正文，
+  // 同一 revision 下 linkUrl、授权、凭据或计划（manifest/lockfile）变化都会换标签。
+  const configTagKey = randomBytes(32);
+  function configTag(kind, deviceId, value) {
+    const digest = createHmac('sha256', configTagKey).update(`${kind}\0${deviceId}\0`).update(JSON.stringify(value) ?? 'null').digest('base64url');
+    return `"${kind}-${digest}"`;
+  }
+  function configTagMatches(header, tag) {
+    // 只认精确标签（允许代理改写的 W/ 前缀）；不接受 "*"，避免未持有标签就被判未变。
+    if (typeof header !== 'string' || header.length > 2048) return false;
+    return header.split(',').some(part => part.trim().replace(/^W\//, '') === tag);
+  }
+  /** 已通过设备鉴权（onRequest）后才到这里：未变回 304 空正文，变化或旧 Host（无 If-None-Match）回整包。 */
+  function sendHostConfig(req, reply, kind, value) {
+    const tag = configTag(kind, req.centerDevice.deviceId, value);
+    reply.header('ETag', tag).header('Cache-Control', 'no-store');
+    if (configTagMatches(req.headers['if-none-match'], tag)) return reply.code(304).send();
+    return value;
+  }
 
 
   function authenticate(req, reply, done) {
@@ -996,6 +1065,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     notify,
     notifyConfig: deviceId => notify(deviceId),
     notifyTaskReady: deviceId => notify(deviceId, 'task-ready'),
+    // Task list invalidation for every authenticated Host stream (tasks are
+    // owner-global); only the opaque change cursor travels in the frame.
+    notifyTasksChanged: cursor => notifyAll(CENTER_TASKS_CHANGED_EVENT, JSON.stringify({ epoch: cursor.epoch, seq: cursor.seq })),
     isAbsolutePath,
   });
   const scheduleTaskReconcile = (deviceId) => {
@@ -1003,7 +1075,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       void taskCoordinator.reconcilePendingTasks(deviceId).catch(() => {});
     });
   };
-  registerPairingRoutes(app, { store, bridge, route, notify, publicUrl, deviceRegistration });
+  registerPairingRoutes(app, { store, bridge, route, notify, notifyBotDirectoryChanged, publicUrl, deviceRegistration });
   if (vault) registerVaultRoutes(app, { route, host, vault });
   if (files) registerCenterFileRoutes(app, { files, store, bridge, authenticate });
   const antigravityRoutes = registerAntigravityRoutes({ store, bridge, catalog, host, antigravity, changed });
@@ -1015,6 +1087,8 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     reply.hijack();
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     reply.raw.write('event: heartbeat\ndata: {}\n\n');
+    // Explicit per-connection capability handshake; older clients ignore it.
+    reply.raw.write(`event: ${CENTER_HOST_CAPABILITIES_EVENT}\ndata: ${HOST_EVENT_CAPABILITIES}\n\n`);
     const set = streams.get(deviceId) || new Set(); const stream = { reply: reply.raw, token }; set.add(stream); streams.set(deviceId, set);
     scheduleTaskReconcile(deviceId);
     const timer = setInterval(() => { if (!bridge.registry.authenticate(deviceId, token)) return reply.raw.end(); reply.raw.write('event: heartbeat\ndata: {}\n\n'); }, 15000);
@@ -1027,7 +1101,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     store.replaceDeviceBots(id, body.bots.filter(bot => typeof bot.isPrimary === 'boolean'), { bumpRevision: true });
     await packages.reconcileDevice(id);
     scheduleTaskReconcile(id);
-    return { snapshot: snapshot(id) };
+    // snapshotTag 与 GET /api/host/snapshot 的 ETag 同口径；旧 Host 忽略该字段。
+    const value = snapshot(id);
+    return { snapshot: value, snapshotTag: configTag('snapshot', id, value) };
   });
   host('POST', '/api/host/bots-sync', async req => {
     const body = object(req.body); const id = req.centerDevice.deviceId;
@@ -1043,9 +1119,10 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   });
   host('GET', '/api/host/bot-presets', botPresets);
   host('GET', '/api/host/bot-directory', req => {
-    const epoch = typeof req.query?.epoch === 'string' ? req.query.epoch : undefined;
-    const sinceSeq = req.query?.sinceSeq !== undefined ? Number(req.query.sinceSeq) : undefined;
-    return store.getBotSync({ epoch, sinceSeq, devices: listOwnerDevices() });
+    const epoch = typeof req.query?.epoch === 'string' && req.query.epoch.length > 0 ? req.query.epoch : undefined;
+    const rawSinceSeq = typeof req.query?.sinceSeq === 'string' ? req.query.sinceSeq.trim() : '';
+    const sinceSeq = /^\d+$/.test(rawSinceSeq) ? Number(rawSinceSeq) : undefined;
+    return store.getBotSync({ epoch, sinceSeq, devices: listHostDirectoryDevices() });
   });
   if (google?.accounts) {
     // The setup wizard reads readiness; configuring clients and grants remains owner-only.
@@ -1126,7 +1203,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return learning.execute(scope, object(req.body));
   }, LEARNING_BODY_LIMIT);
   host('POST', '/api/host/devices/:deviceId/bots/:botId/installations', req => botManagement.execute(botScope(req), object(req.body), { callAction: action }));
-  host('GET', '/api/host/snapshot', req => snapshot(req.centerDevice.deviceId));
+  host('GET', '/api/host/snapshot', async (req, reply) => sendHostConfig(req, reply, 'snapshot', snapshot(req.centerDevice.deviceId)));
   host('POST', '/api/host/receipt', (req, reply) => {
     const body = object(req.body);
     if (body.deviceId !== req.centerDevice.deviceId) fail('FORBIDDEN', 'Device mismatch');
@@ -1142,7 +1219,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     });
     return reply.code(204).send();
   });
-  host('GET', '/api/host/deployments', req => packages.listDeploymentPlans(req.centerDevice.deviceId));
+  host('GET', '/api/host/deployments', async (req, reply) => sendHostConfig(req, reply, 'deployments', await packages.listDeploymentPlans(req.centerDevice.deviceId)));
   host('POST', '/api/host/deployments/receipt', async (req, reply) => {
     const body = object(req.body), deviceId = req.centerDevice.deviceId;
     const plan = store.listDeploymentPlans(deviceId).find(p => p.installationId === body.installationId);
@@ -1224,5 +1301,5 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       return operations.call({ kind: 'bot', deviceId, botId }, name, object(body.args));
     });
   }
-  return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { antigravityRoutes.close(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };
+  return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { closed = true; unsubscribeBotDirectoryStore?.(); unsubscribeBridgeDirectory?.(); antigravityRoutes.close(); taskCoordinator.close?.(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };
 }

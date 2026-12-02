@@ -531,10 +531,22 @@ async function* live(config, expectedDeviceId, target, { signal, caller } = {}) 
   const iter =
     normTarget.kind === 'work'
       ? control.workLive(normTarget.botId, normTarget.scopeId, { signal })
-      : control.live(normTarget.botId, { signal });
+      : normTarget.kind === 'scopes'
+        ? control.scopesLive({
+            ...(normTarget.scopeKind !== undefined ? { scopeKind: normTarget.scopeKind } : {}),
+            ...(normTarget.scopeId !== undefined ? { scopeId: normTarget.scopeId } : {}),
+            signal,
+          })
+        : control.live(normTarget.botId, { signal });
   try {
-    for await (const frame of iter) yield frame;
+    for await (const frame of iter) {
+      if (normTarget.kind === 'scopes' && frame.deviceId !== expectedDeviceId) {
+        throw controlError('CONTROL_IDENTITY_MISMATCH', 'responded');
+      }
+      yield frame;
+    }
   } catch (err) {
+    if (err && err.name === 'LocalControlError') throw err;
     throw dispatchError(err, state, signal);
   }
 }

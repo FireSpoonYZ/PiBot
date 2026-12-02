@@ -44,8 +44,13 @@ import type {
   RemoteControlMethodMap,
   RemoteControlOutcome,
   ScopeCreateInput,
+  ScopeDirectoryEntry,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeMessageSummary,
   ScopeUpdateInput,
   ScopeDeleteInput,
+  ScopesLiveTarget,
   SettingsUpdate,
   TurnAdmissionStatus,
 } from '../../../host-core/index.js';
@@ -107,8 +112,13 @@ export type {
   SettingsUpdate,
   CreateBotInput,
   ScopeCreateInput,
+  ScopeDirectoryEntry,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeMessageSummary,
   ScopeUpdateInput,
   ScopeDeleteInput,
+  ScopesLiveTarget,
 } from '../../../host-core/index.js';
 
 /** 前端冻结的操作身份：generation 标识连接，目标设备独立路由。 */
@@ -226,6 +236,10 @@ export interface DesktopPanelApi extends DesktopViewApi {
   queueWrite(mutate: (state: DesktopUiState) => DesktopUiState): Promise<DesktopUiSnapshot>;
   /** transport 连接状态变更（仅由 core 内部调用）并 notify 订阅者。 */
   setTransportConnected(connected: boolean): void;
+  /** 仅桌面 Tauri broker 转发中心任务变化事件；缺省/false 时任务列表保持旧轮询。 */
+  readonly taskChangeFeedAvailable?: boolean;
+  /** 仅桌面 Tauri broker 转发中心 Bot 目录变化事件；缺省/false 时目录保持旧轮询。 */
+  readonly botDirectoryChangeFeedAvailable?: boolean;
   broker<K extends PublicBrokerOperation>(
     identity: DesktopIdentity,
     op: K,
