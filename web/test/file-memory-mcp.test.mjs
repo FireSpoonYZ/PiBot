@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,8 +20,13 @@ import { createPlugin as createFileMemoryPlugin } from '../../plugins/file-memor
 const centerRequire = createRequire(new URL('../../center-server/package.json', import.meta.url));
 const Fastify = centerRequire('fastify');
 
-const FILE_MEMORY_PACKAGE_ID = 'e-launcher.file-memory';
-const FILE_MEMORY_VERSION = '1.0.0';
+const FILE_MEMORY_MANIFEST = Object.freeze(
+  JSON.parse(
+    readFileSync(new URL('../../plugins/file-memory/capability.json', import.meta.url), 'utf8'),
+  ),
+);
+const FILE_MEMORY_PACKAGE_ID = FILE_MEMORY_MANIFEST.id;
+const FILE_MEMORY_VERSION = FILE_MEMORY_MANIFEST.version;
 const FILE_MEMORY_OPS = Object.freeze([
   'file_memory_read',
   'file_memory_put',
@@ -36,97 +41,6 @@ const EMPTY_CONFIG_SCHEMA = Object.freeze({
   type: 'object',
   properties: {},
   additionalProperties: false,
-});
-
-const FILE_MEMORY_MANIFEST = Object.freeze({
-  manifestVersion: 1,
-  id: FILE_MEMORY_PACKAGE_ID,
-  version: FILE_MEMORY_VERSION,
-  kind: 'plugin',
-  displayName: '文件记忆',
-  hostApi: '^1.0.0',
-  durableApi: '1.5.2',
-  components: { host: { entry: 'entry.js' } },
-  platforms: ['windows', 'linux', 'android'],
-  configSchema: 'config.schema.json',
-  stateVersion: 1,
-  contributions: ['tools', 'context', 'actions'],
-  actions: [
-    {
-      id: 'file_memory_read',
-      title: 'Read file memory notes',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', minLength: 1, maxLength: 200 },
-        },
-        additionalProperties: false,
-      },
-      outputSchema: {
-        type: 'object',
-        properties: {
-          items: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                key: { type: 'string' },
-                text: { type: 'string' },
-                updatedAt: { type: 'string' },
-              },
-              required: ['key', 'text', 'updatedAt'],
-              additionalProperties: false,
-            },
-          },
-        },
-        required: ['items'],
-        additionalProperties: false,
-      },
-    },
-    {
-      id: 'file_memory_put',
-      title: 'Save file memory note',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          key: { type: 'string', minLength: 1, maxLength: 100 },
-          text: { type: 'string', minLength: 1, maxLength: 2000 },
-        },
-        required: ['key', 'text'],
-        additionalProperties: false,
-      },
-      outputSchema: {
-        type: 'object',
-        properties: {
-          key: { type: 'string' },
-          saved: { const: true },
-        },
-        required: ['key', 'saved'],
-        additionalProperties: false,
-      },
-    },
-    {
-      id: 'file_memory_forget',
-      title: 'Delete file memory note',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          key: { type: 'string', minLength: 1, maxLength: 100 },
-        },
-        required: ['key'],
-        additionalProperties: false,
-      },
-      outputSchema: {
-        type: 'object',
-        properties: {
-          key: { type: 'string' },
-          removed: { type: 'boolean' },
-        },
-        required: ['key', 'removed'],
-        additionalProperties: false,
-      },
-    },
-  ],
 });
 
 function formBody(fields) {
