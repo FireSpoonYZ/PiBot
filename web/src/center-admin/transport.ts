@@ -149,6 +149,37 @@ async function withBrokerAdminSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+function inferBrokerErrorStatus(
+  code: string,
+  message: string,
+  rec: Record<string, unknown> | null,
+  fallbackStatus: number,
+): number {
+  if (typeof rec?.status === 'number' && Number.isFinite(rec.status)) return rec.status;
+  if (typeof rec?.statusCode === 'number' && Number.isFinite(rec.statusCode)) return rec.statusCode;
+
+  const upperCode = code.toUpperCase();
+  const lowerMsg = message.toLowerCase();
+
+  if (upperCode === 'NOT_FOUND') return 404;
+  if (
+    upperCode === 'NOT_IMPLEMENTED' ||
+    upperCode === 'METHOD_NOT_FOUND' ||
+    /(?:^|\D)\(501\)/.test(message) ||
+    lowerMsg.includes('not implemented')
+  ) {
+    return 501;
+  }
+  if (upperCode === 'REVISION_CONFLICT' || upperCode === 'REQUEST_CONFLICT') return 409;
+  if (upperCode === 'UNAUTHORIZED' || upperCode === 'CONTROL_UNAUTHORIZED' || upperCode === 'UNAUTHENTICATED') {
+    return 401;
+  }
+  if (upperCode === 'FORBIDDEN') return 403;
+  if (upperCode === 'CENTER_OFFLINE') return 503;
+
+  return fallbackStatus;
+}
+
 export function createBrokerCenterTransport(
   brokerCall: (op: string, params: Record<string, unknown>) => Promise<unknown>,
 ): CenterTransport {
@@ -172,7 +203,14 @@ export function createBrokerCenterTransport(
         if (result && typeof result === 'object' && 'error' in result) {
           const maybeErr = (result as ApiError).error;
           if (maybeErr && typeof maybeErr === 'object' && typeof maybeErr.message === 'string') {
-            throw new CenterApiError(maybeErr.code || 'BROKER_ERROR', maybeErr.message, 400, maybeErr.details);
+            const errCode = maybeErr.code || 'BROKER_ERROR';
+            const errRec = maybeErr as unknown as Record<string, unknown>;
+            throw new CenterApiError(
+              errCode,
+              maybeErr.message,
+              inferBrokerErrorStatus(errCode, maybeErr.message, errRec, 400),
+              maybeErr.details,
+            );
           }
         }
         return result as T;
@@ -180,8 +218,8 @@ export function createBrokerCenterTransport(
         if (err instanceof CenterApiError) throw err;
         const rec = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
         const code = typeof rec?.code === 'string' ? rec.code : 'BROKER_ERROR';
-        const status = typeof rec?.status === 'number' ? rec.status : 500;
         const message = err instanceof Error ? err.message : typeof rec?.message === 'string' ? rec.message : String(err);
+        const status = inferBrokerErrorStatus(code, message, rec, 500);
         const details = rec && 'details' in rec ? (rec.details as JsonValue) : undefined;
         throw new CenterApiError(code, message || t('中心请求失败', 'Center request failed'), status, details);
       }
