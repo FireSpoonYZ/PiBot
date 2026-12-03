@@ -20,6 +20,7 @@ import { registerTopLayer, type TopLayerCloseOptions } from '../components/ui/ov
 import { useText } from '../ui';
 import {
   bodyPartsEqual,
+  pendingCompositionParts,
   createCenterFileRefPart,
   extractCenterFileRefs,
   flattenBodyParts,
@@ -639,6 +640,10 @@ export function FileMentionEditor({
     const root = editorDomRef.current;
     if (!root) return;
     const incoming = compactParts(valueParts);
+    if (composingRef.current) {
+      pendingExternalPartsRef.current = pendingCompositionParts(incoming, lastEmittedPartsRef.current, pendingExternalPartsRef.current);
+      return;
+    }
     if (root.childNodes.length === 0 && incoming.length === 0) {
       lastEmittedPartsRef.current = [];
       setIsEmpty(true);
@@ -648,10 +653,6 @@ export function FileMentionEditor({
     if (bodyPartsEqual(incoming, domParts)) {
       lastEmittedPartsRef.current = incoming;
       setIsEmpty(incoming.length === 0);
-      return;
-    }
-    if (composingRef.current) {
-      pendingExternalPartsRef.current = incoming;
       return;
     }
     const hadFocus = document.activeElement === root;
@@ -1125,6 +1126,10 @@ export function FileMentionEditor({
   const handleCompositionStart = useCallback((_event: ReactCompositionEvent<HTMLDivElement>) => {
     composingRef.current = true;
     setMention(null);
+    // Inline preedit (fcitx5 on WebKitGTK, etc.) lands in the DOM while `input` sync is paused;
+    // hide the absolutely-positioned placeholder now so it never overlaps the preedit text.
+    // `compositionend` re-syncs and restores it if the composition was cancelled empty.
+    setIsEmpty(false);
   }, []);
 
   const handleCompositionEnd = useCallback((_event: ReactCompositionEvent<HTMLDivElement>) => {

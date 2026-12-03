@@ -327,17 +327,6 @@ export function normalizeControlAuthority(authority) {
   if (authority.authenticated === false) {
     throw browserError('BROWSER_FORBIDDEN', 'Control authority is not authenticated');
   }
-  if (authority.trustedSystem === true && authority.actor === 'system') {
-    return Object.freeze({
-      role: 'system',
-      clientId: 'system:google-setup',
-      holderLabel: 'System Privacy Lock',
-      principalId: null,
-      transport: 'system',
-      canControl: true,
-      canViewSensitive: false,
-    });
-  }
   const rawRole = authority.role === undefined ? 'owner' : authority.role;
   if (typeof rawRole !== 'string' || FORBIDDEN_ROLES.has(rawRole)) {
     throw browserError('BROWSER_FORBIDDEN', 'Caller role is not permitted to use browserControl');

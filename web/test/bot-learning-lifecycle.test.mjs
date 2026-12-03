@@ -987,6 +987,126 @@ test('host bot-learning waits for idle settle, preempts on foreground activity, 
   }
 });
 
+test('host automatic curator tick short-circuits before snapshot/upload until Center nextCuratorEligibleAt is due', async (t) => {
+  const fixedNow = Date.parse('2026-12-02T10:00:00.000Z');
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: fixedNow });
+  // 'future' | 'due' | 'null' (first run) | 'missing' (older Center)
+  let eligibility = 'future';
+  let snapshotReads = 0;
+  let idleChecks = 0;
+  let modelChecks = 0;
+  const centerCalls = [];
+  const botObj = {
+    botId: 'bot-a', deviceId: 'dev-1', name: 'Bot A', cwd: process.cwd(),
+    primaryConversationId: 'conv-1', archivedAt: null,
+    createdAt: new Date(fixedNow - 86_400_000).toISOString(),
+    lastActivityAt: new Date(fixedNow - 3 * 3_600_000).toISOString(),
+  };
+  const entries = [
+    { id: 1, kind: 'input', data: { turn: { sender: { kind: 'user' } } }, model: [{ role: 'user', content: 'Task' }] },
+    { id: 2, kind: 'answer', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }] },
+  ];
+  const botLearning = createBotLearning({
+    host: {
+      deviceId: 'dev-1',
+      getBot: (id) => (id === 'bot-a' ? botObj : null),
+      listBots: () => [botObj],
+      getBotSoul: () => ({ text: 'You are Bot A.' }),
+    },
+    getHarness: () => ({}),
+    models: { getModel: () => ({ id: 'gpt-test' }) },
+    getBotModels: () => ({ 'bot-a': { modelRef: 'openai/gpt-test' } }),
+    getCenterClient: () => ({
+      botLearning: async (_deviceId, _botId, payload) => {
+        centerCalls.push(payload);
+        if (payload.action === 'status') {
+          const status = {
+            settings: { reviewModelRef: null, curatorModelRef: 'openai/gpt-test', curator: { minIdleHours: 2 } },
+            counters: { reviewCursor: null },
+            activeJob: null,
+          };
+          if (eligibility === 'future') status.nextCuratorEligibleAt = new Date(Date.now() + 3_600_000).toISOString();
+          if (eligibility === 'due') status.nextCuratorEligibleAt = new Date(Date.now()).toISOString();
+          if (eligibility === 'null') status.nextCuratorEligibleAt = null;
+          return status;
+        }
+        if (payload.action === 'start') return { status: 'deferred', jobId: null, mode: payload.mode, automatic: payload.automatic };
+        return { status: 'ok' };
+      },
+    }),
+    plugins: {
+      actionByName: async () => {
+        throw Object.assign(new Error('disabled'), { code: 'EXTENSION_DISABLED' });
+      },
+    },
+    schedules: { listTasks: () => [] },
+    getUsableModelRefs: () => {
+      modelChecks += 1;
+      return new Set(['openai/gpt-test']);
+    },
+    registry: { install: () => {}, uninstall: () => {} },
+    context: {},
+    openPrimaryConversation: async () => {
+      snapshotReads += 1;
+      return { id: 'conv-1', entries: async () => ({ items: [...entries].reverse(), next: null }) };
+    },
+    dropEnvFor: () => {},
+    isBotIdle: async () => {
+      idleChecks += 1;
+      return true;
+    },
+    dataPrivacy: {
+      filterConversationEntriesForLearning: async (_id, list) => ({
+        cleanEntries: list, isolatedCount: 0, tainted: false, taintStartEntryId: null,
+      }),
+      isConversationTainted: async () => false,
+    },
+  });
+  const tick = async () => {
+    t.mock.timers.tick(60_000);
+    await botLearning.drainAdmissions();
+  };
+  const starts = () => centerCalls.filter((call) => call.action === 'start');
+  const statuses = () => centerCalls.filter((call) => call.action === 'status');
+
+  try {
+    // Not yet eligible: consecutive idle ticks only read Center status.
+    for (let i = 0; i < 3; i += 1) await tick();
+    assert.equal(statuses().length, 3);
+    assert.equal(snapshotReads, 0, 'future eligibility must not read the primary conversation');
+    assert.equal(starts().length, 0, 'future eligibility must not POST start');
+    assert.equal(idleChecks, 0);
+    assert.equal(modelChecks, 0);
+
+    // Manual curate is not gated by the automatic interval.
+    await botLearning.manageBotLearning('bot-a', { action: 'curate' });
+    assert.equal(snapshotReads, 1);
+    assert.equal(starts().length, 1);
+    assert.equal(starts()[0].automatic, false);
+
+    // Due (boundary equals now): existing idle path builds the snapshot and starts automatically.
+    eligibility = 'due';
+    await tick();
+    assert.equal(snapshotReads, 2);
+    assert.equal(starts().length, 2);
+    assert.deepEqual(
+      { mode: starts()[1].mode, automatic: starts()[1].automatic, messages: starts()[1].snapshot.messages.length },
+      { mode: 'curate', automatic: true, messages: 2 },
+    );
+
+    // First run (null) and older Centers (missing field) keep deferring to Center admission.
+    for (const [index, value] of ['null', 'missing'].entries()) {
+      eligibility = value;
+      await tick();
+      assert.equal(snapshotReads, 3 + index, `${value} eligibility keeps the existing path`);
+      assert.equal(starts().length, 3 + index);
+      assert.equal(starts().at(-1).automatic, true);
+    }
+  } finally {
+    await botLearning.close();
+  }
+});
+
 test('skill-review-protocol and remote-live-protocol preserve learned-skills actions and live learning state', () => {
   assert.deepEqual(normalizeSkillReviewInput({ action: 'list', includeArchived: true }), {
     action: 'list',

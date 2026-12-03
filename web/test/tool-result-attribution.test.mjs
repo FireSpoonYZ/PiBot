@@ -770,7 +770,7 @@ test('createRuntimeLive keeps silent proactive suppression accurate with resolve
       byTaskId: 501,
       model: [{
         role: 'assistant',
-        content: [{ type: 'toolCall', id: 'tc-gmail', name: 'gmail_search', arguments: { q: 'is:unread' } }],
+        content: [{ type: 'toolCall', id: 'tc-gmail', name: 'gmail__search_threads', arguments: { query: 'is:unread' } }],
       }],
     },
     {
@@ -781,7 +781,7 @@ test('createRuntimeLive keeps silent proactive suppression accurate with resolve
         attribution: { kind: 'bot', channel: 'dm', direction: 'incoming', botId: 'bot-a', scopeId: 'dm-1' },
       },
     },
-    makeToolResultEntry(4, 601, 'tc-gmail', 'gmail_search', '[]'),
+    makeToolResultEntry(4, 601, 'tc-gmail', 'gmail__search_threads', '[]'),
     {
       id: 5,
       kind: 'pi.assistant',

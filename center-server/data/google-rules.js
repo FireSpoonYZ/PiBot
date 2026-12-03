@@ -1,5 +1,5 @@
 // Dedicated Center SQLite store for Google Gmail/Calendar trigger rules,
-// proactive Google assistant binding & batched events, durable polling cursors/listeners,
+// proactive Google assistant binding & batched events, per-account observation state,
 // and idempotent Center->Host event deliveries.
 // Shares the Host poll/receipt/stop delivery seam with webhooks without creating
 // public bearer webhook routes or forging human messages.
@@ -16,7 +16,9 @@ const fail = (code, message) => { throw Object.assign(new Error(message), { code
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'expired', 'missed']);
 const progress = { dispatching: 0, queued: 1, running: 2 };
 const sha256Hex = value => createHash('sha256').update(value).digest('hex');
-const DIGEST_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const EVENT_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const GMAIL_SEEN_RETENTION_MS = 48 * 60 * 60_000;
+const MAX_SEEN_GMAIL = 500;
 
 function safeParseJson(raw, fallback) {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -27,9 +29,16 @@ function isoOf(ms) {
   return new Date(Number.isFinite(ms) ? ms : Date.now()).toISOString();
 }
 
+function legacyFromFilter(config) {
+  const from = config?.from;
+  if (Array.isArray(from) && from.length) return from;
+  if (typeof from === 'string' && from.trim()) return [from];
+  return null;
+}
+
 function ruleValue(row) {
   const config = safeParseJson(row.config_json, {});
-  const runtime = safeParseJson(row.runtime_json, {});
+  const legacyFrom = legacyFromFilter(config);
   return {
     id: row.id,
     name: row.name,
@@ -38,19 +47,19 @@ function ruleValue(row) {
     account: row.account,
     source: row.source,
     event: row.event,
-    enabled: Boolean(row.enabled),
+    enabled: Boolean(row.enabled) && !legacyFrom,
+    ...(legacyFrom ? { legacyFrom, legacyFromPaused: true } : {}),
     ...(row.source === 'gmail' ? {
-      ...(Array.isArray(config.from) && config.from.length ? { from: config.from } : {}),
       ...(Array.isArray(config.to) && config.to.length ? { to: config.to } : {}),
       ...(typeof config.subjectContains === 'string' && config.subjectContains ? { subjectContains: config.subjectContains } : {}),
       ...(typeof config.label === 'string' && config.label ? { label: config.label } : {}),
+      ...(typeof config.labelId === 'string' && config.labelId ? { labelId: config.labelId } : {}),
     } : {
       calendar: typeof config.calendar === 'string' && config.calendar ? config.calendar : 'primary',
       minutesBefore: Number.isInteger(config.minutesBefore) ? config.minutesBefore : 10,
     }),
     instruction: row.instruction,
     listeningSinceMs: Number.isFinite(row.listening_since_ms) ? row.listening_since_ms : null,
-    runtimeState: runtime,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.deleted_at ? { deletedAt: row.deleted_at } : {}),
@@ -119,38 +128,17 @@ function normalizeAccountsList(raw) {
   return [...new Set(cleaned)].sort();
 }
 
-function normalizeDigestTimes(raw) {
-  if (!Array.isArray(raw)) return [];
-  const cleaned = [];
-  for (const item of raw) {
-    if (typeof item !== 'string') continue;
-    const trimmed = item.trim();
-    if (DIGEST_TIME_RE.test(trimmed)) cleaned.push(trimmed);
-  }
-  return [...new Set(cleaned)].sort();
-}
-
 function assistantValue(row) {
   if (!row) return null;
   const accounts = normalizeAccountsList(safeParseJson(row.accounts_json, []));
   const config = safeParseJson(row.config_json, {});
-  const runtime = safeParseJson(row.runtime_json, {});
   const mode = row.mode === 'existing' ? 'existing' : 'dedicated';
-  const batchWindowMinutes = Number.isInteger(config.batchWindowMinutes)
-    && config.batchWindowMinutes >= 1
-    && config.batchWindowMinutes <= 1440
-    ? config.batchWindowMinutes
-    : 10;
-  const digestTimes = normalizeDigestTimes(config.digestTimes);
   const calendarEnabled = typeof config.calendarEnabled === 'boolean' ? config.calendarEnabled : true;
   const calendarLeadMinutes = Number.isInteger(config.calendarLeadMinutes)
     && config.calendarLeadMinutes >= 0
     && config.calendarLeadMinutes <= 1440
     ? config.calendarLeadMinutes
     : 15;
-  const hindsightPrivateMemory = typeof config.hindsightPrivateMemory === 'boolean'
-    ? config.hindsightPrivateMemory
-    : mode === 'dedicated';
   const listeningSinceMs = Number.isFinite(row.listening_since_ms) ? row.listening_since_ms : null;
   return {
     enabled: Boolean(row.enabled),
@@ -158,15 +146,11 @@ function assistantValue(row) {
     botId: row.bot_id,
     mode,
     accounts,
-    batchWindowMinutes,
-    digestTimes,
     calendarEnabled,
     calendarLeadMinutes,
-    hindsightPrivateMemory,
     revision: Number.isInteger(row.revision) && row.revision >= 1 ? row.revision : 1,
     listeningSince: listeningSinceMs !== null ? isoOf(listeningSinceMs) : null,
     listeningSinceMs,
-    runtimeState: runtime,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -225,12 +209,14 @@ function toAssistantHostDeliveryEvent(row) {
 function extractConfig(input) {
   if (input.source === 'gmail') {
     const config = {};
-    if (Array.isArray(input.from) && input.from.length) config.from = input.from;
     if (Array.isArray(input.to) && input.to.length) config.to = input.to;
     if (typeof input.subjectContains === 'string' && input.subjectContains) {
       config.subjectContains = input.subjectContains;
     }
-    if (typeof input.label === 'string' && input.label) config.label = input.label;
+    if (typeof input.label === 'string' && input.label) {
+      config.label = input.label;
+      if (typeof input.labelId === 'string' && input.labelId) config.labelId = input.labelId;
+    }
     return config;
   }
   return {
@@ -239,84 +225,11 @@ function extractConfig(input) {
   };
 }
 
-function normalizeTriggerState(raw) {
-  const accounts = {};
-  if (raw && typeof raw.accounts === 'object' && raw.accounts && !Array.isArray(raw.accounts)) {
-    for (const [account, entry] of Object.entries(raw.accounts)) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const next = {};
-      if (typeof entry.historyId === 'string' && entry.historyId) next.historyId = entry.historyId;
-      if (entry.calendars && typeof entry.calendars === 'object' && !Array.isArray(entry.calendars)) {
-        const calendars = {};
-        for (const [calId, cal] of Object.entries(entry.calendars)) {
-          if (!cal || typeof cal !== 'object' || Array.isArray(cal)) continue;
-          calendars[calId] = typeof cal.syncToken === 'string' && cal.syncToken ? { syncToken: cal.syncToken } : {};
-        }
-        if (Object.keys(calendars).length > 0) next.calendars = calendars;
-      }
-      if (next.historyId || next.calendars) accounts[account] = next;
-    }
-  }
-  const listeners = {};
-  if (raw && typeof raw.listeners === 'object' && raw.listeners && !Array.isArray(raw.listeners)) {
-    for (const [key, since] of Object.entries(raw.listeners)) {
-      if (typeof since === 'number' && Number.isFinite(since)) listeners[key] = since;
-    }
-  }
-  const assistantBucket = {};
-  if (raw && typeof raw.assistantBucket === 'object' && raw.assistantBucket && !Array.isArray(raw.assistantBucket)) {
-    for (const [account, entry] of Object.entries(raw.assistantBucket)) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const threads = {};
-      if (entry.threads && typeof entry.threads === 'object' && !Array.isArray(entry.threads)) {
-        for (const [tid, item] of Object.entries(entry.threads)) {
-          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-          const threadId = typeof item.threadId === 'string' && item.threadId ? item.threadId : tid;
-          const latestMessageId = typeof item.latestMessageId === 'string' ? item.latestMessageId : '';
-          if (!threadId || !latestMessageId) continue;
-          threads[threadId] = {
-            threadId,
-            latestMessageId,
-            messageCount: Number.isSafeInteger(item.messageCount) && item.messageCount >= 1 ? item.messageCount : 1,
-            from: typeof item.from === 'string' ? item.from : '',
-            to: typeof item.to === 'string' ? item.to : '',
-            cc: typeof item.cc === 'string' ? item.cc : '',
-            subject: typeof item.subject === 'string' ? item.subject : '',
-            snippet: typeof item.snippet === 'string' ? item.snippet : '',
-            latestAt: typeof item.latestAt === 'number' && Number.isFinite(item.latestAt) ? item.latestAt : 0,
-            labelIds: Array.isArray(item.labelIds) ? item.labelIds.filter(label => typeof label === 'string') : [],
-            senderVerified: Boolean(item.senderVerified),
-            priority: item.priority === 'high' ? 'high' : 'routine',
-          };
-        }
-      }
-      const overflowCount = Number.isSafeInteger(entry.overflowCount) && entry.overflowCount > 0
-        ? entry.overflowCount
-        : 0;
-      const hasHigh = Object.values(threads).some(item => item.priority === 'high');
-      const openedAtMs = typeof entry.openedAtMs === 'number' && Number.isFinite(entry.openedAtMs) ? entry.openedAtMs : 0;
-      const highOpenedAtMs = hasHigh
-        ? (typeof entry.highOpenedAtMs === 'number' && Number.isFinite(entry.highOpenedAtMs) && entry.highOpenedAtMs > 0
-          ? entry.highOpenedAtMs
-          : (openedAtMs > 0 ? openedAtMs : null))
-        : null;
-      if (Object.keys(threads).length > 0 || overflowCount > 0) {
-        assistantBucket[account] = {
-          openedAtMs,
-          ...(highOpenedAtMs !== null ? { highOpenedAtMs } : {}),
-          threads,
-          overflowCount,
-        };
-      }
-    }
-  }
-  const lastDigestSlots = {};
-  if (raw && typeof raw.lastDigestSlots === 'object' && raw.lastDigestSlots && !Array.isArray(raw.lastDigestSlots)) {
-    for (const [slotKey, ts] of Object.entries(raw.lastDigestSlots)) {
-      if (typeof ts === 'number' && Number.isFinite(ts)) lastDigestSlots[slotKey] = ts;
-    }
-  }
-  return { accounts, listeners, assistantBucket, lastDigestSlots };
+function retainedSeenGmail(seenGmail, nowMs) {
+  const cutoff = nowMs - GMAIL_SEEN_RETENTION_MS;
+  const entries = Object.entries(seenGmail ?? {}).filter(([, seenAt]) => Number.isFinite(seenAt) && seenAt > cutoff);
+  if (entries.length > MAX_SEEN_GMAIL) entries.sort((a, b) => b[1] - a[1]);
+  return Object.fromEntries(entries.slice(0, MAX_SEEN_GMAIL));
 }
 
 export function googleRulesStore(db, transaction, options = {}) {
@@ -348,9 +261,13 @@ export function googleRulesStore(db, transaction, options = {}) {
         ON google_rules(device_id, bot_id) WHERE deleted_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_google_rules_account
         ON google_rules(account) WHERE deleted_at IS NULL;
-      CREATE TABLE IF NOT EXISTS google_trigger_state (
-        id INTEGER PRIMARY KEY CHECK(id = 1),
-        state_json TEXT NOT NULL,
+      DROP TABLE IF EXISTS google_trigger_state;
+      CREATE TABLE IF NOT EXISTS google_account_poll_state (
+        account_key TEXT PRIMARY KEY,
+        sub TEXT,
+        email TEXT NOT NULL,
+        seen_gmail_json TEXT NOT NULL DEFAULT '{}',
+        check_status_json TEXT NOT NULL DEFAULT '{}',
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS google_rule_events (
@@ -378,6 +295,8 @@ export function googleRulesStore(db, transaction, options = {}) {
       );
       CREATE INDEX IF NOT EXISTS idx_google_rule_events_rule_time
         ON google_rule_events(rule_id, received_at);
+      CREATE INDEX IF NOT EXISTS idx_google_rule_events_time
+        ON google_rule_events(received_at);
       CREATE INDEX IF NOT EXISTS idx_google_rule_events_device_active
         ON google_rule_events(device_id, received_at)
         WHERE status IN ('pending', 'dispatching', 'queued', 'running');
@@ -422,7 +341,40 @@ export function googleRulesStore(db, transaction, options = {}) {
         ON google_assistant_events(device_id, received_at)
         WHERE status IN ('pending', 'dispatching', 'queued', 'running');
     `);
+    const nowIso = isoOf();
+    for (const row of db.prepare('SELECT id, enabled, config_json FROM google_rules').all()) {
+      const config = safeParseJson(row.config_json, {});
+      const legacyFrom = legacyFromFilter(config);
+      if (!legacyFrom) continue;
+      if (row.enabled || config.legacyFromPaused !== true) {
+        db.prepare(`UPDATE google_rules SET enabled = 0, listening_since_ms = NULL, config_json = ?, updated_at = ? WHERE id = ?`)
+          .run(JSON.stringify({ ...config, from: legacyFrom, legacyFromPaused: true }), nowIso, row.id);
+      }
+      cancelPending('rule_id = ?', [row.id], nowIso, 'GOOGLE_LEGACY_FROM_PAUSED', 'Clear the legacy Gmail from filter before enabling this rule');
+    }
+    const migrated = db.prepare(`UPDATE google_proactive_assistant
+      SET config_json = json_remove(config_json, '$.batchWindowMinutes', '$.digestTimes', '$.hindsightPrivateMemory'),
+          revision = revision + 1, updated_at = ?
+      WHERE json_type(config_json, '$.batchWindowMinutes') IS NOT NULL
+        OR json_type(config_json, '$.digestTimes') IS NOT NULL
+        OR json_type(config_json, '$.hindsightPrivateMemory') IS NOT NULL`).run(nowIso);
+    if (migrated.changes) onAssistantChanged?.();
   });
+  purgeExpiredGoogleEvents();
+
+  function purgeExpiredGoogleEvents(nowMs = Date.now(), retentionMs = EVENT_RETENTION_MS) {
+    return transaction(() => {
+      const cutoff = isoOf(nowMs - retentionMs);
+      db.prepare('DELETE FROM google_rule_events WHERE received_at <= ?').run(cutoff);
+      db.prepare('DELETE FROM google_assistant_events WHERE received_at <= ?').run(cutoff);
+      const update = db.prepare('UPDATE google_account_poll_state SET seen_gmail_json = ?, updated_at = ? WHERE account_key = ?');
+      const nowIso = isoOf(nowMs);
+      for (const row of db.prepare("SELECT account_key, seen_gmail_json FROM google_account_poll_state WHERE seen_gmail_json <> '{}'").all()) {
+        const seenGmailJson = JSON.stringify(retainedSeenGmail(safeParseJson(row.seen_gmail_json, {}), nowMs));
+        if (seenGmailJson !== row.seen_gmail_json) update.run(seenGmailJson, nowIso, row.account_key);
+      }
+    });
+  }
 
   function requireRule(id) {
     const row = db.prepare('SELECT * FROM google_rules WHERE id = ? AND deleted_at IS NULL').get(id);
@@ -505,6 +457,7 @@ export function googleRulesStore(db, transaction, options = {}) {
           AND a.enabled = 1
           AND a.device_id = google_assistant_events.device_id
           AND a.bot_id = google_assistant_events.bot_id
+          AND EXISTS (SELECT 1 FROM json_each(a.accounts_json) WHERE value = google_assistant_events.account)
       )
       OR NOT EXISTS (
         SELECT 1 FROM device_bots b
@@ -668,10 +621,24 @@ export function googleRulesStore(db, transaction, options = {}) {
     saveGoogleRule(input, nowMs = Date.now()) {
       return transaction(() => {
         const nowIso = isoOf(nowMs);
-        const configJson = JSON.stringify(extractConfig(input));
+        const current = input.id ? requireRule(input.id) : null;
+        const clearFrom = input.from === null || (Array.isArray(input.from) && input.from.length === 0);
+        if (input.from !== undefined && !clearFrom) {
+          fail('INVALID_ARGUMENT', 'The Gmail from filter is no longer supported');
+        }
+        const config = extractConfig(input);
+        const legacyFrom = current && legacyFromFilter(safeParseJson(current.config_json, {}));
+        if (legacyFrom && !clearFrom) {
+          if (input.enabled) fail('INVALID_STATE', 'Clear the legacy Gmail from filter with from: null or [] before enabling this rule');
+          config.from = legacyFrom;
+          config.legacyFromPaused = true;
+        }
+        const configJson = JSON.stringify(config);
         const event = input.source === 'gmail' ? 'new_email' : 'starting_soon';
-        if (input.id) {
-          const current = requireRule(input.id);
+        if (current) {
+          if (input.expectedUpdatedAt !== undefined && current.updated_at !== input.expectedUpdatedAt) {
+            fail('REVISION_CONFLICT', 'Google rule changed concurrently; retry');
+          }
           const sameTarget = current.device_id === input.deviceId
             && current.bot_id === input.botId
             && current.account === input.account
@@ -743,30 +710,87 @@ export function googleRulesStore(db, transaction, options = {}) {
       });
     },
 
-    getGoogleTriggerState() {
-      const row = db.prepare('SELECT state_json FROM google_trigger_state WHERE id = 1').get();
-      if (!row) return { accounts: {}, listeners: {}, assistantBucket: {}, lastDigestSlots: {} };
-      return normalizeTriggerState(safeParseJson(row.state_json, null));
+    getGoogleAccountPollState(accountKey) {
+      const row = db.prepare('SELECT * FROM google_account_poll_state WHERE account_key = ?').get(accountKey);
+      return row ? {
+        accountKey: row.account_key,
+        sub: row.sub,
+        email: row.email,
+        seenGmail: safeParseJson(row.seen_gmail_json, {}),
+        checkStatus: safeParseJson(row.check_status_json, {}),
+        updatedAt: row.updated_at,
+      } : null;
     },
 
-    saveGoogleTriggerState(state, nowMs = Date.now()) {
-      const normalized = normalizeTriggerState(state);
-      const nowIso = isoOf(nowMs);
-      db.prepare(`INSERT INTO google_trigger_state (id, state_json, updated_at)
-        VALUES (1, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`)
-        .run(JSON.stringify(normalized), nowIso);
-      return normalized;
+    saveGoogleAccountPollState(accountKey, state, nowMs = Date.now()) {
+      const sub = state.sub ?? null;
+      const email = state.email.trim().toLowerCase();
+      const seenGmail = retainedSeenGmail(state.seenGmail ?? {}, nowMs);
+      const checkStatus = state.checkStatus ?? {};
+      const updatedAt = isoOf(nowMs);
+      db.prepare(`INSERT INTO google_account_poll_state (account_key, sub, email, seen_gmail_json, check_status_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account_key) DO UPDATE SET sub = excluded.sub, email = excluded.email,
+          seen_gmail_json = excluded.seen_gmail_json, check_status_json = excluded.check_status_json, updated_at = excluded.updated_at`)
+        .run(accountKey, sub, email, JSON.stringify(seenGmail), JSON.stringify(checkStatus), updatedAt);
+      return { accountKey, sub, email, seenGmail, checkStatus, updatedAt };
     },
 
-    updateGoogleRuleRuntime(id, patch) {
+    deleteGoogleAccountPollState(accountKey) {
+      db.prepare('DELETE FROM google_account_poll_state WHERE account_key = ?').run(accountKey);
+    },
+
+    purgeExpiredGoogleEvents,
+
+    purgeGoogleAccountData({ sub, email, nowMs = Date.now() }) {
+      const account = email?.trim().toLowerCase() || null;
+      const accountKey = sub ?? account;
+      if (!accountKey) return;
       return transaction(() => {
-        const row = db.prepare('SELECT runtime_json FROM google_rules WHERE id = ? AND deleted_at IS NULL').get(id);
-        if (!row) return null;
-        const current = safeParseJson(row.runtime_json, {});
-        const next = { ...current, ...patch };
-        db.prepare('UPDATE google_rules SET runtime_json = ? WHERE id = ?').run(JSON.stringify(next), id);
-        return next;
+        db.prepare(`DELETE FROM google_rule_events WHERE lower(account) = ?
+          OR rule_id IN (SELECT id FROM google_rules WHERE lower(account) = ?)`).run(account, account);
+        db.prepare('DELETE FROM google_assistant_events WHERE lower(account) = ?').run(account);
+        db.prepare('DELETE FROM google_rules WHERE lower(account) = ?').run(account);
+        db.prepare(`DELETE FROM google_account_poll_state WHERE account_key = ? OR email = ? OR (sub IS NOT NULL AND sub = ?)`)
+          .run(accountKey, account, sub ?? null);
+        const assistant = db.prepare('SELECT accounts_json FROM google_proactive_assistant WHERE id = 1').get();
+        if (!assistant) return;
+        const previous = normalizeAccountsList(safeParseJson(assistant.accounts_json, []));
+        const accounts = previous.filter(item => item !== account);
+        if (accounts.length === previous.length) return;
+        const nowIso = isoOf(nowMs);
+        if (accounts.length === 0) {
+          db.prepare(`UPDATE google_proactive_assistant SET enabled = 0, accounts_json = '[]', listening_since_ms = NULL,
+            revision = revision + 1, updated_at = ? WHERE id = 1`).run(nowIso);
+        } else {
+          db.prepare('UPDATE google_proactive_assistant SET accounts_json = ?, revision = revision + 1, updated_at = ? WHERE id = 1')
+            .run(JSON.stringify(accounts), nowIso);
+        }
+        onAssistantChanged?.();
+      });
+    },
+
+    renameGoogleAccountData({ sub, previousEmail, email, nowMs = Date.now() }) {
+      const prev = previousEmail?.trim().toLowerCase();
+      const next = email?.trim().toLowerCase();
+      if (!prev || !next || prev === next) return;
+      return transaction(() => {
+        const nowIso = isoOf(nowMs);
+        db.prepare('UPDATE google_rules SET account = ?, updated_at = ? WHERE lower(account) = ? AND deleted_at IS NULL')
+          .run(next, nowIso, prev);
+        cancelPending('lower(account) = ?', [prev], nowIso, 'GOOGLE_ACCOUNT_RENAMED', 'Google account email changed');
+        cancelPendingAssistant('lower(account) = ?', [prev], nowIso, 'GOOGLE_ACCOUNT_RENAMED', 'Google account email changed');
+        db.prepare(`UPDATE google_account_poll_state SET email = ?, updated_at = ?
+          WHERE (sub IS NOT NULL AND sub = ?) OR account_key = ? OR lower(email) = ?`)
+          .run(next, nowIso, sub ?? null, sub ?? prev, prev);
+        const assistant = db.prepare('SELECT accounts_json FROM google_proactive_assistant WHERE id = 1').get();
+        if (!assistant) return;
+        const previous = normalizeAccountsList(safeParseJson(assistant.accounts_json, []));
+        if (!previous.includes(prev)) return;
+        const updated = normalizeAccountsList(previous.map(item => (item === prev ? next : item)));
+        db.prepare('UPDATE google_proactive_assistant SET accounts_json = ?, revision = revision + 1, updated_at = ? WHERE id = 1')
+          .run(JSON.stringify(updated), nowIso);
+        onAssistantChanged?.();
       });
     },
 
@@ -786,7 +810,14 @@ export function googleRulesStore(db, transaction, options = {}) {
     }) {
       return transaction(() => {
         const rule = requireRule(ruleId);
-        if (!rule.enabled) fail('INVALID_STATE', 'Google rule is disabled');
+        if (!rule.enabled || legacyFromFilter(safeParseJson(rule.config_json, {}))) {
+          fail('INVALID_STATE', 'Google rule is disabled');
+        }
+        const resolvedSource = source ?? rule.source;
+        const resolvedAccount = (account ?? rule.account).toLowerCase();
+        if (resolvedAccount !== rule.account.toLowerCase() || resolvedSource !== rule.source) {
+          fail('INVALID_STATE', 'Google rule no longer watches this account and service');
+        }
         if (rule.device_id !== deviceId || rule.bot_id !== botId) {
           fail('INVALID_ARGUMENT', 'Rule target does not match event target');
         }
@@ -803,8 +834,6 @@ export function googleRulesStore(db, transaction, options = {}) {
         const eventId = `grule-evt-${randomUUID()}`;
         const requestId = randomUUID();
         const digest = sha256Hex(payloadJson);
-        const resolvedSource = source ?? rule.source;
-        const resolvedAccount = (account ?? rule.account).toLowerCase();
         const resolvedName = (ruleName || rule.name).slice(0, 80);
         const occurredIso = typeof occurredAt === 'string' ? occurredAt : isoOf(occurredAt ?? nowMs);
         const expiresIso = typeof expiresAt === 'string'
@@ -856,8 +885,8 @@ export function googleRulesStore(db, transaction, options = {}) {
         requireRule(ruleId);
         settlePending('rule_id = ?', [ruleId], isoOf(nowMs));
         const capped = Math.max(1, Math.min(200, Number.isInteger(limit) ? limit : 50));
-        return db.prepare('SELECT * FROM google_rule_events WHERE rule_id = ? ORDER BY received_at DESC, rowid DESC LIMIT ?')
-          .all(ruleId, capped)
+        return db.prepare('SELECT * FROM google_rule_events WHERE rule_id = ? AND received_at > ? ORDER BY received_at DESC, rowid DESC LIMIT ?')
+          .all(ruleId, isoOf(nowMs - EVENT_RETENTION_MS), capped)
           .map(row => eventValue(row));
       });
     },
@@ -867,13 +896,15 @@ export function googleRulesStore(db, transaction, options = {}) {
         const stats = new Map();
         if (!Array.isArray(ruleIds) || ruleIds.length === 0) return stats;
         const nowIso = isoOf(nowMs);
+        const cutoff = isoOf(nowMs - EVENT_RETENTION_MS);
         for (const ruleId of ruleIds) {
           settlePending('rule_id = ?', [ruleId], nowIso);
           const counts = db.prepare(`SELECT
             SUM(CASE WHEN status IN ('pending', 'dispatching', 'queued', 'running') THEN 1 ELSE 0 END) AS pending_count,
             SUM(CASE WHEN status IN ('missed', 'expired') THEN 1 ELSE 0 END) AS missed_count
-            FROM google_rule_events WHERE rule_id = ?`).get(ruleId);
-          const latest = db.prepare('SELECT * FROM google_rule_events WHERE rule_id = ? ORDER BY received_at DESC, rowid DESC LIMIT 1').get(ruleId);
+            FROM google_rule_events WHERE rule_id = ? AND received_at > ?`).get(ruleId, cutoff);
+          const latest = db.prepare('SELECT * FROM google_rule_events WHERE rule_id = ? AND received_at > ? ORDER BY received_at DESC, rowid DESC LIMIT 1')
+            .get(ruleId, cutoff);
           stats.set(ruleId, {
             pendingCount: Number(counts?.pending_count ?? 0),
             missedCount: Number(counts?.missed_count ?? 0),
@@ -894,11 +925,6 @@ export function googleRulesStore(db, transaction, options = {}) {
 
     cancelGoogleRuleEventsForBot(deviceId, botId, nowMs = Date.now()) {
       delivery.cancelForBot(deviceId, botId, isoOf(nowMs));
-    },
-
-    cancelGoogleRuleEventsForAccount(account, code = 'GOOGLE_ACCOUNT_UNAVAILABLE', message = 'Google account is no longer available', nowMs = Date.now()) {
-      if (typeof account !== 'string' || !account.trim()) return;
-      cancelPending('account = ?', [account.trim().toLowerCase()], isoOf(nowMs), code, message);
     },
 
     // ---- Proactive Google Assistant Singleton Binding & Events ----
@@ -930,17 +956,11 @@ export function googleRulesStore(db, transaction, options = {}) {
           ? input.mode
           : fail('INVALID_ARGUMENT', 'mode must be dedicated or existing');
         const enabled = typeof input.enabled === 'boolean' ? input.enabled : true;
+        if (!Array.isArray(input.accounts)) fail('INVALID_ARGUMENT', 'accounts must be an array');
         const accounts = normalizeAccountsList(input.accounts);
-        if (accounts.length === 0) {
-          fail('INVALID_ARGUMENT', 'At least one Google account is required');
+        if (enabled && accounts.length === 0) {
+          fail('INVALID_ARGUMENT', 'At least one Google account is required to enable the assistant');
         }
-        const batchWindowMinutes = input.batchWindowMinutes === undefined ? 10 : input.batchWindowMinutes;
-        if (!Number.isInteger(batchWindowMinutes) || batchWindowMinutes < 1 || batchWindowMinutes > 1440) {
-          fail('INVALID_ARGUMENT', 'batchWindowMinutes must be an integer between 1 and 1440');
-        }
-        const digestTimes = input.digestTimes === undefined
-          ? []
-          : (Array.isArray(input.digestTimes) ? normalizeDigestTimes(input.digestTimes) : fail('INVALID_ARGUMENT', 'Invalid digestTimes'));
         const calendarEnabled = input.calendarEnabled === undefined
           ? true
           : (typeof input.calendarEnabled === 'boolean' ? input.calendarEnabled : fail('INVALID_ARGUMENT', 'calendarEnabled must be boolean'));
@@ -948,28 +968,18 @@ export function googleRulesStore(db, transaction, options = {}) {
         if (!Number.isInteger(calendarLeadMinutes) || calendarLeadMinutes < 0 || calendarLeadMinutes > 1440) {
           fail('INVALID_ARGUMENT', 'calendarLeadMinutes must be an integer between 0 and 1440');
         }
-        const hindsightPrivateMemory = input.hindsightPrivateMemory === undefined
-          ? mode === 'dedicated'
-          : (typeof input.hindsightPrivateMemory === 'boolean'
-            ? input.hindsightPrivateMemory
-            : fail('INVALID_ARGUMENT', 'hindsightPrivateMemory must be boolean'));
-
         const nowIso = isoOf(nowMs);
         const accountsJson = JSON.stringify(accounts);
-        const configJson = JSON.stringify({
-          batchWindowMinutes,
-          digestTimes,
-          calendarEnabled,
-          calendarLeadMinutes,
-          hindsightPrivateMemory,
-        });
+        const configJson = JSON.stringify({ calendarEnabled, calendarLeadMinutes });
 
         if (current) {
           const sameTarget = current.device_id === deviceId && current.bot_id === botId;
+          const prevAccounts = normalizeAccountsList(safeParseJson(current.accounts_json, []));
           let listeningSinceMs;
           if (!enabled) {
             listeningSinceMs = null;
-          } else if (current.enabled && sameTarget && Number.isFinite(current.listening_since_ms)) {
+          } else if (current.enabled && sameTarget && accounts.every(item => prevAccounts.includes(item))
+            && Number.isFinite(current.listening_since_ms)) {
             listeningSinceMs = current.listening_since_ms;
           } else {
             listeningSinceMs = nowMs;
@@ -1001,7 +1011,6 @@ export function googleRulesStore(db, transaction, options = {}) {
               'Proactive Google assistant target Bot was changed before dispatch',
             );
           }
-          const prevAccounts = normalizeAccountsList(safeParseJson(current.accounts_json, []));
           const nextSet = new Set(accounts);
           for (const oldAcct of prevAccounts) {
             if (!nextSet.has(oldAcct)) {
@@ -1050,17 +1059,6 @@ export function googleRulesStore(db, transaction, options = {}) {
       });
     },
 
-    updateGoogleAssistantRuntime(patch) {
-      return transaction(() => {
-        const row = db.prepare('SELECT runtime_json FROM google_proactive_assistant WHERE id = 1').get();
-        if (!row) return null;
-        const current = safeParseJson(row.runtime_json, {});
-        const next = { ...current, ...patch };
-        db.prepare('UPDATE google_proactive_assistant SET runtime_json = ? WHERE id = 1').run(JSON.stringify(next));
-        return next;
-      });
-    },
-
     pauseGoogleAssistantForBot(deviceId, botId, reason = 'BOT_UNAVAILABLE', detail = 'Target Bot is unavailable or archived.', nowMs = Date.now()) {
       return transaction(() => {
         const nowIso = isoOf(nowMs);
@@ -1075,18 +1073,9 @@ export function googleRulesStore(db, transaction, options = {}) {
         if (!row || row.device_id !== deviceId || row.bot_id !== botId || !row.enabled) {
           return false;
         }
-        const currentRuntime = safeParseJson(row.runtime_json, {});
-        const nextRuntime = {
-          ...currentRuntime,
-          status: 'paused_bot_unavailable',
-          reason,
-          detail,
-        };
-        const nextRevision = (Number.isInteger(row.revision) ? row.revision : 1) + 1;
         db.prepare(`UPDATE google_proactive_assistant
-          SET enabled = 0, listening_since_ms = NULL, runtime_json = ?, revision = ?, updated_at = ?
-          WHERE id = 1`)
-          .run(JSON.stringify(nextRuntime), nextRevision, nowIso);
+          SET enabled = 0, listening_since_ms = NULL, revision = revision + 1, updated_at = ?
+          WHERE id = 1`).run(nowIso);
         onAssistantChanged?.();
         return true;
       });
@@ -1119,6 +1108,9 @@ export function googleRulesStore(db, transaction, options = {}) {
         const resolvedAccount = typeof account === 'string' && account.trim()
           ? account.trim().toLowerCase()
           : fail('INVALID_ARGUMENT', 'account is required');
+        if (!normalizeAccountsList(safeParseJson(assistant.accounts_json, [])).includes(resolvedAccount)) {
+          fail('INVALID_STATE', 'Proactive Google assistant no longer watches this account');
+        }
         requireActiveBot(deviceId, botId);
         const nowIso = isoOf(nowMs);
         settlePendingAssistant('1 = 1', [], nowIso);
@@ -1181,8 +1173,8 @@ export function googleRulesStore(db, transaction, options = {}) {
       return transaction(() => {
         settlePendingAssistant('1 = 1', [], isoOf(nowMs));
         const capped = Math.max(1, Math.min(200, Number.isInteger(limit) ? limit : 50));
-        return db.prepare('SELECT * FROM google_assistant_events ORDER BY received_at DESC, rowid DESC LIMIT ?')
-          .all(capped)
+        return db.prepare('SELECT * FROM google_assistant_events WHERE received_at > ? ORDER BY received_at DESC, rowid DESC LIMIT ?')
+          .all(isoOf(nowMs - EVENT_RETENTION_MS), capped)
           .map(row => assistantEventValue(row));
       });
     },
@@ -1191,20 +1183,17 @@ export function googleRulesStore(db, transaction, options = {}) {
       assistantDelivery.cancelForBot(deviceId, botId, isoOf(nowMs));
     },
 
-    cancelGoogleAssistantEventsForAccount(account, code = 'GOOGLE_ACCOUNT_UNAVAILABLE', message = 'Google account is no longer available', nowMs = Date.now()) {
-      if (typeof account !== 'string' || !account.trim()) return;
-      cancelPendingAssistant('account = ?', [account.trim().toLowerCase()], isoOf(nowMs), code, message);
-    },
-
     getGoogleAssistantEventStats(nowMs = Date.now()) {
       return transaction(() => {
         const nowIso = isoOf(nowMs);
         settlePendingAssistant('1 = 1', [], nowIso);
+        const cutoff = isoOf(nowMs - EVENT_RETENTION_MS);
         const counts = db.prepare(`SELECT
           SUM(CASE WHEN status IN ('pending', 'dispatching', 'queued', 'running') THEN 1 ELSE 0 END) AS pending_count,
           SUM(CASE WHEN status IN ('missed', 'expired') THEN 1 ELSE 0 END) AS missed_count
-          FROM google_assistant_events`).get();
-        const latest = db.prepare('SELECT * FROM google_assistant_events ORDER BY received_at DESC, rowid DESC LIMIT 1').get();
+          FROM google_assistant_events WHERE received_at > ?`).get(cutoff);
+        const latest = db.prepare('SELECT * FROM google_assistant_events WHERE received_at > ? ORDER BY received_at DESC, rowid DESC LIMIT 1')
+          .get(cutoff);
         return {
           pendingDeliveryCount: Number(counts?.pending_count ?? 0),
           missedCount: Number(counts?.missed_count ?? 0),

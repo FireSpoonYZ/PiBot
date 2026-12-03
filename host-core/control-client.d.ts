@@ -3,8 +3,8 @@ import type {
   VaultControlResult,
   BrowserControlInput,
   BrowserControlResult,
-  GoogleSetupControlInput,
-  GoogleSetupControlResult,
+  GoogleApprovalResponseInput,
+  GoogleApprovalResponseReceipt,
   BotRecord,
   BotBoardParams,
   BotBoardSnapshot,
@@ -77,6 +77,8 @@ import type {
   BotLearningInput,
   BotSkillReviewInput,
   WorkLiveFrame,
+  ScopeDirectoryLiveFrame,
+  ScopeKind,
   ShowerCreateOptions,
   ShowerFrame,
   ShowerFrameLimits,
@@ -117,6 +119,11 @@ export interface WorkHistoryClientOptions extends ControlClientCallOptions {
 
 export interface LiveClientOptions {
   signal?: AbortSignal;
+}
+
+export interface ScopesLiveClientOptions extends LiveClientOptions {
+  scopeKind?: ScopeKind;
+  scopeId?: string;
 }
 
 export interface ScopeListClientOptions extends ScopeListOptions {
@@ -193,6 +200,8 @@ export interface ControlClient {
   getScopeMessageDelivery(scopeId: string, messageId: string, options?: ControlClientCallOptions): Promise<MessageDeliveryStatus>;
   /** Work-context live SSE; full snapshots plus the transport end frame. */
   workLive(botId: string, scopeId: string, options?: LiveClientOptions): AsyncIterable<WorkLiveFrame>;
+  /** Scope directory live SSE; bounded scope-snapshot/scope-update frames plus end. */
+  scopesLive(options?: ScopesLiveClientOptions): AsyncIterable<ScopeDirectoryLiveFrame>;
   getLocalSettings(options?: ControlClientCallOptions): Promise<LocalSettingsSnapshot>;
   replaceLocalSettings(input: SettingsUpdate, options?: ControlClientCallOptions): Promise<LocalSettingsSnapshot>;
   getServiceStatus(options?: ControlClientCallOptions): Promise<HostServiceStatus>;
@@ -209,7 +218,7 @@ export interface ControlClient {
    */
   vaultControl(input: VaultControlInput, options?: ControlClientCallOptions): Promise<VaultControlResult>;
   browserControl(input: BrowserControlInput, options?: ControlClientCallOptions): Promise<BrowserControlResult>;
-  googleSetupControl(input: GoogleSetupControlInput, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
+  respondGoogleApproval(input: GoogleApprovalResponseInput, options?: ControlClientCallOptions): Promise<GoogleApprovalResponseReceipt>;
   getShowerStatus(target: ShowerTarget, options?: ControlClientCallOptions): Promise<ShowerSession>;
   createShowerSession(
     target: ShowerTarget,

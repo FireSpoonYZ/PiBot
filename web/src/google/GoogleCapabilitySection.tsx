@@ -13,7 +13,6 @@ import {
   Copy,
   ExternalLink,
   Globe,
-  Lock,
   Mail,
   Plus,
   RefreshCw,
@@ -24,6 +23,8 @@ import {
   calendarMinutesBeforeInputValue,
   DEFAULT_CALENDAR_MINUTES_BEFORE,
   formatCalendarMinutesBefore,
+  formatLegacyFrom,
+  isLegacyFromPaused,
   parseCalendarMinutesBefore,
 } from '../center-admin/googleHelpers';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
@@ -46,14 +47,12 @@ import {
   googleReadinessRows,
   maskClientId,
 } from './googleCopy';
-import { GoogleClientConfigForm, GoogleSignInFlow } from './GoogleSignInFlow';
-import { GoogleSetupWizard } from './GoogleSetupWizard';
+import { GoogleSignInFlow } from './GoogleSignInFlow';
 import type {
   GoogleAccountView,
   GoogleRuleDto,
   GoogleRuleSource,
   GoogleServiceChoice,
-  GoogleSetupControlCall,
   GoogleStatusSnapshot,
 } from './types';
 import './google-ui.css';
@@ -65,17 +64,12 @@ export interface GoogleCapabilitySectionProps {
   botId: string;
   botName?: string;
   variant?: 'mobile' | 'desktop';
-  hostPlatform?: string;
-  isLocalAndroid?: boolean;
-  callGoogleSetup?: GoogleSetupControlCall;
   onOpenBrowser?: () => void;
   onOpenCenterAdmin?: () => void;
 }
 
 type ActivePanel =
   | null
-  | { kind: 'configure' }
-  | { kind: 'wizard' }
   | {
       kind: 'signin';
       mode: 'connect' | 'expand' | 'reconnect';
@@ -84,11 +78,6 @@ type ActivePanel =
       initialChoices?: GoogleServiceChoice[];
     };
 
-function formatRuleFrom(from: string | string[] | undefined): string {
-  if (!from) return '';
-  return Array.isArray(from) ? from.join(', ') : from;
-}
-
 function ruleStatusDisplay(
   rule: GoogleRuleDto,
   account: GoogleAccountView | undefined,
@@ -96,6 +85,9 @@ function ruleStatusDisplay(
 ): { label: string; tone: 'ok' | 'warn' | 'muted' | 'danger' } {
   const rt = rule.runtime;
   const rtStatus = rt?.status ?? rule.status;
+  if (isLegacyFromPaused(rule)) {
+    return { label: t('已暂停（旧发件人条件不再支持）', 'Paused (legacy sender filter unsupported)'), tone: 'warn' };
+  }
   if (!rule.enabled || rtStatus === 'paused_disabled') {
     return { label: t('已暂停（规则已关闭）', 'Paused (disabled)'), tone: 'muted' };
   }
@@ -131,10 +123,10 @@ function ruleStatusDisplay(
   return { label: t('运行中', 'Active'), tone: 'ok' };
 }
 
-function formatRuleTime(iso: string | null | undefined): string {
+function formatRuleTime(iso: string | number | null | undefined): string {
   if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
+  const ts = typeof iso === 'number' ? iso : Date.parse(iso);
+  if (!Number.isFinite(ts)) return String(iso);
   try {
     return new Date(ts).toLocaleString(undefined, {
       month: '2-digit',
@@ -143,7 +135,7 @@ function formatRuleTime(iso: string | null | undefined): string {
       minute: '2-digit',
     });
   } catch {
-    return iso;
+    return String(iso);
   }
 }
 
@@ -154,9 +146,6 @@ export function GoogleCapabilitySection({
   botId,
   botName,
   variant = 'mobile',
-  hostPlatform,
-  isLocalAndroid = false,
-  callGoogleSetup,
   onOpenBrowser,
   onOpenCenterAdmin,
 }: GoogleCapabilitySectionProps) {
@@ -184,10 +173,9 @@ export function GoogleCapabilitySection({
 
   // New / edit rule draft
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
-  const [editingRuleId, setEditingRuleId] = useState<string | undefined>(undefined);
+  const [editingRule, setEditingRule] = useState<GoogleRuleDto | null>(null);
   const [ruleSource, setRuleSource] = useState<GoogleRuleSource>('gmail');
   const [ruleAccount, setRuleAccount] = useState('');
-  const [ruleFrom, setRuleFrom] = useState('');
   const [ruleSubject, setRuleSubject] = useState('');
   const [ruleCalendar, setRuleCalendar] = useState('primary');
   const [ruleMinutesBefore, setRuleMinutesBefore] = useState(String(DEFAULT_CALENDAR_MINUTES_BEFORE));
@@ -272,13 +260,13 @@ export function GoogleCapabilitySection({
 
   // Auto-select sole account when creating a rule; never auto-pick when multiple exist.
   useEffect(() => {
-    if (!ruleFormOpen || editingRuleId) return;
+    if (!ruleFormOpen || editingRule) return;
     if (connectedAccounts.length === 1) {
       setRuleAccount(connectedAccounts[0].email);
     } else if (ruleAccount && !accounts.some(a => a.email === ruleAccount)) {
       setRuleAccount('');
     }
-  }, [ruleFormOpen, editingRuleId, connectedAccounts, accounts, ruleAccount]);
+  }, [ruleFormOpen, editingRule, connectedAccounts, accounts, ruleAccount]);
 
   const handleCheckAccount = async (email: string) => {
     setCheckingAccount(email);
@@ -310,10 +298,9 @@ export function GoogleCapabilitySection({
   };
 
   const openNewRuleForm = (source: GoogleRuleSource) => {
-    setEditingRuleId(undefined);
+    setEditingRule(null);
     setRuleSource(source);
     setRuleAccount(connectedAccounts.length === 1 ? connectedAccounts[0].email : '');
-    setRuleFrom('');
     setRuleSubject('');
     setRuleCalendar('primary');
     setRuleMinutesBefore(String(DEFAULT_CALENDAR_MINUTES_BEFORE));
@@ -327,10 +314,9 @@ export function GoogleCapabilitySection({
   };
 
   const openEditRuleForm = (rule: GoogleRuleDto) => {
-    setEditingRuleId(rule.id);
+    setEditingRule(rule);
     setRuleSource(rule.source);
     setRuleAccount(rule.account);
-    setRuleFrom(formatRuleFrom(rule.from));
     setRuleSubject(rule.subjectContains ?? '');
     setRuleCalendar(rule.calendar ?? 'primary');
     setRuleMinutesBefore(calendarMinutesBeforeInputValue(rule.minutesBefore));
@@ -351,22 +337,21 @@ export function GoogleCapabilitySection({
       setRulesError(t('保存规则失败：未填写触发指令。请输入触发后希望本 Bot 执行的操作后重试。', 'Cannot save rule: trigger instruction is empty. Describe what this Bot should do and try again.'));
       return;
     }
+    const clearLegacyFrom = Boolean(editingRule && isLegacyFromPaused(editingRule));
     setRuleSaving(true);
     setRulesError('');
     try {
       const payload: GoogleRuleDto = {
-        ...(editingRuleId ? { id: editingRuleId } : {}),
+        ...(editingRule?.id ? { id: editingRule.id } : {}),
         deviceId,
         botId,
         account: ruleAccount,
         source: ruleSource,
-        enabled: true,
+        enabled: !clearLegacyFrom && (editingRule?.enabled ?? true),
         instruction,
+        ...(clearLegacyFrom ? { from: null } : {}),
         ...(ruleSource === 'gmail'
-          ? {
-              ...(ruleFrom.trim() ? { from: ruleFrom.trim() } : {}),
-              ...(ruleSubject.trim() ? { subjectContains: ruleSubject.trim() } : {}),
-            }
+          ? { subjectContains: ruleSubject.trim() || null }
           : {
               calendar: ruleCalendar.trim() || 'primary',
               minutesBefore: parseCalendarMinutesBefore(ruleMinutesBefore),
@@ -375,7 +360,7 @@ export function GoogleCapabilitySection({
       await saveGoogleRule(api, identity, payload);
       if (!mountedRef.current) return;
       setRuleFormOpen(false);
-      setEditingRuleId(undefined);
+      setEditingRule(null);
       notify({
         id: 'google-cap-status',
         tone: 'success',
@@ -393,6 +378,7 @@ export function GoogleCapabilitySection({
   };
 
   const handleToggleRule = async (rule: GoogleRuleDto) => {
+    if (isLegacyFromPaused(rule)) return;
     const key = rule.id ?? `${rule.source}:${rule.account}`;
     setRulesBusyId(key);
     setRulesError('');
@@ -406,7 +392,6 @@ export function GoogleCapabilitySection({
         account: rule.account,
         source: rule.source,
         enabled: !rule.enabled,
-        from: rule.from,
         to: rule.to,
         subjectContains: rule.subjectContains,
         label: rule.label,
@@ -519,21 +504,11 @@ export function GoogleCapabilitySection({
             {t('在 Center 配置一次 Web OAuth 应用即可全员复用；非管理员请联系 Center 管理员。', 'Configure one Center Web OAuth app for all Bots. Contact your Center admin if you lack permission.')}
           </p>
           <ActionBar align="start" className="gws-actions">
-            <button
-              type="button"
-              className="gws-btn is-primary is-sm"
-              onClick={() => setActivePanel(prev => (prev?.kind === 'wizard' ? null : { kind: 'wizard' }))}
-            >
-              {t('引导创建 Google 应用', 'Guide me to create Google app')}
-            </button>
-            <button
-              type="button"
-              className="gws-btn is-ghost is-sm"
-              onClick={() => setActivePanel(prev => (prev?.kind === 'configure' ? null : { kind: 'configure' }))}
-            >
-              <Lock size={13} aria-hidden="true" />
-              <span>{t('录入已有凭据', 'Enter existing credentials')}</span>
-            </button>
+            {onOpenCenterAdmin ? (
+              <button type="button" className="gws-btn is-primary is-sm" onClick={onOpenCenterAdmin}>
+                {t('前往中心配置 Google', 'Set up Google in Center')}
+              </button>
+            ) : null}
             <button type="button" className="gws-btn is-ghost is-sm" onClick={() => void handleCopyAdminGuide()}>
               <Copy size={13} aria-hidden="true" />
               <span>{t('复制管理员指引', 'Copy admin note')}</span>
@@ -708,38 +683,6 @@ export function GoogleCapabilitySection({
         )
       ) : null}
 
-      {/* Inline private panels: configure / 3-mode wizard / system browser OAuth */}
-      {activePanel?.kind === 'configure' ? (
-        <GoogleClientConfigForm
-          api={api}
-          identity={identity}
-          redirectUri={client?.redirectUri}
-          configuredClientId={client?.clientId}
-          onOpenCenterAdmin={onOpenCenterAdmin}
-          onCancel={() => setActivePanel(null)}
-          onSaved={nextSnap => {
-            setSnapshot(nextSnap);
-            setActivePanel({ kind: 'signin', mode: 'connect' });
-          }}
-        />
-      ) : null}
-
-      {activePanel?.kind === 'wizard' ? (
-        <GoogleSetupWizard
-          api={api}
-          identity={identity}
-          botId={botId}
-          botName={botName}
-          isLocalAndroid={isLocalAndroid || hostPlatform?.toLowerCase() === 'android'}
-          autoStart
-          callGoogleSetup={callGoogleSetup}
-          onOpenBrowser={onOpenBrowser}
-          onOpenCenterAdmin={onOpenCenterAdmin}
-          onStatusUpdated={setSnapshot}
-          onClose={() => setActivePanel(null)}
-        />
-      ) : null}
-
       {activePanel?.kind === 'signin' ? (
         <GoogleSignInFlow
           api={api}
@@ -778,7 +721,7 @@ export function GoogleCapabilitySection({
             <SmoothExpand open={rulesOpen}>
               <div className="gws-rules-body">
                 <p className="gws-muted">
-                  {t('规则仅决定新邮件或会议开始前自动通知本 Bot，不是为本 Bot 开通 Google 授权。暂停单条规则不影响手动查询或其他规则。', 'Rules trigger this Bot on new mail or upcoming meetings (not per-Bot Google authorization). Pausing a rule never affects manual queries.')}
+                  {t('Gmail 每 30 分钟按批检查，Calendar 每 15 分钟检查。暂停规则不影响手动使用 Google 工具。', 'Gmail is checked in batches every 30 minutes and Calendar every 15 minutes. Pausing rules does not affect on-demand Google tools.')}
                 </p>
 
                 {rulesError ? (
@@ -806,7 +749,8 @@ export function GoogleCapabilitySection({
                       const acc = accounts.find(a => a.email.toLowerCase() === rule.account.toLowerCase());
                       const status = ruleStatusDisplay(rule, acc, t);
                       const busy = rulesBusyId === key;
-                      const fromDisplay = formatRuleFrom(rule.from);
+                      const legacyFromPaused = isLegacyFromPaused(rule);
+                      const fromDisplay = legacyFromPaused ? formatLegacyFrom(rule) : '';
                       const lastChecked = rule.runtime?.lastCheckedAt ?? rule.lastCheckedAt;
                       const pendingCount = rule.runtime?.pendingCount ?? 0;
 
@@ -825,7 +769,7 @@ export function GoogleCapabilitySection({
                           </div>
                           <div className="gws-rule-meta">
                             <span>{rule.account}</span>
-                            {rule.source === 'gmail' && fromDisplay ? <span>· {t(`发件人: ${fromDisplay}`, `From: ${fromDisplay}`)}</span> : null}
+                            {fromDisplay ? <span className="gws-pill is-warn">{t(`旧发件人：${fromDisplay}`, `Legacy sender: ${fromDisplay}`)}</span> : null}
                             {rule.source === 'gmail' && rule.subjectContains ? <span>· {t(`主题含: ${rule.subjectContains}`, `Subject: ${rule.subjectContains}`)}</span> : null}
                             {rule.source === 'calendar' && rule.calendar ? <span>· {t(`日历: ${rule.calendar}`, `Calendar: ${rule.calendar}`)}</span> : null}
                             {lastChecked ? <span>· {t(`上次检查 ${formatRuleTime(lastChecked)}`, `Checked ${formatRuleTime(lastChecked)}`)}</span> : null}
@@ -836,7 +780,7 @@ export function GoogleCapabilitySection({
                             <button
                               type="button"
                               className="gws-btn is-ghost is-xs"
-                              disabled={busy}
+                              disabled={busy || legacyFromPaused}
                               onClick={() => void handleToggleRule(rule)}
                             >
                               {rule.enabled ? t('暂停规则', 'Pause rule') : t('启用规则', 'Enable rule')}
@@ -847,7 +791,7 @@ export function GoogleCapabilitySection({
                               disabled={busy}
                               onClick={() => openEditRuleForm(rule)}
                             >
-                              {t('编辑', 'Edit')}
+                              {legacyFromPaused ? t('清除旧发件人条件并编辑', 'Clear legacy sender filter and edit') : t('编辑', 'Edit')}
                             </button>
                             {rule.id ? (
                               <button
@@ -894,13 +838,13 @@ export function GoogleCapabilitySection({
                   <form className="gws-rule-form" onSubmit={e => void handleSaveRule(e)}>
                     <div className="gws-row-between">
                       <strong>
-                        {editingRuleId
+                        {editingRule
                           ? t('编辑触发规则', 'Edit trigger rule')
                           : ruleSource === 'gmail'
                             ? t('新建新邮件触发', 'New email trigger')
                             : t('新建会前提醒触发', 'New pre-meeting trigger')}
                       </strong>
-                      {!editingRuleId ? (
+                      {!editingRule ? (
                         <div className="gws-seg" role="group" aria-label={t('规则来源', 'Rule source')}>
                           <button
                             type="button"
@@ -943,18 +887,6 @@ export function GoogleCapabilitySection({
 
                     {ruleSource === 'gmail' ? (
                       <>
-                        <label className="gws-field" htmlFor={`${fieldId}-rule-from`}>
-                          <span className="gws-label">{t('发件人过滤（可选）', 'From filter (optional)')}</span>
-                          <input
-                            id={`${fieldId}-rule-from`}
-                            type="text"
-                            className="gws-input"
-                            value={ruleFrom}
-                            disabled={ruleSaving}
-                            placeholder="alerts@example.com"
-                            onChange={e => setRuleFrom(e.target.value)}
-                          />
-                        </label>
                         <label className="gws-field" htmlFor={`${fieldId}-rule-subject`}>
                           <span className="gws-label">{t('主题关键词（可选）', 'Subject contains (optional)')}</span>
                           <input
@@ -1002,6 +934,9 @@ export function GoogleCapabilitySection({
                       </>
                     )}
 
+                    {editingRule && isLegacyFromPaused(editingRule) ? (
+                      <p className="gws-muted">{t('保存后将清除旧发件人条件，规则仍保持暂停。', 'Saving removes the legacy sender filter. The rule will remain paused.')}</p>
+                    ) : null}
                     <label className="gws-field" htmlFor={`${fieldId}-rule-inst`}>
                       <span className="gws-label">{t('触发后执行指令', 'Instruction for this Bot')}</span>
                       <textarea
@@ -1019,7 +954,7 @@ export function GoogleCapabilitySection({
                         type="button"
                         className="gws-btn is-ghost is-sm"
                         disabled={ruleSaving}
-                        onClick={() => { setRuleFormOpen(false); setEditingRuleId(undefined); }}
+                        onClick={() => { setRuleFormOpen(false); setEditingRule(null); }}
                       >
                         {t('取消', 'Cancel')}
                       </button>
@@ -1047,7 +982,7 @@ export function GoogleCapabilitySection({
               <span>{t('打开 Bot 浏览器', 'Open Bot Browser')}</span>
             </button>
           ) : null}
-          {onOpenCenterAdmin ? (
+          {onOpenCenterAdmin && client?.configured ? (
             <button type="button" className="gws-btn is-ghost is-xs" onClick={onOpenCenterAdmin}>
               <ExternalLink size={13} aria-hidden="true" />
               <span>{t('中心管理账号与撤权', 'Manage & revoke in Center')}</span>

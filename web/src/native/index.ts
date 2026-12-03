@@ -21,6 +21,10 @@ import type {
   WithdrawnTurnItem,
   WorkLiveEnd,
   WorkLiveSnapshot,
+  ScopeDirectoryEndFrame,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopesLiveTarget,
 } from '../../../host-core/index.js';
 import { createTauriBotHost, mobileLocalRequest } from './tauri-host';
 
@@ -113,7 +117,15 @@ export type HostCallResult = { type: 'result'; id: string; result: unknown };
 // primary 快照/更新（BotLiveSnapshot/BotLiveUpdate）、work 快照（WorkLiveSnapshot，携带 scopeId）、
 // 以及各自的终态帧 BotLiveEnd/WorkLiveEnd。update 臂只有 changes 没有 state，
 // end 臂只有 type/reason/ids 没有 state——按 type 分别取对应字段。
-export type HostLiveFrame = BotLiveSnapshot | BotLiveUpdate | WorkLiveSnapshot | BotLiveEnd | WorkLiveEnd;
+export type HostLiveFrame =
+  | BotLiveSnapshot
+  | BotLiveUpdate
+  | WorkLiveSnapshot
+  | BotLiveEnd
+  | WorkLiveEnd
+  | ScopeDirectorySnapshotFrame
+  | ScopeDirectoryUpdateFrame
+  | ScopeDirectoryEndFrame;
 export type HostFrameEvent = { observationId: string; frame?: HostLiveFrame; error?: {code:string; outcome:string; message:string} };
 // Re-export shared live types so Host.tsx / local-scope-api.ts use the same DTO names.
 export type {
@@ -133,6 +145,10 @@ export type {
   WithdrawnTurnItem,
   WorkLiveEnd,
   WorkLiveSnapshot,
+  ScopeDirectoryEndFrame,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopesLiveTarget,
 };
 export type HostVoiceEngine = 'system'|'remote';
 export type HostVoiceRemote = { baseUrl: string; model: string; voice: string; configured: boolean; hasApiKey?: boolean };
@@ -157,7 +173,7 @@ export interface BotHostPlugin {
   settingsSet(options: {input: {expectedRevision: number; settings: HostSettings}}): Promise<HostSettingsPayload>;
   saveCredentials(options: {aliases: Record<string, unknown>}): Promise<Record<string, never>>;
   call(options: {method: string; params: Record<string, unknown>}): Promise<HostCallResult>;
-  observe(options: {observationId: string; target: {kind:'primary'; botId:string} | {kind:'work'; botId:string; scopeId:string}}): Promise<{observationId: string}>;
+  observe(options: {observationId: string; target: {kind:'primary'; botId:string} | {kind:'work'; botId:string; scopeId:string} | ScopesLiveTarget}): Promise<{observationId: string}>;
   cancelObservation(options: {observationId: string}): Promise<Record<string, never>>;
   addListener(event: 'hostFrame', listener: (event: HostFrameEvent) => void): ListenerPromise;
   voiceSettings(): Promise<HostVoiceSettings>;

@@ -280,6 +280,8 @@ export interface HistoryOptions {
   cursor?: Record<string, unknown> | null;
   /** Wire-safe pages and lossless JSON fragments for entries larger than one frame. */
   chunked?: boolean;
+  /** Include settled Google approval cards for clients that support them. */
+  googleApproval?: boolean;
 }
 
 export interface HistoryEntryChunk {
@@ -298,6 +300,10 @@ export interface HistoryPage {
   entryChunk?: HistoryEntryChunk;
   /** Latest pi.reset entry id on primary history replies (0 = no known reset on a new Host; absent on old Hosts). */
   clearedThroughEntryId?: number;
+  /** Opaque primary-conversation fork-lineage fingerprint; changes on edit fork even though conversationId stays fixed. */
+  historyLineage?: string;
+  /** Opaque tail continuation cursor emitted on the terminal page (nextCursor === null) of primary history. */
+  tailCursor?: Record<string, unknown> | null;
 }
 
 /** /clear 结果：SDK 用 pi.reset 开新上下文，conversationId 不变。 */
@@ -724,12 +730,9 @@ export interface OpenRuntimeOptions {
   learningIdleSettleMs?: number;
   /** Optional trusted in-process factory override for host-core/bot-browser/service.js. */
   createBotBrowserService?: (options: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
-  /** Optional trusted in-process factory override for host-core/google-setup/service.js. */
-  createGoogleSetupService?: (options: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Optional trusted in-process browser provider factory override (for headless testing). */
   createBrowserProvider?: (options: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   onBrowserEvent?: (event: Record<string, unknown>) => void;
-  onSetupEvent?: (event: Record<string, unknown>) => void;
 }
 
 export interface Runtime {
@@ -772,7 +775,7 @@ export interface Runtime {
   contextStatus(botId: string): Promise<ContextStatus>;
   getWorkContext(botId: string, scopeId: string): Promise<WorkContextRecord | null>;
   syncWorkContext(botId: string, scopeId: string, options?: WorkSyncOptions): Promise<WorkSyncResult>;
-  workHistory(botId: string, scopeId: string, options?: { limit?: number; cursor?: WorkHistoryCursor | null }): Promise<WorkHistoryPage>;
+  workHistory(botId: string, scopeId: string, options?: { limit?: number; cursor?: WorkHistoryCursor | null; googleApproval?: boolean }): Promise<WorkHistoryPage>;
   workContextStatus(botId: string, scopeId: string): Promise<WorkContextStatus>;
   /** Passive, authorized query; creates neither a binding nor model work. */
   getWorkActivity(botId: string, scopeId: string): Promise<WorkActivity>;
@@ -800,9 +803,11 @@ export interface Runtime {
   getMemorySource(botId: string, input: MemorySourceInput): Promise<MemorySourceResult>;
   correctMemory(botId: string, input: MemoryCorrectionInput): Promise<MemoryCorrectionReceipt>;
   retryMemory(botId: string, input: MemoryRetryInput): Promise<MemoryReceipt>;
-  watch(botId: string, options?: { signal?: AbortSignal }): Promise<BotWatch>;
+  watch(botId: string, options?: { signal?: AbortSignal; googleApproval?: boolean }): Promise<BotWatch>;
   /** Module 14: work-context live preview; same handle shape as primary watch, full snapshots only. */
-  watchWork(botId: string, scopeId: string, options?: { signal?: AbortSignal }): Promise<WorkWatch>;
+  watchWork(botId: string, scopeId: string, options?: { signal?: AbortSignal; googleApproval?: boolean }): Promise<WorkWatch>;
+  /** Scope directory live watch; bounded summaries & tombstones filtered by scopeKind or scopeId. */
+  watchScopes(options?: { scopeKind?: ScopeKind; scopeId?: string; signal?: AbortSignal }): Promise<ScopeDirectoryWatch>;
   /**
    * Publish the next waiting primary-turn admission on every live watch for the Bot.
    * status null clears it (nothing Host-queued/waiting/failed). queuedCount counts only
@@ -840,7 +845,7 @@ export interface Runtime {
   /* Unified Shower environment (host.shower): the same six methods on every platform. */
   vaultControl(input: VaultControlInput): Promise<VaultControlResult>;
   browserControl(input: BrowserControlInput): Promise<BrowserControlResult>;
-  googleSetupControl(input: GoogleSetupControlInput): Promise<GoogleSetupControlResult>;
+  respondGoogleApproval(input: GoogleApprovalResponseInput): Promise<GoogleApprovalResponseReceipt>;
   getShowerStatus(target: ShowerTarget): Promise<ShowerSession>;
   createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions): Promise<ShowerSession>;
   getShowerFrame(target: ShowerTarget, sessionId: string, limits?: ShowerFrameLimits): Promise<ShowerFrame>;
@@ -853,6 +858,12 @@ export interface Runtime {
   notifyWebhookReady(): void;
   /** Internal Center notification; wakes global task dispatch delivery without accepting public input. */
   notifyTaskReady(): void;
+  /** Internal Center `tasks-changed` notification (opaque `{ epoch, seq }` hint); refreshes the task cache by delta. */
+  notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center `bot-directory-changed` notification; refreshes the Host bot directory cache incrementally. */
+  notifyBotDirectoryChanged?(): void;
+  /** Internal: the current Center connection sent its capabilities handshake. */
+  notifyCenterCapabilities?(): void;
   /** Idempotently resume native tasks AND activate automatic room/DM/webhook processing; may submit new work. */
   resume(): void;
   close(): Promise<void>;
@@ -1199,10 +1210,27 @@ export interface TaskPresentation {
   stepsPreview?: TaskStepPreviewPresentation[];
 }
 
+export interface GoogleApprovalPresentation {
+  kind: 'google-approval';
+  version: 1;
+  challengeId: string;
+  status: 'pending' | 'submitting' | 'approved' | 'denied' | 'cancelled' | 'expired' | 'error';
+  account: string;
+  product: 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets' | 'contacts';
+  toolName: string;
+  /** Form fields are present only while the tool is pending. */
+  title?: string;
+  message?: string;
+  choices?: Array<{ value: string; label: string }>;
+  expiresAt?: string;
+  selectedChoice?: string;
+}
+
 export type ToolPresentation =
   | TodoPresentation
   | QuestionnairePresentation
   | VaultUnlockPresentation
+  | GoogleApprovalPresentation
   | TaskPresentation
   | CenterFilePublishedPresentation;
 
@@ -1423,8 +1451,6 @@ export interface BotLiveState {
   learning?: BotLearningLiveState | null;
   /** Complete active questionnaire identity set (max 64); removes stale cached history authority. */
   durableWaits?: Array<{ installationId: string; conversationId: number; requestId: string }>;
-  /** Latest committed setup revision observed by this Host; primary watches only. Read full state through owner control. */
-  googleSetupRevision?: number;
 }
 
 export interface BotLearningOutcomeSummary {
@@ -1531,6 +1557,78 @@ export interface WorkWatch {
   readonly closed: Promise<BotWatchEnd>;
 }
 
+/** Bounded message summary attached to ScopeInfo and scope-directory live entries. */
+export interface ScopeMessageSummary {
+  /** Monotonic local message watermark (0 when no messages exist in this scope). */
+  lastLocalId: number;
+  lastMessageId: string | null;
+  lastActivityAt: string | null;
+  /** Single-line preview bounded to <= 160 UTF-16 code units and <= 640 UTF-8 bytes. */
+  lastPreview: string;
+  previewTruncated: boolean;
+}
+
+export interface ScopeDirectoryEntry {
+  scope: MessageScope;
+  authorityDeviceId: string | null;
+  isAuthority: boolean;
+  summary: ScopeMessageSummary;
+}
+
+export interface ScopeDirectorySnapshotFrame {
+  type: 'scope-snapshot';
+  deviceId: string;
+  sequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  items: ScopeDirectoryEntry[];
+  deletedScopeIds: string[];
+  truncated: boolean;
+}
+
+export interface ScopeDirectoryUpdateFrame {
+  type: 'scope-update';
+  deviceId: string;
+  sequence: number;
+  baseSequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  upsert: ScopeDirectoryEntry[];
+  removedScopeIds: string[];
+  deletedScopeIds: string[];
+  truncated?: boolean;
+}
+
+export interface ScopeDirectoryEndFrame {
+  type: 'end';
+  deviceId: string;
+  sequence: number;
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+  reason: BotWatchEndReason;
+}
+
+export type ScopeDirectoryLiveFrame =
+  | ScopeDirectorySnapshotFrame
+  | ScopeDirectoryUpdateFrame
+  | ScopeDirectoryEndFrame;
+
+export interface ScopeDirectoryWatch {
+  readonly value: {
+    deviceId: string;
+    sequence: number;
+    scopeKind: ScopeKind | null;
+    scopeId: string | null;
+    items: ScopeDirectoryEntry[];
+    deletedScopeIds: string[];
+    truncated: boolean;
+  };
+  snapshotFrame(): ScopeDirectorySnapshotFrame;
+  start(listener: (frame: ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame) => void | Promise<void>): void;
+  stop(): Promise<void>;
+  readonly closed: Promise<{ reason: BotWatchEndReason }>;
+}
+
 /** Chat model catalog projection; ordered by modelRef UTF-8 bytes. */
 export interface ModelCatalogEntry {
   modelRef: string;
@@ -1560,6 +1658,8 @@ export interface OpenControlServerOptions extends OpenRuntimeOptions {
   /** Optional local settings store backing /v1/settings; when absent those routes return CONTROL_UNAVAILABLE. */
   settings?: { store: HostSettingsStore; activeRevision: number };
   getServiceStatus?: () => HostServiceStatus;
+  /** In-process notice after POST /v1/service/update prepare/cancel; HostService drops its config reuse baseline. */
+  onUpdateStateChanged?: (action: 'prepare' | 'cancel') => void;
 }
 
 export interface ControlServer {
@@ -1570,6 +1670,12 @@ export interface ControlServer {
   notifyWebhookReady(): void;
   /** Internal Center SSE wakeup; wakes global task dispatch delivery. */
   notifyTaskReady(): void;
+  /** Internal Center SSE wakeup; task list changed (cursor hint only). */
+  notifyTasksChanged?(hint?: { epoch: string; seq: number } | null): void;
+  /** Internal Center SSE wakeup; bot directory or device online/capability state changed. */
+  notifyBotDirectoryChanged?(): void;
+  /** Internal Center SSE capabilities handshake on a new connection. */
+  notifyCenterCapabilities?(): void;
   /** Forwards runtime.restoreTurns(): cold-start pinned-turn recovery before resume. */
   restoreTurns(): Promise<void>;
 }
@@ -1616,7 +1722,7 @@ export interface ControlClient {
   retryMemory(botId: string, input: MemoryRetryInput, options?: ControlClientCallOptions): Promise<MemoryReceipt>;
   getWorkContext(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkContextRecord>;
   syncWorkContext(botId: string, scopeId: string, input?: WorkSyncOptions, options?: ControlClientCallOptions): Promise<WorkSyncResult>;
-  workHistory(botId: string, scopeId: string, options?: { limit?: number; cursor?: WorkHistoryCursor | null } & ControlClientCallOptions): Promise<WorkHistoryPage>;
+  workHistory(botId: string, scopeId: string, options?: { limit?: number; cursor?: WorkHistoryCursor | null; googleApproval?: boolean } & ControlClientCallOptions): Promise<WorkHistoryPage>;
   workContextStatus(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkContextStatus>;
   getWorkActivity(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkActivity>;
   stopWork(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkActivity>;
@@ -1629,8 +1735,9 @@ export interface ControlClient {
   deleteScope(scopeId: string, input: ScopeDeleteInput, options?: ControlClientCallOptions): Promise<ScopeInfo>;
   publishUserMessage(scopeId: string, input: UserMessageInput, options?: ControlClientCallOptions): Promise<StoredMessage>;
   listScopeReplicas(scopeId: string, options?: ReplicaListOptions & ControlClientCallOptions): Promise<ReplicaListPage>;
-  live(botId: string, options?: ControlClientCallOptions): AsyncIterable<BotLiveFrame>;
-  workLive(botId: string, scopeId: string, options?: ControlClientCallOptions): AsyncIterable<WorkLiveFrame>;
+  live(botId: string, options?: ControlClientCallOptions & { googleApproval?: boolean }): AsyncIterable<BotLiveFrame>;
+  workLive(botId: string, scopeId: string, options?: ControlClientCallOptions & { googleApproval?: boolean }): AsyncIterable<WorkLiveFrame>;
+  scopesLive(options?: { scopeKind?: ScopeKind; scopeId?: string } & ControlClientCallOptions): AsyncIterable<ScopeDirectoryLiveFrame>;
   getModelCatalog(options?: ControlClientCallOptions): Promise<ModelCatalog>;
   scopeHistory(scopeId: string, options?: ScopeHistoryOptions & ControlClientCallOptions): Promise<MessageHistoryPage>;
   getScopeMessage(scopeId: string, messageId: string, options?: ControlClientCallOptions): Promise<StoredMessage>;
@@ -1645,7 +1752,7 @@ export interface ControlClient {
   scheduleTask(botId: string, input: Record<string, unknown>, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
   vaultControl(input: VaultControlInput, options?: ControlClientCallOptions): Promise<VaultControlResult>;
   browserControl(input: BrowserControlInput, options?: ControlClientCallOptions): Promise<BrowserControlResult>;
-  googleSetupControl(input: GoogleSetupControlInput, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
+  respondGoogleApproval(input: GoogleApprovalResponseInput, options?: ControlClientCallOptions): Promise<GoogleApprovalResponseReceipt>;
   getShowerStatus(target: ShowerTarget, options?: ControlClientCallOptions): Promise<ShowerSession>;
   createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions, options?: ControlClientCallOptions): Promise<ShowerSession>;
   getShowerFrame(target: ShowerTarget, sessionId: string, limits?: ShowerFrameLimits, options?: ControlClientCallOptions): Promise<ShowerFrame>;
@@ -2131,6 +2238,8 @@ export interface ScopeInfo {
       lastErrorCode: string | null;
     }[];
   } | null;
+  /** Bounded latest-message summary; absent on legacy Hosts. */
+  summary?: ScopeMessageSummary;
 }
 
 export interface ScopeListCursor {
@@ -2408,6 +2517,8 @@ export interface RelayServer {
   readonly url: string | null;
   readonly httpServer?: import('node:http').Server;
   getStatus(): RelayServerStatus;
+  getOnlineHosts?(): Map<string, { controlProtocol: 0 | 1 | 2; scopeProtocol: 0 | 1; sessionSeq: number }>;
+  onDirectoryChange?(listener: (event: { kind: 'host-online' | 'host-offline' | 'host-replaced' | 'device-renamed'; deviceId: string }) => void): () => void;
   call<K extends keyof RemoteControlMethodMap>(
     clientDeviceId: string,
     targetDeviceId: string,
@@ -2668,60 +2779,22 @@ export type BrowserControlResult =
   | BrowserControlFrameResult
   | Record<string, unknown>;
 
-export type GoogleSetupControlAction =
-  | 'status'
-  | 'start'
-  | 'answer'
-  | 'advance'
-  | 'cancel'
-  | 'resume';
+export type GoogleApprovalResponseInput = { challengeId: string } & (
+  | { choice: string; cancelled?: never }
+  | { cancelled: true; choice?: never }
+);
 
-export interface GoogleSetupControlInput {
-  action: GoogleSetupControlAction;
-  botId: string;
-  scopeId?: string;
-  fresh?: boolean;
-  runId?: string;
-  revision?: number;
-  expectedRevision?: number;
-  mode?: string;
-  step?: string;
-  card?: string;
-  cardCopy?: number;
-  values?: string[];
-  field?: string;
-  value?: string | string[];
-  actionId?: string;
-  choices?: string[];
-  services?: string[];
-  kind?: 'work' | 'personal';
-  projectId?: string;
-  account?: string;
-  browserPageId?: string;
-  restart?: boolean;
-  reconfigureClient?: boolean;
-  note?: string;
-  reason?: string;
-}
-
-export interface GoogleSetupControlResult {
-  id?: string;
-  revision: number;
-  state: string;
-  mode?: string;
-  step?: string;
-  steps: unknown[];
-  choices?: string[];
-  projectId?: string;
-  blocker?: unknown;
-  actions?: unknown[];
-  [key: string]: unknown;
+/** ACK only: the tool run, not the control request, submits the decision to Google. */
+export interface GoogleApprovalResponseReceipt {
+  ok: true;
+  challengeId: string;
+  status: 'accepted';
 }
 
 export interface RemoteControlMethodMap {
   vaultControl: { params: VaultControlInput; result: VaultControlResult };
   browserControl: { params: BrowserControlInput; result: BrowserControlResult };
-  googleSetupControl: { params: GoogleSetupControlInput; result: GoogleSetupControlResult };
+  respondGoogleApproval: { params: GoogleApprovalResponseInput; result: GoogleApprovalResponseReceipt };
   manageTasks: { params: TaskActionInput; result: Record<string, unknown> };
   getHostInfo: { params: Record<string, never>; result: ControlHostInfo };
   getServiceStatus: { params: Record<string, never>; result: HostServiceStatus };
@@ -2751,7 +2824,7 @@ export interface RemoteControlMethodMap {
   getModelCatalog: { params: Record<string, never>; result: ModelCatalog };
   getWorkContext: { params: { botId: string; scopeId: string }; result: WorkContextRecord };
   syncWorkContext: { params: { botId: string; scopeId: string; input?: WorkSyncOptions }; result: WorkSyncResult };
-  workHistory: { params: { botId: string; scopeId: string; limit?: number; cursor?: WorkHistoryCursor | null }; result: WorkHistoryPage };
+  workHistory: { params: { botId: string; scopeId: string; limit?: number; cursor?: WorkHistoryCursor | null; googleApproval?: boolean }; result: WorkHistoryPage };
   workContextStatus: { params: { botId: string; scopeId: string }; result: WorkContextStatus };
   getWorkActivity: { params: { botId: string; scopeId: string }; result: WorkActivity };
   stopWork: { params: { botId: string; scopeId: string }; result: WorkActivity };
@@ -2863,6 +2936,8 @@ export interface BotDirectorySnapshot {
   devices: DevicesDirectoryItem[];
   bots: BotDirectoryEntry[];
   errors: Array<{ deviceId: string; code: string; message?: string }>;
+  /** Present and `'push'` only when the active Center relay session confirmed `bot-directory-changed`. */
+  changeFeed?: 'push';
 }
 
 export function collectBotDirectory(options: {
@@ -2875,10 +2950,17 @@ export interface DevicesDirectoryPage {
   nextCursor: { afterDeviceId: string } | null;
 }
 
+export interface ScopesLiveTarget {
+  kind: 'scopes';
+  scopeKind?: ScopeKind;
+  scopeId?: string;
+}
+
 export type LiveTarget =
-  | { kind: 'primary'; botId: string }
-  | { kind: 'work'; botId: string; scopeId: string }
-  | BrowserLiveTarget;
+  | { kind: 'primary'; botId: string; googleApproval?: true }
+  | { kind: 'work'; botId: string; scopeId: string; googleApproval?: true }
+  | BrowserLiveTarget
+  | ScopesLiveTarget;
 
 export interface BrowserLiveTarget {
   kind: 'browser';
@@ -2917,10 +2999,21 @@ export interface RemoteControl {
   /** Active device directory over the same authenticated relay connection; reads only. */
   listDevices(options?: { limit?: number; cursor?: { afterDeviceId: string } | null; signal?: AbortSignal }): Promise<DevicesDirectoryPage>;
   renameDevice(input: { deviceId: string; displayName: string }, options?: { signal?: AbortSignal }): Promise<DevicesDirectoryItem>;
-  /** Live preview subscription; error ends throw RemoteControlError instead of being yielded. */
-  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget>, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
+  /**
+   * Live preview subscription; error ends throw RemoteControlError instead of being yielded.
+   * With `deltas: true` a primary watch over a primary-delta-v1 route yields BotLiveUpdate
+   * field replacements after the first snapshot (slow consumers get merged updates); without
+   * it, every frame is expanded to a full snapshot as before.
+   */
+  live(
+    targetDeviceId: string,
+    target: { kind: 'primary'; botId: string },
+    options: { signal?: AbortSignal; deltas: true },
+  ): AsyncIterable<RemoteLiveSnapshot | BotLiveUpdate | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget | ScopesLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
   live(targetDeviceId: string, target: BrowserLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<BrowserLiveFrame | RemoteLiveEnd>;
-  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: ScopesLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
   close(): void;
 }
 

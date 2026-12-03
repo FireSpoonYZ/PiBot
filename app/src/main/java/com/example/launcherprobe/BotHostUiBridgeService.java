@@ -49,6 +49,7 @@ import java.util.regex.Pattern;
  */
 public final class BotHostUiBridgeService extends Service {
     private static final int MAX_OBSERVATIONS = 8;
+    private static final int MAX_SCOPE_OBSERVATIONS = 32;
     /** broker 强制 UUID 形式的 observationId（其事件也带同一 id），本层同样只接受该形式。 */
     private static final Pattern OBSERVATION_ID = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
@@ -535,21 +536,28 @@ public final class BotHostUiBridgeService extends Service {
                 throw new BridgeException("INVALID_ARGUMENT", "not-sent", "observationId 须为 UUID");
             }
             boolean connection = "connection".equals(target.optString("kind"));
+            boolean isScope = !connection && "scopes".equals(target.optString("kind"));
             Observation record = new Observation(observationId, true);
             record.connection = connection;
+            record.isScope = isScope;
             synchronized (resources) {
                 ensureOpen();
                 int business = 0;
+                int scopeCount = 0;
                 boolean watch = false;
                 for (Observation item : observations.values()) {
                     if (item.connection) {
                         if (connection && !item.id.equals(observationId)) item.closed = true;
                         else watch = true;
+                    } else if (item.isScope) {
+                        scopeCount++;
+                    } else {
+                        business++;
                     }
-                    else business++;
                 }
                 if (connection) observations.values().removeIf(item -> item.connection && item.closed);
-                if (connection ? watch : business >= MAX_OBSERVATIONS) throw new IllegalStateException("观察数已达上限");
+                if (connection ? watch : (isScope ? scopeCount >= MAX_SCOPE_OBSERVATIONS : business >= MAX_OBSERVATIONS))
+                    throw new IllegalStateException("观察数已达上限");
                 if (observations.containsKey(observationId)) throw new IllegalArgumentException("observationId 已存在");
                 observations.put(observationId, record);
             }
@@ -604,6 +612,7 @@ public final class BotHostUiBridgeService extends Service {
             final String id;
             final boolean client;
             boolean connection;
+            boolean isScope;
             volatile boolean closed;
             volatile BotHostManager.Observation handle;
 
@@ -617,17 +626,44 @@ public final class BotHostUiBridgeService extends Service {
             String observationId = required(params, "observationId");
             JSONObject target = requiredObject(params, "target");
             String kind = target.optString("kind");
-            if (!"primary".equals(kind) && !"work".equals(kind)) {
+            boolean isScope = "scopes".equals(kind);
+            if (!"primary".equals(kind) && !"work".equals(kind) && !isScope) {
                 throw new IllegalArgumentException("target.kind 无效");
             }
-            if (target.optString("botId").isEmpty()) throw new IllegalArgumentException("target.botId 无效");
+            if (!isScope && target.optString("botId").isEmpty()) throw new IllegalArgumentException("target.botId 无效");
             if ("work".equals(kind) && target.optString("scopeId").isEmpty()) {
                 throw new IllegalArgumentException("target.scopeId 无效");
             }
+            if (isScope) {
+                boolean hasScopeKind = target.has("scopeKind") && !target.isNull("scopeKind");
+                boolean hasScopeId = target.has("scopeId") && !target.isNull("scopeId");
+                if (hasScopeKind && hasScopeId) {
+                    throw new IllegalArgumentException("target.scopeKind 与 target.scopeId 不可同时指定");
+                }
+                if (hasScopeKind) {
+                    String scopeKind = target.optString("scopeKind");
+                    if (!"room".equals(scopeKind) && !"dm".equals(scopeKind)) {
+                        throw new IllegalArgumentException("target.scopeKind 无效");
+                    }
+                }
+                if (hasScopeId && target.optString("scopeId").isEmpty()) {
+                    throw new IllegalArgumentException("target.scopeId 无效");
+                }
+            }
             Observation record = new Observation(observationId, false);
+            record.isScope = isScope;
             synchronized (resources) {
                 ensureOpen(); // 与 close/pause 的释放串行：清理后不再创建资源
-                if (observations.size() >= MAX_OBSERVATIONS) throw new IllegalStateException("观察数已达上限");
+                int business = 0;
+                int scopeCount = 0;
+                for (Observation item : observations.values()) {
+                    if (item.connection) continue;
+                    if (item.isScope) scopeCount++;
+                    else business++;
+                }
+                if (isScope ? scopeCount >= MAX_SCOPE_OBSERVATIONS : business >= MAX_OBSERVATIONS) {
+                    throw new IllegalStateException("观察数已达上限");
+                }
                 if (observations.containsKey(observationId)) throw new IllegalArgumentException("observationId 已存在");
                 observations.put(observationId, record);
                 // 登记与 manager.observe 入口同在 resources 临界区：close/pause 无法插到两者之间。

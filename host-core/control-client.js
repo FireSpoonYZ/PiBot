@@ -1,13 +1,10 @@
 // Control API client for the standalone Host control server (web-standard fetch only; no Node/Host imports).
 
-import { readControlLive, readWorkLive } from './control-live-client.js';
+import { readControlLive, readWorkLive, readScopesLive } from './control-live-client.js';
 import { normalizeVaultControl, safeVaultError } from './vault-protocol.js';
-import {
-  normalizeBrowserControl,
-  normalizeGoogleSetupControl,
-  safeBrowserControlError,
-  safeGoogleSetupError,
-} from './browser-setup-protocol.js';
+import { normalizeBrowserControl, safeBrowserControlError } from './browser-setup-protocol.js';
+import { normalizeGoogleApprovalResponse } from './remote-control-protocol.js';
+import { LIVE_EXTENSIONS_HEADER, LIVE_EXT_GOOGLE_APPROVAL } from './remote-live-protocol.js';
 
 export class ControlApiError extends Error {
   constructor(message, options = {}) {
@@ -94,7 +91,7 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
   const base = parseBaseUrl(url);
   const host = new URL(base).host;
 
-  async function request(method, segments, { signal, query, body } = {}) {
+  async function request(method, segments, { signal, query, body, googleApproval } = {}) {
     const target = new URL(segments.map(encodeURIComponent).join('/'), base);
     if (query && query.size > 0) target.search = query.toString();
 
@@ -104,6 +101,7 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       'X-PiBot-Control-Client': resolvedClientId,
       'X-PiBot-Control-Transport': resolvedTransport,
     };
+    if (googleApproval === true) headers[LIVE_EXTENSIONS_HEADER] = LIVE_EXT_GOOGLE_APPROVAL;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let response;
@@ -134,12 +132,14 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
     return data;
   }
 
-  // 共用 live 端点发送/错误清理：primary live 与 work live 只差路径与解析器。
-  async function* liveStream(segments, parser, { botId, scopeId, signal } = {}) {
+  // 共用 live 端点发送/错误清理：primary / work / scopes live 只差路径、查询与解析器。
+  async function* liveStream(segments, parser, { botId, scopeId, scopeKind, query, signal, googleApproval } = {}) {
     const target = new URL(segments.map(encodeURIComponent).join('/'), base);
+    if (query && query.size > 0) target.search = query.toString();
     const headers = {
       Accept: 'text/event-stream',
-      Authorization: `Bearer ${token}`
+      Authorization: `Bearer ${token}`,
+      ...(googleApproval === true ? { [LIVE_EXTENSIONS_HEADER]: LIVE_EXT_GOOGLE_APPROVAL } : {}),
     };
     let response;
     try {
@@ -163,7 +163,7 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       );
     }
     try {
-      for await (const frame of parser(response, { botId, scopeId, signal })) {
+      for await (const frame of parser(response, { botId, scopeId, scopeKind, signal })) {
         yield frame;
       }
     } catch (err) {
@@ -231,7 +231,7 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       if (options?.chunked !== undefined) query.set('chunked', String(options.chunked));
       if (options && options.limit != null) query.set('limit', String(options.limit));
       if (options && options.cursor != null) query.set('cursor', JSON.stringify(options.cursor));
-      return request('GET', ['v1', 'bots', botId, 'history'], { signal: options && options.signal, query });
+      return request('GET', ['v1', 'bots', botId, 'history'], { signal: options?.signal, query, googleApproval: options?.googleApproval });
     },
     abort(botId, options) {
       return request('POST', ['v1', 'bots', botId, 'abort'], { ...callOptions(options), body: {} });
@@ -305,7 +305,7 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       const query = new URLSearchParams();
       if (options && options.limit != null) query.set('limit', String(options.limit));
       if (options && options.cursor != null) query.set('cursor', JSON.stringify(options.cursor));
-      return request('GET', ['v1', 'bots', botId, 'work-contexts', '~' + scopeId, 'history'], { signal: options && options.signal, query });
+      return request('GET', ['v1', 'bots', botId, 'work-contexts', '~' + scopeId, 'history'], { signal: options?.signal, query, googleApproval: options?.googleApproval });
     },
     workContextStatus(botId, scopeId, options) {
       return request('GET', ['v1', 'bots', botId, 'work-contexts', '~' + scopeId, 'context'], callOptions(options));
@@ -347,12 +347,25 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       return request('GET', ['v1', 'scopes', '~' + scopeId, 'replicas'], { signal: options && options.signal, query });
     },
     async *live(botId, options = {}) {
-      for await (const frame of liveStream(['v1', 'bots', botId, 'live'], readControlLive, { botId, signal: options.signal })) {
+      for await (const frame of liveStream(['v1', 'bots', botId, 'live'], readControlLive, { botId, signal: options.signal, googleApproval: options.googleApproval })) {
         yield frame;
       }
     },
     async *workLive(botId, scopeId, options = {}) {
-      for await (const frame of liveStream(['v1', 'bots', botId, 'work-contexts', '~' + scopeId, 'live'], readWorkLive, { botId, scopeId, signal: options.signal })) {
+      for await (const frame of liveStream(['v1', 'bots', botId, 'work-contexts', '~' + scopeId, 'live'], readWorkLive, { botId, scopeId, signal: options.signal, googleApproval: options.googleApproval })) {
+        yield frame;
+      }
+    },
+    async *scopesLive(options = {}) {
+      const query = new URLSearchParams();
+      if (options && options.scopeKind != null) query.set('scopeKind', options.scopeKind);
+      if (options && options.scopeId != null) query.set('scopeId', options.scopeId);
+      for await (const frame of liveStream(['v1', 'scopes', 'live'], readScopesLive, {
+        query,
+        scopeKind: options && options.scopeKind != null ? options.scopeKind : null,
+        scopeId: options && options.scopeId != null ? options.scopeId : null,
+        signal: options && options.signal,
+      })) {
         yield frame;
       }
     },
@@ -432,16 +445,10 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
         throw new ControlApiError(safe.message, { code: safe.code, status: error?.status });
       }
     },
-    async googleSetupControl(input, options) {
-      try {
-        return await request('POST', ['v1', 'google', 'setup', 'control'], { ...callOptions(options), body: normalizeGoogleSetupControl(input) });
-      } catch (error) {
-        if (error instanceof ControlApiError && ['NETWORK', 'BAD_RESPONSE'].includes(error.code)) {
-          throw new ControlApiError('Google setup control request is unconfirmed.', { code: error.code, status: error.status });
-        }
-        const safe = safeGoogleSetupError(error);
-        throw new ControlApiError(safe.message, { code: safe.code, status: error?.status });
-      }
+    respondGoogleApproval(input, options) {
+      return request('POST', ['v1', 'google', 'approval'], {
+        ...callOptions(options), body: normalizeGoogleApprovalResponse(input),
+      });
     },
     getShowerStatus(target, options) {
       return request('POST', ['v1', 'shower', 'status'], { ...callOptions(options), body: target });

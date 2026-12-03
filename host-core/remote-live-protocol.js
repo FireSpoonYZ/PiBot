@@ -6,12 +6,19 @@
 // raw docs/task memory/thinking/arguments/signatures are rejected here;
 // nested-call argument previews are a separate bounded string whitelist.
 
-import { messageError, assertId } from './message-protocol.js';
+import { messageError, assertId, normalizeScope } from './message-protocol.js';
+import {
+  MAX_SCOPE_DIRECTORY_ITEMS,
+  MAX_SCOPE_DIRECTORY_DELETED,
+  MAX_SCOPE_LIVE_JSON_BYTES,
+  normalizeScopeSummary,
+} from './scope-protocol.js';
 import { normalizeDeviceName, normalizeDevicePlatform } from './device-metadata.js';
 import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
 import { normalizeLeaseToken, normalizePageId } from './bot-browser/protocol.js';
 import { isBrowserStreamId, isBrowserStreamSeq } from './bot-browser/stream-packet.js';
-import { normalizeToolPresentation } from './tool-presentation.js';
+import { normalizeToolPresentation, projectToolPresentation } from './tool-presentation.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../center-contract/google-workspace.js';
 import { normalizeBodyParts, CENTER_FILE_PRESENTATION_KIND } from '../center-contract/files.js';
 import {
   MAX_NESTED_CALLS, MAX_NESTED_CALLS_BYTES, MAX_NESTED_CALL_ID_UNITS,
@@ -24,8 +31,14 @@ const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 export const LIVE_MAX_CLIENT_SUBSCRIPTIONS = 8;
 export const LIVE_MAX_HOST_SUBSCRIPTIONS = 8;
 export const LIVE_MAX_SUBSCRIPTIONS = 128;
+// Scope directory watches use a separate bounded quota so one directory stream
+// per online Host never starves primary / work / browser live slots.
+export const LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS = 32;
+export const LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS = 16;
+export const LIVE_MAX_SCOPE_SUBSCRIPTIONS = 256;
 export const LIVE_OPEN_TIMEOUT_MS = 20000;
 export const MAX_LIVE_JSON_BYTES = 8388608; // 8 MiB per frame, UTF-8 bytes
+export { MAX_SCOPE_LIVE_JSON_BYTES };
 
 // Backwards-compatible WebSocket HTTP Upgrade header negotiation for rolling
 // upgrades. Legacy peers ignore unknown request headers and omit the response
@@ -35,15 +48,24 @@ export const LIVE_EXTENSIONS_HEADER_WIRE = 'X-PiBot-Live-Extensions';
 export const LIVE_EXT_DURABLE_WAITS = 'durable-waits-v1';
 export const LIVE_EXT_HOST_SOURCES = 'host-sources-v1';
 export const LIVE_EXT_BROWSER_SCREENCAST = 'browser-screencast-v1';
-export const LIVE_EXT_GOOGLE_SETUP_REVISION = 'google-setup-revision-v1';
+export const LIVE_EXT_GOOGLE_APPROVAL = 'google-approval-v1';
 export const LIVE_EXT_CENTER_FILES = 'center-files-v1';
+// Primary chat field deltas: first frame is a full snapshot, later frames may be
+// strict field-replacement updates chained by baseSequence. Only routes where the
+// relay saw both hops negotiate it (live-request delta:true) ever carry updates.
+export const LIVE_EXT_PRIMARY_DELTA = 'primary-delta-v1';
+// Host-scoped directory summaries & change hints (bounded preview, local watermark,
+// revision, tombstones) over authenticated Host/Relay routes; never broadcast globally.
+export const LIVE_EXT_SCOPE_DIRECTORY = 'scope-directory-v1';
 const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
   LIVE_EXT_HOST_SOURCES,
   LIVE_EXT_BROWSER_SCREENCAST,
-  LIVE_EXT_GOOGLE_SETUP_REVISION,
+  LIVE_EXT_GOOGLE_APPROVAL,
   LIVE_EXT_CENTER_FILES,
+  LIVE_EXT_PRIMARY_DELTA,
+  LIVE_EXT_SCOPE_DIRECTORY,
 ]);
 export const NO_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: false,
@@ -53,8 +75,10 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: true,
   hostSources: true,
   browserScreencast: true,
-  googleSetupRevision: true,
+  googleApproval: true,
   centerFiles: true,
+  primaryDelta: true,
+  scopeDirectory: true,
 });
 
 const MAX_LIVE_EXTENSIONS_HEADER_BYTES = 512;
@@ -65,16 +89,40 @@ export function normalizeLiveExtensions(value) {
   const durableWaits = value.durableWaits === true;
   const hostSources = value.hostSources === true;
   const browserScreencast = value.browserScreencast === true;
-  const googleSetupRevision = value.googleSetupRevision === true;
+  const googleApproval = value.googleApproval === true;
   const centerFiles = value.centerFiles === true;
-  if (!durableWaits && !hostSources && !browserScreencast && !googleSetupRevision && !centerFiles) return NO_LIVE_EXTENSIONS;
-  if (durableWaits && hostSources && browserScreencast && googleSetupRevision && centerFiles) return ALL_LIVE_EXTENSIONS;
+  const primaryDelta = value.primaryDelta === true;
+  const scopeDirectory = value.scopeDirectory === true;
+  if (
+    !durableWaits &&
+    !hostSources &&
+    !browserScreencast &&
+    !googleApproval &&
+    !centerFiles &&
+    !primaryDelta &&
+    !scopeDirectory
+  ) {
+    return NO_LIVE_EXTENSIONS;
+  }
+  if (
+    durableWaits &&
+    hostSources &&
+    browserScreencast &&
+    googleApproval &&
+    centerFiles &&
+    primaryDelta &&
+    scopeDirectory
+  ) {
+    return ALL_LIVE_EXTENSIONS;
+  }
   return Object.freeze({
     durableWaits,
     hostSources,
     ...(browserScreencast ? { browserScreencast } : {}),
-    ...(googleSetupRevision ? { googleSetupRevision } : {}),
+    ...(googleApproval ? { googleApproval } : {}),
     ...(centerFiles ? { centerFiles } : {}),
+    ...(primaryDelta ? { primaryDelta } : {}),
+    ...(scopeDirectory ? { scopeDirectory } : {}),
   });
 }
 
@@ -94,8 +142,10 @@ export function parseLiveExtensionsHeader(raw) {
   let durableWaits = false;
   let hostSources = false;
   let browserScreencast = false;
-  let googleSetupRevision = false;
+  let googleApproval = false;
   let centerFiles = false;
+  let primaryDelta = false;
+  let scopeDirectory = false;
   const parts = joined.split(',');
   if (parts.length > MAX_LIVE_EXTENSIONS_TOKENS) return NO_LIVE_EXTENSIONS;
   for (const part of parts) {
@@ -103,10 +153,20 @@ export function parseLiveExtensionsHeader(raw) {
     if (token === LIVE_EXT_DURABLE_WAITS) durableWaits = true;
     else if (token === LIVE_EXT_HOST_SOURCES) hostSources = true;
     else if (token === LIVE_EXT_BROWSER_SCREENCAST) browserScreencast = true;
-    else if (token === LIVE_EXT_GOOGLE_SETUP_REVISION) googleSetupRevision = true;
+    else if (token === LIVE_EXT_GOOGLE_APPROVAL) googleApproval = true;
     else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
+    else if (token === LIVE_EXT_PRIMARY_DELTA) primaryDelta = true;
+    else if (token === LIVE_EXT_SCOPE_DIRECTORY) scopeDirectory = true;
   }
-  return normalizeLiveExtensions({ durableWaits, hostSources, browserScreencast, googleSetupRevision, centerFiles });
+  return normalizeLiveExtensions({
+    durableWaits,
+    hostSources,
+    browserScreencast,
+    googleApproval,
+    centerFiles,
+    primaryDelta,
+    scopeDirectory,
+  });
 }
 
 export function formatLiveExtensionsHeader(extensions) {
@@ -115,8 +175,10 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.durableWaits) tokens.push(LIVE_EXT_DURABLE_WAITS);
   if (ext.hostSources) tokens.push(LIVE_EXT_HOST_SOURCES);
   if (ext.browserScreencast) tokens.push(LIVE_EXT_BROWSER_SCREENCAST);
-  if (ext.googleSetupRevision) tokens.push(LIVE_EXT_GOOGLE_SETUP_REVISION);
+  if (ext.googleApproval) tokens.push(LIVE_EXT_GOOGLE_APPROVAL);
   if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
+  if (ext.primaryDelta) tokens.push(LIVE_EXT_PRIMARY_DELTA);
+  if (ext.scopeDirectory) tokens.push(LIVE_EXT_SCOPE_DIRECTORY);
   return tokens.length > 0 ? tokens.join(',') : null;
 }
 
@@ -127,8 +189,10 @@ export function intersectLiveExtensions(local, remote) {
     durableWaits: a.durableWaits && b.durableWaits,
     hostSources: a.hostSources && b.hostSources,
     browserScreencast: a.browserScreencast && b.browserScreencast,
-    googleSetupRevision: a.googleSetupRevision && b.googleSetupRevision,
+    googleApproval: a.googleApproval && b.googleApproval,
     centerFiles: a.centerFiles && b.centerFiles,
+    primaryDelta: a.primaryDelta && b.primaryDelta,
+    scopeDirectory: a.scopeDirectory && b.scopeDirectory,
   });
 }
 
@@ -167,7 +231,7 @@ const LEGACY_STATE_KEYS = new Set([
   'activity',
   'learning',
 ]);
-const EXTENDED_STATE_KEYS = new Set([...LEGACY_STATE_KEYS, 'durableWaits', 'googleSetupRevision']);
+const EXTENDED_STATE_KEYS = new Set([...LEGACY_STATE_KEYS, 'durableWaits']);
 const HISTORY_ITEM_KEYS = new Set(['id', 'kind', 'messages', 'attribution']);
 // Live attribution is already a safe projection (Host-side whitelist + bounds in
 // runtime-live-projection); validate the exact shape here so a forged Host cannot
@@ -324,6 +388,14 @@ function checkToolSummaryFields(value, label) {
   }
 }
 
+function normalizePresentationForPeer(presentation, ext) {
+  const normalized = normalizeToolPresentation(presentation);
+  if (normalized.kind === GOOGLE_APPROVAL_PRESENTATION_KIND && !ext.googleApproval) {
+    throw invalid('google-approval presentation requires google-approval-v1 extension');
+  }
+  return normalized;
+}
+
 function normalizeNestedCalls(value, parentCallId, ext = ALL_LIVE_EXTENSIONS) {
   if (!Array.isArray(value) || value.length > MAX_NESTED_CALLS) {
     throw invalid('message nestedCalls must be an array of at most ' + MAX_NESTED_CALLS + ' items');
@@ -349,7 +421,7 @@ function normalizeNestedCalls(value, parentCallId, ext = ALL_LIVE_EXTENSIONS) {
     }
     // Same whitelist as tool/message presentations; an invalid shape rejects the frame.
     if (call.presentation !== undefined) {
-      const pres = normalizeToolPresentation(call.presentation);
+      const pres = normalizePresentationForPeer(call.presentation, ext);
       if (pres.kind === CENTER_FILE_PRESENTATION_KIND) {
         if (!ext.centerFiles) {
           throw invalid('center-file-published presentation requires center-files-v1 extension');
@@ -620,20 +692,21 @@ function assertNonNegativeSafeInteger(value, name) {
 
 /**
  * Normalize a live target. Exact {kind:'primary',botId} or
- * {kind:'work',botId,scopeId}; no caller native IDs.
+ * {kind:'work',botId,scopeId}; no caller native IDs. A UI that renders cards
+ * requests googleApproval explicitly on a negotiated owner chat watch.
  */
 export function normalizeLiveTarget(target) {
   if (!isPlainObject(target)) throw invalid('live target must be a plain object');
-  if (target.kind === 'primary') {
-    rejectUnknownFields(target, new Set(['kind', 'botId']), 'live target');
+  if (target.kind === 'primary' || target.kind === 'work') {
+    const work = target.kind === 'work';
+    rejectUnknownFields(target, new Set(['kind', 'botId', 'googleApproval', ...(work ? ['scopeId'] : [])]), 'live target');
     assertId(target.botId, 'target.botId');
-    return { kind: 'primary', botId: target.botId };
-  }
-  if (target.kind === 'work') {
-    rejectUnknownFields(target, new Set(['kind', 'botId', 'scopeId']), 'live target');
-    assertId(target.botId, 'target.botId');
-    assertId(target.scopeId, 'target.scopeId');
-    return { kind: 'work', botId: target.botId, scopeId: target.scopeId };
+    if (work) assertId(target.scopeId, 'target.scopeId');
+    if (target.googleApproval !== undefined && target.googleApproval !== true) {
+      throw invalid('target.googleApproval must be true when present');
+    }
+    return { kind: target.kind, botId: target.botId, ...(work ? { scopeId: target.scopeId } : {}),
+      ...(target.googleApproval === true ? { googleApproval: true } : {}) };
   }
   if (target.kind === 'browser') {
     rejectUnknownFields(target, new Set(['kind', 'botId', 'pageId', 'sessionId', 'lease']), 'live target');
@@ -647,7 +720,30 @@ export function normalizeLiveTarget(target) {
       ...(target.lease === undefined ? {} : { lease: normalizeLeaseToken(target.lease) }),
     };
   }
-  throw invalid("live target.kind must be 'primary', 'work' or 'browser'");
+  if (target.kind === 'scopes') {
+    rejectUnknownFields(target, new Set(['kind', 'scopeKind', 'scopeId']), 'live target');
+    let scopeKind;
+    if (target.scopeKind !== undefined) {
+      if (target.scopeKind !== 'room' && target.scopeKind !== 'dm') {
+        throw invalid("target.scopeKind must be 'room' or 'dm'");
+      }
+      scopeKind = target.scopeKind;
+    }
+    let scopeId;
+    if (target.scopeId !== undefined) {
+      assertId(target.scopeId, 'target.scopeId');
+      scopeId = target.scopeId;
+    }
+    if (scopeKind !== undefined && scopeId !== undefined) {
+      throw invalid('target.scopeKind and target.scopeId are mutually exclusive');
+    }
+    return {
+      kind: 'scopes',
+      ...(scopeKind !== undefined ? { scopeKind } : {}),
+      ...(scopeId !== undefined ? { scopeId } : {}),
+    };
+  }
+  throw invalid("live target.kind must be 'primary', 'work', 'browser' or 'scopes'");
 }
 
 const LEARNING_KEYS = new Set([
@@ -772,9 +868,6 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
   if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(state, 'durableWaits')) {
     throw invalid('state has unknown field: durableWaits');
   }
-  if (!ext.googleSetupRevision && Object.prototype.hasOwnProperty.call(state, 'googleSetupRevision')) {
-    throw invalid('state has unknown field: googleSetupRevision');
-  }
   if (!Array.isArray(state.history)) throw invalid('state.history must be an array');
   const messageKeys = new Set(LEGACY_MESSAGE_KEYS);
   if (ext.durableWaits) messageKeys.add('durableWait');
@@ -817,7 +910,7 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
       // Strict whitelist validation; replaces the value so any extra fields a
       // forged host added inside a presentation cannot reach clients.
       if (message.presentation !== undefined) {
-        const pres = normalizeToolPresentation(message.presentation);
+        const pres = normalizePresentationForPeer(message.presentation, ext);
         if (pres.kind === CENTER_FILE_PRESENTATION_KIND) {
           if (!ext.centerFiles) {
             throw invalid('center-file-published presentation requires center-files-v1 extension');
@@ -897,7 +990,7 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
       throw invalid('tool outcome must be ok, error, cancelled or interrupted');
     }
     if (tool.presentation !== undefined) {
-      const pres = normalizeToolPresentation(tool.presentation);
+      const pres = normalizePresentationForPeer(tool.presentation, ext);
       if (pres.kind === CENTER_FILE_PRESENTATION_KIND) {
         if (!ext.centerFiles) {
           throw invalid('center-file-published presentation requires center-files-v1 extension');
@@ -934,9 +1027,6 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
       delete state.durableWaits;
     }
   }
-  if (Object.prototype.hasOwnProperty.call(state, 'googleSetupRevision')) {
-    assertNonNegativeSafeInteger(state.googleSetupRevision, 'state.googleSetupRevision');
-  }
   return state;
 }
 
@@ -957,6 +1047,35 @@ function downgradeAttributionForPeer(attribution, allowHostSources) {
   return attribution;
 }
 
+function historyApprovalDetails(details, supported) {
+  if (details?.presentation?.kind !== GOOGLE_APPROVAL_PRESENTATION_KIND) return details;
+  const { presentation, ...rest } = details;
+  // A salvaged tool result can contain its last live details after crash/abort. It is not a waiter.
+  if (!supported || presentation.status === 'pending' || presentation.status === 'submitting') return rest;
+  const safe = projectToolPresentation(details);
+  return safe ? { ...rest, presentation: safe } : rest;
+}
+
+/** Project before history pagination/chunk serialization; covers both top-level and Code Mode results. */
+export function projectGoogleApprovalHistoryEntry(entry, supported) {
+  if (!Array.isArray(entry?.model)) return entry;
+  const model = entry.model.map((message) => {
+    if (message?.role !== 'toolResult' || !isPlainObject(message.details)) return message;
+    let details = historyApprovalDetails(message.details, supported);
+    if (Array.isArray(details.calls)) {
+      const calls = details.calls.map((call) => historyApprovalDetails(call, supported));
+      if (calls.some((call, index) => call !== details.calls[index])) details = { ...details, calls };
+    }
+    return details === message.details ? message : { ...message, details };
+  });
+  return model.some((message, index) => message !== entry.model[index]) ? { ...entry, model } : entry;
+}
+
+function omitPresentationForPeer(presentation, ext) {
+  return (!ext.centerFiles && presentation?.kind === CENTER_FILE_PRESENTATION_KIND) ||
+    (!ext.googleApproval && presentation?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND);
+}
+
 /**
  * Project a live snapshot for a specific peer's negotiated wire extensions.
  * Never mutates the input snapshot. When a peer did not negotiate an extension:
@@ -966,13 +1085,13 @@ function downgradeAttributionForPeer(attribution, allowHostSources) {
  *  - hostSources off: maps schedule -> legacy host (no sourceType),
  *    task_dispatch -> webhook, and google-workspace-assistant -> google-workspace-rule,
  *    while preserving google-workspace-rule and webhook markers expected on D.
- *  - googleSetupRevision off: omits the setup revision invalidation signal.
  *  - centerFiles off: strips user message.bodyParts (leaving plain text) and
  *    center-file-published presentations on messages, nestedCalls, and tools.
+ *  - googleApproval off: strips google-approval from the same presentation lanes.
  */
 export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   const ext = normalizeLiveExtensions(peerExtensions);
-  if (ext.durableWaits && ext.hostSources && ext.googleSetupRevision && ext.centerFiles) return snapshot;
+  if (ext.durableWaits && ext.hostSources && ext.googleApproval && ext.centerFiles) return snapshot;
   if (!isPlainObject(snapshot) || !isPlainObject(snapshot.state)) return snapshot;
   const state = snapshot.state;
   let stateChanged = false;
@@ -987,10 +1106,7 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(state, 'durableWaits')) {
     delete cloneState().durableWaits;
   }
-  if (!ext.googleSetupRevision && Object.prototype.hasOwnProperty.call(state, 'googleSetupRevision')) {
-    delete cloneState().googleSetupRevision;
-  }
-  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles) && Array.isArray(state.history) && state.history.length > 0) {
+  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles || !ext.googleApproval) && Array.isArray(state.history) && state.history.length > 0) {
     let historyChanged = false;
     const nextHistory = state.history.map((item) => {
       if (!isPlainObject(item)) return item;
@@ -1003,7 +1119,7 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
           changed = true;
         }
       }
-      if ((!ext.durableWaits || !ext.centerFiles) && Array.isArray(item.messages)) {
+      if ((!ext.durableWaits || !ext.centerFiles || !ext.googleApproval) && Array.isArray(item.messages)) {
         let msgsChanged = false;
         const nextMessages = item.messages.map((message) => {
           if (!isPlainObject(message)) return message;
@@ -1014,31 +1130,25 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
             nextMessage = rest;
             msgChanged = true;
           }
-          if (!ext.centerFiles) {
-            if (Object.prototype.hasOwnProperty.call(nextMessage, 'bodyParts')) {
-              const { bodyParts: _dropped, ...rest } = nextMessage;
-              nextMessage = rest;
+          if (!ext.centerFiles && Object.prototype.hasOwnProperty.call(nextMessage, 'bodyParts')) {
+            const { bodyParts: _dropped, ...rest } = nextMessage;
+            nextMessage = rest;
+            msgChanged = true;
+          }
+          if (omitPresentationForPeer(nextMessage.presentation, ext)) {
+            const { presentation: _dropped, ...rest } = nextMessage;
+            nextMessage = rest;
+            msgChanged = true;
+          }
+          if (Array.isArray(nextMessage.nestedCalls)) {
+            const nested = nextMessage.nestedCalls.map((call) => {
+              if (!omitPresentationForPeer(call?.presentation, ext)) return call;
+              const { presentation: _dropped, ...rest } = call;
+              return rest;
+            });
+            if (nested.some((call, index) => call !== nextMessage.nestedCalls[index])) {
+              nextMessage = { ...nextMessage, nestedCalls: nested };
               msgChanged = true;
-            }
-            if (nextMessage.presentation?.kind === CENTER_FILE_PRESENTATION_KIND) {
-              const { presentation: _dropped, ...rest } = nextMessage;
-              nextMessage = rest;
-              msgChanged = true;
-            }
-            if (Array.isArray(nextMessage.nestedCalls)) {
-              let nestedChanged = false;
-              const nextNested = nextMessage.nestedCalls.map((call) => {
-                if (!isPlainObject(call) || call.presentation?.kind !== CENTER_FILE_PRESENTATION_KIND) {
-                  return call;
-                }
-                nestedChanged = true;
-                const { presentation: _dropped, ...rest } = call;
-                return rest;
-              });
-              if (nestedChanged) {
-                nextMessage = { ...nextMessage, nestedCalls: nextNested };
-                msgChanged = true;
-              }
             }
           }
           if (msgChanged) msgsChanged = true;
@@ -1060,7 +1170,7 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
       cloneState().generation = { ...state.generation, attribution: nextAttr };
     }
   }
-  if ((!ext.durableWaits || !ext.centerFiles) && Array.isArray(state.tools) && state.tools.length > 0) {
+  if ((!ext.durableWaits || !ext.centerFiles || !ext.googleApproval) && Array.isArray(state.tools) && state.tools.length > 0) {
     let toolsChanged = false;
     const nextTools = state.tools.map((tool) => {
       if (!isPlainObject(tool)) return tool;
@@ -1071,7 +1181,7 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
         nextTool = rest;
         toolChanged = true;
       }
-      if (!ext.centerFiles && nextTool.presentation?.kind === CENTER_FILE_PRESENTATION_KIND) {
+      if (omitPresentationForPeer(nextTool.presentation, ext)) {
         const { presentation: _dropped, ...rest } = nextTool;
         nextTool = rest;
         toolChanged = true;
@@ -1136,12 +1246,10 @@ export function normalizeLiveSnapshot(frame, target, options) {
     sequence: frame.sequence,
     state: normalizeLiveState(frame.state, ext),
   };
-  if (isWork && Object.prototype.hasOwnProperty.call(snapshot.state, 'googleSetupRevision')) {
-    throw invalid('work snapshot must not carry googleSetupRevision');
-  }
   if (isWork) snapshot.scopeId = frame.scopeId;
   if (target) {
     if (target.kind === 'browser') throw invalid('browser routes require browser frame packets');
+    if (target.kind === 'scopes') throw invalid('scopes routes require scope-snapshot or scope-update frames');
     if (frame.botId !== target.botId) throw invalid('snapshot botId does not match target');
     if (target.kind === 'work') {
       if (!isWork) throw invalid('work snapshot must carry scopeId');
@@ -1153,6 +1261,351 @@ export function normalizeLiveSnapshot(frame, target, options) {
     }
   }
   return snapshot;
+}
+
+// Strict update envelope; primary-only (no scopeId), conversationId never null.
+const UPDATE_FRAME_KEYS = new Set(['type', 'botId', 'conversationId', 'sequence', 'baseSequence', 'changes']);
+
+// Smallest state accepted by normalizeLiveState; update changes are overlaid on
+// it so each changed field gets exactly the same validation as in a snapshot.
+function minimalLiveStateBase() {
+  return {
+    history: [],
+    historyTruncated: false,
+    lastEntryId: null,
+    generation: null,
+    tools: [],
+    toolsTruncated: false,
+    busy: false,
+    queuedCount: 0,
+  };
+}
+
+/**
+ * Normalize a primary field-replacement update frame (primary-delta-v1 only).
+ * Every changed key must be a known state field (extension-gated like a
+ * snapshot) and each value is validated by the snapshot validator; there is
+ * no removal semantics: a field that disappears forces a full snapshot.
+ * sequence must advance past baseSequence; whether baseSequence matches the
+ * receiver's last frame is checked by each hop, never repaired silently.
+ */
+export function normalizeLiveUpdate(frame, target, options) {
+  if (!isPlainObject(frame)) throw invalid('update frame must be a plain object');
+  rejectUnknownFields(frame, UPDATE_FRAME_KEYS, 'update frame');
+  if (frame.type !== 'update') throw invalid('update frame type must be update');
+  const ext = resolveValidationExtensions(options);
+  if (!ext.primaryDelta) throw invalid('update frames require the primary-delta-v1 extension');
+  assertId(frame.botId, 'botId');
+  assertId(frame.conversationId, 'conversationId');
+  assertNonNegativeSafeInteger(frame.sequence, 'update sequence');
+  assertNonNegativeSafeInteger(frame.baseSequence, 'update baseSequence');
+  if (frame.sequence <= frame.baseSequence) throw invalid('update sequence must advance past baseSequence');
+  if (!isPlainObject(frame.changes)) throw invalid('update changes must be a plain object');
+  let json;
+  try {
+    json = JSON.stringify({
+      type: frame.type,
+      botId: frame.botId,
+      conversationId: frame.conversationId,
+      sequence: frame.sequence,
+      baseSequence: frame.baseSequence,
+      changes: frame.changes,
+    });
+  } catch {
+    throw invalid('update frame must be JSON-serializable');
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_LIVE_JSON_BYTES) {
+    throw messageError('REQUEST_TOO_LARGE', 'live frame exceeds 8 MiB');
+  }
+  const keys = Object.keys(frame.changes);
+  for (const key of keys) {
+    if (!EXTENDED_STATE_KEYS.has(key)) throw invalid(`update changes has unknown field: ${key}`);
+    if (frame.changes[key] === undefined) throw invalid(`update change ${key} must carry a value`);
+  }
+  const merged = normalizeLiveState({ ...minimalLiveStateBase(), ...frame.changes }, ext);
+  const changes = {};
+  for (const key of keys) changes[key] = merged[key];
+  if (target) {
+    if (target.kind !== 'primary') throw invalid('update frames are allowed only on primary routes');
+    if (frame.botId !== target.botId) throw invalid('update botId does not match target');
+  }
+  return {
+    type: 'update',
+    botId: frame.botId,
+    conversationId: frame.conversationId,
+    sequence: frame.sequence,
+    baseSequence: frame.baseSequence,
+    changes,
+  };
+}
+
+const SCOPE_DIRECTORY_ENTRY_KEYS = new Set(['scope', 'authorityDeviceId', 'isAuthority', 'summary']);
+const SCOPE_SNAPSHOT_FRAME_KEYS = new Set([
+  'type',
+  'deviceId',
+  'sequence',
+  'scopeKind',
+  'scopeId',
+  'items',
+  'deletedScopeIds',
+  'truncated',
+]);
+const SCOPE_UPDATE_FRAME_KEYS = new Set([
+  'type',
+  'deviceId',
+  'sequence',
+  'baseSequence',
+  'scopeKind',
+  'scopeId',
+  'upsert',
+  'removedScopeIds',
+  'deletedScopeIds',
+  'truncated',
+]);
+
+function normalizeScopeFilterFields(frame, label) {
+  let scopeKind;
+  if (frame.scopeKind !== undefined) {
+    if (frame.scopeKind !== 'room' && frame.scopeKind !== 'dm') {
+      throw invalid(`${label} scopeKind must be 'room' or 'dm'`);
+    }
+    scopeKind = frame.scopeKind;
+  }
+  let scopeId;
+  if (frame.scopeId !== undefined) {
+    assertId(frame.scopeId, `${label} scopeId`);
+    scopeId = frame.scopeId;
+  }
+  if (scopeKind !== undefined && scopeId !== undefined) {
+    throw invalid(`${label} scopeKind and scopeId are mutually exclusive`);
+  }
+  return { scopeKind, scopeId };
+}
+
+function assertScopeIdList(value, maxLen, label, expectedScopeId) {
+  if (!Array.isArray(value) || value.length > maxLen) {
+    throw invalid(`${label} must be an array of at most ${maxLen} scopeIds`);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of value) {
+    assertId(raw, `${label} item`);
+    if (seen.has(raw)) throw invalid(`${label} contains duplicate scopeId`);
+    if (expectedScopeId !== undefined && raw !== expectedScopeId) {
+      throw invalid(`${label} scopeId does not match frame scopeId filter`);
+    }
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
+export function normalizeScopeDirectoryEntry(entry, label = 'scope directory entry') {
+  if (!isPlainObject(entry)) throw invalid(`${label} must be a plain object`);
+  rejectUnknownFields(entry, SCOPE_DIRECTORY_ENTRY_KEYS, label);
+  const scope = normalizeScope(entry.scope);
+  if (scope.deletedAt !== undefined) {
+    throw invalid(`${label} active entry must not carry deletedAt`);
+  }
+  const authorityDeviceId = entry.authorityDeviceId === null ? null : entry.authorityDeviceId;
+  if (authorityDeviceId !== null) {
+    assertId(authorityDeviceId, `${label}.authorityDeviceId`);
+  }
+  if (typeof entry.isAuthority !== 'boolean') {
+    throw invalid(`${label}.isAuthority must be a boolean`);
+  }
+  const summary = normalizeScopeSummary(entry.summary, `${label}.summary`);
+  return { scope, authorityDeviceId, isAuthority: entry.isAuthority, summary };
+}
+
+function normalizeScopeEntriesList(value, { scopeKind, scopeId }, label) {
+  if (!Array.isArray(value) || value.length > MAX_SCOPE_DIRECTORY_ITEMS) {
+    throw invalid(`${label} must be an array of at most ${MAX_SCOPE_DIRECTORY_ITEMS} entries`);
+  }
+  if (scopeId !== undefined && value.length > 1) {
+    throw invalid(`${label} for a single scopeId must contain at most 1 entry`);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of value) {
+    const entry = normalizeScopeDirectoryEntry(raw, label);
+    const sid = entry.scope.scopeId;
+    if (seen.has(sid)) throw invalid(`${label} contains duplicate scopeId`);
+    if (scopeKind !== undefined && entry.scope.kind !== scopeKind) {
+      throw invalid(`${label} entry kind does not match frame scopeKind filter`);
+    }
+    if (scopeId !== undefined && sid !== scopeId) {
+      throw invalid(`${label} entry scopeId does not match frame scopeId filter`);
+    }
+    seen.add(sid);
+    out.push(entry);
+  }
+  return out;
+}
+
+function assertScopeLiveTargetMatch(target, scopeKind, scopeId, label) {
+  if (!target) return;
+  if (target.kind !== 'scopes') throw invalid(`${label} is allowed only on scopes routes`);
+  if (target.scopeKind !== scopeKind || target.scopeId !== scopeId) {
+    throw invalid(`${label} filter does not match target`);
+  }
+}
+
+export function normalizeScopeSnapshot(frame, target, options) {
+  if (!isPlainObject(frame)) throw invalid('scope-snapshot frame must be a plain object');
+  rejectUnknownFields(frame, SCOPE_SNAPSHOT_FRAME_KEYS, 'scope-snapshot frame');
+  if (frame.type !== 'scope-snapshot') throw invalid('scope-snapshot frame type must be scope-snapshot');
+  const ext = resolveValidationExtensions(options);
+  if (!ext.scopeDirectory) {
+    throw invalid('scope-snapshot frames require the scope-directory-v1 extension');
+  }
+  assertId(frame.deviceId, 'scope-snapshot deviceId');
+  assertNonNegativeSafeInteger(frame.sequence, 'scope-snapshot sequence');
+  const { scopeKind, scopeId } = normalizeScopeFilterFields(frame, 'scope-snapshot');
+  if (typeof frame.truncated !== 'boolean') {
+    throw invalid('scope-snapshot truncated must be a boolean');
+  }
+  let json;
+  try {
+    json = JSON.stringify({
+      type: frame.type,
+      deviceId: frame.deviceId,
+      sequence: frame.sequence,
+      ...(scopeKind !== undefined ? { scopeKind } : {}),
+      ...(scopeId !== undefined ? { scopeId } : {}),
+      items: frame.items,
+      deletedScopeIds: frame.deletedScopeIds,
+      truncated: frame.truncated,
+    });
+  } catch {
+    throw invalid('scope-snapshot frame must be JSON-serializable');
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_SCOPE_LIVE_JSON_BYTES) {
+    throw messageError('REQUEST_TOO_LARGE', 'scope live frame exceeds 512 KiB');
+  }
+  const items = normalizeScopeEntriesList(frame.items, { scopeKind, scopeId }, 'scope-snapshot items');
+  const deletedScopeIds = assertScopeIdList(
+    frame.deletedScopeIds,
+    MAX_SCOPE_DIRECTORY_DELETED,
+    'scope-snapshot deletedScopeIds',
+    scopeId
+  );
+  const itemIds = new Set(items.map((item) => item.scope.scopeId));
+  for (const sid of deletedScopeIds) {
+    if (itemIds.has(sid)) {
+      throw invalid('scope-snapshot scopeId cannot be both active and deleted');
+    }
+  }
+  assertScopeLiveTargetMatch(target, scopeKind, scopeId, 'scope-snapshot');
+  return {
+    type: 'scope-snapshot',
+    deviceId: frame.deviceId,
+    sequence: frame.sequence,
+    ...(scopeKind !== undefined ? { scopeKind } : {}),
+    ...(scopeId !== undefined ? { scopeId } : {}),
+    items,
+    deletedScopeIds,
+    truncated: frame.truncated,
+  };
+}
+
+export function normalizeScopeUpdate(frame, target, options) {
+  if (!isPlainObject(frame)) throw invalid('scope-update frame must be a plain object');
+  rejectUnknownFields(frame, SCOPE_UPDATE_FRAME_KEYS, 'scope-update frame');
+  if (frame.type !== 'scope-update') throw invalid('scope-update frame type must be scope-update');
+  const ext = resolveValidationExtensions(options);
+  if (!ext.scopeDirectory) {
+    throw invalid('scope-update frames require the scope-directory-v1 extension');
+  }
+  assertId(frame.deviceId, 'scope-update deviceId');
+  assertNonNegativeSafeInteger(frame.sequence, 'scope-update sequence');
+  assertNonNegativeSafeInteger(frame.baseSequence, 'scope-update baseSequence');
+  if (frame.sequence <= frame.baseSequence) {
+    throw invalid('scope-update sequence must advance past baseSequence');
+  }
+  const { scopeKind, scopeId } = normalizeScopeFilterFields(frame, 'scope-update');
+  if (frame.truncated !== undefined && typeof frame.truncated !== 'boolean') {
+    throw invalid('scope-update truncated must be a boolean');
+  }
+  let json;
+  try {
+    json = JSON.stringify({
+      type: frame.type,
+      deviceId: frame.deviceId,
+      sequence: frame.sequence,
+      baseSequence: frame.baseSequence,
+      ...(scopeKind !== undefined ? { scopeKind } : {}),
+      ...(scopeId !== undefined ? { scopeId } : {}),
+      upsert: frame.upsert,
+      removedScopeIds: frame.removedScopeIds,
+      deletedScopeIds: frame.deletedScopeIds,
+      ...(frame.truncated !== undefined ? { truncated: frame.truncated } : {}),
+    });
+  } catch {
+    throw invalid('scope-update frame must be JSON-serializable');
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_SCOPE_LIVE_JSON_BYTES) {
+    throw messageError('REQUEST_TOO_LARGE', 'scope live frame exceeds 512 KiB');
+  }
+  const upsert = normalizeScopeEntriesList(frame.upsert, { scopeKind, scopeId }, 'scope-update upsert');
+  const removedScopeIds = assertScopeIdList(
+    frame.removedScopeIds,
+    MAX_SCOPE_DIRECTORY_ITEMS,
+    'scope-update removedScopeIds',
+    scopeId
+  );
+  const deletedScopeIds = assertScopeIdList(
+    frame.deletedScopeIds,
+    MAX_SCOPE_DIRECTORY_DELETED,
+    'scope-update deletedScopeIds',
+    scopeId
+  );
+  const upsertIds = new Set(upsert.map((item) => item.scope.scopeId));
+  const removedSet = new Set(removedScopeIds);
+  for (const sid of removedScopeIds) {
+    if (upsertIds.has(sid)) {
+      throw invalid('scope-update scopeId cannot appear in both upsert and removedScopeIds');
+    }
+  }
+  for (const sid of deletedScopeIds) {
+    if (upsertIds.has(sid) || removedSet.has(sid)) {
+      throw invalid('scope-update scopeId cannot appear in deletedScopeIds alongside upsert or removedScopeIds');
+    }
+  }
+  assertScopeLiveTargetMatch(target, scopeKind, scopeId, 'scope-update');
+  return {
+    type: 'scope-update',
+    deviceId: frame.deviceId,
+    sequence: frame.sequence,
+    baseSequence: frame.baseSequence,
+    ...(scopeKind !== undefined ? { scopeKind } : {}),
+    ...(scopeId !== undefined ? { scopeId } : {}),
+    upsert,
+    removedScopeIds,
+    deletedScopeIds,
+    ...(frame.truncated !== undefined ? { truncated: frame.truncated } : {}),
+  };
+}
+
+/** Normalize a snapshot, primary-delta update, or scope-directory live frame. */
+export function normalizeLiveFrame(frame, target, options) {
+  if (isPlainObject(frame)) {
+    if (frame.type === 'update') return normalizeLiveUpdate(frame, target, options);
+    if (frame.type === 'scope-snapshot') return normalizeScopeSnapshot(frame, target, options);
+    if (frame.type === 'scope-update') return normalizeScopeUpdate(frame, target, options);
+  }
+  return normalizeLiveSnapshot(frame, target, options);
+}
+
+/**
+ * Project an update for a peer's negotiated extensions with the same rules as
+ * projectLiveSnapshotForPeer, applied only to the changed fields. A field the
+ * peer cannot see (e.g. durableWaits) is dropped; the result may be empty.
+ */
+export function projectLiveUpdateForPeer(update, peerExtensions) {
+  if (!isPlainObject(update) || !isPlainObject(update.changes)) return update;
+  const projected = projectLiveSnapshotForPeer({ state: update.changes }, peerExtensions);
+  return projected.state === update.changes ? update : { ...update, changes: projected.state };
 }
 
 function normalizeLiveEnd(frame, label) {
@@ -1260,9 +1713,16 @@ function normalizeBrowserLiveAck(frame, idField, options) {
 
 function normalizeWireLiveTarget(frame, idField, options) {
   const target = normalizeLiveTarget(frame.target);
-  if (target.kind === 'browser' && (!resolveValidationExtensions(options).browserScreencast ||
+  const ext = resolveValidationExtensions(options);
+  if (target.googleApproval && !ext.googleApproval) {
+    throw invalid('googleApproval requires google-approval-v1 extension');
+  }
+  if (target.kind === 'browser' && (!ext.browserScreencast ||
       !isBrowserStreamId(frame[idField]))) {
     throw invalid('browser screencast extension or stream ID is missing');
+  }
+  if (target.kind === 'scopes' && !resolveValidationExtensions(options).scopeDirectory) {
+    throw invalid('scope-directory-v1 extension is required for scopes live target');
   }
   return target;
 }
@@ -1320,7 +1780,7 @@ export function readLiveHostFrame(parsed, options) {
     case 'live-frame': {
       rejectUnknownFields(parsed, new Set(['type', 'routeId', 'frame']), 'live-frame frame');
       assertId(parsed.routeId, 'routeId');
-      return { type: 'live-frame', routeId: parsed.routeId, frame: normalizeLiveSnapshot(parsed.frame, undefined, options) };
+      return { type: 'live-frame', routeId: parsed.routeId, frame: normalizeLiveFrame(parsed.frame, undefined, options) };
     }
     case 'live-end': {
       rejectUnknownFields(parsed, new Set(['type', 'routeId', 'reason', 'code']), 'live-end frame');
@@ -1341,14 +1801,22 @@ export function readLiveServerFrame(parsed, options) {
   if (!isPlainObject(parsed)) throw invalid('live frame must be an object');
   switch (parsed.type) {
     case 'live-request': {
-      rejectUnknownFields(parsed, new Set(['type', 'routeId', 'fromDeviceId', 'target']), 'live-request frame');
+      rejectUnknownFields(parsed, new Set(['type', 'routeId', 'fromDeviceId', 'target', 'delta']), 'live-request frame');
       assertId(parsed.routeId, 'routeId');
       assertId(parsed.fromDeviceId, 'fromDeviceId');
+      const target = normalizeWireLiveTarget(parsed, 'routeId', options);
+      // delta:true is the relay's statement that both hops negotiated
+      // primary-delta-v1 for this primary route; it is never implied.
+      if (parsed.delta !== undefined &&
+          (parsed.delta !== true || !resolveValidationExtensions(options).primaryDelta || target.kind !== 'primary')) {
+        throw invalid('live-request delta requires primary-delta-v1 on a primary route');
+      }
       return {
         type: 'live-request',
         routeId: parsed.routeId,
         fromDeviceId: parsed.fromDeviceId,
-        target: normalizeWireLiveTarget(parsed, 'routeId', options),
+        target,
+        ...(parsed.delta === true ? { delta: true } : {}),
       };
     }
     case 'live-cancel': {
@@ -1366,7 +1834,7 @@ export function readLiveServerFrame(parsed, options) {
         type: 'live-frame',
         watchId: parsed.watchId,
         targetDeviceId: parsed.targetDeviceId,
-        frame: normalizeLiveSnapshot(parsed.frame, undefined, options),
+        frame: normalizeLiveFrame(parsed.frame, undefined, options),
       };
     }
     case 'live-end': {

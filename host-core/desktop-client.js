@@ -8,13 +8,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { connectCenter, validateCenterUrl } from './center-client.js';
 import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
+import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+  normalizeTaskChangesResult,
+} from '../center-contract/host-events.js';
 import { createHash } from 'node:crypto';
 import { assertId, assertRevision, messageError } from './message-protocol.js';
 import { assertUuid } from './pending-store.js';
 import { openPendingClient } from './pending-client.js';
-import { BROWSER_SETUP_ERROR_CODES } from './browser-setup-protocol.js';
+import { BROWSER_ERROR_CODES } from './browser-setup-protocol.js';
 import { browserEgressIdentityDigest, createBrowserEgressClient } from './bot-browser/egress-client.js';
 import { collectBotDirectory } from './bot-directory.js';
+import {
+  botDirectoryKey,
+  compareBotDirectoryEntries,
+  createBotSyncState,
+} from './bot-directory-sync.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
 import { openRemoteControl } from './remote-control-client.js';
 import {
@@ -26,6 +37,7 @@ import {
 } from './remote-control-protocol.js';
 import {
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
+  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
   normalizeLiveTarget,
 } from './remote-live-protocol.js';
 import { parseRelayUrl, assertDeviceToken, isCertificateError } from './relay-protocol.js';
@@ -36,6 +48,7 @@ import {
 } from './desktop-ui-store.js';
 
 export const DESKTOP_MAX_OBSERVATIONS = LIVE_MAX_CLIENT_SUBSCRIPTIONS; // 8
+export const DESKTOP_MAX_SCOPE_OBSERVATIONS = LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS; // 32
 export const DESKTOP_CALL_TIMEOUT_MS = CONTROL_CLIENT_TIMEOUT_MS; // 25000 for ordinary calls
 export const INTENT_METHODS = new Set([
   'createBot',
@@ -50,7 +63,7 @@ export const INTENT_METHODS = new Set([
 const MAX_CA_PEM_BYTES = 65536; // 64 KiB
 const MAX_ERROR_MESSAGE_BYTES = 512;
 const STABLE_ERROR_CODES = new Set([...CONTROL_ERROR_CODES, 'REPLACED', 'PENDING_BUSY', 'CERTIFICATE_ERROR', 'OAUTH_ACCESS_REVOKED']);
-const BROWSER_SETUP_RESPONDED_CODES = new Set(BROWSER_SETUP_ERROR_CODES);
+const BROWSER_SETUP_RESPONDED_CODES = new Set(BROWSER_ERROR_CODES);
 const ADMIN_REQUEST_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const LOCAL_OFFLINE_OPS = new Set(['pending_enqueue', 'pending_get', 'pending_list', 'pending_cancel', 'ui_get', 'ui_set']);
 const CENTER_LIFECYCLE_OPS = new Set(['center_connect', 'center_status', 'center_disconnect', 'center_store', 'status', 'disconnect', 'unobserve']);
@@ -271,6 +284,49 @@ export function openDesktopClient(options) {
   const uiStore = openDesktopUiStore({ dataRoot: resolvedDataRoot });
   const clientId = uiStore.clientId;
   const emitEvent = onEvent ?? (() => {});
+  // Payload-free Center change notification for the page (names only).
+  const emitCenterEvent = (event) => {
+    if (closed) return;
+    try {
+      void Promise.resolve(emitEvent({ type: 'center_event', event })).catch(() => {});
+    } catch {
+      /* ignore event listener errors */
+    }
+  };
+  // Enumerated Center change events forwarded through this broker. All listed
+  // events share the same per-connection capabilities announcement lifecycle.
+  const DESKTOP_ADVERTISED_CHANGE_EVENTS = [
+    CENTER_TASKS_CHANGED_EVENT,
+    CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  ];
+  let changeFeedAnnounced = false;
+  // Center-authoritative incremental bot directory cache, strictly scoped to
+  // (centerGeneration, centerClient, sessionGeneration, centerUrl, deviceId).
+  let directoryCache = null;
+  const resetDirectoryCache = () => {
+    directoryCache = null;
+  };
+  const markDirectoryCacheDirty = (gen, client) => {
+    if (
+      directoryCache &&
+      directoryCache.centerGeneration === gen &&
+      directoryCache.centerClient === client
+    ) {
+      directoryCache.dirty = true;
+      directoryCache.relayDevicesDirty = true;
+    }
+  };
+  const announceChangeFeed = (client) => {
+    if (closed || !client || centerClient !== client || centerState !== 'ready') return;
+    if (!DESKTOP_ADVERTISED_CHANGE_EVENTS.some((name) => client.supportsEvent?.(name) === true)) return;
+    changeFeedAnnounced = true;
+    emitCenterEvent(CENTER_HOST_CAPABILITIES_EVENT);
+  };
+  const endChangeFeed = () => {
+    if (!changeFeedAnnounced) return;
+    changeFeedAnnounced = false;
+    emitCenterEvent(CENTER_HOST_CAPABILITIES_EVENT);
+  };
 
   let closed = false;
   let closePromise = null;
@@ -448,7 +504,11 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    resetDirectoryCache();
     if (previous) void previous.close();
+    // The confirmed change feed ended with this connection: pages fall back to
+    // their legacy poll until a new connection confirms it again.
+    endChangeFeed();
     if (failure.permanent) {
       centerCredentials = null;
       cancelCenterRetry();
@@ -520,6 +580,24 @@ export function openDesktopClient(options) {
               /* ignore event listener errors */
             }
           },
+          // Task list invalidation (no payload); the page pulls the delta itself.
+          onTasksChanged: () => {
+            if (closed || !client || centerClient !== client || myGeneration !== centerGeneration || centerState !== 'ready') return;
+            emitCenterEvent(CENTER_TASKS_CHANGED_EVENT);
+          },
+          // Bot directory / device online / capability invalidation (no payload).
+          onBotDirectoryChanged: () => {
+            if (closed || !client || centerClient !== client || myGeneration !== centerGeneration) return;
+            markDirectoryCacheDirty(myGeneration, client);
+            if (centerState !== 'ready') return;
+            emitCenterEvent(CENTER_BOT_DIRECTORY_CHANGED_EVENT);
+          },
+          // Per-connection handshake: the page re-probes change-feed support.
+          // Before `ready` it is announced when the connection becomes ready.
+          onCapabilities: () => {
+            if (closed || myGeneration !== centerGeneration) return;
+            announceChangeFeed(client);
+          },
         });
         if (closed || myGeneration !== centerGeneration || attempt.controller.signal.aborted) {
           await client.close();
@@ -542,6 +620,8 @@ export function openDesktopClient(options) {
         centerRetryCount = 0;
         writeCenterPendingProfile(centerKey, credentials, linkUrl);
         writeSavedCenterCredentials(credentials);
+        // Capability may have been confirmed before `ready`; let the page re-probe.
+        announceChangeFeed(client);
         return centerStatus();
       } catch (error) {
         if (client && centerClient !== client) await client.close();
@@ -630,6 +710,8 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    resetDirectoryCache();
+    endChangeFeed();
     if (previous) await previous.close();
     if (closed || myGeneration !== centerGeneration || reqSignal?.aborted) {
       throw brokerError('CANCELLED', 'not-sent', 'center connection superseded');
@@ -717,6 +799,8 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    resetDirectoryCache();
+    endChangeFeed();
     if (previous) await previous.close();
     return centerStatus();
   }
@@ -767,6 +851,8 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    resetDirectoryCache();
+    endChangeFeed();
     if (previous) await previous.close();
     // A concurrent connect/store could have bumped the generation while we were
     // closing — if so, let it win instead of overwriting it with this record.
@@ -1057,6 +1143,7 @@ export function openDesktopClient(options) {
     cancelCenterProbe();
     centerRelayConnection = null;
     generation += 1;
+    resetDirectoryCache();
     phase = 'disconnected';
     redactedConn = null;
     abortAllObservations();
@@ -1301,6 +1388,7 @@ export function openDesktopClient(options) {
         connectController,
       };
       activeSession = session;
+      resetDirectoryCache();
 
       try {
         await ensurePendingProfile(profileKey);
@@ -1431,6 +1519,8 @@ export function openDesktopClient(options) {
     abortCenterRequests();
     const previous = centerClient;
     centerClient = null;
+    resetDirectoryCache();
+    endChangeFeed();
     if (previous) await previous.close();
     await Promise.allSettled(oldObservations);
     return buildStatusSnapshot();
@@ -1516,9 +1606,439 @@ export function openDesktopClient(options) {
     }
   }
 
+  function nonEmptyText(value) {
+    return typeof value === 'string' && value.trim() !== '' ? value : '';
+  }
+
+  function getValidDirectoryCache(myCenterGen, myClient, mySessionGen, myCenterUrl, myDeviceId) {
+    if (
+      !directoryCache ||
+      directoryCache.centerGeneration !== myCenterGen ||
+      directoryCache.centerClient !== myClient ||
+      directoryCache.sessionGeneration !== mySessionGen ||
+      directoryCache.centerUrl !== myCenterUrl ||
+      directoryCache.deviceId !== myDeviceId
+    ) {
+      return null;
+    }
+    return directoryCache;
+  }
+
+  function isCompleteCenterBot(bot) {
+    return Boolean(
+      bot &&
+      typeof bot.botId === 'string' && bot.botId.length > 0 &&
+      typeof bot.name === 'string' &&
+      typeof bot.primaryConversationId === 'string' && bot.primaryConversationId.length > 0,
+    );
+  }
+
+  function buildHostProbeSignature(centerDevice, centerBots) {
+    const botSig = centerBots
+      .map((b) => [
+        b.botId,
+        b.name ?? '',
+        b.description ?? '',
+        b.isPrimary ? 1 : 0,
+        b.archivedAt ?? '',
+        b.lastActivityAt ?? '',
+        b.primaryConversationId ?? '',
+      ])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return JSON.stringify([
+      centerDevice.online ? 1 : 0,
+      centerDevice.controlProtocol,
+      centerDevice.scopeProtocol,
+      centerDevice.hostSessionSeq ?? 0,
+      botSig,
+    ]);
+  }
+
+  function toBotDirectoryEntry(bot, device, online) {
+    const resolvedModel = bot.resolvedModel ?? undefined;
+    const effectiveRef = resolvedModel ? resolvedModel.effectiveModelRef : (bot.modelRef ?? null);
+    const deviceName = device?.displayName || nonEmptyText(bot.deviceName) || bot.deviceId;
+    const platform = nonEmptyText(device?.platform) || nonEmptyText(bot.platform);
+    return {
+      ...bot,
+      role: typeof bot.role === 'string' && bot.role ? bot.role : (typeof bot.name === 'string' ? bot.name : bot.botId),
+      description: bot.description ?? '',
+      cwd: bot.cwd ?? '',
+      modelRef: effectiveRef,
+      ...(resolvedModel ? { resolvedModel } : {}),
+      primaryConversationId: bot.primaryConversationId ?? '',
+      createdAt: bot.createdAt ?? '',
+      isPrimary: Boolean(bot.isPrimary),
+      lastActivityAt: bot.lastActivityAt ?? null,
+      lastPreview: bot.lastPreview ?? null,
+      archivedAt: bot.archivedAt ?? null,
+      deviceName,
+      ...(platform ? { platform } : {}),
+      online: Boolean(online),
+      avatar: bot.avatar ?? null,
+      avatarRevision: bot.avatarRevision ?? 0,
+      cwdRevision: bot.cwdRevision ?? 0,
+    };
+  }
+
+  function mergeLiveBotsWithCenter(liveBots, device, knownByKey) {
+    return liveBots.map((rawBot) => {
+      const bot = {
+        ...rawBot,
+        description: rawBot.description ?? '',
+        isPrimary: Boolean(rawBot.isPrimary),
+        lastActivityAt: rawBot.lastActivityAt ?? null,
+        lastPreview: rawBot.lastPreview ?? null,
+        archivedAt: rawBot.archivedAt ?? null,
+        deviceName: device.displayName || device.deviceId,
+        ...(device.platform ? { platform: device.platform } : {}),
+        online: true,
+      };
+      const shared = knownByKey.get(botDirectoryKey(bot.deviceId, bot.botId));
+      if (!shared) return bot;
+      const resolvedModel = shared.resolvedModel ?? undefined;
+      const effectiveRef = resolvedModel ? resolvedModel.effectiveModelRef : (shared.modelRef ?? bot.modelRef ?? null);
+      // 中心权威字段覆盖 Host 本地报告：avatar、cwd 与模型真值都以中心为准。
+      return {
+        ...bot,
+        avatar: shared.avatar ?? null,
+        avatarRevision: shared.avatarRevision ?? 0,
+        ...(shared.cwd !== undefined ? { cwd: shared.cwd } : {}),
+        cwdRevision: shared.cwdRevision ?? 0,
+        modelRef: effectiveRef,
+        ...(resolvedModel ? { resolvedModel } : {}),
+      };
+    });
+  }
+
+  async function collectRelayDevicesMap(reqSignal) {
+    const byId = new Map();
+    let cursor = null;
+    do {
+      const page = await opDevices({ limit: 200, cursor }, reqSignal);
+      for (const item of page.items) {
+        if (item && typeof item.deviceId === 'string' && item.deviceId !== '') {
+          byId.set(item.deviceId, item);
+        }
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    return byId;
+  }
+
+  async function runIncrementalCenterBotDirectory(reqSignal) {
+    const myCenterGen = centerGeneration;
+    const myClient = centerClient;
+    const mySessionGen = activeSession.generation;
+    const myCenterUrl = centerUrl;
+    const myDeviceId = redactedConn.deviceId;
+    const stillCurrent = () =>
+      !closed &&
+      !reqSignal?.aborted &&
+      centerState === 'ready' &&
+      centerClient === myClient &&
+      centerGeneration === myCenterGen &&
+      activeSession?.kind === 'relay' &&
+      activeSession.generation === mySessionGen &&
+      centerUrl === myCenterUrl &&
+      redactedConn?.kind === 'relay' &&
+      redactedConn.deviceId === myDeviceId;
+
+    let cache = getValidDirectoryCache(myCenterGen, myClient, mySessionGen, myCenterUrl, myDeviceId);
+    if (!cache) {
+      cache = {
+        centerGeneration: myCenterGen,
+        centerClient: myClient,
+        sessionGeneration: mySessionGen,
+        centerUrl: myCenterUrl,
+        deviceId: myDeviceId,
+        syncState: createBotSyncState(),
+        dirty: true,
+        hostProbes: new Map(),
+        relayDevicesById: null,
+        relayDevicesDirty: true,
+        syncChain: Promise.resolve(),
+      };
+      directoryCache = cache;
+    }
+
+    const execute = async () => {
+      if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
+      if (directoryCache !== cache) {
+        return runIncrementalCenterBotDirectory(reqSignal);
+      }
+
+      cache.dirty = false;
+      const cursor = cache.syncState.getCursor();
+      let central = await myClient.getBotSync(cursor, reqSignal);
+      if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
+
+      let applied = cache.syncState.apply(central);
+      if (!applied.ok && applied.needsSnapshot) {
+        // Never accept an unanchored, gapped, or mismatched diff as a full directory:
+        // keep prior cursor/cache intact while reloading a snapshot once.
+        central = await myClient.getBotSync({}, reqSignal);
+        if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
+        if (central?.mode !== 'diff') applied = cache.syncState.apply(central);
+        if (!applied.ok) throw brokerError('BAD_FRAME', 'responded', 'invalid Center bot directory snapshot');
+      }
+      if (!cache.syncState.hasAuthoritativeDevices || !cache.syncState.hasSnapshot) {
+        if (!cache.syncState.hasSnapshot && directoryCache === cache) directoryCache = null;
+        return null;
+      }
+      if (applied.mode === 'snapshot') {
+        cache.hostProbes.clear();
+        cache.relayDevicesDirty = true;
+      } else {
+        for (const removedId of applied.removedDeviceIds) {
+          cache.hostProbes.delete(removedId);
+        }
+        if (applied.changedDeviceIds.size > 0) {
+          cache.relayDevicesDirty = true;
+        }
+      }
+
+      const centerDevices = cache.syncState.getDevices();
+      const needsRelayProtocols = centerDevices.some((d) => d.online && !d.hasProtocols);
+      if (needsRelayProtocols && (cache.relayDevicesDirty || !cache.relayDevicesById)) {
+        const relayMap = await collectRelayDevicesMap(reqSignal);
+        if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
+        cache.relayDevicesById = relayMap;
+        cache.relayDevicesDirty = false;
+      } else if (!needsRelayProtocols) {
+        cache.relayDevicesById = null;
+        cache.relayDevicesDirty = false;
+      }
+
+      const relayById = cache.relayDevicesById;
+      const devices = centerDevices.map((centerDevice) => {
+        const relayDevice = relayById?.get(centerDevice.deviceId);
+        const relayName = nonEmptyText(relayDevice?.displayName);
+        const centerName = centerDevice.rawName;
+        const displayName =
+          (centerName && centerName !== centerDevice.deviceId ? centerName : '') ||
+          (relayName && relayName !== centerDevice.deviceId ? relayName : '') ||
+          centerName ||
+          relayName ||
+          centerDevice.deviceId;
+        const platform = nonEmptyText(centerDevice.platform) || nonEmptyText(relayDevice?.platform);
+        const online = centerDevice.hasProtocols
+          ? centerDevice.online
+          : (relayDevice ? Boolean(relayDevice.online) : false);
+        const controlProtocol = online
+          ? (centerDevice.hasProtocols ? centerDevice.controlProtocol : (relayDevice?.controlProtocol ?? 0))
+          : 0;
+        const scopeProtocol = online
+          ? (centerDevice.hasProtocols ? centerDevice.scopeProtocol : (relayDevice?.scopeProtocol ?? 0))
+          : 0;
+        return {
+          deviceId: centerDevice.deviceId,
+          displayName,
+          ...(platform ? { platform } : {}),
+          online,
+          controlProtocol,
+          scopeProtocol,
+        };
+      });
+
+      const centerDeviceById = new Map(centerDevices.map((d) => [d.deviceId, d]));
+      const centerBots = cache.syncState.getBots();
+      const centerBotsByDevice = new Map();
+      const knownByKey = new Map();
+      for (const bot of centerBots) {
+        knownByKey.set(botDirectoryKey(bot.deviceId, bot.botId), bot);
+        let list = centerBotsByDevice.get(bot.deviceId);
+        if (!list) {
+          list = [];
+          centerBotsByDevice.set(bot.deviceId, list);
+        }
+        list.push(bot);
+      }
+
+      // Targeted per-Host queries ONLY for online Hosts with controlProtocol >= 1
+      // whose Center records are empty or incomplete (e.g. missing primaryConversationId),
+      // and only when not already probed for this exact device/bot signature.
+      const toProbe = [];
+      for (const device of devices) {
+        const devBots = centerBotsByDevice.get(device.deviceId) ?? [];
+        if (!device.online || device.controlProtocol === 0) {
+          cache.hostProbes.delete(device.deviceId);
+          continue;
+        }
+        const completeInCenter = devBots.length > 0 && devBots.every(isCompleteCenterBot);
+        if (completeInCenter) {
+          cache.hostProbes.delete(device.deviceId);
+          continue;
+        }
+        const centerDevice = centerDeviceById.get(device.deviceId);
+        const sig = buildHostProbeSignature(
+          {
+            ...centerDevice,
+            online: device.online,
+            controlProtocol: device.controlProtocol,
+            scopeProtocol: device.scopeProtocol,
+          },
+          devBots,
+        );
+        const cachedProbe = cache.hostProbes.get(device.deviceId);
+        if (!cachedProbe || cachedProbe.signature !== sig) {
+          toProbe.push({ device, signature: sig });
+        }
+      }
+
+      const probeErrorsByDevice = new Map();
+      if (toProbe.length > 0) {
+        let nextIdx = 0;
+        const runProbes = async () => {
+          while (nextIdx < toProbe.length) {
+            const { device, signature } = toProbe[nextIdx++];
+            try {
+              // Goes through opCall so requireTargetReady + requireCenter identity/auth checks are never skipped.
+              const liveBots = await opCall(
+                { targetDeviceId: device.deviceId, method: 'listBots', params: {} },
+                reqSignal,
+              );
+              if (!stillCurrent()) return;
+              cache.hostProbes.set(device.deviceId, {
+                signature,
+                liveBots: Array.isArray(liveBots) ? liveBots : [],
+              });
+            } catch (err) {
+              if (!stillCurrent()) return;
+              cache.hostProbes.delete(device.deviceId);
+              probeErrorsByDevice.set(device.deviceId, {
+                deviceId: device.deviceId,
+                code: typeof err?.code === 'string' ? err.code : 'INTERNAL',
+                ...(typeof err?.message === 'string' ? { message: err.message } : {}),
+              });
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, toProbe.length) }, runProbes));
+        if (!stillCurrent()) throw brokerError('CANCELLED', 'not-sent', 'bot directory superseded');
+      }
+
+      const bots = [];
+      const errors = [];
+      for (const device of devices) {
+        const devBots = centerBotsByDevice.get(device.deviceId) ?? [];
+        const probeError = probeErrorsByDevice.get(device.deviceId);
+        if (probeError) {
+          errors.push(probeError);
+          for (const bot of devBots) {
+            bots.push(toBotDirectoryEntry(bot, device, false));
+          }
+          continue;
+        }
+        if (!device.online || device.controlProtocol === 0) {
+          for (const bot of devBots) {
+            bots.push(toBotDirectoryEntry(bot, device, false));
+          }
+          continue;
+        }
+        const probed = cache.hostProbes.get(device.deviceId);
+        if (probed) {
+          bots.push(...mergeLiveBotsWithCenter(probed.liveBots, device, knownByKey));
+        } else {
+          for (const bot of devBots) {
+            bots.push(toBotDirectoryEntry(bot, device, true));
+          }
+        }
+      }
+      bots.sort(compareBotDirectoryEntries);
+      return { devices, bots, errors, changeFeed: 'push' };
+    };
+
+    const run = cache.syncChain.then(execute);
+    cache.syncChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  function alignCenterDirectory(directory, central) {
+    const hasAuthoritativeDevices = Boolean(
+      central &&
+      typeof central === 'object' &&
+      Array.isArray(central.devices) &&
+      (central.mode === undefined || central.mode === 'snapshot'),
+    );
+    if (!hasAuthoritativeDevices) return directory;
+
+    const relayById = new Map();
+    for (const device of Array.isArray(directory.devices) ? directory.devices : []) {
+      if (device && typeof device === 'object' && typeof device.deviceId === 'string' && device.deviceId !== '') {
+        relayById.set(device.deviceId, device);
+      }
+    }
+    const seen = new Set();
+    const devices = [];
+    for (const centerDevice of central.devices) {
+      if (!centerDevice || typeof centerDevice !== 'object') continue;
+      const deviceId = nonEmptyText(centerDevice.deviceId);
+      if (!deviceId || seen.has(deviceId)) continue;
+      seen.add(deviceId);
+
+      const relayDevice = relayById.get(deviceId);
+      const relayName = nonEmptyText(relayDevice?.displayName);
+      const centerName = nonEmptyText(centerDevice.displayName) || nonEmptyText(centerDevice.name);
+      const displayName =
+        (centerName && centerName !== deviceId ? centerName : '') ||
+        (relayName && relayName !== deviceId ? relayName : '') ||
+        centerName ||
+        relayName ||
+        deviceId;
+      const platform = nonEmptyText(relayDevice?.platform) || nonEmptyText(centerDevice.platform);
+
+      if (relayDevice) {
+        const next = { ...relayDevice, deviceId, displayName };
+        if (platform) next.platform = platform;
+        else delete next.platform;
+        devices.push(next);
+      } else {
+        devices.push({
+          deviceId,
+          displayName,
+          ...(platform ? { platform } : {}),
+          online: false,
+          controlProtocol: 0,
+          scopeProtocol: 0,
+        });
+      }
+    }
+    const allowedDeviceIds = new Set(devices.map((device) => device.deviceId));
+    return {
+      devices,
+      bots: Array.isArray(directory.bots)
+        ? directory.bots.filter((bot) => bot && allowedDeviceIds.has(bot.deviceId))
+        : [],
+      errors: Array.isArray(directory.errors)
+        ? directory.errors.filter((err) => err && allowedDeviceIds.has(err.deviceId))
+        : [],
+    };
+  }
+
   async function opBotDirectory(params, reqSignal) {
     rejectUnknownFields(params, new Set(), 'bot_directory params');
-    const [directory, central] = await Promise.all([
+    const isCenterRelaySession = Boolean(
+      centerState === 'ready' &&
+      centerClient &&
+      activeSession?.kind === 'relay' &&
+      centerRelayConnection &&
+      redactedConn?.kind === 'relay' &&
+      redactedConn.url === centerRelayConnection.url &&
+      redactedConn.deviceId === centerRelayConnection.deviceId,
+    );
+    const supportsDirectoryPush = Boolean(
+      isCenterRelaySession &&
+      typeof centerClient.getBotSync === 'function' &&
+      centerClient.supportsEvent?.(CENTER_BOT_DIRECTORY_CHANGED_EVENT) === true,
+    );
+    if (supportsDirectoryPush) {
+      const incremental = await runIncrementalCenterBotDirectory(reqSignal);
+      if (incremental) return incremental;
+    } else {
+      resetDirectoryCache();
+    }
+    const [rawDirectory, central] = await Promise.all([
       collectBotDirectory({
         listDevices: (options) => opDevices(options, reqSignal),
         listBots: (deviceId) => opCall({ targetDeviceId: deviceId, method: 'listBots', params: {} }, reqSignal),
@@ -1526,7 +2046,7 @@ export function openDesktopClient(options) {
       centerState === 'ready' ? centerClient.getBotSync({}, reqSignal) : null,
     ]);
     if (!central) {
-      directory.bots = directory.bots.map((bot) => {
+      rawDirectory.bots = rawDirectory.bots.map((bot) => {
         const ref = typeof bot.modelRef === 'string' && bot.modelRef.trim() !== '' ? bot.modelRef : null;
         const resolvedModel = ref
           ? {
@@ -1548,17 +2068,25 @@ export function openDesktopClient(options) {
           resolvedModel,
         };
       });
-      return directory;
+      return rawDirectory;
     }
-    const known = new Map(central.bots.map(bot => [JSON.stringify([bot.deviceId, bot.botId]), bot]));
+    const directory = isCenterRelaySession
+      ? alignCenterDirectory(rawDirectory, central)
+      : rawDirectory;
+    const centralBots = Array.isArray(central.bots) ? central.bots : [];
+    const deviceById = new Map(directory.devices.map(device => [device.deviceId, device]));
+    const known = new Map(centralBots.map(bot => [JSON.stringify([bot.deviceId, bot.botId]), bot]));
     directory.bots = directory.bots.map(bot => {
       const shared = known.get(JSON.stringify([bot.deviceId, bot.botId]));
-      if (!shared) return bot;
+      const device = deviceById.get(bot.deviceId);
+      const deviceName = device?.displayName || bot.deviceName || bot.deviceId;
+      if (!shared) return deviceName === bot.deviceName ? bot : { ...bot, deviceName };
       const resolvedModel = shared.resolvedModel ?? undefined;
       const effectiveRef = resolvedModel ? resolvedModel.effectiveModelRef : (shared.modelRef ?? bot.modelRef ?? null);
       // 中心权威字段覆盖 Host 本地报告：avatar、cwd 与模型真值都以中心为准。
       return {
         ...bot,
+        deviceName,
         avatar: shared.avatar ?? null, avatarRevision: shared.avatarRevision ?? 0,
         ...(shared.cwd !== undefined ? { cwd: shared.cwd } : {}),
         cwdRevision: shared.cwdRevision ?? 0,
@@ -1568,8 +2096,9 @@ export function openDesktopClient(options) {
     });
     const unavailable = new Set(directory.devices.filter(device => !device.online).map(device => device.deviceId));
     for (const err of directory.errors) unavailable.add(err.deviceId);
-    for (const bot of central.bots) {
+    for (const bot of centralBots) {
       if (!unavailable.has(bot.deviceId)) continue;
+      const device = deviceById.get(bot.deviceId);
       directory.bots.push({
         ...bot, role: bot.name, description: bot.description ?? '', cwd: bot.cwd ?? '',
         modelRef: bot.resolvedModel?.effectiveModelRef ?? bot.modelRef ?? null,
@@ -1577,7 +2106,9 @@ export function openDesktopClient(options) {
         primaryConversationId: bot.primaryConversationId ?? '',
         createdAt: bot.createdAt ?? '', isPrimary: Boolean(bot.isPrimary),
         lastActivityAt: bot.lastActivityAt ?? null, lastPreview: bot.lastPreview ?? null,
-        archivedAt: bot.archivedAt ?? null, deviceName: bot.deviceName || bot.deviceId, online: false,
+        archivedAt: bot.archivedAt ?? null,
+        deviceName: device?.displayName || bot.deviceName || bot.deviceId,
+        online: false,
         avatar: bot.avatar ?? null, avatarRevision: bot.avatarRevision ?? 0,
         cwdRevision: bot.cwdRevision ?? 0,
       });
@@ -1625,6 +2156,31 @@ export function openDesktopClient(options) {
       }
       return client.globalTasks(params, reqSignal);
     });
+  }
+
+  // Task change cursor for pages. `supported: false` (older Center, or no
+  // capabilities handshake on this connection yet) keeps the caller on its
+  // legacy poll; support is never inferred from timing.
+  async function opGlobalTaskChanges(params, reqSignal) {
+    rejectUnknownFields(params, new Set(['epoch', 'seq']), 'global_task_changes params');
+    if (params.epoch !== undefined && params.epoch !== null && (typeof params.epoch !== 'string' || params.epoch.length === 0 || params.epoch.length > 128)) {
+      throw invalid('invalid task change epoch');
+    }
+    if (params.seq !== undefined && params.seq !== null && (!Number.isSafeInteger(params.seq) || params.seq < 0)) {
+      throw invalid('invalid task change seq');
+    }
+    requireCenter();
+    const client = centerClient;
+    if (!client || typeof client.globalTaskChanges !== 'function' || client.supportsEvent?.(CENTER_TASKS_CHANGED_EVENT) !== true) {
+      return { supported: false };
+    }
+    const since = typeof params.epoch === 'string' && Number.isSafeInteger(params.seq)
+      ? { epoch: params.epoch, seq: params.seq }
+      : {};
+    const raw = await runCenterAction((current) => current.globalTaskChanges(since, reqSignal));
+    const result = normalizeTaskChangesResult(raw);
+    if (!result) throw brokerError('BAD_RESPONSE', 'responded', 'invalid task changes response');
+    return { supported: true, ...result };
   }
 
   async function opRenameDevice(params, reqSignal) {
@@ -1867,6 +2423,18 @@ export function openDesktopClient(options) {
         res = await session.remote.call(params.targetDeviceId, normalized.method, normalized.params, { signal: timeout.signal });
       }
       markObserved(sessionGen);
+      if (
+        directoryCache &&
+        (normalized.method === 'createBot' ||
+          normalized.method === 'deleteBot' ||
+          normalized.method === 'archiveBot' ||
+          normalized.method === 'unarchiveBot' ||
+          normalized.method === 'updateBot' ||
+          normalized.method === 'updateBotProfile' ||
+          normalized.method === 'setPrimaryBot')
+      ) {
+        directoryCache.hostProbes.delete(params.targetDeviceId);
+      }
       return res;
     } catch (err) {
       if (timeout.wasTimedOut() && !(reqSignal && reqSignal.aborted)) {
@@ -2097,6 +2665,7 @@ export function openDesktopClient(options) {
     if (observations.has(params.observationId)) {
       throw invalid(`observationId already active: ${params.observationId}`);
     }
+    const isScope = !connection && normTarget?.kind === 'scopes';
     if (connection) {
       for (const obs of observations.values()) {
         if (obs.connection) {
@@ -2105,7 +2674,10 @@ export function openDesktopClient(options) {
           observations.delete(obs.id);
         }
       }
-    } else if ([...observations.values()].filter((obs) => !obs.connection).length >= DESKTOP_MAX_OBSERVATIONS) {
+    } else if (
+      [...observations.values()].filter((obs) => !obs.connection && Boolean(obs.isScope) === isScope).length >=
+      (isScope ? DESKTOP_MAX_SCOPE_OBSERVATIONS : DESKTOP_MAX_OBSERVATIONS)
+    ) {
       throw brokerError('RPC_BUSY', 'not-sent', 'maximum concurrent observations reached');
     }
 
@@ -2125,6 +2697,7 @@ export function openDesktopClient(options) {
       id: observationId,
       controller,
       generation: sessionGen,
+      isScope,
       promise: null,
       settled: false,
     };
@@ -2148,7 +2721,12 @@ export function openDesktopClient(options) {
           ...(normTarget.kind === 'browser' ? { caller: { transport: 'local', clientId: `local:${clientId}` } } : {}),
         });
       } else {
-        iterable = session.remote.live(params.targetDeviceId, normTarget, { signal: controller.signal });
+        // 主私聊选用字段增量：UI 已按 snapshot/update 合并本机流，同一契约用于远端，
+        // 避免小字段变化在 broker→UI 再展开为完整快照。
+        iterable = session.remote.live(params.targetDeviceId, normTarget, {
+          signal: controller.signal,
+          ...(normTarget.kind === 'primary' ? { deltas: true } : {}),
+        });
       }
     } catch (err) {
       observations.delete(observationId);
@@ -2250,6 +2828,7 @@ export function openDesktopClient(options) {
     ['bot_directory', opBotDirectory],
     ['bot_sync', opBotSync],
     ['global_tasks', opGlobalTasks],
+    ['global_task_changes', opGlobalTaskChanges],
     ['rename_device', opRenameDevice],
     ['call', opCall],
     ['browser_local_route', opBrowserLocalRoute],

@@ -179,3 +179,143 @@ export function serveBotLive(req, res, runtime, botId) {
 export function serveWorkLive(req, res, runtime, botId, scopeId) {
   return serveLive(req, res, () => runtime.watchWork(botId, scopeId, {}));
 }
+
+export function serveScopesLive(req, res, runtime, options = {}) {
+  return new Promise((resolve, reject) => {
+    (async () => {
+      const watch = await runtime.watchScopes(options);
+      try {
+        if (req.readableAborted || req.socket.destroyed || res.destroyed) {
+          await watch.stop().catch(() => {});
+          resolve();
+          return;
+        }
+
+        res.writeHead(200, SSE_HEADERS);
+        res.flushHeaders();
+        res.setTimeout(0);
+        req.socket.setTimeout(0);
+
+        let settled = false;
+        let blocked = false;
+        let needReset = false;
+        let receivedFrame = false;
+        let pendingEnd = null;
+        let heartbeat = null;
+
+        const writeFrame = (frame) => {
+          if (res.destroyed || res.writableEnded) return true;
+          try {
+            return res.write('event: scope-live\ndata: ' + JSON.stringify(frame) + '\n\n');
+          } catch {
+            finish();
+            return true;
+          }
+        };
+
+        const snapshotFrame = () => watch.snapshotFrame();
+
+        const endFrame = (reason) => {
+          const current = watch.value;
+          return {
+            type: 'end',
+            deviceId: current.deviceId,
+            sequence: current.sequence,
+            ...(current.scopeKind !== null ? { scopeKind: current.scopeKind } : {}),
+            ...(current.scopeId !== null ? { scopeId: current.scopeId } : {}),
+            reason,
+          };
+        };
+
+        const finish = (endPayload) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(heartbeat);
+          req.removeListener('aborted', onAborted);
+          res.removeListener('close', onClosed);
+          res.removeListener('drain', onDrain);
+          res.removeListener('error', onError);
+          if (endPayload) writeFrame(endPayload);
+          watch.stop().catch(() => {});
+          try { res.end(); } catch { res.destroy(); }
+          resolve();
+        };
+
+        const maybeFinishEnded = () => {
+          if (pendingEnd === null || settled) return;
+          if (!receivedFrame) {
+            receivedFrame = true;
+            blocked = !writeFrame(snapshotFrame());
+          }
+          const end = pendingEnd;
+          pendingEnd = null;
+          finish(end);
+        };
+
+        const onFrame = (frame) => {
+          if (settled) return;
+          receivedFrame = true;
+          if (blocked) { needReset = true; return; }
+          blocked = !writeFrame(frame);
+          maybeFinishEnded();
+        };
+
+        const onDrain = () => {
+          if (settled) return;
+          blocked = false;
+          if (!needReset) return;
+          needReset = false;
+          blocked = !writeFrame(snapshotFrame());
+        };
+
+        const onClosed = () => finish();
+        const onAborted = () => finish();
+        const onError = () => finish();
+
+        heartbeat = setInterval(() => {
+          if (settled || blocked) return;
+          try {
+            if (!res.destroyed && !res.writableEnded) {
+              blocked = !res.write(': heartbeat\n\n');
+            }
+          } catch { finish(); }
+        }, HEARTBEAT_MS);
+        heartbeat.unref();
+
+        res.on('drain', onDrain);
+        res.on('close', onClosed);
+        res.on('error', onError);
+        req.on('aborted', onAborted);
+
+        watch.closed.then(
+          (end) => {
+            if (settled) return;
+            pendingEnd = endFrame(END_REASONS.has(end?.reason) ? end.reason : 'session_failed');
+            maybeFinishEnded();
+          },
+          () => {
+            if (settled) return;
+            pendingEnd = endFrame('session_failed');
+            maybeFinishEnded();
+          },
+        );
+
+        if (!settled) {
+          try {
+            watch.start(onFrame);
+          } catch {
+            finish();
+          }
+        }
+      } catch (err) {
+        await watch.stop().catch(() => {});
+        if (res.headersSent) {
+          res.destroy();
+          resolve();
+        } else {
+          throw err;
+        }
+      }
+    })().catch(reject);
+  });
+}

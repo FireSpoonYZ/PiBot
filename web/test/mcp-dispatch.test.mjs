@@ -1313,7 +1313,7 @@ test('Fail-closed: missing isolated channel, tampered AgentDoc/tools, forged mar
   }
 });
 
-test('multi-stream pollWebhookEvents merges webhook, google-rule, and mcp-dispatch events with TTL expiry', () => {
+test('pollWebhookEvents merges webhook and MCP dispatch streams for capable Hosts and expires stale dispatches', () => {
   const { store, cleanup } = makeStore();
   try {
     const now = Date.parse('2026-11-20T12:00:00.000Z');
@@ -1416,9 +1416,11 @@ test('HTTP + center-client compatibility gate: legacy Host cannot poll MCP dispa
       botId: 'bot-1',
       account: 'alice@example.com',
       source: 'gmail',
+      to: ['alerts@example.com'],
       enabled: true,
-      instruction: 'Handle gmail rule',
+      instruction: 'Handle Gmail rule',
     }, now);
+    const mail = { messageId: 'm-compat-1', threadId: 't-compat-1' };
     const googleAccepted = store.enqueueGoogleRuleEvent({
       ruleId: googleRule.id,
       ruleName: googleRule.name,
@@ -1426,9 +1428,9 @@ test('HTTP + center-client compatibility gate: legacy Host cannot poll MCP dispa
       botId: 'bot-1',
       account: 'alice@example.com',
       source: 'gmail',
-      eventKey: 'gmail:compat-1',
+      eventKey: `gmail:alice@example.com:${mail.messageId}`,
       instruction: googleRule.instruction,
-      payloadJson: JSON.stringify({ source: 'gmail', messageId: 'm-compat-1' }),
+      payloadJson: JSON.stringify(mail),
       occurredAt: new Date(now).toISOString(),
       expiresAt: new Date(now + DISPATCH_TTL_MS).toISOString(),
       nowMs: now,
@@ -1506,7 +1508,9 @@ test('HTTP + center-client compatibility gate: legacy Host cannot poll MCP dispa
     const legacyBody = legacyRes.json();
     assert.equal(legacyBody.items.length, 2);
     assert.ok(legacyBody.items.some((item) => item.id === whAccepted.event.id));
-    assert.ok(legacyBody.items.some((item) => item.id === googleAccepted.event.id && isTrustedGoogleRuleEvent(item)));
+    const legacyGoogle = legacyBody.items.find((item) => item.id === googleAccepted.event.id);
+    assert.ok(isTrustedGoogleRuleEvent(legacyGoogle));
+    assert.deepEqual(legacyGoogle.payload, mail);
     assert.equal(legacyBody.items.some((item) => item.id === dispatchAccepted.event.id), false);
     assert.equal(legacyBody.items.some((item) => isTrustedMcpDispatchEvent(item)), false);
     assert.equal(

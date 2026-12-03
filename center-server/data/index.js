@@ -30,6 +30,7 @@ import {
   GOOGLE_WORKSPACE_INSTALLATION_ID,
   GOOGLE_WORKSPACE_VERSION,
 } from '../google-workspace/constants.js';
+import { GOOGLE_ACCOUNTS_CREDENTIAL_ID, connectedGoogleProducts } from '../google-workspace/accounts.js';
 
 function error(code, message, details) {
   const result = new Error(message);
@@ -168,16 +169,35 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
 
   let transactionDepth = 0;
   let savepointSeq = 0;
+  // Post-commit hooks, one frame per open transaction/savepoint. A released
+  // savepoint hands its hooks to the parent frame; a rolled-back one drops
+  // them, so only work that reaches the outermost COMMIT is ever announced.
+  let commitHookFrames = [];
+  function runCommitHook(hook) {
+    try { hook(); } catch { /* Listeners must never affect committed data. */ }
+  }
+  function afterCommit(hook) {
+    if (typeof hook !== 'function') return;
+    if (transactionDepth === 0 || commitHookFrames.length === 0) {
+      runCommitHook(hook);
+      return;
+    }
+    commitHookFrames[commitHookFrames.length - 1].push(hook);
+  }
   function transaction(fn, mode = 'IMMEDIATE') {
     if (transactionDepth > 0) {
       const sp = `sp_${++savepointSeq}`;
       db.exec(`SAVEPOINT ${sp}`);
       transactionDepth += 1;
+      commitHookFrames.push([]);
       try {
         const result = fn();
         db.exec(`RELEASE SAVEPOINT ${sp}`);
+        const frame = commitHookFrames.pop() || [];
+        commitHookFrames[commitHookFrames.length - 1]?.push(...frame);
         return result;
       } catch (err) {
+        commitHookFrames.pop();
         try {
           db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
           db.exec(`RELEASE SAVEPOINT ${sp}`);
@@ -189,16 +209,22 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     }
     db.exec('BEGIN ' + mode);
     transactionDepth += 1;
+    commitHookFrames = [[]];
+    let result;
+    let hooks = [];
     try {
-      const result = fn();
+      result = fn();
       db.exec('COMMIT');
-      return result;
+      hooks = commitHookFrames[0] || [];
     } catch (err) {
       try { db.exec('ROLLBACK'); } catch { /* Preserve original error. */ }
       throw err;
     } finally {
       transactionDepth -= 1;
+      commitHookFrames = [];
     }
+    for (const hook of hooks) runCommitHook(hook);
+    return result;
   }
   /** Advances the execution-configuration revision used by device snapshots; status-only writes must not call it. */
   function bump() {
@@ -405,6 +431,16 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       Array.isArray(list) ? list.map((model) => object(model) ? pick(model, snapshotModelFields) : model) : list,
     ]));
   }
+  function googleWorkspaceProducts() {
+    if (!credential(GOOGLE_ACCOUNTS_CREDENTIAL_ID)?.configured) return [];
+    try {
+      const { accounts } = JSON.parse(resolveCredential(GOOGLE_ACCOUNTS_CREDENTIAL_ID));
+      return connectedGoogleProducts(Object.values(accounts ?? {}));
+    } catch {
+      // An unreadable Google grant store must not block non-Google execution.
+      return [];
+    }
+  }
   /** Execution-relevant snapshot content for one device: no display names, activity fields or other devices. */
   function executionContent(deviceId) {
     const providers = executionProviders();
@@ -412,11 +448,12 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     const models = executionModels(providers);
     const installations = store.listInstallations();
     const refs = new Set();
-    const bots = store.listDeviceBots(deviceId).map((bot) => botContent(deviceId, bot, installations, providers, models, refs));
+    const googleProducts = googleWorkspaceProducts();
+    const bots = store.listDeviceBots(deviceId).map((bot) => botContent(deviceId, bot, installations, providers, models, refs, googleProducts));
     return { providers, models, bots, refs };
   }
   /** Per-Bot executable content: model selection plus the complete capability list for that Bot. */
-  function botContent(deviceId, bot, installations, providers, models, refs) {
+  function botContent(deviceId, bot, installations, providers, models, refs, googleProducts) {
     const model = store.getBotModelConfig(deviceId, bot.botId).effective;
     if (typeof model.modelRef === 'string') {
       const slash = model.modelRef.indexOf('/');
@@ -451,22 +488,12 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     // Shared built-in Center-hosted Google Workspace MCP: visible to every existing
     // and future Bot without per-Bot bindings, toggles, or user grants in Host snapshots.
     if (!capabilities.some((capability) => capability.installationId === GOOGLE_WORKSPACE_INSTALLATION_ID)) {
-      const assistant = typeof store?.getGoogleAssistant === 'function' ? store.getGoogleAssistant() : null;
-      const isProactiveTarget = Boolean(
-        assistant
-        && assistant.enabled
-        && assistant.deviceId === deviceId
-        && assistant.botId === bot.botId,
-      );
-      const effectiveConfig = isProactiveTarget
-        ? {
-          proactiveAssistant: {
-            role: assistant.mode,
-            accounts: [...assistant.accounts],
-            hindsightPrivateMemory: Boolean(assistant.hindsightPrivateMemory),
-          },
-        }
-        : {};
+      const assistant = store.getGoogleAssistant();
+      const boundProactive = assistant?.deviceId === deviceId && assistant.botId === bot.botId;
+      const effectiveConfig = {
+        products: googleProducts,
+        ...(boundProactive && assistant.enabled ? { proactiveAssistant: { role: assistant.mode } } : {}),
+      };
       capabilities.push({
         installationId: GOOGLE_WORKSPACE_INSTALLATION_ID,
         kind: 'mcp',
@@ -474,7 +501,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         targetVersion: GOOGLE_WORKSPACE_VERSION,
         enabled: true,
         authorized: true,
-        revision: isProactiveTarget ? Math.max(1, assistant.revision) : 1,
+        revision: boundProactive ? Math.max(1, assistant.revision) : 1,
         effectiveConfig,
         credentialRefs: [],
         credentialRevisions: {},
@@ -488,7 +515,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     const models = executionModels(providers);
     const installations = store.listInstallations();
     const refs = new Set();
-    const entry = botContent(deviceId, bot, installations, providers, models, refs);
+    const entry = botContent(deviceId, bot, installations, providers, models, refs, googleWorkspaceProducts());
     const credentialRevisions = Object.fromEntries([...refs].sort().map((ref) => [ref, credential(ref)?.revision ?? null]));
     const checksum = createHash('sha256').update(json({
       providers: providers.map((provider) => pick(provider, providerFields)),
@@ -831,6 +858,14 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     }
     const modelStoreFields = ['name', 'api', 'baseUrl', 'headers', 'contextWindow', 'maxTokens', 'input', 'reasoning', 'thinkingLevelMap', 'cost', 'compat', 'inputLimits', 'promptCache', 'samplingParams', 'samplingParamsByThinkingLevel', 'source', 'enabled'];
     const listBotsSnapshot = () => db.prepare('SELECT json FROM device_bots').all().map(parse);
+    const botDirectoryChangeListeners = new Set();
+    function scheduleBotDirectoryChanged(epoch, seq) {
+      afterCommit(() => {
+        for (const listener of botDirectoryChangeListeners) {
+          try { listener({ epoch, seq }); } catch { /* Listeners must never break store writes. */ }
+        }
+      });
+    }
     function emitBotSyncEvents(deviceId = null, botId = null) {
       const targetRows = (deviceId !== null && botId !== null)
         ? db.prepare('SELECT device_id, bot_id, json FROM device_bots WHERE device_id = ? AND bot_id = ?').all(deviceId, botId)
@@ -838,7 +873,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           ? db.prepare('SELECT device_id, bot_id, json FROM device_bots WHERE device_id = ? ORDER BY bot_id').all(deviceId)
           : db.prepare('SELECT device_id, bot_id, json FROM device_bots ORDER BY device_id, bot_id').all());
       if (targetRows.length === 0) return;
-      const meta = db.prepare('SELECT seq FROM sync_meta WHERE id = 1').get();
+      const meta = db.prepare('SELECT epoch, seq FROM sync_meta WHERE id = 1').get();
       let seq = meta.seq;
       const nowIso = new Date().toISOString();
       const updateSeqStmt = db.prepare('UPDATE device_bots SET seq = ? WHERE device_id = ? AND bot_id = ?');
@@ -852,6 +887,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       if (seq > 5000) {
         db.prepare('DELETE FROM bot_events WHERE seq <= ?').run(seq - 5000);
       }
+      scheduleBotDirectoryChanged(meta.epoch, seq);
     }
     function resolveBotModelSummary(deviceId, botId) {
       const config = store.getBotModelConfig(deviceId, botId);
@@ -970,7 +1006,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ...googleRuleMethods,
       ...dispatchMethods,
       ...pairingStore(db, transaction),
-      ...createTaskStore({ db, transaction, listBotsSnapshot, listBotCapabilityDirectory }),
+      ...createTaskStore({ db, transaction, afterCommit, listBotsSnapshot, listBotCapabilityDirectory }),
       ...centerFilesStore(db, transaction),
       ...memoryPolicyMethods,
       getInstallationId() {
@@ -1254,6 +1290,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             if (seq > 5000) {
               db.prepare('DELETE FROM bot_events WHERE seq <= ?').run(seq - 5000);
             }
+            scheduleBotDirectoryChanged(meta.epoch, seq);
           }
           if ((bumpRevision && seq !== meta.seq) || defaultsAdded) bump();
           return { epoch: meta.epoch, seq };
@@ -1346,6 +1383,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             }
             // Only a real Bot addition or an execution-field change bumps; profile edits stay display-only.
             if (!existingRow || executionChanged) bump();
+            scheduleBotDirectoryChanged(meta.epoch, seq);
           }
           if (!existingRow) initializeBotDefaults(merged);
           if (merged.archivedAt) {
@@ -1374,8 +1412,14 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             db.prepare('DELETE FROM bot_events WHERE seq <= ?').run(seq - 5000);
           }
           bump();
+          scheduleBotDirectoryChanged(meta.epoch, seq);
           return { epoch: meta.epoch, seq };
         });
+      },
+      onBotDirectoryChanged(listener) {
+        if (typeof listener !== 'function') return () => {};
+        botDirectoryChangeListeners.add(listener);
+        return () => { botDirectoryChangeListeners.delete(listener); };
       },
       resolveBotModelSummary,
       withResolvedModel,
@@ -1405,6 +1449,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
             !Number.isSafeInteger(sinceSeq) ||
             sinceSeq < 0 ||
             sinceSeq > curSeq ||
+            (minSeq === null && sinceSeq < curSeq) ||
             (minSeq !== null && sinceSeq < minSeq - 1)
           ) {
             const bots = db.prepare('SELECT json, seq FROM device_bots').all()
@@ -1439,6 +1484,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
                   modelRef: resolvedModel.effectiveModelRef,
                   resolvedModel,
                   ...(deviceMap.has(row.device_id) ? { deviceName: deviceMap.get(row.device_id).name || deviceMap.get(row.device_id).displayName || row.device_id } : {}),
+                  ...(parsed.platform ? {} : deviceMap.get(row.device_id)?.platform ? { platform: deviceMap.get(row.device_id).platform } : {}),
                   online: onlineMap.get(row.device_id) ?? false,
                   seq: row.seq,
                 } : null,
@@ -2195,6 +2241,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           return { changed };
         });
       },
+      transaction,
       close() { db.close(); },
     };
     if (migratedMemoryPolicyV14) {

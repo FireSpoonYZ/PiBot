@@ -28,6 +28,10 @@ export type {
   TaskTransportFn,
   UseGlobalTasksOptions,
   GlobalTasksController,
+  TaskChangeCursor,
+  TaskChangesResult,
+  TaskChangeSignal,
+  TaskChangeFeed,
 } from './useGlobalTasks';
 export { useGlobalTasks } from './useGlobalTasks';
 

@@ -5,6 +5,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertDeviceToken } from './relay-protocol.js';
 import { assertId } from './message-protocol.js';
+import { normalizeConfigTag, sameConfigTag } from './center-config-sync.js';
 import {
   MCP_DISPATCH_CAPABILITY_HEADER,
   MCP_DISPATCH_SESSION_ISOLATION,
@@ -21,6 +22,15 @@ import {
   isUuid,
   validateCenterFileName,
 } from '../center-contract/files.js';
+import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+  CENTER_TASK_CHANGES_PATH,
+  isKnownCenterChangeEvent,
+  parseCenterHostCapabilities,
+  parseTaskChangeCursor,
+} from '../center-contract/host-events.js';
 
 const GOOGLE_ASSISTANT_POLL_HEADER = 'x-pibot-google-assistant';
 const GOOGLE_ASSISTANT_POLL_VALUE = 'batch-v1';
@@ -102,7 +112,7 @@ export function validateCenterUrl(centerUrl) {
   return base;
 }
 
-export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged }) {
+export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, signal, oauthToken, onOAuthToken, onDisconnect, onChange, onWebhookReady, onTaskReady, onClientReleasePublished, onFilesChanged, onTasksChanged, onBotDirectoryChanged, onCapabilities }) {
   const base = validateCenterUrl(centerUrl);
   assertId(deviceId, 'deviceId');
   assertDeviceToken(deviceToken);
@@ -119,6 +129,13 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
   let currentOAuthToken = typeof oauthToken === 'string' && oauthToken.trim() !== '' ? oauthToken : '';
   let oauthTokenPromise = null;
   let ownerQueue = Promise.resolve();
+  // Named events the Center explicitly advertised on THIS stream (capabilities
+  // frame). An event counts as supported only when it is also delivered to a
+  // consumer here, so unwired callers keep their legacy polling.
+  let advertisedEvents = new Set();
+  const deliveredEvents = new Set();
+  if (typeof onTasksChanged === 'function') deliveredEvents.add(CENTER_TASKS_CHANGED_EVENT);
+  if (typeof onBotDirectoryChanged === 'function') deliveredEvents.add(CENTER_BOT_DIRECTORY_CHANGED_EVENT);
   const disconnect = (error) => {
     if (closed) return;
     closed = true;
@@ -192,9 +209,22 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     return { code: null, message: null };
   };
   const request = async (path, options = {}) => {
-    const req = start(path, options);
+    // 条件读（仅配置快照/部署计划）：只在调用方给出有界标签时发送 If-None-Match；
+    // 304 只在发送过标签时才接受，服务端在设备鉴权通过后才会回 304。
+    const conditionalTag = options.conditional ? normalizeConfigTag(options.ifNoneMatch) : null;
+    const req = start(path, conditionalTag ? { ...options, headers: { ...(options.headers ?? {}), 'If-None-Match': conditionalTag } } : options);
     req.setTimeout(30000, () => req.destroy(centerError('CENTER_OFFLINE', 'center request timed out')));
     const response = await new Promise((resolve, reject) => { req.once('response', resolve); req.once('error', reject); });
+    if (conditionalTag && response.statusCode === 304) {
+      response.resume();
+      // 保守策略：304 必须回显与请求等价的 ETag（强/弱形式等价）；缺失或显式不同均拒绝，
+      // 不在此盲目重复请求，由调用方作废稳定基准并在下一轮无条件整包读取。
+      const responseTag = normalizeConfigTag(response.headers.etag);
+      if (!sameConfigTag(responseTag, conditionalTag)) {
+        throw centerError('CENTER_REQUEST_FAILED', 'center not-modified response is not verifiable');
+      }
+      return { notModified: true, etag: responseTag };
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       const isOAuthTokenPath = path === '/api/oauth/token';
       const isTaskPath = path.startsWith('/api/host/tasks/') || path.startsWith('/api/host/task-dispatches/');
@@ -214,6 +244,11 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         if (code === 'OAUTH_ACCESS_REVOKED') {
           throw centerError('OAUTH_ACCESS_REVOKED', '此设备的中心管理权限已被停用');
         }
+      } else if (path.endsWith('/tools/approval') && response.statusCode >= 400 && response.statusCode < 500 && response.statusCode !== 401) {
+        const { code } = await readStructuredError(response, {
+          allowedCodePattern: /^GOOGLE_APPROVAL_EXPIRED$/, requireJsonContentType: true,
+        });
+        if (code) throw centerError(code, 'The Google approval has expired.');
       } else if (typedTurnError || typedVaultError) {
         // 任务路径仅透传真实 Center 应用层 4xx JSON 错误（保留 401 断连兜底，拒绝 5xx/网关错误页透传）。
         const allowStatus = !isTaskPath || (response.statusCode >= 400 && response.statusCode < 500 && response.statusCode !== 401);
@@ -267,9 +302,16 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     }
     const result = Buffer.concat(chunks);
     if (options.binary) return result;
-    if (response.statusCode === 204) return;
-    try { return JSON.parse(result.toString('utf8')); }
+    if (response.statusCode === 204) {
+      if (options.conditional) throw centerError('CENTER_REQUEST_FAILED', 'invalid center response');
+      return;
+    }
+    let parsed;
+    try { parsed = JSON.parse(result.toString('utf8')); }
     catch { throw centerError('CENTER_REQUEST_FAILED', 'invalid center response'); }
+    // 旧 Center 不回 ETag：etag 为 null，调用方按原契约每次完整应用。
+    if (options.conditional) return { notModified: false, etag: normalizeConfigTag(response.headers.etag), value: parsed };
+    return parsed;
   };
   const ensureOAuthToken = async (signal) => {
     if (closed || signal?.aborted) throw centerError('CENTER_OFFLINE', 'center is disconnected');
@@ -480,11 +522,26 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         buffer = buffer.slice(end + separator.length);
         const lines = frame.split(/\r?\n/);
         const hasEvent = (name) => lines.includes(`event: ${name}`) || lines.includes(`event:${name}`);
+        const frameData = () => lines
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).replace(/^ /, ''))
+          .join('\n');
         if (hasEvent('config-changed')) onChange?.();
         if (hasEvent('webhook-ready')) onWebhookReady?.();
         if (hasEvent('task-ready')) onTaskReady?.();
         if (hasEvent('client-release-published')) onClientReleasePublished?.();
         if (hasEvent(CENTER_FILES_SSE_EVENT)) onFilesChanged?.();
+        if (hasEvent(CENTER_HOST_CAPABILITIES_EVENT)) {
+          const capabilities = parseCenterHostCapabilities(frameData());
+          advertisedEvents = new Set((capabilities?.events ?? []).filter(isKnownCenterChangeEvent));
+          try { onCapabilities?.({ protocol: capabilities?.protocol ?? 0, events: [...advertisedEvents] }); } catch { /* listener errors stay local */ }
+        }
+        if (hasEvent(CENTER_TASKS_CHANGED_EVENT)) {
+          try { onTasksChanged?.(parseTaskChangeCursor(frameData())); } catch { /* listener errors stay local */ }
+        }
+        if (hasEvent(CENTER_BOT_DIRECTORY_CHANGED_EVENT)) {
+          try { onBotDirectoryChanged?.(); } catch { /* listener errors stay local */ }
+        }
       }
     });
     events.once('end', disconnected);
@@ -570,8 +627,12 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     },
     getConnection: (signal) => request('/api/host/connection', { signal }),
     getSnapshot: () => request('/api/host/snapshot'),
+    /** 条件读配置快照：返回 { notModified, etag, value }；etag 只是服务端不透明标签，仅存内存。 */
+    getSnapshotIfChanged: (etag) => request('/api/host/snapshot', { conditional: true, ifNoneMatch: etag }),
     reportRuntime: (receipt) => request('/api/host/receipt', { method: 'POST', body: receipt }),
     getDeployments: () => request('/api/host/deployments'),
+    /** 条件读部署计划：与配置快照分开校验，返回 { notModified, etag, value }。 */
+    getDeploymentsIfChanged: (etag) => request('/api/host/deployments', { conditional: true, ifNoneMatch: etag }),
     reportDeployment: (receipt) => request('/api/host/deployments/receipt', { method: 'POST', body: receipt }),
     fetchArtifact: (ref, options = {}) => {
       const query = typeof options.admissionId === 'string' && options.admissionId
@@ -812,6 +873,10 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
       };
     },
     globalTasks: (body, signal) => request('/api/host/tasks/action', { method: 'POST', body, signal }),
+    /** True only after this stream's capabilities frame listed a known `name` and a consumer for it was wired. */
+    supportsEvent: (name) => !closed && isKnownCenterChangeEvent(name) && advertisedEvents.has(name) && deliveredEvents.has(name),
+    // Task change cursor (new Centers only: call after supportsEvent('tasks-changed')).
+    globalTaskChanges: (body, signal) => request(CENTER_TASK_CHANGES_PATH, { method: 'POST', body, signal }),
     pollTaskDispatches: (body, signal) => request('/api/host/task-dispatches/poll', { method: 'POST', body, signal }),
     reportTaskDispatch: (id, body, signal) => request('/api/host/task-dispatches/' + encodeURIComponent(id) + '/receipt', { method: 'POST', body, signal }),
     // 中心外部密码库：device 认证固定路径，typed VAULT_* 码透传；密码路径不自动重试。
@@ -825,6 +890,8 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
       body: {
         botId,
         ...(typeof options.backgroundProactive === 'boolean' ? { backgroundProactive: options.backgroundProactive } : {}),
+        ...(typeof options.interactiveApproval === 'boolean' ? { interactiveApproval: options.interactiveApproval } : {}),
+        ...(typeof options.acceptLanguage === 'string' ? { acceptLanguage: options.acceptLanguage } : {}),
       },
       signal: options.signal,
     }),
@@ -836,9 +903,18 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         args,
         callId,
         ...(typeof options.backgroundProactive === 'boolean' ? { backgroundProactive: options.backgroundProactive } : {}),
+        ...(typeof options.interactiveApproval === 'boolean' ? { interactiveApproval: options.interactiveApproval } : {}),
+        ...(typeof options.acceptLanguage === 'string' ? { acceptLanguage: options.acceptLanguage } : {}),
       },
       signal: options.signal,
     }),
+    resumeCapabilityApproval: (id, botId, { callId, challengeId, choice, cancelled }, options = {}) => request(
+      '/api/host/capabilities/' + encodeURIComponent(id) + '/tools/approval', {
+        method: 'POST',
+        body: { botId, callId, challengeId, ...(cancelled === true ? { cancelled: true } : { choice }) },
+        signal: options.signal,
+      },
+    ),
     antigravity: (() => {
       const readAntigravityError = async (response) => {
         const chunks = [];

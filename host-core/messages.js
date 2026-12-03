@@ -163,6 +163,23 @@ export function openMessageLog(options) {
 
   const listScopeStates = (options) => store.listScopeStates(normalizeScopeListOptions(options));
 
+  const readScopeDirectorySnapshot = (options = {}) => {
+    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+      throw messageError('INVALID_ARGUMENT', 'directory snapshot options must be an object');
+    }
+    if (options.scopeId !== undefined && options.scopeId !== null) {
+      assertId(options.scopeId, 'scopeId');
+    }
+    return store.readScopeDirectorySnapshot(options);
+  };
+
+  const readScopeDirectoryWatermark = (scopeKind = null) =>
+    store.readScopeDirectoryWatermark(scopeKind);
+
+  const getDataVersion = () => store.getDataVersion();
+
+  const onChange = (listener) => store.onChange(listener);
+
   const getScopeRecord = (scopeId, revision) => {
     assertId(scopeId, 'scopeId');
     if (revision !== undefined) assertRevision(revision);
@@ -289,6 +306,10 @@ export function openMessageLog(options) {
     deleteScope,
     getScopeState,
     listScopeStates,
+    readScopeDirectorySnapshot,
+    readScopeDirectoryWatermark,
+    getDataVersion,
+    onChange,
     getScopeRecord,
     acceptScopeOffer,
     acknowledgeScope,

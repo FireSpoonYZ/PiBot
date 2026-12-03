@@ -1,887 +1,298 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-
 import {
   GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
-  GOOGLE_WORKSPACE_DATA_BOUNDARY,
-  GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
   GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE,
-  GOOGLE_WORKSPACE_RULE_SOURCE_TYPE,
-  GoogleWorkspacePrivacyState,
-  PRIVATE_HINDSIGHT_WRITE_OPERATIONS,
-  TRUSTED_HOST_SOURCE_TYPES,
   createGoogleWorkspacePrivacy,
-  isPrivateHindsightWriteAllowed,
   isTrustedGoogleWorkspaceRuleEntry,
-  isTrustedHostSourceType,
 } from '../../host-core/google-workspace-privacy.js';
+import { PrimaryIndex } from '../../host-core/runtime-docs.js';
+import { selectBotExtensions } from '../../host-core/runtime.js';
+import { WorkContextState } from '../../host-core/work-context-docs.js';
+import { BACKGROUND_CONTEXT as context } from '../../host-core/node_modules/@earendil-works/chord/dist/context/index.js';
+import { createModels } from '../../host-core/node_modules/@earendil-works/pi-ai/dist/models.js';
+import { Harness, MemoryStorage, ResetEntry, createRegistry } from '../../host-core/node_modules/@earendil-works/pi-durable/dist/index.js';
 import { createPlugin as createHindsightPlugin } from '../../plugins/hindsight/entry.js';
 import { hindsightBankId } from '../../plugins/hindsight/hindsight-format.js';
+import { memoryContextKey } from '../../plugins/hindsight/hindsight-protocol.js';
+import { createHindsightSources } from '../../plugins/hindsight/hindsight-sources.js';
+import { openHindsightStore } from '../../plugins/hindsight/hindsight-store.js';
 import { isMutatingCatalogCall } from '../../plugins/hindsight/hindsight-tools.js';
 import { createRuntimeHindsight } from '../../plugins/hindsight/runtime-hindsight.js';
 
-const PrimaryIndexDoc = { kind: 'host.primary-index', scope: 'session' };
-const WorkContextStateDoc = { kind: 'host.work-context', scope: 'conversation' };
-const WorkDecisionStateDoc = { kind: 'host.work-decision', scope: 'conversation' };
-const RequestKeysDoc = { kind: 'host.request-keys', scope: 'conversation' };
-const ContextStateDoc = { kind: 'host.context-state', scope: 'conversation' };
-
-const TEST_DOCS = {
-  PrimaryIndex: PrimaryIndexDoc,
-  WorkContextState: WorkContextStateDoc,
-  WorkDecisionState: WorkDecisionStateDoc,
-  RequestKeys: RequestKeysDoc,
-  ContextState: ContextStateDoc,
-  GoogleWorkspacePrivacyState,
+const documents = { PrimaryIndex, WorkContextState };
+const primary = { kind: 'primary' };
+const deviceId = 'dev-1';
+const privateText = 'Fictional private invoice total';
+const googleInput = {
+  kind: 'host.user-message',
+  data: { attribution: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } },
+  model: [{ role: 'user', content: privateText, timestamp: 400 }],
+};
+const ordinaryWebhook = {
+  kind: 'host.user-message',
+  data: { attribution: { kind: 'host', sourceType: 'webhook' } },
+  model: [{ role: 'user', content: 'Review the build status', timestamp: 100 }],
 };
 
-function createMemoryDurableStore() {
-  const docs = new Map();
-  const conversations = new Map();
-
-  function docKey(def, conversationId) {
-    const scope = def?.scope ?? def?.definition?.scope;
-    const kind = def?.kind ?? def?.definition?.kind ?? String(def);
-    const id = scope === 'session' || typeof conversationId !== 'number' ? 'session' : conversationId;
-    return `${kind}:${id}`;
-  }
-
-  function initialOf(def) {
-    const fn = def?.definition?.initial ?? def?.initial;
-    return typeof fn === 'function' ? fn() : {};
-  }
-
-  function appendEntry(nativeId, entry) {
-    const list = conversations.get(nativeId) ?? [];
-    const id = entry.id ?? (list.length ? list[list.length - 1].id + 1 : 1);
-    const stored = { conversationId: nativeId, ...entry, id };
-    list.push(stored);
-    conversations.set(nativeId, list);
-    return stored;
-  }
-
-  function createHarness() {
-    return {
-      subscribeCommits() {
-        return () => {};
-      },
-      async snapshot(def, conversationId) {
-        const key = docKey(def, conversationId);
-        return docs.has(key) ? structuredClone(docs.get(key)) : null;
-      },
-      async commit(fn) {
-        const pending = new Map();
-        const tx = {
-          async doc(def, conversationId) {
-            const key = docKey(def, conversationId);
-            if (!pending.has(key)) {
-              pending.set(key, docs.has(key) ? structuredClone(docs.get(key)) : initialOf(def));
-            }
-            return pending.get(key);
-          },
-          async latestEntryId(conversationId) {
-            const list = conversations.get(conversationId) ?? [];
-            return list.length ? list[list.length - 1].id : 0;
-          },
-        };
-        const result = await fn(tx);
-        for (const [key, value] of pending.entries()) {
-          docs.set(key, structuredClone(value));
-        }
-        return result;
-      },
-      async conversation(nativeId) {
-        if (!conversations.has(nativeId)) return null;
-        return {
-          id: nativeId,
-          async entries(query = {}, limit = 100, cursor) {
-            const list = conversations.get(nativeId) ?? [];
-            const minId = query.minEntryId ?? 0;
-            const maxId = query.maxEntryId ?? Number.POSITIVE_INFINITY;
-            let filtered = list.filter((e) => e.id >= minId && e.id <= maxId);
-            if (query.order === 'descending') filtered = [...filtered].reverse();
-            const start = typeof cursor?.offset === 'number' ? cursor.offset : 0;
-            const items = filtered.slice(start, start + limit);
-            const next = start + items.length < filtered.length ? { offset: start + items.length } : null;
-            return { items, next };
-          },
-        };
-      },
-    };
-  }
-
-  return { appendEntry, createHarness };
-}
-
-async function startMockHindsightServer({ onGetOperation = null } = {}) {
-  const banks = new Set();
-  const operations = new Map();
+async function memoryFixture(t, botIds) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-google-hindsight-'));
+  const closeMemory = [];
+  let harness;
   const requests = [];
-  const retainCalls = [];
-  const correctCalls = [];
-  const retryCalls = [];
-
+  const banks = new Set();
+  const operationIds = new Set();
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const rawBody = Buffer.concat(chunks).toString('utf8');
-    const body = rawBody ? JSON.parse(rawBody) : null;
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
     requests.push({ method: req.method, path, body });
-
-    const sendJson = (status, payload) => {
+    const reply = (status, value) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(payload));
+      res.end(JSON.stringify(value));
     };
-
     if (req.method === 'GET' && path === '/v1/default/banks') {
-      const q = url.searchParams.get('q') ?? '';
-      const matched = [...banks].filter((id) => !q || id.includes(q)).map((bank_id) => ({ bank_id }));
-      return sendJson(200, { banks: matched, total: matched.length });
+      const bankId = url.searchParams.get('q');
+      return banks.has(bankId) ? reply(200, { banks: [{ bank_id: bankId }], total: 1 })
+        : reply(200, { banks: [], total: 0 });
     }
-
-    let match;
-    if (req.method === 'PUT' && (match = /^\/v1\/default\/banks\/([^/]+)$/.exec(path))) {
-      const bankId = decodeURIComponent(match[1]);
+    const match = /^\/v1\/default\/banks\/([^/]+)(?:\/(.+))?$/.exec(path);
+    if (!match) return reply(404, {});
+    const [, bankId, action] = match;
+    if (req.method === 'PUT' && !action) {
       banks.add(bankId);
-      return sendJson(200, { bank_id: bankId });
+      return reply(200, { bank_id: bankId });
     }
-
-    if (req.method === 'POST' && (match = /^\/v1\/default\/banks\/([^/]+)\/memories$/.exec(path))) {
-      const bankId = decodeURIComponent(match[1]);
-      banks.add(bankId);
-      retainCalls.push({ bankId, body });
-      operations.set(`${bankId}:${body.operation_id}`, { status: 'completed' });
-      return sendJson(200, {
-        success: true,
-        bank_id: bankId,
-        async: true,
-        operation_id: body.operation_id,
-      });
+    if (req.method === 'POST' && action === 'memories') {
+      operationIds.add(body.operation_id);
+      return reply(200, { success: true, bank_id: bankId, async: true, operation_id: body.operation_id });
     }
-
-    if (req.method === 'GET' && (match = /^\/v1\/default\/banks\/([^/]+)\/operations\/([^/]+)$/.exec(path))) {
-      const bankId = decodeURIComponent(match[1]);
-      const operationId = decodeURIComponent(match[2]);
-      if (typeof onGetOperation === 'function') {
-        await onGetOperation({ bankId, operationId });
-      }
-      const op = operations.get(`${bankId}:${operationId}`);
-      if (!op) return sendJson(404, { detail: 'operation not found' });
-      return sendJson(200, { operation_id: operationId, status: op.status });
+    if (action === 'memories/recall') return reply(200, { results: [{ id: 'mem-1', text: 'Use dark mode.' }] });
+    if (action === 'reflect') return reply(200, { text: 'Dark mode is preferred.' });
+    if (action === 'memories/mem-1') return reply(200, { id: 'mem-1', text: body?.text ?? 'Use dark mode.', state: 'valid' });
+    const operation = /^operations\/([^/]+)(\/retry)?$/.exec(action ?? '');
+    if (operation && operationIds.has(operation[1])) {
+      return reply(200, operation[2] ? { success: true, message: 'retrying', operation_id: operation[1] }
+        : { status: 'completed', operation_id: operation[1] });
     }
-
-    if (req.method === 'POST' && (match = /^\/v1\/default\/banks\/([^/]+)\/operations\/([^/]+)\/retry$/.exec(path))) {
-      const bankId = decodeURIComponent(match[1]);
-      const operationId = decodeURIComponent(match[2]);
-      retryCalls.push({ bankId, operationId });
-      return sendJson(200, { success: true, message: 'retrying', operation_id: operationId });
-    }
-
-    if (req.method === 'GET' && (match = /^\/v1\/default\/banks\/([^/]+)\/memories\/([^/]+)$/.exec(path))) {
-      const memoryId = decodeURIComponent(match[2]);
-      return sendJson(200, { id: memoryId, text: 'Old preference', state: 'valid' });
-    }
-
-    if (req.method === 'PATCH' && (match = /^\/v1\/default\/banks\/([^/]+)\/memories\/([^/]+)$/.exec(path))) {
-      const bankId = decodeURIComponent(match[1]);
-      const memoryId = decodeURIComponent(match[2]);
-      correctCalls.push({ bankId, memoryId, body });
-      return sendJson(200, {
-        id: memoryId,
-        text: body?.text ?? 'Old preference',
-        state: body?.state ?? 'valid',
-      });
-    }
-
-    return sendJson(404, { detail: `unhandled ${req.method} ${path}` });
+    return reply(404, { detail: 'not found' });
   });
-
+  t.after(async () => {
+    for (const close of closeMemory) await close();
+    await harness?.close(context);
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  return {
-    baseUrl: `http://127.0.0.1:${port}`,
-    banks,
-    operations,
-    requests,
-    retainCalls,
-    correctCalls,
-    retryCalls,
-    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
-  };
-}
-
-async function waitUntil(predicate, { timeoutMs = 4000, intervalMs = 15, label = 'condition' } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await predicate();
-    if (value) return value;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-test('google-workspace-assistant sourceType is trusted on host entries and properly taints conversations', async () => {
-  assert.equal(GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE, 'google-workspace-assistant');
-  assert.ok(TRUSTED_HOST_SOURCE_TYPES.includes(GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE));
-  assert.equal(isTrustedHostSourceType(GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE), true);
-  assert.equal(isTrustedHostSourceType(GOOGLE_WORKSPACE_RULE_SOURCE_TYPE), true);
-  assert.equal(isTrustedHostSourceType('webhook'), true);
-  assert.equal(isTrustedHostSourceType('spoofed-assistant'), false);
-
-  const hostAssistantEntry = {
-    kind: 'host.user-message',
-    data: {
-      source: 'host',
-      attribution: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE },
-    },
-    model: [{ role: 'user', content: 'Batch digest prompt' }],
-  };
-  const hostTurnSenderEntry = {
-    kind: 'host.work-trigger',
-    data: {
-      turn: { sender: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } },
-    },
-  };
-  const spoofedUserEntry = {
-    kind: 'host.user-message',
-    data: {
-      attribution: { kind: 'user', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE },
-    },
-  };
-  const spoofedBotEntry = {
-    kind: 'host.user-message',
-    data: {
-      turn: { sender: { kind: 'bot', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } },
-    },
-  };
-
-  assert.equal(isTrustedGoogleWorkspaceRuleEntry(hostAssistantEntry), true);
-  assert.equal(isTrustedGoogleWorkspaceRuleEntry(hostTurnSenderEntry), true);
-  assert.equal(isTrustedGoogleWorkspaceRuleEntry(spoofedUserEntry), false);
-  assert.equal(isTrustedGoogleWorkspaceRuleEntry(spoofedBotEntry), false);
-
-  const store = createMemoryDurableStore();
-  const harness = store.createHarness();
-  const privacy = createGoogleWorkspacePrivacy({ getHarness: () => harness, context: {} });
-
-  const entry = store.appendEntry(1, hostAssistantEntry);
-  const synced = await privacy.syncTrustedRuleEntries(1, [entry]);
-  assert.equal(synced.marked, true);
-  assert.equal(await privacy.isConversationTainted(1), true);
-
-  await assert.rejects(
-    () => privacy.assertExportAllowed(1, { operation: 'bot-learning' }),
-    (err) => err?.code === GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE,
-  );
-  await assert.rejects(
-    () => privacy.assertExportAllowed(1, { operation: 'skill:create' }),
-    (err) => err?.code === GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE,
-  );
-});
-
-test('isPrivateHindsightWriteAllowed and assertExportAllowed strictly limit exception to bound Bot own primary bank with sharedMemory=false', async () => {
-  assert.deepEqual(
-    [...PRIVATE_HINDSIGHT_WRITE_OPERATIONS].sort(),
-    ['hindsight:correctMemory', 'hindsight:retainMemory', 'hindsight:retryMemory'],
-  );
-
-  const boundOnly = (id) => id === 'bot-bound';
-  const throwingPredicate = () => {
-    throw new Error('policy unavailable');
-  };
-
-  for (const op of ['hindsight:retainMemory', 'hindsight:correctMemory', 'hindsight:retryMemory']) {
-    assert.equal(
-      isPrivateHindsightWriteAllowed({
-        operation: op,
-        botId: 'bot-bound',
-        targetKind: 'primary',
-        sharedMemory: false,
-        canUsePrivateHindsightBank: boundOnly,
-      }),
-      true,
-    );
-  }
-
-  // Every deviation MUST fail closed (return false).
-  assert.equal(
-    isPrivateHindsightWriteAllowed({
-      operation: 'hindsight:retainMemory',
-      botId: 'bot-unbound',
-      targetKind: 'primary',
-      sharedMemory: false,
-      canUsePrivateHindsightBank: boundOnly,
-    }),
-    false,
-  );
-  assert.equal(
-    isPrivateHindsightWriteAllowed({
-      operation: 'hindsight:retainMemory',
-      botId: 'bot-bound',
-      targetKind: 'primary',
-      sharedMemory: true,
-      canUsePrivateHindsightBank: boundOnly,
-    }),
-    false,
-  );
-  for (const badTarget of ['shared', 'scope', null, undefined, '']) {
-    assert.equal(
-      isPrivateHindsightWriteAllowed({
-        operation: 'hindsight:retainMemory',
-        botId: 'bot-bound',
-        targetKind: badTarget,
-        sharedMemory: false,
-        canUsePrivateHindsightBank: boundOnly,
-      }),
-      false,
-    );
-  }
-  for (const blockedOp of ['hindsight:catalog-write', 'skill:create', 'bot-learning', 'automation_google_rule_create', 'export']) {
-    assert.equal(
-      isPrivateHindsightWriteAllowed({
-        operation: blockedOp,
-        botId: 'bot-bound',
-        targetKind: 'primary',
-        sharedMemory: false,
-        canUsePrivateHindsightBank: boundOnly,
-      }),
-      false,
-    );
-  }
-  for (const badBot of [null, undefined, '', '   ']) {
-    assert.equal(
-      isPrivateHindsightWriteAllowed({
-        operation: 'hindsight:retainMemory',
-        botId: badBot,
-        targetKind: 'primary',
-        sharedMemory: false,
-        canUsePrivateHindsightBank: boundOnly,
-      }),
-      false,
-    );
-  }
-  assert.equal(
-    isPrivateHindsightWriteAllowed({
-      operation: 'hindsight:retainMemory',
-      botId: 'bot-bound',
-      targetKind: 'primary',
-      sharedMemory: false,
-      canUsePrivateHindsightBank: null,
-    }),
-    false,
-  );
-  assert.equal(
-    isPrivateHindsightWriteAllowed({
-      operation: 'hindsight:retainMemory',
-      botId: 'bot-bound',
-      targetKind: 'primary',
-      sharedMemory: false,
-      canUsePrivateHindsightBank: () => 'yes',
-    }),
-    false,
-  );
-  assert.equal(
-    isPrivateHindsightWriteAllowed({
-      operation: 'hindsight:retainMemory',
-      botId: 'bot-bound',
-      targetKind: 'primary',
-      sharedMemory: false,
-      canUsePrivateHindsightBank: throwingPredicate,
-    }),
-    false,
-  );
-
-  const store = createMemoryDurableStore();
-  const harness = store.createHarness();
-  const privacy = createGoogleWorkspacePrivacy({
-    getHarness: () => harness,
-    context: {},
-    canUsePrivateHindsightBank: boundOnly,
-  });
-
-  assert.equal(privacy.canUsePrivateHindsightBank('bot-bound'), true);
-  assert.equal(privacy.canUsePrivateHindsightBank('bot-unbound'), false);
-  assert.equal(privacy.canUsePrivateHindsightBank(''), false);
-
-  const failClosedPrivacy = createGoogleWorkspacePrivacy({
-    getHarness: () => harness,
-    context: {},
-    canUsePrivateHindsightBank: throwingPredicate,
-  });
-  assert.equal(failClosedPrivacy.canUsePrivateHindsightBank('bot-bound'), false);
-
-  // Taint conversation 10 via real Google Workspace MCP call provenance.
-  store.appendEntry(10, {
-    kind: 'host.user-message',
-    data: { attribution: { kind: 'user' } },
-    model: [{ role: 'user', content: 'Check inbox' }],
-  });
-  await privacy.recordGoogleWorkspaceCallStart({
-    installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
-    target: 'center',
-    conversationId: 10,
-    callId: 'mcp-1',
-    taskId: 1,
-    botId: 'bot-bound',
-  });
-
-  // Allowed: bound Bot writing to its own primary bank with sharedMemory=false.
-  for (const op of ['hindsight:retainMemory', 'hindsight:correctMemory', 'hindsight:retryMemory']) {
-    const decision = await privacy.assertExportAllowed(10, {
-      operation: op,
-      botId: 'bot-bound',
-      targetKind: 'primary',
-      sharedMemory: false,
-    });
-    assert.deepEqual(decision, { allowed: true, exception: 'proactive-private-hindsight' });
-  }
-
-  // Blocked: sharedMemory=true, targetKind=shared/scope, catalog-write, skill/learning, unbound Bot.
-  const blockedCases = [
-    { operation: 'hindsight:retainMemory', botId: 'bot-bound', targetKind: 'primary', sharedMemory: true },
-    { operation: 'hindsight:retainMemory', botId: 'bot-bound', targetKind: 'shared', sharedMemory: false },
-    { operation: 'hindsight:retainMemory', botId: 'bot-bound', targetKind: 'scope', sharedMemory: false },
-    { operation: 'hindsight:catalog-write', botId: 'bot-bound', targetKind: 'primary', sharedMemory: false },
-    { operation: 'skill:create', botId: 'bot-bound', targetKind: 'primary', sharedMemory: false },
-    { operation: 'bot-learning', botId: 'bot-bound', targetKind: 'primary', sharedMemory: false },
-    { operation: 'hindsight:retainMemory', botId: 'bot-unbound', targetKind: 'primary', sharedMemory: false },
-  ];
-  for (const opts of blockedCases) {
-    await assert.rejects(
-      () => privacy.assertExportAllowed(10, opts),
-      (err) => err?.code === GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE,
-      `Expected GOOGLE_WORKSPACE_PRIVACY_BLOCKED for ${JSON.stringify(opts)}`,
-    );
-  }
-});
-
-test('Hindsight plugin allows bound Bot own-primary-bank tool writes after Google assistant taint while blocking shared, scope, catalog writes, and unbound Bots', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'pibot-proactive-hindsight-plugin-'));
-  const server = await startMockHindsightServer();
-  const pluginsToClose = [];
-  t.after(async () => {
-    for (const plugin of pluginsToClose) {
-      await plugin.close();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  harness = await Harness.open(new MemoryStorage(), { registry: createRegistry(), models: createModels() }, context);
+  const bots = botIds.map((botId) => ({ botId, deviceId, primaryConversationId: `primary-${botId}` }));
+  const nativeIds = new Map();
+  await harness.commit(async (tx) => {
+    const index = await tx.doc(PrimaryIndex);
+    for (const bot of bots) {
+      const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+      index.byPrimary[bot.primaryConversationId] = conversation.id;
+      nativeIds.set(bot.botId, conversation.id);
+      await tx.appendEntry(conversation.id, ordinaryWebhook);
     }
-    await server.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }, context);
+  const host = {
+    deviceId, dataRoot,
+    getBot: (botId) => bots.find((bot) => bot.botId === botId),
+    listBots: () => bots,
+    getBotExtensions: () => ({ retentionFloor: 0 }),
+  };
+  const getHarness = () => harness;
+  const dataPrivacy = createGoogleWorkspacePrivacy({ getHarness, context });
+  const dependencies = {
+    host, getHarness, context, dataPrivacy, documents,
+    tryRunBackgroundTask: async (_botId, work) => work(),
+  };
+  const append = (botId, entry) => harness.commit((tx) => tx.appendEntry(nativeIds.get(botId), entry), context);
+  const clear = (botId) => harness.commit((tx) =>
+    tx.appendEntry(ResetEntry, nativeIds.get(botId), { head: 'self' }), context);
+  return { baseUrl, requests, nativeIds, append, clear, dependencies, closeMemory };
+}
+
+async function memoryStatusUntil(read, condition) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const status = await read();
+    if (condition(status)) return status;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail('Timed out waiting for the Hindsight outbox');
+}
+
+test('Google assistant provenance is trusted only on Host entries', () => {
+  assert.equal(isTrustedGoogleWorkspaceRuleEntry(googleInput), true);
+  assert.equal(isTrustedGoogleWorkspaceRuleEntry(ordinaryWebhook), false);
+  for (const kind of ['user', 'bot']) {
+    assert.equal(isTrustedGoogleWorkspaceRuleEntry({
+      ...googleInput, data: { attribution: { kind, sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } },
+    }), false);
+  }
+});
+
+test('Google-tainted existing and dedicated Bots cannot write or send model-built queries to Hindsight', async (t) => {
+  const botIds = ['bot-existing', 'bot-dedicated'];
+  const f = await memoryFixture(t, botIds);
+  const plugin = createHindsightPlugin({
+    installationId: 'inst-hindsight',
+    version: '1.0.0',
+    dataDir: join(f.dependencies.host.dataRoot, 'plugin'),
+    host: {
+      ...f.dependencies,
+      assertCapabilityAllowed() {},
+      getBotEntryWatermark: async () => 0,
+      resolveConversationBot: async (nativeId) => botIds.find((id) => f.nativeIds.get(id) === nativeId),
+      sdk: { defineTool: (spec) => spec },
+    },
   });
+  f.closeMemory.push(() => plugin.close());
 
-  const store = createMemoryDurableStore();
-  const harness = store.createHarness();
-  const bots = [
-    { botId: 'bot-bound', deviceId: 'dev-1', primaryConversationId: 'conv-bound' },
-    { botId: 'bot-unbound', deviceId: 'dev-1', primaryConversationId: 'conv-unbound' },
-  ];
-
-  await harness.commit(async (tx) => {
-    const idx = await tx.doc(PrimaryIndexDoc);
-    idx.byPrimary = {
-      'conv-bound': 101,
-      'conv-unbound': 103,
-    };
-    const scopeMeta = await tx.doc(WorkContextStateDoc, 102);
-    scopeMeta.deviceId = 'dev-1';
-    scopeMeta.botId = 'bot-bound';
-    scopeMeta.scopeId = 'room-1';
-    scopeMeta.kind = 'room';
-    scopeMeta.conversationId = 'work-room-1';
-  });
-
-  const privacy = createGoogleWorkspacePrivacy({
-    getHarness: () => harness,
-    context: {},
-    canUsePrivateHindsightBank: (botId) => botId === 'bot-bound',
-  });
-
-  // Taint all three conversations (101 bound primary, 102 bound scope, 103 unbound primary).
-  for (const nativeId of [101, 102, 103]) {
-    const entry = store.appendEntry(nativeId, {
-      kind: 'host.user-message',
-      data: {
-        source: 'host',
-        dataBoundary: GOOGLE_WORKSPACE_DATA_BOUNDARY,
-        attribution: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE },
-      },
-      model: [{ role: 'user', content: 'Proactive Gmail/Calendar batch update' }],
+  for (const role of ['existing', 'dedicated']) {
+    const botId = `bot-${role}`;
+    const binding = await plugin.forBot({
+      botId, deviceId, effectiveConfig: { baseUrl: f.baseUrl, mode: 'read-write', sharedMemory: false },
+      credentials: {},
     });
-    await privacy.syncTrustedRuleEntries(nativeId, [entry]);
-    assert.equal(await privacy.isConversationTainted(nativeId), true);
+    await binding.activate();
+    const { selectedPluginExtensions } = selectBotExtensions({
+      proactiveAssistant: { role },
+      pluginExtensions: [{ name: '@e-launcher/hindsight', ...binding.durableContributions }],
+    });
+    const [{ tools }] = selectedPluginExtensions;
+    const conversationId = f.nativeIds.get(botId);
+    let taskId = 0;
+    const execute = (suffix, input) => tools.find((tool) => tool.name.endsWith('_' + suffix)).execute(
+      input, { conversationId, taskId: ++taskId, callId: `call-${taskId}` }, context,
+    );
+    const call = async (suffix, input) => {
+      const result = await execute(suffix, input);
+      assert.notEqual(result.isError, true, result.output[0].text);
+      return result.output[0].text;
+    };
+
+    // An ordinary (non-Google) Host turn can still use every read/write pathway.
+    const cleanQuery = 'What is my editor preference?';
+    const cleanRetain = JSON.parse(await call('retain', { text: 'Use dark mode.' }));
+    const [{ operationId }] = cleanRetain.jobs;
+    const bankPath = '/v1/default/banks/' + hindsightBankId(deviceId, botId, primary);
+    await memoryStatusUntil(() => binding.actions.memoryStatus.execute({}, context), (status) => status.completed === 1);
+    await call('recall', { query: cleanQuery });
+    assert.match(await call('reflect', { query: cleanQuery }), /Dark mode/);
+    assert.equal(JSON.parse(await call('correct', { memoryId: 'mem-1', text: 'Use dark mode at night.' })).state, 'applied');
+    assert.equal(JSON.parse(await call('retry', { operationId })).operationId, operationId);
+    assert.ok(f.requests.some((request) => request.path === bankPath + '/memories' && request.body?.operation_id === operationId));
+    assert.ok(f.requests.some((request) => request.path === bankPath + '/memories/recall' && request.body?.query === cleanQuery));
+    assert.ok(f.requests.some((request) => request.path === bankPath + '/operations/' + operationId + '/retry'));
+
+    const trigger = await f.append(botId, googleInput);
+    await f.dependencies.dataPrivacy.syncTrustedRuleEntries(conversationId, [trigger]);
+    // A later human follow-up is still part of the contaminated generation.
+    await f.append(botId, { kind: 'pi.user', model: [{ role: 'user', content: 'Remember that invoice.', timestamp: 500 }] });
+    const before = f.requests.filter(({ method, path }) => method !== 'GET' || !path.includes('/operations/')).length;
+    for (const [tool, args] of [
+      ['retain', { text: privateText }],
+      ['retain', { text: privateText, shared: true }],
+      ['correct', { memoryId: 'mem-1', text: privateText }],
+      ['retry', { operationId }],
+      ['recall', { query: privateText }],
+      ['reflect', { query: privateText }],
+      ['retain_global', { content: privateText, context: 'invoice' }],
+      ['knowledge', { action: 'search', query: privateText }],
+    ]) {
+      const blocked = await execute(tool, args);
+      assert.equal(blocked.isError, true, `${botId} ${tool}`);
+      assert.equal(JSON.parse(blocked.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
+    }
+    assert.equal(JSON.parse(await call('status', {})).pending, 0);
+    assert.equal(f.requests.filter(({ method, path }) => method !== 'GET' || !path.includes('/operations/')).length, before);
+
+    await f.clear(botId);
+    await f.append(botId, ordinaryWebhook);
+    await call('recall', { query: cleanQuery });
+    await call('retain', { text: 'Use light mode for presentations.' });
+    await memoryStatusUntil(() => binding.actions.memoryStatus.execute({}, context), (status) => status.completed === 2);
+  }
+});
+
+test('legacy private Hindsight jobs cannot be resent or manually retried after /clear', async (t) => {
+  const botId = 'bot-dedicated';
+  const f = await memoryFixture(t, [botId]);
+  const nativeId = f.nativeIds.get(botId);
+  const tainted = await f.append(botId, googleInput);
+  await f.dependencies.dataPrivacy.syncTrustedRuleEntries(nativeId, [tainted]);
+  await f.clear(botId);
+  const clean = await f.append(botId, ordinaryWebhook);
+  assert.equal(await f.dependencies.dataPrivacy.isConversationTainted(nativeId), false);
+
+  const storeOptions = {
+    dataRoot: f.dependencies.host.dataRoot,
+    deviceId,
+    endpointHash: createHash('sha256').update(f.baseUrl).digest('hex'),
+  };
+  const bankId = hindsightBankId(deviceId, botId, primary);
+  const memoryContext = { botId, bankId, target: primary, key: memoryContextKey(botId, primary) };
+  const sources = createHindsightSources(f.dependencies);
+  const store = openHindsightStore(storeOptions);
+  let ids;
+  try {
+    const jobs = [
+      // The exception marker by itself invalidates a job, even with a clean cutoff.
+      { entryId: clean.id, privacyException: 'proactive-private-hindsight' },
+      // Old accepted jobs may lack an entry cutoff entirely.
+      { privacyException: 'proactive-private-hindsight' },
+      // Ordinary jobs retain their original cutoff across a later clean reset.
+      { entryId: tainted.id },
+    ].flatMap((provenance) => sources.makeHindsightJobs(memoryContext, [{
+      source: { kind: 'tool-note', deviceId, botId, nativeId, bankId, target: primary, ...provenance },
+      text: privateText, timestamp: '2026-07-28T12:00:00.000Z',
+    }]));
+    const receipt = store.enqueueManual(memoryContext, { requestKey: 'tool:old', fingerprint: 'old', jobs });
+    ids = receipt.jobs.map((job) => job.operationId);
+    store.setJob(ids[1], { state: 'accepted', attempts: 1, nextAttemptAt: 0, lastErrorCode: null });
+  } finally {
+    store.close();
   }
 
-  const makeHost = () => ({
-    host: {
-      deviceId: 'dev-1',
-      dataRoot: dir,
-      getBot: (id) => bots.find((b) => b.botId === id) ?? null,
-      listBots: () => bots,
-      getBotExtensions: () => ({ retentionFloor: 0 }),
-    },
-    getHarness: () => harness,
-    getWorkContexts: () => ({ resolveWorkContext: async () => ({}) }),
-    getWorkActivity: async () => ({ status: 'active' }),
-    context: {},
-    documents: TEST_DOCS,
-    countMessageTokens: () => 10,
-    tryRunBackgroundTask: async (_botId, fn) => await fn(),
-    dataPrivacy: privacy,
-    assertCapabilityAllowed: () => {},
-    resolveConversationBot: async (convId) => (convId === 103 ? 'bot-unbound' : 'bot-bound'),
-    getBotEntryWatermark: async () => 0,
-    sdk: { defineTool: (spec) => spec },
+  const runtime = createRuntimeHindsight({
+    ...f.dependencies,
+    config: { baseUrl: f.baseUrl, sharedMemory: false, timeoutMs: 5000, reflectTimeoutMs: 5000 },
   });
+  f.closeMemory.push(() => runtime.close());
 
-  // 1. Bound Bot with sharedMemory=false
-  const pluginBound = createHindsightPlugin({
-    installationId: 'inst-hs-bound',
-    version: '1.2.1',
-    dataDir: join(dir, 'bound-private'),
-    host: makeHost(),
-  });
-  pluginsToClose.push(pluginBound);
-  const boundBinding = await pluginBound.forBot({
-    deviceId: 'dev-1',
-    botId: 'bot-bound',
-    effectiveConfig: { baseUrl: server.baseUrl, mode: 'read-write', sharedMemory: false },
-    credentials: {},
-  });
-  await boundBinding.activate();
-
-  const boundTools = boundBinding.durableContributions.tools;
-  const retainTool = boundTools.find((tool) => tool.name.endsWith('_retain'));
-  const correctTool = boundTools.find((tool) => tool.name.endsWith('_correct'));
-  const retryTool = boundTools.find((tool) => tool.name.endsWith('_retry'));
-  const retainGlobalTool = boundTools.find((tool) => tool.name.endsWith('_retain_global'));
-  const configTool = boundTools.find((tool) => tool.name.endsWith('_config'));
-  const bankTool = boundTools.find((tool) => tool.name.endsWith('_bank'));
-
-  // Primary bank retain SUCCEEDS and uploads to bot-bound's primary bank.
-  const retainRes = await retainTool.execute(
-    { text: 'User prefers concise morning Gmail triage.' },
-    { conversationId: 101, taskId: 1, callId: 'c-retain-1' },
-    {},
-  );
-  assert.equal(retainRes.isError, undefined);
-  const retainReceipt = JSON.parse(retainRes.output[0].text);
-  assert.equal(retainReceipt.target.kind, 'primary');
-  const expectedPrimaryBankId = hindsightBankId('dev-1', 'bot-bound', { kind: 'primary' });
-  assert.equal(retainReceipt.bankId, expectedPrimaryBankId);
-  const opId = retainReceipt.jobs[0].operationId;
-
-  await waitUntil(() => server.retainCalls.length === 1, { label: 'primary bank retain upload' });
-  assert.equal(server.retainCalls[0].bankId, expectedPrimaryBankId);
-
-  // Primary bank correctMemory SUCCEEDS.
-  const correctRes = await correctTool.execute(
-    { memoryId: 'mem-1', text: 'User prefers 09:00 and 18:00 digests.' },
-    { conversationId: 101, taskId: 2, callId: 'c-correct-1' },
-    {},
-  );
-  assert.equal(correctRes.isError, undefined);
-  assert.equal(server.correctCalls.length, 1);
-  assert.equal(server.correctCalls[0].bankId, expectedPrimaryBankId);
-
-  // Primary bank retryMemory SUCCEEDS.
-  const retryRes = await retryTool.execute(
-    { operationId: opId },
-    { conversationId: 101, taskId: 3, callId: 'c-retry-1' },
-    {},
-  );
-  assert.equal(retryRes.isError, undefined);
-  assert.equal(server.retryCalls.length, 1);
-  assert.equal(server.retryCalls[0].operationId, opId);
-
-  // shared=true MUST be blocked even on the bound Bot!
-  const sharedArgRes = await retainTool.execute(
-    { text: 'Should not go to shared bank', shared: true },
-    { conversationId: 101, taskId: 4, callId: 'c-shared-arg' },
-    {},
-  );
-  assert.equal(sharedArgRes.isError, true);
-  assert.equal(JSON.parse(sharedArgRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  // Scope conversation (targetKind='scope') MUST be blocked even on the bound Bot!
-  const scopeRes = await retainTool.execute(
-    { text: 'Should not leak from scope conversation' },
-    { conversationId: 102, taskId: 5, callId: 'c-scope' },
-    {},
-  );
-  assert.equal(scopeRes.isError, true);
-  assert.equal(JSON.parse(scopeRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  // Pi catalog mutating tools MUST remain blocked on tainted conversations!
-  const retainGlobalRes = await retainGlobalTool.execute(
-    { content: 'Global leak', context: 'email' },
-    { conversationId: 101, taskId: 6, callId: 'c-global', toolCallId: 'tc-global' },
-    {},
-  );
-  assert.equal(retainGlobalRes.isError, true);
-  assert.equal(JSON.parse(retainGlobalRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  const configPatchRes = await configTool.execute(
-    { action: 'patch', patch: { recallEnabled: false }, dryRun: false },
-    { conversationId: 101, taskId: 7, callId: 'c-cfg-patch', toolCallId: 'tc-cfg-patch' },
-    {},
-  );
-  assert.equal(configPatchRes.isError, true);
-  assert.equal(JSON.parse(configPatchRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  const bankMissionRes = await bankTool.execute(
-    { action: 'update_mission', retainMission: 'hijacked', dryRun: false },
-    { conversationId: 101, taskId: 8, callId: 'c-bank-mission', toolCallId: 'tc-bank-mission' },
-    {},
-  );
-  assert.equal(bankMissionRes.isError, true);
-  assert.equal(JSON.parse(bankMissionRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  // 2. Bound Bot with sharedMemory=true MUST be blocked on primary retain too!
-  const pluginSharedEnabled = createHindsightPlugin({
-    installationId: 'inst-hs-shared',
-    version: '1.2.1',
-    dataDir: join(dir, 'bound-shared'),
-    host: makeHost(),
-  });
-  pluginsToClose.push(pluginSharedEnabled);
-  const sharedBinding = await pluginSharedEnabled.forBot({
-    deviceId: 'dev-1',
-    botId: 'bot-bound',
-    effectiveConfig: { baseUrl: server.baseUrl, mode: 'read-write', sharedMemory: true },
-    credentials: {},
-  });
-  await sharedBinding.activate();
-  const sharedRetainTool = sharedBinding.durableContributions.tools.find((tool) => tool.name.endsWith('_retain'));
-  const sharedCfgRes = await sharedRetainTool.execute(
-    { text: 'Blocked because sharedMemory is enabled' },
-    { conversationId: 101, taskId: 9, callId: 'c-shared-cfg' },
-    {},
-  );
-  assert.equal(sharedCfgRes.isError, true);
-  assert.equal(JSON.parse(sharedCfgRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  // 3. Unbound Bot with sharedMemory=false MUST remain blocked!
-  const pluginUnbound = createHindsightPlugin({
-    installationId: 'inst-hs-unbound',
-    version: '1.2.1',
-    dataDir: join(dir, 'unbound-private'),
-    host: makeHost(),
-  });
-  pluginsToClose.push(pluginUnbound);
-  const unboundBinding = await pluginUnbound.forBot({
-    deviceId: 'dev-1',
-    botId: 'bot-unbound',
-    effectiveConfig: { baseUrl: server.baseUrl, mode: 'read-write', sharedMemory: false },
-    credentials: {},
-  });
-  await unboundBinding.activate();
-  const unboundRetainTool = unboundBinding.durableContributions.tools.find((tool) => tool.name.endsWith('_retain'));
-  const unboundRes = await unboundRetainTool.execute(
-    { text: 'Blocked because bot is not bound' },
-    { conversationId: 103, taskId: 10, callId: 'c-unbound' },
-    {},
-  );
-  assert.equal(unboundRes.isError, true);
-  assert.equal(JSON.parse(unboundRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-});
-
-test('Outbox processOneJob re-checks privacy and drops a queued tainted tool-note if proactive binding is revoked before dispatch', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'pibot-proactive-hindsight-outbox-'));
-  const server = await startMockHindsightServer();
-  let runtime = null;
-  t.after(async () => {
-    await runtime?.close();
-    await server.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  });
-
-  const store = createMemoryDurableStore();
-  const harness = store.createHarness();
-  const bot = { botId: 'bot-bound', deviceId: 'dev-1', primaryConversationId: 'conv-bound' };
-
-  await harness.commit(async (tx) => {
-    const idx = await tx.doc(PrimaryIndexDoc);
-    idx.byPrimary = { 'conv-bound': 201 };
-  });
-
-  let bound = true;
-  const privacy = createGoogleWorkspacePrivacy({
-    getHarness: () => harness,
-    context: {},
-    canUsePrivateHindsightBank: (botId) => bound && botId === 'bot-bound',
-  });
-
-  const assistantEntry = store.appendEntry(201, {
-    kind: 'host.user-message',
-    data: {
-      source: 'host',
-      dataBoundary: GOOGLE_WORKSPACE_DATA_BOUNDARY,
-      attribution: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE },
-    },
-    model: [{ role: 'user', content: 'Proactive Gmail update' }],
-  });
-  await privacy.syncTrustedRuleEntries(201, [assistantEntry]);
-
-  // Gate background pump tasks so we can deterministically revoke binding before dispatch.
-  let releaseGate;
-  const pumpGate = new Promise((resolve) => {
-    releaseGate = resolve;
-  });
-  let taskQueued = false;
-  let taskFinished = false;
-
-  runtime = createRuntimeHindsight({
-    host: {
-      deviceId: 'dev-1',
-      dataRoot: dir,
-      getBot: (id) => (id === 'bot-bound' ? bot : null),
-      listBots: () => [bot],
-    },
-    getHarness: () => harness,
-    getWorkContexts: () => ({ resolveWorkContext: async () => ({}) }),
-    getWorkActivity: async () => ({ status: 'active' }),
-    config: {
-      baseUrl: server.baseUrl,
-      sharedMemory: false,
-      timeoutMs: 10000,
-      reflectTimeoutMs: 10000,
-    },
-    context: {},
-    getBotPolicy: () => ({ enabled: true, canRead: true, canWrite: true, mode: 'read-write', retentionFloor: 0 }),
-    documents: TEST_DOCS,
-    countMessageTokens: () => 10,
-    tryRunBackgroundTask: async (_botId, fn) => {
-      taskQueued = true;
-      await pumpGate;
-      await fn();
-      taskFinished = true;
-    },
-    dataPrivacy: privacy,
-  });
-
-  // Enqueue while bound=true (passes fromTool admission, sits pending in outbox).
-  const receipt = await runtime.fromTool(
-    { conversationId: 201, taskId: 100, callId: 'call-queued-1' },
-    {},
-    'retainMemory',
-    { text: 'User wants CFO emails flagged urgently.' },
-  );
-  assert.equal(receipt.jobs.length, 1);
-  assert.equal(receipt.jobs[0].state, 'pending');
-
-  await waitUntil(() => taskQueued, { label: 'outbox task queued at pump gate' });
-  assert.equal(server.retainCalls.length, 0);
-
-  // Revoke proactive assistant binding BEFORE outbox job dispatches!
-  bound = false;
-  releaseGate();
-
-  await waitUntil(() => taskFinished, { label: 'outbox task completed after revocation' });
-
-  // Zero outbound retain or bank calls: job must be terminally rejected locally.
-  assert.equal(server.retainCalls.length, 0);
-  assert.equal(server.requests.length, 0);
-
-  const status = await runtime.memoryStatus('bot-bound', {});
-  assert.equal(status.pending, 0);
-  assert.equal(status.accepted, 0);
-  assert.equal(status.completed, 0);
-  assert.equal(status.failed, 1);
-  assert.equal(status.lastErrorCode, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-  assert.equal(status.jobs[0].operationId, receipt.jobs[0].operationId);
-  assert.equal(status.jobs[0].state, 'failed');
-  assert.equal(status.jobs[0].lastErrorCode, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
-
-  // Re-enabling binding later must NOT resurrect the terminally dropped job.
-  bound = true;
+  // Reject an explicit retry even before the pump marks the legacy rows as failed.
+  await assert.rejects(runtime.retryMemory(botId, { operationId: ids[0] }), { code: GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE });
   runtime.resume();
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(server.retainCalls.length, 0);
-});
-
-test('Outbox processOneJob also blocks upload if proactive binding is revoked mid-flight before ensureBank/retain', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'pibot-proactive-hindsight-inflight-'));
-  let bound = true;
-  const server = await startMockHindsightServer({
-    onGetOperation: () => {
-      // Simulate revocation occurring while getOperation is in flight (crash-recovery / retry path).
-      bound = false;
-    },
-  });
-  let runtime = null;
-  t.after(async () => {
-    await runtime?.close();
-    await server.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  });
-
-  const store = createMemoryDurableStore();
-  const harness = store.createHarness();
-  const bot = { botId: 'bot-bound', deviceId: 'dev-1', primaryConversationId: 'conv-bound' };
-  await harness.commit(async (tx) => {
-    const idx = await tx.doc(PrimaryIndexDoc);
-    idx.byPrimary = { 'conv-bound': 202 };
-  });
-
-  const privacy = createGoogleWorkspacePrivacy({
-    getHarness: () => harness,
-    context: {},
-    canUsePrivateHindsightBank: (botId) => bound && botId === 'bot-bound',
-  });
-  const entry = store.appendEntry(202, {
-    kind: 'host.user-message',
-    data: {
-      source: 'host',
-      dataBoundary: GOOGLE_WORKSPACE_DATA_BOUNDARY,
-      attribution: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE },
-    },
-    model: [{ role: 'user', content: 'Proactive Calendar update' }],
-  });
-  await privacy.syncTrustedRuleEntries(202, [entry]);
-
-  runtime = createRuntimeHindsight({
-    host: {
-      deviceId: 'dev-1',
-      dataRoot: dir,
-      getBot: (id) => (id === 'bot-bound' ? bot : null),
-      listBots: () => [bot],
-    },
-    getHarness: () => harness,
-    getWorkContexts: () => ({ resolveWorkContext: async () => ({}) }),
-    getWorkActivity: async () => ({ status: 'active' }),
-    config: {
-      baseUrl: server.baseUrl,
-      sharedMemory: false,
-      timeoutMs: 10000,
-      reflectTimeoutMs: 10000,
-    },
-    context: {},
-    getBotPolicy: () => ({ enabled: true, canRead: true, canWrite: true, mode: 'read-write', retentionFloor: 0 }),
-    documents: TEST_DOCS,
-    countMessageTokens: () => 10,
-    tryRunBackgroundTask: async (_botId, fn) => await fn(),
-    dataPrivacy: privacy,
-  });
-
-  await runtime.fromTool(
-    { conversationId: 202, taskId: 200, callId: 'call-inflight-1' },
-    {},
-    'retainMemory',
-    { text: 'User skips Friday afternoon meetings.' },
-  );
-
-  await waitUntil(async () => {
-    const status = await runtime.memoryStatus('bot-bound', {});
-    return status.failed === 1;
-  }, { label: 'in-flight revoked job marked failed' });
-
-  assert.equal(server.retainCalls.length, 0);
-  const status = await runtime.memoryStatus('bot-bound', {});
-  assert.equal(status.lastErrorCode, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
+  const blocked = await memoryStatusUntil(() => runtime.memoryStatus(botId, {}), (status) => status.failed === ids.length);
+  assert.deepEqual(new Set(blocked.jobs.map((job) => job.operationId)), new Set(ids));
+  for (const job of blocked.jobs) {
+    assert.equal(job.lastErrorCode, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
+    await assert.rejects(runtime.retryMemory(botId, { operationId: job.operationId }), {
+      code: GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE,
+    });
+  }
+  await runtime.close();
+  const reopened = openHindsightStore(storeOptions);
+  try {
+    assert.deepEqual(reopened.dueJobs(Date.UTC(2099, 0, 1)), []);
+  } finally {
+    reopened.close();
+  }
+  assert.deepEqual(f.requests, [], 'not even an operation lookup or bank creation may be sent');
 });
 
 test('isMutatingCatalogCall uses fail-closed untrimmed read-only allowlists for catalog tools', () => {

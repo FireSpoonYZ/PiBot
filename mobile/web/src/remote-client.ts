@@ -16,7 +16,7 @@ export interface MobileRemoteClient {
   api: DesktopPanelApi;
   /** 只释放本页的本地订阅，不关闭原生 client child、不停止任何 Host。 */
   dispose(): void;
-  /** 主动重连前同步作废旧身份与观察：保持离线，不自动 connect/重放，也不清任何草稿。 */
+  /** 主动重连前同步作废旧身份与观察：保持离线，不自动 connect/重放。 */
   invalidate(): void;
 }
 
@@ -28,6 +28,7 @@ interface OwnedObservation {
   readonly observationId: string;
   readonly epoch: number;
   readonly connection: boolean;
+  readonly isScope: boolean;
   readonly emit: (event: DesktopObservationEvent) => void;
   stopListener: () => Promise<void>;
   /** 按 id 合并的取消完成 Promise（在途或已失败待再次关闭）。 */
@@ -36,6 +37,8 @@ interface OwnedObservation {
 
 /** 本页同时拥有的远端观察上限（与原生观察上限一致）。 */
 const MAX_OWNED_OBSERVATIONS = 8;
+/** 群目录/单群变化观察独立配额，不与 primary/work/browser 争抢 8 槽。 */
+const MAX_OWNED_SCOPE_OBSERVATIONS = 32;
 
 export function createMobileRemoteClient(): MobileRemoteClient {
   // observationId → 本页拥有的观察：它同时是 8 槽准入与取消责任表。
@@ -91,6 +94,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
     async observe(observationId, targetDeviceId, target, onEvent) {
       // 任何 await 之前预占 8 槽之一：opening/已关闭未确认都算，满则明确未派发。
       const connection = target.kind === 'connection';
+      const isScope = target.kind === 'scopes';
       if (connection) {
         for (const [id, sink] of sinks.entries()) {
           if (sink.connection && id !== observationId) {
@@ -100,7 +104,9 @@ export function createMobileRemoteClient(): MobileRemoteClient {
         }
       }
       if ((connection ? [...sinks.values()].some((sink) => sink.connection)
-        : [...sinks.values()].filter((sink) => !sink.connection).length >= MAX_OWNED_OBSERVATIONS) || sinks.has(observationId)) {
+        : isScope
+          ? [...sinks.values()].filter((sink) => !sink.connection && sink.isScope).length >= MAX_OWNED_SCOPE_OBSERVATIONS
+          : [...sinks.values()].filter((sink) => !sink.connection && !sink.isScope).length >= MAX_OWNED_OBSERVATIONS) || sinks.has(observationId)) {
         throw new DesktopRemoteError({
           code: 'RPC_BUSY',
           message: '远端观察数已达上限',
@@ -109,7 +115,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
       }
       const epoch = sessionEpoch;
       const record: OwnedObservation = {
-        observationId, epoch, connection, emit: onEvent, stopListener: () => Promise.resolve(), closing: null,
+        observationId, epoch, connection, isScope, emit: onEvent, stopListener: () => Promise.resolve(), closing: null,
       };
       sinks.set(observationId, record);
       const owned = (): boolean => epoch === sessionEpoch && sinks.get(observationId) === record;
@@ -149,7 +155,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
   const api = createDesktopClient(transport);
 
   // 流故障与主动重连共用：旧身份立即失效，旧观察收束为错误帧，要求用户显式重新连接；
-  // 不重连、不重发观察、不重放变更，也不清草稿（草稿留在本页内存与磁盘）。
+  // 不重连、不重发观察、不重放变更。
   const failStream = (code: string, message: string): void => {
     // 会话代前进：旧代的待取消任务执行前失效，不会取消新会话的观察。
     sessionEpoch += 1;

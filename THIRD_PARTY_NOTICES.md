@@ -346,23 +346,25 @@ EstebanForge:
   the vendored sources at
   [`center-server/antigravity/vendor/LICENSE`](center-server/antigravity/vendor/LICENSE).
 
-## Google Workspace domain modules (Orca)
+## Orca-derived Google account and browser modules
 
-The Center's Google Workspace domain modules (Gmail, Calendar, Contacts, Drive,
-Docs, Sheets, readiness checks, RFC 5322/MIME/A1 helpers, output budgets, and
-trigger matching/checking logic) are vendored and adapted from **Orca**
-**v1.4.265**, by Lovecast Inc.:
+The Center's Google Workspace OAuth client configuration, token handling,
+and account lifecycle are adapted from **Orca** **v1.4.265**, by Lovecast Inc.:
 
 - Repository: https://github.com/stablyai/orca
 - Exact revision: `e64e561738d8d465ab459e7e3f9e46d08b6396ea` (tag `v1.4.265`)
-- License: MIT (`Copyright (c) 2026 Lovecast Inc.`). Verbatim copies travel with
-  the vendored sources at
-  [`center-server/google-workspace/vendor/orca/LICENSE`](center-server/google-workspace/vendor/orca/LICENSE)
-  and [`licenses/orca-v1.4.265-MIT.txt`](licenses/orca-v1.4.265-MIT.txt).
-- Upstream Git blob IDs and local SHA-256 digests are recorded in
-  [`center-server/google-workspace/vendor/orca/MANIFEST.json`](center-server/google-workspace/vendor/orca/MANIFEST.json).
+- Local sources: [`client-config.js`](center-server/google-workspace/client-config.js),
+  [`token-client.js`](center-server/google-workspace/token-client.js), and
+  [`accounts.js`](center-server/google-workspace/accounts.js).
+- License: MIT (`Copyright (c) 2026 Lovecast Inc.`). A verbatim copy is retained at
+  [`licenses/orca-v1.4.265-MIT.txt`](licenses/orca-v1.4.265-MIT.txt).
 
-The Host also uses Orca's Google setup rules and Chromium helpers under the same MIT license. Revisions and source digests are recorded in the [Google setup manifest](host-core/google-setup/vendor/orca/MANIFEST.json) and [browser source notes](host-core/bot-browser/vendor/orca/README.md). The desktop WebView2 reconnect delay uses [browser-host-lease-reconnect-delay.ts](https://github.com/stablyai/orca/blob/1e8546eadfcd69ae3438c0e3c0a3693cf771067a/src/main/browser/client-hosts/leases/browser-host-lease-reconnect-delay.ts#L42-L61) from Orca under the same license.
+The Host uses Orca's Chromium startup and screencast helpers under the same MIT
+license. Revisions and source digests are recorded in the
+[browser source notes](host-core/bot-browser/vendor/orca/README.md).
+The [desktop WebView2 reconnect delay](desktop/web/src/vendor/orca/browserHostReconnectDelay.ts)
+uses [browser-host-lease-reconnect-delay.ts](https://github.com/stablyai/orca/blob/1e8546eadfcd69ae3438c0e3c0a3693cf771067a/src/main/browser/client-hosts/leases/browser-host-lease-reconnect-delay.ts#L42-L61)
+from Orca under the same license.
 
 ```text
 MIT License
@@ -387,7 +389,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## PDF.js (Google Drive PDF text extraction)
-
-`pdfjs-dist` 6.3.289 is distributed under Apache License 2.0. Source: [Mozilla PDF.js](https://github.com/mozilla/pdf.js). See [`licenses/pdfjs-dist-6.3.289-Apache-2.0.txt`](licenses/pdfjs-dist-6.3.289-Apache-2.0.txt).

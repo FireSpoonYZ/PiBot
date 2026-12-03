@@ -3,15 +3,12 @@
 // - Client secrets live only in uncontrolled DOM inputs or transient File reads, never React state or chat.
 // - Google OAuth always opens the system browser via openExternalUrl, never a Bot WebView.
 // - Completion is verified strictly from Center /api/google/flow + /api/google/status, never chat text.
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Bot, Check, Copy, ExternalLink, Lock, RefreshCw, Upload } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Bot, Check, ExternalLink, Lock, RefreshCw } from 'lucide-react';
 import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import {
-  DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES,
   DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
   buildGoogleAssistantSetupPayload,
-  defaultDigestTimesForMode,
-  formatDigestTimesInput,
   pickDefaultAssistantDeviceId,
   pickDefaultExistingAssistantBot,
   shouldPromptGoogleAssistantSetup,
@@ -22,7 +19,6 @@ import { useText } from '../ui';
 import {
   cancelGoogleAuthFlow,
   classifyGoogleError,
-  configureGoogleClient,
   fetchGoogleAssistant,
   fetchGoogleBotSync,
   fetchGoogleStatus,
@@ -37,8 +33,6 @@ import {
   googleFixLabel,
   googleReadinessFace,
   googleReadinessRows,
-  maskClientId,
-  validateWebClientJson,
 } from './googleCopy';
 import type {
   GoogleAccountView,
@@ -51,358 +45,7 @@ import type {
 } from './types';
 import './google-ui.css';
 
-/* ------------------------------------------------------------------ */
-/* Private Web OAuth Client Configuration Form                         */
-/* ------------------------------------------------------------------ */
-
-export interface GoogleClientConfigFormProps {
-  api: DesktopPanelApi;
-  identity: DesktopIdentity;
-  redirectUri?: string;
-  configuredClientId?: string;
-  onSaved: (snapshot: GoogleStatusSnapshot) => void;
-  onCancel?: () => void;
-  onOpenCenterAdmin?: () => void;
-}
-
-export function GoogleClientConfigForm({
-  api,
-  identity,
-  redirectUri,
-  configuredClientId,
-  onSaved,
-  onCancel,
-  onOpenCenterAdmin,
-}: GoogleClientConfigFormProps) {
-  const t = useText();
-  const idPrefix = useId();
-  const formRef = useRef<HTMLFormElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const fileTabRef = useRef<HTMLButtonElement>(null);
-  const manualTabRef = useRef<HTMLButtonElement>(null);
-  const mountedRef = useRef(true);
-  const inFlightRef = useRef(false);
-
-  const [mode, setMode] = useState<'file' | 'manual'>('file');
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [adminBlocked, setAdminBlocked] = useState(false);
-  const [copiedUri, setCopiedUri] = useState(false);
-  const [savedClientId, setSavedClientId] = useState<string | null>(null);
-
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    const form = formRef.current;
-    const fileInput = fileInputRef.current;
-    return () => {
-      mountedRef.current = false;
-      form?.reset();
-      if (fileInput) fileInput.value = '';
-    };
-  }, []);
-
-  const effectiveRedirectUri =
-    redirectUri || 'https://<your-center-domain>/api/oauth/google/callback';
-
-  const copyRedirectUri = async () => {
-    try {
-      await navigator.clipboard.writeText(effectiveRedirectUri);
-      setCopiedUri(true);
-      window.setTimeout(() => {
-        if (mountedRef.current) setCopiedUri(false);
-      }, 2000);
-    } catch {
-      setError(t('无法复制到剪贴板，请手动选中复制。', 'Could not copy automatically. Please copy manually.'));
-    }
-  };
-
-  const handleFailure = (cause: unknown) => {
-    const info = classifyGoogleError(cause);
-    if (info.adminRequired) {
-      setAdminBlocked(true);
-      setError(t('当前账号不是 Center 管理员，无法修改 Center Google OAuth 应用配置。请联系 Center 管理员完成一次性配置。', 'Center admin permission is required to configure the Google OAuth app. Contact your Center administrator.'));
-      return;
-    }
-    if (info.offline) {
-      setError(t('当前无法连接 Center，凭据未发送也未排队，请恢复连接后重试。', 'Center is offline. Nothing was sent or queued.'));
-      return;
-    }
-    // Never reflect secret text back in error messages.
-    setError(
-      info.unavailable
-        ? t('当前 Center 暂不支持 Google OAuth 配置接口，请升级或检查 Center 状态。', 'Google OAuth configuration endpoint is unavailable on this Center.')
-        : t('保存 Center Google 应用凭据失败，请检查 Web Client ID / Secret 及回调地址后重试。', 'Could not save Google OAuth client. Verify your Web Client ID, Secret, and redirect URI.'),
-    );
-  };
-
-  const handleFileChange = async (file: File | null) => {
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (!file || inFlightRef.current) return;
-    setError('');
-    setAdminBlocked(false);
-    let text = '';
-    try {
-      text = await file.text();
-    } catch {
-      setError(t('无法读取所选文件。', 'Could not read the selected file.'));
-      return;
-    }
-    const validation = validateWebClientJson(text, t);
-    if (!validation.ok) {
-      setError(validation.error);
-      return;
-    }
-    inFlightRef.current = true;
-    setSubmitting(true);
-    try {
-      const snapshot = await configureGoogleClient(api, identity, { clientFile: text });
-      if (!mountedRef.current) return;
-      setSavedClientId(snapshot.client.clientId ?? validation.clientId);
-      onSaved(snapshot);
-    } catch (cause) {
-      if (!mountedRef.current) return;
-      handleFailure(cause);
-    } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setSubmitting(false);
-    }
-  };
-
-  const handleManualSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const clientId = ((form.elements.namedItem('clientId') as HTMLInputElement | null)?.value ?? '').trim();
-    const clientSecret = ((form.elements.namedItem('clientSecret') as HTMLInputElement | null)?.value ?? '').trim();
-    // Immediately clear DOM inputs so secret never lingers in form fields.
-    form.reset();
-    if (inFlightRef.current) return;
-    if (!clientId || !clientSecret) {
-      setError(t('请填写完整的 Web Client ID 与 Client Secret。', 'Enter both Web Client ID and Client Secret.'));
-      return;
-    }
-    setError('');
-    setAdminBlocked(false);
-    inFlightRef.current = true;
-    setSubmitting(true);
-    try {
-      const snapshot = await configureGoogleClient(api, identity, { clientId, clientSecret });
-      if (!mountedRef.current) return;
-      setSavedClientId(snapshot.client.clientId ?? clientId);
-      onSaved(snapshot);
-    } catch (cause) {
-      if (!mountedRef.current) return;
-      handleFailure(cause);
-    } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setSubmitting(false);
-    }
-  };
-
-  if (savedClientId) {
-    return (
-      <div className="gws-private-box is-success" role="status">
-        <div className="gws-private-head">
-          <Lock size={15} aria-hidden="true" />
-          <span>{t('Center Google 应用已加密保存', 'Center Google app encrypted & saved')}</span>
-        </div>
-        <p className="gws-muted">
-          {t(`Web Client ID：${maskClientId(savedClientId)} · 已就绪。出于安全原因，Client Secret 不再回显，也不支持导出共享。`, `Web Client ID: ${maskClientId(savedClientId)} · Ready. For security, Client Secret is never shown again and cannot be exported.`)}
-        </p>
-      </div>
-    );
-  }
-
-  const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape' && !submitting && onCancel) {
-      event.preventDefault();
-      event.stopPropagation();
-      onCancel();
-    }
-  };
-
-  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      const nextMode = mode === 'file' ? 'manual' : 'file';
-      setMode(nextMode);
-      setError('');
-      (nextMode === 'file' ? fileTabRef : manualTabRef).current?.focus();
-    }
-  };
-
-  const fileTabId = `${idPrefix}-tab-file`;
-  const manualTabId = `${idPrefix}-tab-manual`;
-  const filePanelId = `${idPrefix}-panel-file`;
-  const manualPanelId = `${idPrefix}-panel-manual`;
-  const errorId = `${idPrefix}-error`;
-
-  return (
-    <div className="gws-private-box" aria-busy={submitting} onKeyDown={handleContainerKeyDown}>
-      <div className="gws-private-head">
-        <Lock size={15} aria-hidden="true" />
-        <span>{t('私密录入 Center Web OAuth 凭据', 'Private Center Web OAuth Configuration')}</span>
-      </div>
-      <p className="gws-muted">
-        {t('凭据通过独立可信通道直传 Center 加密保存，不进入聊天记录或模型上下文；保存后永不回显或导出 Client Secret。', 'Submitted directly to Center over the trusted owner channel — never enters chat or model context, and never exported.')}
-      </p>
-
-      {configuredClientId ? (
-        <p className="gws-hint-line">
-          {t(`当前已配置：${maskClientId(configuredClientId)}（提交新凭据将轮换更新）`, `Currently configured: ${maskClientId(configuredClientId)} (submitting replaces it)`)}
-        </p>
-      ) : null}
-
-      <div className="gws-uri-row">
-        <div className="gws-uri-text">
-          <span className="gws-label-xs">{t('已授权的重定向 URI', 'Authorized redirect URI')}</span>
-          <code className="gws-code">{effectiveRedirectUri}</code>
-        </div>
-        <button type="button" className="gws-btn is-ghost is-sm" onClick={() => void copyRedirectUri()}>
-          {copiedUri ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-          <span>{copiedUri ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
-        </button>
-      </div>
-
-      <div className="gws-seg" role="tablist" aria-label={t('录入方式', 'Input method')}>
-        <button
-          ref={fileTabRef}
-          id={fileTabId}
-          type="button"
-          role="tab"
-          aria-selected={mode === 'file'}
-          aria-controls={filePanelId}
-          tabIndex={mode === 'file' ? 0 : -1}
-          className={`gws-seg-btn${mode === 'file' ? ' is-active' : ''}`}
-          disabled={submitting}
-          onClick={() => { setMode('file'); setError(''); }}
-          onKeyDown={handleTabKeyDown}
-        >
-          {t('上传 JSON 文件', 'Upload JSON file')}
-        </button>
-        <button
-          ref={manualTabRef}
-          id={manualTabId}
-          type="button"
-          role="tab"
-          aria-selected={mode === 'manual'}
-          aria-controls={manualPanelId}
-          tabIndex={mode === 'manual' ? 0 : -1}
-          className={`gws-seg-btn${mode === 'manual' ? ' is-active' : ''}`}
-          disabled={submitting}
-          onClick={() => { setMode('manual'); setError(''); }}
-          onKeyDown={handleTabKeyDown}
-        >
-          {t('粘贴 Client ID / Secret', 'Paste Client ID & Secret')}
-        </button>
-      </div>
-
-      {mode === 'file' ? (
-        <div id={filePanelId} role="tabpanel" aria-labelledby={fileTabId} className="gws-upload-area">
-          <input
-            ref={fileInputRef}
-            id={`${idPrefix}-file`}
-            type="file"
-            accept=".json,application/json"
-            className="gws-sr-only"
-            disabled={submitting}
-            onChange={e => void handleFileChange(e.target.files?.[0] ?? null)}
-          />
-          <button
-            type="button"
-            className="gws-btn is-primary"
-            disabled={submitting}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={15} aria-hidden="true" />
-            <span>
-              {submitting
-                ? t('加密保存中…', 'Encrypting & saving…')
-                : t('选择 client_secret_*.json 文件', 'Choose client_secret_*.json')}
-            </span>
-          </button>
-          <span className="gws-muted">
-            {t('仅接受 Web application 类型的 Google OAuth JSON（≤ 64 KiB）。', 'Requires a “Web application” Google OAuth JSON file (≤ 64 KiB).')}
-          </span>
-        </div>
-      ) : (
-        <div id={manualPanelId} role="tabpanel" aria-labelledby={manualTabId}>
-          <form ref={formRef} className="gws-form" autoComplete="off" noValidate onSubmit={e => void handleManualSubmit(e)}>
-            <label className="gws-field" htmlFor={`${idPrefix}-cid`}>
-              <span className="gws-label">{t('Web Client ID', 'Web Client ID')}</span>
-              <input
-                id={`${idPrefix}-cid`}
-                name="clientId"
-                type="text"
-                className="gws-input"
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                disabled={submitting}
-                aria-invalid={Boolean(error) || undefined}
-                aria-describedby={error ? errorId : undefined}
-                placeholder="1234567890-xxxx.apps.googleusercontent.com"
-                onChange={() => setError('')}
-              />
-            </label>
-            <label className="gws-field" htmlFor={`${idPrefix}-csec`}>
-              <span className="gws-label">{t('Web Client Secret', 'Web Client Secret')}</span>
-              <input
-                id={`${idPrefix}-csec`}
-                name="clientSecret"
-                type="password"
-                className="gws-input"
-                autoComplete="new-password"
-                autoCapitalize="none"
-                spellCheck={false}
-                disabled={submitting}
-                aria-invalid={Boolean(error) || undefined}
-                aria-describedby={error ? errorId : undefined}
-                placeholder="GOCSPX-…"
-                onChange={() => setError('')}
-              />
-            </label>
-            <div className="gws-actions">
-              <button type="submit" className="gws-btn is-primary" disabled={submitting}>
-                {submitting ? t('加密保存中…', 'Encrypting & saving…') : t('加密保存到 Center', 'Encrypt & save to Center')}
-              </button>
-              {onCancel ? (
-                <button type="button" className="gws-btn is-ghost" disabled={submitting} onClick={onCancel}>
-                  {t('取消', 'Cancel')}
-                </button>
-              ) : null}
-            </div>
-          </form>
-        </div>
-      )}
-
-      {mode === 'file' && onCancel ? (
-        <div className="gws-actions">
-          <button type="button" className="gws-btn is-ghost is-sm" disabled={submitting} onClick={onCancel}>
-            {t('取消', 'Cancel')}
-          </button>
-        </div>
-      ) : null}
-
-      {error ? (
-        <div id={errorId} className="gws-banner-wrap">
-          <InlineBanner
-            tone="danger"
-            role="alert"
-            compact
-            title={error}
-            actions={
-              adminBlocked && onOpenCenterAdmin ? (
-                <button type="button" className="gws-link-btn" onClick={onOpenCenterAdmin}>
-                  {t('前往中心管理页查看', 'Open Center Admin')}
-                </button>
-              ) : undefined
-            }
-          />
-        </div>
-      ) : null}
-    </div>
-  );
-}
+export { GoogleClientConfigForm, type GoogleClientConfigFormProps } from './GoogleClientConfigForm';
 
 /* ------------------------------------------------------------------ */
 /* System-Browser OAuth Sign-In & Scope Expansion Flow                 */
@@ -491,10 +134,6 @@ export function GoogleSignInFlow({
     t('邮件与日程管家', 'Mail & Calendar Assistant'),
   );
   const [assistantTargetBotKey, setAssistantTargetBotKey] = useState('');
-  const [assistantDigestTimes, setAssistantDigestTimes] = useState('');
-  const [assistantDigestDirty, setAssistantDigestDirty] = useState(false);
-  const [assistantHindsight, setAssistantHindsight] = useState(true);
-  const [assistantHindsightDirty, setAssistantHindsightDirty] = useState(false);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantError, setAssistantError] = useState('');
   const [assistantEnabledSummary, setAssistantEnabledSummary] = useState('');
@@ -649,10 +288,6 @@ export function GoogleSignInFlow({
         const t = translate;
         setAssistantBotName(t('邮件与日程管家', 'Mail & Calendar Assistant'));
         setAssistantTargetBotKey(defaultBot ? `${defaultBot.deviceId}::${defaultBot.botId}` : '');
-        setAssistantDigestTimes(formatDigestTimesInput(defaultDigestTimesForMode('dedicated')));
-        setAssistantDigestDirty(false);
-        setAssistantHindsight(true);
-        setAssistantHindsightDirty(false);
         setAssistantProbe('prompt');
       })
       .catch(() => {
@@ -669,12 +304,6 @@ export function GoogleSignInFlow({
   const handleSelectQuickAssistantMode = (nextMode: GoogleAssistantMode) => {
     setAssistantMode(nextMode);
     setAssistantError('');
-    if (!assistantDigestDirty) {
-      setAssistantDigestTimes(formatDigestTimesInput(defaultDigestTimesForMode(nextMode)));
-    }
-    if (!assistantHindsightDirty) {
-      setAssistantHindsight(nextMode === 'dedicated');
-    }
   };
 
   const handleEnableQuickAssistant = async () => {
@@ -707,11 +336,8 @@ export function GoogleSignInFlow({
         ...(resolvedBotId ? { botId: resolvedBotId } : {}),
         ...(assistantMode === 'dedicated' ? { role: assistantBotName } : {}),
         accounts: effectiveAccounts,
-        batchWindowMinutes: DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES,
-        digestTimesInput: assistantDigestTimes,
         calendarEnabled: true,
         calendarLeadMinutes: DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
-        hindsightPrivateMemory: assistantHindsight,
       },
       t,
     );
@@ -893,7 +519,7 @@ export function GoogleSignInFlow({
               <span>{t('开启主动邮箱与日程管家？', 'Enable Proactive Mail & Calendar Assistant?')}</span>
             </div>
             <p className="gws-muted">
-              {t('可选择创建独立专职管家或交给已有 Bot 后台聚合新邮件与会前提醒，后台仅读信与草拟回复、绝不自动外发。', 'Batch incoming mail and pre-meeting reminders with a dedicated assistant Bot or an existing Bot. Background runs read & draft only, never auto-send.')}
+              {t('Gmail 每 30 分钟按批检查，Calendar 每 15 分钟检查。后台可在原邮件线程拟回复草稿，不会自动发送。', 'Gmail is checked in batches every 30 minutes and Calendar every 15 minutes. The assistant can draft replies in the original thread but never sends them automatically.')}
             </p>
 
             <div className="gws-mode-list" role="radiogroup" aria-label={t('选择主动管家模式', 'Choose proactive assistant mode')}>
@@ -910,7 +536,7 @@ export function GoogleSignInFlow({
                   <span className="gws-pill is-accent">{t('推荐', 'Recommended')}</span>
                 </span>
                 <span className="gws-mode-desc">
-                  {t('独立会话与私人记忆，不打扰主 Bot，后台仅读信与草拟回复。', 'Isolated session & private memory without crowding your main Bot; read & draft only.')}
+                  {t('用独立 Bot 整理邮件和日程，不打扰主 Bot。', 'Keep mail and calendar work separate from your main Bot.')}
                 </span>
               </button>
 
@@ -926,7 +552,7 @@ export function GoogleSignInFlow({
                   <span>{t('选项 2：交给已有 Bot（如主 Bot）', 'Option 2: Assign to Existing Bot (e.g. Main Bot)')}</span>
                 </span>
                 <span className="gws-mode-desc">
-                  {t('无需切换聊天；普通邮件默认按 09:00 / 18:00 简报合并，跨 Bot Skill 仍保持隔离。', 'No chat switching; routine mail merges into 09:00 / 18:00 digests with cross-Bot skill isolation intact.')}
+                  {t('让已有 Bot 在后台检查邮件和日程，无需切换聊天。', 'Let a Bot you already use check mail and calendar in the background.')}
                 </span>
               </button>
             </div>
@@ -966,25 +592,6 @@ export function GoogleSignInFlow({
                   </label>
                 ) : null}
 
-                <label className="gws-choice-card">
-                  <input
-                    type="checkbox"
-                    disabled={assistantBusy}
-                    checked={assistantHindsight}
-                    onChange={e => {
-                      setAssistantHindsight(e.target.checked);
-                      setAssistantHindsightDirty(true);
-                    }}
-                  />
-                  <span className="gws-choice-body">
-                    <span className="gws-choice-title">
-                      {t('允许管家使用自己的 Hindsight 私人记忆记住邮件偏好', 'Use assistant’s own Hindsight private memory for mail preferences')}
-                    </span>
-                    <span className="gws-choice-desc">
-                      {t('仅写入该管家自己的私有主库，不与其他 Bot 共享。', 'Strictly limited to this assistant’s own private primary bank.')}
-                    </span>
-                  </span>
-                </label>
               </div>
             ) : (
               <div className="gws-form">
@@ -1015,41 +622,6 @@ export function GoogleSignInFlow({
                   </p>
                 )}
 
-                <label className="gws-field" htmlFor={`${assistantIdPrefix}-digest`}>
-                  <span className="gws-label">{t('早晚简报时间（24 小时制）', 'Digest times (24h HH:mm)')}</span>
-                  <input
-                    id={`${assistantIdPrefix}-digest`}
-                    type="text"
-                    className="gws-input"
-                    disabled={assistantBusy}
-                    placeholder="09:00, 18:00"
-                    value={assistantDigestTimes}
-                    onChange={e => {
-                      setAssistantDigestTimes(e.target.value);
-                      setAssistantDigestDirty(true);
-                    }}
-                  />
-                </label>
-
-                <label className="gws-choice-card">
-                  <input
-                    type="checkbox"
-                    disabled={assistantBusy}
-                    checked={assistantHindsight}
-                    onChange={e => {
-                      setAssistantHindsight(e.target.checked);
-                      setAssistantHindsightDirty(true);
-                    }}
-                  />
-                  <span className="gws-choice-body">
-                    <span className="gws-choice-title">
-                      {t('允许写入该 Bot 的主 Hindsight 记忆库', 'Allow writing preferences to this Bot’s primary Hindsight bank')}
-                    </span>
-                    <span className="gws-choice-desc">
-                      {t('默认关闭，避免后台邮件内容混入主 Bot 长期记忆。', 'Off by default to keep background mail out of your main Bot’s memory.')}
-                    </span>
-                  </span>
-                </label>
               </div>
             )}
 
@@ -1149,7 +721,7 @@ export function GoogleSignInFlow({
       )}
 
       <p className="gws-base-scope-note">
-        {t('基础附带（不可单独取消）：账号识别与联系人联查（People API，用于按姓名查找联系人，将独立探测就绪度）。', 'Base included (always requested): Account identity & People API contacts lookup (probed independently).')}
+        {t('账号识别始终需要授权；联系人联查仅在选中「联系人」时请求权限。', 'Account identification is always requested. Contacts access is requested only when selected.')}
       </p>
 
       <p className="gws-share-disclosure">

@@ -1,14 +1,12 @@
 // Module 17 core API：Tauri 桥接 + DesktopViewApi 实现（core-owned，stage1 修正）。
 // 仅服务依赖 @tauri-apps/api（Tauri 2，固定 2.12.4）；host-core 只用于类型。
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { BodyPart } from '../../../center-contract/index.js';
 import type {
   LiveTarget,
   RemoteControlMethodMap,
   RemoteControlOutcome,
 } from '../../../host-core/index.js';
 import type {
-  DesktopDraftEntry,
   DesktopDraftFileRef,
   DesktopIntentMethod,
   DesktopObservationEvent,
@@ -85,55 +83,8 @@ const REMOTE_BROKER_OPS = new Set<string>([
   'settings_set',
   'service_status',
   'global_tasks',
+  'global_task_changes',
 ]);
-
-function sameBodyParts(a?: readonly BodyPart[], b?: readonly BodyPart[]): boolean {
-  const x = a ?? [];
-  const y = b ?? [];
-  if (x.length !== y.length) return false;
-  for (let i = 0; i < x.length; i += 1) {
-    const p = x[i];
-    const q = y[i];
-    if (p.type !== q.type) return false;
-    if (p.type === 'text' && q.type === 'text') {
-      if (p.text !== q.text) return false;
-    } else if (p.type === 'centerFile' && q.type === 'centerFile') {
-      if (p.libraryId !== q.libraryId || p.fileId !== q.fileId || p.nameAtInsert !== q.nameAtInsert) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-function isEmptyDraft(draft: DesktopDraftEntry): boolean {
-  return (
-    draft.text === '' &&
-    draft.files.length === 0 &&
-    !(draft.attachments?.length) &&
-    !(draft.bodyParts?.length)
-  );
-}
-
-/** 按 text、files 的 name/path/size、attachments 元数据、bodyParts 与元素顺序比较；不依赖 JSON 键顺序。 */
-function sameDraftContent(a: DesktopDraftEntry, b: DesktopDraftEntry): boolean {
-  if (a.text !== b.text || a.files.length !== b.files.length) return false;
-  for (let i = 0; i < a.files.length; i += 1) {
-    const x = a.files[i];
-    const y = b.files[i];
-    if (x.name !== y.name || x.path !== y.path || x.size !== y.size) return false;
-  }
-  const aAtt = a.attachments ?? [];
-  const bAtt = b.attachments ?? [];
-  if (aAtt.length !== bAtt.length) return false;
-  for (let i = 0; i < aAtt.length; i += 1) {
-    const x = aAtt[i];
-    const y = bAtt[i];
-    if (x.id !== y.id || x.name !== y.name || x.mimeType !== y.mimeType || x.size !== y.size || x.width !== y.width || x.height !== y.height) return false;
-  }
-  if (!sameBodyParts(a.bodyParts, b.bodyParts)) return false;
-  return true;
-}
 
 type WireEvent = DesktopObservationEvent & { deliveryId?: string };
 
@@ -228,6 +179,10 @@ export function pickImages(source: DesktopImagePickSource): Promise<DesktopPicke
 export class DesktopViewApiImpl implements DesktopPanelApi {
   /** 传输按实例注入：默认桌面 Tauri；手机远端页注入自己的 client* 实现。 */
   private readonly transport: DesktopTransport;
+  /** True when `global_task_changes` + `pibot:tasks-changed` are wired (desktop Tauri broker). */
+  readonly taskChangeFeedAvailable: boolean;
+  /** True when `pibot:bot-directory-changed` is wired (desktop Tauri broker). */
+  readonly botDirectoryChangeFeedAvailable: boolean;
   readonly pickImages?: (source: DesktopImagePickSource) => Promise<DesktopPickedImage[]>;
   private identityValue: DesktopIdentity | null = null;
   private snapshotValue: DesktopUiSnapshot | null = null;
@@ -242,6 +197,10 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
 
   constructor(transport: DesktopTransport = tauriTransport) {
     this.transport = transport;
+    // Only the desktop Tauri broker forwards Center change events; injected
+    // transports (mobile remote page) keep the legacy polls.
+    this.taskChangeFeedAvailable = transport === tauriTransport;
+    this.botDirectoryChangeFeedAvailable = transport === tauriTransport;
     if (transport.pickImages) {
       const pick = transport.pickImages.bind(transport);
       this.pickImages = (source) => pick(source);
@@ -423,7 +382,7 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
     return this.writeUi(mutate);
   }
 
-  /** ui_set 更新串行在同一 Promise 链；基于最新快照计算纯更新，保留其他草稿/intents。 */
+  /** ui_set 更新串行在同一 Promise 链；基于最新快照计算纯更新，保留其他档案/intents。 */
   private writeUi(mutate: (state: DesktopUiState) => DesktopUiState): Promise<DesktopUiSnapshot> {
     const run = this.uiChain.then(async () => {
       const snap = this.lockedSnapshot();
@@ -623,37 +582,6 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
       }
       return { ...s, intents: s.intents.filter((it) => it.id !== id) };
     });
-  }
-
-  async saveDraft(key: string, draft: DesktopDraftEntry): Promise<void> {
-    await this.ensureWriteReady();
-    await this.writeUi((s) => ({ ...s, drafts: { ...s.drafts, [key]: draft } }));
-  }
-
-  async clearDraft(key: string, expected: readonly DesktopDraftEntry[]): Promise<void> {
-    await this.ensureWriteReady();
-    // 比较与写入在同一 ui_set 串行闭包内，基于最新持久快照；不匹配绝不写空草稿。
-    await this.writeUi((s) => {
-      const current = s.drafts[key];
-      if (current && !isEmptyDraft(current) && !expected.some((e) => sameDraftContent(e, current))) {
-        throw new DesktopRemoteError({
-          code: 'DRAFT_CONFLICT',
-          message: '持久草稿已被其他写入更新，未清空',
-          outcome: 'not-sent',
-        });
-      }
-      // 即使结果与缓存内容相同也照常写：必须有持久化 CAS 回执。
-      return { ...s, drafts: { ...s.drafts, [key]: { text: '', files: [] } } };
-    });
-  }
-
-  async draftKey(
-    identity: DesktopIdentity,
-    target: { kind: 'primary' | 'room'; id: string },
-  ): Promise<string> {
-    const data = `${identity.profileId}\u0000${identity.targetDeviceId}\u0000${target.kind}\u0000${target.id}`;
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
   }
 
   async pickFile(): Promise<DesktopDraftFileRef | null> {

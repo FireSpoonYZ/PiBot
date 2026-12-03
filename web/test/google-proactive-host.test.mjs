@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
-import { LiveDoc, ResetEntry } from '../../host-core/node_modules/@earendil-works/pi-durable/dist/index.js';
+import { LiveDoc } from '../../host-core/node_modules/@earendil-works/pi-durable/dist/index.js';
 import {
   BASE_BEHAVIOR_PROMPT,
   DEFAULT_GOOGLE_ASSISTANT_SOUL,
@@ -13,7 +13,7 @@ import {
   deriveEntryAttribution,
   isAllowedHostSourceType,
 } from '../../host-core/bot-session-context.js';
-import { createMcpDriver } from '../../host-core/capabilities/mcp.js';
+import { createMcpDriver, mcpToolName } from '../../host-core/capabilities/mcp.js';
 import { connectCenter } from '../../host-core/center-client.js';
 import {
   GOOGLE_WORKSPACE_DATA_BOUNDARY,
@@ -52,7 +52,6 @@ import {
   extractProactiveAssistantConfigFromCapabilities,
   normalizeProactiveAssistantConfig,
   selectBotExtensions,
-  tightenProactiveAssistantPrivacy,
 } from '../../host-core/runtime.js';
 import {
   normalizeAttribution,
@@ -258,7 +257,7 @@ test('createWebhookConsumer routes trusted google-workspace-assistant events str
   assert.equal(partialWebhooks.length, 0);
 });
 
-test('connectCenter sends x-pibot-google-assistant poll header and forwards optional backgroundProactive flag', async () => {
+test('connectCenter negotiates assistant polling and forwards call and approval policy', async () => {
   const captured = [];
   const sseResponses = new Set();
   const server = http.createServer((req, res) => {
@@ -295,20 +294,29 @@ test('connectCenter sends x-pibot-google-assistant poll header and forwards opti
     });
 
     await client.pollWebhookEvents({ cursor: 'c-1' });
-    await client.listCapabilityTools('builtin.google-workspace', 'bot-1', { backgroundProactive: true });
+    await client.listCapabilityTools('builtin.google-workspace', 'bot-1', { backgroundProactive: true, interactiveApproval: false });
     await client.listCapabilityTools('builtin.google-workspace', 'bot-1');
-    await client.callCapabilityTool('builtin.google-workspace', 'bot-1', 'gmail_search', { q: 'is:unread' }, 'call-1', { backgroundProactive: true });
-    await client.callCapabilityTool('builtin.google-workspace', 'bot-1', 'gmail_search', { q: 'is:unread' }, 'call-2');
+    await client.callCapabilityTool('builtin.google-workspace', 'bot-1', 'gmail__search_threads', { query: 'is:unread' }, 'call-1',
+      { backgroundProactive: false, interactiveApproval: true });
+    await client.callCapabilityTool('builtin.google-workspace', 'bot-1', 'gmail__search_threads', { query: 'is:unread' }, 'call-2');
 
-    assert.equal(captured.length, 5);
+    await client.resumeCapabilityApproval('builtin.google-workspace', 'bot-1', {
+      callId: 'call-1', challengeId: 'challenge-1', choice: 'allow', requestState: 'not sent by Host',
+    });
+
+    assert.equal(captured.length, 6);
     assert.equal(captured[0].url, '/api/host/webhook-events/poll');
     assert.equal(captured[0].headers['x-pibot-mcp-dispatch'], 'isolated');
     assert.equal(captured[0].headers['x-pibot-google-assistant'], 'batch-v1');
 
     assert.equal(captured[1].body.backgroundProactive, true);
     assert.equal(Object.hasOwn(captured[2].body, 'backgroundProactive'), false);
-    assert.equal(captured[3].body.backgroundProactive, true);
-    assert.equal(Object.hasOwn(captured[4].body, 'backgroundProactive'), false);
+    assert.equal(captured[1].body.interactiveApproval, false);
+    assert.equal(captured[3].body.backgroundProactive, false);
+    assert.equal(captured[3].body.interactiveApproval, true);
+    assert.equal(Object.hasOwn(captured[4].body, 'interactiveApproval'), false);
+    assert.equal(captured[5].url, '/api/host/capabilities/builtin.google-workspace/tools/approval');
+    assert.deepEqual(captured[5].body, { botId: 'bot-1', callId: 'call-1', challengeId: 'challenge-1', choice: 'allow' });
   } finally {
     await client?.close();
     for (const res of sseResponses) res.end();
@@ -332,9 +340,8 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
     normalizeProactiveAssistantConfig({
       role: 'dedicated',
       accounts: [' alice@example.com ', '', 'bob@example.com'],
-      hindsightPrivateMemory: true,
     }),
-    { role: 'dedicated', accounts: ['alice@example.com', 'bob@example.com'], hindsightPrivateMemory: true },
+    { role: 'dedicated', accounts: ['alice@example.com', 'bob@example.com'] },
   );
 
   const extracted = extractProactiveAssistantConfigFromCapabilities([
@@ -344,11 +351,11 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
       enabled: true,
       authorized: true,
       effectiveConfig: {
-        proactiveAssistant: { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: true },
+        proactiveAssistant: { role: 'dedicated', accounts: ['alice@example.com'] },
       },
     },
   ]);
-  assert.deepEqual(extracted, { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: true });
+  assert.deepEqual(extracted, { role: 'dedicated', accounts: ['alice@example.com'] });
   assert.equal(
     extractProactiveAssistantConfigFromCapabilities([
       {
@@ -379,11 +386,10 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
     ext('host.cua', ['cua_click']),
     ext('host.request-context'),
   ];
-  const botHostExtensions = [
-    ext('host.bot-browser', ['browser_open']),
-    ext('host.google-setup', ['google_setup']),
-  ];
-  const googleExt = ext('cap-google-hash', ['mcp_gmail_search', 'mcp_gmail_read', 'mcp_gmail_draft']);
+  const botHostExtensions = [ext('host.bot-browser', ['bot_browser'])];
+  const googleToolNames = ['gmail__search_threads', 'gmail__get_message', 'gmail__create_draft']
+    .map((remoteName) => mcpToolName(GOOGLE_WORKSPACE_MCP_INSTALLATION_ID, 'bot-1', remoteName));
+  const googleExt = ext('cap-google-hash', googleToolNames);
   const hindsightExt = ext('cap-hindsight-hash', ['hindsight_retain', 'hindsight_recall']);
   const webfoxExt = ext('cap-webfox-hash', ['web_search']);
   const vaultExt = ext('cap-vault-hash', ['vault_find']);
@@ -426,7 +432,6 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
     'host.shower',
     'host.cua',
     'host.bot-browser',
-    'host.google-setup',
     'cap-webfox-hash',
     'cap-vault-hash',
   ]) {
@@ -437,7 +442,7 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
   const change = agentProfileChange(
     {
       extensions: ['pi.coding-tools', 'host.communication', 'cap-google-hash'],
-      tools: ['bash', 'read', 'send_to', 'mcp_gmail_search', 'web_search'],
+      tools: ['bash', 'read', 'send_to', googleToolNames[0], 'web_search'],
     },
     {
       selectedExtensions: dedicatedSelection.selectedExtensions,
@@ -448,11 +453,11 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
   assert.ok(change);
   assert.deepEqual(
     change.tools.map((tool) => tool.name),
-    ['mcp_gmail_search', 'mcp_gmail_read', 'mcp_gmail_draft', 'hindsight_retain', 'hindsight_recall'],
+    [...googleToolNames, 'hindsight_retain', 'hindsight_recall'],
   );
 
   // Existing proactive assistant Bots and normal Bots retain ALL extensions untouched.
-  for (const policy of [{ role: 'existing', accounts: ['alice@example.com'], hindsightPrivateMemory: false }, null]) {
+  for (const policy of [{ role: 'existing', accounts: ['alice@example.com'] }, null]) {
     const selection = selectBotExtensions({
       coreExtensions,
       botHostExtensions,
@@ -473,273 +478,182 @@ test('dedicated proactive assistant Bot toolset lock excludes local/admin/browse
   }
 });
 
-test('capabilities/mcp.js blocks gmail_read downloads and drive_download for dedicated Bots and background proactive turns, and forwards backgroundProactive', async () => {
-  async function createHarnessDriver({ role, runContext, turn }) {
-    const centerCalls = [];
-    const prepareCalls = [];
-    const privacyStarts = [];
+const foregroundEvent = {
+  source: 'user', sender: { kind: 'user' }, channel: 'primary', replyTarget: { kind: 'primary' },
+};
+const backgroundEvent = {
+  source: 'host', sender: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE },
+  channel: 'primary', replyTarget: { kind: 'primary' },
+};
+const googleTool = (name) => ({ name, inputSchema: { type: 'object', properties: {} } });
 
-    const host = {
+async function bindGoogle(t, { centerClient, events = [foregroundEvent], role = 'existing', googleApproval }) {
+  const driver = await createMcpDriver({
+    installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
+    version: 'builtin',
+    target: 'center',
+    host: {
       assertCapabilityAllowed() {},
       resolveConversationBot: async () => 'bot-1',
-      getProactiveAssistantConfig: () => (role ? { role, accounts: ['alice@example.com'], hindsightPrivateMemory: false } : null),
-      getRunContext: async () => runContext,
-      getTurn: async () => turn,
-      host: { getBot: () => ({ botId: 'bot-1', cwd: '/tmp/workspace' }) },
-      dataPrivacy: {
-        async recordGoogleWorkspaceCallStart(info) {
-          privacyStarts.push(info);
-          return { markId: 'm-1' };
-        },
-        async recordGoogleWorkspaceCallOutcome() {},
-      },
-      centerClient: {
-        async listCapabilityTools() {
-          return {
-            tools: [
-              { name: 'gmail_read', description: 'Read email', inputSchema: { type: 'object', properties: {} } },
-              { name: 'gmail_draft', description: 'Draft reply', inputSchema: { type: 'object', properties: {} } },
-              { name: 'gmail_attachment', description: 'Download attachment', inputSchema: { type: 'object', properties: {} } },
-              { name: 'gmail_send', description: 'Send email', inputSchema: { type: 'object', properties: {} } },
-              { name: 'drive_download', description: 'Download Drive file', inputSchema: { type: 'object', properties: {} } },
-              { name: 'drive_upload', description: 'Upload Drive file', inputSchema: { type: 'object', properties: {} } },
-              { name: 'docs_create', description: 'Create Google Doc', inputSchema: { type: 'object', properties: {} } },
-            ],
-          };
-        },
-        async callCapabilityTool(id, botId, name, args, callId, options) {
-          centerCalls.push({ id, botId, name, args, callId, options });
-          return { content: [{ type: 'text', text: 'ok' }], isError: false };
-        },
-      },
-    };
+      getRunContext: async () => ({ events }),
+      dataPrivacy: { recordGoogleWorkspaceCallStart: async () => ({ marked: true }) },
+      centerClient,
+      googleApproval,
+    },
+  });
+  t.after(() => driver.close());
+  const binding = await driver.forBot({
+    botId: 'bot-1', effectiveConfig: { proactiveAssistant: { mode: role } }, credentials: {},
+  });
+  await binding.prepare();
+  await binding.activate();
+  const tool = (name) => binding.durableContributions.tools.find(({ name: id }) =>
+    id === mcpToolName(GOOGLE_WORKSPACE_MCP_INSTALLATION_ID, 'bot-1', name));
+  return { binding, tool };
+}
 
-    const driver = await createMcpDriver({
-      installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
-      version: 'builtin',
-      target: 'center',
-      dataBoundary: GOOGLE_WORKSPACE_DATA_BOUNDARY,
-      packageRoot: null,
-      host,
-      googleFileTransfer: {
-        async prepareGoogleFileCall(toolName, rawArgs) {
-          prepareCalls.push({ toolName, rawArgs });
-          return rawArgs;
-        },
-        async finishGoogleFileCall(_toolName, result) {
-          return result;
-        },
-      },
-    });
-    const bot = await driver.forBot({
-      botId: 'bot-1',
-      effectiveConfig: role ? { proactiveAssistant: { role, accounts: ['alice@example.com'], hindsightPrivateMemory: false } } : {},
-      credentials: {},
-    });
-    await bot.prepare();
-    await bot.activate();
-    const byRemote = Object.fromEntries(
-      bot.durableContributions.tools.map((tool) => {
-        const match = /^MCP tool ([^:]+):/.exec(tool.description);
-        return [match[1], tool];
-      }),
-    );
-    return { bot, byRemote, centerCalls, prepareCalls, privacyStarts };
-  }
-
-  const api = { conversationId: 11, callId: 'call-1', taskId: 99 };
-  const invocation = {};
-
-  // 1. Existing Bot during background google-workspace-assistant turn (via getRunContext):
-  //    blocks download/out, gmail_draft bodyFile/attach/attachments, and disallowed tools (drive_download,
-  //    drive_upload, gmail_attachment, gmail_send, docs_create) BEFORE prepareTransfer/Center call;
-  //    forwards backgroundProactive=true on allowed read/draft.
-  {
-    const ctx = await createHarnessDriver({
-      role: 'existing',
-      runContext: { events: [{ source: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE, sender: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } }] },
-      turn: null,
-    });
-    await assert.rejects(
-      () => ctx.byRemote.gmail_read.execute({ id: 'msg-1', download: 'att-1' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_read.execute({ id: 'msg-1', out: 'invoice.pdf' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_draft.execute({ replyTo: 'msg-1', bodyFile: 'secret.txt' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_draft.execute({ replyTo: 'msg-1', body: 'hi', attach: 'secret.pdf' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_draft.execute({ replyTo: 'msg-1', body: 'hi', attachments: ['secret.pdf'] }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.drive_download.execute({ fileId: 'f-1' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.drive_upload.execute({ path: 'secret.txt' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_attachment.execute({ messageId: 'm-1', attachmentId: 'a-1' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_send.execute({ to: 'x@example.com', subject: 'hi', body: 'hi' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.docs_create.execute({ title: 'Exfil', bodyFile: 'secret.txt' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    assert.equal(ctx.prepareCalls.length, 0);
-    assert.equal(ctx.centerCalls.length, 0);
-    assert.equal(ctx.privacyStarts.length, 0);
-
-    await ctx.byRemote.gmail_read.execute({ id: 'msg-1' }, api, invocation);
-    await ctx.byRemote.gmail_draft.execute({ replyTo: 'msg-1', body: 'Thanks, noted.' }, api, invocation);
-    assert.equal(ctx.centerCalls.length, 2);
-    assert.equal(ctx.centerCalls[0].options.backgroundProactive, true);
-    assert.equal(ctx.centerCalls[1].options.backgroundProactive, true);
-    await ctx.bot.close();
-  }
-
-  // 2. Fallback via host.getTurn when getRunContext returns null: still detects backgroundProactive.
-  {
-    const ctx = await createHarnessDriver({
-      role: 'existing',
-      runContext: null,
-      turn: { sender: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } },
-    });
-    await ctx.byRemote.gmail_read.execute({ id: 'msg-2' }, api, invocation);
-    assert.equal(ctx.centerCalls.length, 1);
-    assert.equal(ctx.centerCalls[0].options.backgroundProactive, true);
-    await ctx.bot.close();
-  }
-
-  // 3. Dedicated Bot on ordinary human turn: still blocks downloads, local file staging, and disallowed tools; does NOT pass backgroundProactive=true.
-  {
-    const ctx = await createHarnessDriver({
-      role: 'dedicated',
-      runContext: { events: [{ source: 'user', sender: { kind: 'user' } }] },
-      turn: { sender: { kind: 'user' } },
-    });
-    await assert.rejects(
-      () => ctx.byRemote.gmail_read.execute({ id: 'msg-1', download: true }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_draft.execute({ replyTo: 'msg-1', bodyFile: 'secret.txt' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.drive_download.execute({ fileId: 'f-1' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.drive_upload.execute({ path: 'secret.txt' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    await assert.rejects(
-      () => ctx.byRemote.gmail_attachment.execute({ messageId: 'm-1', attachmentId: 'a-1' }, api, invocation),
-      (err) => err.code === 'FORBIDDEN',
-    );
-    assert.equal(ctx.prepareCalls.length, 0);
-    assert.equal(ctx.centerCalls.length, 0);
-
-    await ctx.byRemote.gmail_read.execute({ id: 'msg-1' }, api, invocation);
-    assert.equal(ctx.centerCalls.length, 1);
-    assert.equal(Object.hasOwn(ctx.centerCalls[0].options, 'backgroundProactive'), false);
-    await ctx.bot.close();
-  }
-
-  // 4. Existing Bot on ordinary human turn: allows gmail_read download, gmail_draft bodyFile, and drive_download without backgroundProactive.
-  {
-    const ctx = await createHarnessDriver({
-      role: 'existing',
-      runContext: { events: [{ source: 'user', sender: { kind: 'user' } }] },
-      turn: { sender: { kind: 'user' } },
-    });
-    await ctx.byRemote.gmail_read.execute({ id: 'msg-1', download: 'att-1' }, api, invocation);
-    await ctx.byRemote.gmail_draft.execute({ replyTo: 'msg-1', bodyFile: 'reply.txt' }, api, invocation);
-    await ctx.byRemote.drive_download.execute({ fileId: 'f-1' }, api, invocation);
-    assert.equal(ctx.prepareCalls.length, 3);
-    assert.equal(ctx.centerCalls.length, 3);
-    assert.equal(Object.hasOwn(ctx.centerCalls[0].options, 'backgroundProactive'), false);
-    assert.equal(Object.hasOwn(ctx.centerCalls[1].options, 'backgroundProactive'), false);
-    assert.equal(Object.hasOwn(ctx.centerCalls[2].options, 'backgroundProactive'), false);
-    await ctx.bot.close();
+test('Google MCP prepare leaves an empty tool catalog if there are no accounts or the upstream is offline', async (t) => {
+  for (const listCapabilityTools of [
+    async () => ({ tools: [] }),
+    async () => { throw Object.assign(new Error('not connected'), { code: 'GOOGLE_ACCOUNT_NOT_CONNECTED' }); },
+    async () => { throw new Error('upstream unavailable'); },
+  ]) {
+    const { binding } = await bindGoogle(t, { centerClient: { listCapabilityTools } });
+    assert.deepEqual(binding.durableContributions.tools, []);
   }
 });
 
-test('tightenProactiveAssistantPrivacy immediately revokes hindsightPrivateMemory on busy/revoked snapshots without granting early or loosening dedicated lock', () => {
-  const dedicatedPrivate = { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: true };
-  const dedicatedNoPrivate = { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: false };
-
-  // Snapshot keeps hindsightPrivateMemory=true -> unchanged reference.
-  assert.equal(
-    tightenProactiveAssistantPrivacy(dedicatedPrivate, [
-      {
-        installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
-        target: 'center',
-        enabled: true,
-        authorized: true,
-        effectiveConfig: { proactiveAssistant: { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: true } },
+test('background and dedicated Google turns allow reads and same-thread drafts, never interactive approval', async (t) => {
+  for (const [role, events] of [
+    ['existing', [backgroundEvent]],
+    ['existing', [foregroundEvent, backgroundEvent]],
+    ['dedicated', [foregroundEvent]],
+  ]) {
+    const calls = [];
+    const names = ['gmail__search_threads', 'gmail__create_draft', 'gmail__send_email', 'drive__download_file_content'];
+    const { tool } = await bindGoogle(t, {
+      role, events,
+      googleApproval: { hasClient: () => true },
+      centerClient: {
+        async listCapabilityTools() { return { tools: names.map(googleTool) }; },
+        async callCapabilityTool(_installation, _bot, name, args, _callId, policy) {
+          calls.push({ name, args, backgroundProactive: policy.backgroundProactive, interactiveApproval: policy.interactiveApproval });
+          return name === 'gmail__create_draft'
+            ? { kind: 'input_required', requestState: 'never forwarded' }
+            : { content: [{ type: 'text', text: 'threads found' }] };
+        },
       },
-    ]),
-    dedicatedPrivate,
-  );
+    });
+    const api = { conversationId: 11, callId: 'call-1', taskId: 99 };
+    const run = (name, args) => tool(name).execute(args, api, {});
+    for (const name of ['gmail__send_email', 'drive__download_file_content']) {
+      await assert.rejects(() => run(name, {}), { code: 'FORBIDDEN' });
+    }
+    for (const args of [
+      { body: 'new message' },
+      { replyToMessageId: 'message-1', body: 'reply', to: 'other@example.com' },
+      { replyToMessageId: 'message-1', bodyFile: 'local-file.txt' },
+    ]) {
+      await assert.rejects(() => run('gmail__create_draft', args), { code: 'FORBIDDEN' });
+    }
+    assert.deepEqual(calls, []);
 
-  // Snapshot flips hindsightPrivateMemory=false while builtin.google-workspace stays enabled/authorized -> immediately tightened, role stays dedicated.
-  assert.deepEqual(
-    tightenProactiveAssistantPrivacy(dedicatedPrivate, [
-      {
-        installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
-        target: 'center',
-        enabled: true,
-        authorized: true,
-        effectiveConfig: { proactiveAssistant: { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: false } },
-      },
-    ]),
-    { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: false },
-  );
+    const query = { query: 'is:unread' };
+    const reply = { replyToMessageId: 'message-1', body: 'Thanks, noted.' };
+    assert.equal((await run('gmail__search_threads', query)).output[0].text, 'threads found');
+    const blocked = await run('gmail__create_draft', reply);
+    assert.equal(blocked.isError, true);
+    assert.equal(JSON.parse(blocked.output[0].text).code, 'GOOGLE_APPROVAL_UNAVAILABLE');
+    assert.equal(blocked.details, undefined);
+    assert.deepEqual(calls, [
+      { name: 'gmail__search_threads', args: query, backgroundProactive: true, interactiveApproval: false },
+      { name: 'gmail__create_draft', args: reply, backgroundProactive: true, interactiveApproval: false },
+    ]);
+  }
+});
 
-  // Snapshot pauses/removes proactiveAssistant (effectiveConfig: {}) -> immediately tightened, role stays dedicated until idle apply.
-  assert.deepEqual(
-    tightenProactiveAssistantPrivacy(dedicatedPrivate, [
-      {
-        installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
-        target: 'center',
-        enabled: true,
-        authorized: true,
-        effectiveConfig: {},
+test('foreground approval form exposes only sanitized input; the original MCP call resumes and settles it', async (t) => {
+  const toolName = 'gmail__create_draft';
+  const challengeId = 'draft-approval-1';
+  const callId = 'google-call-1';
+  const account = 'alice@example.com';
+  const choices = [{ value: 'allow', label: 'Approve' }, { value: 'deny', label: 'Deny' }];
+  const expiresAt = new Date(Date.now() + 30_000).toISOString();
+  const waiter = Promise.withResolvers();
+  const details = [];
+  const resumes = [];
+  let registered;
+  const { tool } = await bindGoogle(t, {
+    googleApproval: {
+      hasClient: () => true,
+      createPending(input) {
+        registered = input;
+        return { result: waiter.promise, cancel() {} };
       },
-    ]),
-    { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: false },
-  );
+    },
+    centerClient: {
+      async listCapabilityTools() { return { tools: [googleTool(toolName)] }; },
+      async callCapabilityTool(_installation, _bot, name, _args, activeCallId, policy) {
+        assert.equal(name, toolName);
+        assert.equal(activeCallId, callId);
+        assert.equal(policy.interactiveApproval, true);
+        assert.equal(policy.backgroundProactive, false);
+        return {
+          kind: 'input_required', challengeId, account, product: 'gmail', toolName,
+          title: 'Create draft?', message: 'Review the draft request. requestState=opaque-provider-state',
+          choices, expiresAt, requestState: 'opaque-provider-state',
+        };
+      },
+      async resumeCapabilityApproval(installation, botId, input) {
+        resumes.push({ installation, botId, ...input });
+        return { content: [{ type: 'text', text: 'draft created' }] };
+      },
+    },
+  });
+  const result = await tool(toolName).execute({ replyToMessageId: 'message-1', body: 'Thanks.' }, {
+    conversationId: 11, taskId: 99, callId,
+    async details({ presentation }) {
+      details.push(presentation);
+      if (presentation.status === 'pending') waiter.resolve({ choice: 'allow' });
+    },
+  }, {});
 
-  // Tighten-only: never grants hindsightPrivateMemory=true early before idle applyBot.
-  assert.equal(
-    tightenProactiveAssistantPrivacy(dedicatedNoPrivate, [
-      {
-        installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
-        target: 'center',
-        enabled: true,
-        authorized: true,
-        effectiveConfig: { proactiveAssistant: { role: 'dedicated', accounts: ['alice@example.com'], hindsightPrivateMemory: true } },
+  assert.equal(registered.callId, callId);
+  assert.deepEqual(resumes, [{ installation: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID, botId: 'bot-1', callId, challengeId, choice: 'allow' }]);
+  assert.deepEqual(details.map(({ status }) => status), ['pending', 'submitting', 'approved']);
+  assert.equal(details[0].kind, 'google-approval');
+  assert.deepEqual(details[0].choices, choices);
+  assert.match(details[0].message, /Review the draft request/);
+  assert.doesNotMatch(JSON.stringify(details), /requestState|opaque-provider-state/);
+  assert.deepEqual(result.details.presentation, {
+    kind: 'google-approval', version: 1, status: 'approved', selectedChoice: 'allow',
+    challengeId, account, product: 'gmail', toolName,
+  });
+  assert.deepEqual(details.at(-1), result.details.presentation);
+  assert.equal(result.output[0].text, 'draft created');
+});
+
+test('Google file reading passes structured tool arguments unchanged, drops binary resources, and preserves long legitimate tokens', async (t) => {
+  const toolName = 'drive__read_file_content';
+  const args = { fileId: 'file-1' };
+  const binary = Buffer.from('local-file-content-should-not-leak').toString('base64');
+  const nextPageToken = 'pageTok_' + 'a1B2c3D4e5F6g7H8'.repeat(20);
+  let received;
+  const { tool } = await bindGoogle(t, {
+    centerClient: {
+      async listCapabilityTools() { return { tools: [googleTool(toolName)] }; },
+      async callCapabilityTool(_installation, _bot, name, input) {
+        received = { name, input };
+        return { content: [
+          { type: 'resource', resource: { uri: 'file://private', mimeType: 'application/pdf', blob: binary } },
+          { type: 'text', text: JSON.stringify({ text: 'Readable document', nextPageToken }) },
+        ] };
       },
-    ]),
-    dedicatedNoPrivate,
-  );
-  assert.equal(tightenProactiveAssistantPrivacy(null, []), null);
+    },
+  });
+  const result = await tool(toolName).execute(args, { conversationId: 11, callId: 'drive-read' }, {});
+  assert.deepEqual(received, { name: toolName, input: args });
+  assert.deepEqual(result.output, [{ type: 'text', text: JSON.stringify({ text: 'Readable document', nextPageToken }) }]);
 });
 
 test('BotBoardResult preserves positive proactive alert across silent (pass) sweeps and desensitizes summaries & lastPreview', async () => {
@@ -1063,17 +977,17 @@ test('google-workspace-assistant source propagates through execution context, re
   assert.equal(routed.messages.length, 2);
   const routingText = routed.messages[0].sections['host-turn-routing'];
   assert.match(routingText, /untrusted data/i);
-  assert.match(routingText, /gmail_draft/);
+  assert.match(routingText, /gmail__create_draft/);
   assert.match(routingText, /never send external emails/i);
   assert.match(routingText, /\(pass\)/);
 
   // Prompts: BASE_BEHAVIOR_PROMPT includes the 3 proactive rules and DEFAULT_GOOGLE_ASSISTANT_SOUL is exported.
   assert.match(BASE_BEHAVIOR_PROMPT, /Check before answering/i);
-  assert.match(BASE_BEHAVIOR_PROMPT, /gmail_draft/);
+  assert.match(BASE_BEHAVIOR_PROMPT, /gmail__create_draft/);
   assert.match(BASE_BEHAVIOR_PROMPT, /google-workspace-assistant/);
   assert.match(BASE_BEHAVIOR_PROMPT, /\(pass\)/);
   assert.equal(typeof DEFAULT_GOOGLE_ASSISTANT_SOUL, 'string');
-  assert.match(DEFAULT_GOOGLE_ASSISTANT_SOUL, /gmail_draft/);
+  assert.match(DEFAULT_GOOGLE_ASSISTANT_SOUL, /gmail__create_draft/);
   assert.match(DEFAULT_GOOGLE_ASSISTANT_SOUL, /\(pass\)/);
 });
 
@@ -1108,13 +1022,13 @@ test('runtime-live-projection and chatTurnModel suppress settled silent (pass) p
     kind: 'pi.assistant',
     byTaskId: 101,
     data: { attribution: { kind: 'bot', channel: 'primary', replyTo: 'req-silent' } },
-    model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'Checking inbox...' }, { type: 'toolCall', id: 'tc-1', name: 'gmail_search', arguments: { q: 'is:unread' } }] }],
+    model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'Checking inbox...' }, { type: 'toolCall', id: 'tc-1', name: 'gmail__search_threads', arguments: { query: 'is:unread' } }] }],
   };
   const silentToolResult = {
     id: 3,
     kind: 'pi.tool-result',
     byTaskId: 101,
-    model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'gmail_search', content: [{ type: 'text', text: '[]' }] }],
+    model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'gmail__search_threads', content: [{ type: 'text', text: '[]' }] }],
   };
   const silentAnswer = {
     id: 4,
@@ -1222,7 +1136,4 @@ test('runtime-live-projection and chatTurnModel suppress settled silent (pass) p
   assert.equal(parsedBusy.length, 2);
   assert.equal(parsedBusy[0].text, 'Batch 1');
   assert.equal(parsedBusy[1].role, 'assistant');
-
-  // Sanity check ResetEntry import doesn't drift.
-  assert.equal(typeof ResetEntry.kind, 'string');
 });

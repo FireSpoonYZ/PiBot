@@ -87,6 +87,12 @@ import {
   type ViewportSize,
 } from './composerLayout';
 import {
+  consumePetSendResult,
+  resolvePetVoiceTranscript,
+  type PetComposerFlight,
+  type PetVoiceRecordingState,
+} from './composerInput';
+import {
   INITIAL_RESOLVED_PET_AVATAR_STATE,
   resolvePetAvatarState,
   type ResolvedPetAvatarState,
@@ -123,7 +129,6 @@ function layoutRectRelativeTo(node: HTMLElement, ancestor: HTMLElement) {
 
 const targetKey = (state: DesktopPetSnapshot) =>
   state.deviceId && state.botId ? state.deviceId + ':' + state.botId : '';
-const draftKey = (key: string) => 'pibot-desktop-pet-draft:v1:' + key;
 
 function readLocal(key: string): string {
   try { return localStorage.getItem(key) ?? ''; } catch { return ''; }
@@ -132,7 +137,7 @@ function writeLocal(key: string, text: string): void {
   try {
     if (text) localStorage.setItem(key, text);
     else localStorage.removeItem(key);
-  } catch { /* The current editor remains usable when local storage is unavailable. */ }
+  } catch { /* Preferences remain usable when local storage is unavailable. */ }
 }
 
 const postAction = (action: DesktopPetAction) => emitTo('main', PET_EVENTS.action, action);
@@ -142,8 +147,8 @@ const PET_AVATAR_RESOLVER = {
   getDefaultPreset: getDefaultBotAvatarPreset,
 };
 
-type SendFlight = { id: string; key: string; text: string; assistantIds: Set<string> };
-type Recording = { key: string; start: Promise<void>; released: boolean };
+type SendFlight = PetComposerFlight & { assistantIds: Set<string> };
+type Recording = PetVoiceRecordingState & { start: Promise<void>; released: boolean };
 type PendingRpc = { resolve: (result: DesktopPetResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 
 type PetDropUiState =
@@ -266,8 +271,10 @@ export function PetApp() {
   const [hoveringDock, setHoveringDock] = useState(false);
   const [hoveringBubble, setHoveringBubble] = useState(false);
   const [bubbleFocused, setBubbleFocused] = useState(false);
-  const [draft, setDraft] = useState('');
-  const draftRef = useRef('');
+  const [composerText, setComposerText] = useState('');
+  const composerTextRef = useRef('');
+  const composerInputRevisionRef = useRef(0);
+  const windowVisibleRef = useRef(true);
   const [notice, setNotice] = useState('');
   const [sendFlight, setSendFlight] = useState<SendFlight | null>(null);
   const sendFlightRef = useRef<SendFlight | null>(null);
@@ -478,13 +485,20 @@ export function PetApp() {
     voice.stopSpeaking();
   }, [voice]);
 
-  const changeDraft = useCallback((text: string, key = targetKey(snapshotRef.current)) => {
-    if (key) writeLocal(draftKey(key), text);
-    if (key === targetKey(snapshotRef.current)) {
-      setNotice('');
-      draftRef.current = text;
-      setDraft(text);
+  const clearComposerInput = useCallback(() => {
+    composingRef.current = false;
+    composerInputRevisionRef.current += 1;
+    if (composerTextRef.current !== '') {
+      composerTextRef.current = '';
+      setComposerText('');
     }
+  }, []);
+
+  const changeComposerText = useCallback((text: string) => {
+    setNotice('');
+    composerInputRevisionRef.current += 1;
+    composerTextRef.current = text;
+    setComposerText(text);
   }, []);
 
   const cancelRecording = useCallback(() => {
@@ -523,7 +537,7 @@ export function PetApp() {
       baseContentWidth,
       baseContentHeight,
       canRecallReply: canRecallReplyRef.current,
-      draft: draftRef.current,
+      draft: composerTextRef.current,
     });
 
     const next = beginComposerOpen(current, target);
@@ -575,6 +589,7 @@ export function PetApp() {
   }, [clearComposerTimers, measureNonComposerContent, tryCommitComposerOpen, updateComposerState]);
 
   const requestCloseComposer = useCallback((options?: { immediate?: boolean }) => {
+    clearComposerInput();
     const current = composerStateRef.current;
     if (current.phase === 'closed') return;
     if (current.phase === 'closing' && !options?.immediate) return;
@@ -634,7 +649,7 @@ export function PetApp() {
           }
         });
     });
-  }, [cancelRecording, clearComposerTimers, measureNonComposerContent, resetStageScroll, updateComposerState]);
+  }, [cancelRecording, clearComposerInput, clearComposerTimers, measureNonComposerContent, resetStageScroll, updateComposerState]);
 
   const speakMessage = useCallback((id: string, text: string) => {
     cancelRecording();
@@ -726,9 +741,7 @@ export function PetApp() {
           setRecentQuestionId(null);
           setForcedReplyId(null);
           initialReplyCapturedRef.current = null;
-          const text = nextKey ? readLocal(draftKey(nextKey)) : '';
-          draftRef.current = text;
-          setDraft(text);
+          clearComposerInput();
         }
 
         // Capture existing latest assistant message ID on the first ready snapshot for each
@@ -742,11 +755,12 @@ export function PetApp() {
           cancelRecording();
           stopReading();
           setReplyToRead(null);
-          if (sendFlightRef.current) {
+          const flight = sendFlightRef.current;
+          if (flight) {
+            sendFlightRef.current = null;
+            setSendFlight(null);
             setNotice(t('主窗口已重新加载，请先在发送记录核实这条消息。', 'The main window reloaded. Check Send Records before resending this message.'));
           }
-          sendFlightRef.current = null;
-          setSendFlight(null);
         }
 
         const reconciled = reconcileDismissedStream({
@@ -788,26 +802,20 @@ export function PetApp() {
           if (payload.ok) rpc.resolve(payload);
           else rpc.reject(new Error(payload.message || t('操作未完成，请打开主窗口查看。', 'Action failed. Check the main window.')));
         }
-        const queued = payload.queuedDraft;
-        if (queued) {
-          const key = queued.deviceId + ':' + queued.botId;
-          if (readLocal(draftKey(key)) === queued.text) writeLocal(draftKey(key), '');
-          if (targetKey(snapshotRef.current) === key && draftRef.current === queued.text) {
-            draftRef.current = '';
-            setDraft('');
-          }
-        }
         const flight = sendFlightRef.current;
-        if (flight?.id === payload.id) {
+        const consumed = consumePetSendResult(flight, payload, {
+          open: composerStateRef.current.phase === 'open',
+          key: targetKey(snapshotRef.current),
+          text: composerTextRef.current,
+          revision: composerInputRevisionRef.current,
+          composing: composingRef.current,
+        });
+        if (consumed.matched && flight) {
           sendFlightRef.current = null;
           setSendFlight(null);
-          if (payload.ok || payload.pendingId) {
-            if (readLocal(draftKey(flight.key)) === flight.text) writeLocal(draftKey(flight.key), '');
-            if (targetKey(snapshotRef.current) === flight.key && draftRef.current === flight.text) {
-              draftRef.current = '';
-              setDraft('');
-            }
-            if (payload.ok) setReplyToRead(flight);
+          if (consumed.shouldClearInput) requestCloseComposer();
+          if (consumed.shouldReadReply) {
+            setReplyToRead(flight);
           }
         }
         if (!rpc) {
@@ -820,6 +828,7 @@ export function PetApp() {
 
       const windowListener = await listen<DesktopPetWindowState>(PET_EVENTS.window, ({ payload }) => {
         if (disposed) return;
+        windowVisibleRef.current = payload.visible;
         if (payload.dropAction === 'libraryOnly' || payload.dropAction === 'sendToPetBot') {
           windowDropActionRef.current = payload.dropAction;
         }
@@ -931,6 +940,7 @@ export function PetApp() {
 
       const windowState = await petWindow('status');
       if (disposed) return;
+      windowVisibleRef.current = windowState.visible;
       if (windowState.dropAction === 'libraryOnly' || windowState.dropAction === 'sendToPetBot') {
         windowDropActionRef.current = windowState.dropAction;
       }
@@ -953,13 +963,14 @@ export function PetApp() {
       });
       pendingRpcRef.current.clear();
     };
-  }, [applyWindowState, cancelRecording, clearDismissedStream, report, requestCloseComposer, stopReading, t, updateComposerState]);
+  }, [applyWindowState, cancelRecording, clearComposerInput, clearDismissedStream, report, requestCloseComposer, stopReading, t, updateComposerState]);
 
   useEffect(() => () => {
     clearComposerTimers();
     clearAvatarPressResetTimer();
     clearMascotDwellTimer();
     voice.dispose();
+    windowVisibleRef.current = false;
   }, [clearAvatarPressResetTimer, clearComposerTimers, clearMascotDwellTimer, voice]);
 
   // Theme & page visibility sync
@@ -1069,7 +1080,7 @@ export function PetApp() {
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = Math.min(el.scrollHeight, PET_LAYOUT_CONSTANTS.COMPOSER_TEXTAREA_MAX_HEIGHT) + 'px';
-  }, [draft, showComposer]);
+  }, [composerText, showComposer]);
 
   // Close context menu when clicking outside
   useEffect(() => {
@@ -1083,15 +1094,24 @@ export function PetApp() {
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [ctxMenuOpen]);
 
-  const sendText = useCallback(async (text: string, expectedKey = targetKey(snapshotRef.current)) => {
+  const sendText = useCallback(async (
+    text: string,
+    expectedKey = targetKey(snapshotRef.current),
+    options: { fromComposer?: boolean; inputRevision?: number | null } = {},
+  ) => {
     const state = snapshotRef.current;
     if (!text.trim() || sendFlightRef.current) return;
     if (expectedKey !== targetKey(state) || !state.deviceId || !state.botId || state.connection !== 'ready') {
-      setNotice(t('连接已变化，内容保留在草稿中。', 'The connection changed. Your draft is preserved.'));
+      setNotice(t('连接状态已变化，消息未发送。', 'The connection changed. The message was not sent.'));
       return;
     }
-    const flight = {
-      id: crypto.randomUUID(), key: expectedKey, text,
+    const fromComposer = options.fromComposer ?? true;
+    const flight: SendFlight = {
+      id: crypto.randomUUID(),
+      key: expectedKey,
+      text,
+      source: fromComposer ? 'composer' : 'voice',
+      inputRevision: fromComposer ? (options.inputRevision ?? composerInputRevisionRef.current) : null,
       assistantIds: new Set(state.messages.filter((item) => item.role === 'assistant').map((item) => item.id)),
     };
     sendFlightRef.current = flight;
@@ -1099,15 +1119,20 @@ export function PetApp() {
     setNotice('');
     setForcedReplyId(null);
     clearDismissedStream();
-    requestCloseComposer();
     stopReading();
     try {
-      await postAction({ id: flight.id, kind: 'send', text, deviceId: state.deviceId, botId: state.botId });
+      await postAction({
+        id: flight.id,
+        kind: 'send',
+        text,
+        deviceId: state.deviceId,
+        botId: state.botId,
+      });
     } catch (error) {
       if (sendFlightRef.current === flight) { sendFlightRef.current = null; setSendFlight(null); }
       report(error);
     }
-  }, [clearDismissedStream, report, requestCloseComposer, stopReading, t]);
+  }, [clearDismissedStream, report, stopReading, t]);
 
   const submitQuestionnaire = useCallback(async (input: QuestionnaireSubmitPayload): Promise<unknown> => {
     const state = snapshotRef.current;
@@ -1256,13 +1281,18 @@ export function PetApp() {
     }
   }, [autoRead, replyToRead, snapshot, speakMessage, voiceStatus.phase]);
 
-  const beginRecording = () => {
+  const beginRecording = (fromComposer: boolean) => {
     if (recordingRef.current || sendFlightRef.current || snapshotRef.current.connection !== 'ready') return;
+    if (fromComposer && composerStateRef.current.phase !== 'open') return;
     setNotice('');
     setReplyToRead(null);
     stopReading();
-    const recording = {
-      key: targetKey(snapshotRef.current), start: voice.startRecording(), released: false,
+    const recording: Recording = {
+      key: targetKey(snapshotRef.current),
+      fromComposer,
+      inputRevision: composerInputRevisionRef.current,
+      start: voice.startRecording(),
+      released: false,
     };
     recordingRef.current = recording;
     void recording.start.catch((error: unknown) => {
@@ -1278,15 +1308,27 @@ export function PetApp() {
       await recording.start;
       if (recordingRef.current !== recording) return;
       const text = (await voice.finishRecording()).trim();
-      if (!text) { if (recordingRef.current === recording) recordingRef.current = null; return; }
-      const stillCurrent = recording.key === targetKey(snapshotRef.current);
-      if (recordingRef.current !== recording && stillCurrent) return;
-      if (recordingRef.current === recording) recordingRef.current = null;
-      const existing = stillCurrent ? draftRef.current : readLocal(draftKey(recording.key));
-      const combined = existing.trim() ? existing + '\n' + text : text;
-      changeDraft(combined, recording.key);
-      if (recording.key === targetKey(snapshotRef.current)) await sendText(combined, recording.key);
-      else setNotice(t('Bot 已变化，转写保留在原草稿中。', 'The bot changed. The transcript stays in its original draft.'));
+      const stillActive = recordingRef.current === recording;
+      if (stillActive) recordingRef.current = null;
+      const decision = resolvePetVoiceTranscript(recording, text, {
+        key: targetKey(snapshotRef.current),
+        windowVisible: windowVisibleRef.current,
+        open: composerStateRef.current.phase === 'open',
+        text: composerTextRef.current,
+        revision: composerInputRevisionRef.current,
+        composing: composingRef.current,
+        stillActive,
+      });
+      if (decision.kind === 'drop') return;
+      if (decision.updateComposer) {
+        changeComposerText(decision.text);
+        await sendText(decision.text, recording.key, {
+          fromComposer: true,
+          inputRevision: composerInputRevisionRef.current,
+        });
+      } else {
+        await sendText(decision.text, recording.key, { fromComposer: false });
+      }
     } catch (error) {
       if (recordingRef.current === recording) { recordingRef.current = null; report(error); }
     }
@@ -1638,7 +1680,7 @@ export function PetApp() {
     if (!hasResolvedAvatar) return;
     if (!shouldSyncNormalNativeLayout(composerStateRef.current.phase)) return;
     syncNativeLayout();
-  }, [syncNativeLayout, hasResolvedAvatar, hoveringDock, activeBubble, dropState, composerPhase, ctxMenuOpen, settingsOpen, draft, layout.dockSide, layout.panelSide]);
+  }, [syncNativeLayout, hasResolvedAvatar, hoveringDock, activeBubble, dropState, composerPhase, ctxMenuOpen, settingsOpen, composerText, layout.dockSide, layout.panelSide]);
 
   // Keep the native pet window hidden until the real avatar has been resolved
   // and mounted into the DOM (child GrokBotAnimatedMark useEffect runs first).
@@ -1649,6 +1691,7 @@ export function PetApp() {
       .then((nextState) => {
         if (cancelled) return;
         windowRevealedRef.current = true;
+        windowVisibleRef.current = nextState.visible;
         applyWindowState(nextState);
         setPageVisible(!document.hidden);
         lastLayoutKeyRef.current = '';
@@ -1915,6 +1958,7 @@ export function PetApp() {
                       setCtxMenuOpen(false);
                       cancelRecording();
                       stopReading();
+                      requestCloseComposer({ immediate: true });
                       void petWindow('hide').catch(report);
                     }}
                   >
@@ -2357,7 +2401,7 @@ export function PetApp() {
                   if (event.button !== 0) return;
                   event.preventDefault();
                   event.currentTarget.setPointerCapture(event.pointerId);
-                  beginRecording();
+                  beginRecording(false);
                 }}
                 onPointerUp={(event) => {
                   if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -2413,6 +2457,7 @@ export function PetApp() {
                 onClick={() => {
                   cancelRecording();
                   stopReading();
+                  requestCloseComposer({ immediate: true });
                   void petWindow('hide').catch(report);
                 }}
               >
@@ -2595,21 +2640,25 @@ export function PetApp() {
               }}
               onSubmit={(event) => {
                 event.preventDefault();
-                if (canSend) void sendText(draft);
+                if (canSend && !composingRef.current) void sendText(composerText);
               }}
             >
               <textarea
+                key={targetKey(snapshot)}
                 ref={composerRef}
                 rows={1}
                 className="pet-composer-input"
-                value={draft}
+                value={composerText}
                 aria-label={t('发送给本机主助手的消息', 'Message to the local main bot')}
                 placeholder={snapshot.connection === 'ready'
                   ? t(`和 ${snapshot.botName} 说点什么…`, `Ask ${snapshot.botName}…`)
                   : t('本机主助手未连接…', 'Local main bot offline…')}
                 disabled={!snapshot.botId}
-                onChange={(event) => changeDraft(event.target.value)}
-                onCompositionStart={() => { composingRef.current = true; }}
+                onChange={(event) => changeComposerText(event.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                  composerInputRevisionRef.current += 1;
+                }}
                 onCompositionEnd={() => { composingRef.current = false; }}
                 onKeyDown={(event) => {
                   if (
@@ -2620,7 +2669,7 @@ export function PetApp() {
                     event.nativeEvent.keyCode !== 229
                   ) {
                     event.preventDefault();
-                    if (canSend) void sendText(draft);
+                    if (canSend) void sendText(composerText);
                   }
                 }}
               />
@@ -2634,7 +2683,7 @@ export function PetApp() {
                   if (event.button !== 0) return;
                   event.preventDefault();
                   event.currentTarget.setPointerCapture(event.pointerId);
-                  beginRecording();
+                  beginRecording(true);
                 }}
                 onPointerUp={(event) => {
                   if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -2647,7 +2696,7 @@ export function PetApp() {
               >
                 <Mic size={15} aria-hidden="true" />
               </button>
-              {snapshot.canStop && !draft.trim() ? (
+              {snapshot.canStop && !composerText.trim() ? (
                 <button
                   type="button"
                   className="pet-pill-stop"
@@ -2665,7 +2714,7 @@ export function PetApp() {
                 <button
                   type="submit"
                   className="pet-pill-send"
-                  disabled={!canSend || !draft.trim()}
+                  disabled={!canSend || !composerText.trim()}
                   title={t('发送', 'Send')}
                   aria-label={t('发送', 'Send')}
                   onMouseDown={(event) => event.preventDefault()}

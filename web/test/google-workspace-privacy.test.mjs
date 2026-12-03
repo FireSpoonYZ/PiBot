@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { GOOGLE_WORKSPACE_INSTALLATION_ID } from '../../center-contract/google-workspace.js';
+import {
+  GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW,
+  GOOGLE_WORKSPACE_INSTALLATION_ID,
+} from '../../center-contract/google-workspace.js';
 
 import {
   GOOGLE_WORKSPACE_DATA_BOUNDARY,
@@ -12,22 +16,21 @@ import {
   GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE_CODE,
   GOOGLE_WORKSPACE_RULE_SOURCE_TYPE,
   GoogleWorkspacePrivacyState,
-  applyForkPrivacyInheritanceInTx,
+  copyPrivacyStateForForkInTx,
   createGoogleWorkspacePrivacy,
-  filterCleanEntriesForLearning,
   isGoogleWorkspaceCapability,
   isTrustedGoogleWorkspaceRuleEntry,
-  prepareForkPrivacyInheritanceInTx,
-  projectPrivacyStateForFork,
 } from '../../host-core/google-workspace-privacy.js';
 import { createMcpDriver } from '../../host-core/capabilities/mcp.js';
 import { createBotLearning } from '../../host-core/bot-learning.js';
 import { createCommunicationTools } from '../../host-core/communication-tools.js';
 import { PrimaryIndex } from '../../host-core/runtime-docs.js';
+import { BotBoardResult, botBoardResultHooks, readBotBoardDetails } from '../../host-core/runtime-bot-board.js';
+import { computeCompletedLastPreview } from '../../host-core/runtime.js';
+import { createSessionSearchTool } from '../../host-core/session-search-tool.js';
 import { senderAttribution } from '../../host-core/bot-session-context.js';
 import { normalizeLiveSnapshot } from '../../host-core/remote-live-protocol.js';
 import { createHindsightSources } from '../../plugins/hindsight/hindsight-sources.js';
-import { createHindsightTools } from '../../plugins/hindsight/hindsight-tools.js';
 import { BACKGROUND_CONTEXT as durableContext } from '../../host-core/node_modules/@earendil-works/chord/dist/context/index.js';
 import { createModels } from '../../host-core/node_modules/@earendil-works/pi-ai/dist/models.js';
 import { CompactionEntry, Harness, ResetEntry, createRegistry } from '../../host-core/node_modules/@earendil-works/pi-durable/dist/index.js';
@@ -64,6 +67,17 @@ function createMemoryDurableStore() {
     return stored;
   }
 
+  async function readEntries(conversationId, query = {}, limit = 100, cursor) {
+    const minId = query.minEntryId ?? 0;
+    const maxId = query.maxEntryId ?? Infinity;
+    const filtered = (conversations.get(conversationId) ?? []).filter((entry) => entry.id >= minId && entry.id <= maxId);
+    if (query.order === 'descending') filtered.reverse();
+    const start = cursor?.offset ?? 0;
+    const items = filtered.slice(start, start + limit);
+    const next = start + items.length < filtered.length ? { offset: start + items.length } : null;
+    return { items, next };
+  }
+
   function createHarness() {
     return {
       async snapshot(def, conversationId) {
@@ -80,6 +94,13 @@ function createMemoryDurableStore() {
               pending.set(key, docs.has(key) ? structuredClone(docs.get(key)) : initialOf(def));
             }
             return pending.get(key);
+          },
+          scanEntries({ conversationId, ...query }, limit, cursor) {
+            return readEntries(conversationId, query, limit, cursor);
+          },
+          async latestHeadMarker(conversationId) {
+            return conversations.get(conversationId)?.findLast((entry) =>
+              entry.kind === 'pi.reset' || entry.kind === 'pi.compaction');
           },
           async latestEntryId(conversationId) {
             const list = conversations.get(conversationId) ?? [];
@@ -103,17 +124,7 @@ function createMemoryDurableStore() {
         if (!conversations.has(nativeId)) return null;
         return {
           id: nativeId,
-          async entries(query = {}, limit = 100, cursor) {
-            const list = conversations.get(nativeId) ?? [];
-            const minId = query.minEntryId ?? 0;
-            const maxId = query.maxEntryId ?? Number.POSITIVE_INFINITY;
-            let filtered = list.filter((e) => e.id >= minId && e.id <= maxId);
-            if (query.order === 'descending') filtered = [...filtered].reverse();
-            const start = typeof cursor?.offset === 'number' ? cursor.offset : 0;
-            const items = filtered.slice(start, start + limit);
-            const next = start + items.length < filtered.length ? { offset: start + items.length } : null;
-            return { items, next };
-          },
+          entries: (query, limit, cursor) => readEntries(nativeId, query, limit, cursor),
           async context(_ctx, { at } = {}) {
             const list = conversations.get(nativeId) ?? [];
             const upto = Number.isSafeInteger(at) ? list.filter((e) => e.id <= at) : list;
@@ -239,10 +250,10 @@ test('MCP driver: tools/list does not taint, real execute taints fail-closed bef
     dataPrivacy: privacy,
     centerClient: {
       listCapabilityTools: async () => ({
-        tools: [{ name: 'gmail_search', description: 'Search Gmail', inputSchema: { type: 'object', properties: {} } }],
+        tools: [{ name: 'gmail__search_threads', description: 'Search Gmail', inputSchema: { type: 'object', properties: {} } }],
       }),
       callCapabilityTool: async (id, botId, name, args, callId, { signal }) => {
-        centerCalls.push({ id, botId, name, args, callId });
+        centerCalls.push({ id, botId, name, args, callId, tainted: await privacy.isConversationTainted(1) });
         if (failCall) throw failCall(signal);
         return { content: [{ type: 'text', text: 'Confidential Q4 budget email' }], isError: false };
       },
@@ -285,15 +296,17 @@ test('MCP driver: tools/list does not taint, real execute taints fail-closed bef
     () => tool.execute({}, { conversationId: 1, callId: 'call-abort', taskId: 11 }, { abortSignal: ac.signal }),
   );
   assert.equal(centerCalls.length, 1);
+  assert.equal(centerCalls[0].tainted, true, 'the boundary must be visible before any Center I/O');
 
   // Simulate Host restart: fresh harness + fresh privacy instance reading the same persisted store.
   const restartedHarness = store.createHarness();
   const restartedPrivacy = createGoogleWorkspacePrivacy({ getHarness: () => restartedHarness, context: {} });
   assert.equal(await restartedPrivacy.isConversationTainted(1), true);
   const state = await restartedHarness.snapshot(GoogleWorkspacePrivacyState, 1);
-  assert.equal(state.earliestByReset['0'].turnStartEntryId, 1);
+  assert.equal(state.schema, 2);
+  assert.deepEqual(state.dirtyByReset, { 0: 1 });
 
-  // Non-Google MCP on a clean conversation (id=2) must NOT taint even if tool is named gmail_search.
+  // Non-Google MCP on a clean conversation (id=2) must NOT taint even if tool is named gmail__search_threads.
   store.appendEntry(2, {
     kind: 'host.user-message',
     data: { attribution: { kind: 'user' } },
@@ -566,26 +579,24 @@ test('Hindsight sources: mid-turn Google MCP call blocks collectRun retention wh
   assert.equal(taintedResult.items.length, 0);
   assert.equal(taintedResult.done, true);
 
-  // Follow-up Turn 3 captureRequest MUST return null (no retention & no external recall query).
-  harness._cutoff = 7;
-  store.appendEntry(20, { kind: 'pi.user', model: [{ role: 'user', content: 'Compare that salary to last year', timestamp: 1700000007000 }] });
-  const followUpCapture = await sources.captureRequest({ conversationId: 20, taskId: 'task-3' }, {});
-  assert.equal(followUpCapture, null);
+  async function captureInput(requestId, text) {
+    const entry = store.appendEntry(20, { kind: 'pi.user', model: [{ role: 'user', content: text }] });
+    harness._cutoff = entry.id;
+    store.submissions.set(requestId, { id: requestId, requestId, type: 'input', conversationId: 20, status: 'placed', entry: entry.id });
+    await harness.commit(async (tx) => {
+      const keys = await tx.doc(RequestKeysDoc, 20);
+      keys.digests ??= {};
+      keys.digests['r:' + requestId] = createHash('sha256').update(text).digest('hex');
+    });
+    return sources.captureRequest({ conversationId: 20, taskId: requestId }, {});
+  }
 
-  // Explicit Hindsight tool error mapping handles GOOGLE_WORKSPACE_PRIVACY_BLOCKED safely.
-  const tools = createHindsightTools(
-    {
-      fromTool: async () => {
-        throw Object.assign(new Error('blocked'), { code: GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE });
-      },
-    },
-    (spec) => spec,
-    'hs',
-  );
-  const retainTool = tools.find((t) => t.name === 'hs_retain');
-  const blockedRes = await retainTool.execute({ text: 'secret email' }, { conversationId: 20, taskId: 1, callId: 'c1' }, {});
-  assert.equal(blockedRes.isError, true);
-  assert.equal(JSON.parse(blockedRes.output[0].text).code, GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE);
+  // A genuine follow-up is not sent to automatic recall either, until the next reset.
+  assert.equal(await captureInput('req-3', 'Compare that salary to last year'), null);
+  store.appendEntry(20, { kind: 'pi.reset' });
+  const fresh = await captureInput('req-4', 'Find my editor preference');
+  assert.equal(fresh.query, 'Find my editor preference');
+  assert.deepEqual(fresh.runs.map(({ requestId }) => requestId), ['req-4']);
 });
 
 test('Model management tools block skill writes and learning starts from Google-tainted conversations while allowing reads and clean conversations', async () => {
@@ -731,65 +742,127 @@ test('Host protocol whitelists accept google-workspace-rule only on host senders
   for (const sender of ['user', 'bot']) {
     assert.throws(() => normalizeLiveSnapshot(snapshotFor(sender)), /sourceType/);
   }
-
-  // Pure helper filterCleanEntriesForLearning respects compaction persistence & reset recovery.
-  const filtered = filterCleanEntriesForLearning(
-    [
-      { id: 1, kind: 'host.user-message' },
-      { id: 2, kind: 'pi.assistant' },
-      { id: 3, kind: 'pi.compaction' },
-      { id: 4, kind: 'host.user-message' },
-    ],
-    {
-      privacyState: {
-        earliestByReset: { '0': { turnStartEntryId: 2, anchorEntryId: 2 } },
-      },
-      resetEntryId: 0,
-    },
-  );
-  assert.equal(filtered.tainted, true);
-  assert.equal(filtered.isolatedCount, 3);
-  assert.deepEqual(filtered.cleanEntries.map((e) => e.id), [1]);
 });
 
-test('Real SDK fork preserves prefix privacy across retained turns and compaction, resets on /clear, clears stale future marks, and fails closed', async (t) => {
-  // 1. Pure prefix projection & fail-closed contracts.
-  assert.equal(projectPrivacyStateForFork({ earliestByReset: { '0': { turnStartEntryId: 5, anchorEntryId: 6 } } }, null), null);
-  assert.throws(
-    () => projectPrivacyStateForFork({ earliestByReset: {} }, undefined),
-    (err) => err?.code === GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE_CODE,
-  );
-  assert.throws(
-    () => projectPrivacyStateForFork({ earliestByReset: {} }, 0),
-    (err) => err?.code === GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE_CODE,
-  );
-  // Clamps retained anchor <= beforeEntryId and drops proven-clean future marks (> beforeEntryId).
-  const clipped = projectPrivacyStateForFork(
-    {
-      earliestByReset: { '0': { turnStartEntryId: 5, anchorEntryId: 12, recordedAt: '2026-01-01T00:00:00.000Z' } },
-      marks: [
-        { id: 'm1', kind: 'mcp_call', resetEntryId: 0, turnStartEntryId: 5, anchorEntryId: 12, status: 'completed' },
-        { id: 'm2', kind: 'mcp_call', resetEntryId: 0, turnStartEntryId: 15, anchorEntryId: 16, status: 'completed' },
-      ],
-    },
-    8,
-  );
-  assert.equal(clipped.earliestByReset['0'].turnStartEntryId, 5);
-  assert.equal(clipped.earliestByReset['0'].anchorEntryId, 8);
-  assert.deepEqual(clipped.marks.map((m) => m.id), ['m1']);
-  assert.equal(
-    projectPrivacyStateForFork(
-      { earliestByReset: { '0': { turnStartEntryId: 9, anchorEntryId: 10 } }, marks: [] },
-      8,
-    ),
-    null,
-  );
-  // Malformed record fails closed conservatively instead of dropping protection.
-  const malformed = projectPrivacyStateForFork({ earliestByReset: { '0': { anchorEntryId: 10 } } }, 8);
-  assert.equal(malformed.earliestByReset['0'].turnStartEntryId, 0);
-  assert.equal(malformed.earliestByReset['0'].anchorEntryId, 8);
+test('schema 1 folds the earliest anchor and legacy call marks into schema 2 without losing a crossed reset', async () => {
+  const store = createMemoryDurableStore();
+  const harness = store.createHarness();
+  const privacy = createGoogleWorkspacePrivacy({ getHarness: () => harness, context: {} });
+  const nativeId = 11;
+  const add = (kind) => store.appendEntry(nativeId, { kind });
+  const clean = add('pi.user');
+  const dirty = add('pi.user');
+  const legacyAnchor = add('pi.assistant');
+  const crossedReset = add('pi.reset');
+  const dirtyAfterReset = add('pi.user');
+  const laterAnchor = add('pi.assistant');
+  const newReset = add('pi.reset');
+  const currentInput = add('pi.user');
 
-  // 2. Real @earendil-works/pi-durable Harness over SQLite storage.
+  await harness.commit(async (tx) => {
+    const doc = await tx.doc(GoogleWorkspacePrivacyState, nativeId);
+    doc.schema = 1;
+    delete doc.dirtyByReset;
+    doc.earliestByReset = { 0: { turnStartEntryId: dirty.id, anchorEntryId: legacyAnchor.id } };
+    doc.marks = [{ resetEntryId: 0, turnStartEntryId: legacyAnchor.id, anchorEntryId: laterAnchor.id }];
+  });
+  assert.equal(await privacy.isConversationTainted(nativeId, { throughEntryId: clean.id }), false);
+  assert.equal(await privacy.isConversationTainted(nativeId, { throughEntryId: dirty.id }), true);
+  assert.equal(await privacy.isConversationTainted(nativeId, { throughEntryId: dirtyAfterReset.id }), true);
+  assert.equal(await privacy.isConversationTainted(nativeId), false);
+
+  // The next real Google call rewrites the document in place, preserving legacy epochs.
+  await privacy.recordGoogleWorkspaceCallStart({
+    installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID, target: 'center', conversationId: nativeId,
+  });
+  const { schema, dirtyByReset, updatedAt, ...rest } = await harness.snapshot(GoogleWorkspacePrivacyState, nativeId);
+  assert.equal(schema, 2);
+  assert.deepEqual(dirtyByReset, { 0: dirty.id, [crossedReset.id]: dirtyAfterReset.id, [newReset.id]: currentInput.id });
+  assert.ok(updatedAt);
+  assert.deepEqual(rest, { boundary: GOOGLE_WORKSPACE_DATA_BOUNDARY });
+});
+
+test('Google-tainted ordinary replies redact directory previews and new and historical Bot Board summaries', async () => {
+  const store = createMemoryDurableStore();
+  const harness = store.createHarness();
+  const dataPrivacy = createGoogleWorkspacePrivacy({ getHarness: () => harness, context: {} });
+  const conversationId = 24;
+  const clean = store.appendEntry(conversationId, {
+    kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Safe greeting' }],
+  });
+  store.appendEntry(conversationId, { kind: 'pi.user', model: [{ role: 'user', content: 'Read my email' }] });
+  await dataPrivacy.recordGoogleWorkspaceCallStart({
+    installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID, target: 'center', conversationId,
+  });
+  const secret = store.appendEntry(conversationId, {
+    kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Confidential invoice details' }],
+  });
+
+  const hooks = botBoardResultHooks(() => harness, { dataPrivacy });
+  for (const [answer, expected] of [[clean, 'Safe greeting'], [secret, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW]]) {
+    const api = { conversationId, taskId: answer.id, entry: async () => answer };
+    await hooks.beforeRequest({}, api, {});
+    await hooks.afterRun({ answer: answer.id }, api, {});
+    const saved = await harness.snapshot(BotBoardResult, conversationId);
+    assert.equal(saved.lastResult.summary, expected);
+    assert.equal(computeCompletedLastPreview({
+      isGoogleWorkspaceTainted: await dataPrivacy.isConversationTainted(conversationId, { throughEntryId: answer.id }),
+      answerText: answer.model[0].content,
+    }).lastPreview, expected);
+  }
+
+  // A summary persisted by an older Host must not bypass redaction on read.
+  await harness.commit(async (tx) => {
+    const doc = await tx.doc(BotBoardResult, conversationId);
+    doc.lastResult.summary = secret.model[0].content;
+  });
+  const board = await readBotBoardDetails(harness, conversationId, {}, dataPrivacy);
+  assert.equal(board.lastResult.id, String(secret.id));
+  assert.equal(board.lastResult.summary, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW);
+});
+
+test('session_search returns the clean prefix, not a Google-tainted reply or its follow-up', async () => {
+  const store = createMemoryDurableStore();
+  const harness = store.createHarness();
+  const dataPrivacy = createGoogleWorkspacePrivacy({ getHarness: () => harness, context: {} });
+  const nativeId = 25;
+  const conversationId = 'session-search-primary';
+  const bot = { botId: 'bot-a', deviceId: 'dev-1', primaryConversationId: conversationId };
+  await harness.commit(async (tx) => {
+    (await tx.doc(PrimaryIndex)).byPrimary[conversationId] = nativeId;
+  });
+  const append = (kind, role, content) => store.appendEntry(nativeId, { kind, model: [{ role, content }] });
+  const clean = append('pi.user', 'user', 'Budget format example');
+  append('pi.user', 'user', 'Budget email: read it from Gmail');
+  await dataPrivacy.recordGoogleWorkspaceCallStart({
+    installationId: GOOGLE_WORKSPACE_MCP_INSTALLATION_ID, target: 'center', conversationId: nativeId,
+  });
+  const dirty = append('pi.assistant', 'assistant', 'Budget contains private figures');
+  append('pi.compaction', 'user', 'Budget summary preserves private figures');
+  append('pi.user', 'user', 'Budget follow-up without a Google call');
+  const tool = createSessionSearchTool({
+    host: { deviceId: bot.deviceId, getBot: () => bot, listBots: () => [bot] },
+    getHarness: () => harness,
+    getWorkContexts: () => null,
+    dataPrivacy,
+  });
+  async function run(args) {
+    const result = await tool.execute({ conversationId, ...args }, { conversationId: nativeId }, {});
+    return JSON.parse(result.output[0].text);
+  }
+
+  const found = await run({ action: 'search', query: 'Budget' });
+  assert.deepEqual(found.items.map(({ entryId, text }) => [entryId, text]), [[clean.id, 'Budget format example']]);
+  const neighborhood = await run({ action: 'read', entryId: clean.id, before: 0, after: 4 });
+  assert.deepEqual(neighborhood.items.map(({ entryId }) => entryId), [clean.id]);
+  assert.equal((await run({ action: 'read', entryId: dirty.id })).code, 'ENTRY_NOT_FOUND');
+
+  store.appendEntry(nativeId, { kind: 'pi.reset' });
+  const fresh = append('pi.user', 'user', 'Budget format after clear');
+  assert.deepEqual((await run({ action: 'search', query: 'Budget' })).items.map(({ entryId }) => entryId), [fresh.id]);
+});
+
+test('Real SDK edit forks inherit privacy only when keeping a tainted turn, and /clear opens a clean epoch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pibot-privacy-fork-'));
   let harness;
   t.after(async () => {
@@ -867,13 +940,10 @@ test('Real SDK fork preserves prefix privacy across retained turns and compactio
 
   // Case A: Single-transaction edit/fork AFTER taint + compaction (beforeEntryId = compaction.id).
   const forkedTaintedId = await harness.commit(async (tx) => {
-    const inherited = await prepareForkPrivacyInheritanceInTx(tx, {
-      sourceConversationId: source.convId,
-      beforeEntryId: rest.compaction.id,
-    });
-    assert.equal(inherited.inherited, true);
     const rec = await tx.forkConversation(source.convId, rest.compaction.id, ownerless);
-    await applyForkPrivacyInheritanceInTx(tx, rec.id, inherited);
+    await copyPrivacyStateForForkInTx(tx, {
+      sourceConversationId: source.convId, targetConversationId: rec.id, beforeEntryId: rest.compaction.id,
+    });
     return rec.id;
   }, durableContext);
 
@@ -891,8 +961,8 @@ test('Real SDK fork preserves prefix privacy across retained turns and compactio
   }, durableContext);
 
   const persistedForkDoc = await harness.snapshot(GoogleWorkspacePrivacyState, forkedTaintedId, durableContext);
-  assert.equal(persistedForkDoc?.earliestByReset?.['0']?.turnStartEntryId, source.t2User.id);
-  assert.ok(persistedForkDoc.earliestByReset['0'].anchorEntryId <= rest.compaction.id);
+  assert.equal(persistedForkDoc.schema, 2);
+  assert.deepEqual(persistedForkDoc.dirtyByReset, { 0: source.t2User.id });
   assert.equal(await privacy.isConversationTainted(forkedTaintedId), true);
   await assert.rejects(
     () => privacy.assertExportAllowed(forkedTaintedId, { operation: 'manage_bot_skill:create' }),
@@ -918,13 +988,10 @@ test('Real SDK fork preserves prefix privacy across retained turns and compactio
 
   // Case B: Single-transaction edit/fork BEFORE all tainted entries (beforeEntryId = t1Assistant.id) carries NO stale marks.
   const forkedCleanId = await harness.commit(async (tx) => {
-    const inherited = await prepareForkPrivacyInheritanceInTx(tx, {
-      sourceConversationId: source.convId,
-      beforeEntryId: source.t1Assistant.id,
-    });
-    assert.equal(inherited.inherited, false);
     const rec = await tx.forkConversation(source.convId, source.t1Assistant.id, ownerless);
-    await applyForkPrivacyInheritanceInTx(tx, rec.id, inherited);
+    await copyPrivacyStateForForkInTx(tx, {
+      sourceConversationId: source.convId, targetConversationId: rec.id, beforeEntryId: source.t1Assistant.id,
+    });
     return rec.id;
   }, durableContext);
   await harness.commit(async (tx) => {
@@ -938,18 +1005,16 @@ test('Real SDK fork preserves prefix privacy across retained turns and compactio
   assert.equal(await privacy.isConversationTainted(forkedCleanId), false);
   await assert.doesNotReject(() => privacy.assertExportAllowed(forkedCleanId, { operation: 'manage_bot_skill:create' }));
 
-  // Case C: Single-transaction atomicity (e.g., if wait revocation throws after applyForkPrivacyInheritanceInTx, whole fork rolls back).
+  // If wait revocation fails, the whole edit (fork and privacy inheritance) rolls back.
   let rolledBackForkId = null;
   await assert.rejects(
     () =>
       harness.commit(async (tx) => {
-        const inherited = await prepareForkPrivacyInheritanceInTx(tx, {
-          sourceConversationId: source.convId,
-          beforeEntryId: rest.compaction.id,
-        });
         const rec = await tx.forkConversation(source.convId, rest.compaction.id, ownerless);
         rolledBackForkId = rec.id;
-        await applyForkPrivacyInheritanceInTx(tx, rec.id, inherited);
+        await copyPrivacyStateForForkInTx(tx, {
+          sourceConversationId: source.convId, targetConversationId: rec.id, beforeEntryId: rest.compaction.id,
+        });
         throw new Error('simulated wait revocation failure');
       }, durableContext),
     /simulated wait revocation failure/,

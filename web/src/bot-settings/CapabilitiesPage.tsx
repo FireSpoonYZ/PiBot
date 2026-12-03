@@ -16,7 +16,6 @@ import { openCenterManagement } from '../native';
 import { useNotice } from '../notice';
 import { GoogleCapabilitySection } from '../google/GoogleCapabilitySection';
 import { isSharedGoogleCapabilityEntry } from '../google/googleCopy';
-import type { GoogleSetupControlCall } from '../google/types';
 import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
 import { ErrorNotice, errorText, useText } from '../ui';
@@ -43,9 +42,6 @@ export interface CapabilitiesPageProps {
   botId: string;
   botName?: string;
   mode?: 'tools' | 'all';
-  hostPlatform?: string;
-  isLocalAndroid?: boolean;
-  callGoogleSetup?: GoogleSetupControlCall;
   onOpenBrowser?: () => void;
   onClose?: () => void;
   onOpenCenterAdmin?: (tab?: 'capabilities' | 'google') => void;
@@ -69,9 +65,6 @@ export function CapabilitiesPage({
   botId,
   botName,
   mode = 'tools',
-  hostPlatform,
-  isLocalAndroid,
-  callGoogleSetup,
   onOpenBrowser,
   onClose,
   onOpenCenterAdmin,
@@ -363,11 +356,8 @@ export function CapabilitiesPage({
       botId={botId}
       botName={botName}
       variant="mobile"
-      hostPlatform={hostPlatform}
-      isLocalAndroid={isLocalAndroid}
-      callGoogleSetup={callGoogleSetup}
       onOpenBrowser={onOpenBrowser}
-      onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('google') : openCenterProviders}
+      onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('google') : undefined}
     />
   );
 

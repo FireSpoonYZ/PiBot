@@ -6,6 +6,7 @@
   "exports": {
     ".": { "types": "./index.d.ts", "import": "./protocol.js" },
     "./files": { "types": "./files.d.ts", "import": "./files.js" },
+    "./host-events": { "types": "./host-events.d.ts", "import": "./host-events.js" },
     "./manifest.schema.json": "./manifest.schema.json"
   }
 }

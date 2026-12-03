@@ -12,7 +12,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { DesktopViewApi } from './types';
+import type { DesktopObservationEvent, DesktopViewApi, ObservationHandle } from './types';
 import { isScopeWritableApi } from './scope-api';
 import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from './scope-api';
 import type {
@@ -26,7 +26,7 @@ import type {
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
-import { useDrafts } from './drafts';
+import { useChatComposer } from './chatComposer';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -43,11 +43,24 @@ import {
   ConversationTimeDivider,
   conversationMemberName,
   conversationTitle,
+  createScopeDetailSyncState,
+  errorCodeOf,
+  isBoundScopeTailCursor,
+  isScopeDirectoryUnsupportedError,
+  isScopeLiveRevokedError,
+  onScopeDetailHint,
+  onScopeDetailLiveMode,
+  onScopeDetailReadFinished,
+  onScopeDetailReadStarted,
+  scopeInfoFromDirectoryEntry,
   useScopeConversations,
 } from '../../../web/src/gbot-ui';
 import type {
   ConversationBot,
   ScopeConversationSource,
+  ScopeDetailSyncAction,
+  ScopeDetailSyncState,
+  ScopeLiveMode,
 } from '../../../web/src/gbot-ui';
 import {
   GroupSettings,
@@ -84,10 +97,6 @@ import './Scopes.css';
 import './scope-ui.css';
 
 export type { ScopeBotInfo } from './GroupSettings';
-
-function truncate(s: string, n: number): string {
-  return s.length > n ? `${s.slice(0, n)}…` : s;
-}
 
 /**
  * 消息作者可读名：bot 作者用可信 sourceDeviceId + botId 匹配已知目录，
@@ -320,14 +329,13 @@ function RoomComposer({
   const identity = api.identity;
   const desktop = deviceName !== undefined;
   const recordsLabel = desktop ? t('发送记录', 'Send records') : t('待发送面板', 'Pending queue');
-  const draftTarget = useMemo(() => ({ kind: 'room' as const, id: scopeId }), [scopeId]);
-  const drafts = useDrafts({ api, identity, target: draftTarget });
+  const composerTarget = useMemo(() => ({ kind: 'room' as const, id: scopeId }), [scopeId]);
+  const composer = useChatComposer({ api, identity: pageActive ? identity : null, target: composerTarget });
   const [sendState, setSendState] = useState<'idle' | 'sending'>('idle');
   const [sendError, setSendError] = useState<string | null>(null);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [lastRecord, setLastRecord] = useState<{ deviceId: string; id: string; accepted: boolean } | null>(null);
-  const [recOutcome, setRecOutcome] = useState<{ action: string; found: boolean; recordId: string | null; recordState: string | null } | null>(null);
   const [coarsePointer, setCoarsePointer] = useState(
     () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
   );
@@ -351,8 +359,8 @@ function RoomComposer({
   const lockedRef = useRef(false);
   const mountedRef = useRef(true);
   const lastConsumedQuoteSeqRef = useRef(0);
-  const draftSessionSeqRef = useRef(0);
-  const dropOriginRef = useRef<{ scopeId: string; draftKey: string | null; draftSessionSeq: number } | null>(null);
+  const composerSessionSeqRef = useRef(0);
+  const dropOriginRef = useRef<{ scopeId: string; composerKey: string | null; composerSessionSeq: number } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -364,9 +372,9 @@ function RoomComposer({
     return () => window.clearTimeout(timer);
   }, [dropNotice]);
 
-  const disabled = sendState === 'sending' || lockedRef.current || drafts.busy || !!drafts.attempt;
-  const contextRef = useRef({ scopeId, draftKey: drafts.key, disabled, pageActive });
-  contextRef.current = { scopeId, draftKey: drafts.key, disabled, pageActive };
+  const disabled = sendState === 'sending' || lockedRef.current || composer.busy || !!composer.attempt;
+  const contextRef = useRef({ scopeId, composerKey: composer.key, disabled, pageActive });
+  contextRef.current = { scopeId, composerKey: composer.key, disabled, pageActive };
 
   const uploadStrip = useUploadProgressStripState(Boolean(desktop && pageActive && filesTransport));
 
@@ -376,8 +384,8 @@ function RoomComposer({
       if (ev.phase === 'enter') {
         dropOriginRef.current = {
           scopeId: ctx.scopeId,
-          draftKey: ctx.draftKey,
-          draftSessionSeq: draftSessionSeqRef.current,
+          composerKey: ctx.composerKey,
+          composerSessionSeq: composerSessionSeqRef.current,
         };
         return;
       }
@@ -392,10 +400,10 @@ function RoomComposer({
         origin !== null &&
         !ctx.disabled &&
         ctx.pageActive &&
-        Boolean(ctx.draftKey) &&
+        Boolean(ctx.composerKey) &&
         origin.scopeId === ctx.scopeId &&
-        origin.draftKey === ctx.draftKey &&
-        origin.draftSessionSeq === draftSessionSeqRef.current;
+        origin.composerKey === ctx.composerKey &&
+        origin.composerSessionSeq === composerSessionSeqRef.current;
 
       if (ev.phase === 'done') {
         const uploaded = ev.files ?? [];
@@ -472,7 +480,7 @@ function RoomComposer({
   }, [quoteFileRequest, disabled, onQuoteFileConsumed]);
 
   function onChangeBodyParts(nextParts: BodyPart[]) {
-    drafts.editBodyParts(nextParts);
+    composer.editBodyParts(nextParts);
     if (sendError) setSendError(null);
     if (dropNotice) setDropNotice(null);
     if (lastRecord?.accepted) setLastRecord(null);
@@ -482,8 +490,8 @@ function RoomComposer({
     if (!filesTransport?.uploadFiles || files.length === 0 || uploadBusy) return;
     const origin = {
       scopeId: contextRef.current.scopeId,
-      draftKey: contextRef.current.draftKey,
-      draftSessionSeq: draftSessionSeqRef.current,
+      composerKey: contextRef.current.composerKey,
+      composerSessionSeq: composerSessionSeqRef.current,
     };
     setUploadBusy(true);
     try {
@@ -493,8 +501,8 @@ function RoomComposer({
       const sameContext =
         !ctx.disabled &&
         ctx.scopeId === origin.scopeId &&
-        ctx.draftKey === origin.draftKey &&
-        draftSessionSeqRef.current === origin.draftSessionSeq &&
+        ctx.composerKey === origin.composerKey &&
+        composerSessionSeqRef.current === origin.composerSessionSeq &&
         Boolean(editorRef.current);
       if (uploaded.length > 0) {
         if (sameContext) {
@@ -518,8 +526,8 @@ function RoomComposer({
     if (filesTransport.pickAndUpload) {
       const origin = {
         scopeId: contextRef.current.scopeId,
-        draftKey: contextRef.current.draftKey,
-        draftSessionSeq: draftSessionSeqRef.current,
+        composerKey: contextRef.current.composerKey,
+        composerSessionSeq: composerSessionSeqRef.current,
       };
       setUploadBusy(true);
       try {
@@ -529,8 +537,8 @@ function RoomComposer({
         const sameContext =
           !ctx.disabled &&
           ctx.scopeId === origin.scopeId &&
-          ctx.draftKey === origin.draftKey &&
-          draftSessionSeqRef.current === origin.draftSessionSeq &&
+          ctx.composerKey === origin.composerKey &&
+          composerSessionSeqRef.current === origin.composerSessionSeq &&
           Boolean(editorRef.current);
         if (uploaded.length > 0) {
           if (sameContext) {
@@ -561,7 +569,7 @@ function RoomComposer({
 
   async function handleSend() {
     if (!identity || sendState !== 'idle' || lockedRef.current) return;
-    const prepared = trimBodyPartsForSend(drafts.bodyParts);
+    const prepared = trimBodyPartsForSend(composer.bodyParts);
     if (!prepared.text && !hasCenterFileRefs(prepared.bodyParts)) return;
     const messageId = crypto.randomUUID();
     const input: PendingEnqueueInput = {
@@ -573,15 +581,13 @@ function RoomComposer({
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
       replyTo: replyTo,
     };
-    const started = drafts.beginSend(input);
+    const started = composer.beginSend(input);
     if (!started) return;
-    draftSessionSeqRef.current += 1;
+    composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
-    setRecOutcome(null);
     setLastRecord(null);
-    await drafts.waitQuiet(started.handle);
     // 只发送冻结副本：await 后不重组 replyTo/业务 ID。
     const frozen = started.attempt.input;
     try {
@@ -596,40 +602,25 @@ function RoomComposer({
             '发送未入队。原消息未产生队列记录，可恢复编辑后重试。',
             'Message was not queued. You can resume editing and try again.',
           );
-          drafts.markNotSent(started.handle, errMsg);
+          composer.markNotSent(started.handle, errMsg);
           setSendError(errMsg);
         } else {
           const errMsg = t(
             '发送结果未确认。已冻结原发送记录，不会自动补发；请查询发送状态确认。',
             'Send result is unconfirmed. The original record is frozen and will not auto-resend; check send status to verify.',
           );
-          drafts.markUnconfirmed(started.handle);
+          composer.markUnconfirmed(started.handle);
           setSendError(errMsg);
         }
         return;
       }
       if (!rec) return;
-      drafts.setPending(started.handle, rec.id);
+      composer.setPending(started.handle, rec.id);
       const pendingId = rec.id;
       if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: pendingId, accepted: false });
-      const cleared = await drafts.confirmCleared(started.handle);
-      if (cleared !== 'cleared') {
-        const errMsg = cleared === 'conflict'
-          ? t(
-              '草稿尚未清空：磁盘草稿已被更新。原发送记录保留且未发送；请查看新版草稿并选择“保留新版草稿，结束旧尝试”，不会自动清空或补发。',
-              'Draft not cleared: a newer draft exists on disk. The queued message was not sent; review the newer draft and choose “Keep newer draft & end attempt”.',
-            )
-          : t(
-              `草稿尚未清空：消息已入队但未远程发送，请在${recordsLabel}中处理。`,
-              `Draft not cleared: the message is queued locally and not yet sent remotely. Handle it in ${recordsLabel}.`,
-            );
-        drafts.markFailed(started.handle, errMsg);
-        setSendError(errMsg);
-        return;
-      }
       if (mountedRef.current) onReplyTo(null);
       if (!api.transportConnected || (desktop && sessionKey(api.identity) !== sessionKey(identity))) {
-        drafts.finishSend(started.handle);
+        composer.finishSend(started.handle);
         setSendError(desktop
           ? t(
               `消息已入队。${deviceName}可用后，请从发送记录继续发送。`,
@@ -647,7 +638,7 @@ function RoomComposer({
       } catch (e) {
         // 回执丢失/超时/未知：已入队，保留原 ID 锁，绝不标未入队。
         api.reportError(e);
-        drafts.markUnconfirmed(started.handle);
+        composer.markUnconfirmed(started.handle);
         setSendError(t(
           '发送回执未确认。消息已入队，不会自动补发；请查询发送状态确认。',
           'Send receipt unconfirmed. The message is queued and will not auto-resend; check send status to verify.',
@@ -655,41 +646,41 @@ function RoomComposer({
       }
     } finally {
       lockedRef.current = false;
-      setSendState('idle');
+      if (mountedRef.current) setSendState('idle');
     }
   }
 
   function reportSendRecord(handle: { key: string; attemptId: string }, rec: PendingRecord) {
     if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: rec.id, accepted: rec.state === 'accepted' });
     if (rec.state === 'accepted') {
-      drafts.finishSend(handle);
+      composer.finishSend(handle);
       // 受理只说明已受理；完成与否以 live/原回执为准，界面不断言。
       // 已受理是成功路径：清错误条并刷新只读历史，不用 error-banner 展示。
       setSendError(null);
       if (mountedRef.current) onAccepted();
     } else if (rec.state === 'rejected') {
       // 确定终态：本地 attempt 结束，原记录保留在待发送面板
-      drafts.finishSend(handle);
+      composer.finishSend(handle);
       setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
     } else if (rec.state === 'unconfirmed') {
       const errMsg = desktop
         ? t('发送结果未确认，可在发送记录核对。', 'Send result unconfirmed; verify in Send records.')
         : t('发送结果未确认，请等待待发送面板对账。', 'Send result unconfirmed; reconcile in Pending queue.');
-      drafts.markUnconfirmed(handle);
+      composer.markUnconfirmed(handle);
       setSendError(errMsg);
     } else {
-      drafts.finishSend(handle);
+      composer.finishSend(handle);
       setSendError(t('消息已入队，等待发送结果。', 'Message queued; awaiting send result.'));
     }
   }
 
   async function queryPending() {
-    if (!identity || !drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const deviceId = drafts.attempt.owner.targetDeviceId;
-    const outcome = await drafts.reconcile(handle);
+    if (!identity || !composer.attempt || !composer.key || lockedRef.current) return;
+    const handle = { key: composer.key, attemptId: composer.attempt.id };
+    const deviceId = composer.attempt.owner.targetDeviceId;
+    lockedRef.current = true;
+    const outcome = await composer.reconcile(handle).finally(() => { lockedRef.current = false; });
     if (!mountedRef.current) return;
-    setRecOutcome(outcome);
     if (desktop && outcome.recordId) {
       setLastRecord({ deviceId, id: outcome.recordId, accepted: outcome.recordState === 'accepted' });
     }
@@ -699,48 +690,16 @@ function RoomComposer({
       if (outcome.recordState === 'accepted') onAccepted();
     } else if (outcome.action === 'kept') {
       setSendError(t('已找到原发送记录，仍在等待终态。', 'Found original send record; still awaiting final status.'));
-    } else if (outcome.action === 'ready-clear-retry') {
-      setSendError(t('已确认原发送记录，可重试清空本地草稿。', 'Original send record confirmed; you can retry clearing the local draft.'));
     } else {
       setSendError(t('未找到匹配的发送记录；保持未确认状态，不会自动补发。', 'No matching send record found; staying unconfirmed without auto-resending.'));
     }
   }
 
-  async function retryClearVerified() {
-    if (!identity || !drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const r = await drafts.retryClearAfterVerify(handle);
-    if (r === 'cleared') {
-      setRecOutcome(null);
-      setSendError(t(`本地草稿已清空，可从${recordsLabel}继续发送。`, `Local draft cleared; continue sending from ${recordsLabel}.`));
-    } else if (r === 'conflict') {
-      setSendError(t(
-        '草稿尚未清空：磁盘草稿已被更新；请查看新版草稿并选择“保留新版草稿，结束旧尝试”。',
-        'Draft not cleared: disk draft updated. Review it and choose “Keep newer draft & end attempt”.',
-      ));
-    } else {
-      setSendError(t('重试本地清空失败，仍保持当前状态。', 'Failed to retry clearing local draft; keeping current state.'));
-    }
-  }
-
-  function adoptNewerDraft() {
-    if (!drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const r = drafts.adoptNewerDraftAndFinish(handle);
-    if (r.ok) {
-      setRecOutcome(null);
-      setSendError(t(`已保留新版草稿。旧消息尚未发送，可在${recordsLabel}查看。`, `Kept newer draft. The earlier message was not sent and can be inspected in ${recordsLabel}.`));
-    } else {
-      setSendError(r.error ?? t('无法采用新版草稿', 'Unable to adopt newer draft'));
-    }
-  }
-
   function releaseNotSent() {
-    if (!drafts.attempt || !drafts.key) return;
-    const handle = { key: drafts.key, attemptId: drafts.attempt.id };
-    const r = drafts.releaseIfNotSent(handle);
+    if (!composer.attempt || !composer.key) return;
+    const handle = { key: composer.key, attemptId: composer.attempt.id };
+    const r = composer.releaseIfNotSent(handle);
     if (r.ok) {
-      setRecOutcome(null);
       setSendError(t('已恢复编辑（确认未入队）。', 'Editing restored (confirmed not queued).'));
     } else {
       setSendError(r.error ?? t('无法恢复编辑', 'Unable to restore editing'));
@@ -750,10 +709,9 @@ function RoomComposer({
   const canSend =
     !disabled &&
     !!identity &&
-    !!drafts.key &&
-    (Boolean(drafts.text.trim()) || hasCenterFileRefs(drafts.bodyParts)) &&
-    !drafts.savePaused;
-  const attempt = drafts.attempt;
+    !!composer.key &&
+    (Boolean(composer.text.trim()) || hasCenterFileRefs(composer.bodyParts));
+  const attempt = composer.attempt;
   const recordTarget: RoomSendRecordsTarget | null = attempt
     ? attempt.pendingId || attempt.phase === 'unconfirmed'
       ? { deviceId: attempt.owner.targetDeviceId, scopeId, recordId: attempt.pendingId ?? undefined }
@@ -764,15 +722,8 @@ function RoomComposer({
       {t('查看发送记录', 'View send records')}
     </button>
   ) : null;
-  const conflictSummary = drafts.conflict
-    ? t('磁盘上的新版草稿：', 'Newer draft on disk: ')
-      + (truncate(drafts.conflict.text, 160) || t('（空文本）', '(empty text)'))
-      + (drafts.conflict.files.length > 0
-        ? t(`（${drafts.conflict.files.length} 个文件引用）`, ` (${drafts.conflict.files.length} file refs)`)
-        : '')
-    : null;
 
-  // 单一优先级状态栏：attempt 冻结/未确认 > 草稿保存失败 > 磁盘草稿冲突 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
+  // 单一优先级状态栏：attempt 冻结/未确认 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
   let composerNotice: ReactNode = null;
   if (attempt) {
     if (attempt.phase === 'not-sent') {
@@ -784,52 +735,27 @@ function RoomComposer({
           title={t('发送未入队。', 'Message was not queued.')}
           detail={sendError ?? t('原消息未产生队列记录，可恢复编辑后重试。', 'No queue record was created; resume editing to retry.')}
           actions={
-            <>
-              <Button variant="secondary" size="sm" onClick={() => releaseNotSent()}>
-                {t('恢复编辑', 'Resume editing')}
-              </Button>
-              {drafts.error ? (
-                <Button variant="secondary" size="sm" onClick={drafts.retrySave}>
-                  {t('重试保存', 'Retry save')}
-                </Button>
-              ) : null}
-            </>
+            <Button variant="secondary" size="sm" onClick={() => releaseNotSent()}>
+              {t('恢复编辑', 'Resume editing')}
+            </Button>
           }
         />
       );
     } else {
-      const canQuery = attempt.phase === 'cleared' || attempt.phase === 'failed' || attempt.phase === 'unconfirmed';
-      const detailLines = [sendError, conflictSummary].filter((line): line is string => Boolean(line));
-      const hasNoticeActions = Boolean(
-        canQuery || (drafts.conflict && recOutcome?.found) || recOutcome?.action === 'ready-clear-retry' || drafts.error || (onOpenSendRecords && recordTarget),
-      );
+      const canQuery = attempt.phase === 'enqueued' || attempt.phase === 'unconfirmed';
+      const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
       composerNotice = (
         <InlineBanner
-          tone={attempt.phase === 'unconfirmed' ? 'attention' : 'danger'}
+          tone="attention"
           role="alert"
           compact
           title={t('正在确认发送状态，消息不会自动补发。', 'Confirming send status; message will not auto-resend.')}
-          detail={detailLines.length > 0 ? detailLines.join(' ') : undefined}
+          detail={sendError ?? undefined}
           actions={hasNoticeActions ? (
             <>
               {canQuery ? (
                 <Button variant="secondary" size="sm" onClick={() => void queryPending()}>
                   {t('查询发送状态', 'Check status')}
-                </Button>
-              ) : null}
-              {drafts.conflict && recOutcome?.found ? (
-                <Button variant="secondary" size="sm" onClick={() => adoptNewerDraft()}>
-                  {t('保留新版草稿，结束旧尝试', 'Keep newer draft & finish')}
-                </Button>
-              ) : null}
-              {recOutcome?.action === 'ready-clear-retry' ? (
-                <Button variant="secondary" size="sm" onClick={() => void retryClearVerified()}>
-                  {t('重试清空草稿', 'Retry clear draft')}
-                </Button>
-              ) : null}
-              {drafts.error ? (
-                <Button variant="secondary" size="sm" onClick={drafts.retrySave}>
-                  {t('重试保存', 'Retry save')}
                 </Button>
               ) : null}
               {recordLinkAction}
@@ -838,30 +764,6 @@ function RoomComposer({
         />
       );
     }
-  } else if (drafts.error) {
-    composerNotice = (
-      <InlineBanner
-        tone="danger"
-        role="alert"
-        compact
-        title={t('草稿保存失败，本地输入已保留。', 'Failed to save draft; your input is kept locally.')}
-        actions={
-          <Button variant="secondary" size="sm" onClick={drafts.retrySave}>
-            {t('重试保存', 'Retry save')}
-          </Button>
-        }
-      />
-    );
-  } else if (conflictSummary) {
-    composerNotice = (
-      <InlineBanner
-        tone="attention"
-        role="status"
-        compact
-        title={t('磁盘上的新版草稿', 'Newer draft on disk')}
-        detail={conflictSummary}
-      />
-    );
   } else if (!desktop && sendError) {
     composerNotice = <InlineBanner tone="danger" role="alert" compact title={sendError} />;
   } else if (dropNotice) {
@@ -936,9 +838,10 @@ function RoomComposer({
           </>
         ) : null}
         <FileMentionEditor
+          key={composer.key}
           editorRef={editorRef}
           className="composer-input scope-composer-input"
-          valueParts={drafts.bodyParts}
+          valueParts={composer.bodyParts}
           onChange={onChangeBodyParts}
           transport={filesTransport ?? null}
           ariaLabel={t('群聊消息输入框', 'Group chat message')}
@@ -980,13 +883,13 @@ function RoomComposer({
           {sendState === 'sending' ? t('发送中…', 'Sending…') : t('发送', 'Send')}
         </button>
       </div>
-      {desktop ? (
+      {desktop && (!api.transportConnected || (!attempt && (sendError || lastRecord?.accepted || recordLinkAction))) ? (
         <div className="scope-composer-footnote">
-          <span>
-            {api.transportConnected
-              ? t('草稿保存在本机。', 'Draft saved locally.')
-              : t(`${deviceName}暂时不可用。草稿保存在本机。`, `${deviceName} is temporarily unavailable. Draft saved locally.`)}
-          </span>
+          {!api.transportConnected ? (
+            <span>
+              {t(`${deviceName}暂时不可用。`, `${deviceName} is temporarily unavailable.`)}
+            </span>
+          ) : null}
           {!attempt && (sendError || lastRecord?.accepted || recordLinkAction) ? (
             <span role="status">
               {sendError ?? (lastRecord?.accepted ? t('消息已受理。', 'Message accepted.') : '')}
@@ -1147,7 +1050,7 @@ function ScopeDetail({
   const [settingsOpenState, setSettingsOpenState] = useState(false);
   const isSettingsControlled = settingsOpen !== undefined;
   const showSettings = isRoom && (isSettingsControlled ? Boolean(settingsOpen) : settingsOpenState);
-  /** 同一群聊内首次打开设置后保持挂载（切换回聊天时用 CSS 隐藏），避免丢弃未确认的 CAS 冻结状态或编辑草稿；切换不同 scopeId 时重置。 */
+  /** 同一群聊内首次打开设置后保持挂载（切换回聊天时用 CSS 隐藏），避免丢弃未确认的 CAS 冻结状态或设置表单编辑；切换不同 scopeId 时重置。 */
   const [settingsMounted, setSettingsMounted] = useState(() => isRoom && showSettings);
   useEffect(() => {
     if (showSettings && isRoom) setSettingsMounted(true);
@@ -1170,8 +1073,23 @@ function ScopeDetail({
   const [histLoading, setHistLoading] = useState(() => Boolean(identity && online));
   const [histError, setHistError] = useState<string | null>(null);
   const histCursorRef = useRef<MessageHistoryPage['nextCursor']>(null);
-  /** 增量轮询锚点：最新一页 tailCursor（最高 localId 的 ascending 'history' 游标）。 */
+  /** 增量接续锚点：严格绑定 (targetDeviceId, scopeId) 的最新 ascending 'history' 游标。 */
   const tailCursorRef = useRef<MessageCursor | null>(null);
+  const targetDeviceId = identity?.targetDeviceId ?? '';
+  /** 详情同步状态机（水位、在途通知合并、重连/撤权/旧端降级）。 */
+  const syncStateRef = useRef<ScopeDetailSyncState>(
+    createScopeDetailSyncState(targetDeviceId, scope.scope.scopeId, scope.scope.revision),
+  );
+  const [liveMode, setLiveMode] = useState<ScopeLiveMode>('connecting');
+  const [authorityFallback, setAuthorityFallback] = useState(false);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const onDeletedRef = useRef(onDeleted);
+  onDeletedRef.current = onDeleted;
+  const loadHistoryRef = useRef<(reset: boolean) => Promise<void>>(async () => {});
+  const pollNewRef = useRef<() => Promise<void>>(async () => {});
   /** scopeHistory 请求序号：旧 reset/分页/轮询结果不得覆盖新请求或新视图。 */
   const histSeqRef = useRef(0);
   /** 同步在途标记：history 读取（reset/loadOlder/poll）合计最多一个在途；
@@ -1222,45 +1140,78 @@ function ScopeDetail({
     return el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   }
 
+  const runDetailAction = useCallback((action: ScopeDetailSyncAction) => {
+    if (!mountedRef.current) return;
+    if (action.type === 'deleted') {
+      onDeletedRef.current?.();
+    } else if (action.type === 'reload_history') {
+      void loadHistoryRef.current(true);
+    } else if (action.type === 'poll_new') {
+      void pollNewRef.current();
+    }
+  }, []);
+
   /**
-   * 全量重载：倒序取最新一页再反转为正序渲染，tailCursor 指向页内最高 localId。
-   * reset 不保留旧条目（换 scope/显式刷新语义一致），由 useLayoutEffect 吸底。
+   * 全量重载：倒序取最新一页再反转为正序渲染，tailCursor 严格绑定 (deviceId, scopeId)。
+   * reset 不保留旧条目（换 scope/换设备/显式刷新语义一致），由 useLayoutEffect 吸底。
    */
   const loadHistory = useCallback(async (reset: boolean) => {
     // 卸载后（包括迟到的 onAccepted）不再发新读取。
     if (!identity || !api.transportConnected || !mountedRef.current) return;
     const localSess = sess;
     const localScope = scope.scope.scopeId;
+    const localDeviceId = identity.targetDeviceId;
     const seq = ++histSeqRef.current;
     histBusyRef.current = true;
+    syncStateRef.current = onScopeDetailReadStarted(syncStateRef.current);
     if (reset) stickBottomRef.current = true;
     setHistLoading(true);
+    let readOk = false;
+    let readDeleted = false;
     try {
       const params: ScopeHistoryParams = { scopeId: localScope, limit: 30, order: 'descending' };
       const page = await api.call(identity, 'scopeHistory', params);
       if (seq !== histSeqRef.current || !mountedRef.current) return;
       if (sessionKey(api.identity) !== localSess) return;
-      // items 倒序到达，渲染统一为正序；tailCursor 始终绑定最高 localId。
+      // items 倒序到达，渲染统一为正序；tailCursor 严格校验设备与 scope 绑定。
       const items = [...page.items].reverse();
       setHistory(items);
       histCursorRef.current = page.nextCursor;
       setHistCursor(page.nextCursor);
-      tailCursorRef.current = pageTail(page);
+      const rawTail = pageTail(page);
+      tailCursorRef.current = isBoundScopeTailCursor(rawTail, localDeviceId, localScope) ? rawTail : null;
       setHistError(null);
+      readOk = true;
     } catch (e) {
       if (seq !== histSeqRef.current || !mountedRef.current) return;
       if (sessionKey(api.identity) === localSess) {
-        setHistError(t('消息加载失败，请重试。', 'Failed to load messages. Please retry.'));
-        api.reportError(e);
+        const code = errorCodeOf(e);
+        if (code === 'SCOPE_NOT_FOUND' || code === 'SCOPE_DELETED') {
+          readDeleted = true;
+        } else {
+          setHistError(t('消息加载失败，请重试。', 'Failed to load messages. Please retry.'));
+          api.reportError(e);
+        }
       }
     } finally {
-      // 只有自己仍是当前 seq 时才释放同步标记与 loading（否则已被新读取接管）。
+      // 只有自己仍是当前 seq 时才释放同步标记、结算读中通知并更新 loading。
       if (seq === histSeqRef.current) {
         histBusyRef.current = false;
         setHistLoading(false);
+        if (mountedRef.current && sessionKey(api.identity) === localSess) {
+          const settled = onScopeDetailReadFinished(syncStateRef.current, {
+            ok: readOk,
+            tailCursor: tailCursorRef.current,
+            deleted: readDeleted,
+          });
+          syncStateRef.current = settled.state;
+          if (settled.action.type !== 'noop') {
+            queueMicrotask(() => runDetailAction(settled.action));
+          }
+        }
       }
     }
-  }, [api, scope.scope.scopeId, identity, sess, t]);
+  }, [api, scope.scope.scopeId, identity, sess, t, runDetailAction]);
 
   /** 向更早翻页：prepend 渲染前冻结滚动位置，layout 里恢复。 */
   const loadOlder = useCallback(async () => {
@@ -1271,9 +1222,11 @@ function ScopeDetail({
     const localScope = scope.scope.scopeId;
     const seq = ++histSeqRef.current;
     histBusyRef.current = true;
+    syncStateRef.current = onScopeDetailReadStarted(syncStateRef.current);
     const el = msgListRef.current;
     if (el) prependScrollRef.current = { height: el.scrollHeight, top: el.scrollTop };
     setHistLoading(true);
+    let readOk = false;
     try {
       const page = await api.call(identity, 'scopeHistory', {
         scopeId: localScope,
@@ -1291,9 +1244,9 @@ function ScopeDetail({
         histCursorRef.current = page.nextCursor;
         setHistCursor(page.nextCursor);
       }
-      // tailCursor 只由最新页/增量轮询维护；旧页（历史更小的 localId）绝不回写，
-      // 否则下次增量读取会从旧锚点回读整段历史。
+      // tailCursor 只由最新页/增量读取维护；旧页（历史更小的 localId）绝不回写。
       setHistError(null);
+      readOk = true;
     } catch (e) {
       prependScrollRef.current = null;
       if (seq !== histSeqRef.current || !mountedRef.current) return;
@@ -1305,38 +1258,58 @@ function ScopeDetail({
       if (seq === histSeqRef.current) {
         histBusyRef.current = false;
         setHistLoading(false);
+        if (mountedRef.current && sessionKey(api.identity) === localSess) {
+          const settled = onScopeDetailReadFinished(syncStateRef.current, {
+            ok: readOk,
+            tailCursor: tailCursorRef.current,
+          });
+          syncStateRef.current = settled.state;
+          if (settled.action.type !== 'noop') {
+            queueMicrotask(() => runDetailAction(settled.action));
+          }
+        }
       }
     }
-  }, [api, scope.scope.scopeId, identity, sess, t]);
+  }, [api, scope.scope.scopeId, identity, sess, t, runDetailAction]);
 
   /**
-   * 增量轮询：tailCursor 之后 ascending 逐页 drain 到空；
-   * seq 复用 histSeqRef —— 与 reset/loadOlder 同通道串行，跨 scope/节点切换立即过期。
-   * histBusyRef 保证不与显式读取并发（并发时旧请求 seq 过期丢 finally 导致永久 loading）。
-   * 空历史 tailCursor 为 null 时改为无游标 ascending 首页读取（含重试标记位：
-   * 空页不推进 tail，但每轮 poll 都重试，新消息到达后第一次轮询即可发现）。
+   * 增量接续：沿绑定到 (deviceId, scopeId) 的 tailCursor ascending 逐页 drain 到 nextCursor === null；
+   * 空群首条（tailCursor 为 null）无游标 ascending 读取并同样按 nextCursor drain 完突发多页。
+   * 读取期间到达的新通知记录在 syncStateRef，在 finally 中按最新水位决定是否补读，既不丢消息也不重复读。
    */
   const pollNew = useCallback(async () => {
     if (!identity || !api.transportConnected) return;
-    // 已有 history 读取在途（reset/loadOlder 或上一轮 poll）：本轮跳过，
-    // 显式 loader 仍可抢占旧 poll（其 seq 过期自然作废旧请求）。
-    if (histBusyRef.current) return;
-    const tail = tailCursorRef.current;
     const localSess = sess;
     const localScope = scope.scope.scopeId;
+    const localDeviceId = identity.targetDeviceId;
+    if (histBusyRef.current) {
+      syncStateRef.current = { ...syncStateRef.current, pendingCatchUp: true };
+      return;
+    }
+    const rawTail = tailCursorRef.current;
+    if (rawTail && !isBoundScopeTailCursor(rawTail, localDeviceId, localScope)) {
+      tailCursorRef.current = null;
+      void loadHistory(true);
+      return;
+    }
+    const tail = rawTail && isBoundScopeTailCursor(rawTail, localDeviceId, localScope) ? rawTail : null;
     const seq = ++histSeqRef.current;
     histBusyRef.current = true;
+    syncStateRef.current = onScopeDetailReadStarted(syncStateRef.current);
     let cursor: MessageHistoryCursor | null = tail;
+    let firstPage = true;
     let guard = 0;
+    let readOk = false;
+    let invalidCursor = false;
+    let readDeleted = false;
     try {
-      // tail 为 null（历史仍为空）：无游标 ascending 读一页即可覆盖“第一条新消息”。
-      // 该页 tailCursor 为 null 时保持空态，下轮继续重试。
-      while ((cursor || tail === null) && guard < 20) {
+      while ((cursor !== null || firstPage) && guard < 20) {
+        firstPage = false;
         guard += 1;
         const page: MessageHistoryPage = await api.call(identity, 'scopeHistory', {
           scopeId: localScope,
           limit: 30,
-          cursor,
+          ...(cursor ? { cursor } : {}),
         });
         if (seq !== histSeqRef.current || !mountedRef.current) return;
         if (sessionKey(api.identity) !== localSess) return;
@@ -1348,20 +1321,46 @@ function ScopeDetail({
           else setNewCount((n) => n + page.items.length);
         }
         const itemTail = pageTail(page);
-        if (itemTail) tailCursorRef.current = itemTail;
-        if (tail === null) break; // 空起始只读首页，不走链式翻页。
+        if (itemTail && isBoundScopeTailCursor(itemTail, localDeviceId, localScope)) {
+          tailCursorRef.current = itemTail;
+        }
         cursor = page.nextCursor;
       }
+      readOk = true;
     } catch (e) {
-      // 轮询失败不打断列表：只上报，下一 tick 继续从同一 tailCursor 重试。
       if (seq === histSeqRef.current && mountedRef.current && sessionKey(api.identity) === localSess) {
-        api.reportError(e);
+        const code = errorCodeOf(e);
+        if (code === 'SCOPE_NOT_FOUND' || code === 'SCOPE_DELETED') {
+          readDeleted = true;
+        } else if (code === 'INVALID_ARGUMENT' && tail !== null) {
+          tailCursorRef.current = null;
+          invalidCursor = true;
+        } else {
+          api.reportError(e);
+        }
       }
     } finally {
-      if (seq === histSeqRef.current) histBusyRef.current = false;
+      if (seq === histSeqRef.current) {
+        histBusyRef.current = false;
+        if (mountedRef.current && sessionKey(api.identity) === localSess) {
+          const settled = onScopeDetailReadFinished(syncStateRef.current, {
+            ok: readOk,
+            tailCursor: tailCursorRef.current,
+            invalidCursor,
+            deleted: readDeleted,
+          });
+          syncStateRef.current = settled.state;
+          if (settled.action.type !== 'noop') {
+            queueMicrotask(() => runDetailAction(settled.action));
+          }
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, scope.scope.scopeId, identity, sess, showSettings]);
+  }, [api, scope.scope.scopeId, identity, sess, showSettings, loadHistory, runDetailAction]);
+
+  loadHistoryRef.current = loadHistory;
+  pollNewRef.current = pollNew;
 
   /** 被动元数据检查：及时发现远端群解散（deletedAt）或群名/成员版本更新。 */
   const pollScopeState = useCallback(async () => {
@@ -1585,16 +1584,36 @@ function ScopeDetail({
     changeSettingsOpen(true);
   }
 
-  const prevScopeIdRef = useRef(scope.scope.scopeId);
-  // 真正换 scope：重置内部设置视图并使旧历史/轮询请求全部过期。
+  const prevBindingRef = useRef({ scopeId: scope.scope.scopeId, targetDeviceId });
+  // 切换 scope 或切换目标设备：重置绑定到旧 (deviceId, scopeId) 的 tailCursor 与历史；
+  // 同设备/同 scope 仅 generation 变化（重连）时不清空已加载历史与 tailCursor。
   useEffect(() => {
-    if (prevScopeIdRef.current === scope.scope.scopeId) return;
-    prevScopeIdRef.current = scope.scope.scopeId;
+    const prev = prevBindingRef.current;
+    const scopeChanged = prev.scopeId !== scope.scope.scopeId;
+    const deviceChanged = targetDeviceId !== '' && prev.targetDeviceId !== '' && prev.targetDeviceId !== targetDeviceId;
+    if (targetDeviceId !== '' && prev.targetDeviceId === '') {
+      prevBindingRef.current = { scopeId: scope.scope.scopeId, targetDeviceId };
+      if (syncStateRef.current.deviceId === '') {
+        syncStateRef.current = { ...syncStateRef.current, deviceId: targetDeviceId };
+      }
+    }
+    if (!scopeChanged && !deviceChanged) return;
+    prevBindingRef.current = {
+      scopeId: scope.scope.scopeId,
+      targetDeviceId: targetDeviceId || prev.targetDeviceId,
+    };
     histSeqRef.current += 1;
     histBusyRef.current = false;
     statePollBusyRef.current = false;
     histCursorRef.current = null;
     tailCursorRef.current = null;
+    syncStateRef.current = createScopeDetailSyncState(
+      targetDeviceId,
+      scope.scope.scopeId,
+      scope.scope.revision,
+    );
+    setLiveMode('connecting');
+    setAuthorityFallback(false);
     prependScrollRef.current = null;
     savedScrollTopRef.current = null;
     wasAtBottomRef.current = true;
@@ -1605,27 +1624,291 @@ function ScopeDetail({
     setHistLoading(Boolean(identity && online));
     setNewCount(0);
     setReplyQuotes({});
-    setSettingsOpenState(false);
-    setSettingsMounted(false);
+    if (scopeChanged) {
+      setSettingsOpenState(false);
+      setSettingsMounted(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope.scope.scopeId]);
+  }, [scope.scope.scopeId, targetDeviceId]);
 
-  // 同一会话重连时从已读位置增量接续，保留已翻看的旧页和当前视口。
-  useEffect(() => {
-    if (!identity || !online) return;
-    if (tailCursorRef.current) void pollNew();
-    else void loadHistory(true);
-  }, [loadHistory, pollNew, identity, online]);
-
-  // 可见 + 在线 + 文档可见时每 2s 沿 tailCursor 增量轮询并核对群状态；隐藏/离线停表。
+  // 详情页单 scope live 观察（按水位触发 tailCursor 增量读，无变化零 scopeHistory / getScopeState）。
   useEffect(() => {
     if (!identity || !online || !pageActive || !docVisible) return;
-    const timer = window.setInterval(() => {
+    const localScope = scope.scope.scopeId;
+    const localSess = sess;
+    const localDeviceId = identity.targetDeviceId;
+    let disposed = false;
+    let handle: ObservationHandle | null = null;
+    let reconnectTimer: number | null = null;
+    let backoffMs = 1500;
+
+    const updateMode = (nextMode: ScopeLiveMode) => {
+      syncStateRef.current = onScopeDetailLiveMode(syncStateRef.current, nextMode);
+      setLiveMode((prev) => (prev === nextMode ? prev : nextMode));
+    };
+
+    const closeHandle = () => {
+      const current = handle;
+      handle = null;
+      if (current) void current.close().catch(() => {});
+    };
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || !mountedRef.current || !api.transportConnected || sessionKey(api.identity) !== localSess) {
+        return;
+      }
+      if (reconnectTimer !== null) return;
+      const delayMs = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 15000);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed && mountedRef.current && api.transportConnected && sessionKey(api.identity) === localSess) {
+          openWatch();
+        }
+      }, delayMs);
+    };
+
+    const handleFailure = (err: unknown) => {
+      if (disposed || !mountedRef.current || sessionKey(api.identity) !== localSess) return;
+      closeHandle();
+      if (isScopeLiveRevokedError(err)) {
+        updateMode('revoked');
+        api.reportError(err);
+        return;
+      }
+      if (isScopeDirectoryUnsupportedError(err)) {
+        updateMode('fallback');
+        return;
+      }
+      scheduleReconnect();
+    };
+
+    const openWatch = () => {
+      if (disposed || !mountedRef.current || !api.transportConnected || sessionKey(api.identity) !== localSess) return;
+      closeHandle();
+      updateMode('connecting');
+      const onEvent = (ev: DesktopObservationEvent) => {
+        if (disposed || !mountedRef.current || sessionKey(api.identity) !== localSess) return;
+        if ('error' in ev) {
+          handleFailure(ev.error);
+          return;
+        }
+        const frame = ev.frame;
+        if (frame.type === 'end') {
+          closeHandle();
+          if (frame.reason !== 'retired') scheduleReconnect();
+          return;
+        }
+        if (frame.type !== 'scope-snapshot' && frame.type !== 'scope-update') return;
+        if (frame.deviceId !== localDeviceId) return;
+        backoffMs = 1500;
+        updateMode('live');
+
+        if (frame.deletedScopeIds.includes(localScope)) {
+          const res = onScopeDetailHint(syncStateRef.current, { deleted: true });
+          syncStateRef.current = res.state;
+          runDetailAction(res.action);
+          return;
+        }
+        const entry =
+          frame.type === 'scope-snapshot'
+            ? frame.items.find((item) => item.scope.scopeId === localScope)
+            : frame.upsert.find((item) => item.scope.scopeId === localScope);
+        if (!entry) return;
+
+        const curScope = scopeRef.current;
+        if (
+          entry.scope.revision !== curScope.scope.revision ||
+          entry.scope.title !== curScope.scope.title ||
+          entry.isAuthority !== curScope.isAuthority ||
+          entry.authorityDeviceId !== curScope.authorityDeviceId
+        ) {
+          onChangedRef.current(scopeInfoFromDirectoryEntry(entry));
+        }
+
+        const res = onScopeDetailHint(syncStateRef.current, {
+          summary: entry.summary,
+          revision: entry.scope.revision,
+        });
+        syncStateRef.current = res.state;
+        if (res.action.type !== 'noop') {
+          runDetailAction(res.action);
+        }
+      };
+
+      try {
+        handle = api.observe(identity, { kind: 'scopes', scopeId: localScope }, onEvent);
+      } catch (err) {
+        handleFailure(err);
+        return;
+      }
+      const currentHandle = handle;
+      void currentHandle.ready.catch((err) => {
+        if (handle === currentHandle) handleFailure(err);
+      });
+    };
+
+    openWatch();
+    return () => {
+      disposed = true;
+      clearReconnect();
+      closeHandle();
+    };
+  }, [api, identity, sess, online, pageActive, docVisible, scope.scope.scopeId, runDetailAction]);
+
+  // 详情读取自非权威副本且权威节点在线时，单独监听权威节点的元数据/墓碑变更（不触碰本地 tailCursor）。
+  const authorityWatchId =
+    isRoom &&
+    membersApi &&
+    membersApi.identity &&
+    membersApi.transportConnected &&
+    membersApi.identity.targetDeviceId !== targetDeviceId
+      ? membersApi.identity
+      : null;
+  const authorityWatchSess = sessionKey(authorityWatchId);
+  useEffect(() => {
+    setAuthorityFallback(false);
+    if (!isRoom || !membersApi || !authorityWatchId || !pageActive || !docVisible) return;
+    const localScope = scope.scope.scopeId;
+    const localAuthDeviceId = authorityWatchId.targetDeviceId;
+    let disposed = false;
+    let handle: ObservationHandle | null = null;
+    let reconnectTimer: number | null = null;
+    let backoffMs = 1500;
+
+    const closeHandle = () => {
+      const current = handle;
+      handle = null;
+      if (current) void current.close().catch(() => {});
+    };
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || !mountedRef.current || !membersApi.transportConnected) return;
+      if (reconnectTimer !== null) return;
+      const delayMs = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 15000);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed && mountedRef.current && membersApi.transportConnected) openAuthWatch();
+      }, delayMs);
+    };
+
+    const handleFailure = (err: unknown) => {
+      if (disposed || !mountedRef.current) return;
+      closeHandle();
+      if (isScopeLiveRevokedError(err)) return;
+      if (isScopeDirectoryUnsupportedError(err)) {
+        setAuthorityFallback(true);
+        return;
+      }
+      scheduleReconnect();
+    };
+
+    const openAuthWatch = () => {
+      if (disposed || !mountedRef.current || !membersApi.transportConnected) return;
+      closeHandle();
+      const onEvent = (ev: DesktopObservationEvent) => {
+        if (disposed || !mountedRef.current || sessionKey(membersApi.identity) !== authorityWatchSess) return;
+        if ('error' in ev) {
+          handleFailure(ev.error);
+          return;
+        }
+        const frame = ev.frame;
+        if (frame.type === 'end') {
+          closeHandle();
+          if (frame.reason !== 'retired') scheduleReconnect();
+          return;
+        }
+        if (frame.type !== 'scope-snapshot' && frame.type !== 'scope-update') return;
+        if (frame.deviceId !== localAuthDeviceId) return;
+        backoffMs = 1500;
+        setAuthorityFallback(false);
+        if (frame.deletedScopeIds.includes(localScope)) {
+          onDeletedRef.current?.();
+          return;
+        }
+        const entry =
+          frame.type === 'scope-snapshot'
+            ? frame.items.find((item) => item.scope.scopeId === localScope)
+            : frame.upsert.find((item) => item.scope.scopeId === localScope);
+        if (!entry) return;
+        const curScope = scopeRef.current;
+        if (
+          entry.scope.revision > curScope.scope.revision ||
+          (entry.scope.revision === curScope.scope.revision && entry.scope.title !== curScope.scope.title)
+        ) {
+          onChangedRef.current(scopeInfoFromDirectoryEntry(entry));
+        }
+      };
+
+      try {
+        handle = membersApi.observe(authorityWatchId, { kind: 'scopes', scopeId: localScope }, onEvent);
+      } catch (err) {
+        handleFailure(err);
+        return;
+      }
+      const currentHandle = handle;
+      void currentHandle.ready.catch((err) => {
+        if (handle === currentHandle) handleFailure(err);
+      });
+    };
+
+    openAuthWatch();
+    return () => {
+      disposed = true;
+      clearReconnect();
+      closeHandle();
+    };
+  }, [isRoom, membersApi, authorityWatchId, authorityWatchSess, pageActive, docVisible, scope.scope.scopeId]);
+
+  // 初始加载与旧端重连：首次进入（尚未 loaded）读取首屏历史；同设备重连在 live 路径由 scope-snapshot
+  // 比对水位决定是否增量读（无新消息零读取），仅 fallback 路径立即沿 tailCursor 增量接续。
+  useEffect(() => {
+    if (!identity || !online) return;
+    if (!syncStateRef.current.loaded) {
+      void loadHistory(true);
+      return;
+    }
+    if (syncStateRef.current.liveMode === 'fallback') {
       void pollNew();
+      if (isRoom) void pollScopeState();
+    }
+  }, [loadHistory, pollNew, pollScopeState, identity, online, isRoom]);
+
+  // 仅旧端 fallback 模式才启用 2s 轮询；live 健康或已撤权时完全停表。
+  useEffect(() => {
+    if (!identity || !online || !pageActive || !docVisible) return;
+    if (liveMode !== 'fallback' && !authorityFallback) return;
+    if (liveMode === 'fallback' && syncStateRef.current.loaded) {
+      void pollNew();
+      if (isRoom) void pollScopeState();
+    } else if (authorityFallback && isRoom) {
       void pollScopeState();
+    }
+    const timer = window.setInterval(() => {
+      if (liveMode === 'fallback') {
+        void pollNew();
+        if (isRoom) void pollScopeState();
+      } else if (authorityFallback && isRoom) {
+        void pollScopeState();
+      }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [pollNew, pollScopeState, identity, online, pageActive, docVisible]);
+  }, [pollNew, pollScopeState, identity, online, pageActive, docVisible, liveMode, authorityFallback, isRoom]);
 
   const memberCount = scope.scope.members.length;
   const title = desktop && !isRoom && participant
@@ -1997,7 +2280,7 @@ function ScopeDetail({
                 role="status"
                 compact
                 title={desktop
-                  ? t('暂时连不上群聊的成员设备。草稿保存在本机。', 'Temporarily unable to reach a member device. Drafts are saved locally.')
+                  ? t('暂时连不上群聊的成员设备。', 'Temporarily unable to reach a member device.')
                   : t('写通道待连接，暂不能发送；连接后可正常输入。', 'Send channel not connected yet; you can type once connected.')}
               />
               <div className="scope-composer-row">
@@ -2350,7 +2633,7 @@ export function Scopes({
   useEffect(() => () => { scopesSeqRef.current += 1; }, []);
 
   useEffect(() => {
-    // 断开（generation 变化）保留同 profile+target 已加载列表/选择，供离线草稿与入队；
+    // 断开（generation 变化）保留同 profile+target 已加载列表/选择，供离线查看与入队；
     // 真正换 profile/target 才清旧显示。
     // 换目标/断开时清选择；列表项由 useScopeConversations 的账户快照机制管理。
     if (targetKey === null) {

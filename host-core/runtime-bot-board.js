@@ -1,6 +1,7 @@
 import { defineDoc, LiveDoc, ResetEntry } from '@earendil-works/pi-durable';
 import { BotSessionState, GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } from './bot-session-context.js';
 import { projectToolPresentation } from './tool-presentation.js';
+import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 
 export { GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE };
 export const GOOGLE_ASSISTANT_BOARD_RESULT_KIND = 'proactive-google';
@@ -92,6 +93,16 @@ async function detectProactiveTurnFromHarness(harness, conversationId, taskId, c
   return false;
 }
 
+async function needsGoogleRedaction(dataPrivacy, conversationId, throughEntryId, callContext) {
+  if (!dataPrivacy) return false;
+  if (!Number.isSafeInteger(throughEntryId)) return true;
+  try {
+    return await dataPrivacy.isConversationTainted(conversationId, { throughEntryId, callContext });
+  } catch {
+    return true;
+  }
+}
+
 export function botBoardResultHooks(getHarness, options = {}) {
   async function resolveIsProactiveTurn(conversationId, taskId, context) {
     if (typeof options?.isProactiveAssistantTurn === 'function') {
@@ -157,11 +168,13 @@ export function botBoardResultHooks(getHarness, options = {}) {
           kind: GOOGLE_ASSISTANT_BOARD_RESULT_KIND,
         };
       } else {
+        const tainted = await needsGoogleRedaction(options.dataPrivacy, api.conversationId, run.answer, context);
         const isDedicated = await resolveIsDedicatedBot(api.conversationId, context);
         nextResult = {
           id: String(run.answer),
           completedAt: new Date().toISOString(),
-          summary: isDedicated ? GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW : bounded(rawText, 500),
+          summary: tainted ? GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW
+            : isDedicated ? GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW : bounded(rawText, 500),
         };
       }
       await getHarness().commit(async (tx) => {
@@ -181,7 +194,7 @@ export async function clearBotBoardResult(tx, nativeId) {
 }
 
 /** Passive reads only; a crash between reset and index cleanup must not revive a result. */
-export async function readBotBoardDetails(harness, nativeId, context) {
+export async function readBotBoardDetails(harness, nativeId, context, dataPrivacy) {
   const todos = await harness.snapshot(Todos, nativeId, context);
   const result = await harness.snapshot(BotBoardResult, nativeId, context);
   const tasks = todos?.tasks ?? [];
@@ -205,6 +218,10 @@ export async function readBotBoardDetails(harness, nativeId, context) {
       }
       cursor = page.next;
     } while (cursor);
+    if (lastResult && lastResult.kind !== GOOGLE_ASSISTANT_BOARD_RESULT_KIND &&
+        await needsGoogleRedaction(dataPrivacy, nativeId, Number(lastResult.id), context)) {
+      lastResult = { ...lastResult, summary: GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW };
+    }
   }
   return { progress, lastResult };
 }

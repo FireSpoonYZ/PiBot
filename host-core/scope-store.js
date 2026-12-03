@@ -5,7 +5,13 @@
 // 输入由 scope-protocol 规范化、本地 Bot 存在性由 facade 检查。
 import { randomUUID } from 'node:crypto';
 import { messageError, digest } from './message-protocol.js';
-import { MAX_SCOPE_CONTROL_BYTES } from './scope-protocol.js';
+import {
+  MAX_SCOPE_CONTROL_BYTES,
+  MAX_SCOPE_DIRECTORY_ITEMS,
+  MAX_SCOPE_DIRECTORY_DELETED,
+  buildScopePreview,
+  emptyScopeSummary,
+} from './scope-protocol.js';
 
 export const SCOPE_SCHEMA_SQL = `
   CREATE TABLE message_scope_authorities (
@@ -134,6 +140,68 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
        WHERE r.scope_id = ? AND json_extract(m.value, '$.deviceId') = ?
        LIMIT 1`
   );
+  // 索引 idx_message_events_scope_local(scope_id, local_id) 逆序单条定位最新消息，
+  // 仅读取有界文本前缀，避免将 40 KB+ 正文整体移出 SQLite。
+  const stmtLatestScopeMessage = db.prepare(
+    `SELECT local_id, message_id,
+            json_extract(envelope_json, '$.createdAt') AS created_at,
+            substr(trim(COALESCE(json_extract(envelope_json, '$.text'), ''), char(9, 10, 13, 32)), 1, 513) AS text_prefix,
+            length(trim(COALESCE(json_extract(envelope_json, '$.text'), ''), char(9, 10, 13, 32))) AS trimmed_len
+       FROM message_events
+      WHERE scope_id = ?
+      ORDER BY local_id DESC
+      LIMIT 1`
+  );
+  const stmtGetLatestScopeRow = db.prepare(
+    `SELECT s.scope_id AS scope_id, s.kind AS kind, r.revision AS revision, r.members_json AS members_json, r.title AS title, r.deleted_at AS deleted_at
+       FROM message_scopes s
+       JOIN message_scope_revisions r ON r.scope_id = s.scope_id
+      WHERE s.scope_id = ?
+        AND r.revision = (SELECT MAX(revision) FROM message_scope_revisions WHERE scope_id = s.scope_id)`
+  );
+  const stmtListActiveScopesByKind = db.prepare(
+    `SELECT s.scope_id AS scope_id, s.kind AS kind, r.revision AS revision, r.members_json AS members_json, r.title AS title, r.deleted_at AS deleted_at
+       FROM message_scopes s
+       JOIN message_scope_revisions r ON r.scope_id = s.scope_id
+      WHERE s.kind = ?
+        AND r.revision = (SELECT MAX(revision) FROM message_scope_revisions WHERE scope_id = s.scope_id)
+        AND r.deleted_at IS NULL
+      ORDER BY s.scope_id ASC
+      LIMIT ?`
+  );
+  const stmtListDeletedScopeIds = db.prepare(
+    `SELECT s.scope_id AS scope_id
+       FROM message_scopes s
+       JOIN message_scope_revisions r ON r.scope_id = s.scope_id
+      WHERE r.revision = (SELECT MAX(revision) FROM message_scope_revisions WHERE scope_id = s.scope_id)
+        AND r.deleted_at IS NOT NULL
+      ORDER BY r.deleted_at DESC, s.scope_id ASC
+      LIMIT ?`
+  );
+  // 截断目录（>200 项或字节截断）专用持久化目录水位：仅追踪 scope 元数据修订与消息事件，
+  // 屏蔽 outbox/ACK/副本扫描等无关 SQLite 写入，确保窗口外变更发轻量化失效、空闲零重传。
+  const stmtMaxRevRowidAll = db.prepare(
+    'SELECT COALESCE(MAX(rowid), 0) AS max_rev_rowid FROM message_scope_revisions'
+  );
+  const stmtMaxRevRowidByKind = db.prepare(
+    `SELECT r.rowid AS max_rev_rowid
+       FROM message_scope_revisions r
+       JOIN message_scopes s ON s.scope_id = r.scope_id
+      WHERE s.kind = ?
+      ORDER BY r.rowid DESC
+      LIMIT 1`
+  );
+  const stmtMaxEventLocalIdAll = db.prepare(
+    'SELECT COALESCE(MAX(local_id), 0) AS max_local_id FROM message_events'
+  );
+  const stmtMaxEventLocalIdByKind = db.prepare(
+    `SELECT e.local_id AS max_local_id
+       FROM message_events e
+       JOIN message_scopes s ON s.scope_id = e.scope_id
+      WHERE s.kind = ?
+      ORDER BY e.local_id DESC
+      LIMIT 1`
+  );
 
   // 有界整项前缀：逐条追加直到最终序列化页（UTF-8 字节）达到控制上限；
   // 仅当单条本身即超限时报 RESPONSE_TOO_LARGE，否则截断并让游标指向最后实际返回项。
@@ -166,6 +234,21 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
     return scope;
   }
 
+  function summaryForScope(scopeId) {
+    const row = stmtLatestScopeMessage.get(scopeId);
+    if (!row) return emptyScopeSummary();
+    const { preview, truncated } = buildScopePreview(row.text_prefix ?? '', {
+      sourceTruncated: typeof row.trimmed_len === 'number' && row.trimmed_len > 513,
+    });
+    return {
+      lastLocalId: row.local_id,
+      lastMessageId: row.message_id,
+      lastActivityAt: row.created_at ?? null,
+      lastPreview: preview,
+      previewTruncated: truncated,
+    };
+  }
+
   // delivery 仅在本机是 authority 且该 revision 存在本地 create/update 操作记录时构建；
   // 通过 peer 历史恢复的 revision 无本地操作行（原元数据移交状态不可得），delivery 保持 null，isAuthority 仍为 true。
   function scopeInfoFromRow(scope) {
@@ -182,7 +265,103 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
       }));
       delivery = { fullyAcknowledged: targets.every((target) => target.state === 'acked'), targets };
     }
-    return { scope, authorityDeviceId, isAuthority, delivery };
+    const summary = scope.deletedAt !== undefined ? emptyScopeSummary() : summaryForScope(scope.scopeId);
+    return { scope, authorityDeviceId, isAuthority, delivery, summary };
+  }
+
+  function directoryEntryFromRow(row) {
+    const scope = toScopeDefinition(row);
+    const authority = stmtGetAuth.get(scope.scopeId);
+    const authorityDeviceId = authority ? authority.authority_device_id : null;
+    const isAuthority = authorityDeviceId === deviceId;
+    const summary = scope.deletedAt !== undefined ? emptyScopeSummary() : summaryForScope(scope.scopeId);
+    return { scope, authorityDeviceId, isAuthority, summary };
+  }
+
+  function readScopeDirectorySnapshot(options = {}) {
+    const scopeKind = options.scopeKind ?? null;
+    const scopeId = options.scopeId ?? null;
+    if (scopeKind !== null && scopeKind !== 'room' && scopeKind !== 'dm') {
+      throw messageError('INVALID_ARGUMENT', "scopeKind must be 'room' or 'dm'");
+    }
+    if (scopeKind !== null && scopeId !== null) {
+      throw messageError('INVALID_ARGUMENT', 'scopeKind and scopeId are mutually exclusive');
+    }
+    const maxItems = Number.isSafeInteger(options.maxItems) && options.maxItems > 0
+      ? Math.min(options.maxItems, MAX_SCOPE_DIRECTORY_ITEMS)
+      : MAX_SCOPE_DIRECTORY_ITEMS;
+    const maxDeleted = Number.isSafeInteger(options.maxDeleted) && options.maxDeleted >= 0
+      ? Math.min(options.maxDeleted, MAX_SCOPE_DIRECTORY_DELETED)
+      : MAX_SCOPE_DIRECTORY_DELETED;
+    const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0
+      ? options.maxBytes
+      : null;
+
+    if (scopeId !== null) {
+      const row = stmtGetLatestScopeRow.get(scopeId);
+      if (!row) {
+        return { deviceId, items: [], deletedScopeIds: [], truncated: false };
+      }
+      if (row.deleted_at !== null && row.deleted_at !== undefined) {
+        return { deviceId, items: [], deletedScopeIds: [row.scope_id], truncated: false };
+      }
+      return { deviceId, items: [directoryEntryFromRow(row)], deletedScopeIds: [], truncated: false };
+    }
+
+    const activeRows = scopeKind !== null
+      ? stmtListActiveScopesByKind.all(scopeKind, maxItems + 1)
+      : stmtListScopeStates.all(maxItems + 1);
+    let truncated = activeRows.length > maxItems;
+    const candidateEntries = activeRows.slice(0, maxItems).map(directoryEntryFromRow);
+
+    const rawDeleted = scopeKind === 'dm' || maxDeleted === 0
+      ? []
+      : stmtListDeletedScopeIds.all(maxDeleted).map((row) => row.scope_id);
+    rawDeleted.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    if (maxBytes === null) {
+      return { deviceId, items: candidateEntries, deletedScopeIds: rawDeleted, truncated };
+    }
+
+    const items = [];
+    let budgetUsed = Buffer.byteLength(
+      JSON.stringify({ deviceId, items: [], deletedScopeIds: [], truncated: true }),
+      'utf8'
+    );
+    for (let i = 0; i < candidateEntries.length; i += 1) {
+      const entryBytes = Buffer.byteLength(JSON.stringify(candidateEntries[i]), 'utf8') + (items.length > 0 ? 1 : 0);
+      if (budgetUsed + entryBytes > maxBytes) {
+        truncated = true;
+        break;
+      }
+      items.push(candidateEntries[i]);
+      budgetUsed += entryBytes;
+    }
+
+    const deletedScopeIds = [];
+    for (let i = 0; i < rawDeleted.length; i += 1) {
+      const idBytes = Buffer.byteLength(JSON.stringify(rawDeleted[i]), 'utf8') + (deletedScopeIds.length > 0 ? 1 : 0);
+      if (budgetUsed + idBytes > maxBytes) break;
+      deletedScopeIds.push(rawDeleted[i]);
+      budgetUsed += idBytes;
+    }
+
+    return { deviceId, items, deletedScopeIds, truncated };
+  }
+
+  function readScopeDirectoryWatermark(scopeKind = null) {
+    if (scopeKind !== null && scopeKind !== 'room' && scopeKind !== 'dm') {
+      throw messageError('INVALID_ARGUMENT', "scopeKind must be 'room' or 'dm'");
+    }
+    const revRow = scopeKind !== null
+      ? stmtMaxRevRowidByKind.get(scopeKind)
+      : stmtMaxRevRowidAll.get();
+    const eventRow = scopeKind !== null
+      ? stmtMaxEventLocalIdByKind.get(scopeKind)
+      : stmtMaxEventLocalIdAll.get();
+    const maxRevRowid = revRow?.max_rev_rowid ?? 0;
+    const maxLocalId = eventRow?.max_local_id ?? 0;
+    return `${maxRevRowid}:${maxLocalId}`;
   }
 
   function getAuthority(scopeId) {
@@ -544,6 +723,8 @@ export function createScopeStore(db, { deviceId, transaction, queries, installSc
     getScopeRecord,
     getScopeState,
     listScopeStates,
+    readScopeDirectorySnapshot,
+    readScopeDirectoryWatermark,
     acceptScopeOffer,
     acknowledgeScope,
     recordScopeError,

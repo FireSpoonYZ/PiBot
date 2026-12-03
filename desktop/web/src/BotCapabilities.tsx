@@ -12,7 +12,6 @@ import { ActionBar } from '../../../web/src/components/ui';
 import { createBrokerCenterTransport, createCenterApi } from '../../../web/src/center-admin/transport';
 import { GoogleCapabilitySection } from '../../../web/src/google/GoogleCapabilitySection';
 import { isSharedGoogleCapabilityEntry } from '../../../web/src/google/googleCopy';
-import type { GoogleSetupControlCall } from '../../../web/src/google/types';
 import { BotMemorySection } from '../../../web/src/memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../../../web/src/memory/types';
 import { flatFields, globallyReady, initialOverride, isObject, useBotCapabilities } from './useBotCapabilities';
@@ -24,8 +23,6 @@ type Props = {
   deviceId: string;
   botId: string;
   botName?: string;
-  hostPlatform?: string;
-  callGoogleSetup?: GoogleSetupControlCall;
   onOpenBrowser?: () => void;
   t?: (zh: string, en: string) => string;
   /** 外层已有同名标题时可隐藏面板自带标题。 */
@@ -44,8 +41,6 @@ export function BotCapabilities({
   deviceId,
   botId,
   botName,
-  hostPlatform,
-  callGoogleSetup,
   onOpenBrowser,
   t = identityText,
   showTitle = true,
@@ -150,8 +145,6 @@ export function BotCapabilities({
         botId={botId}
         botName={botName}
         variant="desktop"
-        hostPlatform={hostPlatform}
-        callGoogleSetup={callGoogleSetup}
         onOpenBrowser={onOpenBrowser}
         onOpenCenterAdmin={onOpenCenterGoogle}
       />

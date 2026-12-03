@@ -1,15 +1,18 @@
-// Minimal Center adapter over pinned vendored Orca Google scopes, readiness, and Workspace API.
-//
-// Directly depends on `./orca-domain.js` and `./vendor/orca/src/shared/google/google-scopes.ts`
-// (stablyai/orca@e64e561738d8d465ab459e7e3f9e46d08b6396ea, MIT License, Copyright (c) 2026 Lovecast Inc.).
-// Fixed Google API origins/paths, manual redirect refusal (no Bearer forwarding), download byte
-// caps, and single HTTP 401 refresh retry are enforced by the single real `orca-domain.js` path.
-
-import { createWorkspaceApi, loadOrca } from './orca-domain.js';
+import {
+  GOOGLE_PRODUCTS,
+  GOOGLE_PRODUCT_INFO,
+  googleApiEnableUrl,
+  googleChoiceServices,
+  googleMcpEndpointUrl,
+  grantedGoogleProducts,
+} from '../../center-contract/google-workspace.js';
+import { listGoogleMcpTools } from './google-mcp-http.js';
 
 export {
   GOOGLE_BASE_SCOPES,
   GOOGLE_CHOICE_SERVICES,
+  GOOGLE_PRODUCTS,
+  GOOGLE_PRODUCT_INFO,
   GOOGLE_SERVICES,
   GOOGLE_SERVICE_CHOICES,
   GOOGLE_SERVICE_INFO,
@@ -18,36 +21,42 @@ export {
   googleChoices,
   googleSignInScopes,
   grantedGoogleChoices,
-} from './vendor/orca/src/shared/google/google-scopes.ts';
+  grantedGoogleProducts,
+} from '../../center-contract/google-workspace.js';
 
-export { GoogleToolError } from './orca-domain.js';
-
-/**
- * Probes per-service readiness through vendored `google-readiness.checkGoogleServices`.
- * Fails closed if the vendored readiness module cannot be loaded.
- */
-export async function checkGoogleServices(args) {
-  const modules = await loadOrca();
-  const check = modules['google-readiness']?.checkGoogleServices;
-  if (typeof check !== 'function') {
-    throw new Error('Vendored google-readiness.checkGoogleServices is unavailable.');
-  }
-  return check(args);
-}
-
-/**
- * Builds an upstream-compatible GoogleApi via `orca-domain.js`'s `createWorkspaceApi`,
- * attaching the account's stable Center logical `id` alongside `email`.
- */
-export function buildGoogleWorkspaceApi({ email, id, projectId, getAccessToken, fetchImpl }) {
-  const api = createWorkspaceApi({
-    email,
-    ...(projectId ? { projectId } : {}),
-    getAccessToken,
-    fetchImpl,
-  });
-  return {
-    ...api,
-    id,
-  };
+export async function checkGoogleServices({ http, accessToken, getAccessToken, grantedScopes, choices, projectId, signal }) {
+  const granted = new Set(grantedGoogleProducts(grantedScopes));
+  const selected = new Set(googleChoiceServices(choices));
+  const probeSignal = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
+  return Promise.all(GOOGLE_PRODUCTS.filter(service => selected.has(service) || granted.has(service)).map(async service => {
+    const label = GOOGLE_PRODUCT_INFO[service].label;
+    if (!granted.has(service)) {
+      return { service, state: 'needs-permission', detail: `This account hasn't granted ${label} access.` };
+    }
+    try {
+      const { tools } = await listGoogleMcpTools({
+        url: googleMcpEndpointUrl(service), product: service, accessToken, getAccessToken,
+        fetchImpl: http, elicitationForm: service !== 'contacts', signal: probeSignal,
+      });
+      return {
+        service, state: 'ready',
+        detail: tools.length
+          ? `${label} MCP tools are discoverable. Google still checks permissions and policy for each action.`
+          : `${label} MCP is reachable, but Google did not list any tools for this grant.`,
+      };
+    } catch (error) {
+      switch (error?.code) {
+        case 'GOOGLE_API_DISABLED':
+          return { service, state: 'api-disabled', detail: `Google reports an API required by ${label} MCP is disabled for this project.`, enableUrl: googleApiEnableUrl(service, projectId) };
+        case 'GOOGLE_ADMIN_BLOCKED':
+          return { service, state: 'blocked-by-admin', detail: `Google reports that an administrator blocked ${label} access.` };
+        case 'GOOGLE_SCOPE_DENIED':
+          return { service, state: 'needs-permission', detail: `Google did not accept the granted permissions for ${label} MCP.` };
+        case 'GOOGLE_RATE_LIMITED':
+          return { service, state: 'error', detail: 'Google limited discovery requests. Check again later.' };
+        default:
+          return { service, state: 'error', detail: `Couldn't verify ${label} MCP discovery${error?.status ? ` (HTTP ${error.status})` : ''}.` };
+      }
+    }
+  }));
 }

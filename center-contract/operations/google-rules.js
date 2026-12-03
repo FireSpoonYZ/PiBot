@@ -92,7 +92,7 @@ export const googleRuleOperations = Object.freeze([
 
   defineOperation({
     name: 'automation_google_rule_create',
-    description: 'Create a Google Workspace trigger rule (Gmail new_email or Calendar starting_soon) on an already-authorized Google account for a target Bot. For Bot callers, deviceId defaults to the caller device and botId defaults to the caller Bot on the same device; OAuth callers and cross-device calls must specify deviceId and botId. Account may be omitted when exactly one connected Google account exists. Never initiates Google OAuth sign-in, changes Google permissions, or accepts OAuth tokens.',
+    description: 'Create a Google Workspace trigger rule (Gmail new_email or Calendar starting_soon) on an already-authorized Google account for a target Bot. Gmail rules support the to, subjectContains, and label filters. For Bot callers, deviceId defaults to the caller device and botId defaults to the caller Bot on the same device; OAuth callers and cross-device calls must specify deviceId and botId. Account may be omitted when exactly one connected Google account exists. Never initiates Google OAuth sign-in, changes Google permissions, or accepts OAuth tokens.',
     properties: {
       deviceId: {
         type: 'string',
@@ -137,10 +137,6 @@ export const googleRuleOperations = Object.freeze([
       enabled: {
         type: 'boolean',
         description: 'Whether the rule starts enabled (default true).',
-      },
-      from: {
-        ...NULLABLE_ADDRESS_LIST_SCHEMA,
-        description: 'Gmail rules only: sender addresses or domains (max 10).',
       },
       to: {
         ...NULLABLE_ADDRESS_LIST_SCHEMA,
@@ -243,8 +239,8 @@ export const googleRuleOperations = Object.freeze([
         description: 'Enable or pause the rule (pausing cancels pending undelivered events).',
       },
       from: {
-        ...NULLABLE_ADDRESS_LIST_SCHEMA,
-        description: 'Gmail rules only: sender addresses or domains (max 10; pass null or [] to clear).',
+        anyOf: [{ type: 'null' }, { type: 'array', maxItems: 0 }],
+        description: 'Legacy Gmail `from` filter is no longer supported; pass `null` or `[]` to clear it on paused legacy rules before re-enabling.',
       },
       to: {
         ...NULLABLE_ADDRESS_LIST_SCHEMA,
@@ -300,7 +296,7 @@ export const googleRuleOperations = Object.freeze([
 
   defineOperation({
     name: 'automation_google_assistant_configure',
-    description: 'Configure or update the proactive Google Workspace assistant binding (enabled state, target Bot, mode, watched authorized accounts, Gmail batch window, daily digest times, and Calendar lead time). Never initiates Google OAuth sign-in, accepts credentials/tokens, or enables private Hindsight memory consent (owner-only in Center UI).',
+    description: 'Configure or update the proactive Google Workspace assistant binding (enabled state, target Bot, mode, watched authorized accounts, and Calendar alert settings). Never initiates Google OAuth sign-in or accepts credentials/tokens.',
     properties: {
       enabled: {
         type: 'boolean',
@@ -329,18 +325,6 @@ export const googleRuleOperations = Object.freeze([
         minItems: 1,
         maxItems: 20,
         description: 'Already-authorized Google account emails or IDs to watch.',
-      },
-      batchWindowMinutes: {
-        type: 'integer',
-        minimum: 1,
-        maximum: MAX_MINUTES_BEFORE,
-        description: 'Gmail batching window in minutes before flushing buffered high-priority/batched threads (1..1440, default 10).',
-      },
-      digestTimes: {
-        type: 'array',
-        items: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
-        maxItems: 6,
-        description: 'Optional daily routine digest times in 24-hour HH:mm format (e.g. ["09:00","18:00"]). Pass [] to flush all threads by batchWindowMinutes.',
       },
       calendarEnabled: {
         type: 'boolean',
