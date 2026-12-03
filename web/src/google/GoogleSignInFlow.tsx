@@ -3,7 +3,7 @@
 // - Client secrets live only in uncontrolled DOM inputs or transient File reads, never React state or chat.
 // - Google OAuth always opens the system browser via openExternalUrl, never a Bot WebView.
 // - Completion is verified strictly from Center /api/google/flow + /api/google/status, never chat text.
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Check, ExternalLink, Lock, RefreshCw } from 'lucide-react';
 import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import {
@@ -12,12 +12,8 @@ import {
   pickDefaultAssistantDeviceId,
   pickDefaultExistingAssistantBot,
   shouldPromptGoogleAssistantSetup,
-  validateWebClientJson,
-  MAX_CLIENT_JSON_BYTES,
 } from '../center-admin/googleHelpers';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
-import type { CenterApi } from '../center-admin/transport';
-import type { GoogleConfigureRequest, GoogleStatusResponse } from '../center-admin/types';
 import { InlineBanner } from '../components/ui';
 import { useText } from '../ui';
 import {
@@ -49,113 +45,7 @@ import type {
 } from './types';
 import './google-ui.css';
 
-/* ------------------------------------------------------------------ */
-/* Private Web OAuth Client Configuration Form                         */
-/* ------------------------------------------------------------------ */
-
-export interface GoogleClientConfigFormProps {
-  configure: CenterApi['configureGoogle'];
-  redirectUri: string;
-  onSaved: (status: GoogleStatusResponse) => void;
-}
-
-export function GoogleClientConfigForm({ configure, redirectUri, onSaved }: GoogleClientConfigFormProps) {
-  const t = useText();
-  const [mode, setMode] = useState<'file' | 'manual'>('file');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const mounted = useRef(false);
-  const inFlight = useRef(false);
-
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (inFlight.current) return;
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    form.reset();
-    inFlight.current = true;
-    setSaving(true);
-    setError('');
-    try {
-      let input: GoogleConfigureRequest;
-      if (mode === 'file') {
-        const file = data.get('clientFile');
-        if (!(file instanceof File) || file.size > MAX_CLIENT_JSON_BYTES) {
-          setError(t('请选择不超过 64 KB 的 Web OAuth 客户端 JSON。', 'Choose a Web OAuth client JSON of at most 64 KB.'));
-          return;
-        }
-        const clientFile = await file.text();
-        if (!mounted.current) return;
-        const check = validateWebClientJson(clientFile, redirectUri, t);
-        if (!check.ok || check.warning) {
-          setError(check.error || check.warning || t('客户端 JSON 无效。', 'Invalid client JSON.'));
-          return;
-        }
-        input = { clientFile };
-      } else {
-        const clientId = String(data.get('clientId') ?? '').trim();
-        const clientSecret = String(data.get('clientSecret') ?? '').trim();
-        if (!clientId || !clientSecret) {
-          setError(t('请填写 Client ID 和 Client Secret。', 'Enter both the client ID and client secret.'));
-          return;
-        }
-        input = { clientId, clientSecret };
-      }
-      const status = await configure(input);
-      if (mounted.current) onSaved(status);
-    } catch {
-      // Server errors are not echoed here because this form handles private credentials.
-      if (mounted.current) setError(t('未能保存凭据。请核对 Web 客户端、回调地址和 Center 管理权限。', 'Could not save credentials. Check the Web client, redirect URI, and Center admin access.'));
-    } finally {
-      inFlight.current = false;
-      if (mounted.current) setSaving(false);
-    }
-  }
-
-  return (
-    <form key={mode} className="ca-form-stack" onSubmit={event => void save(event)}>
-      <label className="ca-field">
-        <span className="ca-field-label">{t('导入方式', 'Import method')}</span>
-        <select className="ca-select" value={mode} disabled={saving} onChange={event => {
-          setMode(event.target.value === 'manual' ? 'manual' : 'file');
-          setError('');
-        }}>
-          <option value="file">{t('上传 Web OAuth JSON', 'Upload Web OAuth JSON')}</option>
-          <option value="manual">{t('手动输入 Client ID 和 Secret', 'Enter client ID and secret')}</option>
-        </select>
-      </label>
-      {mode === 'file' ? (
-        <label className="ca-field">
-          <span className="ca-field-label">Web OAuth JSON</span>
-          <input type="file" name="clientFile" accept=".json,application/json" disabled={saving} required />
-        </label>
-      ) : (
-        <div className="ca-grid-2">
-          <label className="ca-field">
-            <span className="ca-field-label">Client ID</span>
-            <input className="ca-input ca-mono" name="clientId" autoComplete="off" spellCheck={false} disabled={saving} required />
-          </label>
-          <label className="ca-field">
-            <span className="ca-field-label">Client Secret</span>
-            <input className="ca-input" name="clientSecret" type="password" autoComplete="new-password" disabled={saving} required />
-          </label>
-        </div>
-      )}
-      <p className="ca-field-help">{t('凭据仅提交到 Center 加密保存，不进入聊天。', 'Credentials are sent only to Center for encrypted storage, never to chat.')}</p>
-      {error ? <p className="ca-error-text" role="alert">{error}</p> : null}
-      <div>
-        <button type="submit" className="ca-btn ca-btn-sm" disabled={saving} aria-busy={saving}>
-          {saving ? t('保存中…', 'Saving…') : t('加密保存凭据', 'Save credentials')}
-        </button>
-      </div>
-    </form>
-  );
-}
+export { GoogleClientConfigForm, type GoogleClientConfigFormProps } from './GoogleClientConfigForm';
 
 /* ------------------------------------------------------------------ */
 /* System-Browser OAuth Sign-In & Scope Expansion Flow                 */

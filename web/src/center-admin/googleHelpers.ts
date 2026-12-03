@@ -783,3 +783,33 @@ export function pickDefaultExistingAssistantBot<
   const anyOnline = active.find(b => isOnline(b));
   return anyOnline ?? active[0];
 }
+
+/** Build a strictly whitelisted payload matching center-server/google-workspace/rules.js SAVE_ALLOWED_FIELDS. */
+export function buildGoogleRuleSaveBody(rule: GoogleRule): GoogleRule {
+  const body: GoogleRule = {
+    deviceId: rule.deviceId,
+    botId: rule.botId,
+    account: rule.account,
+    source: rule.source,
+    enabled: Boolean(rule.enabled),
+    instruction: rule.instruction,
+  };
+  if (rule.id) body.id = rule.id;
+  if (rule.name) body.name = rule.name;
+  if (rule.from === null) body.from = null;
+  if (rule.source === 'gmail') {
+    if (rule.to !== undefined && (Array.isArray(rule.to) ? rule.to.length > 0 : rule.to.trim().length > 0)) {
+      body.to = rule.to;
+    }
+    if (rule.subjectContains !== undefined) body.subjectContains = rule.subjectContains?.trim() || null;
+    if (rule.label && rule.label.trim()) {
+      body.label = rule.label.trim();
+    }
+  } else {
+    body.calendar = rule.calendar && rule.calendar.trim() ? rule.calendar.trim() : 'primary';
+    if (typeof rule.minutesBefore === 'number' && Number.isFinite(rule.minutesBefore)) {
+      body.minutesBefore = Math.max(0, Math.min(1440, Math.round(rule.minutesBefore)));
+    }
+  }
+  return body;
+}

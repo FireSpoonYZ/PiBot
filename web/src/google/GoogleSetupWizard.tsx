@@ -13,7 +13,7 @@ import { openExternalUrl } from '../center-admin/openExternalUrl';
 import type { CenterApi } from '../center-admin/transport';
 import type { GoogleClientStatus, GoogleServiceChoice, GoogleStatusResponse } from '../center-admin/types';
 import { useText } from '../ui';
-import { GoogleClientConfigForm } from './GoogleSignInFlow';
+import { GoogleClientConfigForm } from './GoogleClientConfigForm';
 
 export interface GoogleSetupWizardProps {
   configure: CenterApi['configureGoogle'];

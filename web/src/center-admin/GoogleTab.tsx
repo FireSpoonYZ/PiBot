@@ -23,7 +23,6 @@ import {
 import { LabelStack, ReservedSlot } from '../layout';
 import { useText } from '../ui';
 import { GoogleSetupWizard } from '../google/GoogleSetupWizard';
-import { buildGoogleRuleSaveBody } from '../google/googleClient';
 import { readTabCache, writeTabCache } from './cache';
 import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
@@ -56,6 +55,7 @@ import {
   GOOGLE_SERVICE_CHOICES,
   assistantRuntimeBadgeMeta,
   buildGoogleAssistantSetupPayload,
+  buildGoogleRuleSaveBody,
   buildReadinessRows,
   calendarMinutesBeforeInputValue,
   canonicalChoices,
