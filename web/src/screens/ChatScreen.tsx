@@ -686,7 +686,7 @@ export function ChatScreen({
     dismiss,
   ]);
 
-  // C6: offlineNotice 走 F1 浮层，替代旧 FloatingPillToast。
+  // C6: offlineNotice 走 F1 浮层。
   const activeOfflineNoticeText =
     visible && offlineNotice?.botKey === activeBot.key ? offlineNotice.text.trim() : '';
 

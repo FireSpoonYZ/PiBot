@@ -630,7 +630,7 @@ dialog::backdrop { background: var(--scrim); }
 
 /* ————— Grok shared visual components (ported from web/src/styles.css) —————
  * These classes are produced by the shared presentation components reused on
- * desktop: GrokBotAvatar, WorkingSlot, ErrorNotice/notice cards, pill toast,
+ * desktop: GrokBotAvatar, WorkingSlot, ErrorNotice/notice cards,
  * ToolPresentation, model sheet, schedule cards, avatar customizer, card groups. */
 
 .grok-bot-avatar { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; position: relative; transition: transform var(--dur-base) var(--ease-out); }
@@ -642,71 +642,14 @@ dialog::backdrop { background: var(--scrim); }
 .empty-state .title { font-weight: 600; display: block; margin-bottom: 4px; }
 .empty { padding: 52px 12px; }
 
-/* floating pill toast (ui.tsx FloatingPillToast / bot-chat-toast) */
-.bot-chat-toast, .grok-pill-toast {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: max-content;
-  max-width: min(440px, calc(100% - 28px));
-  padding: 10px 15px;
-  border-radius: 999px;
-  background: var(--surface-glass);
-  backdrop-filter: blur(16px);
-  color: var(--text);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-md);
-  font-size: .84rem;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-  animation: grok-pop-up var(--dur-base) var(--ease-out) both;
-}
-:root[data-theme="dark"] .bot-chat-toast, :root[data-theme="dark"] .grok-pill-toast {
-  background: var(--surface-overlay);
-  border-color: var(--border-default);
-}
-@media (prefers-color-scheme: dark) {
-  :root[data-theme="system"] .bot-chat-toast,
-  :root[data-theme="system"] .grok-pill-toast,
-  :root:not([data-theme]) .bot-chat-toast,
-  :root:not([data-theme]) .grok-pill-toast {
-    background: var(--surface-overlay);
-    border-color: var(--border-default);
-  }
-}
-.grok-pill-toast.is-warning .grok-toast-icon { color: var(--warn); }
-.grok-pill-toast.is-danger .grok-toast-icon { color: var(--danger); }
-.grok-pill-toast.is-info .grok-toast-icon { color: var(--brand); }
-.grok-pill-toast.is-success .grok-toast-icon { color: var(--ok); }
-.grok-toast-icon { width: 17px; height: 17px; flex-shrink: 0; }
-.grok-pill-toast-body { display: flex; flex-direction: column; min-width: 0; }
-.grok-pill-toast-title { font-weight: 600; font-size: .84rem; color: var(--text); }
-.grok-pill-toast-desc { font-size: .76rem; color: var(--muted); }
-.grok-pill-toast-action { min-height: 28px; padding: 0 11px; border: 0; border-radius: 999px; background: var(--signal-primary); color: var(--signal-primary-ink); font-size: .76rem; font-weight: 650; white-space: nowrap; flex-shrink: 0; }
-.grok-pill-toast-close { width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); background: transparent; flex-shrink: 0; }
-
-/* Markdown / KaTeX */
-.markdown { overflow-wrap: anywhere; font-size: 15px; line-height: 1.65; }
-.markdown p { margin: 0 0 14px; }
-.markdown > :last-child { margin-bottom: 0; }
-.markdown h1, .markdown h2, .markdown h3 { margin: 24px 0 12px; font-weight: 650; }
-.markdown h1 { font-size: 1.55rem; }
-.markdown h2 { font-size: 1.32rem; }
-.markdown h3 { font-size: 1.12rem; }
-.markdown ul { list-style: disc; }
-.markdown ol { list-style: decimal; }
-.markdown ul, .markdown ol { padding-left: 24px; margin-block: 12px; }
-.markdown li { margin-block: 5px; }
-.markdown blockquote { border-left: 3px solid var(--accent); color: var(--muted); padding-left: 14px; margin: 16px 0; }
-.markdown pre, .tool pre { overflow: auto; white-space: pre; padding: 14px; border-radius: 12px; background: var(--surface); font: .82rem/1.65 var(--font-mono); }
-.markdown code { font: .88em/1.5 var(--font-mono); }
-.markdown :not(pre) > code { background: var(--surface); padding: 2px 4px; border-radius: 4px; }
-.katex-display { max-width: 100%; overflow-x: auto; }
+/* Desktop Markdown body typography override (shared baseline lives in web/src/Markdown.css) */
+.markdown { font-size: 15px; line-height: 1.65; }
 .secondary { font-size: .85rem; color: var(--muted); }
 .pre-wrap { white-space: pre-wrap; }
 
 /* tool presentation blocks (chatTurnModel tool detail rows) */
 .tool { margin-block: 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface) 24%, var(--bg)); overflow: hidden; }
+.tool pre { overflow: auto; white-space: pre; padding: 14px; border-radius: 12px; background: var(--surface); font: .82rem/1.65 var(--font-mono); }
 .tool summary { display: block; padding: 6px 14px 0; cursor: pointer; list-style: none; }
 .tool summary::-webkit-details-marker { display: none; }
 .tool summary:focus-visible { outline-offset: -3px; border-radius: 12px; }
@@ -1966,8 +1909,6 @@ details.raw-history > :not(summary) { margin: 0; }
   }
   .inspector-drawer,
   .image-attachment-viewer,
-  .bot-chat-toast,
-  .grok-pill-toast,
   .tool-waiting .tool-status-dot,
   .grok-spin {
     animation: none;
