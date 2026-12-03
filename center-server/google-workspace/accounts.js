@@ -13,7 +13,7 @@
 // - OAuth sign-in flows are bound to the initiating `ownerKey`, use 5-minute TTL + PKCE S256
 //   + single-use `state`, and strictly validate OIDC ID token `iss`, `aud`/`azp`, `exp`,
 //   `iat`/`nbf`, `sub`, and verified `email`.
-// - Multiple accounts require an explicit `account` selector on `api(account?)`; never guesses.
+// - Tool calls resolve a current grant for their product and never guess among eligible accounts.
 
 import { randomUUID } from 'node:crypto';
 import {
@@ -25,7 +25,6 @@ import {
   GOOGLE_SIGN_IN_TTL_MS,
   GoogleTokenError,
   buildGoogleAuthorizeUrl,
-  checkGoogleClientKey,
   createPkceSecrets,
   exchangeGoogleCode,
   parseGoogleTokenEndpointIdToken,
@@ -34,13 +33,12 @@ import {
 } from './token-client.js';
 import {
   GOOGLE_SERVICE_CHOICES,
-  buildGoogleWorkspaceApi,
-  checkGoogleServices,
-  googleChoiceServices,
   googleChoices,
   googleSignInScopes,
   grantedGoogleChoices,
-} from './scopes-readiness.js';
+  grantedGoogleProducts,
+} from '../../center-contract/google-workspace.js';
+import { checkGoogleServices } from './scopes-readiness.js';
 
 export const GOOGLE_CLIENT_CREDENTIAL_ID = 'center-internal-google-workspace-client';
 export const GOOGLE_ACCOUNTS_CREDENTIAL_ID = 'center-internal-google-workspace-accounts';
@@ -193,12 +191,14 @@ function uniqueNonEmptyStrings(items) {
   return result;
 }
 
-function clientFingerprint(client) {
-  return `${client.clientId}:${client.savedAt}`;
+export function connectedGoogleProducts(records) {
+  const scopes = records.filter(record => record?.status === 'connected').flatMap(record => record.grantedScopes ?? []);
+  return grantedGoogleProducts(scopes).sort();
 }
 
-export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now }) {
+export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now, onPurgeGrant, onAccountRenamed }) {
   assertStore(store);
+  const runTx = typeof store.transaction === 'function' ? fn => store.transaction(fn) : fn => fn();
   const redirectUri = resolveGoogleRedirectUri(publicUrl);
   const http = fetchImpl ?? ((input, init) => fetch(input, init));
   if (typeof http !== 'function') {
@@ -212,7 +212,6 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
   const flowsById = new Map();
   const statesByValue = new Map();
   const refreshInFlight = new Map();
-  let clientKeyCache = null;
   let closed = false;
 
   function assertOpen() {
@@ -303,20 +302,14 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       return {
         configured: false,
         redirectUri,
-        supportsAutoConfigure: true,
       };
     }
-    const keyState =
-      clientKeyCache && clientKeyCache.fingerprint === clientFingerprint(client)
-        ? clientKeyCache.state
-        : undefined;
     return {
       configured: true,
       clientId: client.clientId,
       ...(client.projectId ? { projectId: client.projectId } : {}),
       redirectUri,
       ...(client.savedAt !== undefined ? { savedAt: client.savedAt } : {}),
-      ...(keyState ? { clientKey: keyState } : {}),
     };
   }
 
@@ -387,11 +380,10 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     };
     mutateInternalRecord(GOOGLE_CLIENT_CREDENTIAL_ID, (current) => {
       if (input.ifUnconfigured === true && current) {
-        throw fail('REQUEST_CONFLICT', 'Center already has a Google Web OAuth client. Automatic setup will not replace it.');
+        throw fail('REQUEST_CONFLICT', 'Center already has a Google Web OAuth client. Initial configuration will not replace it.');
       }
       return saved;
     });
-    clientKeyCache = null;
     return status();
   }
 
@@ -628,45 +620,18 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         return { ok: false, phase: 'failed', error: message };
       }
 
-      const existingBeforeSave = readAccountsMap()[identity.sub] ?? null;
-      const refreshToken =
-        tokens.refreshToken ??
-        (existingBeforeSave?.status === 'connected' &&
-        existingBeforeSave.client?.clientId === flow.client.clientId
-          ? existingBeforeSave.refreshToken
-          : null);
-
-      if (!refreshToken) {
-        const message = "Google didn't return a lasting sign-in (missing refresh token). Try again.";
-        flow.phase = 'failed';
-        flow.error = message;
-        flow.settledAt = now();
-        return { ok: false, phase: 'failed', error: message };
-      }
-
       const grantedScopes = uniqueNonEmptyStrings((tokens.scope ?? '').split(/\s+/));
-      const mergedChoices = googleChoices([
+      const choices = googleChoices([
         ...flow.choices,
-        ...(existingBeforeSave?.choices ?? []),
+        ...(readAccountsMap()[identity.sub]?.choices ?? []),
         ...grantedGoogleChoices(grantedScopes),
       ]);
-
       const services = await checkGoogleServices({
-        http,
-        accessToken: tokens.accessToken,
-        grantedScopes,
-        choices: mergedChoices,
-        ...(flow.client.projectId ? { projectId: flow.client.projectId } : {}),
-      }).catch(() =>
-        googleChoiceServices(mergedChoices).map((service) => ({
-          service,
-          state: 'error',
-          detail: 'Readiness probe failed.',
-        }))
-      );
+        http, accessToken: tokens.accessToken, grantedScopes, choices, projectId: flow.client.projectId, signal,
+      });
 
       if (flow.cancelled || closed) {
-        void revokeGoogleToken(http, refreshToken).catch(() => {});
+        void revokeGoogleToken(http, tokens.refreshToken ?? tokens.accessToken);
         flow.phase = 'cancelled';
         flow.settledAt ??= now();
         return { ok: false, phase: 'cancelled', error: 'Google sign-in was cancelled.' };
@@ -674,38 +639,78 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
 
       const savedAt = now();
       let savedRecord = null;
-      mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
-        const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : {};
-        // Remove any stale account carrying the same email under a different sub to keep email lookup unambiguous.
-        for (const [key, entry] of Object.entries(accounts)) {
-          if (key !== identity.sub && isPlainObject(entry) && entry.email === identity.email) {
-            delete accounts[key];
+      let previousEmail = null;
+      const replacedRecords = [];
+      runTx(() => {
+        mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
+          const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : {};
+          const prev = Object.hasOwn(accounts, identity.sub) ? accounts[identity.sub] : null;
+          const refreshToken = tokens.refreshToken ?? (prev?.status === 'connected' && prev.client?.clientId === flow.client.clientId
+            ? prev.refreshToken
+            : null);
+          if (!refreshToken) {
+            savedRecord = null;
+            return undefined;
           }
+          previousEmail = prev?.email && prev.email !== identity.email ? prev.email : null;
+          for (const [subKey, existing] of Object.entries(accounts)) {
+            if (subKey !== identity.sub && existing?.email === identity.email) {
+              replacedRecords.push(existing);
+              delete accounts[subKey];
+            }
+          }
+          savedRecord = {
+            id: identity.sub,
+            sub: identity.sub,
+            email: identity.email,
+            grantId: randomUUID(),
+            client: {
+              clientId: flow.client.clientId,
+              clientSecret: flow.client.clientSecret,
+            },
+            ...(flow.client.projectId ? { projectId: flow.client.projectId } : {}),
+            refreshToken,
+            accessToken: tokens.accessToken,
+            expiresAt: savedAt + tokens.expiresIn * 1000,
+            grantedScopes,
+            choices,
+            status: 'connected',
+            services: services.map(sanitizeServiceView),
+            checkedAt: savedAt,
+            connectedAt: typeof prev?.connectedAt === 'number' ? prev.connectedAt : savedAt,
+            updatedAt: savedAt,
+          };
+          return { version: 1, accounts: { ...accounts, [identity.sub]: savedRecord } };
+        });
+        if (!savedRecord) return;
+        for (const replaced of replacedRecords) {
+          store.purgeGoogleAccountData?.({ sub: replaced.sub ?? replaced.id, email: replaced.email, nowMs: savedAt });
         }
-        const prev = isPlainObject(accounts[identity.sub]) ? accounts[identity.sub] : null;
-        savedRecord = {
-          id: identity.sub,
-          sub: identity.sub,
-          email: identity.email,
-          client: {
-            clientId: flow.client.clientId,
-            clientSecret: flow.client.clientSecret,
-          },
-          ...(flow.client.projectId ? { projectId: flow.client.projectId } : {}),
-          refreshToken,
-          accessToken: tokens.accessToken,
-          expiresAt: savedAt + tokens.expiresIn * 1000,
-          grantedScopes,
-          choices: mergedChoices,
-          status: 'connected',
-          services: services.map(sanitizeServiceView),
-          checkedAt: savedAt,
-          connectedAt: typeof prev?.connectedAt === 'number' ? prev.connectedAt : savedAt,
-          updatedAt: savedAt,
-        };
-        accounts[identity.sub] = savedRecord;
-        return { version: 1, accounts };
+        if (previousEmail) {
+          store.renameGoogleAccountData?.({ sub: identity.sub, previousEmail, email: identity.email, nowMs: savedAt });
+        }
       });
+      if (!savedRecord) {
+        const message = "Google didn't return a lasting sign-in (missing refresh token). Try again.";
+        flow.phase = 'failed';
+        flow.error = message;
+        flow.settledAt = now();
+        return { ok: false, phase: 'failed', error: message };
+      }
+      refreshInFlight.delete(identity.sub);
+      for (const replaced of replacedRecords) {
+        const replacedSub = replaced.sub ?? replaced.id;
+        refreshInFlight.delete(replacedSub);
+        const token = replaced.refreshToken ?? replaced.accessToken;
+        try {
+          onPurgeGrant?.({ sub: replacedSub, email: replaced.email, reason: 'replaced' });
+        } finally {
+          if (token) void revokeGoogleToken(http, token, serviceAbort.signal);
+        }
+      }
+      if (previousEmail) {
+        onAccountRenamed?.({ sub: identity.sub, previousEmail, email: identity.email });
+      }
 
       const view = accountView(savedRecord);
       flow.account = view;
@@ -723,6 +728,32 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         flow.settledAt = now();
       }
     }
+  }
+
+  function purgeGrant({ sub, email, reason }) {
+    let removed;
+    runTx(() => {
+      mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
+        const accounts = { ...current?.accounts };
+        removed = Object.hasOwn(accounts, sub) ? accounts[sub] : null;
+        if (!removed || removed.email !== email) return undefined;
+        delete accounts[sub];
+        return { version: 1, accounts };
+      });
+      if (removed && removed.email === email) {
+        store.purgeGoogleAccountData?.({ sub, email, nowMs: now() });
+      }
+    });
+    if (!removed || removed.email !== email) return null;
+    refreshInFlight.delete(sub);
+    const token = removed.refreshToken ?? removed.accessToken;
+    let revocation = null;
+    try {
+      onPurgeGrant?.({ sub, email, reason });
+    } finally {
+      if (token) revocation = revokeGoogleToken(http, token, serviceAbort.signal);
+    }
+    return revocation;
   }
 
   async function refreshAccountOnce(accountId, force) {
@@ -757,44 +788,42 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       return { outcome: 'offline' };
     }
 
-    let finalOutcome = refreshed.kind === 'refreshed' ? 'refreshed' : 'ended';
+    // A reauthorization may keep the same refresh token, but never the same grant ID.
+    const isCurrentGrant = latest => latest?.status === 'connected'
+      && latest.refreshToken === usedRefreshToken && latest.grantId === record.grantId;
+    if (refreshed.kind === 'client_error') {
+      return { outcome: 'client_error', reason: refreshed.reason };
+    }
+    if (refreshed.kind === 'ended') {
+      const latest = readAccountsMap()[accountId];
+      if (!isCurrentGrant(latest)) return { outcome: 'superseded' };
+      void purgeGrant({ sub: accountId, email: latest.email, reason: refreshed.error });
+      return { outcome: 'ended', reason: refreshed.reason };
+    }
+
+    let outcome;
     mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
-      const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : null;
-      const latest = accounts?.[accountId];
-      // If removed or re-authorized while the refresh was in flight, never clobber the newer state.
-      if (!latest || latest.refreshToken !== usedRefreshToken) {
-        finalOutcome = 'superseded';
+      const accounts = { ...current?.accounts };
+      const latest = accounts[accountId];
+      if (!isCurrentGrant(latest)) {
+        outcome = 'superseded';
         return undefined;
       }
-
       const updatedAt = now();
-      if (refreshed.kind === 'refreshed') {
-        const nextScopes = refreshed.tokens.scope
+      accounts[accountId] = {
+        ...latest,
+        accessToken: refreshed.tokens.accessToken,
+        refreshToken: refreshed.tokens.refreshToken ?? latest.refreshToken,
+        expiresAt: updatedAt + refreshed.tokens.expiresIn * 1000,
+        grantedScopes: refreshed.tokens.scope
           ? uniqueNonEmptyStrings(refreshed.tokens.scope.split(/\s+/))
-          : latest.grantedScopes;
-        accounts[accountId] = {
-          ...latest,
-          accessToken: refreshed.tokens.accessToken,
-          refreshToken: refreshed.tokens.refreshToken ?? latest.refreshToken,
-          expiresAt: updatedAt + refreshed.tokens.expiresIn * 1000,
-          grantedScopes: nextScopes,
-          updatedAt,
-        };
-      } else {
-        accounts[accountId] = {
-          ...latest,
-          status: 'reconnect',
-          reason: refreshed.reason,
-          refreshToken: null,
-          accessToken: null,
-          expiresAt: 0,
-          updatedAt,
-        };
-      }
+          : latest.grantedScopes,
+        updatedAt,
+      };
+      outcome = 'refreshed';
       return { version: 1, accounts };
     });
-
-    return { outcome: finalOutcome };
+    return { outcome };
   }
 
   function serializedRefresh(accountId, force) {
@@ -810,97 +839,56 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     return pending;
   }
 
-  async function getAccessTokenForAccount(accountId, force = false) {
-    assertOpen();
-    const initial = readAccountsMap()[accountId];
-    if (!initial) {
-      throw fail('GOOGLE_ACCOUNT_NOT_FOUND', 'Google account is not connected in Center.');
+  function currentGrant(accountId, grantId, product) {
+    const record = readAccountsMap()[accountId];
+    if (!record || record.grantId !== grantId) {
+      throw fail('GOOGLE_ACCOUNT_NOT_FOUND', 'Google account grant is no longer connected in Center.');
     }
-    if (initial.status !== 'connected' || !initial.refreshToken) {
-      throw fail(
-        'GOOGLE_RECONNECT_REQUIRED',
-        initial.reason ?? 'Google access ended. Reconnect this account in Center.'
-      );
+    if (record.status !== 'connected' || !record.refreshToken) {
+      throw fail('GOOGLE_RECONNECT_REQUIRED', record.reason ?? 'Google access ended. Reconnect this account in Center.');
     }
+    if (product && !grantedGoogleProducts(record.grantedScopes ?? []).includes(product)) {
+      throw fail('GOOGLE_SCOPE_DENIED', 'This account has not granted the required Google product access.');
+    }
+    return record;
+  }
 
-    const currentNow = now();
-    const isDue = !initial.accessToken || initial.expiresAt - currentNow <= GOOGLE_REFRESH_AHEAD_MS;
-    if (!force && !isDue) {
+  async function getAccessTokenForAccount(accountId, force, grantId, product) {
+    assertOpen();
+    const initial = currentGrant(accountId, grantId, product);
+    if (!force && initial.accessToken && initial.expiresAt - now() > GOOGLE_REFRESH_AHEAD_MS) {
       return initial.accessToken;
     }
 
-    const { outcome } = await serializedRefresh(accountId, force);
-    const latest = readAccountsMap()[accountId];
-    if (!latest) {
-      throw fail('GOOGLE_ACCOUNT_NOT_FOUND', 'Google account is not connected in Center.');
-    }
-    if (latest.status !== 'connected') {
-      throw fail(
-        'GOOGLE_RECONNECT_REQUIRED',
-        latest.reason ?? 'Google access ended. Reconnect this account in Center.'
-      );
-    }
+    const { outcome, reason } = await serializedRefresh(accountId, force);
+    if (outcome === 'ended') throw fail('GOOGLE_RECONNECT_REQUIRED', reason);
+    if (outcome === 'client_error') throw fail('GOOGLE_AUTH_FAILED', reason);
+    const latest = currentGrant(accountId, grantId, product);
     if (outcome === 'offline' && (force || !latest.accessToken || latest.expiresAt <= now())) {
-      throw fail(
-        'GOOGLE_UNAVAILABLE',
-        `Couldn't reach Google to renew ${latest.email}'s sign-in. Try again in a moment.`
-      );
-    }
-    if (!latest.accessToken) {
-      throw fail(
-        'GOOGLE_RECONNECT_REQUIRED',
-        latest.reason ?? 'Google access ended. Reconnect this account in Center.'
-      );
+      throw fail('GOOGLE_UNAVAILABLE', "Couldn't reach Google to renew this account's sign-in. Try again later.");
     }
     return latest.accessToken;
   }
 
-  async function probeOneAccount(accountId) {
-    let accessToken;
-    try {
-      accessToken = await getAccessTokenForAccount(accountId, false);
-    } catch (error) {
-      if (
-        error?.code === 'GOOGLE_RECONNECT_REQUIRED' ||
-        error?.code === 'GOOGLE_UNAVAILABLE' ||
-        error?.code === 'GOOGLE_ACCOUNT_NOT_FOUND'
-      ) {
-        return;
-      }
-      throw error;
-    }
-
+  async function probeCatalogForAccount(accountId) {
     const snapshot = readAccountsMap()[accountId];
-    if (!snapshot || snapshot.status !== 'connected') {
-      return;
-    }
-
-    const choices = Array.isArray(snapshot.choices) && snapshot.choices.length > 0
-      ? snapshot.choices
-      : grantedGoogleChoices(snapshot.grantedScopes ?? []);
+    if (snapshot?.status !== 'connected') return;
     const services = await checkGoogleServices({
       http,
-      accessToken,
-      grantedScopes: snapshot.grantedScopes ?? [],
-      choices,
-      ...(snapshot.projectId ? { projectId: snapshot.projectId } : {}),
+      getAccessToken: force => getAccessTokenForAccount(accountId, force, snapshot.grantId),
+      grantedScopes: snapshot.grantedScopes,
+      choices: snapshot.choices,
+      projectId: snapshot.projectId,
+      signal: serviceAbort.signal,
     });
 
     const checkedAt = now();
     mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
-      const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : null;
-      const latest = accounts?.[accountId];
-      if (!latest || latest.status !== 'connected') {
-        return undefined;
-      }
-      accounts[accountId] = {
-        ...latest,
-        services: services.map(sanitizeServiceView),
-        checkedAt,
-        updatedAt: checkedAt,
-      };
-      return { version: 1, accounts };
+      const latest = current?.accounts?.[accountId];
+      if (latest?.status !== 'connected' || latest.grantId !== snapshot.grantId) return undefined;
+      return { version: 1, accounts: { ...current.accounts, [accountId]: { ...latest, services, checkedAt } } };
     });
+    return services;
   }
 
   async function check(input) {
@@ -917,7 +905,7 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       if (!target) {
         throw fail('NOT_FOUND', 'Google account not found.');
       }
-      await probeOneAccount(target.id);
+      await probeCatalogForAccount(target.id);
       const updated = readAccountsMap()[target.id];
       const currentStatus = status();
       return {
@@ -926,16 +914,7 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       };
     }
 
-    const client = readClientConfig();
-    if (client) {
-      const keyState = await checkGoogleClientKey(http, client, redirectUri, serviceAbort.signal);
-      if (keyState !== 'unknown') {
-        clientKeyCache = { fingerprint: clientFingerprint(client), state: keyState };
-      }
-    }
-
-    const ids = listAccountRecords().map((record) => record.id);
-    await Promise.all(ids.map((id) => probeOneAccount(id)));
+    await Promise.all(listAccountRecords().map(record => probeCatalogForAccount(record.id)));
     return status();
   }
 
@@ -946,66 +925,20 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     assertAllowedKeys(input, new Set(['account', 'revoke']), 'remove');
 
     const accountRef = assertBoundedString(input.account, 'account', 320);
-    if (input.revoke !== undefined && typeof input.revoke !== 'boolean') {
-      throw fail('INVALID_ARGUMENT', 'revoke must be a boolean.');
+    if (input.revoke !== undefined && input.revoke !== true) {
+      throw fail('INVALID_ARGUMENT', 'Removing a Google account also attempts to revoke its Google grant.');
     }
-    const revokeRequested = input.revoke === true;
-
-    let removedRecord = null;
-    mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
-      const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : {};
-      const match = findAccountRecord(accounts, accountRef);
-      if (!match) {
-        throw fail('NOT_FOUND', 'Google account not found.');
-      }
-      removedRecord = match;
-      delete accounts[match.id];
-      return { version: 1, accounts };
-    });
-
-    if (!revokeRequested) {
-      return {
-        removed: true,
-        accountId: removedRecord.id,
-        email: removedRecord.email,
-        revokeRequested: false,
-        revoked: null,
-        revokeStatus: 'skipped',
-      };
-    }
-
-    const tokenToRevoke = removedRecord.refreshToken ?? removedRecord.accessToken;
-    if (!tokenToRevoke) {
-      return {
-        removed: true,
-        accountId: removedRecord.id,
-        email: removedRecord.email,
-        revokeRequested: true,
-        revoked: null,
-        revokeStatus: 'no-token',
-      };
-    }
-
-    const revokeResult = await revokeGoogleToken(http, tokenToRevoke, serviceAbort.signal);
-    if (revokeResult.ok) {
-      return {
-        removed: true,
-        accountId: removedRecord.id,
-        email: removedRecord.email,
-        revokeRequested: true,
-        revoked: true,
-        revokeStatus: 'revoked',
-      };
-    }
-
+    const record = findAccountRecord(readAccountsMap(), accountRef);
+    if (!record) throw fail('NOT_FOUND', 'Google account not found.');
+    const result = await purgeGrant({ sub: record.id, email: record.email, reason: 'removed' });
     return {
       removed: true,
-      accountId: removedRecord.id,
-      email: removedRecord.email,
+      accountId: record.id,
+      email: record.email,
       revokeRequested: true,
-      revoked: false,
-      revokeStatus: 'failed',
-      revokeError: `Removed ${removedRecord.email} from Center, but failed to revoke access at Google: ${revokeResult.reason}`,
+      revoked: result?.ok ?? null,
+      revokeStatus: !result ? 'no-token' : result.ok ? 'revoked' : 'failed',
+      ...(result && !result.ok ? { revokeError: result.reason } : {}),
     };
   }
 
@@ -1033,52 +966,63 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     }
   }
 
-  function resolveAccountForApi(wanted) {
-    assertOpen();
-    const accountsMap = readAccountsMap();
-    if (wanted !== undefined && wanted !== null) {
-      const ref = assertBoundedString(wanted, 'account', 320);
-      const match = findAccountRecord(accountsMap, ref);
-      if (!match) {
-        throw fail(
-          'GOOGLE_ACCOUNT_NOT_FOUND',
-          `Google account "${ref}" is not connected in Center.`
-        );
-      }
-      return match;
-    }
-
-    const all = listAccountRecords();
-    if (all.length === 0) {
-      throw fail(
-        'GOOGLE_ACCOUNT_NOT_CONNECTED',
-        'No Google account is connected in Center. Connect one in Center Google settings.'
-      );
-    }
-    if (all.length > 1) {
-      const choices = all.map((entry) => ({
-        id: entry.id,
-        email: entry.email,
-        status: entry.status,
-      }));
-      throw fail(
-        'GOOGLE_ACCOUNT_AMBIGUOUS',
-        `Multiple Google accounts are connected (${all.map((entry) => entry.email).join(', ')}); specify which account to use.`,
-        { accounts: choices }
-      );
-    }
-    return all[0];
+  function connectedProducts() {
+    return connectedGoogleProducts(listAccountRecords());
   }
 
-  function api(account) {
-    const record = resolveAccountForApi(account);
-    return buildGoogleWorkspaceApi({
-      id: record.id,
-      email: record.email,
-      ...(record.projectId ? { projectId: record.projectId } : {}),
-      getAccessToken: (force) => getAccessTokenForAccount(record.id, Boolean(force)),
-      fetchImpl: http,
-    });
+  function grantView(record, product) {
+    const { id, sub, email, projectId, grantedScopes = [], grantId } = record;
+    return {
+      id, sub, email, projectId, grantedScopes, grantId,
+      getAccessToken: force => getAccessTokenForAccount(id, force === true, grantId, product),
+    };
+  }
+
+  function listGrantsForProduct(product) {
+    assertOpen();
+    const candidates = listAccountRecords().filter(
+      record => record.status === 'connected' && grantedGoogleProducts(record.grantedScopes ?? []).includes(product),
+    );
+    const serviceState = record => record.services?.find(item => item.service === product)?.state;
+    const rank = record => (serviceState(record) === 'ready' ? 0 : serviceState(record) ? 2 : 1);
+    candidates.sort((a, b) => rank(a) - rank(b) || a.email.localeCompare(b.email));
+    return candidates.map(record => grantView(record, product));
+  }
+
+  function resolveGrant(account, { product, allowedAccounts } = {}) {
+    assertOpen();
+    const allowed = allowedAccounts == null ? null : new Set(Array.from(allowedAccounts, ref => ref.toLowerCase()));
+    const connected = listAccountRecords().filter(record => record.status === 'connected'
+      && (!allowed || allowed.has(record.email.toLowerCase()) || allowed.has(record.id.toLowerCase())));
+    const hasProduct = record => !product || grantedGoogleProducts(record.grantedScopes ?? []).includes(product);
+    if (account != null && account !== '') {
+      const ref = assertBoundedString(account, 'account');
+      if (/[\x00-\x1f\x7f]/.test(ref)) throw fail('INVALID_ARGUMENT', 'Invalid Google account identifier.');
+      const record = connected.find(entry => entry.id === ref || entry.email.toLowerCase() === ref.toLowerCase());
+      if (!record) {
+        throw fail(allowed ? 'FORBIDDEN' : 'GOOGLE_ACCOUNT_NOT_FOUND', 'The selected Google account is not available.');
+      }
+      if (!hasProduct(record)) throw fail('GOOGLE_SCOPE_DENIED', 'This account has not granted the required Google product access.');
+      return grantView(record, product);
+    }
+    if (!connected.length) {
+      throw fail(allowed ? 'FORBIDDEN' : 'GOOGLE_ACCOUNT_NOT_CONNECTED', 'No eligible Google account is connected in Center.');
+    }
+    const candidates = connected.filter(hasProduct);
+    if (!candidates.length) throw fail('GOOGLE_SCOPE_DENIED', 'No eligible account has granted this Google product access.');
+    if (candidates.length > 1) {
+      throw fail('GOOGLE_ACCOUNT_AMBIGUOUS', 'Specify which Google account to use.', {
+        accounts: candidates.map(({ id, email, status }) => ({ id, email, status })),
+      });
+    }
+    return grantView(candidates[0], product);
+  }
+
+  function getGrantBySub(sub) {
+    assertOpen();
+    const accounts = readAccountsMap();
+    const record = Object.hasOwn(accounts, sub) ? accounts[sub] : null;
+    return record?.status === 'connected' ? grantView(record) : null;
   }
 
   function close() {
@@ -1101,7 +1045,13 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     status,
     manage,
     callback,
-    api,
+    connectedProducts,
+    listGrantsForProduct,
+    resolveGrant,
+    getGrantBySub,
+    probeCatalogForAccount,
+    setOnPurgeGrant(fn) { onPurgeGrant = fn; },
+    setOnAccountRenamed(fn) { onAccountRenamed = fn; },
     close,
   };
 }

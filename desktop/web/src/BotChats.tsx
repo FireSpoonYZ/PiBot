@@ -92,6 +92,7 @@ import type {
   PendingListPage,
   PendingRecord,
   PrimarySubmission,
+  RemoteControlMethodMap,
   ScopeInfo,
   TurnDeliveryMode,
   WithdrawQueuedResult,
@@ -101,21 +102,16 @@ import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
 import {
   readToolPresentation,
+  type GoogleApprovalSubmitPayload,
   type GoogleChatCardContext,
   type QuestionnaireSubmitPayload,
   type VaultUnlockSubmitPayload,
 } from '../../../web/src/ToolPresentation';
 import BotBrowserPanel from '../../../web/src/bot-browser/BotBrowserPanel';
-import type { BrowserDestination } from '../../../web/src/bot-browser/protocol';
 import { desktopNativeBrowser, type DesktopNativeBrowser } from './nativeBrowser';
 import { createBrowserFrameSubscriber } from '../../../web/src/bot-browser/relayStream';
-import { GoogleSetupWizard } from '../../../web/src/google/GoogleSetupWizard';
-import { continueGoogleSetupAfterSignInRejection } from '../../../web/src/google/currentGoogleSetup';
-import { openExternalUrl } from '../../../web/src/center-admin/openExternalUrl';
-import {
-  createBrowserControlRequest,
-  createGoogleSetupControlRequest,
-} from '../../../web/src/google/googleClient';
+import { GOOGLE_APPROVAL_ACTION } from '../../../center-contract/google-workspace.js';
+import { createBrowserControlRequest } from '../../../web/src/google/googleClient';
 import { GrokBotAvatar } from '../../../web/src/GrokBotAvatar';
 import { BotBoard } from '../../../web/src/BotBoard';
 import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget } from '../../../web/src/useBotBoard';
@@ -469,7 +465,7 @@ export interface BotChatsArchiveBridge {
   unarchiveBot: (bot: BotDirectoryEntry) => Promise<void>;
   deleteBot: (bot: BotDirectoryEntry) => Promise<void>;
   conversationName: (target: SendRecordsTarget) => string | undefined;
-  openConversation: (target: SendRecordsTarget, panel?: 'profile' | 'google-setup') => void;
+  openConversation: (target: SendRecordsTarget, panel?: 'profile') => void;
 }
 
 export interface SendRecordsTarget {
@@ -2390,7 +2386,7 @@ function BotProfile({ api, centerApi, bot, page, onSaved }: {
 }
 
 type InspectorDetail = BotSettingsTab | 'management';
-type InspectorTab = 'profile' | InspectorDetail | 'raw' | 'shower' | 'browser' | 'google-setup';
+type InspectorTab = 'profile' | InspectorDetail | 'raw' | 'shower' | 'browser';
 
 interface InspectorPage {
   id: InspectorDetail;
@@ -2412,31 +2408,6 @@ const inspectorGroups: ReadonlyArray<{ title: string; pages: readonly InspectorP
   ] },
 ];
 const inspectorPages = inspectorGroups.flatMap(group => group.pages);
-
-/** 将 ChatTranscript 持久化挂载的 Google Setup portal 节点移入当前挂载的 ConditionDock 面板；ConditionDock 隐藏而非卸载非活动标签，仅在向导结束退出 dock 时才移回隐藏停靠点，消除切换标签/折叠时的焦点与滚动丢失。 */
-function GoogleSetupSlotHost({
-  slotEl,
-  parkingRef,
-}: {
-  slotEl: HTMLDivElement | null;
-  parkingRef: RefObject<HTMLDivElement | null>;
-}) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const host = hostRef.current;
-    if (!host || !slotEl) return;
-    if (slotEl.parentNode !== host) {
-      host.appendChild(slotEl);
-    }
-    return () => {
-      const parking = parkingRef.current;
-      if (parking && slotEl.parentNode === host) {
-        parking.appendChild(slotEl);
-      }
-    };
-  }, [slotEl, parkingRef]);
-  return <div ref={hostRef} className="desktop-google-setup-host" />;
-}
 
 function PrimaryChatPane({
   api,
@@ -2570,19 +2541,6 @@ function PrimaryChatPane({
   inspectorWorkspaceVisibleRef.current = inspectorWorkspaceVisible;
   const inspectorDialogOpen = inspectorWorkspaceVisible && inspectorTab !== null && !browserOpen;
   const browserDialogOpen = inspectorWorkspaceVisible && browserOpen;
-  const [browserDestination, setBrowserDestination] = useState<{ scope: string; value: BrowserDestination } | null>(null);
-  const browserDestinationScope = `${sess}:${bot.deviceId}:${bot.botId}`;
-  const openBrowserDestination = useCallback((value: BrowserDestination) => {
-    const activeEl = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    if (activeEl) browserTriggerRef.current = activeEl;
-    setBrowserDestination({ scope: browserDestinationScope, value });
-    setInspectorTab('browser');
-  }, [browserDestinationScope]);
-  useEffect(() => {
-    setBrowserDestination(current => inspectorTab === 'browser' && current?.scope === browserDestinationScope ? current : null);
-  }, [inspectorTab, browserDestinationScope]);
   const [chatSearch, setChatSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -2592,52 +2550,6 @@ function PrimaryChatPane({
   const browserTriggerRef = useRef<HTMLElement | null>(null);
   const confirmTriggerRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<FileMentionEditorHandle | null>(null);
-  const googleSetupSlotEl = useMemo(() => {
-    if (typeof document === 'undefined') return null;
-    const el = document.createElement('div');
-    el.className = 'desktop-google-setup-slot';
-    return el;
-  }, []);
-  const googleSetupParkingRef = useRef<HTMLDivElement | null>(null);
-  const [hasGoogleSetupDock, setHasGoogleSetupDock] = useState(false);
-  const [googleSetupAttention, setGoogleSetupAttention] = useState(false);
-  const [googleSetupBrowserTakeoverActive, setGoogleSetupBrowserTakeoverActive] = useState(false);
-  useLayoutEffect(() => {
-    const parking = googleSetupParkingRef.current;
-    if (parking && googleSetupSlotEl && !googleSetupSlotEl.parentNode) {
-      parking.appendChild(googleSetupSlotEl);
-    }
-  }, [googleSetupSlotEl]);
-  useEffect(() => {
-    if (!googleSetupSlotEl) return;
-    let watchedRoot: Element | null = null;
-    const attrObserver = typeof MutationObserver === 'function'
-      ? new MutationObserver(() => {
-          const first = googleSetupSlotEl.firstElementChild;
-          setGoogleSetupAttention(Boolean(first?.classList.contains('is-attention')));
-        })
-      : null;
-    const sync = () => {
-      const first = googleSetupSlotEl.firstElementChild;
-      setHasGoogleSetupDock(Boolean(first));
-      setGoogleSetupAttention(Boolean(first?.classList.contains('is-attention')));
-      if (attrObserver && first !== watchedRoot) {
-        attrObserver.disconnect();
-        watchedRoot = first;
-        if (first) {
-          attrObserver.observe(first, { attributes: true, attributeFilter: ['class'] });
-        }
-      }
-    };
-    sync();
-    if (typeof MutationObserver !== 'function') return;
-    const childObserver = new MutationObserver(sync);
-    childObserver.observe(googleSetupSlotEl, { childList: true });
-    return () => {
-      childObserver.disconnect();
-      attrObserver?.disconnect();
-    };
-  }, [googleSetupSlotEl]);
   const autoFocusedRef = useRef(false);
   /** 本聊天最新的 Host 准入状态（Host-queued 回执中的 admission）；null 表示无等待项。 */
   const [turnAdmission, setTurnAdmission] = useState<TurnAdmissionView | null>(null);
@@ -2722,18 +2634,28 @@ function PrimaryChatPane({
     [api, identity, isArchived, bot.botId],
   );
 
-  // 私有解锁回执绑定当前目标身份，不经过聊天提交或离线待发队列；归档 Bot 严格只读禁止提交。
-  const submitVaultUnlock = useCallback((input: VaultUnlockSubmitPayload): Promise<unknown> => {
+  // Private prompts are tied to this Host generation and never queued or sent as chat.
+  const callPrivateChatControl = useCallback(<M extends 'vaultControl' | typeof GOOGLE_APPROVAL_ACTION,>(
+    method: M,
+    input: RemoteControlMethodMap[M]['params'],
+  ) => {
     const current = api.identity;
     if (isArchived || !identity || !current || !api.transportConnected ||
       current.profileId !== identity.profileId || current.targetDeviceId !== identity.targetDeviceId ||
       current.kind !== identity.kind || current.generation !== identity.generation) {
       return Promise.reject({ code: 'NOT_CONNECTED' });
     }
-    return api.call(identity, 'vaultControl', { action: 'respondUnlock', ...input });
+    return api.call(identity, method, input);
   }, [api, identity, isArchived]);
+  const submitVaultUnlock = useCallback(
+    (input: VaultUnlockSubmitPayload) => callPrivateChatControl('vaultControl', { action: 'respondUnlock', ...input }),
+    [callPrivateChatControl],
+  );
+  const respondGoogleApproval = useCallback(
+    (input: GoogleApprovalSubmitPayload) => callPrivateChatControl(GOOGLE_APPROVAL_ACTION, input),
+    [callPrivateChatControl],
+  );
 
-  // Bot 内置浏览器与 Google 建项向导控制：volatile RPC 绑定当前目标设备与 Bot，不经持久 outbox。
   const fallbackCallBrowser = useMemo(
     () => createBrowserControlRequest(api, identity, bot.botId),
     [api, identity, bot.botId],
@@ -2786,14 +2708,6 @@ function PrimaryChatPane({
       targetDeviceId: browserDeviceId, generation: browserGeneration,
     }, bot.botId);
   }, [api, bot.botId, browserProfileId, browserDeviceId, browserGeneration, browserConnectionKind]);
-  const callGoogleSetup = useMemo(
-    () => createGoogleSetupControlRequest(api, identity, bot.botId),
-    [api, identity, bot.botId],
-  );
-  const provisionGoogleClient = useMemo(
-    () => /Windows/.test(navigator.userAgent) ? nativeBrowser?.provisionGoogleClient.bind(nativeBrowser) : undefined,
-    [nativeBrowser],
-  );
   const selectGoogleAccount = useCallback(
     async (selection: {
       email: string;
@@ -2802,54 +2716,19 @@ function PrimaryChatPane({
       conversationId?: number;
       cancelled?: boolean;
     }) => {
-      const current = api.identity;
-      if (!current || !api.transportConnected) {
-        throw Object.assign(new Error('NOT_CONNECTED: 没有活动连接身份'), { code: 'NOT_CONNECTED' });
-      }
-      if (selection.requestId && selection.installationId) {
-        const actionInput: Record<string, string | number | boolean> = {
-          requestId: selection.requestId,
-          account: selection.email,
-          cancelled: Boolean(selection.cancelled),
-        };
-        if (selection.conversationId !== undefined) {
-          actionInput.conversationId = selection.conversationId;
-        }
-        return api.call(current, 'callCapabilityAction', {
-          installationId: selection.installationId,
-          action: 'selectGoogleAccount',
-          request: {
-            requestId: crypto.randomUUID(),
-            deviceId: current.targetDeviceId,
-            botId: bot.botId,
-            input: actionInput,
-          },
-        });
-      }
       if (!selection.cancelled && selection.email) {
         const reply = t(`请使用 Google 账号 ${selection.email} 继续处理刚才的请求。`, `Please continue using Google account ${selection.email}.`);
         composer.editText(composer.text ? `${composer.text}\n${reply}` : reply);
       }
       return { selected: selection.email };
     },
-    [api, bot.botId, composer, t],
+    [composer, t],
   );
   const googleContext = useMemo<GoogleChatCardContext>(
     () => ({
       api: centerApi,
       identity: centerApi.identity ?? identity,
-      deviceId: bot.deviceId,
-      botId: bot.botId,
-      botName: bot.role,
-      hostLabel: deviceName,
-      hostPlatform: devicePlatform,
-      isLocalAndroid: false,
-      connected: online,
-      callGoogleSetup,
-      callBrowser,
       onOpenBrowser: () => setInspectorTab('browser'),
-      onOpenBrowserDestination: openBrowserDestination,
-      provisionGoogleClient,
       onOpenCapabilities: () => setInspectorTab('capabilities'),
       onOpenCenterAdmin: onOpenCenterAdmin ? () => onOpenCenterAdmin('google') : undefined,
       onSelectGoogleAccount: selectGoogleAccount,
@@ -2857,16 +2736,6 @@ function PrimaryChatPane({
     [
       centerApi,
       identity,
-      bot.deviceId,
-      bot.botId,
-      bot.role,
-      deviceName,
-      devicePlatform,
-      online,
-      callGoogleSetup,
-      callBrowser,
-      openBrowserDestination,
-      provisionGoogleClient,
       onOpenCenterAdmin,
       selectGoogleAccount,
     ],
@@ -4168,7 +4037,7 @@ function PrimaryChatPane({
         for (;;) {
           const page: Awaited<ReturnType<typeof readHistoryPage<AnyRawEntry>>> = await readHistoryPage<AnyRawEntry>(async (c, limit, chunked) => {
             if (!isCurrentSession()) return null;
-            return api.call(identity, 'history', { botId: bot.botId, limit, cursor: c, ...(chunked ? { chunked: true } : {}) });
+            return api.call(identity, 'history', { botId: bot.botId, limit, cursor: c, googleApproval: true, ...(chunked ? { chunked: true } : {}) });
           }, cursor, 200);
           if (!page || !isCurrentSession()) return;
 
@@ -4354,8 +4223,9 @@ function PrimaryChatPane({
       setLiveError(null);
       setLiveEnded(false);
       setLiveLast(null);
+      const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
       try {
-        const h = api.observe(identity, { kind: 'primary', botId: bot.botId }, (ev) => {
+        const h = api.observe(identity, target, (ev) => {
           if (disposed || !isCurrentSession()) return;
           if (sessionKey(api.identity) !== localSess) return;
           if ('error' in ev) {
@@ -4942,7 +4812,6 @@ function PrimaryChatPane({
       ? 'Bot 资料'
       : inspectorTab === 'raw'
         ? '诊断与原始记录'
-        : inspectorTab === 'google-setup' ? t('Google 配置向导', 'Google setup wizard')
         : '虚拟桌面');
   const managementError = manageError ? (
     <InlineBanner
@@ -5072,7 +4941,7 @@ function PrimaryChatPane({
       });
     }
 
-    if (pendingBrowserTakeover && !(hasGoogleSetupDock && inspectorTab !== 'google-setup' && googleSetupBrowserTakeoverActive)) {
+    if (pendingBrowserTakeover) {
       items.push({
         id: 'browser-takeover',
         priority: 85,
@@ -5173,22 +5042,6 @@ function PrimaryChatPane({
       });
     }
 
-    if (hasGoogleSetupDock && googleSetupSlotEl && inspectorTab !== 'google-setup') {
-      items.push({
-        id: 'google-setup',
-        priority: 60,
-        tone: googleSetupAttention ? 'attention' : 'info',
-        label: 'Google 配置',
-        defaultExpanded: true,
-        render: () => (
-          <GoogleSetupSlotHost
-            slotEl={googleSetupSlotEl}
-            parkingRef={googleSetupParkingRef}
-          />
-        ),
-      });
-    }
-
     if (hasTaskQuote && bannerTask) {
       items.push({
         id: 'task-quote',
@@ -5283,10 +5136,6 @@ function PrimaryChatPane({
     tasks,
     taskScopeKey,
     onOpenTask,
-    hasGoogleSetupDock,
-    googleSetupAttention,
-    googleSetupBrowserTakeoverActive,
-    googleSetupSlotEl,
     inspectorTab,
   ]);
   const example = '帮我梳理今天的待办事项。';
@@ -5503,9 +5352,8 @@ function PrimaryChatPane({
         disabled={!online}
         onSubmitQuestionnaire={submitQuestionnaire}
         onSubmitVaultUnlock={submitVaultUnlock}
+        onRespondGoogleApproval={inspectorWorkspaceVisible ? respondGoogleApproval : undefined}
         googleContext={googleContext}
-        googleSetupSlotContainer={isArchived || inspectorTab === 'google-setup' ? null : googleSetupSlotEl}
-        onGoogleSetupBrowserTakeoverActiveChange={setGoogleSetupBrowserTakeoverActive}
         attachmentFetcher={attachmentFetcher}
         loading={online && rawLoading}
         error={online ? (rawError || liveError) : null}
@@ -5577,7 +5425,6 @@ function PrimaryChatPane({
         }
       />
 
-      <div ref={googleSetupParkingRef} hidden aria-hidden="true" />
 
       {isArchived ? (
         <>
@@ -5980,7 +5827,6 @@ function PrimaryChatPane({
                   open
                   onOpenCenterAdmin={onOpenCenterAdmin}
                   onOpenBrowser={() => setInspectorTab('browser')}
-                  callGoogleSetup={callGoogleSetup}
                   onModelSaved={(cfg) => {
                     onBotUpdated({ botId: bot.botId, modelRef: cfg.overrides.modelRef ?? null });
                   }}
@@ -6007,19 +5853,6 @@ function PrimaryChatPane({
                   onClose={() => setInspectorTab(null)}
                 />
               ) : null}
-              {inspectorTab === 'google-setup' && (
-                <GoogleSetupWizard
-                  key={`google-setup:${sess}:${bot.botId}`}
-                  api={api} identity={identity} botId={bot.botId} botName={bot.role}
-                  isLocalAndroid={devicePlatform?.toLowerCase() === 'android'}
-                  autoStart callGoogleSetup={callGoogleSetup}
-                  onOpenBrowser={() => setInspectorTab('browser')}
-                  onOpenBrowserDestination={openBrowserDestination}
-                  provisionGoogleClient={provisionGoogleClient}
-                  onOpenCenterAdmin={() => onOpenCenterAdmin?.('google')}
-                  onClose={() => setInspectorTab(null)}
-                />
-              )}
             </div>
           </Dialog.Content>
         </Dialog.Portal>
@@ -6070,23 +5903,11 @@ function PrimaryChatPane({
               mode="sidebar"
               connected={online && pageActive}
               request={callBrowser}
-              destination={browserDestination?.scope === browserDestinationScope ? browserDestination.value : undefined}
-              onDestinationConsumed={() => setBrowserDestination(null)}
               subscribeFrames={subscribeBrowserFrames}
               nativePresenter={nativeBrowser}
               browserPlacement={nativeBrowser && localBrowser !== nativeBrowser && browserConnectionKind === 'relay' ? {
                 value: browserPlacement, canChange: true, set: setBrowserPlacement,
               } : undefined}
-              onSwitchToExternalGuide={async (url, reason, rejection) => {
-                if (reason === 'google-sign-in-rejected') {
-                  if (await continueGoogleSetupAfterSignInRejection(callGoogleSetup, openExternalUrl, rejection)) {
-                    setInspectorTab(current => current === 'browser' ? null : current);
-                  }
-                  return;
-                }
-                void callGoogleSetup({ action: 'resume', mode: 'guide-browser' }).catch(() => {});
-                if (url) await openExternalUrl(url);
-              }}
               onClose={() => setInspectorTab(null)}
             />
           </Dialog.Content>
@@ -7484,7 +7305,7 @@ export function BotChats({
       group.identity.profileId === identity.profileId && group.identity.kind === identity.kind)?.title;
   }, [identity, profileReady, bots, groupItems]);
 
-  const openConversation = useCallback((target: SendRecordsTarget, panel?: 'profile' | 'google-setup') => {
+  const openConversation = useCallback((target: SendRecordsTarget, panel?: 'profile') => {
     if (!conversationName(target)) return;
     activeModalRef.current = null;
     setActiveModal(null);

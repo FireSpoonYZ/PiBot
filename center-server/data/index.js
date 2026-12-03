@@ -30,6 +30,7 @@ import {
   GOOGLE_WORKSPACE_INSTALLATION_ID,
   GOOGLE_WORKSPACE_VERSION,
 } from '../google-workspace/constants.js';
+import { GOOGLE_ACCOUNTS_CREDENTIAL_ID, connectedGoogleProducts } from '../google-workspace/accounts.js';
 
 function error(code, message, details) {
   const result = new Error(message);
@@ -430,6 +431,16 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       Array.isArray(list) ? list.map((model) => object(model) ? pick(model, snapshotModelFields) : model) : list,
     ]));
   }
+  function googleWorkspaceProducts() {
+    if (!credential(GOOGLE_ACCOUNTS_CREDENTIAL_ID)?.configured) return [];
+    try {
+      const { accounts } = JSON.parse(resolveCredential(GOOGLE_ACCOUNTS_CREDENTIAL_ID));
+      return connectedGoogleProducts(Object.values(accounts ?? {}));
+    } catch {
+      // An unreadable Google grant store must not block non-Google execution.
+      return [];
+    }
+  }
   /** Execution-relevant snapshot content for one device: no display names, activity fields or other devices. */
   function executionContent(deviceId) {
     const providers = executionProviders();
@@ -437,11 +448,12 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     const models = executionModels(providers);
     const installations = store.listInstallations();
     const refs = new Set();
-    const bots = store.listDeviceBots(deviceId).map((bot) => botContent(deviceId, bot, installations, providers, models, refs));
+    const googleProducts = googleWorkspaceProducts();
+    const bots = store.listDeviceBots(deviceId).map((bot) => botContent(deviceId, bot, installations, providers, models, refs, googleProducts));
     return { providers, models, bots, refs };
   }
   /** Per-Bot executable content: model selection plus the complete capability list for that Bot. */
-  function botContent(deviceId, bot, installations, providers, models, refs) {
+  function botContent(deviceId, bot, installations, providers, models, refs, googleProducts) {
     const model = store.getBotModelConfig(deviceId, bot.botId).effective;
     if (typeof model.modelRef === 'string') {
       const slash = model.modelRef.indexOf('/');
@@ -476,22 +488,12 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     // Shared built-in Center-hosted Google Workspace MCP: visible to every existing
     // and future Bot without per-Bot bindings, toggles, or user grants in Host snapshots.
     if (!capabilities.some((capability) => capability.installationId === GOOGLE_WORKSPACE_INSTALLATION_ID)) {
-      const assistant = typeof store?.getGoogleAssistant === 'function' ? store.getGoogleAssistant() : null;
-      const isProactiveTarget = Boolean(
-        assistant
-        && assistant.enabled
-        && assistant.deviceId === deviceId
-        && assistant.botId === bot.botId,
-      );
-      const effectiveConfig = isProactiveTarget
-        ? {
-          proactiveAssistant: {
-            role: assistant.mode,
-            accounts: [...assistant.accounts],
-            hindsightPrivateMemory: Boolean(assistant.hindsightPrivateMemory),
-          },
-        }
-        : {};
+      const assistant = store.getGoogleAssistant();
+      const boundProactive = assistant?.deviceId === deviceId && assistant.botId === bot.botId;
+      const effectiveConfig = {
+        products: googleProducts,
+        ...(boundProactive && assistant.enabled ? { proactiveAssistant: { role: assistant.mode } } : {}),
+      };
       capabilities.push({
         installationId: GOOGLE_WORKSPACE_INSTALLATION_ID,
         kind: 'mcp',
@@ -499,7 +501,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
         targetVersion: GOOGLE_WORKSPACE_VERSION,
         enabled: true,
         authorized: true,
-        revision: isProactiveTarget ? Math.max(1, assistant.revision) : 1,
+        revision: boundProactive ? Math.max(1, assistant.revision) : 1,
         effectiveConfig,
         credentialRefs: [],
         credentialRevisions: {},
@@ -513,7 +515,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     const models = executionModels(providers);
     const installations = store.listInstallations();
     const refs = new Set();
-    const entry = botContent(deviceId, bot, installations, providers, models, refs);
+    const entry = botContent(deviceId, bot, installations, providers, models, refs, googleWorkspaceProducts());
     const credentialRevisions = Object.fromEntries([...refs].sort().map((ref) => [ref, credential(ref)?.revision ?? null]));
     const checksum = createHash('sha256').update(json({
       providers: providers.map((provider) => pick(provider, providerFields)),
@@ -2239,6 +2241,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           return { changed };
         });
       },
+      transaction,
       close() { db.close(); },
     };
     if (migratedMemoryPolicyV14) {

@@ -612,7 +612,6 @@
 .bot-condition-dock .ui-condition-dock-body > .inline-error,
 .bot-condition-dock .ui-condition-dock-body > .cf-queue-strip,
 .bot-condition-dock .ui-condition-dock-body > .cf-edit-banner,
-.bot-condition-dock .gws-dock,
 .bot-condition-dock .chat-prompt-card,
 .bot-condition-dock .chat-quote-strip {
   margin: 0;
@@ -628,11 +627,6 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-.bot-condition-dock .desktop-google-setup-host,
-.bot-condition-dock .desktop-google-setup-slot {
-  width: 100%;
-  min-width: 0;
 }
 .bot-condition-dock .chat-task-dock {
   padding: 0;

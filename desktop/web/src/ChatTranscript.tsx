@@ -3,7 +3,6 @@
 // live.history 只补齐尚未分页到的新窗口，不作为全量历史覆盖；历史问卷只读。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
 import { Markdown } from '../../../web/src/Markdown';
@@ -26,12 +25,11 @@ import {
 import { BotDmFoldCard, resolveBotDmTurnSummary } from '../../../web/src/BotDmCard';
 import { isWebhookAttribution, MessageAttribution as MessageAttributionBadge } from '../../../web/src/MessageAttribution';
 import type {
+  GoogleApprovalSubmitPayload,
   GoogleChatCardContext,
   QuestionnaireSubmitPayload,
   VaultUnlockSubmitPayload,
 } from '../../../web/src/ToolPresentation';
-import { selectCurrentGoogleSetup } from '../../../web/src/google/currentGoogleSetup';
-import { CurrentGoogleSetupCard } from '../../../web/src/google/CurrentGoogleSetupCard';
 import { AssistantTurnBody } from '../../../web/src/TurnProcessRail';
 import {
   GrokBotAvatar,
@@ -103,10 +101,8 @@ export interface ChatTranscriptProps {
   disabled?: boolean;
   onSubmitQuestionnaire: (installationId: string, input: QuestionnaireSubmitPayload) => Promise<unknown>;
   onSubmitVaultUnlock?: (input: VaultUnlockSubmitPayload) => Promise<unknown>;
+  onRespondGoogleApproval?: (input: GoogleApprovalSubmitPayload) => Promise<unknown>;
   googleContext?: GoogleChatCardContext;
-  /** 输入区正上方的稳定插槽容器；通过 Portal 挂载唯一的 CurrentGoogleSetupCard。 */
-  googleSetupSlotContainer?: HTMLElement | null;
-  onGoogleSetupBrowserTakeoverActiveChange?: (active: boolean) => void;
   /** 按 attachmentId 取图显示；null 表示当前不可读取附件（离线/无权限）。 */
   attachmentFetcher?: AttachmentFetcher | null;
   loading?: boolean;
@@ -157,9 +153,8 @@ export function ChatTranscript({
   disabled = false,
   onSubmitQuestionnaire,
   onSubmitVaultUnlock,
+  onRespondGoogleApproval,
   googleContext,
-  googleSetupSlotContainer = null,
-  onGoogleSetupBrowserTakeoverActiveChange,
   attachmentFetcher = null,
   loading = false,
   error = null,
@@ -273,11 +268,6 @@ export function ChatTranscript({
       durableWaits: activeDurableWaits,
     }),
   [mergedItems, effectiveClearedThrough, effectiveLive, isBusy, displayGeneratingText, liveAttribution, bot.botId, liveIsCollaborative, knownBots, activeDurableWaits]);
-
-  const currentGoogleSetup = useMemo(
-    () => selectCurrentGoogleSetup(allTurns),
-    [allTurns],
-  );
 
   const activeLiveToolName = useMemo(() => {
     if (liveIsCollaborative || hideToolOutput) return null;
@@ -556,22 +546,6 @@ export function ChatTranscript({
 
   const avatarPreset = resolveBotAvatarPreset(botKey, bot.role, bot.isPrimary);
   const platformBadge = devicePlatform || 'host';
-  const currentGoogleSetupPortal = googleSetupSlotContainer
-    ? createPortal(
-        <CurrentGoogleSetupCard
-          hostRevision={effectiveLive?.googleSetupRevision}
-          scopeKey={scopeKey ?? `${botKey}:${bot.primaryConversationId}`}
-          presentation={currentGoogleSetup}
-          googleContext={googleContext}
-          disabled={disabled || archived}
-          active={!archived}
-          embeddedInDock
-          onBrowserTakeoverActiveChange={onGoogleSetupBrowserTakeoverActiveChange}
-        />,
-        googleSetupSlotContainer,
-      )
-    : null;
-
   return (
     <>
       <section
@@ -659,6 +633,7 @@ export function ChatTranscript({
               forceExpand={Boolean(searchQuery)}
               scopeKey={scopeKey ?? `${botKey}:${bot.primaryConversationId}`}
               active={isBusy && !archived}
+              isLatestTurn={turn.id === latestTurn?.id}
               disabled={disabled || archived}
               variant="desktop"
               requesterName={bot.role}
@@ -667,6 +642,7 @@ export function ChatTranscript({
               onOpenLink={openLink}
               onSubmitQuestionnaire={onSubmitQuestionnaire}
               onSubmitVaultUnlock={onSubmitVaultUnlock}
+              onRespondGoogleApproval={onRespondGoogleApproval}
               onOpenTask={onOpenTask}
               onConfirmTaskPlan={onConfirmTaskPlan}
               onAnswerTaskPrompt={onAnswerTaskPrompt}
@@ -810,7 +786,6 @@ export function ChatTranscript({
       /> : null}
       <ErrorNotice error={linkError} onDismiss={() => setLinkError('')} compact />
       </section>
-      {currentGoogleSetupPortal}
       <FilePreviewModal
         file={previewFile}
         transport={filesTransport}

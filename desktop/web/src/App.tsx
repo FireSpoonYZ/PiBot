@@ -82,7 +82,7 @@ interface ProfileFormState {
   deviceId: string;
 }
 
-type BotInspectorPanel = 'profile' | 'google-setup';
+type BotInspectorPanel = 'profile';
 
 interface PendingBotNavigation {
   deviceId: string;
@@ -1736,11 +1736,6 @@ class App extends Component<AppProps, AppState> {
           onOpenExternal={() => void openCenterManagement(center?.centerUrl)}
           onOpenExternalUrl={(url) => openCenterManagement(url)}
           onConfigureBot={(deviceId, botId) => this.handleOpenBotConversation(deviceId, botId, 'profile')}
-          onStartGoogleSetupWizard={
-            this.state.archiveBridge
-              ? (deviceId, botId) => this.handleOpenBotConversation(deviceId, botId, 'google-setup')
-              : undefined
-          }
         />
       </div>
     );

@@ -16,7 +16,7 @@ import {
   GOOGLE_CONFIGURE_BODY_LIMIT,
   GOOGLE_RULE_BODY_LIMIT,
 } from './constants.js';
-import { scrubGoogleSecrets } from './mcp-server.js';
+import { scrubGoogleSecrets } from './google-mcp-http.js';
 
 export const GOOGLE_ERROR_STATUS = Object.freeze({
   GOOGLE_INVALID_ARGUMENT: 400,
@@ -51,6 +51,7 @@ export const GOOGLE_ERROR_STATUS = Object.freeze({
   GOOGLE_FLOW_CANCELLED: 409,
   GOOGLE_CONFLICT: 409,
   GOOGLE_STATE_EXPIRED: 410,
+  GOOGLE_APPROVAL_EXPIRED: 410,
   GOOGLE_CLIENT_FILE_TOO_LARGE: 413,
   GOOGLE_RATE_LIMITED: 429,
   GOOGLE_OAUTH_FAILED: 502,
@@ -290,11 +291,8 @@ const ASSISTANT_SETUP_FIELDS = new Set([
   'botId',
   'createBot',
   'accounts',
-  'batchWindowMinutes',
-  'digestTimes',
   'calendarEnabled',
   'calendarLeadMinutes',
-  'hindsightPrivateMemory',
 ]);
 const ASSISTANT_CREATE_BOT_FIELDS = new Set([
   'role',
@@ -313,7 +311,6 @@ const ASSISTANT_THINKING_LEVELS = new Set([
   'max',
 ]);
 const ASSISTANT_MODEL_REF_RE = /^[^/\s]+\/.+$/u;
-const ASSISTANT_DIGEST_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function isAbsoluteBotPath(value) {
   return typeof value === 'string'
@@ -391,8 +388,8 @@ function validateCreateBotInput(raw) {
   return { role, description, modelRef, thinkingLevel, cwd };
 }
 
-export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publicUrl, google, notifyDevice, notify, learning, packages } = {}) {
-  const { accounts, rules } = google || {};
+export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publicUrl, google, notifyDevice, notify, notifyAll, learning, packages } = {}) {
+  const { accounts, rules, gateway } = google || {};
   if (!accounts) throw new Error('google.accounts is required');
   const notifyConfig = typeof notifyDevice === 'function'
     ? notifyDevice
@@ -406,6 +403,14 @@ export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publi
       return handleGoogleRouteError(reply, err);
     }
   };
+
+  async function updateProducts(previous, { force = false } = {}) {
+    const products = accounts.connectedProducts?.();
+    if (!products) return;
+    const changed = products.join(',') !== previous?.join(',');
+    if (changed || force) await gateway?.refreshCatalog(products, { force });
+    if (changed) notifyAll?.();
+  }
 
   route('GET', '/api/google/status', runOwner(async () => accounts.status()));
 
@@ -422,12 +427,13 @@ export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publi
     route('POST', `/api/google/${action}`, runOwner(async (req) => {
       const body = requireObject(req.body ?? {});
       const ownerKey = deriveGoogleOwnerKey(req);
+      const updatesProducts = action === 'remove' || action === 'check';
+      const previous = updatesProducts ? accounts.connectedProducts?.() : undefined;
       const result = await accounts.manage(action, body, ownerKey);
-      if (action === 'remove' && result?.removed === true) {
-        try { rules?.onAccountRemoved?.(result.email ?? body.account); } catch { /* non-fatal runtime sync */ }
-      } else if (action === 'check') {
+      if (action === 'check') {
         try { rules?.onAccountChanged?.(body.account); } catch { /* non-fatal runtime sync */ }
       }
+      if (updatesProducts) await updateProducts(previous, { force: action === 'check' });
       return result;
     }), true, bodyLimit);
   }
@@ -439,10 +445,12 @@ export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publi
     const searchParams = new URL(req.url, publicUrl).searchParams;
     const jsonWanted = prefersJson(req);
     try {
+      const previous = accounts.connectedProducts?.();
       const raw = await accounts.callback(searchParams);
       const safe = sanitizeCallbackResult(raw);
       if (safe.ok && safe.phase === 'connected') {
         try { rules?.onAccountChanged?.(safe.account?.email); } catch { /* non-fatal runtime sync */ }
+        await updateProducts(previous, { force: true });
       }
       if (jsonWanted) return safe;
       const statusCode = safe.ok ? 200 : (safe.phase === 'cancelled' ? 200 : 400);
@@ -536,25 +544,13 @@ export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publi
           }
         }
 
-        // Pre-validate common schedule/account inputs before any Host RPC side effects.
-        if (body.batchWindowMinutes !== undefined && (!Number.isInteger(body.batchWindowMinutes) || body.batchWindowMinutes < 1 || body.batchWindowMinutes > 1440)) {
-          fail('INVALID_ARGUMENT', 'batchWindowMinutes must be an integer between 1 and 1440');
-        }
-        if (body.digestTimes !== undefined) {
-          if (!Array.isArray(body.digestTimes) || body.digestTimes.length > 6 || body.digestTimes.some(item => typeof item !== 'string' || !ASSISTANT_DIGEST_TIME_RE.test(item.trim()))) {
-            fail('INVALID_ARGUMENT', 'Invalid digestTimes');
-          }
-        }
+        // Pre-validate calendar/account inputs before any Host RPC side effects.
         if (body.calendarEnabled !== undefined && typeof body.calendarEnabled !== 'boolean') {
           fail('INVALID_ARGUMENT', 'calendarEnabled must be a boolean');
         }
         if (body.calendarLeadMinutes !== undefined && (!Number.isInteger(body.calendarLeadMinutes) || body.calendarLeadMinutes < 0 || body.calendarLeadMinutes > 1440)) {
           fail('INVALID_ARGUMENT', 'calendarLeadMinutes must be an integer between 0 and 1440');
         }
-        if (body.hindsightPrivateMemory !== undefined && typeof body.hindsightPrivateMemory !== 'boolean') {
-          fail('INVALID_ARGUMENT', 'hindsightPrivateMemory must be a boolean');
-        }
-
         const googleStatus = await accounts.status();
         let resolvedAccounts;
         if (body.accounts !== undefined) {
@@ -709,15 +705,8 @@ export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publi
           botId: targetBotId,
           mode,
           accounts: resolvedAccounts,
-          batchWindowMinutes: body.batchWindowMinutes ?? 10,
-          digestTimes: body.digestTimes !== undefined
-            ? body.digestTimes
-            : (mode === 'existing' ? ['09:00', '18:00'] : []),
           calendarEnabled: body.calendarEnabled ?? true,
           calendarLeadMinutes: body.calendarLeadMinutes ?? 15,
-          hindsightPrivateMemory: body.hindsightPrivateMemory !== undefined
-            ? body.hindsightPrivateMemory
-            : mode === 'dedicated',
         };
         const result = await rules.assistantManage('save', savePayload);
         notifyConfig?.(deviceId, 'config-changed');

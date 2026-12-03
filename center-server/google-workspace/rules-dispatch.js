@@ -1,14 +1,9 @@
-// Internal Center->Host dispatch helper for Google Gmail/Calendar trigger rules.
-// Enqueues durably into center.sqlite (google_rule_events) with atomic (rule_id, event_key)
-// idempotency and wakes the target Host through the existing webhook-ready SSE + poll/receipt
-// channel without forging public bearer webhook routes or human chat messages.
+// Durable Center->Host Google deliveries use the existing webhook-ready SSE + poll/receipt channel.
 
 export const DEFAULT_GMAIL_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
-// Bounded post-start fire and Host admission grace windows for `minutesBefore: 0`
-// calendar reminders so normal timer jitter / polling ticks deliver once to online
-// Hosts without creating already-expired rows or relaxing positive-lead expiry.
 export const DEFAULT_ZERO_LEAD_FIRE_WINDOW_MS = 90_000;
 export const DEFAULT_ZERO_LEAD_ADMISSION_GRACE_MS = 60_000;
+export const MAX_ASSISTANT_BATCH_THREADS = 20;
 
 export function calendarReminderExpiresAtMs(startMs, minutesBefore, nowMs) {
   if (minutesBefore !== 0) return startMs;
@@ -18,213 +13,117 @@ export function calendarReminderExpiresAtMs(startMs, minutesBefore, nowMs) {
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
-function requireText(value, name, max) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || !value.isWellFormed()) {
-    fail('INVALID_ARGUMENT', `Invalid ${name}`);
-  }
-  return value;
+function optionalText(value, max) {
+  return typeof value === 'string' && value.trim() && value.length <= max && value.isWellFormed() ? value : undefined;
 }
 
-// Sort object keys iteratively without recursion so untrusted email/calendar payloads never overflow the stack.
-export function stablePayloadJson(payload) {
+function requireText(value, name, max) {
+  return optionalText(value, max) ?? fail('INVALID_ARGUMENT', `Invalid ${name}`);
+}
+
+function isoOf(value) {
+  const ms = typeof value === 'string' ? Date.parse(value) : value;
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
+function deliveryFields(input, nowMs, gmailEventTtlMs, assistant) {
+  const payload = input?.payload;
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     fail('INVALID_ARGUMENT', 'Expected payload object');
   }
-  const chunks = [];
-  const stack = [{ value: payload }];
-  while (stack.length > 0) {
-    const item = stack.pop();
-    if (typeof item === 'string') {
-      chunks.push(item);
-      continue;
-    }
-    const value = item.value;
-    if (value === null || typeof value !== 'object') {
-      if (typeof value === 'number' && !Number.isFinite(value)) {
-        fail('INVALID_ARGUMENT', 'Invalid JSON number in payload');
-      }
-      chunks.push(JSON.stringify(value));
-      continue;
-    }
-    const array = Array.isArray(value);
-    const keys = array
-      ? Object.keys(value)
-      : Object.keys(value).filter(key => value[key] !== undefined).sort();
-    chunks.push(array ? '[' : '{');
-    stack.push(array ? ']' : '}');
-    for (let index = keys.length - 1; index >= 0; index -= 1) {
-      const key = keys[index];
-      const nextValue = value[key];
-      stack.push({ value: array && nextValue === undefined ? null : nextValue });
-      if (!array) stack.push(`${JSON.stringify(key)}:`);
-      if (index > 0) stack.push(',');
-    }
+  const source = input.source ?? payload.source;
+  if ((assistant || source !== undefined) && source !== 'gmail' && source !== 'calendar') {
+    fail('INVALID_ARGUMENT', 'source must be gmail or calendar');
   }
-  return chunks.join('');
-}
+  const deviceId = requireText(input.deviceId, 'deviceId', 128);
+  const botId = requireText(input.botId, 'botId', 128);
+  const eventKey = requireText(input.eventKey, 'eventKey', 512);
+  const instruction = requireText(input.instruction, 'instruction', 8000);
+  const account = (assistant
+    ? requireText(input.account, 'account', 320)
+    : optionalText(input.account, 320))?.trim().toLowerCase();
+  const rawName = assistant ? input.routeName : input.ruleName;
+  const name = optionalText(typeof rawName === 'string' ? rawName.trim().slice(0, 80) : undefined, 80);
+  const occurredAt = isoOf(input.occurredAt) ?? isoOf(payload.occurredAt) ?? isoOf(nowMs);
+  const startMs = Number.isFinite(payload.startMs) ? payload.startMs : undefined;
+  const lead = input.minutesBefore ?? payload.minutesBefore;
+  const minutesBefore = Number.isInteger(lead) && lead >= 0 && lead <= 1440 ? lead : undefined;
+  const expiresAt = isoOf(input.expiresAt) ?? isoOf(source === 'calendar' && startMs !== undefined
+    ? calendarReminderExpiresAtMs(startMs, minutesBefore, nowMs)
+    : nowMs + gmailEventTtlMs);
 
-function resolveExpiresAtIso(input, nowMs, gmailEventTtlMs) {
-  if (typeof input.expiresAt === 'string' && Number.isFinite(Date.parse(input.expiresAt))) {
-    return new Date(Date.parse(input.expiresAt)).toISOString();
+  // IDs and timestamps are enough for the Bot to read the event via its own Google tools.
+  const metadata = {
+    kind: assistant ? (source === 'calendar' ? 'google_assistant_calendar' : 'google_assistant_batch') : 'google_rule_event',
+    source,
+    event: source === 'calendar' ? 'starting_soon' : (assistant ? 'new_email_batch' : 'new_email'),
+    account,
+    ruleName: name,
+    occurredAt,
+  };
+  if (source === 'calendar') {
+    metadata.calendarId = optionalText(payload.calendarId, 200);
+    metadata.eventId = optionalText(payload.eventId, 512);
+    metadata.startMs = startMs;
+    metadata.minutesBefore = minutesBefore;
+  } else if (assistant) {
+    const threads = Array.isArray(payload.threads) ? payload.threads : [];
+    metadata.threads = threads.slice(0, MAX_ASSISTANT_BATCH_THREADS).flatMap(thread => {
+      const threadId = optionalText(thread?.threadId, 512);
+      if (!threadId) return [];
+      return [{
+        threadId,
+        latestMessageId: optionalText(thread.latestMessageId, 512),
+        latestAt: Number.isFinite(thread.latestAt) ? thread.latestAt : undefined,
+        messageCount: Number.isSafeInteger(thread.messageCount) && thread.messageCount > 0 ? thread.messageCount : undefined,
+      }];
+    });
+    metadata.threadCount = metadata.threads.length;
+    metadata.overflowCount = Number.isSafeInteger(payload.overflowCount) && payload.overflowCount > 0 ? payload.overflowCount : 0;
+  } else {
+    metadata.messageId = optionalText(payload.messageId, 512);
+    metadata.threadId = optionalText(payload.threadId, 512);
   }
-  if (typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)) {
-    return new Date(input.expiresAt).toISOString();
-  }
-  const source = input.source ?? input.payload?.source;
-  const startMs = input.payload?.startMs;
-  if (source === 'calendar' && typeof startMs === 'number' && Number.isFinite(startMs)) {
-    const minutesBefore = input.minutesBefore ?? input.payload?.minutesBefore;
-    return new Date(calendarReminderExpiresAtMs(startMs, minutesBefore, nowMs)).toISOString();
-  }
-  return new Date(nowMs + gmailEventTtlMs).toISOString();
+  return { deviceId, botId, account, source, name, eventKey, instruction, payloadJson: JSON.stringify(metadata), occurredAt, expiresAt, nowMs };
 }
 
 function isDeviceOnline(bridge, deviceId) {
-  if (!bridge || typeof bridge.listDevices !== 'function') return null;
+  if (typeof bridge?.listDevices !== 'function') return null;
   try {
     const devices = bridge.listDevices();
     if (!Array.isArray(devices)) return null;
-    const found = devices.find(entry => entry && entry.deviceId === deviceId);
-    return found ? Boolean(found.online) : false;
+    return Boolean(devices.find(entry => entry?.deviceId === deviceId)?.online);
   } catch {
     return null;
   }
 }
 
-/**
- * Creates the internal Center->Host dispatcher for Google trigger rules.
- * `notify` should be wired by center routes to `deviceId => notify(deviceId, 'webhook-ready')`.
- */
-export function createGoogleRuleDispatcher({
-  store,
-  notify,
-  bridge,
-  now = () => Date.now(),
-  gmailEventTtlMs = DEFAULT_GMAIL_EVENT_TTL_MS,
-} = {}) {
-  if (!store || typeof store.enqueueGoogleRuleEvent !== 'function') {
-    fail('INVALID_ARGUMENT', 'store.enqueueGoogleRuleEvent is required');
-  }
-
-  return async function dispatch(input) {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      fail('INVALID_ARGUMENT', 'Expected dispatch input object');
-    }
-    const deviceId = requireText(input.deviceId, 'deviceId', 128);
-    const botId = requireText(input.botId, 'botId', 128);
-    const ruleId = requireText(input.ruleId, 'ruleId', 128);
-    const eventKey = requireText(input.eventKey, 'eventKey', 512);
-    const instruction = requireText(input.instruction, 'instruction', 8000);
-    const payloadJson = stablePayloadJson(input.payload);
-    const nowMs = now();
-    const occurredAt = typeof input.occurredAt === 'string'
-      ? input.occurredAt
-      : new Date(
-        typeof input.occurredAt === 'number' && Number.isFinite(input.occurredAt)
-          ? input.occurredAt
-          : (typeof input.payload?.occurredAt === 'number' && Number.isFinite(input.payload.occurredAt)
-            ? input.payload.occurredAt
-            : nowMs),
-      ).toISOString();
-    const expiresAt = resolveExpiresAtIso(input, nowMs, gmailEventTtlMs);
-
-    const { event, created } = store.enqueueGoogleRuleEvent({
-      ruleId,
-      ruleName: typeof input.ruleName === 'string' && input.ruleName.trim() ? input.ruleName.trim().slice(0, 80) : undefined,
-      deviceId,
-      botId,
-      account: typeof input.account === 'string' && input.account.trim() ? input.account.trim().toLowerCase() : undefined,
-      source: input.source === 'gmail' || input.source === 'calendar' ? input.source : undefined,
-      eventKey,
-      instruction,
-      payloadJson,
-      occurredAt,
-      expiresAt,
-      nowMs,
-    });
-
-    const targetOnline = isDeviceOnline(bridge, deviceId);
-    if (created && event.status === 'pending') {
-      notify?.(deviceId);
-    }
-
-    return {
-      eventId: event.id,
-      requestId: event.requestId,
-      status: event.status,
-      created,
-      targetOnline,
-    };
+function receipt({ event, created }, deviceId, notify, bridge) {
+  if (created && event.status === 'pending') notify?.(deviceId);
+  return {
+    eventId: event.id,
+    requestId: event.requestId,
+    status: event.status,
+    created,
+    targetOnline: isDeviceOnline(bridge, deviceId),
   };
 }
 
-/**
- * Creates the internal Center->Host dispatcher for proactive Google assistant batches
- * and timely pre-meeting calendar alerts (`google_assistant_events`).
- */
-export function createGoogleAssistantDispatcher({
-  store,
-  notify,
-  bridge,
-  now = () => Date.now(),
-  gmailEventTtlMs = DEFAULT_GMAIL_EVENT_TTL_MS,
-} = {}) {
-  if (!store || typeof store.enqueueGoogleAssistantEvent !== 'function') {
-    fail('INVALID_ARGUMENT', 'store.enqueueGoogleAssistantEvent is required');
-  }
+export function createGoogleRuleDispatcher({ store, notify, bridge, now = Date.now, gmailEventTtlMs = DEFAULT_GMAIL_EVENT_TTL_MS } = {}) {
+  if (typeof store?.enqueueGoogleRuleEvent !== 'function') fail('INVALID_ARGUMENT', 'store.enqueueGoogleRuleEvent is required');
+  return async function dispatch(input) {
+    const ruleId = requireText(input?.ruleId, 'ruleId', 128);
+    const { name, ...fields } = deliveryFields(input, now(), gmailEventTtlMs, false);
+    const queued = store.enqueueGoogleRuleEvent({ ...fields, ruleId, ruleName: name });
+    return receipt(queued, fields.deviceId, notify, bridge);
+  };
+}
 
+export function createGoogleAssistantDispatcher({ store, notify, bridge, now = Date.now, gmailEventTtlMs = DEFAULT_GMAIL_EVENT_TTL_MS } = {}) {
+  if (typeof store?.enqueueGoogleAssistantEvent !== 'function') fail('INVALID_ARGUMENT', 'store.enqueueGoogleAssistantEvent is required');
   return async function dispatchAssistant(input) {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      fail('INVALID_ARGUMENT', 'Expected assistant dispatch input object');
-    }
-    const deviceId = requireText(input.deviceId, 'deviceId', 128);
-    const botId = requireText(input.botId, 'botId', 128);
-    const account = requireText(input.account, 'account', 320).trim().toLowerCase();
-    const source = input.source === 'gmail' || input.source === 'calendar'
-      ? input.source
-      : fail('INVALID_ARGUMENT', 'source must be gmail or calendar');
-    const eventKey = requireText(input.eventKey, 'eventKey', 512);
-    const instruction = requireText(input.instruction, 'instruction', 8000);
-    const payloadJson = stablePayloadJson(input.payload);
-    const nowMs = now();
-    const occurredAt = typeof input.occurredAt === 'string'
-      ? input.occurredAt
-      : new Date(
-        typeof input.occurredAt === 'number' && Number.isFinite(input.occurredAt)
-          ? input.occurredAt
-          : (typeof input.payload?.occurredAt === 'number' && Number.isFinite(input.payload.occurredAt)
-            ? input.payload.occurredAt
-            : nowMs),
-      ).toISOString();
-    const expiresAt = resolveExpiresAtIso(input, nowMs, gmailEventTtlMs);
-
-    const { event, created } = store.enqueueGoogleAssistantEvent({
-      deviceId,
-      botId,
-      account,
-      source,
-      routeName: typeof input.routeName === 'string' && input.routeName.trim()
-        ? input.routeName.trim().slice(0, 80)
-        : undefined,
-      eventKey,
-      instruction,
-      payloadJson,
-      occurredAt,
-      expiresAt,
-      nowMs,
-    });
-
-    const targetOnline = isDeviceOnline(bridge, deviceId);
-    if (created && event.status === 'pending') {
-      notify?.(deviceId);
-    }
-
-    return {
-      eventId: event.id,
-      requestId: event.requestId,
-      status: event.status,
-      created,
-      targetOnline,
-    };
+    const { name, ...fields } = deliveryFields(input, now(), gmailEventTtlMs, true);
+    const queued = store.enqueueGoogleAssistantEvent({ ...fields, routeName: name });
+    return receipt(queued, fields.deviceId, notify, bridge);
   };
 }

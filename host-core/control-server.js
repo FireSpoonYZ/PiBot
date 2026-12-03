@@ -27,11 +27,8 @@ import {
 } from './shower-protocol.js';
 
 import { VAULT_ERROR_CODES, safeVaultError } from './vault-protocol.js';
-import {
-  BROWSER_SETUP_ERROR_CODES,
-  safeBrowserControlError,
-  safeGoogleSetupError,
-} from './browser-setup-protocol.js';
+import { BROWSER_ERROR_CODES, safeBrowserControlError } from './browser-setup-protocol.js';
+import { LIVE_EXTENSIONS_HEADER, parseLiveExtensionsHeader } from './remote-live-protocol.js';
 
 const BIND_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8787;
@@ -42,7 +39,7 @@ const MAX_STATUS_LIMIT = 200;
 
 const EXTRA_ERROR_STATUS = Object.freeze({
   ...Object.fromEntries(VAULT_ERROR_CODES.map(code => [code, 409])),
-  ...Object.fromEntries(BROWSER_SETUP_ERROR_CODES.map(code => [code, 409])),
+  ...Object.fromEntries(BROWSER_ERROR_CODES.map(code => [code, 409])),
   VAULT_INVALID_ARGUMENT: 400,
   VAULT_UNAVAILABLE: 503,
   BROWSER_UNAVAILABLE: 503,
@@ -52,11 +49,9 @@ const EXTRA_ERROR_STATUS = Object.freeze({
   BROWSER_PAGE_NOT_FOUND: 404,
   BROWSER_FRAME_TOO_LARGE: 413,
   BROWSER_BACKEND_FAILED: 502,
-  SETUP_FORBIDDEN: 403,
-  SETUP_ADMIN_REQUIRED: 403,
-  SETUP_SECRET_REJECTED: 400,
-  SETUP_CENTER_UNAVAILABLE: 503,
-  SETUP_CLOSED: 503,
+  GOOGLE_APPROVAL_EXPIRED: 409,
+  GOOGLE_WORKSPACE_PRIVACY_BLOCKED: 403,
+  GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE: 503,
   PRIMARY_BOT_PROTECTED: 409,
   BOT_ARCHIVED: 409,
   INVALID_STATE: 409,
@@ -77,7 +72,7 @@ const routes = [
   { method: 'POST', key: '/v1/bot-board', pattern: /^\/v1\/bot-board\/?$/, params: [], hasBody: true, handler: getBotBoard },
   { method: 'POST', key: '/v1/vault', pattern: /^\/v1\/vault\/?$/, params: [], hasBody: true, handler: vaultControl },
   { method: 'POST', key: '/v1/browser/control', pattern: /^\/v1\/browser\/control\/?$/, params: [], hasBody: true, handler: browserControl },
-  { method: 'POST', key: '/v1/google/setup/control', pattern: /^\/v1\/google\/setup\/control\/?$/, params: [], hasBody: true, handler: googleSetupControl },
+  { method: 'POST', key: '/v1/google/approval', pattern: /^\/v1\/google\/approval\/?$/, params: [], hasBody: true, handler: respondGoogleApproval },
   { method: 'POST', key: '/v1/tasks', pattern: /^\/v1\/tasks\/?$/, params: [], hasBody: true, handler: manageTasks },
   { method: 'POST', key: '/v1/center/provider/validate', pattern: /^\/v1\/center\/provider\/validate\/?$/, params: [], hasBody: true, handler: centerValidateProvider },
   { method: 'POST', key: '/v1/center/provider/discover', pattern: /^\/v1\/center\/provider\/discover\/?$/, params: [], hasBody: true, handler: centerDiscoverProvider },
@@ -160,7 +155,6 @@ const routes = [
 const SLOW_ROUTE_KEYS = new Set([
   '/v1/vault',
   '/v1/browser/control',
-  '/v1/google/setup/control',
   '/v1/bots/:botId/memory',
   '/v1/bots/:botId/memory/recall',
   '/v1/bots/:botId/memory/reflect',
@@ -371,7 +365,7 @@ async function dispatch(host, runtime, authorize, req, res, ctx) {
   // 这些路径走 Harness snapshot/commit/abortTask，不隐式 resume 调度器；
   // 模型、工具、问卷等执行路由仍被拒绝（runtime 侧另有 online/recovery 门禁兜底）。
   const OFFLINE_ALLOWED = new Set([
-    '/v1/vault', '/v1/browser/control', '/v1/google/setup/control',
+    '/v1/vault', '/v1/browser/control',
     '/v1/host', '/v1/settings', '/v1/service', '/v1/service/update', '/v1/bot-board',
     '/v1/bots/:botId/submissions', '/v1/bots/:botId/submissions/:requestId', '/v1/bots/:botId/abort',
     '/v1/bots/:botId/queue/withdraw',
@@ -470,8 +464,13 @@ async function getBot(host, runtime, params, body, req, res) {
   writeControlJson(res, 200, bot);
 }
 
+function requestSupportsGoogleApproval(req) {
+  return parseLiveExtensionsHeader(req.headers[LIVE_EXTENSIONS_HEADER]).googleApproval === true;
+}
+
 async function live(host, runtime, params, body, req, res) {
-  await serveBotLive(req, res, runtime, params.botId);
+  const googleApproval = requestSupportsGoogleApproval(req);
+  await serveBotLive(req, res, { watch: (botId) => runtime.watch(botId, { googleApproval }) }, params.botId);
 }
 
 async function findByRequest(host, runtime, params, body, req, res) {
@@ -533,7 +532,7 @@ async function history(host, runtime, params, body, req, res) {
     }
     options.chunked = chunked === 'true';
   }
-  const page = await runtime.history(params.botId, options);
+  const page = await runtime.history(params.botId, { ...options, googleApproval: requestSupportsGoogleApproval(req) });
   writeControlJson(res, 200, page);
 }
 
@@ -638,7 +637,7 @@ async function syncWorkContext(host, runtime, params, body, req, res) {
 async function workHistory(host, runtime, params, body, req, res) {
   const scopeId = workScopeId(params.scopeKey);
   const options = parseHistoryQuery(new URL(req.url, 'http://' + BIND_HOST).searchParams);
-  writeControlJson(res, 200, await runtime.workHistory(params.botId, scopeId, options));
+  writeControlJson(res, 200, await runtime.workHistory(params.botId, scopeId, { ...options, googleApproval: requestSupportsGoogleApproval(req) }));
 }
 
 async function workContextStatus(host, runtime, params, body, req, res) {
@@ -755,11 +754,9 @@ async function browserControl(host, runtime, params, body, req, res) {
   } catch (error) { throw safeBrowserControlError(error); }
 }
 
-async function googleSetupControl(host, runtime, params, body, req, res) {
-  try {
-    assertNoQuery(req);
-    writeControlJson(res, 200, await runtime.googleSetupControl(body, extractControlCaller(req)));
-  } catch (error) { throw safeGoogleSetupError(error); }
+async function respondGoogleApproval(host, runtime, params, body, req, res) {
+  assertNoQuery(req);
+  writeControlJson(res, 200, await runtime.respondGoogleApproval(body));
 }
 
 async function showerInput(host, runtime, params, body, req, res) {
@@ -788,7 +785,9 @@ async function models(host, runtime, params, body, req, res) {
 
 async function workLive(host, runtime, params, body, req, res) {
   assertNoQuery(req);
-  await serveWorkLive(req, res, runtime, params.botId, workScopeId(params.scopeKey));
+  const googleApproval = requestSupportsGoogleApproval(req);
+  await serveWorkLive(req, res, { watchWork: (botId, scopeId) => runtime.watchWork(botId, scopeId, { googleApproval }) },
+    params.botId, workScopeId(params.scopeKey));
 }
 
 async function scopesLive(host, runtime, params, body, req, res) {

@@ -10,6 +10,7 @@ import {
 } from './chatTurnModel';
 import {
   readToolPresentation,
+  type GoogleApprovalSubmitPayload,
   type GoogleChatCardContext,
   type QuestionnaireSubmitPayload,
   type VaultUnlockSubmitPayload,
@@ -176,6 +177,7 @@ export interface AssistantTurnBodyProps {
   forceExpand?: boolean;
   scopeKey: string;
   active: boolean;
+  isLatestTurn?: boolean;
   disabled?: boolean;
   variant?: 'mobile' | 'desktop';
   requesterName?: string;
@@ -184,6 +186,7 @@ export interface AssistantTurnBodyProps {
   onOpenLink?: (href: string) => void | Promise<unknown>;
   onSubmitQuestionnaire?: (installationId: string, input: QuestionnaireSubmitPayload) => Promise<unknown>;
   onSubmitVaultUnlock?: (input: VaultUnlockSubmitPayload) => Promise<unknown>;
+  onRespondGoogleApproval?: (input: GoogleApprovalSubmitPayload) => Promise<unknown>;
   onOpenTask?: (taskId: string, openEdit?: boolean) => void;
   onConfirmTaskPlan?: (taskId: string) => Promise<void> | void;
   onAnswerTaskPrompt?: (taskId: string, answer: string) => Promise<void> | void;
@@ -220,6 +223,7 @@ export function AssistantTurnBody({
   forceExpand,
   scopeKey,
   active,
+  isLatestTurn = false,
   disabled,
   variant,
   requesterName,
@@ -228,6 +232,7 @@ export function AssistantTurnBody({
   onOpenLink,
   onSubmitQuestionnaire,
   onSubmitVaultUnlock,
+  onRespondGoogleApproval,
   onOpenTask,
   onConfirmTaskPlan,
   onAnswerTaskPrompt,
@@ -241,12 +246,15 @@ export function AssistantTurnBody({
     presentationOnly: hideToolOutput,
     scopeKey,
     active,
+    isLatestTurn,
     disabled,
     variant,
     requesterName,
     googleContext,
     onSubmitQuestionnaire,
     onSubmitVaultUnlock,
+    onRespondGoogleApproval,
+    onOpenLink,
     onOpenTask,
     onConfirmTaskPlan,
     onAnswerTaskPrompt,

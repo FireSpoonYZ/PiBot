@@ -3,8 +3,8 @@ import type {
   VaultControlResult,
   BrowserControlInput,
   BrowserControlResult,
-  GoogleSetupControlInput,
-  GoogleSetupControlResult,
+  GoogleApprovalResponseInput,
+  GoogleApprovalResponseReceipt,
   BotRecord,
   BotBoardParams,
   BotBoardSnapshot,
@@ -218,7 +218,7 @@ export interface ControlClient {
    */
   vaultControl(input: VaultControlInput, options?: ControlClientCallOptions): Promise<VaultControlResult>;
   browserControl(input: BrowserControlInput, options?: ControlClientCallOptions): Promise<BrowserControlResult>;
-  googleSetupControl(input: GoogleSetupControlInput, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
+  respondGoogleApproval(input: GoogleApprovalResponseInput, options?: ControlClientCallOptions): Promise<GoogleApprovalResponseReceipt>;
   getShowerStatus(target: ShowerTarget, options?: ControlClientCallOptions): Promise<ShowerSession>;
   createShowerSession(
     target: ShowerTarget,

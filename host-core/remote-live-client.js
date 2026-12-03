@@ -411,6 +411,9 @@ export function installRemoteLive(client, hooks) {
     if (norm.kind === 'scopes' && !client.liveExtensions?.scopeDirectory) {
       throw makeError('CONTROL_UNAVAILABLE', 'not-sent');
     }
+    const outboundTarget = norm.googleApproval && !client.liveExtensions?.googleApproval
+      ? (({ googleApproval: _, ...rest }) => rest)(norm)
+      : norm;
     const isScope = norm.kind === 'scopes';
     let activeSameBucket = 0;
     for (const existing of subscriptions.values()) {
@@ -425,7 +428,7 @@ export function installRemoteLive(client, hooks) {
     const sub = {
       watchId,
       targetDeviceId,
-      target: norm,
+      target: outboundTarget,
       state: 'opening',
       finished: false,
       terminalError: null,
@@ -449,7 +452,7 @@ export function installRemoteLive(client, hooks) {
       sub.onAbort = () => terminateSub(sub, makeError('CANCELLED', 'unconfirmed'), true);
       liveSignal.addEventListener('abort', sub.onAbort, { once: true });
     }
-    const sent = sendFrame({ type: 'live-open', watchId, targetDeviceId, target: norm });
+    const sent = sendFrame({ type: 'live-open', watchId, targetDeviceId, target: outboundTarget });
     if (!sent.ok) {
       terminateSub(sub, makeError(sent.code, 'not-sent'), false);
       throw makeError(sent.code, 'not-sent');

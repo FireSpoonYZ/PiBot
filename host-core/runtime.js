@@ -72,7 +72,6 @@ import {
   GOOGLE_WORKSPACE_DATA_BOUNDARY,
   GOOGLE_WORKSPACE_MCP_INSTALLATION_ID,
   GOOGLE_WORKSPACE_RULE_SOURCE_TYPE,
-  GoogleWorkspacePrivacyState,
   isTrustedDataBoundary,
 } from './google-workspace-privacy.js';
 import { createBotLearning } from './bot-learning.js';
@@ -80,6 +79,7 @@ import { createBotManagementSkillSection } from './bot-management-skill.js';
 import { SOUL_MAX_BYTES } from './bot-soul.js';
 import { normalizeUserMessage } from './scope-protocol.js';
 import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
+import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 import { createCommunicationTools } from './communication-tools.js';
 import { createOperationTools } from './operation-tools.js';
 import { createCenterFilesTools } from './center-files-tools.js';
@@ -92,7 +92,8 @@ import { createShowerManager } from './shower-manager.js';
 import { createShowerTools } from './shower-tools.js';
 import { createRuntimeShower } from './runtime-shower.js';
 import { openRuntimeBrowserSetup } from './runtime-browser-setup.js';
-import { googleSetupAnswerLine } from './google-setup/vendor/orca/google-setup-card-turn.js';
+import { normalizeGoogleApprovalResponse } from './remote-control-protocol.js';
+import { projectGoogleApprovalHistoryEntry } from './remote-live-protocol.js';
 import { createVaultService } from './vault-service.js';
 import { createScheduleManager } from './host-schedules.js';
 import { createWebhookConsumer } from './host-webhooks.js';
@@ -172,6 +173,56 @@ function errWithCode(message, code) {
   return err;
 }
 
+function createGoogleApprovalWaiters() {
+  const pending = new Map();
+  let closed = false;
+  const expired = () => errWithCode('This Google approval is no longer pending.', 'GOOGLE_APPROVAL_EXPIRED');
+  return {
+    createPending({ challengeId, botId, callId, choices, expiresAt, signal }) {
+      const deadline = Date.parse(expiresAt);
+      if (closed || deadline <= Date.now() || signal.aborted) throw expired();
+      if (pending.has(challengeId)) throw errWithCode('Google approval is already pending.', 'REQUEST_CONFLICT');
+      let resolve;
+      const result = new Promise((done) => { resolve = done; });
+      const request = {
+        botId, callId, choices, deadline,
+        finish(decision) {
+          if (pending.get(challengeId) !== request) return;
+          pending.delete(challengeId);
+          clearTimeout(timer);
+          signal.removeEventListener('abort', cancel);
+          resolve(decision);
+        },
+      };
+      const cancel = () => request.finish({ status: 'cancelled' });
+      const timer = setTimeout(() => request.finish({ status: 'expired' }), Math.min(deadline - Date.now(), 2 ** 31 - 1));
+      timer.unref?.();
+      pending.set(challengeId, request);
+      signal.addEventListener('abort', cancel, { once: true });
+      return { result, cancel };
+    },
+    respond(input) {
+      const { challengeId, ...decision } = normalizeGoogleApprovalResponse(input);
+      const request = pending.get(challengeId);
+      if (!request) throw expired();
+      if (request.deadline <= Date.now()) {
+        request.finish({ status: 'expired' });
+        throw expired();
+      }
+      if (!decision.cancelled && !request.choices.some(({ value }) => value === decision.choice)) {
+        throw errWithCode('Choice is not offered by this Google approval.', 'INVALID_ARGUMENT');
+      }
+      // Remove the waiter before ACK. Only the original tool calls Center, once.
+      request.finish(decision);
+      return { ok: true, challengeId, status: 'accepted' };
+    },
+    close() {
+      closed = true;
+      for (const request of pending.values()) request.finish({ status: 'cancelled' });
+    },
+  };
+}
+
 function assertNonBlank(value, name) {
   if (typeof value !== 'string' || value.trim() === '') {
     throw errWithCode(`${name} must be a non-empty string`, 'INVALID_ARGUMENT');
@@ -197,17 +248,13 @@ function capExtensionName(installationId, version, botId) {
 
 /** Validate Center-synced `proactiveAssistant` effectiveConfig block on `builtin.google-workspace`. */
 export function normalizeProactiveAssistantConfig(raw) {
-  if (!isPlainObject(raw)) return null;
-  const role = raw.role === 'dedicated' || raw.role === 'existing' ? raw.role : null;
-  if (!role) return null;
+  if (!isPlainObject(raw) || raw.enabled === false) return null;
+  const role = raw.mode ?? raw.role;
+  if (role !== 'dedicated' && role !== 'existing') return null;
   const accounts = Array.isArray(raw.accounts)
     ? raw.accounts.filter((item) => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
     : [];
-  return {
-    role,
-    accounts,
-    hindsightPrivateMemory: raw.hindsightPrivateMemory === true,
-  };
+  return { role, accounts };
 }
 
 /** Extract trusted `proactiveAssistant` policy from a Bot's Center capability snapshot. */
@@ -223,19 +270,6 @@ export function extractProactiveAssistantConfigFromCapabilities(capabilities) {
   );
   if (!googleCap) return null;
   return normalizeProactiveAssistantConfig(googleCap.effectiveConfig?.proactiveAssistant);
-}
-
-/**
- * Tighten-only privacy revocation helper: immediately disables `hindsightPrivateMemory` when a
- * newer Center snapshot turns it off or unbinds/disables the assistant (even while the Bot is
- * busy / `waiting-idle`). Never grants `hindsightPrivateMemory: true` early and never weakens a
- * `dedicated` Bot's toolset lock before idle reconfiguration.
- */
-export function tightenProactiveAssistantPrivacy(existing, capabilities) {
-  if (!existing || existing.hindsightPrivateMemory !== true) return existing ?? null;
-  const desired = extractProactiveAssistantConfigFromCapabilities(capabilities);
-  if (desired?.hindsightPrivateMemory === true) return existing;
-  return { ...existing, hindsightPrivateMemory: false };
 }
 
 /**
@@ -297,25 +331,16 @@ export function selectBotExtensions({
   };
 }
 
-/**
- * Compute whether/what to write to `BotRecord.lastPreview` when a primary submission finishes:
- * - Silent `google-workspace-assistant` turn -> skip (preserve prior `lastPreview`).
- * - Positive `google-workspace-assistant` turn OR any turn on a dedicated proactive assistant Bot
- *   -> write desensitized fixed preview (`邮件与日程更新`) so raw email text never leaks to directory.
- * - Ordinary turn on normal / `existing` Bot -> write raw `answerText || ''`.
- */
+/** Google-derived replies never become Center directory previews. */
 export function computeCompletedLastPreview({
   isProactiveAssistantTurn = false,
   isDedicatedAssistantBot = false,
+  isGoogleWorkspaceTainted = false,
   answerText = '',
 } = {}) {
-  if (isProactiveAssistantTurn) {
-    if (isSilentAssistantReply(answerText)) {
-      return { skip: true, lastPreview: null };
-    }
-    return { skip: false, lastPreview: GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW };
-  }
-  if (isDedicatedAssistantBot) {
+  if (isProactiveAssistantTurn && isSilentAssistantReply(answerText)) return { skip: true, lastPreview: null };
+  if (isGoogleWorkspaceTainted) return { skip: false, lastPreview: GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW };
+  if (isProactiveAssistantTurn || isDedicatedAssistantBot) {
     return { skip: false, lastPreview: GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW };
   }
   return { skip: false, lastPreview: answerText || '' };
@@ -569,17 +594,9 @@ export async function openRuntime(options) {
   let coreExtensions = [];
   let toolSearchExtension = null;
   const botHostExtensionsFor = (botId) => browserSetup?.extensionsForBot(botId) ?? [];
-  const proactiveAssistantByBot = new Map(); // botId -> { role, accounts, hindsightPrivateMemory }
+  const proactiveAssistantByBot = new Map(); // botId -> { role, accounts }
   const dedicatedAllowedPluginExtNamesByBot = new Map(); // botId -> Set<string>
   const getProactiveAssistantConfig = (botId) => proactiveAssistantByBot.get(botId) ?? null;
-  function tightenBotProactivePrivacy(botId, capabilities) {
-    const existing = proactiveAssistantByBot.get(botId);
-    if (!existing || existing.hindsightPrivateMemory !== true) return false;
-    const tightened = tightenProactiveAssistantPrivacy(existing, capabilities);
-    if (tightened === existing) return false;
-    proactiveAssistantByBot.set(botId, tightened);
-    return true;
-  }
   const isHindsightManifestId = (id) => id === 'e-launcher.hindsight' || id === '@e-launcher/hindsight';
   async function syncBotProactivePolicy(botId, capabilities) {
     if (typeof botId !== 'string' || !botId) return;
@@ -631,8 +648,9 @@ export async function openRuntime(options) {
   let maintenance = false;
   let botModels = {};
   let getBotEntryWatermark;
-  let isBotTurnRunningReader = null;
   let runtime;
+  const googleApprovals = createGoogleApprovalWaiters();
+  const dataPrivacy = createGoogleWorkspacePrivacy({ getHarness: () => harness, context: CTX });
   const collaboration = createCollaborationService({
     host,
     ...options?.collaboration,
@@ -814,6 +832,7 @@ export async function openRuntime(options) {
   registry.install(defineExtension({
     name: 'host.bot-board',
     hooks: [hook(GenerationTask, botBoardResultHooks(() => harness, {
+      dataPrivacy,
       isProactiveAssistantTurn: async (conversationId, taskId, context) => {
         if (!harness || conversationId === undefined || conversationId === null) return false;
         const taskKey = taskId !== undefined && taskId !== null ? String(taskId) : null;
@@ -858,7 +877,7 @@ export async function openRuntime(options) {
       createGrepTool({ dataRoot: host.dataRoot, toolPaths: execution.toolPaths }),
       createFindTool({ dataRoot: host.dataRoot, toolPaths: execution.toolPaths }),
       createLsTool(),
-      createSessionSearchTool({ host, getHarness: () => harness, getWorkContexts: () => workContexts }),
+      createSessionSearchTool({ host, getHarness: () => harness, getWorkContexts: () => workContexts, dataPrivacy }),
     ],
     sections: [section('host-execution', (input) => {
       // Android 系统 sh 在描述中显式；Windows Git Bash 与 Linux bash 保持不变。
@@ -869,12 +888,6 @@ export async function openRuntime(options) {
       return `Tools execute on this host (device ${host.deviceId}) through ${shell}; they are not sandboxed. Default working directory: ${JSON.stringify(cwd ?? null)}.`;
     })],
   }));
-  const dataPrivacy = createGoogleWorkspacePrivacy({
-    getHarness: () => harness,
-    context: CTX,
-    documents: { BotSessionState },
-    canUsePrivateHindsightBank: (botId) => getProactiveAssistantConfig(botId)?.hindsightPrivateMemory === true,
-  });
   registry.install(defineExtension({
     name: 'host.communication',
     tools: createCommunicationTools({
@@ -981,7 +994,7 @@ export async function openRuntime(options) {
     getExecutionEnv: async (botId) => envFor({ conversationId: 'plugin:' + botId, cwd: host.getBot(botId).cwd }),
     getBotEntryWatermark: (botId) => getBotEntryWatermark(botId),
     dataPrivacy,
-    documents: { PrimaryIndex, RequestKeys, WorkIndex, WorkContextState, WorkDecisionState, RequestContext, ContextState: RequestContext, GenerationFailureState, GoogleWorkspacePrivacyState },
+    documents: { PrimaryIndex, RequestKeys, WorkIndex, WorkContextState, WorkDecisionState, RequestContext, ContextState: RequestContext, GenerationFailureState },
     sdk: {
       ...durable,
       defineDoc: (definition) => durable.defineDoc({ checkpointWhen: () => false, ...definition }),
@@ -998,6 +1011,11 @@ export async function openRuntime(options) {
         const client = centerRuntime.getClient();
         if (!client) throw errWithCode('center is offline', 'CENTER_OFFLINE');
         return client.callCapabilityTool(...args);
+      },
+      resumeCapabilityApproval: (...args) => {
+        const client = centerRuntime.getClient();
+        if (!client) throw errWithCode('center is offline', 'CENTER_OFFLINE');
+        return client.resumeCapabilityApproval(...args);
       },
     },
   };
@@ -1017,7 +1035,11 @@ export async function openRuntime(options) {
     listDirectoryBots: () => (tasksBridge ? tasksBridge.listDirectoryBots() : []),
   };
 
-  const rawPlugins = createPluginManager({ host, registry, installer: centerRuntime.installer, services, isOnline: () => online, vaultFacade: vault.facade, tasksFacade, waitsFacade });
+  const rawPlugins = createPluginManager({
+    host, registry, installer: centerRuntime.installer, services, isOnline: () => online,
+    vaultFacade: vault.facade, tasksFacade, waitsFacade,
+    googleApproval: { createPending: googleApprovals.createPending, hasClient: (botId) => live.hasGoogleApprovalClient(botId) },
+  });
   plugins = {
     ...rawPlugins,
     async applyBot(bot, capabilities, opts) {
@@ -1028,35 +1050,13 @@ export async function openRuntime(options) {
       }
       return result;
     },
-    dropGrants(botId, stale) {
-      const dropped = rawPlugins.dropGrants(botId, stale);
-      if (Array.isArray(dropped) && dropped.includes(GOOGLE_WORKSPACE_MCP_INSTALLATION_ID)) {
-        const existing = proactiveAssistantByBot.get(botId);
-        if (existing) {
-          proactiveAssistantByBot.set(botId, { ...existing, hindsightPrivateMemory: false });
-        }
-      }
-      return dropped;
-    },
     async revoke(botId, stale, capabilities) {
       const result = await rawPlugins.revoke(botId, stale, capabilities);
       if (Array.isArray(capabilities)) {
         const next = extractProactiveAssistantConfigFromCapabilities(capabilities);
-        if (!next) {
-          proactiveAssistantByBot.delete(botId);
-          dedicatedAllowedPluginExtNamesByBot.delete(botId);
-        } else {
-          const existing = proactiveAssistantByBot.get(botId);
-          proactiveAssistantByBot.set(botId, {
-            ...next,
-            hindsightPrivateMemory: Array.isArray(stale) && stale.includes(GOOGLE_WORKSPACE_MCP_INSTALLATION_ID)
-              ? false
-              : next.hindsightPrivateMemory,
-          });
-          if (existing?.role === 'dedicated' && next.role !== 'dedicated') {
-            dedicatedAllowedPluginExtNamesByBot.delete(botId);
-          }
-        }
+        if (next) proactiveAssistantByBot.set(botId, next);
+        else proactiveAssistantByBot.delete(botId);
+        if (next?.role !== 'dedicated') dedicatedAllowedPluginExtNamesByBot.delete(botId);
       }
       return result;
     },
@@ -1339,6 +1339,7 @@ export async function openRuntime(options) {
     host,
     getHarness: () => harness,
     getWaits: () => waitsBridge,
+    dataPrivacy,
     // work watch 授权复用共享 MessageLog 的只读 resolveWorkContext（含 former-member 定向历史）。
     resolveWorkContext: (botId, scopeId) => workContexts.resolveWorkContext(botId, scopeId),
   });
@@ -1364,33 +1365,8 @@ export async function openRuntime(options) {
       getWorkContexts: () => workContexts,
       resolveConversationBot: services.resolveConversationBot,
       nativeBridge,
-      isOnline: () => online && !maintenance,
       isMaintenance: () => maintenance,
-      getCenterUrl: () => centerRuntime.centerUrl ?? null,
-      getCenterGoogleStatus: async ({ signal } = {}) => {
-        if (!online || maintenance) {
-          return { reachable: false, client: { configured: false }, accounts: [] };
-        }
-        if (typeof centerRuntime.getGoogleStatus === 'function') {
-          return await centerRuntime.getGoogleStatus({ signal });
-        }
-        const client = centerRuntime.getClient?.();
-        if (!client || typeof client.getGoogleStatus !== 'function') {
-          return { reachable: false, client: { configured: false }, accounts: [] };
-        }
-        return await client.getGoogleStatus({ signal });
-      },
-      isBotTurnRunning: (botId) => (typeof isBotTurnRunningReader === 'function' ? isBotTurnRunningReader(botId) : null),
       onBrowserEvent: options?.onBrowserEvent,
-      onSetupEvent: (event) => {
-        try {
-          if (event?.type === 'run-changed' || event?.type === 'cards-due') {
-            live.setGoogleSetupRevision(event.botId, event.run?.revision);
-          }
-        } finally {
-          options?.onSetupEvent?.(event);
-        }
-      },
       abortBotTurn: async (botId) => {
         if (!harness) return;
         const bot = host.getBot(botId);
@@ -1411,7 +1387,6 @@ export async function openRuntime(options) {
       },
       context: CTX,
       createBotBrowserService: options?.createBotBrowserService,
-      createGoogleSetupService: options?.createGoogleSetupService,
       createBrowserProvider: options?.createBrowserProvider,
     });
     browserSetup.prepareExistingBots();
@@ -1487,7 +1462,6 @@ export async function openRuntime(options) {
     setBotModels: (value) => { botModels = value; },
     getBotModels: () => botModels,
     setWatermarkReader: (fn) => { getBotEntryWatermark = fn; },
-    setBotTurnRunningReader: (fn) => { isBotTurnRunningReader = fn; },
     botAdmissions: bots,
     onBotsChanged: options?.onBotsChanged,
     onBotsSync: options?.onBotsSync,
@@ -1500,8 +1474,8 @@ export async function openRuntime(options) {
     proactiveAssistantByBot,
     dedicatedAllowedPluginExtNamesByBot,
     getProactiveAssistantConfig,
-    tightenBotProactivePrivacy,
     vault,
+    googleApprovals,
     schedules,
     setTasksBridge: (bridge) => { tasksBridge = bridge; },
     setWaitsBridge: (bridge) => { waitsBridge = bridge; },
@@ -1574,7 +1548,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, coreExtensions, codemodeExtension, finalBudgetExtension, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, setBotTurnRunningReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, botHostExtensionsFor, proactiveProfileOptions, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, tightenBotProactivePrivacy, vault, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, coreExtensions, codemodeExtension, finalBudgetExtension, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, botHostExtensionsFor, proactiveProfileOptions, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -1802,78 +1776,23 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
   // 跟踪在飞的主会话提交：完成时记录 lastActivityAt 与 lastPreview。
   const trackedSubmissions = new Map(); // submissionId -> { botId, nativeId, requestId? }
-  setBotTurnRunningReader?.((botId) => {
-    for (const info of trackedSubmissions.values()) {
-      if (info?.botId === botId) return true;
-    }
-    return false;
-  });
   const stopInFlight = new Map();     // botId -> 在飞「停止此 Bot」Promise：重复 abort 共用同一协调，绝不并发争用。
   const completedSubmissions = new Set(); // submissionId
-  const proactiveAssistantRequestIds = new Set(); // `${botId}\0${requestId}`
   let submissionCheckPromise = null;
   let checkSubmissionsAgain = false;
   let webhooks = null;
 
-  function noteProactiveAssistantRequest(botId, requestId) {
-    if (typeof botId !== 'string' || !botId || typeof requestId !== 'string' || !requestId) return;
-    const key = botId + '\u0000' + requestId;
-    if (proactiveAssistantRequestIds.size >= 4096) {
-      const oldest = proactiveAssistantRequestIds.values().next().value;
-      if (oldest !== undefined) proactiveAssistantRequestIds.delete(oldest);
-    }
-    proactiveAssistantRequestIds.add(key);
-  }
-
   function clearBotProactiveState(botId) {
-    proactiveAssistantByBot?.delete(botId);
-    dedicatedAllowedPluginExtNamesByBot?.delete(botId);
-    const prefix = botId + '\u0000';
-    for (const key of [...proactiveAssistantRequestIds]) {
-      if (key.startsWith(prefix)) proactiveAssistantRequestIds.delete(key);
-    }
+    proactiveAssistantByBot.delete(botId);
+    dedicatedAllowedPluginExtNamesByBot.delete(botId);
   }
 
-  async function resolveCompletedSubmissionProactive(botId, formatted) {
-    const reqId = typeof formatted?.requestId === 'string' && formatted.requestId !== '' ? formatted.requestId : null;
-    if (!reqId) return false;
-    const key = botId + '\u0000' + reqId;
-    if (proactiveAssistantRequestIds.has(key)) {
-      proactiveAssistantRequestIds.delete(key);
-      return true;
-    }
-    const bot = host.getBot(botId);
-    if (!bot) return false;
-    const conversation = await getPrimaryConversation(harness, bot, {}, CTX).catch(() => null);
-    if (!conversation) return false;
-    try {
-      const sessionState = await harness.snapshot(BotSessionState, conversation.id, CTX);
-      const turn = sessionState?.completedTurns?.[reqId] ??
-        (sessionState?.activeTurn?.requestId === reqId ? sessionState.activeTurn : null);
-      if (turn) {
-        return turn.sender?.kind === 'host' && turn.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
-      }
-      const record = await harness.commit((tx) => tx.submissionByRequest(conversation.id, reqId), CTX);
-      if (record?.entry !== undefined) {
-        const entry = await harness.commit((tx) => tx.entry(record.entry), CTX);
-        return (
-          (entry?.data?.turn?.sender?.kind === 'host' &&
-            entry?.data?.turn?.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE) ||
-          (entry?.data?.attribution?.kind === 'host' &&
-            entry?.data?.attribution?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE)
-        );
-      }
-    } catch {
-      /* ignore lookup failure */
-    }
-    return false;
-  }
-
-  function applyCompletedSubmissionActivity(botId, formatted, isProactiveAssistantTurn) {
+  function applyCompletedSubmissionActivity(botId, formatted, isProactiveAssistantTurn, isGoogleWorkspaceTainted) {
     const isDedicatedAssistantBot = getProactiveAssistantConfig?.(botId)?.role === 'dedicated';
     const previewDecision = computeCompletedLastPreview({
       isProactiveAssistantTurn,
       isDedicatedAssistantBot,
+      isGoogleWorkspaceTainted,
       answerText: formatted.answerText || '',
     });
     if (!previewDecision.skip && !closing) {
@@ -1894,33 +1813,33 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     learning.noteCompletedSubmission(botId, formatted);
   }
 
-  function recordCompletedSubmission(botId, formatted) {
+  async function recordCompletedSubmission(botId, formatted) {
     if (!formatted || formatted.status !== 'done') return;
     const submissionId = formatted.submissionId;
+    let wasTracked = false;
     if (submissionId !== undefined && submissionId !== null) {
-      trackedSubmissions.delete(submissionId);
+      wasTracked = trackedSubmissions.delete(submissionId);
       if (completedSubmissions.has(submissionId)) return;
       completedSubmissions.add(submissionId);
     }
-    const reqId = typeof formatted.requestId === 'string' && formatted.requestId !== '' ? formatted.requestId : null;
-    const key = reqId ? botId + '\u0000' + reqId : null;
-    if (key && proactiveAssistantRequestIds.has(key)) {
-      proactiveAssistantRequestIds.delete(key);
-      applyCompletedSubmissionActivity(botId, formatted, true);
-      return;
-    }
-    if (!reqId) {
-      applyCompletedSubmissionActivity(botId, formatted, false);
-      return;
-    }
-    // Always check durable BotSessionState / submission entry when in-memory tracking did not
-    // observe submitPrimary (e.g. crash recovery before Center snapshot or assistant paused/unbound
-    // while an in-flight proactive turn finished), so raw email text or "(pass)" never leaks.
-    return resolveCompletedSubmissionProactive(botId, formatted)
-      .then(
-        (isProactive) => applyCompletedSubmissionActivity(botId, formatted, isProactive),
-        () => applyCompletedSubmissionActivity(botId, formatted, false),
+    let proactive = false;
+    let tainted = true;
+    try {
+      const { record, input } = await harness.commit(async (tx) => {
+        const record = await tx.submission(submissionId);
+        const input = record?.type === 'input' ? await tx.entry(record.entry) : null;
+        return { record, input };
+      }, CTX);
+      proactive = [input?.data?.turn?.sender, input?.data?.attribution].some(
+        (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
       );
+      // The receipt may belong to an older reset or fork; use its own native answer, not today's primary tail.
+      if (record?.type === 'input' && Number.isSafeInteger(record.answer)) {
+        tainted = await dataPrivacy.isConversationTainted(record.conversationId, { throughEntryId: record.answer });
+      }
+    } catch { /* A failed check must never publish a raw reply. */ }
+    applyCompletedSubmissionActivity(botId, formatted, proactive, tainted);
+    if (wasTracked) turns.pump(botId);
   }
 
   function checkTrackedSubmissions() {
@@ -1956,9 +1875,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
               } else if (statusRecord.status === 'unanswered') {
                 trackedSubmissions.delete(submissionId);
                 const settledReqId = statusRecord.requestId ?? info.requestId;
-                if (typeof settledReqId === 'string' && settledReqId) {
-                  proactiveAssistantRequestIds.delete(info.botId + '\u0000' + settledReqId);
-                }
                 webhooks?.notifySubmissionSettled?.(settledReqId);
                 drainSelfSoul(info.botId);
                 turns.pump(info.botId);
@@ -2013,6 +1929,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     plugins.suspend();
     plugins.abortActions();
     browserSetup.suspend();
+    googleApprovals.close();
     closePromise ??= (async () => {
       // Seal secret access before waiting for any runtime work to drain.
       const vaultClose = vault.close();
@@ -2480,9 +2397,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     const dataBoundary = kind === 'host' && trustedDataBoundary !== null
       ? trustedDataBoundary
       : null;
-    if (sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE && typeof safeInput.requestId === 'string' && safeInput.requestId) {
-      noteProactiveAssistantRequest(botId, safeInput.requestId);
-    }
     const trustedInput = {
       ...safeInput,
       stopEpoch,
@@ -2766,7 +2680,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     await browserSetup.releaseBot(botId);
     host.deleteBot({ botId });
     clearBotProactiveState(botId);
-    live.clearGoogleSetupRevision(botId);
     await attachmentStore.removeBot(botId);
     initializedBots.delete(botId);
     return true;
@@ -2904,9 +2817,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
           const desired = new Map((snapshot.bots ?? []).map((bot) => [bot.botId, bot]));
           for (const record of host.listBots()) {
             const capabilities = desired.get(record.botId)?.capabilities ?? [];
-            // Synchronous tighten-only revocation for Hindsight private memory even when
-            // builtin.google-workspace stays enabled/authorized (only effectiveConfig changed).
-            tightenBotProactivePrivacy?.(record.botId, capabilities);
             const stale = plugins.staleGrants(record.botId, capabilities, credentials);
             if (!stale.length) continue;
             // 先把任务类型名取下来，再做删除；之后的实例释放不会让这里丢信息。
@@ -2935,8 +2845,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
    */
   async function applyBotConfiguration(record, selection, capabilities, deployment, credentials, desiredCwd) {
     const botId = record.botId;
-    // Immediately tighten Hindsight private memory if revoked, even if this Bot later returns waiting-idle.
-    tightenBotProactivePrivacy?.(botId, capabilities);
     try {
       // 1. 授权先收紧（幂等；新快照到达时 HostService 已先做过一次）。
       const stale = plugins.staleGrants(botId, capabilities, credentials);
@@ -3265,7 +3173,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await browserSetup.releaseBot(botId);
       const res = host.deleteBot({ botId });
       clearBotProactiveState(botId);
-      live.clearGoogleSetupRevision(botId);
       await attachmentStore.removeBot(botId);
       initializedBots.delete(botId);
       if (onBotsSync) await onBotsSync();
@@ -3488,9 +3395,15 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         }
         return { botId, conversationId: bot.primaryConversationId, items: [], nextCursor: null, clearedThroughEntryId: 0 };
       }
-      // 传 harness 让 helper 读取 BotSessionState 并给原始 entry 补 data.attribution；
-      // 不传会让 raw 历史覆盖 live 归属时丢来源。helper 第4参为 {afterReset,sessionState?,harness?,waits?,botId?}。
-      const page = await readPrimaryHistory(conversation, historyOptions, CTX, { afterReset: true, harness, waits, botId });
+      // Project before pagination so legacy readers never see the card, even in a serialized entry chunk.
+      const historySource = {
+        id: conversation.id,
+        async entries(...args) {
+          const page = await conversation.entries(...args);
+          return { ...page, items: page.items.map((entry) => projectGoogleApprovalHistoryEntry(entry, options.googleApproval === true)) };
+        },
+      };
+      const page = await readPrimaryHistory(historySource, historyOptions, CTX, { afterReset: true, harness, waits, botId });
       return { botId, conversationId: bot.primaryConversationId, ...page };
     },
 
@@ -3835,9 +3748,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
                 cursor = page.next;
               }
             }
-            const inheritedPrivacy = await dataPrivacy.prepareForkInheritanceInTx(tx, {
-              sourceConversationId: conversation.id,
-              beforeEntryId,
+            const inheritedPrivacy = await dataPrivacy.readPrivacyStateForForkInTx(tx, {
+              sourceConversationId: conversation.id, beforeEntryId,
             });
             await waits.cancelConversationInTransaction(botId, conversation.id, tx);
             const rec = beforeEntryId !== null
@@ -3924,7 +3836,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
               const dispatchDraft = await tx.doc(TaskDispatchContexts, rec.id);
               dispatchDraft.byRequest = copyJson(dispatchContextsSnapshot.byRequest);
             }
-            await dataPrivacy.applyForkInheritanceInTx(tx, rec.id, inheritedPrivacy);
+            await dataPrivacy.copyPrivacyStateForForkInTx(tx, {
+              sourceConversationId: conversation.id, targetConversationId: rec.id, beforeEntryId, inheritedDirty: inheritedPrivacy,
+            });
             primaryIndex.byPrimary[bot.primaryConversationId] = rec.id;
             return rec.id;
           }, CTX);
@@ -4005,7 +3919,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     getWorkContext: workContexts.getWorkContext,
     // 显式同步与发送/设置同队列：决策内部走 raw workContexts.syncWorkContext（已在 Bot 准入内），不会递归取 lane。
     syncWorkContext: (botId, scopeId, options) => admitBot(botId, () => workContexts.syncWorkContext(botId, scopeId, options)),
-    workHistory: workContexts.workHistory,
+    async workHistory(botId, scopeId, options = {}) {
+      const page = await workContexts.workHistory(botId, scopeId, options);
+      return { ...page, items: page.items.map((entry) => projectGoogleApprovalHistoryEntry(entry, options.googleApproval === true)) };
+    },
     async workContextStatus(botId, scopeId) {
       await workContexts.resolveWorkContext(botId, scopeId);
       return plugins.actionByName(botId, 'contextStatus', { scopeId });
@@ -4047,25 +3964,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     // 统一图形环境（Android/Windows/Linux 同签名）：status/frame 只读，takeover 复用 conversation.abort。
     vaultControl: vault.control,
     browserControl: browserSetup.browserControl,
-    googleSetupControl(input, callerContext) {
-      const stopEpoch = turns.stopEpoch(input?.botId);
-      return browserSetup.googleSetupControl(input, callerContext, async ({ botId, runId, revision, card, values }) => {
-        if (closing || isMaintenance()) return false;
-        const fingerprint = createHash('sha256').update(JSON.stringify([runId, revision])).digest('hex');
-        const receipt = await submitPrimary(botId, {
-          requestId: `google-setup-${fingerprint}`,
-          text: [
-            googleSetupAnswerLine(card, values),
-            `Call google_setup(action="show") first. Continue only if view.id is ${JSON.stringify(runId)} and view.state is "running".`,
-            'Follow the latest guidance for the current setup mode, owner handoffs, and sensitive steps.',
-          ].join('\n'),
-          origin: { sender: { kind: 'host', name: 'Google 配置' } },
-        }, stopEpoch, {
-          continuationTurn: { kind: 'primary', scopeId: null, replyTarget: { kind: 'primary' } },
-        });
-        return ['queued', 'placed', 'done'].includes(receipt?.status);
-      });
-    },
+    respondGoogleApproval: googleApprovals.respond,
     getShowerStatus: showerRuntime.getShowerStatus,
     createShowerSession: showerRuntime.createShowerSession,
     getShowerFrame: showerRuntime.getShowerFrame,
@@ -4324,14 +4223,13 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
   // 模型、工具、问卷等执行路径仍受 Center 门禁（运行时本就对 SDK 抛离线错）。
   // scope 查询是纯本地账本读取（不调度、不触碰模型），离线也放行给被动浏览 UI；
   // createScope/updateScope/publishUserMessage 等写路径仍受 Center 门禁。
-  const offlineMethods = new Set(['vaultControl', 'browserControl', 'googleSetupControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'watchScopes', 'getBotBoard',
+  const offlineMethods = new Set(['vaultControl', 'browserControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'watchScopes', 'getBotBoard',
     'uploadAttachment', 'getAttachment',
     'scopeHistory', 'getScopeMessage', 'getScopeMessageDelivery', 'getScopeState', 'listScopeStates', 'listScopeReplicas']);
   const maintenanceAllowed = new Set([...offlineMethods, 'getCurrentDevice', 'getBot', 'getModelCatalog', 'getBotSoul', 'listScopes']);
   maintenanceAllowed.delete('submit');
   maintenanceAllowed.delete('uploadAttachment');
   maintenanceAllowed.delete('browserControl');
-  maintenanceAllowed.delete('googleSetupControl');
   return new Proxy(runtime, {
     get(target, key) {
       const value = target[key];

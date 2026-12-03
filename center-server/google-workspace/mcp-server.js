@@ -1,720 +1,422 @@
-// Built-in Center-hosted Google Workspace MCP server & in-process transport adapter.
-// Aggregates mailCalendarTools and fileTools behind a real @modelcontextprotocol/sdk
-// Server connected to @earendil-works/pi-mcp McpClient over an InMemoryTransport bridge.
-//
-// Security invariants:
-// - Exposes ONLY Google Workspace business tools (never account/OAuth/secret management).
-// - Resolves the authorized GoogleApi per call via accounts.api(account) without guessing
-//   when multiple accounts exist and without caching grants in Host snapshots.
-// - Strips any model-supplied caller/actor/credential fields; trusted caller identity
-//   flows solely through Center's authenticated AsyncLocalStorage context.
-// - Never echoes binary/base64 transfer payloads or tokens/secrets into text content or errors.
-
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { McpClient } from '@earendil-works/pi-mcp';
-import * as googleWorkspaceContract from '../../center-contract/google-workspace.js';
-import { mailCalendarTools } from './mail-calendar-tools.js';
-import { fileTools } from './file-tools.js';
+import { randomUUID } from 'node:crypto';
 import {
-  GOOGLE_WORKSPACE_INSTALLATION_ID,
-  GOOGLE_WORKSPACE_VERSION,
-} from './constants.js';
+  GOOGLE_ASSISTANT_ALLOWED_TOOLS,
+  GOOGLE_BLOCKED_UPSTREAM_TOOLS,
+  GOOGLE_PEOPLE_ALLOWED_TOOLS,
+  GOOGLE_PRODUCTS,
+  formatGoogleToolName,
+  googleMcpEndpointUrl,
+  grantedGoogleProducts,
+  parseGoogleToolName,
+} from '../../center-contract/google-workspace.js';
+import { GOOGLE_WORKSPACE_INSTALLATION_ID, GOOGLE_WORKSPACE_VERSION } from './constants.js';
+import {
+  GoogleMcpError,
+  buildGoogleApprovalResumeParams,
+  callGoogleMcp,
+  listGoogleMcpTools,
+  parseGoogleInputRequired,
+  scrubGoogleSecrets,
+} from './google-mcp-http.js';
 
-export { GOOGLE_WORKSPACE_INSTALLATION_ID };
+export { GOOGLE_WORKSPACE_INSTALLATION_ID, scrubGoogleSecrets };
+export const PROACTIVE_ASSISTANT_ALLOWED_TOOLS = GOOGLE_ASSISTANT_ALLOWED_TOOLS;
 
-const FALLBACK_GOOGLE_ASSISTANT_ALLOWED_TOOLS = Object.freeze([
-  'gmail_search',
-  'gmail_read',
-  'gmail_draft',
-  'calendar_list',
-  'calendar_get',
-  'calendar_suggest-time',
-  'contacts_find',
-  'drive_search',
-  'drive_list',
-  'drive_read',
-  'docs_read',
-  'sheets_read',
+const CATALOG_TTL_MS = 15 * 60_000;
+const CATALOG_MISS_TIMEOUT_MS = 2_500;
+const CATALOG_REFRESH_TIMEOUT_MS = 10_000;
+const CHALLENGE_TTL_MS = 5 * 60_000;
+const MAX_CHALLENGES = 64;
+const MAX_ARGUMENT_BYTES = 512 * 1024;
+const MAX_RESULT_BYTES = 64 * 1024;
+const DRAFT_TOOL = 'gmail__create_draft';
+const UPSTREAM_TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
+const DRAFT_FIELDS = new Set(['replyToMessageId', 'body', 'htmlBody']);
+const LOCAL_ARGUMENT_KEYS = new Set([
+  'account', '_meta', 'requestState', 'inputResponses', 'challengeId', 'callId',
+  'caller', 'actor', 'askedBy', 'ownerKey', 'owner', 'deviceId', 'botId', 'botToken', 'callerSessionId',
+  'backgroundProactive', 'interactiveApproval', 'acceptLanguage', 'signal',
+  'oauthToken', 'accessToken', 'access_token', 'refreshToken', 'refresh_token', 'idToken', 'id_token',
+  'clientSecret', 'client_secret', 'authorization', '__proto__', 'constructor', 'prototype',
 ]);
 
-export const PROACTIVE_ASSISTANT_ALLOWED_TOOLS = Object.freeze(
-  Array.isArray(googleWorkspaceContract.GOOGLE_ASSISTANT_ALLOWED_TOOLS)
-    ? [...googleWorkspaceContract.GOOGLE_ASSISTANT_ALLOWED_TOOLS]
-    : [...FALLBACK_GOOGLE_ASSISTANT_ALLOWED_TOOLS],
-);
+function fail(code, message) {
+  throw Object.assign(new Error(message), { code });
+}
 
-const ALLOWED_PROACTIVE_TOOLS = new Set(PROACTIVE_ASSISTANT_ALLOWED_TOOLS);
-
-const FORBIDDEN_PROACTIVE_DRAFT_KEYS = Object.freeze([
-  'to',
-  'cc',
-  'bcc',
-  'replyAll',
-  'forward',
-  'draft',
-  'attach',
-  'attachments',
-]);
-
-const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
-const AMBIGUOUS_ACCOUNT_CODES = new Set([
-  'GOOGLE_ACCOUNT_AMBIGUOUS',
-  'GOOGLE_MULTIPLE_ACCOUNTS',
-  'MULTIPLE_ACCOUNTS',
-  'AMBIGUOUS_ACCOUNT',
-]);
-
-// Model arguments must never supply caller/actor, execution-mode, or secret fields.
-const FORBIDDEN_MODEL_ARG_KEYS = new Set([
-  'askedBy',
-  'caller',
-  'actor',
-  'botToken',
-  'callerSessionId',
-  'deviceId',
-  'botId',
-  'ownerKey',
-  'owner',
-  'oauthToken',
-  'accessToken',
-  'refreshToken',
-  'clientSecret',
-  'authorization',
-  'backgroundProactive',
-  '__proto__',
-  'constructor',
-  'prototype',
-]);
-
-// Field names that may carry Host<->Center file transfer bytes (consumed by Host
-// finishGoogleFileCall and never echoed into LLM text blocks).
-const BINARY_PAYLOAD_KEYS = new Set([
-  'base64',
-  'contentBase64',
-  'dataBase64',
-  'bytesBase64',
-  'fileBase64',
-  'attachmentBase64',
-  'bodyBase64',
-  'binary',
-  'bytes',
-  'buffer',
-  'rawBytes',
-]);
-
-const TRANSFER_CONTAINER_KEYS = new Set([
-  'fileTransfer',
-  'transfer',
-  'download',
-  'downloadTransfer',
-  'attachmentTransfer',
-]);
-
-function isPlainObject(value) {
+function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function scrubGoogleSecrets(text) {
-  if (typeof text !== 'string' || !text) return '';
-  return text
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
-    .replace(/\bya29\.[A-Za-z0-9._-]{10,}/g, '[redacted-token]')
-    .replace(/\b1\/\/[A-Za-z0-9._-]{10,}/g, '[redacted-token]')
-    .replace(/\bGOCSPX-[A-Za-z0-9._-]{6,}/g, '[redacted-secret]')
-    .replace(/(["']?(?:client_secret|clientSecret|refresh_token|refreshToken|access_token|accessToken|id_token|idToken)["']?\s*[:=]\s*["']?)([^"'\s,&}]+)/gi, '$1[redacted]');
+export function resolveReadDraftPolicy(caller, getAssistantBinding) {
+  const binding = getAssistantBinding?.();
+  if (binding?.enabled !== true || !caller?.deviceId || !caller?.botId
+    || binding.deviceId !== caller.deviceId || binding.botId !== caller.botId) {
+    return { restricted: false, allowedAccounts: null, mode: null };
+  }
+  const mode = binding.mode ?? null;
+  const restricted = mode === 'dedicated' || (mode === 'existing' && caller.backgroundProactive === true);
+  const allowedAccounts = restricted && Array.isArray(binding.accounts)
+    ? new Set(binding.accounts.filter(email => typeof email === 'string').map(email => email.trim().toLowerCase()).filter(Boolean))
+    : null;
+  return { restricted, allowedAccounts, mode };
 }
 
-function safeHttpsUrl(value) {
-  if (typeof value !== 'string' || !value) return undefined;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'https:' ? parsed.href : undefined;
-  } catch {
-    return undefined;
-  }
+function canInteract(caller, policy) {
+  return caller?.interactiveApproval === true && caller?.backgroundProactive !== true && !policy.restricted;
 }
 
-function normalizeSchema(rawSchema) {
-  const base = isPlainObject(rawSchema) ? structuredClone(rawSchema) : { type: 'object', properties: {} };
-  if (base.type !== 'object') base.type = 'object';
-  if (!isPlainObject(base.properties)) base.properties = {};
-  if (!Object.prototype.hasOwnProperty.call(base.properties, 'account')) {
-    base.properties.account = {
-      type: 'string',
-      description: 'Optional connected Google account email or ID (required when multiple Google accounts are connected).',
-    };
-  }
-  return base;
+function endpointMode(product, interactive) {
+  return product === 'contacts' || interactive ? 'interactive' : 'self';
 }
 
-function normalizeTools(rawTools) {
-  const list = [];
-  const byName = new Map();
-  for (const tool of rawTools) {
-    if (!tool || typeof tool !== 'object') {
-      throw new Error('Google Workspace tool entry must be an object');
-    }
-    const name = typeof tool.name === 'string' ? tool.name.trim() : '';
-    if (!name || /\s/.test(name) || /[\x00-\x1f\x7f]/.test(name)) {
-      throw new Error(`Invalid Google Workspace tool name: ${String(tool.name)}`);
-    }
-    if (typeof tool.run !== 'function') {
-      throw new Error(`Google Workspace tool "${name}" is missing a run() handler`);
-    }
-    if (byName.has(name)) {
-      throw new Error(`Duplicate Google Workspace tool name: ${name}`);
-    }
-    const normalized = {
-      name,
-      description: typeof tool.description === 'string' ? tool.description : '',
-      inputSchema: normalizeSchema(tool.inputSchema),
-      run: tool.run,
-    };
-    list.push(normalized);
-    byName.set(name, normalized);
-  }
-  return { list, byName };
+function allowedTool(product, name, restricted) {
+  return !GOOGLE_BLOCKED_UPSTREAM_TOOLS.includes(name)
+    && (product !== 'contacts' || GOOGLE_PEOPLE_ALLOWED_TOOLS.includes(name))
+    && (!restricted || PROACTIVE_ASSISTANT_ALLOWED_TOOLS.includes(name));
 }
 
-function sanitizeModelArgs(rawArgs) {
-  if (rawArgs === undefined || rawArgs === null) return {};
-  if (!isPlainObject(rawArgs)) {
-    throw Object.assign(new Error('Tool arguments must be an object'), { code: 'INVALID_ARGUMENT' });
-  }
-  const clean = {};
-  for (const [key, value] of Object.entries(rawArgs)) {
-    if (FORBIDDEN_MODEL_ARG_KEYS.has(key)) continue;
-    clean[key] = value;
+function cleanArguments(args = {}) {
+  if (!isObject(args)) fail('INVALID_ARGUMENT', 'Google tool arguments must be an object.');
+  const clean = Object.fromEntries(Object.entries(args).filter(([key]) => !LOCAL_ARGUMENT_KEYS.has(key)));
+  if (Buffer.byteLength(JSON.stringify(clean)) > MAX_ARGUMENT_BYTES) {
+    fail('PAYLOAD_TOO_LARGE', 'Google tool arguments exceed 512 KiB.');
   }
   return clean;
 }
 
-function extractAccountArg(args) {
-  const raw = args.account;
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  if (typeof raw !== 'string') {
-    throw Object.assign(new Error('account must be a string'), { code: 'INVALID_ARGUMENT' });
+function validateDraft(args) {
+  if (typeof args.replyToMessageId !== 'string' || !args.replyToMessageId.trim()
+    || !(typeof args.body === 'string' || typeof args.htmlBody === 'string')
+    || Object.entries(args).some(([key, value]) => !DRAFT_FIELDS.has(key) || typeof value !== 'string')) {
+    fail('FORBIDDEN', 'Assistant drafts must be in-thread replies with only replyToMessageId and body or htmlBody.');
   }
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.length > 320 || /[\x00-\x1f\x7f]/.test(trimmed)) {
-    throw Object.assign(new Error('Invalid account identifier'), { code: 'INVALID_ARGUMENT' });
-  }
-  return trimmed;
 }
 
-const DOWNLOAD_TOOL_NAMES = new Set([
-  'drive_download',
-  'gmail_attachment',
-  'gmail_read',
-]);
-
-function isBinaryDownloadObject(value) {
-  return isPlainObject(value)
-    && typeof value.data === 'string'
-    && value.data.length > 0
-    && (value.file !== undefined
-      || value.name !== undefined
-      || value.mimeType !== undefined
-      || value.ref !== undefined
-      || value.attachmentId !== undefined
-      || value.size !== undefined);
+function trimResult(text) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= MAX_RESULT_BYTES) return text;
+  const note = '\n[Google result truncated at 64 KiB.]';
+  return new TextDecoder().decode(bytes.subarray(0, MAX_RESULT_BYTES - Buffer.byteLength(note)), { stream: true }) + note;
 }
 
-function redactBinaryValue(value, keyName = '', depth = 0, forceRedactDataString = false) {
-  if (depth > 16) return '[truncated]';
-  if (value === null || value === undefined) return value;
-  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
-    return `[binary omitted (${value.byteLength} bytes)]`;
+function textResult(text, isError) {
+  return { content: [{ type: 'text', text: trimResult(text) }], ...(isError ? { isError: true } : {}) };
+}
+
+const BINARY_FIELD = /^(?:raw(?:Bytes)?|base64|[a-z]+Base64|blob|bytes|buffer|binary|b64)$/i;
+const BASE64_TEXT = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const BINARY_OMITTED = '[Google binary payload omitted.]';
+
+function resultText(value) {
+  if (typeof value === 'string' && /^\s*[\[{]/.test(value)) {
+    try { value = JSON.parse(value); } catch { /* Keep ordinary text. */ }
   }
-  if (typeof value === 'string') {
-    if ((BINARY_PAYLOAD_KEYS.has(keyName) || (forceRedactDataString && keyName === 'data')) && value.length > 0) {
-      return '[binary payload omitted; handled by host file transfer]';
+  const text = typeof value === 'string' ? value : JSON.stringify(value, (key, item) => {
+    if (key === '_meta' || key === 'requestState' || key === 'inputResponses') return undefined;
+    if (typeof item === 'string' && (BINARY_FIELD.test(key) || (key === 'data'
+      && (item.endsWith('=') || item.length >= 16) && BASE64_TEXT.test(item)))) {
+      return BINARY_OMITTED;
     }
-    return scrubGoogleSecrets(value);
-  }
-  if (typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => redactBinaryValue(item, '', depth + 1, forceRedactDataString));
-  }
-  const redactDataHere = forceRedactDataString || isBinaryDownloadObject(value);
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (BINARY_PAYLOAD_KEYS.has(key) || (redactDataHere && key === 'data' && typeof item === 'string' && item.length > 0)) {
-      if (typeof item === 'string' && item.length > 0) {
-        out[key] = '[binary payload omitted; handled by host file transfer]';
-      } else if (item instanceof Uint8Array || Buffer.isBuffer(item)) {
-        out[key] = `[binary omitted (${item.byteLength} bytes)]`;
-      } else {
-        out[key] = redactBinaryValue(item, key, depth + 1, forceRedactDataString);
-      }
-      continue;
-    }
-    if (TRANSFER_CONTAINER_KEYS.has(key) && isPlainObject(item)) {
-      out[key] = redactBinaryValue(item, key, depth + 1, true);
-      continue;
-    }
-    out[key] = redactBinaryValue(item, key, depth + 1, forceRedactDataString);
-  }
-  return out;
-}
-
-function isCallToolResultEnvelope(value) {
-  return isPlainObject(value)
-    && Array.isArray(value.content)
-    && value.content.every((block) => isPlainObject(block) && typeof block.type === 'string');
-}
-
-function sanitizeContentBlocks(blocks) {
-  const result = [];
-  for (const block of blocks) {
-    if (block.type === 'text' && typeof block.text === 'string') {
-      result.push({ type: 'text', text: scrubGoogleSecrets(block.text) });
-    } else if (block.type === 'resource' && isPlainObject(block.resource)) {
-      if (typeof block.resource.text === 'string') {
-        result.push({ type: 'text', text: scrubGoogleSecrets(block.resource.text) });
-      } else {
-        result.push({ type: 'text', text: '[binary resource omitted; handled by host file transfer]' });
-      }
-    } else if (block.type === 'image' || block.type === 'audio') {
-      result.push({ type: 'text', text: `[${block.type} payload omitted; handled by host file transfer]` });
-    } else {
-      result.push({ type: 'text', text: JSON.stringify(redactBinaryValue(block)) });
-    }
-  }
-  return result.length ? result : [{ type: 'text', text: '' }];
-}
-
-function formatToolResult(rawResult, toolName = '') {
-  const isDownloadTool = DOWNLOAD_TOOL_NAMES.has(toolName);
-  if (rawResult === undefined || rawResult === null) {
-    return { content: [{ type: 'text', text: '' }] };
-  }
-  if (typeof rawResult === 'string') {
-    return { content: [{ type: 'text', text: scrubGoogleSecrets(rawResult) }] };
-  }
-  if (isCallToolResultEnvelope(rawResult)) {
-    const out = {
-      content: sanitizeContentBlocks(rawResult.content),
-      ...(rawResult.isError === true ? { isError: true } : {}),
-    };
-    if (isPlainObject(rawResult.structuredContent)) {
-      out.structuredContent = rawResult.structuredContent;
-    }
-    return out;
-  }
-  if (isPlainObject(rawResult)) {
-    const safeForText = redactBinaryValue(rawResult, '', 0, isDownloadTool);
-    return {
-      content: [{ type: 'text', text: JSON.stringify(safeForText) }],
-      structuredContent: rawResult,
-    };
-  }
-  return {
-    content: [{ type: 'text', text: JSON.stringify(redactBinaryValue(rawResult, '', 0, isDownloadTool)) }],
-  };
-}
-
-function safeAccountList(list) {
-  if (!Array.isArray(list)) return undefined;
-  const items = [];
-  for (const entry of list) {
-    if (typeof entry === 'string' && entry.trim()) {
-      items.push({ email: entry.trim() });
-    } else if (isPlainObject(entry)) {
-      const safe = {};
-      if (typeof entry.id === 'string' && entry.id) safe.id = entry.id;
-      if (typeof entry.email === 'string' && entry.email) safe.email = entry.email;
-      if (entry.status === 'connected' || entry.status === 'reconnect') safe.status = entry.status;
-      if (Object.keys(safe).length > 0) items.push(safe);
-    }
-  }
-  return items.length ? items : undefined;
-}
-
-function filterAllowedAccountChoices(choices, allowedAccounts) {
-  if (!Array.isArray(choices)) return undefined;
-  if (!allowedAccounts) return choices.length ? choices : undefined;
-  const filtered = choices.filter(
-    (entry) => typeof entry?.email === 'string' && allowedAccounts.has(entry.email.toLowerCase()),
-  );
-  return filtered.length ? filtered : undefined;
-}
-
-export function resolveReadDraftPolicy(caller, getAssistantBinding) {
-  if (typeof getAssistantBinding !== 'function') {
-    return { restricted: false, allowedAccounts: null, mode: null };
-  }
-  const binding = getAssistantBinding();
-  if (
-    !binding
-    || binding.enabled !== true
-    || typeof caller?.deviceId !== 'string'
-    || !caller.deviceId
-    || typeof caller?.botId !== 'string'
-    || !caller.botId
-    || binding.deviceId !== caller.deviceId
-    || binding.botId !== caller.botId
-  ) {
-    return { restricted: false, allowedAccounts: null, mode: null };
-  }
-  const restricted = binding.mode === 'dedicated'
-    || (binding.mode === 'existing' && caller.backgroundProactive === true);
-  if (!restricted) {
-    return { restricted: false, allowedAccounts: null, mode: binding.mode ?? null };
-  }
-  const normalizedAccounts = Array.isArray(binding.accounts)
-    ? binding.accounts
-      .filter((entry) => typeof entry === 'string' && entry.trim().length > 0)
-      .map((entry) => entry.trim().toLowerCase())
-    : [];
-  const allowedAccounts = normalizedAccounts.length > 0 ? new Set(normalizedAccounts) : null;
-  return {
-    restricted: true,
-    allowedAccounts,
-    mode: binding.mode,
-  };
-}
-
-async function formatToolError(err, accounts, allowedAccounts = null) {
-  const rawCode = typeof err?.code === 'string' ? err.code : '';
-  const code = SAFE_ERROR_CODE.test(rawCode) ? rawCode : 'GOOGLE_TOOL_ERROR';
-  const rawMessage = typeof err?.message === 'string' && err.message.trim()
-    ? err.message.trim()
-    : 'Google Workspace tool call failed';
-  const payload = {
-    code,
-    message: scrubGoogleSecrets(rawMessage).slice(0, 600),
-  };
-  if (typeof err?.service === 'string' && err.service.trim()) payload.service = err.service.trim();
-  if (typeof err?.state === 'string' && err.state.trim()) payload.state = err.state.trim();
-  if (typeof err?.account === 'string' && err.account.trim()) payload.account = err.account.trim();
-  const enableUrl = safeHttpsUrl(err?.enableUrl);
-  if (enableUrl) payload.enableUrl = enableUrl;
-  let accountChoices = filterAllowedAccountChoices(
-    safeAccountList(err?.accounts ?? err?.details?.accounts),
-    allowedAccounts,
-  );
-  if (!accountChoices && AMBIGUOUS_ACCOUNT_CODES.has(code) && typeof accounts?.status === 'function') {
-    try {
-      const current = await accounts.status();
-      accountChoices = filterAllowedAccountChoices(
-        safeAccountList(current?.accounts),
-        allowedAccounts,
-      );
-    } catch {
-      // Do not mask the original error if status lookup fails.
-    }
-  }
-  if (accountChoices) payload.accounts = accountChoices;
-  return {
-    isError: true,
-    content: [{ type: 'text', text: JSON.stringify({ error: payload }) }],
-  };
-}
-
-/**
- * Creates a real @modelcontextprotocol/sdk Server serving all Google Workspace
- * business tools.
- */
-export function createGoogleWorkspaceMcpServer({
-  accounts,
-  tools = [...mailCalendarTools, ...fileTools],
-  getCaller = () => undefined,
-  getAssistantBinding = null,
-}) {
-  if (!accounts || typeof accounts.api !== 'function') {
-    throw new Error('Google Workspace accounts service with api() is required');
-  }
-  const { list, byName } = normalizeTools(tools);
-  const server = new Server(
-    { name: 'pibot-google-workspace', version: GOOGLE_WORKSPACE_VERSION },
-    { capabilities: { tools: {} } },
-  );
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const caller = getCaller?.() ?? {};
-    const policy = resolveReadDraftPolicy(caller, getAssistantBinding);
-    const visibleTools = policy.restricted
-      ? list.filter((tool) => ALLOWED_PROACTIVE_TOOLS.has(tool.name))
-      : list;
-    return {
-      tools: visibleTools.map(({ name, description, inputSchema }) => ({
-        name,
-        ...(description ? { description } : {}),
-        inputSchema,
-      })),
-    };
+    return item;
   });
+  if (text?.length >= 256 && /[+/=]/.test(text) && BASE64_TEXT.test(text.trim())) return BINARY_OMITTED;
+  return scrubGoogleSecrets(text).replace(/\bdata:[^,\s]+;base64,[A-Za-z0-9+/_=-]+/gi, BINARY_OMITTED);
+}
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const name = request?.params?.name;
-    const tool = typeof name === 'string' ? byName.get(name) : undefined;
-    if (!tool) {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Unknown Google Workspace tool' } }) }],
-      };
-    }
-    let policy = { restricted: false, allowedAccounts: null, mode: null };
-    try {
-      const caller = getCaller?.() ?? {};
-      policy = resolveReadDraftPolicy(caller, getAssistantBinding);
-      if (policy.restricted && !ALLOWED_PROACTIVE_TOOLS.has(tool.name)) {
-        throw Object.assign(
-          new Error(`Tool "${tool.name}" is disabled for proactive Google assistant`),
-          { code: 'FORBIDDEN' },
-        );
-      }
-      const cleanArgs = sanitizeModelArgs(request?.params?.arguments);
-      if (policy.restricted) {
-        if (tool.name === 'gmail_read' && (cleanArgs.download !== undefined || cleanArgs.out !== undefined)) {
-          throw Object.assign(
-            new Error('Attachment download to disk is disabled for proactive Google assistant'),
-            { code: 'FORBIDDEN' },
-          );
-        }
-        if (tool.name === 'gmail_draft') {
-          const hasReplyTo = typeof cleanArgs.replyTo === 'string' && cleanArgs.replyTo.trim().length > 0;
-          const hasForbiddenDraftField = FORBIDDEN_PROACTIVE_DRAFT_KEYS.some((key) => cleanArgs[key] !== undefined);
-          if (!hasReplyTo || hasForbiddenDraftField) {
-            throw Object.assign(
-              new Error('Proactive assistant drafts are restricted to in-thread replies without altering recipients or attachments'),
-              { code: 'FORBIDDEN' },
-            );
-          }
-        }
-      }
-      const accountArg = extractAccountArg(cleanArgs);
-      if (policy.restricted && policy.allowedAccounts && accountArg && accountArg.includes('@')) {
-        if (!policy.allowedAccounts.has(accountArg.toLowerCase())) {
-          throw Object.assign(
-            new Error('Google account is not permitted for proactive Google assistant'),
-            { code: 'FORBIDDEN' },
-          );
-        }
-      }
-      const effectiveAccountArg = policy.restricted && policy.allowedAccounts
-        ? (accountArg ?? (policy.allowedAccounts.size === 1 ? [...policy.allowedAccounts][0] : undefined))
-        : accountArg;
-      let api;
-      try {
-        api = await accounts.api(effectiveAccountArg);
-      } catch (error) {
-        // Only Center account resolution, never tool output or document text, may offer account choices.
-        if (error?.code !== 'GOOGLE_ACCOUNT_AMBIGUOUS' || effectiveAccountArg) throw error;
-        const allowedSet = policy.restricted ? policy.allowedAccounts : null;
-        const rawChoices = safeAccountList(error.accounts ?? error.details?.accounts);
-        const choices = filterAllowedAccountChoices(rawChoices, allowedSet);
-        const errorForFormat = allowedSet
-          ? Object.assign(
-              new Error(
-                choices?.length
-                  ? `Specify which allowed Google account to use (${choices.map((entry) => entry.email).filter(Boolean).join(', ')}).`
-                  : 'Specify which allowed Google account to use.',
-              ),
-              { code: 'GOOGLE_ACCOUNT_AMBIGUOUS', accounts: choices ?? [] },
-            )
-          : error;
-        const result = await formatToolError(errorForFormat, accounts, allowedSet);
-        if (choices) result._meta = { 'pibot/accountChoices': choices.slice(0, 16) };
-        return result;
-      }
-      if (policy.restricted && policy.allowedAccounts) {
-        const resolvedEmail = typeof api?.email === 'string' ? api.email.trim().toLowerCase() : '';
-        if (!resolvedEmail || !policy.allowedAccounts.has(resolvedEmail)) {
-          throw Object.assign(
-            new Error('Google account is not permitted for proactive Google assistant'),
-            { code: 'FORBIDDEN' },
-          );
-        }
-      }
-      const toolContext = {
-        api,
-        signal: extra?.signal,
-        ...(typeof caller.deviceId === 'string' ? { deviceId: caller.deviceId } : {}),
-        ...(typeof caller.botId === 'string' ? { botId: caller.botId } : {}),
-        ...(typeof caller.callId === 'string' ? { callId: caller.callId } : {}),
-        ...(typeof caller.askedBy === 'string' && caller.askedBy.trim() ? { askedBy: caller.askedBy.trim() } : {}),
-      };
-      const result = await tool.run(cleanArgs, toolContext);
-      return formatToolResult(result, tool.name);
-    } catch (err) {
-      return await formatToolError(err, accounts, policy.restricted ? policy.allowedAccounts : null);
-    }
+function formatToolResult(raw) {
+  const blocks = Array.isArray(raw?.content) ? raw.content : [];
+  const texts = blocks.flatMap(block => {
+    if (block?.type === 'text' && typeof block.text === 'string') return [resultText(block.text)];
+    if (block?.type === 'image' || block?.type === 'audio') return [BINARY_OMITTED];
+    if (block?.type === 'resource') return [typeof block.resource?.text === 'string' ? resultText(block.resource.text) : BINARY_OMITTED];
+    return [];
   });
-
-  return server;
+  const fallback = raw?.structuredContent ?? (Array.isArray(raw?.content) ? '' : raw);
+  return textResult(texts.length ? texts.join('\n') : resultText(fallback), raw?.isError === true);
 }
 
-/**
- * Bridges an @modelcontextprotocol/sdk Server + InMemoryTransport pair to the
- * @earendil-works/pi-mcp McpTransport interface so openCenterExecution runs the
- * authentic MCP protocol (initialize, tools/list, tools/call) without spawning
- * external commands or exposing a public MCP port.
- */
-function createInProcessMcpTransport(server) {
-  const [clientEnd, serverEnd] = InMemoryTransport.createLinkedPair();
-  const messageListeners = new Set();
-  const errorListeners = new Set();
-  const closeListeners = new Set();
-  let started = false;
-  let closed = false;
-  let closeEmitted = false;
-
-  const emitClose = () => {
-    if (closeEmitted) return;
-    closeEmitted = true;
-    for (const listener of [...closeListeners]) {
-      try { listener(); } catch { /* ignore listener errors */ }
-    }
-  };
-
-  clientEnd.onmessage = (message) => {
-    for (const listener of [...messageListeners]) {
-      try { listener(message); } catch { /* ignore listener errors */ }
-    }
-  };
-  clientEnd.onerror = (error) => {
-    const err = error instanceof Error ? error : new Error(String(error));
-    for (const listener of [...errorListeners]) {
-      try { listener(err); } catch { /* ignore listener errors */ }
-    }
-  };
-  clientEnd.onclose = () => {
-    closed = true;
-    emitClose();
-  };
-
+function formatToolError(error) {
+  const code = /^[A-Z][A-Z0-9_]{0,63}$/.test(error?.code) ? error.code : 'GOOGLE_TOOL_ERROR';
+  const message = code === 'GOOGLE_TOOL_ERROR' && !(error instanceof GoogleMcpError)
+    ? 'Google Workspace tool call failed.' : scrubGoogleSecrets(error?.message).slice(0, 600);
+  // Only trusted Center grant resolution can produce an account picker.
+  const accounts = code === 'GOOGLE_ACCOUNT_AMBIGUOUS' ? error.accounts?.slice(0, 16) : undefined;
   return {
-    async start() {
-      if (started) return;
-      started = true;
-      await server.connect(serverEnd);
-      await clientEnd.start();
-    },
-    async send(message, options) {
-      if (closed) throw new Error('In-process MCP transport is closed');
-      if (options?.signal?.aborted) throw new Error('In-process MCP send aborted');
-      await clientEnd.send(message);
-    },
-    async close() {
-      if (closed) return;
-      closed = true;
-      try {
-        await clientEnd.close();
-      } finally {
-        try { await server.close(); } catch { /* ignore close errors */ }
-        emitClose();
-      }
-    },
-    onMessage(listener) {
-      messageListeners.add(listener);
-      return () => { messageListeners.delete(listener); };
-    },
-    onError(listener) {
-      errorListeners.add(listener);
-      return () => { errorListeners.delete(listener); };
-    },
-    onClose(listener) {
-      closeListeners.add(listener);
-      return () => { closeListeners.delete(listener); };
-    },
-    setProtocolVersion() {},
+    ...textResult(JSON.stringify({ error: { code, message, ...(accounts ? { accounts } : {}) } }), true),
+    ...(accounts ? { _meta: { 'pibot/accountChoices': accounts } } : {}),
   };
 }
 
-/**
- * Creates the built-in Center execution adapter for Google Workspace MCP.
- * Reuses a single live McpClient <-> in-process Server pair while binding trusted
- * per-call identity via AsyncLocalStorage.
- */
-export function createGoogleWorkspaceMcpAdapter({
-  accounts,
-  tools = [...mailCalendarTools, ...fileTools],
-  requestTimeoutMs = 120_000,
-  getAssistantBinding = null,
-}) {
-  // Validate tools eagerly so malformed definitions fail fast on startup.
-  const normalized = normalizeTools(tools);
-  const callerStore = new AsyncLocalStorage();
-  let clientPromise = null;
-  let closed = false;
+export function createGoogleWorkspaceMcpAdapter({ accounts, getAssistantBinding, fetchImpl, now = Date.now, onCatalogReady }) {
+  const catalog = new Map();
+  const catalogRequests = new Map();
+  const challenges = new Map();
+  const lifetime = new AbortController();
+  const policyFor = caller => resolveReadDraftPolicy(caller, getAssistantBinding);
+  const requestSignal = signal => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
 
-  async function openClient() {
-    if (closed) throw Object.assign(new Error('Google Workspace MCP adapter is closed'), { code: 'INVALID_STATE' });
-    const server = createGoogleWorkspaceMcpServer({
-      accounts,
-      tools: normalized.list,
-      getCaller: () => callerStore.getStore(),
-      getAssistantBinding,
-    });
-    const transport = createInProcessMcpTransport(server);
-    const client = new McpClient({
-      name: 'pibot-center',
-      version: GOOGLE_WORKSPACE_VERSION,
-      requestTimeoutMs,
-    });
-    client.onClose(() => {
-      if (clientPromise) {
-        const current = clientPromise;
-        current.then((resolved) => {
-          if (resolved === client && clientPromise === current) clientPromise = null;
-        }, () => {});
-      }
-    });
+  function readyCatalog(key) {
+    const entry = catalog.get(key);
+    return entry && now() - entry.fetchedAt < CATALOG_TTL_MS ? entry.tools : undefined;
+  }
+
+  function grantsForDiscovery(product) {
+    if (typeof accounts.listGrantsForProduct === 'function') {
+      return accounts.listGrantsForProduct(product);
+    }
     try {
-      await client.connect(transport);
-      return client;
+      return [accounts.resolveGrant(undefined, { product })];
     } catch (error) {
-      await client.close().catch(() => {});
-      throw error;
-    }
-  }
-
-  async function getClient() {
-    if (closed) throw Object.assign(new Error('Google Workspace MCP adapter is closed'), { code: 'INVALID_STATE' });
-    if (!clientPromise) {
-      const created = openClient();
-      clientPromise = created;
-      created.catch(() => {
-        if (clientPromise === created) clientPromise = null;
+      if (error?.code !== 'GOOGLE_ACCOUNT_AMBIGUOUS' || !Array.isArray(error.accounts)) throw error;
+      return error.accounts.flatMap(entry => {
+        try { return [accounts.resolveGrant(entry.id ?? entry.email, { product })]; }
+        catch { return []; }
       });
     }
-    const client = await clientPromise;
-    if (client.connectionState !== 'connected') {
-      clientPromise = null;
-      return getClient();
-    }
-    return client;
   }
 
-  function runWithCaller(caller, fn) {
-    return callerStore.run(caller ?? {}, fn);
+  function refreshCatalogEntry(product, mode, { force, signal } = {}) {
+    const key = `${product}:${mode}`;
+    if (lifetime.signal.aborted || (!force && readyCatalog(key))) return;
+    const inFlight = catalogRequests.get(key);
+    if (inFlight && !inFlight.signal.aborted) return inFlight.pending;
+    const deadline = AbortSignal.any([requestSignal(signal), AbortSignal.timeout(CATALOG_REFRESH_TIMEOUT_MS)]);
+    const pending = (async () => {
+      const hadTools = (readyCatalog(key)?.length ?? 0) > 0;
+      const grants = grantsForDiscovery(product);
+      for (const grant of grants) {
+        if (deadline.aborted) return;
+        try {
+          const { tools } = await listGoogleMcpTools({
+            url: googleMcpEndpointUrl(product, mode), product, getAccessToken: grant.getAccessToken, fetchImpl,
+            elicitationForm: mode === 'interactive' && product !== 'contacts', signal: deadline,
+          });
+          if (!deadline.aborted && catalogRequests.get(key)?.pending === pending) {
+            catalog.set(key, { tools, fetchedAt: now() });
+            if (!hadTools && tools.length > 0) onCatalogReady?.(product, mode);
+          }
+          return;
+        } catch {
+          if (deadline.aborted) return;
+        }
+      }
+    })().catch(() => {}).finally(() => {
+      if (catalogRequests.get(key)?.pending === pending) catalogRequests.delete(key);
+    });
+    catalogRequests.set(key, { pending, signal: deadline });
+    return pending;
+  }
+
+  async function refreshCatalog(products, { force = false, signal } = {}) {
+    try {
+      const requested = new Set(products ?? GOOGLE_PRODUCTS);
+      const authorized = accounts.connectedProducts();
+      await Promise.all(authorized.filter(product => requested.has(product)).flatMap(product => {
+        const modes = product === 'contacts' ? ['interactive'] : ['interactive', 'self'];
+        return modes.map(mode => refreshCatalogEntry(product, mode, { force, signal }));
+      }));
+    } catch {
+      // Discovery is best effort and never required to use Center.
+    }
+  }
+
+  function evictProductCatalog(product) {
+    for (const key of new Set([...catalog.keys(), ...catalogRequests.keys()])) {
+      if (product == null || key.startsWith(`${product}:`)) {
+        catalog.delete(key);
+        catalogRequests.delete(key);
+      }
+    }
+  }
+
+  async function listTools(caller) {
+    try {
+      const products = accounts.connectedProducts();
+      const policy = policyFor(caller);
+      if (!products.length || policy.allowedAccounts?.size === 0 || lifetime.signal.aborted) return { tools: [] };
+      const interactive = canInteract(caller, policy);
+      const missing = products.filter(product => !readyCatalog(`${product}:${endpointMode(product, interactive)}`));
+      if (missing.length) {
+        const signal = AbortSignal.timeout(CATALOG_MISS_TIMEOUT_MS);
+        await Promise.race([
+          Promise.all(missing.map(product => refreshCatalogEntry(product, endpointMode(product, interactive), { signal }))),
+          // Do not hold Host prepare if obtaining an OAuth token takes longer than discovery's budget.
+          new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
+        ]);
+      }
+      const currentPolicy = policyFor(caller);
+      if (currentPolicy.allowedAccounts?.size === 0 || lifetime.signal.aborted) return { tools: [] };
+      return { tools: accounts.connectedProducts().flatMap(product => {
+        const mode = endpointMode(product, canInteract(caller, currentPolicy));
+        return (readyCatalog(`${product}:${mode}`) ?? []).flatMap(tool => {
+          if (typeof tool?.name !== 'string' || !UPSTREAM_TOOL_NAME.test(tool.name) || !isObject(tool.inputSchema)) return [];
+          const name = formatGoogleToolName(product, tool.name);
+          if (!allowedTool(product, name, currentPolicy.restricted)) return [];
+          if (Object.hasOwn(tool.inputSchema.properties ?? {}, 'account')
+            || (Array.isArray(tool.inputSchema.required) && tool.inputSchema.required.includes('account'))) {
+            console.warn('[google-workspace] Skipped a tool whose upstream schema reserves account:', name);
+            return [];
+          }
+          const inputSchema = structuredClone(tool.inputSchema);
+          inputSchema.properties = {
+            ...inputSchema.properties,
+            account: { type: 'string', description: 'Connected Google account email or ID (required if more than one account can use this tool).' },
+          };
+          return [{ name, ...(typeof tool.description === 'string' ? { description: tool.description } : {}), inputSchema }];
+        });
+      }) };
+    } catch {
+      return { tools: [] };
+    }
+  }
+
+  function deleteChallenge(challengeId) {
+    const entry = challenges.get(challengeId);
+    if (!entry) return;
+    challenges.delete(challengeId);
+    clearTimeout(entry.timer);
+  }
+
+  function approvalGrant(caller, entry) {
+    const policy = policyFor(caller);
+    if (caller?.backgroundProactive === true || policy.restricted || policy.mode !== entry.policyMode) {
+      fail('FORBIDDEN', 'The Google tool approval policy has changed.');
+    }
+    const grant = accounts.getGrantBySub(entry.grantSub);
+    if (!grant || grant.email !== entry.account
+      || (entry.grantId !== undefined && grant.grantId !== entry.grantId)
+      || !grantedGoogleProducts(grant.grantedScopes).includes(entry.product)) {
+      fail('GOOGLE_ACCOUNT_NOT_CONNECTED', 'The Google grant for this approval is no longer available.');
+    }
+    return grant;
+  }
+
+  async function invoke(caller, entry, grant, params, { interactive, signal } = {}) {
+    const activeSignal = requestSignal(signal);
+    const raw = await callGoogleMcp({
+      url: entry.url, product: entry.product, getAccessToken: grant.getAccessToken, method: 'tools/call', params,
+      fetchImpl, signal: activeSignal, acceptLanguage: entry.acceptLanguage,
+      elicitationForm: interactive && entry.product !== 'contacts',
+    });
+    if (raw?.resultType !== 'input_required') return formatToolResult(raw);
+    if (!interactive) {
+      fail('GOOGLE_APPROVAL_REQUIRED', 'Google requires human approval. The non-interactive request was skipped.');
+    }
+    const input = parseGoogleInputRequired(raw);
+    activeSignal.throwIfAborted();
+    if (!entry.deviceId || !entry.botId || typeof entry.callId !== 'string' || !entry.callId.trim()
+      || !entry.callId.isWellFormed() || Buffer.byteLength(entry.callId) > 256) {
+      fail('INVALID_ARGUMENT', 'An authenticated tool call ID is required for Google approval.');
+    }
+    approvalGrant(caller, entry);
+    if (challenges.size >= MAX_CHALLENGES) fail('GOOGLE_RATE_LIMITED', 'Too many pending Google approvals.');
+    const { requestState } = input;
+    const allowedChoices = new Set(input.choices.map(({ value }) => value));
+    if (input.choices.length > 8 || allowedChoices.size !== input.choices.length
+      || input.choices.some(({ value }) => value.length > 256 || !value.isWellFormed() || value === requestState || scrubGoogleSecrets(value) !== value)) {
+      fail('GOOGLE_UNSUPPORTED_ELICITATION', 'Google returned an unsupported approval choice.');
+    }
+    const safeText = value => scrubGoogleSecrets(value.replaceAll(requestState, '[redacted]')).toWellFormed();
+    const title = safeText(input.title);
+    const message = safeText(input.message);
+    const choices = input.choices.map(({ value, label }) => ({ value, label: safeText(label || value) }));
+    if (title.length > 300 || message.length > 4000 || choices.some(({ label }) => label.length > 300)) {
+      fail('GOOGLE_APPROVAL_TOO_LARGE', 'Google approval details are too long to display completely. Narrow the request and try again.');
+    }
+    const challengeId = randomUUID();
+    const expiresAt = now() + CHALLENGE_TTL_MS;
+    const timer = setTimeout(() => deleteChallenge(challengeId), CHALLENGE_TTL_MS);
+    timer.unref();
+    challenges.set(challengeId, { ...entry, challengeId, expiresAt, requestState, allowedChoices, timer });
+    return {
+      kind: 'input_required', challengeId, expiresAt: new Date(expiresAt).toISOString(),
+      account: entry.account, product: entry.product, toolName: entry.toolName,
+      title, message, choices,
+    };
+  }
+
+  async function callTool(caller, { name, args = {}, callId, signal }) {
+    try {
+      const parsed = parseGoogleToolName(name);
+      if (!parsed || !UPSTREAM_TOOL_NAME.test(parsed.upstreamName)) fail('INVALID_ARGUMENT', 'Unknown Google Workspace tool name.');
+      const { product, upstreamName } = parsed;
+      const policy = policyFor(caller);
+      if (!allowedTool(product, name, policy.restricted)) fail('FORBIDDEN', 'This Google tool is not available to this caller.');
+      const cleanArgs = cleanArguments(args);
+      if (policy.restricted && name === DRAFT_TOOL) validateDraft(cleanArgs);
+      const grant = accounts.resolveGrant(args.account, { product, allowedAccounts: policy.allowedAccounts });
+      const interactive = canInteract(caller, policy);
+      const entry = {
+        deviceId: caller?.deviceId, botId: caller?.botId, callId, grantSub: grant.sub, grantId: grant.grantId, account: grant.email,
+        product, toolName: name, upstreamName, args: cleanArgs, policyMode: policy.mode,
+        url: googleMcpEndpointUrl(product, endpointMode(product, interactive)), acceptLanguage: caller?.acceptLanguage,
+      };
+      return await invoke(caller, entry, grant, { name: upstreamName, arguments: cleanArgs }, { interactive, signal });
+    } catch (error) {
+      return formatToolError(error);
+    }
+  }
+
+  async function resumeApproval(caller, { challengeId, callId, choice, cancelled = false, signal }) {
+    const entry = challenges.get(challengeId);
+    if (!entry || entry.expiresAt <= now()) {
+      deleteChallenge(challengeId);
+      fail('GOOGLE_APPROVAL_EXPIRED', 'This Google approval has expired or was already used.');
+    }
+    if (entry.deviceId !== caller?.deviceId || entry.botId !== caller?.botId || entry.callId !== callId) {
+      fail('FORBIDDEN', 'Google approval does not belong to this caller.');
+    }
+    const grant = approvalGrant(caller, entry);
+    if (!cancelled && !entry.allowedChoices.has(choice)) fail('INVALID_ARGUMENT', 'Unrecognized Google approval choice.');
+    deleteChallenge(challengeId);
+    const params = buildGoogleApprovalResumeParams({
+      toolName: entry.upstreamName, args: entry.args, requestState: entry.requestState, choice, cancelled,
+    });
+    try {
+      return await invoke(caller, entry, grant, params, { interactive: true, signal });
+    } catch (error) {
+      return formatToolError(error);
+    }
+  }
+
+  async function callInternalRead({ sub, account, product, toolName, args, signal }) {
+    const name = parseGoogleToolName(toolName) ? toolName : formatGoogleToolName(product, toolName);
+    const parsed = parseGoogleToolName(name);
+    if (!parsed || parsed.product !== product || name === DRAFT_TOOL || !allowedTool(product, name, true)) {
+      fail('FORBIDDEN', 'This Google tool is not permitted for internal reads.');
+    }
+    if (!sub && !account) fail('INVALID_ARGUMENT', 'An internal Google read needs an account.');
+    const grant = sub ? accounts.getGrantBySub(sub) : accounts.resolveGrant(account, { product });
+    if (!grant || (sub && account && grant.email !== account.toLowerCase() && grant.id !== account)) {
+      fail('GOOGLE_ACCOUNT_NOT_FOUND', 'The Google account for this read is no longer connected.');
+    }
+    if (!grantedGoogleProducts(grant.grantedScopes).includes(product)) fail('GOOGLE_SCOPE_DENIED', 'The Google product was not granted.');
+    const raw = await callGoogleMcp({
+      url: googleMcpEndpointUrl(product, endpointMode(product, false)), product, method: 'tools/call',
+      params: { name: parsed.upstreamName, arguments: cleanArguments(args) },
+      fetchImpl, getAccessToken: grant.getAccessToken, signal: requestSignal(signal), allowWriteRetry: true,
+    });
+    if (raw?.resultType === 'input_required') fail('GOOGLE_APPROVAL_REQUIRED', 'This Google read requires human approval.');
+    if (raw?.isError === true) throw new GoogleMcpError('GOOGLE_TOOL_ERROR', formatToolResult(raw).content[0].text, { product });
+    return raw;
+  }
+
+  function cancelChallengesForAccount(sub, email) {
+    for (const [id, entry] of challenges) {
+      if (entry.grantSub === sub || entry.account === email) deleteChallenge(id);
+    }
   }
 
   async function close() {
-    if (closed) return;
-    closed = true;
-    const pending = clientPromise;
-    clientPromise = null;
-    if (!pending) return;
-    try {
-      const client = await pending;
-      await client.close();
-    } catch {
-      // Ignore startup/teardown errors during close.
-    }
+    lifetime.abort();
+    for (const id of challenges.keys()) deleteChallenge(id);
+    evictProductCatalog();
   }
 
   return {
-    installationId: GOOGLE_WORKSPACE_INSTALLATION_ID,
-    version: GOOGLE_WORKSPACE_VERSION,
-    getClient,
-    runWithCaller,
-    close,
+    installationId: GOOGLE_WORKSPACE_INSTALLATION_ID, version: GOOGLE_WORKSPACE_VERSION,
+    refreshCatalog, evictProductCatalog, listTools, callTool, resumeApproval, callInternalRead,
+    cancelChallengesForAccount, close,
   };
 }
