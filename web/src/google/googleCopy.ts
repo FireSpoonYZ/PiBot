@@ -9,12 +9,19 @@ export {
   GOOGLE_SERVICE_CHOICES,
   googleChoiceLabel,
   googleChoiceDescription,
+  googleInvalidClientGuidance,
   googleServiceLabel,
 } from '../center-admin/googleHelpers.ts';
 
 export type Translator = (zh: string, en: string) => string;
 
-export type GoogleReadinessFix = 'turn-on' | 'allow-again' | 'copy-for-admin' | 'check-again' | null;
+export type GoogleReadinessFix =
+  | 'turn-on'
+  | 'allow-again'
+  | 'copy-for-admin'
+  | 'replace-client'
+  | 'check-again'
+  | null;
 
 export interface GoogleReadinessRow {
   key: string;
@@ -29,6 +36,7 @@ const READINESS_SEVERITY: Record<GoogleServiceReadiness['state'], number> = {
   'needs-permission': 2,
   'api-disabled': 3,
   'blocked-by-admin': 4,
+  'invalid-client': 5,
 };
 
 /**
@@ -66,6 +74,15 @@ export function googleReadinessFace(
       return { label: t('API 未启用', 'API disabled'), tone: 'warn', fix: 'turn-on' };
     case 'blocked-by-admin':
       return { label: t('组织已禁止', 'Blocked by admin'), tone: 'danger', fix: 'copy-for-admin' };
+    case 'invalid-client':
+      return {
+        label: t(
+          '客户端未启用 AI-powered agent（需新建 Web 客户端并勾选 "Use this client for an AI-powered agent" 后替换导入）',
+          'Client missing AI-powered agent (create a new Web client with "Use this client for an AI-powered agent" checked and replace it)',
+        ),
+        tone: 'danger',
+        fix: 'replace-client',
+      };
     case 'error':
       return {
         label: readiness.detail ? t(`探活出错：${readiness.detail}`, `Check error: ${readiness.detail}`) : t('探活出错', 'Check error'),
@@ -83,6 +100,8 @@ export function googleFixLabel(fix: NonNullable<GoogleReadinessFix>, t: Translat
       return t('补授权', 'Grant permission');
     case 'copy-for-admin':
       return t('复制管理员说明', 'Copy for admin');
+    case 'replace-client':
+      return t('替换 OAuth 客户端', 'Replace OAuth client');
     case 'check-again':
       return t('重新检查', 'Check again');
   }

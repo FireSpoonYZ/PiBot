@@ -2,15 +2,23 @@
 
 Google Workspace 现在由 Center 连接 **Google 官方 MCP**。在 Center 授权一次后，已有和以后新建的 Bot 都可以使用已就绪的服务，无需逐 Bot 安装或登录。Google 刷新令牌留在 Center，不发送给 Host。Bot 浏览器是独立能力：它的标签页、登录状态和浏览器资料由各 Bot 所在的 Host 管理，不会授予 Google MCP 权限。
 
-## 在 Center `/google` 配置一次
+## 聊天内 AI 引导配置（默认 3 次人工确认）
 
-用所有者账号打开 **中心管理 → Google → OAuth 客户端**，按清单操作。不需要选择 Bot；Center 不会代办建项、创建客户端或下载密钥。
+在与任意 Bot（包含专职「邮件与日程管家」）的前台聊天中说明需要连接或重连 Google 账号时，Bot 会调用 `google_setup`（`show` / `start`）弹出交互式配置卡片（后台邮件、日程、Webhook 与定时轮次禁止调用此工具）。整个过程只需用户完成 **3 次人工确认**：
+
+1. **手动登录 Google 并准备项目与 API**：在桌面端（Windows / macOS / Linux）私密引导窗口或系统浏览器中由本人登录 Google，创建或选择 Google Cloud 项目，并一次性启用 `gmailmcp.googleapis.com`、`calendarmcp.googleapis.com`、`drivemcp.googleapis.com`、`docsmcp.googleapis.com`、`sheetsmcp.googleapis.com`、对应基础 API 与 `people.googleapis.com`（启用 API 不会授权访问个人数据）。首次使用该项目的 Google Auth Platform 时，按指引完成应用信息与受众设置。
+2. **核对预填项并手动点击「创建」客户端**：在桌面端私密引导窗口打开创建页后，引导脚本会自动选择 **Web application**、勾选 **Use this client for an AI-powered agent**、填写名称 `PiBot Center` 与 Center 的 HTTPS 回调地址（`/api/oauth/google/callback`），**绝不自动点击「创建」**。由用户核对并手动点击 **创建（Create）** 后，弹出「已创建 OAuth 客户端」对话框时会自动点击一次下载 JSON 并直接导入 Center，凭据不会进入聊天、Bot 工具或日志。在移动端、远程网页端，或 Google 拒绝嵌入式登录时，卡片会平滑切换为系统浏览器链接、一键复制回调地址与内置私密表单，保证最低支持端也能完成全部操作。
+3. **在系统浏览器完成账号授权**：在卡片内启动系统浏览器 OAuth 登录并确认所需服务。授权完成后，Host 通过 Center 实时状态核验所有已选服务均已就绪后才会将引导标记为完成，绝不采信纯文本回复。若原有 OAuth 客户端未勾选 **Use this client for an AI-powered agent**，Center 探活会返回 `invalid-client`，并提示通过新建客户端替换导入后重新授权。
+
+## 备用方式：在 Center `/google` 配置一次
+
+也可以随时用所有者账号直接打开 **中心管理 → Google → OAuth 客户端**（`/google`），按清单手动完成一次配置。不需要选择 Bot；Center 不会代办建项、创建客户端或下载密钥。
 
 1. 选择要授权的服务：**Gmail、Calendar、Drive·Docs·Sheets、联系人**。账号识别始终需要授权；只有选中联系人时才申请 People 权限。
 2. 在同一个 Google Cloud 项目中打开 **API 启用页**，启用 `gmailmcp.googleapis.com`、`calendarmcp.googleapis.com`、`drivemcp.googleapis.com`、`docsmcp.googleapis.com`、`sheetsmcp.googleapis.com`、对应的基础 API 及 `people.googleapis.com`。启用 API 不会授权访问个人数据。
 3. 在 Google Auth Platform 配置应用信息和受众，创建 **Web application** OAuth 客户端。在 Authorized redirect URIs 原样登记 Center 页面显示的 HTTPS 回调地址（路径为 `/api/oauth/google/callback`），并勾选 **Use this client for an AI-powered agent**。
 4. 在 Center 私密表单上传 Web OAuth JSON，或填写 Client ID 和 Client Secret。不要将凭据文件、Client Secret、验证码、OAuth 回调 URL 或令牌交给 Bot，也不要粘贴到聊天。
-5. 在**系统浏览器**登录 Google 并核对授权，回到 Center 的 **账号与授权** 页点击 **检查**。账号「已连接」不代表每个服务均已就绪：该页分别显示缺少权限、API 未启用及 Workspace 管理员限制。
+5. 在**系统浏览器**登录 Google 并核对授权，回到 Center 的 **账号与授权** 页点击 **检查**。账号「已连接」不代表每个服务均已就绪：该页分别显示缺少权限、API 未启用、客户端未启用 AI-powered agent（`invalid-client`）及 Workspace 管理员限制。
 
 只有一个符合请求的账号时可直接使用；有多个且请求未指定时，从本次请求允许的候选中选择账号，不会修改 Bot 的默认配置。Google 对某项操作要求审批时，聊天卡会显示**实际账号、产品、工具和官方选项**。请核对后直接在当前卡片中选择，或取消操作；历史审批卡只读。
 

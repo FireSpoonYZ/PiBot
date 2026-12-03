@@ -24,7 +24,12 @@ import {
   isUuid,
   validateCenterFileName,
 } from '../center-contract/files.js';
-import { GOOGLE_APPROVAL_PRESENTATION_KIND, GOOGLE_PRODUCTS } from '../center-contract/google-workspace.js';
+import {
+  GOOGLE_APPROVAL_PRESENTATION_KIND,
+  GOOGLE_PRODUCTS,
+  GOOGLE_SERVICE_CHOICES,
+  GOOGLE_SETUP_PRESENTATION_KIND,
+} from '../center-contract/google-workspace.js';
 
 const CENTER_FILE_KINDS_SET = new Set(CENTER_FILE_KINDS);
 const CENTER_FILE_PREVIEW_KINDS_SET = new Set(CENTER_FILE_PREVIEW_KINDS);
@@ -112,10 +117,17 @@ const TOP_KEYS = {
     'pendingPrompt',
     'stepsPreview',
   ]),
-  'google-setup': new Set([
+  [GOOGLE_SETUP_PRESENTATION_KIND]: new Set([
     'kind',
     'version',
     'installationId',
+    'botId',
+    'runId',
+    'state',
+    'step',
+    'projectId',
+    'services',
+    'replaceClient',
   ]),
   'google-account-select': new Set([
     'kind',
@@ -170,11 +182,15 @@ const TOP_KEYS = {
 };
 const GOOGLE_ACCOUNT_OPTION_KEYS = new Set(['id', 'email', 'status']);
 const GOOGLE_ACCOUNT_SELECT_STATUSES = new Set(['pending', 'selected', 'cancelled']);
+const GOOGLE_SETUP_STATES = new Set(['running', 'done', 'cancelled', 'failed']);
+const GOOGLE_SETUP_STEPS = new Set(['project', 'apis', 'auth_platform', 'client', 'connect']);
+const GOOGLE_SETUP_SERVICES = new Set(GOOGLE_SERVICE_CHOICES);
 const GOOGLE_READINESS_STATES = new Set([
   'ready',
   'needs-permission',
   'api-disabled',
   'blocked-by-admin',
+  'invalid-client',
   'error',
   'unconfigured',
   'disconnected',
@@ -469,9 +485,39 @@ function checkPresentation(value, onError, { strict = true } = {}) {
     }
     return;
   }
-  if (value.kind === 'google-setup') {
-    if (strict) rejectUnknownFields(value, TOP_KEYS['google-setup'], onError);
+  if (value.kind === GOOGLE_SETUP_PRESENTATION_KIND) {
+    if (strict) rejectUnknownFields(value, TOP_KEYS[GOOGLE_SETUP_PRESENTATION_KIND], onError);
     checkId(value.installationId, onError);
+    if (value.botId !== undefined) checkId(value.botId, onError);
+    if (value.runId !== undefined) checkId(value.runId, onError);
+    if (value.state !== undefined && !GOOGLE_SETUP_STATES.has(value.state)) {
+      onError('google-setup state must be running, done, cancelled or failed');
+    }
+    if (value.step !== undefined && !GOOGLE_SETUP_STEPS.has(value.step)) {
+      onError('google-setup step must be project, apis, auth_platform, client or connect');
+    }
+    if (value.projectId !== undefined) {
+      checkText(value.projectId, 128, 1, onError);
+      if (typeof value.projectId === 'string' && value.projectId.trim() === '') {
+        onError('google-setup projectId must be non-blank');
+      }
+    }
+    if (value.services !== undefined) {
+      if (!Array.isArray(value.services) || value.services.length > GOOGLE_SETUP_SERVICES.size) {
+        onError('google-setup services must be an array of at most 4 unique items');
+      } else {
+        const seen = new Set();
+        for (const service of value.services) {
+          if (typeof service !== 'string' || !GOOGLE_SETUP_SERVICES.has(service) || seen.has(service)) {
+            onError('google-setup services must contain unique gmail, calendar, files or contacts values');
+          }
+          seen.add(service);
+        }
+      }
+    }
+    if (value.replaceClient !== undefined && typeof value.replaceClient !== 'boolean') {
+      onError('google-setup replaceClient must be a boolean');
+    }
     return;
   }
   if (value.kind === 'google-account-select') {
@@ -639,8 +685,13 @@ function buildPresentation(value) {
     }
     return task;
   }
-  if (value.kind === 'google-setup') {
-    return { kind: 'google-setup', version: 1, installationId: value.installationId };
+  if (value.kind === GOOGLE_SETUP_PRESENTATION_KIND) {
+    const out = { kind: GOOGLE_SETUP_PRESENTATION_KIND, version: 1, installationId: value.installationId };
+    for (const key of ['botId', 'runId', 'state', 'step', 'projectId', 'replaceClient']) {
+      if (value[key] !== undefined) out[key] = value[key];
+    }
+    if (value.services !== undefined) out.services = [...value.services];
+    return out;
   }
   if (value.kind === 'google-account-select') {
     const out = { kind: 'google-account-select', version: 1, installationId: value.installationId };

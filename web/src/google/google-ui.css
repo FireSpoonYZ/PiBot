@@ -590,6 +590,12 @@
   color: var(--ink-primary, var(--color-text, var(--text)));
 }
 
+.gws-readiness-row .gws-pill {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex-shrink: 1;
+}
+
 /* 3-mode setup selector & steps */
 .gws-section-block {
   display: grid;
@@ -664,6 +670,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-size: var(--text-2xs, 0.6875rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   border: 1.5px solid var(--border-strong, var(--color-line, var(--line)));
 }
 
@@ -676,6 +685,203 @@
 .gws-step-item.is-current .gws-step-dot {
   border-color: var(--signal-primary, var(--color-primary, var(--accent)));
   background: var(--signal-primary-soft, transparent);
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+/* AI-guided GoogleSetupCard layout */
+.gws-setup-milestones {
+  gap: 8px;
+}
+
+.gws-setup-milestones .gws-step-item {
+  align-items: flex-start;
+}
+
+.gws-setup-milestones .gws-step-dot {
+  margin-top: 1px;
+}
+
+.gws-setup-service-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gws-setup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--border-default, var(--color-line, var(--line)));
+  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.gws-setup-chip.is-selected {
+  border-color: var(--signal-primary-border, var(--signal-primary));
+  background: var(--signal-primary-soft, transparent);
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.gws-setup-chip:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 2px;
+}
+
+.gws-setup-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.gws-setup-panel {
+  display: grid;
+  gap: 10px;
+  padding: 10px var(--space-3, 12px);
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  min-width: 0;
+}
+
+.gws-setup-substeps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gws-setup-branding {
+  display: grid;
+  gap: 6px;
+  padding: var(--space-2, 8px) 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+}
+
+.gws-setup-branding-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gws-setup-alert-note {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: var(--space-2, 8px) 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--state-attention-border, var(--border-default));
+  background: var(--state-attention-soft, var(--surface-inset));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.45;
+}
+
+.gws-setup-alert-note svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--state-attention-ink, var(--state-attention, var(--color-warning, var(--warn))));
+}
+
+.gws-setup-fallback {
+  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  padding-top: var(--space-1, 4px);
+}
+
+.gws-setup-fallback-body {
+  padding-top: var(--space-2, 8px);
+}
+
+/* Scoped styling so GoogleClientConfigForm renders cleanly inside chat even without center-admin.css */
+.gws-setup-client-form .ca-form-stack {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.gws-setup-client-form .ca-field {
+  display: grid;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+}
+
+.gws-setup-client-form .ca-field-label {
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink-primary, var(--color-text, var(--text)));
+}
+
+.gws-setup-client-form .ca-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2, 8px);
+}
+
+@media (max-width: 520px) {
+  .gws-setup-client-form .ca-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.gws-setup-client-form .ca-select,
+.gws-setup-client-form .ca-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-default, var(--color-line, var(--line)));
+  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-size: var(--text-sm, 0.8125rem);
+}
+
+.gws-setup-client-form .ca-mono {
+  font-family: var(--font-mono);
+}
+
+.gws-setup-client-form .ca-field-help {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.gws-setup-client-form .ca-error-text {
+  margin: 0;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--state-danger-ink, var(--state-danger, var(--color-danger, var(--danger))));
+}
+
+.gws-setup-client-form .ca-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  background: var(--signal-primary, var(--color-primary, var(--accent)));
+  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+}
+
+.gws-setup-client-form .ca-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 .gws-step-content {
@@ -963,6 +1169,10 @@
   .gws-choice-card:hover {
     border-color: var(--border-strong, var(--color-line, var(--line)));
   }
+
+  .gws-setup-chip:hover:not(:disabled) {
+    border-color: var(--border-strong, var(--color-line, var(--line)));
+  }
 }
 
 /* Desktop fallback styles for ConfirmDialog used by GoogleCapabilitySection (z-index governed by components.css) */
@@ -1027,6 +1237,7 @@
   .gws-seg-btn,
   .gws-choice-card,
   .gws-mode-option,
+  .gws-setup-chip,
   .gws-chevron {
     transition: none;
   }

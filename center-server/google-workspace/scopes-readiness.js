@@ -55,8 +55,8 @@ export async function checkGoogleServices({ http, accessToken, getAccessToken, g
         case 'GOOGLE_INVALID_CLIENT':
           return {
             service,
-            state: 'error',
-            detail: `Google rejected this OAuth client for ${label} MCP. Create a new Web OAuth client with "Use this client for an AI-powered agent" checked, import it in Center, and reconnect.`,
+            state: 'invalid-client',
+            detail: 'Google rejected this OAuth client for MCP access. Create a Web application OAuth client with "Use this client for an AI-powered agent" enabled and import it in Center.',
           };
         case 'GOOGLE_FORBIDDEN':
           return {

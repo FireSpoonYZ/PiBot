@@ -544,6 +544,12 @@ export function ChatTranscript({
     onQuestionnaireFocused(questionnaireRequestId);
   }, [questionnaireRequestId, onQuestionnaireFocused, visibleTurns, disabled, loading, onScroll]);
 
+  const resolvedGoogleContext = useMemo<GoogleChatCardContext | undefined>(() => {
+    if (!googleContext) return undefined;
+    if (googleContext.botId === bot.botId) return googleContext;
+    return { ...googleContext, botId: googleContext.botId ?? bot.botId };
+  }, [googleContext, bot.botId]);
+
   const avatarPreset = resolveBotAvatarPreset(botKey, bot.role, bot.isPrimary);
   const platformBadge = devicePlatform || 'host';
   return (
@@ -638,7 +644,7 @@ export function ChatTranscript({
               variant="desktop"
               requesterName={bot.role}
               trackEntryIds
-              googleContext={googleContext}
+              googleContext={resolvedGoogleContext}
               onOpenLink={openLink}
               onSubmitQuestionnaire={onSubmitQuestionnaire}
               onSubmitVaultUnlock={onSubmitVaultUnlock}

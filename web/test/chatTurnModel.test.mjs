@@ -13,6 +13,8 @@ import {
   isBotDmTurn,
   latestEntryChannel,
   parseHistoryEntries,
+  pendingToolPrompts,
+  resolveToolPresentationActive,
   summarizeToolArgs,
 } from '../src/chatTurnModel.ts';
 
@@ -633,6 +635,79 @@ test('hiding tool output keeps live pending Google approval cards and hides sett
   assert.deepEqual(chatTurnsWithoutToolOutput([turn])[0]?.tools, [approval, nestedApproval]);
   const [visible] = chatTurnsWithoutToolOutput([{ ...turn, blocks: [calls] }]);
   assert.deepEqual(visible?.blocks, [{ ...calls, tools: [approval, nestedApproval] }]);
+});
+
+test('google-setup keeps active runs with runId visible and interactive on latest turn while keeping legacy tombstones hidden and inactive', () => {
+  const legacySetup = {
+    id: 'legacy-setup',
+    name: 'google_setup',
+    status: 'done',
+    presentationLive: true,
+    presentation: { kind: 'google-setup', version: 1 },
+  };
+  const runningSetup = {
+    id: 'active-setup',
+    name: 'google_setup',
+    status: 'done',
+    presentationLive: false,
+    presentation: {
+      kind: 'google-setup',
+      version: 1,
+      installationId: 'host.google-setup',
+      botId: 'bot-1',
+      runId: 'run-123',
+      state: 'running',
+      step: 'client',
+      services: ['gmail', 'calendar'],
+    },
+  };
+  const doneSetup = {
+    id: 'done-setup',
+    name: 'google_setup',
+    status: 'done',
+    presentationLive: false,
+    presentation: {
+      kind: 'google-setup',
+      version: 1,
+      installationId: 'host.google-setup',
+      botId: 'bot-1',
+      runId: 'run-122',
+      state: 'done',
+      step: 'connect',
+    },
+  };
+  const cancelledSetup = {
+    ...runningSetup,
+    id: 'cancelled-setup',
+    presentation: { ...runningSetup.presentation, runId: 'run-121', state: 'cancelled' },
+  };
+  const erroredSetup = {
+    ...runningSetup,
+    id: 'errored-setup',
+    status: 'error',
+  };
+
+  const tools = [legacySetup, runningSetup, doneSetup, cancelledSetup, erroredSetup];
+  const calls = { id: 'calls', kind: 'tools', tools };
+  const turn = { id: 'reply', role: 'assistant', entryId: 9, text: '', tools, blocks: [calls] };
+
+  assert.deepEqual(pendingToolPrompts(tools), [runningSetup]);
+  const [visible] = chatTurnsWithoutToolOutput([turn]);
+  assert.deepEqual(visible?.tools, [runningSetup]);
+  assert.deepEqual(visible?.blocks, [{ ...calls, tools: [runningSetup] }]);
+  assert.deepEqual(chatTurnsWithoutToolOutput([{ ...turn, tools: [legacySetup], blocks: [{ id: 'c', kind: 'tools', tools: [legacySetup] }] }]), []);
+
+  // Legacy google-setup without runId is NEVER active, even if presentationLive + latest turn.
+  assert.equal(resolveToolPresentationActive(legacySetup, legacySetup.presentation, true, false, true), false);
+  // Active google-setup with runId + state:'running' is interactive on latest turn when not disabled,
+  // even after the tool call itself finished (status:'done', active:false).
+  assert.equal(resolveToolPresentationActive(runningSetup, runningSetup.presentation, false, false, true), true);
+  assert.equal(resolveToolPresentationActive(runningSetup, runningSetup.presentation, false, true, true), false);
+  assert.equal(resolveToolPresentationActive(runningSetup, runningSetup.presentation, false, false, false), false);
+  // Settled or errored google-setup cards are read-only even on latest turn.
+  assert.equal(resolveToolPresentationActive(doneSetup, doneSetup.presentation, false, false, true), false);
+  assert.equal(resolveToolPresentationActive(cancelledSetup, cancelledSetup.presentation, false, false, true), false);
+  assert.equal(resolveToolPresentationActive(erroredSetup, erroredSetup.presentation, false, false, true), false);
 });
 
 test('projectLiveState preserves pi.reset marker across empty, windowed, compacted, and pre-reset failure states', () => {

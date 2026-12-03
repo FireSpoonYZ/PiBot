@@ -39,7 +39,11 @@ import {
 import { normalizeScheduleControlParams } from './schedule-protocol.js';
 import { normalizeBotFileChunk } from './bot-file-protocol.js';
 import { normalizeVaultControl, VAULT_ERROR_CODES } from './vault-protocol.js';
-import { BROWSER_ERROR_CODES, normalizeBrowserControl } from './browser-setup-protocol.js';
+import {
+  BROWSER_SETUP_ERROR_CODES,
+  normalizeBrowserControl,
+  normalizeGoogleSetupControl,
+} from './browser-setup-protocol.js';
 import { GOOGLE_APPROVAL_ACTION } from '../center-contract/google-workspace.js';
 import { GOOGLE_APPROVAL_CHOICE_MAX_UNITS } from './tool-presentation.js';
 
@@ -88,6 +92,7 @@ function isSlowControlMethod(method) {
     method === 'compact' ||
     method === 'vaultControl' ||
     method === 'browserControl' ||
+    method === 'googleSetupControl' ||
     isMemoryControlMethod(method)
   );
 }
@@ -126,6 +131,7 @@ export const CONTROL_V1_METHODS = Object.freeze([
 const CONTROL_V2_METHODS = Object.freeze([
   'vaultControl',
   'browserControl',
+  'googleSetupControl',
   GOOGLE_APPROVAL_ACTION,
   'getServiceStatus',
   'updateBotProfile',
@@ -292,7 +298,7 @@ export const CONTROL_ERROR_CODES = new Set([
   'TURN_RECOVERY_REQUIRED',
   ...SHOWER_ERROR_CODES,
   ...VAULT_ERROR_CODES,
-  ...BROWSER_ERROR_CODES,
+  ...BROWSER_SETUP_ERROR_CODES,
   'GOOGLE_APPROVAL_EXPIRED',
   'GOOGLE_WORKSPACE_PRIVACY_BLOCKED',
   'GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE',
@@ -748,6 +754,7 @@ function normalizeControlParams(method, params) {
     }
     case 'vaultControl': return normalizeVaultControl(params);
     case 'browserControl': return normalizeBrowserControl(params);
+    case 'googleSetupControl': return normalizeGoogleSetupControl(params);
     case GOOGLE_APPROVAL_ACTION: return normalizeGoogleApprovalResponse(params);
     case 'getShowerStatus': {
       rejectUnknownFields(params, new Set(['botId', 'scopeId']), 'params');

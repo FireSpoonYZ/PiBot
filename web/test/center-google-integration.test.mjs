@@ -6,7 +6,13 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { GOOGLE_WORKSPACE_INSTALLATION_ID, googleMcpEndpointUrl } from '../../center-contract/google-workspace.js';
+import {
+  GOOGLE_SETUP_INSTALLATION_ID,
+  GOOGLE_SETUP_PRESENTATION_KIND,
+  GOOGLE_WORKSPACE_INSTALLATION_ID,
+  googleConsoleApiIds,
+  googleMcpEndpointUrl,
+} from '../../center-contract/google-workspace.js';
 import { registerAuth } from '../../center-server/auth.js';
 import { hashOwnerPassword } from '../../center-server/config.js';
 import { openCenterStore } from '../../center-server/data/index.js';
@@ -851,4 +857,74 @@ test('snapshot ETag invalidates when Google MCP catalog transitions from disable
     method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag2 },
   });
   assert.equal(steady.statusCode, 304);
+});
+
+test('/api/google/check maps HTTP 403/400 AI-powered agent and is_agentic probes to invalid-client and persists readiness', async (t) => {
+  assert.equal(GOOGLE_SETUP_INSTALLATION_ID, 'host.google-setup');
+  assert.equal(GOOGLE_SETUP_PRESENTATION_KIND, 'google-setup');
+  assert.deepEqual(googleConsoleApiIds(['gmail', 'calendar']), [
+    'gmailmcp.googleapis.com',
+    'gmail.googleapis.com',
+    'calendarmcp.googleapis.com',
+    'calendar-json.googleapis.com',
+    'people.googleapis.com',
+  ]);
+
+  const env = await openCenter(t, {
+    fetchImpl: (url, { body }) => {
+      const req = JSON.parse(body);
+      assert.equal(req.method, 'tools/list');
+      if (url.startsWith('https://gmailmcp.googleapis.com/')) {
+        return Response.json(
+          { error: { message: 'OAuth client is not configured for an AI-powered agent.' } },
+          { status: 403 },
+        );
+      }
+      if (url.startsWith('https://calendarmcp.googleapis.com/')) {
+        return Response.json(
+          { error: { reason: 'is_agentic', message: 'Invalid client: is_agentic must be enabled.' } },
+          { status: 400 },
+        );
+      }
+      return rpcResult(req.id, { tools: [] });
+    },
+  });
+  seedAccounts(env.store, [{
+    sub: 'sub-invalid-client',
+    email: 'invalid-client@example.test',
+    grantedScopes: [GMAIL, 'https://www.googleapis.com/auth/calendar.events'],
+  }]);
+
+  const session = await env.app.inject({ url: '/api/session' });
+  const cookie = [].concat(session.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const login = await env.app.inject({
+    method: 'POST', url: '/api/session',
+    headers: { cookie, 'x-csrf-token': session.json().csrfToken },
+    payload: { password: OWNER_PASSWORD },
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const ownerCookie = [].concat(login.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const ownerHeaders = { cookie: ownerCookie, 'x-csrf-token': login.json().csrfToken };
+
+  const expectedDetail = 'Google rejected this OAuth client for MCP access. Create a Web application OAuth client with "Use this client for an AI-powered agent" enabled and import it in Center.';
+  const checkRes = await env.app.inject({
+    method: 'POST', url: '/api/google/check', headers: ownerHeaders, payload: { account: 'invalid-client@example.test' },
+  });
+  assert.equal(checkRes.statusCode, 200, checkRes.body);
+  const checkedByService = Object.fromEntries(
+    checkRes.json().account.services.map((entry) => [entry.service, entry]),
+  );
+  assert.deepEqual(checkedByService.gmail, { service: 'gmail', state: 'invalid-client', detail: expectedDetail });
+  assert.deepEqual(checkedByService.calendar, { service: 'calendar', state: 'invalid-client', detail: expectedDetail });
+
+  const statusRes = await env.app.inject({
+    method: 'GET', url: '/api/google/status', headers: ownerHeaders,
+  });
+  assert.equal(statusRes.statusCode, 200, statusRes.body);
+  const persistedAccount = statusRes.json().accounts.find((entry) => entry.email === 'invalid-client@example.test');
+  assert.ok(persistedAccount);
+  assert.deepEqual(
+    persistedAccount.services.map(({ service, state }) => [service, state]),
+    [['gmail', 'invalid-client'], ['calendar', 'invalid-client']],
+  );
 });

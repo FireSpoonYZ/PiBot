@@ -845,6 +845,8 @@ export interface Runtime {
   /* Unified Shower environment (host.shower): the same six methods on every platform. */
   vaultControl(input: VaultControlInput): Promise<VaultControlResult>;
   browserControl(input: BrowserControlInput): Promise<BrowserControlResult>;
+  googleSetupControl(botId: string, input: GoogleSetupControlPayload, callerContext?: Record<string, unknown>): Promise<GoogleSetupControlResult>;
+  googleSetupControl(input: GoogleSetupControlInput, callerContext?: Record<string, unknown>): Promise<GoogleSetupControlResult>;
   respondGoogleApproval(input: GoogleApprovalResponseInput): Promise<GoogleApprovalResponseReceipt>;
   getShowerStatus(target: ShowerTarget): Promise<ShowerSession>;
   createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions): Promise<ShowerSession>;
@@ -1226,11 +1228,30 @@ export interface GoogleApprovalPresentation {
   selectedChoice?: string;
 }
 
+export type GoogleSetupStep = 'project' | 'apis' | 'auth_platform' | 'client' | 'connect';
+export type GoogleSetupStepStatus = 'pending' | 'done' | 'skipped';
+export type GoogleSetupRunState = 'running' | 'done' | 'cancelled' | 'failed';
+export type GoogleSetupServiceChoice = 'gmail' | 'calendar' | 'files' | 'contacts';
+
+export interface GoogleSetupPresentation {
+  kind: 'google-setup';
+  version: 1;
+  installationId: string;
+  botId?: string;
+  runId?: string;
+  state?: GoogleSetupRunState;
+  step?: GoogleSetupStep;
+  projectId?: string;
+  services?: GoogleSetupServiceChoice[];
+  replaceClient?: boolean;
+}
+
 export type ToolPresentation =
   | TodoPresentation
   | QuestionnairePresentation
   | VaultUnlockPresentation
   | GoogleApprovalPresentation
+  | GoogleSetupPresentation
   | TaskPresentation
   | CenterFilePublishedPresentation;
 
@@ -1752,6 +1773,8 @@ export interface ControlClient {
   scheduleTask(botId: string, input: Record<string, unknown>, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
   vaultControl(input: VaultControlInput, options?: ControlClientCallOptions): Promise<VaultControlResult>;
   browserControl(input: BrowserControlInput, options?: ControlClientCallOptions): Promise<BrowserControlResult>;
+  googleSetupControl(botId: string, input: GoogleSetupControlPayload, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
+  googleSetupControl(input: GoogleSetupControlInput, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
   respondGoogleApproval(input: GoogleApprovalResponseInput, options?: ControlClientCallOptions): Promise<GoogleApprovalResponseReceipt>;
   getShowerStatus(target: ShowerTarget, options?: ControlClientCallOptions): Promise<ShowerSession>;
   createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions, options?: ControlClientCallOptions): Promise<ShowerSession>;
@@ -2779,6 +2802,94 @@ export type BrowserControlResult =
   | BrowserControlFrameResult
   | Record<string, unknown>;
 
+export type GoogleSetupControlAction = 'status' | 'start' | 'syncConsole' | 'advance' | 'cancel';
+
+export interface GoogleSetupControlPayload {
+  action: GoogleSetupControlAction;
+  runId?: string;
+  url?: string;
+  step?: GoogleSetupStep;
+  projectId?: string;
+  services?: GoogleSetupServiceChoice[];
+  replaceClient?: boolean;
+  account?: string;
+  keyMissedReason?: string;
+}
+
+export interface GoogleSetupControlInput extends GoogleSetupControlPayload {
+  botId: string;
+}
+
+export interface GoogleSetupRunStateRecord {
+  id: string;
+  botId: string;
+  state: GoogleSetupRunState;
+  step: GoogleSetupStep;
+  steps: Record<GoogleSetupStep, GoogleSetupStepStatus>;
+  services: GoogleSetupServiceChoice[];
+  projectId: string | null;
+  account: string | null;
+  replaceClient: boolean;
+  signInRefused: boolean;
+  keyMissed: string | null;
+  baselineClientSavedAt: string | number | null;
+  startedAt: number;
+  updatedAt: number;
+  revision: number;
+}
+
+export interface GoogleSetupStepUrls {
+  project: string;
+  apis: string;
+  auth_platform: string;
+  audience: string;
+  client: string;
+}
+
+export interface GoogleSetupBrandingLinks {
+  origin: string;
+  isHttps: boolean;
+  homePage: string;
+  privacyPolicy: string;
+  authorizedDomain: string;
+  redirectUri: string;
+}
+
+export interface GoogleSetupCenterClientStatus {
+  configured: boolean;
+  clientId?: string;
+  projectId?: string;
+  redirectUri?: string;
+  savedAt?: string | number;
+  invalid: boolean;
+}
+
+export interface GoogleSetupServiceReadiness {
+  service: 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets' | 'contacts';
+  state: 'ready' | 'needs-permission' | 'api-disabled' | 'blocked-by-admin' | 'invalid-client' | 'error';
+  detail?: string;
+  enableUrl?: string;
+}
+
+export interface GoogleSetupAccountView {
+  id: string;
+  email: string;
+  status: 'connected' | 'reconnect';
+  choices: GoogleSetupServiceChoice[];
+  services: GoogleSetupServiceReadiness[];
+}
+
+export interface GoogleSetupControlResult {
+  run: GoogleSetupRunStateRecord | null;
+  center: {
+    reachable: boolean;
+    client: GoogleSetupCenterClientStatus;
+    accounts: GoogleSetupAccountView[];
+  };
+  stepUrls: GoogleSetupStepUrls;
+  brandingLinks: GoogleSetupBrandingLinks | null;
+}
+
 export type GoogleApprovalResponseInput = { challengeId: string } & (
   | { choice: string; cancelled?: never }
   | { cancelled: true; choice?: never }
@@ -2794,6 +2905,7 @@ export interface GoogleApprovalResponseReceipt {
 export interface RemoteControlMethodMap {
   vaultControl: { params: VaultControlInput; result: VaultControlResult };
   browserControl: { params: BrowserControlInput; result: BrowserControlResult };
+  googleSetupControl: { params: GoogleSetupControlInput; result: GoogleSetupControlResult };
   respondGoogleApproval: { params: GoogleApprovalResponseInput; result: GoogleApprovalResponseReceipt };
   manageTasks: { params: TaskActionInput; result: Record<string, unknown> };
   getHostInfo: { params: Record<string, never>; result: ControlHostInfo };
@@ -2996,6 +3108,17 @@ export interface RemoteControl {
     params: RemoteControlMethodMap[K]['params'],
     options?: { signal?: AbortSignal },
   ): Promise<RemoteControlMethodMap[K]['result']>;
+  googleSetupControl?(
+    targetDeviceId: string,
+    botId: string,
+    input: GoogleSetupControlPayload,
+    options?: { signal?: AbortSignal },
+  ): Promise<GoogleSetupControlResult>;
+  googleSetupControl?(
+    targetDeviceId: string,
+    input: GoogleSetupControlInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<GoogleSetupControlResult>;
   /** Active device directory over the same authenticated relay connection; reads only. */
   listDevices(options?: { limit?: number; cursor?: { afterDeviceId: string } | null; signal?: AbortSignal }): Promise<DevicesDirectoryPage>;
   renameDevice(input: { deviceId: string; displayName: string }, options?: { signal?: AbortSignal }): Promise<DevicesDirectoryItem>;

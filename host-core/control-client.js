@@ -2,7 +2,12 @@
 
 import { readControlLive, readWorkLive, readScopesLive } from './control-live-client.js';
 import { normalizeVaultControl, safeVaultError } from './vault-protocol.js';
-import { normalizeBrowserControl, safeBrowserControlError } from './browser-setup-protocol.js';
+import {
+  normalizeBrowserControl,
+  normalizeGoogleSetupControl,
+  safeBrowserControlError,
+  safeGoogleSetupError,
+} from './browser-setup-protocol.js';
 import { normalizeGoogleApprovalResponse } from './remote-control-protocol.js';
 import { LIVE_EXTENSIONS_HEADER, LIVE_EXT_GOOGLE_APPROVAL } from './remote-live-protocol.js';
 
@@ -442,6 +447,32 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
           throw new ControlApiError('Browser control request is unconfirmed.', { code: error.code, status: error.status });
         }
         const safe = safeBrowserControlError(error);
+        throw new ControlApiError(safe.message, { code: safe.code, status: error?.status });
+      }
+    },
+    async googleSetupControl(botIdOrInput, inputOrOptions, maybeOptions) {
+      let body;
+      let options;
+      try {
+        if (typeof botIdOrInput === 'string') {
+          if (typeof inputOrOptions !== 'object' || inputOrOptions === null || Array.isArray(inputOrOptions)) {
+            throw new ControlApiError('googleSetupControl input must be a plain object', { code: 'INVALID_ARGUMENT' });
+          }
+          if (inputOrOptions.botId !== undefined && inputOrOptions.botId !== botIdOrInput) {
+            throw new ControlApiError('googleSetupControl botId mismatch', { code: 'INVALID_ARGUMENT' });
+          }
+          body = normalizeGoogleSetupControl({ ...inputOrOptions, botId: botIdOrInput });
+          options = maybeOptions;
+        } else {
+          body = normalizeGoogleSetupControl(botIdOrInput);
+          options = inputOrOptions;
+        }
+        return await request('POST', ['v1', 'google', 'setup', 'control'], { ...callOptions(options), body });
+      } catch (error) {
+        if (error instanceof ControlApiError && ['NETWORK', 'BAD_RESPONSE'].includes(error.code)) {
+          throw new ControlApiError('Google setup control request is unconfirmed.', { code: error.code, status: error.status });
+        }
+        const safe = safeGoogleSetupError(error);
         throw new ControlApiError(safe.message, { code: safe.code, status: error?.status });
       }
     },

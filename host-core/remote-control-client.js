@@ -460,6 +460,16 @@ export async function openRemoteControl(options) {
     client.openReject(error);
   }
 
+  function googleSetupControl(targetDeviceId, botIdOrInput, inputOrOptions, maybeOptions) {
+    if (typeof botIdOrInput === 'string') {
+      if (!isPlainObject(inputOrOptions) || (inputOrOptions.botId !== undefined && inputOrOptions.botId !== botIdOrInput)) {
+        return Promise.reject(new RemoteControlError('INVALID_ARGUMENT', 'not-sent'));
+      }
+      return call(targetDeviceId, 'googleSetupControl', { ...inputOrOptions, botId: botIdOrInput }, maybeOptions);
+    }
+    return call(targetDeviceId, 'googleSetupControl', botIdOrInput, inputOrOptions);
+  }
+
   function finishOpen() {
     if (client.opened) return;
     client.opened = true;
@@ -468,6 +478,7 @@ export async function openRemoteControl(options) {
       deviceId: client.deviceId,
       browserWindowLifecycle: client.browserWindowLifecycle === true,
       call,
+      googleSetupControl,
       close,
       listDevices,
       renameDevice,

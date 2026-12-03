@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { assertId, assertRevision, messageError } from './message-protocol.js';
 import { assertUuid } from './pending-store.js';
 import { openPendingClient } from './pending-client.js';
-import { BROWSER_ERROR_CODES } from './browser-setup-protocol.js';
+import { BROWSER_SETUP_ERROR_CODES } from './browser-setup-protocol.js';
 import { browserEgressIdentityDigest, createBrowserEgressClient } from './bot-browser/egress-client.js';
 import { collectBotDirectory } from './bot-directory.js';
 import {
@@ -63,7 +63,7 @@ export const INTENT_METHODS = new Set([
 const MAX_CA_PEM_BYTES = 65536; // 64 KiB
 const MAX_ERROR_MESSAGE_BYTES = 512;
 const STABLE_ERROR_CODES = new Set([...CONTROL_ERROR_CODES, 'REPLACED', 'PENDING_BUSY', 'CERTIFICATE_ERROR', 'OAUTH_ACCESS_REVOKED']);
-const BROWSER_SETUP_RESPONDED_CODES = new Set(BROWSER_ERROR_CODES);
+const BROWSER_SETUP_RESPONDED_CODES = new Set(BROWSER_SETUP_ERROR_CODES);
 const ADMIN_REQUEST_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const LOCAL_OFFLINE_OPS = new Set(['pending_enqueue', 'pending_get', 'pending_list', 'pending_cancel', 'ui_get', 'ui_set']);
 const CENTER_LIFECYCLE_OPS = new Set(['center_connect', 'center_status', 'center_disconnect', 'center_store', 'status', 'disconnect', 'unobserve']);
@@ -2205,9 +2205,12 @@ export function openDesktopClient(options) {
     }
   }
 
-  function isLocalVaultCall(op, params) {
-    return op === 'call' && params.method === 'vaultControl' && phase === 'connected' &&
-      activeSession?.kind === 'local' && typeof activeSession.adapter === 'function';
+  function isLocalOfflineControlCall(op, params) {
+    return op === 'call' &&
+      (params.method === 'vaultControl' || params.method === 'googleSetupControl') &&
+      phase === 'connected' &&
+      activeSession?.kind === 'local' &&
+      typeof activeSession.adapter === 'function';
   }
 
   function browserAdapter(targetDeviceId) {
@@ -2405,7 +2408,7 @@ export function openDesktopClient(options) {
     if (normalized.method === 'browserControl') {
       return opBrowserControl(params.targetDeviceId, normalized.params, reqSignal);
     }
-    if (!isLocalVaultCall('call', params)) {
+    if (!isLocalOfflineControlCall('call', params)) {
       await requireTargetReady(params.targetDeviceId, reqSignal);
       requireCenter();
     }
@@ -2867,7 +2870,7 @@ export function openDesktopClient(options) {
     if (browserWindowClosed && browserIo) throw brokerError('NOT_CONNECTED', 'not-sent', 'desktop browser window is closed');
     const localBrowser = (op === 'call' && params.method === 'browserControl' ||
       op === 'observe' && params.target?.kind === 'browser') && browserAdapter(params.targetDeviceId);
-    if (!CENTER_LIFECYCLE_OPS.has(op) && !LOCAL_OFFLINE_OPS.has(op) && !isLocalVaultCall(op, params) &&
+    if (!CENTER_LIFECYCLE_OPS.has(op) && !LOCAL_OFFLINE_OPS.has(op) && !isLocalOfflineControlCall(op, params) &&
         !localBrowser && op !== 'browser_local_route' && op !== 'browser_egress_close') requireCenter();
     if (op === 'settings_set') throw brokerError('NOT_CONNECTED', 'not-sent', 'settings are managed by the center');
     // unobserve only aborts a local subscription synchronously (no network, no wait): it must

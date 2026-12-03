@@ -19,6 +19,11 @@ import type {
   GoogleBotSyncSnapshot,
   GoogleRuleDto,
   GoogleServiceChoice,
+  GoogleSetupBrandingLinks,
+  GoogleSetupControlCall,
+  GoogleSetupControlStatus,
+  GoogleSetupRunView,
+  GoogleSetupStepUrls,
   GoogleStatusSnapshot,
 } from './types';
 
@@ -82,6 +87,8 @@ export function classifyGoogleError(failure: unknown): GoogleErrorClassification
     code === 'ADMIN_REQUIRED' ||
     code === 'OWNER_REQUIRED' ||
     code === 'CENTER_ADMIN_REQUIRED' ||
+    code === 'SETUP_FORBIDDEN' ||
+    code === 'SETUP_BACKGROUND_FORBIDDEN' ||
     status === 403 ||
     lowerMsg.includes('admin required') ||
     lowerMsg.includes('owner required');
@@ -90,9 +97,10 @@ export function classifyGoogleError(failure: unknown): GoogleErrorClassification
     code === 'REVISION_CONFLICT' ||
     code === 'REQUEST_CONFLICT' ||
     code === 'STALE_INPUT' ||
+    code === 'SETUP_INVALID_STATE' ||
     status === 409;
 
-  const invalidArgument = code === 'INVALID_ARGUMENT';
+  const invalidArgument = code === 'INVALID_ARGUMENT' || code === 'SETUP_SECRET_REJECTED';
 
   const offline =
     code === 'OFFLINE' ||
@@ -121,6 +129,7 @@ export function classifyGoogleError(failure: unknown): GoogleErrorClassification
       code === 'UPSTREAM_UNAVAILABLE' ||
       code === 'TEMP_ERROR' ||
       code === 'RATE_LIMITED' ||
+      code === 'SETUP_CENTER_UNAVAILABLE' ||
       (status !== undefined && status >= 500) ||
       lowerMsg.includes('timeout') ||
       lowerMsg.includes('network') ||
@@ -148,6 +157,31 @@ export async function fetchGoogleStatus(
   const raw = await centerAdminRequest<unknown>(api, identity, {
     method: 'GET',
     path: '/api/google/status',
+  });
+  const data = unwrapEnvelope<GoogleStatusSnapshot>(raw);
+  return {
+    client: data?.client ?? { configured: false },
+    accounts: Array.isArray(data?.accounts) ? data.accounts : [],
+  };
+}
+
+export interface ConfigureGoogleClientInput {
+  clientFile?: string;
+  clientId?: string;
+  clientSecret?: string;
+  projectId?: string;
+  ifUnconfigured?: boolean;
+}
+
+export async function configureGoogleClient(
+  api: DesktopPanelApi,
+  identity: DesktopIdentity,
+  input: ConfigureGoogleClientInput,
+): Promise<GoogleStatusSnapshot> {
+  const raw = await centerAdminRequest<unknown>(api, identity, {
+    method: 'POST',
+    path: '/api/google/configure',
+    body: input,
   });
   const data = unwrapEnvelope<GoogleStatusSnapshot>(raw);
   return {
@@ -375,6 +409,70 @@ export function createBrowserControlRequest(
     }
     const result = await api.call(identity, 'browserControl', { ...input, botId } as BrowserControlInput);
     return asRecord(result) ?? {};
+  };
+}
+
+function normalizeGoogleSetupControlStatus(raw: unknown): GoogleSetupControlStatus {
+  const rec = asRecord(raw) ?? {};
+  const centerRec = asRecord(rec.center) ?? {};
+  const clientRec = asRecord(centerRec.client) ?? {};
+  const stepUrlsRec = asRecord(rec.stepUrls) ?? {};
+  const brandingRec = asRecord(rec.brandingLinks);
+  const runRec = asRecord(rec.run);
+  return {
+    run: runRec ? (runRec as unknown as GoogleSetupRunView) : null,
+    center: {
+      reachable: Boolean(centerRec.reachable),
+      client: {
+        configured: Boolean(clientRec.configured),
+        ...(typeof clientRec.clientId === 'string' ? { clientId: clientRec.clientId } : {}),
+        ...(typeof clientRec.projectId === 'string' ? { projectId: clientRec.projectId } : {}),
+        ...(typeof clientRec.redirectUri === 'string' ? { redirectUri: clientRec.redirectUri } : {}),
+        ...(typeof clientRec.savedAt === 'string' || typeof clientRec.savedAt === 'number'
+          ? { savedAt: clientRec.savedAt }
+          : {}),
+        ...(clientRec.status === 'unconfigured' || clientRec.status === 'configured' || clientRec.status === 'invalid'
+          ? { status: clientRec.status }
+          : {}),
+        ...(typeof clientRec.invalid === 'boolean' ? { invalid: clientRec.invalid } : {}),
+        ...(typeof clientRec.error === 'string' ? { error: clientRec.error } : {}),
+      },
+      accounts: Array.isArray(centerRec.accounts) ? (centerRec.accounts as GoogleAccountView[]) : [],
+    },
+    stepUrls: stepUrlsRec as GoogleSetupStepUrls,
+    brandingLinks: brandingRec ? (brandingRec as unknown as GoogleSetupBrandingLinks) : null,
+  };
+}
+
+/** Owner-only Google setup control bound to this Host's identity and connection generation. */
+export function createGoogleSetupControlRequest(
+  api: DesktopPanelApi,
+  identity: DesktopIdentity | null,
+  botId: string,
+): GoogleSetupControlCall {
+  return async input => {
+    const current = api.identity;
+    if (
+      !identity ||
+      !current ||
+      !api.transportConnected ||
+      current.profileId !== identity.profileId ||
+      current.targetDeviceId !== identity.targetDeviceId ||
+      current.kind !== identity.kind ||
+      current.generation !== identity.generation
+    ) {
+      throw Object.assign(new Error('Target Host is not connected.'), { code: 'NOT_CONNECTED' });
+    }
+    if (!botId) {
+      throw Object.assign(new Error('Bot ID is unavailable.'), { code: 'INVALID_ARGUMENT' });
+    }
+    const callApi = api.call as (
+      id: DesktopIdentity,
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+    const result = await callApi(identity, 'googleSetupControl', { ...input, botId });
+    return normalizeGoogleSetupControlStatus(result);
   };
 }
 

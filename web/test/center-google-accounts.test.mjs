@@ -8,10 +8,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { openCenterStore } from '../../center-server/data/index.js';
 import { assertPublicCredentialId } from '../../center-server/auth.js';
 import {
+  GOOGLE_SERVICE_CHOICES,
+  GOOGLE_SETUP_INSTALLATION_ID,
+  GOOGLE_SETUP_PRESENTATION_KIND,
+  googleConsoleApiIds,
+  googleEnableApisUrl,
+} from '../../center-contract/google-workspace.js';
+import {
   GOOGLE_ACCOUNTS_CREDENTIAL_ID,
   GOOGLE_CLIENT_CREDENTIAL_ID,
   openGoogleAccounts,
 } from '../../center-server/google-workspace/accounts.js';
+import { checkGoogleServices } from '../../center-server/google-workspace/scopes-readiness.js';
 import { parseGoogleTokenEndpointIdToken } from '../../center-server/google-workspace/token-client.js';
 
 const PUBLIC_URL = 'https://center.example.com';
@@ -384,7 +392,7 @@ test('contacts sign-in requests userinfo.profile for get_user_profile without gr
   assert.deepEqual(env.accounts.connectedProducts(), []);
 });
 
-test('readiness surfaces actionable guidance when Google MCP rejects a non-agentic OAuth client with HTTP 403', async (t) => {
+test('readiness surfaces actionable invalid-client state when Google MCP rejects a non-agentic OAuth client with HTTP 403', async (t) => {
   const env = fixture(t);
   await env.configure({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET });
   env.fake.scope = `openid email ${GMAIL} ${CALENDAR}`;
@@ -395,11 +403,99 @@ test('readiness surfaces actionable guidance when Google MCP rejects a non-agent
   const account = await env.connect(['gmail', 'calendar']);
   const gmail = account.services.find(({ service }) => service === 'gmail');
   const calendar = account.services.find(({ service }) => service === 'calendar');
-  assert.equal(gmail.state, 'error');
-  assert.match(gmail.detail, /Use this client for an AI-powered agent/);
-  assert.match(gmail.detail, /new Web OAuth client/i);
+  assert.equal(gmail.state, 'invalid-client');
+  assert.equal(
+    gmail.detail,
+    'Google rejected this OAuth client for MCP access. Create a Web application OAuth client with "Use this client for an AI-powered agent" enabled and import it in Center.',
+  );
   assert.equal(calendar.state, 'error');
   assert.match(calendar.detail, /HTTP 403/);
   assert.match(calendar.detail, /Use this client for an AI-powered agent/);
   assert.match(calendar.detail, /MCP API and base API/i);
+
+  const rechecked = await env.accounts.manage('check', { account: account.id }, OWNER);
+  assert.equal(rechecked.account.services.find(({ service }) => service === 'gmail').state, 'invalid-client');
+});
+
+test('checkGoogleServices maps HTTP 403 and HTTP 400 AI-powered agent / is_agentic probes to invalid-client', async () => {
+  const expectedDetail = 'Google rejected this OAuth client for MCP access. Create a Web application OAuth client with "Use this client for an AI-powered agent" enabled and import it in Center.';
+  const services = await checkGoogleServices({
+    http: async (url) => {
+      if (url.includes('gmailmcp')) {
+        return Response.json(
+          { error: { message: 'OAuth client is not configured for an AI-powered agent.' } },
+          { status: 403 },
+        );
+      }
+      if (url.includes('calendarmcp')) {
+        return Response.json(
+          { error: { reason: 'is_agentic', message: 'Client is not configured as agentic.' } },
+          { status: 400 },
+        );
+      }
+      return Response.json(
+        { error: { status: 'INVALID_ARGUMENT', message: 'Malformed request payload.' } },
+        { status: 400 },
+      );
+    },
+    accessToken: 'at-invalid-client-test',
+    grantedScopes: [GMAIL, CALENDAR, `${SCOPE}drive.file`],
+    choices: ['gmail', 'calendar'],
+  });
+
+  const byService = Object.fromEntries(services.map((entry) => [entry.service, entry]));
+  assert.equal(services.length, 3);
+  assert.deepEqual(byService.gmail, { service: 'gmail', state: 'invalid-client', detail: expectedDetail });
+  assert.deepEqual(byService.calendar, { service: 'calendar', state: 'invalid-client', detail: expectedDetail });
+  assert.equal(byService.drive.state, 'error');
+  assert.match(byService.drive.detail, /HTTP 400/);
+
+  const [rpcRejected] = await checkGoogleServices({
+    http: async (_url, init) => {
+      const { id } = JSON.parse(init.body);
+      return Response.json(
+        { jsonrpc: '2.0', id, error: { code: -32600, message: 'Bad client', data: { reason: 'is_agentic' } } },
+        { status: 400 },
+      );
+    },
+    accessToken: 'at-invalid-client-rpc',
+    grantedScopes: [GMAIL],
+    choices: ['gmail'],
+  });
+  assert.deepEqual(rpcRejected, { service: 'gmail', state: 'invalid-client', detail: expectedDetail });
+});
+
+test('googleConsoleApiIds always includes people.googleapis.com alongside selected MCP and base APIs in deterministic order', () => {
+  assert.equal(GOOGLE_SETUP_INSTALLATION_ID, 'host.google-setup');
+  assert.equal(GOOGLE_SETUP_PRESENTATION_KIND, 'google-setup');
+
+  const expectedGmailCalendar = [
+    'gmailmcp.googleapis.com',
+    'gmail.googleapis.com',
+    'calendarmcp.googleapis.com',
+    'calendar-json.googleapis.com',
+    'people.googleapis.com',
+  ];
+  assert.deepEqual(googleConsoleApiIds(['gmail', 'calendar']), expectedGmailCalendar);
+  assert.deepEqual(googleConsoleApiIds(['calendar', 'gmail', 'gmail']), expectedGmailCalendar);
+  assert.deepEqual(googleConsoleApiIds([]), ['people.googleapis.com']);
+  assert.deepEqual(googleConsoleApiIds(GOOGLE_SERVICE_CHOICES), [
+    'gmailmcp.googleapis.com',
+    'gmail.googleapis.com',
+    'calendarmcp.googleapis.com',
+    'calendar-json.googleapis.com',
+    'drivemcp.googleapis.com',
+    'drive.googleapis.com',
+    'docsmcp.googleapis.com',
+    'docs.googleapis.com',
+    'sheetsmcp.googleapis.com',
+    'sheets.googleapis.com',
+    'people.googleapis.com',
+  ]);
+
+  const enableUrl = new URL(googleEnableApisUrl(['gmail', 'calendar'], 'pibot-demo-1'));
+  assert.equal(enableUrl.origin, 'https://console.cloud.google.com');
+  assert.equal(enableUrl.pathname, '/flows/enableapi');
+  assert.equal(enableUrl.searchParams.get('apiid'), expectedGmailCalendar.join(','));
+  assert.equal(enableUrl.searchParams.get('project'), 'pibot-demo-1');
 });

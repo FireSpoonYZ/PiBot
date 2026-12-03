@@ -11,12 +11,21 @@ export declare const GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW: string;
 export declare const GOOGLE_ASSISTANT_DESENSITIZED_BOARD_SUMMARY: string;
 export declare const GOOGLE_APPROVAL_PRESENTATION_KIND: 'google-approval';
 export declare const GOOGLE_APPROVAL_ACTION: 'respondGoogleApproval';
+export declare const GOOGLE_SETUP_INSTALLATION_ID: 'host.google-setup';
+export declare const GOOGLE_SETUP_PRESENTATION_KIND: 'google-setup';
 
 export declare const GOOGLE_MCP_PROTOCOL_VERSION: '2026-07-28';
 
 export type GoogleProduct = 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets' | 'contacts';
 export type GoogleService = GoogleProduct;
 export type GoogleServiceChoice = 'gmail' | 'calendar' | 'files' | 'contacts';
+export type GoogleServiceReadinessState =
+  | 'ready'
+  | 'needs-permission'
+  | 'api-disabled'
+  | 'blocked-by-admin'
+  | 'invalid-client'
+  | 'error';
 
 export interface GoogleProductInfo {
   readonly id: GoogleProduct;
