@@ -550,16 +550,29 @@ export function createTurnAdmission(deps) {
     // pinned set 的目录先于插件与 profile 落地：持久化、会话 AgentDoc 与执行
     // 环境都完成后才算本 set 生效；恢复轮重放同一快照即恢复同一目录。
     const current = pinnedCwd !== null ? await applyBotCwd(bot, pinnedCwd) : bot;
+    const prepareErrors = Array.isArray(preparation.failedPlans) && preparation.failedPlans.length > 0
+      ? new Map(preparation.failedPlans.map((item) => [item.installationId, item.error]))
+      : null;
     const applied = await plugins.applyBot(current, capabilities, {
       deviceId: host.deviceId,
       credentials,
       atomic: true,
+      degradeUnavailable: true,
       setId: preparation.setId,
+      ...(prepareErrors ? { prepareErrors } : {}),
     });
-    if ((applied?.capabilityErrors ?? []).length > 0) {
+    const fatalErrors = Array.isArray(applied?.fatalErrors)
+      ? applied.fatalErrors
+      : (applied?.capabilityErrors ?? []);
+    if (fatalErrors.length > 0) {
       throw errWithCode('turn capability set could not be applied', 'TURN_SYNC_FAILED');
     }
-    setBotFingerprint(bot.botId, botExecutionFingerprint(selection, capabilities, credentials, current.cwd));
+    const hasDegraded = (applied?.capabilityErrors?.length ?? 0) > 0 ||
+      (plugins.getDegradedCapabilities?.(bot.botId)?.length ?? 0) > 0;
+    setBotFingerprint(
+      bot.botId,
+      hasDegraded ? null : botExecutionFingerprint(selection, capabilities, credentials, current.cwd),
+    );
     if (Number.isSafeInteger(snapshot.revision)) setBotAppliedRevision(bot.botId, snapshot.revision);
     appliedSetIds.set(bot.botId, preparation.setId);
   }
@@ -1901,6 +1914,7 @@ export function createTurnAdmission(deps) {
       if (unifiedExecution) {
         conversation = await h.conversation(executionNativeId, context);
         if (conversation) {
+          await applyAgentProfile(h, conversation.id, profileFor(bot.botId, null), context);
           try {
             await live?.bind?.(bot.botId, conversation);
           } catch {

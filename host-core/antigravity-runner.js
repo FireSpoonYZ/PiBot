@@ -4,6 +4,7 @@ import { calculateCost } from '@earendil-works/pi-ai/models';
 import { AGY_HISTORY_CHANGED } from '../center-contract/antigravity.js';
 
 const TURN_ROUTING_SECTION = 'host-turn-routing';
+const CAPABILITY_STATUS_SECTION = 'host-capability-status';
 const WORK_TRIGGER_KIND = 'host.work-trigger';
 const TERMINATE_TOOL_HINT =
   "End this turn now without further tool calls; the user's answer will arrive in the next turn.";
@@ -90,7 +91,7 @@ function replaySectionsUpTo(entries, maxId) {
     const sections = entry.model?.[0]?.sections;
     if (!isPlainRecord(sections)) continue;
     for (const [key, value] of Object.entries(sections)) {
-      if (key === TURN_ROUTING_SECTION) continue;
+      if (key === TURN_ROUTING_SECTION || key === CAPABILITY_STATUS_SECTION) continue;
       if (value === null) shown.delete(key);
       else if (typeof value === 'string') shown.set(key, value);
     }
@@ -189,17 +190,21 @@ function extractInputsFromEntries(entries, contributions, minExclusive, maxInclu
   return inputs;
 }
 
-function extractRouteNote(messages) {
+function extractTransientSection(messages, key) {
   if (!Array.isArray(messages)) return undefined;
-  let routeNote;
+  let note;
   for (const msg of messages) {
     if (msg?.role !== 'system') continue;
-    const value = msg.sections?.[TURN_ROUTING_SECTION];
+    const value = msg.sections?.[key];
     if (typeof value === 'string' && value.trim() !== '') {
-      routeNote = value;
+      note = value;
     }
   }
-  return routeNote;
+  return note;
+}
+
+function extractRouteNote(messages) {
+  return extractTransientSection(messages, TURN_ROUTING_SECTION);
 }
 
 function extractToolResultContent(rawContent) {
@@ -294,11 +299,15 @@ export function createAntigravityRunner({ antigravityClient }) {
       return;
     }
 
-    // 4. Extract transient host-turn-routing note injected by beforeRequest.
+    // 4. Extract transient notes injected by beforeRequest.
     const routeNote = extractRouteNote(messages);
+    const capabilityStatusNote = extractTransientSection(messages, CAPABILITY_STATUS_SECTION);
 
     // 5. Collect section diff (or initial system prompt + sections on first turn).
     const { initialSystemPrompt, sections } = collectSectionDiff(view?.entries, prevCutoff, cutoff);
+    if (capabilityStatusNote !== undefined) {
+      sections.push({ key: CAPABILITY_STATUS_SECTION, value: capabilityStatusNote });
+    }
 
     // 6. Build tool declarations and offered tool set.
     const tools = helpers.getCurrentTools(view?.messages ?? []).map((tool) => ({

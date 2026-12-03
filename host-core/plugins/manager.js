@@ -11,6 +11,8 @@ import { vaultError } from '../vault-protocol.js';
 const error = (code, message) => Object.assign(new Error(message), { code });
 const nameFor = (...parts) => 'cap-' + createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const botKey = (botId, installationId) => botId + '\u0000' + installationId;
+export const CAPABILITY_STATUS_SECTION = 'host-capability-status';
+const DEFAULT_FAILURE_BACKOFF_MS = Object.freeze([15_000, 30_000, 60_000]);
 // 实例按安装 + 精确代码身份（版本 + 数据边界）索引：不同 Bot 可同时绑定旧/新版本。
 const instanceKey = (installationId, version, dataBoundary) =>
   installationId + '\u0000' + (version ?? '') + '\u0000' + (dataBoundary ?? '');
@@ -24,9 +26,13 @@ const describe = (err) => ({
   message: typeof err?.message === 'string' && err.message ? err.message.slice(0, 200) : 'capability could not be applied',
 });
 
-export function createPluginManager({ host, registry, installer, services, isOnline, vaultFacade, tasksFacade, waitsFacade, googleApproval }) {
+export function createPluginManager({
+  host, registry, installer, services, isOnline, vaultFacade, tasksFacade, waitsFacade, googleApproval,
+  now = Date.now, backoffMs = DEFAULT_FAILURE_BACKOFF_MS,
+}) {
   const ajv = new Ajv({ allErrors: true, coerceTypes: false, useDefaults: false, strict: false });
   ajv.addFormat('credential-ref', true);
+  const backoffSchedule = Array.isArray(backoffMs) && backoffMs.length > 0 ? backoffMs : DEFAULT_FAILURE_BACKOFF_MS;
   let instances = new Map(); // instanceKey(installationId, version) -> { key, installationId, plugin, manifest, version, bots, taskExtension }
   let active = false;
   let accepting = false;
@@ -36,8 +42,149 @@ export function createPluginManager({ host, registry, installer, services, isOnl
   const fingerprints = new Map(); // botId\0installationId -> 已应用的执行内容摘要
   const authorizations = new Map(); // botId\0installationId -> 已授权的授权摘要（kind/target + 凭据修订或值）
   const appliedSets = new Map(); // botId -> 最近一次完整原子应用成功的 setId
+  const degraded = new Map(); // botId\0installationId -> 降级/退避状态（不含配置或凭据）
   // 本轮 applyBot 的准备上下文：仅用于放行能力自身在 prepare 期间的中心只读调用。
   let round = null;
+
+  function backoffDelay(attempts) {
+    const index = Math.min(Math.max(1, attempts) - 1, backoffSchedule.length - 1);
+    const delay = backoffSchedule[index];
+    return Number.isFinite(delay) && delay >= 0 ? delay : 0;
+  }
+
+  function expectedGoogleProducts(capability) {
+    if (capability?.installationId !== GOOGLE_WORKSPACE_INSTALLATION_ID) return [];
+    if (!Array.isArray(capability.effectiveConfig?.products) || capability.effectiveConfig.products.length === 0) return [];
+    const proactive = capability.effectiveConfig.proactiveAssistant;
+    const isDedicated = proactive?.enabled !== false && (proactive?.role ?? proactive?.mode) === 'dedicated';
+    return isDedicated
+      ? capability.effectiveConfig.products.filter((product) => product === 'gmail' || product === 'calendar')
+      : [...capability.effectiveConfig.products];
+  }
+
+  function missingGoogleProducts(capability, bound) {
+    const expected = expectedGoogleProducts(capability);
+    if (expected.length === 0) return [];
+    const registeredTools = bound?.entry?.extension?.tools ?? [];
+    return expected.filter(
+      (product) => !registeredTools.some((tool) => typeof tool.description === 'string' && tool.description.startsWith(`MCP tool ${product}__`)),
+    );
+  }
+
+  function recordDegraded(botId, capability, fingerprint, err, { partial = false, missingProducts = [], resetAttempts = false } = {}) {
+    const id = capability?.installationId;
+    if (!id) return;
+    const key = botKey(botId, id);
+    const prev = degraded.get(key);
+    const attempts = !resetAttempts && prev && prev.fingerprint === fingerprint && prev.partial === partial
+      ? prev.attempts + 1
+      : 1;
+    const info = describe(err);
+    degraded.set(key, {
+      botId,
+      installationId: id,
+      kind: capability.kind ?? null,
+      code: info.code,
+      message: info.message,
+      fingerprint,
+      partial,
+      missingProducts: Array.isArray(missingProducts) ? [...missingProducts] : [],
+      attempts,
+      retryAfter: now() + backoffDelay(attempts),
+    });
+  }
+
+  function syncBoundDegradedState(botId, capability, entry, fingerprint, { resetAttempts = false } = {}) {
+    const id = capability?.installationId;
+    if (!id) return;
+    const key = botKey(botId, id);
+    if (id === GOOGLE_WORKSPACE_INSTALLATION_ID) {
+      const expected = expectedGoogleProducts(capability);
+      if (entry?.bot?.discoveryFailed === true) {
+        recordDegraded(
+          botId,
+          capability,
+          fingerprint,
+          error('MCP_UNAVAILABLE', 'Google Workspace tool discovery failed'),
+          { partial: true, missingProducts: expected, resetAttempts },
+        );
+        return;
+      }
+      const missing = missingGoogleProducts(capability, { entry });
+      if (missing.length > 0) {
+        recordDegraded(
+          botId,
+          capability,
+          fingerprint,
+          error('CAPABILITY_PARTIAL', `Google Workspace products unavailable: ${missing.join(', ')}`),
+          { partial: true, missingProducts: missing, resetAttempts },
+        );
+        return;
+      }
+    }
+    degraded.delete(key);
+  }
+
+  function syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials) {
+    for (const id of known) {
+      const capability = desired.get(id);
+      const key = botKey(botId, id);
+      if (!capability) {
+        degraded.delete(key);
+        continue;
+      }
+      if (!canBind(capability)) {
+        if (capability.authorized === true && capability.enabled === false && !excludedByModel.has(id)) {
+          degraded.set(key, {
+            botId,
+            installationId: id,
+            kind: capability.kind ?? null,
+            code: 'CAPABILITY_NOT_READY',
+            message: 'capability is authorized but not yet ready',
+            fingerprint: capabilityFingerprint(capability, credentials),
+            partial: false,
+            missingProducts: [],
+            attempts: 1,
+            retryAfter: Infinity,
+          });
+        } else {
+          degraded.delete(key);
+        }
+        continue;
+      }
+      const prev = degraded.get(key);
+      if (prev && prev.fingerprint !== capabilityFingerprint(capability, credentials)) {
+        degraded.delete(key);
+      }
+    }
+  }
+
+  function getDegradedCapabilities(botId) {
+    const items = [];
+    for (const entry of degraded.values()) {
+      if (entry.botId !== botId) continue;
+      items.push({
+        installationId: entry.installationId,
+        kind: entry.kind,
+        code: entry.code,
+        message: entry.message,
+        partial: entry.partial === true,
+        ...(entry.missingProducts.length > 0 ? { missingProducts: [...entry.missingProducts] } : {}),
+      });
+    }
+    items.sort((a, b) => (a.installationId < b.installationId ? -1 : a.installationId > b.installationId ? 1 : 0));
+    return items;
+  }
+
+  function clearCapabilityBackoff(botId, installationId = null) {
+    if (installationId != null) {
+      degraded.delete(botKey(botId, installationId));
+      return;
+    }
+    for (const [key, entry] of degraded) {
+      if (entry.botId === botId) degraded.delete(key);
+    }
+  }
 
   function assertCapabilityAllowed(botId, installationId) {
     if (!isOnline()) throw error('CENTER_OFFLINE', 'center is offline');
@@ -209,6 +356,7 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       const hadGrant = policy.get(botId)?.delete(id) === true;
       fingerprints.delete(botKey(botId, id));
       authorizations.delete(botKey(botId, id));
+      degraded.delete(botKey(botId, id));
       if (hadGrant) dropped.push(id);
     }
     return dropped;
@@ -525,7 +673,8 @@ export function createPluginManager({ host, registry, installer, services, isOnl
   }
 
   async function capabilitiesForModel(botId, capabilities) {
-    if (services.isAntigravityBot?.(botId) !== true) return capabilities;
+    const excludedIds = new Set();
+    if (services.isAntigravityBot?.(botId) !== true) return { capabilities, excludedIds };
     const allowed = [];
     for (const capability of capabilities ?? []) {
       let instance = instancesFor(capability.installationId)[0];
@@ -533,11 +682,14 @@ export function createPluginManager({ host, registry, installer, services, isOnl
         instance = await installer.getInstalled(capability.installationId);
       }
       // Preserve Center authorization/bindings and plugin data, but do not activate BC for native history.
-      allowed.push(nativeHistoryExcludes(botId, instance)
-        ? { ...capability, authorized: isAuthorized(capability), enabled: false }
-        : capability);
+      if (nativeHistoryExcludes(botId, instance)) {
+        excludedIds.add(capability.installationId);
+        allowed.push({ ...capability, authorized: isAuthorized(capability), enabled: false });
+      } else {
+        allowed.push(capability);
+      }
     }
-    return allowed;
+    return { capabilities: allowed, excludedIds };
   }
 
   function desiredMap(capabilities) {
@@ -549,29 +701,32 @@ export function createPluginManager({ host, registry, installer, services, isOnl
   function knownIds(botId, desired) {
     const known = new Set([...desired.keys(), ...(policy.get(botId)?.keys() ?? [])]);
     for (const instance of instances.values()) if (instance.bots.has(botId)) known.add(instance.installationId);
+    for (const entry of degraded.values()) if (entry.botId === botId) known.add(entry.installationId);
     return known;
   }
 
-  function keepSet(botId, desired, credentials, active) {
+  function keepSet(botId, desired, credentials, active, { degradeUnavailable = false } = {}) {
     const keep = new Set();
     for (const [id, capability] of desired) {
       if (!canBind(capability)) continue;
       const bound = boundEntry(botId, id);
+      const fp = capabilityFingerprint(capability, credentials);
       // A missing or partial Google catalog is a soft failure, not a permanent pin for configured products.
-      if (id === GOOGLE_WORKSPACE_INSTALLATION_ID && Array.isArray(capability.effectiveConfig?.products) &&
-          capability.effectiveConfig.products.length > 0) {
-        const proactive = capability.effectiveConfig.proactiveAssistant;
-        const isDedicated = proactive?.enabled !== false && (proactive?.role ?? proactive?.mode) === 'dedicated';
-        const expectedProducts = isDedicated
-          ? capability.effectiveConfig.products.filter((product) => product === 'gmail' || product === 'calendar')
-          : capability.effectiveConfig.products;
-        const registeredTools = bound?.entry.extension.tools ?? [];
-        const missingProduct = expectedProducts.some(
-          (product) => !registeredTools.some((tool) => typeof tool.description === 'string' && tool.description.startsWith(`MCP tool ${product}__`)),
-        );
-        if (missingProduct) continue;
+      // During degraded-mode per-turn admission, honor per-capability cooldown before re-probing.
+      if (id === GOOGLE_WORKSPACE_INSTALLATION_ID) {
+        const missing = missingGoogleProducts(capability, bound);
+        const failedDiscovery = bound?.entry?.bot?.discoveryFailed === true;
+        if (missing.length > 0 || failedDiscovery) {
+          if (degradeUnavailable && active && bound && fingerprints.get(botKey(botId, id)) === fp) {
+            const prev = degraded.get(botKey(botId, id));
+            if (prev?.partial === true && prev.fingerprint === fp && now() < prev.retryAfter) {
+              keep.add(id);
+            }
+          }
+          continue;
+        }
       }
-      if (active && bound && fingerprints.get(botKey(botId, id)) === capabilityFingerprint(capability, credentials)) {
+      if (active && bound && fingerprints.get(botKey(botId, id)) === fp) {
         keep.add(id);
       }
     }
@@ -589,10 +744,12 @@ export function createPluginManager({ host, registry, installer, services, isOnl
 
   /** 校验一批暂存贡献的工具名唯一性与单一 context provider；返回可提交子集，失败记入 fail。 */
   function validateStaged(botId, staged, keep, releasing, fail) {
-    const pluginExtensions = new Set();
+    // 排除全部受管插件扩展（含将被替换的 releasing）：toolNames 先仅收集非插件内置扩展，
+    // 再单独加回当前 Bot 保留的 keep 扩展，避免原位替换同一能力时与旧扩展自身工具名冲突。
+    const pluginExtensions = new Set(releasing);
     for (const instance of instances.values()) {
       for (const entry of instance.bots.values()) {
-        if (entry.extension && !releasing.has(entry.extension)) pluginExtensions.add(entry.extension);
+        if (entry.extension) pluginExtensions.add(entry.extension);
       }
     }
     const toolNames = new Set(registry.snapshot().installed()
@@ -624,18 +781,29 @@ export function createPluginManager({ host, registry, installer, services, isOnl
   }
 
   /**
-   * atomic:true：先暂存并校验全部启用贡献，再一次性切换；任何失败都保留旧绑定与授权，
-   * 新 turn 绝不可能看到部分集合。调用方须保证该 Bot 已在安全边界（无在飞原生工作）。
+   * atomic:true：先暂存并校验启用贡献，再切换。
+   * - degradeUnavailable:false（默认严格模式）：任一失败整体回滚并保留旧绑定。
+   * - degradeUnavailable:true（每轮准入降级模式）：单个启用能力的准备/校验/安装/激活失败只跳过并卸载该能力
+   *   （记录退避与降级状态），其余健康能力照常生效且不阻断聊天；但撤销/禁用失败仍记为 fatalErrors 阻断。
+   * 调用方须保证该 Bot 已在安全边界（无在飞原生工作）。
    */
-  async function applyBotAtomic(bot, capabilities, { deviceId, credentials, setId }) {
+  async function applyBotAtomic(bot, capabilities, {
+    deviceId, credentials, setId, degradeUnavailable = false, prepareErrors = null, excludedByModel = new Set(),
+  }) {
     const botId = bot.botId;
     const capabilityErrors = [];
-    const fail = (installationId, err) => capabilityErrors.push({ botId, installationId, error: describe(err) });
+    const fatalErrors = [];
+    const fail = (installationId, err, { fatal = !degradeUnavailable } = {}) => {
+      const record = { botId, installationId, error: describe(err) };
+      capabilityErrors.push(record);
+      if (fatal) fatalErrors.push(record);
+    };
     const desired = desiredMap(capabilities);
     const known = knownIds(botId, desired);
-    const keep = keepSet(botId, desired, credentials, active);
+    syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials);
+    const keep = keepSet(botId, desired, credentials, active, { degradeUnavailable });
 
-    // 1. 暂存全部新绑定（旧绑定仍在线）；任一失败即整体放弃。
+    // 1. 暂存全部新绑定（旧绑定仍在线）；严格模式下任一失败即整体放弃，降级模式下按能力隔离并支持退避。
     round = { preparing: new Set(), enabled: new Set() };
     for (const [id, capability] of desired) if (capability.enabled === true) round.enabled.add(botKey(botId, id));
     const staged = [];
@@ -644,30 +812,61 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       for (const id of known) {
         const capability = desired.get(id);
         if (!capability || !canBind(capability) || keep.has(id)) continue;
+        const fp = capabilityFingerprint(capability, credentials);
+        if (degradeUnavailable && !boundEntry(botId, id)) {
+          const prev = degraded.get(botKey(botId, id));
+          if (prev && !prev.partial && prev.fingerprint === fp && now() < prev.retryAfter) {
+            fail(id, error(prev.code, prev.message), { fatal: false });
+            continue;
+          }
+        }
         try {
           staged.push(await stageEntry(bot, capability, { deviceId, credentials }));
         } catch (err) {
-          fail(id, err);
-          blocked = true;
+          const effectiveErr = err?.code === 'CAPABILITY_NOT_INSTALLED' && prepareErrors?.has(id)
+            ? prepareErrors.get(id)
+            : err;
+          fail(id, effectiveErr, { fatal: !degradeUnavailable });
+          if (degradeUnavailable) recordDegraded(botId, capability, fp, effectiveErr);
+          else blocked = true;
         }
       }
     } finally { round = null; }
 
-    // 2. 暂存完成后统一校验（不计将被替换的旧扩展）；失败同样整体放弃。
+    // 2. 暂存完成后统一校验（不计将被替换的旧扩展）。
     const releasing = new Set();
     for (const instance of instances.values()) {
       const entry = instance.bots.get(botId);
       if (entry?.extension && !keep.has(instance.installationId)) releasing.add(entry.extension);
     }
-    const committed = blocked ? [] : validateStaged(botId, staged, keep, releasing, fail);
-    if (blocked || committed.length !== staged.length) {
-      for (const stagedEntry of staged) await dropStaged(stagedEntry);
-      return { capabilityErrors };
+    const validationErrors = new Map();
+    const onValidateFail = (id, err) => {
+      validationErrors.set(id, err);
+      fail(id, err, { fatal: !degradeUnavailable });
+    };
+    const committed = blocked ? [] : validateStaged(botId, staged, keep, releasing, onValidateFail);
+    if (!degradeUnavailable) {
+      if (blocked || committed.length !== staged.length) {
+        for (const stagedEntry of staged) await dropStaged(stagedEntry);
+        return { capabilityErrors, fatalErrors };
+      }
+    } else {
+      for (const stagedEntry of staged) {
+        if (!committed.includes(stagedEntry)) {
+          await dropStaged(stagedEntry);
+          recordDegraded(
+            botId,
+            desired.get(stagedEntry.id),
+            stagedEntry.fingerprint,
+            validationErrors.get(stagedEntry.id) ?? error('INVALID_STATE', 'capability validation failed'),
+          );
+        }
+      }
     }
 
-    // 3. 校验通过后一次性切换：先注册并激活全部新绑定（旧绑定仍在线），
-    // 任一步失败只拆除本次新绑定、恢复被同名替换的旧扩展、完全保留旧绑定/授权——绝不暴露部分集合。
-    // granted 在发布成功后组装（keep + extras + 新绑定）；回滚只须恢复 registry/贡献，不动 policy。
+    // 3. 校验通过后切换：
+    // - 严格模式：任一步失败整体回滚并恢复被同名替换的旧扩展。
+    // - 降级模式：按能力逐个安装与激活，单能力失败仅拆除该新绑定并在第 4 步释放其旧绑定（不留陈旧凭据/配置）。
     const granted = new Map();
     for (const id of keep) granted.set(id, desired.get(id));
     // 同版本仅配置变化会产生同名扩展：install 是原位替换，回滚时须装回旧对象。
@@ -676,79 +875,115 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       replacedByName.set(extension.name, extension);
     }
     const installed = [];
-    const rollback = async (unpublished) => {
-      // installed 逆序拆除（含刚 activate 失败的条目）；unpublished 是尚未注册的暂存尾部。
-      for (const done of installed.reverse()) {
-        try { registry.uninstall(done.entry.extension); } catch { /* 卸载失败不掩盖原错误 */ }
-        const prior = replacedByName.get(done.entry.extension.name);
-        if (prior) {
-          try { registry.install(prior); } catch { /* 恢复旧扩展失败不掩盖原错误 */ }
-        }
-        await dropStaged(done);
-      }
-      for (const rest of unpublished) await dropStaged(rest);
-      return { capabilityErrors };
-    };
-    for (let index = 0; index < committed.length; index += 1) {
-      const stagedEntry = committed[index];
-      try {
-        registry.install(stagedEntry.entry.extension);
-      } catch (err) {
-        fail(stagedEntry.id, err);
-        return rollback(committed.slice(index));
-      }
-      installed.push(stagedEntry);
-    }
-    // activate 前预发布完整意图授权：插件 activate 内部经 assertCapabilityAllowed 读 policy，
-    // 新启用/轮换的绑定此刻必须已在其授权下；回滚时恢复旧 policy 快照。
-    const priorPolicy = policy.get(botId);
-    const preGranted = new Map();
-    for (const id of keep) preGranted.set(id, desired.get(id));
-    for (const stagedEntry of installed) preGranted.set(stagedEntry.id, desired.get(stagedEntry.id));
-    // extras 授权预写前先快照旧值：回滚须逐键恢复，不能用「无旧值就删」——
-    // 否则会把本来就存在的旧授权一并抹掉。
-    const priorExtrasAuth = new Map();
-    for (const [id, capability] of desired) {
-      if (capability.enabled === true || !isAuthorized(capability)) continue;
-      priorExtrasAuth.set(id, authorizations.get(botKey(botId, id)));
-    }
-    grantAuthorizedExtras(botId, desired, preGranted, credentials);
-    policy.set(botId, preGranted);
-    if (active) {
-      for (let index = 0; index < installed.length; index += 1) {
-        const stagedEntry = installed[index];
-        try { await stagedEntry.entry.bot.activate(); }
-        catch (err) {
-          fail(stagedEntry.id, err);
-          policy.set(botId, priorPolicy ?? new Map());
-          if (!priorPolicy) policy.delete(botId);
-          // 预发布的 extras 授权一并回滚，保持内存状态与旧 set 完全一致。
-          for (const [extraId, priorAuth] of priorExtrasAuth) {
-            if (priorAuth === undefined) authorizations.delete(botKey(botId, extraId));
-            else authorizations.set(botKey(botId, extraId), priorAuth);
+    const uninstalledReplacedNames = new Set();
+    if (!degradeUnavailable) {
+      const rollback = async (unpublished) => {
+        for (const done of installed.reverse()) {
+          try { registry.uninstall(done.entry.extension); } catch { /* 卸载失败不掩盖原错误 */ }
+          const prior = replacedByName.get(done.entry.extension.name);
+          if (prior) {
+            try { registry.install(prior); } catch { /* 恢复旧扩展失败不掩盖原错误 */ }
           }
-          // 全部条目都已注册：installed 逆序已覆盖每个新绑定，无未注册尾部——绝不重复清理。
-          return rollback([]);
+          await dropStaged(done);
+        }
+        for (const rest of unpublished) await dropStaged(rest);
+        return { capabilityErrors, fatalErrors };
+      };
+      for (let index = 0; index < committed.length; index += 1) {
+        const stagedEntry = committed[index];
+        try {
+          registry.install(stagedEntry.entry.extension);
+        } catch (err) {
+          fail(stagedEntry.id, err, { fatal: true });
+          return rollback(committed.slice(index));
+        }
+        installed.push(stagedEntry);
+      }
+      const priorPolicy = policy.get(botId);
+      const preGranted = new Map();
+      for (const id of keep) preGranted.set(id, desired.get(id));
+      for (const stagedEntry of installed) preGranted.set(stagedEntry.id, desired.get(stagedEntry.id));
+      const priorExtrasAuth = new Map();
+      for (const [id, capability] of desired) {
+        if (capability.enabled === true || !isAuthorized(capability)) continue;
+        priorExtrasAuth.set(id, authorizations.get(botKey(botId, id)));
+      }
+      grantAuthorizedExtras(botId, desired, preGranted, credentials);
+      policy.set(botId, preGranted);
+      if (active) {
+        for (let index = 0; index < installed.length; index += 1) {
+          const stagedEntry = installed[index];
+          try { await stagedEntry.entry.bot.activate(); }
+          catch (err) {
+            fail(stagedEntry.id, err, { fatal: true });
+            policy.set(botId, priorPolicy ?? new Map());
+            if (!priorPolicy) policy.delete(botId);
+            for (const [extraId, priorAuth] of priorExtrasAuth) {
+              if (priorAuth === undefined) authorizations.delete(botKey(botId, extraId));
+              else authorizations.set(botKey(botId, extraId), priorAuth);
+            }
+            return rollback([]);
+          }
         }
       }
+    } else {
+      const preGranted = new Map();
+      for (const id of keep) preGranted.set(id, desired.get(id));
+      for (const stagedEntry of committed) preGranted.set(stagedEntry.id, desired.get(stagedEntry.id));
+      grantAuthorizedExtras(botId, desired, preGranted, credentials);
+      policy.set(botId, preGranted);
+      for (const stagedEntry of committed) {
+        try {
+          registry.install(stagedEntry.entry.extension);
+        } catch (err) {
+          fail(stagedEntry.id, err, { fatal: false });
+          recordDegraded(botId, desired.get(stagedEntry.id), stagedEntry.fingerprint, err);
+          preGranted.delete(stagedEntry.id);
+          await dropStaged(stagedEntry);
+          continue;
+        }
+        if (active) {
+          try {
+            await stagedEntry.entry.bot.activate();
+          } catch (err) {
+            fail(stagedEntry.id, err, { fatal: false });
+            recordDegraded(botId, desired.get(stagedEntry.id), stagedEntry.fingerprint, err);
+            preGranted.delete(stagedEntry.id);
+            try { registry.uninstall(stagedEntry.entry.extension); } catch { /* 卸载失败不掩盖原错误 */ }
+            if (replacedByName.has(stagedEntry.entry.extension.name)) {
+              uninstalledReplacedNames.add(stagedEntry.entry.extension.name);
+            }
+            await dropStaged(stagedEntry);
+            continue;
+          }
+        }
+        installed.push(stagedEntry);
+      }
     }
-    // 4. 全部新绑定已就绪：先让旧绑定感知新政策，再退休旧绑定并发布完整新 set。
-    // 同名扩展已被新绑定原位替换的旧条目不得再按名卸载；同版本实例保留给暂存新绑定。
-    const replacedNames = new Set(installed.map((stagedEntry) => stagedEntry.entry.extension.name));
+
+    // 4. 全部新绑定已就绪：先让旧绑定感知新政策，再退休旧绑定并发布新集合。
+    // 同名扩展已被新绑定原位替换（或降级失败拆除）的旧条目不得再按名卸载；同版本实例保留给暂存新绑定。
+    const installedIds = new Set(installed.map((stagedEntry) => stagedEntry.id));
+    const replacedNames = new Set([
+      ...installed.map((stagedEntry) => stagedEntry.entry.extension.name),
+      ...uninstalledReplacedNames,
+    ]);
     const retainedInstances = new Set(installed.map((stagedEntry) => stagedEntry.instance));
     const releasedIds = new Set();
     for (const id of known) {
       if (keep.has(id)) continue;
       const next = desired.get(id);
       const found = boundEntry(botId, id);
+      const nextEnabled = isAuthorized(next) && (!canBind(next) || installedIds.has(id));
       const errors = await releaseEntry(id, botId,
-        { enabled: isAuthorized(next), effectiveConfig: next?.effectiveConfig ?? {} },
+        { enabled: nextEnabled, effectiveConfig: next?.effectiveConfig ?? {} },
         {
           extensionAlreadyReplaced: Boolean(found?.entry?.extension && replacedNames.has(found.entry.extension.name)),
           retainInstance: Boolean(found && retainedInstances.has(found.instance)),
         });
       releasedIds.add(id);
-      if (!canBind(next)) for (const err of errors) fail(id, err);
+      // 禁用/撤销旧绑定失败始终是致命安全错误（fail-closed）。
+      if (!canBind(next)) for (const err of errors) fail(id, err, { fatal: true });
     }
     for (const stagedEntry of installed) {
       const { id, instance, entry } = stagedEntry;
@@ -756,41 +991,58 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       fingerprints.set(botKey(botId, id), stagedEntry.fingerprint);
       authorizations.set(botKey(botId, id), stagedEntry.authorization);
       granted.set(id, desired.get(id));
+      syncBoundDegradedState(botId, desired.get(id), entry, stagedEntry.fingerprint);
     }
     grantAuthorizedExtras(botId, desired, granted, credentials);
     policy.set(botId, granted);
     // 发布后通知属于非致命尾部：set 已不可回滚，通知失败不当作原子失败上报（与普通 applyBot 一致）。
     for (const stagedEntry of installed) {
-      const { id, entry } = stagedEntry;
+      const { entry } = stagedEntry;
       try { await entry.bot.onPolicyChanged?.({ enabled: true, effectiveConfig: entry.context.effectiveConfig }); }
       catch { /* 已发布集合的通知失败不阻断本轮准入 */ }
     }
 
-    // 4. 禁用且本次未释放过的 Host 插件撤销本地策略（避免沿用上次运行的持久化授权）。
+    // 5. 禁用且本次未释放过的 Host 插件撤销本地策略（避免沿用上次运行的持久化授权）；撤销失败始终致命。
     for (const [id, capability] of desired) {
       if (canBind(capability) || capability.kind !== 'plugin' || capability.target !== 'host') continue;
       if (keep.has(id) || releasedIds.has(id)) continue;
-      try { await notifyDisabled(bot, capability, deviceId); } catch (err) { fail(id, err); }
+      try { await notifyDisabled(bot, capability, deviceId); } catch (err) { fail(id, err, { fatal: true }); }
     }
-    if (capabilityErrors.length === 0 && setId != null) appliedSets.set(botId, setId);
-    return { capabilityErrors };
+    if (fatalErrors.length === 0 && (degradeUnavailable || capabilityErrors.length === 0) && setId != null) {
+      appliedSets.set(botId, setId);
+    }
+    return { capabilityErrors, fatalErrors };
   }
 
   /**
    * 按 Bot 增量应用中心快照：保留未变化绑定，只重建变化/新增的能力；
    * 单个能力准备或注册失败只记录 RuntimeCapabilityError，其他 Bot 与基础聊天继续服务。
-   * atomic:true 时先暂存并校验完整启用集合再发布，失败不暴露部分集合、保留旧绑定。
+   * atomic:true 时先暂存并校验启用集合再发布；degradeUnavailable:true 时单能力不可用降级跳过。
    * 调用方须保证该 Bot 已在安全边界（空闲）。
    */
-  async function applyBot(bot, capabilities, { deviceId, credentials, atomic = false, setId = null }) {
-    capabilities = await capabilitiesForModel(bot.botId, capabilities);
-    if (atomic) return applyBotAtomic(bot, capabilities, { deviceId, credentials, setId });
+  async function applyBot(bot, capabilities, {
+    deviceId, credentials, atomic = false, setId = null, degradeUnavailable = false, prepareErrors = null,
+  }) {
+    const resolved = await capabilitiesForModel(bot.botId, capabilities);
+    capabilities = resolved.capabilities;
+    const excludedByModel = resolved.excludedIds;
+    if (atomic) {
+      return applyBotAtomic(bot, capabilities, {
+        deviceId, credentials, setId, degradeUnavailable, prepareErrors, excludedByModel,
+      });
+    }
     const botId = bot.botId;
     appliedSets.delete(botId);
     const capabilityErrors = [];
-    const fail = (installationId, err) => capabilityErrors.push({ botId, installationId, error: describe(err) });
+    const fatalErrors = [];
+    const fail = (installationId, err, { fatal = false } = {}) => {
+      const record = { botId, installationId, error: describe(err) };
+      capabilityErrors.push(record);
+      if (fatal) fatalErrors.push(record);
+    };
     const desired = desiredMap(capabilities);
     const known = knownIds(botId, desired);
+    syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials);
     const keep = keepSet(botId, desired, credentials, active);
     const granted = new Map();
     for (const id of keep) granted.set(id, desired.get(id));
@@ -805,13 +1057,13 @@ export function createPluginManager({ host, registry, installer, services, isOnl
         { enabled: isAuthorized(next), effectiveConfig: next?.effectiveConfig ?? {} });
       releasedIds.add(id);
       // 被替换能力的清理错误不掩盖新绑定结果；移除/禁用的才作为能力错误上报。
-      if (!canBind(next)) for (const err of errors) fail(id, err);
+      if (!canBind(next)) for (const err of errors) fail(id, err, { fatal: true });
     }
     // 授权未撤销但暂不启用的能力保留授权（不建立绑定）。
     grantAuthorizedExtras(botId, desired, granted, credentials);
     policy.set(botId, granted);
 
-    // 3. 准备新绑定，单个能力失败隔离。
+    // 3. 准备新绑定，单个能力失败隔离（非原子刷新始终跳过退避立即探测）。
     round = { preparing: new Set(), enabled: new Set() };
     for (const [id, capability] of desired) if (capability.enabled === true) round.enabled.add(botKey(botId, id));
     const staged = [];
@@ -819,18 +1071,33 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       for (const id of known) {
         const capability = desired.get(id);
         if (!capability || !canBind(capability) || keep.has(id)) continue;
+        const fp = capabilityFingerprint(capability, credentials);
         try {
           staged.push(await stageEntry(bot, capability, { deviceId, credentials }));
         } catch (err) {
           fail(id, err);
+          recordDegraded(botId, capability, fp, err, { resetAttempts: true });
         }
       }
     } finally { round = null; }
 
     // 4. 该 Bot 的工具名唯一性与单一 context provider。
-    const committed = validateStaged(botId, staged, keep, new Set(), fail);
+    const validationErrors = new Map();
+    const committed = validateStaged(botId, staged, keep, new Set(), (id, err) => {
+      validationErrors.set(id, err);
+      fail(id, err);
+    });
     for (const stagedEntry of staged) {
-      if (!committed.includes(stagedEntry)) await dropStaged(stagedEntry);
+      if (!committed.includes(stagedEntry)) {
+        await dropStaged(stagedEntry);
+        recordDegraded(
+          botId,
+          desired.get(stagedEntry.id),
+          stagedEntry.fingerprint,
+          validationErrors.get(stagedEntry.id) ?? error('INVALID_STATE', 'capability validation failed'),
+          { resetAttempts: true },
+        );
+      }
     }
 
     // 5. 提交新绑定（旧绑定已释放，同名扩展不会互相覆盖）。
@@ -840,6 +1107,7 @@ export function createPluginManager({ host, registry, installer, services, isOnl
         registry.install(entry.extension);
       } catch (err) {
         fail(id, err);
+        recordDegraded(botId, desired.get(id), stagedEntry.fingerprint, err, { resetAttempts: true });
         await dropStaged(stagedEntry);
         continue;
       }
@@ -852,12 +1120,14 @@ export function createPluginManager({ host, registry, installer, services, isOnl
         try { await entry.bot.activate(); }
         catch (err) {
           fail(id, err);
+          recordDegraded(botId, desired.get(id), stagedEntry.fingerprint, err, { resetAttempts: true });
           await releaseEntry(id, botId, { enabled: false, effectiveConfig: entry.context.effectiveConfig });
           granted.delete(id);
           policy.set(botId, granted);
           continue;
         }
       }
+      syncBoundDegradedState(botId, desired.get(id), entry, stagedEntry.fingerprint, { resetAttempts: true });
       try { await entry.bot.onPolicyChanged?.({ enabled: true, effectiveConfig: entry.context.effectiveConfig }); }
       catch (err) { fail(id, err); }
     }
@@ -866,10 +1136,10 @@ export function createPluginManager({ host, registry, installer, services, isOnl
     for (const [id, capability] of desired) {
       if (canBind(capability) || capability.kind !== 'plugin' || capability.target !== 'host') continue;
       if (keep.has(id) || releasedIds.has(id)) continue;
-      try { await notifyDisabled(bot, capability, deviceId); } catch (err) { fail(id, err); }
+      try { await notifyDisabled(bot, capability, deviceId); } catch (err) { fail(id, err, { fatal: true }); }
     }
     if (capabilityErrors.length === 0 && setId != null) appliedSets.set(botId, setId);
-    return { capabilityErrors };
+    return { capabilityErrors, fatalErrors };
   }
 
   async function activate() {
@@ -882,6 +1152,9 @@ export function createPluginManager({ host, registry, installer, services, isOnl
           await entry.bot.activate();
         } catch (err) {
           capabilityErrors.push({ botId, installationId: instance.installationId, error: describe(err) });
+          const currentCap = policy.get(botId)?.get(instance.installationId);
+          const fp = fingerprints.get(botKey(botId, instance.installationId)) ?? '';
+          if (currentCap) recordDegraded(botId, currentCap, fp, err, { resetAttempts: true });
           // 半激活的能力必须撤销授权，不能沿用旧权限继续执行。
           await releaseEntry(instance.installationId, botId, { enabled: false, effectiveConfig: entry.context.effectiveConfig });
         }
@@ -1076,6 +1349,7 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       throw error('INVALID_ARGUMENT', 'invalid capability action request');
     }
     if (request.deviceId !== host.deviceId) throw error('FORBIDDEN', 'device does not match');
+    degraded.delete(botKey(request.botId, installationId));
     assertCapabilityAllowed(request.botId, installationId);
     const found = boundEntry(request.botId, installationId);
     const entry = found?.entry;
@@ -1132,6 +1406,7 @@ export function createPluginManager({ host, registry, installer, services, isOnl
     fingerprints.clear();
     authorizations.clear();
     appliedSets.clear();
+    degraded.clear();
     active = false;
     if (errors.length) throw new AggregateError(errors, 'plugin cleanup failed');
   }
@@ -1139,6 +1414,7 @@ export function createPluginManager({ host, registry, installer, services, isOnl
   return {
     applyBot, activate, quiesce, close, staleGrants, changedGrants, revoke, dropGrants, notifyGrants, capabilityTaskNames,
     assertCapabilityAllowed, extensionsFor, prepareContext, getBillionContextBinding, compactContext, shouldDeclineThresholdCompaction, beforeRequest, action, actionByName,
+    getDegradedCapabilities, clearCapabilityBackoff,
     isActive: () => active,
     appliedSetId: (botId) => appliedSets.get(botId) ?? null,
     hasActiveExecutions: (botId) => botId === undefined

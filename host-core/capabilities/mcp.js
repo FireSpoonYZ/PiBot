@@ -249,12 +249,14 @@ export async function createMcpDriver({ installationId, version, target, package
       const bot = {
         durableContributions: contributions,
         requestContributions: {},
+        discoveryFailed: false,
         actions: {
           listTools: { inputSchema, execute: listTools },
           validate: { inputSchema, async execute() { await listTools(); return { ok: true, message: 'Connection successful' }; } },
         },
         async prepare() {
           checkOpen();
+          bot.discoveryFailed = false;
           let tools;
           try {
             if (target === 'center') {
@@ -280,6 +282,7 @@ export async function createMcpDriver({ installationId, version, target, package
             client = undefined;
             checkOpen();
             if (isGoogleWorkspace) {
+              bot.discoveryFailed = true;
               console.warn('Google Workspace tool discovery failed; continuing without it.');
               return;
             }
