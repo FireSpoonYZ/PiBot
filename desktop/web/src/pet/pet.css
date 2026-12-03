@@ -167,7 +167,8 @@ button svg { flex: none; }
   border-bottom-right-radius: 0;
   border-top-left-radius: 3px;
 }
-.pet-stage[data-panel-side="bottom"][data-composer-open="true"] .pet-bubble-tail {
+.pet-stage[data-panel-side="bottom"][data-composer-open="true"][data-composer-above="false"] .pet-bubble-tail,
+.pet-stage[data-panel-side="top"][data-composer-open="true"][data-composer-above="true"] .pet-bubble-tail {
   display: none;
 }
 
@@ -621,7 +622,7 @@ button svg { flex: none; }
 .pet-handoff-primary:hover { background: var(--signal-primary-hover); }
 
 /* ==========================================================================
- * Floating Quick Composer Pill (Directly Below Mascot)
+ * Floating Quick Composer Pill
  * ========================================================================== */
 .pet-composer-area {
   order: 3;
@@ -632,17 +633,24 @@ button svg { flex: none; }
   gap: 5px;
   margin-top: 8px;
   pointer-events: none;
-  transform-origin: top right;
+  transform-origin: right var(--composer-origin-y, top);
   animation: pet-composer-in 170ms var(--ease-out) both;
 }
 .pet-stage[data-panel-side="bottom"] .pet-composer-area { order: 2; }
+.pet-stage[data-composer-above="true"] .pet-composer-area {
+  order: 1;
+  margin-top: 0;
+  margin-bottom: 8px;
+  --composer-origin-y: bottom;
+}
+.pet-stage[data-panel-side="bottom"][data-composer-above="true"] .pet-composer-area { order: 0; }
 .pet-stage[data-dock-side="left"] .pet-composer-area {
   align-items: flex-start;
-  transform-origin: top left;
+  transform-origin: left var(--composer-origin-y, top);
 }
 .pet-stage[data-dock-side="center"] .pet-composer-area {
   align-items: center;
-  transform-origin: top center;
+  transform-origin: center var(--composer-origin-y, top);
 }
 @keyframes pet-composer-in {
   from { opacity: 0; transform: translateY(-4px) scale(0.96); }

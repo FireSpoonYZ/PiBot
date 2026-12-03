@@ -167,7 +167,7 @@ test('two-phase composer open blocks DOM mount in collapsed viewport and reveals
     baseContentHeight: 104,
     canRecallReply: false,
   });
-  let orientation = { dockSide: 'right', panelSide: 'top', composited: true };
+  let orientation = { dockSide: 'right', panelSide: 'top', composerAbove: false, composited: true };
 
   // Phase 0: closed
   const s0 = createInitialComposerState();
@@ -210,6 +210,7 @@ test('two-phase composer open blocks DOM mount in collapsed viewport and reveals
   const s2 = ackComposerOpenNative(s1, s1.token, {
     dockSide: 'center',
     panelSide: 'top',
+    composerAbove: true,
     composited: true,
     focused: true,
   });
@@ -239,7 +240,7 @@ test('two-phase composer open blocks DOM mount in collapsed viewport and reveals
   assert.equal(committed.state.pendingOrientation, null);
   assert.equal(committed.state.nativeFocused, true);
   assert.equal(committed.state.hasConfirmedFocus, false);
-  assert.deepEqual(orientation, { dockSide: 'center', panelSide: 'top', composited: true });
+  assert.deepEqual(orientation, { dockSide: 'center', panelSide: 'top', composerAbove: true, composited: true });
   assert.equal(shouldRenderComposer(committed.state.phase, false), true);
   assert.equal(shouldRenderComposer(committed.state.phase, true), false, 'settings bubble suppresses composer');
   assert.equal(shouldHoldOrientationUpdate(committed.state.phase), false);
@@ -672,17 +673,17 @@ test('all six dockSide x panelSide orientations and recall/bubble combinations s
     for (const panelSide of panelSides) {
       for (const composited of [true, false]) {
         const merged = mergePetOrientation(
-          { dockSide: 'right', panelSide: 'top', composited: true },
+          { dockSide: 'right', panelSide: 'top', composerAbove: false, composited: true },
           { dockSide, panelSide, composited },
         );
-        assert.deepEqual(merged, { dockSide, panelSide, composited });
+        assert.deepEqual(merged, { dockSide, panelSide, composerAbove: false, composited });
         assert.deepEqual(mergePetOrientation(merged, null), merged);
         assert.deepEqual(mergePetOrientation(merged, undefined), merged);
         assert.deepEqual(mergePetOrientation(merged, { dockSide }), merged);
       }
 
       for (const scenario of scenarios) {
-        const initialOrientation = { dockSide: 'right', panelSide: 'top', composited: true };
+        const initialOrientation = { dockSide: 'right', panelSide: 'top', composerAbove: false, composited: true };
         const openTarget = planComposerOpenLayout(scenario);
         const closeTarget = planComposerCloseLayout(scenario);
 

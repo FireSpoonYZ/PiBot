@@ -13,6 +13,7 @@ export const PET_EVENTS = {
   state: 'pibot:pet-state',
   result: 'pibot:pet-result',
   window: 'pibot:pet-window',
+  reposition: 'pibot:pet-reposition',
   fileDrop: 'pibot:pet-file-drop',
   dropFeedback: 'pibot:pet-drop-feedback',
 } as const;
@@ -154,6 +155,14 @@ export interface PetWindowHitRect {
   radius?: number;
 }
 
+export interface PetScreen {
+  width: number;
+  height: number;
+  dock: { x: number; y: number; width: number; height: number };
+  dockSide?: PetDockSide;
+  panelSide?: PetPanelSide;
+}
+
 export interface PetWindowLayoutRequest {
   width: number;
   height: number;
@@ -168,6 +177,7 @@ export interface DesktopPetWindowState {
   focused?: boolean;
   dockSide?: PetDockSide;
   panelSide?: PetPanelSide;
+  composerAbove?: boolean;
   composited?: boolean;
   width?: number;
   height?: number;

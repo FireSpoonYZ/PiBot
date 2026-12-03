@@ -19,6 +19,11 @@ use tauri::{
 
 use crate::BridgeError;
 
+#[cfg(target_os = "linux")]
+mod niri;
+
+const REPOSITION_EVENT: &str = "pibot:pet-reposition";
+
 pub const PET_LABEL: &str = "pet";
 const WINDOW_EVENT: &str = "pibot:pet-window";
 const PET_FILE_DROP_EVENT: &str = "pibot:pet-file-drop";
@@ -37,7 +42,8 @@ const EDGE_ANCHOR_OFFSET_X: f64 = STAGE_PADDING + AVATAR_HALF_SIZE;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const DOCK_RADIUS: i32 = 22;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum DockSide {
   Right,
   Left,
@@ -54,7 +60,8 @@ impl DockSide {
   }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum PanelSide {
   Top,
   Bottom,
@@ -127,6 +134,14 @@ pub struct LogicalHitRect {
   pub radius: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PanelPlacement {
+  dock_side: DockSide,
+  panel_side: PanelSide,
+  composer_above: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PetWindowLayoutRequest {
@@ -138,6 +153,7 @@ pub struct PetWindowLayoutRequest {
   pub focus: bool,
   #[serde(default)]
   pub hit_rects: Vec<LogicalHitRect>,
+  placement: Option<PanelPlacement>,
 }
 
 struct PetGeometry {
@@ -148,7 +164,8 @@ struct PetGeometry {
   anchor_pos: Option<PhysicalPosition<i32>>,
   expected_window_pos: Option<PhysicalPosition<i32>>,
   current_logical_size: (f64, f64),
-  current_composer_height: f64,
+  // Signed offset: positive below the dock, negative above it.
+  current_composer_offset: f64,
   hit_rects: Vec<LogicalHitRect>,
   move_seq: u64,
 }
@@ -163,7 +180,7 @@ impl Default for PetGeometry {
       anchor_pos: None,
       expected_window_pos: None,
       current_logical_size: COLLAPSED_SIZE,
-      current_composer_height: 0.0,
+      current_composer_offset: 0.0,
       hit_rects: Vec::new(),
       move_seq: 0,
     }
@@ -197,6 +214,8 @@ impl PetDropAction {
 #[derive(Default)]
 pub struct DesktopPet {
   compositor_positioned: bool,
+  #[cfg(target_os = "linux")]
+  niri_watch: Mutex<Option<tauri::async_runtime::JoinHandle<std::io::Result<()>>>>,
   visible: AtomicBool,
   revealed: AtomicBool,
   expanded: AtomicBool,
@@ -351,6 +370,7 @@ pub struct DesktopPetWindowState {
   focused: Option<bool>,
   dock_side: &'static str,
   panel_side: &'static str,
+  composer_above: bool,
   composited: bool,
   width: u32,
   height: u32,
@@ -370,6 +390,7 @@ fn state_with_focus(
     focused,
     dock_side: geo.dock_side.as_str(),
     panel_side: geo.panel_side.as_str(),
+    composer_above: geo.current_composer_offset < 0.0,
     composited: geo.composited,
     width: geo.current_logical_size.0.round().max(1.0) as u32,
     height: geo.current_logical_size.1.round().max(1.0) as u32,
@@ -482,7 +503,7 @@ fn mascot_anchor_in_window(
   };
   let ay = match panel_side {
     PanelSide::Top => (h - edge_y - composer_height_phys.max(0)).clamp(edge_y.min(h / 2), h),
-    PanelSide::Bottom => edge_y.min(h / 2),
+    PanelSide::Bottom => (edge_y.min(h / 2) + (-composer_height_phys).max(0)).min(h),
   };
   PhysicalPosition::new(ax, ay)
 }
@@ -607,11 +628,9 @@ impl PetGeometry {
       self.dock_side = plan.dock_side;
       self.panel_side = plan.panel_side;
       self.anchor_pos = Some(plan.anchor_pos);
-      self.last_collapsed_pos = Some(plan.collapsed_pos);
       self.expected_window_pos = Some(plan.window_pos);
     } else {
-      // niri owns the toplevel origin. Grow right/down from the same local avatar center
-      // rather than treating GTK's surface-local (0, 0) as a screen position or a drag.
+      // Before map or without compositor IPC, GTK's surface-local origin is not a screen position.
       self.dock_side = DockSide::Left;
       self.panel_side = PanelSide::Bottom;
       self.anchor_pos = None;
@@ -622,6 +641,18 @@ impl PetGeometry {
 
 fn is_expanded_size(target: PhysicalSize<u32>, collapsed: PhysicalSize<u32>) -> bool {
   target.width > collapsed.width + 2 || target.height > collapsed.height + 2
+}
+
+#[allow(clippy::too_many_arguments)]
+fn screen_anchor(
+  pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, dock: DockSide, panel: PanelSide,
+  composer_offset: i32, saved: Option<PhysicalPosition<i32>>, expected: Option<PhysicalPosition<i32>>, scale: f64,
+) -> PhysicalPosition<i32> {
+  if !moved_externally(pos, expected) {
+    if let Some(anchor) = saved { return anchor; }
+  }
+  let offset = mascot_anchor_in_window(size, dock, panel, composer_offset, scale);
+  PhysicalPosition::new(pos.x + offset.x, pos.y + offset.y)
 }
 
 /// Plans a dynamic resize while locking the mascot avatar center on screen.
@@ -641,16 +672,10 @@ fn plan_dynamic_resize(
   expected_pos: Option<PhysicalPosition<i32>>,
   area: Option<WorkArea>,
   scale: f64,
+  placement: Option<PanelPlacement>,
 ) -> DynamicResizePlan {
-  let raw_anchor = if !moved_externally(current_pos, expected_pos) {
-    saved_anchor.unwrap_or_else(|| {
-      let offset = mascot_anchor_in_window(current_size, cur_dock, cur_panel, cur_composer_h_phys, scale);
-      PhysicalPosition::new(current_pos.x + offset.x, current_pos.y + offset.y)
-    })
-  } else {
-    let offset = mascot_anchor_in_window(current_size, cur_dock, cur_panel, cur_composer_h_phys, scale);
-    PhysicalPosition::new(current_pos.x + offset.x, current_pos.y + offset.y)
-  };
+  let raw_anchor = screen_anchor(current_pos, current_size, cur_dock, cur_panel, cur_composer_h_phys,
+    saved_anchor, expected_pos, scale);
 
   let collapsed_dock = preferred_collapsed_dock_side_for_anchor(raw_anchor.x, area);
   let collapsed_pos = collapsed_pos_from_anchor(raw_anchor, collapsed_size, collapsed_dock, area, scale);
@@ -664,6 +689,8 @@ fn plan_dynamic_resize(
 
   let (next_dock, next_panel) = if !next_expanded {
     (collapsed_dock, PanelSide::Top)
+  } else if let Some(p) = placement {
+    (p.dock_side, p.panel_side)
   } else if !was_expanded {
     choose_orientation(anchor_clamped, collapsed_size, probe_size, area, scale)
   } else {
@@ -1469,23 +1496,106 @@ fn apply_linux_size_lock(window: &WebviewWindow, size: Option<PhysicalSize<u32>>
 #[cfg(all(not(target_os = "linux"), not(windows)))]
 fn apply_linux_size_lock(_window: &WebviewWindow, _size: Option<PhysicalSize<u32>>) {}
 
+struct PetFrame {
+  scale: f64,
+  area: Option<WorkArea>,
+  position: Option<PhysicalPosition<i32>>,
+  size: PhysicalSize<u32>,
+  #[cfg(target_os = "linux")]
+  niri: Option<niri::PetWindow>,
+}
+
+impl PetFrame {
+  async fn read(pet: &DesktopPet, window: &WebviewWindow) -> Result<Self, BridgeError> {
+    let monitor = window_monitor(window);
+    let scale = resolve_scale_factor(monitor.as_ref(), window)
+      .ok_or_else(|| native_error("Could not read pet window scale"))?;
+    #[cfg(target_os = "linux")]
+    if pet.compositor_positioned {
+      if let Some(w) = niri::PetWindow::read().await {
+        // niri's window AND output rectangles are logical. Use GTK's buffer scale only
+        // to enter the existing native resize/anchor pipeline (not niri's fractional scale).
+        let scale = window.scale_factor().unwrap_or(scale);
+        let (ox, oy) = w.output_origin;
+        let px = |v: f64| (v * scale).round() as i32;
+        let size = |(width, height)| LogicalSize::new(width, height).to_physical::<u32>(scale);
+        let output = size(w.output_size);
+        return Ok(Self {
+          scale, area: Some(WorkArea { x: px(ox), y: px(oy), width: output.width, height: output.height }),
+          position: Some(PhysicalPosition::new(px(ox + w.position.0), px(oy + w.position.1))),
+          size: size(w.size), niri: Some(w),
+        });
+      }
+    }
+    Ok(Self {
+      scale, area: monitor.as_ref().map(WorkArea::from_monitor),
+      position: if pet.compositor_positioned { None } else { window.outer_position().ok() },
+      size: window.outer_size().unwrap_or_else(|_| LogicalSize::<f64>::from(COLLAPSED_SIZE).to_physical(scale)),
+      #[cfg(target_os = "linux")]
+      niri: None,
+    })
+  }
+}
+
+#[derive(Serialize)]
+struct ScreenRect { x: f64, y: f64, width: f64, height: f64 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetScreen {
+  width: f64,
+  height: f64,
+  dock: ScreenRect,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  dock_side: Option<&'static str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  panel_side: Option<&'static str>,
+}
+
+#[tauri::command]
+pub async fn desktop_pet_screen(app: AppHandle, webview: Webview) -> Result<Option<PetScreen>, BridgeError> {
+  if webview.label() != PET_LABEL || webview.window().label() != PET_LABEL {
+    return Err(BridgeError::new("UNAUTHORIZED", "pet screen requires the local pet window", "not-sent"));
+  }
+  let Some(window) = app.get_webview_window(PET_LABEL) else { return Ok(None) };
+  let pet = app.state::<DesktopPet>();
+  let _operation = pet.operation.lock().await;
+  let frame = PetFrame::read(&pet, &window).await?;
+  let (Some(pos), Some(area)) = (frame.position, frame.area) else { return Ok(None) };
+  let geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+  let anchor = screen_anchor(pos, frame.size, geo.dock_side, geo.panel_side,
+    (geo.current_composer_offset * frame.scale).round() as i32, geo.anchor_pos, geo.expected_window_pos, frame.scale);
+  let expanded = pet.expanded.load(Ordering::Acquire);
+  Ok(Some(PetScreen {
+    width: f64::from(area.width) / frame.scale, height: f64::from(area.height) / frame.scale,
+    dock: ScreenRect {
+      x: f64::from(anchor.x - area.x) / frame.scale - EDGE_ANCHOR_OFFSET_X,
+      y: f64::from(anchor.y - area.y) / frame.scale - DOCK_CENTER_OFFSET_Y,
+      width: EDGE_ANCHOR_OFFSET_X * 2.0, height: DOCK_CENTER_OFFSET_Y * 2.0,
+    },
+    dock_side: expanded.then(|| geo.dock_side.as_str()), panel_side: expanded.then(|| geo.panel_side.as_str()),
+  }))
+}
+
 async fn apply_layout(
   app: &AppHandle,
   window: &WebviewWindow,
   request: PetWindowLayoutRequest,
 ) -> Result<Option<bool>, BridgeError> {
   let pet = app.state::<DesktopPet>();
-  let monitor = window_monitor(window);
-  let scale = resolve_scale_factor(monitor.as_ref(), window)
-    .ok_or_else(|| native_error("Could not read pet window scale"))?;
-  let area = monitor.as_ref().map(WorkArea::from_monitor);
+  let frame = PetFrame::read(&pet, window).await?;
+  let scale = frame.scale;
+  let area = frame.area;
   let collapsed_size = cap_size(
     LogicalSize::new(COLLAPSED_SIZE.0, COLLAPSED_SIZE.1).to_physical::<u32>(scale),
     area,
   );
   let (logical_w, logical_h) = sanitize_logical_size(request.width, request.height);
   let composer_h_logical = sanitize_composer_height(request.composer_height, logical_h);
-  let next_composer_h_phys = (composer_h_logical * scale).round() as i32;
+  let composer_offset = if frame.position.is_some() && request.placement.is_some_and(|p| p.composer_above) {
+    -composer_h_logical
+  } else { composer_h_logical };
+  let next_composer_h_phys = (composer_offset * scale).round() as i32;
   let target_size = cap_size(
     LogicalSize::new(logical_w, logical_h).to_physical::<u32>(scale),
     area,
@@ -1500,17 +1610,17 @@ async fn apply_layout(
     area,
   );
   let composited = detect_composited(window);
-  let current_size = window.outer_size().unwrap_or(collapsed_size);
-  let old_position = if pet.compositor_positioned { None } else { window.outer_position().ok() };
+  let current_size = frame.size;
+  let old_position = frame.position;
   let was_expanded = pet.expanded.load(Ordering::Acquire);
 
   let (plan, size_changed) = {
     let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
     geo.composited = composited;
     geo.hit_rects = request.hit_rects.clone();
-    let plan = (!pet.compositor_positioned).then(|| {
+    let plan = (old_position.is_some() || !pet.compositor_positioned).then(|| {
       let cur_pos = old_position.or(geo.last_collapsed_pos).unwrap_or_default();
-      let cur_composer_h_phys = (geo.current_composer_height * scale).round() as i32;
+      let cur_composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
       plan_dynamic_resize(
         cur_pos,
         current_size,
@@ -1526,14 +1636,19 @@ async fn apply_layout(
         geo.expected_window_pos,
         area,
         scale,
+        request.placement,
       )
     });
     let size_changed = current_size.width.abs_diff(target_size.width) > 1
       || current_size.height.abs_diff(target_size.height) > 1
       || plan.is_some_and(|p| p.dock_side != geo.dock_side || p.panel_side != geo.panel_side);
     geo.apply_placement(plan);
+    // Never persist compositor-relative coordinates over the X11/desktop preference.
+    if let Some(p) = plan.filter(|_| !pet.compositor_positioned) {
+      geo.last_collapsed_pos = Some(p.collapsed_pos);
+    }
     geo.current_logical_size = applied_logical;
-    geo.current_composer_height = composer_h_logical;
+    geo.current_composer_offset = composer_offset;
     (plan, size_changed)
   };
 
@@ -1556,7 +1671,18 @@ async fn apply_layout(
     }
     #[cfg(not(windows))]
     {
-      let target_pos = plan.map(|p| p.window_pos);
+      #[cfg(target_os = "linux")]
+      if let (Some(niri), Some(pos), Some(plan)) = (frame.niri.as_ref(), old_position, plan) {
+        let dx = f64::from(plan.window_pos.x - pos.x) / scale;
+        let dy = f64::from(plan.window_pos.y - pos.y) / scale;
+        if (dx.abs() >= 0.5 || dy.abs() >= 0.5) && niri.move_by(dx, dy).await.is_err() {
+          // Losing compositor IPC must not also prevent the GTK resize or opening the input.
+          let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+          geo.apply_placement(None);
+          geo.current_composer_offset = composer_h_logical;
+        }
+      }
+      let target_pos = plan.filter(|_| !pet.compositor_positioned).map(|p| p.window_pos);
       let move_to = target_pos.filter(|p| Some(*p) != old_position);
       if size_changed {
         let growing =
@@ -1689,7 +1815,7 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
     let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
     geo.composited = composited;
     geo.current_logical_size = initial_logical;
-    geo.current_composer_height = 0.0;
+    geo.current_composer_offset = 0.0;
     geo.hit_rects.clear();
     if pet.compositor_positioned {
       geo.apply_placement(None);
@@ -1721,12 +1847,12 @@ fn snapshot_collapsed_pos_before_hide(app: &AppHandle, window: &WebviewWindow) {
   let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
   let anchor = if !moved_externally(pos, geo.expected_window_pos) {
     geo.anchor_pos.unwrap_or_else(|| {
-      let composer_h_phys = (geo.current_composer_height * scale).round() as i32;
+      let composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
       let offset = mascot_anchor_in_window(cur_size, geo.dock_side, geo.panel_side, composer_h_phys, scale);
       PhysicalPosition::new(pos.x + offset.x, pos.y + offset.y)
     })
   } else {
-    let composer_h_phys = (geo.current_composer_height * scale).round() as i32;
+    let composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
     let offset = mascot_anchor_in_window(cur_size, geo.dock_side, geo.panel_side, composer_h_phys, scale);
     PhysicalPosition::new(pos.x + offset.x, pos.y + offset.y)
   };
@@ -1738,7 +1864,7 @@ fn snapshot_collapsed_pos_before_hide(app: &AppHandle, window: &WebviewWindow) {
   geo.dock_side = collapsed_dock;
   geo.panel_side = PanelSide::Top;
   geo.current_logical_size = COLLAPSED_SIZE;
-  geo.current_composer_height = 0.0;
+  geo.current_composer_offset = 0.0;
   geo.hit_rects.clear();
 }
 
@@ -1856,6 +1982,10 @@ pub async fn control_with_layout(
             .map_err(|_| native_error("Could not show desktop pet"))?;
           reapply_linux_window_hints(&window);
           pet.revealed.store(true, Ordering::Release);
+          #[cfg(target_os = "linux")]
+          if pet.compositor_positioned {
+            *pet.niri_watch.lock().unwrap_or_else(|e| e.into_inner()) = Some(tauri::async_runtime::spawn(niri::watch_moves(app.clone())));
+          }
           let (hit_rects, composited) = {
             let composited = detect_composited(&window);
             let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
@@ -1914,6 +2044,7 @@ pub async fn control_with_layout(
             composer_height: 0.0,
             focus: expanded,
             hit_rects: Vec::new(),
+            placement: None,
           },
         )
         .await?;
@@ -2346,7 +2477,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else { return };
         let Some(monitor) = window_monitor(&win) else { return };
         let work = WorkArea::from_monitor(&monitor);
-        let clamped = clamp_to_area(pos, size, work);
+        // An open panel must flip around the dragged avatar before clamping the whole window.
+        let clamped = if pet.expanded.load(Ordering::Acquire) { pos } else { clamp_to_area(pos, size, work) };
         if clamped != pos {
           let _guard = pet.begin_layout_apply();
           #[cfg(windows)]
@@ -2379,7 +2511,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
               geo.anchor_pos = Some(PhysicalPosition::new(clamped.x + offset.x, clamped.y + offset.y));
               (changed, true)
             } else {
-              let composer_h_phys = (geo.current_composer_height * scale).round() as i32;
+              let composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
               let offset = mascot_anchor_in_window(size, geo.dock_side, geo.panel_side, composer_h_phys, scale);
               let anchor = PhysicalPosition::new(clamped.x + offset.x, clamped.y + offset.y);
               let collapsed_dock = preferred_collapsed_dock_side_for_anchor(anchor.x, Some(work));
@@ -2392,6 +2524,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         };
         if dock_changed {
           publish(&app);
+        }
+        if moved_by_user && pet.expanded.load(Ordering::Acquire) {
+          let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ());
         }
         if moved_by_user && pet.visible.load(Ordering::Acquire) {
           save_current_preference(&app, true);
@@ -2421,11 +2556,14 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
       if let Some(win) = app.get_webview_window(PET_LABEL) {
         let composited = {
           let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-          // Stale hit rects from the previous DPI would clip visuals on Windows after DPI change.
+          // Old anchor coordinates and hit rects are in the previous monitor's pixels.
+          geo.expected_window_pos = None;
+          geo.anchor_pos = None;
           geo.hit_rects.clear();
           geo.composited
         };
         apply_window_region(&win, &[], composited);
+        if pet.expanded.load(Ordering::Acquire) { let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ()); }
       }
     }
     WindowEvent::DragDrop(drag_event) => {
@@ -2435,6 +2573,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
       let app = window.app_handle();
       crate::pet_voice::cancel_window_jobs(app, PET_LABEL);
       let pet = app.state::<DesktopPet>();
+      #[cfg(target_os = "linux")]
+      if let Some(watch) = pet.niri_watch.lock().unwrap_or_else(|e| e.into_inner()).take() { watch.abort(); }
       pet.visible.store(false, Ordering::Release);
       pet.revealed.store(false, Ordering::Release);
       pet.expanded.store(false, Ordering::Release);
@@ -2448,7 +2588,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         geo.anchor_pos = None;
         geo.expected_window_pos = None;
         geo.current_logical_size = COLLAPSED_SIZE;
-        geo.current_composer_height = 0.0;
+        geo.current_composer_offset = 0.0;
         geo.hit_rects.clear();
       }
       publish(app);
@@ -2467,7 +2607,7 @@ mod tests {
   const PROBE_1X: PhysicalSize<u32> = PhysicalSize::new(380, 480);
 
   #[test]
-  fn compositor_placement_keeps_avatar_at_one_local_origin_and_preserves_saved_screen_position() {
+  fn missing_compositor_geometry_keeps_avatar_local_and_preserves_saved_screen_position() {
     let saved = Some(PhysicalPosition::new(1750, 880));
     let mut geo = PetGeometry {
       last_collapsed_pos: saved,
@@ -2484,6 +2624,26 @@ mod tests {
       assert_eq!(geo.last_collapsed_pos, saved);
       assert_eq!((geo.expected_window_pos, geo.anchor_pos), (None, None));
     }
+  }
+
+  #[test]
+  fn flipped_composer_keeps_avatar_pinned_across_growth_and_collapse() {
+    let start = PhysicalPosition::new(1751, 912);
+    let anchor = PhysicalPosition::new(start.x + 104, start.y + 64);
+    let placement = PanelPlacement { dock_side: DockSide::Right, panel_side: PanelSide::Top, composer_above: true };
+    let mut pos = start;
+    let mut size = COLLAPSED_1X;
+    let mut composer_offset = 0;
+    for (width, height, next_offset) in [(320, 180, -52), (356, 404, -82), (164, 128, 0)] {
+      let target = PhysicalSize::new(width, height);
+      let plan = plan_dynamic_resize(pos, size, COLLAPSED_1X, target, PROBE_1X, size != COLLAPSED_1X,
+        DockSide::Right, PanelSide::Top, composer_offset, next_offset, None, None, Some(WORK_1080), 1.0, Some(placement));
+      let offset = mascot_anchor_in_window(target, plan.dock_side, plan.panel_side, next_offset, 1.0);
+      assert_eq!((plan.window_pos.x + offset.x, plan.window_pos.y + offset.y), (anchor.x, anchor.y));
+      assert_eq!(clamp_to_area(plan.window_pos, target, WORK_1080), plan.window_pos);
+      (pos, size, composer_offset) = (plan.window_pos, target, next_offset);
+    }
+    assert_eq!(pos, start);
   }
 
   #[test]
@@ -2511,6 +2671,7 @@ mod tests {
         None,
         Some(WORK_1080),
         1.0,
+        None,
       );
       assert_eq!((p1.dock_side, p1.panel_side, p1.expanded, p1.collapsed_pos), (expected_dock, expected_panel, true, start));
 
@@ -2531,6 +2692,7 @@ mod tests {
         Some(p1.window_pos),
         Some(WORK_1080),
         1.0,
+        None,
       );
       assert_eq!((p2.dock_side, p2.panel_side, p2.expanded, p2.collapsed_pos), (expected_dock, expected_panel, true, start));
 
@@ -2550,6 +2712,7 @@ mod tests {
         Some(p2.window_pos),
         Some(WORK_1080),
         1.0,
+        None,
       );
       assert_eq!((p3.window_pos, p3.expanded), (start, false));
     }
@@ -2578,6 +2741,7 @@ mod tests {
       None,
       Some(WORK_1080),
       1.0,
+      None,
     );
     assert_eq!(p1.dock_side, DockSide::Center);
     assert_eq!(p1.panel_side, PanelSide::Top);
@@ -2600,6 +2764,7 @@ mod tests {
       Some(p1.window_pos),
       Some(WORK_1080),
       1.0,
+      None,
     );
     assert_eq!(p2.window_pos, p1.window_pos);
     let mascot_after_grow = {
@@ -2625,6 +2790,7 @@ mod tests {
       Some(p2.window_pos),
       Some(WORK_1080),
       1.0,
+      None,
     );
     let mascot_with_bubble = {
       let off = mascot_anchor_in_window(with_bubble, p3.dock_side, p3.panel_side, 82, 1.0);
@@ -2648,12 +2814,13 @@ mod tests {
       Some(p3.window_pos),
       Some(WORK_1080),
       1.0,
+      None,
     );
     assert_eq!((p4.window_pos, p4.expanded), (start, false));
   }
 
   #[test]
-  fn composer_below_clamps_upward_near_bottom_edge_and_restores_corner_on_close() {
+  fn layout_without_frontend_placement_still_clamps_and_restores_the_corner() {
     let start = PhysicalPosition::new(1740, 896); // default bottom-right corner
     let composer_only = PhysicalSize::new(320, 180);
 
@@ -2672,6 +2839,7 @@ mod tests {
       None,
       Some(WORK_1080),
       1.0,
+      None,
     );
     assert_eq!(p1.dock_side, DockSide::Right);
     assert_eq!(p1.panel_side, PanelSide::Top);
@@ -2694,6 +2862,7 @@ mod tests {
       Some(p1.window_pos),
       Some(WORK_1080),
       1.0,
+      None,
     );
     assert_eq!((p2.window_pos, p2.expanded), (start, false));
   }
@@ -2717,6 +2886,7 @@ mod tests {
       None,
       Some(WORK_1080),
       1.0,
+      None,
     );
     let dragged = PhysicalPosition::new(p1.window_pos.x + 120, p1.window_pos.y + 80);
     let p2 = plan_dynamic_resize(
@@ -2734,6 +2904,7 @@ mod tests {
       Some(p1.window_pos),
       Some(WORK_1080),
       1.0,
+      None,
     );
     assert_eq!(p2.expanded, false);
     assert_eq!(p2.window_pos, PhysicalPosition::new(160, 120));
@@ -2923,6 +3094,7 @@ mod tests {
         None,
         Some(case.work),
         case.scale,
+        None,
       );
 
       assert_eq!(
@@ -2979,6 +3151,7 @@ mod tests {
         Some(expanded.window_pos),
         Some(case.work),
         case.scale,
+        None,
       );
       assert_eq!(
         (grown.dock_side, grown.panel_side),
@@ -3003,6 +3176,7 @@ mod tests {
         Some(grown.window_pos),
         Some(case.work),
         case.scale,
+        None,
       );
       assert_eq!(
         (collapsed_back.window_pos, collapsed_back.expanded),
@@ -3037,6 +3211,7 @@ mod tests {
       None,
       Some(display1),
       1.0,
+      None,
     );
     assert_eq!(p_d1.dock_side, DockSide::Left);
     assert_eq!(p_d1.panel_side, PanelSide::Top);
@@ -3059,6 +3234,7 @@ mod tests {
       Some(p_d1.window_pos),
       Some(display1),
       1.0,
+      None,
     );
     assert_eq!(back_d1.window_pos, start_d1);
 
@@ -3079,6 +3255,7 @@ mod tests {
       None,
       Some(display3),
       1.0,
+      None,
     );
     assert_eq!(p_d3.dock_side, DockSide::Right);
     assert_eq!(p_d3.panel_side, PanelSide::Top);
@@ -3101,6 +3278,7 @@ mod tests {
       Some(p_d3.window_pos),
       Some(display3),
       1.0,
+      None,
     );
     assert_eq!(back_d3.window_pos, start_d3);
 
@@ -3332,6 +3510,7 @@ mod tests {
       focused: Some(true),
       dock_side: "center",
       panel_side: "top",
+      composer_above: false,
       composited: true,
       width: 320,
       height: 180,

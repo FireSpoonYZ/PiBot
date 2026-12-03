@@ -12,6 +12,7 @@
   ],
   "permissions": [
     "allow-desktop-pet",
+    "allow-desktop-pet-screen",
     "allow-desktop-pet-voice",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

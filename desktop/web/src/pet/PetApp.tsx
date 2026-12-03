@@ -258,6 +258,7 @@ export function PetApp() {
   const [layout, setLayout] = useState<PetOrientation>({
     dockSide: 'right',
     panelSide: 'top',
+    composerAbove: false,
     composited: true,
   });
   const [composerPhase, setComposerPhase] = useState<ComposerPhase>('closed');
@@ -472,11 +473,7 @@ export function PetApp() {
     if (!forceOrientation && shouldHoldOrientationUpdate(composerStateRef.current.phase)) {
       return;
     }
-    setLayout((prev) => mergePetOrientation(prev, {
-      dockSide: state.dockSide,
-      panelSide: state.panelSide,
-      composited: state.composited,
-    }));
+    setLayout((prev) => mergePetOrientation(prev, state));
   }, []);
 
   const stopReading = useCallback(() => {
@@ -562,14 +559,7 @@ export function PetApp() {
         if (composerStateRef.current.token !== token || composerStateRef.current.phase !== 'opening') {
           return;
         }
-        const acked = ackComposerOpenNative(composerStateRef.current, token, {
-          dockSide: nextWindowState.dockSide,
-          panelSide: nextWindowState.panelSide,
-          composited: nextWindowState.composited,
-          focused: nextWindowState.focused,
-          width: nextWindowState.width,
-          height: nextWindowState.height,
-        });
+        const acked = ackComposerOpenNative(composerStateRef.current, token, nextWindowState);
         updateComposerState(acked);
 
         if (tryCommitComposerOpen(false)) return;
@@ -634,11 +624,7 @@ export function PetApp() {
           if (composerStateRef.current.token !== token || composerStateRef.current.phase !== 'closing') {
             return;
           }
-          setLayout((prev) => mergePetOrientation(prev, {
-            dockSide: nextWindowState.dockSide,
-            panelSide: nextWindowState.panelSide,
-            composited: nextWindowState.composited,
-          }));
+          setLayout((prev) => mergePetOrientation(prev, nextWindowState));
           resetStageScroll();
           updateComposerState(completeComposerClose(composerStateRef.current, token));
         })
@@ -720,6 +706,7 @@ export function PetApp() {
   useEffect(() => {
     let disposed = false;
     const unsubscribe: Array<() => void> = [];
+    let repositionTimer: ReturnType<typeof setTimeout> | undefined;
     const install = async () => {
       const stateListener = await listen<DesktopPetSnapshot>(PET_EVENTS.state, ({ payload }) => {
         if (disposed) return;
@@ -860,6 +847,17 @@ export function PetApp() {
       if (disposed) { windowListener(); return; }
       unsubscribe.push(windowListener);
 
+      const moved = await listen(PET_EVENTS.reposition, () => {
+        if (disposed) return;
+        clearTimeout(repositionTimer);
+        repositionTimer = setTimeout(() => {
+          lastLayoutKeyRef.current = '';
+          syncNativeLayoutRef.current();
+        }, 160);
+      });
+      if (disposed) { moved(); return; }
+      unsubscribe.push(moved);
+
       const fileDropListener = await listen<PetFileDropEvent>(PET_EVENTS.fileDrop, ({ payload }) => {
         if (disposed) return;
         const effectiveAction = payload.dropAction ?? windowDropActionRef.current;
@@ -956,6 +954,7 @@ export function PetApp() {
     void install().catch(report);
     return () => {
       disposed = true;
+      clearTimeout(repositionTimer);
       unsubscribe.forEach((stop) => stop());
       pendingRpcRef.current.forEach((entry) => {
         clearTimeout(entry.timer);
@@ -1680,7 +1679,7 @@ export function PetApp() {
     if (!hasResolvedAvatar) return;
     if (!shouldSyncNormalNativeLayout(composerStateRef.current.phase)) return;
     syncNativeLayout();
-  }, [syncNativeLayout, hasResolvedAvatar, hoveringDock, activeBubble, dropState, composerPhase, ctxMenuOpen, settingsOpen, composerText, layout.dockSide, layout.panelSide]);
+  }, [syncNativeLayout, hasResolvedAvatar, hoveringDock, activeBubble, dropState, composerPhase, ctxMenuOpen, settingsOpen, composerText, layout.dockSide, layout.panelSide, layout.composerAbove]);
 
   // Keep the native pet window hidden until the real avatar has been resolved
   // and mounted into the DOM (child GrokBotAnimatedMark useEffect runs first).
@@ -1802,6 +1801,7 @@ export function PetApp() {
       data-avatar-ready={hasResolvedAvatar ? 'true' : 'false'}
       data-dock-side={layout.dockSide}
       data-panel-side={layout.panelSide}
+      data-composer-above={layout.composerAbove ? 'true' : 'false'}
       data-composer-open={showComposer ? 'true' : 'false'}
       data-composer-phase={composerPhase}
       data-composited={layout.composited ? 'true' : 'false'}

@@ -37,6 +37,7 @@ export interface ViewportSize {
 export interface PetOrientation {
   dockSide: PetDockSide;
   panelSide: PetPanelSide;
+  composerAbove: boolean;
   composited: boolean;
 }
 
@@ -63,6 +64,7 @@ export interface PlanComposerCloseInput {
 export interface NativeOpenAck {
   dockSide?: PetDockSide;
   panelSide?: PetPanelSide;
+  composerAbove?: boolean;
   composited?: boolean;
   focused?: boolean;
   width?: number;
@@ -268,15 +270,17 @@ export function mergePetOrientation(
   if (!patch) return current;
   const dockSide = patch.dockSide ?? current.dockSide;
   const panelSide = patch.panelSide ?? current.panelSide;
+  const composerAbove = patch.composerAbove ?? current.composerAbove;
   const composited = patch.composited ?? current.composited;
   if (
     dockSide === current.dockSide &&
     panelSide === current.panelSide &&
+    composerAbove === current.composerAbove &&
     composited === current.composited
   ) {
     return current;
   }
-  return { dockSide, panelSide, composited };
+  return { dockSide, panelSide, composited, composerAbove };
 }
 
 export function beginComposerOpen(
@@ -305,6 +309,7 @@ export function ackComposerOpenNative(
   const orientation: Partial<PetOrientation> = {};
   if (ack.dockSide !== undefined) orientation.dockSide = ack.dockSide;
   if (ack.panelSide !== undefined) orientation.panelSide = ack.panelSide;
+  if (ack.composerAbove !== undefined) orientation.composerAbove = ack.composerAbove;
   if (ack.composited !== undefined) orientation.composited = ack.composited;
   let pendingTarget = state.pendingTarget;
   if (pendingTarget) {
