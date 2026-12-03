@@ -27,6 +27,19 @@
 - 身份验证、切换 Center、信任证书、设备配对或授信、密钥和授权的发放与撤销必须由用户完成。Bot 与 MCP 不代为批准这些操作，也不得通过通用工具间接绕过认证或人工授权。外部 MCP 只接受独立 OAuth 授权，不复用设备凭据或 `center:admin`。对已授权外部数据源（如已连接的 Google 账号）新建、修改、重定向或启停触发/监听规则，以及调整既有 Webhook 的目标 Bot，属于普通业务操作，可由 Bot 与已获相应授权的 MCP 直接执行，无需额外要求用户逐条显式批准。
 - 按用户意图为工具分组；把只读查询与写操作分开，管理能力默认通过 `tool_search` 渐进加载。验收时检查 Bot 与已获相应授权的 MCP 是否调用同一业务实现，并覆盖未授权拒绝。
 
+## 跨端 WebView 基线与兼容原则
+
+| 运行目标 | 基线与运行时约束 |
+| --- | --- |
+| Android | ARM64、Android 13+（`minSdk 33` / `targetSdk 36`），运行在系统 `android.webkit.WebView`（API 级别不等于固定 Chromium 版本，取决于设备实际 WebView provider） |
+| 桌面端 | Windows：Evergreen WebView2；macOS：Apple Silicon，最低系统 `13.5`（系统 WKWebView，基础交互不可假定 Safari 17+）；Linux：Debian/Ubuntu amd64，`libwebkit2gtk-4.1-0`（Rust 绑定 `v2_40`） |
+| 独立 Center 站点 | 当前主流 Chrome/Edge、Firefox、Safari 稳定版；共享组件不得仅按独立站点口径引入硬依赖 |
+| Node | 工具链/桌面 sidecar/Center 固定 `26.13.0`，Host/Center 包 `engines.node >=24.22.2`，APK 内嵌 Node Mobile 为 `24.18.0-0`（不可把 CI Node 26 成功当成 APK 支持） |
+
+- 维持已公布 OS 下限，不静默提高系统要求；共享核心交互以已核实最旧实现为准，缺最低端实测样本时先用 Baseline Widely Available + MDN 具体子功能兼容数据筛查，不凭特性组徽标盲删 fallback。
+- 非关键视觉/动效允许静默退化；核心操作不并存两套完整 UI，不引入 UA 分流器、重型 polyfill 或在线遥测；发行验收记录需补齐实际 OS 与 WebView provider/引擎版本。
+- 参考 [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) 时按需检索具体指南（不挂 CI 强制扫全仓），变更平台相关 UI/CSS/DOM 时的必答评审问题：**“最低支持端没有这个能力，用户还能否完成同一操作？”**
+
 ## 构建环境与命令
 
 使用 CI 的 **Node.js 26.13.0**，可用 `mise exec node@26.13.0 -- <命令>`。Rust **1.99.1** 由 `rust-toolchain.toml` 固定。桌面构建先装根目录与 `host-core` npm 依赖，中心镜像由 `scripts/center-build.sh` 构建。 [源码构建](README.md#从源码构建) · [桌面依赖](desktop/README.md#构建)
