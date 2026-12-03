@@ -404,7 +404,11 @@ export function ArchivedBotsScreen({
             </p>
           </section>
         ) : (
-          <section className="grok-card-group grok-archived-list-group">
+          <section
+            className="grok-card-group grok-archived-list-group"
+            role="list"
+            aria-label={t('已归档 Bot', 'Archived Bots')}
+          >
             {archivedBots.map(item => {
               const daysLeft = formatArchivedRemainingDays(item.archivedAt);
               const preset = resolveBotAvatarPreset(botAvatarKey(item), item.role, false);

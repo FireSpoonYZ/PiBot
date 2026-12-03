@@ -47,16 +47,6 @@ export interface ConditionDockProps {
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const HIDDEN_STYLE: CSSProperties = { display: 'none' };
 
-function setElementInert(el: HTMLElement | null, inert: boolean): void {
-  if (!el) return;
-  (el as HTMLElement & { inert?: boolean }).inert = inert;
-  if (inert) {
-    el.setAttribute('inert', '');
-  } else {
-    el.removeAttribute('inert');
-  }
-}
-
 function sanitizeIdPart(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
@@ -84,7 +74,6 @@ export function ConditionDock({
   const singleHeadRef = useRef<HTMLButtonElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const tabRefsMap = useRef<Map<string, HTMLButtonElement | null>>(new Map());
-  const panelRefsMap = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const focusInPanelIdRef = useRef<string | null>(null);
 
   // Stable priority-descending sort across all mounted items and visible items.
@@ -160,7 +149,7 @@ export function ConditionDock({
     [ref],
   );
 
-  // Keep inactive/collapsed subtrees mounted in memory while enforcing `inert` and safe focus hygiene.
+  // Keep inactive/collapsed subtrees mounted in memory while recovering focus safely on hide/collapse.
   useIsomorphicLayoutEffect(() => {
     const activeVisibleId = hasVisible && !isCollapsed && activeItem ? activeItem.id : null;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
@@ -188,13 +177,7 @@ export function ConditionDock({
         focusInPanelIdRef.current = null;
       }
     }
-
-    setElementInert(bodyRef.current, !activeVisibleId);
-    for (const item of allSorted) {
-      const panelEl = panelRefsMap.current.get(item.id) ?? null;
-      setElementInert(panelEl, item.id !== activeVisibleId);
-    }
-  }, [allSorted, sorted.length, activeItem, hasVisible, isCollapsed]);
+  }, [sorted.length, activeItem, hasVisible, isCollapsed]);
 
   const handleTabKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -342,6 +325,7 @@ export function ConditionDock({
         id={`${baseId}-body`}
         className="ui-condition-dock-body"
         hidden={!hasVisible || isCollapsed}
+        inert={!hasVisible || isCollapsed}
         style={hasVisible && !isCollapsed ? undefined : HIDDEN_STYLE}
         onBlurCapture={event => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -356,15 +340,12 @@ export function ConditionDock({
           return (
             <div
               key={item.id}
-              ref={el => {
-                if (el) panelRefsMap.current.set(item.id, el);
-                else panelRefsMap.current.delete(item.id);
-              }}
               id={panelIdFor(item.id)}
               role={isTabPanel ? 'tabpanel' : undefined}
               aria-labelledby={isTabPanel ? tabIdFor(item.id) : (showHeader && isActive ? singleHeadId : undefined)}
               className="ui-condition-dock-panel"
               hidden={!isVisible}
+              inert={!isVisible}
               style={isVisible ? undefined : HIDDEN_STYLE}
               onFocusCapture={() => {
                 focusInPanelIdRef.current = item.id;

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import type { ChatToolCallItem } from './chatTurnModel';
@@ -18,33 +18,10 @@ import {
   type VaultUnlockSubmitPayload,
 } from './ToolPresentation';
 import { useText } from './ui';
+import { useCoarsePointer } from './useCoarsePointer';
 import './tool-call-card.css';
 
 const COMPACT_ARG_VALUE_LIMIT = 80;
-
-const isCoarsePointer = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointer);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarse(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
-  return coarse;
-}
 
 function formatCompactArgValue(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -130,7 +107,7 @@ export function ToolCallCard({
 }: ToolCallCardProps) {
   const t = useText();
   const panelId = useId();
-  const isCoarse = useIsCoarsePointer();
+  const isCoarse = useCoarsePointer();
   const mobileCompact = isCoarse && variant !== 'desktop';
   const [expandedArgKeys, setExpandedArgKeys] = useState<Record<string, boolean>>({});
   const [showRawArgs, setShowRawArgs] = useState(false);

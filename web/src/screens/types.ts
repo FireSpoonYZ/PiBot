@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import type { TurnDeliveryMode } from '../native';
 import type { ImageAttachment } from '../../../host-core/index.js';
 import type { BodyPart } from '../../../center-contract/index.js';
@@ -14,29 +13,11 @@ import type {
   UnifiedBotItem,
 } from '../hub/shared';
 
-export const isCoarsePointer = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-export function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointer);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarse(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
-  return coarse;
-}
+export {
+  isCoarsePointer,
+  useCoarsePointer,
+  useCoarsePointer as useIsCoarsePointer,
+} from '../useCoarsePointer';
 
 export type HubSettingsPage =
   | 'overview'

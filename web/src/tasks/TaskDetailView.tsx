@@ -5,6 +5,7 @@ import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { GrokBotAvatar, type GrokAvatarPreset } from '../GrokBotAvatar';
 import { mobileHaptic } from '../native/tauri-host';
 import { useText } from '../ui';
+import { useCoarsePointer } from '../useCoarsePointer';
 import {
   getStepStatusInfo,
   getTaskStatusInfo,
@@ -46,30 +47,6 @@ interface EditDraftState {
   steps: DraftStepItem[];
   newStepText: string;
   newStepBotValue: string;
-}
-
-const isCoarsePointerQuery = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointerQuery);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarse(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
-  return coarse;
 }
 
 function encodeBotValue(deviceId: string | null | undefined, botId: string | null | undefined): string {
@@ -232,7 +209,7 @@ export function TaskDetailView({
   const reqInputId = useId();
   const stepErrorBaseId = useId();
   const logsBoxId = useId();
-  const isCoarsePointer = useIsCoarsePointer();
+  const isCoarsePointer = useCoarsePointer();
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const stepInputRefs = useRef<Array<HTMLInputElement | null>>([]);

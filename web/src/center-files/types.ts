@@ -1,96 +1,46 @@
-export type CenterFileKind = 'image' | 'text' | 'pdf' | 'media' | 'archive' | 'other';
-export type CenterFilePreviewKind = 'text' | 'image' | 'none';
+import type {
+  BodyPart,
+  CenterFileErrorCode,
+  CenterFileKind,
+  CenterFileListResponse,
+  CenterFilePolicy,
+  CenterFilePreviewKind,
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+  CenterFileRefPart,
+  CenterFileResolveItem,
+  CenterFileResolveResponse,
+  CenterFileTextPart,
+} from '../../../center-contract/files.js';
 
-export const CENTER_FILE_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
-export const CENTER_FILE_DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
-export const CENTER_FILE_MCP_MAX_BYTES = 16 * 1024 * 1024;
-export const CENTER_FILE_MCP_PART_MAX_BYTES = 128 * 1024;
-export const CENTER_FILE_MAX_BODY_PARTS_REFS = 16;
-export const CENTER_FILE_MAX_BODY_PARTS = 64;
-export const CENTER_FILE_MAX_NAME_BYTES = 255;
+export {
+  CENTER_FILES_SSE_EVENT,
+  CENTER_FILE_DEFAULT_MAX_BYTES,
+  CENTER_FILE_DEFAULT_QUOTA_BYTES,
+  CENTER_FILE_KINDS,
+  CENTER_FILE_MAX_BODY_PARTS,
+  CENTER_FILE_MAX_BODY_PARTS_REFS,
+  CENTER_FILE_MAX_NAME_BYTES,
+  CENTER_FILE_MCP_MAX_BYTES,
+  CENTER_FILE_MCP_PART_MAX_BYTES,
+  CENTER_FILE_PRESENTATION_KIND,
+  CENTER_FILE_PREVIEW_KINDS,
+} from '../../../center-contract/files.js';
 
-export const CENTER_FILE_KINDS: readonly CenterFileKind[] = Object.freeze([
-  'image',
-  'text',
-  'pdf',
-  'media',
-  'archive',
-  'other',
-]);
-
-export const CENTER_FILE_PREVIEW_KINDS: readonly CenterFilePreviewKind[] = Object.freeze([
-  'text',
-  'image',
-  'none',
-]);
-
-export const CENTER_FILE_PRESENTATION_KIND = 'center-file-published' as const;
-export const CENTER_FILES_SSE_EVENT = 'files-changed' as const;
-
-export interface CenterFileRecord {
-  fileId: string;
-  libraryId: string;
-  name: string;
-  kind: CenterFileKind;
-  mime: string;
-  sizeBytes: number;
-  sha256: string;
-  createdAt: string;
-  previewKind: CenterFilePreviewKind;
-}
-
-export interface CenterFilePolicy {
-  libraryId: string;
-  maxFileBytes: number;
-  quotaBytes: number;
-  usedBytes: number;
-  inFlightBytes: number;
-  revision: number;
-}
-
-export interface CenterFileListResponse {
-  libraryId: string;
-  items: CenterFileRecord[];
-  nextCursor: string | null;
-}
-
-export interface CenterFileResolveItem {
-  fileId: string;
-  status: 'active' | 'not_found';
-  file?: CenterFileRecord;
-}
-
-export interface CenterFileResolveResponse {
-  libraryId: string;
-  items: CenterFileResolveItem[];
-}
-
-export interface CenterFileTextPart {
-  type: 'text';
-  text: string;
-}
-
-export interface CenterFileRefPart {
-  type: 'centerFile';
-  libraryId: string;
-  fileId: string;
-  nameAtInsert: string;
-}
-
-export type BodyPart = CenterFileTextPart | CenterFileRefPart;
-
-export interface CenterFilePublishedPresentation {
-  kind: 'center-file-published';
-  version: 1;
-  libraryId: string;
-  fileId: string;
-  name: string;
-  kindCategory: CenterFileKind;
-  mime: string;
-  sizeBytes: number;
-  sha256: string;
-  previewKind: CenterFilePreviewKind;
-}
+export type {
+  BodyPart,
+  CenterFileErrorCode,
+  CenterFileKind,
+  CenterFileListResponse,
+  CenterFilePolicy,
+  CenterFilePreviewKind,
+  CenterFilePublishedPresentation,
+  CenterFileRecord,
+  CenterFileRefPart,
+  CenterFileResolveItem,
+  CenterFileResolveResponse,
+  CenterFileTextPart,
+};
 
 export interface CenterFileUploadProgress {
   taskId: string;

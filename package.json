@@ -1,13 +1,14 @@
 {
   "name": "pibot",
   "private": true,
-  "version": "0.0.40",
+  "version": "0.0.41",
   "type": "module",
   "scripts": {
     "test": "node --test web/test/*.test.mjs",
     "build": "node host-core/build-mobile.js --web",
     "center:build": "npm --prefix center-web run build",
     "center:start": "npm --prefix center-server start",
+    "center:typecheck:antigravity": "tsc -p center-server/tsconfig.antigravity.json --noEmit",
     "mobile:web": "node host-core/build-mobile.js --web",
     "mobile:build": "node host-core/build-mobile.js",
     "desktop:prepare": "node host-core/build-desktop.js",
@@ -31,13 +32,11 @@
     "remark-math": "6.0.0"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "4.1.18",
     "@tauri-apps/cli": "2.12.4",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "5.1.2",
     "acp-kernel": "0.0.101",
-    "tailwindcss": "4.1.18",
     "typescript": "5.9.3",
     "vite": "7.3.8"
   }

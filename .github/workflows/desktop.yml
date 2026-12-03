@@ -80,6 +80,9 @@ jobs:
           npm ci --prefix host-core
           npm ci --prefix center-server
 
+      - name: Typecheck Center Antigravity TypeScript
+        run: npm run center:typecheck:antigravity
+
       # Shared Host, center and release behaviour, including the updater
       # signature check and center publish/query/download of a bundle signed
       # with a throwaway Tauri key (web/test/macos-client-release.test.mjs).

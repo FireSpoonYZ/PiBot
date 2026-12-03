@@ -11,8 +11,43 @@
   text-wrap: balance;
 }
 
+.markdown :is(h1, h2, h3) {
+  margin: 24px 0 12px;
+  font-weight: 650;
+}
+
+.markdown h1 {
+  font-size: 1.55rem;
+}
+
+.markdown h2 {
+  font-size: 1.32rem;
+}
+
+.markdown h3 {
+  font-size: 1.12rem;
+}
+
 .markdown p {
+  margin: 0 0 14px;
   text-wrap: pretty;
+}
+
+.markdown ul {
+  list-style: disc;
+}
+
+.markdown ol {
+  list-style: decimal;
+}
+
+.markdown :is(ul, ol) {
+  padding-left: 24px;
+  margin-block: 12px;
+}
+
+.markdown li {
+  margin-block: 5px;
 }
 
 .markdown pre {
@@ -47,6 +82,11 @@
   padding-left: 14px;
   border-left: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.katex-display {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .markdown .markdown-host-path {
@@ -146,6 +186,14 @@
 
 .bot-chat-bubble .markdown .table-scroll > table {
   min-width: 100%;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,3 +1,14 @@
+import {
+  CENTER_FILE_KINDS,
+  CENTER_FILE_PRESENTATION_KIND,
+  CENTER_FILE_PREVIEW_KINDS,
+  extractCenterFileRefs,
+  flattenBodyParts,
+  isUuid,
+  normalizeBodyParts,
+  safeDownloadFileName,
+  validateCenterFileName,
+} from '../../../center-contract/files.js';
 import type {
   BodyPart,
   CenterFileKind,
@@ -6,187 +17,24 @@ import type {
   CenterFileRecord,
   CenterFileRefPart,
   CenterFileResolveItem,
-} from './types';
+} from '../../../center-contract/files.js';
 
-// Keep runtime constants local (type-only import above) so Node 26 native strip-types
-// can import this module from `web/src/chatTurnModel.ts` without runtime cross-file extension conflicts.
-const MAX_BODY_PARTS_REFS = 16;
-const MAX_BODY_PARTS = 64;
-const MAX_NAME_BYTES = 255;
+export {
+  extractCenterFileRefs,
+  flattenBodyParts,
+  isUuid,
+  normalizeBodyParts,
+  safeDownloadFileName,
+  validateCenterFileName,
+};
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256_RE = /^[0-9a-f]{64}$/i;
-const CONTROL_OR_BIDI_RE = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/;
-const CONTROL_OR_BIDI_GLOBAL_RE = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
-const WINDOWS_UNSAFE_GLOBAL_RE = /[<>:"/\\|?*]/g;
-const WINDOWS_RESERVED_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-const VALID_KINDS = new Set<string>(['image', 'text', 'pdf', 'media', 'archive', 'other']);
-const VALID_PREVIEW_KINDS = new Set<string>(['text', 'image', 'none']);
-
-const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
-
-function utf8ByteLength(value: string): number {
-  if (textEncoder) return textEncoder.encode(value).byteLength;
-  let bytes = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      bytes += 4;
-      i += 1;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-function invalidArgument(message: string): Error & { code: string } {
-  const err = new Error(message) as Error & { code: string };
-  err.code = 'INVALID_ARGUMENT';
-  return err;
-}
-
-export function isUuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value);
-}
-
-export function validateCenterFileName(name: string): string {
-  if (typeof name !== 'string') {
-    throw invalidArgument('File name must be a string');
-  }
-  const normalized = name.normalize('NFC');
-  if (!normalized || normalized.trim().length === 0) {
-    throw invalidArgument('File name cannot be empty');
-  }
-  if (normalized === '.' || normalized === '..') {
-    throw invalidArgument('File name cannot be "." or ".."');
-  }
-  if (normalized.includes('/') || normalized.includes('\\')) {
-    throw invalidArgument('File name cannot contain path separators');
-  }
-  if (CONTROL_OR_BIDI_RE.test(normalized)) {
-    throw invalidArgument('File name contains disallowed control or bidi characters');
-  }
-  if (utf8ByteLength(normalized) > MAX_NAME_BYTES) {
-    throw invalidArgument(`File name exceeds ${MAX_NAME_BYTES} UTF-8 bytes`);
-  }
-  return normalized;
-}
-
-export function safeDownloadFileName(name: string): string {
-  const raw = typeof name === 'string' ? name.normalize('NFC') : '';
-  let cleaned = raw
-    .replace(CONTROL_OR_BIDI_GLOBAL_RE, '_')
-    .replace(WINDOWS_UNSAFE_GLOBAL_RE, '_')
-    .replace(/[. ]+$/g, '')
-    .trim();
-
-  if (!cleaned || cleaned === '.' || cleaned === '..') {
-    cleaned = 'file';
-  }
-
-  const dotIdx = cleaned.indexOf('.');
-  const base = dotIdx >= 0 ? cleaned.slice(0, dotIdx) : cleaned;
-  if (WINDOWS_RESERVED_BASE_RE.test(base)) {
-    cleaned = `_${cleaned}`;
-  }
-
-  while (utf8ByteLength(cleaned) > MAX_NAME_BYTES && cleaned.length > 1) {
-    const extIdx = cleaned.lastIndexOf('.');
-    if (extIdx > 1 && cleaned.length - extIdx <= 16) {
-      cleaned = `${cleaned.slice(0, extIdx - 1)}${cleaned.slice(extIdx)}`;
-    } else {
-      cleaned = cleaned.slice(0, -1);
-    }
-  }
-
-  return cleaned || 'file';
-}
-
-export function flattenBodyParts(bodyParts: readonly BodyPart[]): string {
-  let out = '';
-  for (const part of bodyParts) {
-    if (part.type === 'text') {
-      out += part.text;
-    } else if (part.type === 'centerFile') {
-      out += `@${part.nameAtInsert}`;
-    }
-  }
-  return out;
-}
+const VALID_KINDS = new Set<string>(CENTER_FILE_KINDS);
+const VALID_PREVIEW_KINDS = new Set<string>(CENTER_FILE_PREVIEW_KINDS);
 
 export function partsToPlainText(bodyParts: readonly BodyPart[] | null | undefined): string {
   if (!Array.isArray(bodyParts) || bodyParts.length === 0) return '';
   return flattenBodyParts(bodyParts);
-}
-
-export function normalizeBodyParts(bodyParts: unknown, expectedText?: string): BodyPart[] {
-  if (!Array.isArray(bodyParts)) {
-    throw invalidArgument('bodyParts must be an array');
-  }
-
-  const normalized: BodyPart[] = [];
-  let refCount = 0;
-
-  for (const raw of bodyParts) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw invalidArgument('bodyParts entry must be an object');
-    }
-    const item = raw as Record<string, unknown>;
-    if (item.type === 'text') {
-      if (typeof item.text !== 'string') {
-        throw invalidArgument('text body part must carry a string text field');
-      }
-      if (item.text.length === 0) continue;
-      const prev = normalized[normalized.length - 1];
-      if (prev && prev.type === 'text') {
-        prev.text += item.text;
-      } else {
-        normalized.push({ type: 'text', text: item.text });
-      }
-      continue;
-    }
-    if (item.type === 'centerFile') {
-      if (!isUuid(item.libraryId)) {
-        throw invalidArgument('centerFile body part requires a valid UUID libraryId');
-      }
-      if (!isUuid(item.fileId)) {
-        throw invalidArgument('centerFile body part requires a valid UUID fileId');
-      }
-      const nameAtInsert = validateCenterFileName(
-        typeof item.nameAtInsert === 'string' ? item.nameAtInsert : '',
-      );
-      refCount += 1;
-      if (refCount > MAX_BODY_PARTS_REFS) {
-        throw invalidArgument(`bodyParts cannot reference more than ${MAX_BODY_PARTS_REFS} center files`);
-      }
-      normalized.push({
-        type: 'centerFile',
-        libraryId: item.libraryId,
-        fileId: item.fileId,
-        nameAtInsert,
-      });
-      continue;
-    }
-    throw invalidArgument(`Unsupported body part type: ${String(item.type)}`);
-  }
-
-  if (normalized.length > MAX_BODY_PARTS) {
-    throw invalidArgument(`bodyParts cannot exceed ${MAX_BODY_PARTS} parts`);
-  }
-
-  if (expectedText !== undefined) {
-    if (typeof expectedText !== 'string') {
-      throw invalidArgument('expectedText must be a string');
-    }
-    if (flattenBodyParts(normalized) !== expectedText) {
-      throw invalidArgument('Flattened bodyParts does not match text');
-    }
-  }
-
-  return normalized;
 }
 
 export function readBodyParts(value: unknown, expectedText?: string): BodyPart[] | undefined {
@@ -196,15 +44,6 @@ export function readBodyParts(value: unknown, expectedText?: string): BodyPart[]
   } catch {
     return undefined;
   }
-}
-
-export function extractCenterFileRefs(bodyParts: readonly BodyPart[] | null | undefined): CenterFileRefPart[] {
-  if (!Array.isArray(bodyParts) || bodyParts.length === 0) return [];
-  const refs: CenterFileRefPart[] = [];
-  for (const part of bodyParts) {
-    if (part.type === 'centerFile') refs.push(part);
-  }
-  return refs;
 }
 
 export function hasCenterFileRefs(bodyParts: readonly BodyPart[] | null | undefined): boolean {
@@ -321,7 +160,7 @@ export function pendingCompositionParts(incoming: BodyPart[], lastCommitted: Bod
 export function readCenterFilePublishedPresentation(value: unknown): CenterFilePublishedPresentation | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const rec = value as Record<string, unknown>;
-  if (rec.kind !== 'center-file-published' || rec.version !== 1) return null;
+  if (rec.kind !== CENTER_FILE_PRESENTATION_KIND || rec.version !== 1) return null;
   if (!isUuid(rec.libraryId) || !isUuid(rec.fileId)) return null;
   if (typeof rec.name !== 'string' || rec.name.length === 0) return null;
   if (typeof rec.kindCategory !== 'string' || !VALID_KINDS.has(rec.kindCategory)) return null;
@@ -330,7 +169,7 @@ export function readCenterFilePublishedPresentation(value: unknown): CenterFileP
   if (typeof rec.sha256 !== 'string' || !SHA256_RE.test(rec.sha256)) return null;
   if (typeof rec.previewKind !== 'string' || !VALID_PREVIEW_KINDS.has(rec.previewKind)) return null;
   return {
-    kind: 'center-file-published',
+    kind: CENTER_FILE_PRESENTATION_KIND,
     version: 1,
     libraryId: rec.libraryId,
     fileId: rec.fileId,

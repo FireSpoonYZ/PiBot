@@ -3,35 +3,12 @@ import { Check, Clock, Copy, Pencil, X } from 'lucide-react';
 import { formatTurnDuration } from './chatTurnModel';
 import './components/ui/components.css';
 import { useText } from './ui';
+import { useCoarsePointer } from './useCoarsePointer';
 
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
   year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
-
-const isCoarsePointer = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointer);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarse(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
-  return coarse;
-}
 
 export interface ChatTurnMetaProps {
   timestamp?: number;
@@ -56,7 +33,7 @@ export function ChatTurnMeta({
   showCopyLabel = false,
 }: ChatTurnMetaProps) {
   const t = useText();
-  const isCoarse = useIsCoarsePointer();
+  const isCoarse = useCoarsePointer();
   const mountedRef = useRef(true);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
 

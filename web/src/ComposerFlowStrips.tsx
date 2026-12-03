@@ -3,32 +3,9 @@ import { ChevronDown, ChevronUp, CornerUpLeft, Pencil, X, Zap } from 'lucide-rea
 import type { UnifiedQueuedStripItem } from './composerFlowControl';
 import { Button, IconButton } from './components/ui';
 import { useText } from './ui';
+import { useCoarsePointer } from './useCoarsePointer';
 
 type TranslateFn = (zh: string, en: string) => string;
-
-const isCoarsePointer = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointer);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarse(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
-  return coarse;
-}
 
 export interface PendingQueueStripProps {
   items: readonly UnifiedQueuedStripItem[];
@@ -54,7 +31,7 @@ export function PendingQueueStrip({
   const fallbackT = useText();
   const t = tr ?? fallbackT;
   const listId = useId();
-  const isCoarse = useIsCoarsePointer();
+  const isCoarse = useCoarsePointer();
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -297,7 +274,7 @@ export function ComposerEditBanner({
 }: ComposerEditBannerProps) {
   const fallbackT = useText();
   const t = tr ?? fallbackT;
-  const isCoarse = useIsCoarsePointer();
+  const isCoarse = useCoarsePointer();
   return (
     <div className="cf-edit-banner" role="status">
       <div className="cf-edit-banner-main">

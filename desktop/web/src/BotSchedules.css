@@ -387,7 +387,8 @@
 .bot-schedules-panel .bot-sched-row input[type="time"],
 .bot-schedules-panel .bot-sched-row input[type="date"],
 .bot-schedules-panel .bot-sched-row input[type="number"],
-.bot-schedules-panel .bot-sched-row input[type="text"] {
+.bot-schedules-panel .bot-sched-row input[type="text"],
+.bot-schedules-panel .bot-sched-row select {
   flex: 1 1 auto;
   margin-left: auto;
   max-width: 240px;
@@ -402,16 +403,15 @@
     border-color var(--dur-fast) var(--ease-out);
 }
 
-.bot-schedules-panel .bot-sched-row input:focus {
+.bot-schedules-panel .bot-sched-row input:focus,
+.bot-schedules-panel .bot-sched-row select:focus {
   background: var(--surface-raised);
   border-color: var(--signal-primary);
 }
 
 .bot-schedules-panel .bot-sched-select {
-  flex: 1 1 auto;
-  margin-left: auto;
-  max-width: 240px;
   min-width: 0;
+  font-weight: var(--weight-medium);
 }
 
 .bot-schedules-panel .bot-sched-time-input {
@@ -562,6 +562,7 @@
   .bot-schedules-panel .bot-sched-toggle,
   .bot-schedules-panel .bot-sched-toggle-knob,
   .bot-schedules-panel .bot-sched-row input,
+  .bot-schedules-panel .bot-sched-row select,
   .bot-schedules-panel .bot-sched-textarea-wrap textarea,
   .bot-schedules-panel .bot-sched-weekday-chip {
     transition: none;
