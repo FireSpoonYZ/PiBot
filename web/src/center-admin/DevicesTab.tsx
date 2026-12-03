@@ -1742,12 +1742,19 @@ export function DevicesTab({
                         <input
                           type="text"
                           className="ca-input ca-input-compact"
+                          aria-label={t('设备名称', 'Device name')}
                           disabled={renamingBusy}
                           value={renameDraft}
                           onChange={e => setRenameDraft(e.target.value)}
                           onKeyDown={e => {
-                            if (e.key === 'Enter') void handleSaveDeviceRename(device);
-                            if (e.key === 'Escape' && !renamingBusy) setRenamingDeviceId(null);
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSaveDeviceRename(device);
+                            } else if (e.key === 'Escape' && !renamingBusy) {
+                              e.preventDefault();
+                              setRenamingDeviceId(null);
+                            }
                           }}
                           autoFocus
                         />

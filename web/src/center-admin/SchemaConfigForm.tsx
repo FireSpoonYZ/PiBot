@@ -311,6 +311,7 @@ function StringArrayField({
             placeholder={t('输入条目后点击添加', 'Enter an item and click Add')}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 addDraft();

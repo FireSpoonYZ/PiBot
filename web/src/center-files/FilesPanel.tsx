@@ -918,6 +918,7 @@ export function FilesPanel({
                     tabIndex={0}
                     onClick={() => handleSelectFile(file)}
                     onKeyDown={e => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         handleSelectFile(file);
@@ -983,6 +984,7 @@ export function FilesPanel({
                     tabIndex={0}
                     onClick={() => handleSelectFile(file)}
                     onKeyDown={e => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         handleSelectFile(file);
