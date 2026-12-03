@@ -28,5 +28,8 @@
     "pacote": "21.5.1",
     "semver": "7.8.5",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6"
   }
 }

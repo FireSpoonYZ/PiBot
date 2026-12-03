@@ -8,6 +8,7 @@
     "build": "node host-core/build-mobile.js --web",
     "center:build": "npm --prefix center-web run build",
     "center:start": "npm --prefix center-server start",
+    "center:typecheck:antigravity": "tsc -p center-server/tsconfig.antigravity.json --noEmit",
     "mobile:web": "node host-core/build-mobile.js --web",
     "mobile:build": "node host-core/build-mobile.js",
     "desktop:prepare": "node host-core/build-desktop.js",
