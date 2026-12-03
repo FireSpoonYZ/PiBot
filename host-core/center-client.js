@@ -214,6 +214,11 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         if (code === 'OAUTH_ACCESS_REVOKED') {
           throw centerError('OAUTH_ACCESS_REVOKED', '此设备的中心管理权限已被停用');
         }
+      } else if (path.endsWith('/tools/approval') && response.statusCode >= 400 && response.statusCode < 500 && response.statusCode !== 401) {
+        const { code } = await readStructuredError(response, {
+          allowedCodePattern: /^GOOGLE_APPROVAL_EXPIRED$/, requireJsonContentType: true,
+        });
+        if (code) throw centerError(code, 'The Google approval has expired.');
       } else if (typedTurnError || typedVaultError) {
         // 任务路径仅透传真实 Center 应用层 4xx JSON 错误（保留 401 断连兜底，拒绝 5xx/网关错误页透传）。
         const allowStatus = !isTaskPath || (response.statusCode >= 400 && response.statusCode < 500 && response.statusCode !== 401);
@@ -825,6 +830,8 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
       body: {
         botId,
         ...(typeof options.backgroundProactive === 'boolean' ? { backgroundProactive: options.backgroundProactive } : {}),
+        ...(typeof options.interactiveApproval === 'boolean' ? { interactiveApproval: options.interactiveApproval } : {}),
+        ...(typeof options.acceptLanguage === 'string' ? { acceptLanguage: options.acceptLanguage } : {}),
       },
       signal: options.signal,
     }),
@@ -836,9 +843,18 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
         args,
         callId,
         ...(typeof options.backgroundProactive === 'boolean' ? { backgroundProactive: options.backgroundProactive } : {}),
+        ...(typeof options.interactiveApproval === 'boolean' ? { interactiveApproval: options.interactiveApproval } : {}),
+        ...(typeof options.acceptLanguage === 'string' ? { acceptLanguage: options.acceptLanguage } : {}),
       },
       signal: options.signal,
     }),
+    resumeCapabilityApproval: (id, botId, { callId, challengeId, choice, cancelled }, options = {}) => request(
+      '/api/host/capabilities/' + encodeURIComponent(id) + '/tools/approval', {
+        method: 'POST',
+        body: { botId, callId, challengeId, ...(cancelled === true ? { cancelled: true } : { choice }) },
+        signal: options.signal,
+      },
+    ),
     antigravity: (() => {
       const readAntigravityError = async (response) => {
         const chunks = [];

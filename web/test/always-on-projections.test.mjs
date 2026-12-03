@@ -242,8 +242,22 @@ test('local live projection preserves trusted Host sources without dataBoundary 
   }));
   const googleTools = [
     {
-      callId: 'g-setup', name: 'google_setup', status: 'running', output: '',
-      details: { presentation: { kind: 'google-setup', version: 1, installationId: 'builtin.google-workspace', state: 'running', title: 'Setup' } },
+      callId: 'g-approval', name: 'gmail__send_message', status: 'running', output: '',
+      details: {
+        presentation: {
+          kind: 'google-approval',
+          version: 1,
+          challengeId: 'ch-1',
+          status: 'pending',
+          account: 'user@example.com',
+          product: 'gmail',
+          toolName: 'gmail__send_message',
+          title: 'Confirm email send',
+          message: 'Send email to alice@example.com?',
+          choices: [{ value: 'approve', label: 'Send' }, { value: 'deny', label: 'Cancel' }],
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        },
+      },
     },
     {
       callId: 'g-takeover', name: 'browser_takeover', status: 'running', output: '',
@@ -266,7 +280,7 @@ test('local live projection preserves trusted Host sources without dataBoundary 
     assert.equal('dataBoundary' in (item.attribution ?? {}), false);
   }
   assert.equal(projected.toolsTruncated, true);
-  assert.deepEqual(projected.tools.slice(0, 3).map((tool) => tool.callId), ['g-setup', 'g-takeover', 'g-select']);
+  assert.deepEqual(projected.tools.slice(0, 3).map((tool) => tool.callId), ['g-approval', 'g-takeover', 'g-select']);
 });
 
 test('raw history strips legacy attachment blocks and base64 data, reports clearedThroughEntryId, and keeps chunked wait entries immutable', async () => {
@@ -436,30 +450,58 @@ test('wire capability projection downgrades schedule/task_dispatch and omits dur
   );
 });
 
-test('Google setup revision is a bounded primary-watch field negotiated independently of earlier extensions', () => {
+test('google-approval presentation requires google-approval-v1 extension and legacy googleSetupRevision is rejected', () => {
   const target = { kind: 'primary', botId: 'bot' };
-  const frame = {
+  const legacySetupFrame = {
     type: 'snapshot',
     botId: 'bot',
     conversationId: 'public',
     sequence: 1,
     state: { ...emptyLiveState(), googleSetupRevision: 6 },
   };
+  assert.throws(() => normalizeLiveSnapshot(structuredClone(legacySetupFrame), target, { liveExtensions: ALL_LIVE_EXTENSIONS }), /googleSetupRevision/);
+
+  const approvalPresentation = {
+    kind: 'google-approval',
+    version: 1,
+    challengeId: 'ch-1',
+    status: 'pending',
+    account: 'user@example.com',
+    product: 'gmail',
+    toolName: 'gmail__send_message',
+    title: 'Confirm email send',
+    message: 'Send email?',
+    choices: [{ value: 'approve', label: 'Send' }],
+    expiresAt: '2099-01-01T00:00:00.000Z',
+  };
+  const frame = {
+    type: 'snapshot',
+    botId: 'bot',
+    conversationId: 'public',
+    sequence: 2,
+    state: {
+      ...emptyLiveState(),
+      tools: [{
+        callId: 'c1',
+        name: 'gmail__send_message',
+        status: 'running',
+        output: '',
+        truncated: false,
+        droppedBytes: 0,
+        droppedLines: 0,
+        presentation: approvalPresentation,
+      }],
+    },
+  };
   const olderExtensions = { durableWaits: true, hostSources: true, browserScreencast: true };
   const older = { liveExtensions: olderExtensions };
-  assert.throws(() => normalizeLiveSnapshot(structuredClone(frame), target, older), /googleSetupRevision/);
+  assert.throws(() => normalizeLiveSnapshot(structuredClone(frame), target, older), /google-approval/);
   const downgraded = projectLiveSnapshotForPeer(frame, olderExtensions);
-  assert.equal(downgraded.state.history, frame.state.history);
-  assert.equal(projectLiveSnapshotForPeer(downgraded, olderExtensions), downgraded);
+  assert.equal('presentation' in downgraded.state.tools[0], false);
   const normalized = normalizeLiveSnapshot(structuredClone(downgraded), target, older);
-  assert.equal('googleSetupRevision' in normalized.state, false);
-  assert.deepEqual(normalized.state.durableWaits, []);
-  assert.equal(frame.state.googleSetupRevision, 6);
-
-  const malformed = { ...frame, state: { ...frame.state, googleSetupRevision: '6' } };
-  assert.throws(() => normalizeLiveSnapshot(malformed, target), /googleSetupRevision/);
-  const work = { ...frame, scopeId: 'scope' };
-  assert.throws(() => normalizeLiveSnapshot(work, { kind: 'work', botId: 'bot', scopeId: 'scope' }), /googleSetupRevision/);
+  assert.equal('presentation' in normalized.state.tools[0], false);
+  const fullNormalized = normalizeLiveSnapshot(structuredClone(frame), target, { liveExtensions: ALL_LIVE_EXTENSIONS });
+  assert.equal(fullNormalized.state.tools[0].presentation?.kind, 'google-approval');
 });
 
 test('runtime-live integrates reset watermarks, pre-reset failure gates, pi.compaction exclusion, and notifyWaitsChanged', async () => {

@@ -1,278 +1,94 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES,
   DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
   assistantRuntimeBadgeMeta,
   buildGoogleAssistantSetupPayload,
-  defaultDigestTimesForMode,
-  formatDigestTimesInput,
-  parseDigestTimesInput,
+  canonicalChoices,
+  googleApiEnableUrl,
   pickDefaultAssistantDeviceId,
   pickDefaultExistingAssistantBot,
   shouldPromptGoogleAssistantSetup,
 } from '../src/center-admin/googleHelpers.ts';
+import { googleReadinessFace, googleReadinessRows } from '../src/google/googleCopy.ts';
 
 const enT = (_zh, en) => en;
 const zhT = (zh, _en) => zh;
+const base = {
+  deviceId: 'dev-1',
+  accounts: ['ada@acme.dev'],
+  calendarEnabled: true,
+  calendarLeadMinutes: DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
+};
 
-test('defaultDigestTimesForMode returns scheduled defaults for existing mode and empty for dedicated mode', () => {
-  const existing = defaultDigestTimesForMode('existing');
-  assert.deepEqual(existing, ['09:00', '18:00']);
-  existing.push('22:00');
-  assert.deepEqual(defaultDigestTimesForMode('existing'), ['09:00', '18:00']);
-
-  assert.deepEqual(defaultDigestTimesForMode('dedicated'), []);
-});
-
-test('parseDigestTimesInput parses comma/space/punctuation-separated HH:mm, dedupes, canonicalizes, and sorts', () => {
-  assert.deepEqual(parseDigestTimesInput(''), { valid: true, times: [] });
-  assert.deepEqual(parseDigestTimesInput('   '), { valid: true, times: [] });
-
-  assert.deepEqual(parseDigestTimesInput('18:00, 09:00'), {
-    valid: true,
-    times: ['09:00', '18:00'],
-  });
-
-  assert.deepEqual(parseDigestTimesInput('18:30 8:00 12:15 08:00'), {
-    valid: true,
-    times: ['08:00', '12:15', '18:30'],
-  });
-
-  assert.deepEqual(parseDigestTimesInput('9：05，23:59、00:00; 09:05'), {
-    valid: true,
-    times: ['00:00', '09:05', '23:59'],
-  });
-
-  // Up to 6 unique times are allowed (duplicates before count check do not exceed limit).
-  assert.deepEqual(
-    parseDigestTimesInput('08:00, 10:00, 12:00, 14:00, 16:00, 18:00, 08:00'),
-    {
-      valid: true,
-      times: ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00'],
+test('assistant setup sends only the selected Bot, accounts and Calendar settings', () => {
+  assert.deepEqual(buildGoogleAssistantSetupPayload({
+    ...base, mode: 'dedicated', deviceId: ' dev-1 ',
+    role: ' 邮件与日程管家 ', modelRef: ' openai/gpt-4o-mini ',
+    accounts: [' ada@acme.dev ', 'ADA@acme.dev', 'bob@acme.dev'],
+  }, enT), {
+    ok: true,
+    payload: {
+      mode: 'dedicated', deviceId: 'dev-1',
+      createBot: { role: '邮件与日程管家', modelRef: 'openai/gpt-4o-mini' },
+      accounts: ['ada@acme.dev', 'bob@acme.dev'],
+      calendarEnabled: true, calendarLeadMinutes: 15,
     },
-  );
+  });
+  assert.deepEqual(buildGoogleAssistantSetupPayload({
+    ...base, mode: 'dedicated', botId: 'bot-dedicated', calendarEnabled: false, calendarLeadMinutes: '',
+  }, enT), {
+    ok: true,
+    payload: { ...base, mode: 'dedicated', botId: 'bot-dedicated', calendarEnabled: false },
+  });
+  assert.deepEqual(buildGoogleAssistantSetupPayload({
+    ...base, mode: 'existing', botId: ' bot-main ', calendarLeadMinutes: '0',
+  }, enT), {
+    ok: true,
+    payload: { ...base, mode: 'existing', botId: 'bot-main', calendarLeadMinutes: 0 },
+  });
 });
 
-test('parseDigestTimesInput rejects invalid times and more than 6 unique slots', () => {
-  for (const invalid of ['24:00', '25:10', '12:60', '09:5', 'abc', '-01:00', '09:00:00']) {
-    const res = parseDigestTimesInput(invalid, enT);
-    assert.equal(res.valid, false, `expected "${invalid}" to fail`);
-    assert.deepEqual(res.times, []);
-    assert.ok(res.error && res.error.length > 0);
+test('assistant setup rejects missing targets or invalid Calendar lead times', () => {
+  const dedicated = { ...base, mode: 'dedicated', role: 'Mail Assistant' };
+  for (const patch of [
+    { mode: 'invalid' },
+    { deviceId: ' ' },
+    { accounts: [' '] },
+    { role: '' },
+    { role: 'a'.repeat(65) },
+    { modelRef: 'openai/gpt 4o' },
+    { mode: 'existing', botId: '' },
+    ...[-1, 1441, 5.5, 'xyz', ''].map((calendarLeadMinutes) => ({ calendarLeadMinutes })),
+  ]) {
+    const result = buildGoogleAssistantSetupPayload({ ...dedicated, ...patch }, enT);
+    assert.equal(result.ok, false, JSON.stringify(patch));
+    assert.ok(result.error);
   }
-
-  const tooMany = parseDigestTimesInput('08:00 09:00 10:00 11:00 12:00 13:00 14:00', enT);
-  assert.equal(tooMany.valid, false);
-  assert.deepEqual(tooMany.times, []);
-  assert.match(tooMany.error, /6/);
+  assert.equal(buildGoogleAssistantSetupPayload({ ...dedicated, calendarLeadMinutes: 1440 }, enT).ok, true);
 });
 
-test('formatDigestTimesInput formats arrays cleanly and handles empty or undefined input', () => {
-  assert.equal(formatDigestTimesInput(undefined), '');
-  assert.equal(formatDigestTimesInput(null), '');
-  assert.equal(formatDigestTimesInput([]), '');
-  assert.equal(formatDigestTimesInput(['09:00', '18:00']), '09:00, 18:00');
-  assert.equal(formatDigestTimesInput([' 08:30 ', '', ' 17:45 ']), '08:30, 17:45');
-});
+test('Google service choices keep Files grouped and Contacts readiness independent', () => {
+  assert.deepEqual(canonicalChoices(['contacts', 'files', 'gmail', 'files']), ['gmail', 'files', 'contacts']);
+  const rows = googleReadinessRows({ services: [
+    { service: 'gmail', state: 'ready' },
+    { service: 'drive', state: 'ready' },
+    { service: 'docs', state: 'api-disabled' },
+    { service: 'sheets', state: 'needs-permission' },
+    { service: 'contacts', state: 'blocked-by-admin' },
+  ] }, enT);
+  assert.deepEqual(rows.map(({ key, readiness }) => [key, readiness.service, readiness.state]), [
+    ['gmail', 'gmail', 'ready'],
+    ['files', 'docs', 'api-disabled'],
+    ['contacts', 'contacts', 'blocked-by-admin'],
+  ]);
+  assert.equal(googleReadinessFace(rows[1].readiness, enT).fix, 'turn-on');
+  assert.equal(googleReadinessFace(rows[2].readiness, enT).fix, 'copy-for-admin');
 
-test('buildGoogleAssistantSetupPayload builds valid dedicated mode payload', () => {
-  const res = buildGoogleAssistantSetupPayload(
-    {
-      mode: 'dedicated',
-      deviceId: ' dev-1 ',
-      role: ' 邮件与日程管家 ',
-      modelRef: ' openai/gpt-4o-mini ',
-      accounts: [' ada@acme.dev ', 'ADA@acme.dev', 'bob@acme.dev'],
-      batchWindowMinutes: DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES,
-      digestTimesInput: '',
-      calendarEnabled: true,
-      calendarLeadMinutes: DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
-      hindsightPrivateMemory: true,
-    },
-    enT,
-  );
-  assert.equal(res.ok, true);
-  assert.equal('enabled' in res.payload, false);
-  assert.deepEqual(res.payload, {
-    mode: 'dedicated',
-    deviceId: 'dev-1',
-    createBot: {
-      role: '邮件与日程管家',
-      modelRef: 'openai/gpt-4o-mini',
-    },
-    accounts: ['ada@acme.dev', 'bob@acme.dev'],
-    batchWindowMinutes: 10,
-    digestTimes: [],
-    calendarEnabled: true,
-    calendarLeadMinutes: 15,
-    hindsightPrivateMemory: true,
-  });
-
-  // Dedicated mode with empty modelRef (use default model) and 0-minute calendar lead time.
-  const defaultModelRes = buildGoogleAssistantSetupPayload(
-    {
-      mode: 'dedicated',
-      deviceId: 'dev-1',
-      role: 'Mail Bot',
-      modelRef: '   ',
-      accounts: ['ada@acme.dev'],
-      batchWindowMinutes: '1',
-      calendarEnabled: true,
-      calendarLeadMinutes: '0',
-      hindsightPrivateMemory: false,
-    },
-    enT,
-  );
-  assert.equal(defaultModelRes.ok, true);
-  assert.deepEqual(defaultModelRes.payload, {
-    mode: 'dedicated',
-    deviceId: 'dev-1',
-    createBot: { role: 'Mail Bot' },
-    accounts: ['ada@acme.dev'],
-    batchWindowMinutes: 1,
-    digestTimes: [],
-    calendarEnabled: true,
-    calendarLeadMinutes: 0,
-    hindsightPrivateMemory: false,
-  });
-
-  // Dedicated mode keeping an existing dedicated botId omits createBot when no createBot fields are provided.
-  const keepDedicatedRes = buildGoogleAssistantSetupPayload(
-    {
-      mode: 'dedicated',
-      deviceId: 'dev-1',
-      botId: 'bot-mail',
-      accounts: ['ada@acme.dev'],
-      batchWindowMinutes: 15,
-      digestTimesInput: '09:00',
-      calendarEnabled: false,
-      calendarLeadMinutes: '',
-      hindsightPrivateMemory: true,
-    },
-    enT,
-  );
-  assert.equal(keepDedicatedRes.ok, true);
-  assert.deepEqual(keepDedicatedRes.payload, {
-    mode: 'dedicated',
-    deviceId: 'dev-1',
-    botId: 'bot-mail',
-    accounts: ['ada@acme.dev'],
-    batchWindowMinutes: 15,
-    digestTimes: ['09:00'],
-    calendarEnabled: false,
-    calendarLeadMinutes: 15,
-    hindsightPrivateMemory: true,
-  });
-});
-
-test('buildGoogleAssistantSetupPayload builds valid existing mode payload', () => {
-  const res = buildGoogleAssistantSetupPayload(
-    {
-      mode: 'existing',
-      deviceId: 'dev-1',
-      botId: 'bot-main',
-      accounts: ['ada@acme.dev'],
-      batchWindowMinutes: '10',
-      digestTimesInput: '18:00, 09:00',
-      calendarEnabled: true,
-      calendarLeadMinutes: 15,
-      hindsightPrivateMemory: false,
-    },
-    enT,
-  );
-  assert.equal(res.ok, true);
-  assert.equal('enabled' in res.payload, false);
-  assert.deepEqual(res.payload, {
-    mode: 'existing',
-    deviceId: 'dev-1',
-    botId: 'bot-main',
-    accounts: ['ada@acme.dev'],
-    batchWindowMinutes: 10,
-    digestTimes: ['09:00', '18:00'],
-    calendarEnabled: true,
-    calendarLeadMinutes: 15,
-    hindsightPrivateMemory: false,
-  });
-});
-
-test('buildGoogleAssistantSetupPayload rejects invalid inputs across modes and bounds', () => {
-  const baseDedicated = {
-    mode: 'dedicated',
-    deviceId: 'dev-1',
-    role: 'Mail Assistant',
-    accounts: ['ada@acme.dev'],
-    batchWindowMinutes: 10,
-    digestTimesInput: '',
-    calendarEnabled: true,
-    calendarLeadMinutes: 15,
-    hindsightPrivateMemory: true,
-  };
-
-  // Missing deviceId
-  assert.equal(buildGoogleAssistantSetupPayload({ ...baseDedicated, deviceId: '  ' }, enT).ok, false);
-
-  // Missing accounts
-  assert.equal(buildGoogleAssistantSetupPayload({ ...baseDedicated, accounts: [] }, enT).ok, false);
-  assert.equal(buildGoogleAssistantSetupPayload({ ...baseDedicated, accounts: ['  '] }, enT).ok, false);
-
-  // Missing role in dedicated mode when no botId
-  assert.equal(buildGoogleAssistantSetupPayload({ ...baseDedicated, role: '' }, enT).ok, false);
-
-  // Role exceeding max length
-  assert.equal(
-    buildGoogleAssistantSetupPayload({ ...baseDedicated, role: 'a'.repeat(65) }, enT).ok,
-    false,
-  );
-
-  // Whitespace in modelRef
-  assert.equal(
-    buildGoogleAssistantSetupPayload({ ...baseDedicated, modelRef: 'openai/gpt 4o' }, enT).ok,
-    false,
-  );
-
-  // Missing botId in existing mode
-  const missingBot = buildGoogleAssistantSetupPayload(
-    {
-      ...baseDedicated,
-      mode: 'existing',
-      botId: '  ',
-    },
-    enT,
-  );
-  assert.equal(missingBot.ok, false);
-
-  // Out-of-range or non-integer batchWindowMinutes (must be 1..1440)
-  for (const badBatch of [0, -1, 1441, 10.5, 'abc', '']) {
-    assert.equal(
-      buildGoogleAssistantSetupPayload({ ...baseDedicated, batchWindowMinutes: badBatch }, enT).ok,
-      false,
-      `expected batchWindowMinutes=${String(badBatch)} to fail`,
-    );
-  }
-  assert.equal(
-    buildGoogleAssistantSetupPayload({ ...baseDedicated, batchWindowMinutes: 1440 }, enT).ok,
-    true,
-  );
-
-  // Out-of-range or non-integer calendarLeadMinutes (must be 0..1440)
-  for (const badLead of [-1, 1441, 5.5, 'xyz', '']) {
-    assert.equal(
-      buildGoogleAssistantSetupPayload({ ...baseDedicated, calendarLeadMinutes: badLead }, enT).ok,
-      false,
-      `expected calendarLeadMinutes=${String(badLead)} to fail`,
-    );
-  }
-  assert.equal(
-    buildGoogleAssistantSetupPayload({ ...baseDedicated, calendarLeadMinutes: 1440 }, enT).ok,
-    true,
-  );
-
-  // Invalid digestTimes
-  assert.equal(
-    buildGoogleAssistantSetupPayload({ ...baseDedicated, digestTimesInput: '25:00' }, enT).ok,
-    false,
-  );
+  const enableDocs = new URL(googleApiEnableUrl('docs', 'project-1'));
+  assert.equal(enableDocs.pathname, '/apis/library/docsmcp.googleapis.com');
+  assert.equal(enableDocs.searchParams.get('project'), 'project-1');
+  assert.equal(new URL(googleApiEnableUrl('contacts')).pathname, '/apis/library/people.googleapis.com');
 });
 
 test('shouldPromptGoogleAssistantSetup prompts only when unconfigured and at least one account is connected', () => {
@@ -287,11 +103,8 @@ test('shouldPromptGoogleAssistantSetup prompts only when unconfigured and at lea
     botId: 'bot-1',
     mode: 'dedicated',
     accounts: ['ada@acme.dev'],
-    batchWindowMinutes: 10,
-    digestTimes: [],
     calendarEnabled: true,
     calendarLeadMinutes: 15,
-    hindsightPrivateMemory: true,
     revision: 1,
     listeningSince: null,
     createdAt: '2026-11-24T00:00:00.000Z',
@@ -320,7 +133,6 @@ test('device/bot selection and runtime status helpers pick sensible defaults', (
 
   const makeRuntime = (status, extra = {}) => ({
     status,
-    pendingBucketCount: 0,
     pendingDeliveryCount: 0,
     missedCount: 0,
     ...extra,

@@ -261,7 +261,7 @@ test('center-server data v2 tracks monotonic seq, bot_events changelog, and snap
 });
 
 for (const deletion of ['replaceDeviceBots', 'removeDeviceBot']) {
-  test(`${deletion}: dispatch cancellation and Bot deletion share one atomic transaction`, () => {
+  test(`${deletion}: dispatch and Google rule cancellations are atomic with Bot deletion`, () => {
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-bot-delete-atomic-'));
     let store;
     let db;
@@ -280,21 +280,19 @@ for (const deletion of ['replaceDeviceBots', 'removeDeviceBot']) {
           insert.run(id, botId, id, status);
         }
       }
-      db.prepare(`INSERT INTO google_rules
-        (id, name, device_id, bot_id, account, source, event, enabled, config_json, instruction, created_at, updated_at)
-        VALUES ('rule-victim', 'Rule', 'dev-a', 'victim', 'user@example.com', 'gmail', 'new_email', 1, '{}', 'handle',
-          '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')`).run();
-      db.prepare(`INSERT INTO google_rule_events
-        (id, rule_id, rule_name, device_id, bot_id, account, source, request_id, event_key, payload_digest,
-         status, occurred_at, received_at, expires_at, updated_at, instruction, payload_json)
-        VALUES ('gre-victim-pending', 'rule-victim', 'Rule', 'dev-a', 'victim', 'user@example.com', 'gmail',
-          'req-gre-victim', 'evt-gre-victim', 'digest', 'pending',
-          '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z',
-          '2026-11-01T00:00:00.000Z', 'handle', '{}')`).run();
+      const rule = store.saveGoogleRule({
+        name: 'Rule', deviceId: 'dev-a', botId: 'victim', account: 'user@example.com',
+        source: 'gmail', enabled: true, to: ['alerts@example.com'], instruction: 'Handle the incoming mail',
+      });
+      const { event } = store.enqueueGoogleRuleEvent({
+        ruleId: rule.id, deviceId: rule.deviceId, botId: rule.botId, eventKey: 'gmail:user@example.com:message-1',
+        instruction: rule.instruction, payloadJson: JSON.stringify({ messageId: 'message-1', threadId: 'thread-1' }),
+      });
+      assert.equal(event.status, 'pending');
       const dispatches = (botId) => db.prepare(`SELECT id, status, cancel_requested, updated_at
         FROM task_dispatches WHERE bot_id = ? ORDER BY id`).all(botId)
         .map(row => [row.id, row.status, row.cancel_requested, row.updated_at]);
-      const googleRuleEventStatus = () => db.prepare(`SELECT status, error_json FROM google_rule_events WHERE id = 'gre-victim-pending'`).get();
+      const googleRuleEventStatus = () => db.prepare('SELECT status, error_json FROM google_rule_events WHERE id = ?').get(event.id);
       const originalVictim = dispatches('victim');
       const originalKeeper = dispatches('keeper');
       const originalGoogleRuleEvent = googleRuleEventStatus();

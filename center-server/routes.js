@@ -986,7 +986,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return { status: 'approved', authenticated: true, csrfToken: reply.generateCsrf() };
   });
   registerWebhookRoutes(app, { store, bridge, route, host, publicUrl, notify: deviceId => notify(deviceId, 'webhook-ready') });
-  if (google) registerGoogleWorkspaceRoutes(app, { route, store, bridge, notifyDevice: notify, learning, publicUrl, google });
+  if (google) registerGoogleWorkspaceRoutes(app, { route, store, bridge, notifyDevice: notify, notifyAll, learning, packages, publicUrl, google });
   const taskCoordinator = registerTaskRoutes({
     route,
     host,
@@ -1185,23 +1185,56 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }
     return reply.type('application/octet-stream').send(Buffer.from(await packages.readArtifact(req.params.artifactRef)));
   });
+  function validateToolCallerOptions(body) {
+    for (const key of ['backgroundProactive', 'interactiveApproval']) {
+      if (body[key] !== undefined && typeof body[key] !== 'boolean') fail('INVALID_ARGUMENT', `${key} must be boolean`);
+    }
+    if (body.acceptLanguage !== undefined && (typeof body.acceptLanguage !== 'string' || !/^[\x20-\x7e]{0,256}$/.test(body.acceptLanguage))) {
+      fail('INVALID_ARGUMENT', 'Invalid acceptLanguage');
+    }
+  }
+  async function withToolSignal(reply, run) {
+    const controller = new AbortController();
+    const cancel = () => { if (!reply.raw.writableFinished) controller.abort(); };
+    reply.raw.once('close', cancel);
+    try { return await run(controller.signal); }
+    finally { reply.raw.off('close', cancel); }
+  }
   host('POST', '/api/host/capabilities/:installationId/tools/list', req => {
     const body = object(req.body);
-    if (body.backgroundProactive !== undefined && typeof body.backgroundProactive !== 'boolean') {
-      fail('INVALID_ARGUMENT', 'backgroundProactive must be boolean');
-    }
+    validateToolCallerOptions(body);
     return execution.listTools(req.centerDevice.deviceId, req.params.installationId, body);
   });
-  host('POST', '/api/host/capabilities/:installationId/tools/call', req => {
+  host('POST', '/api/host/capabilities/:installationId/tools/call', (req, reply) => {
     const body = object(req.body);
     text(body.callId, 'callId');
     text(body.name, 'name');
     object(body.args);
-    if (body.backgroundProactive !== undefined && typeof body.backgroundProactive !== 'boolean') {
-      fail('INVALID_ARGUMENT', 'backgroundProactive must be boolean');
-    }
-    return execution.callTool(req.centerDevice.deviceId, req.params.installationId, body);
+    validateToolCallerOptions(body);
+    const { deviceId } = req.centerDevice;
+    const { installationId } = req.params;
+    return execution.hasBuiltin?.(installationId)
+      ? withToolSignal(reply, signal => execution.callTool(deviceId, installationId, { ...body, signal }))
+      : execution.callTool(deviceId, installationId, body);
   }, GOOGLE_TOOL_CALL_BODY_LIMIT);
+  host('POST', '/api/host/capabilities/:installationId/tools/approval', (req, reply) => {
+    const body = object(req.body);
+    const { botId, callId, challengeId, choice, cancelled } = body;
+    if (Object.keys(body).some(key => !['botId', 'callId', 'challengeId', 'choice', 'cancelled'].includes(key))) {
+      fail('INVALID_ARGUMENT', 'Unexpected tool approval field');
+    }
+    assertId(botId, 'botId');
+    assertId(callId, 'callId');
+    assertId(challengeId, 'challengeId');
+    if (cancelled !== undefined && typeof cancelled !== 'boolean') fail('INVALID_ARGUMENT', 'cancelled must be boolean');
+    if ((choice === undefined && cancelled !== true) || (choice !== undefined &&
+      (typeof choice !== 'string' || !choice.trim() || !choice.isWellFormed() || choice.length > 256))) {
+      fail('INVALID_ARGUMENT', 'Invalid approval choice');
+    }
+    return withToolSignal(reply, signal => execution.resumeToolApproval(
+      req.centerDevice.deviceId, req.params.installationId, { botId, callId, challengeId, choice, cancelled, signal },
+    ));
+  }, 4 * 1024);
   const operations = createOperations?.({
     store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action, files,
     // Invoke the same domain callback, not a synthetic HTTP request or an owner session.

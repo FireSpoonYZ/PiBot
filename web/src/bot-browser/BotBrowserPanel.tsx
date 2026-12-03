@@ -25,7 +25,6 @@ import { openExternalUrl } from '../center-admin/openExternalUrl';
 import { InlineBanner, PopoverMenu, type PopoverMenuItem } from '../components/ui';
 import { useExternalOverlayPresent, useTopLayerClose } from '../components/ui/Overlay';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
-import type { GoogleSignInRejectionContext } from '../google/currentGoogleSetup';
 import { useText } from '../ui';
 import { BotBrowserViewport } from './BotBrowserViewport';
 import { useNativeBrowserPresentation } from './nativePresentation';
@@ -90,11 +89,6 @@ export interface BotBrowserPanelProps {
   botName?: string;
   mode?: 'auto' | 'sidebar' | 'fullscreen';
   connected?: boolean;
-  onSwitchToExternalGuide?: (
-    url?: string,
-    reason?: 'google-sign-in-rejected',
-    rejection?: GoogleSignInRejectionContext,
-  ) => void | Promise<void>;
   onCancelTask?: () => void | Promise<void>;
   className?: string;
 }
@@ -163,7 +157,6 @@ export function BotBrowserPanel({
   botName,
   mode = 'auto',
   connected = true,
-  onSwitchToExternalGuide,
   onCancelTask,
   className,
 }: BotBrowserPanelProps) {
@@ -1286,46 +1279,20 @@ export function BotBrowserPanel({
 
   const handleOpenExternalGuide = async (expectedReason?: 'google-sign-in-rejected') => {
     if (externalGuideRequestRef.current !== null) return;
-    const currentView = expectedReason ? view : viewRef.current;
-    const currentTab = activeTabOf(currentView);
-    const reason = classifyPageUrl(currentTab?.url).isGoogleSignInRejected
-      ? 'google-sign-in-rejected'
-      : undefined;
-    if (expectedReason && reason !== expectedReason) return;
-
+    const currentView = viewRef.current;
+    if (expectedReason && (
+      !classifyPageUrl(activeTabOf(currentView)?.url).isGoogleSignInRejected ||
+      pendingActionRef.current === 'navigating' || pendingActionRef.current === 'tab'
+    )) return;
     const openingRequest = Symbol();
     externalGuideRequestRef.current = openingRequest;
-    const rejection: GoogleSignInRejectionContext | undefined = reason ? {
-      pageId: currentView?.pageId === currentTab?.id ? currentView?.pageId : undefined,
-      isCurrent: () => {
-        const context = browserContextRef.current;
-        const liveView = viewRef.current;
-        const liveTab = activeTabOf(liveView);
-        const pending = pendingActionRef.current;
-        return externalGuideRequestRef.current === openingRequest &&
-          context.botId === botId && context.deviceId === deviceId && context.connected &&
-          pending !== 'navigating' && pending !== 'tab' &&
-          liveView?.sessionId === currentView?.sessionId && liveView?.pageId === currentView?.pageId &&
-          liveView?.revision === currentView?.revision && liveTab?.id === currentTab?.id &&
-          classifyPageUrl(liveTab?.url).isGoogleSignInRejected;
-      },
-    } : undefined;
-    if (rejection && !rejection.isCurrent()) {
-      externalGuideRequestRef.current = null;
-      return;
-    }
     setExternalConfirmOpen(false);
     setExternalGuideOpening(true);
     setErrorBanner(null);
     try {
-      const candidateUrl = resolveExternalGuideUrl(currentView);
-      if (onSwitchToExternalGuide) {
-        await onSwitchToExternalGuide(candidateUrl, reason, rejection);
-      } else {
-        await openExternalUrl(candidateUrl);
-      }
+      await openExternalUrl(resolveExternalGuideUrl(currentView));
     } catch {
-      if (externalGuideRequestRef.current === openingRequest && (!rejection || rejection.isCurrent())) {
+      if (externalGuideRequestRef.current === openingRequest) {
         setErrorBanner(t('无法在系统浏览器中继续。请重试。', 'Could not continue in your system browser. Try again.'));
       }
     } finally {

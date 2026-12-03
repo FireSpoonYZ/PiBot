@@ -14,7 +14,7 @@ import {
 import { normalizeLiveTarget } from './remote-live-protocol.js';
 import { SHOWER_ERROR_CODES } from './shower-protocol.js';
 import { VAULT_ERROR_CODES } from './vault-protocol.js';
-import { BROWSER_SETUP_ERROR_CODES } from './browser-setup-protocol.js';
+import { BROWSER_ERROR_CODES } from './browser-setup-protocol.js';
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,512}$/;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', '[::1]']);
@@ -93,7 +93,10 @@ const LOCAL_DOMAIN_CODES = new Set([
   'FILE_PREVIEW_UNAVAILABLE',
   ...SHOWER_ERROR_CODES,
   ...VAULT_ERROR_CODES,
-  ...BROWSER_SETUP_ERROR_CODES,
+  ...BROWSER_ERROR_CODES,
+  'GOOGLE_APPROVAL_EXPIRED',
+  'GOOGLE_WORKSPACE_PRIVACY_BLOCKED',
+  'GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE',
 ]);
 
 function controlError(code, outcome) {
@@ -268,7 +271,7 @@ const METHOD_HANDLERS = new Map([
     control.getAttachment(params.botId, params.attachmentId, { signal })],
   ['getSubmission', (control, params, signal) =>
     control.getSubmission(params.botId, params.requestId, { signal })],
-  ['history', (control, params, signal) => control.history(params.botId, { ...pageOptions(params, signal), chunked: params.chunked })],
+  ['history', (control, params, signal) => control.history(params.botId, { ...pageOptions(params, signal), chunked: params.chunked, googleApproval: params.googleApproval })],
   ['abort', (control, params, signal) => control.abort(params.botId, { signal })],
   ['withdrawQueued', (control, params, signal) =>
     control.withdrawQueued(
@@ -300,7 +303,7 @@ const METHOD_HANDLERS = new Map([
   ['syncWorkContext', (control, params, signal) =>
     control.syncWorkContext(params.botId, params.scopeId, params.input ?? {}, { signal })],
   ['workHistory', (control, params, signal) =>
-    control.workHistory(params.botId, params.scopeId, pageOptions(params, signal))],
+    control.workHistory(params.botId, params.scopeId, { ...pageOptions(params, signal), googleApproval: params.googleApproval })],
   ['workContextStatus', (control, params, signal) => control.workContextStatus(params.botId, params.scopeId, { signal })],
   ['getWorkActivity', (control, params, signal) => control.getWorkActivity(params.botId, params.scopeId, { signal })],
   ['stopWork', (control, params, signal) => control.stopWork(params.botId, params.scopeId, { signal })],
@@ -341,7 +344,7 @@ const METHOD_HANDLERS = new Map([
   ['callCapabilityAction', (control, params, signal) => control.callCapabilityAction(params, { signal })],
   ['vaultControl', (control, params, signal) => control.vaultControl(params, { signal })],
   ['browserControl', (control, params, signal) => control.browserControl(params, { signal })],
-  ['googleSetupControl', (control, params, signal) => control.googleSetupControl(params, { signal })],
+  ['respondGoogleApproval', (control, params, signal) => control.respondGoogleApproval(params, { signal })],
   ['getShowerStatus', (control, params, signal) => control.getShowerStatus(showerTarget(params), { signal })],
   ['createShowerSession', (control, params, signal) =>
     control.createShowerSession(showerTarget(params), params.input ?? {}, { signal })],
@@ -528,10 +531,10 @@ async function* live(config, expectedDeviceId, target, { signal, caller } = {}) 
     fetch: boundedFetch(state, { sseOk: true }),
   });
   await requireControlIdentity(control, expectedDeviceId, state, signal);
-  const iter =
-    normTarget.kind === 'work'
-      ? control.workLive(normTarget.botId, normTarget.scopeId, { signal })
-      : control.live(normTarget.botId, { signal });
+  const options = { signal, googleApproval: normTarget.googleApproval };
+  const iter = normTarget.kind === 'work'
+    ? control.workLive(normTarget.botId, normTarget.scopeId, options)
+    : control.live(normTarget.botId, options);
   try {
     for await (const frame of iter) yield frame;
   } catch (err) {

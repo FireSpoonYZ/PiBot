@@ -405,7 +405,7 @@ export type ExternalVaultControlResult =
   | ExternalVaultCheckResult;
 
 // Google Workspace Center Control API (/api/google/*)
-export type GoogleServiceChoice = 'gmail' | 'calendar' | 'files';
+export type GoogleServiceChoice = 'gmail' | 'calendar' | 'files' | 'contacts';
 
 export type GoogleServiceId =
   | 'gmail'
@@ -515,13 +515,13 @@ export interface GoogleCheckResponse {
 
 export interface GoogleRemoveRequest {
   account: string;
-  revoke?: boolean;
+  revoke?: true;
 }
 
 export interface GoogleRemoveResponse {
   removed?: boolean;
-  revoked?: boolean;
-  revokeAttempted?: boolean;
+  revoked?: boolean | null;
+  revokeStatus?: 'revoked' | 'failed' | 'no-token';
   revokeError?: string | null;
   revokeWarning?: string | null;
   error?: string;
@@ -529,18 +529,37 @@ export interface GoogleRemoveResponse {
 
 export type GoogleRuleSource = 'gmail' | 'calendar';
 
+export interface GoogleRuleRuntimeView {
+  status: string;
+  reason?: string | null;
+  detail?: string | null;
+  lastCheckedAt?: string | null;
+  lastEventAt?: string | null;
+  backoffUntil?: string | null;
+  rateLimited?: boolean;
+  targetOnline?: boolean | null;
+  pendingCount?: number;
+  missedCount?: number;
+}
+
 export interface GoogleRule {
   id?: string;
+  name?: string;
   deviceId: string;
   botId: string;
   account: string;
   source: GoogleRuleSource;
   enabled: boolean;
-  from?: string;
-  subjectContains?: string;
+  from?: string | string[] | null;
+  legacyFrom?: string | string[];
+  legacyFromPaused?: boolean;
+  to?: string | string[];
+  subjectContains?: string | null;
+  label?: string;
   calendar?: string;
   minutesBefore?: number;
   instruction: string;
+  runtime?: GoogleRuleRuntimeView;
   status?: string;
   pausedReason?: string | null;
   pauseReason?: string | null;
@@ -569,11 +588,8 @@ export interface GoogleAssistantConfig {
   botId: string;
   mode: GoogleAssistantMode;
   accounts: string[];
-  batchWindowMinutes: number;
-  digestTimes: string[];
   calendarEnabled: boolean;
   calendarLeadMinutes: number;
-  hindsightPrivateMemory: boolean;
   revision: number;
   listeningSince: string | null;
   createdAt: string;
@@ -596,7 +612,6 @@ export interface GoogleAssistantRuntime {
   detail?: string | null;
   lastCheckedAt?: string | null;
   lastEventAt?: string | null;
-  pendingBucketCount: number;
   pendingDeliveryCount: number;
   missedCount: number;
   targetOnline?: boolean | null;
@@ -618,11 +633,8 @@ export interface GoogleAssistantCreateBotInput {
 
 export interface GoogleAssistantBaseOptions {
   accounts?: string[];
-  batchWindowMinutes?: number;
-  digestTimes?: string[];
   calendarEnabled?: boolean;
   calendarLeadMinutes?: number;
-  hindsightPrivateMemory?: boolean;
 }
 
 export type GoogleAssistantSetupRequest =

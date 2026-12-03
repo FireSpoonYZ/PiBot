@@ -1,5 +1,5 @@
 // Adapted from stablyai/orca@e64e561738d8d465ab459e7e3f9e46d08b6396ea (MIT License, Copyright (c) 2026 Lovecast Inc.)
-// Adapted for PiBot Center Web OAuth token exchange, refresh, revoke, key probe, and strict OIDC ID token checks.
+// Adapted for PiBot Center Web OAuth token exchange, refresh, revoke, and strict OIDC ID token checks.
 //
 // All Google OAuth calls go strictly to hardcoded Google endpoints with redirects disabled.
 // Client-file auth_uri / token_uri values are never used.
@@ -18,7 +18,6 @@ export const GOOGLE_SIGN_IN_TTL_MS = 5 * 60 * 1000;
 export const GOOGLE_REFRESH_AHEAD_MS = 5 * 60 * 1000;
 
 const TOKEN_REQUEST_TIMEOUT_MS = 15_000;
-const KEY_CHECK_TIMEOUT_MS = 10_000;
 const ID_TOKEN_CLOCK_SKEW_SEC = 5 * 60;
 
 const BASE64URL_PART = /^[A-Za-z0-9_-]+$/;
@@ -29,14 +28,15 @@ const ALLOWED_ID_TOKEN_ALGS = Object.freeze(new Set(['RS256', 'ES256', 'PS256'])
 // from hardcoded GOOGLE_TOKEN_URL inside `exchangeGoogleCode`, never from a frontend/client.
 const TOKEN_ENDPOINT_SOURCE = Symbol('google-token-endpoint-source');
 
-const CLIENT_GONE_ERRORS = new Set(['invalid_client', 'deleted_client', 'disabled_client']);
-
 export const GRANT_ENDED_ERRORS = Object.freeze({
   invalid_grant: 'Google access ended (revoked, expired, or password changed). Reconnect this account in Center.',
-  invalid_client: 'The Google OAuth client this account signed in with was deleted or changed. Reconnect this account in Center.',
-  unauthorized_client: 'The Google OAuth client is no longer authorized for this grant. Reconnect this account in Center.',
-  deleted_client: 'The Google OAuth client this account signed in with was deleted. Reconnect this account in Center.',
-  disabled_client: 'The Google OAuth client this account signed in with was disabled. Reconnect this account in Center.',
+});
+
+export const CLIENT_AUTH_ERRORS = Object.freeze({
+  invalid_client: 'Google rejected the configured Web OAuth client credentials. Check the client ID and secret in Center.',
+  unauthorized_client: 'The Google OAuth client is not authorized for this grant. Check the client configuration in Center.',
+  deleted_client: 'The Google OAuth client this account signed in with was deleted. Update the OAuth client in Center.',
+  disabled_client: 'The Google OAuth client this account signed in with was disabled. Re-enable or update the OAuth client in Center.',
 });
 
 export class GoogleTokenError extends Error {
@@ -220,16 +220,18 @@ export async function refreshGoogleAccessToken(
 
   const parsedError = readErrorBody(result.body);
   const errorCode = parsedError?.error;
-  const ended =
-    errorCode !== undefined &&
-    Object.hasOwn(GRANT_ENDED_ERRORS, errorCode) &&
-    (result.status === 400 || (result.status === 401 && errorCode !== 'invalid_grant'));
-
-  if (ended) {
+  if (errorCode === 'invalid_grant' && result.status === 400) {
     return {
       kind: 'ended',
       error: errorCode,
-      reason: GRANT_ENDED_ERRORS[errorCode],
+      reason: GRANT_ENDED_ERRORS.invalid_grant,
+    };
+  }
+  if (errorCode !== undefined && Object.hasOwn(CLIENT_AUTH_ERRORS, errorCode) && (result.status === 400 || result.status === 401)) {
+    return {
+      kind: 'client_error',
+      error: errorCode,
+      reason: CLIENT_AUTH_ERRORS[errorCode],
     };
   }
   return { kind: 'offline' };
@@ -250,47 +252,13 @@ export async function revokeGoogleToken(http, token, signal) {
       signal
     );
     if (ok) return { ok: true };
-    const parsedError = readErrorBody(body);
-    if (parsedError?.error === 'invalid_token') {
-      return { ok: true };
-    }
-    return {
-      ok: false,
-      reason: parsedError?.error ? `Google rejected revocation (${parsedError.error}).` : `Google revocation failed (HTTP ${status}).`,
-    };
+    if (readErrorBody(body)?.error === 'invalid_token') return { ok: true };
+    return { ok: false, reason: `Google revocation failed (HTTP ${status}).` };
   } catch {
     return {
       ok: false,
       reason: "Couldn't reach Google to revoke access.",
     };
-  }
-}
-
-/**
- * Probes whether Google still recognizes the configured Web OAuth client without signing anyone in.
- */
-export async function checkGoogleClientKey(http, client, redirectUri, signal) {
-  try {
-    const { body } = await postForm(
-      http,
-      GOOGLE_TOKEN_URL,
-      {
-        grant_type: 'authorization_code',
-        code: 'pibot-center-key-check',
-        redirect_uri: redirectUri,
-        client_id: client.clientId,
-        client_secret: client.clientSecret,
-      },
-      KEY_CHECK_TIMEOUT_MS,
-      signal
-    );
-    const parsedError = readErrorBody(body);
-    if (!parsedError) return 'unknown';
-    if (parsedError.error === 'invalid_grant') return 'works';
-    if (CLIENT_GONE_ERRORS.has(parsedError.error)) return 'gone';
-    return 'unknown';
-  } catch {
-    return 'unknown';
   }
 }
 

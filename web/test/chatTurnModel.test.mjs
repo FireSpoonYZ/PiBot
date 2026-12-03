@@ -602,27 +602,37 @@ test('hiding tool output keeps a finished tool\'s authoritative pending question
   assert.deepEqual(chatTurnsWithoutToolOutput([{ ...turn, tools: [{ ...tool, durableWait: false }] }]), []);
 });
 
-test('hiding tool output keeps a running Google setup after its tool call has finished', () => {
-  const setup = {
-    id: 'setup', name: 'google_setup', status: 'done',
-    presentation: { kind: 'google-setup', version: 1, botId: 'bot', runId: 'run', state: 'running', card: 'path' },
+test('hiding tool output keeps live pending Google approval cards and hides settled or legacy google-setup cards', () => {
+  const approval = {
+    id: 'approval', name: 'gmail__send_message', status: 'running', presentationLive: true,
+    presentation: {
+      kind: 'google-approval', version: 1, challengeId: 'ch-1', status: 'pending',
+      account: 'user@example.com', product: 'gmail', toolName: 'gmail__send_message',
+      title: 'Confirm send', message: 'Send email?', choices: [{ value: 'approve', label: 'Send' }],
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    },
   };
   const finished = {
-    ...setup, id: 'finished', presentation: { ...setup.presentation, state: 'done', card: 'connected' },
+    ...approval, id: 'finished', status: 'done', presentationLive: false,
+    presentation: {
+      kind: 'google-approval', version: 1, challengeId: 'ch-1', status: 'approved',
+      account: 'user@example.com', product: 'gmail', toolName: 'gmail__send_message',
+      selectedChoice: 'approve',
+    },
   };
-  const nestedSetup = { ...setup, id: 'nested-setup', parentCallId: 'script' };
-  const nestedPrompt = {
-    id: 'vault', name: 'vault_unlock', status: 'running', presentationLive: true, parentCallId: 'script',
-    presentation: { kind: 'vault-unlock', status: 'pending' },
+  const legacySetup = {
+    id: 'setup', name: 'google_setup', status: 'done',
+    presentation: { kind: 'google-setup', version: 1 },
   };
-  const script = { id: 'script', name: 'codemode', status: 'done', children: [nestedPrompt, nestedSetup] };
-  const tools = [setup, finished, script];
+  const nestedApproval = { ...approval, id: 'nested-approval', parentCallId: 'script' };
+  const script = { id: 'script', name: 'codemode', status: 'running', children: [nestedApproval, legacySetup] };
+  const tools = [approval, finished, legacySetup, script];
   const turn = { id: 'reply', role: 'assistant', entryId: 5, text: '', tools };
   const calls = { id: 'calls', kind: 'tools', tools };
 
-  assert.deepEqual(chatTurnsWithoutToolOutput([turn])[0]?.tools, [setup, nestedSetup]);
+  assert.deepEqual(chatTurnsWithoutToolOutput([turn])[0]?.tools, [approval, nestedApproval]);
   const [visible] = chatTurnsWithoutToolOutput([{ ...turn, blocks: [calls] }]);
-  assert.deepEqual(visible?.blocks, [{ ...calls, tools: [setup, nestedSetup] }]);
+  assert.deepEqual(visible?.blocks, [{ ...calls, tools: [approval, nestedApproval] }]);
 });
 
 test('projectLiveState preserves pi.reset marker across empty, windowed, compacted, and pre-reset failure states', () => {

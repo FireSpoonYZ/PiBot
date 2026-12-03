@@ -13,17 +13,29 @@ export function openCenterExecution({ store, packages, oauth, builtinAdapters = 
   const activating = new Set();
   const builtins = builtinAdapters instanceof Map ? builtinAdapters : new Map(Object.entries(builtinAdapters || {}));
 
-  async function useBuiltin(deviceId, installationId, botId, callerExtra, work) {
+  function requireBuiltin(deviceId, installationId, botId) {
     const adapter = builtins.get(installationId);
-    if (!adapter) fail('FORBIDDEN', 'Capability unavailable');
-    if (typeof botId !== 'string' || !botId || !store.listDeviceBots(deviceId).some(bot => bot.botId === botId)) {
+    if (!adapter || typeof botId !== 'string' || !botId
+      || !store.listDeviceBots(deviceId).some(bot => bot.botId === botId && !bot.archivedAt)) {
       fail('FORBIDDEN', 'Capability unavailable');
+    }
+    return adapter;
+  }
+
+  async function useBuiltin(deviceId, installationId, input, direct, work) {
+    const adapter = requireBuiltin(deviceId, installationId, input?.botId);
+    const caller = {
+      deviceId, botId: input.botId, callId: input.callId,
+      backgroundProactive: input.backgroundProactive === true,
+      interactiveApproval: input.interactiveApproval === true,
+      acceptLanguage: input.acceptLanguage,
+    };
+    if (typeof adapter.listTools === 'function' && typeof adapter.callTool === 'function') {
+      return direct(adapter, caller);
     }
     const client = await adapter.getClient();
     const run = () => work(client);
-    return typeof adapter.runWithCaller === 'function'
-      ? adapter.runWithCaller({ deviceId, botId, ...(callerExtra || {}) }, run)
-      : run();
+    return typeof adapter.runWithCaller === 'function' ? adapter.runWithCaller(caller, run) : run();
   }
 
   function retire(entry) {
@@ -138,7 +150,7 @@ export function openCenterExecution({ store, packages, oauth, builtinAdapters = 
     },
     listTools(deviceId, id, input) {
       if (builtins.has(id)) {
-        return useBuiltin(deviceId, id, input?.botId, { backgroundProactive: input?.backgroundProactive === true }, async client => ({
+        return useBuiltin(deviceId, id, input, (adapter, caller) => adapter.listTools(caller), async client => ({
           tools: (await client.listTools()).map(({ name, description, inputSchema }) => ({ name, ...(description ? { description } : {}), inputSchema })),
         }));
       }
@@ -155,7 +167,9 @@ export function openCenterExecution({ store, packages, oauth, builtinAdapters = 
     },
     callTool(deviceId, id, input) {
       if (builtins.has(id)) {
-        return useBuiltin(deviceId, id, input?.botId, { callId: input?.callId, backgroundProactive: input?.backgroundProactive === true }, async client => {
+        return useBuiltin(deviceId, id, input, (adapter, caller) => adapter.callTool(caller, {
+          name: input.name, args: input.args, callId: input.callId, signal: input.signal,
+        }), async client => {
           if (!(await client.listTools()).some(tool => tool.name === input.name)) fail('FORBIDDEN', 'Tool unavailable');
           return client.callTool(input.name, input.args);
         });
@@ -164,6 +178,11 @@ export function openCenterExecution({ store, packages, oauth, builtinAdapters = 
         if (!(await client.listTools()).some(tool => tool.name === input.name)) fail('FORBIDDEN', 'Tool unavailable');
         return client.callTool(input.name, input.args);
       });
+    },
+    async resumeToolApproval(deviceId, id, body) {
+      const adapter = requireBuiltin(deviceId, id, body?.botId);
+      if (typeof adapter.resumeApproval !== 'function') fail('FORBIDDEN', 'Capability does not support approvals');
+      return adapter.resumeApproval({ deviceId, botId: body.botId }, body);
     },
     withActivation,
     async invalidate(deviceId, botId, installationId) {

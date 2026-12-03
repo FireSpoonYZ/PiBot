@@ -3,249 +3,141 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { McpClient, StdioTransport, StreamableHttpTransport, toLlmContent } from '@earendil-works/pi-mcp';
 import { defineTool } from '@earendil-works/pi-durable';
-import { guardGoogleWorkspaceMcpCall, GOOGLE_WORKSPACE_MCP_INSTALLATION_ID as GOOGLE_WORKSPACE_INSTALLATION_ID } from '../google-workspace-privacy.js';
-import { prepareGoogleFileCall, finishGoogleFileCall } from '../google-file-transfer.js';
+import { withoutAbortSignal } from '@earendil-works/chord/context';
+import {
+  GOOGLE_APPROVAL_PRESENTATION_KIND,
+  GOOGLE_ASSISTANT_ALLOWED_TOOLS,
+  GOOGLE_WORKSPACE_INSTALLATION_ID,
+  parseGoogleToolName,
+} from '../../center-contract/google-workspace.js';
+import { guardGoogleWorkspaceMcpCall } from '../google-workspace-privacy.js';
 import { projectToolPresentation } from '../tool-presentation.js';
 
-
-const GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE = 'google-workspace-assistant';
-const GOOGLE_ASSISTANT_ALLOWED_TOOLS = new Set([
-  'gmail_search',
-  'gmail_read',
-  'gmail_draft',
-  'calendar_list',
-  'calendar_get',
-  'calendar_suggest-time',
-  'contacts_find',
-  'drive_search',
-  'drive_list',
-  'drive_read',
-  'docs_read',
-  'sheets_read',
-]);
-
-const GOOGLE_BINARY_FIELD_KEYS = new Set([
-  'base64',
-  'contentBase64',
-  'dataBase64',
-  'bytesBase64',
-  'fileBase64',
-  'attachmentBase64',
-  'bodyBase64',
-  'binary',
-  'bytes',
-  'buffer',
-  'rawBytes',
-]);
+const MAX_GOOGLE_RESULT_UNITS = 16000;
+const THREAD_DRAFT_FIELDS = new Set(['account', 'replyToMessageId', 'body', 'htmlBody']);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isBinaryDownloadObject(value) {
-  return isPlainObject(value)
-    && typeof value.data === 'string'
-    && value.data.length > 0
-    && (value.file !== undefined
-      || value.name !== undefined
-      || value.mimeType !== undefined
-      || value.ref !== undefined
-      || value.attachmentId !== undefined
-      || value.size !== undefined);
-}
-
-function hasBinaryTransferField(value, depth = 0) {
-  if (depth > 12 || value === null || value === undefined) return false;
-  if (value instanceof Uint8Array || Buffer.isBuffer(value)) return true;
-  if (typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some(item => hasBinaryTransferField(item, depth + 1));
-  if (isBinaryDownloadObject(value)) return true;
-  for (const [key, item] of Object.entries(value)) {
-    if (GOOGLE_BINARY_FIELD_KEYS.has(key) && item !== null && item !== undefined && item !== '') return true;
-    if (hasBinaryTransferField(item, depth + 1)) return true;
-  }
-  return false;
-}
-
-function redactBinaryFields(value, keyName = '', depth = 0) {
-  if (depth > 16) return '[truncated]';
-  if (value === null || value === undefined) return value;
-  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
-    return `[binary omitted (${value.byteLength} bytes)]`;
-  }
-  if (typeof value === 'string') {
-    if (GOOGLE_BINARY_FIELD_KEYS.has(keyName) && value.length > 0) {
-      return '[binary payload omitted]';
-    }
-    return value;
-  }
-  if (typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(item => redactBinaryFields(item, '', depth + 1));
-  const redactDataHere = isBinaryDownloadObject(value);
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if ((GOOGLE_BINARY_FIELD_KEYS.has(key) || (redactDataHere && key === 'data' && typeof item === 'string')) && item !== null && item !== undefined && item !== '') {
-      out[key] = '[binary payload omitted]';
-      continue;
-    }
-    out[key] = redactBinaryFields(item, key, depth + 1);
-  }
-  return out;
-}
-
-function sanitizeGoogleMcpResultForLlm(result) {
-  if (!isPlainObject(result)) {
-    return { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(redactBinaryFields(result)) }] };
-  }
-  const blocks = Array.isArray(result.content)
-    ? result.content.map(block => {
-      if (!isPlainObject(block)) return { type: 'text', text: '' };
-      if (block.type === 'text' && typeof block.text === 'string') {
-        return { type: 'text', text: block.text };
-      }
-      if (block.type === 'resource' && isPlainObject(block.resource) && typeof block.resource.text === 'string') {
-        return { type: 'text', text: block.resource.text };
-      }
-      if (block.type === 'image' || block.type === 'audio' || block.type === 'resource') {
-        return { type: 'text', text: `[${block.type} binary payload omitted; saved on Host when downloaded]` };
-      }
-      return { type: 'text', text: JSON.stringify(redactBinaryFields(block)) };
-    })
-    : [];
-  const safeStructured = isPlainObject(result.structuredContent) ? redactBinaryFields(result.structuredContent) : undefined;
-  return {
-    content: blocks.length ? blocks : [{ type: 'text', text: safeStructured !== undefined ? JSON.stringify(safeStructured) : '' }],
-    ...(safeStructured !== undefined ? { structuredContent: safeStructured } : {}),
-    ...(result.isError === true ? { isError: true } : {}),
-  };
-}
-
-async function resolveBotCwd(host, botId, conversationId) {
-  if (typeof host?.getHarness === 'function' && conversationId) {
-    try {
-      const conversation = await host.getHarness().conversation(conversationId, host.context);
-      const agent = await conversation?.agent?.(host.context);
-      if (typeof agent?.cwd === 'string' && agent.cwd) return agent.cwd;
-    } catch {
-      // Fall back to the Bot record cwd.
-    }
-  }
-  const bot = typeof host?.host?.getBot === 'function' ? host.host.getBot(botId) : null;
-  if (typeof bot?.cwd === 'string' && bot.cwd) return bot.cwd;
-  return undefined;
-}
-
-function unwrapPreparedArgs(prepared, fallback) {
-  if (prepared === undefined) return fallback;
-  if (isPlainObject(prepared) && isPlainObject(prepared.args)
-      && Object.keys(prepared).every(key => key === 'args' || key === 'meta' || key === 'transfer')) {
-    return prepared.args;
-  }
-  return prepared;
-}
-
-function safeTransferErrorMessage(error, fallback) {
-  const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'GOOGLE_FILE_TRANSFER_ERROR';
-  const message = typeof error?.message === 'string' && error.message.trim()
-    ? error.message.trim().slice(0, 400)
-    : fallback;
-  return JSON.stringify({ error: { code, message } });
-}
-
-async function finalizeGoogleToolResult(toolName, mcpResult, { transferOptions, args, finish }) {
-  if (mcpResult?.isError === true) {
-    return sanitizeGoogleMcpResultForLlm(mcpResult);
-  }
-  const finishOpts = { ...transferOptions, args };
-  if (isPlainObject(mcpResult) && isPlainObject(mcpResult.structuredContent)) {
-    let finished = await finish(toolName, mcpResult.structuredContent, finishOpts);
-    if (finished === mcpResult.structuredContent && hasBinaryTransferField(mcpResult.structuredContent)) {
-      finished = await finish(toolName, mcpResult, finishOpts);
-    }
-    if (isPlainObject(finished) && Array.isArray(finished.content)) {
-      return sanitizeGoogleMcpResultForLlm(finished);
-    }
-    if (finished !== mcpResult.structuredContent) {
-      if (typeof finished === 'string') {
-        return { content: [{ type: 'text', text: finished }], isError: false };
-      }
-      const sanitized = redactBinaryFields(finished);
-      return {
-        content: [{ type: 'text', text: JSON.stringify(sanitized) }],
-        ...(isPlainObject(sanitized) ? { structuredContent: sanitized } : {}),
-        isError: false,
-      };
-    }
-    return sanitizeGoogleMcpResultForLlm(mcpResult);
-  }
-  const finished = await finish(toolName, mcpResult, finishOpts);
-  if (isPlainObject(finished) && Array.isArray(finished.content)) {
-    return sanitizeGoogleMcpResultForLlm(finished);
-  }
-  if (typeof finished === 'string') {
-    return { content: [{ type: 'text', text: finished }], isError: false };
-  }
-  const sanitized = redactBinaryFields(finished);
-  return {
-    content: [{ type: 'text', text: JSON.stringify(sanitized) }],
-    ...(isPlainObject(sanitized) ? { structuredContent: sanitized } : {}),
-    isError: false,
-  };
 }
 
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-function isGoogleAssistantSource(value) {
-  return value === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
+function scrubApprovalText(text) {
+  return text
+    .replace(/\bBearer\s+[\w.~+\/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/\b(?:access_token|refresh_token|id_token|client_secret|requestState)\s*[=:]\s*[^&\s,;]+/gi, '[redacted]');
 }
 
-function isProactiveRunContext(runContext) {
-  if (!isPlainObject(runContext)) return false;
-  if (isGoogleAssistantSource(runContext.sourceType) || isGoogleAssistantSource(runContext.source)) {
-    return true;
+function googleToolOutput(result) {
+  let remaining = MAX_GOOGLE_RESULT_UNITS;
+  const output = [];
+  for (const block of Array.isArray(result?.content) ? result.content : []) {
+    if (block?.type !== 'text' || typeof block.text !== 'string' || !block.text) continue;
+    const text = block.text.toWellFormed();
+    if (text.length > remaining) {
+      output.push({ type: 'text', text: text.slice(0, remaining).toWellFormed() + '\n[truncated]' });
+      break;
+    }
+    output.push({ type: 'text', text });
+    remaining -= text.length;
+    if (remaining <= 0) break;
   }
-  if (isGoogleAssistantSource(runContext.sender?.sourceType)) {
-    return true;
+  if (!output.length) {
+    const text = isPlainObject(result?.structuredContent)
+      ? JSON.stringify(result.structuredContent).toWellFormed()
+      : '[No text returned by Google.]';
+    output.push({ type: 'text', text: text.length > remaining
+      ? text.slice(0, remaining).toWellFormed() + '\n[truncated]' : text });
   }
-  if (Array.isArray(runContext.events)) {
-    return runContext.events.some(
-      (event) => isGoogleAssistantSource(event?.source) || isGoogleAssistantSource(event?.sender?.sourceType),
-    );
-  }
-  return false;
+  return output;
 }
 
-function isProactiveTurn(turn) {
-  return isPlainObject(turn) && turn.sender?.kind === 'host' && isGoogleAssistantSource(turn.sender?.sourceType);
+function googleErrorResult(code, message) {
+  return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] };
 }
 
-async function resolveBackgroundProactiveTurn(host, api, invocation) {
-  if (typeof host?.getRunContext === 'function') {
+async function isForegroundUserTurn(host, api, context) {
+  const run = await host.getRunContext?.(api, context);
+  if (run) {
+    const events = run.events ?? [];
+    return events.length > 0 && (!run.submissionIds || events.length === run.submissionIds.length) &&
+      events.every((event) => event.source === 'user' && event.sender?.kind === 'user' &&
+        event.channel === 'primary' && event.scopeId == null && event.replyTarget?.kind === 'primary' &&
+        !event.originRequestId && !event.dispatchContext);
+  }
+  const turn = await host.getTurn?.(api, context);
+  return turn?.kind === 'primary' && turn.scopeId == null && turn.sender?.kind === 'user' &&
+    !turn.sender.sourceType && turn.replyTarget?.kind === 'primary' && !turn.originRequestId && turn.workNativeId === undefined;
+}
+
+async function resolveGoogleApproval(result, { host, api, context, botId, toolName, signal, interactiveApproval, check }) {
+  let details;
+  while (result?.kind === 'input_required') {
+    if (!interactiveApproval || !host.googleApproval.hasClient(botId)) {
+      result = googleErrorResult('GOOGLE_APPROVAL_UNAVAILABLE', 'This operation requires a supported Google approval card in the current chat.');
+      break;
+    }
+    const pending = projectToolPresentation({ presentation: {
+      kind: GOOGLE_APPROVAL_PRESENTATION_KIND, version: 1, status: 'pending',
+      challengeId: result.challengeId, account: result.account, product: result.product, toolName: result.toolName,
+      title: typeof result.title === 'string' ? scrubApprovalText(result.title).toWellFormed() : undefined,
+      message: typeof result.message === 'string' ? scrubApprovalText(result.message).toWellFormed() : undefined,
+      choices: Array.isArray(result.choices) ? result.choices.map((choice) => ({
+        value: choice?.value, label: choice?.label,
+      })) : undefined,
+      expiresAt: result.expiresAt,
+    } });
+    if (!pending || pending.toolName !== toolName) {
+      result = googleErrorResult('GOOGLE_APPROVAL_INVALID', 'Google returned an invalid approval form.');
+      break;
+    }
+    const { kind, version, challengeId, account, product, choices, expiresAt } = pending;
+    const card = { kind, version, challengeId, account, product, toolName };
+    let waiter;
+    let selectedChoice;
+    let status = 'error';
     try {
-      const runContext = await host.getRunContext(api, invocation);
-      if (isProactiveRunContext(runContext)) return true;
-      const hasExplicitRunInfo =
-        isPlainObject(runContext) &&
-        (runContext.sourceType !== undefined ||
-          runContext.source !== undefined ||
-          runContext.sender !== undefined ||
-          (Array.isArray(runContext.events) && runContext.events.length > 0));
-      if (hasExplicitRunInfo) return false;
-    } catch {
-      // Fall through to getTurn fallback if getRunContext is unavailable.
+      waiter = host.googleApproval.createPending({ challengeId, botId, callId: api.callId, choices, expiresAt, signal });
+      signal.throwIfAborted();
+      await api.details({ presentation: pending }, context);
+      const decision = await waiter.result;
+      if (decision.status === 'expired') {
+        status = 'expired';
+        result = googleErrorResult('GOOGLE_APPROVAL_EXPIRED', 'The Google approval expired.');
+      } else if (decision.status === 'cancelled') {
+        status = 'cancelled';
+        result = googleErrorResult('GOOGLE_APPROVAL_CANCELLED', 'The Google approval was cancelled.');
+      } else {
+        selectedChoice = decision.choice;
+        await api.details({ presentation: { ...card, status: 'submitting' } }, context);
+        signal.throwIfAborted();
+        check();
+        result = await host.centerClient.resumeCapabilityApproval(GOOGLE_WORKSPACE_INSTALLATION_ID, botId, {
+          callId: api.callId, challengeId, ...decision,
+        }, { signal });
+        signal.throwIfAborted();
+        check();
+        if (decision.cancelled) {
+          status = 'cancelled';
+          result = googleErrorResult('GOOGLE_APPROVAL_CANCELLED', 'The Google approval was cancelled.');
+        } else {
+          status = /^(deny|denied|reject|decline)(?:[_-].*)?$/i.test(selectedChoice) ? 'denied'
+            : result?.isError === true ? 'error' : 'approved';
+        }
+      }
+    } catch (error) {
+      status = signal.aborted ? 'cancelled' : error?.code === 'GOOGLE_APPROVAL_EXPIRED' ? 'expired' : 'error';
+      result = googleErrorResult(error?.code === 'GOOGLE_APPROVAL_EXPIRED' ? error.code : 'GOOGLE_APPROVAL_FAILED',
+        status === 'expired' ? 'The Google approval expired.' : 'The Google approval did not complete.');
+    } finally {
+      waiter?.cancel();
+      details = { presentation: { ...card, status, ...(selectedChoice ? { selectedChoice } : {}) } };
+      await api.details(details, withoutAbortSignal(context)).catch(() => {});
     }
   }
-  if (typeof host?.getTurn === 'function') {
-    try {
-      const turn = await host.getTurn(api, invocation);
-      if (isProactiveTurn(turn)) return true;
-    } catch {
-      // Ignore fallback lookup errors.
-    }
-  }
-  return false;
+  return { result, details };
 }
 
 function credential(credentials, ref) {
@@ -312,14 +204,15 @@ export function mcpToolName(installationId, botId, remoteName) {
   return 'mcp_' + hash.slice(0, 32);
 }
 
-export async function createMcpDriver({ installationId, version, target, dataBoundary, packageRoot, host, googleFileTransfer }) {
+export async function createMcpDriver({ installationId, version, target, packageRoot, host }) {
   const bots = new Set();
   const isGoogleWorkspace = target === 'center' && installationId === GOOGLE_WORKSPACE_INSTALLATION_ID;
-  const prepareTransfer = googleFileTransfer?.prepareGoogleFileCall ?? prepareGoogleFileCall;
-  const finishTransfer = googleFileTransfer?.finishGoogleFileCall ?? finishGoogleFileCall;
   return {
     async forBot(context) {
       const { botId, effectiveConfig, credentials } = context;
+      const assistant = effectiveConfig?.proactiveAssistant;
+      const isDedicated = () => (assistant?.enabled !== false && (assistant?.mode ?? assistant?.role) === 'dedicated') ||
+        host.getProactiveAssistantConfig?.(botId)?.role === 'dedicated';
       const contributions = { tools: [] };
       let client;
       let active = false;
@@ -332,13 +225,17 @@ export async function createMcpDriver({ installationId, version, target, dataBou
         checkOpen();
         host.assertCapabilityAllowed(botId, installationId);
       };
+      const listOptions = () => isGoogleWorkspace ? {
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]),
+        interactiveApproval: !isDedicated(), backgroundProactive: isDedicated(),
+      } : { signal: abort.signal };
       const listTools = async () => {
         check();
         if (!active) throw fail('MCP_CLOSED', 'MCP capability is not active.');
         let tools;
         try {
           tools = target === 'center'
-            ? (await host.centerClient.listCapabilityTools(installationId, botId, { signal: abort.signal })).tools
+            ? (await host.centerClient.listCapabilityTools(installationId, botId, listOptions())).tools
             : await client.listTools();
         } catch {
           check();
@@ -361,7 +258,7 @@ export async function createMcpDriver({ installationId, version, target, dataBou
           let tools;
           try {
             if (target === 'center') {
-              ({ tools } = await host.centerClient.listCapabilityTools(installationId, botId, { signal: abort.signal }));
+              ({ tools } = await host.centerClient.listCapabilityTools(installationId, botId, listOptions()));
             } else {
               const transport = await transportFor(effectiveConfig, credentials, packageRoot);
               client = new McpClient({ name: 'e-launcher', version, requestTimeoutMs: effectiveConfig.timeoutMs });
@@ -369,10 +266,23 @@ export async function createMcpDriver({ installationId, version, target, dataBou
               tools = await client.listTools();
             }
             checkOpen();
+            if (isGoogleWorkspace) {
+              const discovered = new Map();
+              for (const tool of Array.isArray(tools) ? tools : []) {
+                if (!parseGoogleToolName(tool?.name) || !isPlainObject(tool.inputSchema)) continue;
+                discovered.set(tool.name, tool);
+              }
+              tools = [...discovered.values()];
+              if (!tools.length) console.warn('Google Workspace has no available tools; continuing without them.');
+            }
           } catch (error) {
             await client?.close();
             client = undefined;
             checkOpen();
+            if (isGoogleWorkspace) {
+              console.warn('Google Workspace tool discovery failed; continuing without it.');
+              return;
+            }
             if (error?.code === 'MCP_OAUTH_CENTER_REQUIRED' || error?.code === 'MCP_CREDENTIAL_MISSING' ||
                 error?.code === 'MCP_BIN_REQUIRED' || error?.code === 'MCP_BIN_UNSUPPORTED' ||
                 error?.code === 'INVALID_ARGUMENT') throw error;
@@ -392,122 +302,66 @@ export async function createMcpDriver({ installationId, version, target, dataBou
               check();
               if (owner !== botId) throw fail('MCP_FORBIDDEN', 'MCP tool is not available to this Bot.');
               if (!active) throw fail('MCP_CLOSED', 'MCP capability is not active.');
-              const rawArgs = isPlainObject(args) ? args : {};
-              const isDedicatedProactiveAssistant =
-                effectiveConfig?.proactiveAssistant?.role === 'dedicated' ||
-                host?.getProactiveAssistantConfig?.(botId)?.role === 'dedicated';
-              const isBackgroundProactiveTurn = isGoogleWorkspace
-                ? await resolveBackgroundProactiveTurn(host, api, invocation)
-                : false;
-              invocation.abortSignal?.throwIfAborted();
-              check();
-              if (!active) throw fail('MCP_CLOSED', 'MCP capability is not active.');
-              if (isGoogleWorkspace && (isDedicatedProactiveAssistant || isBackgroundProactiveTurn)) {
-                if (!GOOGLE_ASSISTANT_ALLOWED_TOOLS.has(tool.name)) {
-                  throw fail('FORBIDDEN', `Tool ${tool.name} is forbidden for the proactive Google Workspace assistant.`);
-                }
-                if (tool.name === 'gmail_read' && (rawArgs.download !== undefined || rawArgs.out !== undefined)) {
-                  throw fail('FORBIDDEN', 'gmail_read attachment download is forbidden for the proactive Google Workspace assistant.');
-                }
-                if (
-                  tool.name === 'gmail_draft' &&
-                  (rawArgs.bodyFile !== undefined || rawArgs.attach !== undefined || rawArgs.attachments !== undefined)
-                ) {
-                  throw fail('FORBIDDEN', 'gmail_draft local file or attachment staging is forbidden for the proactive Google Workspace assistant.');
-                }
-              }
-              // 内置 Center Google Workspace MCP：真实执行前原子持久化会话隐私隔离标记；
-              // 标记失败则 fail-closed 拒调 Center，绝不以 tools/list 或默认可见触发标记。
-              const privacyGuard = await guardGoogleWorkspaceMcpCall({
-                installationId,
-                target,
-                dataBoundary,
-                botId,
-                conversationId: api.conversationId,
-                callId: api.callId,
-                taskId: api.taskId,
-                host,
-              });
-              invocation.abortSignal?.throwIfAborted();
-              check();
-              if (!active) throw fail('MCP_CLOSED', 'MCP capability is not active.');
               const signal = invocation.abortSignal ? AbortSignal.any([invocation.abortSignal, abort.signal]) : abort.signal;
-              let callArgs = args;
-              let transferOptions;
+              let policy;
               if (isGoogleWorkspace) {
-                const cwd = await resolveBotCwd(host, botId, api.conversationId);
-                const dataRoot = typeof host?.host?.dataRoot === 'string' && host.host.dataRoot ? host.host.dataRoot : undefined;
-                transferOptions = {
-                  cwd,
-                  ...(dataRoot ? { dataRoot, botId } : {}),
-                  signal,
-                };
-                invocation.abortSignal?.throwIfAborted();
-                check();
-                try {
-                  const prepared = await prepareTransfer(tool.name, rawArgs, transferOptions);
-                  callArgs = unwrapPreparedArgs(prepared, rawArgs);
-                } catch (error) {
-                  await privacyGuard.finish(invocation.abortSignal?.aborted ? 'aborted' : 'failed');
-                  invocation.abortSignal?.throwIfAborted();
-                  check();
-                  return {
-                    output: [{ type: 'text', text: safeTransferErrorMessage(error, 'Failed to prepare Google file transfer.') }],
-                    isError: true,
-                  };
+                // Missing or mixed provenance is never authority for interactive approval.
+                const foreground = await isForegroundUserTurn(host, api, invocation).catch(() => false);
+                const backgroundProactive = isDedicated() || !foreground;
+                const interactiveApproval = !backgroundProactive && host.googleApproval?.hasClient(botId) === true;
+                if (backgroundProactive && !GOOGLE_ASSISTANT_ALLOWED_TOOLS.includes(tool.name)) {
+                  throw fail('FORBIDDEN', `Tool ${tool.name} is not allowed in background Google Workspace runs.`);
                 }
+                // On an ordinary Bot, Center has no dedicated-assistant binding to enforce thread-only drafts.
+                if (backgroundProactive && tool.name === 'gmail__create_draft' && (
+                  typeof args?.replyToMessageId !== 'string' || !args.replyToMessageId.trim() ||
+                  Object.keys(args).some((key) => !THREAD_DRAFT_FIELDS.has(key)))) {
+                  throw fail('FORBIDDEN', 'Background Google drafts must be replies in an existing thread.');
+                }
+                policy = { backgroundProactive, interactiveApproval };
               }
+              signal.throwIfAborted();
+              check();
+              // No Google data is requested until its conversation boundary is durable.
+              await guardGoogleWorkspaceMcpCall({
+                installationId, target, conversationId: api.conversationId, host, callContext: invocation,
+              });
+              signal.throwIfAborted();
+              check();
               let result;
               try {
                 result = target === 'center'
-                  ? await host.centerClient.callCapabilityTool(
-                    installationId,
-                    botId,
-                    tool.name,
-                    callArgs,
-                    api.callId,
-                    isGoogleWorkspace && isBackgroundProactiveTurn
-                      ? { signal, backgroundProactive: true }
-                      : { signal },
-                  )
-                  : await client.callTool(tool.name, callArgs, { signal, timeoutMs: effectiveConfig.timeoutMs });
-                await privacyGuard.finish(result?.isError ? 'failed' : 'completed');
-                invocation.abortSignal?.throwIfAborted();
-                check();
+                  ? await host.centerClient.callCapabilityTool(installationId, botId, tool.name, args, api.callId, { signal, ...policy })
+                  : await client.callTool(tool.name, args, { signal });
               } catch (error) {
-                const aborted = invocation.abortSignal?.aborted === true || abort.signal.aborted === true;
-                await privacyGuard.finish(aborted ? 'aborted' : 'failed');
-                invocation.abortSignal?.throwIfAborted();
+                if (!isGoogleWorkspace) throw error;
+                signal.throwIfAborted();
                 check();
-                throw fail('MCP_CALL_FAILED', 'MCP call failed; external effects may have occurred.');
+                const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
+                  ? error.code : 'GOOGLE_UNAVAILABLE';
+                result = googleErrorResult(code, 'Google Workspace could not complete this operation.');
               }
-              if (isGoogleWorkspace) {
-                try {
-                  const choices = result?.isError === true && result._meta?.['pibot/accountChoices'];
-                  if (Array.isArray(choices) && typeof api.details === 'function') {
-                    const presentation = projectToolPresentation({ presentation: {
-                      kind: 'google-account-select', version: 1, installationId, botId,
-                      status: 'pending', toolName: tool.name, accounts: choices,
-                    } });
-                    // The text error remains usable even when the live card cannot be delivered.
-                    if (presentation) {
-                      try { await api.details({ presentation }, invocation); } catch { /* advisory UI */ }
-                    }
-                  }
-                  const finalized = await finalizeGoogleToolResult(tool.name, result, { transferOptions, args: rawArgs, finish: finishTransfer });
-                  invocation.abortSignal?.throwIfAborted();
-                  check();
-                  return { output: toLlmContent(finalized), isError: finalized.isError === true };
-                } catch (error) {
-                  invocation.abortSignal?.throwIfAborted();
-                  check();
-                  return {
-                    output: [{ type: 'text', text: safeTransferErrorMessage(error, 'Failed to finish Google file transfer.') }],
-                    isError: true,
-                  };
-                }
+              signal.throwIfAborted();
+              check();
+              if (!isGoogleWorkspace) return { output: toLlmContent(result), isError: result.isError === true };
+              const settled = await resolveGoogleApproval(result, {
+                host, api, context: invocation, botId, toolName: tool.name, signal, ...policy, check,
+              });
+              const choices = settled.result?.isError === true && settled.result._meta?.['pibot/accountChoices'];
+              let { details } = settled;
+              if (!details && Array.isArray(choices)) {
+                const presentation = projectToolPresentation({ presentation: {
+                  kind: 'google-account-select', version: 1, installationId, botId,
+                  status: 'pending', toolName: tool.name, accounts: choices,
+                } });
+                if (presentation) details = { presentation };
               }
-              return { output: toLlmContent(result), isError: result.isError === true };
+              signal.throwIfAborted();
+              check();
+              return {
+                output: googleToolOutput(settled.result), isError: settled.result?.isError === true,
+                ...(details ? { details } : {}),
+              };
             },
           }));
         },

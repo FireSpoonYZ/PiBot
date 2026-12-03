@@ -263,6 +263,9 @@ export function installRemoteLive(client, hooks) {
     if (norm.kind === 'browser' && !client.liveExtensions?.browserScreencast) {
       throw makeError('CONTROL_UNAVAILABLE', 'not-sent');
     }
+    const outboundTarget = norm.googleApproval && !client.liveExtensions?.googleApproval
+      ? (({ googleApproval: _, ...rest }) => rest)(norm)
+      : norm;
     if (subscriptions.size >= LIVE_MAX_CLIENT_SUBSCRIPTIONS) {
       throw makeError('RPC_BUSY', 'not-sent');
     }
@@ -271,7 +274,7 @@ export function installRemoteLive(client, hooks) {
     const sub = {
       watchId,
       targetDeviceId,
-      target: norm,
+      target: outboundTarget,
       state: 'opening',
       finished: false,
       terminalError: null,
@@ -291,7 +294,7 @@ export function installRemoteLive(client, hooks) {
       sub.onAbort = () => terminateSub(sub, makeError('CANCELLED', 'unconfirmed'), true);
       liveSignal.addEventListener('abort', sub.onAbort, { once: true });
     }
-    const sent = sendFrame({ type: 'live-open', watchId, targetDeviceId, target: norm });
+    const sent = sendFrame({ type: 'live-open', watchId, targetDeviceId, target: outboundTarget });
     if (!sent.ok) {
       terminateSub(sub, makeError(sent.code, 'not-sent'), false);
       throw makeError(sent.code, 'not-sent');

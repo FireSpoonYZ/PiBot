@@ -251,6 +251,12 @@ export function isMutatingCatalogCall(toolName, args = {}) {
   return true;
 }
 
+const REMOTE_CATALOG_TOOL_NAMES = new Set([
+  'hindsight_bank',
+  'hindsight_mental_model',
+  'hindsight_knowledge',
+]);
+
 function buildPiCatalogTools(controller, defineTool, namespace) {
   if (!controller?.piDeps) return [];
   const catalog = createOperationCatalog(controller.piDeps);
@@ -268,6 +274,7 @@ function buildPiCatalogTools(controller, defineTool, namespace) {
         parameters: catalogTool.parameters,
         async execute(args, api, context) {
           const isWrite = isMutatingCatalogCall(rawName, args);
+          const isRemote = REMOTE_CATALOG_TOOL_NAMES.has(rawName);
           try {
             const run = async () => {
               const ctx = {
@@ -305,7 +312,7 @@ function buildPiCatalogTools(controller, defineTool, namespace) {
               });
             };
             if (typeof controller.runPiTool === 'function') {
-              return await controller.runPiTool(api, context, isWrite, run);
+              return await controller.runPiTool(api, context, isWrite, run, { isRemote });
             }
             return await run();
           } catch (error) {

@@ -1,7 +1,6 @@
-// Real owner-broker API client for Center Google Workspace & target-Host browser/setup volatile RPCs.
-// Strictly aligned with center-server/google-workspace/{routes,accounts,rules}.js and host-core/browser-setup-protocol.js.
+// Owner-broker API client for Center Google Workspace and target-Host browser control.
 // Never sends secrets or OAuth codes through chat messages, drafts, or durable outboxes.
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { BrowserControlInput, DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import { centerAdminRequest, errorCodeOf, isCenterAuthOrBindError } from '../bot-settings/centerAdminBroker';
 import type {
   BotBrowserControlCall,
@@ -18,8 +17,6 @@ import type {
   GoogleBotSyncSnapshot,
   GoogleRuleDto,
   GoogleServiceChoice,
-  GoogleSetupControlCall,
-  GoogleSetupControlState,
   GoogleStatusSnapshot,
 } from './types';
 
@@ -83,15 +80,12 @@ export function classifyGoogleError(failure: unknown): GoogleErrorClassification
     code === 'ADMIN_REQUIRED' ||
     code === 'OWNER_REQUIRED' ||
     code === 'CENTER_ADMIN_REQUIRED' ||
-    code === 'SETUP_ADMIN_REQUIRED' ||
     status === 403 ||
     lowerMsg.includes('admin required') ||
     lowerMsg.includes('owner required');
 
   const conflict =
     code === 'REVISION_CONFLICT' ||
-    code === 'SETUP_REVISION_CONFLICT' ||
-    code === 'GOOGLE_SETUP_CONFLICT' ||
     code === 'REQUEST_CONFLICT' ||
     code === 'STALE_INPUT' ||
     status === 409;
@@ -111,7 +105,6 @@ export function classifyGoogleError(failure: unknown): GoogleErrorClassification
     code === 'METHOD_NOT_FOUND' ||
     code === 'CONTROL_UNAVAILABLE' ||
     code === 'GOOGLE_UNAVAILABLE' ||
-    code === 'GOOGLE_SETUP_UNAVAILABLE' ||
     status === 404 ||
     status === 501 ||
     lowerMsg.includes('not implemented') ||
@@ -157,23 +150,6 @@ export async function fetchGoogleStatus(
   const data = unwrapEnvelope<GoogleStatusSnapshot>(raw);
   return {
     client: data?.client ?? { configured: false },
-    accounts: Array.isArray(data?.accounts) ? data.accounts : [],
-  };
-}
-
-export async function configureGoogleClient(
-  api: DesktopPanelApi,
-  identity: DesktopIdentity,
-  input: { clientFile?: string; clientId?: string; clientSecret?: string; projectId?: string; ifUnconfigured?: true },
-): Promise<GoogleStatusSnapshot> {
-  const raw = await centerAdminRequest<unknown>(api, identity, {
-    method: 'POST',
-    path: '/api/google/configure',
-    body: input,
-  });
-  const data = unwrapEnvelope<GoogleStatusSnapshot>(raw);
-  return {
-    client: data?.client ?? { configured: true },
     accounts: Array.isArray(data?.accounts) ? data.accounts : [],
   };
 }
@@ -248,8 +224,8 @@ export async function listGoogleRules(
 }
 
 /** Build a strictly whitelisted payload matching center-server/google-workspace/rules.js SAVE_ALLOWED_FIELDS. */
-export function buildGoogleRuleSaveBody(rule: GoogleRuleDto): Record<string, unknown> {
-  const body: Record<string, unknown> = {
+export function buildGoogleRuleSaveBody(rule: GoogleRuleDto): GoogleRuleDto {
+  const body: GoogleRuleDto = {
     deviceId: rule.deviceId,
     botId: rule.botId,
     account: rule.account,
@@ -259,16 +235,12 @@ export function buildGoogleRuleSaveBody(rule: GoogleRuleDto): Record<string, unk
   };
   if (rule.id) body.id = rule.id;
   if (rule.name) body.name = rule.name;
+  if (rule.from === null) body.from = null;
   if (rule.source === 'gmail') {
-    if (rule.from !== undefined && (Array.isArray(rule.from) ? rule.from.length > 0 : rule.from.trim().length > 0)) {
-      body.from = rule.from;
-    }
     if (rule.to !== undefined && (Array.isArray(rule.to) ? rule.to.length > 0 : rule.to.trim().length > 0)) {
       body.to = rule.to;
     }
-    if (rule.subjectContains && rule.subjectContains.trim()) {
-      body.subjectContains = rule.subjectContains.trim();
-    }
+    if (rule.subjectContains !== undefined) body.subjectContains = rule.subjectContains?.trim() || null;
     if (rule.label && rule.label.trim()) {
       body.label = rule.label.trim();
     }
@@ -410,17 +382,13 @@ export async function fetchGoogleBotSync(
   };
 }
 
-/**
- * Create a volatile target-Host RPC caller bound to a verified DesktopIdentity
- * (mirrors BotChats.tsx submitVaultUnlock / callShower without modifying transport types).
- */
-export function createVerifiedHostRpcCaller(
+/** Volatile browser control bound to this Host's identity and connection generation. */
+export function createBrowserControlRequest(
   api: DesktopPanelApi,
   identity: DesktopIdentity | null,
-  method: 'browserControl' | 'googleSetupControl',
   botId: string,
-): (input: Record<string, unknown>) => Promise<Record<string, unknown>> {
-  return async (input: Record<string, unknown>) => {
+): BotBrowserControlCall {
+  return async input => {
     const current = api.identity;
     if (
       !identity ||
@@ -433,30 +401,8 @@ export function createVerifiedHostRpcCaller(
     ) {
       throw Object.assign(new Error('Target Host is not connected.'), { code: 'NOT_CONNECTED' });
     }
-    const rawApi = api as unknown as {
-      call: (id: DesktopIdentity, m: string, params: Record<string, unknown>) => Promise<unknown>;
-    };
-    const result = await rawApi.call(identity, method, { ...input, botId });
-    return (asRecord(result) ?? {}) as Record<string, unknown>;
+    const result = await api.call(identity, 'browserControl', { ...input, botId } as BrowserControlInput);
+    return asRecord(result) ?? {};
   };
 }
 
-export function createBrowserControlRequest(
-  api: DesktopPanelApi,
-  identity: DesktopIdentity | null,
-  botId: string,
-): BotBrowserControlCall {
-  return createVerifiedHostRpcCaller(api, identity, 'browserControl', botId);
-}
-
-export function createGoogleSetupControlRequest(
-  api: DesktopPanelApi,
-  identity: DesktopIdentity | null,
-  botId: string,
-): GoogleSetupControlCall {
-  const call = createVerifiedHostRpcCaller(api, identity, 'googleSetupControl', botId);
-  return async (input: Record<string, unknown>): Promise<GoogleSetupControlState> => {
-    const res = await call(input);
-    return res as unknown as GoogleSetupControlState;
-  };
-}

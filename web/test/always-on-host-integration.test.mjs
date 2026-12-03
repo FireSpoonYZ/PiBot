@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW, GOOGLE_WORKSPACE_INSTALLATION_ID } from '../../center-contract/google-workspace.js';
 import { createControlClient } from '../../host-core/control-client.js';
 import { openControlServer } from '../../host-core/control-server.js';
 import { normalizeControlCall } from '../../host-core/remote-control-protocol.js';
@@ -63,7 +64,7 @@ function pendingLiveQuestionnaires(liveState) {
 
 // Real Host, control protocol, plugin loader, SDK task scheduler and SQLite. Only
 // Center configuration/credentials and the LLM provider are replaced by fixtures.
-async function hostFixture(t, { questionnaire = false, codemode = false, codemodeOnly = false, extraBots = 0, googleSetup = false, mcp = null } = {}) {
+async function hostFixture(t, { questionnaire = false, codemode = false, codemodeOnly = false, extraBots = 0, mcp = null, mcpInstallation = MCP_INSTALLATION } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pibot-always-on-e2e-'));
   const dataRoot = join(root, 'host');
   const cwd = join(root, 'workspace');
@@ -109,10 +110,6 @@ async function hostFixture(t, { questionnaire = false, codemode = false, codemod
   const centerClient = { providerAuth: async () => ({ auth: { apiKey: 'fixture-key' }, source: 'center' }), ...mcp };
   const centerRuntime = {
     snapshot: { protocol: 1 },
-    ...(googleSetup ? {
-      centerUrl: 'https://center.example.test',
-      getGoogleStatus: async () => ({ reachable: true, isAdmin: true, client: { configured: false }, accounts: [] }),
-    } : {}),
     installer: {
       async getInstalled(id, selector) {
         assert.equal(id, INSTALLATION);
@@ -142,20 +139,6 @@ async function hostFixture(t, { questionnaire = false, codemode = false, codemod
   async function start() {
     const opening = await openControlServer({ port: 0, token, deferResume: true, dataRoot,
       nativeBridge: async () => ({}), centerRuntime,
-      ...(googleSetup ? { createBrowserProvider: () => {
-        let url = null;
-        return {
-          async perform(input) {
-            if (input.action === 'open') url = input.url;
-            return {
-              available: true, canStreamInteract: true,
-              ...(url ? { pageId: 'fixture-google-page', url } : {}),
-              tabs: url ? [{ id: 'fixture-google-page', url }] : [],
-            };
-          },
-          async close() {},
-        };
-      } } : {}),
     });
     server = opening;
     try {
@@ -197,7 +180,7 @@ async function hostFixture(t, { questionnaire = false, codemode = false, codemod
     capabilities: [
       ...(questionnaire ? [{ installationId: INSTALLATION, kind: 'plugin', target: 'host',
         targetVersion: MANIFEST.version, enabled: true, authorized: true, effectiveConfig: {}, credentialRefs: [] }] : []),
-      ...(mcp ? [{ installationId: MCP_INSTALLATION, kind: 'mcp', target: 'center',
+      ...(mcp ? [{ installationId: mcpInstallation, kind: 'mcp', target: 'center',
         targetVersion: '1.0.0', enabled: true, authorized: true, effectiveConfig: {}, credentialRefs: [] }] : []),
     ],
   }));
@@ -209,12 +192,12 @@ async function hostFixture(t, { questionnaire = false, codemode = false, codemod
     get server() { return server; },
     get client() { return client; },
     async restart() { await server.close(); server = null; await start(); },
-    watchLive(targetBotId = bot.botId) {
+    watchLive(targetBotId = bot.botId, options = {}) {
       const controller = new AbortController();
       let current = null;
       const loop = (async () => {
         try {
-          for await (const frame of client.live(targetBotId, { signal: controller.signal })) {
+          for await (const frame of client.live(targetBotId, { ...options, signal: controller.signal })) {
             if (frame.type === 'snapshot') current = frame.state;
             else if (frame.type === 'update' && current) current = { ...current, ...frame.changes };
           }
@@ -244,7 +227,7 @@ async function hostFixture(t, { questionnaire = false, codemode = false, codemod
         return receipt.status === 'done' ? receipt : null;
       }, `completed submission ${requestId}`);
     },
-    async history() { return (await client.history(bot.botId, { limit: 200 })).items; },
+    async history(options) { return (await client.history(bot.botId, { limit: 200, ...options })).items; },
     async answer(presentation, requestId, selected = 0) {
       const { result } = await client.callCapabilityAction({ installationId: INSTALLATION, action: 'answerQuestionnaire',
         request: { requestId, deviceId: server.deviceId, botId: bot.botId,
@@ -338,120 +321,115 @@ test('real Host schedule handoff keeps its Stop fence across restart and private
   }
 });
 
-test('Google setup sends committed revisions to both chat watches without a Bot turn', async t => {
-  const f = await hostFixture(t, { googleSetup: true, extraBots: 1 });
-  const [otherBot] = f.peerBots;
-  const phone = f.watchLive();
-  const desktop = f.watchLive();
-  const unrelated = f.watchLive(otherBot.botId);
-  await until(() => phone.state && desktop.state && unrelated.state, 'initial chat snapshots');
-  assert.equal(phone.state.googleSetupRevision, undefined);
-  const historyBefore = await f.history();
-  const control = input => f.client.googleSetupControl({ botId: f.bot.botId, ...input });
-
-  const start = await control({ action: 'start' });
-  await until(() => phone.state.googleSetupRevision === start.revision &&
-    desktop.state.googleSetupRevision === start.revision, 'new run on both watches');
-
-  const selected = await control({
-    action: 'answer', card: 'path', values: ['guide-browser'], runId: start.id,
-    expectedRevision: start.revision, cardCopy: start.card.copy,
-  });
-  assert.equal(selected.card.card, 'services');
-  await until(() => phone.state.googleSetupRevision === selected.revision &&
-    desktop.state.googleSetupRevision === selected.revision, 'next card on both watches');
-  assert.equal((await control({ action: 'status' })).revision, selected.revision);
-
-  const reconnected = f.watchLive();
-  await until(() => reconnected.state?.googleSetupRevision === selected.revision, 'revision in a new watch snapshot');
-  const cancelled = await control({ action: 'cancel', runId: start.id, expectedRevision: selected.revision });
-  assert.equal(cancelled.state, 'cancelled');
-  await until(() => phone.state.googleSetupRevision === cancelled.revision &&
-    desktop.state.googleSetupRevision === cancelled.revision &&
-    reconnected.state.googleSetupRevision === cancelled.revision, 'cancellation on all watches');
-  assert.equal(unrelated.state.googleSetupRevision, undefined);
-  assert.equal(f.state.calls.length, 0);
-  assert.deepEqual(await f.history(), historyBefore);
+test('real Host ordinary chat works when Google is unconnected or its upstream listing fails', async (t) => {
+  for (const [name, listCapabilityTools] of [
+    ['no connected accounts', async () => ({ tools: [] })],
+    ['unreachable upstream', async () => { throw new Error('Google listing unavailable'); }],
+  ]) {
+    await t.test(name, async (t) => {
+      const f = await hostFixture(t, { mcpInstallation: GOOGLE_WORKSPACE_INSTALLATION_ID, mcp: { listCapabilityTools } });
+      await f.client.submit(f.bot.botId, { requestId: 'ordinary-chat', text: 'Say hello without any tools' });
+      const receipt = await f.done('ordinary-chat');
+      assert.equal(receipt.answerText, 'completed');
+      assert.equal(f.state.calls.length, 1);
+    });
+  }
 });
 
-test('Google setup waits for services, then resumes the Bot on sign-in confirmation and Continue', async t => {
-  const f = await hostFixture(t, { googleSetup: true });
-  const control = input => f.client.googleSetupControl({ botId: f.bot.botId, ...input });
-  const requestId = (view) => 'google-setup-' +
-    createHash('sha256').update(JSON.stringify([view.id, view.revision])).digest('hex');
-
-  const start = await control({ action: 'start' });
-  const path = await control({
-    action: 'answer', card: 'path', values: ['do-it-for-me'], runId: start.id,
-    expectedRevision: start.revision, cardCopy: start.card.copy,
+test('real Host acknowledges Google approval before Center resumes the original MCP call', async (t) => {
+  const remoteName = 'gmail__create_draft';
+  const challengeId = 'draft-approval-1';
+  const account = 'owner@example.com';
+  const choices = [{ value: 'allow', label: 'Approve' }, { value: 'deny', label: 'Deny' }];
+  const args = { replyToMessageId: 'message-1', body: 'Thanks.' };
+  const privateAnswer = 'Draft saved for the private invoice.';
+  const continued = Promise.withResolvers();
+  const initialCalls = [];
+  const resumeCalls = [];
+  const f = await hostFixture(t, {
+    mcpInstallation: GOOGLE_WORKSPACE_INSTALLATION_ID,
+    mcp: {
+      async listCapabilityTools() {
+        return { tools: [{ name: remoteName, inputSchema: {
+          type: 'object', properties: { replyToMessageId: { type: 'string' }, body: { type: 'string' } },
+        } }] };
+      },
+      async callCapabilityTool(installationId, botId, name, args, callId, policy) {
+        initialCalls.push({ installationId, botId, name, args, callId,
+          interactiveApproval: policy.interactiveApproval, backgroundProactive: policy.backgroundProactive });
+        return {
+          kind: 'input_required', challengeId, account, product: 'gmail', toolName: remoteName,
+          title: 'Save a draft?', message: 'Create a reply draft for the invoice.', choices,
+          expiresAt: new Date(Date.now() + 30_000).toISOString(), requestState: 'opaque-provider-state',
+        };
+      },
+      async resumeCapabilityApproval(installationId, botId, input) {
+        resumeCalls.push({ installationId, botId, ...input });
+        await continued.promise;
+        return { content: text('draft created') };
+      },
+    },
   });
-  assert.equal(path.card.card, 'services');
-  assert.equal(path.resumeQueued, undefined);
-  const account = await control({
-    action: 'answer', card: 'services', values: ['gmail'], runId: start.id,
-    expectedRevision: path.revision, cardCopy: path.card.copy,
-  });
-  assert.equal(account.step, 'account');
-  assert.equal(account.resumeQueued, true);
-  await f.done(requestId(account));
-
-  const confirmation = {
-    action: 'advance', step: 'account', runId: start.id, expectedRevision: account.revision,
-  };
-  const project = await control(confirmation);
-  assert.equal(project.id, start.id);
-  assert.equal(project.steps.account.status, 'done');
-  assert.equal(project.step, 'project');
-  assert.equal(project.resumeQueued, true);
-  const duplicate = await control(confirmation);
-  assert.equal(duplicate.applied, false);
-  assert.equal(duplicate.resumeQueued, undefined);
-  const stale = await control({ ...confirmation, runId: 'previous-run' });
-  assert.equal(stale.stale, true);
-  assert.equal(stale.resumeQueued, undefined);
-  await f.done(requestId(project));
-  const prompt = f.state.calls[1].messages.find(message =>
-    message.role !== 'system' && JSON.stringify(message.content).includes('Card google-setup/step answered: done, account'));
-  assert.ok(prompt, 'the Bot receives the saved login confirmation');
-  const history = await f.history();
-  const entry = history.find(item => item.data?.requestId === requestId(project));
-  assert.equal(entry.kind, 'host.work-trigger');
-  assert.equal(entry.data.attribution.kind, 'host');
-  assert.deepEqual(entry.data.turn.replyTarget, { kind: 'primary' });
-
-  const resume = await control({
-    action: 'answer', card: 'step', values: ['resume'], runId: start.id, expectedRevision: project.revision,
-  });
-  assert.equal(resume.step, 'project');
-  assert.equal(resume.resumeQueued, true);
-  await f.done(requestId(resume));
-  assert.equal(f.state.calls.length, 3);
-});
-
-test('choosing the Google audience queues one automatic branding continuation through the real Host', async t => {
-  const f = await hostFixture(t, { googleSetup: true });
-  const control = input => f.client.googleSetupControl({ botId: f.bot.botId, ...input });
-  const run = await control({ action: 'start', mode: 'do-it-for-me', choices: ['gmail'] });
-  await control({ action: 'advance', step: 'account', account: 'owner@example.com' });
-  await control({ action: 'advance', step: 'project', projectId: 'test-cloud-project' });
-  const branding = await control({ action: 'advance', step: 'apis' });
-  assert.equal(branding.card.card, 'kind');
-  const answer = {
-    action: 'answer', card: 'kind', values: ['personal'], runId: run.id,
-    expectedRevision: branding.revision, cardCopy: branding.card.copy,
+  const { botId } = f.bot;
+  const watch = f.watchLive(botId, { googleApproval: true });
+  await until(() => watch.state, 'approval-capable chat watch');
+  const toolName = mcpToolName(GOOGLE_WORKSPACE_INSTALLATION_ID, botId, remoteName);
+  f.state.handler = () => {
+    if (f.state.calls.length === 1) {
+      return [{ type: 'toolCall', id: 'find-draft', name: 'tool_search', arguments: { query: remoteName, limit: 1 } }];
+    }
+    if (f.state.calls.length === 2) {
+      return [{ type: 'toolCall', id: 'create-draft', name: toolName, arguments: args }];
+    }
+    return text(privateAnswer);
   };
 
-  const chosen = await control(answer);
-  assert.equal(chosen.id, run.id);
-  assert.equal(chosen.kind, 'personal');
-  assert.equal(chosen.resumeQueued, true);
-  const retry = await control(answer);
-  assert.equal(retry.applied, false);
-  const digest = createHash('sha256').update(JSON.stringify([run.id, chosen.revision])).digest('hex');
-  await f.done(`google-setup-${digest}`);
-  assert.equal(f.state.calls.length, 1);
-  assert.ok(f.state.calls[0].messages.some(message =>
-    message.role !== 'system' && JSON.stringify(message.content).includes('Card google-setup/kind answered: personal')));
+  try {
+    await f.client.submit(botId, { requestId: 'google-draft', text: 'Draft a reply to the invoice email' });
+    const pending = await until(() => watch.state?.tools.find(({ presentation }) =>
+      presentation?.kind === 'google-approval' && presentation.status === 'pending')?.presentation, 'Google approval form');
+    assert.equal(pending.challengeId, challengeId);
+    assert.deepEqual(pending.choices, choices);
+    assert.doesNotMatch(JSON.stringify(pending), /requestState|opaque-provider-state/);
+    assert.equal(initialCalls.length, 1);
+    const [initial] = initialCalls;
+    const { callId } = initial;
+    assert.deepEqual(initial, {
+      installationId: GOOGLE_WORKSPACE_INSTALLATION_ID, botId, name: remoteName, args, callId,
+      interactiveApproval: true, backgroundProactive: false,
+    });
+    assert.ok(callId);
+    assert.deepEqual(resumeCalls, []);
+
+    await assert.rejects(f.client.respondGoogleApproval({ challengeId, choice: 'not-offered' }), { code: 'INVALID_ARGUMENT' });
+    const decision = { challengeId, choice: 'allow' };
+    const ack = await f.client.respondGoogleApproval(decision, { signal: AbortSignal.timeout(3000) });
+    assert.deepEqual(ack, { ok: true, challengeId, status: 'accepted' });
+    // The mocked Center is still waiting. Only the original tool call proceeds.
+    await until(() => resumeCalls.length, 'Center approval continuation');
+    assert.deepEqual(resumeCalls, [{ installationId: GOOGLE_WORKSPACE_INSTALLATION_ID, botId, callId, ...decision }]);
+    await assert.rejects(f.client.respondGoogleApproval(decision), { code: 'GOOGLE_APPROVAL_EXPIRED' });
+  } finally {
+    continued.resolve();
+  }
+
+  const receipt = await f.done('google-draft');
+  assert.equal(receipt.answerText, privateAnswer);
+  const cards = (entries) => entries.flatMap(({ model }) => (model ?? [])
+    .map(({ details }) => details?.presentation)
+    .filter((card) => card?.kind === 'google-approval'));
+  assert.deepEqual(cards(await f.history({ googleApproval: true })), [{
+    kind: 'google-approval', version: 1, status: 'approved', selectedChoice: 'allow',
+    challengeId, account, product: 'gmail', toolName: remoteName,
+  }]);
+  assert.deepEqual(cards(await f.history()), []);
+  assert.deepEqual(resumeCalls.map(({ choice }) => choice), ['allow']);
+
+  // Only the private chat sees the actual answer; directory and board stay redacted.
+  await until(async () => (await f.client.listBots()).find((bot) => bot.botId === botId)?.lastPreview
+    === GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW, 'redacted Bot directory preview');
+  await until(async () => (await f.client.getBotBoard({ botIds: [botId] })).items[0]?.lastResult?.summary
+    === GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW, 'redacted Bot Board summary');
 });
 
 test('real questionnaire releases its SDK run, survives restart and resumes its original route exactly once', async t => {
@@ -623,10 +601,7 @@ test('editing the original message retains prior privacy markers and retires its
   assert.ok(retainedInput);
   await f.whileStopped(harness => harness.commit(async tx => {
     const privacy = await tx.doc(GoogleWorkspacePrivacyState, question.presentation.conversationId);
-    privacy.earliestByReset['0'] = {
-      turnStartEntryId: retainedInput.id, anchorEntryId: retainedInput.id,
-      recordedAt: new Date().toISOString(),
-    };
+    privacy.dirtyByReset['0'] = retainedInput.id;
   }, context));
 
   // A rejected edit must leave the old conversation's live question intact.
@@ -652,7 +627,7 @@ test('editing the original message retains prior privacy markers and retires its
     const forkedId = current.byPrimary[f.bot.primaryConversationId];
     assert.notEqual(forkedId, question.presentation.conversationId);
     const privacy = await harness.snapshot(GoogleWorkspacePrivacyState, forkedId, context);
-    assert.equal(privacy?.earliestByReset['0']?.turnStartEntryId, retainedInput.id);
+    assert.deepEqual(privacy?.dirtyByReset, { 0: retainedInput.id });
     const key = waitId(f.bot, question.presentation);
     const previous = (await harness.snapshot(DurableWait, key, context)).record;
     assert.equal(previous.status, 'cancelled');

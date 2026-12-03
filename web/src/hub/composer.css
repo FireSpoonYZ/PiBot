@@ -237,13 +237,6 @@
   backdrop-filter: none;
 }
 
-.ui-condition-dock-body .gws-dock {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-
 /* Standalone remote dock container (in-flow so it never overlaps chat messages). */
 .remote-composer-inline-dock {
   display: flex;

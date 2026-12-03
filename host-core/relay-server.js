@@ -540,13 +540,17 @@ export async function openRelayServer(options = {}) {
     if (peer.controlProtocol < methodVersion) {
       return sendControlFailure(client, callId, targetDeviceId, 'CONTROL_UNAVAILABLE', 'not-sent');
     }
+    const outboundParams = (method === 'history' || method === 'workHistory')
+      && params?.googleApproval && !(client.liveExtensions?.googleApproval && peer.liveExtensions?.googleApproval)
+      ? (({ googleApproval: _, ...rest }) => rest)(params)
+      : params;
     const record = controlRoutes.add(client, callId, peer, targetDeviceId, controlMethodTimeoutMs(method));
     if (!writeFrame(peer.ws, {
       type: 'control-request',
       routeId: record.routeId,
       fromDeviceId: client.deviceId,
       method,
-      params
+      params: outboundParams
     }, (err) => {
       if (err) {
         // Accepted send failed asynchronously: the host may have seen it, so
@@ -750,7 +754,11 @@ export async function openRelayServer(options = {}) {
     ) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
-    const record = liveRoutes.open(conn, frame.watchId, peer, frame.targetDeviceId, frame.target);
+    const outboundTarget = frame.target.googleApproval
+      && !(conn.liveExtensions?.googleApproval && peer.liveExtensions?.googleApproval)
+      ? (({ googleApproval: _, ...rest }) => rest)(frame.target)
+      : frame.target;
+    const record = liveRoutes.open(conn, frame.watchId, peer, frame.targetDeviceId, outboundTarget);
     if (!record) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }

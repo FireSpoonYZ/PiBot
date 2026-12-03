@@ -77,7 +77,7 @@ function endOfChunk(text, start, length) {
 }
 
 /** Read-only, runtime-local cursor metadata; no transcript copy, index, or new persistence. */
-export function createSessionSearch({ host, getHarness, getWorkContexts }) {
+export function createSessionSearch({ host, getHarness, getWorkContexts, dataPrivacy }) {
   const cursors = new Map();
 
   async function authorize(candidate, botId, context) {
@@ -145,6 +145,19 @@ export function createSessionSearch({ host, getHarness, getWorkContexts }) {
     }, context);
   }
 
+  async function readCleanTail(candidate, callContext) {
+    if (candidate.tail === 0) return 0;
+    try {
+      const privacy = await dataPrivacy.inspectConversationPrivacy(candidate.nativeId, {
+        throughEntryId: candidate.tail, callContext,
+      });
+      return privacy.tainted ? Math.max(privacy.resetEntryId, privacy.taintStartEntryId - 1) : candidate.tail;
+    } catch {
+      callContext.abortSignal?.throwIfAborted();
+      return 0; // Do not make unverified transcript text available to another turn.
+    }
+  }
+
   function remember(state) {
     for (const [key, value] of cursors) if (value.expires <= Date.now()) cursors.delete(key);
     while (cursors.size >= MAX_CURSORS) cursors.delete(cursors.keys().next().value);
@@ -191,6 +204,7 @@ export function createSessionSearch({ host, getHarness, getWorkContexts }) {
     for (const item of state.conversations) await authorize(item, caller.botId, context);
     await checkHeads(state.conversations, context);
     const items = [];
+    const cleanTails = new Map();
     let steps = 0;
     let units = 0;
     let bytes = 0;
@@ -225,10 +239,23 @@ export function createSessionSearch({ host, getHarness, getWorkContexts }) {
         units < SCAN_UNITS - 512 && items.length < request.limit) {
       context.abortSignal?.throwIfAborted();
       const candidate = state.conversations[state.index];
+      let cleanTail = cleanTails.get(candidate.nativeId);
+      if (cleanTail === undefined) {
+        cleanTail = await readCleanTail(candidate, context);
+        cleanTails.set(candidate.nativeId, cleanTail);
+      }
+      if (args.entryId !== undefined && args.entryId > cleanTail) {
+        fail('ENTRY_NOT_FOUND', 'entry is not visible in this conversation');
+      }
       const ascending = state.phase === 'after';
       if (ascending && state.neighbors >= request.after) { finishSide(); continue; }
-      const position = state.position ?? candidate.tail;
-      if ((!ascending && position <= 0) || (ascending && position > candidate.tail)) {
+      if (!ascending && state.position !== null && state.position > cleanTail) {
+        state.position = cleanTail;
+        state.part = 0;
+        state.offset = 0;
+      }
+      const position = state.position ?? cleanTail;
+      if ((!ascending && position <= 0) || (ascending && position > cleanTail)) {
         if (state.phase === 'locate' || (state.phase === 'attachments' && args.entryId !== undefined)) {
           fail('ENTRY_NOT_FOUND', 'entry is not visible after reset');
         }
@@ -238,7 +265,7 @@ export function createSessionSearch({ host, getHarness, getWorkContexts }) {
       const conversation = await harness.conversation(candidate.nativeId, context);
       const page = await conversation.entries({
         order: ascending ? 'ascending' : 'descending',
-        ...(ascending ? { minEntryId: position, maxEntryId: candidate.tail } : { maxEntryId: position }),
+        ...(ascending ? { minEntryId: position, maxEntryId: cleanTail } : { maxEntryId: position }),
       }, 1, undefined, context);
       steps++;
       const entry = page.items[0];
@@ -341,6 +368,12 @@ export function createSessionSearch({ host, getHarness, getWorkContexts }) {
     await authorize({ ...caller, nativeId: api.conversationId }, caller.botId, context);
     for (const candidate of state.conversations) await authorize(candidate, caller.botId, context);
     await checkHeads(state.conversations, context);
+    for (const candidate of state.conversations) {
+      const cleanTail = cleanTails.get(candidate.nativeId);
+      if (cleanTail !== undefined && await readCleanTail(candidate, context) < cleanTail) {
+        fail('STALE_CURSOR', 'conversation privacy boundary changed; restart without cursor');
+      }
+    }
     const nextCursor = state.index < state.conversations.length ? remember(state) : null;
     return { action: args.action, botId: caller.botId, items, nextCursor,
       scannedEntryReads: steps, scannedTextUnits: units, complete: nextCursor === null };

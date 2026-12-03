@@ -19,16 +19,16 @@ import {
   Settings2,
   Shield,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { LabelStack, ReservedSlot } from '../layout';
 import { useText } from '../ui';
+import { GoogleSetupWizard } from '../google/GoogleSetupWizard';
+import { buildGoogleRuleSaveBody } from '../google/googleClient';
 import { readTabCache, writeTabCache } from './cache';
 import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import {
   ActionMenu,
-  CaCardDisclosure,
   CaCardSkeleton,
   CaChips,
   CaConfirmDialog,
@@ -40,7 +40,6 @@ import {
   CaSectionSkeleton,
   CaSegmented,
   CaSwitch,
-  CopyButton,
   botKey,
   copyToClipboard,
   formatCountdown,
@@ -51,12 +50,8 @@ import {
   useUiLocale,
 } from './primitives';
 import {
-  DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES,
   DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
   DEFAULT_CALENDAR_MINUTES_BEFORE,
-  GOOGLE_CLOUD_AUTH_CLIENTS_URL,
-  GOOGLE_CLOUD_AUTH_OVERVIEW_URL,
-  GOOGLE_CLOUD_CREATE_PROJECT_URL,
   GOOGLE_CONNECTIONS_URL,
   GOOGLE_SERVICE_CHOICES,
   assistantRuntimeBadgeMeta,
@@ -64,17 +59,15 @@ import {
   buildReadinessRows,
   calendarMinutesBeforeInputValue,
   canonicalChoices,
-  defaultDigestTimesForMode,
-  deriveFallbackRedirectUri,
   formatCalendarMinutesBefore,
-  formatDigestTimesInput,
+  formatLegacyFrom,
   googleAdminTrustMessage,
   googleApiEnableUrl,
   googleChoiceDescription,
   googleChoiceLabel,
   googleChoiceShortLabel,
-  googleEnableFlowUrl,
   isAccountReconnectRequired,
+  isLegacyFromPaused,
   maskClientId,
   mergeChoices,
   normalizeGoogleRulesResponse,
@@ -84,7 +77,6 @@ import {
   readinessBadgeMeta,
   ruleEffectiveStatus,
   shouldPromptGoogleAssistantSetup,
-  validateWebClientJson,
 } from './googleHelpers';
 import type {
   CenterBotRef,
@@ -106,7 +98,6 @@ type RuleSourceFilter = 'all' | GoogleRuleSource;
 
 type GoogleModal =
   | null
-  | { kind: 'wizard' }
   | { kind: 'connect'; targetAccount: GoogleAccountStatus | null }
   | { kind: 'remove-account'; account: GoogleAccountStatus }
   | { kind: 'rule'; editing: GoogleRule | null }
@@ -232,10 +223,7 @@ export function GoogleTab({
   api,
   active = true,
   cacheKey = 'default',
-  centerUrl,
   onOpenExternalUrl,
-  onConfigureBot,
-  onStartGoogleSetupWizard,
 }: {
   api: CenterApi;
   active?: boolean;
@@ -243,6 +231,7 @@ export function GoogleTab({
   centerUrl?: string;
   onOpenExternalUrl?: (url: string) => void | Promise<unknown>;
   onConfigureBot?: (deviceId: string, botId: string) => void;
+  /** Retained for existing Center panel wrappers; OAuth setup stays on this page. */
   onStartGoogleSetupWizard?: (deviceId: string, botId: string) => void;
 }): React.JSX.Element {
   const t = useText();
@@ -314,17 +303,10 @@ export function GoogleTab({
   const [assistantModelRef, setAssistantModelRef] = useState('');
   const [assistantTargetBotKey, setAssistantTargetBotKey] = useState('');
   const [assistantAccounts, setAssistantAccounts] = useState<string[]>([]);
-  const [assistantBatchWindow, setAssistantBatchWindow] = useState(
-    String(DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES),
-  );
-  const [assistantDigestTimes, setAssistantDigestTimes] = useState('');
-  const [assistantDigestDirty, setAssistantDigestDirty] = useState(false);
   const [assistantCalendarEnabled, setAssistantCalendarEnabled] = useState(true);
   const [assistantCalendarLead, setAssistantCalendarLead] = useState(
     String(DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES),
   );
-  const [assistantHindsight, setAssistantHindsight] = useState(true);
-  const [assistantHindsightDirty, setAssistantHindsightDirty] = useState(false);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantFormError, setAssistantFormError] = useState('');
 
@@ -396,23 +378,6 @@ export function GoogleTab({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
-  // In-page OAuth Client form state ('client' section)
-  const [configMode, setConfigMode] = useState<'file' | 'manual'>('file');
-  const [configBusy, setConfigBusy] = useState(false);
-  const [configError, setConfigError] = useState('');
-  const [clientFileName, setClientFileName] = useState('');
-  const [clientFileRaw, setClientFileRaw] = useState('');
-  const [clientIdDraft, setClientIdDraft] = useState('');
-  const [clientSecretDraft, setClientSecretDraft] = useState('');
-  const [draggingJson, setDraggingJson] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Bot setup wizard form state
-  const [wizardTargetBotKey, setWizardTargetBotKey] = useState(() => {
-    const first = (initialCache?.bots ?? []).find(b => !b.archivedAt);
-    return first ? botKey(first.deviceId, first.botId) : '';
-  });
-
   // Connect / Add Services modal state
   const [selectedChoices, setSelectedChoices] = useState<GoogleServiceChoice[]>([
     'gmail',
@@ -430,7 +395,6 @@ export function GoogleTab({
   const prevFlowScopeRef = useRef(cacheKey);
 
   // Remove account modal state
-  const [removeRevoke, setRemoveRevoke] = useState(true);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState('');
 
@@ -438,7 +402,6 @@ export function GoogleTab({
   const [ruleSource, setRuleSource] = useState<GoogleRuleSource>('gmail');
   const [ruleBotKey, setRuleBotKey] = useState('');
   const [ruleAccount, setRuleAccount] = useState('');
-  const [ruleFrom, setRuleFrom] = useState('');
   const [ruleSubject, setRuleSubject] = useState('');
   const [ruleCalendar, setRuleCalendar] = useState('primary');
   const [ruleMinutesBefore, setRuleMinutesBefore] = useState(String(DEFAULT_CALENDAR_MINUTES_BEFORE));
@@ -447,30 +410,10 @@ export function GoogleTab({
   const [ruleBusy, setRuleBusy] = useState(false);
   const [ruleFormError, setRuleFormError] = useState('');
 
-  const clearSecretDrafts = useCallback(() => {
-    setClientFileName('');
-    setClientFileRaw('');
-    setClientIdDraft('');
-    setClientSecretDraft('');
-    setConfigError('');
-    setDraggingJson(false);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
-  }, []);
-
-  const switchSection = useCallback(
-    (next: GoogleSection) => {
-      userPickedSectionRef.current = true;
-      setSection(prev => {
-        if (prev === 'client' && next !== 'client') {
-          clearSecretDrafts();
-        }
-        return next;
-      });
-    },
-    [clearSecretDrafts],
-  );
+  const switchSection = (next: GoogleSection) => {
+    userPickedSectionRef.current = true;
+    setSection(next);
+  };
 
   // Clear stale flow when scope (cacheKey) changes while mounted
   useEffect(() => {
@@ -495,7 +438,7 @@ export function GoogleTab({
     return () => window.removeEventListener('center-unauthenticated', handleUnauth);
   }, [cacheKey]);
 
-  // Clear secrets and timers on unmount
+  // Clear timers on unmount
   useEffect(() => {
     return () => {
       flowGenRef.current += 1;
@@ -503,9 +446,8 @@ export function GoogleTab({
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
       }
-      clearSecretDrafts();
     };
-  }, [clearSecretDrafts]);
+  }, []);
 
   const activeBots = useMemo(() => bots.filter(b => !b.archivedAt), [bots]);
 
@@ -593,20 +535,10 @@ export function GoogleTab({
         );
         const savedAccounts = existingCfg.accounts.filter(Boolean);
         setAssistantAccounts(savedAccounts.length > 0 ? savedAccounts : fallbackEmails);
-        setAssistantBatchWindow(
-          String(existingCfg.batchWindowMinutes || DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES),
-        );
-        const formattedDigest = formatDigestTimesInput(existingCfg.digestTimes);
-        const modeDefaultDigest = formatDigestTimesInput(defaultDigestTimesForMode(existingCfg.mode));
-        setAssistantDigestTimes(formattedDigest);
-        setAssistantDigestDirty(formattedDigest !== modeDefaultDigest);
         setAssistantCalendarEnabled(Boolean(existingCfg.calendarEnabled));
         setAssistantCalendarLead(
           String(existingCfg.calendarLeadMinutes ?? DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES),
         );
-        const savedHindsight = Boolean(existingCfg.hindsightPrivateMemory);
-        setAssistantHindsight(savedHindsight);
-        setAssistantHindsightDirty(savedHindsight !== (existingCfg.mode === 'dedicated'));
         setAssistantFormError('');
         setModal({ kind: 'assistant-setup', isEdit: true });
         return;
@@ -620,13 +552,8 @@ export function GoogleTab({
       setAssistantModelRef('');
       setAssistantTargetBotKey(defaultBot ? botKey(defaultBot.deviceId, defaultBot.botId) : '');
       setAssistantAccounts(fallbackEmails);
-      setAssistantBatchWindow(String(DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES));
-      setAssistantDigestTimes(formatDigestTimesInput(defaultDigestTimesForMode('dedicated')));
-      setAssistantDigestDirty(false);
       setAssistantCalendarEnabled(true);
       setAssistantCalendarLead(String(DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES));
-      setAssistantHindsight(true);
-      setAssistantHindsightDirty(false);
       setAssistantFormError('');
       setModal({ kind: 'assistant-setup', postOAuth: Boolean(opts?.postOAuth), isEdit: false });
     },
@@ -641,17 +568,6 @@ export function GoogleTab({
     }
     return map;
   }, [accounts]);
-
-  const redirectInfo = useMemo(() => {
-    const serverUri = status?.client?.redirectUri?.trim();
-    if (serverUri) return { uri: serverUri, isPreview: false };
-    return deriveFallbackRedirectUri(centerUrl);
-  }, [status?.client?.redirectUri, centerUrl]);
-
-  const clientJsonValidation = useMemo(() => {
-    if (!clientFileRaw) return null;
-    return validateWebClientJson(clientFileRaw, redirectInfo.isPreview ? undefined : redirectInfo.uri, t);
-  }, [clientFileRaw, redirectInfo.isPreview, redirectInfo.uri, t]);
 
   const loadRules = useCallback(
     async (botList: CenterBotRef[]) => {
@@ -776,14 +692,6 @@ export function GoogleTab({
         }
 
         const activeList = nextBots.filter(b => !b.archivedAt);
-        if (activeList.length > 0) {
-          setWizardTargetBotKey(prev =>
-            prev && activeList.some(b => botKey(b.deviceId, b.botId) === prev)
-              ? prev
-              : botKey(activeList[0].deviceId, activeList[0].botId),
-          );
-        }
-
         if (googleRes.available !== false) {
           await loadRules(activeList);
         }
@@ -1075,25 +983,6 @@ export function GoogleTab({
     };
   }, [active, activeFlow, api, cacheKey, handleFlowCompleted, t]);
 
-  const handleJsonFilePick = useCallback(
-    async (file: File | null | undefined) => {
-      if (!file) return;
-      setConfigError('');
-      try {
-        const text = await file.text();
-        setClientFileName(file.name);
-        setClientFileRaw(text);
-      } catch (err) {
-        setConfigError(errorMessage(err, t('读取文件失败，请重新选择 JSON 文件', 'Failed to read file. Select the JSON file again.')));
-      } finally {
-        if (fileInputRef.current) {
-          fileInputRef.current.value = '';
-        }
-      }
-    },
-    [t],
-  );
-
   const openConnectModal = useCallback(
     (targetAccount?: GoogleAccountStatus | null, presetChoices?: GoogleServiceChoice[]) => {
       setConnectError('');
@@ -1117,71 +1006,17 @@ export function GoogleTab({
     [],
   );
 
-  const handleSaveClientConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (configBusy) return;
-    setConfigError('');
-
-    if (configMode === 'file') {
-      if (!clientFileRaw) {
-        setConfigError(t('请先选择或拖入 Google Cloud 导出的 Web OAuth JSON 文件', 'Select or drop a Web OAuth JSON file exported from Google Cloud.'));
-        return;
-      }
-      const check = validateWebClientJson(
-        clientFileRaw,
-        redirectInfo.isPreview ? undefined : redirectInfo.uri,
-        t,
-      );
-      if (!check.ok) {
-        setConfigError(check.error || t('JSON 文件校验未通过，请确认为 Web application 类型客户端', 'Client JSON validation failed. Ensure it is a Web application client.'));
-        return;
-      }
-    } else {
-      if (!clientIdDraft.trim() || !clientSecretDraft.trim()) {
-        setConfigError(t('请填写完整的 Client ID 与 Client Secret 后保存', 'Enter both Client ID and Client Secret before saving.'));
-        return;
-      }
-    }
-
-    setConfigBusy(true);
-    try {
-      const payload =
-        configMode === 'file'
-          ? { clientFile: clientFileRaw }
-          : { clientId: clientIdDraft.trim(), clientSecret: clientSecretDraft.trim() };
-
-      const updated = await api.configureGoogle(payload);
-      clearSecretDrafts();
-      clearPendingGoogleFlow(cacheKey);
-      flowGenRef.current += 1;
-      setActiveFlow(null);
-      setStatus(updated);
-      await loadAll({ silent: true });
-
-      const tail = maskClientId(updated?.client?.clientId);
-      const hasAccounts = (updated?.accounts ?? accounts).length > 0;
-      userPickedSectionRef.current = true;
-      setSection('accounts');
-      setBanner({
-        tone: 'ok',
-        text: tail
-          ? t(`中心 Google 客户端已加密保存（Web Client ${tail}），Client Secret 已从界面清空。`, `Center Google client saved encrypted (Web Client ${tail}). Client Secret has been cleared.`)
-          : t('中心 Google 客户端已加密保存，Client Secret 已从界面清空。', 'Center Google client saved encrypted. Client Secret has been cleared.'),
-        ...(!hasAccounts
-          ? {
-              actionLabel: t('连接 Google 账号', 'Connect Google account'),
-              onAction: () => openConnectModal(null),
-            }
-          : {}),
-      });
-    } catch (err) {
-      const detail = errorMessage(err, t('中心拒绝了客户端配置', 'Center rejected client credentials'));
-      setConfigError(
-        t(`保存 OAuth 客户端失败：${detail}。请核对凭据和重定向 URI 后重试。`, `Failed to save OAuth client: ${detail}. Verify credentials and redirect URI, then retry.`),
-      );
-    } finally {
-      setConfigBusy(false);
-    }
+  const handleClientConfigured = (updated: GoogleStatusResponse) => {
+    clearPendingGoogleFlow(cacheKey);
+    flowGenRef.current += 1;
+    setActiveFlow(null);
+    userPickedSectionRef.current = true;
+    setStatus(updated);
+    setBanner({
+      tone: 'ok',
+      text: t('客户端凭据已加密保存，可继续连接 Google 账号。', 'Client credentials saved. You can now connect a Google account.'),
+    });
+    void loadAll({ silent: true });
   };
 
   // Start system browser OAuth flow
@@ -1328,36 +1163,25 @@ export function GoogleTab({
   const handleConfirmRemove = async () => {
     if (!removeTargetAccount || removeBusy) return;
     const email = removeTargetAccount.email;
-    const requestedRevoke = removeRevoke;
     setRemoveBusy(true);
     setRemoveError('');
     try {
-      const res = await api.removeGoogleAccount({
-        account: email,
-        revoke: requestedRevoke,
-      });
+      const res = await api.removeGoogleAccount({ account: email });
       setModal(null);
       await loadAll({ silent: true });
 
-      const revokeErr = res?.revokeError || res?.revokeWarning || null;
-      if (!requestedRevoke) {
-        setBanner({
-          tone: 'info',
-          text: t(`已从本中心移除 ${email} 的本地凭据（未向 Google 撤权）。如需断开第三方访问，请前往 Google 第三方连接页核实。`, `Removed ${email} locally from this Center (not revoked at Google). You can verify third-party access in your Google Account.`),
-          linkUrl: GOOGLE_CONNECTIONS_URL,
-          linkLabel: t('打开 Google 第三方连接', 'Open Google connections'),
-        });
-      } else if (res?.revoked === false || revokeErr) {
+      const receipt = t(`已从 Center 删除 ${email} 的账号、规则、事件与轮询状态。本机已有聊天记录不变。`, `Center deleted the account, rules, events, and polling state for ${email}. Existing local chats were kept.`);
+      if (res?.revoked === false || res?.revokeStatus === 'failed' || res?.revokeError || res?.revokeWarning) {
         setBanner({
           tone: 'warn',
-          text: t(`本地凭据已删除，但向 Google 撤权失败${revokeErr ? `（${revokeErr}）` : ''}。请前往 Google 账号手动确认撤销。`, `Local credentials were removed, but revoking access at Google failed${revokeErr ? ` (${revokeErr})` : ''}. Please revoke it manually in your Google Account.`),
+          text: `${receipt} ${t('Google 撤权失败，请在 Google 账号中手动撤销。', 'Revocation at Google failed. Revoke access manually in your Google Account.')}`,
           linkUrl: GOOGLE_CONNECTIONS_URL,
           linkLabel: t('前往 Google 手动撤权', 'Review in Google Account'),
         });
       } else {
         setBanner({
           tone: 'ok',
-          text: t(`已从本中心移除 ${email} 并向 Google 撤销访问权限。其他 Google 账号不受影响。`, `Removed ${email} from this Center and revoked access at Google. Other accounts were not affected.`),
+          text: res?.revoked === true ? `${receipt} ${t('已向 Google 撤权。', 'Access was revoked at Google.')}` : receipt,
         });
       }
     } catch (err) {
@@ -1391,7 +1215,6 @@ export function GoogleTab({
     const defaultAccount =
       accounts.find(a => !isAccountReconnectRequired(a))?.email ?? accounts[0]?.email ?? '';
     setRuleAccount(defaultAccount);
-    setRuleFrom('');
     setRuleSubject('');
     setRuleCalendar('primary');
     setRuleMinutesBefore(String(DEFAULT_CALENDAR_MINUTES_BEFORE));
@@ -1405,7 +1228,6 @@ export function GoogleTab({
     setRuleSource(rule.source);
     setRuleBotKey(botKey(rule.deviceId, rule.botId));
     setRuleAccount(rule.account);
-    setRuleFrom(rule.from ?? '');
     setRuleSubject(rule.subjectContains ?? '');
     setRuleCalendar(rule.calendar || 'primary');
     setRuleMinutesBefore(calendarMinutesBeforeInputValue(rule.minutesBefore));
@@ -1436,6 +1258,7 @@ export function GoogleTab({
     }
     const minutes = parseCalendarMinutesBefore(ruleMinutesBefore);
     const editingRule = modal.editing;
+    const clearLegacyFrom = Boolean(editingRule && isLegacyFromPaused(editingRule));
 
     const payload: GoogleRule = {
       ...(editingRule?.id ? { id: editingRule.id } : {}),
@@ -1443,12 +1266,12 @@ export function GoogleTab({
       botId,
       account: ruleAccount.trim(),
       source: ruleSource,
-      enabled: ruleEnabled,
+      enabled: !clearLegacyFrom && ruleEnabled,
       instruction: ruleInstruction.trim(),
+      ...(clearLegacyFrom ? { from: null } : {}),
       ...(ruleSource === 'gmail'
         ? {
-            ...(ruleFrom.trim() ? { from: ruleFrom.trim() } : {}),
-            ...(ruleSubject.trim() ? { subjectContains: ruleSubject.trim() } : {}),
+            subjectContains: ruleSubject.trim() || null,
           }
         : {
             calendar: ruleCalendar.trim() || 'primary',
@@ -1478,14 +1301,12 @@ export function GoogleTab({
   };
 
   const handleToggleRule = async (rule: GoogleRule, nextEnabled: boolean) => {
+    if (isLegacyFromPaused(rule)) return;
     const idKey = rule.id || `${rule.deviceId}::${rule.botId}::${rule.source}`;
     setTogglingRuleId(idKey);
     setRulesError('');
     try {
-      await api.saveGoogleRule({
-        ...rule,
-        enabled: nextEnabled,
-      });
+      await api.saveGoogleRule(buildGoogleRuleSaveBody({ ...rule, enabled: nextEnabled }));
       await loadRules(activeBots);
       setBanner({
         tone: 'info',
@@ -1540,12 +1361,6 @@ export function GoogleTab({
   const handleSelectAssistantMode = (nextMode: GoogleAssistantMode) => {
     setAssistantMode(nextMode);
     setAssistantFormError('');
-    if (!assistantDigestDirty) {
-      setAssistantDigestTimes(formatDigestTimesInput(defaultDigestTimesForMode(nextMode)));
-    }
-    if (!assistantHindsightDirty) {
-      setAssistantHindsight(nextMode === 'dedicated');
-    }
     if (nextMode === 'dedicated' && !assistantDeviceId && devices.length > 0) {
       setAssistantDeviceId(pickDefaultAssistantDeviceId(devices));
     }
@@ -1605,11 +1420,8 @@ export function GoogleTab({
             }
           : {}),
         accounts: assistantAccounts,
-        batchWindowMinutes: assistantBatchWindow,
-        digestTimesInput: assistantDigestTimes,
         calendarEnabled: assistantCalendarEnabled,
         calendarLeadMinutes: assistantCalendarLead,
-        hindsightPrivateMemory: assistantHindsight,
       },
       t,
     );
@@ -1634,11 +1446,8 @@ export function GoogleTab({
           botId: payload.mode === 'existing' ? payload.botId : assistant.botId,
           mode: payload.mode,
           accounts: payload.accounts,
-          batchWindowMinutes: payload.batchWindowMinutes,
-          digestTimes: payload.digestTimes,
           calendarEnabled: payload.calendarEnabled,
           calendarLeadMinutes: payload.calendarLeadMinutes,
-          hindsightPrivateMemory: payload.hindsightPrivateMemory,
           expectedRevision: assistant.revision,
         });
         setAssistant(res.assistant ?? null);
@@ -1686,11 +1495,8 @@ export function GoogleTab({
         botId: assistant.botId,
         mode: assistant.mode,
         accounts: assistant.accounts,
-        batchWindowMinutes: assistant.batchWindowMinutes,
-        digestTimes: assistant.digestTimes,
         calendarEnabled: assistant.calendarEnabled,
         calendarLeadMinutes: assistant.calendarLeadMinutes,
-        hindsightPrivateMemory: assistant.hindsightPrivateMemory,
         expectedRevision: assistant.revision,
       });
       setAssistant(res.assistant ?? null);
@@ -1838,14 +1644,7 @@ export function GoogleTab({
       ? 'ok'
       : 'warn';
 
-  const selectedWizardBot = activeBots.find(
-    b => botKey(b.deviceId, b.botId) === wizardTargetBotKey,
-  );
-  const selectedWizardDevice = selectedWizardBot
-    ? deviceById.get(selectedWizardBot.deviceId) ?? null
-    : null;
-  const canJumpToBotWizard = Boolean(onStartGoogleSetupWizard || onConfigureBot);
-
+  const editingLegacyRule = modal?.kind === 'rule' && modal.editing && isLegacyFromPaused(modal.editing);
   const connectTargetAccount = modal?.kind === 'connect' ? modal.targetAccount : null;
 
   const toggleServiceChoice = (choice: GoogleServiceChoice, lockedIncluded: boolean) => {
@@ -1896,16 +1695,6 @@ export function GoogleTab({
             >
               <Plus size={13} aria-hidden="true" />
               <span>{t('新建规则', 'New rule')}</span>
-            </button>
-          )}
-          {section === 'client' && (
-            <button
-              type="button"
-              className="ca-btn ca-btn-sm"
-              onClick={() => setModal({ kind: 'wizard' })}
-            >
-              <Bot size={13} aria-hidden="true" />
-              <span>{t('Bot 建项向导', 'Bot Setup Wizard')}</span>
             </button>
           )}
           <button
@@ -2081,7 +1870,7 @@ export function GoogleTab({
                       <span className="ca-pill ca-pill-muted">{t('未开启', 'Not configured')}</span>
                     </div>
                     <span className="ca-row-sub">
-                      {t('自动按批次聚合新邮件与会前日程提醒；可创建独立专职管家 Bot 或交给已有 Bot，后台仅读信与草拟回复、绝不自动外发。', 'Batch new mail and pre-meeting reminders automatically with a dedicated assistant Bot or an existing Bot. Background runs are strictly read & draft only.')}
+                      {t('Gmail 每 30 分钟按批检查，Calendar 每 15 分钟检查。后台可在原邮件线程拟回复草稿，不会自动发送。', 'Gmail is checked in batches every 30 minutes and Calendar every 15 minutes. The assistant can draft replies in the original thread but never sends them automatically.')}
                     </span>
                   </div>
                   <div className="ca-row-actions">
@@ -2097,9 +1886,7 @@ export function GoogleTab({
                 </div>
               ) : (() => {
                 const badge = assistantRuntimeBadgeMeta(assistant, assistantRuntime, t);
-                const pendingTotal =
-                  (assistantRuntime?.pendingBucketCount ?? 0) +
-                  (assistantRuntime?.pendingDeliveryCount ?? 0);
+                const pendingDeliveries = assistantRuntime?.pendingDeliveryCount ?? 0;
                 const runtimeNotice = assistantRuntime?.detail || assistantRuntime?.reason || '';
                 const showRuntimeAlert =
                   Boolean(runtimeNotice) && (badge.tone === 'warn' || badge.tone === 'danger');
@@ -2177,27 +1964,12 @@ export function GoogleTab({
                       </div>
                       <div className="ca-google-assistant-meta-item">
                         <span className="ca-google-assistant-meta-label">
-                          {t('批次与简报节奏', 'Batch & digest schedule')}
-                        </span>
-                        <span className="ca-google-assistant-meta-value">
-                          {t(`每 ${assistant.batchWindowMinutes} 分钟聚合`, `Batch every ${assistant.batchWindowMinutes}m`)}
-                          {assistant.digestTimes.length > 0
-                            ? t(` · 简报 ${assistant.digestTimes.join('、')}`, ` · Digests ${assistant.digestTimes.join(', ')}`)
-                            : t(' · 仅实时批次', ' · Batch only')}
-                        </span>
-                      </div>
-                      <div className="ca-google-assistant-meta-item">
-                        <span className="ca-google-assistant-meta-label">
-                          {t('日程与私人记忆', 'Calendar & private memory')}
+                          {t('会前提醒', 'Pre-meeting reminders')}
                         </span>
                         <span className="ca-google-assistant-meta-value">
                           {assistant.calendarEnabled
                             ? formatCalendarMinutesBefore(assistant.calendarLeadMinutes, t)
                             : t('日程提醒已关', 'Calendar reminders off')}
-                          {' · '}
-                          {assistant.hindsightPrivateMemory
-                            ? t('Hindsight 私人记忆已开', 'Hindsight private memory on')
-                            : t('Hindsight 私人记忆已关', 'Hindsight private memory off')}
                         </span>
                       </div>
                     </div>
@@ -2206,7 +1978,7 @@ export function GoogleTab({
                       <div className="ca-google-assistant-runtime">
                         <span className="ca-num">
                           <Bell size={12} aria-hidden="true" style={{ verticalAlign: '-1px', marginRight: 4 }} />
-                          {t(`待推送批次 ${pendingTotal}`, `Pending ${pendingTotal}`)}
+                          {t(`待投递 ${pendingDeliveries}`, `Pending ${pendingDeliveries}`)}
                           {assistantRuntime.missedCount > 0
                             ? t(` · 错过 ${assistantRuntime.missedCount}`, ` · Missed ${assistantRuntime.missedCount}`)
                             : ''}
@@ -2294,13 +2066,6 @@ export function GoogleTab({
                         onClick={() => switchSection('client')}
                       >
                         {t('配置 OAuth 客户端', 'Configure OAuth Client')}
-                      </button>
-                      <button
-                        type="button"
-                        className="ca-btn ca-btn-sm"
-                        onClick={() => setModal({ kind: 'wizard' })}
-                      >
-                        {t('通过 Bot 向导创建', 'Guided setup via Bot')}
                       </button>
                     </div>
                   </div>
@@ -2447,10 +2212,9 @@ export function GoogleTab({
                                   ),
                               },
                               {
-                                label: t('移除账号…', 'Remove account…'),
+                                label: t('断开账号…', 'Disconnect account…'),
                                 danger: true,
                                 onSelect: () => {
-                                  setRemoveRevoke(true);
                                   setRemoveError('');
                                   setModal({ kind: 'remove-account', account });
                                 },
@@ -2636,7 +2400,7 @@ export function GoogleTab({
                   </div>
                   <span className="ca-row-sub">
                     {assistant
-                      ? `${formatBotDisplay(assistant.deviceId, assistant.botId)} · ${t(`每 ${assistant.batchWindowMinutes} 分钟聚合`, `Batch every ${assistant.batchWindowMinutes}m`)}${assistant.digestTimes.length > 0 ? ` · ${assistant.digestTimes.join(', ')}` : ''}`
+                      ? formatBotDisplay(assistant.deviceId, assistant.botId)
                       : t('不想手动逐条配置过滤规则？开启主动管家即可按批次自动归纳新邮件与会前日程。', 'Want automatic mail batching and pre-meeting summaries without managing individual filter rules? Enable the proactive assistant.')}
                   </span>
                 </div>
@@ -2666,7 +2430,7 @@ export function GoogleTab({
                 {!rulesUnavailable && rules.length > 0 ? ` (${filteredRules.length})` : ''}
               </h3>
               <div className="ca-muted" style={{ marginTop: 2 }}>
-                {t('配置由中心主动推送给指定 Bot 的新邮件与会前提醒；暂停规则不会撤销账号授权。', 'Configure proactive new-mail and pre-meeting triggers delivered to a chosen Bot; pausing a rule never revokes Google access.')}
+                {t('Gmail 每 30 分钟按批检查，Calendar 每 15 分钟检查。暂停规则不会撤销账号授权。', 'Gmail is checked in batches every 30 minutes and Calendar every 15 minutes. Pausing rules does not revoke access.')}
               </div>
             </div>
 
@@ -2749,16 +2513,14 @@ export function GoogleTab({
                 const eff = ruleEffectiveStatus(rule, accountsByKey, t);
                 const idKey = rule.id || `${rule.deviceId}::${rule.botId}::${rule.source}::${idx}`;
                 const isToggling = togglingRuleId === idKey;
+                const legacyFromPaused = isLegacyFromPaused(rule);
+                const legacyFrom = legacyFromPaused ? formatLegacyFrom(rule) : '';
+                const lastCheckedAt = rule.runtime?.lastCheckedAt ?? rule.lastCheckedAt;
                 const filterSummary =
                   rule.source === 'gmail'
-                    ? [
-                        rule.from ? t(`发件人：${rule.from}`, `From: ${rule.from}`) : null,
-                        rule.subjectContains
-                          ? t(`主题含：${rule.subjectContains}`, `Subject: ${rule.subjectContains}`)
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || t('全部新到达邮件', 'All newly arriving mail')
+                    ? rule.subjectContains
+                      ? t(`主题含：${rule.subjectContains}`, `Subject: ${rule.subjectContains}`)
+                      : t('全部新到达邮件', 'All newly arriving mail')
                     : parseCalendarMinutesBefore(rule.minutesBefore) === 0
                       ? t(`日历：${rule.calendar || 'primary'} · 开始时（0 分钟）`, `Calendar: ${rule.calendar || 'primary'} · At start (0m)`)
                       : t(`日历：${rule.calendar || 'primary'} · 提前 ${parseCalendarMinutesBefore(rule.minutesBefore)} 分钟`, `Calendar: ${rule.calendar || 'primary'} · ${parseCalendarMinutesBefore(rule.minutesBefore)}m before`);
@@ -2779,14 +2541,15 @@ export function GoogleTab({
                       <span className="ca-row-sub">
                         {rule.account} · {filterSummary}
                       </span>
+                      {legacyFrom ? <span className="ca-row-sub">{t(`旧发件人：${legacyFrom}`, `Legacy sender: ${legacyFrom}`)}</span> : null}
                       <span className="ca-row-sub">{rule.instruction}</span>
-                      {(rule.lastCheckedAt || rule.lastError) && (
+                      {(lastCheckedAt || rule.lastError) && (
                         <span className="ca-row-sub">
-                          {rule.lastCheckedAt && (
+                          {lastCheckedAt && (
                             <>
                               <Clock size={11} aria-hidden="true" style={{ verticalAlign: '-1px', marginRight: 4 }} />
                               {t('上次检查 ', 'Last checked ')}
-                              {formatTime(rule.lastCheckedAt, locale)}
+                              {formatTime(lastCheckedAt, locale)}
                             </>
                           )}
                           {rule.lastError ? ` · ${rule.lastError}` : ''}
@@ -2797,19 +2560,24 @@ export function GoogleTab({
                     <div className="ca-row-actions">
                       <CaSwitch
                         checked={rule.enabled}
-                        disabled={isToggling}
+                        disabled={isToggling || legacyFromPaused}
                         label={t('启用或暂停此规则', 'Enable or pause this rule')}
                         onChange={next => void handleToggleRule(rule, next)}
                       />
-                      <button
-                        type="button"
-                        className="ca-btn ca-btn-ghost ca-btn-icon"
-                        aria-label={t('编辑规则', 'Edit rule')}
-                        title={t('编辑', 'Edit')}
-                        onClick={() => openEditRuleModal(rule)}
-                      >
-                        <Pencil size={14} aria-hidden="true" />
-                      </button>
+                      {legacyFromPaused ? (
+                        <button type="button" className="ca-btn ca-btn-sm" onClick={() => openEditRuleModal(rule)}>
+                          {t('清除旧发件人条件并编辑', 'Clear legacy sender filter and edit')}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ca-btn ca-btn-ghost ca-btn-icon"
+                          aria-label={t('编辑规则', 'Edit rule')}
+                          onClick={() => openEditRuleModal(rule)}
+                        >
+                          <Pencil size={14} aria-hidden="true" />
+                        </button>
+                      )}
                       {rule.id && (
                         <button
                           type="button"
@@ -2874,392 +2642,27 @@ export function GoogleTab({
               )}
             </div>
 
-            <div className="ca-google-subbar">
-              <div className="ca-google-redirect-line">
-                <span className="ca-muted">
-                  {t('已授权的重定向 URI', 'Authorized redirect URI')}
-                  {redirectInfo.isPreview ? t('（参考）', ' (preview)') : ''}
-                </span>
-                <code className="ca-mono ca-google-uri">{redirectInfo.uri}</code>
-                <CopyButton value={redirectInfo.uri} label={t('复制 URI', 'Copy URI')} />
-              </div>
-              {clientInvalid && (
-                <p className="ca-error-text" role="alert" style={{ marginTop: 8 }}>
-                  {client.error ||
-                    t('Google 已无法识别当前 Web OAuth 应用。请上传或录入有效凭据后重新连接账号。', 'Google no longer recognizes this Web OAuth client. Save valid credentials and reconnect accounts.')}
-                </p>
-              )}
-            </div>
-          </section>
-
-          <section className="ca-section">
-            <div className="ca-section-head">
-              <h3 className="ca-section-title">
-                {clientConfigured
-                  ? t('更换 OAuth 客户端凭据', 'Rotate OAuth Client Credentials')
-                  : t('录入 OAuth 客户端凭据', 'Save OAuth Client Credentials')}
-              </h3>
-              <CaSegmented<'file' | 'manual'>
-                value={configMode}
-                onChange={next => {
-                  setConfigMode(next);
-                  clearSecretDrafts();
-                }}
-                ariaLabel={t('凭据录入方式', 'Credential entry method')}
-                options={[
-                  { value: 'file', label: t('上传 JSON 文件', 'Upload JSON') },
-                  { value: 'manual', label: t('手动输入', 'Manual ID & Secret') },
-                ]}
-              />
-            </div>
-
-            <form className="ca-section-body ca-form-stack" onSubmit={e => void handleSaveClientConfig(e)}>
-              {clientConfigured && (
-                <CaNotice tone="warn">
-                  {t('更换为新的 Google OAuth 客户端后，现有已连接账号可能需要重新连接以签发新令牌。', 'Switching to a different Google OAuth client may require existing accounts to reconnect.')}
+            {clientInvalid ? (
+              <div className="ca-section-body">
+                <CaNotice tone="danger">
+                  {client.error || t('Google 已无法识别当前 Web OAuth 客户端。请导入有效凭据并重新连接账号。', 'Google no longer recognizes this Web OAuth client. Import valid credentials and reconnect your accounts.')}
                 </CaNotice>
-              )}
-
-              {configMode === 'file' ? (
-                <div className="ca-field">
-                  <label className="ca-field-label">
-                    {t('Google Cloud Web OAuth 客户端 JSON', 'Google Cloud Web OAuth client JSON')}
-                    <span className="ca-req">*</span>
-                  </label>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".json,application/json"
-                    style={{ display: 'none' }}
-                    onChange={e => void handleJsonFilePick(e.target.files?.[0])}
-                  />
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    className={`ca-dropzone${draggingJson ? ' is-dragging' : ''}`}
-                    onClick={() => fileInputRef.current?.click()}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
-                    }}
-                    onDragOver={e => {
-                      e.preventDefault();
-                      setDraggingJson(true);
-                    }}
-                    onDragLeave={() => setDraggingJson(false)}
-                    onDrop={e => {
-                      e.preventDefault();
-                      setDraggingJson(false);
-                      void handleJsonFilePick(e.dataTransfer.files?.[0]);
-                    }}
-                  >
-                    <Upload size={18} aria-hidden="true" style={{ marginBottom: 6 }} />
-                    <div style={{ fontWeight: 500 }}>
-                      {clientFileName
-                        ? clientFileName
-                        : t('点击选择或拖入 client_secret_*.json', 'Click or drop client_secret_*.json')}
-                    </div>
-                    <div className="ca-muted" style={{ marginTop: 4 }}>
-                      {t('仅接受 Web application 客户端 JSON（≤ 64 KB）；拒绝桌面端、Service Account 与令牌文件', 'Accepts Web application client JSON only (≤ 64 KB); rejects Desktop, Service Account, and token files.')}
-                    </div>
-                  </div>
-
-                  {clientJsonValidation &&
-                    (clientJsonValidation.ok ? (
-                      <CaNotice tone={clientJsonValidation.warning ? 'warn' : 'ok'}>
-                        <div>
-                          <CheckCircle2
-                            size={13}
-                            aria-hidden="true"
-                            style={{ verticalAlign: '-2px', marginRight: 5 }}
-                          />
-                          {t(`本地预检通过 · Web Client ${clientJsonValidation.clientIdTail ?? ''}${clientJsonValidation.projectId ? ` · 项目 ${clientJsonValidation.projectId}` : ''}`, `Pre-check passed · Web Client ${clientJsonValidation.clientIdTail ?? ''}${clientJsonValidation.projectId ? ` · Project ${clientJsonValidation.projectId}` : ''}`)}
-                        </div>
-                        {clientJsonValidation.warning && (
-                          <div style={{ marginTop: 4 }}>{clientJsonValidation.warning}</div>
-                        )}
-                      </CaNotice>
-                    ) : (
-                      <p className="ca-error-text" role="alert">
-                        {clientJsonValidation.error}
-                      </p>
-                    ))}
-                </div>
-              ) : (
-                <>
-                  <div className="ca-field">
-                    <label className="ca-field-label" htmlFor="ca-google-client-id">
-                      Client ID<span className="ca-req">*</span>
-                    </label>
-                    <input
-                      id="ca-google-client-id"
-                      type="text"
-                      className="ca-input ca-mono"
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={configBusy}
-                      placeholder="123456789-xxxx.apps.googleusercontent.com"
-                      value={clientIdDraft}
-                      onChange={e => setClientIdDraft(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="ca-field">
-                    <label className="ca-field-label" htmlFor="ca-google-client-secret">
-                      Client Secret<span className="ca-req">*</span>
-                    </label>
-                    <input
-                      id="ca-google-client-secret"
-                      type="password"
-                      className="ca-input ca-mono"
-                      autoComplete="new-password"
-                      spellCheck={false}
-                      disabled={configBusy}
-                      placeholder="GOCSPX-..."
-                      value={clientSecretDraft}
-                      onChange={e => setClientSecretDraft(e.target.value)}
-                    />
-                  </div>
-                </>
-              )}
-
-              <ReservedSlot minHeight={20} align="start" className="ca-inline-error-slot">
-                {configError ? (
-                  <p className="ca-error-text" role="alert">
-                    {configError}
-                  </p>
-                ) : null}
-              </ReservedSlot>
-
-              <div className="ca-form-actions ca-form-actions-between">
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-ghost ca-btn-sm"
-                  disabled={configBusy}
-                  onClick={() => setModal({ kind: 'wizard' })}
-                >
-                  <Bot size={13} aria-hidden="true" />
-                  <span>{t('改用 Bot 建项向导', 'Use Bot setup wizard')}</span>
-                </button>
-                <button
-                  type="submit"
-                  className="ca-btn ca-btn-primary"
-                  aria-busy={configBusy}
-                  disabled={
-                    configBusy ||
-                    (configMode === 'file'
-                      ? !clientFileRaw || !clientJsonValidation?.ok
-                      : !clientIdDraft.trim() || !clientSecretDraft.trim())
-                  }
-                >
-                  <LabelStack
-                    active={configBusy ? t('保存中…', 'Saving…') : t('加密保存凭据', 'Save credentials')}
-                    labels={[t('加密保存凭据', 'Save credentials'), t('保存中…', 'Saving…')]}
-                  />
-                </button>
               </div>
-            </form>
+            ) : null}
           </section>
-
-          {/* Collapsible Manual Setup Guide */}
-          <CaCardDisclosure
-            title={t('手动创建 Google Web OAuth 客户端指南', 'Manual Web OAuth setup guide')}
-            subtitle={t('展开查看在 Google Cloud Console 创建项目、启用 API 与导出 JSON 的 5 个步骤', 'Expand for 5 steps to create a Google Cloud project, enable APIs, and export JSON')}
-          >
-            <ol className="ca-google-steps">
-              <li>
-                <span>{t('在 Google Cloud 创建或选择项目：', 'Create or select a Google Cloud project: ')}</span>
-                <a
-                  href={GOOGLE_CLOUD_CREATE_PROJECT_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ca-oauth-inline-link"
-                  onClick={e => {
-                    e.preventDefault();
-                    void openExternalUrl(GOOGLE_CLOUD_CREATE_PROJECT_URL, onOpenExternalUrl);
-                  }}
-                >
-                  {t('新建项目', 'Create project')}
-                </a>
-              </li>
-              <li>
-                <span>{t('在项目中启用所需 API（People、Gmail、Calendar、Drive/Docs/Sheets）：', 'Enable the required APIs in your project: ')}</span>
-                <a
-                  href={googleEnableFlowUrl(['gmail', 'calendar', 'files'])}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ca-oauth-inline-link"
-                  onClick={e => {
-                    e.preventDefault();
-                    void openExternalUrl(
-                      googleEnableFlowUrl(['gmail', 'calendar', 'files']),
-                      onOpenExternalUrl,
-                    );
-                  }}
-                >
-                  {t('一键打开 API 启用页', 'Open API enable flow')}
-                </a>
-                <span className="ca-muted">
-                  {' '}
-                  {t('（启用 API 仅开通项目能力，不代表授权个人数据）', '(enabling APIs does not grant personal data access)')}
-                </span>
-              </li>
-              <li>
-                <span>
-                  {t('配置 Google Auth Platform（填入应用名、联系邮箱、自托管中心域名，选择受众 External 或 Workspace Internal，并勾选用户数据政策）：', 'Configure Google Auth Platform (your app name, email, Center domain, External or Workspace Internal audience, and User Data Policy): ')}
-                </span>
-                <a
-                  href={GOOGLE_CLOUD_AUTH_OVERVIEW_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ca-oauth-inline-link"
-                  onClick={e => {
-                    e.preventDefault();
-                    void openExternalUrl(GOOGLE_CLOUD_AUTH_OVERVIEW_URL, onOpenExternalUrl);
-                  }}
-                >
-                  {t('打开 Auth Platform', 'Open Auth Platform')}
-                </a>
-              </li>
-              <li>
-                <span>
-                  {t('创建 OAuth 客户端，应用类型选择 Web application，并将上方「已授权的重定向 URI」添加到 Authorized redirect URIs：', 'Create a Web application OAuth client and add the Authorized redirect URI shown above to Authorized redirect URIs: ')}
-                </span>
-                <a
-                  href={GOOGLE_CLOUD_AUTH_CLIENTS_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ca-oauth-inline-link"
-                  onClick={e => {
-                    e.preventDefault();
-                    void openExternalUrl(GOOGLE_CLOUD_AUTH_CLIENTS_URL, onOpenExternalUrl);
-                  }}
-                >
-                  {t('打开 OAuth Clients', 'Open OAuth Clients')}
-                </a>
-              </li>
-              <li>
-                {t('下载 JSON 上传到上方，或直接粘贴 Client ID 与 Client Secret 加密保存。', 'Download the JSON and upload it above, or paste Client ID and Client Secret directly.')}
-              </li>
-            </ol>
-          </CaCardDisclosure>
+          <GoogleSetupWizard
+            configure={api.configureGoogle}
+            client={client}
+            clientInvalid={clientInvalid}
+            authorizing={connectBusy || activeFlow?.phase === 'pending'}
+            onConfigured={handleClientConfigured}
+            onConnect={choices => void startAuthorize(choices)}
+            onOpenExternalUrl={onOpenExternalUrl}
+          />
         </div>
       )}
 
-      {/* Mutually Exclusive Modal 1: Bot Setup Wizard */}
-      <CaModal
-        open={modal?.kind === 'wizard'}
-        onOpenChange={open => {
-          if (!open) setModal(null);
-        }}
-        title={t('通过目标 Bot 启动建项向导', 'Guided Google App Setup via Bot')}
-        description={t('选择主机上的 Bot 启动三模式建项向导（自动代办 / 内嵌指导 / 外部浏览器指导）。', 'Launch the 3-mode setup wizard on a target Bot (Do it for me / Guide me here / Guide me in my browser).')}
-        variant="drawer"
-      >
-        <div className="ca-form-stack">
-          <CaNotice tone="info">
-            {t('Google 登录、条款确认与创建 Client Secret 始终由本人完成，凭据直传中心加密存储，不进入聊天记录。', 'Google sign-in, policy agreement, and Client Secret creation always require you directly. Credentials are submitted privately to Center, never via chat.')}
-          </CaNotice>
-
-          {activeBots.length === 0 ? (
-            <div className="ca-empty-hint">
-              {t('当前中心暂无可用 Bot。你可以直接返回「OAuth 客户端」手动录入凭据，或先在桌面端/手机端创建 Bot。', 'No active Bots on this Center yet. Enter Web OAuth credentials manually in OAuth Client, or create a Bot in the PiBot app first.')}
-            </div>
-          ) : (
-            <div className="ca-field">
-              <label className="ca-field-label" htmlFor="ca-google-wizard-bot">
-                {t('选择目标 Bot', 'Target Bot')}
-              </label>
-              <select
-                id="ca-google-wizard-bot"
-                className="ca-select"
-                value={wizardTargetBotKey}
-                onChange={e => setWizardTargetBotKey(e.target.value)}
-              >
-                {botsByDevice.map(([devId, group]) => {
-                  const dev = group.device;
-                  const suffix = dev
-                    ? ` (${platformLabel(dev.platform, t)}${dev.online ? '' : t(' · 离线', ' · offline')})`
-                    : '';
-                  return (
-                    <optgroup key={devId} label={`${dev?.name || devId}${suffix}`}>
-                      {group.bots.map(b => (
-                        <option key={botKey(b.deviceId, b.botId)} value={botKey(b.deviceId, b.botId)}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
-              </select>
-
-              {selectedWizardDevice && selectedWizardDevice.platform === 'android' && (
-                <p className="ca-field-help">
-                  {t('Android 本机 Host 默认推荐「外部浏览器指导」。如需内嵌浏览器协助，请选择在线桌面主机上的 Bot。', 'Android local hosts default to "Guide me in my browser". Pick an online desktop host Bot for embedded browser assistance.')}
-                </p>
-              )}
-
-              {selectedWizardDevice && !selectedWizardDevice.online && (
-                <p className="ca-field-help">
-                  {t('所选设备当前离线。设备上线后可在该 Bot 启动向导，或现在直接切换手动录入。', 'The selected device is currently offline. Bring it online to run the wizard, or enter credentials manually now.')}
-                </p>
-              )}
-            </div>
-          )}
-
-          {selectedWizardBot && !canJumpToBotWizard && (
-            <div className="ca-cred-box">
-              <div className="ca-field-label" style={{ marginBottom: 4 }}>
-                {t('在 PiBot 客户端打开该 Bot 启动向导', 'Open this Bot in the PiBot app to start the wizard')}
-              </div>
-              <p className="ca-field-help" style={{ marginBottom: 8 }}>
-                {t(`在桌面端或手机端打开「${formatBotDisplay(selectedWizardBot.deviceId, selectedWizardBot.botId)}」，发送“帮我配置 Google 应用”启动向导，完成后将 Web OAuth JSON 回到此处上传即可。`, `Open "${formatBotDisplay(selectedWizardBot.deviceId, selectedWizardBot.botId)}" in the PiBot desktop or mobile app to run the browser setup wizard, then upload the Web OAuth JSON here.`)}
-              </p>
-              <CopyButton value={redirectInfo.uri} label={t('复制回调 URI', 'Copy redirect URI')} />
-            </div>
-          )}
-
-          <div className="ca-form-actions ca-form-actions-between">
-            <button
-              type="button"
-              className="ca-btn"
-              onClick={() => {
-                setModal(null);
-                switchSection('client');
-              }}
-            >
-              {t('切到手动录入', 'Manual entry')}
-            </button>
-
-            <div className="ca-inline-row">
-              <button type="button" className="ca-btn ca-btn-ghost" onClick={() => setModal(null)}>
-                {t('关闭', 'Close')}
-              </button>
-              {selectedWizardBot && canJumpToBotWizard && (
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-primary"
-                  onClick={() => {
-                    setModal(null);
-                    if (onStartGoogleSetupWizard) {
-                      onStartGoogleSetupWizard(selectedWizardBot.deviceId, selectedWizardBot.botId);
-                    } else if (onConfigureBot) {
-                      onConfigureBot(selectedWizardBot.deviceId, selectedWizardBot.botId);
-                    }
-                  }}
-                >
-                  <Bot size={14} aria-hidden="true" />
-                  <span>{onStartGoogleSetupWizard ? t('打开 Bot 向导', 'Open Bot wizard') : t('打开目标 Bot', 'Open target Bot')}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </CaModal>
-
-      {/* Mutually Exclusive Modal 2: Connect / Add Services (System Browser OAuth) */}
+      {/* Connect / Add Services (System Browser OAuth) */}
       <CaModal
         open={modal?.kind === 'connect'}
         onOpenChange={open => {
@@ -3319,7 +2722,7 @@ export function GoogleTab({
           <div className="ca-google-base-scope">
             <Shield size={14} aria-hidden="true" />
             <span>
-              {t('基础附带：账号识别与联系人联查（People API，用于按姓名查找联系人与目录）。', 'Always included: account identity and contact name lookup (People API).')}
+              {t('账号识别始终需要授权；联系人联查仅在选中「联系人」时请求权限。', 'Account identification is always requested. Contacts access is requested only when selected.')}
             </span>
           </div>
 
@@ -3386,20 +2789,20 @@ export function GoogleTab({
             setModal(null);
           }
         }}
-        title={t('移除 Google 账号', 'Remove Google Account')}
+        title={t('断开 Google 账号', 'Disconnect Google account')}
         description={removeTargetAccount?.email}
         variant="modal"
       >
         {removeTargetAccount && (
           <div className="ca-form-stack">
             <CaNotice tone="warn">
-              {t(`移除后，本中心所有 Bot 将停止访问 ${removeTargetAccount.email}；其他已连接账号不受影响。`, `All Bots on this Center will lose access to ${removeTargetAccount.email}. Other connected accounts are unaffected.`)}
+              {t('断开后，Center 会删除此账号、规则、事件与轮询状态，并尝试在 Google 撤权。本机已有聊天记录不会自动清除。', 'Disconnecting deletes this account, rules, events, and polling state from Center and attempts to revoke access at Google. Existing local chats are not deleted.')}
             </CaNotice>
 
             <div className="ca-cred-box">
               <div className="ca-field-label" style={{ marginBottom: 4 }}>
                 {affectedRulesForRemoveTarget.length > 0
-                  ? t(`引用此账号的 ${affectedRulesForRemoveTarget.length} 条自动规则将停止：`, `${affectedRulesForRemoveTarget.length} trigger rule(s) using this account will stop:`)
+                  ? t(`引用此账号的 ${affectedRulesForRemoveTarget.length} 条规则将删除：`, `${affectedRulesForRemoveTarget.length} trigger rule(s) using this account will be deleted:`)
                   : t('自动触发规则影响', 'Impact on trigger rules')}
               </div>
               {affectedRulesForRemoveTarget.length === 0 ? (
@@ -3419,44 +2822,6 @@ export function GoogleTab({
                   ))}
                 </ul>
               )}
-            </div>
-
-            <div className="ca-google-radio-group" role="radiogroup" aria-label={t('移除方式', 'Removal method')}>
-              <label className={`ca-google-radio-card${removeRevoke ? ' is-selected' : ''}`}>
-                <input
-                  type="radio"
-                  name="google-remove-mode"
-                  disabled={removeBusy}
-                  checked={removeRevoke}
-                  onChange={() => setRemoveRevoke(true)}
-                />
-                <span>
-                  <span className="ca-field-label">
-                    {t('移除并向 Google 撤权（推荐）', 'Remove and revoke access at Google (recommended)')}
-                  </span>
-                  <span className="ca-row-sub">
-                    {t('先向 Google 撤销令牌，再清除本地凭据；若撤权失败会分开提示结果。', 'Requests token revocation at Google first, then deletes local credentials; reports both outcomes separately.')}
-                  </span>
-                </span>
-              </label>
-
-              <label className={`ca-google-radio-card${!removeRevoke ? ' is-selected' : ''}`}>
-                <input
-                  type="radio"
-                  name="google-remove-mode"
-                  disabled={removeBusy}
-                  checked={!removeRevoke}
-                  onChange={() => setRemoveRevoke(false)}
-                />
-                <span>
-                  <span className="ca-field-label">
-                    {t('仅从中心移除本地凭据', 'Remove from Center only')}
-                  </span>
-                  <span className="ca-row-sub">
-                    {t('仅删除中心加密凭据，不通知 Google 撤权。可稍后在 Google 账号中手动撤权。', 'Deletes only Center credentials without calling Google revoke. You can revoke later in Google Account connections.')}
-                  </span>
-                </span>
-              </label>
             </div>
 
             <ReservedSlot minHeight={20} align="start" className="ca-inline-error-slot">
@@ -3484,14 +2849,8 @@ export function GoogleTab({
                 onClick={() => void handleConfirmRemove()}
               >
                 <LabelStack
-                  active={
-                    removeBusy
-                      ? t('正在移除…', 'Removing…')
-                      : removeRevoke
-                        ? t('移除并撤权', 'Remove & revoke')
-                        : t('仅移除本地凭据', 'Remove locally')
-                  }
-                  labels={[t('移除并撤权', 'Remove & revoke'), t('仅移除本地凭据', 'Remove locally'), t('正在移除…', 'Removing…')]}
+                  active={removeBusy ? t('正在断开…', 'Disconnecting…') : t('断开账号', 'Disconnect account')}
+                  labels={[t('断开账号', 'Disconnect account'), t('正在断开…', 'Disconnecting…')]}
                 />
               </button>
             </div>
@@ -3578,35 +2937,19 @@ export function GoogleTab({
 
           {ruleSource === 'gmail' ? (
             <>
-              <div className="ca-grid-2">
-                <div className="ca-field">
-                  <label className="ca-field-label" htmlFor="ca-google-rule-from">
-                    {t('发件人过滤（可选）', 'From filter (optional)')}
-                  </label>
-                  <input
-                    id="ca-google-rule-from"
-                    type="text"
-                    className="ca-input"
-                    disabled={ruleBusy}
-                    placeholder="boss@company.com"
-                    value={ruleFrom}
-                    onChange={e => setRuleFrom(e.target.value)}
-                  />
-                </div>
-                <div className="ca-field">
-                  <label className="ca-field-label" htmlFor="ca-google-rule-subject">
-                    {t('主题包含（可选）', 'Subject contains (optional)')}
-                  </label>
-                  <input
-                    id="ca-google-rule-subject"
-                    type="text"
-                    className="ca-input"
-                    disabled={ruleBusy}
-                    placeholder={t('例如：周报 / 紧急', 'e.g. Invoice / Urgent')}
-                    value={ruleSubject}
-                    onChange={e => setRuleSubject(e.target.value)}
-                  />
-                </div>
+              <div className="ca-field">
+                <label className="ca-field-label" htmlFor="ca-google-rule-subject">
+                  {t('主题包含（可选）', 'Subject contains (optional)')}
+                </label>
+                <input
+                  id="ca-google-rule-subject"
+                  type="text"
+                  className="ca-input"
+                  disabled={ruleBusy}
+                  placeholder={t('例如：周报 / 紧急', 'e.g. Invoice / Urgent')}
+                  value={ruleSubject}
+                  onChange={e => setRuleSubject(e.target.value)}
+                />
               </div>
               <CaNotice tone="info">
                 {t('仅对开启后新到达的邮件生效，不回放历史收件箱。', 'Applies only to new emails arriving after enabling; historical inbox messages are not replayed.')}
@@ -3684,15 +3027,21 @@ export function GoogleTab({
             />
           </div>
 
-          <div className="ca-inline-between">
-            <span className="ca-field-label">{t('保存后立即启用', 'Enable rule immediately')}</span>
-            <CaSwitch
-              checked={ruleEnabled}
-              disabled={ruleBusy}
-              label={t('启用规则', 'Enable rule')}
-              onChange={setRuleEnabled}
-            />
-          </div>
+          {editingLegacyRule ? (
+            <CaNotice tone="warn">
+              {t('保存后将清除旧发件人条件，规则仍保持暂停。', 'Saving removes the legacy sender filter. The rule will remain paused.')}
+            </CaNotice>
+          ) : (
+            <div className="ca-inline-between">
+              <span className="ca-field-label">{t('保存后立即启用', 'Enable rule immediately')}</span>
+              <CaSwitch
+                checked={ruleEnabled}
+                disabled={ruleBusy}
+                label={t('启用规则', 'Enable rule')}
+                onChange={setRuleEnabled}
+              />
+            </div>
+          )}
 
           <ReservedSlot minHeight={20} align="start" className="ca-inline-error-slot">
             {ruleFormError ? (
@@ -3811,7 +3160,7 @@ export function GoogleTab({
                   <span>{t('选项 2：交给已有 Bot（如主 Bot）', 'Option 2: Assign to Existing Bot (e.g. Main Bot)')}</span>
                 </span>
                 <span className="ca-row-sub">
-                  {t('无需切换聊天；后台邮件批次禁止自动发信，普通邮件按早晚简报合并以免占满主上下文，跨 Bot Skill 共享仍保持隔离。', 'No chat switching; background mail batches cannot auto-send, routine mail merges into scheduled digests to protect main context, and cross-Bot skill isolation stays intact.')}
+                  {t('让已有 Bot 在后台检查邮件和日程，无需切换聊天。', 'Let a Bot you already use check mail and calendar in the background.')}
                 </span>
               </span>
             </button>
@@ -3990,52 +3339,6 @@ export function GoogleTab({
             </div>
           </div>
 
-          {/* Batch window & Digest times */}
-          <div className="ca-grid-2">
-            <div className="ca-field">
-              <label className="ca-field-label" htmlFor="ca-google-assistant-batch">
-                {t('邮件批次聚合窗口（分钟）', 'Mail batch window (minutes)')}
-              </label>
-              <input
-                id="ca-google-assistant-batch"
-                type="number"
-                min={1}
-                max={1440}
-                step={1}
-                className="ca-input ca-num"
-                disabled={assistantBusy}
-                value={assistantBatchWindow}
-                onChange={e => setAssistantBatchWindow(e.target.value)}
-              />
-              <p className="ca-field-help">
-                {assistantMode === 'existing'
-                  ? t('高优邮件批次聚合间隔（1–1440 分钟，默认 10）', 'High-priority mail batch window (1–1440m, default 10)')
-                  : t('新邮件聚合窗口（1–1440 分钟，默认 10）', 'New mail batch window (1–1440m, default 10)')}
-              </p>
-            </div>
-
-            <div className="ca-field">
-              <label className="ca-field-label" htmlFor="ca-google-assistant-digest">
-                {t('定时简报时间（24 小时制，可选）', 'Digest times (24h HH:mm, optional)')}
-              </label>
-              <input
-                id="ca-google-assistant-digest"
-                type="text"
-                className="ca-input ca-mono"
-                disabled={assistantBusy}
-                placeholder="09:00, 18:00"
-                value={assistantDigestTimes}
-                onChange={e => {
-                  setAssistantDigestTimes(e.target.value);
-                  setAssistantDigestDirty(true);
-                }}
-              />
-              <p className="ca-field-help">
-                {t('逗号或空格分隔，最多 6 个；留空表示仅按批次聚合。', 'Comma or space separated, up to 6 slots; leave empty for batch-only.')}
-              </p>
-            </div>
-          </div>
-
           {/* Calendar pre-meeting reminder */}
           <div className="ca-google-assistant-switch-row">
             <div className="ca-google-assistant-switch-text">
@@ -4068,31 +3371,6 @@ export function GoogleTab({
               disabled={assistantBusy}
               label={t('启用会前日程提醒', 'Enable pre-meeting calendar reminders')}
               onChange={setAssistantCalendarEnabled}
-            />
-          </div>
-
-          {/* Hindsight Private Memory toggle */}
-          <div className="ca-google-assistant-switch-row">
-            <div className="ca-google-assistant-switch-text">
-              <span className="ca-field-label">
-                {assistantMode === 'dedicated'
-                  ? t('允许管家使用自己的 Hindsight 私人记忆记住邮件偏好', 'Allow assistant to use its own Hindsight private memory for mail preferences')
-                  : t('允许将邮件偏好写入该 Bot 的主 Hindsight 记忆库', 'Allow saving mail preferences to this Bot’s primary Hindsight memory bank')}
-              </span>
-              <span className="ca-row-sub">
-                {assistantMode === 'dedicated'
-                  ? t('仅写入该专职管家 Bot 自己的私有主库，不向其他 Bot 或共享记忆外泄。', 'Writes only to this dedicated Bot’s private primary bank; never exported to shared memory or other Bots.')
-                  : t('默认关闭以保持主 Bot 长期记忆干净；如开启，仅限写入该 Bot 自己的私有主库。', 'Off by default to keep your main Bot’s memory clean; when enabled, strictly limited to its own private primary bank.')}
-              </span>
-            </div>
-            <CaSwitch
-              checked={assistantHindsight}
-              disabled={assistantBusy}
-              label={t('允许使用 Hindsight 私人记忆', 'Allow Hindsight private memory')}
-              onChange={next => {
-                setAssistantHindsight(next);
-                setAssistantHindsightDirty(true);
-              }}
             />
           </div>
 

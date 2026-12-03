@@ -8,6 +8,12 @@
  * Adapted for PiBot Center's shared Web OAuth application model (HTTPS callback,
  * shared center account pool, zero per-Bot OAuth switches).
  */
+import {
+  GOOGLE_CHOICE_SERVICES,
+  GOOGLE_PRODUCT_INFO,
+  GOOGLE_SERVICE_CHOICES,
+  googleApiEnableUrl as googleProductApiEnableUrl,
+} from '../../../center-contract/google-workspace.js';
 import type {
   CenterBotRef,
   CenterDevice,
@@ -27,35 +33,14 @@ import type {
 
 export type TranslateFn = (zh: string, en: string) => string;
 
-export const GOOGLE_SERVICE_CHOICES: readonly GoogleServiceChoice[] = [
-  'gmail',
-  'calendar',
-  'files',
-] as const;
-
-export const GOOGLE_CHOICE_SERVICES: Record<GoogleServiceChoice, readonly GoogleServiceId[]> = {
-  gmail: ['gmail'],
-  calendar: ['calendar'],
-  files: ['drive', 'docs', 'sheets'],
-};
-
-export const GOOGLE_SERVICE_API_NAMES: Record<GoogleServiceId, string> = {
-  gmail: 'gmail.googleapis.com',
-  calendar: 'calendar-json.googleapis.com',
-  drive: 'drive.googleapis.com',
-  docs: 'docs.googleapis.com',
-  sheets: 'sheets.googleapis.com',
-  contacts: 'people.googleapis.com',
-  people: 'people.googleapis.com',
-};
+export { GOOGLE_SERVICE_CHOICES };
 
 export const GOOGLE_CONNECTIONS_URL = 'https://myaccount.google.com/connections';
 export const GOOGLE_CLOUD_CREATE_PROJECT_URL = 'https://console.cloud.google.com/projectcreate';
 export const GOOGLE_CLOUD_AUTH_OVERVIEW_URL = 'https://console.cloud.google.com/auth/overview';
-export const GOOGLE_CLOUD_AUTH_CLIENTS_URL = 'https://console.cloud.google.com/auth/clients';
 
-const MAX_CLIENT_JSON_BYTES = 64 * 1024;
-const FILES_SERVICES: readonly GoogleServiceId[] = ['drive', 'docs', 'sheets'];
+export const MAX_CLIENT_JSON_BYTES = 64 * 1024;
+const FILES_SERVICES: readonly GoogleServiceId[] = GOOGLE_CHOICE_SERVICES.files;
 
 export function canonicalChoices(choices: Iterable<GoogleServiceChoice>): GoogleServiceChoice[] {
   const picked = new Set(choices);
@@ -70,10 +55,10 @@ export function mergeChoices(
 }
 
 export function choiceForService(service: GoogleServiceId): GoogleServiceChoice | null {
-  if (service === 'gmail') return 'gmail';
-  if (service === 'calendar') return 'calendar';
-  if (service === 'drive' || service === 'docs' || service === 'sheets') return 'files';
-  return null;
+  const product = service === 'people' ? 'contacts' : service;
+  return GOOGLE_SERVICE_CHOICES.find(choice =>
+    (GOOGLE_CHOICE_SERVICES[choice] as readonly GoogleServiceId[]).includes(product),
+  ) ?? null;
 }
 
 export function googleChoiceLabel(choice: GoogleServiceChoice, t: TranslateFn): string {
@@ -84,6 +69,8 @@ export function googleChoiceLabel(choice: GoogleServiceChoice, t: TranslateFn): 
       return t('日历（Calendar）', 'Calendar');
     case 'files':
       return t('云盘、文档与表格（Drive, Docs & Sheets）', 'Drive, Docs and Sheets');
+    case 'contacts':
+      return t('联系人（Contacts）', 'Contacts');
   }
 }
 
@@ -95,6 +82,8 @@ export function googleChoiceShortLabel(choice: GoogleServiceChoice, t: Translate
       return t('日历', 'Calendar');
     case 'files':
       return 'Drive / Docs / Sheets';
+    case 'contacts':
+      return t('联系人', 'Contacts');
   }
 }
 
@@ -106,52 +95,22 @@ export function googleChoiceDescription(choice: GoogleServiceChoice, t: Translat
       return t('读取日历列表、查忙闲、读写日程事件', 'View calendars, check availability, and manage events');
     case 'files':
       return t('读取与编辑云盘文件、文档与表格', 'Find, read, and edit Drive files, Docs, and Sheets');
+    case 'contacts':
+      return t('查找联系人和组织目录（只读）', 'Look up contacts and directory entries (read-only)');
   }
 }
 
-export function googleServiceLabel(service: GoogleServiceId, t: TranslateFn): string {
-  switch (service) {
-    case 'gmail':
-      return 'Gmail';
-    case 'calendar':
-      return t('日历（Calendar）', 'Calendar');
-    case 'drive':
-      return 'Google Drive';
-    case 'docs':
-      return 'Google Docs';
-    case 'sheets':
-      return 'Google Sheets';
-    case 'contacts':
-    case 'people':
-      return t('联系人联查（People）', 'Contacts & Directory (People)');
-  }
+export function googleServiceLabel(service: string, t: TranslateFn): string {
+  if (service === 'calendar') return t('日历（Calendar）', 'Calendar');
+  if (service === 'contacts' || service === 'people') return t('联系人（People）', 'Contacts (People)');
+  if (service === 'files') return googleChoiceLabel('files', t);
+  return Object.hasOwn(GOOGLE_PRODUCT_INFO, service)
+    ? GOOGLE_PRODUCT_INFO[service as keyof typeof GOOGLE_PRODUCT_INFO].label
+    : service;
 }
 
 export function googleApiEnableUrl(service: GoogleServiceId, projectId?: string): string {
-  const apiName = GOOGLE_SERVICE_API_NAMES[service];
-  const url = new URL(`https://console.cloud.google.com/apis/library/${apiName}`);
-  if (projectId && projectId.trim()) {
-    url.searchParams.set('project', projectId.trim());
-  }
-  return url.toString();
-}
-
-export function googleEnableFlowUrl(
-  choices: readonly GoogleServiceChoice[],
-  projectId?: string,
-): string {
-  const apis = new Set<string>([GOOGLE_SERVICE_API_NAMES.contacts]);
-  for (const choice of canonicalChoices(choices)) {
-    for (const service of GOOGLE_CHOICE_SERVICES[choice]) {
-      apis.add(GOOGLE_SERVICE_API_NAMES[service]);
-    }
-  }
-  const url = new URL('https://console.cloud.google.com/flows/enableapi');
-  url.searchParams.set('apiid', Array.from(apis).join(','));
-  if (projectId && projectId.trim()) {
-    url.searchParams.set('project', projectId.trim());
-  }
-  return url.toString();
+  return googleProductApiEnableUrl(service === 'people' ? 'contacts' : service, projectId);
 }
 
 export function maskClientId(clientId?: string | null): string {
@@ -162,31 +121,6 @@ export function maskClientId(clientId?: string | null): string {
   const core = raw.endsWith(suffix) ? raw.slice(0, -suffix.length) : raw;
   if (core.length <= 6) return `…${core}`;
   return `…${core.slice(-6)}`;
-}
-
-export function deriveFallbackRedirectUri(centerUrl?: string): { uri: string; isPreview: boolean } {
-  const candidate = (centerUrl ?? '').trim();
-  if (candidate) {
-    try {
-      const parsed = new URL(candidate);
-      return {
-        uri: `${parsed.origin}/api/oauth/google/callback`,
-        isPreview: true,
-      };
-    } catch {
-      // Fall through to window.location
-    }
-  }
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return {
-      uri: `${window.location.origin}/api/oauth/google/callback`,
-      isPreview: true,
-    };
-  }
-  return {
-    uri: 'https://<center-domain>/api/oauth/google/callback',
-    isPreview: true,
-  };
 }
 
 export interface WebClientJsonValidation {
@@ -307,7 +241,6 @@ export function validateWebClientJson(
   if (
     normalizedExpected &&
     !normalizedExpected.includes('<') &&
-    redirectUris.length > 0 &&
     !redirectUris.includes(normalizedExpected)
   ) {
     warning = t(
@@ -420,7 +353,7 @@ export function buildReadinessRows(
       state: contacts.state,
       detail: contacts.detail,
       enableUrl: contacts.enableUrl,
-      choice: null,
+      choice: 'contacts',
     });
   }
 
@@ -469,6 +402,15 @@ export function normalizeGoogleRulesResponse(raw: GoogleRulesListResponse | null
   return [];
 }
 
+export function isLegacyFromPaused(rule: GoogleRule): boolean {
+  return rule.legacyFromPaused === true || (rule.runtime?.status ?? rule.status) === 'paused_legacy_from';
+}
+
+export function formatLegacyFrom(rule: GoogleRule): string {
+  const from = rule.legacyFrom ?? rule.from;
+  return Array.isArray(from) ? from.join(', ') : from?.trim() ?? '';
+}
+
 export type EffectiveRuleStatus = {
   label: string;
   tone: 'ok' | 'warn' | 'danger' | 'muted';
@@ -480,7 +422,10 @@ export function ruleEffectiveStatus(
   t: TranslateFn,
 ): EffectiveRuleStatus {
   const account = accountsByKey.get(rule.account);
-  const rawStatus = (rule.status ?? '').toLowerCase();
+  const rawStatus = (rule.runtime?.status ?? rule.status ?? '').toLowerCase();
+  if (isLegacyFromPaused(rule)) {
+    return { label: t('已暂停（旧发件人条件不再支持）', 'Paused (legacy sender filter unsupported)'), tone: 'warn' };
+  }
   const pauseReason = (rule.pausedReason ?? rule.pauseReason ?? '').toLowerCase();
 
   if (
@@ -501,7 +446,8 @@ export function ruleEffectiveStatus(
       tone: 'muted',
     };
   }
-  if (rawStatus === 'backoff' || (rule.backoffUntil && new Date(rule.backoffUntil).getTime() > Date.now())) {
+  const backoffUntil = rule.runtime?.backoffUntil ?? rule.backoffUntil;
+  if (rule.runtime?.rateLimited || rawStatus === 'backoff' || (backoffUntil && new Date(backoffUntil).getTime() > Date.now())) {
     return {
       label: t('限流退避中', 'Rate-limited (backing off)'),
       tone: 'warn',
@@ -563,92 +509,11 @@ export function formatCalendarMinutesBefore(
 }
 
 export const DEFAULT_GOOGLE_ASSISTANT_BOT_NAME = '邮件与日程管家';
-export const DEFAULT_ASSISTANT_BATCH_WINDOW_MINUTES = 10;
-export const MIN_ASSISTANT_BATCH_WINDOW_MINUTES = 1;
-export const MAX_ASSISTANT_BATCH_WINDOW_MINUTES = 24 * 60;
 export const DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES = 15;
-export const MAX_ASSISTANT_DIGEST_TIMES = 6;
 const MAX_ASSISTANT_BOT_ROLE_LENGTH = 64;
 
 function defaultHelperTranslate(zh: string, en: string): string {
   return typeof navigator !== 'undefined' && navigator.language.startsWith('en') ? en : zh;
-}
-
-export function defaultDigestTimesForMode(mode: GoogleAssistantMode): string[] {
-  return mode === 'existing' ? ['09:00', '18:00'] : [];
-}
-
-export interface DigestTimesParseResult {
-  valid: boolean;
-  times: string[];
-  error?: string;
-}
-
-/**
- * Parse comma/space-separated 24-hour `HH:mm` digest times, deduplicate, and sort.
- * Allows empty input (`times: []`) and at most 6 unique time slots.
- */
-export function parseDigestTimesInput(
-  raw: string,
-  t: TranslateFn = defaultHelperTranslate,
-): DigestTimesParseResult {
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!trimmed) {
-    return { valid: true, times: [] };
-  }
-
-  const tokens = trimmed.split(/[\s,，、;；]+/).filter(Boolean);
-  const unique = new Set<string>();
-
-  for (const token of tokens) {
-    const normalized = token.replace(/：/g, ':');
-    const match = /^(\d{1,2}):(\d{2})$/.exec(normalized);
-    if (!match) {
-      return {
-        valid: false,
-        times: [],
-        error: t(
-          `简报时间「${token}」格式无效，请使用 24 小时制 HH:mm（例如 09:00, 18:00）`,
-          `Invalid digest time "${token}". Use 24-hour HH:mm format (e.g. 09:00, 18:00).`,
-        ),
-      };
-    }
-    const hour = Number(match[1]);
-    const minute = Number(match[2]);
-    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-      return {
-        valid: false,
-        times: [],
-        error: t(
-          `简报时间「${token}」超出 00:00–23:59 范围`,
-          `Digest time "${token}" must be between 00:00 and 23:59.`,
-        ),
-      };
-    }
-    unique.add(`${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`);
-  }
-
-  const times = Array.from(unique).sort();
-  if (times.length > MAX_ASSISTANT_DIGEST_TIMES) {
-    return {
-      valid: false,
-      times: [],
-      error: t(
-        `定时简报最多支持 ${MAX_ASSISTANT_DIGEST_TIMES} 个时间点`,
-        `You can configure at most ${MAX_ASSISTANT_DIGEST_TIMES} digest times.`,
-      ),
-    };
-  }
-
-  return { valid: true, times };
-}
-
-export function formatDigestTimesInput(times?: readonly string[] | null): string {
-  if (!Array.isArray(times) || times.length === 0) return '';
-  return times
-    .map(item => (typeof item === 'string' ? item.trim() : ''))
-    .filter(Boolean)
-    .join(', ');
 }
 
 export interface BuildGoogleAssistantSetupInput {
@@ -661,12 +526,8 @@ export interface BuildGoogleAssistantSetupInput {
   thinkingLevel?: string;
   cwd?: string;
   accounts: readonly string[];
-  batchWindowMinutes: string | number;
-  digestTimesInput?: string;
-  digestTimes?: readonly string[];
   calendarEnabled: boolean;
   calendarLeadMinutes: string | number;
-  hindsightPrivateMemory: boolean;
 }
 
 export type BuildGoogleAssistantSetupResult =
@@ -726,21 +587,6 @@ export function buildGoogleAssistantSetupPayload(
     };
   }
 
-  const batchWindowMinutes = parseStrictBoundedInt(
-    input.batchWindowMinutes,
-    MIN_ASSISTANT_BATCH_WINDOW_MINUTES,
-    MAX_ASSISTANT_BATCH_WINDOW_MINUTES,
-  );
-  if (batchWindowMinutes === null) {
-    return {
-      ok: false,
-      error: t(
-        `批次聚合窗口需为 ${MIN_ASSISTANT_BATCH_WINDOW_MINUTES}–${MAX_ASSISTANT_BATCH_WINDOW_MINUTES} 之间的整数分钟`,
-        `Batch window must be an integer between ${MIN_ASSISTANT_BATCH_WINDOW_MINUTES} and ${MAX_ASSISTANT_BATCH_WINDOW_MINUTES} minutes.`,
-      ),
-    };
-  }
-
   const calendarEnabled = Boolean(input.calendarEnabled);
   let calendarLeadMinutes: number;
   if (!calendarEnabled && (input.calendarLeadMinutes === '' || input.calendarLeadMinutes === undefined || input.calendarLeadMinutes === null)) {
@@ -759,36 +605,10 @@ export function buildGoogleAssistantSetupPayload(
     calendarLeadMinutes = parsedLead;
   }
 
-  let digestTimes: string[];
-  if (input.digestTimesInput !== undefined) {
-    const parsedDigest = parseDigestTimesInput(input.digestTimesInput, t);
-    if (!parsedDigest.valid) {
-      return {
-        ok: false,
-        error: parsedDigest.error || t('定时简报时间格式无效', 'Invalid digest times.'),
-      };
-    }
-    digestTimes = parsedDigest.times;
-  } else if (input.digestTimes !== undefined) {
-    const parsedDigest = parseDigestTimesInput(input.digestTimes.join(', '), t);
-    if (!parsedDigest.valid) {
-      return {
-        ok: false,
-        error: parsedDigest.error || t('定时简报时间格式无效', 'Invalid digest times.'),
-      };
-    }
-    digestTimes = parsedDigest.times;
-  } else {
-    digestTimes = defaultDigestTimesForMode(mode);
-  }
-
   const shared = {
     accounts,
-    batchWindowMinutes,
-    digestTimes,
     calendarEnabled,
     calendarLeadMinutes,
-    hindsightPrivateMemory: Boolean(input.hindsightPrivateMemory),
   };
 
   if (mode === 'existing') {

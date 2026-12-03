@@ -280,7 +280,11 @@ export async function openRemoteControl(options) {
       callSignal.addEventListener('abort', record.onAbort, { once: true });
     }
 
-    const sent = sendFrame({ type: 'control-call', callId, targetDeviceId, method: norm.method, params: norm.params });
+    const outboundParams = (norm.method === 'history' || norm.method === 'workHistory')
+      && norm.params?.googleApproval && !client.liveExtensions?.googleApproval
+      ? (({ googleApproval: _, ...rest }) => rest)(norm.params)
+      : norm.params;
+    const sent = sendFrame({ type: 'control-call', callId, targetDeviceId, method: norm.method, params: outboundParams });
     if (!sent.ok) {
       settle(record, () => ({ kind: 'reject', error: new RemoteControlError(sent.code, 'not-sent') }));
       return record.promise;

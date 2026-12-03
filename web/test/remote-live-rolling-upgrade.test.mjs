@@ -15,6 +15,7 @@ import {
   LIVE_EXTENSIONS_HEADER,
   NO_LIVE_EXTENSIONS,
   normalizeLiveSnapshot,
+  projectGoogleApprovalHistoryEntry,
 } from '../../host-core/remote-live-protocol.js';
 import {
   encodeRelayFrame,
@@ -46,6 +47,26 @@ const WAIT_DETAILS = requestDetails('ask-installation', 11, '55', QUESTIONS);
 const WAIT_IDENTITY = { installationId: 'ask-installation', conversationId: 11, requestId: '55' };
 const WAIT_KEY = questionnaireWaitKey(WAIT_DETAILS, 55, 11);
 const SETTLED_DETAILS = settledDetails(WAIT_DETAILS, 'answered', { answers: [], cancelled: false });
+const APPROVAL_IDENTITY = {
+  kind: 'google-approval', version: 1, challengeId: 'draft-approval-1',
+  account: 'owner@example.com', product: 'gmail', toolName: 'gmail__create_draft',
+};
+const PENDING_APPROVAL = {
+  ...APPROVAL_IDENTITY, status: 'pending',
+  title: 'Save draft?', message: 'Review before saving.',
+  choices: [{ value: 'allow', label: 'Approve' }],
+  expiresAt: '2099-01-01T00:00:00.000Z',
+};
+const APPROVED = { ...APPROVAL_IDENTITY, status: 'approved', selectedChoice: 'allow' };
+const APPROVED_ENTRY = {
+  id: 23, kind: 'pi.tool-result',
+  model: [{
+    role: 'toolResult',
+    toolName: APPROVAL_IDENTITY.toolName, toolCallId: 'draft-1',
+    content: [{ type: 'text', text: 'Draft saved.' }],
+    details: { presentation: APPROVED },
+  }],
+};
 
 const ASSISTANT_ENTRY = {
   id: 21,
@@ -107,10 +128,7 @@ function buildLiveStates() {
     waitPresentations: new Map([[WAIT_KEY, { details: SETTLED_DETAILS, live: false, status: 'answered' }]]),
     durableWaits: [],
   });
-  return {
-    pendingState: { ...pendingState, googleSetupRevision: 4 },
-    settledState: { ...settledState, googleSetupRevision: 5 },
-  };
+  return { pendingState, settledState };
 }
 
 /** Loopback mock local control server speaking real /v1/host + /v1/bots/:botId/live SSE. */
@@ -413,7 +431,7 @@ function connectRawLegacyPeer({ url, hello }) {
   });
 }
 
-test('new Host -> new Relay -> new Client retains extended live fields and forwards revision-only SSE updates', async () => {
+test('new Host -> new Relay -> new Client retains extended live fields and forwards durable-wait-only SSE updates', async () => {
   const root = mkdtempSync(join(tmpdir(), 'pibot-live-new-new-'));
   const relayDir = join(root, 'relay');
   mkdirSync(relayDir, { recursive: true });
@@ -452,27 +470,21 @@ test('new Host -> new Relay -> new Client retains extended live fields and forwa
     const first = (await stream.next()).value;
     assert.equal(first.type, 'snapshot');
     assert.deepEqual(first.state.durableWaits, [WAIT_IDENTITY]);
-    assert.equal(first.state.googleSetupRevision, 4);
     assert.equal(first.state.history[4].messages[0].durableWait, true);
     assert.deepEqual(
       first.state.history.slice(0, 3).map((item) => item.attribution?.sourceType),
       ['google-workspace-rule', 'schedule', 'task_dispatch'],
     );
 
-    control.pushUpdate({ googleSetupRevision: 5 });
-    const revisionOnly = (await stream.next()).value;
-    assert.equal(revisionOnly.type, 'snapshot');
-    assert.equal(revisionOnly.state.googleSetupRevision, 5);
-    assert.deepEqual(revisionOnly.state.history, first.state.history);
-
-    // Trigger a durableWaits-only SSE update (previously failed host-live STATE_KEYS with BAD_FRAME).
+    // A change limited to the extension must still be forwarded as an SSE update.
     control.pushUpdate({ durableWaits: [] });
     const second = (await stream.next()).value;
     assert.equal(second.type, 'snapshot');
     assert.deepEqual(second.state.durableWaits, []);
+    assert.deepEqual(second.state.history, first.state.history);
 
     // Trigger full settled diff update.
-    const settledDiff = diffLiveState({ ...pendingState, durableWaits: [], googleSetupRevision: 5 }, settledState);
+    const settledDiff = diffLiveState({ ...pendingState, durableWaits: [] }, settledState);
     control.pushUpdate(settledDiff);
     const third = (await stream.next()).value;
     assert.equal(third.type, 'snapshot');
@@ -532,7 +544,6 @@ test('new Host -> old strict Relay -> new Client negotiates legacy downgrade wit
     assert.equal(first.type, 'snapshot');
     assert.equal(first.state.durableWaits, undefined);
     assert.equal('durableWaits' in first.state, false);
-    assert.equal('googleSetupRevision' in first.state, false);
     assert.equal('durableWait' in first.state.history[4].messages[0], false);
     assert.equal(first.state.history[0].attribution.sourceType, 'google-workspace-rule');
     assert.equal('sourceType' in first.state.history[1].attribution, false);
@@ -581,11 +592,20 @@ test('new Host -> new Relay serves downgraded legacy frames to old Client and fu
   reg.close();
 
   const { pendingState } = buildLiveStates();
+  // The SSE fixture exposes both lanes; the Relay must remove cards for the legacy peer.
+  const approvalHistory = projectLiveState({
+    entries: [APPROVED_ENTRY],
+    docs: { 'pi.live': { run: null, tools: [], nestedTools: [] }, 'pi.inbox': { items: [] } },
+  }, null).history;
+  const approvalTool = {
+    callId: 'draft-2', name: APPROVAL_IDENTITY.toolName, status: 'running',
+    output: '', truncated: false, droppedBytes: 0, droppedLines: 0, presentation: PENDING_APPROVAL,
+  };
   const control = await startMockControlServer({
     deviceId: hostDeviceId,
     token: controlToken,
     defaultWorkspace: hostDir,
-    initialState: pendingState,
+    initialState: { ...pendingState, history: [...pendingState.history, ...approvalHistory], tools: [approvalTool] },
   });
   const relay = await openRelayServer({ dataRoot: relayDir, port: 0, listenHost: '127.0.0.1' });
   let link = null;
@@ -620,17 +640,21 @@ test('new Host -> new Relay serves downgraded legacy frames to old Client and fu
     const oldLiveMsg = await oldClient.nextFrame();
     assert.equal(oldLiveMsg.type, 'live-frame');
     assert.equal('durableWaits' in oldLiveMsg.frame.state, false);
-    assert.equal('googleSetupRevision' in oldLiveMsg.frame.state, false);
     assert.equal('durableWait' in oldLiveMsg.frame.state.history[4].messages[0], false);
     assert.equal(oldLiveMsg.frame.state.history[0].attribution.sourceType, 'google-workspace-rule');
     assert.equal('sourceType' in oldLiveMsg.frame.state.history[1].attribution, false);
     assert.equal(oldLiveMsg.frame.state.history[2].attribution.sourceType, 'webhook');
+    assert.equal(oldLiveMsg.frame.state.tools[0].presentation, undefined);
+    const oldResult = oldLiveMsg.frame.state.history.at(-1).messages[0];
+    assert.equal(oldResult.presentation, undefined);
+    assert.equal(oldResult.text, 'Draft saved.');
 
-    const newStream = newClient.live(hostDeviceId, { kind: 'primary', botId: BOT_ID });
+    const newStream = newClient.live(hostDeviceId, { kind: 'primary', botId: BOT_ID, googleApproval: true });
     const newFirst = (await newStream.next()).value;
     assert.deepEqual(newFirst.state.durableWaits, [WAIT_IDENTITY]);
-    assert.equal(newFirst.state.googleSetupRevision, 4);
     assert.equal(newFirst.state.history[4].messages[0].durableWait, true);
+    assert.deepEqual(newFirst.state.tools[0].presentation, PENDING_APPROVAL);
+    assert.deepEqual(newFirst.state.history.at(-1).messages[0].presentation, APPROVED);
     assert.deepEqual(
       newFirst.state.history.slice(0, 3).map((item) => item.attribution?.sourceType),
       ['google-workspace-rule', 'schedule', 'task_dispatch'],
@@ -813,6 +837,36 @@ test('new Client rejects unnegotiated extension injection from an untrusted lega
       server.closeAllConnections?.();
     });
   }
+});
+
+test('paged history preserves settled Google approvals only for capable peers, never crashed pending forms', () => {
+  const [result] = APPROVED_ENTRY.model;
+  const entry = {
+    ...APPROVED_ENTRY,
+    model: [
+      result,
+      { ...result, toolCallId: 'draft-pending', details: { presentation: PENDING_APPROVAL } },
+      { ...result, toolName: 'codemode', toolCallId: 'code-1', details: {
+        calls: [
+          { callId: 'nested-approved', name: result.toolName, status: 'done', presentation: APPROVED },
+          { callId: 'nested-pending', name: result.toolName, status: 'interrupted', presentation: PENDING_APPROVAL },
+        ],
+      } },
+    ],
+  };
+
+  const legacy = projectGoogleApprovalHistoryEntry(entry, false);
+  assert.deepEqual(legacy.model.map(({ content }) => content), entry.model.map(({ content }) => content));
+  assert.doesNotMatch(JSON.stringify(legacy), /google-approval/);
+  assert.deepEqual(legacy.model.at(-1).details.calls.map(({ callId }) => callId), ['nested-approved', 'nested-pending']);
+
+  const capable = projectGoogleApprovalHistoryEntry(entry, true);
+  assert.deepEqual(capable.model[0].details.presentation, APPROVED);
+  assert.equal(capable.model[1].details.presentation, undefined);
+  const { calls } = capable.model[2].details;
+  assert.deepEqual(calls[0].presentation, APPROVED);
+  assert.equal(calls[1].presentation, undefined);
+  assert.equal(entry.model[1].details.presentation, PENDING_APPROVAL);
 });
 
 test('control RPC allows >8 concurrent in-flight requests on one connection through client, relay, and Host', { timeout: 15_000 }, async () => {

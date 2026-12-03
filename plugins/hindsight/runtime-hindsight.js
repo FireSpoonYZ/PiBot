@@ -208,45 +208,27 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     });
   }
 
-  async function isOutboxJobAllowedByPrivacy(job) {
-    if (!dataPrivacy) return true;
+  async function isOutboxJobAllowedByPrivacy(job, callContext = context) {
     const source = job.source;
-    const nativeId = source?.nativeId;
-    const flaggedByException = source?.privacyException === 'proactive-private-hindsight';
-    let tainted = flaggedByException;
-    if (!tainted && source?.kind === 'tool-note' && !Number.isSafeInteger(nativeId)) {
+    if (source?.privacyException === 'proactive-private-hindsight' || job.lastErrorCode === GOOGLE_WORKSPACE_PRIVACY_BLOCKED_CODE) {
       return false;
     }
-    if (!tainted && Number.isSafeInteger(nativeId) && typeof dataPrivacy.isConversationTainted === 'function') {
-      const throughEntryId = Number.isSafeInteger(source?.entryId) ? source.entryId : undefined;
-      try {
-        tainted = await dataPrivacy.isConversationTainted(nativeId, {
-          ...(throughEntryId !== undefined ? { throughEntryId } : {}),
-          callContext: context,
-        });
-      } catch {
-        return false;
-      }
-    }
-    if (!tainted) return true;
-    if (source?.kind !== 'tool-note') return false;
-    if (job.target?.kind !== 'primary') return false;
-    if (config?.sharedMemory === true) return false;
-    if (typeof dataPrivacy.canUsePrivateHindsightBank !== 'function') return false;
+    if (!dataPrivacy || (source?.kind === 'control-note' && source.nativeId === undefined)) return true;
+    // An older tool note with no cutoff cannot be admitted using a later, clean reset epoch.
+    if (!Number.isSafeInteger(source?.nativeId) || !Number.isSafeInteger(source?.entryId)) return false;
     try {
-      return dataPrivacy.canUsePrivateHindsightBank(job.botId) === true;
+      return !await dataPrivacy.isConversationTainted(source.nativeId, { throughEntryId: source.entryId, callContext });
     } catch {
+      callContext.abortSignal?.throwIfAborted();
       return false;
     }
   }
 
   async function processOneJob(store, job) {
-    // 尚未发往远端的 pending 作业先复核 Google Workspace 隐私授权，吊销后直接终态拦截、零外发。
-    if (job.state === 'pending' && job.attempts === 0) {
-      if (!(await isOutboxJobAllowedByPrivacy(job))) {
-        markPrivacyBlocked(store, job);
-        return;
-      }
+    // This includes accepted/crash-recovery jobs: revoked legacy exceptions must never reach the backend again.
+    if (!(await isOutboxJobAllowedByPrivacy(job))) {
+      markPrivacyBlocked(store, job);
+      return;
     }
 
     // 每个到期 job（含 pending/崩溃恢复）先查原 operation；仅 404/not_found 才重发同一冻结报文。
@@ -275,11 +257,6 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     if (notFound || operation?.status === 'not_found') {
       // 等待期间 Bot 可被关闭/切只读：尚未发送的建 bank/retain 不再发出，保留原 job 行与 ID。
       if (!canWriteFor(job.botId)) return;
-      // 派发前复查 Google Workspace 隐私边界与主动助手绑定：解绑或开启 sharedMemory 则终态拦截。
-      if (!(await isOutboxJobAllowedByPrivacy(job))) {
-        markPrivacyBlocked(store, job);
-        return;
-      }
       try {
         // 建 bank 被暂停时立即返回：保留原 job 状态/ID，不随后直接 retain。
         if (!await ensureBank(job.bankId, job.botId)) return;
@@ -705,6 +682,7 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     sources,
     documents,
     dataPrivacy,
+    isOutboxJobAllowedByPrivacy,
   });
 
   return {

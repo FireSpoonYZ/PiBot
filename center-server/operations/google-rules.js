@@ -103,7 +103,6 @@ const CREATE_FIELDS = new Set([
   'name',
   'instruction',
   'enabled',
-  'from',
   'to',
   'subjectContains',
   'label',
@@ -136,19 +135,11 @@ const ASSISTANT_CONFIGURE_MUTABLE_KEYS = [
   'botId',
   'mode',
   'accounts',
-  'batchWindowMinutes',
-  'digestTimes',
   'calendarEnabled',
   'calendarLeadMinutes',
 ];
 const ASSISTANT_CONFIGURE_FIELDS = new Set(ASSISTANT_CONFIGURE_MUTABLE_KEYS);
-const FORBIDDEN_ASSISTANT_CONSENT_FIELDS = new Set([
-  'hindsightprivatememory',
-  'hindsight_private_memory',
-]);
-const ASSISTANT_DIGEST_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MAX_ASSISTANT_ACCOUNTS = 20;
-const MAX_ASSISTANT_DIGEST_TIMES = 6;
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -372,9 +363,14 @@ function sanitizeGoogleRuleRuntime(runtime) {
   };
 }
 
+function hasLegacyFrom(rule) {
+  return rule.legacyFromPaused === true || (Array.isArray(rule.legacyFrom) && rule.legacyFrom.length > 0);
+}
+
 function sanitizeGoogleRule(rule) {
   if (!isPlainObject(rule)) return rule;
   const source = rule.source === 'gmail' || rule.source === 'calendar' ? rule.source : null;
+  const legacyFromPaused = hasLegacyFrom(rule);
   return {
     id: rule.id,
     name: rule.name,
@@ -383,9 +379,12 @@ function sanitizeGoogleRule(rule) {
     account: rule.account,
     source,
     event: source === 'gmail' ? 'new_email' : (source === 'calendar' ? 'starting_soon' : rule.event),
-    enabled: Boolean(rule.enabled),
+    enabled: Boolean(rule.enabled) && !legacyFromPaused,
+    ...(legacyFromPaused ? {
+      legacyFromPaused: true,
+      legacyFrom: Array.isArray(rule.legacyFrom) ? rule.legacyFrom.filter(item => typeof item === 'string') : [],
+    } : {}),
     ...(source === 'gmail' ? {
-      ...(Array.isArray(rule.from) && rule.from.length ? { from: [...rule.from] } : {}),
       ...(Array.isArray(rule.to) && rule.to.length ? { to: [...rule.to] } : {}),
       ...(typeof rule.subjectContains === 'string' && rule.subjectContains ? { subjectContains: rule.subjectContains } : {}),
       ...(typeof rule.label === 'string' && rule.label ? { label: rule.label } : {}),
@@ -509,13 +508,8 @@ function sanitizeGoogleAssistant(assistant) {
     accounts: Array.isArray(assistant.accounts)
       ? assistant.accounts.filter((item) => typeof item === 'string' && item.trim())
       : [],
-    batchWindowMinutes: Number.isInteger(assistant.batchWindowMinutes) ? assistant.batchWindowMinutes : 10,
-    digestTimes: Array.isArray(assistant.digestTimes)
-      ? assistant.digestTimes.filter((item) => typeof item === 'string' && ASSISTANT_DIGEST_TIME_RE.test(item))
-      : [],
     calendarEnabled: Boolean(assistant.calendarEnabled),
     calendarLeadMinutes: Number.isInteger(assistant.calendarLeadMinutes) ? assistant.calendarLeadMinutes : 15,
-    hindsightPrivateMemory: Boolean(assistant.hindsightPrivateMemory),
     revision: Number.isInteger(assistant.revision) ? assistant.revision : 1,
     listeningSince: typeof assistant.listeningSince === 'string' ? assistant.listeningSince : null,
     createdAt: typeof assistant.createdAt === 'string' ? assistant.createdAt : null,
@@ -531,7 +525,6 @@ function sanitizeGoogleAssistantRuntime(runtime) {
     detail: typeof runtime.detail === 'string' ? scrubGoogleSecrets(runtime.detail).slice(0, 400) : null,
     lastCheckedAt: typeof runtime.lastCheckedAt === 'string' ? runtime.lastCheckedAt : null,
     lastEventAt: typeof runtime.lastEventAt === 'string' ? runtime.lastEventAt : null,
-    pendingBucketCount: Number.isInteger(runtime.pendingBucketCount) ? runtime.pendingBucketCount : 0,
     pendingDeliveryCount: Number.isInteger(runtime.pendingDeliveryCount) ? runtime.pendingDeliveryCount : 0,
     missedCount: Number.isInteger(runtime.missedCount) ? runtime.missedCount : 0,
     targetOnline: typeof runtime.targetOnline === 'boolean' ? runtime.targetOnline : null,
@@ -549,49 +542,6 @@ async function getExistingGoogleRule(deps, id) {
     : null;
   if (!existing) fail('NOT_FOUND', 'Google rule not found');
   return existing;
-}
-
-function assertExistingRuleExplicitBinding(existing) {
-  if (!isPlainObject(existing)) {
-    fail('NOT_FOUND', 'Google rule not found');
-  }
-  const id = assertGoogleRuleId(existing.id);
-  const deviceId = typeof existing.deviceId === 'string' && existing.deviceId.trim() && existing.deviceId.length <= 128
-    ? existing.deviceId.trim()
-    : fail('INVALID_STATE', 'Existing Google rule is missing an explicit target deviceId');
-  const botId = typeof existing.botId === 'string' && existing.botId.trim() && existing.botId.length <= 128
-    ? existing.botId.trim()
-    : fail('INVALID_STATE', 'Existing Google rule is missing an explicit target botId');
-  const account = typeof existing.account === 'string' && existing.account.trim() && existing.account.trim().length <= MAX_FILTER_LENGTH
-    ? existing.account.trim().toLowerCase()
-    : fail('INVALID_STATE', 'Existing Google rule is missing an explicit Google account');
-  const source = existing.source === 'gmail' || existing.source === 'calendar'
-    ? existing.source
-    : fail('INVALID_STATE', 'Existing Google rule has an unsupported source');
-  const instruction = typeof existing.instruction === 'string' && existing.instruction.trim() && existing.instruction.length <= 8000
-    ? existing.instruction
-    : fail('INVALID_STATE', 'Existing Google rule is missing an instruction');
-  const name = typeof existing.name === 'string' && existing.name.trim() && existing.name.trim().length <= 80
-    ? existing.name.trim()
-    : undefined;
-
-  return {
-    id,
-    deviceId,
-    botId,
-    account,
-    source,
-    event: source === 'gmail' ? 'new_email' : 'starting_soon',
-    instruction,
-    name,
-    enabled: Boolean(existing.enabled),
-    from: Array.isArray(existing.from) && existing.from.length ? [...existing.from] : undefined,
-    to: Array.isArray(existing.to) && existing.to.length ? [...existing.to] : undefined,
-    subjectContains: typeof existing.subjectContains === 'string' && existing.subjectContains ? existing.subjectContains : undefined,
-    label: typeof existing.label === 'string' && existing.label ? existing.label : undefined,
-    calendar: typeof existing.calendar === 'string' && existing.calendar ? existing.calendar : 'primary',
-    minutesBefore: Number.isInteger(existing.minutesBefore) ? existing.minutesBefore : 10,
-  };
 }
 
 function assertSourceAndEvent(source, event) {
@@ -628,20 +578,23 @@ function resolveCreateTarget(inputArgs, actor) {
 }
 
 function extractSourceFilters(inputArgs, source) {
-  const hasGmailFields = inputArgs.from !== undefined
-    || inputArgs.to !== undefined
+  const hasGmailFields = inputArgs.to !== undefined
     || inputArgs.subjectContains !== undefined
     || inputArgs.label !== undefined;
   const hasCalendarFields = inputArgs.calendar !== undefined
     || inputArgs.minutesBefore !== undefined;
 
   const filters = {};
+  const from = inputArgs.from;
+  if (from !== undefined) {
+    if (from !== null && !(Array.isArray(from) && from.length === 0)) {
+      fail('INVALID_ARGUMENT', 'from can only be cleared with null or []');
+    }
+    filters.from = from;
+  }
   if (source === 'gmail') {
     if (hasCalendarFields) {
       fail('INVALID_ARGUMENT', 'calendar and minutesBefore are not valid for gmail rules');
-    }
-    if (inputArgs.from !== undefined) {
-      filters.from = normalizeAddressListInput(inputArgs.from, 'from');
     }
     if (inputArgs.to !== undefined) {
       filters.to = normalizeAddressListInput(inputArgs.to, 'to');
@@ -654,7 +607,7 @@ function extractSourceFilters(inputArgs, source) {
     }
   } else {
     if (hasGmailFields) {
-      fail('INVALID_ARGUMENT', 'from, to, subjectContains, and label are not valid for calendar rules');
+      fail('INVALID_ARGUMENT', 'to, subjectContains, and label are not valid for calendar rules');
     }
     if (inputArgs.calendar !== undefined) {
       filters.calendar = normalizeOptionalFilterText(inputArgs.calendar, 'calendar');
@@ -671,59 +624,6 @@ function extractSourceFilters(inputArgs, source) {
     }
   }
   return filters;
-}
-
-function buildPreservedSaveBody(bound, patch = {}) {
-  const nextSource = patch.source !== undefined ? patch.source : bound.source;
-  const nextEvent = nextSource === 'gmail' ? 'new_email' : 'starting_soon';
-  const sameSource = nextSource === bound.source;
-  const body = {
-    id: bound.id,
-    deviceId: patch.deviceId !== undefined ? patch.deviceId : bound.deviceId,
-    botId: patch.botId !== undefined ? patch.botId : bound.botId,
-    account: patch.account !== undefined ? patch.account : bound.account,
-    source: nextSource,
-    event: nextEvent,
-    enabled: patch.enabled !== undefined ? patch.enabled : bound.enabled,
-    instruction: patch.instruction !== undefined ? patch.instruction : bound.instruction,
-  };
-  if (patch.name !== undefined) {
-    body.name = patch.name;
-  } else if (bound.name !== undefined) {
-    body.name = bound.name;
-  }
-
-  if (nextSource === 'gmail') {
-    if (patch.from !== undefined) {
-      body.from = patch.from;
-    } else if (sameSource && bound.from !== undefined) {
-      body.from = bound.from;
-    }
-    if (patch.to !== undefined) {
-      body.to = patch.to;
-    } else if (sameSource && bound.to !== undefined) {
-      body.to = bound.to;
-    }
-    if (patch.subjectContains !== undefined) {
-      body.subjectContains = patch.subjectContains;
-    } else if (sameSource && bound.subjectContains !== undefined) {
-      body.subjectContains = bound.subjectContains;
-    }
-    if (patch.label !== undefined) {
-      body.label = patch.label;
-    } else if (sameSource && bound.label !== undefined) {
-      body.label = bound.label;
-    }
-  } else {
-    body.calendar = patch.calendar !== undefined
-      ? (patch.calendar === null ? 'primary' : patch.calendar)
-      : (sameSource ? bound.calendar : 'primary');
-    body.minutesBefore = patch.minutesBefore !== undefined
-      ? patch.minutesBefore
-      : (sameSource ? bound.minutesBefore : 10);
-  }
-
-  return body;
 }
 
 export function createGoogleRuleHandlers(deps = {}) {
@@ -826,7 +726,6 @@ export function createGoogleRuleHandlers(deps = {}) {
       };
 
       if (source === 'gmail') {
-        if (filters.from) body.from = filters.from;
         if (filters.to) body.to = filters.to;
         if (filters.subjectContains) body.subjectContains = filters.subjectContains;
         if (filters.label) body.label = filters.label;
@@ -852,11 +751,16 @@ export function createGoogleRuleHandlers(deps = {}) {
       }
 
       const existing = await getExistingGoogleRule(deps, id);
-      const bound = assertExistingRuleExplicitBinding(existing);
-      assertActorRuleTargetAllowed(actor, bound);
+      assertActorRuleTargetAllowed(actor, existing);
 
-      const body = buildPreservedSaveBody(bound, { enabled: inputArgs.enabled });
-      const res = await invokeGoogleRules(deps, 'save', body);
+      if (inputArgs.enabled && hasLegacyFrom(existing)) {
+        fail('INVALID_STATE', 'Clear the legacy Gmail from filter with an update (from: null or []) before enabling this rule');
+      }
+      const res = await invokeGoogleRules(deps, 'save', {
+        id,
+        enabled: inputArgs.enabled,
+        ...(typeof existing.updatedAt === 'string' && existing.updatedAt ? { expectedUpdatedAt: existing.updatedAt } : {}),
+      });
       return {
         rule: sanitizeGoogleRule(res?.rule ?? res),
       };
@@ -873,10 +777,9 @@ export function createGoogleRuleHandlers(deps = {}) {
       }
 
       const existing = await getExistingGoogleRule(deps, id);
-      const bound = assertExistingRuleExplicitBinding(existing);
-      assertActorRuleTargetAllowed(actor, bound);
+      assertActorRuleTargetAllowed(actor, existing);
 
-      const patch = {};
+      const patch = { id };
 
       if (inputArgs.deviceId !== undefined) {
         patch.deviceId = assertTrimmedId(inputArgs.deviceId, 'deviceId', 128);
@@ -885,15 +788,15 @@ export function createGoogleRuleHandlers(deps = {}) {
         patch.botId = assertTrimmedId(inputArgs.botId, 'botId', 128);
       }
       assertActorRuleTargetAllowed(actor, {
-        deviceId: patch.deviceId ?? bound.deviceId,
-        botId: patch.botId ?? bound.botId,
+        deviceId: patch.deviceId ?? existing.deviceId,
+        botId: patch.botId ?? existing.botId,
       });
 
       if (inputArgs.account !== undefined) {
         patch.account = assertNonEmptyText(inputArgs.account, 'account', MAX_FILTER_LENGTH).trim().toLowerCase();
       }
       const { source: nextSource } = assertSourceAndEvent(
-        inputArgs.source !== undefined ? inputArgs.source : bound.source,
+        inputArgs.source !== undefined ? inputArgs.source : existing.source,
         inputArgs.event,
       );
       if (inputArgs.source !== undefined) {
@@ -914,9 +817,14 @@ export function createGoogleRuleHandlers(deps = {}) {
       }
 
       Object.assign(patch, extractSourceFilters(inputArgs, nextSource));
+      if (patch.enabled && hasLegacyFrom(existing) && patch.from === undefined) {
+        fail('INVALID_STATE', 'Clear the legacy Gmail from filter with from: null or [] before enabling this rule');
+      }
+      if (typeof existing.updatedAt === 'string' && existing.updatedAt) {
+        patch.expectedUpdatedAt = existing.updatedAt;
+      }
 
-      const body = buildPreservedSaveBody(bound, patch);
-      const res = await invokeGoogleRules(deps, 'save', body);
+      const res = await invokeGoogleRules(deps, 'save', patch);
       return {
         rule: sanitizeGoogleRule(res?.rule ?? res),
       };
@@ -963,23 +871,7 @@ export function createGoogleRuleHandlers(deps = {}) {
     async automation_google_assistant_configure(args, rawActor) {
       const actor = validateActor(rawActor);
       const inputArgs = requirePlainObject(args);
-
-      for (const key of Object.keys(inputArgs)) {
-        if (PROTOTYPE_KEYS.has(key)) {
-          fail('INVALID_ARGUMENT', `Disallowed field: ${key}`);
-        }
-        const lower = key.toLowerCase();
-        if (FORBIDDEN_AUTH_FIELD_SET.has(lower)) {
-          fail('FORBIDDEN', `OAuth, credential, token, and permission field '${key}' is forbidden`);
-        }
-        if (FORBIDDEN_ASSISTANT_CONSENT_FIELDS.has(lower)) {
-          fail('FORBIDDEN', 'hindsightPrivateMemory consent can only be configured by the Center owner');
-        }
-        if (!ASSISTANT_CONFIGURE_FIELDS.has(key)) {
-          fail('INVALID_ARGUMENT', `Unknown field: ${key}`);
-        }
-      }
-
+      assertCleanFields(inputArgs, ASSISTANT_CONFIGURE_FIELDS);
       if (!ASSISTANT_CONFIGURE_MUTABLE_KEYS.some((key) => inputArgs[key] !== undefined)) {
         fail('INVALID_ARGUMENT', 'At least one mutable assistant field must be provided');
       }
@@ -1004,14 +896,7 @@ export function createGoogleRuleHandlers(deps = {}) {
         ({ deviceId, botId } = resolveCreateTarget(inputArgs, actor));
       }
 
-      const sameTarget = Boolean(existing && deviceId === existing.deviceId && botId === existing.botId);
-      const body = {
-        deviceId,
-        botId,
-        // Preserve owner-granted private memory ONLY when target Bot is unchanged;
-        // creating or redirecting to a different Bot always resets hindsightPrivateMemory to false.
-        hindsightPrivateMemory: sameTarget ? Boolean(existing.hindsightPrivateMemory) : false,
-      };
+      const body = { deviceId, botId };
 
       if (inputArgs.enabled !== undefined) {
         if (typeof inputArgs.enabled !== 'boolean') {
@@ -1037,28 +922,6 @@ export function createGoogleRuleHandlers(deps = {}) {
           cleaned.push(entry);
         }
         body.accounts = [...new Set(cleaned)].sort();
-      }
-
-      if (inputArgs.batchWindowMinutes !== undefined) {
-        if (!Number.isSafeInteger(inputArgs.batchWindowMinutes) || inputArgs.batchWindowMinutes < 1 || inputArgs.batchWindowMinutes > MAX_MINUTES_BEFORE) {
-          fail('INVALID_ARGUMENT', `batchWindowMinutes must be an integer between 1 and ${MAX_MINUTES_BEFORE}`);
-        }
-        body.batchWindowMinutes = inputArgs.batchWindowMinutes;
-      }
-
-      if (inputArgs.digestTimes !== undefined) {
-        if (!Array.isArray(inputArgs.digestTimes) || inputArgs.digestTimes.length > MAX_ASSISTANT_DIGEST_TIMES) {
-          fail('INVALID_ARGUMENT', `digestTimes must be an array of at most ${MAX_ASSISTANT_DIGEST_TIMES} HH:mm strings`);
-        }
-        const times = [];
-        for (let i = 0; i < inputArgs.digestTimes.length; i += 1) {
-          const entry = inputArgs.digestTimes[i];
-          if (typeof entry !== 'string' || !entry.isWellFormed() || !ASSISTANT_DIGEST_TIME_RE.test(entry.trim())) {
-            fail('INVALID_ARGUMENT', `Invalid digestTimes[${i}]`);
-          }
-          times.push(entry.trim());
-        }
-        body.digestTimes = [...new Set(times)].sort();
       }
 
       if (inputArgs.calendarEnabled !== undefined) {

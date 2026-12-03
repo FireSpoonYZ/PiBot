@@ -54,6 +54,7 @@ import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
 import type { BodyPart, BotAvatar, CenterFileRecord } from '../../center-contract/index.js';
+import { GOOGLE_APPROVAL_ACTION } from '../../center-contract/google-workspace.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../../desktop/web/src/types';
 import type { DesktopUiProfile, CenterModelPicker } from '../../host-core/desktop-client.js';
 import type {
@@ -70,19 +71,9 @@ import type {
 import type { ShowerCall } from './ShowerPreview';
 import { BotScreenPanel } from './BotScreenPanel';
 import BotBrowserPanel from './bot-browser/BotBrowserPanel';
-import type { BrowserDestination } from './bot-browser/protocol';
 import { createAndroidNativePresenter } from './bot-browser/androidNativePresenter';
 import { createBrowserFrameSubscriber } from './bot-browser/relayStream';
-import { GoogleSetupWizard } from './google/GoogleSetupWizard';
-import { continueGoogleSetupAfterSignInRejection, selectCurrentGoogleSetup } from './google/currentGoogleSetup';
-import { openExternalUrl } from './center-admin/openExternalUrl';
-import type {
-  BotBrowserControlCall,
-  GoogleChatCardContext,
-  GoogleSetupControlCall,
-  GoogleSetupControlState,
-  GoogleSetupPresentation,
-} from './google/types';
+import type { BotBrowserControlCall, GoogleChatCardContext } from './google/types';
 import { BotBoard } from './BotBoard';
 import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget } from './useBotBoard';
 import { CapabilitiesPage } from './bot-settings/CapabilitiesPage';
@@ -143,7 +134,7 @@ import {
   stripTrailingHostAttachmentLines,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
-import type { QuestionnaireSubmitPayload, VaultUnlockSubmitPayload } from './ToolPresentation';
+import type { GoogleApprovalSubmitPayload, QuestionnaireSubmitPayload, VaultUnlockSubmitPayload } from './ToolPresentation';
 import {
   IMAGE_MAX_COUNT,
   IMAGE_MAX_TOTAL_BYTES,
@@ -375,7 +366,6 @@ const BOT_SCOPED_SCREENS: ReadonlySet<MobileHubScreen> = new Set([
   'bot-schedules',
   'bot-screen',
   'bot-browser',
-  'bot-google-setup',
 ]);
 
 const CREATE_AVATAR_DRAFT_KEY = '__create__';
@@ -2661,6 +2651,7 @@ export function HostPage({
       const generation = ++chatLoadGeneration.current;
       const current = () => generation === chatLoadGeneration.current && !deletingBots.current.has(bot.key);
       // 同一聊天前台恢复/重连时保留现有 live，直到新快照到达；旧消息只来自实时快照时不会被清空。
+      const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
       const historyErrorText = t('历史记录暂时无法加载，正在重试…', 'History temporarily unavailable; retrying…');
 
       // 历史读取与实时观察并行：观察快照尽早呈现最近轮次，全量历史经同 scope+代际 flight 后台补齐。
@@ -2703,7 +2694,7 @@ export function HostPage({
           if (!fresh()) return null;
           const histEnv = await BotHost.call({
             method: 'history',
-            params: { botId: bot.botId, limit, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
+            params: { botId: bot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
           });
           return (histEnv.result as HostHistoryPage) ?? null;
         }));
@@ -2717,7 +2708,7 @@ export function HostPage({
           );
           observeIdRef.current = obsId;
           observeTargetRef.current = binding ? { observationId: obsId, ...binding } : undefined;
-          await BotHost.observe({ observationId: obsId, target: { kind: 'primary', botId: bot.botId } });
+          await BotHost.observe({ observationId: obsId, target });
           if (current()) setChatObservationError('');
           if (!current()) void BotHost.cancelObservation({ observationId: obsId }).catch(() => {});
         } catch {
@@ -2733,13 +2724,14 @@ export function HostPage({
           const page = await api.call(identity, 'history', {
             botId: bot.botId,
             limit,
+            googleApproval: true,
             ...(chunked ? { chunked: true } : {}),
             ...(cursor ? { cursor } : {}),
           });
           return (page as unknown as HostHistoryPage) ?? null;
         }));
         try {
-          const handle = api.observe(identity, { kind: 'primary', botId: bot.botId }, ev => {
+          const handle = api.observe(identity, target, ev => {
             if (!current()) return;
             if ('error' in ev) { setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); return; }
             if (!('frame' in ev)) return;
@@ -2868,7 +2860,7 @@ export function HostPage({
             if (!fresh()) return null;
             const env = await BotHost.call({
               method: 'history',
-              params: { botId: chatBotId, limit, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
+              params: { botId: chatBotId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
             });
             return (env.result as HostHistoryPage) ?? null;
           });
@@ -2879,6 +2871,7 @@ export function HostPage({
           const page = await remoteTarget.api.call(remoteTarget.identity, 'history', {
             botId: chatBotId,
             limit,
+            googleApproval: true,
             ...(chunked ? { chunked: true } : {}),
             ...(cursor ? { cursor } : {}),
           });
@@ -3933,7 +3926,7 @@ export function HostPage({
             if (!fresh()) return null;
             const env = await BotHost.call({
               method: 'history',
-              params: { botId: bot.botId, limit, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
+              params: { botId: bot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
             });
             return (env.result as HostHistoryPage) ?? null;
           }),
@@ -4061,7 +4054,7 @@ export function HostPage({
             return fetchBotHistoryPages(async (cursor, limit, chunked) => {
               const env = await BotHost.call({
                 method: 'history',
-                params: { botId: bot.botId, limit, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
+                params: { botId: bot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
               });
               return (env.result as HostHistoryPage) ?? null;
             });
@@ -4073,6 +4066,7 @@ export function HostPage({
             const page = await api.call(identity, 'history', {
               botId: bot.botId,
               limit,
+              googleApproval: true,
               ...(chunked ? { chunked: true } : {}),
               ...(cursor ? { cursor } : {}),
             });
@@ -5748,7 +5742,7 @@ export function HostPage({
           if (!fresh()) return null;
           const env = await BotHost.call({
             method: 'history',
-            params: { botId: targetBot.botId, limit, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
+            params: { botId: targetBot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
           });
           return (env.result as HostHistoryPage) ?? null;
         });
@@ -5761,6 +5755,7 @@ export function HostPage({
           const page = await api.call(identity, 'history', {
             botId: targetBot.botId,
             limit,
+            googleApproval: true,
             ...(chunked ? { chunked: true } : {}),
             ...(cursor ? { cursor } : {}),
           });
@@ -5850,10 +5845,6 @@ export function HostPage({
     });
   }, [allChatItems, effectiveChatLive, activeBot, currentClearedAfter, recoveringChat, isBotBusy, displayGeneratingText, liveGenerationAttr, chatLiveIsCollaborative, knownBots, activeDurableWaits]);
 
-  const currentGoogleSetup = useMemo(
-    () => selectCurrentGoogleSetup(allChatTurns),
-    [allChatTurns],
-  );
 
   const activeTurnStartedAt = useMemo(
     () => resolveActiveTurnStartedAt(botActivity),
@@ -6574,7 +6565,7 @@ export function HostPage({
     activeBot?.hostKind, showerIdentity?.profileId, showerIdentity?.generation, showerIdentity?.kind]);
   const botPanelConnected = Boolean(showerConnected &&
     (activeBot?.hostKind !== 'local' || activeBot.deviceId === localHost?.deviceId));
-  const callBotPanel = useCallback(<M extends 'vaultControl' | 'reviewBotSkills',>(
+  const callBotPanel = useCallback(<M extends 'vaultControl' | 'reviewBotSkills' | 'browserControl' | typeof GOOGLE_APPROVAL_ACTION,>(
     method: M,
     params: RemoteControlMethodMap[M]['params'],
   ) => {
@@ -6604,39 +6595,10 @@ export function HostPage({
     (input: VaultUnlockSubmitPayload) => callVault({ action: 'respondUnlock', ...input }),
     [callVault],
   );
-  // Bot 内置浏览器与 Google 建项向导控制：volatile RPC 绑定当前目标 Host 与 Bot，不经持久 outbox。
-  const callHostVolatile = useCallback(
-    async (method: 'browserControl' | 'googleSetupControl', input: Record<string, unknown>) => {
-      if (!activeBot || !botPanelConnected) throw Object.assign(new Error('Host offline'), { code: 'OFFLINE' });
-      const payload = { ...input, botId: activeBot.botId };
-      if (activeBot.hostKind === 'local') {
-        if (localHostRef.current?.phase !== 'running' || localHostRef.current.deviceId !== activeBot.deviceId) {
-          throw Object.assign(new Error('Local host offline'), { code: 'OFFLINE' });
-        }
-        const env = await BotHost.call({ method, params: payload });
-        return (env?.result ?? {}) as Record<string, unknown>;
-      }
-      const api = remoteClientRef.current?.api;
-      const current = api?.identity;
-      if (
-        !api ||
-        !api.transportConnected ||
-        !current ||
-        !showerIdentity ||
-        current.profileId !== showerIdentity.profileId ||
-        current.generation !== showerIdentity.generation ||
-        current.kind !== showerIdentity.kind
-      ) {
-        throw Object.assign(new Error('Target host not connected'), { code: 'NOT_CONNECTED' });
-      }
-      const rawApi = api as unknown as {
-        call: (id: DesktopIdentity, m: string, params: Record<string, unknown>) => Promise<unknown>;
-      };
-      const res = await rawApi.call(showerIdentity, method, payload);
-      return (res ?? {}) as Record<string, unknown>;
-    },
-    [activeBot, botPanelConnected, showerIdentity],
-  );
+  const respondGoogleApproval = useCallback((input: GoogleApprovalSubmitPayload): Promise<unknown> => {
+    if (activeBot?.archivedAt) return Promise.reject({ code: 'NOT_CONNECTED' });
+    return callBotPanel(GOOGLE_APPROVAL_ACTION, input);
+  }, [activeBot?.archivedAt, callBotPanel]);
   // The on-device Host keeps browser control on its local bridge.
   const browserApi = remoteClientRef.current?.api;
   const browserDeviceId = activeBot?.deviceId;
@@ -6653,16 +6615,13 @@ export function HostPage({
     [browserApi, browserRelayIdentity, showerBotId],
   );
   const callBrowser = useCallback<BotBrowserControlCall>(async input => {
-    if (browserRelayIdentity && browserApi && showerBotId && botPanelConnected) {
-      const params = { ...input, botId: showerBotId } as RemoteControlMethodMap['browserControl']['params'];
+    if (!showerBotId) throw Object.assign(new Error('No target Bot'), { code: 'OFFLINE' });
+    const params = { ...input, botId: showerBotId } as RemoteControlMethodMap['browserControl']['params'];
+    if (browserRelayIdentity && browserApi && botPanelConnected) {
       return await browserApi.call(browserRelayIdentity, 'browserControl', params) as unknown as Record<string, unknown>;
     }
-    return callHostVolatile('browserControl', input);
-  }, [browserApi, browserRelayIdentity, showerBotId, botPanelConnected, callHostVolatile]);
-  const callGoogleSetup = useCallback<GoogleSetupControlCall>(
-    async input => (await callHostVolatile('googleSetupControl', input)) as unknown as GoogleSetupControlState,
-    [callHostVolatile],
-  );
+    return (await callBotPanel('browserControl', params) ?? {}) as Record<string, unknown>;
+  }, [browserApi, browserRelayIdentity, showerBotId, botPanelConnected, callBotPanel]);
   const selectGoogleAccount = useCallback(
     async (selection: {
       email: string;
@@ -6672,49 +6631,6 @@ export function HostPage({
       cancelled?: boolean;
     }) => {
       if (!activeBot) throw new Error(t('目标不可用，未提交', 'Target unavailable; not submitted'));
-      if (selection.requestId && selection.installationId) {
-        const actionInput: Record<string, string | number | boolean> = {
-          requestId: selection.requestId,
-          account: selection.email,
-          cancelled: Boolean(selection.cancelled),
-        };
-        if (selection.conversationId !== undefined) {
-          actionInput.conversationId = selection.conversationId;
-        }
-        if (activeBot.hostKind === 'local') {
-          const deviceId = localHost?.deviceId;
-          if (!deviceId) throw new Error(t('本机设备身份未就绪，未提交', 'Local device identity not ready'));
-          const env = await BotHost.call({
-            method: 'callCapabilityAction',
-            params: {
-              installationId: selection.installationId,
-              action: 'selectGoogleAccount',
-              request: {
-                requestId: uuid(),
-                deviceId,
-                botId: activeBot.botId,
-                input: actionInput,
-              },
-            },
-          });
-          return env?.result;
-        }
-        const api = remoteClientRef.current?.api;
-        const identity = activeBot.remoteIdentity;
-        if (!api || !identity || !remoteConnected || activeBot.online === false) {
-          throw new Error(t('目标设备离线，未提交', 'Target device offline'));
-        }
-        return api.call(identity, 'callCapabilityAction', {
-          installationId: selection.installationId,
-          action: 'selectGoogleAccount',
-          request: {
-            requestId: uuid(),
-            deviceId: identity.targetDeviceId,
-            botId: activeBot.botId,
-            input: actionInput,
-          },
-        });
-      }
       if (!selection.cancelled && selection.email) {
         const reply = t(`请使用 Google 账号 ${selection.email} 继续处理刚才的请求。`, `Please continue using Google account ${selection.email}.`);
         if (activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current) {
@@ -6742,16 +6658,6 @@ export function HostPage({
     saveCurrentChatAnchor();
     nav.push({ screen: 'bot-browser', botKey: activeBot.key });
   }, [activeBot, captureFullscreenTriggerFocus, nav, saveCurrentChatAnchor]);
-  const [browserDestination, setBrowserDestination] = useState<{ scope: string; value: BrowserDestination } | null>(null);
-  const browserDestinationScope = `${showerPreviewKey}:${browserRelayIdentity?.generation ?? '-'}`;
-  const openBrowserDestination = useCallback((value: BrowserDestination) => {
-    if (!activeBot) return;
-    setBrowserDestination({ scope: browserDestinationScope, value });
-    openBotBrowser();
-  }, [activeBot, browserDestinationScope, openBotBrowser]);
-  useEffect(() => {
-    setBrowserDestination(current => screen === 'bot-browser' && current?.scope === browserDestinationScope ? current : null);
-  }, [screen, browserDestinationScope]);
   const mobileGoogleContext = useMemo<GoogleChatCardContext | undefined>(() => {
     if (!activeBot) return undefined;
     const brokerApi = remoteClientRef.current?.api ?? null;
@@ -6759,17 +6665,8 @@ export function HostPage({
     return {
       api: brokerApi,
       identity: brokerIdentity,
-      deviceId: activeBot.deviceId,
-      botId: activeBot.botId,
-      botName: activeBot.role,
-      hostLabel: activeBot.hostLabel,
-      hostPlatform: activeBot.platform,
       isLocalAndroid: isLocalAndroidBot(activeBot),
-      connected: botPanelConnected,
-      callGoogleSetup,
-      callBrowser,
       onOpenBrowser: openBotBrowser,
-      onOpenBrowserDestination: openBrowserDestination,
       onOpenCapabilities: () => {
         if (remoteConnected && remoteIdentity && (activeBot.hostKind !== 'local' || localHost?.deviceId)) {
           openModelPickerSheet('capabilities');
@@ -6783,11 +6680,7 @@ export function HostPage({
   }, [
     activeBot,
     remoteIdentity,
-    botPanelConnected,
-    callGoogleSetup,
-    callBrowser,
     openBotBrowser,
-    openBrowserDestination,
     remoteConnected,
     localHost?.deviceId,
     openInAppCenterAdmin,
@@ -6911,17 +6804,14 @@ export function HostPage({
   const lastChatScreenTurnsRef = useRef<{
     botKey: string | null;
     turns: typeof visibleTurns;
-    currentGoogleSetup: GoogleSetupPresentation | undefined;
   }>({
     botKey: null,
     turns: [],
-    currentGoogleSetup: undefined,
   });
   if (screen === 'chat' && chatScreenBot) {
     lastChatScreenTurnsRef.current = {
       botKey: chatScreenBot.key,
       turns: visibleTurns,
-      currentGoogleSetup,
     };
   }
   const useCachedHiddenChatScreen = Boolean(
@@ -6933,10 +6823,6 @@ export function HostPage({
   const chatScreenVisibleTurns = useCachedHiddenChatScreen
     ? lastChatScreenTurnsRef.current.turns
     : visibleTurns;
-  const chatScreenGoogleSetup = useCachedHiddenChatScreen
-    ? lastChatScreenTurnsRef.current.currentGoogleSetup
-    : currentGoogleSetup;
-
   // C7: board.storageError 路由到 F1 浮层通知，移除文档流内 .bot-board-warning。
   useEffect(() => {
     const msg = screen === 'chat' ? board.storageError?.trim() : '';
@@ -7409,8 +7295,8 @@ export function HostPage({
           onOpenBubbleActions={setBubbleActionTurn}
           onSubmitQuestionnaire={submitQuestionnaire}
           onSubmitVaultUnlock={submitVaultUnlock}
+          onRespondGoogleApproval={respondGoogleApproval}
           googleContext={mobileGoogleContext}
-          currentGoogleSetup={chatScreenGoogleSetup}
           onOpenBrowser={openBotBrowser}
           browserTakeoverHint={browserTakeoverHint}
           canStopBot={canStopBot}
@@ -7797,32 +7683,6 @@ export function HostPage({
       )}
 
       {/* ==================== SCREEN 3C: FULL-SCREEN BOT BROWSER VIEW ==================== */}
-      {screen === 'bot-google-setup' && activeBot && (
-        <SettingsSheet
-          title={t('Google 配置向导', 'Google setup wizard')}
-          onClose={() => {
-            if (!popScreen()) nav.resetTo({ screen: 'hub' });
-          }}
-        >
-          <GoogleSetupWizard
-            key={activeBot.key}
-            api={mobileGoogleContext?.api}
-            identity={mobileGoogleContext?.identity}
-            botId={activeBot.botId}
-            botName={activeBot.role}
-            isLocalAndroid={isLocalAndroidBot(activeBot)}
-            autoStart
-            callGoogleSetup={callGoogleSetup}
-            onOpenBrowser={openBotBrowser}
-            onOpenBrowserDestination={openBrowserDestination}
-            onOpenCenterAdmin={() => openInAppCenterAdmin('google')}
-            onClose={() => {
-              if (!popScreen()) nav.resetTo({ screen: 'hub' });
-            }}
-          />
-        </SettingsSheet>
-      )}
-
       {screen === 'bot-browser' && activeBot && (
         <div className="gws-mobile-browser-screen">
           <BotBrowserPanel
@@ -7833,20 +7693,8 @@ export function HostPage({
             mode="fullscreen"
             connected={botPanelConnected}
             request={callBrowser}
-            destination={browserDestination?.scope === browserDestinationScope ? browserDestination.value : undefined}
-            onDestinationConsumed={() => setBrowserDestination(null)}
             subscribeFrames={subscribeBrowserFrames}
             nativePresenter={androidNativePresenter}
-            onSwitchToExternalGuide={async (url, reason, rejection) => {
-              if (reason === 'google-sign-in-rejected') {
-                if (await continueGoogleSetupAfterSignInRejection(callGoogleSetup, openExternalUrl, rejection)) {
-                  if (!popScreen()) nav.resetTo({ screen: 'chat', botKey: activeBot.key });
-                }
-                return;
-              }
-              void callGoogleSetup({ action: 'resume', mode: 'guide-browser' }).catch(() => {});
-              if (url) await openExternalUrl(url);
-            }}
             onClose={() => {
               if (!popScreen()) nav.resetTo({ screen: 'chat', botKey: activeBot.key });
             }}
@@ -8213,12 +8061,7 @@ export function HostPage({
             );
             if (target) openBotProfile(target);
           }}
-          onStartGoogleSetupWizard={(deviceId, botId) => {
-            const target = allBotItems.find(item => item.deviceId === deviceId && item.botId === botId);
-            if (!target) return;
-            setActiveBotKey(target.key);
-            nav.push({ screen: 'bot-google-setup', botKey: target.key });
-          }}
+          onStartGoogleSetupWizard={() => openInAppCenterAdmin('google')}
         />
       )}
 
@@ -8274,9 +8117,6 @@ export function HostPage({
             botId={modelTarget.botId}
             botName={activeBot.role}
             mode="tools"
-            hostPlatform={activeBot.platform}
-            isLocalAndroid={isLocalAndroidBot(activeBot)}
-            callGoogleSetup={callGoogleSetup}
             onOpenBrowser={() => {
               setModelTarget(null);
               openBotBrowser();

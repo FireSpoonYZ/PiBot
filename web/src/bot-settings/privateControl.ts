@@ -3,12 +3,10 @@ import type {
   BrowserControlResult,
   DesktopIdentity,
   DesktopPanelApi,
-  GoogleSetupControlInput,
-  GoogleSetupControlResult,
 } from '../../../desktop/web/src/types';
 import { centerAdminRequest } from './centerAdminBroker';
 
-export type PrivateBotControlMethod = 'browserControl' | 'googleSetupControl';
+export type PrivateBotControlMethod = 'browserControl';
 
 export interface MobileOrDesktopControlTarget {
   hostKind: 'local' | 'remote';
@@ -54,41 +52,13 @@ export function bindDesktopBrowserControl(
 }
 
 /**
- * Bind a Google setup wizard `request` callback to volatile `googleSetupControl`
- * on the frozen target device identity (never routes through chat/pending outbox).
- */
-export function bindDesktopGoogleSetupControl(
-  api: DesktopPanelApi,
-  identity: DesktopIdentity,
-  botId: string,
-  scopeId?: string,
-): (input: Record<string, unknown>) => Promise<GoogleSetupControlResult> {
-  return (input: Record<string, unknown>) => {
-    const payload = {
-      ...stripForbiddenClientFields(input),
-      botId,
-      ...(scopeId !== undefined ? { scopeId } : {}),
-    } as GoogleSetupControlInput;
-    return api.call(identity, 'googleSetupControl', payload);
-  };
-}
-
-/**
  * Bind a cross-platform (Android local Host or Desktop/Android remote Host)
- * private control requester for browserControl or googleSetupControl.
+ * private browser control requester.
  */
-export function bindPrivateBotControl(
-  target: MobileOrDesktopControlTarget,
-  method: 'browserControl',
-): (input: Record<string, unknown>) => Promise<BrowserControlResult>;
-export function bindPrivateBotControl(
-  target: MobileOrDesktopControlTarget,
-  method: 'googleSetupControl',
-): (input: Record<string, unknown>) => Promise<GoogleSetupControlResult>;
 export function bindPrivateBotControl(
   target: MobileOrDesktopControlTarget,
   method: PrivateBotControlMethod,
-): (input: Record<string, unknown>) => Promise<BrowserControlResult | GoogleSetupControlResult> {
+): (input: Record<string, unknown>) => Promise<BrowserControlResult> {
   return (input: Record<string, unknown>) => {
     const payload = {
       ...stripForbiddenClientFields(input),
@@ -99,15 +69,12 @@ export function bindPrivateBotControl(
       if (typeof target.callLocal !== 'function') {
         return Promise.reject({ code: 'OFFLINE', outcome: 'not-sent', message: 'local host control is unavailable' });
       }
-      return target.callLocal(method, payload) as Promise<BrowserControlResult | GoogleSetupControlResult>;
+      return target.callLocal(method, payload) as Promise<BrowserControlResult>;
     }
     if (!target.api || !target.identity || !target.api.transportConnected) {
       return Promise.reject({ code: 'NOT_CONNECTED', outcome: 'not-sent', message: 'remote host transport is disconnected' });
     }
-    if (method === 'browserControl') {
-      return target.api.call(target.identity, 'browserControl', payload as BrowserControlInput);
-    }
-    return target.api.call(target.identity, 'googleSetupControl', payload as GoogleSetupControlInput);
+    return target.api.call(target.identity, method, payload as BrowserControlInput);
   };
 }
 

@@ -8,14 +8,8 @@ import test from 'node:test';
 import {
   BROWSER_CONTROL_ACTIONS,
   BROWSER_ERROR_CODES,
-  BROWSER_SETUP_ERROR_CODES,
-  GOOGLE_SETUP_ACTIONS,
-  SETUP_ERROR_CODES,
   normalizeBrowserControl,
-  normalizeGoogleSetupControl,
-  projectGoogleSetupControlForService,
   safeBrowserControlError,
-  safeGoogleSetupError,
 } from '../../host-core/browser-setup-protocol.js';
 import {
   CONTROL_ERROR_CODES,
@@ -23,6 +17,8 @@ import {
   CONTROL_MEMORY_CLIENT_DEADLINE_MS,
   CONTROL_MEMORY_DEADLINE_MS,
   CONTROL_METHODS,
+  CONTROL_TIMEOUT_MS,
+  CONTROL_CLIENT_TIMEOUT_MS,
   controlBrokerTimeoutMs,
   controlClientTimeoutMs,
   controlMethodTimeoutMs,
@@ -41,7 +37,6 @@ import { createBotBrowserService } from '../../host-core/bot-browser/service.js'
 import { createBotManagementSkillSection } from '../../host-core/bot-management-skill.js';
 import { openHost } from '../../host-core/host.js';
 import { PrimaryIndex } from '../../host-core/runtime-docs.js';
-import { WorkContextState } from '../../host-core/work-context-docs.js';
 import { projectToolPresentation, normalizeToolPresentation } from '../../host-core/tool-presentation.js';
 
 test('builtin skill catalog includes Google account connection without inlining its workflow', () => {
@@ -60,7 +55,7 @@ test('builtin skill catalog includes Google account connection without inlining 
  * (exercises the real createBotBrowserService state machine without spawning
  * an OS browser binary).
  */
-function createFakeInteractiveProvider(tracker, { shouldFailStatus = () => false } = {}) {
+function createFakeInteractiveProvider(tracker) {
   let tabs = [];
   let activePageId = null;
   let seq = 0;
@@ -72,9 +67,6 @@ function createFakeInteractiveProvider(tracker, { shouldFailStatus = () => false
     async perform(input) {
       if (closed) throw new Error('provider closed');
       tracker.calls.push(input.action);
-      if (shouldFailStatus() && input.action === 'status') {
-        throw new Error('simulated provider status failure');
-      }
       if (input.action === 'status') {
         return {
           available: true,
@@ -167,7 +159,7 @@ function createFakeInteractiveProvider(tracker, { shouldFailStatus = () => false
   };
 }
 
-test('browserControl and googleSetupControl normalizers align with real services/UI and reject spoofing or secrets', () => {
+test('browserControl normalizes supported actions and rejects spoofing or secrets', () => {
   for (const action of BROWSER_CONTROL_ACTIONS) {
     const base = { action, botId: 'bot-1' };
     if (action === 'navigate') base.url = 'https://console.cloud.google.com/';
@@ -200,37 +192,6 @@ test('browserControl and googleSetupControl normalizers align with real services
   assert.throws(() => normalizeBrowserControl({ action: 'takeover', botId: 'bot-1', shared: 'true' }), { code: 'INVALID_ARGUMENT' });
   assert.throws(() => normalizeBrowserControl({ action: 'status', botId: 'bot-1', shared: true }), { code: 'INVALID_ARGUMENT' });
 
-  for (const action of GOOGLE_SETUP_ACTIONS) {
-    const normalized = normalizeGoogleSetupControl({ action, botId: 'bot-1' });
-    assert.equal(normalized.action, action);
-    assert.equal(normalized.botId, 'bot-1');
-  }
-
-  // UI shorthand answer & revision map cleanly into native google-setup/service.js shape
-  const uiAnswer = normalizeGoogleSetupControl({
-    action: 'answer',
-    botId: 'bot-1',
-    field: 'mode',
-    value: 'guide-here',
-    revision: 3,
-  });
-  const projectedUiAnswer = projectGoogleSetupControlForService(uiAnswer);
-  assert.equal(projectedUiAnswer.card, 'path');
-  assert.deepEqual(projectedUiAnswer.values, ['guide-here']);
-  assert.equal(projectedUiAnswer.expectedRevision, 3);
-
-  const uiStepAction = normalizeGoogleSetupControl({
-    action: 'answer',
-    botId: 'bot-1',
-    actionId: 'done',
-    step: 'project',
-    revision: 4,
-  });
-  const projectedStepAction = projectGoogleSetupControlForService(uiStepAction);
-  assert.equal(projectedStepAction.card, 'step');
-  assert.deepEqual(projectedStepAction.values, ['done', 'project']);
-  assert.equal(projectedStepAction.expectedRevision, 4);
-
   // Reject clientId/authority/actor/eval/cookie/CDP spoofing on browserControl
   for (const forbidden of [
     { action: 'status', botId: 'bot-1', clientId: 'local:victim' },
@@ -245,53 +206,52 @@ test('browserControl and googleSetupControl normalizers align with real services
     assert.throws(() => normalizeBrowserControl(forbidden), (err) => err?.code === 'INVALID_ARGUMENT');
   }
 
-  // Reject secrets, OAuth callbacks, and authority spoofing on googleSetupControl
-  for (const forbidden of [
-    { action: 'start', botId: 'bot-1', authority: { actor: 'owner' } },
-    { action: 'start', botId: 'bot-1', clientId: 'spoofed-client' },
-    { action: 'answer', botId: 'bot-1', clientSecret: 'GOCSPX-secret123456' },
-    { action: 'answer', botId: 'bot-1', card: 'step', values: ['GOCSPX-secret123456'] },
-    { action: 'advance', botId: 'bot-1', note: 'https://center.test/api/oauth/google/callback?code=4/abc&state=xyz' },
-  ]) {
-    assert.throws(
-      () => normalizeGoogleSetupControl(forbidden),
-      (err) => err?.code === 'INVALID_ARGUMENT' || err?.code === 'SETUP_SECRET_REJECTED',
-    );
-  }
-
   // Error sanitization preserves real codes and never echoes secret text
   const browserErr = Object.assign(new Error('leak: my-secret-keystroke'), { code: 'BROWSER_LEASE_CONFLICT' });
   const safeBrowser = safeBrowserControlError(browserErr);
   assert.equal(safeBrowser.code, 'BROWSER_LEASE_CONFLICT');
   assert.doesNotMatch(safeBrowser.message, /my-secret-keystroke/);
 
-  const setupErr = Object.assign(new Error('leak: GOCSPX-99999999'), { code: 'SETUP_SECRET_REJECTED' });
-  const safeSetup = safeGoogleSetupError(setupErr);
-  assert.equal(safeSetup.code, 'SETUP_SECRET_REJECTED');
-  assert.doesNotMatch(safeSetup.message, /GOCSPX-99999999/);
 });
 
-test('volatile RPC registration, slow timeout budgets, real error codes, and outbox exclusion across protocol and bridges', () => {
-  assert.equal(CONTROL_METHODS.includes('browserControl'), true);
-  assert.equal(CONTROL_METHODS.includes('googleSetupControl'), true);
-  assert.equal(controlMethodVersion('browserControl'), 2);
-  assert.equal(controlMethodVersion('googleSetupControl'), 2);
-
-  for (const method of ['browserControl', 'googleSetupControl']) {
-    assert.equal(controlMethodTimeoutMs(method), CONTROL_MEMORY_DEADLINE_MS);
-    assert.equal(controlClientTimeoutMs(method), CONTROL_MEMORY_CLIENT_DEADLINE_MS);
-    assert.equal(controlBrokerTimeoutMs(method), CONTROL_MEMORY_BROKER_DEADLINE_MS);
+test('respondGoogleApproval accepts one owner decision and rejects spoofed or malformed params', () => {
+  const method = 'respondGoogleApproval';
+  const challengeId = 'approval-1';
+  for (const params of [{ challengeId, choice: 'allow' }, { challengeId, cancelled: true }]) {
+    assert.deepEqual(normalizeControlCall(method, params), { method, params });
   }
+  for (const params of [
+    { challengeId },
+    { challengeId, choice: ' ' },
+    { challengeId, cancelled: true, choice: 'allow' },
+    { challengeId, cancelled: 'true' },
+    { challengeId: '账'.repeat(86), choice: 'allow' },
+    { challengeId, choice: 'allow', requestState: 'upstream-only' },
+    { challengeId, choice: 'allow', clientId: 'spoofed-client' },
+    { challengeId, choice: 'allow', botId: 'forged-bot' },
+  ]) {
+    assert.throws(() => normalizeControlCall(method, params), { code: 'INVALID_ARGUMENT' });
+  }
+});
 
-  for (const code of BROWSER_SETUP_ERROR_CODES) {
+test('owner RPC registration, timeout budgets, real error codes, and outbox exclusion across protocol and bridges', () => {
+  for (const method of ['browserControl', 'respondGoogleApproval']) {
+    assert.equal(CONTROL_METHODS.includes(method), true);
+    assert.equal(controlMethodVersion(method), 2);
+  }
+  assert.equal(controlMethodTimeoutMs('browserControl'), CONTROL_MEMORY_DEADLINE_MS);
+  assert.equal(controlClientTimeoutMs('browserControl'), CONTROL_MEMORY_CLIENT_DEADLINE_MS);
+  assert.equal(controlBrokerTimeoutMs('browserControl'), CONTROL_MEMORY_BROKER_DEADLINE_MS);
+  assert.equal(controlMethodTimeoutMs('respondGoogleApproval'), CONTROL_TIMEOUT_MS);
+  assert.equal(controlClientTimeoutMs('respondGoogleApproval'), CONTROL_CLIENT_TIMEOUT_MS);
+  assert.equal(controlBrokerTimeoutMs('respondGoogleApproval'), CONTROL_CLIENT_TIMEOUT_MS);
+
+  for (const code of [...BROWSER_ERROR_CODES, 'GOOGLE_APPROVAL_EXPIRED']) {
     assert.equal(CONTROL_ERROR_CODES.has(code), true, `CONTROL_ERROR_CODES missing ${code}`);
     assert.equal(BRIDGE_ERROR_CODES.has(code), true, `BRIDGE_ERROR_CODES missing ${code}`);
   }
   assert.equal(BROWSER_ERROR_CODES.includes('BROWSER_PAUSED_FOR_HUMAN'), true);
   assert.equal(BROWSER_ERROR_CODES.includes('BROWSER_LEASE_CONFLICT'), true);
-  assert.equal(SETUP_ERROR_CODES.includes('SETUP_SENSITIVE_LOCKED'), true);
-  assert.equal(SETUP_ERROR_CODES.includes('SETUP_SECRET_REJECTED'), true);
-
   const browserCall = normalizeControlCall('browserControl', {
     action: 'input',
     botId: 'bot-1',
@@ -305,26 +265,17 @@ test('volatile RPC registration, slow timeout budgets, real error codes, and out
   assert.equal(browserCall.params.event.kind, 'text');
 
   // Volatile RPCs must NEVER enter persistent desktop intent/outbox stores
-  assert.equal(INTENT_METHODS.has('browserControl'), false);
-  assert.equal(INTENT_METHODS.has('googleSetupControl'), false);
-  assert.throws(
-    () =>
-      normalizeDesktopUiState({
-        version: 1,
-        profiles: [],
-        intents: [
-          {
-            id: 'intent-1',
-            profileId: 'prof-1',
-            targetDeviceId: 'dev-1',
-            method: 'browserControl',
-            params: { action: 'status', botId: 'bot-1' },
-            outcome: 'unconfirmed',
-          },
-        ],
-      }),
-    (err) => err?.code === 'INVALID_ARGUMENT',
-  );
+  for (const [method, params] of [
+    ['browserControl', { action: 'status', botId: 'bot-1' }],
+    ['respondGoogleApproval', { challengeId: 'approval-1', choice: 'allow' }],
+  ]) {
+    assert.equal(INTENT_METHODS.has(method), false);
+    assert.throws(() => normalizeDesktopUiState({
+      version: 1,
+      profiles: [],
+      intents: [{ id: 'intent-1', profileId: 'prof-1', targetDeviceId: 'dev-1', method, params, outcome: 'unconfirmed' }],
+    }), { code: 'INVALID_ARGUMENT' });
+  }
 
   assert.equal(BRIDGE_CLIENT_OPERATIONS.has('call'), true);
   assert.equal(BRIDGE_CLIENT_OPERATIONS.has('center_admin_request'), true);
@@ -332,363 +283,109 @@ test('volatile RPC registration, slow timeout budgets, real error codes, and out
   assert.match(bridgeRs, /"call"/);
   assert.match(bridgeRs, /"center_admin_request"/);
   assert.match(bridgeRs, /"browserControl"/);
-  assert.match(bridgeRs, /"googleSetupControl"/);
 });
 
-test('runtime assembly observes Google project navigation privately and enforces tool identity and sensitive locks', async () => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'pibot-real-browser-setup-'));
+test('runtime Bot Browser checks agent identity, isolates sensitive pages and preserves shared input and leases', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'pibot-runtime-browser-'));
   const host = openHost({ dataRoot: join(rootDir, 'host') });
-  const installed = [];
-  const registry = { install: (ext) => installed.push(ext) };
-  const botA = host.createBot({ requestId: 'req-real-a', role: 'Bot A', cwd: rootDir });
-  const botB = host.createBot({ requestId: 'req-real-b', role: 'Bot B', cwd: rootDir });
-
   const providerTracker = { created: 0, closed: 0, calls: [] };
-  let failProviderStatus = false;
-  let browserClock = 10_000;
-  let currentConvOwner = botA.botId;
-  let centerStatusCalls = 0;
-  let centerClientConfigured = false;
-  const setupContinuations = [];
   const browserEvents = [];
-
-  let coord = null;
-  let coordClosed = false;
+  let browserClock = 10_000;
+  let coordinator;
   try {
-    coord = await openRuntimeBrowserSetup({
+    const botA = host.createBot({ requestId: 'req-real-a', role: 'Bot A', cwd: rootDir });
+    const botB = host.createBot({ requestId: 'req-real-b', role: 'Bot B', cwd: rootDir });
+    let currentConvOwner = botA.botId;
+    coordinator = await openRuntimeBrowserSetup({
       host,
-      registry,
+      registry: { install() {} },
       getHarness: () => ({
-        snapshot: async (doc) => {
-          if (doc === WorkContextState) return null;
-          if (doc === PrimaryIndex) {
-            return {
-              byPrimary: {
-                [botA.primaryConversationId]: 1,
-                [botB.primaryConversationId]: 2,
-              },
-            };
-          }
-          return null;
-        },
+        snapshot: async (doc) => doc === PrimaryIndex
+          ? { byPrimary: { [botA.primaryConversationId]: 1, [botB.primaryConversationId]: 2 } }
+          : null,
       }),
       getWorkContexts: () => null,
       resolveConversationBot: async () => currentConvOwner,
-      nativeBridge: null,
-      isOnline: () => true,
       isMaintenance: () => false,
-      getCenterUrl: () => 'https://center.example.test',
-      getCenterGoogleStatus: async () => {
-        centerStatusCalls += 1;
-        return {
-          client: { configured: centerClientConfigured, redirectUri: 'https://center.example.test/api/oauth/google/callback' },
-          accounts: [],
-        };
-      },
       abortBotTurn: async () => {},
       context: {},
       onBrowserEvent: (event) => browserEvents.push(event),
       createBotBrowserService: (options) => createBotBrowserService({ ...options, now: () => browserClock, leaseTtlMs: 1_000 }),
-      createBrowserProvider: () => createFakeInteractiveProvider(providerTracker, { shouldFailStatus: () => failProviderStatus }),
+      createBrowserProvider: () => createFakeInteractiveProvider(providerTracker),
     });
 
-    const extsA = coord.extensionsForBot(botA.botId);
-    const browserExt = extsA.find((ext) => ext.name === `host.bot-browser:${botA.botId}`);
-    const setupExt = extsA.find((ext) => ext.name === `host.google-setup:${botA.botId}`);
-    assert.ok(browserExt, 'bot-browser extension must be registered for botA');
-    assert.ok(setupExt, 'google-setup extension must be registered for botA');
+    const browserTool = coordinator.extensionsForBot(botA.botId).flatMap(({ tools }) => tools)
+      .find(({ name }) => name === 'bot_browser');
+    assert.ok(browserTool);
+    const publishedDetails = [];
+    const api = {
+      conversationId: 1, taskId: 'task-1', callId: 'call-1',
+      async details(payload) { publishedDetails.push(payload); },
+    };
+    const run = (input) => browserTool.execute(input, api, {});
+    const ownerBrowser = (input) => coordinator.browserControl(
+      { botId: botA.botId, ...input }, { clientId: 'local:desktop-1', transport: 'local' },
+    );
 
-    // 1. Initial status + start + UI-shorthand answer on real googleSetupService
-    const idleStatus = await coord.googleSetupControl(
-      { action: 'status', botId: botA.botId },
-      { clientId: 'local:desktop-1', transport: 'local' },
-    );
-    assert.equal(idleStatus.state, 'idle');
-    assert.ok(centerStatusCalls >= 1);
-
-    const started = await coord.googleSetupControl(
-      { action: 'start', botId: botA.botId, mode: 'do-it-for-me', choices: ['gmail', 'calendar'] },
-      { clientId: 'local:desktop-1', transport: 'local' },
-    );
-    assert.equal(started.state, 'running');
-    assert.equal(started.mode, 'do-it-for-me');
-    assert.equal(started.applied, true);
-    const setupPageId = started.browserPageId;
-    assert.ok(setupPageId);
-    const ownerBrowser = (input) => coord.browserControl(
-      { botId: botA.botId, ...input },
-      { clientId: 'local:desktop-1', transport: 'local' },
-    );
+    currentConvOwner = botB.botId;
+    await assert.rejects(() => run({ action: 'status' }), { code: 'BOT_CONTEXT_REQUIRED' });
+    currentConvOwner = botA.botId;
+    const opened = await run({ action: 'open', url: 'https://example.com/' });
+    assert.notEqual(opened.isError, true);
+    const { pageId } = JSON.parse(opened.output[0].text);
+    const shared = await ownerBrowser({ action: 'takeover', pageId, shared: true });
+    assert.equal(shared.sharedInput, true);
+    assert.equal(JSON.parse((await run({ action: 'status' })).output[0].text).pausedForHuman, false);
+    assert.deepEqual(publishedDetails, [], 'shared input does not pause the Bot or open a takeover card');
 
     const signIn = await ownerBrowser({
-      action: 'navigate', pageId: setupPageId,
+      action: 'navigate', pageId, lease: shared.lease,
       url: 'https://accounts.google.com/v3/signin/identifier?service=cloudconsole',
     });
     assert.equal(signIn.sensitive, true);
-    const signingIn = await coord.googleSetupControl(
-      { action: 'status', botId: botA.botId },
-      { clientId: 'local:desktop-1', transport: 'local' },
-    );
-    assert.equal(signingIn.browserLock, undefined, 'ordinary Google web sign-in stays in the embedded browser');
-    await ownerBrowser({
-      action: 'navigate', pageId: setupPageId, url: 'https://console.cloud.google.com/',
+    const blocked = await run({ action: 'snapshot' });
+    assert.equal(JSON.parse(blocked.output[0].text).status, 'PAUSED_FOR_HUMAN');
+    const card = normalizeToolPresentation(projectToolPresentation(publishedDetails.at(-1)));
+    assert.equal(card.kind, 'google-browser-takeover');
+    assert.equal(card.botId, botA.botId);
+
+    const exclusive = await ownerBrowser({ action: 'takeover', pageId, force: true });
+    const protectedPage = await ownerBrowser({
+      action: 'navigate', pageId, lease: exclusive.lease, url: 'https://console.cloud.google.com/auth/clients/create',
     });
-
-    // 2. Real google_setup tool publishes whitelisted ToolPresentation & enforces conversation ownership
-    const setupTool = setupExt.tools.find((t) => t.name === 'google_setup');
-    const browserTool = browserExt.tools.find((t) => t.name === 'bot_browser');
-    assert.ok(setupTool);
-    assert.ok(browserTool);
-
-    const publishedDetails = [];
-    const fakeApi = {
-      conversationId: 1,
-      taskId: 'task-1',
-      callId: 'call-1',
-      async details(payload) {
-        publishedDetails.push(payload);
-      },
-    };
-    const showRes = await setupTool.execute({ action: 'show' }, fakeApi, {});
-    assert.equal(showRes.isError, undefined);
-    assert.equal(publishedDetails.length, 1);
-    const projectedPresentation = projectToolPresentation(publishedDetails[0]);
-    assert.ok(projectedPresentation, 'google-setup tool presentation must pass host-core/tool-presentation whitelist');
-    assert.equal(projectedPresentation.kind, 'google-setup');
-    assert.equal(projectedPresentation.installationId, 'host.google-setup');
-    const wireNormalized = normalizeToolPresentation(projectedPresentation);
-    assert.equal(wireNormalized.kind, 'google-setup');
-
-    // Mismatched conversation ownership rejects BOT_CONTEXT_REQUIRED
-    currentConvOwner = botB.botId;
-    await assert.rejects(
-      () => setupTool.execute({ action: 'show' }, fakeApi, {}),
-      (err) => err?.code === 'BOT_CONTEXT_REQUIRED',
-    );
-    currentConvOwner = botA.botId;
-
-    const opened = await browserTool.execute({ action: 'open', url: 'https://example.com/' }, fakeApi, {});
-    assert.notEqual(opened.isError, true);
-    const { pageId } = JSON.parse(opened.output[0].text);
-    const shared = await coord.browserControl(
-      { action: 'takeover', botId: botA.botId, pageId, shared: true },
-      { clientId: 'local:desktop-1', transport: 'local' },
-    );
-    assert.equal(shared.sharedInput, true);
-    const status = await browserTool.execute({ action: 'status' }, fakeApi, {});
-    assert.equal(JSON.parse(status.output[0].text).pausedForHuman, false);
-    assert.equal(publishedDetails.length, 1, 'shared input must not open a takeover card');
-
-    const setupControl = (input) => coord.googleSetupControl(
-      { botId: botA.botId, ...input },
-      { clientId: 'local:desktop-1', transport: 'local' },
-      async (request) => {
-        setupContinuations.push(request);
-        return true;
-      },
-    );
-    const project = await setupControl({ action: 'advance', step: 'account', account: 'owner@example.com' });
-    const projectId = 'test-cloud-project';
-    const createUrl = `https://console.cloud.google.com/projectcreate?project=${projectId}`;
-    const confirm = {
-      action: 'advance', step: 'project', runId: started.id, expectedRevision: project.revision,
-    };
-    const navigate = (pageId, url) => ownerBrowser({ action: 'navigate', pageId, url, lease: shared.lease });
-    await navigate(setupPageId, createUrl);
-    await assert.rejects(() => setupControl(confirm), { code: 'SETUP_PROJECT_ID_REQUIRED' });
-
-    await navigate(pageId, 'https://console.cloud.google.com/welcome?project=wrong-cloud-project');
-    assert.equal((await setupControl({ action: 'status' })).projectId, undefined);
-    await ownerBrowser({ action: 'closeTab', pageId: setupPageId, lease: shared.lease });
-    await navigate(pageId, 'https://console.cloud.google.com/compute/instances?project=wrong-cloud-project');
-    assert.equal((await setupControl({ action: 'status' })).projectId, undefined);
-
-    const replacement = await ownerBrowser({ action: 'open', url: createUrl, lease: shared.lease });
-    assert.equal((await setupControl({ action: 'status' })).projectId, undefined);
-    await navigate(replacement.pageId, `https://console.cloud.google.com/compute/instances?project=${projectId}`);
-    const detected = await setupControl({ action: 'status' });
-    assert.equal(detected.projectId, projectId);
-    assert.equal(detected.browserPageId, replacement.pageId);
-    assert.ok(detected.revision > project.revision);
-    assert.ok(browserEvents.length > 0);
-    assert.ok(browserEvents.every((event) => !Object.hasOwn(event, 'url')));
-    const apis = await setupControl(confirm);
-    assert.equal(apis.step, 'apis');
-    assert.equal(apis.resumeQueued, true);
-
-    const branding = await setupControl({ action: 'advance', step: 'apis' });
-    assert.equal(branding.card.card, 'kind');
-    const answerKind = {
-      action: 'answer', card: 'kind', values: ['personal'], runId: started.id,
-      expectedRevision: branding.revision, cardCopy: branding.card.copy,
-    };
-    const chosen = await setupControl(answerKind);
-    assert.equal(chosen.kind, 'personal');
-    assert.equal(chosen.resumeQueued, true);
-    assert.equal((await setupControl(answerKind)).applied, false);
-    assert.deepEqual(
-      setupContinuations.map(({ botId, runId, revision }) => ({ botId, runId, revision })),
-      [apis, chosen].map(({ id, revision }) => ({ botId: botA.botId, runId: id, revision })),
-    );
-
-    const otherOwnerBrowser = (input) => coord.browserControl(
-      { botId: botA.botId, ...input },
-      { clientId: 'local:desktop-2', transport: 'local' },
-    );
-    const authPlatformUrl = (page) => `https://console.cloud.google.com/auth/${page}?project=${projectId}`;
-    for (const handoff of ['expired lease', 'same owner', 'on Audience page', 'other owner', 'still on policy page']) {
-      if (handoff !== 'expired lease') {
-        await setupControl({ action: 'answer', card: 'step', values: ['redo', 'branding'] });
-      }
-      await ownerBrowser({
-        action: 'navigate', pageId: replacement.pageId, url: authPlatformUrl('overview/create'),
-        ...(handoff === 'expired lease' ? { lease: shared.lease } : {}),
-      });
-      const policyReview = await setupTool.execute({
-        action: 'need_user', step: 'branding', note: 'Review the User Data Policy and finish setup.',
-      }, fakeApi, {});
-      assert.notEqual(policyReview.isError, true);
-      const waiting = JSON.parse(policyReview.output[0].text).view;
-      assert.equal(waiting.browserLock.reason, 'policy-consent');
-      assert.equal((await ownerBrowser({ action: 'status' })).phase, 'held', 'setup must not create a substitute owner lease');
-      const reviewingBrowser = handoff === 'other owner' ? otherOwnerBrowser : ownerBrowser;
-      const policyLease = await reviewingBrowser({ action: 'takeover', pageId: replacement.pageId });
-      if (handoff !== 'still on policy page') {
-        await reviewingBrowser({
-          action: 'navigate', pageId: replacement.pageId, lease: policyLease.lease,
-          url: authPlatformUrl(handoff === 'on Audience page' ? 'audience' : 'overview'),
-        });
-      }
-      if (handoff === 'expired lease') {
-        browserClock += 1_001;
-        assert.equal((await ownerBrowser({ action: 'status' })).reason, 'disconnected_hold');
-      } else if (handoff === 'same owner') {
-        await assert.rejects(() => ownerBrowser({ action: 'handback' }), { code: 'BROWSER_LEASE_EXPIRED' });
-      }
-
-      const blocked = await browserTool.execute({ action: 'snapshot' }, fakeApi, {});
-      assert.equal(JSON.parse(blocked.output[0].text).status, 'PAUSED_FOR_HUMAN');
-      const confirmation = { runId: waiting.id, expectedRevision: waiting.revision };
-      const links = await setupControl(handoff === 'same owner'
-        ? { action: 'answer', card: 'step', values: ['done', 'branding'], ...confirmation }
-        : { action: 'advance', step: 'branding', ...confirmation });
-      assert.equal(links.step, 'links');
-      assert.equal(links.guidance.allowedBrowserActions, 'drive');
-      assert.equal(links.resumeQueued, true);
-      assert.equal(links.card.card, 'progress', 'links must not require an owner step card');
-      if (handoff === 'other owner' || handoff === 'still on policy page') {
-        assert.equal((await reviewingBrowser({ action: 'status', lease: policyLease.lease })).isHolder, true);
-        await reviewingBrowser({ action: 'handback', lease: policyLease.lease });
-      } else {
-        assert.equal((await ownerBrowser({ action: 'status' })).phase, 'bot', handoff);
-      }
-      const linksPage = await browserTool.execute({
-        action: 'navigate', pageId: replacement.pageId, url: authPlatformUrl('branding'),
-      }, fakeApi, {});
-      assert.notEqual(linksPage.isError, true, 'Bot can open the links page after the policy handoff');
-    }
-    const linksSaved = await setupTool.execute({ action: 'step', step: 'links', status: 'done' }, fakeApi, {});
-    assert.notEqual(linksSaved.isError, true);
-    const afterLinks = JSON.parse(linksSaved.output[0].text).view;
-    assert.equal(afterLinks.steps.links.by, 'bot');
-    assert.equal(afterLinks.step, 'publish');
-
-    // Private Web OAuth client setup blocks the tool even if the Bot browser provider is unavailable.
-    failProviderStatus = true;
-    const needUserRes = await setupTool.execute(
-      { action: 'need_user', step: 'client', note: 'Create Web OAuth Client Secret directly' },
-      fakeApi,
-      {},
-    );
-    assert.equal(needUserRes.isError, undefined);
-    assert.equal(JSON.parse(needUserRes.output[0].text).view.browserLock.requiresSystemBrowser, true);
-
-    const blockedBrowserRes = await browserTool.execute(
-      { action: 'open', url: 'https://console.cloud.google.com/auth/clients' },
-      fakeApi,
-      {},
-    );
-    assert.equal(blockedBrowserRes.isError, true);
-    const blockedBody = JSON.parse(blockedBrowserRes.output[0].text);
-    assert.equal(blockedBody.status, 'PAUSED_FOR_HUMAN');
-    assert.equal(blockedBody.code, 'BROWSER_SENSITIVE_BLOCKED');
-
-    // A Bot browser tab still cannot render Client Secrets, even during an external setup step.
-    failProviderStatus = false;
-    const clientPage = await ownerBrowser({ action: 'navigate', url: authPlatformUrl('clients/create') });
-    assert.equal(clientPage.secretRisk, true);
-    await assert.rejects(() => ownerBrowser({ action: 'frame', pageId: clientPage.pageId }), { code: 'BROWSER_SECRET_STEP_BLOCKED' });
-
-    // Handing back ends the browser lease without overriding the wizard's pending owner step.
-    const exclusive = await ownerBrowser({ action: 'takeover', force: true });
-    const overview = await ownerBrowser({
-      action: 'navigate', lease: exclusive.lease,
-      url: `https://console.cloud.google.com/auth/overview?project=${projectId}`,
+    assert.equal(protectedPage.secretRisk, true);
+    await assert.rejects(() => ownerBrowser({ action: 'frame', pageId, lease: exclusive.lease }), {
+      code: 'BROWSER_SECRET_STEP_BLOCKED',
     });
-    const returned = await ownerBrowser({ action: 'handback', pageId: overview.pageId, lease: exclusive.lease });
+    await ownerBrowser({ action: 'navigate', pageId, lease: exclusive.lease, url: 'https://example.com/' });
+    const returned = await ownerBrowser({ action: 'handback', pageId, lease: exclusive.lease });
     assert.equal(returned.phase, 'bot');
     assert.equal(returned.isHolder, false);
-    assert.equal(returned.sensitive, false, 'an external client step does not withhold a normal Cloud Console page');
-    assert.equal((await setupControl({ action: 'status' })).browserLock.active, true);
-    const stillBlocked = await browserTool.execute({ action: 'snapshot' }, fakeApi, {});
-    assert.equal(JSON.parse(stillBlocked.output[0].text).status, 'PAUSED_FOR_HUMAN');
+    assert.equal(returned.sensitive, false);
+    assert.equal(JSON.parse((await run({ action: 'snapshot' })).output[0].text).pageId, pageId);
 
-    centerClientConfigured = true;
-    await setupControl({ action: 'advance', step: 'publish' });
-    assert.equal((await setupControl({ action: 'advance', step: 'client' })).step, 'connect');
-    await setupControl({ action: 'resume', mode: 'guide-browser' });
-    const audience = await ownerBrowser({
-      action: 'navigate', pageId: overview.pageId, url: authPlatformUrl('audience'),
-    });
-    const connect = await setupTool.execute({
-      action: 'need_user', step: 'connect', note: 'Authorize in your system browser.',
-    }, fakeApi, {});
-    assert.notEqual(connect.isError, true);
-    assert.equal(JSON.parse(connect.output[0].text).view.browserLock.requiresSystemBrowser, true);
-    const waitingOnOAuth = await ownerBrowser({ action: 'status' });
-    assert.equal(waitingOnOAuth.sensitive, false, 'external OAuth must not mark the Audience tab sensitive');
-    assert.equal(waitingOnOAuth.phase, audience.phase, 'external OAuth must not require a browser takeover');
-    assert.equal((await ownerBrowser({ action: 'frame', pageId: audience.pageId })).pageId, audience.pageId);
-    const oauthBlocked = await browserTool.execute({ action: 'snapshot' }, fakeApi, {});
-    assert.equal(JSON.parse(oauthBlocked.output[0].text).status, 'PAUSED_FOR_HUMAN');
-
-    await setupControl({ action: 'cancel' });
-    const resumed = await browserTool.execute({ action: 'snapshot' }, fakeApi, {});
-    assert.notEqual(resumed.isError, true);
-    assert.equal(JSON.parse(resumed.output[0].text).pageId, audience.pageId);
-
-    await coord.close();
-    coordClosed = true;
-    assert.equal(providerTracker.closed, providerTracker.created);
+    await ownerBrowser({ action: 'takeover', pageId });
+    browserClock += 1_001;
+    assert.equal((await ownerBrowser({ action: 'status' })).reason, 'disconnected_hold');
+    assert.ok(browserEvents.length > 0);
+    assert.ok(browserEvents.every((event) => !Object.hasOwn(event, 'url')));
   } finally {
-    if (coord && !coordClosed) {
-      await coord.close().catch(() => {});
-    }
+    await coordinator?.close();
     host.close();
     rmSync(rootDir, { recursive: true, force: true });
   }
+  assert.ok(providerTracker.created > 0);
+  assert.equal(providerTracker.closed, providerTracker.created);
 });
 
 test('real openControlServer + control-client + local-control-adapter + relay host-control isolate client leases, never leak lease on status, and close cleanly without masking errors', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'pibot-real-control-http-'));
   const token = 'test_control_token_0123456789abcdef0123456789';
   const providerTracker = { created: 0, closed: 0, calls: [] };
-  let googleStatusPollCount = 0;
-
   const centerRuntime = {
     snapshot: { protocol: 1 },
-    centerUrl: 'https://center.example.test',
     installer: {},
-    getClient: () => ({
-      providerAuth: async () => ({ auth: { apiKey: 'mock' }, source: 'center' }),
-      getGoogleStatus: async () => {
-        googleStatusPollCount += 1;
-        return {
-          client: { configured: false, redirectUri: 'https://center.example.test/api/oauth/google/callback' },
-          accounts: [],
-        };
-      },
-    }),
+    getClient: () => ({ providerAuth: async () => ({ auth: { apiKey: 'mock' }, source: 'center' }) }),
   };
 
   let server = null;
@@ -699,7 +396,7 @@ test('real openControlServer + control-client + local-control-adapter + relay ho
       token,
       deferResume: true,
       dataRoot: join(rootDir, 'host-data'),
-      // Skip external CUA desktop binary probe on CI while keeping real browser/setup services.
+      // Skip external CUA desktop binary probe on CI while keeping the real Bot Browser service.
       nativeBridge: async () => ({}),
       centerRuntime,
       createBrowserProvider: () => createFakeInteractiveProvider(providerTracker),
@@ -733,28 +430,7 @@ test('real openControlServer + control-client + local-control-adapter + relay ho
     });
     const botId = createdBot.botId;
 
-    // 1. Real googleSetupControl over HTTP: status -> start -> UI-shorthand answer -> cancel
-    const initialSetup = await clientA.googleSetupControl({ action: 'status', botId });
-    assert.equal(initialSetup.state, 'idle');
-    assert.ok(googleStatusPollCount >= 1);
-
-    const startedSetup = await clientA.googleSetupControl({
-      action: 'start',
-      botId,
-      mode: 'guide-browser',
-      choices: ['gmail'],
-    });
-    assert.equal(startedSetup.state, 'running');
-    assert.equal(startedSetup.mode, 'guide-browser');
-
-    const cancelledSetup = await clientA.googleSetupControl({
-      action: 'cancel',
-      botId,
-      revision: startedSetup.revision,
-    });
-    assert.equal(cancelledSetup.state, 'cancelled');
-
-    // 2. Real browserControl multi-client lease isolation:
+    // Real browserControl multi-client lease isolation:
     // Client A opens a page and takes over -> receives lease token.
     const opened = await clientA.browserControl({ action: 'open', botId, url: 'https://example.com/' });
     assert.equal(opened.available, true);
@@ -808,7 +484,7 @@ test('real openControlServer + control-client + local-control-adapter + relay ho
       (err) => err?.code === 'BROWSER_LEASE_CONFLICT',
     );
 
-    // 3. Remote Relay client C via real createHostControlReceiver carries authenticated fromDeviceId:
+    // Remote Relay client C via real createHostControlReceiver carries authenticated fromDeviceId:
     const relayReplies = [];
     const receiver = createHostControlReceiver({
       deviceId: server.deviceId,
@@ -856,6 +532,17 @@ test('real openControlServer + control-client + local-control-adapter + relay ho
     assert.equal(preemptReplyC.result.isLeaseHolder, true);
     assert.equal(typeof preemptReplyC.result.lease, 'string');
     assert.notEqual(preemptReplyC.result.lease, takenByA.lease);
+
+    const approval = { challengeId: 'unknown-approval', choice: 'allow' };
+    await assert.rejects(clientA.respondGoogleApproval(approval), { code: 'GOOGLE_APPROVAL_EXPIRED' });
+    receiver.handle({
+      type: 'control-request', routeId: 'route-google-approval',
+      fromDeviceId: 'remote-android-client-c', method: 'respondGoogleApproval', params: approval,
+    });
+    assert.deepEqual(await waitReply('route-google-approval'), {
+      type: 'control-result', routeId: 'route-google-approval', ok: false,
+      code: 'GOOGLE_APPROVAL_EXPIRED', outcome: 'responded',
+    });
 
     // Unknown bot rejected cleanly across adapter with BOT_NOT_FOUND + outcome 'responded'.
     await assert.rejects(

@@ -9,31 +9,34 @@ import {
   ClipboardList,
   ListTodo,
   MessageSquarePlus,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import type {
   ToolPresentation as HostToolPresentation,
+  GoogleApprovalPresentation,
+  GoogleApprovalResponseInput,
   TodoPresentation,
   QuestionnairePresentation,
   QuestionnaireAnswerPresentation,
   VaultUnlockPresentation,
 } from '../../host-core/index.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
+import { Markdown } from './Markdown';
 import { ActionSlip, InlineBanner, type ActionSlipTone } from './components/ui';
 import type { TaskStatus, TaskStepStatus } from './tasks/types';
 import {
   GoogleAccountSelectCard,
   GoogleBrowserTakeoverCard,
   GoogleReadinessCard,
-  GoogleSetupChatCard,
 } from './google/GoogleChatCards';
-import { readGoogleSetupPresentation } from './google/currentGoogleSetup';
+import { googleServiceLabel } from './google/googleCopy';
 import type {
   GoogleAccountSelectPresentation,
   GoogleBrowserTakeoverPresentation,
   GoogleChatCardContext,
   GoogleReadinessPresentation,
-  GoogleSetupPresentation,
   GoogleToolPresentation,
 } from './google/types';
 import { useText } from './ui';
@@ -101,7 +104,6 @@ export type {
   CenterFilePublishedPresentation,
   GoogleChatCardContext,
   GoogleToolPresentation,
-  GoogleSetupPresentation,
   GoogleAccountSelectPresentation,
   GoogleBrowserTakeoverPresentation,
   GoogleReadinessPresentation,
@@ -111,6 +113,9 @@ export type {
 export type VaultUnlockSubmitPayload =
   | { requestId: string; masterPassword: string; cancelled?: false }
   | { requestId: string; cancelled: true };
+
+/** Approvals travel only through the private Host control channel. */
+export type GoogleApprovalSubmitPayload = GoogleApprovalResponseInput;
 
 /** 提交参数签名：宿主侧固定 callCapabilityAction 的 request 部分；deviceId/botId 由父级补。
  * 用对象 type alias（非 interface）声明，保持对 ActionRequest.input 的 JsonValue 可赋值。 */
@@ -184,6 +189,7 @@ function checkResult(result: unknown): boolean {
   return true;
 }
 
+const GOOGLE_APPROVAL_STATUSES = new Set(['pending', 'submitting', 'approved', 'denied', 'cancelled', 'expired', 'error']);
 const TASK_STATUSES = new Set(['triaging', 'working', 'waiting', 'done', 'cancelled']);
 const TASK_STEP_STATUSES = new Set(['unassigned', 'todo', 'working', 'waiting', 'blocked', 'done', 'cancelled']);
 
@@ -244,8 +250,18 @@ export function readToolPresentation(value: unknown): ToolPresentation | null {
     if (value.serverUrl !== undefined && !isNonEmptyString(value.serverUrl)) return null;
     return value as unknown as VaultUnlockPresentation;
   }
-  if (value.kind === 'google-setup') {
-    return readGoogleSetupPresentation(value);
+  if (value.kind === 'google-setup') return { kind: 'google-setup', version: 1 };
+  if (value.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
+    if (!isNonEmptyString(value.challengeId) || !isNonEmptyString(value.account) ||
+      !isNonEmptyString(value.product) || !isNonEmptyString(value.toolName)) return null;
+    if (typeof value.status !== 'string' || !GOOGLE_APPROVAL_STATUSES.has(value.status)) return null;
+    if (!isOptString(value.title) || !isOptString(value.message) ||
+      !isOptString(value.selectedChoice) || !isOptString(value.expiresAt)) return null;
+    if (value.choices !== undefined && (!Array.isArray(value.choices) || !value.choices.every(choice =>
+      isRecord(choice) && isNonEmptyString(choice.value) && isNonEmptyString(choice.label) &&
+      choice.value.trim() && choice.label.trim(),
+    ))) return null;
+    return value as unknown as GoogleApprovalPresentation;
   }
   if (value.kind === 'google-account-select') {
     if (!isOptString(value.installationId)) return null;
@@ -293,6 +309,8 @@ export interface ToolPresentationCardProps {
   googleContext?: GoogleChatCardContext;
   onSubmit?: (input: QuestionnaireSubmitPayload) => Promise<unknown>;
   onSubmitVaultUnlock?: (input: VaultUnlockSubmitPayload) => Promise<unknown>;
+  onRespondGoogleApproval?: (input: GoogleApprovalSubmitPayload) => Promise<unknown>;
+  onOpenLink?: (href: string) => void | Promise<unknown>;
   onOpenTask?: (taskId: string, openEdit?: boolean) => void;
   onConfirmTaskPlan?: (taskId: string) => Promise<void> | void;
   onAnswerTaskPrompt?: (taskId: string, answer: string) => Promise<void> | void;
@@ -311,6 +329,8 @@ export function ToolPresentationCard({
   googleContext,
   onSubmit,
   onSubmitVaultUnlock,
+  onRespondGoogleApproval,
+  onOpenLink,
   onOpenTask,
   onConfirmTaskPlan: _onConfirmTaskPlan,
   onAnswerTaskPrompt: _onAnswerTaskPrompt,
@@ -338,7 +358,16 @@ export function ToolPresentationCard({
     return <VaultUnlockCard presentation={presentation} active={active} disabled={disabled} requesterName={requesterName} onSubmit={onSubmitVaultUnlock} />;
   }
   if (presentation.kind === 'google-setup') {
-    return <GoogleSetupChatCard presentation={presentation} />;
+    return <p className="gws-history-line" role="note">{t('旧版 Google 配置记录（只读）。请在中心管理 → Google 完成配置。', 'Legacy Google setup (read-only). Use Center Management → Google to configure.')}</p>;
+  }
+  if (presentation.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
+    return <GoogleApprovalCard
+      key={presentation.challengeId}
+      presentation={presentation}
+      active={active && !disabled}
+      onRespondGoogleApproval={onRespondGoogleApproval}
+      onOpenLink={onOpenLink}
+    />;
   }
   if (presentation.kind === 'google-account-select') {
     return <GoogleAccountSelectCard presentation={presentation} active={active} disabled={disabled} googleContext={googleContext} />;
@@ -361,6 +390,74 @@ export function ToolPresentationCard({
       onDismissBubble={onDismissBubble}
       t={t}
     />
+  );
+}
+
+function GoogleApprovalCard({
+  presentation,
+  active,
+  onRespondGoogleApproval,
+  onOpenLink,
+}: Pick<ToolPresentationCardProps, 'active' | 'onRespondGoogleApproval' | 'onOpenLink'> & {
+  presentation: GoogleApprovalPresentation;
+}) {
+  const t = useText();
+  const [submitting, setSubmitting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { challengeId, choices, message, title, account, product, toolName } = presentation;
+  const status = presentation.status === 'pending' && active && submitting ? 'submitting' : presentation.status;
+  const canRespond = Boolean(active && status === 'pending' && choices?.length && onRespondGoogleApproval);
+  const labels: Record<GoogleApprovalPresentation['status'], string> = {
+    pending: active ? t('等待审批', 'Awaiting approval') : t('未完成（只读）', 'Pending (read-only)'),
+    submitting: t('正在提交', 'Submitting'),
+    approved: t('已批准', 'Approved'),
+    denied: t('已拒绝', 'Denied'),
+    cancelled: t('已取消', 'Cancelled'),
+    expired: t('已过期', 'Expired'),
+    error: t('失败', 'Failed'),
+  };
+
+  async function respond(input: GoogleApprovalSubmitPayload) {
+    if (!canRespond || !onRespondGoogleApproval) return;
+    setFailed(false);
+    setSubmitting(true);
+    try {
+      // An ACK is not a decision; only the Host projection can settle this card.
+      await onRespondGoogleApproval(input);
+    } catch {
+      setSubmitting(false);
+      setFailed(true);
+    }
+  }
+
+  return (
+    <ActionSlip
+      className="tp-slip"
+      tone={status === 'approved' ? 'live' : status === 'error' ? 'danger' : canRespond ? 'attention' : 'neutral'}
+      ariaLabel={t('Google 操作审批', 'Google approval')}
+      icon={<ShieldCheck size={16} aria-hidden="true" />}
+      title={title || t('Google 需要你确认', 'Google requires approval')}
+      meta={`${googleServiceLabel(product, t)} · ${account} · ${toolName}`}
+      status={<span role="status">{labels[status]}</span>}
+      footer={canRespond ? (
+        <div className="tp-actions">
+          {choices?.map(choice => (
+            <button type="button" className="tp-btn" key={choice.value} onClick={() => void respond({ challengeId, choice: choice.value })}>
+              {choice.label}
+            </button>
+          ))}
+          <button type="button" className="tp-btn" onClick={() => void respond({ challengeId, cancelled: true })}>
+            {t('取消', 'Cancel')}
+          </button>
+        </div>
+      ) : undefined}
+    >
+      {/* The shared Markdown renderer skips raw HTML and renders only image alt text. */}
+      {active && status === 'pending' && message ? <Markdown text={message} onOpenLink={onOpenLink} /> : null}
+      {canRespond && failed ? (
+        <InlineBanner compact tone="danger" role="alert" title={t('未能确认提交。请查看最新状态后再试。', 'Could not confirm submission. Check the current status before retrying.')} />
+      ) : null}
+    </ActionSlip>
   );
 }
 

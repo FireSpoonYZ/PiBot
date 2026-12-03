@@ -4,6 +4,7 @@ import Ajv from 'ajv';
 import { defineExtension } from '@earendil-works/pi-durable';
 import { loadNativePlugin } from './index.js';
 import { createMcpDriver } from '../capabilities/mcp.js';
+import { GOOGLE_WORKSPACE_INSTALLATION_ID } from '../../center-contract/google-workspace.js';
 import { createSkillDriver } from '../capabilities/skill.js';
 import { vaultError } from '../vault-protocol.js';
 
@@ -23,7 +24,7 @@ const describe = (err) => ({
   message: typeof err?.message === 'string' && err.message ? err.message.slice(0, 200) : 'capability could not be applied',
 });
 
-export function createPluginManager({ host, registry, installer, services, isOnline, vaultFacade, tasksFacade, waitsFacade }) {
+export function createPluginManager({ host, registry, installer, services, isOnline, vaultFacade, tasksFacade, waitsFacade, googleApproval }) {
   const ajv = new Ajv({ allErrors: true, coerceTypes: false, useDefaults: false, strict: false });
   ajv.addFormat('credential-ref', true);
   let instances = new Map(); // instanceKey(installationId, version) -> { key, installationId, plugin, manifest, version, bots, taskExtension }
@@ -306,7 +307,9 @@ export function createPluginManager({ host, registry, installer, services, isOnl
       }
       assertCapabilityAllowed(botId, id);
     };
+    const isGoogleWorkspace = id === GOOGLE_WORKSPACE_INSTALLATION_ID && capability.target === 'center';
     const scopedHost = { ...services,
+      ...(isGoogleWorkspace && googleApproval ? { googleApproval } : {}),
       ...(installed?.manifest?.id === 'e-launcher.ask-user-question' && waitsFacade ? {
         waits: {
           async open(botId, input, api, context) {
@@ -393,6 +396,14 @@ export function createPluginManager({ host, registry, installer, services, isOnl
           checkTarget(requestedId, botId, false);
           return result;
         },
+        ...(isGoogleWorkspace ? {
+          async resumeCapabilityApproval(requestedId, botId, ...args) {
+            checkTarget(requestedId, botId, false);
+            const result = await services.centerClient.resumeCapabilityApproval(requestedId, botId, ...args);
+            checkTarget(requestedId, botId, false);
+            return result;
+          },
+        } : {}),
       },
     };
     const args = {
@@ -545,8 +556,22 @@ export function createPluginManager({ host, registry, installer, services, isOnl
     const keep = new Set();
     for (const [id, capability] of desired) {
       if (!canBind(capability)) continue;
-      if (active && boundEntry(botId, id) &&
-          fingerprints.get(botKey(botId, id)) === capabilityFingerprint(capability, credentials)) {
+      const bound = boundEntry(botId, id);
+      // A missing or partial Google catalog is a soft failure, not a permanent pin for configured products.
+      if (id === GOOGLE_WORKSPACE_INSTALLATION_ID && Array.isArray(capability.effectiveConfig?.products) &&
+          capability.effectiveConfig.products.length > 0) {
+        const proactive = capability.effectiveConfig.proactiveAssistant;
+        const isDedicated = proactive?.enabled !== false && (proactive?.role ?? proactive?.mode) === 'dedicated';
+        const expectedProducts = isDedicated
+          ? capability.effectiveConfig.products.filter((product) => product === 'gmail' || product === 'calendar')
+          : capability.effectiveConfig.products;
+        const registeredTools = bound?.entry.extension.tools ?? [];
+        const missingProduct = expectedProducts.some(
+          (product) => !registeredTools.some((tool) => typeof tool.description === 'string' && tool.description.startsWith(`MCP tool ${product}__`)),
+        );
+        if (missingProduct) continue;
+      }
+      if (active && bound && fingerprints.get(botKey(botId, id)) === capabilityFingerprint(capability, credentials)) {
         keep.add(id);
       }
     }

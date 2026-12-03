@@ -83,13 +83,11 @@ import {
 } from '../composerFlowControl';
 import { ComposerEditBanner, PendingQueueStrip } from '../ComposerFlowStrips';
 import type {
+  GoogleApprovalSubmitPayload,
   GoogleChatCardContext,
   QuestionnaireSubmitPayload,
   VaultUnlockSubmitPayload,
 } from '../ToolPresentation';
-import { CurrentGoogleSetupCard } from '../google/CurrentGoogleSetupCard';
-import { isActiveGoogleSetupPresentation } from '../google/currentGoogleSetup';
-import type { GoogleSetupPresentation } from '../google/types';
 import {
   IMAGE_MAX_COUNT,
   ImageAttachmentThumb,
@@ -215,8 +213,8 @@ export interface ChatScreenProps {
   onOpenBubbleActions(state: BubbleActionTurnState): void;
   onSubmitQuestionnaire(installationId: string, input: QuestionnaireSubmitPayload): Promise<unknown>;
   onSubmitVaultUnlock(input: VaultUnlockSubmitPayload): Promise<unknown>;
+  onRespondGoogleApproval(input: GoogleApprovalSubmitPayload): Promise<unknown>;
   googleContext?: GoogleChatCardContext;
-  currentGoogleSetup?: GoogleSetupPresentation;
   onOpenBrowser?: () => void;
   browserTakeoverHint?: string | null;
 
@@ -395,8 +393,8 @@ export function ChatScreen({
   onOpenBubbleActions,
   onSubmitQuestionnaire,
   onSubmitVaultUnlock,
+  onRespondGoogleApproval,
   googleContext,
-  currentGoogleSetup,
   onOpenBrowser,
   browserTakeoverHint,
   canStopBot,
@@ -484,9 +482,6 @@ export function ChatScreen({
     botKey: '',
     items: [],
   });
-  const [googleSetupVisibleScope, setGoogleSetupVisibleScope] = useState<string | null>(null);
-  const [googleSetupTakeoverScope, setGoogleSetupTakeoverScope] = useState<string | null>(null);
-
   const onRemoteDockItemsChange = useCallback(
     (items: ConditionDockItem[]) => {
       const targetKey = activeBot.key;
@@ -1217,22 +1212,11 @@ export function ChatScreen({
     !isArchived && isRemoteComposer && remoteDockState.botKey === activeBot.key
       ? remoteDockState.items
       : EMPTY_DOCK_ITEMS;
-  const hasActiveGoogleSetup = Boolean(
-    !isArchived && isActiveGoogleSetupPresentation(currentGoogleSetup) && googleContext,
-  );
-  const googleSetupKey = hasActiveGoogleSetup
-    ? `${activeBot.key}:${toolScopeKey}:${currentGoogleSetup?.runId ?? ''}`
-    : '';
-  const isGoogleSetupReady = Boolean(googleSetupKey && googleSetupVisibleScope === googleSetupKey);
-  const isGoogleSetupShowingTakeover = Boolean(
-    googleSetupKey && googleSetupTakeoverScope === googleSetupKey,
-  );
   const showBrowserStrip = Boolean(
     !isArchived &&
       botPanelConnected &&
       browserTakeoverHint &&
-      onOpenBrowser &&
-      !isGoogleSetupShowingTakeover,
+      onOpenBrowser,
   );
   const showLocalQueueStrip =
     !isArchived &&
@@ -1399,43 +1383,6 @@ export function ChatScreen({
       });
     }
 
-    if (hasActiveGoogleSetup) {
-      items.push({
-        id: 'google-setup',
-        priority: 60,
-        tone:
-          isGoogleSetupShowingTakeover || currentGoogleSetup?.state === 'failed'
-            ? 'attention'
-            : 'info',
-        label: t('Google 配置', 'Google setup'),
-        defaultExpanded: true,
-        hidden: !isGoogleSetupReady,
-        render: () => (
-          <CurrentGoogleSetupCard
-            active={visible}
-            embeddedInDock
-            hostRevision={effectiveChatLive?.googleSetupRevision}
-            scopeKey={toolScopeKey}
-            presentation={currentGoogleSetup}
-            googleContext={googleContext}
-            disabled={isArchived || !botPanelConnected}
-            onVisibleChange={nextVisible => {
-              setGoogleSetupVisibleScope(prev => {
-                if (nextVisible) return googleSetupKey;
-                return prev === googleSetupKey ? null : prev;
-              });
-            }}
-            onBrowserTakeoverActiveChange={nextTakeover => {
-              setGoogleSetupTakeoverScope(prev => {
-                if (nextTakeover) return googleSetupKey;
-                return prev === googleSetupKey ? null : prev;
-              });
-            }}
-          />
-        ),
-      });
-    }
-
     if (scopedEditing) {
       items.push({
         id: 'edit-turn',
@@ -1529,16 +1476,6 @@ export function ChatScreen({
     onConfirmTaskPlanFromBanner,
     onOpenTaskDetail,
     onAnswerTaskPromptFromBanner,
-    hasActiveGoogleSetup,
-    googleSetupKey,
-    isGoogleSetupReady,
-    isGoogleSetupShowingTakeover,
-    visible,
-    effectiveChatLive?.googleSetupRevision,
-    toolScopeKey,
-    currentGoogleSetup,
-    googleContext,
-    botPanelConnected,
     scopedEditing,
     editSubmitting,
     onCancelEditTurn,
@@ -1815,11 +1752,13 @@ export function ChatScreen({
                     forceExpand={chatSearchActive}
                     scopeKey={toolScopeKey}
                     active={isBotBusy && !activeBot.archivedAt}
+                    isLatestTurn={isLastTurn}
                     disabled={Boolean(activeBot.archivedAt) || !botPanelConnected}
                     variant="mobile"
                     googleContext={googleContext}
                     onSubmitQuestionnaire={onSubmitQuestionnaire}
                     onSubmitVaultUnlock={onSubmitVaultUnlock}
+                    onRespondGoogleApproval={visible ? onRespondGoogleApproval : undefined}
                     onOpenTask={onOpenTaskDetail}
                     onConfirmTaskPlan={onConfirmTaskPlanFromTurn}
                     onAnswerTaskPrompt={onAnswerTaskPromptFromTurn}

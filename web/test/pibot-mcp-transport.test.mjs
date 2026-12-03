@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { registerAuth } from '../../center-server/auth.js';
 import { MCP_OAUTH_PATHS, registerMcpOAuth } from '../../center-server/mcp/oauth.js';
 import { registerMcp } from '../../center-server/mcp/server.js';
+import { openOperations } from '../../center-server/operations/index.js';
 
 const centerRequire = createRequire(new URL('../../center-server/package.json', import.meta.url));
 const Fastify = centerRequire('fastify');
@@ -1037,6 +1038,44 @@ test('Bounds responses, scrubs secrets, hides internal errors, and isolates per-
     });
     assert.equal(methodNotFoundRes.statusCode, 200);
     assert.equal(methodNotFoundRes.json().error.code, -32601);
+  } finally {
+    await app.close();
+  }
+});
+
+test('public OAuth MCP serves Center Files and rule operations, not private Google approvals or upstream tools', async () => {
+  const actor = { kind: 'oauth', clientId: 'authorized-client', scopes: ['pibot:files:read', 'pibot:automation:read'] };
+  const listedFiles = { items: [{ id: 'file-1', name: 'notes.txt' }] };
+  const operations = openOperations({
+    owner: async () => ({}),
+    bridge: { async call() { assert.fail('These operations do not call Host control'); } },
+    store: { acceptDispatchMessage() {}, getDispatchMessage() {} },
+    files: { listFiles: async () => listedFiles },
+  });
+  const { app } = await createMcpApp({
+    operations,
+    authenticate: (req) => req.headers.authorization === VALID_BEARER ? actor : null,
+  });
+  try {
+    const list = await mcpPost(app, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const names = list.json().result.tools.map(({ name }) => name);
+    assert.ok(names.includes('files_list'));
+    assert.ok(names.includes('automation_google_rule_list'));
+    const call = async (name, args, id) => {
+      const response = await mcpPost(app, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+      assert.equal(response.statusCode, 200);
+      return response.json().result;
+    };
+    assert.deepEqual(JSON.parse((await call('files_list', {}, 2)).content[0].text), listedFiles);
+    for (const [id, name, args] of [
+      [3, 'respondGoogleApproval', { challengeId: 'opaque-approval', choice: 'allow' }],
+      [4, 'gmail__create_draft', { replyToMessageId: 'message-1', body: 'Thanks.' }],
+    ]) {
+      assert.ok(!names.includes(name));
+      const result = await call(name, args, id);
+      assert.equal(result.isError, true);
+      assert.equal(JSON.parse(result.content[0].text).error.code, 'TOOL_NOT_FOUND');
+    }
   } finally {
     await app.close();
   }
