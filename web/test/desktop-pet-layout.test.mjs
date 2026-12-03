@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { placePetPanels } from '../../desktop/web/src/pet/screenPlacement.ts';
 
 const petCss = readFileSync(new URL('../../desktop/web/src/pet/pet.css', import.meta.url), 'utf8');
 const petAppTsx = readFileSync(new URL('../../desktop/web/src/pet/PetApp.tsx', import.meta.url), 'utf8');
@@ -15,7 +16,7 @@ function extractRule(css, selector) {
   return blocks.join('\n');
 }
 
-test('desktop pet quick composer sits directly below mascot in both top and bottom panel orientations', () => {
+test('desktop pet quick composer stays adjacent to the mascot on either side', () => {
   assert.doesNotMatch(petCss, /\.pet-dock-row\b/, 'pet.css should no longer lay out composer beside mascot in .pet-dock-row');
   assert.doesNotMatch(petAppTsx, /className="pet-dock-row"/, 'PetApp.tsx should place .pet-composer-area directly under .pet-dock inside .pet-envelope');
 
@@ -39,6 +40,11 @@ test('desktop pet quick composer sits directly below mascot in both top and bott
   assert.match(dockBottom, /order\s*:\s*1\s*;/);
   assert.match(composerBottom, /order\s*:\s*2\s*;/);
   assert.match(bubbleBottom, /order\s*:\s*3\s*;/);
+
+  const composerAbove = extractRule(petCss, '.pet-stage[data-composer-above="true"] .pet-composer-area');
+  assert.match(composerAbove, /order\s*:\s*1\s*;/);
+  assert.match(composerAbove, /margin-bottom\s*:\s*8px\s*;/);
+  assert.match(petAppTsx, /data-composer-above=\{layout\.composerAbove/);
 
   // Center dock alignment keeps composer, mascot, and bubble centered along one vertical axis
   const centerStage = extractRule(petCss, '.pet-stage[data-dock-side="center"]');
@@ -98,7 +104,7 @@ test('desktop pet CSS covers all six dockSide x panelSide orientations and speec
   const tailBottom = extractRule(petCss, '.pet-stage[data-panel-side="bottom"] .pet-bubble-tail');
   const tailBottomOpen = extractRule(
     petCss,
-    '.pet-stage[data-panel-side="bottom"][data-composer-open="true"] .pet-bubble-tail',
+    '.pet-stage[data-panel-side="bottom"][data-composer-open="true"][data-composer-above="false"] .pet-bubble-tail',
   );
   assert.match(stageBottom, /justify-content\s*:\s*flex-start\s*;/);
   assert.match(tailBottom, /top\s*:\s*-7px\s*;/);
@@ -139,4 +145,22 @@ test('desktop pet CSS dimensions stay mathematically aligned with native desktop
   // Escape dismissal & recall chip remain wired
   assert.match(petAppTsx, /event\.key !== 'Escape'/);
   assert.match(petAppTsx, /className="pet-recall-chip"/);
+});
+
+
+test('Floating UI flips and aligns using the pet monitor, including after a drag or textarea growth', async () => {
+  const layout = { width: 356, height: 404, composerHeight: 52 };
+  const screen = (x, y) => ({ width: 1920, height: 1080, dock: { x, y, width: 120, height: 128 } });
+  for (const [x, y, dockSide, panelSide, composerAbove] of [
+    [0, 0, 'left', 'bottom', false], [1800, 0, 'right', 'bottom', false],
+    [0, 952, 'left', 'top', true], [1800, 952, 'right', 'top', true],
+    [900, 476, 'center', 'top', false],
+  ]) {
+    assert.deepEqual(await placePetPanels(screen(x, y), layout), { dockSide, panelSide, composerAbove });
+  }
+  const dragged = { ...screen(0, 0), dockSide: 'right', panelSide: 'top' };
+  assert.deepEqual(await placePetPanels(dragged, layout), { dockSide: 'left', panelSide: 'bottom', composerAbove: false });
+  const nearBottom = screen(1751, 890);
+  assert.equal((await placePetPanels(nearBottom, { width: 320, height: 180, composerHeight: 52 })).composerAbove, false);
+  assert.equal((await placePetPanels(nearBottom, { width: 320, height: 210, composerHeight: 82 })).composerAbove, true);
 });

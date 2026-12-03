@@ -296,6 +296,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       desktop_request,
       desktop_pet::desktop_pet,
+      desktop_pet::desktop_pet_screen,
       desktop_pet::desktop_pet_set_drop_action,
       kde_window_rule::desktop_pet_kde_rule,
       pet_voice::desktop_pet_voice,

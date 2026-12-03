@@ -5,15 +5,32 @@ import type {
   DesktopPetKdeRuleStatus,
   DesktopPetWindowAction,
   DesktopPetWindowState,
+  PetScreen,
   PetWindowLayoutRequest,
 } from './protocol';
+import { PET_LAYOUT_CONSTANTS } from './composerLayout';
+import { placePetPanels } from './screenPlacement';
+
+let layoutQueue: Promise<unknown> = Promise.resolve();
 
 export function petWindow(
   action: DesktopPetWindowAction,
   expanded?: boolean,
   layout?: PetWindowLayoutRequest,
 ): Promise<DesktopPetWindowState> {
-  return invoke<DesktopPetWindowState>('desktop_pet', { action, expanded, layout });
+  if (action !== 'set-layout' || !layout) {
+    return invoke<DesktopPetWindowState>('desktop_pet', { action, expanded, layout });
+  }
+  // Keep the screen measurement and its resize ordered with subsequent opens/closes.
+  const apply = async () => {
+    const expandedSize = layout.width > PET_LAYOUT_CONSTANTS.COLLAPSED_W || layout.height > PET_LAYOUT_CONSTANTS.COLLAPSED_H;
+    const screen = expandedSize ? await invoke<PetScreen | null>('desktop_pet_screen') : null;
+    const placement = screen ? await placePetPanels(screen, layout) : undefined;
+    return invoke<DesktopPetWindowState>('desktop_pet', { action, layout: { ...layout, placement } });
+  };
+  const result = layoutQueue.then(apply, apply);
+  layoutQueue = result;
+  return result;
 }
 
 export function petSetDropAction(

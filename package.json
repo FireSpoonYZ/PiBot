@@ -1,7 +1,7 @@
 {
   "name": "pibot",
   "private": true,
-  "version": "0.0.38",
+  "version": "0.0.39",
   "type": "module",
   "scripts": {
     "test": "node --test web/test/*.test.mjs",
@@ -16,6 +16,7 @@
     "center:prepare": "node scripts/prepare-builtin-plugins.mjs"
   },
   "dependencies": {
+    "@floating-ui/core": "1.8.0",
     "@radix-ui/react-dialog": "1.1.15",
     "@tauri-apps/api": "2.12.4",
     "@tauri-apps/plugin-updater": "2.14.1",
