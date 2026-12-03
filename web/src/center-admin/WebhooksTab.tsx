@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import {
   ArrowLeft,
@@ -94,6 +94,7 @@ export function WebhooksTab({
 }): React.JSX.Element {
   const t = useText();
   const locale = useUiLocale();
+  const eventListId = useId();
 
   const initialCache = useMemo(
     () => readTabCache<WebhooksCacheData>(cacheKey, 'webhooks')?.data ?? null,
@@ -1028,41 +1029,39 @@ export function WebhooksTab({
                 const expanded = expandedEventId === ev.id;
                 const targetName =
                   botDisplayMap.get(botKey(ev.deviceId, ev.botId)) || `${ev.deviceId} / ${ev.botId}`;
+                const detailId = `${eventListId}-event-${ev.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
                 return (
-                  <div
-                    key={ev.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-expanded={expanded}
-                    className="ca-row is-clickable ca-row-col"
-                    onClick={() => setExpandedEventId(expanded ? null : ev.id)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setExpandedEventId(expanded ? null : ev.id);
-                      }
-                    }}
-                  >
-                    <div className="ca-inline-between ca-full-w">
-                      <div className="ca-row-title ca-text-sm">
-                        <span className="ca-muted ca-num">{formatTime(ev.receivedAt, locale)}</span>
-                        <span>{ev.routeName}</span>
-                        <span className="ca-muted">→ {targetName}</span>
-                      </div>
-                      <span className={`ca-pill ca-pill-${meta.tone}`}>{meta.label}</span>
-                    </div>
+                  <div key={ev.id} className="ca-row ca-row-col ca-row-disclosure">
+                    <button
+                      type="button"
+                      className="ca-row-trigger"
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? detailId : undefined}
+                      onClick={() => setExpandedEventId(expanded ? null : ev.id)}
+                    >
+                      <span className="ca-inline-between ca-full-w">
+                        <span className="ca-row-title ca-text-sm">
+                          <span className="ca-muted ca-num">{formatTime(ev.receivedAt, locale)}</span>
+                          <span>{ev.routeName}</span>
+                          <span className="ca-muted">→ {targetName}</span>
+                        </span>
+                        <span className={`ca-pill ca-pill-${meta.tone}`}>{meta.label}</span>
+                      </span>
+                    </button>
 
                     {expanded && (
-                      <div className="ca-cred-box ca-full-w smooth-expand-mount">
-                        <div className="ca-muted ca-mono">requestId: {ev.requestId}</div>
-                        <div className="ca-muted ca-mono">idempotencyKey: {ev.idempotencyKey}</div>
-                        {ev.admission && (
-                          <div className="ca-muted">
-                            {t(`准入状态：${ev.admission.phase}`, `Admission: ${ev.admission.phase}`)}
-                            {ev.admission.error ? ` (${ev.admission.error.message})` : ''}
-                          </div>
-                        )}
-                        {ev.error && <div className="ca-error-text">{ev.error.message}</div>}
+                      <div id={detailId} className="ca-row-disclosure-body smooth-expand-mount">
+                        <div className="ca-cred-box ca-full-w">
+                          <div className="ca-muted ca-mono">requestId: {ev.requestId}</div>
+                          <div className="ca-muted ca-mono">idempotencyKey: {ev.idempotencyKey}</div>
+                          {ev.admission && (
+                            <div className="ca-muted">
+                              {t(`准入状态：${ev.admission.phase}`, `Admission: ${ev.admission.phase}`)}
+                              {ev.admission.error ? ` (${ev.admission.error.message})` : ''}
+                            </div>
+                          )}
+                          {ev.error && <div className="ca-error-text">{ev.error.message}</div>}
+                        </div>
                       </div>
                     )}
                   </div>

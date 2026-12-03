@@ -297,6 +297,25 @@
   padding: var(--space-2, 8px) var(--space-4, 16px) var(--space-2, 8px) 0;
 }
 
+.ca-row.ca-row-disclosure {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  gap: 0;
+}
+
+.ca-row.ca-row-disclosure > .ca-row-trigger {
+  flex: none;
+  justify-content: center;
+  width: 100%;
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+}
+
+.ca-row-disclosure-body {
+  width: 100%;
+  padding: 0 var(--space-4, 16px) var(--space-3, 12px);
+}
+
 .ca-row-main {
   min-width: 0;
   flex: 1;
@@ -2390,6 +2409,14 @@ a.ca-btn:focus {
 
   .ca-row-trigger {
     padding: 11px var(--space-3, 12px);
+  }
+
+  .ca-row.ca-row-disclosure > .ca-row-trigger {
+    padding: 11px var(--space-3, 12px);
+  }
+
+  .ca-row-disclosure-body {
+    padding: 0 var(--space-3, 12px) 11px;
   }
 
   .ca-row:not(.ca-row-col) {
