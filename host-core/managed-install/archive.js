@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as tar from 'tar';
@@ -21,27 +20,22 @@ export async function extractArtifact(bytes, directory) {
   try {
     const entries = [];
     let total = 0;
-    await new Promise((resolve, reject) => {
-      const stream = createReadStream(archive);
-      const parser = tar.list({ strict: true, onReadEntry(entry) {
+    await tar.list({
+      file: archive,
+      strict: true,
+      onEntry(entry) {
         const name = entry.path.replace(/\\/g, '/');
         const parts = name.split('/');
         if (name.startsWith('/') || /^[A-Za-z]:/.test(name) || parts.includes('..') || parts.includes('node_modules') ||
             !['File', 'Directory'].includes(entry.type)) {
-          parser.abort(new Error('Unsafe archive entry'));
-          return;
+          throw new Error('Unsafe archive entry');
         }
         total += entry.size;
         if (total > MAX_UNPACKED_SIZE || entries.length >= 10000) {
-          parser.abort(new Error('Unpacked artifact exceeds size limit'));
-          return;
+          throw new Error('Unpacked artifact exceeds size limit');
         }
         if (parts.some((part) => part && part !== '.')) entries.push(name.replace(/^\.\//, ''));
-      } });
-      parser.once('error', (err) => { stream.destroy(); reject(err); });
-      parser.once('end', resolve);
-      stream.once('error', reject);
-      stream.pipe(parser);
+      },
     });
     if (!entries.length) throw new Error('Artifact is empty');
     const strip = entries.length && entries.every((name) => name === 'package' || name.startsWith('package/')) ? 1 : 0;
