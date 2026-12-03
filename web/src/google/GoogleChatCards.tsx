@@ -15,6 +15,7 @@ import {
   RefreshCw,
   UserCheck,
 } from 'lucide-react';
+import { googleOAuthClientsUrl } from '../../../center-contract/google-workspace.js';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
 import { ActionSlip, InlineBanner, type ActionSlipTone } from '../components/ui';
 import { useText } from '../ui';
@@ -22,10 +23,12 @@ import { checkGoogleAccount, classifyGoogleError, fetchGoogleStatus } from './go
 import {
   googleAdminTrustRequestText,
   googleFixLabel,
+  googleInvalidClientGuidance,
   googleReadinessFace,
   googleServiceLabel,
 } from './googleCopy';
 import { GoogleSignInFlow } from './GoogleSignInFlow';
+export { GoogleSetupCard, type GoogleSetupCardProps } from './GoogleSetupCard';
 import type {
   GoogleAccountSelectPresentation,
   GoogleBrowserTakeoverPresentation,
@@ -314,11 +317,13 @@ export function GoogleReadinessCard({
   const resolvedState = active && liveStatus
     ? !liveStatus.client.configured
       ? 'unconfigured'
-      : liveStatus.accounts.length === 0
-        ? 'disconnected'
-        : targetAccountObj?.status === 'reconnect'
-          ? 'reconnect'
-          : liveServiceReadiness?.state ?? presentation.state ?? 'ready'
+      : liveStatus.client.invalid || liveStatus.client.status === 'invalid'
+        ? 'invalid-client'
+        : liveStatus.accounts.length === 0
+          ? 'disconnected'
+          : targetAccountObj?.status === 'reconnect'
+            ? 'reconnect'
+            : liveServiceReadiness?.state ?? presentation.state ?? 'ready'
     : presentation.state ?? 'error';
 
   const serviceName = presentation.service ? googleServiceLabel(presentation.service, t) : 'Google Workspace';
@@ -361,7 +366,9 @@ export function GoogleReadinessCard({
           ? { label: t('需重连', 'Reconnect required'), tone: 'warn' as const }
           : resolvedState === 'ambiguous-account'
             ? { label: t('需明确账号', 'Specify account'), tone: 'accent' as const }
-            : googleReadinessFace(
+            : resolvedState === 'invalid-client'
+              ? { label: t('客户端未启用 AI-powered agent', 'Client missing AI-powered agent'), tone: 'danger' as const }
+              : googleReadinessFace(
                 {
                   service: (presentation.service as 'gmail') || 'gmail',
                   state: resolvedState,
@@ -420,7 +427,9 @@ export function GoogleReadinessCard({
                       ? t('Google Cloud 项目中尚未启用对应 API。前往控制台启用后再点重新检查。', 'The corresponding Google Cloud API is disabled. Enable it in Cloud Console, then check again.')
                       : resolvedState === 'blocked-by-admin'
                         ? t('所在 Google Workspace 组织管理员禁止了此应用访问该服务。', 'Your Google Workspace administrator blocked access to this service.')
-                        : presentation.detail || t('无法确认此服务状态，请重试检查。', 'Could not verify service status. Retry checking.')}
+                        : resolvedState === 'invalid-client'
+                          ? googleInvalidClientGuidance(t)
+                          : presentation.detail || t('无法确认此服务状态，请重试检查。', 'Could not verify service status. Retry checking.')}
         </p>
 
         {notice ? (
@@ -497,6 +506,32 @@ export function GoogleReadinessCard({
                 <Copy size={13} aria-hidden="true" />
                 <span>{googleFixLabel('copy-for-admin', t)}</span>
               </button>
+            ) : null}
+
+            {resolvedState === 'invalid-client' ? (
+              <>
+                {googleContext?.onOpenCenterAdmin ? (
+                  <button type="button" className="gws-btn is-primary is-sm" onClick={googleContext.onOpenCenterAdmin}>
+                    {t('前往中心替换客户端', 'Replace client in Center')}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={`gws-btn ${googleContext?.onOpenCenterAdmin ? 'is-ghost' : 'is-primary'} is-sm`}
+                  onClick={() =>
+                    void openExternalUrl(googleOAuthClientsUrl(liveStatus?.client.projectId))
+                  }
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <span>{t('新建 AI-powered agent 客户端', 'Create AI-powered agent client')}</span>
+                </button>
+                {canUseBroker ? (
+                  <button type="button" className="gws-btn is-ghost is-sm" disabled={checking} onClick={() => void handleRecheck()}>
+                    <RefreshCw size={13} className={checking ? 'gws-spin' : undefined} aria-hidden="true" />
+                    <span>{checking ? t('检查中…', 'Checking…') : googleFixLabel('check-again', t)}</span>
+                  </button>
+                ) : null}
+              </>
             ) : null}
 
             {resolvedState === 'error' && canUseBroker ? (

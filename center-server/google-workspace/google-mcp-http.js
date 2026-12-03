@@ -85,6 +85,8 @@ function httpErrorCode(response, error) {
   const reasons = [error?.status, error?.reason, error?.message, response.headers.get('www-authenticate'),
     ...[error?.details, error?.errors].flatMap(entries =>
       Array.isArray(entries) ? entries.map(entry => entry?.reason) : []),
+    typeof error?.data === 'string' ? error.data : error?.data?.reason,
+    error?.data?.message,
   ].filter(value => typeof value === 'string').join(' ');
   if (status === 401 || /\b(?:UNAUTHENTICATED|authError|invalid_token)\b/i.test(reasons)) return 'GOOGLE_AUTH_FAILED';
   if (status === 429 || /\b(?:RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|userRateLimitExceeded|rateLimitExceeded|quotaExceeded|dailyLimitExceeded)\b/i.test(reasons)) {
@@ -95,6 +97,10 @@ function httpErrorCode(response, error) {
     return 'GOOGLE_ADMIN_BLOCKED';
   }
   if (/\b(?:ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|insufficient_scope|insufficient authentication scopes?)\b/i.test(reasons)) return 'GOOGLE_SCOPE_DENIED';
+  if (/\b(?:is_agentic|non[_-]?agentic|agentic[_-]?client|AI-powered agent|not configured for (?:an )?AI(?:-powered)? agent)\b/i.test(reasons)) {
+    return 'GOOGLE_INVALID_CLIENT';
+  }
+  if (status === 403) return 'GOOGLE_FORBIDDEN';
   if (status === 503 || status === 504 || /\b(?:UNAVAILABLE|DEADLINE_EXCEEDED)\b/i.test(reasons)) return 'GOOGLE_UNAVAILABLE';
   if (status === 400 || /\bINVALID_ARGUMENT\b/i.test(reasons)) return 'GOOGLE_INVALID_ARGUMENT';
   return 'GOOGLE_UPSTREAM_ERROR';

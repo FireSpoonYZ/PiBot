@@ -31,12 +31,14 @@ import {
   GoogleBrowserTakeoverCard,
   GoogleReadinessCard,
 } from './google/GoogleChatCards';
+import { GoogleSetupCard } from './google/GoogleSetupCard';
 import { googleServiceLabel } from './google/googleCopy';
 import type {
   GoogleAccountSelectPresentation,
   GoogleBrowserTakeoverPresentation,
   GoogleChatCardContext,
   GoogleReadinessPresentation,
+  GoogleSetupPresentation,
   GoogleToolPresentation,
 } from './google/types';
 import { useText } from './ui';
@@ -91,7 +93,7 @@ export interface TaskPresentation {
 // and deduplicated per turn in chatTurnModel (`turn.publishedFiles`) via
 // `readCenterFilePublishedPresentation` and rendered at the end of assistant turns.
 export type ToolPresentation =
-  | Exclude<HostToolPresentation, { kind: 'center-file-published' }>
+  | Exclude<HostToolPresentation, { kind: 'center-file-published' | 'google-setup' }>
   | TaskPresentation
   | GoogleToolPresentation;
 
@@ -104,6 +106,7 @@ export type {
   CenterFilePublishedPresentation,
   GoogleChatCardContext,
   GoogleToolPresentation,
+  GoogleSetupPresentation,
   GoogleAccountSelectPresentation,
   GoogleBrowserTakeoverPresentation,
   GoogleReadinessPresentation,
@@ -190,6 +193,21 @@ function checkResult(result: unknown): boolean {
 }
 
 const GOOGLE_APPROVAL_STATUSES = new Set(['pending', 'submitting', 'approved', 'denied', 'cancelled', 'expired', 'error']);
+const GOOGLE_SETUP_TOP_KEYS = new Set([
+  'kind',
+  'version',
+  'installationId',
+  'botId',
+  'runId',
+  'state',
+  'step',
+  'projectId',
+  'services',
+  'replaceClient',
+]);
+const GOOGLE_SETUP_STATES = new Set(['running', 'done', 'cancelled', 'failed']);
+const GOOGLE_SETUP_STEPS = new Set(['project', 'apis', 'auth_platform', 'client', 'connect']);
+const GOOGLE_SETUP_SERVICES = new Set(['gmail', 'calendar', 'files', 'contacts']);
 const TASK_STATUSES = new Set(['triaging', 'working', 'waiting', 'done', 'cancelled']);
 const TASK_STEP_STATUSES = new Set(['unassigned', 'todo', 'working', 'waiting', 'blocked', 'done', 'cancelled']);
 
@@ -250,7 +268,30 @@ export function readToolPresentation(value: unknown): ToolPresentation | null {
     if (value.serverUrl !== undefined && !isNonEmptyString(value.serverUrl)) return null;
     return value as unknown as VaultUnlockPresentation;
   }
-  if (value.kind === 'google-setup') return { kind: 'google-setup', version: 1 };
+  if (value.kind === 'google-setup') {
+    if (Object.keys(value).some(key => !GOOGLE_SETUP_TOP_KEYS.has(key))) return null;
+    if (!isOptString(value.installationId)) return null;
+    if (!isOptString(value.botId) || !isOptString(value.projectId)) return null;
+    // Tombstoned legacy `{ kind: 'google-setup', version: 1 }` without `runId` returns null
+    // so blank legacy tombstones do not render an empty card.
+    if (!isNonEmptyString(value.runId) || value.runId.trim() === '') return null;
+    if (value.state !== undefined && (typeof value.state !== 'string' || !GOOGLE_SETUP_STATES.has(value.state))) {
+      return null;
+    }
+    if (value.step !== undefined && (typeof value.step !== 'string' || !GOOGLE_SETUP_STEPS.has(value.step))) {
+      return null;
+    }
+    if (value.services !== undefined) {
+      if (!Array.isArray(value.services) || value.services.length > 4) return null;
+      const seen = new Set<string>();
+      for (const item of value.services) {
+        if (typeof item !== 'string' || !GOOGLE_SETUP_SERVICES.has(item) || seen.has(item)) return null;
+        seen.add(item);
+      }
+    }
+    if (value.replaceClient !== undefined && typeof value.replaceClient !== 'boolean') return null;
+    return value as unknown as GoogleSetupPresentation;
+  }
   if (value.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
     if (!isNonEmptyString(value.challengeId) || !isNonEmptyString(value.account) ||
       !isNonEmptyString(value.product) || !isNonEmptyString(value.toolName)) return null;
@@ -291,7 +332,7 @@ export function readToolPresentation(value: unknown): ToolPresentation | null {
   if (value.kind === 'google-readiness') {
     if (!isOptString(value.installationId)) return null;
     if (!isOptString(value.account) || !isOptString(value.service) || !isOptString(value.detail) || !isOptString(value.enableUrl)) return null;
-    if (value.state !== undefined && !['ready', 'needs-permission', 'api-disabled', 'blocked-by-admin', 'error', 'unconfigured', 'disconnected', 'reconnect', 'ambiguous-account'].includes(String(value.state))) return null;
+    if (value.state !== undefined && !['ready', 'needs-permission', 'api-disabled', 'blocked-by-admin', 'invalid-client', 'error', 'unconfigured', 'disconnected', 'reconnect', 'ambiguous-account'].includes(String(value.state))) return null;
     if (value.accounts !== undefined && !(Array.isArray(value.accounts) && value.accounts.every(isNonEmptyString))) return null;
     return value as unknown as GoogleReadinessPresentation;
   }
@@ -358,7 +399,18 @@ export function ToolPresentationCard({
     return <VaultUnlockCard presentation={presentation} active={active} disabled={disabled} requesterName={requesterName} onSubmit={onSubmitVaultUnlock} />;
   }
   if (presentation.kind === 'google-setup') {
-    return <p className="gws-history-line" role="note">{t('旧版 Google 配置记录（只读）。请在中心管理 → Google 完成配置。', 'Legacy Google setup (read-only). Use Center Management → Google to configure.')}</p>;
+    if (!presentation.runId) {
+      return <p className="gws-history-line" role="note">{t('旧版 Google 配置记录（只读）。请在中心管理 → Google 完成配置。', 'Legacy Google setup (read-only). Use Center Management → Google to configure.')}</p>;
+    }
+    return (
+      <GoogleSetupCard
+        key={presentation.runId}
+        presentation={presentation}
+        active={active}
+        disabled={disabled}
+        googleContext={googleContext}
+      />
+    );
   }
   if (presentation.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
     return <GoogleApprovalCard

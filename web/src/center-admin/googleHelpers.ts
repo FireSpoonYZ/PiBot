@@ -267,6 +267,22 @@ export interface GoogleDisplayReadinessRow {
   choice: GoogleServiceChoice | null;
 }
 
+export function googleInvalidClientGuidance(t: TranslateFn): string {
+  return t(
+    '客户端未启用 AI-powered agent（需新建 Web 客户端并勾选 "Use this client for an AI-powered agent" 后替换导入）',
+    'Client is not enabled for an AI-powered agent. Create a new Web OAuth client with "Use this client for an AI-powered agent" checked and replace it in Center.',
+  );
+}
+
+function resolveReadinessDetail(entry: GoogleServiceReadiness, t: TranslateFn): string | undefined {
+  if (entry.state !== 'invalid-client') return entry.detail;
+  const raw = entry.detail?.trim();
+  if (!raw || /ai[- ]powered agent|is_agentic|rejected this oauth client/i.test(raw)) {
+    return googleInvalidClientGuidance(t);
+  }
+  return raw;
+}
+
 /**
  * Group readiness rows for low cognitive load:
  * - When Drive, Docs and Sheets are all ready, collapse them into a single row.
@@ -293,7 +309,7 @@ export function buildReadinessRows(
       label: googleServiceLabel('gmail', t),
       service: 'gmail',
       state: gmail.state,
-      detail: gmail.detail,
+      detail: resolveReadinessDetail(gmail, t),
       enableUrl: gmail.enableUrl,
       choice: 'gmail',
     });
@@ -306,7 +322,7 @@ export function buildReadinessRows(
       label: googleServiceLabel('calendar', t),
       service: 'calendar',
       state: calendar.state,
-      detail: calendar.detail,
+      detail: resolveReadinessDetail(calendar, t),
       enableUrl: calendar.enableUrl,
       choice: 'calendar',
     });
@@ -319,13 +335,15 @@ export function buildReadinessRows(
     const allFilesReady = fileEntries.length === 3 && fileEntries.every(entry => entry.state === 'ready');
     const allFilesNeedsPerm =
       fileEntries.length === 3 && fileEntries.every(entry => entry.state === 'needs-permission');
-    if (allFilesReady || allFilesNeedsPerm) {
+    const allFilesInvalidClient =
+      fileEntries.length === 3 && fileEntries.every(entry => entry.state === 'invalid-client');
+    if (allFilesReady || allFilesNeedsPerm || allFilesInvalidClient) {
       rows.push({
         key: 'files',
         label: googleChoiceLabel('files', t),
         service: 'drive',
-        state: allFilesReady ? 'ready' : 'needs-permission',
-        detail: fileEntries[0].detail,
+        state: allFilesReady ? 'ready' : allFilesInvalidClient ? 'invalid-client' : 'needs-permission',
+        detail: resolveReadinessDetail(fileEntries[0], t),
         enableUrl: fileEntries[0].enableUrl,
         choice: 'files',
       });
@@ -336,7 +354,7 @@ export function buildReadinessRows(
           label: googleServiceLabel(entry.service, t),
           service: entry.service,
           state: entry.state,
-          detail: entry.detail,
+          detail: resolveReadinessDetail(entry, t),
           enableUrl: entry.enableUrl,
           choice: 'files',
         });
@@ -351,7 +369,7 @@ export function buildReadinessRows(
       label: googleServiceLabel('contacts', t),
       service: 'contacts',
       state: contacts.state,
-      detail: contacts.detail,
+      detail: resolveReadinessDetail(contacts, t),
       enableUrl: contacts.enableUrl,
       choice: 'contacts',
     });
@@ -381,6 +399,11 @@ export function readinessBadgeMeta(
       return { label: t('API 未启用', 'API disabled'), tone: 'warn' };
     case 'blocked-by-admin':
       return { label: t('组织已禁止', 'Blocked by admin'), tone: 'danger' };
+    case 'invalid-client':
+      return {
+        label: t('客户端未启用 AI-powered agent', 'Client missing AI-powered agent'),
+        tone: 'danger',
+      };
     case 'error':
       return { label: t('探活出错', 'Check error'), tone: 'warn' };
   }

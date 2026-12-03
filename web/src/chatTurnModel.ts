@@ -2710,18 +2710,38 @@ export function isActiveDurableQuestionnaireTool(tool: ChatToolCallItem): boolea
   );
 }
 
+function isActiveGoogleSetupPresentation(
+  presentation: { kind?: unknown; runId?: unknown; state?: unknown } | null | undefined,
+): boolean {
+  return Boolean(
+    presentation &&
+      presentation.kind === 'google-setup' &&
+      typeof presentation.runId === 'string' &&
+      presentation.runId.trim().length > 0 &&
+      presentation.state === 'running',
+  );
+}
+
 /** Shared activation gate for ToolCallCard: ordinary live tools keep their
  *  existing `active && tool.presentationLive` semantics; durable wait
  *  activation is strictly limited to valid pending top-level questionnaires
  *  and never enables other historical presentations. */
 export function resolveToolPresentationActive(
   tool: ChatToolCallItem,
-  presentation: { kind?: unknown; status?: unknown } | null | undefined,
+  presentation: { kind?: unknown; status?: unknown; runId?: unknown; state?: unknown } | null | undefined,
   active: boolean,
   disabled = false,
   isLatestTurn = false,
 ): boolean {
-  if (!presentation || presentation.kind === 'google-setup') return false;
+  if (!presentation) return false;
+  if (presentation.kind === 'google-setup') {
+    if (disabled) return false;
+    return (
+      (tool.status === 'running' || tool.status === 'done') &&
+      isActiveGoogleSetupPresentation(presentation) &&
+      isLatestTurn
+    );
+  }
   if (active && tool.presentationLive === true) return true;
   if (disabled) return false;
   if (
@@ -2745,10 +2765,13 @@ export function pendingToolPrompts(tools: readonly ChatToolCallItem[], parentRun
     const pending = presentation?.status === 'pending';
     const googleApproval = presentation?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND &&
       (pending || presentation.status === 'submitting');
-    const prompt = parentRunning && (running
+    const googleSetup =
+      (running || tool.status === 'done') &&
+      isActiveGoogleSetupPresentation(presentation);
+    const prompt = (parentRunning && (running
       ? tool.presentationLive && (googleApproval ||
         (pending && (presentation?.kind === 'questionnaire' || presentation?.kind === 'vault-unlock')))
-      : isActiveDurableQuestionnaireTool(tool));
+      : isActiveDurableQuestionnaireTool(tool))) || googleSetup;
     const children = tool.children ? pendingToolPrompts(tool.children, parentRunning && running) : [];
     return prompt ? [tool, ...children] : children;
   });

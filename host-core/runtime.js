@@ -79,7 +79,7 @@ import { createBotManagementSkillSection } from './bot-management-skill.js';
 import { SOUL_MAX_BYTES } from './bot-soul.js';
 import { normalizeUserMessage } from './scope-protocol.js';
 import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
-import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
+import { GOOGLE_SETUP_INSTALLATION_ID, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 import { createCommunicationTools } from './communication-tools.js';
 import { createOperationTools } from './operation-tools.js';
 import { createCenterFilesTools } from './center-files-tools.js';
@@ -92,6 +92,8 @@ import { createShowerManager } from './shower-manager.js';
 import { createShowerTools } from './shower-tools.js';
 import { createRuntimeShower } from './runtime-shower.js';
 import { openRuntimeBrowserSetup } from './runtime-browser-setup.js';
+import { normalizeGoogleSetupControl, safeGoogleSetupError } from './browser-setup-protocol.js';
+import { createGoogleSetupService } from './google-setup/service.js';
 import { normalizeGoogleApprovalResponse } from './remote-control-protocol.js';
 import { projectGoogleApprovalHistoryEntry } from './remote-live-protocol.js';
 import { createVaultService } from './vault-service.js';
@@ -236,6 +238,7 @@ function isPlainObject(value) {
 const DEDICATED_SAFE_CORE_EXTENSION_NAMES = new Set([
   'host.base-behavior',
   'host.bot-board',
+  GOOGLE_SETUP_INSTALLATION_ID,
   'host.request-context',
   'tool_search',
   'pi.tool-search',
@@ -617,6 +620,8 @@ export async function openRuntime(options) {
   let harness = null;
   let workContexts = null;
   let browserSetup = null;
+  let googleSetup = null;
+  let submitGoogleSetupTurn = null;
   let coreExtensions = [];
   let toolSearchExtension = null;
   const botHostExtensionsFor = (botId) => browserSetup?.extensionsForBot(botId) ?? [];
@@ -1376,6 +1381,86 @@ export async function openRuntime(options) {
     // work watch 授权复用共享 MessageLog 的只读 resolveWorkContext（含 former-member 定向历史）。
     resolveWorkContext: (botId, scopeId) => workContexts.resolveWorkContext(botId, scopeId),
   });
+  function deriveCenterPublicUrl(status) {
+    const candidates = [
+      status?.publicUrl,
+      status?.client?.redirectUri,
+      centerRuntime?.centerUrl,
+      typeof centerRuntime?.snapshot?.linkUrl === 'string'
+        ? centerRuntime.snapshot.linkUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+        : null,
+    ];
+    let httpFallback = null;
+    for (const raw of candidates) {
+      if (typeof raw !== 'string' || raw.trim() === '') continue;
+      try {
+        const parsed = new URL(raw.trim());
+        if (parsed.protocol === 'https:') return parsed.origin;
+        if (parsed.protocol === 'http:' && !httpFallback) httpFallback = parsed.origin;
+      } catch { /* ignore invalid candidate */ }
+    }
+    return httpFallback;
+  }
+
+  async function getCenterGoogleStatus(statusOptions = {}) {
+    const fallbackPublicUrl = deriveCenterPublicUrl(null);
+    const call = typeof centerRuntime?.getGoogleStatus === 'function'
+      ? () => centerRuntime.getGoogleStatus(statusOptions)
+      : (() => {
+          const client = centerRuntime?.getClient?.();
+          return typeof client?.getGoogleStatus === 'function'
+            ? () => client.getGoogleStatus(statusOptions)
+            : null;
+        })();
+    if (!call) {
+      return {
+        reachable: false,
+        ...(fallbackPublicUrl ? { publicUrl: fallbackPublicUrl } : {}),
+        client: { configured: false },
+        accounts: [],
+      };
+    }
+    try {
+      const status = await call();
+      const publicUrl = deriveCenterPublicUrl(status);
+      const client = isPlainObject(status?.client) ? status.client : { configured: false };
+      const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
+      return {
+        reachable: true,
+        ...(publicUrl ? { publicUrl } : {}),
+        client,
+        accounts,
+      };
+    } catch {
+      return {
+        reachable: false,
+        ...(fallbackPublicUrl ? { publicUrl: fallbackPublicUrl } : {}),
+        client: { configured: false },
+        accounts: [],
+      };
+    }
+  }
+
+  async function isForegroundUserTurn(api, context) {
+    const run = await services.getRunContext(api, context);
+    if (run) {
+      const events = run.events ?? [];
+      return events.length > 0 && (!run.submissionIds || events.length === run.submissionIds.length) &&
+        events.every((event) => event.source === 'user' && event.sender?.kind === 'user' &&
+          !event.sender.sourceType && event.channel === 'primary' && event.scopeId == null &&
+          event.replyTarget?.kind === 'primary' && !event.originRequestId && !event.dispatchContext);
+    }
+    const turn = await services.getTurn(api, context);
+    return turn?.kind === 'primary' && turn.scopeId == null && turn.sender?.kind === 'user' &&
+      !turn.sender.sourceType && turn.replyTarget?.kind === 'primary' && !turn.originRequestId &&
+      turn.workNativeId === undefined;
+  }
+
+  async function enqueueCardAnswerTurn(botId, text) {
+    if (!submitGoogleSetupTurn || closing || maintenance) return null;
+    return submitGoogleSetupTurn(botId, text);
+  }
+
   try {
     releaseOwner = acquireRuntimeOwner(host.dataRoot);
     // Cua inventory：对固定 Driver 二进制跑一次只读 CLI metadata（list-tools +
@@ -1387,6 +1472,14 @@ export async function openRuntime(options) {
         tools: await createCuaTools({ host, getHarness: () => harness, manager: shower }),
       }));
     }
+    googleSetup = createGoogleSetupService({
+      dataRoot: host.dataRoot,
+      getCenterGoogleStatus,
+      enqueueCardAnswerTurn,
+      isForegroundUserTurn,
+      resolveBotIdentity: services.resolveConversationBot,
+    });
+    registry.install(googleSetup.toolsForBot());
     coreExtensions = registry.snapshot().installed().filter((extension) =>
       extension !== finalBudgetExtension &&
       extension !== codemodeExtension &&
@@ -1450,6 +1543,9 @@ export async function openRuntime(options) {
     if (browserSetup) {
       try { await browserSetup.close(); } catch { /* close 失败不掩盖原错误 */ }
     }
+    if (googleSetup) {
+      try { googleSetup.close(); } catch { /* close 失败不掩盖原错误 */ }
+    }
     await vault.close();
     try { await shower.close(); } catch { /* close 失败不掩盖原错误 */ }
     try { await collaboration.close(); } catch { /* close 失败不掩盖原错误 */ }
@@ -1502,6 +1598,8 @@ export async function openRuntime(options) {
     collaboration,
     shower,
     browserSetup,
+    googleSetup,
+    setGoogleSetupTurnSubmitter: (fn) => { submitGoogleSetupTurn = fn; },
     botHostExtensionsFor,
     proactiveProfileOptions,
     proactiveAssistantByBot,
@@ -1581,7 +1679,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, coreExtensions, codemodeExtension, finalBudgetExtension, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, botHostExtensionsFor, proactiveProfileOptions, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, coreExtensions, codemodeExtension, finalBudgetExtension, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, botHostExtensionsFor, proactiveProfileOptions, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -1989,6 +2087,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       try { await schedules.close(); } catch (err) { errors.push(err); }
       try { await vaultClose; } catch (err) { errors.push(err); }
       try { await browserSetup.close(); } catch (err) { errors.push(err); }
+      try { setGoogleSetupTurnSubmitter?.(null); } catch { /* ignore */ }
+      try { await googleSetup?.close(); } catch (err) { errors.push(err); }
       try { await shower.close(); } catch (err) { errors.push(err); }
       // 排空已接纳导入，但共享消息账本须保留到原生工具退出。
       try { await workContexts.quiesce(); } catch (err) { errors.push(err); }
@@ -2714,6 +2814,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     selfSoulQueue.delete(botId);
     await schedules.deleteBot(bot);
     await browserSetup.releaseBot(botId);
+    try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
     host.deleteBot({ botId });
     clearBotProactiveState(botId);
     await attachmentStore.removeBot(botId);
@@ -3212,6 +3313,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       selfSoulQueue.delete(botId);
       await schedules.deleteBot(bot);
       await browserSetup.releaseBot(botId);
+      try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
       const res = host.deleteBot({ botId });
       clearBotProactiveState(botId);
       await attachmentStore.removeBot(botId);
@@ -4005,6 +4107,42 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     // 统一图形环境（Android/Windows/Linux 同签名）：status/frame 只读，takeover 复用 conversation.abort。
     vaultControl: vault.control,
     browserControl: browserSetup.browserControl,
+    async googleSetupControl(botIdOrInput, inputOrCaller, maybeCaller) {
+      let raw;
+      let callerContext;
+      if (typeof botIdOrInput === 'string') {
+        if (!isPlainObject(inputOrCaller)) {
+          throw errWithCode('googleSetupControl input must be a plain object', 'INVALID_ARGUMENT');
+        }
+        if (inputOrCaller.botId !== undefined && inputOrCaller.botId !== botIdOrInput) {
+          throw errWithCode('googleSetupControl botId mismatch', 'INVALID_ARGUMENT');
+        }
+        raw = { ...inputOrCaller, botId: botIdOrInput };
+        callerContext = maybeCaller;
+      } else {
+        raw = botIdOrInput;
+        callerContext = inputOrCaller;
+      }
+      const normalized = normalizeGoogleSetupControl(raw);
+      const bot = await requireBot(normalized.botId);
+      if (
+        bot.archivedAt !== null &&
+        bot.archivedAt !== undefined &&
+        normalized.action !== 'status' &&
+        normalized.action !== 'cancel'
+      ) {
+        throw errWithCode('bot is archived and read-only', 'BOT_ARCHIVED');
+      }
+      try {
+        return await googleSetup.control(normalized, {
+          actor: 'owner',
+          trustedOwner: true,
+          ...(callerContext !== undefined ? { callerContext } : {}),
+        });
+      } catch (error) {
+        throw safeGoogleSetupError(error);
+      }
+    },
     respondGoogleApproval: googleApprovals.respond,
     getShowerStatus: showerRuntime.getShowerStatus,
     createShowerSession: showerRuntime.createShowerSession,
@@ -4150,6 +4288,22 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       applyCachedTaskChanges(tasks, removedIds);
     },
   });
+  setGoogleSetupTurnSubmitter?.(async (botId, text) => {
+    if (closing || isMaintenance()) return null;
+    const bot = host.getBot(botId);
+    if (!bot || bot.deviceId !== host.deviceId || bot.archivedAt != null) return null;
+    if (typeof text !== 'string' || text.trim() === '') return null;
+    return submitPrimary(
+      botId,
+      {
+        requestId: `google-setup:${uuidv7()}`,
+        text,
+        delivery: 'followUp',
+        origin: { sender: { kind: 'user', name: null }, replyTo: null },
+      },
+      turns.stopEpoch(botId),
+    );
+  });
   setTasksBridge?.({
     async invoke(botId, input, conversationId, nativeTaskId) {
       if (!centerOnline || closing) throw errWithCode('center is offline', 'CENTER_OFFLINE');
@@ -4264,13 +4418,14 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
   // 模型、工具、问卷等执行路径仍受 Center 门禁（运行时本就对 SDK 抛离线错）。
   // scope 查询是纯本地账本读取（不调度、不触碰模型），离线也放行给被动浏览 UI；
   // createScope/updateScope/publishUserMessage 等写路径仍受 Center 门禁。
-  const offlineMethods = new Set(['vaultControl', 'browserControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'watchScopes', 'getBotBoard',
+  const offlineMethods = new Set(['vaultControl', 'browserControl', 'googleSetupControl', 'submit', 'getSubmission', 'wait', 'abort', 'cancelTaskDispatch', 'withdrawQueued', 'turns', 'inspect', 'history', 'watch', 'watchScopes', 'getBotBoard',
     'uploadAttachment', 'getAttachment',
     'scopeHistory', 'getScopeMessage', 'getScopeMessageDelivery', 'getScopeState', 'listScopeStates', 'listScopeReplicas']);
   const maintenanceAllowed = new Set([...offlineMethods, 'getCurrentDevice', 'getBot', 'getModelCatalog', 'getBotSoul', 'listScopes']);
   maintenanceAllowed.delete('submit');
   maintenanceAllowed.delete('uploadAttachment');
   maintenanceAllowed.delete('browserControl');
+  maintenanceAllowed.delete('googleSetupControl');
   return new Proxy(runtime, {
     get(target, key) {
       const value = target[key];

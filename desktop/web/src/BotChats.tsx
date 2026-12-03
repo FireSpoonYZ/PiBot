@@ -109,6 +109,7 @@ import {
 } from '../../../web/src/ToolPresentation';
 import BotBrowserPanel from '../../../web/src/bot-browser/BotBrowserPanel';
 import { desktopNativeBrowser, type DesktopNativeBrowser } from './nativeBrowser';
+import { createGoogleSetupDesktopBridge } from './googleSetupWindow';
 import { createBrowserFrameSubscriber } from '../../../web/src/bot-browser/relayStream';
 import { GOOGLE_APPROVAL_ACTION } from '../../../center-contract/google-workspace.js';
 import { createBrowserControlRequest } from '../../../web/src/google/googleClient';
@@ -2724,17 +2725,26 @@ function PrimaryChatPane({
     },
     [composer, t],
   );
+  const googleSetupBridge = useMemo(
+    () => (!isArchived ? createGoogleSetupDesktopBridge() : null),
+    [isArchived],
+  );
   const googleContext = useMemo<GoogleChatCardContext>(
     () => ({
-      api: centerApi,
-      identity: centerApi.identity ?? identity,
+      api: identity ? api : centerApi,
+      identity: identity ?? centerApi.identity,
+      botId: bot.botId,
+      setupBridge: googleSetupBridge,
       onOpenBrowser: () => setInspectorTab('browser'),
       onOpenCapabilities: () => setInspectorTab('capabilities'),
       onOpenCenterAdmin: onOpenCenterAdmin ? () => onOpenCenterAdmin('google') : undefined,
       onSelectGoogleAccount: selectGoogleAccount,
     }),
     [
+      api,
+      bot.botId,
       centerApi,
+      googleSetupBridge,
       identity,
       onOpenCenterAdmin,
       selectGoogleAccount,

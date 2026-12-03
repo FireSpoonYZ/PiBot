@@ -5,20 +5,48 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    io::Read,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager, Webview, WebviewBuilder, WebviewUrl};
+use tauri::{
+    AppHandle, Manager, Webview, WebviewBuilder, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 
 const LEASE: Duration = Duration::from_secs(6);
+const GOOGLE_SETUP_WINDOW_PREFIX: &str = "google-setup-window-";
+const MAX_GOOGLE_CLIENT_JSON_BYTES: usize = 64 * 1024;
+const MAX_ACTIVE_GOOGLE_SETUP_WINDOWS: usize = 4;
+const MAX_INACTIVE_GOOGLE_SETUP_ENTRIES: usize = 8;
+const GOOGLE_CLIENT_DRAFT: &str = include_str!("google_client_draft.js");
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
-pub struct BrowserGuests(Mutex<HashMap<String, Guest>>, AtomicBool);
+pub struct BrowserGuests(
+    Mutex<HashMap<String, Guest>>,
+    AtomicBool,
+    Mutex<HashMap<String, GoogleSetupWindowEntry>>,
+);
+struct GoogleSetupWindowEntry {
+    active_window: bool,
+    started_at: SystemTime,
+    current_url: Option<String>,
+    sign_in_refused: bool,
+    redirect_uri: Option<String>,
+    project_id: Option<String>,
+    script_attached_at_build: bool,
+    downloaded_client_file: Option<String>,
+    pending_download_path: Option<PathBuf>,
+    #[allow(dead_code)]
+    download_temp_dir: Option<tempfile::TempDir>,
+    claimed_downloads: HashSet<(PathBuf, u128)>,
+    last_touched_seq: u64,
+}
 struct Guest {
     holder: String,
     title: String,
@@ -49,6 +77,11 @@ pub struct Request {
     expected_url: Option<String>,
     document_generation: Option<u64>,
     ttl_ms: Option<u64>,
+    setup_run_id: Option<String>,
+    redirect_uri: Option<String>,
+    project_id: Option<String>,
+    account: Option<String>,
+    watch_downloads: Option<bool>,
 }
 #[derive(Clone, Copy, Deserialize)]
 pub struct Bounds {
@@ -346,6 +379,814 @@ fn parse_url(value: &str) -> Result<tauri::Url, BridgeError> {
     }
     Ok(url)
 }
+
+fn valid_setup_run_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn google_setup_window_label(run_id: &str) -> String {
+    format!("{GOOGLE_SETUP_WINDOW_PREFIX}{run_id}")
+}
+
+fn valid_google_project_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 6 || bytes.len() > 63 {
+        return false;
+    }
+    bytes[0].is_ascii_lowercase()
+        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+pub fn google_setup_allowed_url(url: &tauri::Url) -> bool {
+    url.as_str() == "about:blank"
+        || (url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && matches!(
+                url.host_str(),
+                Some(
+                    "console.cloud.google.com" | "accounts.google.com" | "myaccount.google.com"
+                )
+            ))
+}
+
+fn parse_google_setup_entry_url(value: &str) -> Result<tauri::Url, BridgeError> {
+    if value.len() > 8192 {
+        return Err(error("Unsupported Google setup URL"));
+    }
+    let url = tauri::Url::parse(value).map_err(|_| error("Invalid Google setup URL"))?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !matches!(
+            url.host_str(),
+            Some("console.cloud.google.com" | "accounts.google.com")
+        )
+    {
+        return Err(error("Unsupported Google setup URL"));
+    }
+    Ok(url)
+}
+
+fn is_forbidden_redirect_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "onorca.dev" || lower.ends_with(".onorca.dev")
+}
+
+fn validate_google_redirect_uri(value: &str) -> Result<String, BridgeError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err(error("Invalid Google OAuth redirect URI"));
+    }
+    let parsed =
+        tauri::Url::parse(trimmed).map_err(|_| error("Invalid Google OAuth redirect URI"))?;
+    let Some(host) = parsed.host_str() else {
+        return Err(error("Invalid Google OAuth redirect URI"));
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || host.is_empty()
+        || is_forbidden_redirect_host(host)
+        || !parsed.path().ends_with("/api/oauth/google/callback")
+    {
+        return Err(error("Invalid Google OAuth redirect URI"));
+    }
+    Ok(parsed.to_string())
+}
+
+fn detect_sign_in_refused(url: &tauri::Url) -> bool {
+    if url.scheme() != "https" || url.host_str() != Some("accounts.google.com") {
+        return false;
+    }
+    if url.path().to_ascii_lowercase().contains("/signin/rejected") {
+        return true;
+    }
+    url.query()
+        .is_some_and(|q| q.to_ascii_lowercase().contains("disallowed_useragent"))
+}
+
+fn sanitize_google_setup_url(url: &tauri::Url) -> Option<String> {
+    if url.scheme() != "https" || !google_setup_allowed_url(url) {
+        return None;
+    }
+    let origin = url.origin().ascii_serialization();
+    let path = url.path();
+    if url.host_str() == Some("console.cloud.google.com") {
+        if let Some((_, project)) = url
+            .query_pairs()
+            .find(|(key, val)| key == "project" && valid_google_project_id(val))
+        {
+            return Some(format!("{origin}{path}?project={project}"));
+        }
+    }
+    Some(format!("{origin}{path}"))
+}
+
+fn is_google_client_secret_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("client_secret_") && lower.ends_with(".json")
+}
+
+fn is_google_client_secret_download_url(url: &tauri::Url) -> bool {
+    let raw = url.as_str();
+    raw.starts_with("blob:https://console.cloud.google.com/")
+        || raw.starts_with("data:application/json")
+        || raw.starts_with("data:text/json")
+}
+
+fn validate_google_web_client_json(
+    contents: &str,
+    expected_redirect_uri: Option<&str>,
+    project_filter: Option<&str>,
+) -> bool {
+    let Ok(parsed) = serde_json::from_str::<Value>(contents) else {
+        return false;
+    };
+    let Some(web) = parsed.get("web").and_then(Value::as_object) else {
+        return false;
+    };
+    let has_client_id = web
+        .get("client_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_client_secret = web
+        .get("client_secret")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_client_id || !has_client_secret {
+        return false;
+    }
+    if let Some(expected_project) = project_filter {
+        if let Some(json_project) = web
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if json_project != expected_project {
+                return false;
+            }
+        }
+    }
+    if let Some(expected_uri) = expected_redirect_uri {
+        let matches_uri = web
+            .get("redirect_uris")
+            .and_then(Value::as_array)
+            .is_some_and(|uris| {
+                uris.iter()
+                    .filter_map(Value::as_str)
+                    .any(|u| u.trim() == expected_uri)
+            });
+        if !matches_uri {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_valid_google_client_json(
+    path: &Path,
+    expected_redirect_uri: Option<&str>,
+    project_filter: Option<&str>,
+) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_GOOGLE_CLIENT_JSON_BYTES as u64 {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_GOOGLE_CLIENT_JSON_BYTES));
+    file.take(MAX_GOOGLE_CLIENT_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_GOOGLE_CLIENT_JSON_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    if !validate_google_web_client_json(&text, expected_redirect_uri, project_filter) {
+        return None;
+    }
+    Some(text)
+}
+
+fn scan_downloads_for_google_client_json(
+    download_dir: &Path,
+    started_at: SystemTime,
+    expected_redirect_uri: Option<&str>,
+    project_filter: Option<&str>,
+    claimed: &HashSet<(PathBuf, u128)>,
+) -> Option<(String, (PathBuf, u128))> {
+    let cutoff = started_at
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or(UNIX_EPOCH);
+    let entries = std::fs::read_dir(download_dir).ok()?;
+    let mut candidates: Vec<(SystemTime, u128, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_google_client_secret_filename(file_name) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() > MAX_GOOGLE_CLIENT_JSON_BYTES as u64 {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified < cutoff {
+            continue;
+        }
+        let mtime_nanos = modified
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        if claimed.contains(&(path.clone(), mtime_nanos)) {
+            continue;
+        }
+        candidates.push((modified, mtime_nanos, path));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, mtime_nanos, path) in candidates {
+        if let Some(json_text) =
+            read_valid_google_client_json(&path, expected_redirect_uri, project_filter)
+        {
+            return Some((json_text, (path, mtime_nanos)));
+        }
+    }
+    None
+}
+
+fn prune_inactive_google_setup_entries(
+    entries: &mut HashMap<String, GoogleSetupWindowEntry>,
+    keep_label: Option<&str>,
+    max_inactive: usize,
+) {
+    let total_inactive = entries.values().filter(|entry| !entry.active_window).count();
+    if total_inactive <= max_inactive {
+        return;
+    }
+    let excess = total_inactive - max_inactive;
+    let mut evictable: Vec<(u64, String)> = entries
+        .iter()
+        .filter(|(label, entry)| !entry.active_window && keep_label != Some(label.as_str()))
+        .map(|(label, entry)| (entry.last_touched_seq, label.clone()))
+        .collect();
+    evictable.sort_by_key(|(seq, _)| *seq);
+    for (_, label) in evictable.into_iter().take(excess) {
+        entries.remove(&label);
+    }
+}
+
+fn close_google_setup_entry_in_map(
+    entries: &mut HashMap<String, GoogleSetupWindowEntry>,
+    label: &str,
+) {
+    if let Some(entry) = entries.get_mut(label) {
+        entry.active_window = false;
+        entry.script_attached_at_build = false;
+        entry.pending_download_path = None;
+        entry.download_temp_dir = None;
+        entry.downloaded_client_file = None;
+        entry.last_touched_seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    }
+    prune_inactive_google_setup_entries(
+        entries,
+        Some(label),
+        MAX_INACTIVE_GOOGLE_SETUP_ENTRIES,
+    );
+}
+
+fn build_google_client_draft_script(redirect_uri: &str, run_id: &str) -> String {
+    let deadline_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+        .saturating_add(30 * 60 * 1000) as u64;
+    let params = json!({
+        "redirectUri": redirect_uri,
+        "attempt": run_id,
+        "deadline": deadline_ms,
+    });
+    let body = GOOGLE_CLIENT_DRAFT.trim().trim_end_matches(';');
+    format!("({body})({params});")
+}
+
+fn open_google_setup_window(app: &AppHandle, request: Request) -> Result<Value, BridgeError> {
+    let run_id = request
+        .setup_run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| valid_setup_run_id(id))
+        .ok_or_else(|| error("Invalid Google setup run ID"))?
+        .to_owned();
+    if request
+        .account
+        .as_deref()
+        .is_some_and(|account| account.len() > 320)
+    {
+        return Err(error("Invalid Google account"));
+    }
+    let url = parse_google_setup_entry_url(
+        request
+            .url
+            .as_deref()
+            .ok_or_else(|| error("Missing Google setup URL"))?,
+    )?;
+    let validated_redirect_uri = match request
+        .redirect_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => Some(validate_google_redirect_uri(raw)?),
+        None => None,
+    };
+    let validated_project_id = request
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| valid_google_project_id(id))
+        .map(str::to_owned);
+
+    let label = google_setup_window_label(&run_id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let initial_sanitized = sanitize_google_setup_url(&url);
+        let refused = detect_sign_in_refused(&url);
+        let eval_redirect_uri = {
+            let state = app.state::<BrowserGuests>();
+            let mut entries = state
+                .2
+                .lock()
+                .map_err(|_| error("Setup window registry unavailable"))?;
+            let entry = entries
+                .entry(label.clone())
+                .or_insert_with(|| GoogleSetupWindowEntry {
+                    active_window: true,
+                    started_at: SystemTime::now(),
+                    current_url: None,
+                    sign_in_refused: false,
+                    redirect_uri: None,
+                    project_id: None,
+                    script_attached_at_build: false,
+                    downloaded_client_file: None,
+                    pending_download_path: None,
+                    download_temp_dir: None,
+                    claimed_downloads: HashSet::new(),
+                    last_touched_seq: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                });
+            entry.active_window = true;
+            entry.last_touched_seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            if let Some(clean) = initial_sanitized {
+                entry.current_url = Some(clean);
+            }
+            if refused {
+                entry.sign_in_refused = true;
+            }
+            if let Some(ref uri) = validated_redirect_uri {
+                entry.redirect_uri = Some(uri.clone());
+            }
+            if let Some(ref pid) = validated_project_id {
+                entry.project_id = Some(pid.clone());
+            }
+            if !entry.script_attached_at_build {
+                entry.redirect_uri.clone()
+            } else {
+                None
+            }
+        };
+        existing.navigate(url).map_err(|e| error(e.to_string()))?;
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        if let Some(ref uri) = eval_redirect_uri {
+            let _ = existing.eval(build_google_client_draft_script(uri, &run_id));
+        }
+        return Ok(json!({ "ok": true }));
+    }
+
+    let profile_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| error(e.to_string()))?
+        .join("google-setup")
+        .join("profile");
+    std::fs::create_dir_all(&profile_dir).map_err(|e| error(e.to_string()))?;
+
+    let temp_dir = tempfile::Builder::new()
+        .prefix("pibot-google-setup-")
+        .tempdir()
+        .map_err(|e| error(format!("Failed to prepare setup download directory: {e}")))?;
+    let temp_dir_path = temp_dir.path().to_path_buf();
+    let initial_sanitized = sanitize_google_setup_url(&url);
+    let initial_refused = detect_sign_in_refused(&url);
+
+    let (had_existing_entry, effective_redirect_uri) = {
+        let state = app.state::<BrowserGuests>();
+        let mut entries = state
+            .2
+            .lock()
+            .map_err(|_| error("Setup window registry unavailable"))?;
+        if state.1.load(Ordering::Acquire) {
+            return Err(error("Browser window is closing"));
+        }
+        for (existing_label, entry) in entries.iter_mut() {
+            if entry.active_window && app.get_webview_window(existing_label.as_str()).is_none() {
+                entry.active_window = false;
+                entry.script_attached_at_build = false;
+                entry.pending_download_path = None;
+                entry.download_temp_dir = None;
+            }
+        }
+        let active_count = entries
+            .iter()
+            .filter(|(existing_label, entry)| {
+                existing_label.as_str() != label.as_str()
+                    && (entry.active_window
+                        || app.get_webview_window(existing_label.as_str()).is_some())
+            })
+            .count();
+        if active_count >= MAX_ACTIVE_GOOGLE_SETUP_WINDOWS {
+            return Err(error("Too many Google setup windows open"));
+        }
+        let existing_entry = entries.get(&label);
+        let had_existing = existing_entry.is_some();
+        let (existing_claimed, existing_started_at, existing_redirect_uri, existing_project_id) =
+            existing_entry.map_or_else(
+                || (HashSet::new(), SystemTime::now(), None, None),
+                |entry| {
+                    (
+                        entry.claimed_downloads.clone(),
+                        entry.started_at,
+                        entry.redirect_uri.clone(),
+                        entry.project_id.clone(),
+                    )
+                },
+            );
+        let merged_redirect_uri = validated_redirect_uri.clone().or(existing_redirect_uri);
+        let merged_project_id = validated_project_id.clone().or(existing_project_id);
+        let script_attached_at_build = merged_redirect_uri.is_some();
+        entries.insert(
+            label.clone(),
+            GoogleSetupWindowEntry {
+                active_window: true,
+                started_at: existing_started_at,
+                current_url: initial_sanitized,
+                sign_in_refused: initial_refused,
+                redirect_uri: merged_redirect_uri.clone(),
+                project_id: merged_project_id,
+                script_attached_at_build,
+                downloaded_client_file: None,
+                pending_download_path: None,
+                download_temp_dir: Some(temp_dir),
+                claimed_downloads: existing_claimed,
+                last_touched_seq: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            },
+        );
+        prune_inactive_google_setup_entries(
+            &mut entries,
+            Some(label.as_str()),
+            MAX_INACTIVE_GOOGLE_SETUP_ENTRIES,
+        );
+        (had_existing, merged_redirect_uri)
+    };
+
+    let label_for_load = label.clone();
+    let run_id_for_load = run_id.clone();
+    let label_for_download = label.clone();
+    let staging_dir = temp_dir_path.clone();
+
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .title("PiBot — Google Cloud Setup")
+        .inner_size(1120.0, 820.0)
+        .min_inner_size(760.0, 560.0)
+        .center()
+        .resizable(true)
+        .focused(true)
+        .visible(true)
+        .devtools(false)
+        .data_directory(profile_dir)
+        .on_navigation(google_setup_allowed_url)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_page_load(move |win, payload| {
+            let page_url = payload.url();
+            let sanitized = sanitize_google_setup_url(page_url);
+            let refused = detect_sign_in_refused(page_url);
+            let finished_console = payload.event() == tauri::webview::PageLoadEvent::Finished
+                && page_url.host_str() == Some("console.cloud.google.com");
+            let eval_params = {
+                let state = win.state::<BrowserGuests>();
+                let Ok(mut entries) = state.2.lock() else {
+                    return;
+                };
+                let Some(entry) = entries.get_mut(&label_for_load) else {
+                    return;
+                };
+                if let Some(clean) = sanitized {
+                    entry.current_url = Some(clean);
+                }
+                if refused {
+                    entry.sign_in_refused = true;
+                }
+                if finished_console && !entry.script_attached_at_build {
+                    entry.redirect_uri.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(uri) = eval_params {
+                let _ = win.eval(build_google_client_draft_script(&uri, &run_id_for_load));
+            }
+        })
+        .on_download(move |view, event| match event {
+            tauri::webview::DownloadEvent::Requested { url, destination } => {
+                let file_name = destination
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                if !is_google_client_secret_filename(file_name)
+                    && !is_google_client_secret_download_url(&url)
+                {
+                    return false;
+                }
+                let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+                let staged = staging_dir.join(format!("client_secret_staged_{seq}.json"));
+                *destination = staged.clone();
+                if let Ok(mut entries) = view.state::<BrowserGuests>().2.lock() {
+                    if let Some(entry) = entries.get_mut(&label_for_download) {
+                        entry.pending_download_path = Some(staged);
+                    }
+                }
+                true
+            }
+            tauri::webview::DownloadEvent::Finished { path, success, .. } => {
+                let staged_path = {
+                    let state = view.state::<BrowserGuests>();
+                    let Ok(mut entries) = state.2.lock() else {
+                        return true;
+                    };
+                    entries
+                        .get_mut(&label_for_download)
+                        .and_then(|entry| entry.pending_download_path.take())
+                };
+                let resolved_path = staged_path.or_else(|| {
+                    path.and_then(|p| if p.starts_with(&staging_dir) { Some(p) } else { None })
+                });
+                if let Some(file_path) = resolved_path {
+                    let captured = if success {
+                        read_valid_google_client_json(&file_path, None, None)
+                    } else {
+                        None
+                    };
+                    let _ = std::fs::remove_file(&file_path);
+                    if let Some(json_text) = captured {
+                        if let Ok(mut entries) = view.state::<BrowserGuests>().2.lock() {
+                            if let Some(entry) = entries.get_mut(&label_for_download) {
+                                entry.downloaded_client_file = Some(json_text);
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            _ => true,
+        });
+
+    if let Some(ref redirect_uri) = effective_redirect_uri {
+        builder = builder.initialization_script(build_google_client_draft_script(
+            redirect_uri,
+            &run_id,
+        ));
+    }
+
+    let created = builder.build();
+    let window = match created {
+        Ok(window) => window,
+        Err(e) => {
+            if let Ok(mut entries) = app.state::<BrowserGuests>().2.lock() {
+                if had_existing_entry {
+                    close_google_setup_entry_in_map(&mut entries, &label);
+                } else {
+                    entries.remove(&label);
+                }
+            }
+            return Err(error(e.to_string()));
+        }
+    };
+
+    if app.state::<BrowserGuests>().1.load(Ordering::Acquire) {
+        let _ = window.close();
+        if let Ok(mut entries) = app.state::<BrowserGuests>().2.lock() {
+            entries.remove(&label);
+        }
+        return Err(error("Browser window is closing"));
+    }
+
+    let app_for_close = app.clone();
+    let label_for_close = label.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            if let Ok(mut entries) = app_for_close.state::<BrowserGuests>().2.lock() {
+                if let Some(entry) = entries.get_mut(&label_for_close) {
+                    entry.active_window = false;
+                    entry.script_attached_at_build = false;
+                    entry.pending_download_path = None;
+                    entry.download_temp_dir = None;
+                    entry.last_touched_seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+                }
+                prune_inactive_google_setup_entries(
+                    &mut entries,
+                    Some(label_for_close.as_str()),
+                    MAX_INACTIVE_GOOGLE_SETUP_ENTRIES,
+                );
+            }
+        }
+    });
+
+    Ok(json!({ "ok": true }))
+}
+
+fn poll_google_setup_window(app: &AppHandle, request: Request) -> Result<Value, BridgeError> {
+    let run_id = request
+        .setup_run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| valid_setup_run_id(id))
+        .ok_or_else(|| error("Invalid Google setup run ID"))?;
+    let label = google_setup_window_label(run_id);
+    let validated_redirect_uri = match request
+        .redirect_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => Some(validate_google_redirect_uri(raw)?),
+        None => None,
+    };
+    let request_project_id = request
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| valid_google_project_id(id))
+        .map(str::to_owned);
+
+    let live_window = app.get_webview_window(&label);
+    let open = live_window.is_some();
+    let live_url_opt = live_window.as_ref().and_then(|win| win.url().ok());
+    let (live_sanitized, live_refused, live_on_console) = match live_url_opt.as_ref() {
+        Some(live_url) => (
+            sanitize_google_setup_url(live_url),
+            detect_sign_in_refused(live_url),
+            live_url.host_str() == Some("console.cloud.google.com"),
+        ),
+        None => (None, false, false),
+    };
+
+    let watch_downloads = request.watch_downloads.unwrap_or(open);
+    let (current_url, sign_in_refused, mut downloaded_client_file, scan_ctx, eval_late_redirect) = {
+        let state = app.state::<BrowserGuests>();
+        let mut entries = state
+            .2
+            .lock()
+            .map_err(|_| error("Setup window registry unavailable"))?;
+        if !entries.contains_key(&label) && watch_downloads {
+            entries.insert(
+                label.clone(),
+                GoogleSetupWindowEntry {
+                    active_window: open,
+                    started_at: SystemTime::now(),
+                    current_url: None,
+                    sign_in_refused: false,
+                    redirect_uri: validated_redirect_uri.clone(),
+                    project_id: request_project_id.clone(),
+                    script_attached_at_build: false,
+                    downloaded_client_file: None,
+                    pending_download_path: None,
+                    download_temp_dir: None,
+                    claimed_downloads: HashSet::new(),
+                    last_touched_seq: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                },
+            );
+            prune_inactive_google_setup_entries(
+                &mut entries,
+                Some(label.as_str()),
+                MAX_INACTIVE_GOOGLE_SETUP_ENTRIES,
+            );
+        }
+        if let Some(entry) = entries.get_mut(&label) {
+            entry.active_window = open;
+            entry.last_touched_seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            if let Some(clean) = live_sanitized {
+                entry.current_url = Some(clean);
+            }
+            if live_refused {
+                entry.sign_in_refused = true;
+            }
+            let mut redirect_uri_changed = false;
+            if let Some(ref uri) = validated_redirect_uri {
+                if entry.redirect_uri.as_deref() != Some(uri.as_str()) {
+                    entry.redirect_uri = Some(uri.clone());
+                    redirect_uri_changed = true;
+                }
+            }
+            if let Some(ref pid) = request_project_id {
+                entry.project_id = Some(pid.clone());
+            }
+            let late_eval =
+                if redirect_uri_changed && live_on_console && !entry.script_attached_at_build {
+                    entry.redirect_uri.clone()
+                } else {
+                    None
+                };
+            let downloaded = entry.downloaded_client_file.take();
+            let scan = if downloaded.is_none() && watch_downloads {
+                Some((
+                    entry.started_at,
+                    entry.redirect_uri.clone(),
+                    request_project_id.clone().or_else(|| entry.project_id.clone()),
+                    entry.claimed_downloads.clone(),
+                ))
+            } else {
+                None
+            };
+            (
+                entry.current_url.clone(),
+                entry.sign_in_refused,
+                downloaded,
+                scan,
+                late_eval,
+            )
+        } else {
+            (live_sanitized, live_refused, None, None, None)
+        }
+    };
+
+    if let (Some(win), Some(uri)) = (live_window.as_ref(), eval_late_redirect.as_deref()) {
+        let _ = win.eval(build_google_client_draft_script(uri, run_id));
+    }
+
+    if downloaded_client_file.is_none() {
+        if let Some((started_at, expected_redirect_uri, project_filter, claimed_snapshot)) =
+            scan_ctx
+        {
+            if let Ok(download_dir) = app.path().download_dir() {
+                if let Some((json_text, claimed_key)) = scan_downloads_for_google_client_json(
+                    &download_dir,
+                    started_at,
+                    expected_redirect_uri.as_deref(),
+                    project_filter.as_deref(),
+                    &claimed_snapshot,
+                ) {
+                    if let Ok(mut entries) = app.state::<BrowserGuests>().2.lock() {
+                        if let Some(entry) = entries.get_mut(&label) {
+                            entry.claimed_downloads.insert(claimed_key);
+                        }
+                    }
+                    downloaded_client_file = Some(json_text);
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "open": open,
+        "currentUrl": current_url,
+        "signInRefused": sign_in_refused,
+        "downloadedClientFile": downloaded_client_file,
+    }))
+}
+
+fn close_google_setup_window(app: &AppHandle, request: Request) -> Result<Value, BridgeError> {
+    let run_id = request
+        .setup_run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| valid_setup_run_id(id))
+        .ok_or_else(|| error("Invalid Google setup run ID"))?;
+    let label = google_setup_window_label(run_id);
+    if let Ok(mut entries) = app.state::<BrowserGuests>().2.lock() {
+        close_google_setup_entry_in_map(&mut entries, &label);
+    }
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.close();
+    }
+    Ok(json!({ "ok": true }))
+}
 #[cfg(test)]
 #[test]
 fn resolved_bounds_parks_offscreen_and_clamps_minimum_size() {
@@ -373,6 +1214,293 @@ fn resolved_bounds_parks_offscreen_and_clamps_minimum_size() {
     );
 }
 
+#[cfg(test)]
+mod google_setup_tests {
+    use super::*;
+
+    #[test]
+    fn google_setup_url_allowlist_and_entry_validation() {
+        let console = tauri::Url::parse("https://console.cloud.google.com/auth/clients/create").unwrap();
+        let accounts = tauri::Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
+        let myaccount = tauri::Url::parse("https://myaccount.google.com/").unwrap();
+        let blank = tauri::Url::parse("about:blank").unwrap();
+
+        assert!(google_setup_allowed_url(&console));
+        assert!(google_setup_allowed_url(&accounts));
+        assert!(google_setup_allowed_url(&myaccount));
+        assert!(google_setup_allowed_url(&blank));
+
+        assert!(parse_google_setup_entry_url(console.as_str()).is_ok());
+        assert!(parse_google_setup_entry_url(accounts.as_str()).is_ok());
+        assert!(parse_google_setup_entry_url(myaccount.as_str()).is_err());
+        assert!(parse_google_setup_entry_url("about:blank").is_err());
+
+        for blocked in [
+            "http://console.cloud.google.com/auth/clients",
+            "https://evil.example.com/auth/clients",
+            "https://console.cloud.google.com.evil.com/auth/clients",
+            "https://user:pass@console.cloud.google.com/auth/clients",
+            "https://console.cloud.google.com:8443/auth/clients",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            let parsed = tauri::Url::parse(blocked).unwrap();
+            assert!(!google_setup_allowed_url(&parsed), "should block {blocked}");
+            assert!(
+                parse_google_setup_entry_url(blocked).is_err(),
+                "entry should block {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn google_setup_sign_in_refused_detection() {
+        let rejected =
+            tauri::Url::parse("https://accounts.google.com/v3/signin/rejected?dsh=abc").unwrap();
+        let disallowed = tauri::Url::parse(
+            "https://accounts.google.com/o/oauth2/auth?error=disallowed_useragent&state=xyz",
+        )
+        .unwrap();
+        let normal = tauri::Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
+        let wrong_host =
+            tauri::Url::parse("https://console.cloud.google.com/signin/rejected").unwrap();
+
+        assert!(detect_sign_in_refused(&rejected));
+        assert!(detect_sign_in_refused(&disallowed));
+        assert!(!detect_sign_in_refused(&normal));
+        assert!(!detect_sign_in_refused(&wrong_host));
+    }
+
+    #[test]
+    fn google_setup_sanitized_url_strips_sensitive_params_and_preserves_valid_project() {
+        let with_project = tauri::Url::parse(
+            "https://console.cloud.google.com/auth/clients/create?project=my-pibot-123&code=secret&state=st&token=tok#hash",
+        )
+        .unwrap();
+        assert_eq!(
+            sanitize_google_setup_url(&with_project).as_deref(),
+            Some("https://console.cloud.google.com/auth/clients/create?project=my-pibot-123")
+        );
+
+        let invalid_project = tauri::Url::parse(
+            "https://console.cloud.google.com/auth/clients/create?project=BAD_PROJECT!&code=secret",
+        )
+        .unwrap();
+        assert_eq!(
+            sanitize_google_setup_url(&invalid_project).as_deref(),
+            Some("https://console.cloud.google.com/auth/clients/create")
+        );
+
+        let accounts_with_secrets = tauri::Url::parse(
+            "https://accounts.google.com/v3/signin/rejected?code=abc&state=def&continue=https://example.com",
+        )
+        .unwrap();
+        assert_eq!(
+            sanitize_google_setup_url(&accounts_with_secrets).as_deref(),
+            Some("https://accounts.google.com/v3/signin/rejected")
+        );
+
+        let blank = tauri::Url::parse("about:blank").unwrap();
+        assert_eq!(sanitize_google_setup_url(&blank), None);
+    }
+
+    #[test]
+    fn google_setup_redirect_uri_validation() {
+        assert_eq!(
+            validate_google_redirect_uri("https://center.example.com/api/oauth/google/callback")
+                .unwrap(),
+            "https://center.example.com/api/oauth/google/callback"
+        );
+        assert_eq!(
+            validate_google_redirect_uri(
+                "https://center.example.com:8443/sub/api/oauth/google/callback"
+            )
+            .unwrap(),
+            "https://center.example.com:8443/sub/api/oauth/google/callback"
+        );
+
+        for invalid in [
+            "",
+            "http://center.example.com/api/oauth/google/callback",
+            "https://onorca.dev/api/oauth/google/callback",
+            "https://app.onorca.dev/api/oauth/google/callback",
+            "https://center.example.com/other/callback",
+            "https://center.example.com/api/oauth/google/callback?state=1",
+            "https://center.example.com/api/oauth/google/callback#frag",
+            "https://user@center.example.com/api/oauth/google/callback",
+        ] {
+            assert!(
+                validate_google_redirect_uri(invalid).is_err(),
+                "redirect URI should be rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn google_setup_downloads_watcher_claims_valid_web_client_json_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let started_at = SystemTime::now();
+        let redirect = "https://center.example.com/api/oauth/google/callback";
+
+        // Unrelated file name should be ignored.
+        std::fs::write(
+            dir.path().join("other.json"),
+            r#"{"web":{"client_id":"id1","client_secret":"sec1","project_id":"my-proj-1","redirect_uris":["https://center.example.com/api/oauth/google/callback"]}}"#,
+        )
+        .unwrap();
+
+        // Wrong project should be ignored when project filter is given.
+        std::fs::write(
+            dir.path().join("client_secret_wrong.json"),
+            r#"{"web":{"client_id":"id2","client_secret":"sec2","project_id":"other-proj-9","redirect_uris":["https://center.example.com/api/oauth/google/callback"]}}"#,
+        )
+        .unwrap();
+
+        // Installed (non-web) client should be ignored.
+        std::fs::write(
+            dir.path().join("client_secret_desktop.json"),
+            r#"{"installed":{"client_id":"id3","client_secret":"sec3","project_id":"my-proj-1"}}"#,
+        )
+        .unwrap();
+
+        // Wrong or missing redirect_uris should be ignored when expected_redirect_uri is set.
+        std::fs::write(
+            dir.path().join("client_secret_wrong_uri.json"),
+            r#"{"web":{"client_id":"id4","client_secret":"sec4","project_id":"my-proj-1","redirect_uris":["https://other.example.com/api/oauth/google/callback"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("client_secret_missing_uri.json"),
+            r#"{"web":{"client_id":"id5","client_secret":"sec5","project_id":"my-proj-1"}}"#,
+        )
+        .unwrap();
+
+        let valid_path = dir
+            .path()
+            .join("client_secret_12345.apps.googleusercontent.com.json");
+        let valid_json = r#"{"web":{"client_id":"12345.apps.googleusercontent.com","client_secret":"GOCSPX-test","project_id":"my-proj-1","redirect_uris":["https://center.example.com/api/oauth/google/callback"]}}"#;
+        std::fs::write(&valid_path, valid_json).unwrap();
+
+        let mut claimed = HashSet::new();
+        let first = scan_downloads_for_google_client_json(
+            dir.path(),
+            started_at,
+            Some(redirect),
+            Some("my-proj-1"),
+            &claimed,
+        );
+        let (content, key) = first.expect("should find matching web client json");
+        assert_eq!(content, valid_json);
+        assert!(valid_path.exists(), "should not delete user Downloads file");
+        claimed.insert(key);
+
+        let second = scan_downloads_for_google_client_json(
+            dir.path(),
+            started_at,
+            Some(redirect),
+            Some("my-proj-1"),
+            &claimed,
+        );
+        assert!(second.is_none(), "claimed file should not be returned twice");
+    }
+
+    #[test]
+    fn google_setup_close_preserves_watch_state_and_caps_inactive_entries() {
+        let mut entries = HashMap::new();
+        let started_at = SystemTime::now()
+            .checked_sub(Duration::from_secs(30))
+            .unwrap_or(UNIX_EPOCH);
+        let mut claimed = HashSet::new();
+        claimed.insert((PathBuf::from("/tmp/client_secret_old.json"), 12345u128));
+        let staged_dir = tempfile::tempdir().unwrap();
+        let label = google_setup_window_label("run-main");
+        entries.insert(
+            label.clone(),
+            GoogleSetupWindowEntry {
+                active_window: true,
+                started_at,
+                current_url: Some("https://accounts.google.com/v3/signin/rejected".to_owned()),
+                sign_in_refused: true,
+                redirect_uri: Some(
+                    "https://center.example.com/api/oauth/google/callback".to_owned(),
+                ),
+                project_id: Some("my-proj-1".to_owned()),
+                script_attached_at_build: true,
+                downloaded_client_file: Some(r#"{"web":{}}"#.to_owned()),
+                pending_download_path: Some(staged_dir.path().join("staged.json")),
+                download_temp_dir: Some(staged_dir),
+                claimed_downloads: claimed.clone(),
+                last_touched_seq: 100,
+            },
+        );
+
+        close_google_setup_entry_in_map(&mut entries, &label);
+        let entry = entries
+            .get(&label)
+            .expect("closed entry should remain for Downloads fallback polling");
+        assert!(!entry.active_window);
+        assert!(!entry.script_attached_at_build);
+        assert!(entry.pending_download_path.is_none());
+        assert!(entry.download_temp_dir.is_none());
+        assert!(entry.downloaded_client_file.is_none());
+        assert_eq!(entry.started_at, started_at);
+        assert_eq!(
+            entry.redirect_uri.as_deref(),
+            Some("https://center.example.com/api/oauth/google/callback")
+        );
+        assert_eq!(entry.project_id.as_deref(), Some("my-proj-1"));
+        assert!(entry.sign_in_refused);
+        assert_eq!(entry.claimed_downloads, claimed);
+
+        // Active entries are never evicted, while inactive entries stay capped at MAX_INACTIVE_GOOGLE_SETUP_ENTRIES.
+        entries.insert(
+            google_setup_window_label("run-active"),
+            GoogleSetupWindowEntry {
+                active_window: true,
+                started_at,
+                current_url: None,
+                sign_in_refused: false,
+                redirect_uri: None,
+                project_id: None,
+                script_attached_at_build: false,
+                downloaded_client_file: None,
+                pending_download_path: None,
+                download_temp_dir: None,
+                claimed_downloads: HashSet::new(),
+                last_touched_seq: 1,
+            },
+        );
+        for i in 1..=10u64 {
+            entries.insert(
+                google_setup_window_label(&format!("run-old-{i}")),
+                GoogleSetupWindowEntry {
+                    active_window: false,
+                    started_at,
+                    current_url: None,
+                    sign_in_refused: false,
+                    redirect_uri: None,
+                    project_id: None,
+                    script_attached_at_build: false,
+                    downloaded_client_file: None,
+                    pending_download_path: None,
+                    download_temp_dir: None,
+                    claimed_downloads: HashSet::new(),
+                    last_touched_seq: 10 + i,
+                },
+            );
+        }
+        close_google_setup_entry_in_map(&mut entries, &label);
+        let inactive_count = entries.values().filter(|e| !e.active_window).count();
+        assert_eq!(inactive_count, MAX_INACTIVE_GOOGLE_SETUP_ENTRIES);
+        assert!(entries.contains_key(&google_setup_window_label("run-active")));
+        assert!(entries.contains_key(&label));
+        assert!(!entries.contains_key(&google_setup_window_label("run-old-1")));
+        assert!(!entries.contains_key(&google_setup_window_label("run-old-2")));
+        assert!(!entries.contains_key(&google_setup_window_label("run-old-3")));
+        assert!(entries.contains_key(&google_setup_window_label("run-old-10")));
+    }
+}
+
 #[cfg(windows)]
 fn proxy_browser_args(proxy: &tauri::Url) -> String {
     let origin = proxy.origin().ascii_serialization();
@@ -383,12 +1511,21 @@ fn proxy_browser_args(proxy: &tauri::Url) -> String {
 }
 
 pub fn permits(app: &AppHandle, label: &str, url: &tauri::Url) -> bool {
-    allowed_url(url)
-        && app
-            .state::<BrowserGuests>()
+    let state = app.state::<BrowserGuests>();
+    if allowed_url(url)
+        && state
             .0
             .lock()
             .map(|entries| entries.contains_key(label))
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    google_setup_allowed_url(url)
+        && state
+            .2
+            .lock()
+            .map(|entries| entries.get(label).is_some_and(|entry| entry.active_window))
             .unwrap_or(false)
 }
 pub(crate) fn point_hits_visible_guest(app: &AppHandle, logical_x: f64, logical_y: f64) -> bool {
@@ -429,15 +1566,22 @@ pub fn begin_window_close(app: &AppHandle) -> Option<Vec<String>> {
     if guests.1.swap(true, Ordering::AcqRel) {
         return None;
     }
-    let ids = guests.0.lock()
+    let mut ids: Vec<String> = guests
+        .0
+        .lock()
         .map(|mut entries| entries.drain().map(|(id, _)| id).collect())
         .unwrap_or_default();
+    if let Ok(mut setup_entries) = guests.2.lock() {
+        ids.extend(setup_entries.drain().map(|(id, _)| id));
+    }
     Some(ids)
 }
 
 pub fn close_drained_guests(app: &AppHandle, ids: Vec<String>) {
     for id in ids {
-        if let Some(view) = app.get_webview(&id) {
+        if let Some(window) = app.get_webview_window(&id) {
+            let _ = window.close();
+        } else if let Some(view) = app.get_webview(&id) {
             let _ = view.close();
         }
     }
@@ -497,6 +1641,12 @@ pub async fn desktop_browser_guest(
     }
     if !valid_id(&request.holder) {
         return Err(error("Invalid holder"));
+    }
+    match request.operation.as_str() {
+        "openGoogleSetupWindow" => return open_google_setup_window(&app, request),
+        "pollGoogleSetupWindow" => return poll_google_setup_window(&app, request),
+        "closeGoogleSetupWindow" => return close_google_setup_window(&app, request),
+        _ => {}
     }
     if request.operation == "create" {
         let host = request

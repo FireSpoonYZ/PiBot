@@ -16,6 +16,7 @@ export type GoogleServiceReadinessState =
   | 'needs-permission'
   | 'api-disabled'
   | 'blocked-by-admin'
+  | 'invalid-client'
   | 'error';
 
 export interface GoogleServiceReadiness {
@@ -38,6 +39,8 @@ export interface GoogleClientStatus {
   clientId?: string;
   projectId?: string;
   redirectUri?: string;
+  status?: 'unconfigured' | 'configured' | 'invalid';
+  savedAt?: string | number;
   invalid?: boolean;
   error?: string;
 }
@@ -110,8 +113,115 @@ export interface GoogleReadinessPresentation {
   accounts?: string[];
 }
 
+export type GoogleSetupStep = 'project' | 'apis' | 'auth_platform' | 'client' | 'connect';
+
+export type GoogleSetupStepStatus = 'pending' | 'current' | 'done' | 'skipped' | 'failed';
+
+export interface GoogleSetupPresentation {
+  kind: 'google-setup';
+  version: 1;
+  installationId?: string;
+  botId?: string;
+  runId?: string;
+  state?: 'running' | 'done' | 'cancelled' | 'failed';
+  step?: GoogleSetupStep;
+  projectId?: string;
+  services?: GoogleServiceChoice[];
+  replaceClient?: boolean;
+}
+
+export interface GoogleSetupDesktopBridge {
+  openWindow: (opts: {
+    runId: string;
+    url: string;
+    redirectUri?: string;
+    projectId?: string;
+    account?: string;
+    hostId: string;
+    botId: string;
+  }) => Promise<{ ok: boolean }>;
+  pollWindow: (opts: {
+    runId: string;
+    watchDownloads?: boolean;
+    projectId?: string;
+    redirectUri?: string;
+  }) => Promise<{
+    open: boolean;
+    currentUrl?: string;
+    signInRefused?: boolean;
+    downloadedClientFile?: string;
+  }>;
+  closeWindow: (opts: { runId: string }) => Promise<void>;
+}
+
+export interface GoogleSetupRunView {
+  id: string;
+  botId?: string;
+  state: 'running' | 'done' | 'cancelled' | 'failed';
+  step?: GoogleSetupStep | null;
+  steps?: Partial<Record<GoogleSetupStep, GoogleSetupStepStatus | string>>;
+  services?: GoogleServiceChoice[];
+  projectId?: string | null;
+  account?: string | null;
+  replaceClient?: boolean;
+  signInRefused?: boolean;
+  keyMissed?: boolean | string | null;
+  baselineClientSavedAt?: string | number | null;
+  startedAt?: string | number;
+  updatedAt?: string | number;
+  revision?: number;
+}
+
+export interface GoogleSetupCenterStatus {
+  reachable: boolean;
+  client: GoogleClientStatus;
+  accounts: GoogleAccountView[];
+}
+
+export interface GoogleSetupStepUrls {
+  project?: string;
+  apis?: string;
+  auth_platform?: string;
+  audience?: string;
+  client?: string;
+}
+
+export interface GoogleSetupBrandingLinks {
+  origin: string;
+  isHttps: boolean;
+  homePage: string;
+  privacyPolicy: string;
+  authorizedDomain: string;
+  redirectUri: string;
+}
+
+export interface GoogleSetupControlStatus {
+  run: GoogleSetupRunView | null;
+  center: GoogleSetupCenterStatus;
+  stepUrls: GoogleSetupStepUrls;
+  brandingLinks: GoogleSetupBrandingLinks | null;
+}
+
+export type GoogleSetupControlInput =
+  | { action: 'status' }
+  | { action: 'start'; services?: GoogleServiceChoice[]; replaceClient?: boolean; account?: string }
+  | { action: 'syncConsole'; runId: string; url: string }
+  | {
+      action: 'advance';
+      runId: string;
+      step: GoogleSetupStep;
+      projectId?: string;
+      services?: GoogleServiceChoice[];
+      keyMissedReason?: string;
+    }
+  | { action: 'cancel'; runId?: string };
+
+export type GoogleSetupControlCall = (
+  input: GoogleSetupControlInput,
+) => Promise<GoogleSetupControlStatus>;
+
 export type GoogleToolPresentation =
-  | { kind: 'google-setup'; version: 1 }
+  | GoogleSetupPresentation
   | GoogleAccountSelectPresentation
   | GoogleBrowserTakeoverPresentation
   | GoogleReadinessPresentation;
@@ -120,7 +230,9 @@ export type GoogleToolPresentation =
 export interface GoogleChatCardContext {
   api?: DesktopPanelApi | null;
   identity?: DesktopIdentity | null;
+  botId?: string;
   isLocalAndroid?: boolean;
+  setupBridge?: GoogleSetupDesktopBridge | null;
   onOpenBrowser?: () => void;
   onOpenCapabilities?: () => void;
   onOpenCenterAdmin?: () => void;

@@ -12,6 +12,8 @@ export const GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW = '邮件与日程更新';
 export const GOOGLE_ASSISTANT_DESENSITIZED_BOARD_SUMMARY = '有新的邮件或日程待查看';
 export const GOOGLE_APPROVAL_PRESENTATION_KIND = 'google-approval';
 export const GOOGLE_APPROVAL_ACTION = 'respondGoogleApproval';
+export const GOOGLE_SETUP_INSTALLATION_ID = 'host.google-setup';
+export const GOOGLE_SETUP_PRESENTATION_KIND = 'google-setup';
 
 export const GOOGLE_MCP_PROTOCOL_VERSION = '2026-07-28';
 export const GOOGLE_PRODUCTS = Object.freeze(['gmail', 'calendar', 'drive', 'docs', 'sheets', 'contacts']);
@@ -124,6 +126,7 @@ export const GOOGLE_PRODUCT_INFO = Object.freeze({
       `${SCOPE}contacts.readonly`,
       `${SCOPE}contacts.other.readonly`,
       `${SCOPE}directory.readonly`,
+      `${SCOPE}userinfo.profile`,
     ]),
     acceptedScopes: Object.freeze([
       `${SCOPE}contacts`,
@@ -223,6 +226,7 @@ export function googleConsoleApiIds(choices) {
     if (mcpApi) apiIds.add(mcpApi);
     apiIds.add(baseApi);
   }
+  apiIds.add(GOOGLE_PRODUCT_INFO.contacts.baseApi);
   return [...apiIds];
 }
 
@@ -243,6 +247,9 @@ export function googleOAuthClientsUrl(projectId) {
 
 export function googleApiEnableUrl(product, projectId) {
   const { mcpApi, baseApi } = GOOGLE_PRODUCT_INFO[product];
+  if (mcpApi && baseApi) {
+    return googleConsoleUrl(`/flows/enableapi?apiid=${encodeURIComponent(`${mcpApi},${baseApi}`)}`, projectId);
+  }
   return googleConsoleUrl(`/apis/library/${mcpApi ?? baseApi}`, projectId);
 }
 

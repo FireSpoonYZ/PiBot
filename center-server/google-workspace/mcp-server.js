@@ -156,6 +156,7 @@ export function createGoogleWorkspaceMcpAdapter({
   const catalogRequests = new Map();
   const challenges = new Map();
   const lifetime = new AbortController();
+  let catalogVersion = 0;
   const policyFor = caller => resolveReadDraftPolicy(caller, getAssistantBinding);
   const requestSignal = signal => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
 
@@ -186,7 +187,8 @@ export function createGoogleWorkspaceMcpAdapter({
     if (inFlight && !inFlight.signal.aborted) return inFlight.pending;
     const deadline = AbortSignal.any([requestSignal(signal), AbortSignal.timeout(CATALOG_REFRESH_TIMEOUT_MS)]);
     const pending = (async () => {
-      const hadTools = (readyCatalog(key)?.length ?? 0) > 0;
+      const prev = catalog.get(key);
+      const prevFingerprint = prev?.fingerprint ?? '[]';
       const grants = grantsForDiscovery(product);
       for (const grant of grants) {
         if (deadline.aborted) return;
@@ -196,8 +198,13 @@ export function createGoogleWorkspaceMcpAdapter({
             elicitationForm: mode === 'interactive' && product !== 'contacts', signal: deadline,
           });
           if (!deadline.aborted && catalogRequests.get(key)?.pending === pending) {
-            catalog.set(key, { tools, fetchedAt: now() });
-            if (!hadTools && tools.length > 0) onCatalogReady?.(product, mode);
+            const fingerprint = JSON.stringify(tools);
+            const changed = prevFingerprint !== fingerprint;
+            catalog.set(key, { tools, fetchedAt: now(), fingerprint });
+            if (changed) {
+              catalogVersion += 1;
+              onCatalogReady?.(product, mode);
+            }
           }
           return;
         } catch {
@@ -225,12 +232,15 @@ export function createGoogleWorkspaceMcpAdapter({
   }
 
   function evictProductCatalog(product) {
+    let evictedTools = false;
     for (const key of new Set([...catalog.keys(), ...catalogRequests.keys()])) {
       if (product == null || key.startsWith(`${product}:`)) {
+        if (catalog.get(key)?.tools?.length) evictedTools = true;
         catalog.delete(key);
         catalogRequests.delete(key);
       }
     }
+    if (evictedTools) catalogVersion += 1;
   }
 
   async function listTools(caller) {
@@ -428,6 +438,7 @@ export function createGoogleWorkspaceMcpAdapter({
 
   return {
     installationId: GOOGLE_WORKSPACE_INSTALLATION_ID, version: GOOGLE_WORKSPACE_VERSION,
+    catalogVersion: () => catalogVersion,
     refreshCatalog, evictProductCatalog, listTools, callTool, resumeApproval, callInternalRead,
     cancelChallengesForAccount, close,
   };

@@ -421,7 +421,10 @@ export type GoogleServiceState =
   | 'needs-permission'
   | 'api-disabled'
   | 'blocked-by-admin'
+  | 'invalid-client'
   | 'error';
+
+export type GoogleServiceReadinessState = GoogleServiceState;
 
 export interface GoogleServiceReadiness {
   service: GoogleServiceId;
@@ -437,7 +440,9 @@ export interface GoogleClientStatus {
   redirectUri?: string;
   status?: 'unconfigured' | 'configured' | 'invalid';
   clientKey?: 'works' | 'gone' | 'unknown';
+  invalid?: boolean;
   error?: string;
+  savedAt?: string | number;
   updatedAt?: string;
 }
 
@@ -471,6 +476,8 @@ export interface GoogleConfigureRequest {
   clientFile?: string;
   clientId?: string;
   clientSecret?: string;
+  projectId?: string;
+  ifUnconfigured?: boolean;
 }
 
 export interface GoogleAuthorizeRequest {

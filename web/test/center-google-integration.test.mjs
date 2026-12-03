@@ -6,7 +6,13 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { GOOGLE_WORKSPACE_INSTALLATION_ID, googleMcpEndpointUrl } from '../../center-contract/google-workspace.js';
+import {
+  GOOGLE_SETUP_INSTALLATION_ID,
+  GOOGLE_SETUP_PRESENTATION_KIND,
+  GOOGLE_WORKSPACE_INSTALLATION_ID,
+  googleConsoleApiIds,
+  googleMcpEndpointUrl,
+} from '../../center-contract/google-workspace.js';
 import { registerAuth } from '../../center-server/auth.js';
 import { hashOwnerPassword } from '../../center-server/config.js';
 import { openCenterStore } from '../../center-server/data/index.js';
@@ -781,9 +787,144 @@ test('catalog listTools miss timeout returns early without aborting background r
   upstream.resolve();
   for (let i = 0; i < 20 && readyEvents.length === 0; i += 1) await delay(10);
   assert.deepEqual(readyEvents, [{ product: 'gmail', mode: 'interactive' }]);
+  assert.equal(adapter.catalogVersion(), 1);
 
   // Subsequent listTools serves from cache without issuing another upstream request.
   const second = await adapter.listTools(foreground);
   assert.deepEqual(second.tools.map((item) => item.name), ['gmail__list_messages']);
   assert.equal(fetchCount, 1);
+});
+
+test('snapshot ETag invalidates when Google MCP catalog transitions from disabled/empty to ready after check', async (t) => {
+  let gmailEnabled = false;
+  const env = await openCenter(t, {
+    fetchImpl: (url, { body }) => {
+      const req = JSON.parse(body);
+      assert.equal(req.method, 'tools/list');
+      if (!gmailEnabled) {
+        return Response.json({ error: { message: 'Gmail MCP API is disabled' } }, { status: 403 });
+      }
+      return rpcResult(req.id, { tools: [tool('list_messages')] });
+    },
+  });
+  seedAccounts(env.store, [{ sub: 'sub-etag', email: 'etag@example.test', grantedScopes: [GMAIL] }]);
+  const hostHeaders = env.host('host-etag', ['bot-1']);
+
+  const session = await env.app.inject({ url: '/api/session' });
+  const cookie = [].concat(session.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const login = await env.app.inject({
+    method: 'POST', url: '/api/session',
+    headers: { cookie, 'x-csrf-token': session.json().csrfToken },
+    payload: { password: OWNER_PASSWORD },
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const ownerCookie = [].concat(login.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const ownerHeaders = { cookie: ownerCookie, 'x-csrf-token': login.json().csrfToken };
+
+  // Initial snapshot while Gmail MCP API is still disabled.
+  const snap1 = await env.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: hostHeaders });
+  assert.equal(snap1.statusCode, 200);
+  const etag1 = snap1.headers.etag;
+  assert.ok(etag1);
+
+  // Unchanged conditional request still hits the 304 fast path.
+  const unchanged = await env.app.inject({
+    method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag1 },
+  });
+  assert.equal(unchanged.statusCode, 304);
+
+  // Enable Gmail MCP API and trigger POST /api/google/check; catalog refresh must invalidate the snapshot ETag.
+  gmailEnabled = true;
+  const checkRes = await env.app.inject({
+    method: 'POST', url: '/api/google/check', headers: ownerHeaders, payload: { account: 'etag@example.test' },
+  });
+  assert.equal(checkRes.statusCode, 200, checkRes.body);
+  assert.equal(checkRes.json().account.services[0].state, 'ready');
+
+  const snap2 = await env.app.inject({
+    method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag1 },
+  });
+  assert.equal(snap2.statusCode, 200, 'catalog recovery must not be swallowed by a stale 304 ETag');
+  const etag2 = snap2.headers.etag;
+  assert.ok(etag2 && etag2 !== etag1);
+
+  // Re-checking with identical tools must preserve the new ETag and restore the 304 fast path.
+  const checkAgain = await env.app.inject({
+    method: 'POST', url: '/api/google/check', headers: ownerHeaders, payload: { account: 'etag@example.test' },
+  });
+  assert.equal(checkAgain.statusCode, 200, checkAgain.body);
+  const steady = await env.app.inject({
+    method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag2 },
+  });
+  assert.equal(steady.statusCode, 304);
+});
+
+test('/api/google/check maps HTTP 403/400 AI-powered agent and is_agentic probes to invalid-client and persists readiness', async (t) => {
+  assert.equal(GOOGLE_SETUP_INSTALLATION_ID, 'host.google-setup');
+  assert.equal(GOOGLE_SETUP_PRESENTATION_KIND, 'google-setup');
+  assert.deepEqual(googleConsoleApiIds(['gmail', 'calendar']), [
+    'gmailmcp.googleapis.com',
+    'gmail.googleapis.com',
+    'calendarmcp.googleapis.com',
+    'calendar-json.googleapis.com',
+    'people.googleapis.com',
+  ]);
+
+  const env = await openCenter(t, {
+    fetchImpl: (url, { body }) => {
+      const req = JSON.parse(body);
+      assert.equal(req.method, 'tools/list');
+      if (url.startsWith('https://gmailmcp.googleapis.com/')) {
+        return Response.json(
+          { error: { message: 'OAuth client is not configured for an AI-powered agent.' } },
+          { status: 403 },
+        );
+      }
+      if (url.startsWith('https://calendarmcp.googleapis.com/')) {
+        return Response.json(
+          { error: { reason: 'is_agentic', message: 'Invalid client: is_agentic must be enabled.' } },
+          { status: 400 },
+        );
+      }
+      return rpcResult(req.id, { tools: [] });
+    },
+  });
+  seedAccounts(env.store, [{
+    sub: 'sub-invalid-client',
+    email: 'invalid-client@example.test',
+    grantedScopes: [GMAIL, 'https://www.googleapis.com/auth/calendar.events'],
+  }]);
+
+  const session = await env.app.inject({ url: '/api/session' });
+  const cookie = [].concat(session.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const login = await env.app.inject({
+    method: 'POST', url: '/api/session',
+    headers: { cookie, 'x-csrf-token': session.json().csrfToken },
+    payload: { password: OWNER_PASSWORD },
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const ownerCookie = [].concat(login.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const ownerHeaders = { cookie: ownerCookie, 'x-csrf-token': login.json().csrfToken };
+
+  const expectedDetail = 'Google rejected this OAuth client for MCP access. Create a Web application OAuth client with "Use this client for an AI-powered agent" enabled and import it in Center.';
+  const checkRes = await env.app.inject({
+    method: 'POST', url: '/api/google/check', headers: ownerHeaders, payload: { account: 'invalid-client@example.test' },
+  });
+  assert.equal(checkRes.statusCode, 200, checkRes.body);
+  const checkedByService = Object.fromEntries(
+    checkRes.json().account.services.map((entry) => [entry.service, entry]),
+  );
+  assert.deepEqual(checkedByService.gmail, { service: 'gmail', state: 'invalid-client', detail: expectedDetail });
+  assert.deepEqual(checkedByService.calendar, { service: 'calendar', state: 'invalid-client', detail: expectedDetail });
+
+  const statusRes = await env.app.inject({
+    method: 'GET', url: '/api/google/status', headers: ownerHeaders,
+  });
+  assert.equal(statusRes.statusCode, 200, statusRes.body);
+  const persistedAccount = statusRes.json().accounts.find((entry) => entry.email === 'invalid-client@example.test');
+  assert.ok(persistedAccount);
+  assert.deepEqual(
+    persistedAccount.services.map(({ service, state }) => [service, state]),
+    [['gmail', 'invalid-client'], ['calendar', 'invalid-client']],
+  );
 });

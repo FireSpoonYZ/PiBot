@@ -52,6 +52,18 @@ export async function checkGoogleServices({ http, accessToken, getAccessToken, g
           return { service, state: 'blocked-by-admin', detail: `Google reports that an administrator blocked ${label} access.` };
         case 'GOOGLE_SCOPE_DENIED':
           return { service, state: 'needs-permission', detail: `Google did not accept the granted permissions for ${label} MCP.` };
+        case 'GOOGLE_INVALID_CLIENT':
+          return {
+            service,
+            state: 'invalid-client',
+            detail: 'Google rejected this OAuth client for MCP access. Create a Web application OAuth client with "Use this client for an AI-powered agent" enabled and import it in Center.',
+          };
+        case 'GOOGLE_FORBIDDEN':
+          return {
+            service,
+            state: 'error',
+            detail: `Google rejected ${label} MCP discovery (HTTP 403). Verify that the Web OAuth client was created with "Use this client for an AI-powered agent" checked and both the MCP API and base API are enabled in the same Google Cloud project.`,
+          };
         case 'GOOGLE_RATE_LIMITED':
           return { service, state: 'error', detail: 'Google limited discovery requests. Check again later.' };
         default:
