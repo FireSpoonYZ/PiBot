@@ -7,11 +7,6 @@
   "dependencies": {
     "@e-launcher/center-contract": "file:../center-contract",
     "@radix-ui/react-dialog": "1.1.15",
-    "@radix-ui/react-switch": "1.2.6",
-    "@radix-ui/react-tabs": "1.1.13",
-    "@rjsf/core": "6.11.0",
-    "@rjsf/utils": "6.11.0",
-    "@rjsf/validator-ajv8": "6.11.0",
     "lucide-react": "0.562.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
