@@ -16,6 +16,7 @@ export const BRIDGE_MAX_FRAME_BYTES = 41943040; // 40 MiB hard frame cap (UTF-8 
 export const BRIDGE_MAX_CONTROL_BYTES = 41943040; // 40 MiB init/command/result frames
 export const BRIDGE_MAX_CONTROL_CALLS = 8;
 export const BRIDGE_MAX_OBSERVERS = 8;
+export const BRIDGE_MAX_SCOPE_OBSERVERS = 32;
 export const BRIDGE_MAX_NATIVE_CALLS = 8;
 export const BRIDGE_NATIVE_TIMEOUT_MS = 20000;
 export const BRIDGE_MAX_ERROR_MESSAGE_BYTES = 512;

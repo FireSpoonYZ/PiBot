@@ -18,11 +18,17 @@ const RESPONSE_TOO_LARGE = 'RESPONSE_TOO_LARGE';
 
 export const MAX_SCOPE_SYNC_BYTES = 2088960;
 export const MAX_SCOPE_CONTROL_BYTES = 1040384;
+export const MAX_SCOPE_LIVE_JSON_BYTES = 512 * 1024;
+export const MAX_SCOPE_PREVIEW_CHARS = 160;
+export const MAX_SCOPE_PREVIEW_BYTES = 640;
+export const MAX_SCOPE_DIRECTORY_ITEMS = 200;
+export const MAX_SCOPE_DIRECTORY_DELETED = 200;
 const DEFAULT_SCOPE_LIMIT = 50;
 const MAX_SCOPE_LIMIT = 200;
 const PLACEHOLDER_SCOPE_ID = 'placeholder';
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const ISO_MS_Z_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function invalid(message) {
   return messageError(INVALID_ARGUMENT, message);
@@ -568,4 +574,98 @@ export function normalizeUserMessage(scopeId, input) {
     replyTo: input.replyTo,
     ...(input.bodyParts !== undefined ? { bodyParts: input.bodyParts } : {}),
   });
+}
+
+function assertIsoMsZ(value, name) {
+  if (
+    typeof value !== 'string' ||
+    !ISO_MS_Z_RE.test(value) ||
+    Number.isNaN(Date.parse(value)) ||
+    new Date(value).toISOString() !== value
+  ) {
+    throw invalid(`${name} must be an ISO 8601 millisecond UTC string (YYYY-MM-DDTHH:mm:ss.sssZ)`);
+  }
+}
+
+export function emptyScopeSummary() {
+  return {
+    lastLocalId: 0,
+    lastMessageId: null,
+    lastActivityAt: null,
+    lastPreview: '',
+    previewTruncated: false,
+  };
+}
+
+/**
+ * Build a single-line bounded preview from message text without splitting UTF-16
+ * surrogate pairs. Enforces both UTF-16 unit (MAX_SCOPE_PREVIEW_CHARS) and UTF-8
+ * byte (MAX_SCOPE_PREVIEW_BYTES) limits.
+ */
+export function buildScopePreview(rawText, { sourceTruncated = false } = {}) {
+  const source = typeof rawText === 'string' ? rawText : '';
+  const collapsed = source.replace(/\s+/g, ' ').trim();
+  let end = Math.min(collapsed.length, MAX_SCOPE_PREVIEW_CHARS);
+  if (end > 0 && end < collapsed.length) {
+    const code = collapsed.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  let preview = collapsed.slice(0, end);
+  while (end > 0 && Buffer.byteLength(preview, 'utf8') > MAX_SCOPE_PREVIEW_BYTES) {
+    end -= 1;
+    if (end > 0) {
+      const code = collapsed.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    }
+    preview = collapsed.slice(0, end);
+  }
+  const truncated = Boolean(sourceTruncated) || end < collapsed.length;
+  return { preview, truncated };
+}
+
+export function normalizeScopeSummary(value, label = 'summary') {
+  if (!isPlainObject(value)) throw invalid(`${label} must be an object`);
+  rejectUnknownFields(
+    value,
+    new Set(['lastLocalId', 'lastMessageId', 'lastActivityAt', 'lastPreview', 'previewTruncated']),
+    label
+  );
+  assertNonnegativeSafeInteger(value.lastLocalId, `${label}.lastLocalId`);
+  if (value.lastLocalId === 0) {
+    if (value.lastMessageId !== null) {
+      throw invalid(`${label}.lastMessageId must be null when lastLocalId is 0`);
+    }
+    if (value.lastActivityAt !== null) {
+      throw invalid(`${label}.lastActivityAt must be null when lastLocalId is 0`);
+    }
+    if (value.lastPreview !== '') {
+      throw invalid(`${label}.lastPreview must be empty when lastLocalId is 0`);
+    }
+    if (value.previewTruncated !== false) {
+      throw invalid(`${label}.previewTruncated must be false when lastLocalId is 0`);
+    }
+    return emptyScopeSummary();
+  }
+  assertId(value.lastMessageId, `${label}.lastMessageId`);
+  assertIsoMsZ(value.lastActivityAt, `${label}.lastActivityAt`);
+  if (
+    typeof value.lastPreview !== 'string' ||
+    !value.lastPreview.isWellFormed() ||
+    value.lastPreview.length > MAX_SCOPE_PREVIEW_CHARS ||
+    Buffer.byteLength(value.lastPreview, 'utf8') > MAX_SCOPE_PREVIEW_BYTES
+  ) {
+    throw invalid(
+      `${label}.lastPreview must be a well-formed string of at most ${MAX_SCOPE_PREVIEW_CHARS} chars and ${MAX_SCOPE_PREVIEW_BYTES} UTF-8 bytes`
+    );
+  }
+  if (typeof value.previewTruncated !== 'boolean') {
+    throw invalid(`${label}.previewTruncated must be a boolean`);
+  }
+  return {
+    lastLocalId: value.lastLocalId,
+    lastMessageId: value.lastMessageId,
+    lastActivityAt: value.lastActivityAt,
+    lastPreview: value.lastPreview,
+    previewTruncated: value.previewTruncated,
+  };
 }

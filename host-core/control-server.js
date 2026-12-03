@@ -15,7 +15,7 @@ import {
   writeControlJson,
   writeControlError,
 } from './control-http.js';
-import { serveBotLive, serveWorkLive } from './control-live.js';
+import { serveBotLive, serveWorkLive, serveScopesLive } from './control-live.js';
 import { resolveRuntimeExtensions } from './extension-manager.js';
 import { MEMORY_HTTP_INACTIVITY_MS, normalizeControlCall } from './remote-control-protocol.js';
 import {
@@ -27,11 +27,8 @@ import {
 } from './shower-protocol.js';
 
 import { VAULT_ERROR_CODES, safeVaultError } from './vault-protocol.js';
-import {
-  BROWSER_SETUP_ERROR_CODES,
-  safeBrowserControlError,
-  safeGoogleSetupError,
-} from './browser-setup-protocol.js';
+import { BROWSER_ERROR_CODES, safeBrowserControlError } from './browser-setup-protocol.js';
+import { LIVE_EXTENSIONS_HEADER, parseLiveExtensionsHeader } from './remote-live-protocol.js';
 
 const BIND_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8787;
@@ -42,7 +39,7 @@ const MAX_STATUS_LIMIT = 200;
 
 const EXTRA_ERROR_STATUS = Object.freeze({
   ...Object.fromEntries(VAULT_ERROR_CODES.map(code => [code, 409])),
-  ...Object.fromEntries(BROWSER_SETUP_ERROR_CODES.map(code => [code, 409])),
+  ...Object.fromEntries(BROWSER_ERROR_CODES.map(code => [code, 409])),
   VAULT_INVALID_ARGUMENT: 400,
   VAULT_UNAVAILABLE: 503,
   BROWSER_UNAVAILABLE: 503,
@@ -52,11 +49,9 @@ const EXTRA_ERROR_STATUS = Object.freeze({
   BROWSER_PAGE_NOT_FOUND: 404,
   BROWSER_FRAME_TOO_LARGE: 413,
   BROWSER_BACKEND_FAILED: 502,
-  SETUP_FORBIDDEN: 403,
-  SETUP_ADMIN_REQUIRED: 403,
-  SETUP_SECRET_REJECTED: 400,
-  SETUP_CENTER_UNAVAILABLE: 503,
-  SETUP_CLOSED: 503,
+  GOOGLE_APPROVAL_EXPIRED: 409,
+  GOOGLE_WORKSPACE_PRIVACY_BLOCKED: 403,
+  GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE: 503,
   PRIMARY_BOT_PROTECTED: 409,
   BOT_ARCHIVED: 409,
   INVALID_STATE: 409,
@@ -77,7 +72,7 @@ const routes = [
   { method: 'POST', key: '/v1/bot-board', pattern: /^\/v1\/bot-board\/?$/, params: [], hasBody: true, handler: getBotBoard },
   { method: 'POST', key: '/v1/vault', pattern: /^\/v1\/vault\/?$/, params: [], hasBody: true, handler: vaultControl },
   { method: 'POST', key: '/v1/browser/control', pattern: /^\/v1\/browser\/control\/?$/, params: [], hasBody: true, handler: browserControl },
-  { method: 'POST', key: '/v1/google/setup/control', pattern: /^\/v1\/google\/setup\/control\/?$/, params: [], hasBody: true, handler: googleSetupControl },
+  { method: 'POST', key: '/v1/google/approval', pattern: /^\/v1\/google\/approval\/?$/, params: [], hasBody: true, handler: respondGoogleApproval },
   { method: 'POST', key: '/v1/tasks', pattern: /^\/v1\/tasks\/?$/, params: [], hasBody: true, handler: manageTasks },
   { method: 'POST', key: '/v1/center/provider/validate', pattern: /^\/v1\/center\/provider\/validate\/?$/, params: [], hasBody: true, handler: centerValidateProvider },
   { method: 'POST', key: '/v1/center/provider/discover', pattern: /^\/v1\/center\/provider\/discover\/?$/, params: [], hasBody: true, handler: centerDiscoverProvider },
@@ -127,6 +122,7 @@ const routes = [
   { method: 'GET', key: '/v1/bots/:botId/work-contexts/:scopeKey/live', pattern: /^\/v1\/bots\/([^/]+)\/work-contexts\/([^/]+)\/live\/?$/, params: ['botId', 'scopeKey'], hasBody: false, handler: workLive },
   { method: 'GET', key: '/v1/scopes', pattern: /^\/v1\/scopes\/?$/, params: [], hasBody: false, handler: listScopes },
   { method: 'POST', key: '/v1/scopes', pattern: /^\/v1\/scopes\/?$/, params: [], hasBody: true, handler: createScope },
+  { method: 'GET', key: '/v1/scopes/live', pattern: /^\/v1\/scopes\/live\/?$/, params: [], hasBody: false, handler: scopesLive },
   { method: 'GET', key: '/v1/scopes/:scopeKey/history', pattern: /^\/v1\/scopes\/([^/]+)\/history\/?$/, params: ['scopeKey'], hasBody: false, handler: scopeHistory },
   { method: 'GET', key: '/v1/scopes/:scopeKey/messages/:messageKey', pattern: /^\/v1\/scopes\/([^/]+)\/messages\/([^/]+)\/?$/, params: ['scopeKey', 'messageKey'], hasBody: false, handler: scopeMessage },
   { method: 'GET', key: '/v1/scopes/:scopeKey/messages/:messageKey/delivery', pattern: /^\/v1\/scopes\/([^/]+)\/messages\/([^/]+)\/delivery\/?$/, params: ['scopeKey', 'messageKey'], hasBody: false, handler: scopeMessageDelivery },
@@ -159,7 +155,6 @@ const routes = [
 const SLOW_ROUTE_KEYS = new Set([
   '/v1/vault',
   '/v1/browser/control',
-  '/v1/google/setup/control',
   '/v1/bots/:botId/memory',
   '/v1/bots/:botId/memory/recall',
   '/v1/bots/:botId/memory/reflect',
@@ -176,7 +171,7 @@ const SLOW_ROUTE_KEYS = new Set([
  * 只固定绑定 127.0.0.1；单个 openRuntime + 单独 openHost 登记连接。
  */
 export async function openControlServer(options) {
-  const { token, port = DEFAULT_PORT, settings, getServiceStatus, deferResume, onBotsChanged, onBotsSync, ...runtimeOptions } = options ?? {};
+  const { token, port = DEFAULT_PORT, settings, getServiceStatus, deferResume, onBotsChanged, onBotsSync, onUpdateStateChanged, ...runtimeOptions } = options ?? {};
   // 可选 settings/callback 一旦提供必须完整合法，否则 INVALID_ARGUMENT，不静默当未配置。
   let settingsStore = null;
   let activeRevision = null;
@@ -198,6 +193,9 @@ export async function openControlServer(options) {
   if (getServiceStatus !== undefined && typeof getServiceStatus !== 'function') {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'getServiceStatus must be a function');
   }
+  if (onUpdateStateChanged !== undefined && typeof onUpdateStateChanged !== 'function') {
+    throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'onUpdateStateChanged must be a function');
+  }
   const ctx = {
     settingsStore,
     activeRevision,
@@ -205,6 +203,7 @@ export async function openControlServer(options) {
     centerManaged: Boolean(runtimeOptions.centerRuntime),
     onBotsChanged,
     onBotsSync,
+    onUpdateStateChanged: onUpdateStateChanged ?? null,
   };
   assertPort(port);
   // token 格式由 createControlAuthorizer 校验；在打开任何数据前调用并保留结果。
@@ -310,6 +309,10 @@ export async function openControlServer(options) {
     // Internal SSE wakeup only; no public route or caller-supplied origin.
     notifyWebhookReady: () => runtime.notifyWebhookReady(),
     notifyTaskReady: () => runtime.notifyTaskReady?.(),
+    // Center tasks-changed / bot-directory-changed / per-connection capability confirmation (internal only).
+    notifyTasksChanged: (hint) => runtime.notifyTasksChanged?.(hint),
+    notifyBotDirectoryChanged: () => runtime.notifyBotDirectoryChanged?.(),
+    notifyCenterCapabilities: () => runtime.notifyCenterCapabilities?.(),
     // In-process schedule bridge only. Track accepted work so close waits for
     // durable handoffs; never register these methods as HTTP/control routes.
     getScheduleFence: (botId) => {
@@ -362,7 +365,7 @@ async function dispatch(host, runtime, authorize, req, res, ctx) {
   // 这些路径走 Harness snapshot/commit/abortTask，不隐式 resume 调度器；
   // 模型、工具、问卷等执行路由仍被拒绝（runtime 侧另有 online/recovery 门禁兜底）。
   const OFFLINE_ALLOWED = new Set([
-    '/v1/vault', '/v1/browser/control', '/v1/google/setup/control',
+    '/v1/vault', '/v1/browser/control',
     '/v1/host', '/v1/settings', '/v1/service', '/v1/service/update', '/v1/bot-board',
     '/v1/bots/:botId/submissions', '/v1/bots/:botId/submissions/:requestId', '/v1/bots/:botId/abort',
     '/v1/bots/:botId/queue/withdraw',
@@ -371,7 +374,7 @@ async function dispatch(host, runtime, authorize, req, res, ctx) {
     '/v1/bots/:botId/attachments/:attachmentId',
     // 被动 scope 只读浏览：与 runtime proxy offlineMethods 同一批纯账本读，
     // 不写、不推理（createScope/updateScopeMembers/publishUserMessage 仍受 Center 门禁）。
-    '/v1/scopes', '/v1/scopes/:scopeKey', '/v1/scopes/:scopeKey/history',
+    '/v1/scopes', '/v1/scopes/live', '/v1/scopes/:scopeKey', '/v1/scopes/:scopeKey/history',
     '/v1/scopes/:scopeKey/messages/:messageKey',
     '/v1/scopes/:scopeKey/messages/:messageKey/delivery',
     '/v1/scopes/:scopeKey/replicas',
@@ -461,8 +464,13 @@ async function getBot(host, runtime, params, body, req, res) {
   writeControlJson(res, 200, bot);
 }
 
+function requestSupportsGoogleApproval(req) {
+  return parseLiveExtensionsHeader(req.headers[LIVE_EXTENSIONS_HEADER]).googleApproval === true;
+}
+
 async function live(host, runtime, params, body, req, res) {
-  await serveBotLive(req, res, runtime, params.botId);
+  const googleApproval = requestSupportsGoogleApproval(req);
+  await serveBotLive(req, res, { watch: (botId) => runtime.watch(botId, { googleApproval }) }, params.botId);
 }
 
 async function findByRequest(host, runtime, params, body, req, res) {
@@ -524,7 +532,7 @@ async function history(host, runtime, params, body, req, res) {
     }
     options.chunked = chunked === 'true';
   }
-  const page = await runtime.history(params.botId, options);
+  const page = await runtime.history(params.botId, { ...options, googleApproval: requestSupportsGoogleApproval(req) });
   writeControlJson(res, 200, page);
 }
 
@@ -629,7 +637,7 @@ async function syncWorkContext(host, runtime, params, body, req, res) {
 async function workHistory(host, runtime, params, body, req, res) {
   const scopeId = workScopeId(params.scopeKey);
   const options = parseHistoryQuery(new URL(req.url, 'http://' + BIND_HOST).searchParams);
-  writeControlJson(res, 200, await runtime.workHistory(params.botId, scopeId, options));
+  writeControlJson(res, 200, await runtime.workHistory(params.botId, scopeId, { ...options, googleApproval: requestSupportsGoogleApproval(req) }));
 }
 
 async function workContextStatus(host, runtime, params, body, req, res) {
@@ -746,11 +754,9 @@ async function browserControl(host, runtime, params, body, req, res) {
   } catch (error) { throw safeBrowserControlError(error); }
 }
 
-async function googleSetupControl(host, runtime, params, body, req, res) {
-  try {
-    assertNoQuery(req);
-    writeControlJson(res, 200, await runtime.googleSetupControl(body, extractControlCaller(req)));
-  } catch (error) { throw safeGoogleSetupError(error); }
+async function respondGoogleApproval(host, runtime, params, body, req, res) {
+  assertNoQuery(req);
+  writeControlJson(res, 200, await runtime.respondGoogleApproval(body));
 }
 
 async function showerInput(host, runtime, params, body, req, res) {
@@ -779,7 +785,14 @@ async function models(host, runtime, params, body, req, res) {
 
 async function workLive(host, runtime, params, body, req, res) {
   assertNoQuery(req);
-  await serveWorkLive(req, res, runtime, params.botId, workScopeId(params.scopeKey));
+  const googleApproval = requestSupportsGoogleApproval(req);
+  await serveWorkLive(req, res, { watchWork: (botId, scopeId) => runtime.watchWork(botId, scopeId, { googleApproval }) },
+    params.botId, workScopeId(params.scopeKey));
+}
+
+async function scopesLive(host, runtime, params, body, req, res) {
+  const options = parseScopeLiveQuery(new URL(req.url, 'http://' + BIND_HOST).searchParams);
+  await serveScopesLive(req, res, runtime, options);
 }
 
 async function scopeHistory(host, runtime, params, body, req, res) {
@@ -904,7 +917,7 @@ async function discoverModels(host, runtime, params, body, req, res) {
   writeControlJson(res, 200, await runtime.discoverProviderModels(body));
 }
 
-async function updateService(host, runtime, params, body, req, res) {
+async function updateService(host, runtime, params, body, req, res, ctx) {
   assertNoQuery(req);
   if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some(key => !['action', 'stopActive'].includes(key))
@@ -912,9 +925,18 @@ async function updateService(host, runtime, params, body, req, res) {
       || (body.stopActive !== undefined && typeof body.stopActive !== 'boolean')) {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'invalid update operation');
   }
-  writeControlJson(res, 200, await (body.action === 'prepare'
-    ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })
-    : runtime.cancelUpdate()));
+  if (body.action === 'prepare') {
+    // 维护开始前即作废配置稳定基准，避免 prepareUpdate 排空期间并发核对走 304 快速路径。
+    try { ctx?.onUpdateStateChanged?.('prepare'); } catch { /* 通知失败不影响更新操作 */ }
+  }
+  try {
+    writeControlJson(res, 200, await (body.action === 'prepare'
+      ? runtime.prepareUpdate({ stopActive: body.stopActive ?? false })
+      : runtime.cancelUpdate()));
+  } finally {
+    // 维护状态可能已改变（即使操作中途失败）：只在进程内通知 HostService 作废配置稳定基准。
+    try { ctx?.onUpdateStateChanged?.(body.action); } catch { /* 通知失败不影响更新操作 */ }
+  }
 }
 
 async function serviceStatus(host, runtime, params, body, req, res, ctx) {
@@ -984,6 +1006,35 @@ function parseScopeQuery(searchParams, allowed) {
         throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'cursor must be a JSON object');
       }
     }
+  }
+  return options;
+}
+
+function parseScopeLiveQuery(searchParams) {
+  const seen = new Set();
+  const options = {};
+  for (const [key, value] of searchParams) {
+    if (key !== 'scopeKind' && key !== 'scopeId') {
+      throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'unknown query parameter: ' + key);
+    }
+    if (seen.has(key)) {
+      throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'query parameter may appear at most once: ' + key);
+    }
+    seen.add(key);
+    if (key === 'scopeKind') {
+      if (value !== 'room' && value !== 'dm') {
+        throw new ControlHttpError(400, 'INVALID_ARGUMENT', "scopeKind must be 'room' or 'dm'");
+      }
+      options.scopeKind = value;
+    } else {
+      if (value.trim() === '') {
+        throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'scopeId must be a non-empty string');
+      }
+      options.scopeId = value;
+    }
+  }
+  if (options.scopeKind !== undefined && options.scopeId !== undefined) {
+    throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'scopeKind and scopeId are mutually exclusive');
   }
   return options;
 }

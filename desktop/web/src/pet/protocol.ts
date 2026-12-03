@@ -68,7 +68,7 @@ export interface PetActiveQuestionnaire {
 
 export interface PetHandoffCard {
   id: string;
-  kind: 'vault-unlock' | 'google-setup' | 'google-account-select' | 'google-browser-takeover' | 'google-readiness';
+  kind: 'vault-unlock' | 'google-approval' | 'google-account-select' | 'google-browser-takeover' | 'google-readiness';
   title: string;
   detail: string;
   tone: 'attention' | 'info' | 'danger';
@@ -141,7 +141,6 @@ export interface DesktopPetResult {
   message?: string;
   pendingId?: string;
   data?: unknown;
-  queuedDraft?: { deviceId: string; botId: string; text: string };
 }
 
 export type PetDockSide = 'left' | 'right' | 'center';

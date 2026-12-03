@@ -1300,6 +1300,12 @@ export function createBotLearning({
           const status = await client.botLearning(host.deviceId, bot.botId, { action: 'status' });
           const settings = status.settings;
           if (status.activeJob) continue;
+          // Center 已给出下次可整理时间且未到期：不读主会话、不查模型、不上传快照。
+          // null/缺字段（首次或旧 Center）/非法值照旧走下方流程，最终准入仍由 Center 判定。
+          const nextEligibleAt = typeof status.nextCuratorEligibleAt === 'string'
+            ? Date.parse(status.nextCuratorEligibleAt)
+            : NaN;
+          if (Number.isFinite(nextEligibleAt) && Date.now() < nextEligibleAt) continue;
           const lastActivity = Date.parse(bot.lastActivityAt ?? bot.createdAt);
           if (!Number.isFinite(lastActivity) || Date.now() - lastActivity < settings.curator.minIdleHours * 3_600_000) continue;
           if (!(await isBotIdle(bot))) continue;

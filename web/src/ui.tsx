@@ -340,9 +340,7 @@ export function humanizeError(rawInput: unknown, t: (zh: string, en: string) => 
     body.includes('已清空当前对话历史') || // i18n-ok
     lower.includes('conversation history cleared') ||
     body.includes('模型设置已保存') || // i18n-ok
-    lower.includes('model settings saved') ||
-    body.includes('已保留新版草稿') || // i18n-ok
-    lower.includes('kept the newer draft')
+    lower.includes('model settings saved')
   ) {
     return {
       tone: 'success',
@@ -350,32 +348,35 @@ export function humanizeError(rawInput: unknown, t: (zh: string, en: string) => 
     };
   }
 
-  // 3. Offline / Draft retained / Pending warnings
-  if (
-    body.includes('目标离线，草稿已保留') || // i18n-ok
-    lower.includes('target offline; draft retained') ||
-    body.includes('目标节点离线') || // i18n-ok
-    lower.includes('target offline; restoring')
-  ) {
+  // 3. Offline / Pending warnings
+  if (body.includes('目标节点离线') || lower.includes('target offline; restoring') || // i18n-ok
+      body === '目标离线，未发送。' || body.toLowerCase() === 'target offline; not sent.') { // i18n-ok
     return {
       tone: 'warning',
       title: t('目标设备当前离线', 'Target Device Offline'),
-      description: t('您的草稿已安全保留，设备上线后即可继续发送', 'Your draft is safely saved and ready when the device is back online'),
+      description: t('设备上线后可继续操作', 'You can continue once the device is back online'),
     };
   }
 
-  if (body.includes('中心离线，草稿已保留') || lower.includes('center offline; draft retained')) { // i18n-ok
+  if (body === '中心离线，未发送。' || body.toLowerCase() === 'center offline; not sent.') { // i18n-ok
     return {
       tone: 'warning',
       title: t('中心服务暂未连接', 'Center Disconnected'),
-      description: t('草稿已安全保存在本地，恢复连接后可继续发送', 'Your draft is saved locally until connection is restored'),
+      description: t('恢复连接后可继续操作', 'You can continue once the connection is restored'),
     };
   }
 
-  if (body.includes('请求未发送，草稿已恢复') || lower.includes('request not sent; draft restored')) { // i18n-ok
+  if (
+    (body.includes('请求未发送') && (body.includes('已恢复') || body.includes('重新编辑'))) || // i18n-ok
+    (lower.includes('request not sent') &&
+      (lower.includes('editing restored') ||
+        lower.includes('input restored') ||
+        lower.includes('composer restored') ||
+        lower.includes('restored to')))
+  ) {
     return {
       tone: 'info',
-      title: t('消息未发送，已恢复到输入框', 'Message Not Sent · Draft Restored'),
+      title: t('消息未发送，已恢复到当前输入框', 'Message Not Sent · Restored to Composer'),
       description: t('您可以检查内容后重新发送', 'You can review your message and send it again'),
     };
   }

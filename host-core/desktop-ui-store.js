@@ -1,16 +1,16 @@
 // host-core/desktop-ui-store.js
 // Module 17: private client-side UI state store (desktop-ui.sqlite, schema v1).
 // Owns the persistent generated clientId and one revisioned JSON state
-// {version:1, profiles:[], drafts:{}, intents:[]}. Strictly client-local:
-// never stores tokens/CAs, never executes intents, never resets corrupt/future
-// databases.
+// {version:1, profiles:[], intents:[]} (legacy on-disk drafts are preserved
+// read-only in SQLite without being exposed or writable via ui_get/ui_set).
+// Strictly client-local: never stores tokens/CAs, never executes intents,
+// never resets corrupt/future databases.
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { messageError, assertId, assertRevision } from './message-protocol.js';
-import { normalizeBodyParts } from '../center-contract/files.js';
 import { parseRelayUrl } from './relay-protocol.js';
 import {
   CONTROL_ERROR_CODES,
@@ -23,14 +23,7 @@ const DB_FILE = 'desktop-ui.sqlite';
 export const MAX_UI_STATE_JSON_BYTES = 1048576; // 1 MiB
 export const MAX_UI_PROFILES = 16;
 export const MAX_UI_INTENTS = 128;
-const MAX_DRAFT_TARGETS = 256;
-const MAX_DRAFT_FILES = 64;
-const MAX_DRAFT_ATTACHMENTS = 16;
-const MAX_DRAFT_TEXT_BYTES = 262144;
 const MAX_TITLE_BYTES = 256;
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png']);
-const MAX_PATH_BYTES = 4096;
 const MAX_ERROR_MESSAGE_BYTES = 512;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', '[::1]']);
 const INTENT_METHODS = new Set(['createBot', 'setPrimaryBot', 'archiveBot', 'unarchiveBot', 'deleteBot', 'updateBotProfile', 'createScope', 'updateScope', 'deleteScope']);
@@ -173,74 +166,6 @@ function normalizeProfile(raw) {
   throw invalid("profile.kind must be 'local' or 'relay'");
 }
 
-function normalizeDraftFile(raw) {
-  if (!isPlainObject(raw)) throw invalid('draft file must be a plain object');
-  rejectUnknownFields(raw, new Set(['name', 'path', 'size']), 'draft file');
-  const name = assertNonBlankText(raw.name, 'draft file.name', MAX_TITLE_BYTES);
-  const filePath = assertNonBlankText(raw.path, 'draft file.path', MAX_PATH_BYTES);
-  if (!path.isAbsolute(filePath)) {
-    throw invalid('draft file.path must be an absolute path');
-  }
-  if (!Number.isSafeInteger(raw.size) || raw.size < 0) {
-    throw invalid('draft file.size must be a non-negative safe integer');
-  }
-  return { name, path: filePath, size: raw.size };
-}
-
-// 草稿附件是已上传图片的元数据（提交时只发 id）；与 files 本地路径引用无关。
-function normalizeDraftAttachment(raw) {
-  if (!isPlainObject(raw)) throw invalid('draft attachment must be a plain object');
-  rejectUnknownFields(raw, new Set(['id', 'name', 'mimeType', 'size', 'width', 'height']), 'draft attachment');
-  if (typeof raw.id !== 'string' || !SHA256_HEX_RE.test(raw.id)) {
-    throw invalid('draft attachment.id must be a lowercase 64-character hex SHA-256');
-  }
-  const name = assertNonBlankText(raw.name, 'draft attachment.name', MAX_TITLE_BYTES);
-  if (typeof raw.mimeType !== 'string' || !IMAGE_MIME_TYPES.has(raw.mimeType)) {
-    throw invalid('draft attachment.mimeType must be image/jpeg or image/png');
-  }
-  for (const field of ['size', 'width', 'height']) {
-    if (!Number.isSafeInteger(raw[field]) || raw[field] < 0) {
-      throw invalid(`draft attachment.${field} must be a non-negative safe integer`);
-    }
-  }
-  return { id: raw.id, name, mimeType: raw.mimeType, size: raw.size, width: raw.width, height: raw.height };
-}
-
-function normalizeDrafts(raw) {
-  if (!isPlainObject(raw)) throw invalid('drafts must be a plain object');
-  const keys = Object.keys(raw);
-  if (keys.length > MAX_DRAFT_TARGETS) {
-    throw invalid(`drafts must have at most ${MAX_DRAFT_TARGETS} target keys`);
-  }
-  // Null-prototype dictionary so keys like "__proto__" (already accepted by
-  // assertId) stay own enumerable string keys instead of mutating the prototype.
-  const out = Object.create(null);
-  for (const key of keys) {
-    assertId(key, 'draft target key');
-    const entry = raw[key];
-    if (!isPlainObject(entry)) throw invalid('draft entry must be a plain object');
-    rejectUnknownFields(entry, new Set(['text', 'files', 'attachments', 'bodyParts']), 'draft entry');
-    const text = assertBoundedText(entry.text, 'draft.text', MAX_DRAFT_TEXT_BYTES);
-    if (!Array.isArray(entry.files) || entry.files.length > MAX_DRAFT_FILES) {
-      throw invalid(`draft.files must be an array of at most ${MAX_DRAFT_FILES} items`);
-    }
-    const files = entry.files.map(normalizeDraftFile);
-    const outEntry = { text, files };
-    // 旧草稿无 attachments 字段保持有效；只在新字段出现时校验。
-    if (entry.attachments !== undefined) {
-      if (!Array.isArray(entry.attachments) || entry.attachments.length > MAX_DRAFT_ATTACHMENTS) {
-        throw invalid(`draft.attachments must be an array of at most ${MAX_DRAFT_ATTACHMENTS} items`);
-      }
-      outEntry.attachments = entry.attachments.map(normalizeDraftAttachment);
-    }
-    if (entry.bodyParts !== undefined) {
-      outEntry.bodyParts = normalizeBodyParts(entry.bodyParts, text);
-    }
-    out[key] = outEntry;
-  }
-  return out;
-}
-
 function normalizeIntentError(raw) {
   if (!isPlainObject(raw)) throw invalid('intent.error must be a plain object');
   rejectUnknownFields(raw, new Set(['code', 'message', 'outcome']), 'intent.error');
@@ -310,7 +235,7 @@ function normalizeIntent(raw) {
 
 export function normalizeDesktopUiState(raw) {
   if (!isPlainObject(raw)) throw invalid('ui state must be a plain object');
-  rejectUnknownFields(raw, new Set(['version', 'profiles', 'drafts', 'intents']), 'ui state');
+  rejectUnknownFields(raw, new Set(['version', 'profiles', 'intents']), 'ui state');
   if (raw.version !== 1) {
     throw invalid('ui state version must be 1');
   }
@@ -336,8 +261,6 @@ export function normalizeDesktopUiState(raw) {
     return profile;
   });
 
-  const drafts = normalizeDrafts(raw.drafts);
-
   if (!Array.isArray(raw.intents) || raw.intents.length > MAX_UI_INTENTS) {
     throw invalid(`intents must be an array of at most ${MAX_UI_INTENTS} items`);
   }
@@ -351,12 +274,21 @@ export function normalizeDesktopUiState(raw) {
     return intent;
   });
 
-  const normalized = { version: 1, profiles, drafts, intents };
+  const normalized = { version: 1, profiles, intents };
   const json = JSON.stringify(normalized);
   if (Buffer.byteLength(json, 'utf8') > MAX_UI_STATE_JSON_BYTES) {
     throw messageError('REQUEST_TOO_LARGE', 'ui state exceeds 1 MiB limit');
   }
   return normalized;
+}
+
+// Keep legacy on-disk `drafts` frozen verbatim so routine profile/intent writes
+// neither delete/migrate legacy rows nor expose or accept draft mutations.
+function parsePersistedUiState(raw) {
+  if (!isPlainObject(raw)) throw invalid('ui state must be a plain object');
+  const { drafts: legacyDrafts, ...state } = raw;
+  if (legacyDrafts !== undefined && !isPlainObject(legacyDrafts)) throw invalid('invalid legacy drafts');
+  return { state: normalizeDesktopUiState(state), legacyDrafts };
 }
 
 function initSchema(db) {
@@ -416,7 +348,7 @@ function initSchema(db) {
         throw unsupportedSchema('desktop ui state row is not valid JSON');
       }
       try {
-        normalizeDesktopUiState(parsed);
+        parsePersistedUiState(parsed);
       } catch {
         throw unsupportedSchema('desktop ui state row failed validation');
       }
@@ -458,19 +390,22 @@ export function openDesktopUiStore({ dataRoot }) {
       if (!row || !Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.state_json !== 'string') {
         throw storeFailed('desktop ui state row is missing or corrupt');
       }
+      if (Buffer.byteLength(row.state_json, 'utf8') > MAX_UI_STATE_JSON_BYTES) {
+        throw storeFailed('desktop ui state row exceeds 1 MiB limit');
+      }
       let parsed;
       try {
         parsed = JSON.parse(row.state_json);
       } catch {
         throw storeFailed('desktop ui state json is corrupt');
       }
-      return normalizeDesktopUiState(parsed);
+      return parsePersistedUiState(parsed);
     };
 
     const get = () => {
       assertOpen();
       const row = stmtGetState.get();
-      const state = parseStoredState(row);
+      const { state } = parseStoredState(row);
       return { clientId, revision: row.revision, state };
     };
 
@@ -489,13 +424,12 @@ export function openDesktopUiStore({ dataRoot }) {
       rejectUnknownFields(input, new Set(['expectedRevision', 'state']), 'ui_set params');
       assertRevision(input.expectedRevision, 'expectedRevision');
       const normalized = normalizeDesktopUiState(input.state);
-      const json = JSON.stringify(normalized);
 
       db.exec('BEGIN IMMEDIATE');
       let committed = false;
       try {
         const row = stmtGetState.get();
-        const current = parseStoredState(row);
+        const { state: current, legacyDrafts } = parseStoredState(row);
         if (row.revision !== input.expectedRevision) {
           throw conflict(`ui state revision mismatch: expected ${input.expectedRevision}, current ${row.revision}`);
         }
@@ -530,17 +464,21 @@ export function openDesktopUiStore({ dataRoot }) {
             }
           }
         }
+        const persistedJson = JSON.stringify({ ...normalized, drafts: legacyDrafts ?? {} });
+        if (Buffer.byteLength(persistedJson, 'utf8') > MAX_UI_STATE_JSON_BYTES) {
+          throw messageError('REQUEST_TOO_LARGE', 'ui state exceeds 1 MiB limit');
+        }
         if (!Number.isSafeInteger(row.revision + 1)) {
           throw storeFailed('ui state revision overflow');
         }
         const nextRevision = row.revision + 1;
-        const result = stmtReplaceState.run(nextRevision, json);
+        const result = stmtReplaceState.run(nextRevision, persistedJson);
         if (result.changes !== 1) {
           throw storeFailed('desktop ui state row is missing');
         }
         db.exec('COMMIT');
         committed = true;
-        return { clientId, revision: nextRevision, state: JSON.parse(json) };
+        return { clientId, revision: nextRevision, state: normalized };
       } finally {
         if (!committed) {
           try { db.exec('ROLLBACK'); } catch { /* rollback failure does not mask original error */ }

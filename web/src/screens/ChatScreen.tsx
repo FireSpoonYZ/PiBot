@@ -52,7 +52,7 @@ import {
   type CenterFilesTransport,
   type FileMentionEditorHandle,
 } from '../center-files';
-import type { DesktopDraftEntry, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopPanelApi } from '../../../desktop/web/src/types';
 import type { BotLiveState, ImageAttachment } from '../../../host-core/index.js';
 import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution';
 import { Markdown } from '../Markdown';
@@ -83,13 +83,11 @@ import {
 } from '../composerFlowControl';
 import { ComposerEditBanner, PendingQueueStrip } from '../ComposerFlowStrips';
 import type {
+  GoogleApprovalSubmitPayload,
   GoogleChatCardContext,
   QuestionnaireSubmitPayload,
   VaultUnlockSubmitPayload,
 } from '../ToolPresentation';
-import { CurrentGoogleSetupCard } from '../google/CurrentGoogleSetupCard';
-import { isActiveGoogleSetupPresentation } from '../google/currentGoogleSetup';
-import type { GoogleSetupPresentation } from '../google/types';
 import {
   IMAGE_MAX_COUNT,
   ImageAttachmentThumb,
@@ -215,8 +213,8 @@ export interface ChatScreenProps {
   onOpenBubbleActions(state: BubbleActionTurnState): void;
   onSubmitQuestionnaire(installationId: string, input: QuestionnaireSubmitPayload): Promise<unknown>;
   onSubmitVaultUnlock(input: VaultUnlockSubmitPayload): Promise<unknown>;
+  onRespondGoogleApproval(input: GoogleApprovalSubmitPayload): Promise<unknown>;
   googleContext?: GoogleChatCardContext;
-  currentGoogleSetup?: GoogleSetupPresentation;
   onOpenBrowser?: () => void;
   browserTakeoverHint?: string | null;
 
@@ -260,8 +258,6 @@ export interface ChatScreenProps {
   onDismissOfflineNotice(): void;
   onShowOfflineNotice(text: string): void;
   remoteApi: DesktopPanelApi | null;
-  chatDraft: string;
-  chatDraftBodyParts?: BodyPart[];
   slashBusy: SlashCommandName | undefined;
   composerMenuOpen: boolean;
   onToggleComposerMenu(): void;
@@ -271,11 +267,10 @@ export interface ChatScreenProps {
   onSubmitEditedTurn(): void;
   onRunSlashCommand(command: SlashCommandName): Promise<boolean>;
   onAbortRemote(): Promise<unknown>;
-  onRemoteFallbackTransferred(): void;
   onRemoteStarted(
     requestId: string,
     text: string,
-    draft: DesktopDraftEntry,
+    attachmentIds: string[] | undefined,
     delivery?: TurnDeliveryMode,
     bodyParts?: BodyPart[],
   ): void;
@@ -283,7 +278,7 @@ export interface ChatScreenProps {
   onRemoteQueued(requestId: string, pendingId: string): void;
   onRemoteAccepted(receipt: HostSubmission): void;
   onRemoteUnconfirmed(requestId: string): void;
-  onRemoteNotSent(requestId: string): void;
+  onRemoteClearPending(requestId: string): void;
   onForceScrollBottom(): void;
   pendingRemoteQuote: { seq: number; text: string; mode?: 'quote' | 'append' } | null;
   onConsumedRemoteQuote(): void;
@@ -398,8 +393,8 @@ export function ChatScreen({
   onOpenBubbleActions,
   onSubmitQuestionnaire,
   onSubmitVaultUnlock,
+  onRespondGoogleApproval,
   googleContext,
-  currentGoogleSetup,
   onOpenBrowser,
   browserTakeoverHint,
   canStopBot,
@@ -432,8 +427,6 @@ export function ChatScreen({
   offlineNotice,
   onShowOfflineNotice,
   remoteApi,
-  chatDraft,
-  chatDraftBodyParts,
   slashBusy,
   composerMenuOpen,
   onToggleComposerMenu,
@@ -443,13 +436,12 @@ export function ChatScreen({
   onSubmitEditedTurn,
   onRunSlashCommand,
   onAbortRemote,
-  onRemoteFallbackTransferred,
   onRemoteStarted,
   onRemotePersist,
   onRemoteQueued,
   onRemoteAccepted,
   onRemoteUnconfirmed,
-  onRemoteNotSent,
+  onRemoteClearPending,
   onForceScrollBottom,
   pendingRemoteQuote,
   onConsumedRemoteQuote,
@@ -490,9 +482,6 @@ export function ChatScreen({
     botKey: '',
     items: [],
   });
-  const [googleSetupVisibleScope, setGoogleSetupVisibleScope] = useState<string | null>(null);
-  const [googleSetupTakeoverScope, setGoogleSetupTakeoverScope] = useState<string | null>(null);
-
   const onRemoteDockItemsChange = useCallback(
     (items: ConditionDockItem[]) => {
       const targetKey = activeBot.key;
@@ -738,19 +727,35 @@ export function ChatScreen({
   const isLocalVoiceActive = Boolean(voiceCapturing && voiceCapturing.botId === activeBot.botId);
 
   // Center Files: onscreen file resolution, preview, 1-click download, and local upload state.
+  const scopedEditing =
+    activeEditing &&
+    activeEditing.botKey === activeBot.key &&
+    (!activeChatScope || activeEditing.scopeKey === activeChatScope)
+      ? activeEditing
+      : null;
   const [resolvedFileMap, setResolvedFileMap] = useState<Map<string, CenterFileResolveItem>>(() => new Map());
   const [currentLibraryId, setCurrentLibraryId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<CenterFileRecord | null>(null);
-  const [localUploadItems, setLocalUploadItems] = useState<CenterFileUploadProgress[]>([]);
+  const [localUploadState, setLocalUploadState] = useState<{ botKey: string; items: CenterFileUploadProgress[] }>({
+    botKey: '',
+    items: [],
+  });
+  const localUploadItems = localUploadState.botKey === activeBot.key ? localUploadState.items : [];
   const [localFileUploading, setLocalFileUploading] = useState(false);
   const mountedRef = useRef(true);
   const localDraftSessionRef = useRef(0);
   const effectiveLocalBodyPartsRef = useRef(effectiveLocalBodyParts);
   effectiveLocalBodyPartsRef.current = effectiveLocalBodyParts;
-  const activeEditingRef = useRef(activeEditing);
-  activeEditingRef.current = activeEditing;
+  const scopedEditingRef = useRef(scopedEditing);
+  scopedEditingRef.current = scopedEditing;
   const isRemoteComposerRef = useRef(isRemoteComposer);
   isRemoteComposerRef.current = isRemoteComposer;
+  const activeBotKeyRef = useRef(activeBot.key);
+  activeBotKeyRef.current = activeBot.key;
+  const activeChatScopeRef = useRef(activeChatScope);
+  activeChatScopeRef.current = activeChatScope;
+  const activeBotArchivedRef = useRef(Boolean(activeBot.archivedAt));
+  activeBotArchivedRef.current = Boolean(activeBot.archivedAt);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -761,7 +766,14 @@ export function ChatScreen({
 
   useEffect(() => {
     localDraftSessionRef.current += 1;
-  }, [activeBot.key, activeChatScope, activeEditing?.entryId, localDraftSessionKey]);
+  }, [
+    activeBot.key,
+    activeChatScope,
+    scopedEditing?.botKey,
+    scopedEditing?.scopeKey,
+    scopedEditing?.entryId,
+    localDraftSessionKey,
+  ]);
 
   useEffect(() => {
     setPreviewFile(null);
@@ -973,29 +985,57 @@ export function ChatScreen({
     [resolveSingleCenterFile, handleDownloadCenterFile],
   );
 
+  const handleChangeRemoteEditTurn = useCallback(
+    (patch: Partial<Pick<ActiveEditingTurn, 'text' | 'bodyParts' | 'attachments'>>) => {
+      if (!scopedEditingRef.current) return;
+      onChangeEditTurn(patch);
+    },
+    [onChangeEditTurn],
+  );
+
   const handlePickLocalCenterFiles = useCallback(async () => {
     if (!filesTransport?.pickAndUpload || localFileUploading) return;
+    const capturedBotKey = activeBot.key;
+    const capturedScope = activeChatScope;
     const capturedSession = localDraftSessionRef.current;
-    const capturedEditEntryId = activeEditingRef.current?.entryId;
+    const capturedEdit = scopedEditingRef.current
+      ? {
+          botKey: scopedEditingRef.current.botKey,
+          scopeKey: scopedEditingRef.current.scopeKey,
+          entryId: scopedEditingRef.current.entryId,
+        }
+      : null;
     setLocalFileUploading(true);
     try {
       const uploaded = await filesTransport.pickAndUpload(progress => {
         if (!mountedRef.current) return;
-        setLocalUploadItems(prev => {
-          const idx = prev.findIndex(item => item.taskId === progress.taskId);
-          if (idx === -1) return [...prev, progress];
-          const next = [...prev];
-          next[idx] = progress;
-          return next;
+        setLocalUploadState(prev => {
+          const prevItems = prev.botKey === capturedBotKey ? prev.items : [];
+          const idx = prevItems.findIndex(item => item.taskId === progress.taskId);
+          const nextItems =
+            idx === -1
+              ? [...prevItems, progress]
+              : prevItems.map((item, i) => (i === idx ? progress : item));
+          return { botKey: capturedBotKey, items: nextItems };
         });
       });
       if (!mountedRef.current) return;
-      setLocalUploadItems(prev => prev.filter(item => item.status !== 'done'));
+      setLocalUploadState(prev =>
+        prev.botKey === capturedBotKey
+          ? { botKey: prev.botKey, items: prev.items.filter(item => item.status !== 'done') }
+          : prev,
+      );
       if (uploaded.length === 0) return;
+      const curEdit = scopedEditingRef.current;
       const stillSameSession =
         !isRemoteComposerRef.current &&
+        activeBotKeyRef.current === capturedBotKey &&
+        activeChatScopeRef.current === capturedScope &&
+        !activeBotArchivedRef.current &&
         localDraftSessionRef.current === capturedSession &&
-        activeEditingRef.current?.entryId === capturedEditEntryId;
+        curEdit?.entryId === capturedEdit?.entryId &&
+        curEdit?.botKey === capturedEdit?.botKey &&
+        curEdit?.scopeKey === capturedEdit?.scopeKey;
       if (stillSameSession) {
         if (composerEditorRef.current) {
           composerEditorRef.current.insertFileChips(uploaded);
@@ -1011,17 +1051,17 @@ export function ChatScreen({
         }
       } else {
         notify({
-          id: `local-file-not-inserted:${activeBot.key}`,
+          id: `local-file-not-inserted:${capturedBotKey}`,
           tone: 'info',
           title: t(`已入库 ${uploaded.length} 个文件，未插入当前输入框`,
-            `Uploaded ${uploaded.length} file(s) to Center; not inserted into current draft`),
+            `Uploaded ${uploaded.length} file(s) to Center; not inserted into current input`),
           durationMs: 4000,
         });
       }
     } catch (err) {
       if (mountedRef.current) {
         notify({
-          id: `local-file-upload-error:${activeBot.key}`,
+          id: `local-file-upload-error:${capturedBotKey}`,
           tone: 'error',
           title: t('上传中心文件失败', 'Failed to upload file to Center'),
           detail: errorText(err),
@@ -1030,13 +1070,14 @@ export function ChatScreen({
     } finally {
       if (mountedRef.current) setLocalFileUploading(false);
     }
-  }, [filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, t]);
+  }, [filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, activeChatScope, t]);
 
   useEffect(() => {
     if (
       !visible ||
       isRemoteComposer ||
       activeBot.archivedAt ||
+      !activeChatScope ||
       !pendingFileQuote ||
       pendingFileQuote.botKey !== activeBot.key ||
       pendingFileQuote.files.length === 0
@@ -1058,7 +1099,7 @@ export function ChatScreen({
     }
     onConsumedFileQuote?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, isRemoteComposer, activeBot.key, activeBot.archivedAt, pendingFileQuote?.seq]);
+  }, [visible, isRemoteComposer, activeBot.key, activeBot.archivedAt, activeChatScope, pendingFileQuote?.seq]);
 
   useEffect(() => {
     if (!isLocalVoiceActive) return;
@@ -1077,6 +1118,7 @@ export function ChatScreen({
         const canRetryAdmission = Boolean(
           chatPending &&
             chatPending.botKey === activeBot.key &&
+            (!activeChatScope || chatPending.scopeKey === activeChatScope) &&
             chatPending.requestId &&
             (!chatTurnAdmission.requestId || chatPending.requestId === chatTurnAdmission.requestId),
         );
@@ -1127,6 +1169,7 @@ export function ChatScreen({
     chatAdmissionText,
     chatTurnAdmission,
     chatPending,
+    activeChatScope,
     action.busy,
     clearNotice,
     activeBot,
@@ -1169,27 +1212,16 @@ export function ChatScreen({
     !isArchived && isRemoteComposer && remoteDockState.botKey === activeBot.key
       ? remoteDockState.items
       : EMPTY_DOCK_ITEMS;
-  const hasActiveGoogleSetup = Boolean(
-    !isArchived && isActiveGoogleSetupPresentation(currentGoogleSetup) && googleContext,
-  );
-  const googleSetupKey = hasActiveGoogleSetup
-    ? `${activeBot.key}:${toolScopeKey}:${currentGoogleSetup?.runId ?? ''}`
-    : '';
-  const isGoogleSetupReady = Boolean(googleSetupKey && googleSetupVisibleScope === googleSetupKey);
-  const isGoogleSetupShowingTakeover = Boolean(
-    googleSetupKey && googleSetupTakeoverScope === googleSetupKey,
-  );
   const showBrowserStrip = Boolean(
     !isArchived &&
       botPanelConnected &&
       browserTakeoverHint &&
-      onOpenBrowser &&
-      !isGoogleSetupShowingTakeover,
+      onOpenBrowser,
   );
   const showLocalQueueStrip =
     !isArchived &&
     !isRemoteComposer &&
-    !activeEditing &&
+    !scopedEditing &&
     localQueuedStripItems.length > 0;
   const hasTaskPrompt = Boolean(
     !isArchived &&
@@ -1351,44 +1383,7 @@ export function ChatScreen({
       });
     }
 
-    if (hasActiveGoogleSetup) {
-      items.push({
-        id: 'google-setup',
-        priority: 60,
-        tone:
-          isGoogleSetupShowingTakeover || currentGoogleSetup?.state === 'failed'
-            ? 'attention'
-            : 'info',
-        label: t('Google 配置', 'Google setup'),
-        defaultExpanded: true,
-        hidden: !isGoogleSetupReady,
-        render: () => (
-          <CurrentGoogleSetupCard
-            active={visible}
-            embeddedInDock
-            hostRevision={effectiveChatLive?.googleSetupRevision}
-            scopeKey={toolScopeKey}
-            presentation={currentGoogleSetup}
-            googleContext={googleContext}
-            disabled={isArchived || !botPanelConnected}
-            onVisibleChange={nextVisible => {
-              setGoogleSetupVisibleScope(prev => {
-                if (nextVisible) return googleSetupKey;
-                return prev === googleSetupKey ? null : prev;
-              });
-            }}
-            onBrowserTakeoverActiveChange={nextTakeover => {
-              setGoogleSetupTakeoverScope(prev => {
-                if (nextTakeover) return googleSetupKey;
-                return prev === googleSetupKey ? null : prev;
-              });
-            }}
-          />
-        ),
-      });
-    }
-
-    if (activeEditing) {
+    if (scopedEditing) {
       items.push({
         id: 'edit-turn',
         priority: 45,
@@ -1397,7 +1392,7 @@ export function ChatScreen({
         collapsible: false,
         render: () => (
           <ComposerEditBanner
-            disabled={editSubmitting || !activeEditing}
+            disabled={editSubmitting || !scopedEditing}
             onCancel={onCancelEditTurn}
             tr={t}
           />
@@ -1481,17 +1476,7 @@ export function ChatScreen({
     onConfirmTaskPlanFromBanner,
     onOpenTaskDetail,
     onAnswerTaskPromptFromBanner,
-    hasActiveGoogleSetup,
-    googleSetupKey,
-    isGoogleSetupReady,
-    isGoogleSetupShowingTakeover,
-    visible,
-    effectiveChatLive?.googleSetupRevision,
-    toolScopeKey,
-    currentGoogleSetup,
-    googleContext,
-    botPanelConnected,
-    activeEditing,
+    scopedEditing,
     editSubmitting,
     onCancelEditTurn,
     showLocalQueueStrip,
@@ -1505,20 +1490,18 @@ export function ChatScreen({
     t,
   ]);
 
-  const voiceOnlyMessage = t('语音输入仅支持本机 Bot', 'Voice input is only available for local Bots');
-  const remoteDisconnectedImageMessage = t('远端服务未连接，暂不可发送图片', 'Remote host disconnected; image upload unavailable');
 
   const handleTopBarBack = useCallback(() => {
     if (chatSearchOpen) {
       onCloseChatSearch();
       return;
     }
-    if (activeEditing) {
+    if (scopedEditing) {
       if (!editSubmitting) onCancelEditTurn();
       return;
     }
     onBack();
-  }, [chatSearchOpen, onCloseChatSearch, activeEditing, editSubmitting, onCancelEditTurn, onBack]);
+  }, [chatSearchOpen, onCloseChatSearch, scopedEditing, editSubmitting, onCancelEditTurn, onBack]);
 
   return (
     <main
@@ -1697,8 +1680,8 @@ export function ChatScreen({
         <div ref={chatMessagesContentRef} className="bot-chat-messages-content">
           <div className="bot-chat-turns-list">
             {(() => {
-              const editingTargetIdx = activeEditing
-                ? visibleTurns.findIndex(item => item.role === 'user' && item.entryId === activeEditing.entryId)
+              const editingTargetIdx = scopedEditing
+                ? visibleTurns.findIndex(item => item.role === 'user' && item.entryId === scopedEditing.entryId)
                 : -1;
               return visibleTurns.map((turn, turnIdx) => {
                 const isLastTurn = turnIdx === visibleTurns.length - 1;
@@ -1769,11 +1752,13 @@ export function ChatScreen({
                     forceExpand={chatSearchActive}
                     scopeKey={toolScopeKey}
                     active={isBotBusy && !activeBot.archivedAt}
+                    isLatestTurn={isLastTurn}
                     disabled={Boolean(activeBot.archivedAt) || !botPanelConnected}
                     variant="mobile"
                     googleContext={googleContext}
                     onSubmitQuestionnaire={onSubmitQuestionnaire}
                     onSubmitVaultUnlock={onSubmitVaultUnlock}
+                    onRespondGoogleApproval={visible ? onRespondGoogleApproval : undefined}
                     onOpenTask={onOpenTaskDetail}
                     onConfirmTaskPlan={onConfirmTaskPlanFromTurn}
                     onAnswerTaskPrompt={onAnswerTaskPromptFromTurn}
@@ -1922,7 +1907,7 @@ export function ChatScreen({
             preset={activeBotPreset}
             isBusy={isBotActivityBusy(botActivity) || Boolean(sendingOptimistic)}
             isSending={Boolean(sendingOptimistic) && !isBotActivityBusy(rawBotActivity)}
-            isRecovering={chatPending?.botKey === activeBot.key && chatPending.phase === 'recovering'}
+            isRecovering={chatPending?.botKey === activeBot.key && (!activeChatScope || chatPending.scopeKey === activeChatScope) && chatPending.phase === 'recovering'}
             isStreaming={Boolean(displayGeneratingText)}
             activeToolName={displayLiveToolName}
             hasThinking={Boolean(
@@ -1965,7 +1950,7 @@ export function ChatScreen({
         {/* Unified priority-ordered ConditionDock above composer */}
         <ConditionDock key={activeBot.key} items={dockItems} className="chat-condition-dock" />
 
-        {activeBot.archivedAt ? (
+        {!visible ? null : activeBot.archivedAt ? (
           <div className="grok-card-group composer-archived-banner" role="status">
             <span className="composer-archived-banner-text">
               {t(`该 Bot 已归档（14 天保留期剩余 ${formatArchivedRemainingDays(activeBot.archivedAt)} 天），当前为只读历史`, `Archived (${formatArchivedRemainingDays(activeBot.archivedAt)}d left of 14d retention) · Read-only history`)}
@@ -2001,13 +1986,13 @@ export function ChatScreen({
             activity={botActivity}
             turnAdmission={chatTurnAdmission}
             liveQueuedItems={effectiveChatLive?.queuedItems}
-            editingTurn={activeEditing}
+            editingTurn={scopedEditing}
             editSubmitting={editSubmitting}
-            onChangeEditTurn={onChangeEditTurn}
+            onChangeEditTurn={handleChangeRemoteEditTurn}
             onCancelEditTurn={onCancelEditTurn}
             onSubmitEditTurn={onSubmitEditedTurn}
             online={remoteConnected && activeBot.online !== false}
-            onOffline={() => onShowOfflineNotice(t('目标离线，草稿已保留。', 'Target offline; draft retained.'))}
+            onOffline={() => onShowOfflineNotice(t('目标离线，请恢复连接后再试。', 'Target offline; try again after reconnecting.'))}
             composerMenuOpen={visible && composerMenuOpen}
             onToggleComposerMenu={onToggleComposerMenu}
             onRunCommand={onRunSlashCommand}
@@ -2015,17 +2000,14 @@ export function ChatScreen({
             canStop={canStopBot}
             stopping={isStoppingBot}
             onAbort={onAbortRemote}
-            pending={chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
-            fallbackDraft={chatDraft}
-            fallbackBodyParts={chatDraftBodyParts}
-            onFallbackTransferred={onRemoteFallbackTransferred}
-            blocked={Boolean(chatPending?.scopeKey === activeChatScope && chatPending.phase === 'recovering')}
+            pending={activeChatScope && chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
+            blocked={Boolean(activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.phase === 'recovering')}
             onStarted={onRemoteStarted}
             onPersist={onRemotePersist}
             onQueued={onRemoteQueued}
             onAccepted={onRemoteAccepted}
             onUnconfirmed={onRemoteUnconfirmed}
-            onNotSent={onRemoteNotSent}
+            onClearPending={onRemoteClearPending}
             onUserSend={onForceScrollBottom}
             pendingQuote={pendingRemoteQuote}
             onConsumedQuote={onConsumedRemoteQuote}
@@ -2050,6 +2032,8 @@ export function ChatScreen({
             onDockItemsChange={onRemoteDockItemsChange}
             hideInlineEditBanner
           />
+        ) : activeBot.hostKind === 'remote' ? (
+          <p className="hint" role="status">{t('连接目标设备后可输入消息。', 'Connect to the device to enter a message.')}</p>
         ) : (
           <>
             <ComposerSlashPopover
@@ -2072,7 +2056,13 @@ export function ChatScreen({
                         ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
                         : undefined
                     }
-                    onDismiss={taskId => setLocalUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
+                    onDismiss={taskId =>
+                      setLocalUploadState(prev =>
+                        prev.botKey === activeBot.key
+                          ? { botKey: prev.botKey, items: prev.items.filter(item => item.taskId !== taskId) }
+                          : prev,
+                      )
+                    }
                   />
                 </div>
               ) : null}
@@ -2083,7 +2073,7 @@ export function ChatScreen({
                 <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
                   {effectiveLocalAttachments.map((att, index) => (
                     <ImageAttachmentThumb
-                      key={att.id}
+                      key={`${activeBot.key}:${att.id}`}
                       attachment={att}
                       fetcher={localAttachmentFetcher}
                       disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
@@ -2140,7 +2130,6 @@ export function ChatScreen({
                   }
                 }}
                 inTauriUi={inTauriUi}
-                imageUnsupported={activeBot.hostKind === 'remote'}
                 imageDisabled={
                   !activeChatScope ||
                   effectiveLocalAttachments.length >= IMAGE_MAX_COUNT ||
@@ -2148,14 +2137,14 @@ export function ChatScreen({
                 }
                 onPickPhotos={() => onPickLocalImages('photos')}
                 onPickCamera={() => onPickLocalImages('camera')}
-                onUnsupportedImage={() => onShowOfflineNotice(remoteDisconnectedImageMessage)}
-                clearDisabled={Boolean(activeEditing)}
+                clearDisabled={Boolean(scopedEditing)}
                 onRequestClear={onOpenClearConfirm}
               />
 
-              <div className={`grok-composer-pill${activeEditing ? ' is-editing' : ''}`}>
+              <div className={`grok-composer-pill${scopedEditing ? ' is-editing' : ''}`}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <FileMentionEditor
+                    key={activeBot.key}
                     editorRef={composerEditorRef}
                     valueParts={effectiveLocalBodyParts}
                     onChange={onChangeLocalBodyParts}
@@ -2164,7 +2153,7 @@ export function ChatScreen({
                     placeholder={
                       !activeChatScope
                         ? t('正在读取目标身份…', 'Loading target identity…')
-                        : activeEditing
+                        : scopedEditing
                           ? t('修改消息内容…', 'Edit message…')
                           : activeBot.role.length > 8
                             ? t('发消息…', 'Message…')
@@ -2175,7 +2164,7 @@ export function ChatScreen({
                     submitOnEnter={!coarsePointer}
                     onSubmit={() => {
                       if (!activeChatScope) return;
-                      if (activeEditing) onSubmitEditedTurn();
+                      if (scopedEditing) onSubmitEditedTurn();
                       else if (!isPreLlmChat && !isStoppingChat) onSendMessage('followUp');
                     }}
                     onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickLocalCenterFiles() : undefined}
@@ -2183,12 +2172,12 @@ export function ChatScreen({
                     onPasteImages={files => onPickLocalImages('photos', files)}
                     onKeyDown={e => {
                       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === 'Escape' && activeEditing && !editSubmitting) {
+                      if (e.key === 'Escape' && scopedEditing && !editSubmitting) {
                         e.preventDefault();
                         onCancelEditTurn();
                         return;
                       }
-                      if (e.altKey && e.key === 'ArrowUp' && !activeEditing && localQueuedStripItems.length > 0 && !queueActionBusy) {
+                      if (e.altKey && e.key === 'ArrowUp' && !scopedEditing && localQueuedStripItems.length > 0 && !queueActionBusy) {
                         e.preventDefault();
                         onRecallLocalQueuedItem(localQueuedStripItems[localQueuedStripItems.length - 1], true);
                         return;
@@ -2197,7 +2186,7 @@ export function ChatScreen({
                       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                         e.preventDefault();
                         if (!activeChatScope) return;
-                        if (activeEditing) onSubmitEditedTurn();
+                        if (scopedEditing) onSubmitEditedTurn();
                         else if (!isPreLlmChat && !isStoppingChat) onSendMessage(canSteerLocal ? 'steer' : 'followUp');
                       }
                     }}
@@ -2217,33 +2206,20 @@ export function ChatScreen({
                   </button>
                 ) : null}
 
-                {!activeEditing && (isVoiceActive || (!hasLocalDraft && !showLocalComposerStop && !isStoppingChat)) && (
-                  activeBot.hostKind === 'local' ? (
-                    <button
-                      type="button"
-                      className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
-                      aria-label={isVoiceActive ? t('完成语音', 'Finish voice') : t('语音输入', 'Voice input')}
-                      disabled={!isVoiceActive && (!activeChatScope || isPreLlmChat || isStoppingChat)}
-                      onClick={onToggleVoiceCapture}
-                    >
-                      <Mic size={19} aria-hidden="true" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="grok-composer-mic-inline is-unsupported"
-                      aria-disabled="true"
-                      aria-label={voiceOnlyMessage}
-                      title={coarsePointer ? undefined : voiceOnlyMessage}
-                      onClick={() => onShowOfflineNotice(voiceOnlyMessage)}
-                    >
-                      <Mic size={19} aria-hidden="true" />
-                    </button>
-                  )
+                {!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showLocalComposerStop && !isStoppingChat)) && (
+                  <button
+                    type="button"
+                    className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
+                    aria-label={isVoiceActive ? t('完成语音', 'Finish voice') : t('语音输入', 'Voice input')}
+                    disabled={!isVoiceActive && (!activeChatScope || isPreLlmChat || isStoppingChat)}
+                    onClick={onToggleVoiceCapture}
+                  >
+                    <Mic size={19} aria-hidden="true" />
+                  </button>
                 )}
 
                 <div className="grok-composer-actions">
-                  {activeEditing ? (
+                  {scopedEditing ? (
                     <button
                       type="button"
                       className="grok-composer-edit-cancel-btn"
@@ -2268,7 +2244,7 @@ export function ChatScreen({
                     <>
                       {!isVoiceActive && !(isPreLlmChat || sendingReceipt || editSubmitting) && hasLocalDraft ? (
                         <>
-                          {!activeEditing && canSteerLocal ? (
+                          {!scopedEditing && canSteerLocal ? (
                             <button
                               type="button"
                               className="grok-composer-steer-btn"
@@ -2283,10 +2259,10 @@ export function ChatScreen({
                           <button
                             type="button"
                             className="grok-composer-action-pill send"
-                            aria-label={activeEditing ? t('保存并重发', 'Save & resend') : isLlmRunningChat ? t('排队发送', 'Queue message') : t('发送', 'Send')}
+                            aria-label={scopedEditing ? t('保存并重发', 'Save & resend') : isLlmRunningChat ? t('排队发送', 'Queue message') : t('发送', 'Send')}
                             disabled={!activeChatScope || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
                             onClick={() => {
-                              if (activeEditing) onSubmitEditedTurn();
+                              if (scopedEditing) onSubmitEditedTurn();
                               else onSendMessage('followUp');
                             }}
                           >

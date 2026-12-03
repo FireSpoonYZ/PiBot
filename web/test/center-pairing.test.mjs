@@ -495,7 +495,8 @@ test('upgrading a schema 8 database adds the pairing tables and keeps the existi
       DROP TABLE IF EXISTS center_files;
       DROP TABLE IF EXISTS center_file_policy;
       DROP TABLE google_rule_events;
-      DROP TABLE google_trigger_state;
+      DROP TABLE IF EXISTS google_trigger_state;
+      DROP TABLE IF EXISTS google_account_poll_state;
       DROP TABLE google_rules;
       DROP TABLE device_oauth_grants;
       DROP TABLE task_dispatcher;
@@ -514,7 +515,7 @@ test('upgrading a schema 8 database adds the pairing tables and keeps the existi
         'pairing_codes', 'pairing_settings',
         'tasks', 'task_dispatches', 'task_dispatcher',
         'device_oauth_grants',
-        'google_rules', 'google_trigger_state', 'google_rule_events',
+        'google_rules', 'google_trigger_state', 'google_account_poll_state', 'google_rule_events',
         'center_files', 'center_file_policy',
         'memory_policy', 'bot_memory_policies'
       )`).get().count), 0);
@@ -541,7 +542,7 @@ test('upgrading a schema 8 database adds the pairing tables and keeps the existi
         'pairing_codes', 'pairing_settings',
         'tasks', 'task_dispatches', 'task_dispatcher',
         'device_oauth_grants',
-        'google_rules', 'google_trigger_state', 'google_rule_events',
+        'google_rules', 'google_account_poll_state', 'google_rule_events',
         'center_files', 'center_file_policy',
         'memory_policy', 'bot_memory_policies'
       )`).get().count), 13);

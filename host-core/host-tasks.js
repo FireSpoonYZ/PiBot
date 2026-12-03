@@ -1,6 +1,19 @@
 import { assertId } from './message-protocol.js';
+import { createBotSyncState } from './bot-directory-sync.js';
+import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+  normalizeTaskChangesResult,
+  parseTaskChangeCursor,
+  taskChangeCursorCovers,
+} from '../center-contract/host-events.js';
 
 const POLL_INTERVAL_MS = 15000;
+// With the change feed, an idle Host only re-checks the (empty) delta this
+// often as a safety net; the full active list is never re-downloaded on a timer.
+const TASK_CHANGES_SAFETY_INTERVAL_MS = 60000;
+// Bot directory change feed uses its own independent cursor and safety interval.
+const DIRECTORY_CHANGES_SAFETY_INTERVAL_MS = 60000;
 const ACTIVE_TASKS_PAGE_LIMIT = 200;
 const MAX_ACTIVE_TASK_PAGES = 25;
 const DELIVERY_STATUSES = new Set(['dispatching', 'queued', 'running']);
@@ -183,6 +196,7 @@ export function createTaskDispatchConsumer({
   getClient,
   getDeviceId,
   onTasksSynced,
+  onTaskChanges,
   isReady,
   getStopStates,
 }) {
@@ -193,8 +207,220 @@ export function createTaskDispatchConsumer({
   let controller = null;
   let pending = false;
   let cursor = null;
+  // Task change feed (Center tasks-changed + cursor). Used only when the
+  // current connection explicitly confirmed the event; otherwise the legacy
+  // full sync on every empty dispatch poll stays in place (older Centers and
+  // unwired callers).
+  let taskCursor = null;
+  let taskCursorClient = null;
+  let tasksDirty = true;
+  let lastTaskSyncAt = 0;
+  let taskSyncInflight = null;
+  let taskSyncController = null;
+  let taskSyncClient = null;
+  let taskSyncGen = 0;
+
+  // Bot directory change feed (Center bot-directory-changed + getBotSync cursor).
+  // Kept independent from task state/events so empty dispatch polls and task
+  // updates never pull the full directory on confirmed Centers.
+  const directoryState = createBotSyncState();
+  let directoryCursorClient = null;
+  let directoryDirty = true;
+  let lastDirectorySyncAt = 0;
+  let directorySyncInflight = null;
+  let directorySyncController = null;
+  let directorySyncClient = null;
 
   const ready = () => (typeof isReady === 'function' ? Boolean(isReady()) : Boolean(getClient?.()));
+
+  const changeFeedClient = () => {
+    if (typeof onTaskChanges !== 'function' || typeof onTasksSynced !== 'function') return null;
+    const client = getClient?.();
+    if (!client || typeof client.globalTaskChanges !== 'function' || typeof client.supportsEvent !== 'function') return null;
+    return client.supportsEvent(CENTER_TASKS_CHANGED_EVENT) === true ? client : null;
+  };
+
+  const isSyncingClient = (client) => Boolean(
+    taskSyncInflight && taskSyncClient === client && !taskSyncController?.signal.aborted,
+  );
+
+  const directoryFeedClient = () => {
+    if (typeof onTasksSynced !== 'function') return null;
+    const client = getClient?.();
+    if (!client || typeof client.getBotSync !== 'function' || typeof client.supportsEvent !== 'function') return null;
+    return client.supportsEvent(CENTER_BOT_DIRECTORY_CHANGED_EVENT) === true ? client : null;
+  };
+  const isSyncingDirectory = (client) => Boolean(
+    directorySyncInflight && directorySyncClient === client && !directorySyncController?.signal.aborted,
+  );
+
+  async function syncTaskChanges(client, signal) {
+    const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
+    tasksDirty = false;
+    let ok = false;
+    try {
+      const sameConnection = taskCursorClient === client;
+      const since = taskCursor ? { epoch: taskCursor.epoch, seq: taskCursor.seq } : {};
+      const result = normalizeTaskChangesResult(await client.globalTaskChanges(since, signal));
+      if (!active()) return false;
+      if (!result) throw new Error('invalid task changes response');
+      if (result.reset) {
+        // First load, Center restart or a cursor too old: one paginated reload.
+        // The cursor was taken before it, so racing changes arrive next time.
+        const tasks = await fetchAllActiveGlobalTasks((body, sig) => client.globalTasks(body, sig), { signal });
+        if (!active()) return false;
+        onTasksSynced({ tasks });
+      } else if (result.tasks.length || result.removedIds.length) {
+        onTaskChanges({ tasks: result.tasks, removedIds: result.removedIds, reconnected: !sameConnection });
+      }
+      taskCursor = { epoch: result.epoch, seq: result.seq };
+      taskCursorClient = client;
+      lastTaskSyncAt = Date.now();
+      ok = true;
+      return true;
+    } finally {
+      if (!ok) tasksDirty = true;
+    }
+  }
+
+  // Serialized, coalesced task cache sync on the change feed. A failure leaves
+  // the cache dirty; the regular dispatch poll retries it.
+  function scheduleTaskSync() {
+    if (closed || paused || !ready()) return;
+    const client = changeFeedClient();
+    if (!client) return;
+    if (taskSyncInflight) {
+      // Abort a superseded client's in-flight sync so the new client catches up immediately.
+      if (taskSyncClient !== client) taskSyncController?.abort();
+      return;
+    }
+    const myGen = ++taskSyncGen;
+    taskSyncClient = client;
+    taskSyncController = new AbortController();
+    const { signal } = taskSyncController;
+    taskSyncInflight = syncTaskChanges(client, signal).then((ok) => ok, () => false).then((ok) => {
+      if (taskSyncGen !== myGen) return;
+      taskSyncInflight = null;
+      taskSyncController = null;
+      taskSyncClient = null;
+      if (!tasksDirty || closed || paused || !ready()) return;
+      // Follow up immediately on concurrent changes (ok), superseded client switch,
+      // or pause/resume abort. On a real error for the same client, leave tasksDirty
+      // for the next wake/poll retry instead of tight-looping.
+      if (ok || signal.aborted || changeFeedClient() !== client) scheduleTaskSync();
+    });
+  }
+
+  async function syncDirectoryChanges(client, signal) {
+    const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
+    directoryDirty = false;
+    let ok = false;
+    try {
+      const cursor = directoryState.getCursor();
+      let raw = await client.getBotSync(cursor, signal);
+      if (!active()) return false;
+      let applied = directoryState.apply(raw);
+      if (!applied.ok && applied.needsSnapshot) {
+        // Keep the last good cursor and directory until a replacement snapshot succeeds.
+        raw = await client.getBotSync({}, signal);
+        if (!active()) return false;
+        if (raw?.mode !== 'diff') applied = directoryState.apply(raw);
+      }
+      if (!applied.ok) throw new Error('invalid bot directory sync response');
+      onTasksSynced({ bots: directoryState.getBots() });
+      directoryCursorClient = client;
+      lastDirectorySyncAt = Date.now();
+      ok = true;
+      return true;
+    } finally {
+      if (!ok) directoryDirty = true;
+    }
+  }
+
+  function scheduleDirectorySync() {
+    if (closed || paused || !ready()) return;
+    const client = directoryFeedClient();
+    if (!client) return;
+    if (directorySyncInflight) {
+      if (directorySyncClient !== client) directorySyncController?.abort();
+      return;
+    }
+    directorySyncClient = client;
+    directorySyncController = new AbortController();
+    const { signal } = directorySyncController;
+    directorySyncInflight = syncDirectoryChanges(client, signal).then((ok) => ok, () => false).then((ok) => {
+      directorySyncInflight = null;
+      directorySyncController = null;
+      directorySyncClient = null;
+      if (directoryDirty && (ok || signal.aborted || directoryFeedClient() !== client)) scheduleDirectorySync();
+    });
+  }
+
+  function notifyTasksChanged(hint) {
+    if (closed) return;
+    const parsed = parseTaskChangeCursor(hint);
+    if (parsed && taskCursorClient === getClient?.() && taskChangeCursorCovers(taskCursor, parsed)) return;
+    tasksDirty = true;
+    scheduleTaskSync();
+  }
+
+  function notifyBotDirectoryChanged() {
+    if (closed) return;
+    directoryDirty = true;
+    scheduleDirectorySync();
+  }
+
+  function notifyCapabilities() {
+    if (closed) return;
+    const taskClient = changeFeedClient();
+    const directoryClient = directoryFeedClient();
+    if (!taskClient || !isSyncingClient(taskClient)) {
+      tasksDirty = true;
+      if (taskClient) scheduleTaskSync();
+    }
+    if (!directoryClient || !isSyncingDirectory(directoryClient)) {
+      directoryDirty = true;
+      if (directoryClient) scheduleDirectorySync();
+    }
+    if (!taskClient || !directoryClient) wake();
+  }
+
+  function isChangeFeedActive() {
+    const client = changeFeedClient();
+    return Boolean(client && taskCursor && taskCursorClient === client);
+  }
+
+  function isDirectoryFeedActive() {
+    const client = directoryFeedClient();
+    return Boolean(client && directoryState.hasSnapshot && directoryCursorClient === client);
+  }
+
+  /**
+   * For board reads: returns null when the change feed is not confirmed (caller
+   * runs the legacy fallback); otherwise joins/runs the coalesced change-feed
+   * sync and resolves true once the cache is current on this connection.
+   */
+  function ensureTaskCacheSynced() {
+    const client = changeFeedClient();
+    if (!client) return null;
+    if (taskCursor && taskCursorClient === client && !tasksDirty && !taskSyncInflight) {
+      return Promise.resolve(true);
+    }
+    // Join an in-flight sync for the same client without re-dirtying it.
+    if (!isSyncingClient(client)) {
+      if (taskCursorClient !== client || !taskCursor) tasksDirty = true;
+      scheduleTaskSync();
+    }
+    if (!taskSyncInflight) return Promise.resolve(isChangeFeedActive());
+    return (async () => {
+      while (taskSyncInflight) {
+        const current = taskSyncInflight;
+        await current;
+        if (changeFeedClient() !== client) break;
+      }
+      return isChangeFeedActive();
+    })();
+  }
 
   async function consume(event, stopState, hasStopSnapshot, client, signal) {
     const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
@@ -292,11 +518,49 @@ export function createTaskDispatchConsumer({
   async function syncCaches(client, signal) {
     const active = () => !signal.aborted && !closed && !paused && ready() && getClient() === client;
     if (!active() || typeof onTasksSynced !== 'function') return;
+    const useTaskFeed = changeFeedClient() === client;
+    const useDirectoryFeed = directoryFeedClient() === client;
+
+    if (useTaskFeed) {
+      // Change feed confirmed: an empty dispatch poll never downloads the task
+      // list. Never re-dirty a sync already in flight for this same client;
+      // catch up only when idle and either dirty, on a new client, or past the
+      // low-frequency safety interval.
+      if (!isSyncingClient(client)) {
+        if (taskCursorClient !== client || Date.now() - lastTaskSyncAt >= TASK_CHANGES_SAFETY_INTERVAL_MS) {
+          tasksDirty = true;
+        }
+        if (tasksDirty) scheduleTaskSync();
+      }
+    } else {
+      taskSyncController?.abort();
+      taskCursor = null;
+      taskCursorClient = null;
+      tasksDirty = true;
+    }
+
+    if (useDirectoryFeed) {
+      // A dispatch wake may overlap the resume/handshake. Only actual directory
+      // events mark an in-flight read dirty; never use a dispatch as a change hint.
+      if (!isSyncingDirectory(client)) {
+        if (directoryCursorClient !== client || !directoryState.hasSnapshot || Date.now() - lastDirectorySyncAt >= DIRECTORY_CHANGES_SAFETY_INTERVAL_MS) {
+          directoryDirty = true;
+        }
+        if (directoryDirty) scheduleDirectorySync();
+      }
+    } else {
+      directorySyncController?.abort();
+      directoryState.reset();
+      directoryCursorClient = null;
+      directoryDirty = true;
+    }
+
+    if (useTaskFeed && useDirectoryFeed) return;
     const [tasksResult, directoryResult] = await Promise.allSettled([
-      typeof client.globalTasks === 'function'
+      !useTaskFeed && typeof client.globalTasks === 'function'
         ? fetchAllActiveGlobalTasks((body, sig) => client.globalTasks(body, sig), { signal })
         : Promise.resolve(null),
-      typeof client.getBotSync === 'function'
+      !useDirectoryFeed && typeof client.getBotSync === 'function'
         ? client.getBotSync({}, signal)
         : Promise.resolve(null),
     ]);
@@ -388,11 +652,15 @@ export function createTaskDispatchConsumer({
     clearTimeout(timer);
     timer = null;
     controller?.abort();
+    taskSyncController?.abort();
+    directorySyncController?.abort();
   }
 
   function resume() {
     if (closed) return;
     paused = false;
+    if (tasksDirty && changeFeedClient()) scheduleTaskSync();
+    if (directoryDirty && directoryFeedClient()) scheduleDirectorySync();
     wake();
   }
 
@@ -400,10 +668,18 @@ export function createTaskDispatchConsumer({
     wake,
     pause,
     resume,
+    notifyTasksChanged,
+    notifyBotDirectoryChanged,
+    notifyCapabilities,
+    isChangeFeedActive,
+    isDirectoryFeedActive,
+    ensureTaskCacheSynced,
     async close() {
       closed = true;
       pause();
       await inflight;
+      await taskSyncInflight;
+      await directorySyncInflight;
     },
   };
 }

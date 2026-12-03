@@ -117,11 +117,21 @@ function readSeen(key: string): string | undefined {
   return id ?? undefined;
 }
 
+export interface BotBoardReadOptions {
+  /** Periodic refresh interval; null reads only on entry and when refreshKey changes. */
+  pollMs?: number | null;
+  /** Changing this value triggers one immediate read (on-demand mode). */
+  refreshKey?: string;
+}
+
 export function useBotBoard(
   targets: BotBoardTarget[],
   active: boolean,
   t: BotBoardTranslate = defaultBoardText,
+  options: BotBoardReadOptions = {},
 ) {
+  const pollMs = options.pollMs === undefined ? 2000 : options.pollMs;
+  const refreshKey = options.refreshKey ?? '';
   const [revision, setRevision] = useState(0);
   const [visible, setVisible] = useState(!document.hidden);
   const [storageError, setStorageError] = useState('');
@@ -187,11 +197,11 @@ export function useBotBoard(
       const task = boardFlight.then(round);
       boardFlight = task;
       await task;
-      if (current()) timer = setTimeout(() => void poll(), 2000);
+      if (current() && pollMs !== null) timer = setTimeout(() => void poll(), pollMs);
     };
     void poll();
     return () => { disposed = true; if (timer) clearTimeout(timer); };
-  }, [signature, active, visible]);
+  }, [signature, active, visible, pollMs, refreshKey]);
 
   const markViewed = useCallback((key: string, id: string) => {
     if (seen.get(key) === id) return;

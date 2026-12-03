@@ -1,4 +1,5 @@
 import type { ImageAttachment } from '../../host-core/index.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import { resolveActiveActivityStartedAt, type BotActivity } from './botActivity.ts';
 import {
   flattenBodyParts,
@@ -2712,16 +2713,24 @@ export function isActiveDurableQuestionnaireTool(tool: ChatToolCallItem): boolea
 /** Shared activation gate for ToolCallCard: ordinary live tools keep their
  *  existing `active && tool.presentationLive` semantics; durable wait
  *  activation is strictly limited to valid pending top-level questionnaires
- *  and never enables Google setup/browser, task, vault, or todo cards. */
+ *  and never enables other historical presentations. */
 export function resolveToolPresentationActive(
   tool: ChatToolCallItem,
   presentation: { kind?: unknown; status?: unknown } | null | undefined,
   active: boolean,
   disabled = false,
+  isLatestTurn = false,
 ): boolean {
-  if (!presentation) return false;
+  if (!presentation || presentation.kind === 'google-setup') return false;
   if (active && tool.presentationLive === true) return true;
   if (disabled) return false;
+  if (
+    presentation.kind === 'google-account-select' &&
+    presentation.status === 'pending' &&
+    isLatestTurn
+  ) {
+    return true;
+  }
   return (
     presentation.kind === 'questionnaire' &&
     presentation.status === 'pending' &&
@@ -2733,15 +2742,15 @@ export function pendingToolPrompts(tools: readonly ChatToolCallItem[], parentRun
   return tools.flatMap(tool => {
     const presentation = tool.presentation;
     const running = tool.status === 'running';
+    const pending = presentation?.status === 'pending';
+    const googleApproval = presentation?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND &&
+      (pending || presentation.status === 'submitting');
     const prompt = parentRunning && (running
-      ? tool.presentationLive && presentation?.status === 'pending' &&
-        (presentation.kind === 'questionnaire' || presentation.kind === 'vault-unlock')
+      ? tool.presentationLive && (googleApproval ||
+        (pending && (presentation?.kind === 'questionnaire' || presentation?.kind === 'vault-unlock')))
       : isActiveDurableQuestionnaireTool(tool));
-    // The Google setup run can await user input after the tool call and its parent finish.
-    const googleSetup = presentation?.kind === 'google-setup' && presentation.state === 'running' &&
-      readString(presentation.runId) !== undefined && readString(presentation.card) !== undefined;
     const children = tool.children ? pendingToolPrompts(tool.children, parentRunning && running) : [];
-    return prompt || googleSetup ? [tool, ...children] : children;
+    return prompt ? [tool, ...children] : children;
   });
 }
 

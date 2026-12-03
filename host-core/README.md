@@ -368,7 +368,7 @@ Runtime 与 ControlClient 同名方法接收该参数对象。响应为
 
 ### 对话命令 `/clear` 与 `/compact`
 
-聊天输入框的 slash 命令只有这两个，均经控制面的同名 additive v2 方法（`clearHistory`/`compact`，params 仅 `{botId}`）执行，不进入模型 submit 或 pending 队列；执行中不接受第二个命令，后端成功后才清输入框，失败/离线保留命令草稿并显示原因。
+聊天输入框的 slash 命令只有这两个，均经控制面的同名 additive v2 方法（`clearHistory`/`compact`，params 仅 `{botId}`）执行，不进入模型 submit 或 pending 队列；执行中不接受第二个命令，后端成功后才清输入框，失败/离线保留当前输入并显示原因（不持久化保存）。
 
 - `/clear`：`Runtime.clearHistory` 在 Bot 准入内先确认主会话无排队提交/活动任务（含手动压缩），再调用 SDK `conversation.reset(undefined, CTX)` 写入 `pi.reset` 开新上下文（自动压缩保持 SDK 默认开启；手动压缩是独立的 conversation 级任务，不受影响）。原始持久条目保留以维持 requestId 回执/去重；`history` 读取时倒序沿 cursor 扫到最近一次 `pi.reset`（不设扫描上限），再用 `minEntryId` 只返回其后的条目，因此重开/其他客户端也不再显示清空前的消息。返回的 `clearedThroughEntryId` 是该 reset 条目的真实 id（取 `conversation.context().head`，不是猜测；无会话为 0），是客户端唯一可见历史水位。
 - `/compact`：`Runtime.compact` 在准入内只创建手动压缩任务，`waitForTask` 等终态与摘要落地在准入外（不长期占用 Bot FIFO，第二个命令仍因活动任务而被 `RUNTIME_BUSY` 拒绝）。任务失败/中止抛 `COMPACTION_FAILED`；任务返回 `submissionId` 时还要求该 write 已 `done`（会话空闲时 SDK 在同一个 terminal commit 内落地），否则不算成功。返回 `compacted:false` 表示没有可压缩内容（无会话或任务结果无 summary）。压缩沿用长运行超时链（与 memory 方法同一组 135s/140s/145s 期限和 130s HTTP 空闲窗口），不把入队当成功。
@@ -1354,7 +1354,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 ### 语义边界
 
-观察取消（cancelObservation/close）仅结束观察订阅，不取消进程/录音/Agent；语音仅前台显式启动（foregroundUi + 麦克风权限），最终转录仅原生提交一次，文字草稿独立保留；unconfirmed create/submit 仅只读对账，不自动重发。
+观察取消（cancelObservation/close）仅结束观察订阅，不取消进程/录音/Agent；语音仅前台显式启动（foregroundUi + 麦克风权限），最终转录仅原生提交一次，当前文字输入保持独立（不持久化保存）；unconfirmed create/submit 仅只读对账，不自动重发。
 
 ### 验证
 
@@ -1417,7 +1417,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 - `desktop-client.js`：纯客户端 Node broker，复用 `local-control-adapter`、`remote-control-client`、`pending-client` 与 `desktop-ui-store`；不打开 Host 数据库、不启动 Runtime、不运行模型。
 - `desktop-client-cli.js`：broker 的 stdio 入口，由 `build-desktop.js` 以 esbuild（`platform=node`、`format=esm`、`target=node22`）打成 `desktop/build/desktop-client.mjs`，与官方 Node 22.19.0 sidecar 一起打包，cwd 为客户端数据根。
-- `desktop-ui-store.js`：`desktop-ui.sqlite`（schema v1）持久 clientId、连接档案、草稿与冻结意图；不存 token/CA，损坏或更高版本拒绝打开且不自动重置。
+- `desktop-ui-store.js`：`desktop-ui.sqlite`（schema v1）持久 clientId、连接档案与冻结意图；现行版本不再保存、恢复或读取聊天草稿（旧机器上既有历史数据不删除、不迁移）；不存 token/CA，损坏或更高版本拒绝打开且不自动重置。
 - 待发送账本按连接 key 隔离（`pending/<profileKey>/client-pending.sqlite` 加 `pending-owner.sqlite` 独占锁，`profileKey = sha256(JSON.stringify([kind, url, relay 客户端 deviceId]))`，不是 UI profileId：同一 endpoint 的不同显示名称档案共用一份账本），沿用模块 14 的 `openPendingClient` 语义（无自动 flush/重连重放）。
 - `build-desktop.js`（prepare、`--web`、`--dev`）与 `desktop-tauri.js`（固定 argv、`cwd=desktop`、`shell=false`）是唯一构建入口，根 `package.json` 的 `desktop:prepare`/`desktop:dev`/`desktop:build` 调它们。
 

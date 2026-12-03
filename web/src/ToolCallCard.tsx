@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import type { ChatToolCallItem } from './chatTurnModel';
 import {
   collectBotDmSendToTools,
@@ -11,6 +12,7 @@ import { BotDmFoldCard } from './BotDmCard';
 import {
   readToolPresentation,
   ToolPresentationCard,
+  type GoogleApprovalSubmitPayload,
   type GoogleChatCardContext,
   type QuestionnaireSubmitPayload,
   type VaultUnlockSubmitPayload,
@@ -72,6 +74,7 @@ export interface ToolCallCardProps {
   tool: ChatToolCallItem;
   scopeKey: string;
   active: boolean;
+  isLatestTurn?: boolean;
   disabled?: boolean;
   variant?: 'mobile' | 'desktop';
   requesterName?: string;
@@ -92,6 +95,8 @@ export interface ToolCallCardProps {
   googleContext?: GoogleChatCardContext;
   onSubmitQuestionnaire?: (installationId: string, input: QuestionnaireSubmitPayload) => Promise<unknown>;
   onSubmitVaultUnlock?: (input: VaultUnlockSubmitPayload) => Promise<unknown>;
+  onRespondGoogleApproval?: (input: GoogleApprovalSubmitPayload) => Promise<unknown>;
+  onOpenLink?: (href: string) => void | Promise<unknown>;
   onOpenTask?: (taskId: string, openEdit?: boolean) => void;
   onConfirmTaskPlan?: (taskId: string) => Promise<void> | void;
   onAnswerTaskPrompt?: (taskId: string, answer: string) => Promise<void> | void;
@@ -102,6 +107,7 @@ export function ToolCallCard({
   tool,
   scopeKey,
   active,
+  isLatestTurn = false,
   disabled = false,
   variant,
   requesterName,
@@ -116,6 +122,8 @@ export function ToolCallCard({
   googleContext,
   onSubmitQuestionnaire,
   onSubmitVaultUnlock,
+  onRespondGoogleApproval,
+  onOpenLink,
   onOpenTask,
   onConfirmTaskPlan,
   onAnswerTaskPrompt,
@@ -154,17 +162,19 @@ export function ToolCallCard({
       ? tool.id
       : presentation.kind === 'task'
         ? presentation.taskId
-        : presentation.kind === 'google-setup'
-          ? (presentation.runId ?? tool.id)
-          : presentation.kind === 'google-account-select'
-            ? (presentation.requestId ?? tool.id)
-            : presentation.kind === 'google-browser-takeover'
-              ? (presentation.pageId ?? tool.id)
-              : presentation.kind === 'google-readiness'
-                ? `${presentation.account ?? ''}:${presentation.service ?? ''}:${tool.id}`
-                : presentation.kind === 'questionnaire'
-                  ? `${presentation.installationId}:${presentation.conversationId}:${presentation.requestId}`
-                  : presentation.requestId
+        : presentation.kind === GOOGLE_APPROVAL_PRESENTATION_KIND
+          ? presentation.challengeId
+          : presentation.kind === 'google-setup'
+            ? tool.id
+            : presentation.kind === 'google-account-select'
+              ? (presentation.requestId ?? tool.id)
+              : presentation.kind === 'google-browser-takeover'
+                ? (presentation.pageId ?? tool.id)
+                : presentation.kind === 'google-readiness'
+                  ? `${presentation.account ?? ''}:${presentation.service ?? ''}:${tool.id}`
+                  : presentation.kind === 'questionnaire'
+                    ? `${presentation.installationId}:${presentation.conversationId}:${presentation.requestId}`
+                    : presentation.requestId
     : tool.id;
 
   const sendTo = tool.name === 'send_to' ? tool.sendTo : undefined;
@@ -229,10 +239,7 @@ export function ToolCallCard({
     (codemode && tool.status !== 'running' && tool.children === undefined),
   );
 
-  const isGoogleSetupHistory = presentation?.kind === 'google-setup';
-  const presentationActive = isGoogleSetupHistory
-    ? false
-    : resolveToolPresentationActive(tool, presentation, active, disabled);
+  const presentationActive = resolveToolPresentationActive(tool, presentation, active, disabled, isLatestTurn);
   const questionnaireInterrupted = presentation?.kind === 'questionnaire' && presentation.status === 'pending' &&
     (tool.status === 'error' || tool.status === 'interrupted' || tool.status === 'cancelled');
 
@@ -245,11 +252,13 @@ export function ToolCallCard({
       questionnaireInterrupted={questionnaireInterrupted}
       variant={variant === 'desktop' ? 'desktop' : undefined}
       requesterName={requesterName}
-      googleContext={isGoogleSetupHistory ? undefined : googleContext}
+      googleContext={googleContext}
       onSubmit={presentation.kind === 'questionnaire' && onSubmitQuestionnaire
         ? input => onSubmitQuestionnaire(presentation.installationId, input)
         : undefined}
       onSubmitVaultUnlock={onSubmitVaultUnlock}
+      onRespondGoogleApproval={onRespondGoogleApproval}
+      onOpenLink={onOpenLink}
       onOpenTask={onOpenTask}
       onConfirmTaskPlan={onConfirmTaskPlan}
       onAnswerTaskPrompt={onAnswerTaskPrompt}
@@ -257,7 +266,7 @@ export function ToolCallCard({
   ) : null;
 
   if (presentationOnly && !isDmSendTo) return presentationCard;
-  if (isGoogleSetupHistory) {
+  if (presentation?.kind === 'google-setup') {
     return (
       <div key={`${scopeKey}:${tool.id}`} role="listitem" className="gws-history-listitem">
         {presentationCard}
@@ -278,6 +287,7 @@ export function ToolCallCard({
             tool={child}
             scopeKey={scopeKey}
             active={active && tool.status === 'running'}
+            isLatestTurn={isLatestTurn}
             disabled={disabled}
             variant={variant}
             requesterName={requesterName}
@@ -291,6 +301,8 @@ export function ToolCallCard({
             googleContext={googleContext}
             onSubmitQuestionnaire={onSubmitQuestionnaire}
             onSubmitVaultUnlock={onSubmitVaultUnlock}
+            onRespondGoogleApproval={onRespondGoogleApproval}
+            onOpenLink={onOpenLink}
             onOpenTask={onOpenTask}
             onConfirmTaskPlan={onConfirmTaskPlan}
             onAnswerTaskPrompt={onAnswerTaskPrompt}

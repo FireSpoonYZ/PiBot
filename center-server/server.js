@@ -154,6 +154,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
     googleWorkspaceMcp = createGoogleWorkspaceMcpAdapter({
       accounts: googleAccounts,
       getAssistantBinding: () => (typeof store?.getGoogleAssistant === 'function' ? store.getGoogleAssistant() : null),
+      onCatalogReady: () => routes?.notifyAll(),
     });
     const builtinAdapters = new Map([[GOOGLE_WORKSPACE_INSTALLATION_ID, googleWorkspaceMcp]]);
     execution = openCenterExecution({ store, packages: { getInstalled: id => packages.getInstalled(id) }, oauth, builtinAdapters });
@@ -179,12 +180,24 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
     vault = await openCenterVault({ dataRoot, encryptionKey, store });
     googleRules = await openGoogleRules({
       store,
-      google: googleAccounts,
+      accounts: googleAccounts,
+      gateway: googleWorkspaceMcp,
       notify: (deviceId) => routes?.notifyDevice?.(deviceId, 'webhook-ready'),
       bridge,
     });
+    googleAccounts.setOnPurgeGrant(grant => {
+      googleWorkspaceMcp.cancelChallengesForAccount(grant.sub, grant.email);
+      googleWorkspaceMcp.evictProductCatalog();
+      try { googleRules.clearAccountRuntime(grant); }
+      finally { routes?.notifyAll(); }
+    });
+    googleAccounts.setOnAccountRenamed(info => {
+      googleWorkspaceMcp.cancelChallengesForAccount(null, info.previousEmail);
+      try { googleRules.clearAccountRuntime({ email: info.previousEmail }); }
+      finally { routes?.notifyAll(); }
+    });
     files = openCenterFiles({ dataRoot, store, notifyAll: (event) => routes?.notifyAll?.(event) });
-    routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google: { accounts: googleAccounts, rules: googleRules }, files, createOperations: openOperations, listReleases, setReleasePublished });
+    routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google: { accounts: googleAccounts, rules: googleRules, gateway: googleWorkspaceMcp }, files, createOperations: openOperations, listReleases, setReleasePublished });
     mcpOAuth = await registerRemoteMcpIfEnabled(app, {
       mcpEnabled,
       mcpClients,

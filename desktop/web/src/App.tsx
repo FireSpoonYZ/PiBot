@@ -82,7 +82,7 @@ interface ProfileFormState {
   deviceId: string;
 }
 
-type BotInspectorPanel = 'profile' | 'google-setup';
+type BotInspectorPanel = 'profile';
 
 interface PendingBotNavigation {
   deviceId: string;
@@ -1511,7 +1511,7 @@ class App extends Component<AppProps, AppState> {
                   ? t('中心连接不可用', 'Center connection unavailable')
                   : t('正在恢复中心连接…', 'Reconnecting to center…')
               }
-              detail={t('当前为只读离线缓存，草稿已保留；恢复连接后可继续操作。', 'Read-only offline cache; drafts are preserved until reconnected.')}
+              detail={t('当前为只读离线缓存，恢复连接后可继续操作。', 'Read-only offline cache; you can resume once reconnected.')}
               actions={
                 <>
                   <button
@@ -1736,11 +1736,6 @@ class App extends Component<AppProps, AppState> {
           onOpenExternal={() => void openCenterManagement(center?.centerUrl)}
           onOpenExternalUrl={(url) => openCenterManagement(url)}
           onConfigureBot={(deviceId, botId) => this.handleOpenBotConversation(deviceId, botId, 'profile')}
-          onStartGoogleSetupWizard={
-            this.state.archiveBridge
-              ? (deviceId, botId) => this.handleOpenBotConversation(deviceId, botId, 'google-setup')
-              : undefined
-          }
         />
       </div>
     );

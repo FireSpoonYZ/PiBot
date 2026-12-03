@@ -21,11 +21,11 @@ M18（Tauri Android 外壳）已交付并获父助手限定范围验收，交付
 
 ## 当前聊天与连接行为（2026-10-29）
 
-- 在线发送后，用户消息和“正在发送”动画在首帧显示；本机和远端共用发送、等待、工具调用、回复及终态显示。明确离线时保留草稿，不入队、不自动补发。发送结果不确定时保留原请求 ID，只读对账，避免重复执行。每条新消息在 Host 侧经每轮准入（见下文「每轮插件同步」）：queued 回执表示 Host 已持久保存并排队，不等于模型已执行。
+- 在线发送后，用户消息和“正在发送”动画在首帧显示；本机和远端共用发送、等待、工具调用、回复及终态显示。明确离线时不入队、不自动补发，也不持久化保存未发送的聊天输入。发送结果不确定时保留原请求 ID，只读对账，避免重复执行。每条新消息在 Host 侧经每轮准入（见下文「每轮插件同步」）：queued 回执表示 Host 已持久保存并排队，不等于模型已执行。
 - 打开客户端即启动 `BotClientService` 前台生命周期并尝试启动本机 Host；两者不以中心认证或网络连通为开关。系统只保留一条客户端前台服务通知，不再单独显示 Host 正在运行的通知。未配置 Host 中心凭据或首次启动失败时显示错误；冷启动仍须中心完成初始化，网络恢复或客户端重新连接中心后会延迟重试已配置但失败的 Host，不循环重试未配置状态。保存 Host 连接配置后再启动。成功运行的 Host 子进程意外退出时，凭当前客户端的退出监听延迟重启。关闭/隐藏界面只释放该界面的观察和可见性；通知或设置中的「退出客户端」关闭界面并回收两个 Node 子进程，保留业务数据与中心凭据。显式断开中心仍清除原有客户端连接凭据并停止该连接的恢复，不停止 Host。
 - 中心事件流或 relay 中断由 broker 串行重连；网络恢复和回到前台会做有截止时间的连接检查。UI 恢复 IPC、目标订阅和历史；认证撤销、证书错误等永久错误需更新连接配置。
 - 后台已提交任务的完成／失败通知按 Bot 合并并持久去重；正在查看的聊天不弹完成通知。点击通知按设备 ID 与 Bot ID 打开聊天。Android 客户端凭据只通过 AndroidKeyStore 加密保存，broker 不另存明文 token。
-- 旧聊天界面入口已停用；历史聊天 Intent 打开当前 Tauri 客户端，不自动定位或迁移旧会话。旧数据、旧 Host 待确认与显式导入仍保留。分享确认仍保存至旧会话草稿、不会发送或自动转入当前客户端；保存后可选择「打开客户端」。
+- 旧聊天界面入口已停用；历史聊天 Intent 打开当前 Tauri 客户端，不自动定位或迁移旧会话。旧数据不删除、不迁移；当前客户端不会把分享内容保存为聊天草稿。
 - 主 Bot 横向滚动区铺满手机宽度，横屏不再受 680 px 宽度上限约束；普通列表、按钮和输入框保留内容内边距。
 - Bot Hub 列表将群聊（room scope）与普通/远端 Bot 同页混排：本机走只读 scope 适配器、远端按目标设备冻结 identity 后读取各节点可见 room，按最近消息时间与 Bot 行统一排序；后台 DM 不混入主聊摘要与排序。点击群聊行直接进内容：用户可发送消息并编辑成员 —— 发送经 RoomApiResolver 路由到成员所在在线 Host（本机群聊经中心/中继连接回环本机），成员变更只打 scope.authorityDeviceId，写端尚未连上时显示待连接而非只读，DM 仍只读。主 Bot 卡、普通与归档 Bot 行支持长按/右键/键盘（Shift+F10）「查看私聊」菜单；聊天标题也有可见「私聊」按钮，均打开仅该 Bot 参与的 bot-bot DM 列表（默认不选中，全部只读，不含停止回调）。原「Bot 通信」菜单项与抽屉「群聊与 Bot 私聊」入口已移除；系统返回按 详情 → DM 列表 → 来源（Hub 或主聊天）逐级回退。群聊/私聊内容页是面向用户的聊天界面：一个会话头（返回、头像、成员名标题）、独立消息滚动区与底部输入/只读提示，作者与成员一律显示 Bot 名字（宿主 knownBots 全目录解析，无名回退「已移除的 Bot」），不显示 UUID 或协议调试字段；宿主不再叠 subpage 标题栏与外层滚动。
 
@@ -48,7 +48,7 @@ Tauri 的 Android 运行链路（App.run → tauri-runtime-wry.run → tao `Even
 - 普通启动、Host 通知和历史旧聊天 Intent 经 `MainActivity` 转入 `TauriMainActivity`，不打开旧聊天页面，也不将旧会话 ID 当作新 Bot ID。
 - 旧设置、旧定时任务页面和显式旧 Host 待确认入口仍留在 Capacitor；`assistant_legacy_ui=true` 仅对显式旧 Host 生效，不能恢复旧聊天入口。
 - `openLegacy` 仅接受 `settings` / `host`；旧聊天动作已移除，不存在任意 Intent、路径或 shell 转发。
-- 旧 Host 的 pending、草稿与 localStorage 仍通过「旧 Host 待确认」进入原 Capacitor 页面访问，不复制、不迁移、不自动重放。
+- 旧 Host 的数据保留在原路径。当前聊天不加载旧草稿，也不会重放旧的待确认请求。
 
 ## 命令与桥
 
@@ -113,17 +113,17 @@ displayName,hostConfigured,connectionRequested,warnings?}`，不返回 token）�
 
 ## 其他设备（手机远端页，M20-01 已交付）
 
-- 与本机 Host 页并列：首次点 **其他设备** 才挂载远端页；之后两侧都保持挂载，**本机 Host** / **其他设备** 只切换可见性（`hidden`），以保留各自草稿与已选目标。不可见的一侧由 `active`/`pageActive` 传给页面：立即取消该页观察（`clientUnobserve` / `cancelObservation`）、停只读轮询（回执刷新、Work activity 1s 刷新、生命周期轮询），**不** stop/abort Host、**不**断开 client、**不**关 client child，也不自动重连或重放变更；再切回时观察/轮询按只读方式重建（LIVE 需要它）。
+- 与本机 Host 页并列：首次点 **其他设备** 才挂载远端页；之后两侧都保持挂载，**本机 Host** / **其他设备** 只切换可见性（`hidden`），以保留各自已选目标与页面状态（未发送的聊天输入不持久化保存）。不可见的一侧由 `active`/`pageActive` 传给页面：立即取消该页观察（`clientUnobserve` / `cancelObservation`）、停只读轮询（回执刷新、Work activity 1s 刷新、生命周期轮询），**不** stop/abort Host、**不**断开 client、**不**关 client child，也不自动重连或重放变更；再切回时观察/轮询按只读方式重建（LIVE 需要它）。
 - 前端没有“退出远端”：断开网络用远端页内桌面 `App` 的显式 **断开**；关闭整个 UI 时由原生会话负责释放 client child（无 `clientClose` 命令）。`dispose()` 会逐个移除本页的 `clientFrame` 与流失败监听（不只 clear 表）；批量取消观察用 owned 8 槽（含 `opening`/`live`/`closing`）与串行 promise 确认取消，无丢弃队列。
-- 远端页直接复用 `desktop/web/src/App.tsx` 与 `BotChats`/`Scopes`/`PendingPanel`：连接档案（只持久非密字段）、设备目录、当前目标、创建 Bot、按原 ID 查询、聊天/历史/LIVE、scopes/pending 与桌面同一套代码，因此继承冻结 ID、草稿 CAS、未知结果只读对账与不自动重放。目标选定后连接面板收起、可手动展开，断连后自动复位（`autoCollapsedFor`）。
+- 远端页直接复用 `desktop/web/src/App.tsx` 与 `BotChats`/`Scopes`/`PendingPanel`：连接档案（只持久非密字段）、设备目录、当前目标、创建 Bot、按原 ID 查询、聊天/历史/LIVE、scopes/pending 与桌面同一套代码，因此继承冻结 ID、未知结果只读对账与不自动重放（不持久化保存聊天草稿）。目标选定后连接面板收起、可手动展开，断连后自动复位（`autoCollapsedFor`）。
 - 已修：设置页 `null -> null` 状态更新造成的 React 循环；重连后 cached 状态与身份显示矛盾；空 relay 目标被拦下（不把未选设备当目标发请求）。
 - `desktop/web/src/api.ts` 的 `DesktopViewApiImpl` 只多了一个可注入 `DesktopTransport`（`request`/`pickFile`/`observe`/`unobserve`），`createDesktopClient()` 默认仍走原 4 个桌面 Tauri 命令，桌面 ACK/ready/close 语义不变；`mobile/web/src/remote-client.ts` 注入手机实现（`clientRequest`/`clientObserve`/`clientUnobserve` + `clientFrame` 监听，复用本 UI 唯一事件流）。host-core 只以 `import type` 引用，Node broker（`desktop-client.js`、`node:sqlite`、`ws`）**不进** Web bundle。
 - 远端档案页自身在冷启动不创建桌面 client：只有首次显式点 **其他设备** 才 `createDesktopClient(transport)` 并由 `App` 的 `init()` 触发 `ui_get`。流失败/显式重连后旧身份立即失效（`setTransportConnected(false)` + `setIdentity(null)`），必须用户重新输入 token 并显式连接；不自动重连、不重发观察、不重放变更。
 - 手机不提供本机文件 picker：`pickFile()` 直接返回 `FILE_PICK_UNSUPPORTED` + `not-sent`，不假装路径引用可上传。
 - 中心登录（“连接中心”）独立于下述远端档案：Android 在中心认证成功后以 AndroidKeyStore AES-GCM 加密保存最后一组客户端凭据于不参与备份的私有文件，启动时尝试恢复一次；“更换中心连接”清除该记录。地址、设备身份或 CA 变更时须重新输入令牌；暂时离线不会清除凭据。
-- 远端档案凭据边界：连接 token 与 relay CA 只存在于远端页的输入态（连接尝试结束即清空），不进 localStorage/sessionStorage、不写日志；持久非密配置、草稿与 intents 由原生 broker 的 `desktop-ui.sqlite`、pending 由 `pending/<profileKey>/` 保存（`host-core/desktop-ui-store.js`、`pending-store.js`）。这些数据由独立 client child 使用自己的数据目录 `files/bot-client`，与本机 Host 的 `files/bot-host` 分开，互不覆盖。
+- 远端档案凭据边界：连接 token 与 relay CA 只存在于远端页的输入态（连接尝试结束即清空），不进 localStorage/sessionStorage、不写日志；持久非密配置与 intents 由原生 broker 的 `desktop-ui.sqlite`、pending 由 `pending/<profileKey>/` 保存（`host-core/desktop-ui-store.js`、`pending-store.js`），不再保存、恢复或展示聊天草稿（旧机器上的历史数据不删除也不迁移）。这些数据由独立 client child 使用自己的数据目录 `files/bot-client`，与本机 Host 的 `files/bot-host` 分开，互不覆盖。
 - 窄屏/横屏只在 `mobile.css` 的 `.remote-client` 容器内覆盖：桌面两栏折成上下两段，配置/设备目录限高内滚，聊天与发送区占满剩余高度；`.remote-client[hidden]` 显式 `display:none`（作者样式会盖掉 UA 的 `[hidden]`）。`desktop/web/src/app.css` 是全局样式且先于 `styles.css` 加载，所以 `mobile.css` 在本机页容器 `.mobile-body` 内恢复 `styles.css` 的字体/字号/行高/字重/段落下边距基线，避免桌面元素规则污染本机样式；两个样式文件本身未改。
-- 远端使用步骤（需先有可连的目标 Host）：① 在“连接配置”保存档案：local 只存 url（可带 expectedDeviceId）与非密名称，relay 只存 url、非密设备 ID 与名称，**档案不含 token/CA**；② 选档案后输入 token（relay 可贴 CA）并点 **连接**，token 与 CA 只在本会话内存；③ 等设备目录出结果，relay 连接成功后还要在目录里显式选目标设备；④ 在聊天/群聊与 Bot 私聊/待发送/Host设置里操作，发送前草稿先持久化。
+- 远端使用步骤（需先有可连的目标 Host）：① 在“连接配置”保存档案：local 只存 url（可带 expectedDeviceId）与非密名称，relay 只存 url、非密设备 ID 与名称，**档案不含 token/CA**；② 选档案后输入 token（relay 可贴 CA）并点 **连接**，token 与 CA 只在本会话内存；③ 等设备目录出结果，relay 连接成功后还要在目录里显式选目标设备；④ 在聊天/群聊与 Bot 私聊/待发送/Host设置里操作；未发送的聊天输入不持久化保存，提交发送后由待发送账本记录冻结请求与对账状态。
 - 验收（M20-01，父限定，合成模型不付费）：隔离真实 TLS relay 在 Linux，Windows 与 Linux Host 上线；手机 UI 经 CA 认证 relay 创建 Linux Bot（host cwd 校验，首次 `INVALID_CWD` 按明确失败修目录后显式重建）、提交 Unicode/emoji/多行写入真实 Durable/BC 原始 history 并收到合成 SSE 回复；UI 进程 SIGKILL 后 clientNode 退出、Linux 已受理任务仍完成；Windows debug GUI 经同一 relay 续聊手机创建的原 Bot；实际 8 路 primary LIVE 各取 snapshot，8 句柄并发 close 后又开 8 路再关闭通过（真实手机 API，不是纯 mock）；设置页重连无 React 循环且 child 释放。布局在 412x684 验证：折叠后输入可见、聚焦+滚动发送可见；ADB 点输入使软键盘把 viewport 压到 412x400，输入与发送均可滚动触达（ADB 注入不算真实手指）。
 - 最终验收：APK sha256 `2b50fccfaef5b1da5f8f47777fe4aea30b91f90d57af9a123e78443be52bba39` 已原签名覆盖安装到模拟器；同目标断开后重连并显式选回原设备，面板自动收起（实际通过）；离线草稿发送只进入 pending，重连后仍为 pending，对目标 `getSubmission` 返回 `SUBMISSION_NOT_FOUND`，不自动重放，用户式本地取消到 `CANCELLED`/`not-sent`。原 Host 6 库 + 新 client 3 库完整性/FK 通过，client 目录合成 token 零匹配（profile 名称阳性对照命中）。
 - 未完成：ARM64 旧版本覆盖迁移与 16 KiB 页设备（K80 真机首次安装+覆盖重装限定运行验证见「验证边界」）、手机 UI × Windows Host 的跨机聊天（本轮只用 CLI 建了共用 room/DM 并验元数据传播与 room 持久 ACK，不宣称完整自然群聊智能或 DM 对话）、多格式安装升级卸载、真实 Hindsight/ASR/付费模型；这些不被本轮的远端页结果外推。
@@ -140,7 +140,7 @@ displayName,hostConfigured,connectionRequested,warnings?}`，不返回 token）�
 > **状态**：本节为每轮准入契约的用户可见说明，实现由父助手统一集成与端到端验收；验收完成前视为设计契约而非已验证事实。
 
 - 每条发往 Bot 的新消息在 Host 侧经**每轮准入**：先持久化入队（queued 回执），再由 Host 向中心查询目标插件集合、准备并确认后才提交执行；queued 是已受理排队，不是完成。
-- 中心失败/集合未就绪时消息保留为等待（检查中/同步中）或失败，不丢、不静默用旧版本执行；失败可显式重试且沿用同一 requestId 与原文，不自动重发，也不回写/覆盖用户更新的草稿。本机与远端页共用同一段显示逻辑。
+- 中心失败/集合未就绪时消息保留为等待（检查中/同步中）或失败，不丢、不静默用旧版本执行；失败可显式重试且沿用同一 requestId 与原文，不自动重发，也不回写或覆盖用户当前输入。本机与远端页共用同一段显示逻辑。
 - 轮内不切换版本：进行中的问卷回答、工具续轮属本轮内部续行，不是新输入；显式停止走既有 abort 取消排队与工作。
 - 排队/等待状态经 LIVE `turnAdmission` 字段（queued/checking/synchronizing/failed + 错误码）显示，不含正文与凭据。
 
@@ -149,7 +149,7 @@ displayName,hostConfigured,connectionRequested,warnings?}`，不返回 token）�
 > **状态**：已交付并经父助手**限定范围**验收（probe36 Android API 36 x86_64 模拟器客户端连隔离 Linux Host 实测，含真实 ADB 点按钮；范围与未覆盖项见 [`docs/bot-activity-and-interruption.md`](../docs/bot-activity-and-interruption.md)「验收」）。
 
 - LIVE 的 `activity` 字段是 Bot 工作状态的统一依据，本机页与「其他设备」远端页共用同一解析 helper；旧 Host 缺省该字段时按 busy/queuedCount/turnAdmission 回退，恢复/离线仍显示未知状态、不伪装工作中。
-- **停止此 Bot**：停止按钮独立于发送按钮，草稿/附件存在、排队/准备中、failed 受理均可停；stopping 有独立 disabled 防重，不被发送/上传/草稿锁禁用，`onAbort` 的 Promise 被正确等待，失败显示错误提示。停止是 Bot 级取消当前执行与已受理积压，保留历史与取消回执；scope 级「暂停此处工作 / 恢复此处工作」（stopWork/resumeWork）语义不变。
+- **停止此 Bot**：停止按钮独立于发送按钮，输入框有内容/附件、排队/准备中、failed 受理均可停；stopping 有独立 disabled 防重，不被发送/上传/提交锁禁用，`onAbort` 的 Promise 被正确等待，失败显示错误提示。停止是 Bot 级取消当前执行与已受理积压，保留历史与取消回执；scope 级「暂停此处工作 / 恢复此处工作」（stopWork/resumeWork）语义不变。
 - 本地发送的乐观状态在受理前可继续叠加，受理后以 Host activity 为准；被停止的 Bot 明确显示「已停止」而非已完成。
 
 ## 权限与语音

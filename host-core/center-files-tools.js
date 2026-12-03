@@ -35,7 +35,7 @@ import {
   resolveWorkspaceRoot,
   sniffAttachmentImageMime,
   validatePathSegment,
-} from './google-file-transfer.js';
+} from './file-safety.js';
 
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
 const CENTER_DOWNLOAD_DIR_NAME = '.center-downloads';

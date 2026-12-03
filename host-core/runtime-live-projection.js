@@ -17,7 +17,8 @@
 
 import { projectToolPresentation, toolPresentationBytes } from './tool-presentation.js';
 import { projectCodemodeCalls, projectNestedToolFields } from './tool-call-summary.js';
-import { MAX_LIVE_JSON_BYTES } from './remote-live-protocol.js';
+import { MAX_LIVE_JSON_BYTES, projectGoogleApprovalHistoryEntry } from './remote-live-protocol.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../center-contract/google-workspace.js';
 import {
   deriveEntryAttribution,
   GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
@@ -522,7 +523,7 @@ function projectEntry(entry, sessionState, budget, waitPresentations) {
     if (attribution !== null) item.attribution = attribution;
     return { item, messagesDropped: false };
   }
-  const model = entry?.model ?? [];
+  const model = projectGoogleApprovalHistoryEntry(entry, true)?.model ?? [];
   const messages = [];
   let seenMessages = 0;
   let messagesDropped = false;
@@ -549,8 +550,8 @@ function entryTextUnits(entry) {
 }
 
 function isPendingInteraction(presentation) {
-  if (presentation?.kind === 'google-setup') {
-    return presentation.state === 'running';
+  if (presentation?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
+    return presentation.status === 'pending' || presentation.status === 'submitting';
   }
   if (presentation?.kind === 'google-browser-takeover') {
     return presentation.phase !== 'bot';
@@ -1210,7 +1211,6 @@ const STATE_KEYS = [
   'activity',
   'learning',
   'durableWaits',
-  'googleSetupRevision',
 ];
 
 /**
@@ -1223,4 +1223,16 @@ export function diffLiveState(previous, next) {
     if (JSON.stringify(previous[key]) !== JSON.stringify(next[key])) changes[key] = next[key];
   }
   return Object.keys(changes).length === 0 ? null : changes;
+}
+
+/**
+ * 整字段替换没有“删除字段”语义：JSON 会丢掉 undefined，消费者合并后会保留旧值。
+ * 可选字段从有变无时必须改发完整快照，让本机 SSE 与中继增量都从新基线开始。
+ */
+export function liveChangesNeedSnapshot(changes) {
+  if (changes === null || typeof changes !== 'object') return false;
+  for (const key of Object.keys(changes)) {
+    if (changes[key] === undefined) return true;
+  }
+  return false;
 }

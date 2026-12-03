@@ -30,12 +30,6 @@ const TOOL_OPERATIONS = new Set([
   'retryMemory',
 ]);
 
-const WRITE_TOOL_OPERATIONS = new Set([
-  'retainMemory',
-  'correctMemory',
-  'retryMemory',
-]);
-
 const CONTROL_ACTOR = Object.freeze({ kind: 'control' });
 
 // 纠错错误码白名单：只暴露稳定码，不透传任意 err.code/原始错误。
@@ -148,6 +142,7 @@ export function createHindsightService({
   sources,
   documents,
   dataPrivacy = null,
+  isOutboxJobAllowedByPrivacy,
 }) {
   /** 每 Bot 策略（manager 提供）；未提供策略时不限制。 */
   function policyFor(botId) {
@@ -193,6 +188,21 @@ export function createHindsightService({
       ...(config.topic ? { topic: config.topic } : {}),
       policy,
     };
+  }
+
+  async function assertControlWriteAllowed(botId, target, operation, callContext) {
+    if (!dataPrivacy) return null;
+    let nativeId;
+    if (target.kind === 'scope') {
+      const { binding } = await getWorkContexts().resolveWorkContext(botId, target.scopeId);
+      nativeId = binding?.nativeId;
+    } else {
+      const index = await getHarness().snapshot(documents.PrimaryIndex, callContext);
+      nativeId = index?.byPrimary?.[host.getBot(botId)?.primaryConversationId];
+    }
+    if (nativeId === undefined) return null;
+    const { throughEntryId } = await dataPrivacy.assertExportAllowed(nativeId, { operation: `hindsight:${operation}`, callContext });
+    return { nativeId, entryId: throughEntryId };
   }
 
   /** 配置后端操作前，若已有本地跟踪文件则打开/校验绑定（端点 pin 不得被显式读取绕过）。 */
@@ -312,6 +322,8 @@ export function createHindsightService({
     // 只读 Bot 拒绝所有写入口（含工具与嵌套调用）。
     assertWritable(ctx.policy);
     const isTool = actor.kind === 'tool';
+    const origin = isTool ? { nativeId: actor.nativeId, ...(actor.entryId !== undefined ? { entryId: actor.entryId } : {}) }
+      : await assertControlWriteAllowed(botId, ctx.target, 'retainMemory', callContext);
     const requestKey = isTool ? 'tool:' + actor.taskId : 'control:' + normalized.requestId;
     // 来源性质：控制注记/工具注记，携带实际 actor 身份与来源 target；shared 仅显式选择。
     const source = {
@@ -320,13 +332,12 @@ export function createHindsightService({
       botId,
       target: ctx.target,
       bankId: ctx.bankId,
+      ...origin,
       ...(isTool
         ? {
             taskId: actor.taskId,
             callId: actor.callId,
-            nativeId: actor.nativeId,
             originTarget: actor.originTarget,
-            ...(actor.privacyException ? { privacyException: actor.privacyException } : {}),
           }
         : { requestId: normalized.requestId }),
     };
@@ -379,6 +390,7 @@ export function createHindsightService({
     const ctx = await resolve(botId, normalized.target);
     assertWritable(ctx.policy);
     const isTool = actor.kind === 'tool';
+    if (!isTool) await assertControlWriteAllowed(botId, ctx.target, 'correctMemory', callContext);
     const requestKey = isTool ? 'tool:' + actor.taskId : 'control:' + normalized.requestId;
     // 发送给后端的文本/原因先脱敏；冲突检测用原始意图哈希。
     const text = normalized.text !== undefined ? redactMemoryText(normalized.text) : undefined;
@@ -477,7 +489,7 @@ export function createHindsightService({
     }
   }
 
-  async function doRetry(botId, input, callContext) {
+  async function doRetry(botId, input, callContext, { fromTool = false } = {}) {
     const normalized = normalizeMemoryRetry(input);
     const ctx = await resolve(botId, normalized.target);
     assertWritable(ctx.policy);
@@ -488,6 +500,10 @@ export function createHindsightService({
     if (!job) {
       throw messageError('HINDSIGHT_NOT_FOUND', 'memory operation is not tracked locally');
     }
+    if (!(await isOutboxJobAllowedByPrivacy(job, callContext))) {
+      throw messageError('GOOGLE_WORKSPACE_PRIVACY_BLOCKED', 'This memory job cannot be retried because its source is not safe to export.');
+    }
+    if (!fromTool) await assertControlWriteAllowed(botId, ctx.target, 'retryMemory', callContext);
     await client.retryOperation(ctx.bankId, normalized.operationId, callContext?.abortSignal);
     // Keep the observed state until the immediate status refresh confirms progress.
     const current = getStore().getJob(ctx.key, normalized.operationId);
@@ -560,22 +576,10 @@ export function createHindsightService({
       args = {};
     }
 
-    let privacyException = null;
-    if (
-      WRITE_TOOL_OPERATIONS.has(operation) &&
-      typeof dataPrivacy?.assertExportAllowed === 'function'
-    ) {
-      const decision = await dataPrivacy.assertExportAllowed(api.conversationId, {
-        operation: 'hindsight:' + operation,
-        callContext,
-        botId: identity.botId,
-        targetKind: target.kind,
-        sharedMemory: Boolean(config?.sharedMemory),
-      });
-      if (decision?.exception === 'proactive-private-hindsight') {
-        privacyException = decision.exception;
-      }
-    }
+    // The tool caller can construct arbitrary outgoing text/IDs; local status is the only exception.
+    const privacy = operation === 'memoryStatus' ? null : await dataPrivacy?.assertExportAllowed(api.conversationId, {
+      operation: `hindsight:${operation}`, callContext,
+    });
 
     const actor = {
       kind: 'tool',
@@ -583,7 +587,7 @@ export function createHindsightService({
       callId: api.callId,
       nativeId: api.conversationId,
       originTarget: baseTarget,
-      ...(privacyException ? { privacyException } : {}),
+      ...(privacy ? { entryId: privacy.throughEntryId } : {}),
     };
 
     // 工作会话（scope 身份）写/纠错/重试/reflect 需活动检查，且以实际来源 scope 为准，与所选 target 无关。
@@ -608,7 +612,7 @@ export function createHindsightService({
     }
     if (operation === 'retryMemory') {
       if (callerIsWork) await assertWorkActive(identity.botId, identity.scopeId);
-      return doRetry(identity.botId, withTarget, callContext);
+      return doRetry(identity.botId, withTarget, callContext, { fromTool: true });
     }
     throw messageError('INVALID_ARGUMENT', 'unknown hindsight tool operation');
   }

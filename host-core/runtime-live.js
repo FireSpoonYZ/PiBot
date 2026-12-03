@@ -10,10 +10,12 @@ import { BotSessionState, augmentSessionTurnByTask, questionnaireWaitKey } from 
 import { GenerationFailureState } from './generation-failure.js';
 import { normalizeBotBoardParams } from './bot-board-protocol.js';
 import { readBotBoardDetails, projectBotBoardItem } from './runtime-bot-board.js';
+import { ALL_LIVE_EXTENSIONS, projectLiveSnapshotForPeer } from './remote-live-protocol.js';
 import {
   emptyLiveState,
   projectLiveState,
   diffLiveState,
+  liveChangesNeedSnapshot,
   projectInboxQueuedItems,
   projectInboxHeadActivity,
   buildQueuedPreview,
@@ -22,6 +24,7 @@ import {
 } from './runtime-live-projection.js';
 
 const CTX = BACKGROUND_CONTEXT;
+const LIVE_WITHOUT_GOOGLE_APPROVAL = { ...ALL_LIVE_EXTENSIONS, googleApproval: false };
 
 function errWithCode(message, code) {
   const err = new Error(message);
@@ -396,7 +399,7 @@ function deepFreeze(value) {
  * 两类 watch 共享同一生命周期/单飞行 attach/串行监听泵（projection 上限/深冻结/合并
  * 最新状态复用），不新增轮询。
  */
-export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWaits = () => null }) {
+export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWaits = () => null, dataPrivacy }) {
   const pendingByBot = new Map(); // botId -> Set<watch>
   const pendingByWork = new Map(); // "botId\0scopeId" -> Set<watch>
   const watches = new Set(); // 全部未结束 watch，供 close 统一停止
@@ -413,7 +416,6 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
   const workByBot = new Map();
   const webhookStopPendingByBot = new Set();
   const learningByBot = new Map();
-  const googleSetupRevisionByBot = new Map();
   const activityCtx = { controlByBot, workByBot, admissionByBot, webhookStopPendingByBot, learningByBot };
 
   function track(task) {
@@ -426,9 +428,8 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
     return botId + '\u0000' + scopeId;
   }
 
-  function createWatch(bot, signal, work, board = false) {
+  function createWatch(bot, signal, work, board = false, googleApproval = false) {
     const botId = bot.botId;
-    const googleSetupRevision = work || board ? undefined : googleSetupRevisionByBot.get(botId);
     const state = {
       kind: 'pending', // 'pending' | 'attaching' | 'attached' | 'ended'
       native: null,
@@ -443,10 +444,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
         work ? emptyLiveState()
           : withBotActivity(
             withTurnAdmission(
-              {
-                ...emptyLiveState(),
-                ...(googleSetupRevision !== undefined ? { googleSetupRevision } : {}),
-              },
+              emptyLiveState(),
               admissionByBot.get(botId) ?? null,
               [],
               { hasPreceding: hasPrecedingForInbox(botId, null, activityCtx) },
@@ -530,7 +528,14 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
           if (state.endReason !== null || !state.started) break;
           if (state.nativeId !== null && !state.initialized) break;
           let frame;
-          if (state.delivered === null || state.forceFrame || (work && state.current !== state.delivered)) {
+          const needsFull = state.delivered === null || state.forceFrame || (work && state.current !== state.delivered);
+          let changes = null;
+          if (!needsFull && state.current !== state.delivered) {
+            changes = diffLiveState(state.delivered, state.current);
+            if (changes === null) { state.delivered = state.current; continue; }
+          }
+          // 可选字段被移除时 update 无法表达（JSON 丢 undefined），改发完整快照重建基线。
+          if (needsFull || liveChangesNeedSnapshot(changes)) {
             frame = {
               type: 'snapshot',
               botId,
@@ -541,10 +546,8 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
             };
             state.delivered = state.current;
             state.forceFrame = false;
-          } else if (state.current !== state.delivered) {
-            const changes = deepFreeze(diffLiveState(state.delivered, state.current));
-            if (changes === null) { state.delivered = state.current; continue; }
-            frame = { type: 'update', botId, conversationId: state.conversationId, sequence: state.seq, changes };
+          } else if (changes !== null) {
+            frame = { type: 'update', botId, conversationId: state.conversationId, sequence: state.seq, changes: deepFreeze(changes) };
             state.delivered = state.current;
           } else {
             continue;
@@ -713,7 +716,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
           if (board) {
             try {
               extras ??= {};
-              extras.boardDetails = await readBotBoardDetails(getHarness(), state.nativeId, CTX);
+              extras.boardDetails = await readBotBoardDetails(getHarness(), state.nativeId, CTX, dataPrivacy);
             } catch (err) {
               end('session_failed', err);
               void stopNative().catch(() => {});
@@ -793,7 +796,6 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
 
     function projectPrimaryWatchState(baseState) {
       const admission = admissionByBot.get(botId) ?? null;
-      const googleSetupRevision = board ? undefined : googleSetupRevisionByBot.get(botId);
       const precedingForInbox = hasPrecedingForInbox(botId, state.runActivity, activityCtx);
       const effectiveInboxItems = precedingForInbox ? state.inboxItemsAll : state.inboxItemsAfterHead;
       return withBotActivity(
@@ -801,7 +803,6 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
           {
             ...baseState,
             queuedCount: state.inboxQueued,
-            ...(googleSetupRevision !== undefined ? { googleSetupRevision } : {}),
           },
           admission,
           effectiveInboxItems,
@@ -819,6 +820,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       let next;
       try {
         next = projectLiveState(view, state.sessionState, extras);
+        if (!googleApproval) next = projectLiveSnapshotForPeer({ state: next }, LIVE_WITHOUT_GOOGLE_APPROVAL).state;
         state.inboxQueued = next.queuedCount;
         if (!work) {
           const inbox = view?.docs?.['pi.inbox'] ?? null;
@@ -979,6 +981,10 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
         await previousNative.stop().catch(() => {});
       }
       if (state.endReason !== null) return;
+      // 编辑分叉切到新原生会话：强制重发完整快照重建下游增量基线，并保证序号单调递增。
+      state.initialized = false;
+      state.forceFrame = true;
+      if (state.delivered !== null) state.seq++;
       await attach(conversation);
       while (state.attachPromise !== null || state.attributionLoad !== null) {
         await (state.attachPromise ?? state.attributionLoad);
@@ -1017,9 +1023,8 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       _readBoard: readBoard,
       _applyAdmission: applyAdmission,
       _applyActivity: applyActivity,
-      _applyGoogleSetupRevision: (targetBotId) => {
-        if (!board) applyActivity(targetBotId);
-      },
+      _supportsGoogleApproval: (targetBotId) =>
+        googleApproval && !board && !work && botId === targetBotId && state.started && state.endReason === null,
       _refreshWaits: (targetBotId) => {
         if (targetBotId === botId && state.latestView !== null && state.endReason === null) onView(state.latestView);
       },
@@ -1099,7 +1104,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       const bot = host.getBot(botId);
       if (!bot) throw errWithCode('bot not found: ' + botId, 'BOT_NOT_FOUND');
       const signal = options?.signal ?? undefined;
-      const w = createWatch(bot, signal, null, board);
+      const w = createWatch(bot, signal, null, board, options?.googleApproval === true);
       if (w.ended) return w;
       if (closedFlag) {
         await w.shutdown('session_closed');
@@ -1158,7 +1163,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       const bot = host.getBot(botId);
       if (!bot) throw errWithCode('bot not found: ' + botId, 'BOT_NOT_FOUND');
       const signal = options?.signal ?? undefined;
-      const w = createWatch(bot, signal, { scopeId });
+      const w = createWatch(bot, signal, { scopeId }, false, options?.googleApproval === true);
       if (w.ended) return w;
       if (closedFlag) {
         await w.shutdown('session_closed');
@@ -1286,20 +1291,9 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
     for (const watch of watches) watch._refreshWaits(botId);
   }
 
-  /** A committed setup revision invalidates owner cards through their existing primary watch. */
-  function setGoogleSetupRevision(botId, revision) {
-    if (closedFlag) return;
-    assertNonBlank(botId, 'botId');
-    if (!Number.isSafeInteger(revision) || revision < 0) {
-      throw errWithCode('Google setup revision must be a safe nonnegative integer', 'INVALID_ARGUMENT');
-    }
-    if (!host.getBot(botId) || revision <= (googleSetupRevisionByBot.get(botId) ?? -1)) return;
-    googleSetupRevisionByBot.set(botId, revision);
-    for (const watch of watches) watch._applyGoogleSetupRevision(botId);
-  }
-
-  function clearGoogleSetupRevision(botId) {
-    googleSetupRevisionByBot.delete(botId);
+  function hasGoogleApprovalClient(botId) {
+    for (const watch of watches) if (watch._supportsGoogleApproval(botId)) return true;
+    return false;
   }
 
   async function close() {
@@ -1319,8 +1313,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
     workByBot.clear();
     webhookStopPendingByBot.clear();
     learningByBot.clear();
-    googleSetupRevisionByBot.clear();
   }
 
-  return { watch, watchWork, getBotBoard, bind, rebind, bindWork, setTurnAdmission, setWorkActivity, setBotControl, clearStoppedControl, setWebhookStopPending, setBotLearning, notifyWaitsChanged, setGoogleSetupRevision, clearGoogleSetupRevision, close };
+  return { watch, watchWork, getBotBoard, bind, rebind, bindWork, setTurnAdmission, setWorkActivity, setBotControl, clearStoppedControl, setWebhookStopPending, setBotLearning, notifyWaitsChanged, hasGoogleApprovalClient, close };
 }

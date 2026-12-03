@@ -1,8 +1,7 @@
 // host-core/tool-presentation.js
 // Tool presentation contract: the ONLY UI structure a tool may publish through
 // result.details.presentation / api.details({presentation}). Supported kinds are
-// 'todo', 'questionnaire', 'vault-unlock' and 'task'; anything else (kind, version, field shape or
-// wire byte budget) is dropped by the live projection, never forwarded.
+// whitelist-validated below; malformed values are dropped by the live projection.
 //
 // Pure module: no I/O, no Session/Runtime/storage. Shared by
 // runtime-live-projection (trusted tool output -> bounded projection) and
@@ -25,6 +24,7 @@ import {
   isUuid,
   validateCenterFileName,
 } from '../center-contract/files.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND, GOOGLE_PRODUCTS } from '../center-contract/google-workspace.js';
 
 const CENTER_FILE_KINDS_SET = new Set(CENTER_FILE_KINDS);
 const CENTER_FILE_PREVIEW_KINDS_SET = new Set(CENTER_FILE_PREVIEW_KINDS);
@@ -61,6 +61,9 @@ const MAX_ID_BYTES = 1024;
 const TODO_STATUSES = new Set(['pending', 'in_progress', 'completed']);
 const QUESTIONNAIRE_STATUSES = new Set(['pending', 'answered', 'cancelled']);
 const VAULT_UNLOCK_STATUSES = new Set(['pending', 'unlocked', 'cancelled', 'interrupted']);
+const GOOGLE_APPROVAL_STATUSES = new Set(['pending', 'submitting', 'approved', 'denied', 'cancelled', 'expired', 'error']);
+const GOOGLE_APPROVAL_CHOICE_KEYS = new Set(['value', 'label']);
+export const GOOGLE_APPROVAL_CHOICE_MAX_UNITS = 256;
 const ANSWER_KINDS = new Set(['option', 'custom', 'multi']);
 const TASK_STATUSES = new Set(['triaging', 'working', 'waiting', 'done', 'cancelled']);
 const TASK_STEP_STATUSES = new Set(['unassigned', 'todo', 'working', 'waiting', 'blocked', 'done', 'cancelled']);
@@ -81,6 +84,10 @@ const TOP_KEYS = {
   'vault-unlock': new Set([
     'kind', 'version', 'installationId', 'conversationId', 'requestId', 'mode', 'status',
     'source', 'serverUrl',
+  ]),
+  [GOOGLE_APPROVAL_PRESENTATION_KIND]: new Set([
+    'kind', 'version', 'challengeId', 'status', 'account', 'product', 'toolName',
+    'title', 'message', 'choices', 'selectedChoice', 'expiresAt',
   ]),
   questionnaire: new Set([
     'kind',
@@ -109,18 +116,6 @@ const TOP_KEYS = {
     'kind',
     'version',
     'installationId',
-    'botId',
-    'runId',
-    'revision',
-    'state',
-    'mode',
-    'step',
-    'card',
-    'copy',
-    'title',
-    'summary',
-    'blockerKind',
-    'actions',
   ]),
   'google-account-select': new Set([
     'kind',
@@ -173,7 +168,6 @@ const TOP_KEYS = {
     'previewKind',
   ]),
 };
-const GOOGLE_SETUP_ACTION_KEYS = new Set(['id', 'label', 'step']);
 const GOOGLE_ACCOUNT_OPTION_KEYS = new Set(['id', 'email', 'status']);
 const GOOGLE_ACCOUNT_SELECT_STATUSES = new Set(['pending', 'selected', 'cancelled']);
 const GOOGLE_READINESS_STATES = new Set([
@@ -368,7 +362,7 @@ export function toolPresentationBytes(presentation) {
   }
 }
 
-function checkPresentation(value, onError) {
+function checkPresentation(value, onError, { strict = true } = {}) {
   if (!isPlainObject(value)) onError('presentation must be an object');
   if (value.version !== 1) onError('presentation version must be 1');
   if (value.kind === 'todo') {
@@ -416,6 +410,43 @@ function checkPresentation(value, onError) {
     if (value.serverUrl !== undefined) checkText(value.serverUrl, 2048, 1, onError);
     return;
   }
+  if (value.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
+    rejectUnknownFields(value, TOP_KEYS[GOOGLE_APPROVAL_PRESENTATION_KIND], onError);
+    checkId(value.challengeId, onError);
+    checkText(value.account, 320, 1, onError);
+    checkText(value.toolName, 200, 1, onError);
+    if (!GOOGLE_APPROVAL_STATUSES.has(value.status) || !GOOGLE_PRODUCTS.includes(value.product)) {
+      onError('google-approval status or product is invalid');
+    }
+    if (value.status === 'pending') {
+      checkText(value.title, 300, 1, onError);
+      checkText(value.message, 4000, 0, onError);
+      if (typeof value.expiresAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value.expiresAt) ||
+          !Number.isFinite(Date.parse(value.expiresAt))) onError('google-approval expiry must be an ISO UTC timestamp');
+      if (!Array.isArray(value.choices) || value.choices.length < 1 || value.choices.length > 8) {
+        onError('google-approval choices must hold 1-8 items');
+      } else {
+        const values = new Set();
+        for (const choice of value.choices) {
+          if (!isPlainObject(choice)) { onError('google-approval choice must be an object'); continue; }
+          rejectUnknownFields(choice, GOOGLE_APPROVAL_CHOICE_KEYS, onError);
+          checkText(choice.value, GOOGLE_APPROVAL_CHOICE_MAX_UNITS, 1, onError);
+          checkText(choice.label, 300, 1, onError);
+          if (typeof choice.value !== 'string' || choice.value.trim() === '' || values.has(choice.value)) {
+            onError('google-approval choice values must be non-blank and unique');
+          }
+          values.add(choice.value);
+        }
+      }
+      if (value.selectedChoice !== undefined) onError('pending google-approval cannot have a selected choice');
+    } else {
+      if (['title', 'message', 'choices', 'expiresAt'].some((key) => value[key] !== undefined)) {
+        onError('only pending google-approval can include the approval form');
+      }
+      if (value.selectedChoice !== undefined) checkText(value.selectedChoice, GOOGLE_APPROVAL_CHOICE_MAX_UNITS, 1, onError);
+    }
+    return;
+  }
   if (value.kind === 'task') {
     rejectUnknownFields(value, TOP_KEYS.task, onError);
     checkId(value.installationId, onError);
@@ -439,31 +470,8 @@ function checkPresentation(value, onError) {
     return;
   }
   if (value.kind === 'google-setup') {
-    rejectUnknownFields(value, TOP_KEYS['google-setup'], onError);
+    if (strict) rejectUnknownFields(value, TOP_KEYS['google-setup'], onError);
     checkId(value.installationId, onError);
-    for (const key of ['botId', 'runId', 'state', 'mode', 'step', 'card', 'blockerKind']) {
-      if (value[key] !== undefined) checkText(value[key], 200, 1, onError);
-    }
-    if (value.title !== undefined) checkText(value.title, 300, 0, onError);
-    if (value.summary !== undefined) checkText(value.summary, 1000, 0, onError);
-    if (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || value.revision < 0)) {
-      onError('google-setup revision must be a nonnegative safe integer');
-    }
-    if (value.copy !== undefined && (!Number.isSafeInteger(value.copy) || value.copy < 0)) {
-      onError('google-setup copy must be a nonnegative safe integer');
-    }
-    if (value.actions !== undefined) {
-      if (!Array.isArray(value.actions) || value.actions.length > 4) {
-        onError('google-setup actions must be an array of at most 4 items');
-      }
-      for (const action of value.actions) {
-        if (!isPlainObject(action)) onError('google-setup action must be an object');
-        rejectUnknownFields(action, GOOGLE_SETUP_ACTION_KEYS, onError);
-        checkText(action.id, 120, 1, onError);
-        checkText(action.label, 200, 1, onError);
-        if (action.step !== undefined) checkText(action.step, 120, 1, onError);
-      }
-    }
     return;
   }
   if (value.kind === 'google-account-select') {
@@ -580,6 +588,14 @@ function buildPresentation(value) {
     if (value.serverUrl !== undefined) presentation.serverUrl = value.serverUrl;
     return presentation;
   }
+  if (value.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
+    const { kind, version, challengeId, status, account, product, toolName, title, message, choices, selectedChoice, expiresAt } = value;
+    return {
+      kind, version, challengeId, status, account, product, toolName,
+      ...(status === 'pending' ? { title, message, choices: choices.map(({ value, label }) => ({ value, label })), expiresAt } : {}),
+      ...(selectedChoice !== undefined ? { selectedChoice } : {}),
+    };
+  }
   if (value.kind === 'task') {
     const task = {
       kind: 'task',
@@ -624,18 +640,7 @@ function buildPresentation(value) {
     return task;
   }
   if (value.kind === 'google-setup') {
-    const out = { kind: 'google-setup', version: 1, installationId: value.installationId };
-    for (const key of ['botId', 'runId', 'revision', 'state', 'mode', 'step', 'card', 'copy', 'title', 'summary', 'blockerKind']) {
-      if (value[key] !== undefined) out[key] = value[key];
-    }
-    if (value.actions !== undefined) {
-      out.actions = value.actions.map((action) => ({
-        id: action.id,
-        label: action.label,
-        ...(action.step !== undefined ? { step: action.step } : {}),
-      }));
-    }
-    return out;
+    return { kind: 'google-setup', version: 1, installationId: value.installationId };
   }
   if (value.kind === 'google-account-select') {
     const out = { kind: 'google-account-select', version: 1, installationId: value.installationId };
@@ -739,7 +744,7 @@ export function projectToolPresentation(details) {
     valid = false;
   };
   try {
-    checkPresentation(value, fail);
+    checkPresentation(value, fail, { strict: false });
     if (!valid) return null;
     const presentation = buildPresentation(value);
     if (toolPresentationBytes(presentation) > TOOL_PRESENTATION_MAX_BYTES) return null;

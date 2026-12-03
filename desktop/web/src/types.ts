@@ -6,7 +6,6 @@
 import type {
   DesktopClientStatus,
   DesktopConnectionInput,
-  DesktopDraftEntry,
   DesktopDraftFileRef,
   DesktopErrorShape,
   DesktopIntentMethod,
@@ -29,9 +28,6 @@ import type {
   CreateBotInput,
   DevicesDirectoryItem,
   DevicesDirectoryPage,
-  GoogleSetupControlAction,
-  GoogleSetupControlInput,
-  GoogleSetupControlResult,
   HostServiceStatus,
   HostSettings,
   LiveTarget,
@@ -45,8 +41,13 @@ import type {
   RemoteControlMethodMap,
   RemoteControlOutcome,
   ScopeCreateInput,
+  ScopeDirectoryEntry,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeMessageSummary,
   ScopeUpdateInput,
   ScopeDeleteInput,
+  ScopesLiveTarget,
   SettingsUpdate,
   TurnAdmissionStatus,
 } from '../../../host-core/index.js';
@@ -87,9 +88,6 @@ export type {
   BrowserControlResult,
   BrowserControlStatusResult,
   BrowserTabSummary,
-  GoogleSetupControlAction,
-  GoogleSetupControlInput,
-  GoogleSetupControlResult,
   LiveTarget,
   PrimarySubmission,
   TurnAdmissionStatus,
@@ -108,8 +106,13 @@ export type {
   SettingsUpdate,
   CreateBotInput,
   ScopeCreateInput,
+  ScopeDirectoryEntry,
+  ScopeDirectorySnapshotFrame,
+  ScopeDirectoryUpdateFrame,
+  ScopeMessageSummary,
   ScopeUpdateInput,
   ScopeDeleteInput,
+  ScopesLiveTarget,
 } from '../../../host-core/index.js';
 
 /** 前端冻结的操作身份：generation 标识连接，目标设备独立路由。 */
@@ -204,17 +207,6 @@ export interface DesktopViewApi {
     target: LiveTarget,
     onEvent: (event: DesktopObservationEvent) => void,
   ): ObservationHandle;
-  saveDraft(key: string, draft: DesktopDraftEntry): Promise<void>;
-  /**
-   * 清空草稿（CAS）：同一 ui_set 串行闭包内比较当前持久草稿，仅当其为空草稿或等于 expected
-   * 之一（按 name/path/size 与值顺序比较，不依赖 JSON 键顺序）时写空草稿并取得持久化回执；
-   * 否则 DRAFT_CONFLICT/not-sent，绝不清空。
-   */
-  clearDraft(key: string, expected: readonly DesktopDraftEntry[]): Promise<void>;
-  draftKey(
-    identity: DesktopIdentity,
-    target: { kind: 'primary' | 'room'; id: string },
-  ): Promise<string>;
   pickFile(): Promise<DesktopDraftFileRef | null>;
   pickImages?(source: DesktopImagePickSource): Promise<DesktopPickedImage[]>;
   reportError(error: unknown): void;
@@ -238,6 +230,10 @@ export interface DesktopPanelApi extends DesktopViewApi {
   queueWrite(mutate: (state: DesktopUiState) => DesktopUiState): Promise<DesktopUiSnapshot>;
   /** transport 连接状态变更（仅由 core 内部调用）并 notify 订阅者。 */
   setTransportConnected(connected: boolean): void;
+  /** 仅桌面 Tauri broker 转发中心任务变化事件；缺省/false 时任务列表保持旧轮询。 */
+  readonly taskChangeFeedAvailable?: boolean;
+  /** 仅桌面 Tauri broker 转发中心 Bot 目录变化事件；缺省/false 时目录保持旧轮询。 */
+  readonly botDirectoryChangeFeedAvailable?: boolean;
   broker<K extends PublicBrokerOperation>(
     identity: DesktopIdentity,
     op: K,

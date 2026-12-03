@@ -3,6 +3,7 @@ import type {
   CenterFilePublishedPresentation,
   CenterFileRecord,
 } from '../../../../center-contract/index.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../../center-contract/google-workspace.js';
 import type {
   BotDirectoryEntry,
   BotLiveState,
@@ -122,6 +123,17 @@ function readHandoff(value: unknown, fallbackId: string): PetHandoffCard | null 
       actionLabel: '在主窗口选择',
     };
   }
+  if (value.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
+    if ((value.status !== 'pending' && value.status !== 'submitting') || !isNonEmpty(value.challengeId)) return null;
+    return {
+      id: `google-approval:${value.challengeId}`,
+      kind: 'google-approval',
+      title: 'Google 操作审批',
+      detail: value.status === 'pending' ? '请在主窗口查看并确认本次操作。' : '正在向 Google 提交审批结果。',
+      tone: 'attention',
+      actionLabel: '在主窗口查看',
+    };
+  }
   if (value.kind === 'google-readiness') {
     const state = typeof value.state === 'string' ? value.state : '';
     if (!state || state === 'ready') return null;
@@ -132,17 +144,6 @@ function readHandoff(value: unknown, fallbackId: string): PetHandoffCard | null 
       detail: (typeof value.detail === 'string' && value.detail) || '请打开主窗口查看授权或连接状态。',
       tone: 'attention',
       actionLabel: '在主窗口查看',
-    };
-  }
-  if (value.kind === 'google-setup') {
-    if (value.state !== 'running') return null;
-    return {
-      id: `gs:${typeof value.runId === 'string' && value.runId ? value.runId : fallbackId}`,
-      kind: 'google-setup',
-      title: (typeof value.title === 'string' && value.title) || 'Google 配置向导等待确认',
-      detail: (typeof value.summary === 'string' && value.summary) || '请打开主窗口继续完成配置。',
-      tone: 'info',
-      actionLabel: '在主窗口继续',
     };
   }
   return null;
@@ -421,9 +422,7 @@ export function projectPetCards(
     }
   }
 
-  // 2) Scan post-reset history (newest first) for durable pending questionnaires,
-  //    recently settled questionnaires, and running google-setup handoff.
-  const seenGoogleSetupRuns = new Set<string>();
+  // 2) Scan post-reset history for durable pending and recently settled questionnaires.
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const item = history[i];
     if (!item || item.id <= cutoff) continue;
@@ -451,14 +450,6 @@ export function projectPetCards(
         }
       }
 
-      if (isRecord(rawPres) && rawPres.kind === 'google-setup' && typeof rawPres.runId === 'string') {
-        if (!seenGoogleSetupRuns.has(rawPres.runId)) {
-          seenGoogleSetupRuns.add(rawPres.runId);
-          if (!handoff && rawPres.state === 'running') {
-            handoff = readHandoff(rawPres, `history:${item.id}:${j}`);
-          }
-        }
-      }
     }
   }
 
@@ -643,8 +634,9 @@ export function createDesktopPetController(
     const epoch = observationEpoch;
     const key = observedConnection;
     const current = () => active && epoch === observationEpoch && key === connectionKey(api);
+    const liveTarget = { kind: 'primary', botId: primary.botId, googleApproval: true } as const;
     try {
-      const handle = api.observe(target, { kind: 'primary', botId: primary.botId }, (event) => {
+      const handle = api.observe(target, liveTarget, (event) => {
         if (!current()) return;
         if ('error' in event) {
           markOffline(toError(event.error).message);

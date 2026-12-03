@@ -39,11 +39,9 @@ import {
 import { normalizeScheduleControlParams } from './schedule-protocol.js';
 import { normalizeBotFileChunk } from './bot-file-protocol.js';
 import { normalizeVaultControl, VAULT_ERROR_CODES } from './vault-protocol.js';
-import {
-  BROWSER_SETUP_ERROR_CODES,
-  normalizeBrowserControl,
-  normalizeGoogleSetupControl,
-} from './browser-setup-protocol.js';
+import { BROWSER_ERROR_CODES, normalizeBrowserControl } from './browser-setup-protocol.js';
+import { GOOGLE_APPROVAL_ACTION } from '../center-contract/google-workspace.js';
+import { GOOGLE_APPROVAL_CHOICE_MAX_UNITS } from './tool-presentation.js';
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -90,7 +88,6 @@ function isSlowControlMethod(method) {
     method === 'compact' ||
     method === 'vaultControl' ||
     method === 'browserControl' ||
-    method === 'googleSetupControl' ||
     isMemoryControlMethod(method)
   );
 }
@@ -129,7 +126,7 @@ export const CONTROL_V1_METHODS = Object.freeze([
 const CONTROL_V2_METHODS = Object.freeze([
   'vaultControl',
   'browserControl',
-  'googleSetupControl',
+  GOOGLE_APPROVAL_ACTION,
   'getServiceStatus',
   'updateBotProfile',
   'setPrimaryBot',
@@ -295,7 +292,10 @@ export const CONTROL_ERROR_CODES = new Set([
   'TURN_RECOVERY_REQUIRED',
   ...SHOWER_ERROR_CODES,
   ...VAULT_ERROR_CODES,
-  ...BROWSER_SETUP_ERROR_CODES,
+  ...BROWSER_ERROR_CODES,
+  'GOOGLE_APPROVAL_EXPIRED',
+  'GOOGLE_WORKSPACE_PRIVACY_BLOCKED',
+  'GOOGLE_WORKSPACE_PRIVACY_UNAVAILABLE',
 ]);
 
 // Failure outcome semantics across the control protocol.
@@ -303,6 +303,29 @@ export const CONTROL_OUTCOMES = new Set(['not-sent', 'unconfirmed', 'responded']
 
 function invalid(message) {
   return messageError(INVALID_ARGUMENT, message);
+}
+
+function normalizeGoogleApprovalFlag(params) {
+  if (params.googleApproval === undefined || params.googleApproval === false) return {};
+  if (params.googleApproval !== true) throw invalid('googleApproval must be a boolean');
+  return { googleApproval: true };
+}
+
+export function normalizeGoogleApprovalResponse(input) {
+  if (!isPlainObject(input)) throw invalid('Google approval response must be an object');
+  rejectUnknownFields(input, new Set(['challengeId', 'choice', 'cancelled']), GOOGLE_APPROVAL_ACTION);
+  if (typeof input.challengeId !== 'string' || !input.challengeId.isWellFormed() ||
+      !input.challengeId.trim() || new TextEncoder().encode(input.challengeId).length > 256) {
+    throw invalid('challengeId must be a non-blank string of at most 256 UTF-8 bytes');
+  }
+  if (input.cancelled === true && input.choice === undefined) {
+    return { challengeId: input.challengeId, cancelled: true };
+  }
+  if ((input.cancelled === undefined || input.cancelled === false) && typeof input.choice === 'string' && input.choice.isWellFormed() &&
+      input.choice.trim() !== '' && input.choice.length <= GOOGLE_APPROVAL_CHOICE_MAX_UNITS) {
+    return { challengeId: input.challengeId, choice: input.choice };
+  }
+  throw invalid('Google approval response needs one choice or cancelled: true');
 }
 
 function isPlainObject(value) {
@@ -496,9 +519,9 @@ function normalizeControlParams(method, params) {
       return { botId: params.botId, requestId: params.requestId };
     }
     case 'history': {
-      rejectUnknownFields(params, new Set(['botId', 'limit', 'cursor', 'chunked']), 'params');
+      rejectUnknownFields(params, new Set(['botId', 'limit', 'cursor', 'chunked', 'googleApproval']), 'params');
       assertId(params.botId, 'botId');
-      const normalized = { botId: params.botId, cursor: null };
+      const normalized = { botId: params.botId, cursor: null, ...normalizeGoogleApprovalFlag(params) };
       if (params.chunked !== undefined) {
         if (typeof params.chunked !== 'boolean') throw invalid('chunked must be a boolean');
         normalized.chunked = params.chunked;
@@ -551,10 +574,10 @@ function normalizeControlParams(method, params) {
       return { botId: params.botId, scopeId: params.scopeId, input };
     }
     case 'workHistory': {
-      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'limit', 'cursor']), 'params');
+      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'limit', 'cursor', 'googleApproval']), 'params');
       assertId(params.botId, 'botId');
       assertId(params.scopeId, 'scopeId');
-      const normalized = { botId: params.botId, scopeId: params.scopeId, cursor: null };
+      const normalized = { botId: params.botId, scopeId: params.scopeId, cursor: null, ...normalizeGoogleApprovalFlag(params) };
       if (params.limit !== undefined) {
         if (!Number.isSafeInteger(params.limit) || params.limit < 1 || params.limit > 200) {
           throw invalid('limit must be a positive integer between 1 and 200');
@@ -725,7 +748,7 @@ function normalizeControlParams(method, params) {
     }
     case 'vaultControl': return normalizeVaultControl(params);
     case 'browserControl': return normalizeBrowserControl(params);
-    case 'googleSetupControl': return normalizeGoogleSetupControl(params);
+    case GOOGLE_APPROVAL_ACTION: return normalizeGoogleApprovalResponse(params);
     case 'getShowerStatus': {
       rejectUnknownFields(params, new Set(['botId', 'scopeId']), 'params');
       return showerTargetParams(params);

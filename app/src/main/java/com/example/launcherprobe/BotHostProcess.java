@@ -81,6 +81,7 @@ final class BotHostProcess {
     private static final int MAX_CONTROL_FRAME = 40 * 1024 * 1024;
     private static final int MAX_REQUESTS = 8;
     private static final int MAX_OBSERVERS = 8;
+    private static final int MAX_SCOPE_OBSERVERS = 32;
     private static final long WRITE_TIMEOUT_MS = 5_000;
     private static final long STARTUP_TIMEOUT_MS = 30_000;
     private static final long REQUEST_TIMEOUT_MS = 30_000;
@@ -585,14 +586,34 @@ final class BotHostProcess {
         }
         String kind = live.optString("kind");
         boolean connection = "client".equals(initMode) && "connection".equals(kind);
-        if (!connection && !"primary".equals(kind) && !"work".equals(kind)) {
+        boolean isScope = "scopes".equals(kind);
+        if (!connection && !"primary".equals(kind) && !"work".equals(kind) && !isScope) {
             throw new BridgeException("INVALID_FRAME", "not-sent", "观察目标类型无效");
         }
-        if (!connection && live.optString("botId").isEmpty()) {
+        if (!connection && !isScope && live.optString("botId").isEmpty()) {
             throw new BridgeException("INVALID_FRAME", "not-sent", "观察目标缺 botId");
         }
         if ("work".equals(kind) && live.optString("scopeId").isEmpty()) {
             throw new BridgeException("INVALID_FRAME", "not-sent", "观察目标缺 scopeId");
+        }
+        if (isScope) {
+            boolean hasScopeKind = live.has("scopeKind") && !live.isNull("scopeKind");
+            boolean hasScopeId = live.has("scopeId") && !live.isNull("scopeId");
+            if (hasScopeKind && hasScopeId) {
+                throw new BridgeException("INVALID_FRAME", "not-sent", "scopeKind 与 scopeId 不可同时指定");
+            }
+            if (hasScopeKind) {
+                String scopeKind = live.optString("scopeKind");
+                if (!"room".equals(scopeKind) && !"dm".equals(scopeKind)) {
+                    throw new BridgeException("INVALID_FRAME", "not-sent", "scopeKind 无效");
+                }
+            }
+            if (hasScopeId) {
+                String scopeId = live.optString("scopeId");
+                if (scopeId.isEmpty() || scopeId.length() > 256) {
+                    throw new BridgeException("INVALID_FRAME", "not-sent", "scopeId 无效");
+                }
+            }
         }
         String id = observationId;
         JSONObject command;
@@ -607,17 +628,20 @@ final class BotHostProcess {
         }
         Pending entry = new Pending(id, true, null, new Observer(onFrame, onError));
         entry.connection = connection;
+        entry.isScope = isScope;
         synchronized (lock) {
             if (finished || closeRequested) throw new BridgeException("CLOSED", "not-sent", "Host 已关闭");
             int business = 0;
+            int scopeCount = 0;
             boolean watch = false;
             for (Pending item : pending.values()) {
                 if (item.observer) {
                     if (item.connection) watch = true;
+                    else if (item.isScope) scopeCount++;
                     else business++;
                 }
             }
-            if (connection ? watch : business >= MAX_OBSERVERS)
+            if (connection ? watch : (isScope ? scopeCount >= MAX_SCOPE_OBSERVERS : business >= MAX_OBSERVERS))
                 throw new BridgeException("BUSY", "not-sent", "观察并发已满");
             if (pending.containsKey(id)) throw new BridgeException("INVALID_FRAME", "not-sent", "观察 id 冲突");
             activeObservers++;
@@ -1180,6 +1204,7 @@ final class BotHostProcess {
         final String id;
         final boolean observer;
         boolean connection;
+        boolean isScope;
         final CompletableFuture<JSONObject> future;
         final Observer callback;
         volatile boolean sent;

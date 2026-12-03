@@ -1,5 +1,6 @@
 // 模块 2：Pi Durable 本机主私聊的只读 helper。
 // 不启动调度、不写记录、不合成回答；由后续运行时集成 worker 调用。
+import { createHash } from 'node:crypto';
 import { ResetEntry, StorageRequestError } from '@earendil-works/pi-durable';
 import { BotSessionState, augmentSessionTurnByTask, deriveEntryAttribution, questionnaireWaitKey } from './bot-session-context.js';
 import { stripLegacyAttachmentPromptBlocks } from './attachments.js';
@@ -13,11 +14,83 @@ const RESET_SCAN_LIMIT = 200;
 const TRANSFER_PAGE_BYTES = 256 * 1024;
 const ENTRY_CHUNK_UNITS = 64 * 1024;
 const CHUNK_CURSOR_KIND = 'history-entry-chunk';
+const TAIL_CURSOR_KIND = 'primary-history-tail';
+const TAIL_CURSOR_KEYS = new Set(['kind', 'afterEntryId', 'clearedThroughEntryId', 'lineage', 'waitsDigest']);
 
 function invalidArgument(message) {
   const err = new Error(message);
   err.code = 'INVALID_ARGUMENT';
   return err;
+}
+
+/**
+ * 不暴露原生数字 conversation.id：按会话 ID 派生不透明谱系指纹，编辑分叉换原生会话
+ * （即使公开 primaryConversationId 不变）时必定变化。
+ */
+function historyLineage(conversationId, botId) {
+  return createHash('sha256')
+    .update(`primary-history-v1\u0000${botId ?? ''}\u0000${String(conversationId ?? '')}`)
+    .digest('base64url')
+    .slice(0, 22);
+}
+
+function parseTailCursor(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.kind !== TAIL_CURSOR_KIND) {
+    return null;
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== TAIL_CURSOR_KEYS.size || keys.some((key) => !TAIL_CURSOR_KEYS.has(key))) {
+    throw invalidArgument('invalid history tail cursor');
+  }
+  if (!Number.isSafeInteger(value.afterEntryId) || value.afterEntryId < 0) {
+    throw invalidArgument('invalid history tail cursor');
+  }
+  if (!Number.isSafeInteger(value.clearedThroughEntryId) || value.clearedThroughEntryId < 0) {
+    throw invalidArgument('invalid history tail cursor');
+  }
+  if (
+    typeof value.lineage !== 'string' ||
+    !value.lineage.isWellFormed() ||
+    value.lineage.length === 0 ||
+    value.lineage.length > 64
+  ) {
+    throw invalidArgument('invalid history tail cursor');
+  }
+  if (typeof value.waitsDigest !== 'string' || !value.waitsDigest.isWellFormed() || value.waitsDigest.length > 64) {
+    throw invalidArgument('invalid history tail cursor');
+  }
+  return value;
+}
+
+async function computeWaitsDigest(waits, botId, conversationId, context) {
+  if (!botId || typeof waits?.list !== 'function') return '';
+  let records;
+  try {
+    records = await waits.list(botId, context);
+  } catch {
+    return null;
+  }
+  const parts = [];
+  for (const record of records ?? []) {
+    if (record?.conversationId !== conversationId) continue;
+    const pres = typeof waits.getPresentation === 'function'
+      ? await waits.getPresentation(botId, record.details, context).catch(() => null)
+      : null;
+    const status = pres?.status ?? record.status ?? 'unknown';
+    const live = pres?.live === true ? '1' : '0';
+    parts.push(`${record.waitId ?? ''}:${status}:${live}`);
+  }
+  if (parts.length === 0) return '';
+  parts.sort();
+  return createHash('sha256').update(parts.join('\n')).digest('base64url').slice(0, 16);
+}
+
+function lastEntryIdOf(items) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const id = items[i]?.id;
+    if (Number.isSafeInteger(id) && id > 0) return id;
+  }
+  return null;
 }
 
 /**
@@ -81,10 +154,31 @@ export async function readPrimaryHistory(conversation, options = {}, context, { 
     throw invalidArgument('invalid history chunk cursor');
   }
   const position = continuation ? continuation.position ?? undefined : cursor;
+  const tailContinuation = parseTailCursor(position);
+  if (tailContinuation && !afterReset) {
+    throw invalidArgument('history tail cursor is only valid for primary history');
+  }
+  const storageCursor = tailContinuation ? undefined : position;
   try {
     const resetId = afterReset ? await latestResetEntryId(conversation, context) : 0;
-    const query = resetId > 0 ? { order: 'ascending', minEntryId: resetId + 1 } : { order: 'ascending' };
-    const read = (count) => conversation.entries(query, count, position, context);
+    const lineage = afterReset ? historyLineage(conversation.id, botId) : null;
+    const waitsDigest = afterReset ? await computeWaitsDigest(waits, botId, conversation.id, context) : '';
+    if (tailContinuation) {
+      if (
+        waitsDigest === null ||
+        tailContinuation.lineage !== lineage ||
+        tailContinuation.clearedThroughEntryId !== resetId ||
+        tailContinuation.waitsDigest !== waitsDigest ||
+        tailContinuation.afterEntryId < resetId
+      ) {
+        throw invalidArgument('history tail cursor is no longer valid');
+      }
+    }
+    const minEntryId = tailContinuation
+      ? Math.max(resetId + 1, tailContinuation.afterEntryId + 1)
+      : (resetId > 0 ? resetId + 1 : 0);
+    const query = minEntryId > 0 ? { order: 'ascending', minEntryId } : { order: 'ascending' };
+    const read = (count) => conversation.entries(query, count, storageCursor, context);
     // 一次投影：host.user-message 先剥掉 image.data 再写冻结归属（含沿 task.owner 链
     // 解析的工具任务 byTaskId），后续预算/序列化/续片都用投影结果；durable 存储原内容不动，
     // 绝不把图片字节放进传输/日志，归属也不因剥字节或分片而丢失。
@@ -123,8 +217,24 @@ export async function readPrimaryHistory(conversation, options = {}, context, { 
       return { items, next: result.next };
     };
     let page = await readPage(continuation ? 1 : limit);
-    const resetMeta = afterReset ? { clearedThroughEntryId: resetId } : {};
-    if (!chunked) return { items: page.items, nextCursor: page.next ?? null, ...resetMeta };
+    const resetMeta = afterReset ? { clearedThroughEntryId: resetId, historyLineage: lineage } : {};
+    const makeTailMeta = (items, nextCursor) => {
+      if (!afterReset || nextCursor !== null || waitsDigest === null) return {};
+      const afterEntryId = lastEntryIdOf(items) ?? (tailContinuation ? tailContinuation.afterEntryId : resetId);
+      return {
+        tailCursor: {
+          kind: TAIL_CURSOR_KIND,
+          afterEntryId,
+          clearedThroughEntryId: resetId,
+          lineage,
+          waitsDigest,
+        },
+      };
+    };
+    if (!chunked) {
+      const nextCursor = page.next ?? null;
+      return { items: page.items, nextCursor, ...resetMeta, ...makeTailMeta(page.items, nextCursor) };
+    }
 
     if (continuation && page.items[0]?.id !== continuation.entryId) {
       throw invalidArgument('history chunk entry is no longer visible');
@@ -142,9 +252,12 @@ export async function readPrimaryHistory(conversation, options = {}, context, { 
         // 重读实际返回的前缀，取得 SDK 的精确游标，不跳过放不下的条目。
         if (count < page.items.length) {
           const prefix = await read(count);
-          return { items: page.items.slice(0, count), nextCursor: prefix.next ?? null, ...resetMeta };
+          const items = page.items.slice(0, count);
+          const nextCursor = prefix.next ?? null;
+          return { items, nextCursor, ...resetMeta, ...makeTailMeta(items, nextCursor) };
         }
-        return { items: page.items, nextCursor: page.next ?? null, ...resetMeta };
+        const nextCursor = page.next ?? null;
+        return { items: page.items, nextCursor, ...resetMeta, ...makeTailMeta(page.items, nextCursor) };
       }
       if (page.items.length > 1) {
         // 只装得下第一条：重读精确前缀并同步 next 游标，否则 complete 分支会拿整页
@@ -166,13 +279,15 @@ export async function readPrimaryHistory(conversation, options = {}, context, { 
     const lastUnit = json.charCodeAt(end - 1);
     if (end < json.length && lastUnit >= 0xd800 && lastUnit <= 0xdbff) end--;
     const complete = end === json.length;
+    const nextCursor = complete ? page.next ?? null : {
+      kind: CHUNK_CURSOR_KIND, position: position ?? null, entryId: entry.id, offset: end,
+    };
     return {
       items: [],
       entryChunk: { entryId: entry.id, offset, json: json.slice(offset, end), complete },
-      nextCursor: complete ? page.next ?? null : {
-        kind: CHUNK_CURSOR_KIND, position: position ?? null, entryId: entry.id, offset: end,
-      },
+      nextCursor,
       ...resetMeta,
+      ...(complete ? makeTailMeta([entry], nextCursor) : {}),
     };
   } catch (err) {
     // SDK 1.3.0 没有细分游标错误码，不能把其余 StorageRequestError 当成参数错误。

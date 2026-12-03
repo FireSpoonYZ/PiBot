@@ -12,7 +12,6 @@ import {
   ExternalLink,
   Globe,
   Hand,
-  Lock,
   RefreshCw,
   UserCheck,
 } from 'lucide-react';
@@ -25,60 +24,16 @@ import {
   googleFixLabel,
   googleReadinessFace,
   googleServiceLabel,
-  googleStepTitle,
 } from './googleCopy';
-import { GoogleClientConfigForm, GoogleSignInFlow } from './GoogleSignInFlow';
-import { GoogleSetupWizard } from './GoogleSetupWizard';
+import { GoogleSignInFlow } from './GoogleSignInFlow';
 import type {
   GoogleAccountSelectPresentation,
-  GoogleAccountView,
   GoogleBrowserTakeoverPresentation,
   GoogleChatCardContext,
   GoogleReadinessPresentation,
-  GoogleServiceChoice,
-  GoogleSetupPresentation,
   GoogleStatusSnapshot,
 } from './types';
 import './google-ui.css';
-
-/* ------------------------------------------------------------------ */
-/* 1. Google Setup Read-Only Text History Note                         */
-/* ------------------------------------------------------------------ */
-
-export function GoogleSetupChatCard({
-  presentation,
-}: {
-  presentation: GoogleSetupPresentation;
-  active?: boolean;
-  disabled?: boolean;
-  googleContext?: GoogleChatCardContext;
-}) {
-  const t = useText();
-  const title = presentation.title || t('Google 配置向导', 'Google setup');
-  const stepLabel = presentation.step ? googleStepTitle(presentation.step, t) : '';
-  const detail =
-    presentation.state === 'done' || presentation.state === 'completed'
-      ? t('已完成', 'Completed')
-      : presentation.state === 'cancelled'
-        ? t('已取消', 'Cancelled')
-        : presentation.state === 'failed'
-          ? stepLabel
-            ? t(`${stepLabel}（已暂停）`, `${stepLabel} (Paused)`)
-            : t('已暂停', 'Paused')
-          : stepLabel || t('进行中', 'In progress');
-  const lineText = `${title} · ${detail}`;
-
-  // Strictly one plain read-only text note (wraps cleanly on touch/narrow viewports): no card frame or buttons.
-  return (
-    <p className="gws-history-line" role="note" title={lineText}>
-      {lineText}
-    </p>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* 2. Multi-Account Selection Card                                     */
-/* ------------------------------------------------------------------ */
 
 export function GoogleAccountSelectCard({
   presentation,
@@ -93,11 +48,9 @@ export function GoogleAccountSelectCard({
 }) {
   const t = useText();
   const mountedRef = useRef(true);
-  const [liveAccounts, setLiveAccounts] = useState<GoogleAccountView[] | null>(null);
-  const [selectedEmail, setSelectedEmail] = useState<string | null>(presentation.selectedEmail ?? null);
-  const [cancelled, setCancelled] = useState(presentation.status === 'cancelled');
+  const [localSelection, setSelectedEmail] = useState<string | null>(null);
+  const [localCancellation, setCancelled] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [reconnectingEmail, setReconnectingEmail] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -107,56 +60,11 @@ export function GoogleAccountSelectCard({
     };
   }, []);
 
-  const refreshAccounts = useCallback(async () => {
-    if (!googleContext?.api || !googleContext?.identity) return;
-    try {
-      const snap = await fetchGoogleStatus(googleContext.api, googleContext.identity);
-      if (mountedRef.current) setLiveAccounts(snap.accounts);
-    } catch {
-      // Keep presentation accounts when offline/unavailable.
-    }
-  }, [googleContext?.api, googleContext?.identity]);
-
-  const isSettled = Boolean(selectedEmail) || cancelled || presentation.status === 'selected' || presentation.status === 'cancelled';
-  // Strictly gate interactive account selection & reconnect on active live slot + unsettled state so historical cards stay read-only.
-  const canInteract = Boolean(
-    active &&
-    !disabled &&
-    !isSettled &&
-    googleContext?.onSelectGoogleAccount,
-  );
-  const canReconnect = Boolean(
-    active &&
-    !disabled &&
-    !isSettled &&
-    googleContext?.api &&
-    googleContext?.identity,
-  );
-
-  useEffect(() => {
-    if (!active || isSettled) return;
-    void refreshAccounts();
-  }, [active, isSettled, refreshAccounts]);
-
-  useEffect(() => {
-    if (!canReconnect && reconnectingEmail) {
-      setReconnectingEmail(null);
-    }
-  }, [canReconnect, reconnectingEmail]);
-
-  const accounts = liveAccounts
-    ? liveAccounts.map(acc => ({
-        id: acc.id,
-        email: acc.email,
-        status: acc.status,
-        choices: acc.choices,
-      }))
-    : (presentation.accounts ?? []).map(acc => ({
-        id: acc.id ?? acc.email,
-        email: acc.email,
-        status: acc.status ?? ('connected' as const),
-        choices: [] as GoogleServiceChoice[],
-      }));
+  const selectedEmail = presentation.selectedEmail ?? localSelection;
+  const cancelled = localCancellation || presentation.status === 'cancelled';
+  const canInteract = active && !disabled && !selectedEmail && !cancelled &&
+    presentation.status !== 'selected' && Boolean(googleContext?.onSelectGoogleAccount);
+  const accounts = presentation.accounts ?? [];
 
   const handleChoose = async (email: string) => {
     if (!canInteract || submitting || !googleContext?.onSelectGoogleAccount) return;
@@ -258,12 +166,12 @@ export function GoogleAccountSelectCard({
                   {isPicked ? <span className="gws-pill is-ok"><Check size={11} aria-hidden="true" /> {t('已选', 'Chosen')}</span> : null}
                 </div>
                 {isReconnect ? (
-                  canReconnect ? (
+                  canInteract && googleContext?.onOpenCenterAdmin ? (
                     <button
                       type="button"
                       className="gws-btn is-warn is-xs"
                       disabled={submitting}
-                      onClick={() => setReconnectingEmail(acc.email)}
+                      onClick={googleContext.onOpenCenterAdmin}
                     >
                       {t('重新连接', 'Reconnect')}
                     </button>
@@ -283,21 +191,6 @@ export function GoogleAccountSelectCard({
           })}
         </div>
 
-        {canReconnect && reconnectingEmail && googleContext?.api && googleContext?.identity ? (
-          <GoogleSignInFlow
-            api={googleContext.api}
-            identity={googleContext.identity}
-            mode="reconnect"
-            targetAccount={reconnectingEmail}
-            existingChoices={liveAccounts?.find(a => a.email === reconnectingEmail)?.choices}
-            onCancel={() => setReconnectingEmail(null)}
-            onCompleted={() => {
-              setReconnectingEmail(null);
-              void refreshAccounts();
-            }}
-          />
-        ) : null}
-
         {error ? (
           <InlineBanner tone="danger" role="alert" compact title={error} />
         ) : null}
@@ -305,10 +198,6 @@ export function GoogleAccountSelectCard({
     </ActionSlip>
   );
 }
-
-/* ------------------------------------------------------------------ */
-/* 3. Bot Browser Takeover Card                                        */
-/* ------------------------------------------------------------------ */
 
 export function GoogleBrowserTakeoverCard({
   presentation,
@@ -322,79 +211,8 @@ export function GoogleBrowserTakeoverCard({
   googleContext?: GoogleChatCardContext;
 }) {
   const t = useText();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
   const canInteract = Boolean(active && !disabled);
   const canStream = presentation.canStreamInteract !== false && !googleContext?.isLocalAndroid;
-
-  const handleOpenAndTakeover = async () => {
-    if (!canInteract || busy) return;
-    setError('');
-    if (googleContext?.onOpenBrowser) {
-      googleContext.onOpenBrowser();
-      return;
-    }
-    if (googleContext?.callBrowser) {
-      setBusy(true);
-      try {
-        await googleContext.callBrowser({
-          action: 'status',
-          ...(presentation.pageId ? { pageId: presentation.pageId } : {}),
-        });
-      } catch (cause) {
-        setError(classifyGoogleError(cause).message);
-      } finally {
-        setBusy(false);
-      }
-    }
-  };
-
-  const handleSwitchExternalGuide = async () => {
-    if (!canInteract || !googleContext?.callGoogleSetup || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      const presMeta = presentation as GoogleBrowserTakeoverPresentation & {
-        runId?: string;
-        revision?: number;
-        expectedRevision?: number;
-      };
-      let runId = typeof presMeta.runId === 'string' && presMeta.runId.trim() ? presMeta.runId.trim() : undefined;
-      let expectedRevision =
-        typeof presMeta.expectedRevision === 'number'
-          ? presMeta.expectedRevision
-          : typeof presMeta.revision === 'number'
-            ? presMeta.revision
-            : undefined;
-      if (expectedRevision === undefined) {
-        const live = await googleContext.callGoogleSetup({ action: 'status' });
-        const liveState = typeof live?.state === 'string' ? live.state : '';
-        if (live?.unavailable || !liveState || liveState === 'done' || liveState === 'completed' || liveState === 'cancelled' || liveState === 'idle') {
-          setError(t('当前配置向导已结束，未切换模式。', 'The setup flow has already ended; mode was not changed.'));
-          return;
-        }
-        const liveRunId = typeof live?.id === 'string' && live.id.trim() ? live.id.trim() : undefined;
-        if (runId && liveRunId && liveRunId !== runId) {
-          setError(t('原配置向导已过期，未影响当前任务。', 'This takeover request is no longer active.'));
-          return;
-        }
-        if (!runId) runId = liveRunId;
-        if (typeof live?.revision === 'number') expectedRevision = live.revision;
-      }
-      await googleContext.callGoogleSetup({
-        action: 'resume',
-        mode: 'guide-browser',
-        ...(runId ? { runId } : {}),
-        ...(typeof expectedRevision === 'number' ? { expectedRevision } : {}),
-      });
-    } catch (cause) {
-      setError(classifyGoogleError(cause).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const statusText = !canInteract
     ? t('历史记录（只读）', 'Read-only')
     : canStream
@@ -409,47 +227,16 @@ export function GoogleBrowserTakeoverCard({
       icon={<Hand size={16} aria-hidden="true" />}
       title={t('Bot 请求你接管当前页面', 'Bot paused — take over this page')}
       status={<span role="status">{statusText}</span>}
-      footer={
-        canInteract ? (
-          <div className="gws-actions">
-            {canStream && googleContext?.onOpenBrowser ? (
-              <button
-                type="button"
-                className="gws-btn is-warn is-sm"
-                disabled={busy}
-                onClick={() => void handleOpenAndTakeover()}
-              >
-                <Globe size={14} aria-hidden="true" />
-                <span>{t('接管当前页面', 'Take over page')}</span>
-              </button>
-            ) : (
-              <>
-                {googleContext?.callGoogleSetup ? (
-                  <button
-                    type="button"
-                    className="gws-btn is-primary is-sm"
-                    disabled={busy}
-                    onClick={() => void handleSwitchExternalGuide()}
-                  >
-                    <ExternalLink size={14} aria-hidden="true" />
-                    <span>{t('改用外部浏览器指导', 'Switch to external browser guide')}</span>
-                  </button>
-                ) : null}
-                {googleContext?.onOpenBrowser ? (
-                  <button
-                    type="button"
-                    className="gws-btn is-ghost is-sm"
-                    disabled={busy}
-                    onClick={() => void handleOpenAndTakeover()}
-                  >
-                    {t('查看浏览器状态', 'View browser status')}
-                  </button>
-                ) : null}
-              </>
-            )}
-          </div>
-        ) : undefined
-      }
+      footer={canInteract && googleContext?.onOpenBrowser ? (
+        <button
+          type="button"
+          className={`gws-btn is-sm ${canStream ? 'is-warn' : 'is-ghost'}`}
+          onClick={googleContext.onOpenBrowser}
+        >
+          <Globe size={14} aria-hidden="true" />
+          <span>{canStream ? t('接管当前页面', 'Take over page') : t('查看浏览器状态', 'View browser status')}</span>
+        </button>
+      ) : undefined}
     >
       <div className="gws-slip-body">
         <p className="gws-muted">
@@ -463,17 +250,10 @@ export function GoogleBrowserTakeoverCard({
           </div>
         ) : null}
 
-        {error ? (
-          <InlineBanner tone="danger" role="alert" compact title={error} />
-        ) : null}
       </div>
     </ActionSlip>
   );
 }
-
-/* ------------------------------------------------------------------ */
-/* 4. Google Readiness & Remediation Card                              */
-/* ------------------------------------------------------------------ */
 
 export function GoogleReadinessCard({
   presentation,
@@ -489,7 +269,7 @@ export function GoogleReadinessCard({
   const t = useText();
   const mountedRef = useRef(true);
   const [liveStatus, setLiveStatus] = useState<GoogleStatusSnapshot | null>(null);
-  const [panel, setPanel] = useState<'none' | 'configure' | 'wizard' | 'signin'>('none');
+  const [signingIn, setSigningIn] = useState(false);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -504,10 +284,8 @@ export function GoogleReadinessCard({
   }, []);
 
   useEffect(() => {
-    if (!canInteract && panel !== 'none') {
-      setPanel('none');
-    }
-  }, [canInteract, panel]);
+    if (!canInteract) setSigningIn(false);
+  }, [canInteract]);
 
   const refresh = useCallback(async () => {
     if (!active || !googleContext?.api || !googleContext?.identity) return;
@@ -666,27 +444,17 @@ export function GoogleReadinessCard({
 
         {canInteract ? (
           <div className="gws-actions">
-            {resolvedState === 'unconfigured' && canUseBroker ? (
-              <>
-                <button type="button" className="gws-btn is-primary is-sm" onClick={() => setPanel(p => (p === 'wizard' ? 'none' : 'wizard'))}>
-                  {t('引导创建 Google 应用', 'Guide app setup')}
-                </button>
-                <button type="button" className="gws-btn is-ghost is-sm" onClick={() => setPanel(p => (p === 'configure' ? 'none' : 'configure'))}>
-                  <Lock size={13} aria-hidden="true" />
-                  <span>{t('直接录入凭据', 'Enter credentials')}</span>
-                </button>
-                <button type="button" className="gws-btn is-ghost is-sm" onClick={() => void handleCopyAdmin()}>
-                  <Copy size={13} aria-hidden="true" />
-                  <span>{t('复制管理员指引', 'Copy admin guide')}</span>
-                </button>
-              </>
+            {resolvedState === 'unconfigured' && googleContext?.onOpenCenterAdmin ? (
+              <button type="button" className="gws-btn is-primary is-sm" onClick={googleContext.onOpenCenterAdmin}>
+                {t('前往中心配置 Google', 'Set up Google in Center')}
+              </button>
             ) : null}
 
             {(resolvedState === 'disconnected' || resolvedState === 'reconnect' || resolvedState === 'needs-permission') && canUseBroker ? (
               <button
                 type="button"
                 className="gws-btn is-primary is-sm"
-                onClick={() => setPanel(p => (p === 'signin' ? 'none' : 'signin'))}
+                onClick={() => setSigningIn(open => !open)}
               >
                 <ExternalLink size={14} aria-hidden="true" />
                 <span>
@@ -746,40 +514,7 @@ export function GoogleReadinessCard({
           </div>
         ) : null}
 
-        {canInteract && panel === 'configure' && googleContext?.api && googleContext?.identity ? (
-          <GoogleClientConfigForm
-            api={googleContext.api}
-            identity={googleContext.identity}
-            redirectUri={liveStatus?.client.redirectUri}
-            configuredClientId={liveStatus?.client.clientId}
-            onOpenCenterAdmin={googleContext.onOpenCenterAdmin}
-            onCancel={() => setPanel('none')}
-            onSaved={snap => {
-              setLiveStatus(snap);
-              setPanel('signin');
-            }}
-          />
-        ) : null}
-
-        {canInteract && panel === 'wizard' && googleContext ? (
-          <GoogleSetupWizard
-            api={googleContext.api}
-            identity={googleContext.identity}
-            botId={googleContext.botId}
-            botName={googleContext.botName}
-            isLocalAndroid={googleContext.isLocalAndroid}
-            autoStart
-            callGoogleSetup={googleContext.callGoogleSetup}
-            onOpenBrowser={googleContext.onOpenBrowser}
-            onOpenBrowserDestination={googleContext.onOpenBrowserDestination}
-            provisionGoogleClient={googleContext.provisionGoogleClient}
-            onOpenCenterAdmin={googleContext.onOpenCenterAdmin}
-            onStatusUpdated={snap => setLiveStatus(snap)}
-            onClose={() => setPanel('none')}
-          />
-        ) : null}
-
-        {canInteract && panel === 'signin' && googleContext?.api && googleContext?.identity ? (
+        {canInteract && signingIn && googleContext?.api && googleContext?.identity ? (
           <GoogleSignInFlow
             api={googleContext.api}
             identity={googleContext.identity}
@@ -787,17 +522,17 @@ export function GoogleReadinessCard({
             targetAccount={presentation.account || targetAccountObj?.email}
             existingChoices={targetAccountObj?.choices}
             initialChoices={
-              presentation.service === 'gmail' || presentation.service === 'calendar'
+              presentation.service === 'gmail' || presentation.service === 'calendar' || presentation.service === 'contacts'
                 ? [presentation.service]
                 : presentation.service === 'drive' || presentation.service === 'docs' || presentation.service === 'sheets' || presentation.service === 'files'
                   ? ['files']
                   : undefined
             }
-            onCancel={() => setPanel('none')}
+            onCancel={() => setSigningIn(false)}
             onCompleted={(_acc, snap) => {
               if (snap) setLiveStatus(snap);
               else void refresh();
-              setPanel('none');
+              setSigningIn(false);
             }}
           />
         ) : null}

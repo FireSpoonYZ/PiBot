@@ -1,6 +1,6 @@
 // Lane 7 mobile：本机 Bot 通信的只读浏览适配器。
 // 真能力只走 BotHost.call/observe（本地 Host ledger / work 观察），不连远端、不伪造写操作。
-// 写入口（pending/mutateIntent/草稿/文件）一律不存在于本对象——Scopes 以 readOnly 渲染时
+// 写入口（pending/mutateIntent/pickFile）一律不存在于本对象——Scopes 以 readOnly 渲染时
 // 不会触碰它们；若被误调用即抛 NOT_CONNECTED，绝不假装成功。
 import { BotHost } from './native';
 import type { HostFrameEvent, HostLiveFrame, PluginListenerHandle } from './native';
@@ -17,7 +17,7 @@ import type {
 } from '../../desktop/web/src/types';
 // DesktopLiveFrame 的真实导出在 host-core/desktop-client（types.ts 不 re-export 该名字）。
 import type { DesktopLiveFrame } from '../../host-core/desktop-client.js';
-import type { RemoteLiveEnd } from '../../host-core/index.js';
+import type { RemoteLiveEnd, ScopesLiveTarget } from '../../host-core/index.js';
 import type { ScopeReadApi } from '../../desktop/web/src/scope-api';
 
 export interface LocalScopeApiOptions {
@@ -211,8 +211,8 @@ export function createLocalScopeReadApi(options: LocalScopeApiOptions): LocalSco
           Object.assign(new Error('会话已过期'), toErrorShape('SESSION_EXPIRED', '会话已过期', 'not-sent')),
         );
       }
-      // 只支持已有两类 target；其余类型立即报错，不假装订阅成功。
-      if (!target || (target.kind !== 'primary' && target.kind !== 'work')) {
+      // 支持 primary / work / scopes 目标；其余类型立即报错，不假装订阅成功。
+      if (!target || (target.kind !== 'primary' && target.kind !== 'work' && target.kind !== 'scopes')) {
         return rejectedHandle(
           Object.assign(
             new Error('unsupported observe target'),
@@ -236,7 +236,10 @@ export function createLocalScopeReadApi(options: LocalScopeApiOptions): LocalSco
         try {
           await BotHost.observe({
             observationId,
-            target: target as { kind: 'primary'; botId: string } | { kind: 'work'; botId: string; scopeId: string },
+            target: target as
+              | { kind: 'primary'; botId: string }
+              | { kind: 'work'; botId: string; scopeId: string }
+              | ScopesLiveTarget,
           });
         } catch (e) {
           listeners.delete(observationId);

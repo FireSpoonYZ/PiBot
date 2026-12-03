@@ -7,6 +7,9 @@ const OPTIONAL_MEMORY_PACKAGE_IDS = new Set([
   'e-launcher.hindsight',
   'e-launcher.file-memory',
 ]);
+const VERSIONED_UPGRADE_PLUGIN_IDS = new Set([
+  'e-launcher.hindsight',
+]);
 
 export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
   const directory = fileURLToPath(new URL('../build/builtin-plugins/', import.meta.url));
@@ -29,7 +32,8 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
   for (const item of manifest) {
     const kind = item.kind ?? 'plugin';
     const previousVersion = initialized[item.id];
-    if (previousVersion && (kind !== 'skill' || previousVersion === item.version)) continue;
+    const supportsVersionedUpgrade = kind === 'skill' || VERSIONED_UPGRADE_PLUGIN_IDS.has(item.id);
+    if (previousVersion && (!supportsVersionedUpgrade || previousVersion === item.version)) continue;
     let installation = store.listInstallations().find(
       value => value.packageId === item.id && value.target === 'host' && value.kind === kind && !value.ownerBot,
     );
