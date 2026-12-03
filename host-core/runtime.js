@@ -40,7 +40,7 @@ import {
 } from './request-context.js';
 import { GenerationFailureState } from './generation-failure.js';
 import { resolveBotIdentity } from './bot-identity.js';
-import { createPluginManager } from './plugins/manager.js';
+import { CAPABILITY_STATUS_SECTION, createPluginManager } from './plugins/manager.js';
 import { createRuntimeLive } from './runtime-live.js';
 import { createScopeLive } from './runtime-scope-live.js';
 import {
@@ -567,6 +567,32 @@ function createBotAdmission() {
     async drain() { while (accepted.size) await Promise.allSettled([...accepted]); } };
 }
 
+function buildCapabilityStatusMessage(degraded) {
+  if (!Array.isArray(degraded) || degraded.length === 0) return null;
+  const maxItems = 12;
+  const lines = degraded.slice(0, maxItems).map((item) => {
+    const kind = item.kind ? ` (${item.kind})` : '';
+    if (item.partial && Array.isArray(item.missingProducts) && item.missingProducts.length > 0) {
+      return `- ${item.installationId}${kind}: partially available; currently unavailable products: ${item.missingProducts.join(', ')}`;
+    }
+    return `- ${item.installationId}${kind}: temporarily unavailable (${item.code})`;
+  });
+  if (degraded.length > maxItems) {
+    lines.push(`- ...and ${degraded.length - maxItems} more temporarily unavailable capabilities`);
+  }
+  const note =
+    'Some enabled capabilities/tools for this Bot are temporarily unavailable right now:\n' +
+    lines.join('\n') + '\n' +
+    'Continue helping the user normally with available tools. If the user asks for an unavailable capability, ' +
+    'inform them honestly that it is temporarily unavailable right now instead of claiming it is not configured or fabricating results.';
+  return {
+    role: 'system',
+    content: '',
+    sections: { [CAPABILITY_STATUS_SECTION]: note },
+    timestamp: 0,
+  };
+}
+
 /**
  * Open the Pi Durable primary private-chat runtime for one host.
  * Ownership of dataRoot is exclusive for the runtime's lifetime; close() releases it.
@@ -1044,7 +1070,10 @@ export async function openRuntime(options) {
     ...rawPlugins,
     async applyBot(bot, capabilities, opts) {
       const result = await rawPlugins.applyBot(bot, capabilities, opts);
-      const atomicFailed = Boolean(opts?.atomic && Array.isArray(result?.capabilityErrors) && result.capabilityErrors.length > 0);
+      const atomicErrors = opts?.degradeUnavailable && Array.isArray(result?.fatalErrors)
+        ? result.fatalErrors
+        : result?.capabilityErrors;
+      const atomicFailed = Boolean(opts?.atomic && Array.isArray(atomicErrors) && atomicErrors.length > 0);
       if (!atomicFailed && bot?.botId) {
         await syncBotProactivePolicy(bot.botId, capabilities);
       }
@@ -1190,13 +1219,17 @@ export async function openRuntime(options) {
           if (!online) throw errWithCode('center is offline', 'CENTER_OFFLINE');
           await dataPrivacy.syncTrustedRuleEntries(api.conversationId, cutoffView.entries, { callContext: context });
           const finalView = await plugins.beforeRequest(cleanRequestView, api, context);
-          // 只在需要时把瞬态 SystemMessage 路由指引前置到投影/recall 之后的最终视图头部：
-          // 任何插件（含会整体重建视图的 BC prepare）都不能丢掉冻结轮约束，且末尾真实消息
+          // 只在需要时把瞬态 SystemMessage（路由指引、降级能力提示）前置到投影/recall 之后的最终视图头部：
+          // 任何插件（含会整体重建视图的 BC prepare）都不能丢掉冻结轮约束或降级提示，且末尾真实消息
           // 角色、正文/图片与 toolCall/toolResult 配对保持完整。
-          const finalMessages = routingMessages.length > 0
-            ? [...routingMessages, ...(finalView?.messages ?? [])]
+          const capabilityStatusMessage = buildCapabilityStatusMessage(plugins.getDegradedCapabilities?.(botId));
+          const transientMessages = capabilityStatusMessage
+            ? [...routingMessages, capabilityStatusMessage]
+            : routingMessages;
+          const finalMessages = transientMessages.length > 0
+            ? [...transientMessages, ...(finalView?.messages ?? [])]
             : (finalView?.messages ?? []);
-          return routingMessages.length > 0
+          return transientMessages.length > 0
             ? { ...finalView, messages: finalMessages }
             : finalView;
         } catch (err) {
@@ -2014,7 +2047,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     botExecutionFingerprint,
     applyBotCwd,
     setBotAppliedRevision: (botId, revision) => botAppliedRevision.set(botId, revision),
-    setBotFingerprint: (botId, fingerprint) => botFingerprints.set(botId, fingerprint),
+    setBotFingerprint: (botId, fingerprint) => {
+      if (fingerprint == null) botFingerprints.delete(botId);
+      else botFingerprints.set(botId, fingerprint);
+    },
     live,
     admitBot,
     getEpoch: () => epoch,
@@ -2986,7 +3022,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         const receipt = { botId, desiredRevision: snapshot.revision,
           appliedRevision: botAppliedRevision.get(botId) ?? null, status: 'pending', error: null };
         const fingerprint = botExecutionFingerprint(selection, capabilities, credentials, desiredCwd ?? record.cwd);
-        if (plugins.isActive() && botFingerprints.get(botId) === fingerprint) {
+        if (plugins.isActive() && botFingerprints.get(botId) === fingerprint &&
+            (plugins.getDegradedCapabilities?.(botId)?.length ?? 0) === 0) {
           botAppliedRevision.set(botId, snapshot.revision);
           bots.push({ ...receipt, appliedRevision: snapshot.revision, status: 'applied' });
           continue;
@@ -3009,7 +3046,11 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         }
         capabilityErrors.push(...outcome.capabilityErrors);
         if (outcome.status === 'applied') {
-          botFingerprints.set(botId, fingerprint);
+          if ((plugins.getDegradedCapabilities?.(botId)?.length ?? 0) === 0) {
+            botFingerprints.set(botId, fingerprint);
+          } else {
+            botFingerprints.delete(botId);
+          }
           botAppliedRevision.set(botId, snapshot.revision);
           bots.push({ ...receipt, appliedRevision: snapshot.revision, status: 'applied' });
         } else if (outcome.status === 'waiting-idle') {

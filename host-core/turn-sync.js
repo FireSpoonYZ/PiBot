@@ -119,8 +119,10 @@ export function createTurnSynchronizer({ getClient, installer } = {}) {
     checkAlive(client);
     checkSignal(options.signal);
 
-    // Prepare exactly the plans Center returned for this turn; never quiesce the
-    // global registry, applyCenterSnapshot, or reenter runtime admission.
+    // Prepare each plan Center returned for this turn; isolate single-plan failures so
+    // one broken package does not block the whole Bot from chatting (Host degrades only
+    // that capability). Never quiesce the global registry or reenter runtime admission.
+    const failedPlans = [];
     for (const plan of preparation.plans) {
       if (!isPreparedPlan(plan)) continue;
       assertPlanIdentity(plan);
@@ -128,12 +130,13 @@ export function createTurnSynchronizer({ getClient, installer } = {}) {
         await installer.prepare(plan, { signal: options.signal });
       } catch (err) {
         if (options.signal?.aborted) { checkSignal(options.signal); throw err; }
-        throw assertTurnError(err);
+        checkAlive(client);
+        failedPlans.push({ installationId: plan.installationId, error: assertTurnError(err) });
       }
       checkAlive(client);
       checkSignal(options.signal);
     }
-    return preparation;
+    return failedPlans.length > 0 ? { ...preparation, failedPlans } : preparation;
   }
 
   async function confirmTurn(input, options = {}) {
@@ -181,6 +184,7 @@ export function createTurnSynchronizer({ getClient, installer } = {}) {
     }
     checkSignal(options.signal);
 
+    const failedPlans = [];
     for (const plan of preparation.plans) {
       if (!isPreparedPlan(plan)) continue;
       assertPlanIdentity(plan);
@@ -188,12 +192,13 @@ export function createTurnSynchronizer({ getClient, installer } = {}) {
         await installer.prepare(plan, { admissionId, signal: options.signal });
       } catch (err) {
         if (options.signal?.aborted) { checkSignal(options.signal); throw err; }
-        throw assertTurnError(err);
+        checkAlive(client);
+        failedPlans.push({ installationId: plan.installationId, error: assertTurnError(err) });
       }
       checkAlive(client);
       checkSignal(options.signal);
     }
-    return preparation;
+    return failedPlans.length > 0 ? { ...preparation, failedPlans } : preparation;
   }
 
   return { prepareTurn, confirmTurn, restoreTurn };

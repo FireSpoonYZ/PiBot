@@ -9,21 +9,29 @@ const grant = (record) => ({ admissionId: record.admissionId, setId: record.setI
 
 export function openTurnAdmission({ store, packages }) {
   /**
-   * Exact desired installation plans for this Bot: enabled host-target capabilities only.
-   * An intended capability that is authorized but not yet rollout-enabled must refuse the whole
-   * new turn — granting a partial set would silently omit an intended plugin (contract §2).
+   * Exact ready installation plans for this Bot: enabled host-target capabilities whose persisted
+   * plan and artifact are ready right now. Capabilities that are still rolling out or temporarily
+   * missing a persisted plan/artifact are skipped per-capability so the Bot can still chat while
+   * Host degrades only those unavailable capabilities.
    */
   async function botPlans(deviceId, bot) {
     const plans = [];
     for (const capability of bot.capabilities) {
       if (capability.target !== 'host') continue;
-      if (!capability.enabled) {
-        if (capability.authorized === true) {
-          throw error('TURN_SYNC_FAILED', 'An authorized capability is not ready for this turn');
-        }
-        continue;
+      if (!capability.enabled) continue;
+      let plan;
+      try {
+        plan = await packages.turnPlan(deviceId, capability.installationId);
+      } catch (err) {
+        if (err?.code === 'TURN_SYNC_FAILED' || err?.code === 'NOT_FOUND') continue;
+        throw err;
       }
-      plans.push(await packages.turnPlan(deviceId, capability.installationId));
+      if (!plan?.manifest || !plan?.targetVersion) continue;
+      if (plan.artifactRef) {
+        try { await packages.readArtifact(plan.artifactRef); }
+        catch { continue; }
+      }
+      plans.push(plan);
     }
     plans.sort((a, b) => a.installationId < b.installationId ? -1 : a.installationId > b.installationId ? 1 : 0);
     return plans;
