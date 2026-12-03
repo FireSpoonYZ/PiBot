@@ -148,7 +148,10 @@ function formatToolError(error) {
   };
 }
 
-export function createGoogleWorkspaceMcpAdapter({ accounts, getAssistantBinding, fetchImpl, now = Date.now, onCatalogReady }) {
+export function createGoogleWorkspaceMcpAdapter({
+  accounts, getAssistantBinding, fetchImpl, now = Date.now, onCatalogReady,
+  catalogMissTimeoutMs = CATALOG_MISS_TIMEOUT_MS,
+}) {
   const catalog = new Map();
   const catalogRequests = new Map();
   const challenges = new Map();
@@ -238,12 +241,21 @@ export function createGoogleWorkspaceMcpAdapter({ accounts, getAssistantBinding,
       const interactive = canInteract(caller, policy);
       const missing = products.filter(product => !readyCatalog(`${product}:${endpointMode(product, interactive)}`));
       if (missing.length) {
-        const signal = AbortSignal.timeout(CATALOG_MISS_TIMEOUT_MS);
-        await Promise.race([
-          Promise.all(missing.map(product => refreshCatalogEntry(product, endpointMode(product, interactive), { signal }))),
-          // Do not hold Host prepare if obtaining an OAuth token takes longer than discovery's budget.
-          new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
-        ]);
+        let timer;
+        try {
+          await Promise.race([
+            // Do not pass the short miss-wait timeout into refreshCatalogEntry: let the background
+            // discovery finish under CATALOG_REFRESH_TIMEOUT_MS so it can cache tools and call onCatalogReady.
+            Promise.all(missing.map(product => refreshCatalogEntry(product, endpointMode(product, interactive)))),
+            // Do not hold Host prepare if obtaining an OAuth token takes longer than discovery's budget.
+            new Promise(resolve => {
+              timer = setTimeout(resolve, catalogMissTimeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       }
       const currentPolicy = policyFor(caller);
       if (currentPolicy.allowedAccounts?.size === 0 || lifetime.signal.aborted) return { tools: [] };

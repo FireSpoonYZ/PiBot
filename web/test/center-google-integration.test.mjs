@@ -17,6 +17,8 @@ import { createGoogleWorkspaceMcpAdapter } from '../../center-server/google-work
 import { openHostBridge } from '../../center-server/host-bridge.js';
 import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
+import { createPluginManager } from '../../host-core/plugins/manager.js';
+import { createRegistry, defineExtension, defineTool } from '../../host-core/node_modules/@earendil-works/pi-durable/dist/index.js';
 
 const Fastify = createRequire(new URL('../../center-server/package.json', import.meta.url))('fastify');
 const PUBLIC_URL = 'https://center.example.test';
@@ -631,4 +633,157 @@ test('MCP HTTP sends Mcp-Method/Mcp-Name, rejects mismatched JSON-RPC IDs, falls
     botId: 'bot-1', callId: 'call-reauth', challengeId: prompt.json().challengeId, choice: 'allow',
   });
   assert.equal(resumed.statusCode, 409, resumed.body);
+});
+
+test('plugin manager atomic apply replaces partial Google Workspace binding without colliding with releasing tools', async (t) => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-plugin-atomic-gw-'));
+  t.after(() => rmSync(dataRoot, { force: true, recursive: true }));
+  const registry = createRegistry();
+  registry.install(defineExtension({
+    name: 'host.builtin',
+    tools: [defineTool({
+      name: 'bash',
+      description: 'Built-in bash tool',
+      parameters: { type: 'object', properties: {} },
+      async execute() { return { output: 'ok' }; },
+    })],
+  }));
+
+  let discoveredTools = [
+    { name: 'contacts__search_contacts', description: 'Search contacts', inputSchema: { type: 'object', properties: {} } },
+  ];
+  let listCalls = 0;
+  const bot = { botId: 'bot-ops' };
+  const googleCap = {
+    installationId: GOOGLE,
+    kind: 'mcp',
+    target: 'center',
+    targetVersion: '1.0.0',
+    enabled: true,
+    authorized: true,
+    revision: 1,
+    effectiveConfig: { products: ['gmail', 'contacts'] },
+    credentialRefs: [],
+    credentialRevisions: {},
+  };
+
+  const plugins = createPluginManager({
+    host: { deviceId: 'dev-1', dataRoot },
+    registry,
+    installer: { async getInstalled() { return null; } },
+    services: {
+      centerClient: {
+        async listCapabilityTools(id, botId) {
+          assert.equal(id, GOOGLE);
+          assert.equal(botId, bot.botId);
+          listCalls += 1;
+          return { tools: discoveredTools };
+        },
+        async callCapabilityTool() { return { content: [{ type: 'text', text: 'ok' }] }; },
+        async resumeCapabilityApproval() { return { content: [{ type: 'text', text: 'ok' }] }; },
+      },
+      async resolveConversationBot() { return bot.botId; },
+    },
+    isOnline: () => true,
+  });
+  t.after(() => plugins.close());
+  await plugins.activate();
+
+  // Startup non-atomic apply binds the partial Google Workspace catalog (only contacts).
+  const initial = await plugins.applyBot(bot, [googleCap], { deviceId: 'dev-1', credentials: {} });
+  assert.deepEqual(initial.capabilityErrors, []);
+  assert.equal(listCalls, 1);
+
+  // Per-turn atomic apply re-stages because gmail is still missing from the partial catalog.
+  // Releasing the old Google extension must NOT cause its own tool names to collide in validateStaged.
+  const atomicPartial = await plugins.applyBot(bot, [googleCap], {
+    deviceId: 'dev-1', credentials: {}, atomic: true, setId: 'set-partial',
+  });
+  assert.deepEqual(atomicPartial.capabilityErrors, []);
+  assert.equal(listCalls, 2);
+  const partialTools = registry.snapshot().installed()
+    .flatMap((ext) => ext.tools ?? [])
+    .filter((item) => item.description?.startsWith('MCP tool '));
+  assert.deepEqual(partialTools.map((item) => item.description), ['MCP tool contacts__search_contacts: Search contacts']);
+
+  // Once gmail recovers, atomic apply upgrades the binding in place to include both products.
+  discoveredTools = [
+    { name: 'contacts__search_contacts', description: 'Search contacts', inputSchema: { type: 'object', properties: {} } },
+    { name: 'gmail__list_messages', description: 'List messages', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const atomicFull = await plugins.applyBot(bot, [googleCap], {
+    deviceId: 'dev-1', credentials: {}, atomic: true, setId: 'set-full',
+  });
+  assert.deepEqual(atomicFull.capabilityErrors, []);
+  assert.equal(listCalls, 3);
+  const fullTools = registry.snapshot().installed()
+    .flatMap((ext) => ext.tools ?? [])
+    .filter((item) => item.description?.startsWith('MCP tool '));
+  assert.equal(fullTools.length, 2);
+
+  // Subsequent atomic apply with complete catalog keeps the binding without re-discovering.
+  const atomicKept = await plugins.applyBot(bot, [googleCap], {
+    deviceId: 'dev-1', credentials: {}, atomic: true, setId: 'set-full-2',
+  });
+  assert.deepEqual(atomicKept.capabilityErrors, []);
+  assert.equal(listCalls, 3);
+
+  // Genuine collision with a built-in host tool is still rejected atomically without dropping existing bindings.
+  const collidingExtName = 'mcp_collision_host_builtin';
+  registry.install(defineExtension({
+    name: collidingExtName,
+    tools: [defineTool({
+      name: fullTools[0].name,
+      description: 'Simulated host built-in tool collision',
+      parameters: { type: 'object', properties: {} },
+      async execute() { return { output: 'builtin' }; },
+    })],
+  }));
+  const collisionCap = { ...googleCap, effectiveConfig: { products: ['gmail', 'contacts', 'calendar'] } };
+  const colliding = await plugins.applyBot(bot, [collisionCap], {
+    deviceId: 'dev-1', credentials: {}, atomic: true, setId: 'set-collision',
+  });
+  assert.equal(colliding.capabilityErrors.length, 1);
+  assert.equal(colliding.capabilityErrors[0].error.code, 'INVALID_STATE');
+});
+
+test('catalog listTools miss timeout returns early without aborting background refresh or onCatalogReady', async (t) => {
+  const upstream = Promise.withResolvers();
+  let seenSignal = null;
+  let fetchCount = 0;
+  const readyEvents = [];
+  const adapter = createGoogleWorkspaceMcpAdapter({
+    accounts: {
+      connectedProducts: () => ['gmail'],
+      resolveGrant: () => ({ sub: 'sub-a', getAccessToken: () => 'token-a' }),
+    },
+    catalogMissTimeoutMs: 25,
+    onCatalogReady: (product, mode) => readyEvents.push({ product, mode }),
+    fetchImpl: async (_url, { body, signal }) => {
+      fetchCount += 1;
+      seenSignal = signal;
+      const req = JSON.parse(body);
+      await upstream.promise;
+      assert.equal(signal.aborted, false, 'background catalog refresh must not be aborted by miss timeout');
+      return rpcResult(req.id, { tools: [tool('list_messages')] });
+    },
+  });
+  t.after(() => adapter.close());
+
+  const foreground = { deviceId: 'host-1', botId: 'bot-1', interactiveApproval: true };
+  // First call hits the 25ms miss budget and returns empty while background discovery stays alive.
+  const first = await adapter.listTools(foreground);
+  assert.deepEqual(first, { tools: [] });
+  assert.equal(fetchCount, 1);
+  assert.equal(seenSignal?.aborted, false);
+
+  // Complete the slow upstream discovery and verify it populates the cache and notifies listeners.
+  upstream.resolve();
+  for (let i = 0; i < 20 && readyEvents.length === 0; i += 1) await delay(10);
+  assert.deepEqual(readyEvents, [{ product: 'gmail', mode: 'interactive' }]);
+
+  // Subsequent listTools serves from cache without issuing another upstream request.
+  const second = await adapter.listTools(foreground);
+  assert.deepEqual(second.tools.map((item) => item.name), ['gmail__list_messages']);
+  assert.equal(fetchCount, 1);
 });

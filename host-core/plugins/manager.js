@@ -589,10 +589,12 @@ export function createPluginManager({ host, registry, installer, services, isOnl
 
   /** 校验一批暂存贡献的工具名唯一性与单一 context provider；返回可提交子集，失败记入 fail。 */
   function validateStaged(botId, staged, keep, releasing, fail) {
-    const pluginExtensions = new Set();
+    // 排除全部受管插件扩展（含将被替换的 releasing）：toolNames 先仅收集非插件内置扩展，
+    // 再单独加回当前 Bot 保留的 keep 扩展，避免原位替换同一能力时与旧扩展自身工具名冲突。
+    const pluginExtensions = new Set(releasing);
     for (const instance of instances.values()) {
       for (const entry of instance.bots.values()) {
-        if (entry.extension && !releasing.has(entry.extension)) pluginExtensions.add(entry.extension);
+        if (entry.extension) pluginExtensions.add(entry.extension);
       }
     }
     const toolNames = new Set(registry.snapshot().installed()
