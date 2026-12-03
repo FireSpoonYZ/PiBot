@@ -348,6 +348,9 @@ test('readiness probes authorized products with MCP tools/list only and classifi
   assert.deepEqual(account.services.map(({ service, state }) => [service, state]), [
     ['gmail', 'ready'], ['calendar', 'api-disabled'], ['contacts', 'needs-permission'],
   ]);
+  const calendarEnable = new URL(account.services.find(({ service }) => service === 'calendar').enableUrl);
+  assert.equal(calendarEnable.pathname, '/flows/enableapi');
+  assert.equal(calendarEnable.searchParams.get('apiid'), 'calendarmcp.googleapis.com,calendar-json.googleapis.com');
   const expected = ['gmail', 'calendar'].map(product => ({
     url: `https://${product}mcp.googleapis.com/mcp/v1`, method: 'tools/list', token: 'Bearer at-1',
   }));
@@ -357,4 +360,46 @@ test('readiness probes authorized products with MCP tools/list only and classifi
   assert.deepEqual(requests.discovery.slice(expected.length), expected);
   assert.equal(requests.code.length, 1);
   assert.deepEqual(requests.refresh, []);
+});
+
+test('contacts sign-in requests userinfo.profile for get_user_profile without granting contacts on profile alone', async (t) => {
+  const env = fixture(t);
+  await env.configure({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET });
+  const gmailFlow = await env.authorize(['gmail']);
+  const gmailScopes = gmailFlow.url.searchParams.get('scope').split(' ');
+  assert.equal(gmailScopes.includes(`${SCOPE}userinfo.profile`), false);
+
+  const contactsFlow = await env.authorize(['contacts']);
+  const contactsScopes = contactsFlow.url.searchParams.get('scope').split(' ');
+  assert.equal(contactsScopes.includes(`${SCOPE}userinfo.profile`), true);
+  assert.equal(contactsScopes.includes(`${SCOPE}contacts.readonly`), true);
+  assert.equal(contactsScopes.includes(`${SCOPE}directory.readonly`), true);
+
+  // Granting only userinfo.profile must not mark Contacts as granted.
+  env.fake.scope = `openid email ${SCOPE}userinfo.profile`;
+  const account = await env.connect(['contacts']);
+  assert.deepEqual(account.services.map(({ service, state }) => [service, state]), [
+    ['contacts', 'needs-permission'],
+  ]);
+  assert.deepEqual(env.accounts.connectedProducts(), []);
+});
+
+test('readiness surfaces actionable guidance when Google MCP rejects a non-agentic OAuth client with HTTP 403', async (t) => {
+  const env = fixture(t);
+  await env.configure({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET });
+  env.fake.scope = `openid email ${GMAIL} ${CALENDAR}`;
+  env.fake.discover = (url) => url.includes('gmailmcp')
+    ? Response.json({ error: { message: 'OAuth client is not configured for an AI-powered agent (is_agentic=false).' } }, { status: 403 })
+    : Response.json({ error: { status: 'PERMISSION_DENIED', message: 'The caller does not have permission' } }, { status: 403 });
+
+  const account = await env.connect(['gmail', 'calendar']);
+  const gmail = account.services.find(({ service }) => service === 'gmail');
+  const calendar = account.services.find(({ service }) => service === 'calendar');
+  assert.equal(gmail.state, 'error');
+  assert.match(gmail.detail, /Use this client for an AI-powered agent/);
+  assert.match(gmail.detail, /new Web OAuth client/i);
+  assert.equal(calendar.state, 'error');
+  assert.match(calendar.detail, /HTTP 403/);
+  assert.match(calendar.detail, /Use this client for an AI-powered agent/);
+  assert.match(calendar.detail, /MCP API and base API/i);
 });

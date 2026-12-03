@@ -781,9 +781,74 @@ test('catalog listTools miss timeout returns early without aborting background r
   upstream.resolve();
   for (let i = 0; i < 20 && readyEvents.length === 0; i += 1) await delay(10);
   assert.deepEqual(readyEvents, [{ product: 'gmail', mode: 'interactive' }]);
+  assert.equal(adapter.catalogVersion(), 1);
 
   // Subsequent listTools serves from cache without issuing another upstream request.
   const second = await adapter.listTools(foreground);
   assert.deepEqual(second.tools.map((item) => item.name), ['gmail__list_messages']);
   assert.equal(fetchCount, 1);
+});
+
+test('snapshot ETag invalidates when Google MCP catalog transitions from disabled/empty to ready after check', async (t) => {
+  let gmailEnabled = false;
+  const env = await openCenter(t, {
+    fetchImpl: (url, { body }) => {
+      const req = JSON.parse(body);
+      assert.equal(req.method, 'tools/list');
+      if (!gmailEnabled) {
+        return Response.json({ error: { message: 'Gmail MCP API is disabled' } }, { status: 403 });
+      }
+      return rpcResult(req.id, { tools: [tool('list_messages')] });
+    },
+  });
+  seedAccounts(env.store, [{ sub: 'sub-etag', email: 'etag@example.test', grantedScopes: [GMAIL] }]);
+  const hostHeaders = env.host('host-etag', ['bot-1']);
+
+  const session = await env.app.inject({ url: '/api/session' });
+  const cookie = [].concat(session.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const login = await env.app.inject({
+    method: 'POST', url: '/api/session',
+    headers: { cookie, 'x-csrf-token': session.json().csrfToken },
+    payload: { password: OWNER_PASSWORD },
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const ownerCookie = [].concat(login.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const ownerHeaders = { cookie: ownerCookie, 'x-csrf-token': login.json().csrfToken };
+
+  // Initial snapshot while Gmail MCP API is still disabled.
+  const snap1 = await env.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: hostHeaders });
+  assert.equal(snap1.statusCode, 200);
+  const etag1 = snap1.headers.etag;
+  assert.ok(etag1);
+
+  // Unchanged conditional request still hits the 304 fast path.
+  const unchanged = await env.app.inject({
+    method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag1 },
+  });
+  assert.equal(unchanged.statusCode, 304);
+
+  // Enable Gmail MCP API and trigger POST /api/google/check; catalog refresh must invalidate the snapshot ETag.
+  gmailEnabled = true;
+  const checkRes = await env.app.inject({
+    method: 'POST', url: '/api/google/check', headers: ownerHeaders, payload: { account: 'etag@example.test' },
+  });
+  assert.equal(checkRes.statusCode, 200, checkRes.body);
+  assert.equal(checkRes.json().account.services[0].state, 'ready');
+
+  const snap2 = await env.app.inject({
+    method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag1 },
+  });
+  assert.equal(snap2.statusCode, 200, 'catalog recovery must not be swallowed by a stale 304 ETag');
+  const etag2 = snap2.headers.etag;
+  assert.ok(etag2 && etag2 !== etag1);
+
+  // Re-checking with identical tools must preserve the new ETag and restore the 304 fast path.
+  const checkAgain = await env.app.inject({
+    method: 'POST', url: '/api/google/check', headers: ownerHeaders, payload: { account: 'etag@example.test' },
+  });
+  assert.equal(checkAgain.statusCode, 200, checkAgain.body);
+  const steady = await env.app.inject({
+    method: 'GET', url: '/api/host/snapshot', headers: { ...hostHeaders, 'if-none-match': etag2 },
+  });
+  assert.equal(steady.statusCode, 304);
 });

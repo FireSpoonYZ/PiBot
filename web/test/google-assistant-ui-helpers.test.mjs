@@ -86,7 +86,8 @@ test('Google service choices keep Files grouped and Contacts readiness independe
   assert.equal(googleReadinessFace(rows[2].readiness, enT).fix, 'copy-for-admin');
 
   const enableDocs = new URL(googleApiEnableUrl('docs', 'project-1'));
-  assert.equal(enableDocs.pathname, '/apis/library/docsmcp.googleapis.com');
+  assert.equal(enableDocs.pathname, '/flows/enableapi');
+  assert.equal(enableDocs.searchParams.get('apiid'), 'docsmcp.googleapis.com,docs.googleapis.com');
   assert.equal(enableDocs.searchParams.get('project'), 'project-1');
   assert.equal(new URL(googleApiEnableUrl('contacts')).pathname, '/apis/library/people.googleapis.com');
 });

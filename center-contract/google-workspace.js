@@ -124,6 +124,7 @@ export const GOOGLE_PRODUCT_INFO = Object.freeze({
       `${SCOPE}contacts.readonly`,
       `${SCOPE}contacts.other.readonly`,
       `${SCOPE}directory.readonly`,
+      `${SCOPE}userinfo.profile`,
     ]),
     acceptedScopes: Object.freeze([
       `${SCOPE}contacts`,
@@ -243,6 +244,9 @@ export function googleOAuthClientsUrl(projectId) {
 
 export function googleApiEnableUrl(product, projectId) {
   const { mcpApi, baseApi } = GOOGLE_PRODUCT_INFO[product];
+  if (mcpApi && baseApi) {
+    return googleConsoleUrl(`/flows/enableapi?apiid=${encodeURIComponent(`${mcpApi},${baseApi}`)}`, projectId);
+  }
   return googleConsoleUrl(`/apis/library/${mcpApi ?? baseApi}`, projectId);
 }
 

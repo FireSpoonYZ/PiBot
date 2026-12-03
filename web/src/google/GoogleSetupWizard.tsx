@@ -107,6 +107,10 @@ export function GoogleSetupWizard({
           )}
           <p>
             <strong>{t('务必勾选', 'Make sure to check')} “Use this client for an AI-powered agent”</strong>
+            {' '}
+            <span className="ca-field-help">
+              {t('（创建后不可补勾；若旧客户端未勾选，请新建客户端）', '(cannot be changed after creation; create a new client if your existing one does not have it)')}
+            </span>
           </p>
           {cloudLink(GOOGLE_CLOUD_AUTH_OVERVIEW_URL, t('打开 Auth Platform', 'Open Auth Platform'))}
           {' · '}
