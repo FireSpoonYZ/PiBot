@@ -60,14 +60,15 @@ export function HubArchivedRow({
 }) {
   const interactions = useConversationRowInteractions({ onOpen, onOpenMenu });
   // 共享 hook 已忽略嵌套控件起点；move/up/leave 无条件转发，否则按下行文本、
-  // 抬起在内按钮时会残留计时器。仅重写 Enter/Space 打开行为。
+  // 抬起在内按钮时会残留计时器。仅在焦点位于行自身时处理键盘交互，避免拦截内按钮的 Enter/Space。
   return (
     <div
       className={`hub-bot-row is-archived${className ? ` ${className}` : ''}`}
-      role="button"
+      role="listitem"
       tabIndex={0}
       {...interactions}
       onKeyDown={e => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onOpen();

@@ -162,12 +162,11 @@ independently of `host-core`; the matching upstream MIT copy is retained at
 [the v1.5.0 LICENSE](https://raw.githubusercontent.com/earendil-works/pi/v1.5.0/LICENSE).
 
 The center uses Fastify and its official plugins (MIT), Ajv (MIT), deepmerge
-4.3.1 (MIT), pacote (ISC), semver (ISC), npm 11.6.2 (Artistic License 2.0),
-and React JSON Schema Form 6.11.0 (Apache-2.0). React and the existing
-frontend libraries remain subject to their own included notices. Package
-versions and transitive licenses must be reviewed against the generated
-lockfiles and installed distributions before release; candidate versions are
-not proof of compatibility or of the completeness of those notices.
+4.3.1 (MIT), pacote (ISC), semver (ISC), and npm 11.6.2 (Artistic License 2.0).
+React and the existing frontend libraries remain subject to their own included
+notices. Package versions and transitive licenses must be reviewed against the
+generated lockfiles and installed distributions before release; candidate
+versions are not proof of compatibility or of the completeness of those notices.
 
 `host-core/third-party/pi-skills.js` adapts
 `dist/core/skills.js` and `dist/utils/frontmatter.js` from the published

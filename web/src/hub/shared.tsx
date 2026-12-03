@@ -131,7 +131,7 @@ import {
 } from '../imageAttachments';
 import type { BodyPart } from '../../../center-contract/index.js';
 import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
-import { ErrorNotice, FloatingPillToast, array, errorText, record, useAction, useText } from '../ui';
+import { ErrorNotice, array, errorText, record, useAction, useText } from '../ui';
 
 export {
   BOT_PRESET_CATEGORIES,

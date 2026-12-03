@@ -3,6 +3,7 @@ FROM node:26.13.0-bookworm AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
+COPY assets/ assets/
 COPY center-contract/ center-contract/
 COPY web/ web/
 COPY center-web/ center-web/
@@ -67,7 +68,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build --chown=node:node /app/center-contract/ ./center-contract/
 COPY --from=build --chown=node:node /app/center-server/ ./center-server/
-COPY --from=build --chown=node:node /app/center-web/ ./center-web/
+COPY --from=build --chown=node:node /app/center-web/dist/ ./center-web/dist/
 COPY --from=build --chown=node:node /app/host-core/ ./host-core/
 COPY --from=build --chown=node:node /app/build/builtin-plugins/ ./build/builtin-plugins/
 COPY --chown=node:node LICENSE THIRD_PARTY_NOTICES.md ./

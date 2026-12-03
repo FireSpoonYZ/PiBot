@@ -1,11 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   base: '/',
   publicDir: '../assets',
-  plugins: [react(), tailwindcss()],
+  plugins: [react()],
   resolve: {
     dedupe: ['react', 'react-dom', '@radix-ui/react-dialog', 'lucide-react'],
   },

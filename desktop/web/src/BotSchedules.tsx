@@ -1,5 +1,5 @@
 // 使用 Host 的调度规则与时区预览执行时间。保存仍走 scheduleTask 的 CAS 协议。
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   getDefaultScheduleCalendar,
@@ -7,7 +7,7 @@ import {
   type ScheduleCalendarDescription,
   type ScheduleRepeat,
 } from '../../../host-core/schedule-calendar.js';
-import { ConfirmDialog, InlineBanner, Select, type SelectOption } from '../../../web/src/components/ui';
+import { ConfirmDialog, InlineBanner } from '../../../web/src/components/ui';
 import { useText } from '../../../web/src/ui';
 import { toError } from './api';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
@@ -251,11 +251,6 @@ export function BotSchedules({
 
   // 桌面 Host 也返回 exactAlarmGranted=true，但只有 Android 通过 AlarmManager 调度。
   const showReminders = hostPlatform === 'android' && exactAlarmGranted !== null;
-
-  const repeatSelectOptions = useMemo<SelectOption<string>[]>(
-    () => REPEAT_PRESETS.map((o) => ({ value: o.value, label: t(o.zh, o.en) })),
-    [t],
-  );
 
   const repeatValue =
     draft.repeat === 'weekly' && !customWeekdays
@@ -572,16 +567,20 @@ export function BotSchedules({
               </label>
               <div className="bot-sched-row">
                 <label className="bot-sched-row-label" htmlFor="bot-sched-repeat">{t('重复周期', 'Repeat')}</label>
-                <Select
+                <select
                   id="bot-sched-repeat"
                   className="bot-sched-select"
-                  size="sm"
-                  ariaLabel={t('重复周期', 'Repeat')}
+                  aria-label={t('重复周期', 'Repeat')}
                   value={repeatValue}
                   disabled={busy}
-                  options={repeatSelectOptions}
-                  onChange={handleRepeatChange}
-                />
+                  onChange={(e) => handleRepeatChange(e.target.value)}
+                >
+                  {REPEAT_PRESETS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {t(option.zh, option.en)}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {draft.repeat === 'once' ? (

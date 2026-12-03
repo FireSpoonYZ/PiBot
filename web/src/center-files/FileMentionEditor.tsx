@@ -248,9 +248,7 @@ function ensureTrailingSentinel(root: HTMLElement): void {
 }
 
 function renderPartsToDom(root: HTMLElement, parts: readonly BodyPart[], removeLabel: string): void {
-  while (root.firstChild) {
-    root.removeChild(root.firstChild);
-  }
+  root.replaceChildren();
   const normalized = compactParts(parts);
   for (let i = 0; i < normalized.length; i += 1) {
     const part = normalized[i];

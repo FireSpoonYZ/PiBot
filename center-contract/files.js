@@ -1,5 +1,5 @@
 // Browser-safe Center Files constants, error codes, and pure validation/normalization helpers.
-// Keep in sync with center-contract/files.d.ts and center-contract/index.d.ts.
+// Keep in sync with center-contract/files.d.ts (re-exported by center-contract/index.d.ts).
 
 export const CENTER_FILE_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
 export const CENTER_FILE_DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;

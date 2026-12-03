@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { mobileHaptic } from '../native/tauri-host';
 import { useText } from '../ui';
+import { isCoarsePointer, useCoarsePointer } from '../useCoarsePointer';
 import type { GlobalTasksController } from './useGlobalTasks';
 
 export interface TaskCreateViewProps {
@@ -10,36 +11,12 @@ export interface TaskCreateViewProps {
   onClose: () => void;
 }
 
-const isCoarsePointerQuery = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointerQuery);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarse(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
-  return coarse;
-}
-
 export function TaskCreateView({ controller, onClose }: TaskCreateViewProps) {
   const t = useText();
   const inputId = useId();
   const hintId = useId();
   const errorId = useId();
-  const isCoarse = useIsCoarsePointer();
+  const isCoarse = useCoarsePointer();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -51,7 +28,7 @@ export function TaskCreateView({ controller, onClose }: TaskCreateViewProps) {
 
   // Focus textarea on mount ONLY on non-coarse pointers so touch keyboards never pop up unexpectedly.
   useEffect(() => {
-    if (isCoarsePointerQuery()) return;
+    if (isCoarsePointer()) return;
     textareaRef.current?.focus();
   }, []);
 

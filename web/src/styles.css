@@ -1,7 +1,18 @@
-@import "tailwindcss";
 @import "katex/dist/katex.min.css";
 @import "./design-system/tokens.css";
 @import "./layout/stability.css";
+
+@layer reset, base;
+
+@layer reset {
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden]:where(:not([hidden="until-found"])) { display: none !important; }
+  h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd, pre { margin: 0; }
+  ul, ol { margin: 0; padding: 0; }
+  button, input, select, textarea { font: inherit; color: inherit; margin: 0; }
+  button { padding: 0; }
+  img { display: block; max-width: 100%; height: auto; }
+}
 
 :root {
   font-family: var(--font-sans);
@@ -24,7 +35,6 @@
   --bs-hairline: var(--border-subtle);
   --bs-radius: var(--radius-md);
 }
-* { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; background: var(--ground); color: var(--ink-primary); }
 html { -webkit-tap-highlight-color: transparent; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; caret-color: var(--signal-primary); }
 ::selection { background: var(--signal-primary-soft); }
@@ -34,7 +44,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: .42; cursor: default; }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
-:is(.button, .secondary-button, .danger-button, .icon-button, .quiet-button, .small-button, .send-button, .hub-primary-submit, .hub-outline-btn, .snippet-chip, .grok-composer-action-pill, .grok-computer-action-chip, .grok-computer-start-pill, .grok-weekday-chip, .grok-model-quick-chip, .grok-discover-btn, .grok-pill-toast-action, .image-attachment-viewer-close):active:not(:disabled) { transform: scale(0.97); opacity: .88; }
+:is(.button, .secondary-button, .danger-button, .icon-button, .quiet-button, .small-button, .send-button, .hub-primary-submit, .hub-outline-btn, .snippet-chip, .grok-composer-action-pill, .grok-computer-action-chip, .grok-computer-start-pill, .grok-weekday-chip, .grok-model-quick-chip, .grok-discover-btn, .image-attachment-viewer-close):active:not(:disabled) { transform: scale(0.97); opacity: .88; }
 svg { stroke-width: 1.8; flex-shrink: 0; }
 svg:not([width]):not([height]) { width: 22px; height: 22px; }
 h1, h2, h3, h4 { margin-top: 0; text-wrap: balance; }
@@ -104,21 +114,8 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .message.user .markdown { white-space: normal; }
 .message-actions { display: flex; gap: 2px; color: var(--muted); margin: 8px 0 0 -10px; }
 .message-actions svg { width: 19px; height: 19px; }
-.markdown { overflow-wrap: anywhere; }
-.markdown p { margin: 0 0 14px; }
-.markdown > :first-child { margin-top: 0; }
-.markdown > :last-child { margin-bottom: 0; }
-.markdown h1, .markdown h2, .markdown h3 { margin: 24px 0 12px; font-weight: 650; }
-.markdown h1 { font-size: 1.65rem; }.markdown h2 { font-size: 1.4rem; }.markdown h3 { font-size: 1.15rem; }
-.markdown ul { list-style: disc; }.markdown ol { list-style: decimal; }
-.markdown ul, .markdown ol { padding-left: 24px; margin-block: 12px; }
-.markdown li { margin-block: 5px; }
-.markdown blockquote { border-left: 3px solid var(--accent); color: var(--muted); padding-left: 14px; margin: 16px 0; }
-.markdown pre, .tool pre { overflow: auto; white-space: pre; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-inset); font: var(--text-sm)/1.6 var(--font-mono); }
-.markdown code { font: .88em/1.5 var(--font-mono); }
-.markdown :not(pre) > code { background: var(--surface-inset); border: 1px solid var(--border-subtle); padding: 2px 5px; border-radius: var(--radius-xs); }
-.katex-display { max-width: 100%; overflow-x: auto; }
 .tool { margin-block: 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface) 24%, var(--bg)); overflow: hidden; }
+.tool pre { overflow: auto; white-space: pre; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-inset); font: var(--text-sm)/1.6 var(--font-mono); }
 .tool summary { display: block; padding: 6px 14px 0; cursor: pointer; list-style: none; touch-action: manipulation; }
 .tool summary::-webkit-details-marker { display: none; }
 .tool summary:focus-visible { outline-offset: -3px; border-radius: 12px; }
@@ -607,19 +604,6 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .bot-chat-system-notice .hub-outline-btn { position: relative; min-height: 28px; padding: 2px 10px; border-radius: var(--radius-full); font-size: var(--text-xs); }
 .bot-chat-system-notice .hub-outline-btn::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max(100%, var(--tap-min)); height: max(100%, var(--tap-min)); }
 .grok-chat-composer-area { flex: none; position: relative; padding: 6px 14px calc(var(--bottom) + 10px); background: var(--bg); }
-.bot-chat-toast { position: absolute; z-index: var(--z-toast); bottom: calc(100% + var(--space-3)); left: 0; right: 0; margin-inline: auto; width: max-content; max-width: min(440px, calc(100% - 28px)); padding: 10px 15px; border-radius: var(--radius-full); background: var(--surface-overlay); color: var(--ink-primary); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-float); font-size: var(--text-sm); font-variant-numeric: tabular-nums; line-height: 1.4; overflow-wrap: anywhere; display: flex; align-items: center; gap: 9px; pointer-events: auto; animation: grok-pop-up var(--dur-base) var(--ease-out) both; }
-.grok-pill-toast.is-warning .grok-toast-icon { color: var(--color-warning); }
-.grok-pill-toast.is-danger .grok-toast-icon { color: var(--danger); }
-.grok-pill-toast.is-info .grok-toast-icon { color: var(--color-info); }
-.grok-pill-toast.is-success .grok-toast-icon { color: var(--color-success); }
-.grok-toast-icon { width: 17px; height: 17px; flex-shrink: 0; }
-.grok-pill-toast-body { display: flex; flex-direction: column; min-width: 0; }
-.grok-pill-toast-title { font-weight: var(--weight-semibold); font-size: var(--text-sm); color: var(--text); }
-.grok-pill-toast-desc { font-size: var(--text-xs); color: var(--muted); }
-.grok-pill-toast-action { position: relative; min-height: 28px; padding: 0 11px; border-radius: var(--radius-full); background: var(--color-primary); color: var(--color-on-primary); font-size: var(--text-xs); font-weight: var(--weight-semibold); white-space: nowrap; flex-shrink: 0; }
-.grok-pill-toast-action::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max(100%, var(--tap-min)); height: max(100%, var(--tap-min)); }
-.grok-pill-toast-close { position: relative; width: 24px; height: 24px; border-radius: var(--radius-full); display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex-shrink: 0; }
-.grok-pill-toast-close::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: var(--tap-min); height: var(--tap-min); }
 .bot-plus-popover, .bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up 160ms var(--ease-out) both; }
 .bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 46px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); text-align: left; font-size: var(--text-md); font-weight: var(--weight-medium); }
 @media (hover: hover) and (pointer: fine) { .bot-plus-popover button:hover, .bot-slash-item:hover { background: var(--surface-1); } }
@@ -866,7 +850,6 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
   .grok-floating-menu,
   .grok-chat-search-strip,
   .bot-chat-system-notice,
-  .bot-chat-toast,
   .bot-plus-popover,
   .bot-slash-popover { animation: none; }
   .sand-activity-label-text.is-shimmering { animation: none; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: var(--ink-secondary); }
@@ -895,7 +878,7 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
   .grok-toggle-knob { transition-property: opacity, color, background-color, border-color; }
   .bot-hub-shell.drawer-left-active .hub-main.is-scaled,
   .bot-hub-shell.drawer-left-active .bot-chat-view.is-scaled { transform: none; }
-  :is(.button, .secondary-button, .danger-button, .icon-button, .quiet-button, .small-button, .send-button, .hub-primary-submit, .hub-outline-btn, .snippet-chip, .grok-composer-action-pill, .grok-computer-action-chip, .grok-computer-start-pill, .grok-weekday-chip, .grok-model-quick-chip, .grok-discover-btn, .grok-pill-toast-action, .image-attachment-viewer-close):active:not(:disabled),
+  :is(.button, .secondary-button, .danger-button, .icon-button, .quiet-button, .small-button, .send-button, .hub-primary-submit, .hub-outline-btn, .snippet-chip, .grok-composer-action-pill, .grok-computer-action-chip, .grok-computer-start-pill, .grok-weekday-chip, .grok-model-quick-chip, .grok-discover-btn, .image-attachment-viewer-close):active:not(:disabled),
   :is(.hub-circle-btn, .grok-floating-circle-btn, .grok-chat-center-pill, .hub-hero-button, .grok-profile-edit-pill, .grok-done-pill-btn, .grok-composer-plus-circle):active:not(:disabled),
   :is(.hub-bot-row, .grok-computer-circle-btn, .grok-computer-takeover-pill, .bot-tool-detail-mini-btn, .grok-profile-avatar-btn, .grok-edit-avatar-wrap, .grok-shape-cell, .grok-color-swatch, .sand-grok-bot-mark.is-interactive, .grok-notice-action-pill):active { transform: none; }
 }

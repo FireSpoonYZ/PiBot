@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const BOOT_INSETS_SRC = path.join(ROOT, 'mobile', 'web', 'public', 'boot-insets.js');
@@ -38,7 +37,7 @@ export default defineConfig({
   root: path.join(ROOT, 'mobile', 'web'),
   base: './',
   publicDir: path.join(ROOT, 'assets'),
-  plugins: [react(), tailwindcss(), mobileBootInsetsPlugin()],
+  plugins: [react(), mobileBootInsetsPlugin()],
   build: {
     outDir: path.join(ROOT, 'mobile', 'build', 'web'),
     emptyOutDir: true,
