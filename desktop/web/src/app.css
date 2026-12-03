@@ -3,9 +3,19 @@
  * Desktop-only primitives are scoped under .desktop-shell / .desktop-dialog so
  * shared components reused by mobile/remote pages are not visually disturbed. */
 
-@import "tailwindcss";
 @import "katex/dist/katex.min.css";
 @import "../../../web/src/design-system/tokens.css";
+
+@layer reset, base;
+
+@layer reset {
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden]:where(:not([hidden="until-found"])) { display: none !important; }
+  h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd, pre { margin: 0; }
+  ul, ol { margin: 0; padding: 0; }
+  button, input, select, textarea { font: inherit; color: inherit; margin: 0; }
+  img { display: block; max-width: 100%; height: auto; }
+}
 
 /* Pure token aliases consumed by desktop settings, capabilities & shared modules (zero raw color literals) */
 :root {
@@ -34,8 +44,6 @@
 }
 
 /* ————— Base reset & browser surface polish ————— */
-
-* { box-sizing: border-box; }
 
 html, body, #root { height: 100%; margin: 0; }
 html {
@@ -66,13 +74,12 @@ h2 { font-size: 19px; }
 h3 { font-size: 16px; }
 h4 { font-size: 14px; }
 p { margin: 0 0 8px; }
-ul, ol { margin: 0; padding: 0; }
 
 a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 3px; }
 code { font-family: var(--font-mono); font-size: .92em; overflow-wrap: anywhere; }
 pre { margin: 0; font-family: var(--font-mono); }
 
-/* Layered base form/button defaults — keeps Tailwind preflight overridden for bare elements
+/* Layered base form/button defaults — sits above @layer reset for bare elements
  * while never clobbering unlayered component styles (.ca-* / .ui-* / .bs-*) or breaking
  * Flexbox automatic min-height sizing on buttons inside scrollable flex columns. */
 @layer base {

@@ -1,7 +1,18 @@
-@import "tailwindcss";
 @import "katex/dist/katex.min.css";
 @import "./design-system/tokens.css";
 @import "./layout/stability.css";
+
+@layer reset, base;
+
+@layer reset {
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden]:where(:not([hidden="until-found"])) { display: none !important; }
+  h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd, pre { margin: 0; }
+  ul, ol { margin: 0; padding: 0; }
+  button, input, select, textarea { font: inherit; color: inherit; margin: 0; }
+  button { padding: 0; }
+  img { display: block; max-width: 100%; height: auto; }
+}
 
 :root {
   font-family: var(--font-sans);
@@ -24,7 +35,6 @@
   --bs-hairline: var(--border-subtle);
   --bs-radius: var(--radius-md);
 }
-* { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; background: var(--ground); color: var(--ink-primary); }
 html { -webkit-tap-highlight-color: transparent; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; caret-color: var(--signal-primary); }
 ::selection { background: var(--signal-primary-soft); }
