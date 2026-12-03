@@ -55,6 +55,11 @@
   --accent-soft: var(--color-primary-soft); --selection: var(--color-selection);
   --danger: var(--color-danger); --danger-soft: color-mix(in srgb, var(--color-danger) 10%, transparent);
   --warn: var(--color-warning); --warning: var(--color-warning); --success: var(--color-success); --ok: var(--color-success);
+  --border-default: var(--color-line);
+  --ink-primary: var(--color-text);
+  --state-info-soft: var(--color-primary-soft);
+  --state-attention-soft: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  --state-live-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
   --bs-accent: var(--color-primary); --bs-card: var(--color-surface-2); --bs-hairline: var(--color-line); --bs-radius: var(--radius-md);
 }
 
@@ -77,6 +82,8 @@
   --color-danger: #f87171;
   --color-warning: #fbbf24;
   --color-success: #4ade80;
+  --state-attention-soft: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  --state-live-soft: color-mix(in srgb, var(--color-success) 16%, transparent);
   --color-scrim: rgb(0 0 0 / .62);
 }
 
@@ -101,6 +108,8 @@
     --color-danger: #f87171;
     --color-warning: #fbbf24;
     --color-success: #4ade80;
+    --state-attention-soft: color-mix(in srgb, var(--color-warning) 16%, transparent);
+    --state-live-soft: color-mix(in srgb, var(--color-success) 16%, transparent);
     --color-scrim: rgb(0 0 0 / .62);
   }
 }
