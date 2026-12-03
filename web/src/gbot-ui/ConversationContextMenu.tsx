@@ -8,28 +8,10 @@ import { ActionSheet } from '../components/ui';
 import { getViewportSafeBounds, useTopLayerClose } from '../components/ui/Overlay';
 import { mobileHaptic } from '../native/tauri-host';
 import { useText } from '../ui';
+import { useCoarsePointer } from '../useCoarsePointer';
 import type { ConversationMenuPosition } from './useConversationRowInteractions';
 
 const MENU_MARGIN = 8;
-
-function isCoarsePointer(): boolean {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(pointer: coarse)').matches;
-}
-
-function useIsCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(isCoarsePointer);
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    const onChange = (event: MediaQueryListEvent) => setCoarse(event.matches);
-    setCoarse(mql.matches);
-    mql.addEventListener('change', onChange);
-    return () => mql.removeEventListener('change', onChange);
-  }, []);
-  return coarse;
-}
 
 export interface ConversationMenuItem {
   key: string;
@@ -55,7 +37,7 @@ export function ConversationContextMenu({
   onViewPrivateChats,
 }: ConversationContextMenuProps) {
   const t = useText();
-  const coarsePointer = useIsCoarsePointer();
+  const coarsePointer = useCoarsePointer();
   const hostRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const focusReturnRef = useRef<HTMLElement | null>(null);

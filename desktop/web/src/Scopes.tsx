@@ -34,6 +34,7 @@ import { botAvatarKey } from '../../../web/src/botAvatarSync';
 import { resolveAssistantFailureDetail, type KnownBotSummary } from '../../../web/src/chatTurnModel';
 import { buildDmScopeTimeline } from '../../../web/src/dmScopeTimeline';
 import { useDmScopeExecution } from '../../../web/src/useDmScopeExecution';
+import { useCoarsePointer } from '../../../web/src/useCoarsePointer';
 import { DmScopeExecutionRow } from '../../../web/src/DmScopeExecutionRow';
 import {
   ConversationChatHeader,
@@ -336,23 +337,7 @@ function RoomComposer({
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [lastRecord, setLastRecord] = useState<{ deviceId: string; id: string; accepted: boolean } | null>(null);
-  const [coarsePointer, setCoarsePointer] = useState(
-    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(pointer: coarse)');
-    setCoarsePointer(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setCoarsePointer(event.matches);
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(onChange);
-      return () => mql.removeListener(onChange);
-    }
-  }, []);
+  const coarsePointer = useCoarsePointer();
   const composerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<FileMentionEditorHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
