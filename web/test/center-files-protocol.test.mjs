@@ -5,10 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  CENTER_FILES_SSE_EVENT,
+  CENTER_FILE_DEFAULT_MAX_BYTES,
+  CENTER_FILE_DEFAULT_QUOTA_BYTES,
+  CENTER_FILE_KINDS,
   CENTER_FILE_MAX_BODY_PARTS,
   CENTER_FILE_MAX_BODY_PARTS_REFS,
   CENTER_FILE_MAX_NAME_BYTES,
+  CENTER_FILE_MCP_MAX_BYTES,
+  CENTER_FILE_MCP_PART_MAX_BYTES,
   CENTER_FILE_PRESENTATION_KIND,
+  CENTER_FILE_PREVIEW_KINDS,
   extractCenterFileRefs,
   flattenBodyParts,
   isUuid,
@@ -16,6 +23,29 @@ import {
   safeDownloadFileName,
   validateCenterFileName,
 } from '../../center-contract/files.js';
+import {
+  extractCenterFileRefs as webExtractCenterFileRefs,
+  flattenBodyParts as webFlattenBodyParts,
+  isUuid as webIsUuid,
+  normalizeBodyParts as webNormalizeBodyParts,
+  partsToPlainText as webPartsToPlainText,
+  readBodyParts as webReadBodyParts,
+  safeDownloadFileName as webSafeDownloadFileName,
+  validateCenterFileName as webValidateCenterFileName,
+} from '../src/center-files/bodyParts.ts';
+import {
+  CENTER_FILES_SSE_EVENT as WEB_CENTER_FILES_SSE_EVENT,
+  CENTER_FILE_DEFAULT_MAX_BYTES as WEB_CENTER_FILE_DEFAULT_MAX_BYTES,
+  CENTER_FILE_DEFAULT_QUOTA_BYTES as WEB_CENTER_FILE_DEFAULT_QUOTA_BYTES,
+  CENTER_FILE_KINDS as WEB_CENTER_FILE_KINDS,
+  CENTER_FILE_MAX_BODY_PARTS as WEB_CENTER_FILE_MAX_BODY_PARTS,
+  CENTER_FILE_MAX_BODY_PARTS_REFS as WEB_CENTER_FILE_MAX_BODY_PARTS_REFS,
+  CENTER_FILE_MAX_NAME_BYTES as WEB_CENTER_FILE_MAX_NAME_BYTES,
+  CENTER_FILE_MCP_MAX_BYTES as WEB_CENTER_FILE_MCP_MAX_BYTES,
+  CENTER_FILE_MCP_PART_MAX_BYTES as WEB_CENTER_FILE_MCP_PART_MAX_BYTES,
+  CENTER_FILE_PRESENTATION_KIND as WEB_CENTER_FILE_PRESENTATION_KIND,
+  CENTER_FILE_PREVIEW_KINDS as WEB_CENTER_FILE_PREVIEW_KINDS,
+} from '../src/center-files/types.ts';
 import { openPendingStore } from '../../host-core/pending-store.js';
 import {
   ALL_LIVE_EXTENSIONS,
@@ -211,6 +241,182 @@ test('center-contract/files.js validates display names, sanitizes download names
       `expected normalizeBodyParts to reject ${JSON.stringify(badParts)}`,
     );
   }
+});
+
+test('web/src/center-files/bodyParts.ts and types.ts share single wire contract parity with center-contract/files.js', () => {
+  // 1) Shared functions and constants are re-exported directly from center-contract/files.js
+  assert.equal(webIsUuid, isUuid);
+  assert.equal(webValidateCenterFileName, validateCenterFileName);
+  assert.equal(webSafeDownloadFileName, safeDownloadFileName);
+  assert.equal(webFlattenBodyParts, flattenBodyParts);
+  assert.equal(webNormalizeBodyParts, normalizeBodyParts);
+  assert.equal(webExtractCenterFileRefs, extractCenterFileRefs);
+
+  assert.equal(WEB_CENTER_FILE_DEFAULT_MAX_BYTES, CENTER_FILE_DEFAULT_MAX_BYTES);
+  assert.equal(WEB_CENTER_FILE_DEFAULT_QUOTA_BYTES, CENTER_FILE_DEFAULT_QUOTA_BYTES);
+  assert.equal(WEB_CENTER_FILE_MCP_MAX_BYTES, CENTER_FILE_MCP_MAX_BYTES);
+  assert.equal(WEB_CENTER_FILE_MCP_PART_MAX_BYTES, CENTER_FILE_MCP_PART_MAX_BYTES);
+  assert.equal(WEB_CENTER_FILE_MAX_BODY_PARTS_REFS, CENTER_FILE_MAX_BODY_PARTS_REFS);
+  assert.equal(WEB_CENTER_FILE_MAX_BODY_PARTS, CENTER_FILE_MAX_BODY_PARTS);
+  assert.equal(WEB_CENTER_FILE_MAX_NAME_BYTES, CENTER_FILE_MAX_NAME_BYTES);
+  assert.equal(WEB_CENTER_FILE_KINDS, CENTER_FILE_KINDS);
+  assert.equal(WEB_CENTER_FILE_PREVIEW_KINDS, CENTER_FILE_PREVIEW_KINDS);
+  assert.equal(WEB_CENTER_FILE_PRESENTATION_KIND, CENTER_FILE_PRESENTATION_KIND);
+  assert.equal(WEB_CENTER_FILES_SSE_EVENT, CENTER_FILES_SSE_EVENT);
+
+  // 2) 64 vs 65 adjacent text parts (checked BEFORE merging adjacent text)
+  const sixtyFourTextParts = Array.from({ length: CENTER_FILE_MAX_BODY_PARTS }, (_, i) => ({
+    type: 'text',
+    text: `p${i}`,
+  }));
+  const sixtyFiveTextParts = [...sixtyFourTextParts, { type: 'text', text: 'overflow' }];
+  const expectedMerged64 = [{ type: 'text', text: sixtyFourTextParts.map((p) => p.text).join('') }];
+
+  assert.deepEqual(webNormalizeBodyParts(sixtyFourTextParts), normalizeBodyParts(sixtyFourTextParts));
+  assert.deepEqual(webNormalizeBodyParts(sixtyFourTextParts), expectedMerged64);
+  assert.deepEqual(webReadBodyParts(sixtyFourTextParts), expectedMerged64);
+
+  assert.throws(
+    () => normalizeBodyParts(sixtyFiveTextParts),
+    (err) => err?.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => webNormalizeBodyParts(sixtyFiveTextParts),
+    (err) => err?.code === 'INVALID_ARGUMENT',
+  );
+  assert.equal(webReadBodyParts(sixtyFiveTextParts), undefined);
+
+  // 3) Unexpected extra fields on text and centerFile parts rejected identically
+  const extraFieldFixtures = [
+    [{ type: 'text', text: 'hello', extra: 1 }],
+    [{ type: 'centerFile', libraryId: LIB_ID, fileId: FILE_ID_A, nameAtInsert: 'spec.pdf', extra: true }],
+  ];
+  for (const fixture of extraFieldFixtures) {
+    assert.throws(
+      () => normalizeBodyParts(fixture),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.throws(
+      () => webNormalizeBodyParts(fixture),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.equal(webReadBodyParts(fixture), undefined);
+  }
+
+  // 4) Unpaired UTF-16 surrogates rejected in text, nameAtInsert, expectedText, and filenames
+  const surrogatePartFixtures = [
+    [{ type: 'text', text: 'bad\uD800text' }],
+    [{ type: 'text', text: 'bad\uDC00text' }],
+    [{ type: 'centerFile', libraryId: LIB_ID, fileId: FILE_ID_A, nameAtInsert: 'bad\uD800.txt' }],
+    [{ type: 'centerFile', libraryId: LIB_ID, fileId: FILE_ID_A, nameAtInsert: 'bad\uDC00.txt' }],
+  ];
+  for (const fixture of surrogatePartFixtures) {
+    assert.throws(
+      () => normalizeBodyParts(fixture),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.throws(
+      () => webNormalizeBodyParts(fixture),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.throws(
+      () => flattenBodyParts(fixture),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.throws(
+      () => webFlattenBodyParts(fixture),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.equal(webReadBodyParts(fixture), undefined);
+  }
+  assert.throws(
+    () => normalizeBodyParts([{ type: 'text', text: 'ok' }], 'bad\uD800'),
+    (err) => err?.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => webNormalizeBodyParts([{ type: 'text', text: 'ok' }], 'bad\uD800'),
+    (err) => err?.code === 'INVALID_ARGUMENT',
+  );
+  assert.equal(webReadBodyParts([{ type: 'text', text: 'ok' }], 'bad\uD800'), undefined);
+
+  // 5) Filename edge cases (trimming, NFC normalization, padded dot segments, surrogates, byte cap)
+  for (const [rawName, expectedName] of [
+    ['  e\u0301tude.txt  ', '\u00e9tude.txt'],
+    ['  report.pdf  ', 'report.pdf'],
+    ['中'.repeat(85), '中'.repeat(85)],
+  ]) {
+    assert.equal(validateCenterFileName(rawName), expectedName);
+    assert.equal(webValidateCenterFileName(rawName), expectedName);
+  }
+  for (const invalidName of [
+    '',
+    '   ',
+    '.',
+    '..',
+    ' . ',
+    ' .. ',
+    '\treport.pdf',
+    'dir/file.txt',
+    'dir\\file.txt',
+    'bidi\u202etxt.exe',
+    'bad\uD800name.txt',
+    'bad\uDC00name.txt',
+    '中'.repeat(86),
+    null,
+  ]) {
+    assert.throws(
+      () => validateCenterFileName(invalidName),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+    assert.throws(
+      () => webValidateCenterFileName(invalidName),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+  }
+  for (const rawDownload of [
+    '  report.txt...  ',
+    'CON',
+    'con.txt',
+    'bad\uD800name.txt',
+    `${'汉'.repeat(100)}.pdf`,
+  ]) {
+    const expected = safeDownloadFileName(rawDownload);
+    const actual = webSafeDownloadFileName(rawDownload);
+    assert.equal(actual, expected);
+    assert.equal(actual.isWellFormed(), true);
+  }
+  assert.throws(
+    () => webSafeDownloadFileName(null),
+    (err) => err?.code === 'INVALID_ARGUMENT',
+  );
+
+  // 6) Tolerant readBodyParts preserves valid historical payloads and returns undefined on invalid inputs
+  const validRaw = [
+    { type: 'text', text: 'See ' },
+    { type: 'text', text: '' },
+    { type: 'centerFile', libraryId: LIB_ID, fileId: FILE_ID_A, nameAtInsert: '  e\u0301tude.pdf  ' },
+  ];
+  const expectedFlattened = 'See @\u00e9tude.pdf';
+  const readValid = webReadBodyParts(validRaw, expectedFlattened);
+  assert.deepEqual(readValid, normalizeBodyParts(validRaw, expectedFlattened));
+  assert.equal(webPartsToPlainText(readValid), expectedFlattened);
+  assert.equal(webPartsToPlainText(null), '');
+  assert.equal(webPartsToPlainText(undefined), '');
+  assert.equal(webPartsToPlainText([]), '');
+
+  for (const malformed of [
+    null,
+    undefined,
+    'plain string',
+    {},
+    123,
+    [{ type: 'unknown', text: 'x' }],
+    [{ type: 'centerFile', libraryId: 'not-a-uuid', fileId: FILE_ID_A, nameAtInsert: 'a.txt' }],
+    [{ type: 'centerFile', libraryId: LIB_ID, fileId: FILE_ID_A, nameAtInsert: ' .. ' }],
+  ]) {
+    assert.equal(webReadBodyParts(malformed), undefined);
+  }
+  assert.equal(webReadBodyParts(validRaw, 'mismatched text'), undefined);
 });
 
 test('host-core/pending-store.js uses schema user_version === 2, migrates v1 -> v2, round-trips body_parts_json, and distinguishes identical text with different fileIds', () => {
