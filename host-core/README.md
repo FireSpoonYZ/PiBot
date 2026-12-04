@@ -1444,7 +1444,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 - **Host 没搬家**：默认 Java 进程里仍是用户显式启动的 specialUse FGS，Host 本体在它拉起的受监督 Node Mobile 子进程里运行；`files/bot-host`、`bot_host_credentials`、`bot_host_voice(_secrets)` 路径与语义不变；公开 v2 方法仍 **35 个**，不新增 HTTP/中继线路。
 - **界面在独立进程**：`:tauri_ui`（Tauri 2.12.5 / wry 0.57 的 Android 退出路径会 `std::process::exit`，同进程会杀死 Host）。UI 经私有、非导出、同 UID 校验的 Binder 服务打开 socket FD，业务走 JSONL；可调操作限定为既有 Host 数据操作加 `uiSettings`/`pause`，`start`/`stop`/`openLegacy`/`reconnect`/`hide` 是 UI 本地动作，不是 Host 方法。
-- **有界协议**：40 MiB 行/请求、8 个在途普通请求、8 帧/80 MiB 事件预算、保留 pause/清理通道、25 s 请求与 5 s 绑定截止、按 generation 的投递身份、单一原生事件代理与最多一个等待 ACK 的事件帧。
+- **有界协议**：40 MiB 行/请求、Node/Java 桥 64 个在途普通请求（`BRIDGE_MAX_CONTROL_CALLS = 64`，M18 原为 8）、32 帧/80 MiB 事件预算（M18 原为 8 帧）、保留 `pause`/`cancelObservation`/清理通道、25 s 请求与 5 s 绑定截止、按 generation 的投递身份、单一原生事件代理与最多一个等待 ACK 的事件帧。
 - **生命周期**：关闭界面/观察/EOF 只释放该会话的观察与语音捕获，不调用 manager 的 stop/suspend；Host 只在用户显式停止 FGS 或显式操作时结束，不自动重启、不重放已受理请求。
 - **语音**：沿用原冻结 botId/requestId 一次提交与事件形状；新增按 botId/requestId 限定作用域的 finish/cancel 重载，迟到回调不会取消他人捕获。
 
@@ -1467,9 +1467,9 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 ### 进程与协议
 
-- `android-runtime.js` 新增 `mode === 'client'`：只 `openDesktopClient({dataRoot})`（ui store + pending 账本 + 固定传输），ready id 用 broker 的 `clientId`；**从不**打开 Host/Runtime、不读模型凭据、不发 native 工具调用。与 Host 共用 `BotHostProcess`（Node Mobile）单例生命周期，但由 `BotHostClient` 以独立 `files/bot-client` 懒启动，与 `files/bot-host` 隔离。
-- 桥的私有入口只新增 `clientRequest`/`clientObserve`/`clientUnobserve` 与观察事件 `clientFrame`（`data` 即 `DesktopObservationEvent`）；**没有** `clientClose`，公开仍是 4 个 Tauri 命令与 Host 方法表（M20-01 交付时 35 个，含后续 SOUL 增量现为 37 个）。`clientUnobserve` 与 `pause` 为保留清理操作，不受普通 8 个在途上限约束；普通 RPC 仍 8 个、观察仍 8 路。
-- broker 侧 `unobserve` 是纯本地取消：不受 connect/disconnect 切换阻塞，否则取消的观察会泄漏槽位；它同步返回、不会堆积。broker 普通请求不再设 8 个并发上限，观察 8 路与普通调用 25 s 超时保持不变。
+- `android-runtime.js` 新增 `mode === 'client'`：只 `openDesktopClient({dataRoot})`（ui store + pending 账本 + 固定传输），ready id 用 broker 的 `clientId`；**从不**打开 Host/Runtime、不读模型凭据、不发 native 工具调用。客户端操作白名单 `BRIDGE_CLIENT_OPERATIONS` 包含 `bot_sync`/`global_task_changes` 等增量同步操作；`BRIDGE_CENTER_EVENTS` 仅按显式白名单转发无业务负载的 `center_event`（`client-release-published`、`files-changed`、`tasks-changed`、`bot-directory-changed`、`capabilities`）。与 Host 共用 `BotHostProcess`（Node Mobile）单例生命周期，但由 `BotHostClient` 以独立 `files/bot-client` 懒启动，与 `files/bot-host` 隔离。
+- 桥的私有入口只新增 `clientRequest`/`clientObserve`/`clientUnobserve` 与观察事件 `clientFrame`（`data` 即 `DesktopObservationEvent`）；**没有** `clientClose`，公开仍是 4 个 Tauri 命令与 Host 方法表（M20-01 交付时 35 个，含后续 SOUL 增量现为 37 个）。`clientUnobserve`、`cancelObservation` 与 `pause` 为保留清理操作，不受普通 64 个在途上限（`BRIDGE_MAX_CONTROL_CALLS = 64`，M20-01 原为 8）约束；普通观察仍 8 路、scope 观察 32 路。
+- broker 侧 `unobserve` 是纯本地取消：不受 connect/disconnect 切换阻塞，否则取消的观察会泄漏槽位；它同步返回、不会堆积。broker 普通请求不再设 8 个并发上限，普通观察 8 路、scope 观察 32 路与普通调用 25 s 超时保持不变。
 - 生命周期：默认进程内单例管理器（冷态只构造）；一个 `clientRoot` 同时只允许一个 UI 会话持有，其余按 BUSY 拒绝；UI 关闭/EOF 只释放本会话观察与该 client child，不 stop/abort 远端 Agent，不自动重连、不重放变更。批量取消用 owned 8 槽与串行幂等清理。
 - 凭据：连接 token 与 relay CA 只在会话内存，不进 `desktop-ui.sqlite`/pending/localStorage，也不写日志。
 
@@ -1538,7 +1538,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 ### 超时链（八个 memory 方法与手动 compact）
 
-Hindsight 后端 120s ≤ 本机控制 HTTP 空闲 130s ≤ 中继/目标执行 135s ≤ 远端/本机客户端 140s ≤ 桌面 broker 145s ≤ 原生外层 150s，每层严格包含内层。手动压缩 `/compact` 复用同一组期限（摘要请求可能超过默认 20s/25s），其 HTTP 路由也使用 130s 空闲窗口。其他 RPC 的默认超时与请求体/头/写超时不变（仍 20s/25s；Node/中继/Host 普通控制 RPC 不再设 8/8/128 并发条数拒绝，实时观察与 Android bridge 既有上限不变）。调用方统一经 `controlMethodTimeoutMs`/`controlClientTimeoutMs`/`controlBrokerTimeoutMs` 取值，不使用过期常量。
+Hindsight 后端 120s ≤ 本机控制 HTTP 空闲 130s ≤ 中继/目标执行 135s ≤ 远端/本机客户端 140s ≤ 桌面 broker 145s ≤ 原生外层 150s，每层严格包含内层。手动压缩 `/compact` 复用同一组期限（摘要请求可能超过默认 20s/25s），其 HTTP 路由也使用 130s 空闲窗口。其他 RPC 的默认超时与请求体/头/写超时不变（仍 20s/25s；Node/中继/Host 普通控制 RPC 不再设 8/8/128 并发条数拒绝，Android bridge 控制调用上限现为 64（`BRIDGE_MAX_CONTROL_CALLS = 64`），实时观察上限不变）。调用方统一经 `controlMethodTimeoutMs`/`controlClientTimeoutMs`/`controlBrokerTimeoutMs` 取值，不使用过期常量。
 
 ## 每轮集中插件同步（turn admission，契约说明）
 

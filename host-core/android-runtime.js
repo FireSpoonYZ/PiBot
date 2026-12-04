@@ -13,7 +13,6 @@ import { messageError } from './message-protocol.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
 import { createControlClient } from './control-client.js';
 import { openHostService } from './host-service.js';
-import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
 import { openHost } from './host.js';
 import { openHostSettings } from './host-settings.js';
 import { openDesktopClient } from './desktop-client.js';
@@ -26,6 +25,7 @@ import {
   BRIDGE_MAX_NATIVE_CALLS,
   BRIDGE_NATIVE_TIMEOUT_MS,
   BRIDGE_CLIENT_OPERATIONS,
+  BRIDGE_CENTER_EVENTS,
   BRIDGE_ERROR_CODES,
   BRIDGE_OUTCOMES,
   normalizeInitFrame,
@@ -40,6 +40,7 @@ import {
   encodeFrameFrame,
   encodeNativeCallFrame,
   encodeNativeCancelFrame,
+  encodeCenterEventFrame,
   buildLine,
 } from './android-bridge-protocol.js';
 
@@ -687,7 +688,7 @@ export function createAndroidBridge(options = {}) {
   }
 
   function busyError(id) {
-    return fire(sendError(id, messageError('RPC_BUSY', 'bridge capacity reached')));
+    return fire(sendError(id, errorWithOutcome(messageError('RPC_BUSY', 'bridge capacity reached'), 'not-sent')));
   }
 
   function runCall(cmd) {
@@ -918,9 +919,9 @@ export function createAndroidBridge(options = {}) {
   function handleClientEvent(event) {
     if (!isPlainObject(event)) return;
     if (event.type === 'center_event') {
-      if (phase !== 'ready' || (event.event !== 'client-release-published' && event.event !== CENTER_FILES_SSE_EVENT)) return;
+      if (phase !== 'ready' || typeof event.event !== 'string' || !BRIDGE_CENTER_EVENTS.has(event.event)) return;
       return fire(sendFrameObject(
-        { type: 'center_event', event: event.event },
+        encodeCenterEventFrame(event.event),
         BRIDGE_MAX_CONTROL_BYTES,
         CENTER_EVENT_LABEL,
       ));

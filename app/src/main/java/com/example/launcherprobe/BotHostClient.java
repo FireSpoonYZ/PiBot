@@ -39,7 +39,7 @@ final class BotHostClient {
 
     /** 与 Host 状态目录隔离的客户端根（profiles/drafts/pending 都在其下）。 */
     private static final String DATA_ROOT = "bot-client";
-    private static final int CONTROL_QUEUE_CAPACITY = 8;
+    private static final int CONTROL_QUEUE_CAPACITY = 64;
     private static final Object INSTANCE_LOCK = new Object();
     private static BotHostClient instance;
 
@@ -49,6 +49,7 @@ final class BotHostClient {
     private final BooleanSupplier serviceActive;
     private final Runnable releasePublishedAction;
     private final Runnable filesChangedAction;
+    private final Consumer<String> centerChangeAction;
     private long centerRevision;
     // 更新代次也随 broker 断线/重连变化，不改变 center_connect 的在途修订号。
     private long updateGeneration;
@@ -113,20 +114,27 @@ final class BotHostClient {
         this(context.getApplicationContext(),
                 BotClientService::isActive,
                 () -> ClientUpdater.get(context.getApplicationContext()).onReleasePublished(),
-                () -> CenterFileClient.notifyFilesChanged(context.getApplicationContext()));
+                () -> CenterFileClient.notifyFilesChanged(context.getApplicationContext()),
+                BotHostUiBridgeService::notifyCenterChange);
     }
 
     BotHostClient(Context context, BooleanSupplier serviceActive, Runnable releasePublishedAction) {
-        this(context, serviceActive, releasePublishedAction, null);
+        this(context, serviceActive, releasePublishedAction, null, null);
     }
 
     BotHostClient(Context context, BooleanSupplier serviceActive, Runnable releasePublishedAction,
                   Runnable filesChangedAction) {
+        this(context, serviceActive, releasePublishedAction, filesChangedAction, null);
+    }
+
+    BotHostClient(Context context, BooleanSupplier serviceActive, Runnable releasePublishedAction,
+                  Runnable filesChangedAction, Consumer<String> centerChangeAction) {
         this.context = context.getApplicationContext();
         this.credentials = new CenterClientCredentials(this.context);
         this.serviceActive = serviceActive;
         this.releasePublishedAction = releasePublishedAction;
         this.filesChangedAction = filesChangedAction;
+        this.centerChangeAction = centerChangeAction;
         this.control = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(CONTROL_QUEUE_CAPACITY),
                 runnable -> {
@@ -1064,7 +1072,8 @@ final class BotHostClient {
         if (process == null) return;
         boolean releasePublished = BotHostProcess.CENTER_EVENT_RELEASE_PUBLISHED.equals(event);
         boolean filesChanged = BotHostProcess.CENTER_EVENT_FILES_CHANGED.equals(event);
-        if (!releasePublished && !filesChanged) return;
+        boolean centerChange = BotHostProcess.isCenterChangeEvent(event);
+        if (!releasePublished && !filesChanged && !centerChange) return;
         if (!serviceActive.getAsBoolean()) return;
         boolean valid;
         synchronized (lock) {
@@ -1079,6 +1088,8 @@ final class BotHostClient {
             releasePublishedAction.run();
         } else if (filesChanged && filesChangedAction != null) {
             filesChangedAction.run();
+        } else if (centerChange && centerChangeAction != null) {
+            centerChangeAction.accept(event);
         }
     }
 

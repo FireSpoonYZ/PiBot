@@ -47,6 +47,15 @@ final class BotHostProcess {
 
     static final String CENTER_EVENT_RELEASE_PUBLISHED = "client-release-published";
     static final String CENTER_EVENT_FILES_CHANGED = "files-changed";
+    static final String CENTER_EVENT_TASKS_CHANGED = "tasks-changed";
+    static final String CENTER_EVENT_BOT_DIRECTORY_CHANGED = "bot-directory-changed";
+    static final String CENTER_EVENT_CAPABILITIES = "capabilities";
+
+    static boolean isCenterChangeEvent(String event) {
+        return CENTER_EVENT_TASKS_CHANGED.equals(event)
+                || CENTER_EVENT_BOT_DIRECTORY_CHANGED.equals(event)
+                || CENTER_EVENT_CAPABILITIES.equals(event);
+    }
 
     interface Listener {
         /** 同步于 launch 调用 start() 之前；为 Manager 提供尚未 ready 的对象。 */
@@ -79,7 +88,7 @@ final class BotHostProcess {
     private static final int PROTOCOL = 1;
     private static final int MAX_RAW_FRAME = 40 * 1024 * 1024;
     private static final int MAX_CONTROL_FRAME = 40 * 1024 * 1024;
-    private static final int MAX_REQUESTS = 8;
+    private static final int MAX_REQUESTS = 64;
     private static final int MAX_OBSERVERS = 8;
     private static final int MAX_SCOPE_OBSERVERS = 32;
     private static final long WRITE_TIMEOUT_MS = 5_000;
@@ -89,7 +98,7 @@ final class BotHostProcess {
     private static final long MEMORY_REQUEST_TIMEOUT_MS = 150_000;
     private static final long CLOSE_TIMEOUT_MS = 30_000;
     private static final long EXIT_AWAIT_MS = 5_000;
-    private static final int QUEUE_CAPACITY = 4;
+    private static final int QUEUE_CAPACITY = 32;
     private static final long QUEUE_BYTE_BUDGET = 80L * 1024 * 1024;
     private static final List<String> REQUEST_TYPES =
             Arrays.asList("call", "status", "settings_get", "settings_set");
@@ -835,7 +844,8 @@ final class BotHostProcess {
         if (!(rawEvent instanceof String)) return;
         String event = (String) rawEvent;
         if (!CENTER_EVENT_RELEASE_PUBLISHED.equals(event)
-                && !CENTER_EVENT_FILES_CHANGED.equals(event)) return;
+                && !CENTER_EVENT_FILES_CHANGED.equals(event)
+                && !isCenterChangeEvent(event)) return;
         notifyCenterEvent(event);
     }
 

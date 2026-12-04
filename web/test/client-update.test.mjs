@@ -10,6 +10,7 @@ import {
   CLIENT_UPDATE_FOREGROUND_DEBOUNCE_MS,
   CLIENT_UPDATE_FOREGROUND_EVENT,
   CLIENT_UPDATE_MIN_CHECK_MS,
+  CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS,
   CLIENT_UPDATE_OPEN_EVENT,
   CLIENT_UPDATE_PERIODIC_TICK_MS,
   CLIENT_UPDATE_POLL_MS,
@@ -218,6 +219,7 @@ test('graded cooldown constants and shouldRunAutoUpdateCheck enforce exact bound
   assert.equal(CLIENT_UPDATE_MIN_CHECK_MS, 320);
   assert.equal(CLIENT_UPDATE_CANCEL_DELAY_MS, 2500);
   assert.equal(CLIENT_UPDATE_FOREGROUND_DEBOUNCE_MS, 300);
+  assert.equal(CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS, 2500);
   assert.equal(CLIENT_UPDATE_PUSH_JITTER_MAX_MS, 3000);
   assert.equal(CLIENT_UPDATE_PERIODIC_TICK_MS, 60_000);
   assert.equal(CLIENT_UPDATE_RELEASE_PUBLISHED_EVENT, 'assistant-update-release-published');
@@ -453,6 +455,16 @@ test('controller supports unified Android nativeCheck with native cooldown autho
 
   controller.start({ ready: true, centerKey: 'https://center-a.example|android-1', nativeCheck: true });
   await settle();
+  // Android nativeCheck syncs cached status immediately and defers automatic startup check by 2500ms (T4 idle window).
+  assert.deepEqual(
+    calls.map(c => ({ op: c.op, params: c.params })),
+    [{ op: 'status', params: undefined }],
+  );
+
+  await clock.advanceByAndSettle(CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS - 1);
+  assert.equal(calls.length, 1);
+
+  await clock.advanceByAndSettle(1);
   assert.deepEqual(
     calls.map(c => ({ op: c.op, params: c.params })),
     [
@@ -1294,4 +1306,63 @@ test('desktop controller consumes CustomEvent push snapshots directly without ex
   assert.equal(controller.getSnapshot().status?.phase, 'downloading');
   assert.equal(controller.getSnapshot().status?.downloadedBytes, 512);
   controller.stop();
+});
+
+test('controller defers nativeCheck startup check cleanly, cancels on stop/hidden, and honors explicit startup delay overrides', async () => {
+  const clock = createFakeClock(5_000_000);
+  const win = createFakeEventTarget();
+  const doc = createFakeEventTarget({ hidden: false });
+  const calls = [];
+  const controller = createClientUpdateController({
+    request: async (op, params) => {
+      calls.push({ op, params, at: clock.now() });
+      return { phase: 'idle', currentVersion: '0.0.42' };
+    },
+    now: clock.now,
+    random: () => 0,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    windowTarget: win,
+    documentTarget: doc,
+  });
+
+  // 1) stop() before 2500ms cancels the deferred startup timer without firing updateCheck.
+  controller.start({ ready: true, centerKey: 'https://center-a.example|android-stop', nativeCheck: true });
+  await settle();
+  assert.deepEqual(calls.map(c => c.op), ['status']);
+  await clock.advanceByAndSettle(CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS - 500);
+  controller.stop();
+  assert.equal(clock.pendingCount(), 0);
+  await clock.advanceByAndSettle(5_000);
+  assert.deepEqual(calls.map(c => c.op), ['status']);
+
+  // 2) Going hidden before the deferred startup timer fires skips the startup check.
+  calls.length = 0;
+  controller.start({ ready: true, centerKey: 'https://center-a.example|android-hidden', nativeCheck: true });
+  await settle();
+  assert.deepEqual(calls.map(c => c.op), ['status']);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advanceByAndSettle(CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS);
+  assert.deepEqual(calls.map(c => c.op), ['status']);
+  doc.hidden = false;
+
+  // 3) Explicit startupCheckDelayMs: 0 runs startup check immediately even with nativeCheck: true.
+  calls.length = 0;
+  controller.start({
+    ready: true,
+    centerKey: 'https://center-a.example|android-immediate',
+    nativeCheck: true,
+    startupCheckDelayMs: 0,
+  });
+  await settle();
+  assert.deepEqual(
+    calls.map(c => ({ op: c.op, params: c.params })),
+    [
+      { op: 'status', params: undefined },
+      { op: 'check', params: { automatic: true, reason: 'startup' } },
+    ],
+  );
+  controller.stop();
+  assert.equal(clock.pendingCount(), 0);
 });

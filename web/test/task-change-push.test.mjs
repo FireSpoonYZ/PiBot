@@ -1253,13 +1253,29 @@ test('desktop Rust bridge, desktop UI, shared Host.tsx and Android runtime prese
   );
   assert.match(useGlobalTasksTs, /clearPendingPinChecks\(pendingPinChecksRef\.current\)/);
 
-  // Shared/Android UI caller does not wire desktop changeFeed and keeps legacy polling untouched.
+  // Shared/Mobile Host.tsx wires push taskChangeFeed + route-scoped history and removes stale task wrapper cache.
   const hostTsx = fs.readFileSync(new URL('../src/Host.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(hostTsx, /changeFeed/);
+  assert.match(hostTsx, /createDesktopTaskChangeFeed/);
+  assert.match(hostTsx, /includeHistory:\s*screen\s*===\s*'tasks'/);
+  assert.match(hostTsx, /changeFeed:\s*taskChangeFeed/);
+  assert.match(hostTsx, /remoteApi\?\.taskChangeFeedAvailable/);
+  assert.match(hostTsx, /'global_task_changes'/);
+  assert.match(hostTsx, /return\s*\{\s*supported:\s*false\s*\}/);
+  assert.doesNotMatch(hostTsx, /\bfetchedTasksById\b/);
+  assert.doesNotMatch(hostTsx, /\beffectiveGlobalTasks\b/);
 
-  // Android runtime keeps its existing center_event filter unchanged.
+  // Android bridge protocol & runtime expose global_task_changes and forward tasks-changed + capabilities.
+  const androidBridgeProtocolJs = fs.readFileSync(
+    new URL('../../host-core/android-bridge-protocol.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(androidBridgeProtocolJs, /'global_task_changes'/);
+  assert.match(androidBridgeProtocolJs, /BRIDGE_CENTER_EVENTS/);
+  assert.match(androidBridgeProtocolJs, /CENTER_TASKS_CHANGED_EVENT/);
+  assert.match(androidBridgeProtocolJs, /CENTER_HOST_CAPABILITIES_EVENT/);
   const androidRuntimeJs = fs.readFileSync(new URL('../../host-core/android-runtime.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(androidRuntimeJs, /tasks-changed/);
+  assert.match(androidRuntimeJs, /BRIDGE_CENTER_EVENTS\.has\(event\.event\)/);
+  assert.match(androidRuntimeJs, /encodeCenterEventFrame\(event\.event\)/);
 });
 
 test('reconcilePinnedTasksAfterReset checks only pins absent from reset window, drops 404s, preserves existing/failed pins and guards scope & concurrent mutations', async () => {

@@ -37,6 +37,15 @@ import {
 import { mobileClientRequest, mobileHaptic, mobileLocalRequest, onMobileStreamFailure } from './native/tauri-host';
 import { ActiveCenter, useCenterConnection } from './native/CenterGate';
 import { mergeRecalledByTarget } from '../../desktop/web/src/chatComposer';
+import { createDesktopBotDirectoryChangeFeed } from '../../desktop/web/src/botDirectoryFeed';
+import {
+  createBotDirectorySyncScheduler,
+  mergeBotDirectoryEntries,
+  type BotDirectoryChangeFeed,
+  type BotDirectorySyncOutcome,
+  type BotDirectorySyncScheduler,
+} from '../../desktop/web/src/botDirectorySync';
+import { createDesktopTaskChangeFeed } from '../../desktop/web/src/taskChangeFeed';
 import { targetApi } from '../../desktop/web/src/targetApi';
 import type { MemberApiResolver, RoomApiResolver } from '../../desktop/web/src/scope-api';
 import {
@@ -167,6 +176,7 @@ import {
   resolveBotChatTaskContext,
   type GlobalTask,
   type TaskBotOption,
+  type TaskChangeFeed,
   type TaskTransportFn,
 } from './tasks';
 import {
@@ -264,6 +274,8 @@ import { ChatScreen } from './screens/ChatScreen';
 const CACHED_LOCAL_DEVICE_ID_KEY = 'e-launcher:cached-local-device-id-v1';
 const HUB_DIRECTORY_SYNC_NOTICE_ID = 'hub-directory-sync';
 const BOT_BOARD_WARNING_NOTICE_ID = 'bot-board-warning';
+const HOST_SHORT_HIDDEN_SKIP_MS = 3000;
+const HOST_FOREGROUND_DEBOUNCE_MS = 150;
 
 function readCachedLocalDeviceId(): string {
   try {
@@ -468,7 +480,6 @@ export function HostPage({
   const [taskReturnId, setTaskReturnId] = useState<string | null>(null);
   const [taskBannerBusy, setTaskBannerBusy] = useState(false);
   const [taskBoardNotice, setTaskBoardNotice] = useState('');
-  const [fetchedTasksById, setFetchedTasksById] = useState<Record<string, GlobalTask>>({});
   const taskFetchAttemptedRef = useRef<Set<string>>(new Set());
   const [taskActionFailures, setTaskActionFailures] = useState<Record<string, PendingTaskChatAction>>({});
   const [retryingTaskActionKey, setRetryingTaskActionKey] = useState<string | null>(null);
@@ -558,7 +569,12 @@ export function HostPage({
   const directoryFailStreakRef = useRef(0);
   const lastNotifiedDirErrorRef = useRef('');
   const triggerHubRefreshRef = useRef<() => Promise<void>>(async () => {});
-  const directoryFlight = useRef(false);
+  const directoryFlight = useRef<{ generation: number; promise: Promise<BotDirectorySyncOutcome> } | null>(null);
+  const directorySchedulerRef = useRef<BotDirectorySyncScheduler | null>(null);
+  const pendingDirectoryResumeRef = useRef(false);
+  const [directoryDocPaused, setDirectoryDocPaused] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
   const directoryGeneration = useRef(0);
   const chatLoadGeneration = useRef(0);
   const profileLoadGeneration = useRef(0);
@@ -647,6 +663,9 @@ export function HostPage({
   // 首屏全量历史在途标记：仅 scope 无已加载历史且加载未结束时为真，用于空态的加载提示。
   const [chatHistoryLoading, setChatHistoryLoading] = useState(false);
   const chatLoadError = chatObservationError || chatHistoryError;
+  const chatLoadErrorRef = useRef(chatLoadError);
+  chatLoadErrorRef.current = chatLoadError;
+  const chatNeedsResumeSyncRef = useRef(false);
   const [chatResumeEpoch, setChatResumeEpoch] = useState(0);
   const chatSubmissionRef = useRef<{ botKey: string; requestId: string; afterEntryId: number } | undefined>(undefined);
   const [chatDraft, setChatDraft] = useState('');
@@ -1048,11 +1067,14 @@ export function HostPage({
     void syncLocalBots().catch(() => {});
   }, [active, connectionEpoch, activeCenter, syncLocalBots]);
 
+  const localBotsPollIntervalMs = localBotsLoaded && localHost?.phase === 'running' ? 5000 : 2000;
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => { if (!document.hidden) void syncLocalBots(); }, 2000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void syncLocalBots();
+    }, localBotsPollIntervalMs);
     return () => { window.clearInterval(timer); };
-  }, [active, syncLocalBots]);
+  }, [active, localBotsPollIntervalMs, syncLocalBots]);
 
   // Adopt the center-connected client as well as explicitly configured remote profiles.
   const remoteUnsubscribe = useRef<(() => void) | null>(null);
@@ -1128,59 +1150,200 @@ export function HostPage({
     }
   }, [notify, dismiss]);
 
-  const syncRemoteBots = useCallback(async () => {
+  const botDirectoryChangeFeed = useMemo<BotDirectoryChangeFeed | null>(() => {
     const api = remoteClientRef.current?.api;
-    const identity = api?.identity;
-    if (!api || !identity || !api.transportConnected || directoryFlight.current) return;
-    const generation = directoryGeneration.current;
-    directoryFlight.current = true;
-    try {
-      const directory = await api.broker(identity, 'bot_directory', {}).catch(error => {
-        if (generation === directoryGeneration.current && api.identity?.generation === identity.generation) {
-          setRemoteDirectory(previous => ({ ...previous, failedGeneration: identity.generation }));
-        }
-        throw error;
-      });
-      if (generation !== directoryGeneration.current || api.identity?.generation !== identity.generation) return;
-      setRemoteDirectory({ devices: directory.devices, identity, failedGeneration: null });
-      writeCachedRemoteDevices(directory.devices);
-      await syncBotAvatarConfigs(api, directory.bots, localHostRef.current?.deviceId ?? '');
-      if (generation !== directoryGeneration.current || api.identity?.generation !== identity.generation) return;
-      setRemoteBots(previous => {
-        const failed = new Set(directory.errors.map(error => error.deviceId));
-        for (const device of directory.devices) if (!device.online) failed.add(device.deviceId);
-        const returnedKeys = new Set(directory.bots.map(b => `${b.deviceId}:${b.botId}`));
-        const merged = [
-          ...directory.bots,
-          ...previous
-            .filter(bot => failed.has(bot.deviceId) && !returnedKeys.has(`${bot.deviceId}:${bot.botId}`))
-            .map(bot => ({ ...bot, online: false })),
-        ];
-        writeCachedRemoteBots(merged);
-        return merged;
-      });
-      const actionableError = formatActionableDirectoryError(directory.errors, directory.devices);
-      reportDirectoryFailure(actionableError);
-    } catch (error) {
-      if (generation === directoryGeneration.current) reportDirectoryFailure(errorText(error));
-    } finally {
-      directoryFlight.current = false;
-      setRemoteBotsSettled(true);
+    if (
+      !remoteConnected ||
+      !remoteIdentity ||
+      remoteIdentity.kind === 'local' ||
+      !api?.botDirectoryChangeFeedAvailable
+    ) {
+      return null;
     }
-  }, [reportDirectoryFailure]);
+    return createDesktopBotDirectoryChangeFeed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteConnected, remoteIdentity?.profileId, remoteIdentity?.kind, remoteIdentity?.generation]);
+  const botDirectoryChangeFeedRef = useRef(botDirectoryChangeFeed);
+  botDirectoryChangeFeedRef.current = botDirectoryChangeFeed;
+
+  const loadRemoteBots = useCallback(
+    async (options?: { allowHidden?: boolean }): Promise<BotDirectorySyncOutcome> => {
+      const api = remoteClientRef.current?.api;
+      const identity = api?.identity;
+      if (!api || !identity || !api.transportConnected) return 'ignored';
+      if (!options?.allowHidden && typeof document !== 'undefined' && document.hidden) {
+        pendingDirectoryResumeRef.current = true;
+        return 'ignored';
+      }
+      const existing = directoryFlight.current;
+      if (existing && existing.generation === directoryGeneration.current) {
+        return existing.promise;
+      }
+      const generation = directoryGeneration.current;
+      let settled = false;
+      let flightEntry: { generation: number; promise: Promise<BotDirectorySyncOutcome> } | null = null;
+      const promise = (async (): Promise<BotDirectorySyncOutcome> => {
+        try {
+          const directory = await api.broker(identity, 'bot_directory', {}).catch(error => {
+            if (generation === directoryGeneration.current && api.identity?.generation === identity.generation) {
+              setRemoteDirectory(previous => ({ ...previous, failedGeneration: identity.generation }));
+            }
+            throw error;
+          });
+          if (generation !== directoryGeneration.current || api.identity?.generation !== identity.generation) {
+            return 'ignored';
+          }
+          setRemoteDirectory({ devices: directory.devices, identity, failedGeneration: null });
+          writeCachedRemoteDevices(directory.devices);
+          await syncBotAvatarConfigs(api, directory.bots, localHostRef.current?.deviceId ?? '');
+          if (generation !== directoryGeneration.current || api.identity?.generation !== identity.generation) {
+            return 'ignored';
+          }
+          setRemoteBots(previous => {
+            type NormalizedRemoteBot = CachedRemoteBot & { online: boolean };
+            const normalizedPrev = previous.map((bot): NormalizedRemoteBot => ({
+              ...bot,
+              online: Boolean(bot.online),
+            }));
+            const merged = mergeBotDirectoryEntries<NormalizedRemoteBot>(normalizedPrev, directory);
+            writeCachedRemoteBots(merged);
+            return merged;
+          });
+          const actionableError = formatActionableDirectoryError(directory.errors, directory.devices);
+          reportDirectoryFailure(actionableError);
+          return botDirectoryChangeFeedRef.current && directory.changeFeed === 'push' ? 'push' : 'poll';
+        } catch (error) {
+          if (generation === directoryGeneration.current) {
+            reportDirectoryFailure(errorText(error));
+            return 'error';
+          }
+          return 'ignored';
+        } finally {
+          settled = true;
+          if (flightEntry && directoryFlight.current === flightEntry) {
+            directoryFlight.current = null;
+          }
+          setRemoteBotsSettled(true);
+        }
+      })();
+      if (!settled) {
+        flightEntry = { generation, promise };
+        directoryFlight.current = flightEntry;
+      }
+      return promise;
+    },
+    [reportDirectoryFailure],
+  );
+
+  const syncRemoteBots = useCallback(async (): Promise<void> => {
+    const inFlight = directoryFlight.current;
+    if (inFlight && inFlight.generation === directoryGeneration.current) {
+      await inFlight.promise;
+    }
+    await loadRemoteBots({ allowHidden: true });
+  }, [loadRemoteBots]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = () => {
+      if (pauseTimer !== undefined) {
+        clearTimeout(pauseTimer);
+        pauseTimer = undefined;
+      }
+      if (resumeTimer !== undefined) {
+        clearTimeout(resumeTimer);
+        resumeTimer = undefined;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (resumeTimer !== undefined) {
+          clearTimeout(resumeTimer);
+          resumeTimer = undefined;
+        }
+        if (pauseTimer === undefined) {
+          pauseTimer = setTimeout(() => {
+            pauseTimer = undefined;
+            if (document.hidden) setDirectoryDocPaused(true);
+          }, HOST_SHORT_HIDDEN_SKIP_MS);
+        }
+        return;
+      }
+      if (pauseTimer !== undefined) {
+        clearTimeout(pauseTimer);
+        pauseTimer = undefined;
+      }
+      if (resumeTimer !== undefined) clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => {
+        resumeTimer = undefined;
+        if (document.hidden) return;
+        setDirectoryDocPaused(wasPaused => {
+          if (wasPaused) {
+            pendingDirectoryResumeRef.current = false;
+            return false;
+          }
+          if (pendingDirectoryResumeRef.current) {
+            pendingDirectoryResumeRef.current = false;
+            directorySchedulerRef.current?.trigger();
+          }
+          return false;
+        });
+      }, HOST_FOREGROUND_DEBOUNCE_MS);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearTimers();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     directoryGeneration.current += 1;
+    directoryFlight.current = null;
     if (!active || !remoteConnected || !remoteIdentity) {
+      directorySchedulerRef.current = null;
+      pendingDirectoryResumeRef.current = false;
       directoryFailStreakRef.current = 0;
       lastNotifiedDirErrorRef.current = '';
       dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
-      return;
+      return () => {
+        directoryGeneration.current += 1;
+        directoryFlight.current = null;
+      };
     }
-    void syncRemoteBots();
-    const timer = window.setInterval(() => { if (!document.hidden) void syncRemoteBots(); }, 2000);
-    return () => { window.clearInterval(timer); directoryGeneration.current += 1; };
-  }, [active, remoteConnected, remoteIdentity?.profileId, remoteIdentity?.generation, syncRemoteBots, dismiss]);
+    if (directoryDocPaused) {
+      directorySchedulerRef.current = null;
+      return () => {
+        directoryGeneration.current += 1;
+        directoryFlight.current = null;
+      };
+    }
+    const scheduler = createBotDirectorySyncScheduler({
+      load: () => loadRemoteBots(),
+      feed: botDirectoryChangeFeed,
+    });
+    directorySchedulerRef.current = scheduler;
+    scheduler.start();
+    return () => {
+      directoryGeneration.current += 1;
+      directoryFlight.current = null;
+      if (directorySchedulerRef.current === scheduler) {
+        directorySchedulerRef.current = null;
+      }
+      scheduler.dispose();
+    };
+  }, [
+    active,
+    remoteConnected,
+    remoteIdentity?.profileId,
+    remoteIdentity?.generation,
+    directoryDocPaused,
+    botDirectoryChangeFeed,
+    loadRemoteBots,
+    dismiss,
+  ]);
 
   useEffect(() => () => {
     dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
@@ -1321,11 +1484,33 @@ export function HostPage({
 
   useEffect(() => {
     if (!active) return;
+    let hiddenAt: number | null = typeof document !== 'undefined' && document.hidden ? Date.now() : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const onVisibility = () => {
-      if (!document.hidden) setCenterFilesVersion(v => v + 1);
+      if (document.hidden) {
+        if (hiddenAt === null) hiddenAt = Date.now();
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        return;
+      }
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (document.hidden) return;
+        const startedHiddenAt = hiddenAt;
+        hiddenAt = null;
+        const hiddenDurationMs = startedHiddenAt !== null ? Math.max(0, Date.now() - startedHiddenAt) : 0;
+        if (hiddenDurationMs < HOST_SHORT_HIDDEN_SKIP_MS) return;
+        setCenterFilesVersion(v => v + 1);
+      }, HOST_FOREGROUND_DEBOUNCE_MS);
     };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [active]);
 
   useEffect(() => {
@@ -1762,11 +1947,58 @@ export function HostPage({
     return null;
   }, [remoteConnected, remoteIdentity, remoteDevices, localRunning, taskScopeKey, t]);
 
+  const taskChangeFeed = useMemo<TaskChangeFeed | null>(() => {
+    const remoteApi = remoteClientRef.current?.api;
+    if (
+      !remoteConnected ||
+      !remoteIdentity ||
+      remoteIdentity.kind === 'local' ||
+      !remoteApi?.taskChangeFeedAvailable
+    ) {
+      return null;
+    }
+    const sessionIdentity: DesktopIdentity = {
+      profileId: remoteIdentity.profileId,
+      targetDeviceId: '',
+      kind: remoteIdentity.kind,
+      generation: remoteIdentity.generation,
+    };
+    const expectedScope = taskScopeKey;
+    const expectedEpoch = taskScopeEpochRef.current;
+    const ensureCurrentScope = () => {
+      if (taskScopeRef.current !== expectedScope || taskScopeEpochRef.current !== expectedEpoch) {
+        throw new Error(t('任务作用域已切换', 'Task scope changed'));
+      }
+    };
+    return createDesktopTaskChangeFeed(async (params) => {
+      ensureCurrentScope();
+      try {
+        const res = await remoteApi.broker(remoteApi.identity ?? sessionIdentity, 'global_task_changes', params);
+        ensureCurrentScope();
+        return res;
+      } catch (err) {
+        ensureCurrentScope();
+        const e = err as { code?: unknown; message?: unknown } | null;
+        const msg = typeof e?.message === 'string' ? e.message : String(err ?? '');
+        if (
+          e?.code === 'INVALID_ARGUMENT' ||
+          /unsupported desktop broker operation|unknown desktop client operation|unsupported client operation/i.test(msg)
+        ) {
+          return { supported: false };
+        }
+        throw err;
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteConnected, remoteIdentity?.profileId, remoteIdentity?.kind, remoteIdentity?.generation, taskScopeKey, t]);
+
   const globalTasks = useGlobalTasks({
     transport: taskTransport,
     enabled: active && taskTransport !== null,
     scopeKey: taskScopeKey,
     draftStorageKey: `e-launcher:task-create-draft:v1:${pinStorageScope}`,
+    includeHistory: screen === 'tasks',
+    changeFeed: taskChangeFeed,
   });
 
   const clearedTaskScopeRef = useRef(taskScopeKey);
@@ -1781,7 +2013,6 @@ export function HostPage({
     setTaskReturnId(null);
     setTaskBannerBusy(false);
     setTaskBoardNotice('');
-    setFetchedTasksById({});
     taskFetchAttemptedRef.current.clear();
     setTaskActionFailures({});
     setRetryingTaskActionKey(null);
@@ -1819,12 +2050,6 @@ export function HostPage({
       }));
   }, [allBotItems, localRunning, remoteConnected]);
 
-  const effectiveGlobalTasks = useMemo(() => {
-    const existingIds = new Set(globalTasks.tasks.map((item) => item.id));
-    const extras = Object.values(fetchedTasksById).filter((item) => !existingIds.has(item.id));
-    return extras.length ? [...globalTasks.tasks, ...extras] : globalTasks.tasks;
-  }, [globalTasks.tasks, fetchedTasksById]);
-
   const activeBotTopicKey = activeBot ? `${activeBot.deviceId}:${activeBot.botId}` : '';
   const activeBotJumpedTaskId =
     activeBot &&
@@ -1846,29 +2071,20 @@ export function HostPage({
     const candidateIds = [activeBotJumpedTaskId, taskReturnId].filter((id): id is string => Boolean(id));
     for (const tid of candidateIds) {
       if (globalTasks.tasks.some((item) => item.id === tid)) continue;
-      if (fetchedTasksById[tid]) continue;
       const attemptKey = `${taskScopeKey}|${tid}`;
       if (taskFetchAttemptedRef.current.has(attemptKey)) continue;
       taskFetchAttemptedRef.current.add(attemptKey);
-      const capturedScope = taskScopeKey;
-      const capturedEpoch = taskScopeEpochRef.current;
-      void globalTasks
-        .getTask(tid)
-        .then((fetched) => {
-          if (taskScopeRef.current !== capturedScope || taskScopeEpochRef.current !== capturedEpoch || !fetched) return;
-          setFetchedTasksById((prev) => ({ ...prev, [fetched.id]: fetched }));
-        })
-        .catch(() => {
-          // 列表截断补充查询失败时保留静态回退，不阻塞聊天主流程。
-        });
+      void globalTasks.getTask(tid).catch(() => {
+        // 列表截断补充查询失败时保留静态回退，不阻塞聊天主流程。
+      });
     }
-  }, [active, taskTransport, activeBotJumpedTaskId, taskReturnId, globalTasks, fetchedTasksById, taskScopeKey]);
+  }, [active, taskTransport, activeBotJumpedTaskId, taskReturnId, globalTasks, taskScopeKey]);
 
   const activeBotTaskContext = useMemo(
     () =>
       activeBot
         ? resolveBotChatTaskContext({
-            tasks: effectiveGlobalTasks,
+            tasks: globalTasks.tasks,
             botDeviceId: activeBot.deviceId,
             botId: activeBot.botId,
             jumpedTaskId: activeBotJumpedTaskId,
@@ -1886,7 +2102,7 @@ export function HostPage({
           },
     [
       activeBot,
-      effectiveGlobalTasks,
+      globalTasks.tasks,
       activeBotJumpedTaskId,
       activeBotJumpedStepId,
       waitingTaskOffsetByBot,
@@ -1911,18 +2127,14 @@ export function HostPage({
     ): Promise<boolean> => {
       const failureKey = taskActionFailureKey(spec);
       try {
-        let updated: GlobalTask;
         if (spec.kind === 'answer_prompt') {
-          updated = await globalTasks.answerPrompt(spec.taskId, spec.answer, options?.expectedRevision);
+          await globalTasks.answerPrompt(spec.taskId, spec.answer, options?.expectedRevision);
         } else if (spec.kind === 'confirm_plan') {
-          updated = await globalTasks.confirmPlan(spec.taskId, options?.expectedRevision);
+          await globalTasks.confirmPlan(spec.taskId, options?.expectedRevision);
         } else {
-          updated = await globalTasks.updateTask(spec.payload);
+          await globalTasks.updateTask(spec.payload);
         }
         if (taskScopeRef.current !== spec.scopeKey) return false;
-        if (updated) {
-          setFetchedTasksById((prev) => ({ ...prev, [updated.id]: updated }));
-        }
         taskFailureRevisionRef.current.delete(failureKey);
         setTaskActionFailures((prev) => {
           if (!prev[failureKey]) return prev;
@@ -2498,9 +2710,43 @@ export function HostPage({
   // 传输失效即撤陈旧 LIVE 与其中待定交互（历史保留只读），恢复后由新快照重建。
   useEffect(() => onMobileStreamFailure(() => { chatLoadGeneration.current += 1; profileLoadGeneration.current += 1; cancelActiveObservation(); setScopedChatLive(undefined); setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); }), [cancelActiveObservation]);
   useEffect(() => {
-    const resume = () => { if (!document.hidden) setChatResumeEpoch(value => value + 1); };
+    let hiddenAt: number | null = typeof document !== 'undefined' && document.hidden ? Date.now() : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resume = () => {
+      if (document.hidden) {
+        if (hiddenAt === null) hiddenAt = Date.now();
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        return;
+      }
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (document.hidden) return;
+        const startedHiddenAt = hiddenAt;
+        hiddenAt = null;
+        const hiddenDurationMs = startedHiddenAt !== null ? Math.max(0, Date.now() - startedHiddenAt) : 0;
+        const hasLiveChatObs =
+          selectedChatTarget.current?.hostKind === 'local'
+            ? Boolean(observeIdRef.current)
+            : Boolean(remoteObserveRef.current);
+        const needsSync =
+          chatNeedsResumeSyncRef.current ||
+          Boolean(launchTargetRef.current) ||
+          Boolean(chatLoadErrorRef.current) ||
+          (screenRef.current === 'chat' && !hasLiveChatObs);
+        chatNeedsResumeSyncRef.current = false;
+        if (hiddenDurationMs < HOST_SHORT_HIDDEN_SKIP_MS && !needsSync) return;
+        setChatResumeEpoch(value => value + 1);
+      }, HOST_FOREGROUND_DEBOUNCE_MS);
+    };
     document.addEventListener('visibilitychange', resume);
-    return () => document.removeEventListener('visibilitychange', resume);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
   }, []);
 
   // Load per-Bot Scheduled Tasks
@@ -3083,12 +3329,21 @@ export function HostPage({
   );
 
   const [launchTarget, setLaunchTarget] = useState<{ deviceId: string; botId: string } | null>(null);
+  const launchTargetRef = useRef(launchTarget);
+  launchTargetRef.current = launchTarget;
   const readLaunchTarget = useRef<() => void>(() => {});
   useEffect(() => {
     if (!getOrCreateRemoteClient) return;
     let live = true;
     let reading = false;
     let again = false;
+    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearResumeTimer = () => {
+      if (resumeTimer !== undefined) {
+        clearTimeout(resumeTimer);
+        resumeTimer = undefined;
+      }
+    };
     const read = async () => {
       if (reading) { again = true; return; }
       reading = true;
@@ -3098,12 +3353,29 @@ export function HostPage({
       } catch { /* native may still be restoring IPC */ }
       finally { reading = false; if (live && again) { again = false; void read(); } }
     };
-    const resume = () => { if (!document.hidden) void read(); };
+    const onOpenChat = () => {
+      clearResumeTimer();
+      void read();
+    };
+    const resume = () => {
+      clearResumeTimer();
+      if (document.hidden) return;
+      resumeTimer = setTimeout(() => {
+        resumeTimer = undefined;
+        if (live && !document.hidden) void read();
+      }, HOST_FOREGROUND_DEBOUNCE_MS);
+    };
     readLaunchTarget.current = () => void read();
     void read();
-    window.addEventListener('assistant-open-chat', read);
+    window.addEventListener('assistant-open-chat', onOpenChat);
     document.addEventListener('visibilitychange', resume);
-    return () => { live = false; readLaunchTarget.current = () => {}; window.removeEventListener('assistant-open-chat', read); document.removeEventListener('visibilitychange', resume); };
+    return () => {
+      live = false;
+      clearResumeTimer();
+      readLaunchTarget.current = () => {};
+      window.removeEventListener('assistant-open-chat', onOpenChat);
+      document.removeEventListener('visibilitychange', resume);
+    };
   }, [getOrCreateRemoteClient]);
   useEffect(() => { if (connectionEpoch) readLaunchTarget.current(); }, [connectionEpoch]);
 
@@ -5733,7 +6005,11 @@ export function HostPage({
   useEffect(() => {
     const wasBusy = prevChatBusyRef.current;
     prevChatBusyRef.current = isBotBusy;
-    if (!wasBusy || isBotBusy || screen !== 'chat' || !active || !activeBot || document.hidden) return;
+    if (!wasBusy || isBotBusy || screen !== 'chat' || !active || !activeBot) return;
+    if (document.hidden) {
+      chatNeedsResumeSyncRef.current = true;
+      return;
+    }
     const targetBot = activeBot;
     const scopeKey = currentChatScope.current;
     const read = (fresh: () => boolean): Promise<BotHistoryReadResult | null> => {
@@ -7332,7 +7608,7 @@ export function HostPage({
             nav.push({ screen: 'tasks', taskId: tid });
           }}
           onConfirmTaskPlanFromTurn={async tid => {
-            const target = effectiveGlobalTasks.find(item => item.id === tid);
+            const target = globalTasks.tasks.find(item => item.id === tid);
             await executeTaskChatAction({
               kind: 'confirm_plan',
               scopeKey: taskScopeKey,
@@ -7342,7 +7618,7 @@ export function HostPage({
             });
           }}
           onAnswerTaskPromptFromTurn={async (tid, answer) => {
-            const target = effectiveGlobalTasks.find(item => item.id === tid);
+            const target = globalTasks.tasks.find(item => item.id === tid);
             await executeTaskChatAction({
               kind: 'answer_prompt',
               scopeKey: taskScopeKey,
@@ -7355,7 +7631,7 @@ export function HostPage({
           onConfirmTaskPlanFromBanner={async (tid, expectedRevision) => {
             setTaskBannerBusy(true);
             try {
-              const target = effectiveGlobalTasks.find(item => item.id === tid);
+              const target = globalTasks.tasks.find(item => item.id === tid);
               await executeTaskChatAction(
                 {
                   kind: 'confirm_plan',
@@ -7373,7 +7649,7 @@ export function HostPage({
           onAnswerTaskPromptFromBanner={async (tid, answer, expectedRevision) => {
             setTaskBannerBusy(true);
             try {
-              const target = effectiveGlobalTasks.find(item => item.id === tid);
+              const target = globalTasks.tasks.find(item => item.id === tid);
               await executeTaskChatAction(
                 {
                   kind: 'answer_prompt',

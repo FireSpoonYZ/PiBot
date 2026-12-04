@@ -41,7 +41,7 @@ private const val STREAM_CLOSED_CODE = "EVENT_STREAM_CLOSED"
 private const val STREAM_CLOSED_MESSAGE = "事件流已关闭，请重新连接"
 // 私有终帧事件名（仅 Kotlin→Rust proxy→JS 内部消费）；公开 listener 仍是 hostFrame/voiceEvent。
 private const val STREAM_ERROR_EVENT = "streamError"
-private const val MAX_FRAMES = 8
+private const val MAX_FRAMES = 32
 private const val MAX_BYTES = 80L * 1024 * 1024
 
 @InvokeArg
@@ -820,7 +820,18 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         if (isFilesChanged && queue.any { it.payload.optString("event") == BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED }) {
             return
         }
+        val isCenterChange = event == BotHostUiProtocol.EVENT_CENTER_CHANGE
+        if (isCenterChange) {
+            val changeName = data.optString("name")
+            if (changeName.isNotEmpty() && queue.any {
+                it.payload.optString("event") == BotHostUiProtocol.EVENT_CENTER_CHANGE
+                    && it.payload.optJSONObject("data")?.optString("name") == changeName
+            }) {
+                return
+            }
+        }
         val droppable = isFilesChanged
+            || isCenterChange
             || (event == BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS
                 && data.optString("status") == "uploading")
         val deliveryId = streamId + ":" + sequence

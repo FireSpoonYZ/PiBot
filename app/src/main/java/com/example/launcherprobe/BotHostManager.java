@@ -53,7 +53,7 @@ public final class BotHostManager {
     private static final String PREF_CENTER_URL = "center_url";
     private static final String PREF_CENTER_TOKEN = "center_token";
     private static final String PREF_CENTER_CA = "center_ca";
-    private static final int CONTROL_QUEUE_CAPACITY = 8;
+    private static final int CONTROL_QUEUE_CAPACITY = 64;
     private static final long CLEANUP_SPAWN_WAIT_MS = 30_000;
 
     private static final Pattern ENV_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
