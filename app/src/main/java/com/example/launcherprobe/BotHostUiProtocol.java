@@ -35,8 +35,8 @@ final class BotHostUiProtocol {
     static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{16,64}");
 
     static final int MAX_LINE_BYTES = 40 * 1024 * 1024;
-    static final int MAX_IN_FLIGHT = 8;
-    static final int MAX_OUTPUT_FRAMES = 8;
+    static final int MAX_IN_FLIGHT = 64;
+    static final int MAX_OUTPUT_FRAMES = 32;
     static final long MAX_OUTPUT_BYTES = 80L * 1024 * 1024;
 
     static final String TYPE_REQUEST = "request";
@@ -52,25 +52,30 @@ final class BotHostUiProtocol {
     static final String EVENT_CENTER_FILES_CHANGED = "center-files-changed";
     /** 中心文件应用内上传轻量进度：data 为 CenterFileUploadProgress。 */
     static final String EVENT_CENTER_FILES_UPLOAD_PROGRESS = "center-files-upload-progress";
+    /** 中心变更失效提示：data 为 {name: "tasks-changed"|"bot-directory-changed"|"capabilities"}，仅通知活跃 UI 重新拉取。 */
+    static final String EVENT_CENTER_CHANGE = "center-change";
 
     /** 只撤销本 UI 会话的观察/捕获，不关闭 Host。 */
     static final String OP_PAUSE = "pause";
 
     /**
-     * 保留清理操作：普通请求满载时 pause、clientUnobserve 和 updateCancel 仍可生效。
-     * Rust 侧对应 CLIENT_CLEANUP_METHODS＝{clientUnobserve, updateCancel}；pause 只在 UI↔bridge 之间存在，
-     * 不进 Rust 命令。
+     * 保留清理操作：普通请求满载时 pause、cancelObservation、clientUnobserve、updateCancel 和 centerFilesCancel 仍可生效。
+     * Rust 侧对应 CLIENT_CLEANUP_METHODS＝{cancelObservation, clientUnobserve, updateCancel, centerFilesCancel}；
+     * pause 只在 UI↔bridge 之间存在，不进 Rust 命令。
      */
     static boolean isCleanupOperation(String op) {
         return OP_PAUSE.equals(op) || isClientCleanupOperation(op);
     }
 
     /**
-     * 客户端观察清理、更新取消和文件传输取消：不占普通 8 槽，改用与 Rust
-     * {@code CLIENT_CLEANUP_METHODS} 对齐的独立小额度；额度满立即拒绝，不排队。
+     * 观察清理（本地与客户端）、更新取消和文件传输取消：不占普通 64 槽，改用与 Rust
+     * {@code CLIENT_CLEANUP_METHODS} 对齐的独立额度；额度满立即拒绝，不排队。
      */
     static boolean isClientCleanupOperation(String op) {
-        return "clientUnobserve".equals(op) || "updateCancel".equals(op) || "centerFilesCancel".equals(op);
+        return "cancelObservation".equals(op)
+                || "clientUnobserve".equals(op)
+                || "updateCancel".equals(op)
+                || "centerFilesCancel".equals(op);
     }
 
     /**

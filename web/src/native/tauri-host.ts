@@ -26,13 +26,15 @@ import type {
   PairCenterResult, PluginListenerHandle,
 } from './index';
 
-// clientFrame 只给手机远端页内部使用；center-files-* 给中心文件库失效与上传进度事件使用。
+// clientFrame 只给手机远端页内部使用；center-files-* 给中心文件库失效与上传进度事件使用；
+// center-change 给任务/Bot目录/能力推送失效通知使用（桥接为 window CustomEvent）。
 type HostEvent =
   | 'hostFrame'
   | 'voiceEvent'
   | 'clientFrame'
   | 'center-files-changed'
-  | 'center-files-upload-progress';
+  | 'center-files-upload-progress'
+  | 'center-change';
 type EnvelopeEvent = HostEvent | 'streamError';
 type Envelope = { deliveryId: string; event: EnvelopeEvent; data: unknown };
 type StreamFailure = (error: MobileHostError) => void;
@@ -50,8 +52,179 @@ type Stream = {
 };
 
 const STREAM_CLOSED = 'EVENT_STREAM_CLOSED';
-const PRE_ADMISSION_FRAMES = 8;
+const PRE_ADMISSION_FRAMES = 32;
 const PRE_ADMISSION_BYTES = 80 * 1024 * 1024;
+
+/** JS 侧 IPC 并发信号量上限与 P0 交互/写操作预留槽位（P1..P3 最多占用 9 槽，P0 可用全部 12 槽）。 */
+export const MAX_CONCURRENT_IPC = 12;
+export const P0_RESERVED = 3;
+export type IpcPriorityLane = 0 | 1 | 2 | 3;
+
+const MAX_BUSY_RETRIES = 2;
+
+const BYPASS_SCHEDULER_METHODS = new Set<string>([
+  'haptic',
+  'hide',
+  'reconnect',
+  'pause',
+  'screenLayout',
+  'screenStatus',
+  'screenClose',
+  'browserNativeLayout',
+  'browserNativeStatus',
+  'browserNativeClose',
+  'clientUnobserve',
+  'cancelObservation',
+  'updateCancel',
+  'centerFilesCancel',
+  'pickImages',
+  'centerFilesPickAndUpload',
+  'scanPairingCode',
+]);
+
+const P0_DIRECT_METHODS = new Set<string>([
+  'start',
+  'stop',
+  'saveCenterSettings',
+  'settingsSet',
+  'saveCredentials',
+  'saveVoiceSettings',
+  'startVoice',
+  'finishVoice',
+  'cancelVoice',
+  'pairCenter',
+  'pairCenterWithCode',
+  'repairCenterBinding',
+  'onboardingAction',
+  'openSystemSettings',
+  'openCenter',
+  'openExternalAuth',
+  'screenOpen',
+  'screenTakeover',
+  'browserNativeOpen',
+  'updateDownload',
+  'updateInstall',
+  'centerFilesDownload',
+  'centerFilesOpenDownloaded',
+  'centerFilesRename',
+  'centerFilesDelete',
+]);
+
+const P1_DIRECT_METHODS = new Set<string>([
+  'snapshot',
+  'status',
+  'centerSettings',
+  'settingsGet',
+  'onboardingStatus',
+  'clientLaunchTarget',
+  'clientChatVisibility',
+]);
+
+const P3_DIRECT_METHODS = new Set<string>([
+  'uiSettings',
+  'voiceSettings',
+  'updateStatus',
+  'updateCheck',
+  'centerFilesList',
+  'centerFilesResolve',
+  'centerFilesPolicy',
+  'centerFilesPreview',
+  'centerFilesGetViewImportEnabled',
+  'centerFilesSetViewImportEnabled',
+]);
+
+const P1_READ_CALL_METHODS = new Set<string>([
+  'listBots',
+  'getBot',
+  'findByRequest',
+  'getHostInfo',
+  'history',
+  'getHistory',
+  'workHistory',
+  'getSubmission',
+  'contextStatus',
+  'getWorkContext',
+  'workContextStatus',
+  'getWorkActivity',
+  'getScopeState',
+  'scopeHistory',
+  'getScopeMessage',
+  'getScopeMessageDelivery',
+  'getAttachment',
+]);
+
+const P2_READ_CALL_METHODS = new Set<string>([
+  'listScopeStates',
+  'listScopeReplicas',
+  'getBotBoard',
+  'getServiceStatus',
+  'getModelCatalog',
+  'getBotSoul',
+  'assertModelSelectionAllowed',
+  'memoryStatus',
+  'getMemory',
+  'getMemorySource',
+  'getShowerStatus',
+  'getShowerFrame',
+]);
+
+const P1_CLIENT_REQUEST_OPS = new Set<string>([
+  'status',
+  'center_status',
+  'ui_get',
+  'devices',
+  'pending_list',
+  'pending_get',
+  'settings_get',
+]);
+
+const P2_CLIENT_REQUEST_OPS = new Set<string>([
+  'bot_directory',
+  'bot_sync',
+  'global_task_changes',
+  'service_status',
+  'center_owner_session',
+  'center_model_picker_get',
+  'center_bot_model_get',
+  'center_bot_cwd_get',
+  'center_bot_capabilities_get',
+]);
+
+const P3_CLIENT_REQUEST_OPS = new Set<string>([
+  'center_bot_avatar_get',
+  'center_bot_presets_get',
+  'center_runtime_status',
+]);
+
+const IDEMPOTENT_DIRECT_READ_METHODS = new Set<string>([
+  'snapshot',
+  'status',
+  'centerSettings',
+  'settingsGet',
+  'onboardingStatus',
+  'uiSettings',
+  'voiceSettings',
+  'updateStatus',
+  'centerFilesList',
+  'centerFilesResolve',
+  'centerFilesPolicy',
+  'centerFilesPreview',
+  'centerFilesGetViewImportEnabled',
+]);
+
+const SINGLEFLIGHT_DIRECT_METHODS = new Set<string>([
+  'snapshot',
+  'status',
+  'uiSettings',
+  'centerSettings',
+  'updateStatus',
+]);
+
+const CENTER_CHANGE_DOM_EVENTS: Readonly<Record<string, string>> = {
+  'tasks-changed': 'pibot:tasks-changed',
+  'bot-directory-changed': 'pibot:bot-directory-changed',
+  capabilities: 'pibot:center-capabilities',
+};
 
 /** 原生 SDK reject 的固定错误形状；消息不含凭据或原始请求体。 */
 export class MobileHostError extends Error {
@@ -111,29 +284,329 @@ export function onMobileStreamFailure(listener: StreamFailure): () => void {
 
 let active: MobileBotHost | undefined;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isReadOnlyTaskAction(params: Record<string, unknown> | undefined): boolean {
+  const action = params?.action;
+  return action === undefined || action === 'list' || action === 'get';
+}
+
+function isReadOnlyControlCall(method: unknown, callParams: unknown): boolean {
+  if (typeof method !== 'string' || !method) return false;
+  if (P1_READ_CALL_METHODS.has(method) || P2_READ_CALL_METHODS.has(method)) return true;
+  if (method === 'manageTasks') {
+    return isReadOnlyTaskAction(isPlainRecord(callParams) ? callParams : undefined);
+  }
+  return false;
+}
+
+function isReadOnlyClientRequestOp(op: unknown, opParams: unknown): boolean {
+  if (typeof op !== 'string' || !op) return false;
+  if (
+    P1_CLIENT_REQUEST_OPS.has(op) ||
+    P2_CLIENT_REQUEST_OPS.has(op) ||
+    P3_CLIENT_REQUEST_OPS.has(op)
+  ) {
+    return true;
+  }
+  const inner = isPlainRecord(opParams) ? opParams : undefined;
+  if (op === 'global_tasks') return isReadOnlyTaskAction(inner);
+  if (op === 'call') return isReadOnlyControlCall(inner?.method, inner?.params);
+  return false;
+}
+
 /**
- * UI-local 原生动作（Bot 屏幕覆盖层 screen*）：不经 Host 桥，也不参与事件流失败锁定；
- * 失败只规范化，不重试。
+ * 按 Mars STN 优先级通道分类 mobile_host_request：
+ * - 'bypass'：本地轻量/清理与模态系统选择器，直通 invoke 不占调度槽；
+ * - 0 (P0)：交互动作与一切状态变更/写操作（独享 P0_RESERVED 预留槽）；
+ * - 1 (P1)：核心握手、主读与连接/会话级实时观察；
+ * - 2 (P2)：群组目录观察、Bot 目录与任务同步及远程只读调用；
+ * - 3 (P3)：后台维护、偏好/更新/中心文件/头像预设读取。
  */
-export async function mobileLocalRequest<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  try {
-    return (await invoke('mobile_host_request', { method, params })) as T;
-  } catch (error) {
-    throw toError(error);
+export function classifyIpcPriority(
+  method: string,
+  params: Record<string, unknown> = {},
+): IpcPriorityLane | 'bypass' {
+  if (BYPASS_SCHEDULER_METHODS.has(method)) return 'bypass';
+  if (P0_DIRECT_METHODS.has(method)) return 0;
+  if (P1_DIRECT_METHODS.has(method)) return 1;
+  if (P3_DIRECT_METHODS.has(method)) return 3;
+
+  if (method === 'clipboardSync') {
+    const action = params.action;
+    return action === undefined || action === 'status' ? 3 : 0;
+  }
+
+  if (method === 'observe' || method === 'clientObserve') {
+    const target = isPlainRecord(params.target) ? params.target : undefined;
+    return target?.kind === 'scopes' ? 2 : 1;
+  }
+
+  if (method === 'call') {
+    const innerMethod = typeof params.method === 'string' ? params.method : '';
+    const innerParams = isPlainRecord(params.params) ? params.params : undefined;
+    if (P1_READ_CALL_METHODS.has(innerMethod)) return 1;
+    if (P2_READ_CALL_METHODS.has(innerMethod)) return 2;
+    if (innerMethod === 'manageTasks' && isReadOnlyTaskAction(innerParams)) return 2;
+    return 0;
+  }
+
+  if (method === 'clientRequest') {
+    const op = typeof params.op === 'string' ? params.op : '';
+    const opParams = isPlainRecord(params.params) ? params.params : undefined;
+    if (P1_CLIENT_REQUEST_OPS.has(op)) return 1;
+    if (P3_CLIENT_REQUEST_OPS.has(op)) return 3;
+    if (P2_CLIENT_REQUEST_OPS.has(op)) return 2;
+    if (op === 'global_tasks') return isReadOnlyTaskAction(opParams) ? 2 : 0;
+    if (op === 'call') return isReadOnlyControlCall(opParams?.method, opParams?.params) ? 2 : 0;
+    return 0;
+  }
+
+  return 0;
+}
+
+function isRetryableReadOrObserve(method: string, params: Record<string, unknown>): boolean {
+  if (method === 'observe' || method === 'clientObserve') return true;
+  if (IDEMPOTENT_DIRECT_READ_METHODS.has(method)) return true;
+  if (method === 'clipboardSync') {
+    return params.action === undefined || params.action === 'status';
+  }
+  if (method === 'call') {
+    return isReadOnlyControlCall(params.method, params.params);
+  }
+  if (method === 'clientRequest') {
+    return isReadOnlyClientRequestOp(params.op, params.params);
+  }
+  return false;
+}
+
+function stableJson(value: unknown): string {
+  if (value === undefined || value === null) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((key) => obj[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson(obj[key])}`).join(',')}}`;
+}
+
+function getSingleflightKey(method: string, params: Record<string, unknown>): string | null {
+  if (SINGLEFLIGHT_DIRECT_METHODS.has(method)) {
+    return `${method}:${stableJson(params)}`;
+  }
+  if (method === 'clientRequest') {
+    const op = typeof params.op === 'string' ? params.op : '';
+    const inner = isPlainRecord(params.params) ? params.params : {};
+    if (op === 'status' || op === 'ui_get') {
+      return `clientRequest:${stableJson({ op, params: inner })}`;
+    }
+    if (op === 'center_status' && inner.probe !== true) {
+      return `clientRequest:${stableJson({ op, params: inner })}`;
+    }
+  }
+  return null;
+}
+
+let ipcInFlight = 0;
+const ipcWaitQueues: readonly [
+  Array<() => void>,
+  Array<() => void>,
+  Array<() => void>,
+  Array<() => void>,
+] = [[], [], [], []];
+const singleflightReads = new Map<string, Promise<unknown>>();
+
+function canAcquireLaneImmediately(lane: IpcPriorityLane): boolean {
+  if (lane === 0) {
+    return ipcInFlight < MAX_CONCURRENT_IPC && ipcWaitQueues[0].length === 0;
+  }
+  const nonP0Limit = MAX_CONCURRENT_IPC - P0_RESERVED;
+  if (ipcInFlight >= nonP0Limit) return false;
+  for (let higher = 0; higher <= lane; higher += 1) {
+    if (ipcWaitQueues[higher].length > 0) return false;
+  }
+  return true;
+}
+
+function acquireIpcSlot(lane: IpcPriorityLane): Promise<void> {
+  if (canAcquireLaneImmediately(lane)) {
+    ipcInFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    ipcWaitQueues[lane].push(resolve);
+  });
+}
+
+function releaseIpcSlot(): void {
+  if (ipcInFlight > 0) ipcInFlight -= 1;
+  pumpIpcScheduler();
+}
+
+function pumpIpcScheduler(): void {
+  const nonP0Limit = MAX_CONCURRENT_IPC - P0_RESERVED;
+  while (ipcWaitQueues[0].length > 0 && ipcInFlight < MAX_CONCURRENT_IPC) {
+    const nextP0 = ipcWaitQueues[0].shift()!;
+    ipcInFlight += 1;
+    nextP0();
+  }
+  while (ipcInFlight < nonP0Limit) {
+    const queue =
+      ipcWaitQueues[1].length > 0
+        ? ipcWaitQueues[1]
+        : ipcWaitQueues[2].length > 0
+          ? ipcWaitQueues[2]
+          : ipcWaitQueues[3].length > 0
+            ? ipcWaitQueues[3]
+            : null;
+    if (!queue) break;
+    const next = queue.shift()!;
+    ipcInFlight += 1;
+    next();
   }
 }
 
-/** 单条请求：params 与 BotHostPlugin 的调用参数同形；失败只规范化，不重试、不重放 mutation。 */
-async function request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  // 派发时记录连接代际：只有仍是当前代的失败才允许锁死事件流。
-  const epoch = active?.currentEpoch;
+function sleepJitterMs(attempt: number): Promise<void> {
+  const delayMs =
+    attempt === 0
+      ? 40 + Math.random() * 160
+      : 100 + Math.random() * 300;
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
+}
+
+async function invokeOnce<T>(
+  method: string,
+  params: Record<string, unknown>,
+  isBridgeRequest: boolean,
+): Promise<{ ok: true; value: T } | { ok: false; error: MobileHostError; epoch: number | undefined }> {
+  const epoch = isBridgeRequest ? active?.currentEpoch : undefined;
   try {
-    return (await invoke('mobile_host_request', { method, params })) as T;
+    const value = (await invoke('mobile_host_request', { method, params })) as T;
+    return { ok: true, value };
   } catch (error) {
-    const failure = toError(error);
-    if (failure.code === STREAM_CLOSED) active?.failStream(failure, epoch);
-    throw failure;
+    return { ok: false, error: toError(error), epoch };
   }
+}
+
+async function dispatchHostRequest<T>(
+  method: string,
+  params: Record<string, unknown>,
+  isBridgeRequest: boolean,
+  canContinueRetry?: () => MobileHostError | null,
+): Promise<T> {
+  const priority = classifyIpcPriority(method, params);
+  if (priority === 'bypass') {
+    const direct = await invokeOnce<T>(method, params, isBridgeRequest);
+    if (direct.ok) return direct.value;
+    if (isBridgeRequest && direct.error.code === STREAM_CLOSED) {
+      active?.failStream(direct.error, direct.epoch);
+    }
+    throw direct.error;
+  }
+
+  const sfKey = getSingleflightKey(method, params);
+  if (sfKey !== null) {
+    const existing = singleflightReads.get(sfKey);
+    if (existing) return existing as Promise<T>;
+  }
+
+  const retrySafe = isRetryableReadOrObserve(method, params);
+
+  const execute = async (): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt > 0 && canContinueRetry) {
+        const abortError = canContinueRetry();
+        if (abortError) throw abortError;
+      }
+      await acquireIpcSlot(priority);
+      if (attempt > 0 && canContinueRetry) {
+        const abortError = canContinueRetry();
+        if (abortError) {
+          releaseIpcSlot();
+          throw abortError;
+        }
+      }
+      let outcome: { ok: true; value: T } | { ok: false; error: MobileHostError; epoch: number | undefined };
+      try {
+        outcome = await invokeOnce<T>(method, params, isBridgeRequest);
+      } finally {
+        releaseIpcSlot();
+      }
+      if (outcome.ok) return outcome.value;
+
+      const failure = outcome.error;
+      const shouldRetry =
+        retrySafe &&
+        attempt < MAX_BUSY_RETRIES &&
+        (failure.code === 'RPC_BUSY' || failure.code === 'BUSY') &&
+        failure.outcome === 'not-sent';
+
+      if (!shouldRetry) {
+        if (isBridgeRequest && failure.code === STREAM_CLOSED) {
+          active?.failStream(failure, outcome.epoch);
+        }
+        throw failure;
+      }
+
+      await sleepJitterMs(attempt);
+    }
+  };
+
+  const promise = execute();
+  if (sfKey !== null) {
+    singleflightReads.set(sfKey, promise);
+    const clear = () => {
+      if (singleflightReads.get(sfKey) === promise) {
+        singleflightReads.delete(sfKey);
+      }
+    };
+    void promise.then(clear, clear);
+  }
+  return promise;
+}
+
+function dispatchCenterChangeDomEvent(data: unknown): void {
+  const name = data && typeof data === 'object' ? (data as { name?: unknown }).name : undefined;
+  if (typeof name !== 'string') return;
+  const domEventName = Object.prototype.hasOwnProperty.call(CENTER_CHANGE_DOM_EVENTS, name)
+    ? CENTER_CHANGE_DOM_EVENTS[name]
+    : undefined;
+  if (!domEventName) return;
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.dispatchEvent === 'function' &&
+    typeof CustomEvent === 'function'
+  ) {
+    try {
+      window.dispatchEvent(new CustomEvent(domEventName));
+    } catch {
+      /* DOM 监听器异常不外溢成原生传输故障 */
+    }
+  }
+}
+
+/**
+ * UI-local 原生动作（Bot 屏幕覆盖层 screen* 等）：不经 Host 桥，也不参与事件流失败锁定；
+ * 接入优先级通道与幂等读单飞去重，绝不重放写操作。
+ */
+export async function mobileLocalRequest<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return dispatchHostRequest<T>(method, params, false);
+}
+
+/** 单条请求：params 与 BotHostPlugin 的调用参数同形；接入优先级通道与安全读退避，绝不重放 mutation。 */
+async function request<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  canContinueRetry?: () => MobileHostError | null,
+): Promise<T> {
+  return dispatchHostRequest<T>(method, params, true, canContinueRetry);
 }
 
 class MobileBotHost implements BotHostPlugin {
@@ -144,6 +617,7 @@ class MobileBotHost implements BotHostPlugin {
     clientFrame: new Set(),
     'center-files-changed': new Set(),
     'center-files-upload-progress': new Set(),
+    'center-change': new Set(),
   };
   // 本 UI 预占/打开的观察 id：流失败时据此分发既有 hostFrame error DTO。
   private readonly observations = new Set<string>();
@@ -190,7 +664,13 @@ class MobileBotHost implements BotHostPlugin {
     if (!this.live) throw streamClosed();
     this.observations.add(options.observationId);
     try {
-      return await request<{ observationId: string }>('observe', options);
+      return await request<{ observationId: string }>('observe', options, () => {
+        if (!this.live) return streamClosed();
+        if (!this.observations.has(options.observationId)) {
+          return new MobileHostError({ code: 'CANCELLED', message: '观察已取消', outcome: 'not-sent' });
+        }
+        return null;
+      });
     } catch (error) {
       this.observations.delete(options.observationId);
       throw error;
@@ -239,6 +719,8 @@ class MobileBotHost implements BotHostPlugin {
   addListener(event: 'center-files-changed', listener: (event: Record<string, never>) => void): Promise<PluginListenerHandle>;
   /** 中心文件原生上传进度：由原生经同一事件流转发。 */
   addListener(event: 'center-files-upload-progress', listener: (event: CenterFileUploadProgress) => void): Promise<PluginListenerHandle>;
+  /** 中心任务/Bot目录/能力变化推送：由原生经同一事件流转发。 */
+  addListener(event: 'center-change', listener: (event: { name?: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: HostEvent, listener: (event: any) => void): Promise<PluginListenerHandle> {
     const set = this.listeners[event];
     set.add(listener);
@@ -264,7 +746,8 @@ class MobileBotHost implements BotHostPlugin {
       this.listeners.voiceEvent.size > 0 ||
       this.listeners.clientFrame.size > 0 ||
       this.listeners['center-files-changed'].size > 0 ||
-      this.listeners['center-files-upload-progress'].size > 0
+      this.listeners['center-files-upload-progress'].size > 0 ||
+      this.listeners['center-change'].size > 0
     );
   }
 
@@ -439,6 +922,9 @@ class MobileBotHost implements BotHostPlugin {
         return;
       }
       // 接下来只能是已注册的事件名：按 event 精确分发，未知事件名不落入 clientFrame。
+      if (envelope.event === 'center-change') {
+        dispatchCenterChangeDomEvent(envelope.data);
+      }
       const set = Object.prototype.hasOwnProperty.call(this.listeners, envelope.event)
         ? this.listeners[envelope.event as HostEvent]
         : undefined;
@@ -635,6 +1121,14 @@ export function listenMobileClientFrames(
 ): Promise<PluginListenerHandle> {
   if (!active) return Promise.reject(streamClosed());
   return active.addListener('clientFrame', listener);
+}
+
+/** 中心变化通知订阅（tasks-changed / bot-directory-changed / capabilities）；复用本 UI 唯一事件流。 */
+export function listenCenterChange(
+  listener: (event: { name?: string }) => void,
+): Promise<PluginListenerHandle> {
+  if (!active) return Promise.reject(streamClosed());
+  return active.addListener('center-change', listener);
 }
 
 // ---------- Center Files (Section 7 Android Native Plugin Commands & Events) ----------

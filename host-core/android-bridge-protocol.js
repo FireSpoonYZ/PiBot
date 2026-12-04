@@ -10,11 +10,17 @@ import { CONTROL_ERROR_CODES, CONTROL_OUTCOMES } from './remote-control-protocol
 import { SHOWER_ERROR_CODES, normalizeShowerSecretTarget, assertShowerSecretText } from './shower-protocol.js';
 import { normalizeHostSettings } from './host-settings.js';
 import { normalizeDeviceName } from './device-metadata.js';
+import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
+import {
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  CENTER_HOST_CAPABILITIES_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+} from '../center-contract/host-events.js';
 
 export const BRIDGE_PROTOCOL_VERSION = 1;
 export const BRIDGE_MAX_FRAME_BYTES = 41943040; // 40 MiB hard frame cap (UTF-8 bytes)
 export const BRIDGE_MAX_CONTROL_BYTES = 41943040; // 40 MiB init/command/result frames
-export const BRIDGE_MAX_CONTROL_CALLS = 8;
+export const BRIDGE_MAX_CONTROL_CALLS = 64;
 export const BRIDGE_MAX_OBSERVERS = 8;
 export const BRIDGE_MAX_SCOPE_OBSERVERS = 32;
 export const BRIDGE_MAX_NATIVE_CALLS = 8;
@@ -124,7 +130,9 @@ export const BRIDGE_CLIENT_OPERATIONS = new Set([
   'status',
   'devices',
   'bot_directory',
+  'bot_sync',
   'global_tasks',
+  'global_task_changes',
   'rename_device',
   'call',
   'settings_get',
@@ -138,6 +146,15 @@ export const BRIDGE_CLIENT_OPERATIONS = new Set([
   'pending_cancel',
   'ui_get',
   'ui_set',
+]);
+// Payload-free Center change notifications forwarded from client mode to the
+// Java supervisor (explicit whitelist only; unknown event names are dropped).
+export const BRIDGE_CENTER_EVENTS = new Set([
+  'client-release-published',
+  CENTER_FILES_SSE_EVENT,
+  CENTER_TASKS_CHANGED_EVENT,
+  CENTER_BOT_DIRECTORY_CHANGED_EVENT,
+  CENTER_HOST_CAPABILITIES_EVENT,
 ]);
 export const BRIDGE_OUTCOMES = CONTROL_OUTCOMES;
 
@@ -707,6 +724,13 @@ export function encodeNativeCallFrame(id, context, tool, args) {
 export function encodeNativeCancelFrame(id) {
   assertFrameId(id);
   return { type: 'native_cancel', id };
+}
+
+export function encodeCenterEventFrame(event) {
+  if (typeof event !== 'string' || !BRIDGE_CENTER_EVENTS.has(event)) {
+    throw invalid('INVALID_ARGUMENT', 'center_event name must be an allowed bridge center event');
+  }
+  return { type: 'center_event', event };
 }
 
 /**

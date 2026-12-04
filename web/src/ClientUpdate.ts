@@ -109,6 +109,8 @@ export const CLIENT_UPDATE_MIN_CHECK_MS = 320;
 export const CLIENT_UPDATE_CANCEL_DELAY_MS = 2500;
 /** 回到前台触发自动检查的防抖窗口（ms）。 */
 export const CLIENT_UPDATE_FOREGROUND_DEBOUNCE_MS = 300;
+/** 原生检查会话（Android）首次就绪后的启动自动检查延迟（ms），避开首屏连接与目录同步高峰。 */
+export const CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS = 2500;
 /** 收到发布推送后随机抖动上限（ms），防客户端惊群。 */
 export const CLIENT_UPDATE_PUSH_JITTER_MAX_MS = 3000;
 /** 周期保底检查的评估节拍（ms）。 */
@@ -683,6 +685,8 @@ export interface ClientUpdateDocumentTarget extends ClientUpdateEventTarget {
 export interface ClientUpdateControllerOptions {
   request: ClientUpdateRequest;
   onChange?: (snapshot: ClientUpdateSnapshot) => void;
+  /** 默认启动自动检查延迟（ms）；未指定时桌面为 0，nativeCheck 会话为 CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS。 */
+  startupDelayMs?: number;
   now?: () => number;
   random?: () => number;
   setTimeout?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -695,6 +699,8 @@ export interface ClientUpdateSessionConfig {
   ready: boolean;
   centerKey: string;
   nativeCheck?: boolean;
+  /** 覆盖本轮会话的启动自动检查延迟（ms）。 */
+  startupCheckDelayMs?: number;
 }
 
 export interface ClientUpdateController {
@@ -776,6 +782,7 @@ export function createClientUpdateController(
   let awaitingCheckSettle = false;
   let pushDuringActiveOp = false;
   let settleHandle: { timer: ReturnType<typeof setTimeout>; cancel(): void } | null = null;
+  let startupTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   let periodicTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   let foregroundTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   let foregroundAllowWhileHidden = false;
@@ -831,6 +838,10 @@ export function createClientUpdateController(
 
   const clearTimers = () => {
     clearSettleTimer();
+    if (startupTimer !== undefined) {
+      cancelTimeout(startupTimer);
+      startupTimer = undefined;
+    }
     if (periodicTimer !== undefined) {
       cancelTimeout(periodicTimer);
       periodicTimer = undefined;
@@ -987,6 +998,10 @@ export function createClientUpdateController(
     const myEpoch = epoch;
     opInFlight = { id, op, automatic };
     if (!automatic) {
+      if (startupTimer !== undefined) {
+        cancelTimeout(startupTimer);
+        startupTimer = undefined;
+      }
       clearSettleTimer();
       statusRevision += 1;
       if (op === 'check') {
@@ -1285,7 +1300,25 @@ export function createClientUpdateController(
     };
 
     if (isNativeCheck) syncNative();
-    triggerAutoCheck('startup');
+    const rawStartupDelay =
+      config.startupCheckDelayMs ??
+      options.startupDelayMs ??
+      (isNativeCheck ? CLIENT_UPDATE_NATIVE_STARTUP_DELAY_MS : 0);
+    const startupDelayMs =
+      typeof rawStartupDelay === 'number' && Number.isFinite(rawStartupDelay) && rawStartupDelay > 0
+        ? Math.floor(rawStartupDelay)
+        : 0;
+    if (startupDelayMs > 0) {
+      startupTimer = scheduleTimeout(() => {
+        if (sessionEpoch !== epoch || !connected) return;
+        startupTimer = undefined;
+        if (!isHidden()) {
+          triggerAutoCheck('startup');
+        }
+      }, startupDelayMs);
+    } else {
+      triggerAutoCheck('startup');
+    }
 
     const tick = () => {
       if (sessionEpoch !== epoch || !connected) return;

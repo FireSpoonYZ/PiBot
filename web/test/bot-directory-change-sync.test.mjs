@@ -1681,8 +1681,21 @@ test('desktop Rust bridge, BotChats, shared Host.tsx and Android runtime preserv
   assert.match(botChatsTsx, /mergeBotDirectoryEntries/);
 
   const hostTsx = fs.readFileSync(new URL('../src/Host.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(hostTsx, /botDirectoryChangeFeed|pibot:bot-directory-changed/);
+  assert.match(hostTsx, /api\?\.botDirectoryChangeFeedAvailable/);
+  assert.match(hostTsx, /createDesktopBotDirectoryChangeFeed/);
+  assert.match(hostTsx, /createBotDirectorySyncScheduler/);
+  assert.match(hostTsx, /mergeBotDirectoryEntries/);
+
+  const androidBridgeProtocolJs = fs.readFileSync(
+    new URL('../../host-core/android-bridge-protocol.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(androidBridgeProtocolJs, /'bot_sync'/);
+  assert.match(androidBridgeProtocolJs, /BRIDGE_CENTER_EVENTS/);
+  assert.match(androidBridgeProtocolJs, /CENTER_BOT_DIRECTORY_CHANGED_EVENT/);
+  assert.match(androidBridgeProtocolJs, /CENTER_HOST_CAPABILITIES_EVENT/);
 
   const androidRuntimeJs = fs.readFileSync(new URL('../../host-core/android-runtime.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(androidRuntimeJs, /bot-directory-changed/);
+  assert.match(androidRuntimeJs, /BRIDGE_CENTER_EVENTS\.has\(event\.event\)/);
+  assert.match(androidRuntimeJs, /encodeCenterEventFrame\(event\.event\)/);
 });

@@ -77,6 +77,7 @@ export function isTargetOfflineError(e: unknown): boolean {
 const REMOTE_BROKER_OPS = new Set<string>([
   'devices',
   'bot_directory',
+  'bot_sync',
   'rename_device',
   'call',
   'settings_get',
@@ -100,6 +101,7 @@ interface ObserveInvokeArgs {
  * observe 的 deliveryId 由实现侧回执（桌面走 observe_ack，手机走原生 ACK 路径）。
  */
 export interface DesktopTransport {
+  readonly changeFeedEventsAvailable?: boolean;
   request<K extends PublicBrokerOperation>(op: K, params: BrokerOpParams<K>): Promise<BrokerOpResult<K>>;
   pickFile(): Promise<DesktopDraftFileRef | null>;
   pickImages?(source: DesktopImagePickSource): Promise<DesktopPickedImage[]>;
@@ -197,10 +199,10 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
 
   constructor(transport: DesktopTransport = tauriTransport) {
     this.transport = transport;
-    // Only the desktop Tauri broker forwards Center change events; injected
-    // transports (mobile remote page) keep the legacy polls.
-    this.taskChangeFeedAvailable = transport === tauriTransport;
-    this.botDirectoryChangeFeedAvailable = transport === tauriTransport;
+    // Desktop Tauri broker and opted-in transports (mobile Tauri remote client)
+    // forward Center push invalidation events; custom transports without it keep legacy polls.
+    this.taskChangeFeedAvailable = transport === tauriTransport || transport.changeFeedEventsAvailable === true;
+    this.botDirectoryChangeFeedAvailable = transport === tauriTransport || transport.changeFeedEventsAvailable === true;
     if (transport.pickImages) {
       const pick = transport.pickImages.bind(transport);
       this.pickImages = (source) => pick(source);

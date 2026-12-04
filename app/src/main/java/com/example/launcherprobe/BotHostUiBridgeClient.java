@@ -65,12 +65,12 @@ public final class BotHostUiBridgeClient {
     private static final long FILE_PREVIEW_DEADLINE_MS = 60_000L;
     /** 中心文件流式上传/下载外层等待（单连接空闲超时由默认进程 OkHttp 60s 保障）。 */
     private static final long FILE_TRANSFER_DEADLINE_MS = 30L * 60_000L;
-    /** 发送队列（排队+在写）字节预算，与 8 个请求槽独立。 */
+    /** 发送队列（排队+在写）字节预算，与 64 个普通请求槽独立。 */
     private static final long MAX_WRITER_BYTES = 80L * 1024 * 1024;
-    /** 预留给 pause 清理的字节容量：普通请求不得把它挤掉。 */
+    /** 预留给 pause/清理操作的字节容量：普通请求不得把它挤掉。 */
     private static final long RESERVED_CLEANUP_BYTES = 64L * 1024;
-    /** 客户端清理（clientUnobserve）独立额度：不占普通 8 槽，也不会无界排队/堆 future。 */
-    private static final int MAX_CLIENT_CLEANUP_IN_FLIGHT = 2;
+    /** 观察清理与取消（cancelObservation/clientUnobserve/updateCancel/centerFilesCancel）独立额度：不占普通 64 槽，也不会无界排队/堆 future。 */
+    private static final int MAX_CLIENT_CLEANUP_IN_FLIGHT = 16;
 
     private enum State { IDLE, BINDING, OPEN, FAILED, CLOSED }
 
@@ -121,12 +121,12 @@ public final class BotHostUiBridgeClient {
     /** Binder handshake 专用有界单线程：不在主线程做 transact，也不排无界任务。 */
     private final ThreadPoolExecutor handshake;
     private final Object lock = new Object();
-    /** 普通请求登记（≤8）与保留 pause 槽。 */
+    /** 普通请求登记（≤64）与保留 pause 槽。 */
     private final Map<String, Job> pending = new HashMap<>();
     private Job reservedPause;
     /** 待写出队列：由唯一 writer 线程消费，不持锁做 socket IO。 */
     private final ArrayDeque<Job> outbox = new ArrayDeque<>();
-    /** 有界事件投递队列（≤8 帧/80MiB，含正在交付的一项）。 */
+    /** 有界事件投递队列（≤32 帧/80MiB，含正在交付的一项）。 */
     private final List<Delivery> events = new ArrayList<>();
     private final Runnable drain = this::drainEvents;
 
@@ -193,7 +193,7 @@ public final class BotHostUiBridgeClient {
                 }
             } else if (!reserved
                     && pending.size() - clientCleanupInFlight >= BotHostUiProtocol.MAX_IN_FLIGHT) {
-                // 普通 8 槽不挤掉 pause 的独立合并槽（pause 不占普通额度，也不被普通满载拒绝）。
+                // 普通 64 槽不挤掉 pause 的独立合并槽（pause 不占普通额度，也不被普通满载拒绝）。
                 return failed(new BridgeException("BUSY", "not-sent", "请求并发已满"));
             }
             String id = UUID.randomUUID().toString();
@@ -579,12 +579,13 @@ public final class BotHostUiBridgeClient {
         synchronized (lock) {
             if (session != attempt) return true; // 旧代帧：丢弃
             if (state != State.OPEN && state != State.BINDING) return true;
-            boolean droppableFileEvent = BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED.equals(event)
+            boolean droppableEvent = BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED.equals(event)
+                    || BotHostUiProtocol.EVENT_CENTER_CHANGE.equals(event)
                     || (BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS.equals(event)
                             && "uploading".equals(data.optString("status")));
             if (events.size() >= BotHostUiProtocol.MAX_OUTPUT_FRAMES
                     || eventBytes + bytes > BotHostUiProtocol.MAX_OUTPUT_BYTES) {
-                if (droppableFileEvent) {
+                if (droppableEvent) {
                     return true;
                 }
                 failLocked(session, new BridgeException("BUSY", "unconfirmed", "UI 事件通道拥塞"));
@@ -600,7 +601,7 @@ public final class BotHostUiBridgeClient {
         }
     }
 
-    /** 唯一 drain：交付期间该项仍计入 8 帧/80MiB，交付返回后才移除并归还配额。 */
+    /** 唯一 drain：交付期间该项仍计入 32 帧/80MiB，交付返回后才移除并归还配额。 */
     private void drainEvents() {
         while (true) {
             Delivery delivery;

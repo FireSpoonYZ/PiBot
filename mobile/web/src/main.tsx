@@ -30,6 +30,8 @@ const UI_LANGUAGE_STORAGE_KEY = 'pibot.ui-language.v1';
 const SAFE_AREA_STORAGE_KEY = 'pibot.safe-area-insets.v1';
 const REMOTE_BOTS_CACHE_KEY = 'bot-hub-remote-bots-cache-v1';
 const MOBILE_SHELL_NOTICE_ID = 'mobile-shell-notice';
+const FOREGROUND_RESUME_DEBOUNCE_MS = 200;
+const SHORT_BACKGROUND_SKIP_MS = 5000;
 
 const darkMediaQuery = (): MediaQueryList | null =>
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -362,6 +364,10 @@ function MobileShell() {
   const scheduleAdopt = useRef<() => void>(() => {});
   const unsubscribeRemote = useRef<(() => void) | undefined>(undefined);
   const remoteRef = useRef<MobileRemoteClient | undefined>(undefined);
+  const hiddenAtRef = useRef<number | null>(
+    typeof document !== 'undefined' && document.hidden ? Date.now() : null,
+  );
+  const syncUiRef = useRef<(reportError: boolean) => void>(() => {});
 
   const centerDisconnected = useCallback(() => {
     connectionRevision.current += 1;
@@ -461,16 +467,11 @@ function MobileShell() {
         },
       );
     };
+    syncUiRef.current = syncUi;
     syncUi(connectionEpoch === 0);
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        syncUi(false);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       live = false;
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      syncUiRef.current = () => {};
     };
   }, [connectionEpoch, setNotice]);
 
@@ -572,12 +573,33 @@ function MobileShell() {
     // 用户操作跳过退避；已经在执行的检查由前台恢复与下拉刷新共用。
     recoverConnection.current = () => { delay = 1000; return check(); };
     scheduleAdopt.current = schedule;
+    let foregroundTimer: ReturnType<typeof setTimeout> | undefined;
     const foreground = () => {
       if (document.hidden) {
+        if (hiddenAtRef.current === null) {
+          hiddenAtRef.current = Date.now();
+        }
         if (timer) { clearTimeout(timer); timer = undefined; }
-      } else {
-        void recoverConnection.current().catch(() => {});
+        if (foregroundTimer) { clearTimeout(foregroundTimer); foregroundTimer = undefined; }
+        return;
       }
+      if (foregroundTimer) clearTimeout(foregroundTimer);
+      foregroundTimer = setTimeout(() => {
+        foregroundTimer = undefined;
+        if (!live || document.hidden) return;
+        const hiddenAt = hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        const hiddenDurationMs = hiddenAt !== null ? Math.max(0, Date.now() - hiddenAt) : 0;
+        if (
+          hiddenDurationMs < SHORT_BACKGROUND_SKIP_MS &&
+          remoteRef.current?.api.transportConnected === true &&
+          !repairIpc.current
+        ) {
+          return;
+        }
+        syncUiRef.current(false);
+        void recoverConnection.current().catch(() => {});
+      }, FOREGROUND_RESUME_DEBOUNCE_MS);
     };
     document.addEventListener('visibilitychange', foreground);
     return () => {
@@ -587,6 +609,7 @@ function MobileShell() {
       scheduleAdopt.current = () => {};
       document.removeEventListener('visibilitychange', foreground);
       if (timer) clearTimeout(timer);
+      if (foregroundTimer) clearTimeout(foregroundTimer);
     };
   }, [centerReady, centerDisconnected, setNotice]);
   useEffect(() => () => { unsubscribeRemote.current?.(); remoteRef.current?.dispose(); }, []);

@@ -53,24 +53,36 @@ import {
 } from '../../host-core/relay-protocol.js';
 import { createHandlers as createCollaborationHandlers } from '../../center-server/operations/collaboration.js';
 import {
+  LIVE_RECONNECT_INITIAL_MS,
+  LIVE_RECONNECT_MAX_MS,
+  WATCH_OPEN_CONCURRENCY,
   applyScopeDirectorySnapshot,
   applyScopeDirectoryUpdate,
   applyTruncatedDirectoryFrameToItems,
+  computeScopeReconnectBackoff,
   createScopeDetailSyncState,
   createSourceDirectoryState,
   createTruncatedCatchUpState,
+  createWatchOpenGate,
+  deriveOnlineScopeError,
   hasScopeSummary,
   isBoundScopeTailCursor,
   isScopeDirectoryUnsupportedError,
   isScopeLiveRevokedError,
+  isScopePeerOfflineError,
+  isScopeTransientCongestionError,
   mergeScopeDirectoryRecords,
   onScopeDetailHint,
   onScopeDetailLiveMode,
   onScopeDetailReadFinished,
   onScopeDetailReadStarted,
+  onScopeSourceReadFailure,
+  onScopeSourceWatchOpen,
   onTruncatedCatchUpFinished,
   onTruncatedCatchUpRetryStart,
   onTruncatedSourceDirty,
+  openScopeDirectoryWatchGroup,
+  prioritizeScopeWatchSources,
   scopeInfoFromDirectoryEntry,
   shouldPollScopeDetailLegacy,
 } from '../src/gbot-ui/scopeDirectorySync.ts';
@@ -1221,9 +1233,13 @@ test('rolling upgrade: new Client + old strict Relay + new Host fails fast local
     client = await openRemoteControl({ deviceId: clientDeviceId, url: legacyRelay.url, token: clientToken });
 
     // Local fast-fail without sending unknown scopes target to old strict Relay.
+    // CONTROL_UNAVAILABLE is classified as peer-offline (NOT legacy unsupported fallback).
     assert.throws(
       () => client.live(hostInfo.deviceId, { kind: 'scopes', scopeKind: 'room' }),
-      (err) => err?.code === 'CONTROL_UNAVAILABLE' && err?.outcome === 'not-sent' && isScopeDirectoryUnsupportedError(err),
+      (err) => err?.code === 'CONTROL_UNAVAILABLE'
+        && err?.outcome === 'not-sent'
+        && !isScopeDirectoryUnsupportedError(err)
+        && isScopePeerOfflineError(err),
     );
     assert.equal(legacyRelay.badFrameCloses, 0);
 
@@ -1288,7 +1304,9 @@ test('rolling upgrade: new Client + new Relay + old Host rejects scopes live cle
     // Relay refuses scopes live locally for old Host without forwarding live-request.
     await assert.rejects(
       client.live(oldHostId, { kind: 'scopes', scopeKind: 'room' }).next(),
-      (err) => err?.code === 'CONTROL_UNAVAILABLE' && isScopeDirectoryUnsupportedError(err),
+      (err) => err?.code === 'CONTROL_UNAVAILABLE'
+        && !isScopeDirectoryUnsupportedError(err)
+        && isScopePeerOfflineError(err),
     );
 
     // Old Host stays connected and immediately receives a normal primary live-request.
@@ -2553,4 +2571,423 @@ test('frontend truncated directory overlay and single-flight catch-up keep extra
   assert.equal(settled.applyItems, false);
   assert.equal(settled.state.dirtyVersion, 0);
   assert.equal(settled.state.inFlight, false);
+});
+
+// ============================================================================
+// 9. Bounded watch concurrency, jittered transient retry, sticky-error clearing
+//    and CONTROL_UNAVAILABLE classification regressions
+// ============================================================================
+
+test('openScopeDirectoryWatchGroup bounds concurrent observe handshakes to 2, prioritizes local Host first, and cancels queued watches on dispose', async () => {
+  assert.equal(WATCH_OPEN_CONCURRENCY, 2);
+
+  const makeDeferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  const makeSnapshotFrame = (deviceId, scopeId) => ({
+    type: 'scope-snapshot',
+    deviceId,
+    scopeKind: 'room',
+    sequence: 1,
+    items: [{
+      scope: {
+        scopeId,
+        kind: 'room',
+        revision: 1,
+        title: `Room on ${deviceId}`,
+        members: [{ deviceId, botId: 'b1' }, { deviceId, botId: 'b2' }],
+      },
+      authorityDeviceId: deviceId,
+      isAuthority: true,
+      summary: emptyScopeSummary(),
+    }],
+    deletedScopeIds: [],
+    truncated: false,
+  });
+
+  // 6 online hosts with local placed after remote hosts in input order.
+  const specs = [
+    { key: 'remote:h1', kind: 'remote', deviceId: 'h1', label: 'Remote 1' },
+    { key: 'remote:h2', kind: 'remote', deviceId: 'h2', label: 'Remote 2' },
+    { key: 'local:self', kind: 'local', deviceId: 'self', label: 'Local Host' },
+    { key: 'remote:h3', kind: 'remote', deviceId: 'h3', label: 'Remote 3' },
+    { key: 'remote:h4', kind: 'remote', deviceId: 'h4', label: 'Remote 4' },
+    { key: 'remote:h5', kind: 'remote', deviceId: 'h5', label: 'Remote 5' },
+  ];
+  assert.deepEqual(
+    prioritizeScopeWatchSources(specs.map((s) => ({ key: s.key, identity: { kind: s.kind } }))).map((s) => s.key),
+    ['local:self', 'remote:h1', 'remote:h2', 'remote:h3', 'remote:h4', 'remote:h5'],
+  );
+
+  const observedOrder = [];
+  const controllers = new Map();
+  let inFlightHandshakes = 0;
+  let maxConcurrentHandshakes = 0;
+  const closedKeys = [];
+
+  const sources = specs.map((spec) => ({
+    key: spec.key,
+    identity: { kind: spec.kind, targetDeviceId: spec.deviceId },
+    label: spec.label,
+    isConnected: () => true,
+    observe(onEvent) {
+      observedOrder.push(spec.key);
+      inFlightHandshakes += 1;
+      maxConcurrentHandshakes = Math.max(maxConcurrentHandshakes, inFlightHandshakes);
+      const ready = makeDeferred();
+      let settled = false;
+      const markSettled = () => {
+        if (!settled) {
+          settled = true;
+          inFlightHandshakes -= 1;
+        }
+      };
+      const ctrl = {
+        onEvent,
+        resolveReady() {
+          markSettled();
+          ready.resolve();
+        },
+        emitSnapshot() {
+          markSettled();
+          onEvent({ frame: makeSnapshotFrame(spec.deviceId, `room-${spec.deviceId}`) });
+        },
+      };
+      controllers.set(spec.key, ctrl);
+      return {
+        ready: ready.promise,
+        async close() {
+          markSettled();
+          closedKeys.push(spec.key);
+        },
+      };
+    },
+  }));
+
+  const states = new Map();
+  const dirs = new Map();
+  const settledSources = new Set();
+  const appliedSnapshots = [];
+
+  const group = openScopeDirectoryWatchGroup({
+    sources,
+    states,
+    dirs,
+    settledSources,
+    onSnapshotApplied: (sk) => appliedSnapshots.push(sk),
+    onUpdateApplied: () => {},
+    onFallbackTriggered: () => assert.fail('unexpected fallback'),
+    onStateChanged: () => {},
+  });
+
+  // Only 2 handshakes start immediately, with local Host strictly first.
+  assert.deepEqual(observedOrder, ['local:self', 'remote:h1']);
+  assert.equal(group.gate.inFlight, 2);
+  assert.equal(group.gate.pending, 4);
+  assert.equal(maxConcurrentHandshakes, 2);
+
+  // First snapshot on local:self releases its permit immediately (before ready resolves), opening remote:h2.
+  controllers.get('local:self').emitSnapshot();
+  assert.deepEqual(observedOrder, ['local:self', 'remote:h1', 'remote:h2']);
+  assert.equal(group.gate.inFlight, 2);
+  assert.equal(group.gate.pending, 3);
+
+  // Resolving local:self ready afterward is idempotent (must NOT double-release permit).
+  controllers.get('local:self').resolveReady();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(observedOrder, ['local:self', 'remote:h1', 'remote:h2']);
+  assert.equal(group.gate.inFlight, 2);
+  assert.equal(group.gate.pending, 3);
+
+  // Settling remote:h1 via ready opens remote:h3 without exceeding concurrency 2.
+  controllers.get('remote:h1').resolveReady();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(observedOrder, ['local:self', 'remote:h1', 'remote:h2', 'remote:h3']);
+  assert.equal(group.gate.inFlight, 2);
+  assert.equal(group.gate.pending, 2);
+
+  // Settle remaining hosts one by one and emit snapshots.
+  controllers.get('remote:h2').emitSnapshot();
+  controllers.get('remote:h2').resolveReady();
+  controllers.get('remote:h3').resolveReady();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(observedOrder, ['local:self', 'remote:h1', 'remote:h2', 'remote:h3', 'remote:h4', 'remote:h5']);
+
+  for (const key of ['remote:h1', 'remote:h3', 'remote:h4', 'remote:h5']) {
+    controllers.get(key).emitSnapshot();
+    controllers.get(key).resolveReady();
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(maxConcurrentHandshakes, 2);
+  assert.equal(group.gate.inFlight, 0);
+  assert.equal(group.gate.pending, 0);
+  assert.equal(appliedSnapshots.length, 6);
+  for (const spec of specs) {
+    assert.equal(states.get(spec.key)?.status, 'live');
+    assert.equal(states.get(spec.key)?.error, null);
+  }
+  group.dispose();
+  assert.equal(closedKeys.length, 6);
+
+  // Disposing while 4 hosts are still queued cancels them cleanly without invoking observe().
+  const queuedObserved = [];
+  const queuedClosed = [];
+  const cancelGroup = openScopeDirectoryWatchGroup({
+    sources: specs.map((spec) => ({
+      key: spec.key,
+      identity: { kind: spec.kind, targetDeviceId: spec.deviceId },
+      label: spec.label,
+      isConnected: () => true,
+      observe() {
+        queuedObserved.push(spec.key);
+        return {
+          ready: new Promise(() => {}),
+          async close() {
+            queuedClosed.push(spec.key);
+          },
+        };
+      },
+    })),
+    states: new Map(),
+    dirs: new Map(),
+    settledSources: new Set(),
+    onSnapshotApplied: () => {},
+    onUpdateApplied: () => {},
+    onFallbackTriggered: () => {},
+    onStateChanged: () => {},
+  });
+  assert.deepEqual(queuedObserved, ['local:self', 'remote:h1']);
+  assert.equal(cancelGroup.gate.pending, 4);
+  cancelGroup.dispose();
+  assert.deepEqual(queuedObserved, ['local:self', 'remote:h1']);
+  assert.deepEqual(queuedClosed, ['local:self', 'remote:h1']);
+
+  // Direct createWatchOpenGate smoke check for idempotent release & cancellation.
+  const gate = createWatchOpenGate(2);
+  const started = [];
+  let releaseA;
+  gate.acquire((rel) => { started.push('A'); releaseA = rel; });
+  gate.acquire(() => { started.push('B'); });
+  const cancelC = gate.acquire(() => { started.push('C'); });
+  gate.acquire(() => { started.push('D'); });
+  assert.deepEqual(started, ['A', 'B']);
+  cancelC();
+  releaseA();
+  releaseA(); // idempotent second call
+  assert.deepEqual(started, ['A', 'B', 'D']);
+  gate.dispose();
+});
+
+test('transient RPC_BUSY/BUSY/TIMEOUT triggers silent jittered reconnect keeping cached rooms, clears sticky errors on peer-offline, and never misclassifies CONTROL_UNAVAILABLE as legacy fallback', async () => {
+  // 1) Error classification contract: CONTROL_UNAVAILABLE is peer-offline, NOT legacy unsupported.
+  assert.equal(isScopeDirectoryUnsupportedError({ code: 'CONTROL_UNAVAILABLE' }), false);
+  assert.equal(isScopePeerOfflineError({ code: 'CONTROL_UNAVAILABLE' }), true);
+  assert.equal(isScopePeerOfflineError({ code: 'OFFLINE' }), true);
+  assert.equal(isScopePeerOfflineError({ code: 'DISCONNECTED' }), true);
+
+  for (const unsupported of ['NOT_FOUND', 'INVALID_ARGUMENT', 'UNSUPPORTED_SCHEMA']) {
+    assert.equal(isScopeDirectoryUnsupportedError({ code: unsupported }), true, unsupported);
+    assert.equal(isScopePeerOfflineError({ code: unsupported }), false, unsupported);
+  }
+  for (const transient of ['RPC_BUSY', 'BUSY', 'TIMEOUT', 'NOT_CONNECTED', 'EVENT_STREAM_CLOSED', 'BACKPRESSURE', 'TRANSPORT_RESET']) {
+    assert.equal(isScopeTransientCongestionError({ code: transient }), true, transient);
+    assert.equal(isScopeDirectoryUnsupportedError({ code: transient }), false, transient);
+  }
+
+  // Full Jitter backoff bounds: [0.5 * base, 1.0 * base] capped at LIVE_RECONNECT_MAX_MS.
+  assert.deepEqual(computeScopeReconnectBackoff(LIVE_RECONNECT_INITIAL_MS, () => 0), {
+    delayMs: Math.round(LIVE_RECONNECT_INITIAL_MS * 0.5),
+    nextBackoffMs: LIVE_RECONNECT_INITIAL_MS * 2,
+  });
+  assert.deepEqual(computeScopeReconnectBackoff(LIVE_RECONNECT_INITIAL_MS, () => 1), {
+    delayMs: LIVE_RECONNECT_INITIAL_MS,
+    nextBackoffMs: LIVE_RECONNECT_INITIAL_MS * 2,
+  });
+  assert.deepEqual(computeScopeReconnectBackoff(LIVE_RECONNECT_MAX_MS, () => 0.5), {
+    delayMs: Math.round(LIVE_RECONNECT_MAX_MS * 0.75),
+    nextBackoffMs: LIVE_RECONNECT_MAX_MS,
+  });
+
+  // 2) Live watch group: transient RPC_BUSY/BUSY/TIMEOUT, sticky-error clearing, and CONTROL_UNAVAILABLE vs INVALID_ARGUMENT.
+  const timers = [];
+  let nextTimerId = 1;
+  const setTimeoutFn = (fn, ms) => {
+    const entry = { id: nextTimerId++, fn, ms, cleared: false };
+    timers.push(entry);
+    return entry;
+  };
+  const clearTimeoutFn = (entry) => {
+    if (entry) entry.cleared = true;
+  };
+
+  let onEventA = null;
+  let observeCallsA = 0;
+  let onEventLegacy = null;
+  const fallbackSources = [];
+  const states = new Map();
+  const dirs = new Map();
+  const settledSources = new Set();
+
+  const onlineSources = [
+    {
+      key: 'remote:host-a',
+      identity: { kind: 'remote', targetDeviceId: 'host-a' },
+      label: 'Host A',
+      isConnected: () => true,
+      observe(onEvent) {
+        observeCallsA += 1;
+        onEventA = onEvent;
+        return { ready: Promise.resolve(), close: async () => {} };
+      },
+    },
+    {
+      key: 'remote:host-legacy',
+      identity: { kind: 'remote', targetDeviceId: 'host-legacy' },
+      label: 'Legacy Host',
+      isConnected: () => true,
+      observe(onEvent) {
+        onEventLegacy = onEvent;
+        return { ready: Promise.resolve(), close: async () => {} };
+      },
+    },
+  ];
+
+  const group = openScopeDirectoryWatchGroup({
+    sources: onlineSources,
+    states,
+    dirs,
+    settledSources,
+    onSnapshotApplied: () => {},
+    onUpdateApplied: () => {},
+    onFallbackTriggered: (sk) => fallbackSources.push(sk),
+    onStateChanged: () => {},
+    randomFn: () => 0.5,
+    setTimeoutFn,
+    clearTimeoutFn,
+  });
+
+  await new Promise((r) => setImmediate(r));
+  assert.equal(observeCallsA, 1);
+
+  // Deliver initial snapshot on Host A so cached rooms exist in dirs.
+  onEventA({
+    frame: {
+      type: 'scope-snapshot',
+      deviceId: 'host-a',
+      scopeKind: 'room',
+      sequence: 1,
+      items: [{
+        scope: {
+          scopeId: 'room-cached-1',
+          kind: 'room',
+          revision: 1,
+          title: 'Cached Room',
+          members: [{ deviceId: 'host-a', botId: 'b1' }, { deviceId: 'host-a', botId: 'b2' }],
+        },
+        authorityDeviceId: 'host-a',
+        isAuthority: true,
+        summary: emptyScopeSummary(),
+      }],
+      deletedScopeIds: [],
+      truncated: false,
+    },
+  });
+  assert.equal(states.get('remote:host-a')?.status, 'live');
+  assert.equal(dirs.get('remote:host-a')?.entries.has('room-cached-1'), true);
+
+  // Transient RPC_BUSY, BUSY, TIMEOUT -> silent jittered retry (error === null), cached rooms intact, NO fallback!
+  for (const [idx, code] of ['RPC_BUSY', 'BUSY', 'TIMEOUT'].entries()) {
+    const timersBefore = timers.length;
+    onEventA({ error: Object.assign(new Error(`transient ${code}`), { code }) });
+    assert.equal(states.get('remote:host-a')?.status, 'retrying');
+    assert.equal(states.get('remote:host-a')?.error, null);
+    assert.equal(deriveOnlineScopeError(onlineSources, (s) => s.key, states), null);
+    assert.equal(dirs.get('remote:host-a')?.entries.has('room-cached-1'), true, 'cached rooms must remain intact');
+    assert.deepEqual(fallbackSources, []);
+    assert.equal(timers.length, timersBefore + 1);
+    const expectedBase = Math.min(LIVE_RECONNECT_INITIAL_MS * 2 ** idx, LIVE_RECONNECT_MAX_MS);
+    assert.equal(timers.at(-1).ms, Math.round(expectedBase * 0.75));
+    timers.at(-1).fn();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(observeCallsA, 4);
+
+  // Sticky error regression in live watch:
+  // First trigger a genuine unexpected error -> error surfaces via deriveOnlineScopeError.
+  onEventA({ error: Object.assign(new Error('unexpected protocol fault'), { code: 'BAD_RESPONSE' }) });
+  assert.equal(states.get('remote:host-a')?.status, 'error');
+  assert.match(deriveOnlineScopeError(onlineSources, (s) => s.key, states) ?? '', /Host A: BAD_RESPONSE/);
+  timers.at(-1).fn();
+  await new Promise((r) => setImmediate(r));
+
+  // Subsequent peer-offline failures (OFFLINE / CONTROL_UNAVAILABLE / DISCONNECTED) unconditionally clear error to null,
+  // schedule live reconnect (NOT legacy fallback), and error is NOT resurrected on subsequent watch opens/reconciles!
+  for (const offlineCode of ['OFFLINE', 'CONTROL_UNAVAILABLE', 'DISCONNECTED']) {
+    // Re-seed an error first to prove each offline code independently clears a sticky error.
+    onEventA({ error: Object.assign(new Error('prior error'), { code: 'INTERNAL' }) });
+    assert.ok(deriveOnlineScopeError(onlineSources, (s) => s.key, states));
+    timers.at(-1).fn();
+    await new Promise((r) => setImmediate(r));
+
+    const timersBefore = timers.length;
+    onEventA({ error: Object.assign(new Error(`peer ${offlineCode}`), { code: offlineCode }) });
+    assert.equal(states.get('remote:host-a')?.status, 'offline');
+    assert.equal(states.get('remote:host-a')?.transport, 'connecting');
+    assert.equal(states.get('remote:host-a')?.error, null);
+    assert.equal(deriveOnlineScopeError(onlineSources, (s) => s.key, states), null);
+    assert.deepEqual(fallbackSources, [], `${offlineCode} must NEVER downgrade to legacy fallback`);
+    assert.equal(timers.length, timersBefore + 1, `${offlineCode} must schedule live reconnect`);
+
+    // Reopening watch after offline must keep error === null (no resurrection).
+    const nextOpenState = onScopeSourceWatchOpen(states.get('remote:host-a'));
+    assert.equal(nextOpenState.error, null);
+    timers.at(-1).fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(deriveOnlineScopeError(onlineSources, (s) => s.key, states), null);
+  }
+
+  // Contrast: genuine legacy unsupported error (INVALID_ARGUMENT) DOES downgrade to fallback with zero reconnect timer.
+  const timersBeforeLegacy = timers.length;
+  onEventLegacy({ error: Object.assign(new Error('unsupported endpoint'), { code: 'INVALID_ARGUMENT' }) });
+  assert.deepEqual(states.get('remote:host-legacy'), { status: 'fallback', transport: 'fallback', error: null });
+  assert.deepEqual(fallbackSources, ['remote:host-legacy']);
+  assert.equal(timers.length, timersBeforeLegacy);
+  assert.equal(deriveOnlineScopeError(onlineSources, (s) => s.key, states), null);
+
+  // Sticky error regression in refresh() / readRoundRef path (onScopeSourceReadFailure):
+  const prevErrored = { status: 'error', transport: 'connecting', error: 'Host A: INTERNAL: prior error' };
+  for (const code of ['OFFLINE', 'CONTROL_UNAVAILABLE', 'DISCONNECTED']) {
+    const cleared = onScopeSourceReadFailure(prevErrored, { code }, { label: 'Host A', mode: 'all', identityKind: 'remote' });
+    assert.equal(cleared.status, 'offline');
+    assert.equal(cleared.error, null);
+    const checkMap = new Map([['remote:host-a', cleared]]);
+    assert.equal(deriveOnlineScopeError([onlineSources[0]], (s) => s.key, checkMap), null);
+  }
+  // Local RPC_BUSY / BUSY during explicit refresh ('all') and transient congestion during background 'fallback' also clear error.
+  for (const busyCode of ['RPC_BUSY', 'BUSY']) {
+    const clearedBusy = onScopeSourceReadFailure(prevErrored, { code: busyCode }, { label: 'Host A', mode: 'all', identityKind: 'remote' });
+    assert.equal(clearedBusy.error, null);
+  }
+  const clearedFallbackTimeout = onScopeSourceReadFailure(
+    { status: 'error', transport: 'fallback', error: 'Legacy Host: old error' },
+    { code: 'TIMEOUT' },
+    { label: 'Legacy Host', mode: 'fallback', identityKind: 'remote' },
+  );
+  assert.equal(clearedFallbackTimeout.error, null);
+
+  // Permanent revoked error surfaces actionable error and stops reconnecting.
+  const timersBeforeRevoked = timers.length;
+  onEventA({ error: Object.assign(new Error('token revoked'), { code: 'REVOKED' }) });
+  assert.equal(states.get('remote:host-a')?.status, 'revoked');
+  assert.match(deriveOnlineScopeError(onlineSources, (s) => s.key, states) ?? '', /Host A: REVOKED/);
+  assert.equal(timers.length, timersBeforeRevoked);
+
+  group.dispose();
 });

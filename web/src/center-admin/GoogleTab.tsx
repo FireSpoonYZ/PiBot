@@ -2956,55 +2956,60 @@ export function GoogleTab({
               </CaNotice>
             </>
           ) : (
-            <div className="ca-grid-2">
-              <div className="ca-field">
-                <label className="ca-field-label" htmlFor="ca-google-rule-cal">
-                  {t('日历', 'Calendar')}
-                </label>
-                <input
-                  id="ca-google-rule-cal"
-                  type="text"
-                  className="ca-input"
-                  disabled={ruleBusy}
-                  placeholder="primary"
-                  value={ruleCalendar}
-                  onChange={e => setRuleCalendar(e.target.value)}
-                />
-                <p className="ca-field-help">
-                  {t('默认 primary 表示主日历', 'Defaults to primary calendar')}
-                </p>
-              </div>
-              <div className="ca-field">
-                <label className="ca-field-label" htmlFor="ca-google-rule-mins">
-                  {t('提前分钟数', 'Minutes before')}
-                </label>
-                <input
-                  id="ca-google-rule-mins"
-                  type="number"
-                  min={0}
-                  max={1440}
-                  step={1}
-                  className="ca-input ca-num"
-                  disabled={ruleBusy}
-                  value={ruleMinutesBefore}
-                  onChange={e => setRuleMinutesBefore(e.target.value)}
-                />
-                <div className="ca-chips" style={{ marginTop: 4 }}>
-                  {MINUTES_BEFORE_PRESETS.map(m => (
-                    <button
-                      key={m}
-                      type="button"
-                      disabled={ruleBusy}
-                      className={`ca-chip${parseCalendarMinutesBefore(ruleMinutesBefore, -1) === m ? ' is-active' : ''}`}
-                      onClick={() => setRuleMinutesBefore(String(m))}
-                    >
-                      <CalendarClock size={11} aria-hidden="true" style={{ marginRight: 3 }} />
-                      {m === 0 ? t('开始时 (0 分钟)', 'At start (0m)') : t(`${m} 分钟`, `${m}m`)}
-                    </button>
-                  ))}
+            <>
+              <div className="ca-grid-2">
+                <div className="ca-field">
+                  <label className="ca-field-label" htmlFor="ca-google-rule-cal">
+                    {t('日历', 'Calendar')}
+                  </label>
+                  <input
+                    id="ca-google-rule-cal"
+                    type="text"
+                    className="ca-input"
+                    disabled={ruleBusy}
+                    placeholder="primary"
+                    value={ruleCalendar}
+                    onChange={e => setRuleCalendar(e.target.value)}
+                  />
+                  <p className="ca-field-help">
+                    {t('默认 primary 表示主日历', 'Defaults to primary calendar')}
+                  </p>
+                </div>
+                <div className="ca-field">
+                  <label className="ca-field-label" htmlFor="ca-google-rule-mins">
+                    {t('提前分钟数', 'Minutes before')}
+                  </label>
+                  <input
+                    id="ca-google-rule-mins"
+                    type="number"
+                    min={0}
+                    max={1440}
+                    step={1}
+                    className="ca-input ca-num"
+                    disabled={ruleBusy}
+                    value={ruleMinutesBefore}
+                    onChange={e => setRuleMinutesBefore(e.target.value)}
+                  />
+                  <div className="ca-chips" style={{ marginTop: 4 }}>
+                    {MINUTES_BEFORE_PRESETS.map(m => (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={ruleBusy}
+                        className={`ca-chip${parseCalendarMinutesBefore(ruleMinutesBefore, -1) === m ? ' is-active' : ''}`}
+                        onClick={() => setRuleMinutesBefore(String(m))}
+                      >
+                        <CalendarClock size={11} aria-hidden="true" style={{ marginRight: 3 }} />
+                        {m === 0 ? t('开始时 (0 分钟)', 'At start (0m)') : t(`${m} 分钟`, `${m}m`)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
+              <CaNotice tone="info">
+                {t('仅针对带具体开始时间的日程提醒，不包含全天日程（如节假日、生日或休假）。', 'Applies only to events with a specific start time; all-day events (such as holidays, birthdays, or time off) do not trigger reminders.')}
+              </CaNotice>
+            </>
           )}
 
           <div className="ca-field">
@@ -3346,6 +3351,9 @@ export function GoogleTab({
               <span className="ca-row-sub">
                 {t('自动在会议开始前汇总参会人与相关背景提醒你。', 'Remind you before upcoming meetings with attendee and mail context.')}
               </span>
+              <p className="ca-field-help">
+                {t('仅针对带具体开始时间的日程提醒，不包含全天日程（如节假日、生日或休假）。', 'Applies only to events with a specific start time; all-day events (such as holidays, birthdays, or time off) do not trigger reminders.')}
+              </p>
               {assistantCalendarEnabled && (
                 <div className="ca-inline-row ca-mt-2" style={{ gap: 8 }}>
                   <label className="ca-muted" htmlFor="ca-google-assistant-cal-lead">

@@ -90,6 +90,22 @@ public final class BotHostUiBridgeService extends Service {
         }
     }
 
+    /** 仅向已连接的活跃 UI 会话推送 center-change 失效提示；绝不冷启动界面或服务。 */
+    static void notifyCenterChange(String eventName) {
+        if (eventName == null || eventName.isEmpty()) return;
+        BotHostUiBridgeService service = activeService;
+        if (service == null) return;
+        List<Session> copy;
+        synchronized (service.sessions) { copy = new ArrayList<>(service.sessions); }
+        if (copy.isEmpty()) return;
+        JSONObject frame = BotHostUiProtocol.event(
+                BotHostUiProtocol.EVENT_CENTER_CHANGE,
+                BotHostUiProtocol.object("name", eventName));
+        for (Session session : copy) {
+            session.sendBestEffort(frame, 2);
+        }
+    }
+
     @Override public void onDestroy() {
         if (activeService == this) activeService = null;
         List<Session> copy;
@@ -358,9 +374,9 @@ public final class BotHostUiBridgeService extends Service {
                         new BridgeException("INVALID_ARGUMENT", "not-sent", "不支持的操作")));
                 return;
             }
-            // pause、clientUnobserve 与 updateCancel 为保留清理槽：不受 8 个普通 in-flight 限制，普通请求满载时
-            // 仍能生效；数量额度由 BotHostUiBridgeClient 的独立清理槽（pause 单合并槽 + 客户端
-            // 客户端清理与更新取消合计 ≤2）约束，不在本层无界堆积。
+            // pause、cancelObservation、clientUnobserve、updateCancel 与 centerFilesCancel 为保留清理槽：
+            // 不受 64 个普通 in-flight 限制，普通请求满载时仍能生效；数量额度由 BotHostUiBridgeClient 的独立
+            // 清理槽（pause 单合并槽 + 客户端清理与取消合计 ≤16）约束，不在本层无界堆积。
             boolean reserved = BotHostUiProtocol.isCleanupOperation(op);
             if (!reserved && inFlight.incrementAndGet() > BotHostUiProtocol.MAX_IN_FLIGHT) {
                 inFlight.decrementAndGet();

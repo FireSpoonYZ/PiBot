@@ -76,6 +76,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
   };
 
   const transport: DesktopTransport = {
+    changeFeedEventsAvailable: true,
     // 普通 op（含 ui_get/ui_set/pending_*）走唯一 clientRequest；结果可能是 null 或数组。
     request<K extends PublicBrokerOperation>(
       op: K,
@@ -137,6 +138,13 @@ export function createMobileRemoteClient(): MobileRemoteClient {
           });
         }
         await mobileClientObserve({ observationId, targetDeviceId, target });
+        if (!owned()) {
+          await record.stopListener();
+          await mobileClientUnobserve(observationId).catch(() => undefined);
+          throw new DesktopRemoteError({
+            code: 'CLOSED', message: '观察已作废', outcome: 'not-sent',
+          });
+        }
       } catch (e) {
         // 未确认是否已建立：保留记录并安排一次幂等取消（重复关闭合并同一 Promise）。
         void closeOwned(record).catch(() => undefined);

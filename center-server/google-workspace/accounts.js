@@ -196,7 +196,16 @@ export function connectedGoogleProducts(records) {
   return grantedGoogleProducts(scopes).sort();
 }
 
-export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now, onPurgeGrant, onAccountRenamed }) {
+export function openGoogleAccounts({
+  store,
+  publicUrl,
+  fetchImpl,
+  now = Date.now,
+  onPurgeGrant,
+  onReconnectRequired,
+  onAccountRenamed,
+  onAccountConnected,
+}) {
   assertStore(store);
   const runTx = typeof store.transaction === 'function' ? fn => store.transaction(fn) : fn => fn();
   const redirectUri = resolveGoogleRedirectUri(publicUrl);
@@ -212,6 +221,8 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
   const flowsById = new Map();
   const statesByValue = new Map();
   const refreshInFlight = new Map();
+  const removedAtBySub = new Map();
+  let opSeq = 0;
   let closed = false;
 
   function assertOpen() {
@@ -322,7 +333,75 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     };
   }
 
+  function wasRemovedAfterFlowStart(sub, flow) {
+    if (!sub) return false;
+    const entry = removedAtBySub.get(sub);
+    if (!entry) return false;
+    return flow.createdAt < entry.at || (flow.createdAt === entry.at && flow.createdSeq < entry.seq);
+  }
+
+  function cancelFlowsForRemovedAccount({ sub, email, nowMs = now() }) {
+    const lowerEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null;
+    if (sub) {
+      removedAtBySub.set(sub, { at: nowMs, seq: ++opSeq });
+    }
+    for (const flow of flowsById.values()) {
+      if (flow.phase !== 'pending') continue;
+      const matchesSub = Boolean(sub) && (flow.expectedSub === sub || flow.resolvedSub === sub);
+      const matchesEmail = Boolean(lowerEmail) && (flow.expectedEmail === lowerEmail || flow.resolvedEmail === lowerEmail);
+      if (!matchesSub && !matchesEmail) continue;
+      statesByValue.delete(flow.state);
+      flow.cancelled = true;
+      flow.phase = 'cancelled';
+      flow.error = 'Google sign-in was cancelled because the account was removed.';
+      flow.settledAt = nowMs;
+      flow.abortController.abort();
+    }
+  }
+
+  function revokeCancelledFlowToken(flow, tokens, identitySub) {
+    const tokenToRevoke = tokens?.refreshToken ?? tokens?.accessToken;
+    if (!tokenToRevoke) return;
+    let resolvedSub = identitySub ?? flow.resolvedSub ?? null;
+    if (!resolvedSub && tokens?.idToken) {
+      try {
+        resolvedSub = parseGoogleTokenEndpointIdToken(tokens, {
+          expectedClientId: flow.client.clientId,
+          nowMs: now(),
+        }).sub;
+      } catch {
+        // Fall back to expectedSub check if the ID token cannot be parsed.
+      }
+    }
+    if (flow.expectedSub && resolvedSub && resolvedSub !== flow.expectedSub) {
+      return;
+    }
+    let accountsMap;
+    try {
+      accountsMap = readAccountsMap();
+    } catch {
+      return;
+    }
+    const resolvedAccount = resolvedSub && Object.hasOwn(accountsMap, resolvedSub)
+      ? accountsMap[resolvedSub]
+      : null;
+    const expectedAccount = flow.expectedSub && Object.hasOwn(accountsMap, flow.expectedSub)
+      ? accountsMap[flow.expectedSub]
+      : null;
+    const shouldRevoke = resolvedSub
+      ? resolvedAccount?.status !== 'connected'
+      : (!flow.expectedSub || expectedAccount?.status !== 'connected');
+    if (shouldRevoke) {
+      void revokeGoogleToken(http, tokenToRevoke).catch(() => {});
+    }
+  }
+
   function pruneFlows(currentNow = now()) {
+    for (const [sub, entry] of removedAtBySub.entries()) {
+      if (currentNow - entry.at >= SETTLED_FLOW_RETENTION_MS) {
+        removedAtBySub.delete(sub);
+      }
+    }
     for (const flow of flowsById.values()) {
       if (flow.phase === 'pending' && !flow.consuming && currentNow >= flow.expiresAt) {
         statesByValue.delete(flow.state);
@@ -477,6 +556,12 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         ...(client.projectId ? { projectId: client.projectId } : {}),
       },
       createdAt: currentNow,
+      createdSeq: ++opSeq,
+      expectedSub: existingAccount ? (existingAccount.sub ?? existingAccount.id) : null,
+      expectedGrantId: existingAccount?.grantId ?? null,
+      expectedEmail: existingAccount?.email?.toLowerCase() ?? loginHint ?? null,
+      resolvedSub: null,
+      resolvedEmail: null,
       expiresAt,
       phase: 'pending',
       consuming: false,
@@ -585,7 +670,7 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         if (flow.cancelled || closed) {
           flow.phase = 'cancelled';
           flow.settledAt ??= now();
-          return { ok: false, phase: 'cancelled', error: 'Google sign-in was cancelled.' };
+          return { ok: false, phase: 'cancelled', error: flow.error ?? 'Google sign-in was cancelled.' };
         }
         const message = formatExchangeError(error);
         flow.phase = 'failed';
@@ -595,13 +680,10 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       }
 
       if (flow.cancelled || closed) {
-        const tokenToRevoke = tokens.refreshToken ?? tokens.accessToken;
-        if (tokenToRevoke) {
-          void revokeGoogleToken(http, tokenToRevoke).catch(() => {});
-        }
+        revokeCancelledFlowToken(flow, tokens);
         flow.phase = 'cancelled';
         flow.settledAt ??= now();
-        return { ok: false, phase: 'cancelled', error: 'Google sign-in was cancelled.' };
+        return { ok: false, phase: 'cancelled', error: flow.error ?? 'Google sign-in was cancelled.' };
       }
 
       let identity;
@@ -620,6 +702,31 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         return { ok: false, phase: 'failed', error: message };
       }
 
+      flow.resolvedSub = identity.sub;
+      flow.resolvedEmail = identity.email;
+
+      if (flow.expectedSub && identity.sub !== flow.expectedSub) {
+        const message = flow.expectedEmail && identity.email !== flow.expectedEmail
+          ? `Signed in as ${identity.email}, expected ${flow.expectedEmail}. Select the matching Google account and try again.`
+          : 'Signed in with a different Google account than expected. Select the target Google account and try again.';
+        flow.phase = 'failed';
+        flow.error = message;
+        flow.settledAt = now();
+        return { ok: false, phase: 'failed', error: message };
+      }
+
+      const removedAfterStartBeforeProbe = wasRemovedAfterFlowStart(identity.sub, flow);
+      if (flow.cancelled || closed || removedAfterStartBeforeProbe) {
+        revokeCancelledFlowToken(flow, tokens, identity.sub);
+        flow.cancelled = true;
+        flow.phase = 'cancelled';
+        flow.error ??= removedAfterStartBeforeProbe
+          ? 'Google sign-in was cancelled because the account was removed.'
+          : 'Google sign-in was cancelled.';
+        flow.settledAt ??= now();
+        return { ok: false, phase: 'cancelled', error: flow.error };
+      }
+
       const grantedScopes = uniqueNonEmptyStrings((tokens.scope ?? '').split(/\s+/));
       const choices = googleChoices([
         ...flow.choices,
@@ -630,28 +737,64 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         http, accessToken: tokens.accessToken, grantedScopes, choices, projectId: flow.client.projectId, signal,
       });
 
-      if (flow.cancelled || closed) {
-        void revokeGoogleToken(http, tokens.refreshToken ?? tokens.accessToken);
+      const removedAfterStartAfterProbe = wasRemovedAfterFlowStart(identity.sub, flow);
+      if (flow.cancelled || closed || removedAfterStartAfterProbe) {
+        revokeCancelledFlowToken(flow, tokens, identity.sub);
+        flow.cancelled = true;
         flow.phase = 'cancelled';
+        flow.error ??= removedAfterStartAfterProbe
+          ? 'Google sign-in was cancelled because the account was removed.'
+          : 'Google sign-in was cancelled.';
         flow.settledAt ??= now();
-        return { ok: false, phase: 'cancelled', error: 'Google sign-in was cancelled.' };
+        return { ok: false, phase: 'cancelled', error: flow.error };
       }
 
       const savedAt = now();
       let savedRecord = null;
+      let abortReason = null;
+      let wasReconnecting = false;
       let previousEmail = null;
       const replacedRecords = [];
       runTx(() => {
         mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
+          savedRecord = null;
+          abortReason = null;
+          wasReconnecting = false;
+          previousEmail = null;
+          replacedRecords.length = 0;
+
+          if (wasRemovedAfterFlowStart(identity.sub, flow)) {
+            abortReason = 'removed';
+            return undefined;
+          }
+          if (flow.cancelled || closed) {
+            abortReason = 'cancelled';
+            return undefined;
+          }
           const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : {};
+          if (flow.expectedSub) {
+            const target = Object.hasOwn(accounts, flow.expectedSub) ? accounts[flow.expectedSub] : null;
+            if (!target) {
+              abortReason = 'removed';
+              return undefined;
+            }
+            if (flow.expectedGrantId && target.grantId !== flow.expectedGrantId) {
+              abortReason = 'superseded';
+              return undefined;
+            }
+          }
           const prev = Object.hasOwn(accounts, identity.sub) ? accounts[identity.sub] : null;
           const refreshToken = tokens.refreshToken ?? (prev?.status === 'connected' && prev.client?.clientId === flow.client.clientId
             ? prev.refreshToken
             : null);
           if (!refreshToken) {
-            savedRecord = null;
+            abortReason = 'missing_refresh_token';
             return undefined;
           }
+          wasReconnecting = Boolean(prev && prev.status !== 'connected');
+          const listeningSinceMs = wasReconnecting
+            ? savedAt
+            : (typeof prev?.listeningSinceMs === 'number' ? prev.listeningSinceMs : undefined);
           previousEmail = prev?.email && prev.email !== identity.email ? prev.email : null;
           for (const [subKey, existing] of Object.entries(accounts)) {
             if (subKey !== identity.sub && existing?.email === identity.email) {
@@ -678,6 +821,7 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
             services: services.map(sanitizeServiceView),
             checkedAt: savedAt,
             connectedAt: typeof prev?.connectedAt === 'number' ? prev.connectedAt : savedAt,
+            ...(typeof listeningSinceMs === 'number' ? { listeningSinceMs } : {}),
             updatedAt: savedAt,
           };
           return { version: 1, accounts: { ...accounts, [identity.sub]: savedRecord } };
@@ -689,8 +833,33 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
         if (previousEmail) {
           store.renameGoogleAccountData?.({ sub: identity.sub, previousEmail, email: identity.email, nowMs: savedAt });
         }
+        if (wasReconnecting) {
+          store.advanceGoogleAccountListeningSince?.({
+            sub: identity.sub,
+            email: identity.email,
+            listeningSinceMs: savedAt,
+            nowMs: savedAt,
+          });
+        }
       });
       if (!savedRecord) {
+        if (abortReason === 'cancelled' || abortReason === 'removed') {
+          revokeCancelledFlowToken(flow, tokens, identity.sub);
+          flow.cancelled = true;
+          flow.phase = 'cancelled';
+          flow.error ??= abortReason === 'removed'
+            ? 'Google sign-in was cancelled because the account was removed.'
+            : 'Google sign-in was cancelled.';
+          flow.settledAt ??= now();
+          return { ok: false, phase: 'cancelled', error: flow.error };
+        }
+        if (abortReason === 'superseded') {
+          const message = 'Google account state changed during sign-in. Start again.';
+          flow.phase = 'failed';
+          flow.error = message;
+          flow.settledAt = now();
+          return { ok: false, phase: 'failed', error: message };
+        }
         const message = "Google didn't return a lasting sign-in (missing refresh token). Try again.";
         flow.phase = 'failed';
         flow.error = message;
@@ -716,6 +885,7 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       flow.account = view;
       flow.phase = 'connected';
       flow.settledAt = savedAt;
+      onAccountConnected?.({ sub: identity.sub, email: identity.email, reconnected: wasReconnecting });
       return {
         ok: true,
         phase: 'connected',
@@ -731,20 +901,26 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
   }
 
   function purgeGrant({ sub, email, reason }) {
-    let removed;
+    const purgedAt = now();
+    let removed = null;
     runTx(() => {
       mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
+        removed = null;
         const accounts = { ...current?.accounts };
-        removed = Object.hasOwn(accounts, sub) ? accounts[sub] : null;
-        if (!removed || removed.email !== email) return undefined;
+        const candidate = Object.hasOwn(accounts, sub) ? accounts[sub] : null;
+        if (!candidate || candidate.email !== email) return undefined;
+        removed = candidate;
         delete accounts[sub];
         return { version: 1, accounts };
       });
       if (removed && removed.email === email) {
-        store.purgeGoogleAccountData?.({ sub, email, nowMs: now() });
+        store.purgeGoogleAccountData?.({ sub, email, nowMs: purgedAt });
       }
     });
     if (!removed || removed.email !== email) return null;
+    if (reason === 'removed') {
+      cancelFlowsForRemovedAccount({ sub, email, nowMs: purgedAt });
+    }
     refreshInFlight.delete(sub);
     const token = removed.refreshToken ?? removed.accessToken;
     let revocation = null;
@@ -754,6 +930,58 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       if (token) revocation = revokeGoogleToken(http, token, serviceAbort.signal);
     }
     return revocation;
+  }
+
+  function markReconnectRequired({ sub, expectedRefreshToken, expectedGrantId, error, reason }) {
+    const markedAt = now();
+    const resolvedReason = reason ?? 'Google access ended. Reconnect this account in Center.';
+    let marked = null;
+    runTx(() => {
+      mutateInternalRecord(GOOGLE_ACCOUNTS_CREDENTIAL_ID, (current) => {
+        marked = null;
+        const accounts = isPlainObject(current?.accounts) ? { ...current.accounts } : {};
+        const latest = Object.hasOwn(accounts, sub) ? accounts[sub] : null;
+        const isCurrentGrant = latest?.status === 'connected'
+          && latest.refreshToken === expectedRefreshToken
+          && latest.grantId === expectedGrantId;
+        if (!isCurrentGrant) {
+          return undefined;
+        }
+        marked = {
+          id: latest.id,
+          sub: latest.sub ?? sub,
+          email: latest.email,
+          grantId: randomUUID(),
+          ...(latest.client ? { client: latest.client } : {}),
+          ...(latest.projectId ? { projectId: latest.projectId } : {}),
+          grantedScopes: Array.isArray(latest.grantedScopes) ? latest.grantedScopes : [],
+          choices: Array.isArray(latest.choices) ? latest.choices : [],
+          status: 'reconnect',
+          reason: resolvedReason,
+          services: Array.isArray(latest.services) ? latest.services : [],
+          ...(latest.checkedAt !== undefined ? { checkedAt: latest.checkedAt } : {}),
+          connectedAt: latest.connectedAt,
+          ...(typeof latest.listeningSinceMs === 'number' ? { listeningSinceMs: latest.listeningSinceMs } : {}),
+          updatedAt: markedAt,
+        };
+        return { version: 1, accounts: { ...accounts, [sub]: marked } };
+      });
+      if (marked) {
+        store.cancelPendingGoogleAccountEvents?.({
+          sub,
+          email: marked.email,
+          reason: 'GOOGLE_RECONNECT_REQUIRED',
+          detail: marked.reason,
+          nowMs: markedAt,
+        });
+      }
+    });
+    if (!marked) {
+      return { outcome: 'superseded' };
+    }
+    refreshInFlight.delete(sub);
+    onReconnectRequired?.({ sub, email: marked.email, reason: error ?? 'invalid_grant' });
+    return { outcome: 'ended', reason: resolvedReason };
   }
 
   async function refreshAccountOnce(accountId, force) {
@@ -795,10 +1023,13 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
       return { outcome: 'client_error', reason: refreshed.reason };
     }
     if (refreshed.kind === 'ended') {
-      const latest = readAccountsMap()[accountId];
-      if (!isCurrentGrant(latest)) return { outcome: 'superseded' };
-      void purgeGrant({ sub: accountId, email: latest.email, reason: refreshed.error });
-      return { outcome: 'ended', reason: refreshed.reason };
+      return markReconnectRequired({
+        sub: accountId,
+        expectedRefreshToken: usedRefreshToken,
+        expectedGrantId: record.grantId,
+        error: refreshed.error,
+        reason: refreshed.reason,
+      });
     }
 
     let outcome;
@@ -971,9 +1202,10 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
   }
 
   function grantView(record, product) {
-    const { id, sub, email, projectId, grantedScopes = [], grantId } = record;
+    const { id, sub, email, projectId, grantedScopes = [], grantId, listeningSinceMs } = record;
     return {
       id, sub, email, projectId, grantedScopes, grantId,
+      ...(typeof listeningSinceMs === 'number' ? { listeningSinceMs } : {}),
       getAccessToken: force => getAccessTokenForAccount(id, force === true, grantId, product),
     };
   }
@@ -1051,7 +1283,9 @@ export function openGoogleAccounts({ store, publicUrl, fetchImpl, now = Date.now
     getGrantBySub,
     probeCatalogForAccount,
     setOnPurgeGrant(fn) { onPurgeGrant = fn; },
+    setOnReconnectRequired(fn) { onReconnectRequired = fn; },
     setOnAccountRenamed(fn) { onAccountRenamed = fn; },
+    setOnAccountConnected(fn) { onAccountConnected = fn; },
     close,
   };
 }

@@ -232,6 +232,31 @@ function retainedSeenGmail(seenGmail, nowMs) {
   return Object.fromEntries(entries.slice(0, MAX_SEEN_GMAIL));
 }
 
+function retainedExpandedGmailThreads(expanded, nowMs) {
+  if (!expanded || typeof expanded !== 'object' || Array.isArray(expanded)) return {};
+  const cutoff = nowMs - GMAIL_SEEN_RETENTION_MS;
+  const entries = [];
+  for (const [threadId, entry] of Object.entries(expanded)) {
+    if (
+      typeof threadId === 'string'
+      && threadId
+      && entry
+      && typeof entry === 'object'
+      && !Array.isArray(entry)
+      && typeof entry.fingerprint === 'string'
+      && entry.fingerprint
+      && Number.isFinite(entry.updatedAtMs)
+      && entry.updatedAtMs > cutoff
+    ) {
+      entries.push([threadId, { fingerprint: entry.fingerprint, updatedAtMs: entry.updatedAtMs }]);
+    }
+  }
+  if (entries.length > MAX_SEEN_GMAIL) {
+    entries.sort((a, b) => b[1].updatedAtMs - a[1].updatedAtMs);
+  }
+  return Object.fromEntries(entries.slice(0, MAX_SEEN_GMAIL));
+}
+
 export function googleRulesStore(db, transaction, options = {}) {
   const onAssistantChanged = typeof options?.onAssistantChanged === 'function'
     ? options.onAssistantChanged
@@ -367,11 +392,30 @@ export function googleRulesStore(db, transaction, options = {}) {
       const cutoff = isoOf(nowMs - retentionMs);
       db.prepare('DELETE FROM google_rule_events WHERE received_at <= ?').run(cutoff);
       db.prepare('DELETE FROM google_assistant_events WHERE received_at <= ?').run(cutoff);
-      const update = db.prepare('UPDATE google_account_poll_state SET seen_gmail_json = ?, updated_at = ? WHERE account_key = ?');
+      const update = db.prepare('UPDATE google_account_poll_state SET seen_gmail_json = ?, check_status_json = ?, updated_at = ? WHERE account_key = ?');
       const nowIso = isoOf(nowMs);
-      for (const row of db.prepare("SELECT account_key, seen_gmail_json FROM google_account_poll_state WHERE seen_gmail_json <> '{}'").all()) {
-        const seenGmailJson = JSON.stringify(retainedSeenGmail(safeParseJson(row.seen_gmail_json, {}), nowMs));
-        if (seenGmailJson !== row.seen_gmail_json) update.run(seenGmailJson, nowIso, row.account_key);
+      for (const row of db.prepare("SELECT account_key, seen_gmail_json, check_status_json FROM google_account_poll_state WHERE seen_gmail_json <> '{}' OR check_status_json <> '{}'").all()) {
+        const seenGmailJson = row.seen_gmail_json === '{}'
+          ? row.seen_gmail_json
+          : JSON.stringify(retainedSeenGmail(safeParseJson(row.seen_gmail_json, {}), nowMs));
+        let checkStatusJson = row.check_status_json;
+        if (row.check_status_json !== '{}') {
+          const parsedCheckStatus = safeParseJson(row.check_status_json, null);
+          if (
+            parsedCheckStatus
+            && typeof parsedCheckStatus === 'object'
+            && !Array.isArray(parsedCheckStatus)
+            && parsedCheckStatus.expandedGmailThreads !== undefined
+          ) {
+            checkStatusJson = JSON.stringify({
+              ...parsedCheckStatus,
+              expandedGmailThreads: retainedExpandedGmailThreads(parsedCheckStatus.expandedGmailThreads, nowMs),
+            });
+          }
+        }
+        if (seenGmailJson !== row.seen_gmail_json || checkStatusJson !== row.check_status_json) {
+          update.run(seenGmailJson, checkStatusJson, nowIso, row.account_key);
+        }
       }
     });
   }
@@ -726,7 +770,16 @@ export function googleRulesStore(db, transaction, options = {}) {
       const sub = state.sub ?? null;
       const email = state.email.trim().toLowerCase();
       const seenGmail = retainedSeenGmail(state.seenGmail ?? {}, nowMs);
-      const checkStatus = state.checkStatus ?? {};
+      const rawCheckStatus = state.checkStatus ?? {};
+      const checkStatus = rawCheckStatus
+        && typeof rawCheckStatus === 'object'
+        && !Array.isArray(rawCheckStatus)
+        && rawCheckStatus.expandedGmailThreads !== undefined
+        ? {
+            ...rawCheckStatus,
+            expandedGmailThreads: retainedExpandedGmailThreads(rawCheckStatus.expandedGmailThreads, nowMs),
+          }
+        : rawCheckStatus;
       const updatedAt = isoOf(nowMs);
       db.prepare(`INSERT INTO google_account_poll_state (account_key, sub, email, seen_gmail_json, check_status_json, updated_at)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -791,6 +844,45 @@ export function googleRulesStore(db, transaction, options = {}) {
         db.prepare('UPDATE google_proactive_assistant SET accounts_json = ?, revision = revision + 1, updated_at = ? WHERE id = 1')
           .run(JSON.stringify(updated), nowIso);
         onAssistantChanged?.();
+      });
+    },
+
+    cancelPendingGoogleAccountEvents({
+      sub: _sub,
+      email,
+      reason = 'GOOGLE_RECONNECT_REQUIRED',
+      detail = 'Google account needs reconnection.',
+      nowMs = Date.now(),
+    } = {}) {
+      const account = typeof email === 'string' ? (email.trim().toLowerCase() || null) : null;
+      if (!account) return;
+      return transaction(() => {
+        const nowIso = isoOf(nowMs);
+        cancelPending('lower(account) = ?', [account], nowIso, reason, detail);
+        cancelPendingAssistant('lower(account) = ?', [account], nowIso, reason, detail);
+      });
+    },
+
+    advanceGoogleAccountListeningSince({
+      sub: _sub,
+      email,
+      listeningSinceMs,
+      nowMs = listeningSinceMs,
+    } = {}) {
+      const account = typeof email === 'string' ? (email.trim().toLowerCase() || null) : null;
+      if (!account || !Number.isFinite(listeningSinceMs)) return;
+      return transaction(() => {
+        const nowIso = isoOf(nowMs);
+        // Only advance enabled rules for this account; never mutate google_proactive_assistant.listening_since_ms
+        // because the singleton assistant can watch other connected accounts simultaneously.
+        db.prepare(`UPDATE google_rules
+          SET listening_since_ms = CASE
+                WHEN listening_since_ms IS NULL OR listening_since_ms < ? THEN ?
+                ELSE listening_since_ms
+              END,
+              updated_at = ?
+          WHERE lower(account) = ? AND enabled = 1 AND deleted_at IS NULL`)
+          .run(listeningSinceMs, listeningSinceMs, nowIso, account);
       });
     },
 

@@ -47,6 +47,8 @@ function fixture(t) {
   let tokenSeq = 0;
   const requests = { code: [], refresh: [], revoke: [], discovery: [] };
   const purged = [];
+  const reconnectRequired = [];
+  const connected = [];
   const fake = {
     account: { sub: 'sub-ada', email: 'Ada@Acme.dev' },
     scope: `openid email ${GMAIL}`,
@@ -79,15 +81,26 @@ function fixture(t) {
     }
     const rpc = JSON.parse(init.body);
     requests.discovery.push({ url, method: rpc.method, token: init.headers.Authorization });
-    return fake.discover(url, rpc.id);
+    return fake.discover(url, rpc.id, init);
   }
 
-  const env = { dataRoot, fake, requests, purged, advance: ms => { now += ms; } };
+  const env = {
+    dataRoot,
+    fake,
+    requests,
+    purged,
+    reconnectRequired,
+    connected,
+    now: () => now,
+    advance: ms => { now += ms; },
+  };
   function open() {
     env.store = openCenterStore({ dataRoot, encryptionKey });
     env.accounts = openGoogleAccounts({
       store: env.store, publicUrl: PUBLIC_URL, fetchImpl, now: () => now,
       onPurgeGrant: grant => purged.push(grant),
+      onReconnectRequired: grant => reconnectRequired.push(grant),
+      onAccountConnected: info => connected.push(info),
     });
   }
   open();
@@ -102,11 +115,12 @@ function fixture(t) {
     open();
   };
   env.configure = (options = { clientFile: CLIENT_FILE }) => env.accounts.manage('configure', options, OWNER);
-  env.authorize = async (choices = ['gmail']) => {
-    const started = await env.accounts.manage('authorize', { choices }, OWNER);
+  env.authorizeWith = async (input = { choices: ['gmail'] }) => {
+    const started = await env.accounts.manage('authorize', input, OWNER);
     const url = new URL(started.authorizationUrl);
     return { ...started, url, callback: { state: url.searchParams.get('state'), code: 'test-code' } };
   };
+  env.authorize = async (choices = ['gmail']) => env.authorizeWith({ choices });
   env.connect = async (choices) => {
     const { callback } = await env.authorize(choices);
     const result = await env.accounts.callback(callback);
@@ -253,9 +267,9 @@ test('product union and grant resolution use granted scopes and only reveal elig
   assert.equal(accounts.getGrantBySub('bob@acme.dev'), null);
 });
 
-test('concurrent refreshes are single-flight; only a permanent invalid_grant purges the account', async (t) => {
+test('concurrent refreshes are single-flight; only a permanent invalid_grant marks the account for reconnect', async (t) => {
   const env = fixture(t);
-  const { accounts, fake, requests, purged } = env;
+  const { accounts, fake, requests, purged, reconnectRequired } = env;
   await env.configure();
   await env.connect();
   const grant = accounts.resolveGrant();
@@ -278,32 +292,47 @@ test('concurrent refreshes are single-flight; only a permanent invalid_grant pur
     assert.ok(accounts.getGrantBySub('sub-ada'));
     assert.equal(await grant.getAccessToken(), 'at-new');
     assert.deepEqual(purged, []);
+    assert.deepEqual(reconnectRequired, []);
     assert.deepEqual(requests.revoke, []);
   }
 
-  // Client credential errors (e.g. rotated/wrong secret) must NOT purge the grant or revoke tokens.
+  // Client credential errors (e.g. rotated/wrong secret) must NOT pause/purge the grant or revoke tokens.
   fake.refresh = () => Response.json({ error: 'invalid_client' }, { status: 401 });
   await assert.rejects(grant.getAccessToken(true), { code: 'GOOGLE_AUTH_FAILED' });
   assert.ok(accounts.getGrantBySub('sub-ada'));
   assert.deepEqual(purged, []);
+  assert.deepEqual(reconnectRequired, []);
   assert.deepEqual(requests.revoke, []);
 
   fake.refresh = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
   await assert.rejects(grant.getAccessToken(true), { code: 'GOOGLE_RECONNECT_REQUIRED' });
   assert.equal(accounts.getGrantBySub('sub-ada'), null);
   assert.deepEqual(accounts.connectedProducts(), []);
-  assert.deepEqual(purged, [{ sub: 'sub-ada', email: 'ada@acme.dev', reason: 'invalid_grant' }]);
-  assert.deepEqual(requests.revoke, ['rt-sub-ada']);
+  assert.deepEqual(purged, []);
+  assert.deepEqual(requests.revoke, []);
+  assert.deepEqual(reconnectRequired, [{ sub: 'sub-ada', email: 'ada@acme.dev', reason: 'invalid_grant' }]);
+  const [pausedAccount] = accounts.status().accounts;
+  assert.equal(pausedAccount.id, 'sub-ada');
+  assert.equal(pausedAccount.email, 'ada@acme.dev');
+  assert.equal(pausedAccount.status, 'reconnect');
+  assert.match(pausedAccount.reason, /Google access ended/i);
+  const stored = JSON.parse(env.store.resolveCredential(GOOGLE_ACCOUNTS_CREDENTIAL_ID)).accounts['sub-ada'];
+  assert.equal(stored.status, 'reconnect');
+  assert.notEqual(stored.grantId, grant.grantId);
+  assert.equal(Object.hasOwn(stored, 'accessToken'), false);
+  assert.equal(Object.hasOwn(stored, 'refreshToken'), false);
+  assert.equal(Object.hasOwn(stored, 'expiresAt'), false);
+  await assert.rejects(grant.getAccessToken(), { code: 'GOOGLE_ACCOUNT_NOT_FOUND' });
 });
 
-test('stale refresh results cannot overwrite or purge a reauthorized grant with the same refresh token', async (t) => {
+test('stale refresh results cannot overwrite or mark reconnect on a reauthorized grant with the same refresh token', async (t) => {
   for (const [name, response] of [
     ['successful refresh', () => Response.json({ access_token: 'at-stale', expires_in: 3600 })],
     ['permanent refresh error', () => Response.json({ error: 'invalid_grant' }, { status: 400 })],
   ]) {
     await t.test(name, async (subtest) => {
       const env = fixture(subtest);
-      const { accounts, fake, purged } = env;
+      const { accounts, fake, purged, reconnectRequired } = env;
       await env.configure();
       await env.connect();
       const staleGrant = accounts.resolveGrant();
@@ -315,9 +344,240 @@ test('stale refresh results cannot overwrite or purge a reauthorized grant with 
       refreshing.resolve(response());
       await stale;
       assert.equal(await accounts.resolveGrant().getAccessToken(), 'at-2');
+      assert.equal(accounts.status().accounts[0].status, 'connected');
       assert.deepEqual(purged, []);
+      assert.deepEqual(reconnectRequired, []);
     });
   }
+});
+
+test('invalid_grant pauses account without remote revoke, advances listeningSinceMs only on reconnect, and explicit remove purges', async (t) => {
+  const env = fixture(t);
+  const { accounts, fake, requests, purged, reconnectRequired, connected } = env;
+  const cancelledEventsCalls = [];
+  const advancedListeningCalls = [];
+  const origCancelEvents = env.store.cancelPendingGoogleAccountEvents;
+  const origAdvanceListening = env.store.advanceGoogleAccountListeningSince;
+  env.store.cancelPendingGoogleAccountEvents = (args) => {
+    cancelledEventsCalls.push(args);
+    return origCancelEvents?.(args);
+  };
+  env.store.advanceGoogleAccountListeningSince = (args) => {
+    advancedListeningCalls.push(args);
+    return origAdvanceListening?.(args);
+  };
+
+  await env.configure();
+  await env.connect(['gmail']);
+  assert.deepEqual(connected, [{ sub: 'sub-ada', email: 'ada@acme.dev', reconnected: false }]);
+  assert.equal(accounts.getGrantBySub('sub-ada').listeningSinceMs, undefined);
+  assert.deepEqual(advancedListeningCalls, []);
+
+  env.advance(30_000);
+  const markedAt = env.now();
+  const initialGrant = accounts.resolveGrant('sub-ada', { product: 'gmail' });
+  fake.refresh = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+  await assert.rejects(initialGrant.getAccessToken(true), { code: 'GOOGLE_RECONNECT_REQUIRED' });
+  assert.deepEqual(requests.revoke, []);
+  assert.deepEqual(purged, []);
+  assert.deepEqual(reconnectRequired, [{ sub: 'sub-ada', email: 'ada@acme.dev', reason: 'invalid_grant' }]);
+  assert.equal(cancelledEventsCalls.length, 1);
+  assert.equal(cancelledEventsCalls[0].sub, 'sub-ada');
+  assert.equal(cancelledEventsCalls[0].email, 'ada@acme.dev');
+  assert.equal(cancelledEventsCalls[0].reason, 'GOOGLE_RECONNECT_REQUIRED');
+  assert.equal(cancelledEventsCalls[0].nowMs, markedAt);
+  assert.equal(accounts.status().accounts[0].status, 'reconnect');
+  assert.equal(accounts.getGrantBySub('sub-ada'), null);
+
+  env.advance(60_000);
+  const reconnectAt = env.now();
+  const reconnectFlow = await env.authorizeWith({ account: 'sub-ada', choices: ['gmail'] });
+  const reconnectResult = await accounts.callback(reconnectFlow.callback);
+  assert.equal(reconnectResult.ok, true);
+  assert.equal(reconnectResult.account.status, 'connected');
+  assert.equal(reconnectResult.account.reason, undefined);
+  assert.equal(accounts.getGrantBySub('sub-ada').listeningSinceMs, reconnectAt);
+  assert.equal(accounts.resolveGrant('sub-ada', { product: 'gmail' }).listeningSinceMs, reconnectAt);
+  assert.equal(accounts.listGrantsForProduct('gmail')[0].listeningSinceMs, reconnectAt);
+  assert.deepEqual(advancedListeningCalls, [{
+    sub: 'sub-ada',
+    email: 'ada@acme.dev',
+    listeningSinceMs: reconnectAt,
+    nowMs: reconnectAt,
+  }]);
+  assert.deepEqual(connected.at(-1), { sub: 'sub-ada', email: 'ada@acme.dev', reconnected: true });
+
+  // Expanding scopes on an already connected account must NOT reset listeningSinceMs.
+  env.advance(120_000);
+  fake.scope = `openid email ${GMAIL} ${CALENDAR}`;
+  const expandFlow = await env.authorizeWith({ account: 'sub-ada', choices: ['gmail', 'calendar'] });
+  const expandResult = await accounts.callback(expandFlow.callback);
+  assert.equal(expandResult.ok, true);
+  assert.equal(accounts.getGrantBySub('sub-ada').listeningSinceMs, reconnectAt);
+  assert.equal(advancedListeningCalls.length, 1);
+  assert.deepEqual(connected.at(-1), { sub: 'sub-ada', email: 'ada@acme.dev', reconnected: false });
+  assert.deepEqual(accounts.connectedProducts(), ['calendar', 'gmail']);
+
+  // Explicit remove on a reconnect account purges without remote revoke (no tokens left).
+  const liveGrant = accounts.resolveGrant('sub-ada');
+  fake.refresh = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+  await assert.rejects(liveGrant.getAccessToken(true), { code: 'GOOGLE_RECONNECT_REQUIRED' });
+  assert.equal(accounts.status().accounts[0].status, 'reconnect');
+  const removedReconnect = await accounts.manage('remove', { account: 'sub-ada' }, OWNER);
+  assert.equal(removedReconnect.removed, true);
+  assert.equal(removedReconnect.revoked, null);
+  assert.equal(removedReconnect.revokeStatus, 'no-token');
+  assert.deepEqual(requests.revoke, []);
+  assert.deepEqual(purged, [{ sub: 'sub-ada', email: 'ada@acme.dev', reason: 'removed' }]);
+  assert.deepEqual(accounts.status().accounts, []);
+
+  // Explicit remove on a connected account purges and calls remote revoke.
+  fake.scope = `openid email ${GMAIL}`;
+  await env.connect(['gmail']);
+  const removedConnected = await accounts.manage('remove', { account: 'sub-ada' }, OWNER);
+  assert.equal(removedConnected.removed, true);
+  assert.equal(removedConnected.revoked, true);
+  assert.equal(removedConnected.revokeStatus, 'revoked');
+  assert.deepEqual(requests.revoke, ['rt-sub-ada']);
+  assert.deepEqual(purged.at(-1), { sub: 'sub-ada', email: 'ada@acme.dev', reason: 'removed' });
+  assert.deepEqual(accounts.status().accounts, []);
+});
+
+test('authorize bound to an existing account rejects a different Google subject without DB write or remote revoke', async (t) => {
+  const env = fixture(t);
+  const { accounts, fake, requests } = env;
+  await env.configure();
+  await env.connect(['gmail']);
+  const adaGrantBefore = accounts.getGrantBySub('sub-ada');
+  fake.account = { sub: 'sub-bob', email: 'bob@acme.dev' };
+  await env.connect(['gmail']);
+  const bobGrantBefore = accounts.getGrantBySub('sub-bob');
+
+  // Target account A is connected; callback returns B's sub.
+  const discoveryBefore = requests.discovery.length;
+  const connectedFlow = await env.authorizeWith({ account: 'sub-ada', choices: ['gmail', 'calendar'] });
+  fake.account = { sub: 'sub-bob', email: 'bob@acme.dev' };
+  fake.scope = `openid email ${GMAIL} ${CALENDAR}`;
+  const connectedMismatch = await accounts.callback(connectedFlow.callback);
+  assert.equal(connectedMismatch.ok, false);
+  assert.equal(connectedMismatch.phase, 'failed');
+  assert.match(connectedMismatch.error, /bob@acme\.dev.*ada@acme\.dev/i);
+  assert.deepEqual(requests.revoke, []);
+  assert.equal(requests.discovery.length, discoveryBefore);
+  assert.equal(accounts.getGrantBySub('sub-ada').grantId, adaGrantBefore.grantId);
+  assert.equal(accounts.getGrantBySub('sub-bob').grantId, bobGrantBefore.grantId);
+  assert.deepEqual(accounts.connectedProducts(), ['gmail']);
+  const inspected = await accounts.manage('flow', { flowId: connectedFlow.flowId }, OWNER);
+  assert.equal(inspected.phase, 'failed');
+  assert.equal(inspected.error, connectedMismatch.error);
+
+  // Target account A is in reconnect state; callback returns B's sub.
+  fake.refresh = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+  await assert.rejects(adaGrantBefore.getAccessToken(true), { code: 'GOOGLE_RECONNECT_REQUIRED' });
+  assert.equal(accounts.status().accounts.find(a => a.id === 'sub-ada').status, 'reconnect');
+  const reconnectFlow = await env.authorizeWith({ account: 'ada@acme.dev', choices: ['gmail'] });
+  fake.account = { sub: 'sub-bob', email: 'bob@acme.dev' };
+  fake.scope = `openid email ${GMAIL}`;
+  const reconnectMismatch = await accounts.callback(reconnectFlow.callback);
+  assert.equal(reconnectMismatch.ok, false);
+  assert.equal(reconnectMismatch.phase, 'failed');
+  assert.match(reconnectMismatch.error, /bob@acme\.dev.*ada@acme\.dev/i);
+  assert.deepEqual(requests.revoke, []);
+  assert.equal(accounts.status().accounts.find(a => a.id === 'sub-ada').status, 'reconnect');
+  assert.equal(accounts.getGrantBySub('sub-bob').grantId, bobGrantBefore.grantId);
+  assert.equal(await accounts.getGrantBySub('sub-bob').getAccessToken(), 'at-2');
+
+  // Two concurrent reconnect flows for A: the second is superseded cleanly without revoking the winner.
+  const firstFlow = await env.authorizeWith({ account: 'sub-ada', choices: ['gmail'] });
+  const secondFlow = await env.authorizeWith({ account: 'sub-ada', choices: ['gmail'] });
+  fake.account = { sub: 'sub-ada', email: 'ada@acme.dev' };
+  const firstResult = await accounts.callback(firstFlow.callback);
+  assert.equal(firstResult.ok, true);
+  const wonGrantId = accounts.getGrantBySub('sub-ada').grantId;
+  const secondResult = await accounts.callback(secondFlow.callback);
+  assert.equal(secondResult.ok, false);
+  assert.equal(secondResult.phase, 'failed');
+  assert.match(secondResult.error, /state changed/i);
+  assert.deepEqual(requests.revoke, []);
+  assert.equal(accounts.getGrantBySub('sub-ada').grantId, wonGrantId);
+});
+
+test('single-process remove races cancel targeted, anonymous, and in-flight flows while allowing post-remove sign-in', async (t) => {
+  await t.test('authorize({ account: A }) then remove(A) cancels flow immediately and rejects callback', async (subtest) => {
+    const env = fixture(subtest);
+    await env.configure();
+    await env.connect(['gmail']);
+    const targeted = await env.authorizeWith({ account: 'sub-ada', choices: ['gmail'] });
+    await env.accounts.manage('remove', { account: 'sub-ada' }, OWNER);
+    const flowState = await env.accounts.manage('flow', { flowId: targeted.flowId }, OWNER);
+    assert.equal(flowState.phase, 'cancelled');
+    assert.match(flowState.error, /removed/i);
+    await assert.rejects(env.accounts.callback(targeted.callback), { code: 'INVALID_ARGUMENT' });
+    assert.deepEqual(env.accounts.status().accounts, []);
+  });
+
+  await t.test('plain authorize() then remove(A) rejects late callback for removed sub via removedAtBySub', async (subtest) => {
+    const env = fixture(subtest);
+    await env.configure();
+    await env.connect(['gmail']);
+    const anonymous = await env.authorize(['gmail']);
+    await env.accounts.manage('remove', { account: 'sub-ada' }, OWNER);
+    const discoveryBefore = env.requests.discovery.length;
+    const late = await env.accounts.callback(anonymous.callback);
+    assert.equal(late.ok, false);
+    assert.equal(late.phase, 'cancelled');
+    assert.match(late.error, /removed/i);
+    assert.equal(env.requests.discovery.length, discoveryBefore);
+    assert.deepEqual(env.accounts.status().accounts, []);
+  });
+
+  await t.test('callback in-flight inside checkGoogleServices when remove(A) runs is aborted and blocked from writing A back', async (subtest) => {
+    const env = fixture(subtest);
+    await env.configure();
+    await env.connect(['gmail']);
+    const entered = Promise.withResolvers();
+    let probeSignal = null;
+    env.fake.discover = (_url, _id, init) => {
+      probeSignal = init.signal;
+      entered.resolve();
+      return new Promise((_resolve, reject) => {
+        if (init.signal.aborted) {
+          reject(init.signal.reason ?? new Error('Aborted'));
+          return;
+        }
+        init.signal.addEventListener('abort', () => reject(init.signal.reason ?? new Error('Aborted')), { once: true });
+      });
+    };
+    const flow = await env.authorize(['gmail']);
+    const pendingCallback = env.accounts.callback(flow.callback);
+    await entered.promise;
+    assert.equal(probeSignal.aborted, false);
+    await env.accounts.manage('remove', { account: 'sub-ada' }, OWNER);
+    assert.equal(probeSignal.aborted, true);
+    const result = await pendingCallback;
+    assert.equal(result.ok, false);
+    assert.equal(result.phase, 'cancelled');
+    assert.deepEqual(env.accounts.status().accounts, []);
+  });
+
+  await t.test('fresh authorize() started after remove(A) at the same clock timestamp succeeds and stale flow does not revoke it', async (subtest) => {
+    const env = fixture(subtest);
+    await env.configure();
+    await env.connect(['gmail']);
+    const preRemove = await env.authorize(['gmail']);
+    await env.accounts.manage('remove', { account: 'sub-ada' }, OWNER);
+    const postRemove = await env.authorize(['gmail']);
+    const reconnected = await env.accounts.callback(postRemove.callback);
+    assert.equal(reconnected.ok, true);
+    assert.equal(reconnected.phase, 'connected');
+    const liveGrantId = env.accounts.getGrantBySub('sub-ada').grantId;
+    env.requests.revoke.length = 0;
+    const staleResult = await env.accounts.callback(preRemove.callback);
+    assert.equal(staleResult.ok, false);
+    assert.equal(staleResult.phase, 'cancelled');
+    assert.deepEqual(env.requests.revoke, []);
+    assert.equal(env.accounts.getGrantBySub('sub-ada').grantId, liveGrantId);
+  });
 });
 
 test('same-email subject replacement and explicit remove purge the correct grants even if remote revoke fails', async (t) => {

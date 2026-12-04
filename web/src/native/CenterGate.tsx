@@ -32,6 +32,10 @@ type ReadyCenterConfig = {
 };
 /** RPC 拥塞：host 忙不是断线，轮询应保留已确认状态继续等待，不得当离线处理。 */
 const isBusyCenterError = (error: unknown) => { const code = centerErrorCode(error); return code === 'RPC_BUSY' || code === 'BUSY'; };
+const CENTER_POLL_CONNECTING_MS = 1000;
+const CENTER_POLL_READY_MS = 5000;
+const CENTER_RESUME_DEBOUNCE_MS = 150;
+const isDocumentHidden = (): boolean => typeof document !== 'undefined' && document.hidden === true;
 
 export const ActiveCenter = createContext('');
 
@@ -131,6 +135,8 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
   const autoAttempted = useRef(false);
   const autoConnection = useRef<Promise<CenterStatus> | null>(null);
   const wasReady = useRef(false);
+  const latestStateRef = useRef<CenterStatus['state'] | undefined>(undefined);
+  const tightenPollRef = useRef<(() => void) | null>(null);
   const [error, setErrorState] = useState('');
   const [errorCode, setErrorCode] = useState('');
   const [autoReconnecting, setAutoReconnecting] = useState(false);
@@ -176,6 +182,7 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
   }, [clearError, reportError]);
 
   const updateStatus = (next: CenterStatus) => {
+    latestStateRef.current = next.state;
     setStatusLoadedOnce(true);
     setStatus(next);
     setSaved(next.savedConnection);
@@ -228,21 +235,94 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
 
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let initDone = false;
+    let polling = false;
+    let scheduledDelay = CENTER_POLL_CONNECTING_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearTimers = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (resumeTimer !== undefined) {
+        clearTimeout(resumeTimer);
+        resumeTimer = undefined;
+      }
+    };
+
+    const schedulePoll = (delayMs: number) => {
+      if (!live || !initDone || polling || isDocumentHidden()) return;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      scheduledDelay = delayMs;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void poll();
+      }, delayMs);
+    };
+
     const poll = async () => {
+      if (!live || polling || isDocumentHidden()) return;
+      polling = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
       const issued = epoch.current;
+      let nextDelay = latestStateRef.current === 'ready' ? CENTER_POLL_READY_MS : CENTER_POLL_CONNECTING_MS;
       try {
         const next = await readStatus();
-        if (live && issued === epoch.current) updateStatus(next);
+        if (live && issued === epoch.current) {
+          updateStatus(next);
+          nextDelay = next.state === 'ready' ? CENTER_POLL_READY_MS : CENTER_POLL_CONNECTING_MS;
+        } else {
+          nextDelay = latestStateRef.current === 'ready' ? CENTER_POLL_READY_MS : CENTER_POLL_CONNECTING_MS;
+        }
       } catch (failure) {
         // BUSY/RPC_BUSY 只是 host 通道拥塞：保留上次已确认 status 继续轮询，不误判断线。
         if (!isBusyCenterError(failure) && live && issued === epoch.current) {
+          latestStateRef.current = undefined;
           setStatus(undefined);
           if (isPermanentCenterError(failure)) resetDisplayReady();
+          nextDelay = CENTER_POLL_CONNECTING_MS;
         }
+      } finally {
+        polling = false;
       }
-      if (live) timer = setTimeout(poll, 1000);
+      schedulePoll(nextDelay);
     };
+
+    tightenPollRef.current = () => {
+      if (!live || !initDone || polling || isDocumentHidden()) return;
+      if (timer === undefined || scheduledDelay > CENTER_POLL_CONNECTING_MS) {
+        schedulePoll(CENTER_POLL_CONNECTING_MS);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (!live) return;
+      if (isDocumentHidden()) {
+        clearTimers();
+        return;
+      }
+      if (!initDone) return;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (resumeTimer !== undefined) {
+        clearTimeout(resumeTimer);
+      }
+      resumeTimer = setTimeout(() => {
+        resumeTimer = undefined;
+        if (!live || isDocumentHidden()) return;
+        void poll();
+      }, CENTER_RESUME_DEBOUNCE_MS);
+    };
+
     const initialize = async () => {
       const issued = epoch.current;
       try {
@@ -304,12 +384,31 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
       if (live) {
         setBusy(false);
         setInitialized(true);
-        timer = setTimeout(poll, 1000);
+        initDone = true;
+        schedulePoll(latestStateRef.current === 'ready' ? CENTER_POLL_READY_MS : CENTER_POLL_CONNECTING_MS);
       }
     };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     void initialize();
-    return () => { live = false; epoch.current += 1; clearTimeout(timer); };
+    return () => {
+      live = false;
+      tightenPollRef.current = null;
+      epoch.current += 1;
+      clearTimers();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, []);
+
+  useEffect(() => {
+    latestStateRef.current = status?.state;
+    if (status?.state !== 'ready') {
+      tightenPollRef.current?.();
+    }
+  }, [status?.state, recoveryEpoch]);
 
   useEffect(() => {
     if (wasReady.current && status?.state !== 'ready') onDisconnected?.();
@@ -379,6 +478,7 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
     setAutoReconnecting(false);
     setPrepareReconnecting(false);
     setPreparedCenter('');
+    latestStateRef.current = undefined;
     setStatus(undefined);
     onDisconnected?.();
     try {
@@ -405,7 +505,9 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
       }
       const broker = next.state === 'ready' ? await mobileClientRequest<{ phase: string; generation: number }>('status', {}) : undefined;
       if (issued !== epoch.current) return;
-      setStatus(broker ? { ...next, state: broker.phase === 'connected' ? 'ready' : 'connecting', brokerGeneration: broker.generation } : next);
+      const resolvedNext: CenterStatus = broker ? { ...next, state: broker.phase === 'connected' ? 'ready' : 'connecting', brokerGeneration: broker.generation } : next;
+      latestStateRef.current = resolvedNext.state;
+      setStatus(resolvedNext);
     } catch (failure) {
       if (issued === epoch.current) {
         if (isPermanentCenterError(failure)) resetDisplayReady();
@@ -532,6 +634,7 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
       }
       setStatusLoadedOnce(true);
       setSaved(undefined);
+      latestStateRef.current = next.state;
       setStatus(next);
       resetDisplayReady();
     }).catch(failure => {
