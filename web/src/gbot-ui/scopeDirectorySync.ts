@@ -67,8 +67,118 @@ export interface MergeableScopeRecord {
   online?: boolean;
 }
 
+export const WATCH_OPEN_CONCURRENCY = 2;
+export const LIVE_RECONNECT_INITIAL_MS = 1_500;
+export const LIVE_RECONNECT_MAX_MS = 30_000;
+
+export type ScopeSourceTransportMode = 'connecting' | 'live' | 'fallback' | 'revoked';
+
+/**
+ * Explicit discriminated per-source sync state for multi-Host session directory sync:
+ * - 'connecting' / 'live' / 'retrying' / 'offline' / 'fallback' structurally carry error: null,
+ *   making sticky errors and transient background congestion banners impossible.
+ * - 'revoked' / 'error' carry an actionable formatted error string.
+ */
+export type ScopeSourceSyncState =
+  | { status: 'connecting'; transport: 'connecting'; error: null }
+  | { status: 'live'; transport: 'live'; error: null }
+  | { status: 'retrying'; transport: 'connecting' | 'fallback'; error: null }
+  | { status: 'offline'; transport: 'connecting' | 'live' | 'fallback'; error: null }
+  | { status: 'fallback'; transport: 'fallback'; error: null }
+  | { status: 'revoked'; transport: 'revoked'; error: string }
+  | { status: 'error'; transport: 'connecting' | 'live' | 'fallback'; error: string };
+
+export type ScopeWatchFailureOutcome =
+  | { state: { status: 'revoked'; transport: 'revoked'; error: string }; action: 'revoked' }
+  | { state: { status: 'fallback'; transport: 'fallback'; error: null }; action: 'fallback' }
+  | {
+      state:
+        | { status: 'offline'; transport: 'connecting'; error: null }
+        | { status: 'retrying'; transport: 'connecting'; error: null }
+        | { status: 'error'; transport: 'connecting'; error: string };
+      action: 'reconnect';
+    };
+
+export interface WatchOpenGate {
+  acquire(start: (release: () => void) => void): () => void;
+  readonly inFlight: number;
+  readonly pending: number;
+  dispose(): void;
+}
+
+export interface ScopeWatchObservationHandle {
+  ready: Promise<void>;
+  close(): Promise<void>;
+}
+
+export type ScopeWatchEvent =
+  | {
+      frame:
+        | ScopeDirectorySnapshotFrame
+        | ScopeDirectoryUpdateFrame
+        | { type: 'end'; reason?: string }
+        | { type: string };
+    }
+  | { error: unknown };
+
+export interface ScopeWatchSourceDescriptor<
+  TIdentity extends { kind: string; targetDeviceId: string } = {
+    kind: string;
+    targetDeviceId: string;
+  },
+> {
+  key: string;
+  identity: TIdentity;
+  label: string;
+  isConnected: () => boolean;
+  observe: (onEvent: (event: ScopeWatchEvent) => void) => ScopeWatchObservationHandle;
+}
+
+export interface OpenScopeDirectoryWatchGroupOptions<
+  TIdentity extends { kind: string; targetDeviceId: string } = {
+    kind: string;
+    targetDeviceId: string;
+  },
+> {
+  sources: readonly ScopeWatchSourceDescriptor<TIdentity>[];
+  states: Map<string, ScopeSourceSyncState>;
+  dirs: Map<string, SourceDirectoryState>;
+  settledSources: Set<string>;
+  isActive?: () => boolean;
+  onSnapshotApplied: (
+    sourceKey: string,
+    nextDir: SourceDirectoryState,
+    frame: ScopeDirectorySnapshotFrame,
+  ) => void;
+  onUpdateApplied: (
+    sourceKey: string,
+    prevDir: SourceDirectoryState,
+    nextDir: SourceDirectoryState,
+    addedDeletedIds: string[],
+    frame: ScopeDirectoryUpdateFrame,
+  ) => void;
+  onResetSourceCatchUp?: (sourceKey: string) => void;
+  onFallbackTriggered: (sourceKey: string) => void;
+  onStateChanged: (change: {
+    reconcile: boolean;
+    anyOnlineSucceeded: boolean;
+    syncFallback: boolean;
+  }) => void;
+  concurrency?: number;
+  initialReconnectMs?: number;
+  maxReconnectMs?: number;
+  randomFn?: () => number;
+  setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface ScopeDirectoryWatchGroup {
+  readonly gate: WatchOpenGate;
+  failSource(sourceKey: string, err: unknown): void;
+  dispose(): void;
+}
+
 const UNSUPPORTED_LIVE_CODES = new Set([
-  'CONTROL_UNAVAILABLE',
   'NOT_FOUND',
   'INVALID_ARGUMENT',
   'UNSUPPORTED_SCHEMA',
@@ -84,6 +194,22 @@ const REVOKED_LIVE_CODES = new Set([
   'SCOPE_FORBIDDEN',
 ]);
 
+const PEER_OFFLINE_CODES = new Set([
+  'OFFLINE',
+  'CONTROL_UNAVAILABLE',
+  'DISCONNECTED',
+]);
+
+const TRANSIENT_CONGESTION_CODES = new Set([
+  'RPC_BUSY',
+  'BUSY',
+  'TIMEOUT',
+  'NOT_CONNECTED',
+  'EVENT_STREAM_CLOSED',
+  'BACKPRESSURE',
+  'TRANSPORT_RESET',
+]);
+
 export function errorCodeOf(err: unknown): string {
   if (!err || typeof err !== 'object') return '';
   const code = (err as { code?: unknown }).code;
@@ -96,6 +222,605 @@ export function isScopeDirectoryUnsupportedError(err: unknown): boolean {
 
 export function isScopeLiveRevokedError(err: unknown): boolean {
   return REVOKED_LIVE_CODES.has(errorCodeOf(err));
+}
+
+export function isScopePeerOfflineError(err: unknown): boolean {
+  return PEER_OFFLINE_CODES.has(errorCodeOf(err));
+}
+
+export function isScopeTransientCongestionError(err: unknown): boolean {
+  return TRANSIENT_CONGESTION_CODES.has(errorCodeOf(err));
+}
+
+export function isScopeLocalBusyError(err: unknown): boolean {
+  const code = errorCodeOf(err);
+  return code === 'RPC_BUSY' || code === 'BUSY';
+}
+
+export function formatScopeErrorText(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const r = err as Record<string, unknown>;
+    const code = typeof r.code === 'string' ? r.code.trim() : '';
+    let message = typeof r.message === 'string' ? r.message.trim() : '';
+    if (code && message.startsWith(`${code}:`)) {
+      message = message.slice(code.length + 1).trim();
+    }
+    if (
+      message === code ||
+      /^(unconfirmed|not-sent|responded)$/i.test(message) ||
+      /^(unconfirmed|not-sent|responded):\s*[A-Z0-9_]+$/i.test(message)
+    ) {
+      message = '';
+    }
+    if (code) return message ? code + ': ' + message : code;
+    if (message) return message;
+  }
+  return String(err);
+}
+
+export function formatScopeSourceError(label: string, err: unknown): string {
+  return label + ': ' + formatScopeErrorText(err);
+}
+
+export function prioritizeScopeWatchSources<T extends { identity: { kind: string } }>(
+  sources: readonly T[],
+): T[] {
+  const local: T[] = [];
+  const remote: T[] = [];
+  for (const source of sources) {
+    if (source.identity.kind === 'local') local.push(source);
+    else remote.push(source);
+  }
+  return [...local, ...remote];
+}
+
+export function computeScopeReconnectBackoff(
+  backoffMs: number,
+  randomFn: () => number = Math.random,
+  maxMs: number = LIVE_RECONNECT_MAX_MS,
+): { delayMs: number; nextBackoffMs: number } {
+  const base = Math.min(Math.max(0, backoffMs), maxMs);
+  const clampedRandom = Math.min(1, Math.max(0, randomFn()));
+  const delayMs = Math.round(base * (0.5 + clampedRandom * 0.5));
+  const nextBackoffMs = Math.min(base * 2, maxMs);
+  return { delayMs, nextBackoffMs };
+}
+
+export function createWatchOpenGate(concurrency: number = WATCH_OPEN_CONCURRENCY): WatchOpenGate {
+  const limit = Math.max(1, Math.floor(concurrency));
+  let inFlight = 0;
+  let disposed = false;
+  let pumping = false;
+  type QueueEntry = {
+    cancelled: boolean;
+    released: boolean;
+    start: (release: () => void) => void;
+    release: () => void;
+  };
+  const queue: QueueEntry[] = [];
+
+  const pump = (): void => {
+    if (pumping || disposed) return;
+    pumping = true;
+    try {
+      while (!disposed && inFlight < limit && queue.length > 0) {
+        const entry = queue.shift()!;
+        if (entry.cancelled) continue;
+        inFlight += 1;
+        entry.start(entry.release);
+      }
+    } finally {
+      pumping = false;
+    }
+  };
+
+  return {
+    acquire(start: (release: () => void) => void): () => void {
+      if (disposed) return () => {};
+      let started = false;
+      const entry: QueueEntry = {
+        cancelled: false,
+        released: false,
+        start: (release) => {
+          started = true;
+          start(release);
+        },
+        release: () => {
+          if (entry.released) return;
+          entry.released = true;
+          if (!started) {
+            entry.cancelled = true;
+            return;
+          }
+          if (inFlight > 0) inFlight -= 1;
+          pump();
+        },
+      };
+
+      if (inFlight < limit && queue.length === 0 && !pumping) {
+        inFlight += 1;
+        entry.start(entry.release);
+      } else {
+        queue.push(entry);
+        pump();
+      }
+
+      return () => {
+        if (!started) {
+          entry.cancelled = true;
+          const idx = queue.indexOf(entry);
+          if (idx >= 0) queue.splice(idx, 1);
+          return;
+        }
+        entry.release();
+      };
+    },
+    get inFlight(): number {
+      return inFlight;
+    },
+    get pending(): number {
+      return queue.length;
+    },
+    dispose(): void {
+      disposed = true;
+      for (const entry of queue) {
+        entry.cancelled = true;
+      }
+      queue.length = 0;
+      inFlight = 0;
+    },
+  };
+}
+
+export function createScopeSourceSyncState(): ScopeSourceSyncState {
+  return { status: 'connecting', transport: 'connecting', error: null };
+}
+
+export function isScopeSourceFallback(state: ScopeSourceSyncState | undefined): boolean {
+  return state?.transport === 'fallback';
+}
+
+export function isScopeSourceLive(state: ScopeSourceSyncState | undefined): boolean {
+  return state?.transport === 'live';
+}
+
+export function onScopeSourceWatchOpen(
+  prev: ScopeSourceSyncState | undefined,
+): ScopeSourceSyncState {
+  if (prev?.status === 'error') {
+    return { status: 'error', transport: 'connecting', error: prev.error };
+  }
+  if (prev?.status === 'retrying') {
+    return { status: 'retrying', transport: 'connecting', error: null };
+  }
+  if (prev?.status === 'offline') {
+    return { status: 'offline', transport: 'connecting', error: null };
+  }
+  return { status: 'connecting', transport: 'connecting', error: null };
+}
+
+export function onScopeSourceWatchLive(): ScopeSourceSyncState {
+  return { status: 'live', transport: 'live', error: null };
+}
+
+export function onScopeSourceWatchEnd(
+  reason?: string,
+): { state: ScopeSourceSyncState; action: 'settled' | 'reconnect' } {
+  if (reason === 'retired') {
+    return {
+      state: { status: 'offline', transport: 'connecting', error: null },
+      action: 'settled',
+    };
+  }
+  return {
+    state: { status: 'retrying', transport: 'connecting', error: null },
+    action: 'reconnect',
+  };
+}
+
+export function onScopeSourceWatchFailure(
+  err: unknown,
+  label: string,
+): ScopeWatchFailureOutcome {
+  if (isScopeLiveRevokedError(err)) {
+    return {
+      state: {
+        status: 'revoked',
+        transport: 'revoked',
+        error: formatScopeSourceError(label, err),
+      },
+      action: 'revoked',
+    };
+  }
+  if (isScopeDirectoryUnsupportedError(err)) {
+    return {
+      state: { status: 'fallback', transport: 'fallback', error: null },
+      action: 'fallback',
+    };
+  }
+  if (isScopePeerOfflineError(err)) {
+    return {
+      state: { status: 'offline', transport: 'connecting', error: null },
+      action: 'reconnect',
+    };
+  }
+  if (isScopeTransientCongestionError(err)) {
+    return {
+      state: { status: 'retrying', transport: 'connecting', error: null },
+      action: 'reconnect',
+    };
+  }
+  return {
+    state: {
+      status: 'error',
+      transport: 'connecting',
+      error: formatScopeSourceError(label, err),
+    },
+    action: 'reconnect',
+  };
+}
+
+export function shouldSuppressScopeReadError(
+  err: unknown,
+  options: { mode: 'all' | 'fallback'; identityKind?: string },
+): boolean {
+  if (isScopePeerOfflineError(err)) return true;
+  if (isScopeLocalBusyError(err)) return true;
+  if (options.mode === 'fallback' && isScopeTransientCongestionError(err)) return true;
+  if (options.identityKind === 'local' && isScopeTransientCongestionError(err)) return true;
+  return false;
+}
+
+export function onScopeSourceReadSuccess(
+  prev: ScopeSourceSyncState | undefined,
+  historyErrorFormatted: string | null,
+): ScopeSourceSyncState {
+  const transport: 'connecting' | 'live' | 'fallback' =
+    prev?.transport === 'live'
+      ? 'live'
+      : prev?.transport === 'fallback'
+        ? 'fallback'
+        : 'connecting';
+  if (historyErrorFormatted) {
+    return { status: 'error', transport, error: historyErrorFormatted };
+  }
+  if (transport === 'live') {
+    return { status: 'live', transport: 'live', error: null };
+  }
+  if (transport === 'fallback') {
+    return { status: 'fallback', transport: 'fallback', error: null };
+  }
+  return { status: 'connecting', transport: 'connecting', error: null };
+}
+
+export function onScopeSourceReadFailure(
+  prev: ScopeSourceSyncState | undefined,
+  err: unknown,
+  options: { label: string; mode: 'all' | 'fallback'; identityKind?: string },
+): ScopeSourceSyncState {
+  if (isScopeLiveRevokedError(err)) {
+    return {
+      status: 'revoked',
+      transport: 'revoked',
+      error: formatScopeSourceError(options.label, err),
+    };
+  }
+  const transport: 'connecting' | 'live' | 'fallback' =
+    prev?.transport === 'live'
+      ? 'live'
+      : prev?.transport === 'fallback'
+        ? 'fallback'
+        : 'connecting';
+  if (isScopePeerOfflineError(err)) {
+    return { status: 'offline', transport, error: null };
+  }
+  if (shouldSuppressScopeReadError(err, options)) {
+    if (transport === 'live') {
+      return { status: 'live', transport: 'live', error: null };
+    }
+    return { status: 'retrying', transport, error: null };
+  }
+  return {
+    status: 'error',
+    transport,
+    error: formatScopeSourceError(options.label, err),
+  };
+}
+
+export function deriveOnlineScopeError<T>(
+  onlineSources: readonly T[],
+  keyOf: (source: T) => string,
+  states: ReadonlyMap<string, ScopeSourceSyncState>,
+): string | null {
+  for (const source of onlineSources) {
+    const err = states.get(keyOf(source))?.error ?? null;
+    if (err) return err;
+  }
+  return null;
+}
+
+export function openScopeDirectoryWatchGroup<
+  TIdentity extends { kind: string; targetDeviceId: string },
+>(options: OpenScopeDirectoryWatchGroupOptions<TIdentity>): ScopeDirectoryWatchGroup {
+  const {
+    sources,
+    states,
+    dirs,
+    settledSources,
+    isActive = () => true,
+    onSnapshotApplied,
+    onUpdateApplied,
+    onResetSourceCatchUp,
+    onFallbackTriggered,
+    onStateChanged,
+    concurrency = WATCH_OPEN_CONCURRENCY,
+    initialReconnectMs = LIVE_RECONNECT_INITIAL_MS,
+    maxReconnectMs = LIVE_RECONNECT_MAX_MS,
+    randomFn = Math.random,
+    setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
+    clearTimeoutFn = (timer) => clearTimeout(timer),
+  } = options;
+
+  const gate = createWatchOpenGate(concurrency);
+  const prioritized = prioritizeScopeWatchSources(sources);
+  const cleanups: Array<() => void> = [];
+  const failHandlers = new Map<string, (err: unknown) => void>();
+  let disposed = false;
+
+  const checkActive = (): boolean => !disposed && isActive();
+
+  for (const source of prioritized) {
+    const sk = source.key;
+    const deviceId = source.identity.targetDeviceId;
+    states.set(sk, createScopeSourceSyncState());
+    dirs.set(sk, createSourceDirectoryState(deviceId));
+  }
+
+  for (const source of prioritized) {
+    const sk = source.key;
+    const deviceId = source.identity.targetDeviceId;
+    let handle: ScopeWatchObservationHandle | null = null;
+    let cancelOpen: (() => void) | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = initialReconnectMs;
+    let sourceDisposed = false;
+    let attemptId = 0;
+
+    const closeHandle = (): void => {
+      attemptId += 1;
+      const cancel = cancelOpen;
+      cancelOpen = null;
+      if (cancel) cancel();
+      const current = handle;
+      handle = null;
+      if (current) void current.close().catch(() => {});
+    };
+
+    const clearReconnect = (): void => {
+      if (reconnectTimer !== null) {
+        clearTimeoutFn(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = (): void => {
+      if (!checkActive() || sourceDisposed || !source.isConnected()) return;
+      if (reconnectTimer !== null) return;
+      const next = computeScopeReconnectBackoff(backoffMs, randomFn, maxReconnectMs);
+      backoffMs = next.nextBackoffMs;
+      reconnectTimer = setTimeoutFn(() => {
+        reconnectTimer = null;
+        if (checkActive() && !sourceDisposed && source.isConnected()) {
+          openWatch();
+        }
+      }, next.delayMs);
+    };
+
+    const handleFailure = (err: unknown): void => {
+      if (!checkActive() || sourceDisposed) return;
+      closeHandle();
+      onResetSourceCatchUp?.(sk);
+      const prevState = states.get(sk);
+      const outcome = onScopeSourceWatchFailure(err, source.label);
+      states.set(sk, outcome.state);
+      if (outcome.action === 'revoked') {
+        settledSources.add(sk);
+        onStateChanged({
+          reconcile: true,
+          anyOnlineSucceeded: false,
+          syncFallback: true,
+        });
+        return;
+      }
+      if (outcome.action === 'fallback') {
+        onStateChanged({
+          reconcile: Boolean(prevState?.error),
+          anyOnlineSucceeded: false,
+          syncFallback: true,
+        });
+        onFallbackTriggered(sk);
+        return;
+      }
+      settledSources.add(sk);
+      onStateChanged({
+        reconcile: true,
+        anyOnlineSucceeded: false,
+        syncFallback: true,
+      });
+      scheduleReconnect();
+    };
+
+    const openWatch = (): void => {
+      if (!checkActive() || sourceDisposed || !source.isConnected()) return;
+      closeHandle();
+      onResetSourceCatchUp?.(sk);
+      states.set(sk, onScopeSourceWatchOpen(states.get(sk)));
+      const myAttempt = ++attemptId;
+
+      const cancel = gate.acquire((releasePermit) => {
+        if (
+          !checkActive() ||
+          sourceDisposed ||
+          myAttempt !== attemptId ||
+          !source.isConnected()
+        ) {
+          releasePermit();
+          return;
+        }
+
+        const onEvent = (ev: ScopeWatchEvent): void => {
+          releasePermit();
+          if (!checkActive() || sourceDisposed || myAttempt !== attemptId) {
+            return;
+          }
+          if ('error' in ev) {
+            handleFailure(ev.error);
+            return;
+          }
+          const frame = ev.frame;
+          if (frame.type === 'end') {
+            closeHandle();
+            onResetSourceCatchUp?.(sk);
+            const prevState = states.get(sk);
+            const ended = onScopeSourceWatchEnd(
+              (frame as { type: 'end'; reason?: string }).reason,
+            );
+            states.set(sk, ended.state);
+            if (ended.action === 'settled') {
+              settledSources.add(sk);
+              onStateChanged({
+                reconcile: true,
+                anyOnlineSucceeded: false,
+                syncFallback: true,
+              });
+              return;
+            }
+            onStateChanged({
+              reconcile: Boolean(prevState?.error),
+              anyOnlineSucceeded: false,
+              syncFallback: true,
+            });
+            scheduleReconnect();
+            return;
+          }
+          if (frame.type === 'scope-snapshot') {
+            const snapFrame = frame as ScopeDirectorySnapshotFrame;
+            backoffMs = initialReconnectMs;
+            const prevDir = dirs.get(sk) ?? createSourceDirectoryState(deviceId);
+            const applied = applyScopeDirectorySnapshot(prevDir, snapFrame);
+            if (!applied.ok) {
+              closeHandle();
+              onResetSourceCatchUp?.(sk);
+              const prevState = states.get(sk);
+              states.set(sk, { status: 'retrying', transport: 'connecting', error: null });
+              onStateChanged({
+                reconcile: Boolean(prevState?.error),
+                anyOnlineSucceeded: false,
+                syncFallback: true,
+              });
+              scheduleReconnect();
+              return;
+            }
+            dirs.set(sk, applied.next);
+            states.set(sk, onScopeSourceWatchLive());
+            settledSources.add(sk);
+            onSnapshotApplied(sk, applied.next, snapFrame);
+            return;
+          }
+          if (frame.type === 'scope-update') {
+            const updFrame = frame as ScopeDirectoryUpdateFrame;
+            const prevDir = dirs.get(sk);
+            if (!prevDir) {
+              closeHandle();
+              onResetSourceCatchUp?.(sk);
+              const prevState = states.get(sk);
+              states.set(sk, { status: 'retrying', transport: 'connecting', error: null });
+              onStateChanged({
+                reconcile: Boolean(prevState?.error),
+                anyOnlineSucceeded: false,
+                syncFallback: true,
+              });
+              scheduleReconnect();
+              return;
+            }
+            const applied = applyScopeDirectoryUpdate(prevDir, updFrame);
+            if (!applied.ok) {
+              closeHandle();
+              onResetSourceCatchUp?.(sk);
+              const prevState = states.get(sk);
+              states.set(sk, { status: 'retrying', transport: 'connecting', error: null });
+              onStateChanged({
+                reconcile: Boolean(prevState?.error),
+                anyOnlineSucceeded: false,
+                syncFallback: true,
+              });
+              scheduleReconnect();
+              return;
+            }
+            dirs.set(sk, applied.next);
+            onUpdateApplied(sk, prevDir, applied.next, applied.addedDeletedIds, updFrame);
+          }
+        };
+
+        let observed: ScopeWatchObservationHandle;
+        try {
+          observed = source.observe(onEvent);
+        } catch (err) {
+          releasePermit();
+          if (myAttempt === attemptId) handleFailure(err);
+          return;
+        }
+
+        if (!checkActive() || sourceDisposed || myAttempt !== attemptId) {
+          releasePermit();
+          void observed.close().catch(() => {});
+          return;
+        }
+
+        handle = observed;
+        void observed.ready.then(
+          () => {
+            releasePermit();
+          },
+          (err) => {
+            releasePermit();
+            if (myAttempt === attemptId && handle === observed) {
+              handleFailure(err);
+            }
+          },
+        );
+      });
+
+      if (myAttempt === attemptId && !disposed && !sourceDisposed) {
+        cancelOpen = cancel;
+      }
+    };
+
+    failHandlers.set(sk, handleFailure);
+    openWatch();
+    cleanups.push(() => {
+      sourceDisposed = true;
+      clearReconnect();
+      closeHandle();
+    });
+  }
+
+  return {
+    get gate(): WatchOpenGate {
+      return gate;
+    },
+    failSource(sourceKey: string, err: unknown): void {
+      failHandlers.get(sourceKey)?.(err);
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      gate.dispose();
+      for (const cleanup of cleanups) cleanup();
+      cleanups.length = 0;
+      failHandlers.clear();
+    },
+  };
 }
 
 export function isScopeDeletedInfo(info: ScopeInfo): boolean {

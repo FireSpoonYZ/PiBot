@@ -33,25 +33,38 @@ import {
   type ScopeCacheStorage,
 } from './scopeCache';
 import {
-  applyScopeDirectorySnapshot,
-  applyScopeDirectoryUpdate,
+  LIVE_RECONNECT_INITIAL_MS,
+  LIVE_RECONNECT_MAX_MS,
+  WATCH_OPEN_CONCURRENCY,
   applyTruncatedDirectoryFrameToItems,
-  createSourceDirectoryState,
   createTruncatedCatchUpState,
+  deriveOnlineScopeError,
+  formatScopeErrorText,
   hasScopeSummary,
   isScopeDeletedInfo,
-  isScopeDirectoryUnsupportedError,
   isScopeLiveRevokedError,
+  isScopePeerOfflineError,
+  isScopeSourceFallback,
+  isScopeSourceLive,
+  isScopeTransientCongestionError,
   mergeScopeDirectoryRecords,
+  onScopeSourceReadFailure,
+  onScopeSourceReadSuccess,
+  onScopeSourceWatchLive,
   onTruncatedCatchUpFinished,
   onTruncatedCatchUpRetryStart,
   onTruncatedSourceDirty,
+  openScopeDirectoryWatchGroup,
   resetTruncatedCatchUpState,
   scopeInfoFromDirectoryEntry,
-  type ScopeLiveMode,
+  shouldSuppressScopeReadError,
+  type ScopeDirectoryWatchGroup,
+  type ScopeSourceSyncState,
   type SourceDirectoryState,
   type TruncatedCatchUpState,
 } from './scopeDirectorySync';
+
+export { LIVE_RECONNECT_INITIAL_MS, LIVE_RECONNECT_MAX_MS, WATCH_OPEN_CONCURRENCY };
 
 export interface ScopeConversationSource {
   api: ScopeReadApi;
@@ -108,9 +121,8 @@ export interface UseScopeConversationsResult {
 }
 
 const POLL_INTERVAL_MS = 5_000;
-const LIVE_RECONNECT_INITIAL_MS = 1_500;
-const LIVE_RECONNECT_MAX_MS = 15_000;
-// 单轮历史并发上限 3：原生 RPC 共 8 槽，余量留给中心状态/本机列表/用户操作。
+const TRUNCATED_RETRY_MAX_MS = 15_000;
+// 单轮历史并发上限 3：为旧端无 summary 兜底限制并发余量。
 const HISTORY_CONCURRENCY = 3;
 const LIST_PAGE_LIMIT = 20;
 const TRUNCATED_PAGE_LIMIT = 100;
@@ -126,33 +138,6 @@ interface PartitionItemsState {
 interface AccountSnapshot {
   items: ScopeConversation[];
   history: Map<string, { preview: string; at: string | null }>;
-}
-
-function isPeerOfflineError(e: unknown): boolean {
-  if (!e || typeof e !== 'object') return false;
-  const code = (e as { code?: unknown }).code;
-  return code === 'OFFLINE' || code === 'CONTROL_UNAVAILABLE' || code === 'DISCONNECTED';
-}
-
-function errText(e: unknown): string {
-  if (e && typeof e === 'object') {
-    const r = e as Record<string, unknown>;
-    const code = typeof r.code === 'string' ? r.code.trim() : '';
-    let message = typeof r.message === 'string' ? r.message.trim() : '';
-    if (code && message.startsWith(`${code}:`)) {
-      message = message.slice(code.length + 1).trim();
-    }
-    if (
-      message === code ||
-      /^(unconfirmed|not-sent|responded)$/i.test(message) ||
-      /^(unconfirmed|not-sent|responded):\s*[A-Z0-9_]+$/i.test(message)
-    ) {
-      message = '';
-    }
-    if (code) return message ? code + ': ' + message : code;
-    if (message) return message;
-  }
-  return String(e);
 }
 
 function previewOf(message: StoredMessage): string {
@@ -328,6 +313,7 @@ async function loadSource(
   knownDeletedIds: ReadonlySet<string>,
   stillValid: () => boolean,
   pageLimit: number = LIST_PAGE_LIMIT,
+  readMode: 'all' | 'fallback' = 'fallback',
 ): Promise<SourceSnapshot> {
   const { api, identity } = source;
   const rawScopes: ScopeInfo[] = [];
@@ -395,7 +381,15 @@ async function loadSource(
             if (!stillValid()) return;
             // 失败保留该 scope 此前预览/时间，避免列表项在时间轴上乱跳。
             if (prev) history.set(scopeId, prev);
-            if (firstError === null && !isPeerOfflineError(e)) firstError = errText(e);
+            if (
+              firstError === null &&
+              !shouldSuppressScopeReadError(e, {
+                mode: readMode,
+                identityKind: source.identity.kind,
+              })
+            ) {
+              firstError = formatScopeErrorText(e);
+            }
           }
         }
       },
@@ -647,12 +641,10 @@ export function useScopeConversations(
   const flightRef = useRef<Promise<void> | null>(null);
   /** 唯一待刷新槽：在途被 force/fallback 置位，当前轮结算后链内续一轮；null 表示无待续。 */
   const pendingModeRef = useRef<'all' | 'fallback' | null>(null);
-  /** 每在线来源的 live 模式（connecting / live / fallback / revoked）。 */
-  const liveModesRef = useRef<Map<string, ScopeLiveMode>>(new Map());
+  /** 每在线来源的判别式同步与四层错误状态（按 sourceKey）。 */
+  const sourceSyncRef = useRef<Map<string, ScopeSourceSyncState>>(new Map());
   /** 每在线来源的 live 目录状态（按 sourceKey）。 */
   const liveDirsRef = useRef<Map<string, SourceDirectoryState>>(new Map());
-  /** 每在线来源的 live 错误（按 sourceKey）。 */
-  const liveErrorsRef = useRef<Map<string, string | null>>(new Map());
   /** 当前 resultKey 下至少完成过首帧快照/回退/终态的在线来源集合。 */
   const settledSourcesRef = useRef<Set<string>>(new Set());
   /** 已完成全量分页同步（且尚未被更新标脏）的截断来源集合（按 sourceKey）。 */
@@ -669,6 +661,7 @@ export function useScopeConversations(
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
   );
   useEffect(() => {
+    if (typeof document === 'undefined') return;
     const onVisibility = (): void => setDocVisible(document.visibilityState !== 'hidden');
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
@@ -681,8 +674,8 @@ export function useScopeConversations(
   const syncFallbackFlag = useCallback(() => {
     if (!mountedRef.current) return;
     const online = sourcesRef.current.filter((s) => s.api.transportConnected);
-    const anyFallback = online.some(
-      (s) => liveModesRef.current.get(sourceKey(s)) === 'fallback',
+    const anyFallback = online.some((s) =>
+      isScopeSourceFallback(sourceSyncRef.current.get(sourceKey(s))),
     );
     setFallbackPollingActive((prev) => (prev === anyFallback ? prev : anyFallback));
   }, []);
@@ -826,15 +819,7 @@ export function useScopeConversations(
       });
     }
 
-    let firstErr: string | null = null;
-    for (const s of online) {
-      const err = liveErrorsRef.current.get(sourceKey(s));
-      if (err) {
-        firstErr = err;
-        break;
-      }
-    }
-    setError(firstErr);
+    setError(deriveOnlineScopeError(online, sourceKey, sourceSyncRef.current));
     if (allOnlineSettled) {
       setLoadedKey(resultKey);
       if (!flightRef.current) setLoading(false);
@@ -859,7 +844,6 @@ export function useScopeConversations(
     const currentKind = kind;
     const translate = tRef.current;
     const mergedPool: ScopeConversation[] = [];
-    const errors: string[] = [];
     let onlineAttempted = false;
     let anyOnlineSucceeded = false;
 
@@ -901,7 +885,7 @@ export function useScopeConversations(
     const targetsToFetch =
       mode === 'all'
         ? online
-        : online.filter((s) => liveModesRef.current.get(sourceKey(s)) === 'fallback');
+        : online.filter((s) => isScopeSourceFallback(sourceSyncRef.current.get(sourceKey(s))));
 
     if (mode === 'fallback' && targetsToFetch.length === 0) {
       return;
@@ -1008,9 +992,10 @@ export function useScopeConversations(
             if (!dir || !dir.truncated) {
               onlineAuthorityMap.set(source.identity.targetDeviceId, { source, activeIds });
             }
-            const liveErr = liveErrorsRef.current.get(sk);
-            if (liveErr) errors.push(liveErr);
-            else if (liveModesRef.current.get(sk) === 'live') anyOnlineSucceeded = true;
+            const syncState = sourceSyncRef.current.get(sk);
+            if (!syncState?.error && isScopeSourceLive(syncState)) {
+              anyOnlineSucceeded = true;
+            }
             continue;
           }
           let prevHistory = prev?.history;
@@ -1032,11 +1017,21 @@ export function useScopeConversations(
               prevHistory,
               deletedScopeIds,
               stillValid,
+              LIST_PAGE_LIMIT,
+              mode,
             );
             if (!stillValid()) return;
             anyOnlineSucceeded = true;
             settledSourcesRef.current.add(sk);
-            liveErrorsRef.current.set(sk, snap.error ? label + ': ' + snap.error : null);
+            const prevSync = sourceSyncRef.current.get(sk);
+            const nextSync = onScopeSourceReadSuccess(
+              prevSync,
+              snap.error ? `${label}: ${snap.error}` : null,
+            );
+            sourceSyncRef.current.set(sk, nextSync);
+            if (prevSync?.transport !== nextSync.transport) {
+              syncFallbackFlag();
+            }
             for (const deletedId of snap.deletedScopeIds) {
               deletedScopeIds.add(deletedId);
               roundRemovedIds.add(deletedId);
@@ -1062,10 +1057,9 @@ export function useScopeConversations(
             const produced = buildItems(source, snap, translate);
             snapshots.set(acc, { items: produced, history: snap.history });
             mergedPool.push(...produced);
-            if (snap.error) errors.push(label + ': ' + snap.error);
           } catch (e) {
             if (!stillValid()) return;
-            const msg = errText(e);
+            const msg = formatScopeErrorText(e);
             if (msg === 'stale') return;
             settledSourcesRef.current.add(sk);
             const bots = source.bots ?? [];
@@ -1085,10 +1079,15 @@ export function useScopeConversations(
                 });
               }
             }
-            if (!isPeerOfflineError(e)) {
-              const errStr = label + ': ' + msg;
-              liveErrorsRef.current.set(sk, errStr);
-              errors.push(errStr);
+            const prevSync = sourceSyncRef.current.get(sk);
+            const nextSync = onScopeSourceReadFailure(prevSync, e, {
+              label,
+              mode,
+              identityKind: source.identity.kind,
+            });
+            sourceSyncRef.current.set(sk, nextSync);
+            if (prevSync?.transport !== nextSync.transport) {
+              syncFallbackFlag();
             }
           }
         }
@@ -1217,7 +1216,9 @@ export function useScopeConversations(
       commitItems(finalItems, onlineAttempted);
     }
 
-    setError(errors.length > 0 ? errors[0] : null);
+    const latestOnline =
+      pageActive && docVisible ? sourcesRef.current.filter((s) => s.api.transportConnected) : [];
+    setError(deriveOnlineScopeError(latestOnline, sourceKey, sourceSyncRef.current));
     if (onlineAttempted && online.every((s) => settledSourcesRef.current.has(sourceKey(s)))) {
       setLoadedKey(resultKey);
     }
@@ -1295,11 +1296,11 @@ export function useScopeConversations(
   );
 
   // 主实时路径：为每台在线 Host 建立按 kind 过滤的 scope-directory-v1 live 订阅；
-  // 隐藏/失活立即停流；新端零 5s 轮询与零每群 scopeHistory；旧端自动转入单源 fallback 降级。
+  // 本机 Host 优先、最多 WATCH_OPEN_CONCURRENCY=2 个并发握手准入，握手落定即归还槽位；
+  // 隐藏/失活立即停流；新端零 5s 轮询与零每群 scopeHistory；仅真正旧端转入单源 fallback 降级。
   useEffect(() => {
-    liveModesRef.current.clear();
+    sourceSyncRef.current.clear();
     liveDirsRef.current.clear();
-    liveErrorsRef.current.clear();
     settledSourcesRef.current.clear();
     truncatedSyncedRef.current.clear();
     setFallbackPollingActive(false);
@@ -1318,7 +1319,7 @@ export function useScopeConversations(
     }
 
     let disposed = false;
-    const cleanups: Array<() => void> = [];
+    let watchGroup: ScopeDirectoryWatchGroup | null = null;
     const target: LiveTarget = kind ? { kind: 'scopes', scopeKind: kind } : { kind: 'scopes' };
     const activeCacheKey = cacheKeyRef.current;
     const snapshots = getSnapshotsMap(activeCacheKey);
@@ -1378,322 +1379,267 @@ export function useScopeConversations(
       }
     };
 
+    type SourceCatchUpRuntime = {
+      source: ScopeConversationSource;
+      acc: string;
+      deviceId: string;
+      state: TruncatedCatchUpState;
+      retryTimer: ReturnType<typeof setTimeout> | null;
+      gen: number;
+    };
+    const catchUpBySource = new Map<string, SourceCatchUpRuntime>();
     for (const source of online) {
       const sk = sourceKey(source);
-      const acc = accountKey(source);
-      const deviceId = source.identity.targetDeviceId;
-      const label = source.label ?? deviceId;
-      liveModesRef.current.set(sk, 'connecting');
-      liveDirsRef.current.set(sk, createSourceDirectoryState(deviceId));
-      liveErrorsRef.current.set(sk, null);
-
-      let handle: ObservationHandle | null = null;
-      let reconnectTimer: number | null = null;
-      let backoffMs = LIVE_RECONNECT_INITIAL_MS;
-      let sourceDisposed = false;
-      let catchUpState: TruncatedCatchUpState = createTruncatedCatchUpState();
-      let catchUpRetryTimer: number | null = null;
-      let catchUpGen = 0;
-
-      const closeHandle = () => {
-        const current = handle;
-        handle = null;
-        if (current) void current.close().catch(() => {});
-      };
-
-      const clearReconnect = () => {
-        if (reconnectTimer !== null) {
-          window.clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
-      };
-
-      const clearCatchUpRetry = () => {
-        if (catchUpRetryTimer !== null) {
-          window.clearTimeout(catchUpRetryTimer);
-          catchUpRetryTimer = null;
-        }
-      };
-
-      const resetCatchUp = () => {
-        catchUpGen += 1;
-        clearCatchUpRetry();
-        catchUpState = resetTruncatedCatchUpState();
-        truncatedSyncedRef.current.delete(sk);
-      };
-
-      const scheduleReconnect = () => {
-        if (disposed || sourceDisposed || !mountedRef.current || !source.api.transportConnected) return;
-        if (reconnectTimer !== null) return;
-        const delayMs = backoffMs;
-        backoffMs = Math.min(backoffMs * 2, LIVE_RECONNECT_MAX_MS);
-        reconnectTimer = window.setTimeout(() => {
-          reconnectTimer = null;
-          if (!disposed && !sourceDisposed && mountedRef.current && source.api.transportConnected) {
-            openWatch();
-          }
-        }, delayMs);
-      };
-
-      const handleFailure = (err: unknown) => {
-        if (disposed || sourceDisposed || !mountedRef.current) return;
-        closeHandle();
-        resetCatchUp();
-        if (isScopeLiveRevokedError(err)) {
-          liveModesRef.current.set(sk, 'revoked');
-          liveErrorsRef.current.set(sk, label + ': ' + errText(err));
-          settledSourcesRef.current.add(sk);
-          syncFallbackFlag();
-          reconcileRef.current({ anyOnlineSucceeded: false });
-          return;
-        }
-        if (isScopeDirectoryUnsupportedError(err)) {
-          liveModesRef.current.set(sk, 'fallback');
-          liveErrorsRef.current.set(sk, null);
-          syncFallbackFlag();
-          void load(false);
-          return;
-        }
-        if (!isPeerOfflineError(err)) {
-          liveErrorsRef.current.set(sk, label + ': ' + errText(err));
-        }
-        settledSourcesRef.current.add(sk);
-        reconcileRef.current({ anyOnlineSucceeded: false });
-        scheduleReconnect();
-      };
-
-      const executeTruncatedCatchUp = (fetchVersion: number, gen: number) => {
-        const latestSource =
-          sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? source;
-        const stillValid = () =>
-          !disposed &&
-          !sourceDisposed &&
-          gen === catchUpGen &&
-          mountedRef.current &&
-          cacheKeyRef.current === activeCacheKey &&
-          liveModesRef.current.get(sk) === 'live';
-        if (!stillValid()) return;
-        const prevHistory = snapshots.get(acc)?.history;
-        void loadSource(
-          latestSource,
-          kind,
-          prevHistory,
-          deletedScopeIds,
-          stillValid,
-          TRUNCATED_PAGE_LIMIT,
-        )
-          .then((snap) => {
-            if (!stillValid()) return;
-            const stillTruncated = Boolean(liveDirsRef.current.get(sk)?.truncated);
-            const settled = onTruncatedCatchUpFinished(catchUpState, {
-              fetchedVersion: fetchVersion,
-              ok: true,
-              stillTruncated,
-              initialRetryMs: LIVE_RECONNECT_INITIAL_MS,
-              maxRetryMs: LIVE_RECONNECT_MAX_MS,
-            });
-            catchUpState = settled.state;
-            if (settled.action === 'refetch') {
-              executeTruncatedCatchUp(settled.fetchVersion, gen);
-              return;
-            }
-            if (!settled.applyItems) return;
-            for (const deletedId of snap.deletedScopeIds) deletedScopeIds.add(deletedId);
-            purgeAllSnapshots(deletedScopeIds);
-            const currentSource =
-              sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? latestSource;
-            const produced = buildItems(currentSource, snap, tRef.current);
-            snapshots.set(acc, { items: produced, history: snap.history });
-            truncatedSyncedRef.current.add(sk);
-            liveErrorsRef.current.set(
-              sk,
-              snap.error ? `${currentSource.label ?? deviceId}: ${snap.error}` : null,
-            );
-            probeOrphansAgainstAuthority(
-              currentSource,
-              new Set(produced.map((item) => item.scope.scope.scopeId)),
-            );
-            reconcileRef.current({ anyOnlineSucceeded: true });
-          })
-          .catch((err) => {
-            if (!stillValid()) return;
-            if (isScopeLiveRevokedError(err)) {
-              handleFailure(err);
-              return;
-            }
-            const stillTruncated = Boolean(liveDirsRef.current.get(sk)?.truncated);
-            const settled = onTruncatedCatchUpFinished(catchUpState, {
-              fetchedVersion: fetchVersion,
-              ok: false,
-              stillTruncated,
-              initialRetryMs: LIVE_RECONNECT_INITIAL_MS,
-              maxRetryMs: LIVE_RECONNECT_MAX_MS,
-            });
-            catchUpState = settled.state;
-            if (settled.action === 'retry') {
-              clearCatchUpRetry();
-              catchUpRetryTimer = window.setTimeout(() => {
-                catchUpRetryTimer = null;
-                if (!stillValid() || !liveDirsRef.current.get(sk)?.truncated) return;
-                const retry = onTruncatedCatchUpRetryStart(catchUpState);
-                catchUpState = retry.state;
-                if (retry.startFetch) executeTruncatedCatchUp(retry.fetchVersion, gen);
-              }, settled.retryDelayMs);
-            }
-          });
-      };
-
-      const markTruncatedDirty = () => {
-        clearCatchUpRetry();
-        truncatedSyncedRef.current.delete(sk);
-        const next = onTruncatedSourceDirty(catchUpState);
-        catchUpState = next.state;
-        if (next.startFetch) {
-          executeTruncatedCatchUp(next.fetchVersion, catchUpGen);
-        }
-      };
-
-      const openWatch = () => {
-        if (disposed || sourceDisposed || !mountedRef.current || !source.api.transportConnected) return;
-        closeHandle();
-        resetCatchUp();
-        liveModesRef.current.set(sk, 'connecting');
-        const onEvent = (ev: DesktopObservationEvent) => {
-          if (disposed || sourceDisposed || !mountedRef.current || cacheKeyRef.current !== activeCacheKey) {
-            return;
-          }
-          if ('error' in ev) {
-            handleFailure(ev.error);
-            return;
-          }
-          const frame = ev.frame;
-          if (frame.type === 'end') {
-            closeHandle();
-            resetCatchUp();
-            if (frame.reason === 'retired') {
-              settledSourcesRef.current.add(sk);
-              reconcileRef.current({ anyOnlineSucceeded: false });
-              return;
-            }
-            scheduleReconnect();
-            return;
-          }
-          if (frame.type === 'scope-snapshot') {
-            backoffMs = LIVE_RECONNECT_INITIAL_MS;
-            const prevDir = liveDirsRef.current.get(sk) ?? createSourceDirectoryState(deviceId);
-            const applied = applyScopeDirectorySnapshot(prevDir, frame);
-            if (!applied.ok) {
-              closeHandle();
-              scheduleReconnect();
-              return;
-            }
-            liveDirsRef.current.set(sk, applied.next);
-            liveModesRef.current.set(sk, 'live');
-            liveErrorsRef.current.set(sk, null);
-            settledSourcesRef.current.add(sk);
-            syncFallbackFlag();
-            for (const sid of applied.next.deletedScopeIds) deletedScopeIds.add(sid);
-            purgeAllSnapshots(deletedScopeIds);
-            const latestSource =
-              sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? source;
-            if (applied.next.truncated) {
-              snapshots.set(
-                acc,
-                buildSnapshotFromTruncatedOverlay(
-                  latestSource,
-                  snapshots.get(acc),
-                  frame,
-                  kind,
-                  deletedScopeIds,
-                  tRef.current,
-                ),
-              );
-              reconcileRef.current({ anyOnlineSucceeded: true });
-              markTruncatedDirty();
-            } else {
-              resetCatchUp();
-              snapshots.set(
-                acc,
-                buildSnapshotFromDirectory(latestSource, applied.next, kind, deletedScopeIds, tRef.current),
-              );
-              probeOrphansAgainstAuthority(latestSource, new Set(applied.next.entries.keys()));
-              reconcileRef.current({ anyOnlineSucceeded: true });
-            }
-            return;
-          }
-          if (frame.type === 'scope-update') {
-            const prevDir = liveDirsRef.current.get(sk);
-            if (!prevDir) {
-              closeHandle();
-              scheduleReconnect();
-              return;
-            }
-            const applied = applyScopeDirectoryUpdate(prevDir, frame);
-            if (!applied.ok) {
-              closeHandle();
-              scheduleReconnect();
-              return;
-            }
-            liveDirsRef.current.set(sk, applied.next);
-            if (applied.addedDeletedIds.length > 0) {
-              for (const sid of applied.addedDeletedIds) deletedScopeIds.add(sid);
-              purgeAllSnapshots(deletedScopeIds);
-            }
-            const latestSource =
-              sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? source;
-            if (applied.next.truncated) {
-              // 截断来源保留已有完整目录并原地叠加前 200 变更/墓碑，再单飞合并补读分页 summary。
-              snapshots.set(
-                acc,
-                buildSnapshotFromTruncatedOverlay(
-                  latestSource,
-                  snapshots.get(acc),
-                  frame,
-                  kind,
-                  deletedScopeIds,
-                  tRef.current,
-                ),
-              );
-              reconcileRef.current({ anyOnlineSucceeded: true });
-              markTruncatedDirty();
-            } else {
-              resetCatchUp();
-              snapshots.set(
-                acc,
-                buildSnapshotFromDirectory(latestSource, applied.next, kind, deletedScopeIds, tRef.current),
-              );
-              if (prevDir.truncated) {
-                probeOrphansAgainstAuthority(latestSource, new Set(applied.next.entries.keys()));
-              }
-              reconcileRef.current({ anyOnlineSucceeded: true });
-            }
-          }
-        };
-
-        try {
-          handle = source.api.observe(source.identity, target, onEvent);
-        } catch (err) {
-          handleFailure(err);
-          return;
-        }
-        const currentHandle = handle;
-        void currentHandle.ready.catch((err) => {
-          if (handle === currentHandle) handleFailure(err);
-        });
-      };
-
-      openWatch();
-      cleanups.push(() => {
-        sourceDisposed = true;
-        clearReconnect();
-        clearCatchUpRetry();
-        closeHandle();
+      catchUpBySource.set(sk, {
+        source,
+        acc: accountKey(source),
+        deviceId: source.identity.targetDeviceId,
+        state: createTruncatedCatchUpState(),
+        retryTimer: null,
+        gen: 0,
       });
     }
 
+    const clearCatchUpRetry = (runtime: SourceCatchUpRuntime) => {
+      if (runtime.retryTimer !== null) {
+        clearTimeout(runtime.retryTimer);
+        runtime.retryTimer = null;
+      }
+    };
+
+    const resetSourceCatchUp = (sk: string) => {
+      const runtime = catchUpBySource.get(sk);
+      if (!runtime) return;
+      runtime.gen += 1;
+      clearCatchUpRetry(runtime);
+      runtime.state = resetTruncatedCatchUpState();
+      truncatedSyncedRef.current.delete(sk);
+    };
+
+    const executeTruncatedCatchUp = (sk: string, fetchVersion: number, gen: number) => {
+      const runtime = catchUpBySource.get(sk);
+      if (!runtime) return;
+      const latestSource =
+        sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? runtime.source;
+      const stillValid = () =>
+        !disposed &&
+        gen === runtime.gen &&
+        mountedRef.current &&
+        cacheKeyRef.current === activeCacheKey &&
+        isScopeSourceLive(sourceSyncRef.current.get(sk));
+      if (!stillValid()) return;
+      const prevHistory = snapshots.get(runtime.acc)?.history;
+      void loadSource(
+        latestSource,
+        kind,
+        prevHistory,
+        deletedScopeIds,
+        stillValid,
+        TRUNCATED_PAGE_LIMIT,
+        'fallback',
+      )
+        .then((snap) => {
+          if (!stillValid()) return;
+          const stillTruncated = Boolean(liveDirsRef.current.get(sk)?.truncated);
+          const settled = onTruncatedCatchUpFinished(runtime.state, {
+            fetchedVersion: fetchVersion,
+            ok: true,
+            stillTruncated,
+            initialRetryMs: LIVE_RECONNECT_INITIAL_MS,
+            maxRetryMs: TRUNCATED_RETRY_MAX_MS,
+          });
+          runtime.state = settled.state;
+          if (settled.action === 'refetch') {
+            executeTruncatedCatchUp(sk, settled.fetchVersion, gen);
+            return;
+          }
+          if (!settled.applyItems) return;
+          for (const deletedId of snap.deletedScopeIds) deletedScopeIds.add(deletedId);
+          purgeAllSnapshots(deletedScopeIds);
+          const currentSource =
+            sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? latestSource;
+          const produced = buildItems(currentSource, snap, tRef.current);
+          snapshots.set(runtime.acc, { items: produced, history: snap.history });
+          truncatedSyncedRef.current.add(sk);
+          const formattedErr = snap.error
+            ? `${currentSource.label ?? runtime.deviceId}: ${snap.error}`
+            : null;
+          sourceSyncRef.current.set(
+            sk,
+            onScopeSourceReadSuccess(sourceSyncRef.current.get(sk), formattedErr),
+          );
+          probeOrphansAgainstAuthority(
+            currentSource,
+            new Set(produced.map((item) => item.scope.scope.scopeId)),
+          );
+          reconcileRef.current({ anyOnlineSucceeded: true });
+        })
+        .catch((err) => {
+          if (!stillValid()) return;
+          if (isScopeLiveRevokedError(err)) {
+            watchGroup?.failSource(sk, err);
+            return;
+          }
+          if (isScopePeerOfflineError(err) || isScopeTransientCongestionError(err)) {
+            if (sourceSyncRef.current.get(sk)?.error) {
+              sourceSyncRef.current.set(sk, onScopeSourceWatchLive());
+              reconcileRef.current({ anyOnlineSucceeded: false });
+            }
+          }
+          const stillTruncated = Boolean(liveDirsRef.current.get(sk)?.truncated);
+          const settled = onTruncatedCatchUpFinished(runtime.state, {
+            fetchedVersion: fetchVersion,
+            ok: false,
+            stillTruncated,
+            initialRetryMs: LIVE_RECONNECT_INITIAL_MS,
+            maxRetryMs: TRUNCATED_RETRY_MAX_MS,
+          });
+          runtime.state = settled.state;
+          if (settled.action === 'retry') {
+            clearCatchUpRetry(runtime);
+            runtime.retryTimer = setTimeout(() => {
+              runtime.retryTimer = null;
+              if (!stillValid() || !liveDirsRef.current.get(sk)?.truncated) return;
+              const retry = onTruncatedCatchUpRetryStart(runtime.state);
+              runtime.state = retry.state;
+              if (retry.startFetch) executeTruncatedCatchUp(sk, retry.fetchVersion, gen);
+            }, settled.retryDelayMs);
+          }
+        });
+    };
+
+    const markTruncatedDirty = (sk: string) => {
+      const runtime = catchUpBySource.get(sk);
+      if (!runtime) return;
+      clearCatchUpRetry(runtime);
+      truncatedSyncedRef.current.delete(sk);
+      const next = onTruncatedSourceDirty(runtime.state);
+      runtime.state = next.state;
+      if (next.startFetch) {
+        executeTruncatedCatchUp(sk, next.fetchVersion, runtime.gen);
+      }
+    };
+
+    watchGroup = openScopeDirectoryWatchGroup({
+      concurrency: WATCH_OPEN_CONCURRENCY,
+      initialReconnectMs: LIVE_RECONNECT_INITIAL_MS,
+      maxReconnectMs: LIVE_RECONNECT_MAX_MS,
+      sources: online.map((source) => {
+        const sk = sourceKey(source);
+        return {
+          key: sk,
+          identity: source.identity,
+          label: source.label ?? source.identity.targetDeviceId,
+          isConnected: () => Boolean(source.api.transportConnected),
+          observe: (onEvent) =>
+            source.api.observe(
+              source.identity,
+              target,
+              onEvent as (ev: DesktopObservationEvent) => void,
+            ),
+        };
+      }),
+      states: sourceSyncRef.current,
+      dirs: liveDirsRef.current,
+      settledSources: settledSourcesRef.current,
+      isActive: () => !disposed && mountedRef.current && cacheKeyRef.current === activeCacheKey,
+      onResetSourceCatchUp: resetSourceCatchUp,
+      onFallbackTriggered: () => {
+        void load(false);
+      },
+      onStateChanged: ({ reconcile, anyOnlineSucceeded, syncFallback }) => {
+        if (syncFallback) syncFallbackFlag();
+        if (reconcile) reconcileRef.current({ anyOnlineSucceeded });
+      },
+      onSnapshotApplied: (sk, nextDir, frame) => {
+        const runtime = catchUpBySource.get(sk);
+        if (!runtime) return;
+        syncFallbackFlag();
+        for (const sid of nextDir.deletedScopeIds) deletedScopeIds.add(sid);
+        purgeAllSnapshots(deletedScopeIds);
+        const latestSource =
+          sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? runtime.source;
+        if (nextDir.truncated) {
+          snapshots.set(
+            runtime.acc,
+            buildSnapshotFromTruncatedOverlay(
+              latestSource,
+              snapshots.get(runtime.acc),
+              frame,
+              kind,
+              deletedScopeIds,
+              tRef.current,
+            ),
+          );
+          reconcileRef.current({ anyOnlineSucceeded: true });
+          markTruncatedDirty(sk);
+        } else {
+          resetSourceCatchUp(sk);
+          snapshots.set(
+            runtime.acc,
+            buildSnapshotFromDirectory(
+              latestSource,
+              nextDir,
+              kind,
+              deletedScopeIds,
+              tRef.current,
+            ),
+          );
+          probeOrphansAgainstAuthority(latestSource, new Set(nextDir.entries.keys()));
+          reconcileRef.current({ anyOnlineSucceeded: true });
+        }
+      },
+      onUpdateApplied: (sk, prevDir, nextDir, addedDeletedIds, frame) => {
+        const runtime = catchUpBySource.get(sk);
+        if (!runtime) return;
+        if (addedDeletedIds.length > 0) {
+          for (const sid of addedDeletedIds) deletedScopeIds.add(sid);
+          purgeAllSnapshots(deletedScopeIds);
+        }
+        const latestSource =
+          sourcesRef.current.find((candidate) => sourceKey(candidate) === sk) ?? runtime.source;
+        if (nextDir.truncated) {
+          // 截断来源保留已有完整目录并原地叠加前 200 变更/墓碑，再单飞合并补读分页 summary。
+          snapshots.set(
+            runtime.acc,
+            buildSnapshotFromTruncatedOverlay(
+              latestSource,
+              snapshots.get(runtime.acc),
+              frame,
+              kind,
+              deletedScopeIds,
+              tRef.current,
+            ),
+          );
+          reconcileRef.current({ anyOnlineSucceeded: true });
+          markTruncatedDirty(sk);
+        } else {
+          resetSourceCatchUp(sk);
+          snapshots.set(
+            runtime.acc,
+            buildSnapshotFromDirectory(
+              latestSource,
+              nextDir,
+              kind,
+              deletedScopeIds,
+              tRef.current,
+            ),
+          );
+          if (prevDir.truncated) {
+            probeOrphansAgainstAuthority(latestSource, new Set(nextDir.entries.keys()));
+          }
+          reconcileRef.current({ anyOnlineSucceeded: true });
+        }
+      },
+    });
+
     return () => {
       disposed = true;
-      for (const cleanup of cleanups) cleanup();
+      watchGroup?.dispose();
+      for (const sk of catchUpBySource.keys()) {
+        resetSourceCatchUp(sk);
+      }
+      catchUpBySource.clear();
     };
   }, [
     pageActive,
@@ -1717,8 +1663,8 @@ export function useScopeConversations(
   // 仅存在旧端 fallback 来源时才启用 5s 降级轮询；所有在线来源均走 live 时零定时器。
   useEffect(() => {
     if (!pageActive || !docVisible || !fallbackPollingActive) return;
-    const timer = window.setInterval(() => { void load(false); }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    const timer = setInterval(() => { void load(false); }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
   }, [load, pageActive, docVisible, fallbackPollingActive, liveTargetsKey, kind, cacheKey]);
 
   // 卸载时作废旧响应；在途链经 mountedRef/while 条件自然终止，不再续网络。
