@@ -66,6 +66,7 @@ function deliveryFields(input, nowMs, gmailEventTtlMs, assistant) {
     metadata.eventId = optionalText(payload.eventId, 512);
     metadata.startMs = startMs;
     metadata.minutesBefore = minutesBefore;
+    if (payload.unverified === true) metadata.unverified = true;
   } else if (assistant) {
     const threads = Array.isArray(payload.threads) ? payload.threads : [];
     metadata.threads = threads.slice(0, MAX_ASSISTANT_BATCH_THREADS).flatMap(thread => {

@@ -191,9 +191,19 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       try { googleRules.clearAccountRuntime(grant); }
       finally { routes?.notifyAll(); }
     });
+    googleAccounts.setOnReconnectRequired(grant => {
+      googleWorkspaceMcp.cancelChallengesForAccount(grant.sub, grant.email);
+      googleWorkspaceMcp.evictProductCatalog();
+      try { googleRules.clearAccountRuntime(grant); }
+      finally { routes?.notifyAll(); }
+    });
     googleAccounts.setOnAccountRenamed(info => {
       googleWorkspaceMcp.cancelChallengesForAccount(null, info.previousEmail);
       try { googleRules.clearAccountRuntime({ email: info.previousEmail }); }
+      finally { routes?.notifyAll(); }
+    });
+    googleAccounts.setOnAccountConnected(info => {
+      try { googleRules.onAccountChanged(info.email); }
       finally { routes?.notifyAll(); }
     });
     files = openCenterFiles({ dataRoot, store, notifyAll: (event) => routes?.notifyAll?.(event) });

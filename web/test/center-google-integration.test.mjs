@@ -66,6 +66,10 @@ async function openCenter(t, { fetchImpl = () => { throw new Error('Unexpected o
     adapter.cancelChallengesForAccount(sub, email);
     adapter.evictProductCatalog();
   });
+  accounts.setOnReconnectRequired(({ sub, email }) => {
+    adapter.cancelChallengesForAccount(sub, email);
+    adapter.evictProductCatalog();
+  });
   const packages = { async reconcileDevice() {} };
   const execution = openCenterExecution({ store, packages, builtinAdapters: { [GOOGLE]: adapter } });
   const app = Fastify({ bodyLimit: 1024 * 1024 });
@@ -97,7 +101,7 @@ async function openCenter(t, { fetchImpl = () => { throw new Error('Unexpected o
   function postTool(headers, action, payload, installationId = GOOGLE) {
     return app.inject({ method: 'POST', url: `/api/host/capabilities/${installationId}/tools/${action}`, headers, payload });
   }
-  return { app, store, accounts, host, postTool };
+  return { app, store, accounts, adapter, host, postTool };
 }
 
 test('Google transport uses the six official HTTPS origins, 2026-07-28 headers and MCP params._meta', async () => {
@@ -927,4 +931,173 @@ test('/api/google/check maps HTTP 403/400 AI-powered agent and is_agentic probes
     persistedAccount.services.map(({ service, state }) => [service, state]),
     [['gmail', 'invalid-client'], ['calendar', 'invalid-client']],
   );
+});
+
+test('invalid_grant on refresh cancels active MCP approval challenges, evicts catalog, and keeps account in status reconnect without revoking', async (t) => {
+  const clientId = 'reconnect-test-web.apps.googleusercontent.com';
+  const clientSecret = 'GOCSPX-reconnect-test-secret';
+  let now = Date.now();
+  const refreshTokens = [];
+  const revokedTokens = [];
+  const mcpCalls = [];
+
+  const env = await openCenter(t, {
+    now: () => now,
+    fetchImpl: (url, { body }) => {
+      if (url === 'https://oauth2.googleapis.com/revoke') {
+        revokedTokens.push(new URLSearchParams(body).get('token'));
+        return Response.json({});
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        const form = new URLSearchParams(body);
+        if (form.get('grant_type') === 'authorization_code') {
+          const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+          const nowSec = Math.floor(now / 1000);
+          const header = encode({ alg: 'RS256', typ: 'JWT' });
+          const claims = encode({
+            iss: 'https://accounts.google.com',
+            aud: clientId,
+            azp: clientId,
+            exp: nowSec + 3600,
+            iat: nowSec,
+            sub: 'sub-ada',
+            email: 'ada@example.test',
+            email_verified: true,
+          });
+          // 330s > GOOGLE_REFRESH_AHEAD_MS (300s): fresh initially, due for refresh after advancing 60s
+          // while the 5-minute approval challenge TTL still has 4 minutes remaining.
+          return Response.json({
+            access_token: 'ya29.access-sub-ada',
+            refresh_token: '1//refresh-sub-ada',
+            expires_in: 330,
+            scope: `openid email ${GMAIL}`,
+            id_token: `${header}.${claims}.test-signature`,
+          });
+        }
+        assert.equal(form.get('grant_type'), 'refresh_token');
+        refreshTokens.push(form.get('refresh_token'));
+        return Response.json(
+          { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' },
+          { status: 400 },
+        );
+      }
+      const req = JSON.parse(body);
+      mcpCalls.push({ url, method: req.method, name: req.params?.name });
+      if (req.method === 'tools/list') {
+        return rpcResult(req.id, { tools: [tool('send_email')] });
+      }
+      if (req.method === 'tools/call' && req.params?.name === 'send_email') {
+        return rpcResult(req.id, googleApprovalForm('opaque-state-reconnect-challenge'));
+      }
+      throw new Error(`Unexpected upstream MCP call: ${url} ${req.method}`);
+    },
+  });
+
+  // Authenticate owner session, configure Web OAuth client, and connect ada@example.test with Gmail scope.
+  const sessionCookie = res => [].concat(res.headers['set-cookie']).map(value => value.split(';')[0]).join('; ');
+  const session = await env.app.inject({ url: '/api/session' });
+  const login = await env.app.inject({
+    method: 'POST',
+    url: '/api/session',
+    headers: { cookie: sessionCookie(session), 'x-csrf-token': session.json().csrfToken },
+    payload: { password: OWNER_PASSWORD },
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const ownerHeaders = { cookie: sessionCookie(login), 'x-csrf-token': login.json().csrfToken };
+
+  const configured = await env.app.inject({
+    method: 'POST',
+    url: '/api/google/configure',
+    headers: ownerHeaders,
+    payload: { clientId, clientSecret },
+  });
+  assert.equal(configured.statusCode, 200, configured.body);
+
+  const authorized = await env.app.inject({
+    method: 'POST',
+    url: '/api/google/authorize',
+    headers: ownerHeaders,
+    payload: { choices: ['gmail'] },
+  });
+  assert.equal(authorized.statusCode, 200, authorized.body);
+  const state = new URL(authorized.json().authorizationUrl).searchParams.get('state');
+  const callback = await env.app.inject({
+    url: `/api/oauth/google/callback?${new URLSearchParams({ state, code: 'ada-oauth-code' })}`,
+    headers: { accept: 'application/json' },
+  });
+  assert.equal(callback.statusCode, 200, callback.body);
+  assert.equal(callback.json().ok, true);
+
+  const hostHeaders = env.host('host-reconnect', ['bot-1']);
+
+  // Verify Gmail tool catalog is populated before invalid_grant.
+  const listBefore = await env.postTool(hostHeaders, 'list', { botId: 'bot-1', interactiveApproval: true });
+  assert.equal(listBefore.statusCode, 200, listBefore.body);
+  assert.deepEqual(listBefore.json().tools.map(item => item.name), ['gmail__send_email']);
+  const catalogVersionBefore = env.adapter.catalogVersion();
+  assert.ok(catalogVersionBefore >= 1);
+
+  // Start an active MCP input_required approval challenge for ada@example.test.
+  const started = await env.postTool(hostHeaders, 'call', {
+    botId: 'bot-1',
+    callId: 'call-pending-approval',
+    interactiveApproval: true,
+    name: 'gmail__send_email',
+    args: { account: 'ada@example.test', to: 'bob@example.test' },
+  });
+  assert.equal(started.statusCode, 200, started.body);
+  assert.equal(started.json().kind, 'input_required');
+  const { challengeId } = started.json();
+  assert.equal(refreshTokens.length, 0);
+
+  // Advance clock by 60s: token enters refresh-ahead window (270s <= 300s), while challenge TTL still has 4m left.
+  now += 60_000;
+
+  // Triggering a tool call forces a token refresh which hits HTTP 400 invalid_grant.
+  const triggered = await env.postTool(hostHeaders, 'call', {
+    botId: 'bot-1',
+    callId: 'call-triggers-refresh',
+    interactiveApproval: true,
+    name: 'gmail__send_email',
+    args: { account: 'ada@example.test', to: 'carol@example.test' },
+  });
+  assert.equal(triggered.statusCode, 200, triggered.body);
+  assert.equal(triggered.json().isError, true);
+  assert.equal(errorCode(triggered.json()), 'GOOGLE_RECONNECT_REQUIRED');
+  assert.deepEqual(refreshTokens, ['1//refresh-sub-ada']);
+  assert.deepEqual(revokedTokens, [], 'invalid_grant must not call /revoke');
+
+  // Pending approval challenge was cancelled immediately by setOnReconnectRequired (410, not 409 or TTL expiry).
+  const mcpCountAfterInvalidGrant = mcpCalls.length;
+  const resumed = await env.postTool(hostHeaders, 'approval', {
+    botId: 'bot-1',
+    callId: 'call-pending-approval',
+    challengeId,
+    choice: 'ALLOW_ONCE',
+  });
+  assert.equal(resumed.statusCode, 410, resumed.body);
+  assert.equal(resumed.json().error.code, 'GOOGLE_APPROVAL_EXPIRED');
+  assert.equal(mcpCalls.length, mcpCountAfterInvalidGrant);
+
+  // Catalog was evicted since no other connected account grants Gmail; tools/list returns empty without upstream calls.
+  assert.ok(env.adapter.catalogVersion() > catalogVersionBefore);
+  const listAfter = await env.postTool(hostHeaders, 'list', { botId: 'bot-1', interactiveApproval: true });
+  assert.equal(listAfter.statusCode, 200, listAfter.body);
+  assert.deepEqual(listAfter.json(), { tools: [] });
+  assert.equal(mcpCalls.length, mcpCountAfterInvalidGrant);
+
+  // GET /api/google/status retains ada@example.test with status: 'reconnect'.
+  const statusRes = await env.app.inject({ method: 'GET', url: '/api/google/status', headers: ownerHeaders });
+  assert.equal(statusRes.statusCode, 200, statusRes.body);
+  assert.equal(statusRes.json().accounts.length, 1);
+  const [adaStatus] = statusRes.json().accounts;
+  assert.equal(adaStatus.email, 'ada@example.test');
+  assert.equal(adaStatus.status, 'reconnect');
+  assert.ok(typeof adaStatus.reason === 'string' && adaStatus.reason.length > 0);
+
+  // Host snapshot no longer advertises gmail while the sole account is in reconnect.
+  const snapAfter = await env.app.inject({ method: 'GET', url: '/api/host/snapshot', headers: hostHeaders });
+  assert.equal(snapAfter.statusCode, 200, snapAfter.body);
+  const googleCap = snapAfter.json().bots[0].capabilities.find(cap => cap.installationId === GOOGLE);
+  assert.deepEqual(googleCap.effectiveConfig.products, []);
 });

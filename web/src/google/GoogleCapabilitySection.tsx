@@ -931,6 +931,9 @@ export function GoogleCapabilitySection({
                             onChange={e => setRuleMinutesBefore(e.target.value)}
                           />
                         </label>
+                        <p className="gws-muted">
+                          {t('仅针对带具体开始时间的日程提醒，不包含全天日程（如节假日、生日或休假）。', 'Applies only to events with a specific start time; all-day events (such as holidays, birthdays, or time off) do not trigger reminders.')}
+                        </p>
                       </>
                     )}
 
