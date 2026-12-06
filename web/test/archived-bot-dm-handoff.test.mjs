@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 
 import { openHost } from '../../host-core/host.js';
 import { applyAgentProfile, getPrimaryConversation } from '../../host-core/runtime-docs.js';
@@ -525,11 +526,101 @@ test('locally archived Bot settles DM with BOT_ARCHIVED without calling Center/m
   }
 });
 
-test('non-determinate fatal errors still trip WORK_DRIVER_FAILED protection', async (t) => {
+test('a transient DM admission failure resumes the same request and a lost submission receipt does not duplicate its reply', async (t) => {
+  const attempts = [];
+  const env = await openTestWorkEnv(t, {
+    modelHandler: async ({ messages }) => messages.at(-1)?.role === 'toolResult'
+      ? [{ type: 'text', text: '已回复。' }]
+      : [{ type: 'toolCall', id: 'ops_reply', name: 'send_to', arguments: { text: '核查完毕。' } }],
+    turnGateFn: async ({ bot, input, harness }) => {
+      attempts.push(input.requestId);
+      if (attempts.length === 1) throw Object.assign(new Error('busy'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+      const primary = await getPrimaryConversation(harness, bot, {}, context);
+      await primary.submit(input, context);
+      throw Object.assign(new Error('lost receipt'), { code: 'ECONNRESET' });
+    },
+  });
+  try {
+    const { host, log, senderBot, opsBot, decisions } = env;
+    const scopeId = log.createScope({
+      requestId: 'dm-recovery', kind: 'dm',
+      members: [senderBot, opsBot].map(({ botId }) => ({ deviceId: host.deviceId, botId })),
+    }).scope.scopeId;
+    log.publish({
+      messageId: 'req-recovery', scopeId, author: { kind: 'bot', botId: senderBot.botId },
+      category: 'request', text: '请核查', replyTo: null,
+    });
+    decisions.nudge();
+    await waitUntil(
+      async () => (await decisions.getWorkActivity(opsBot.botId, scopeId)).lastDecision?.outcome === 'published',
+      { timeoutMs: 15_000, label: 'settled original DM after recovery' },
+    );
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[1], attempts[0]);
+    const replies = log.history(scopeId, { order: 'ascending', limit: 20 }).items.filter(({ message }) => message.replyTo === 'req-recovery');
+    assert.deepEqual(replies.map(({ message }) => message.text), ['核查完毕。']);
+  } finally {
+    await env.close();
+  }
+});
+
+test('persistent transient scan failures exhaust the retry budget; nudges do not bypass it', async (t) => {
+  const env = await openTestWorkEnv(t);
+  try {
+    const busy = Object.assign(new Error('locked'), { code: 'SQLITE_LOCKED' });
+    const scan = t.mock.method(env.log, 'listScopes', () => { throw busy; });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    env.decisions.nudge();
+    for (const [attempt, waitMs] of [1000, 2000, 4000].entries()) {
+      await timers.setImmediate();
+      env.decisions.nudge();
+      t.mock.timers.tick(waitMs - 1);
+      await timers.setImmediate();
+      assert.equal(scan.mock.callCount(), attempt + 1);
+      t.mock.timers.tick(1);
+    }
+    await timers.setImmediate();
+    assert.equal(scan.mock.callCount(), 4, 'one scan and three retries');
+    assert.throws(() => env.decisions.resume(), { code: 'WORK_DRIVER_FAILED', cause: busy });
+  } finally {
+    t.mock.timers.reset();
+    await env.close();
+  }
+});
+
+test('a detached room scan retries automatically and closing cancels its outstanding backoff', async (t) => {
+  const env = await openTestWorkEnv(t);
+  try {
+    env.log.createScope({
+      requestId: 'room-recovery', kind: 'room', title: '运维',
+      members: [env.senderBot, env.opsBot].map(({ botId }) => ({ deviceId: env.host.deviceId, botId })),
+    });
+    const timeout = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    const read = t.mock.method(env.log, 'getScope', () => { throw timeout; });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    env.decisions.nudge();
+    await timers.setImmediate();
+    assert.equal(read.mock.callCount(), 1);
+    t.mock.timers.tick(1000);
+    await timers.setImmediate();
+    assert.equal(read.mock.callCount(), 2);
+    await env.decisions.close(); // Must finish without advancing the retry clock.
+    t.mock.timers.tick(10_000);
+    await timers.setImmediate();
+    assert.equal(read.mock.callCount(), 2);
+  } finally {
+    t.mock.timers.reset();
+    await env.close();
+  }
+});
+
+test('storage corruption still trips WORK_DRIVER_FAILED without a retry', async (t) => {
+  let attempts = 0;
   const env = await openTestWorkEnv(t, {
     modelHandler: async () => [{ type: 'text', text: 'ok' }],
     turnGateFn: async () => {
-      throw new Error('SQLITE_CORRUPT: simulated storage fault');
+      attempts++;
+      throw Object.assign(new Error('SQLITE_CORRUPT'), { code: 'ERR_SQLITE_ERROR', errcode: 11 });
     },
   });
 
@@ -562,6 +653,7 @@ test('non-determinate fatal errors still trip WORK_DRIVER_FAILED protection', as
         return err?.code === 'WORK_DRIVER_FAILED';
       }
     }, { label: 'WORK_DRIVER_FAILED on fatal storage error' });
+    assert.equal(attempts, 1);
   } finally {
     await env.close();
   }

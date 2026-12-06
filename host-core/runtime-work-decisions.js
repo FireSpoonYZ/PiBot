@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import timers from 'node:timers/promises';
 import { AgentDoc, configure, ConversationBusy, LiveDoc, SessionFailed } from '@earendil-works/pi-durable';
 import { GenerationFailureState } from './generation-failure.js';
 import { assertId, messageError } from './message-protocol.js';
@@ -26,6 +27,16 @@ import { extractCenterFileRefs } from '../center-contract/files.js';
 const CONTROL_ERRORS = new Set(['INVALID_ARGUMENT', 'BOT_NOT_FOUND', 'SCOPE_NOT_FOUND', 'SCOPE_FORBIDDEN', 'SCOPE_DELETED', 'WORK_CONTEXT_INACTIVE', 'NOT_CONNECTED']);
 // NOT_CONNECTED 来自 Bot 准入队列关闭（runtime 已在关闭）：只拒绝新准入，不升级为 fatal。
 const AUTO_ERRORS = new Set(['WORK_CONTEXT_INACTIVE', 'NOT_CONNECTED', 'BOT_NOT_FOUND', 'SCOPE_DELETED']);
+const SCAN_RETRY_DELAYS_MS = [1000, 2000, 4000];
+const TRANSIENT_SCAN_ERRORS = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED', 'RUNTIME_BUSY', 'CENTER_OFFLINE', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN']);
+
+function isTransientScanError(error) {
+  if (error instanceof SessionFailed) return false; // 会话本身已失效，不能在原会话重试。
+  if (TRANSIENT_SCAN_ERRORS.has(error?.code)) return true;
+  // node:sqlite 的扩展错误码低 8 位是主码（BUSY=5，LOCKED=6）。
+  return error?.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(error.errcode & 0xff);
+}
+
 const WORK_ERRORS = new Set(['WORK_STOPPED', 'WORK_CONTEXT_INACTIVE', 'STALE_INPUT', 'MODEL_REQUIRED', 'MODEL_NOT_FOUND', 'AGY_HISTORY_CHANGED', 'CONTEXT_LIMIT', 'WORK_GENERATION_FAILED']);
 // 已知的确定业务/配置失败：可立即请求级结算并回执；离线/忙碌/SessionFailed/未知仍按原语义处理。
 const DETERMINATE_CONFIG_CODES = new Set(['MODEL_REQUIRED', 'MODEL_NOT_FOUND', 'AGY_HISTORY_CHANGED', 'BOT_ARCHIVED']);
@@ -166,6 +177,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
   let commitObservation = null;
   let closePromise = null;
   let fatalError = null;
+  const scanStop = new AbortController();
   const inflight = new Set();
   const lanes = new Map();
   const roomScheduler = new RoomTurnScheduler();
@@ -256,6 +268,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
         : messageError('WORK_DRIVER_FAILED', 'work decision runtime failed; close and reopen the runtime');
       fatalError.cause = error;
       active = false;
+      scanStop.abort();
       clearInterval(timer);
       timer = null;
       const reason = typeof error?.code === 'string' ? error.code : (error?.name || 'Error');
@@ -270,7 +283,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     } catch (error) {
       if (error === fatalError) throw error;
       if (!(error instanceof SessionFailed) && error?.code !== 'UNSUPPORTED_SCHEMA') {
-        if (callContext.abortSignal?.aborted || expected?.has(error?.code)) throw error;
+        if (callContext.abortSignal?.aborted || expected?.has(error?.code) || isTransientScanError(error)) throw error;
       }
       throw fail(error);
     }
@@ -2280,6 +2293,27 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     }
   }
 
+  // 只重扫持久队列，提交前按原 requestId 对账；不重放调用方的发送或工具操作。
+  async function scanWithRecovery(scan) {
+    for (let attempt = 0; active && !closing && !fatalError; attempt++) {
+      try {
+        return await scan();
+      } catch (error) {
+        if (!isTransientScanError(error)) throw error;
+        if (scanStop.signal.aborted) return;
+        const waitMs = SCAN_RETRY_DELAYS_MS[attempt];
+        if (waitMs === undefined) throw fail(error);
+        console.warn(`Work scan failed (${error.code}); retrying in ${waitMs} ms.`);
+        try {
+          await timers.setTimeout(waitMs, undefined, { signal: scanStop.signal, ref: false });
+        } catch (abort) {
+          if (!scanStop.signal.aborted) throw abort;
+          return;
+        }
+      }
+    }
+  }
+
   function scheduleRoomScope(scopeId) {
     if (!active || closing || fatalError) return;
     if (scheduledRooms.has(scopeId)) {
@@ -2293,7 +2327,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
         try {
           do {
             roomRescanNeeded.delete(scopeId);
-            await runRoomScope(scopeId);
+            await scanWithRecovery(() => runRoomScope(scopeId));
           } while (roomRescanNeeded.delete(scopeId) && active && !closing && !fatalError);
         } finally {
           scheduledRooms.delete(scopeId);
@@ -2309,6 +2343,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
 
   async function poll() {
     if (!active || closing || !existsSync(join(host.dataRoot, 'messages.sqlite'))) return;
+    bumpActiveRoomEpochsOnExternal();
     const pairs = new Map();
     const activeRoomIds = new Set();
     for (const scope of getLog().listScopes()) {
@@ -2350,12 +2385,11 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
 
   function nudge() {
     if (!active || closing || fatalError) return;
-    bumpActiveRoomEpochsOnExternal();
     if (pollPromise) {
       pollAgain = true;
       return;
     }
-    pollPromise = admit(poll, undefined, AUTO_ERRORS);
+    pollPromise = admit(() => scanWithRecovery(poll), undefined, AUTO_ERRORS);
     const clear = () => {
       pollPromise = null;
       if (pollAgain && active && !closing && !fatalError) {
@@ -2643,6 +2677,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     if (!closePromise) {
       closing = true;
       active = false;
+      scanStop.abort();
       pollAgain = false;
       clearInterval(timer);
       timer = null;
