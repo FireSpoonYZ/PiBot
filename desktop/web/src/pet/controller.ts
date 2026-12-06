@@ -890,8 +890,13 @@ export function createDesktopPetController(
       bot = primary;
       identity = target;
       publish({
-        deviceId: primary.deviceId, botId: primary.botId, botName: primary.role,
-        avatar: primary.avatar ?? null, avatarReady: true, avatarRevision: primary.avatarRevision, error: null,
+        deviceId: primary.deviceId,
+        botId: primary.botId,
+        botName: primary.role,
+        avatar: primary.avatar ? { ...primary.avatar } : null,
+        avatarReady: true,
+        avatarRevision: primary.avatarRevision,
+        error: null,
       });
       if (!primary.online) {
         markOffline('本机 Host 离线，连接恢复后可继续对话。');
@@ -1209,5 +1214,5 @@ export function createDesktopPetController(
     };
   }
 
-  return { start, stop, handleAction, handlePetFileDrop, snapshot: () => value };
+  return { start, stop, refresh, handleAction, handlePetFileDrop, snapshot: () => value };
 }

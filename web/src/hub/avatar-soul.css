@@ -1,23 +1,126 @@
 /* avatar-soul lane styles: loaded after web/src/styles.css via hub/lanes.css. */
 
-/* 18 shapes in 6x3 grid with >=44px touch targets. */
+/* Live preview stage wrapper overrides legacy static-avatar drop-shadow & spacing. */
+.grok-avatar-big-preview.grok-avatar-live-stage-wrap {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  filter: none;
+}
+
+/* 3-tab segmented control (Shape / Eyes / Mouth) for light & dark themes. */
+.grok-segmented-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--space-1);
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  box-sizing: border-box;
+}
+.grok-segmented-tabs button {
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+.grok-segmented-tabs button.active {
+  background: var(--surface-raised);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-control);
+}
+
+.grok-avatar-card {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-4) var(--space-3) 14px;
+  gap: var(--space-4);
+  box-sizing: border-box;
+}
+.grok-avatar-expression-panel {
+  width: 100%;
+  min-width: 0;
+}
+
+/* 18 shapes in responsive grid: >=44px touch targets, zero horizontal overflow at 320px-360px+. */
 .grok-shapes-grid {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--tap-min), 1fr));
+  gap: 6px;
+  justify-items: center;
+  align-items: center;
 }
 .grok-shape-cell {
-  width: 46px;
-  height: 46px;
+  width: 100%;
+  max-width: 52px;
+  height: auto;
+  aspect-ratio: 1;
   min-width: var(--tap-min);
   min-height: var(--tap-min);
+  padding: 0;
   border-radius: var(--radius-md);
+  border: 2px solid transparent;
+  background: transparent;
+  box-sizing: border-box;
+}
+.grok-shape-cell.selected {
+  border-color: var(--signal-primary);
+  background: var(--signal-primary-soft);
+}
+@media (min-width: 400px) {
+  .grok-shapes-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@media (min-width: 440px) {
+  .grok-shapes-grid {
+    gap: var(--space-2);
+  }
 }
 .grok-shape-cell:focus-visible,
 .grok-expression-cell:focus-visible,
 .grok-color-swatch:focus-visible,
-.grok-segmented-tabs button:focus-visible {
+.grok-segmented-tabs button:focus-visible,
+.grok-reset-link:focus-visible {
   outline: 2px solid var(--signal-primary);
   outline-offset: 2px;
+}
+
+.grok-avatar-color-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.grok-avatar-subsection-label {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--ink-secondary);
+  letter-spacing: 0.01em;
 }
 
 /* 10 selectable colors in 2 rows of 5 (gray reserved for offline). */
@@ -28,12 +131,29 @@
   gap: var(--space-3) var(--space-2);
   padding: var(--space-1) 0;
 }
+@media (max-width: 355px) {
+  .grok-colors-grid {
+    gap: var(--space-2) var(--space-1);
+  }
+}
 .grok-color-swatch {
   flex: 0 0 auto;
   width: var(--tap-min);
   height: var(--tap-min);
   min-width: var(--tap-min);
   min-height: var(--tap-min);
+}
+.grok-color-swatch.selected {
+  border-color: var(--ink-primary);
+}
+.grok-color-swatch > span {
+  box-shadow: inset 0 0 0 1px var(--image-outline);
+}
+.grok-avatar-card-footer {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-3);
+  display: flex;
+  justify-content: flex-start;
 }
 
 /* Activity indicator and mascot interactive controls: >=44px hit area + focus ring. */
@@ -355,6 +475,16 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .grok-segmented-tabs button:hover:not(.active) {
+    color: var(--ink-primary);
+  }
+  .grok-shape-cell:hover:not(.selected) {
+    background: var(--surface-1);
+    border-color: var(--border-default);
+  }
+  .grok-color-swatch:hover:not(.selected) {
+    border-color: var(--border-default);
+  }
   .bot-preset-cat-chip:hover:not(.is-active) {
     background: var(--surface-raised);
     border-color: var(--border-strong);

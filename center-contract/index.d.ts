@@ -233,6 +233,24 @@ export interface PairingCaState { ca: string | null; certificates: Array<{ subje
  */
 export interface RedeemPairingCodeRequest { code: string; deviceId: string; deviceToken: string; displayName: string; platform: DevicePlatform }
 export type RedeemPairingCodeResponse = CreateDeviceResponse;
+export type BotAvatarEyeStyle =
+  | 'auto'
+  | 'happy'
+  | 'sleepy'
+  | 'squinted'
+  | 'surprised'
+  | 'inspecting'
+  | 'calm'
+  | 'confused';
+export type BotAvatarMouthStyle =
+  | 'none'
+  | 'smile'
+  | 'smirk'
+  | 'oh'
+  | 'grin'
+  | 'flat'
+  | 'unsure'
+  | 'frown';
 export interface BotAvatar {
   id: string;
   shape: string;
@@ -241,6 +259,8 @@ export interface BotAvatar {
   expressionIndex: number;
   labelZh: string;
   labelEn: string;
+  eyeStyle?: BotAvatarEyeStyle;
+  mouthStyle?: BotAvatarMouthStyle;
 }
 export interface BotAvatarConfig { value: BotAvatar | null; revision: number }
 /**

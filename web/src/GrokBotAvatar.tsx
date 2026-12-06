@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
-import type { BotAvatar } from '../../center-contract/index.js';
+import type { BotAvatar, BotAvatarEyeStyle, BotAvatarMouthStyle } from '../../center-contract/index.js';
 import type { BotLearningLiveState, BotLearningOutcomeSummary } from '../../host-core/index.js';
 import { botActivityText, isBotLlmRunningPhase, isBotPreLlmPhase, type BotActivity } from './botActivity';
 import { useText } from './ui';
@@ -12,13 +12,35 @@ import {
   GROK_STAR_PATH,
 } from './grokBotData';
 import {
+  GROK_EYE_STYLE_LIST,
+  GROK_MOUTH_STYLE_LIST,
+  getEyeGlyphSvgData,
+  getMouthGlyphSvgData,
+  hasCustomAvatarExpression,
+  normalizeEyeStyle,
+  normalizeMouthStyle,
+} from './grokAvatarExpressions';
+import {
   GROK_POKE_TYPES,
   createGrokAppearance,
   createGrokMascotController,
   normalizeGrokBodyShape,
+  renderStaticGrokAvatarMarkup,
   resolveGrokMascotState,
+  type GrokMascotController,
   type GrokMascotState,
 } from './grokMascotEngine';
+
+export {
+  GROK_EYE_STYLE_LIST,
+  GROK_MOUTH_STYLE_LIST,
+  normalizeEyeStyle,
+  normalizeMouthStyle,
+  hasCustomAvatarExpression,
+  getEyeGlyphSvgData,
+  getMouthGlyphSvgData,
+};
+export type { BotAvatarEyeStyle, BotAvatarMouthStyle };
 
 export type GrokAvatarPreset = BotAvatar;
 
@@ -176,6 +198,7 @@ export interface GrokBotAvatarProps {
   busy?: boolean;
   reflecting?: boolean;
   offline?: boolean;
+  preferProcedural?: boolean;
   size?: number;
   className?: string;
 }
@@ -239,11 +262,26 @@ export function GrokBotAvatar({
   busy = false,
   reflecting = false,
   offline = false,
+  preferProcedural = false,
   size = 52,
   className = '',
 }: GrokBotAvatarProps) {
   const clipId = useId().replace(/:/g, '_');
   const resolved = preset ? onlineAvatarPreset(preset) : resolveBotAvatarPreset(botKey || roleName || 'bot', roleName, isPrimary);
+  const useProceduralSvg = preferProcedural || hasCustomAvatarExpression(resolved);
+  const effectiveColor = offline ? OFFLINE_COLOR : resolved.color;
+  const customSvgMarkup = useMemo(() => {
+    if (!useProceduralSvg) return '';
+    return renderStaticGrokAvatarMarkup({
+      shape: resolved.shape,
+      color: effectiveColor,
+      eyeColor: '#FAF8F5',
+      eyeStyle: resolved.eyeStyle,
+      mouthStyle: resolved.mouthStyle,
+      idPrefix: `grok_av_${clipId}`,
+      size,
+    });
+  }, [useProceduralSvg, resolved.shape, effectiveColor, resolved.eyeStyle, resolved.mouthStyle, clipId, size]);
   const shape = GROK_SHAPES[resolved.shape] ?? GROK_SHAPES.blob;
   const exprIdx = Math.min(Math.max(0, resolved.expressionIndex), GROK_EXPRESSIONS.length - 1);
   const [leftPath, rightPath] = GROK_EXPRESSIONS[exprIdx];
@@ -265,34 +303,66 @@ export function GrokBotAvatar({
       style={{ width: `${size}px`, height: `${size}px` }}
       aria-hidden="true"
     >
-      <svg
-        viewBox="-14 -14 256.54 256.54"
-        width={size}
-        height={size}
-        xmlns="http://www.w3.org/2000/svg"
-        className="grok-bot-svg"
-        aria-hidden="true"
-      >
-        <defs>
-          <clipPath id={clipId}>
-            <path d={shape.path} transform={headTransform} />
-          </clipPath>
-        </defs>
-        <g className="grok-bot-body-group">
-          <path d={shape.path} fill={offline ? OFFLINE_COLOR : resolved.color} transform={headTransform} />
-          <g clipPath={`url(#${clipId})`} className="grok-bot-eyes-group">
-            <path d={leftPath} fill="#ffffff" transform={leftTransform} />
-            <path d={rightPath} fill="#ffffff" transform={rightTransform} />
+      {useProceduralSvg ? (
+        <>
+          <span
+            className="grok-bot-svg grok-bot-custom-svg"
+            style={{
+              display: 'inline-flex',
+              width: `${size}px`,
+              height: `${size}px`,
+              strokeWidth: 0,
+            }}
+            dangerouslySetInnerHTML={{ __html: customSvgMarkup }}
+          />
+          {starBadge && (
+            <svg
+              viewBox="-14 -14 256.54 256.54"
+              width={size}
+              height={size}
+              xmlns="http://www.w3.org/2000/svg"
+              className="grok-bot-star-badge"
+              style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+              aria-hidden="true"
+            >
+              <g transform="translate(184 184)">
+                <circle cx="0" cy="0" r="34" fill="#ffffff" />
+                <circle cx="0" cy="0" r="28" fill={GROK_STAR_GOLD} />
+                <path d={GROK_STAR_PATH} fill="#ffffff" transform="scale(15)" />
+              </g>
+            </svg>
+          )}
+        </>
+      ) : (
+        <svg
+          viewBox="-14 -14 256.54 256.54"
+          width={size}
+          height={size}
+          xmlns="http://www.w3.org/2000/svg"
+          className="grok-bot-svg"
+          aria-hidden="true"
+        >
+          <defs>
+            <clipPath id={clipId}>
+              <path d={shape.path} transform={headTransform} />
+            </clipPath>
+          </defs>
+          <g className="grok-bot-body-group">
+            <path d={shape.path} fill={effectiveColor} transform={headTransform} />
+            <g clipPath={`url(#${clipId})`} className="grok-bot-eyes-group">
+              <path d={leftPath} fill="#ffffff" transform={leftTransform} />
+              <path d={rightPath} fill="#ffffff" transform={rightTransform} />
+            </g>
           </g>
-        </g>
-        {starBadge && (
-          <g transform="translate(184 184)">
-            <circle cx="0" cy="0" r="34" fill="#ffffff" />
-            <circle cx="0" cy="0" r="28" fill={GROK_STAR_GOLD} />
-            <path d={GROK_STAR_PATH} fill="#ffffff" transform="scale(15)" />
-          </g>
-        )}
-      </svg>
+          {starBadge && (
+            <g transform="translate(184 184)">
+              <circle cx="0" cy="0" r="34" fill="#ffffff" />
+              <circle cx="0" cy="0" r="28" fill={GROK_STAR_GOLD} />
+              <path d={GROK_STAR_PATH} fill="#ffffff" transform="scale(15)" />
+            </g>
+          )}
+        </svg>
+      )}
       {showReflectBadge && (
         <span
           className="grok-bot-reflect-badge"
@@ -375,12 +445,18 @@ export function GrokBotAnimatedMark({
   shape = 'cloud',
   color = '#2B70F6',
   eyeColor = '#FAF8F5',
+  eyeStyle,
+  mouthStyle,
   state = 'working',
   size = 36,
   maxFrameRate,
   isPlaying = true,
   isStatic = false,
   isEmphasized = false,
+  isTalking = false,
+  isFollowingPointer = false,
+  compareOriginal = false,
+  actionSignal = null,
   interactivePoke = false,
   className = '',
 }: {
@@ -388,12 +464,18 @@ export function GrokBotAnimatedMark({
   shape?: string;
   color?: string;
   eyeColor?: string;
+  eyeStyle?: BotAvatarEyeStyle | null;
+  mouthStyle?: BotAvatarMouthStyle | null;
   state?: GrokMascotState;
   size?: number;
   maxFrameRate?: number;
   isPlaying?: boolean;
   isStatic?: boolean;
   isEmphasized?: boolean;
+  isTalking?: boolean;
+  isFollowingPointer?: boolean;
+  compareOriginal?: boolean;
+  actionSignal?: { id: number; kind: 'bounce' | 'spin' | 'talk' } | null;
   interactivePoke?: boolean;
   className?: string;
 }) {
@@ -404,10 +486,14 @@ export function GrokBotAnimatedMark({
   const effectiveMaxFrameRate = maxFrameRate ?? (size < 48 ? 30 : 60);
   const effectiveIsStatic = isStatic || reducedMotion;
   const effectiveIsPlaying = isPlaying && !effectiveIsStatic;
+  const effectiveEyeStyle: BotAvatarEyeStyle = compareOriginal ? 'auto' : normalizeEyeStyle(eyeStyle);
+  const effectiveMouthStyle: BotAvatarMouthStyle = compareOriginal ? 'none' : normalizeMouthStyle(mouthStyle);
+  const effectiveIsTalking = Boolean(isTalking) && !compareOriginal && effectiveIsPlaying;
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const canvasRef = useRef<HTMLSpanElement | null>(null);
-  const controllerRef = useRef<ReturnType<typeof createGrokMascotController> | null>(null);
+  const controllerRef = useRef<GrokMascotController | null>(null);
   const pokeIndexRef = useRef(0);
+  const lastActionSignalIdRef = useRef(0);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -418,12 +504,16 @@ export function GrokBotAnimatedMark({
       body: normalizeGrokBodyShape(shape),
       inkColor: color,
       eyeColor,
+      eyeStyle: effectiveEyeStyle,
+      mouthStyle: effectiveMouthStyle,
+      isTalking: effectiveIsTalking,
       state,
       size,
       maxFrameRate: effectiveMaxFrameRate,
       isStatic: effectiveIsStatic,
       isPlaying: effectiveIsPlaying,
       isEmphasized,
+      isFollowingPointer: false,
       seed: seedId || markId,
     });
     controllerRef.current = ctrl;
@@ -442,6 +532,9 @@ export function GrokBotAnimatedMark({
     ctrl.update({
       body: normalizeGrokBodyShape(shape),
       appearance: createGrokAppearance(color, eyeColor),
+      eyeStyle: effectiveEyeStyle,
+      mouthStyle: effectiveMouthStyle,
+      isTalking: effectiveIsTalking,
       state,
       size,
       maxFrameRate: effectiveMaxFrameRate,
@@ -449,7 +542,67 @@ export function GrokBotAnimatedMark({
       isPlaying: effectiveIsPlaying,
       isEmphasized,
     });
-  }, [shape, color, eyeColor, state, size, effectiveMaxFrameRate, effectiveIsStatic, effectiveIsPlaying, isEmphasized]);
+  }, [
+    shape,
+    color,
+    eyeColor,
+    effectiveEyeStyle,
+    effectiveMouthStyle,
+    effectiveIsTalking,
+    state,
+    size,
+    effectiveMaxFrameRate,
+    effectiveIsStatic,
+    effectiveIsPlaying,
+    isEmphasized,
+  ]);
+
+  useEffect(() => {
+    const ctrl = controllerRef.current;
+    const host = hostRef.current;
+    if (!ctrl || !host) return undefined;
+    const active = Boolean(isFollowingPointer) && effectiveIsPlaying;
+    ctrl.setGazeAlways(active);
+    if (!active) {
+      ctrl.setGaze(null);
+      return undefined;
+    }
+    const target: HTMLElement = host.parentElement ?? host;
+    const onPointerMove = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'mouse') return;
+      const rect = target.getBoundingClientRect();
+      const width = Math.max(rect.width, 1);
+      const height = Math.max(rect.height, 1);
+      const gx = Math.max(-1, Math.min(1, ((ev.clientX - rect.left) / width) * 2 - 1));
+      const gy = Math.max(-1, Math.min(1, -(((ev.clientY - rect.top) / height) * 2 - 1)));
+      ctrl.setGaze([gx, gy]);
+    };
+    const onPointerLeave = () => {
+      ctrl.setGaze(null);
+    };
+    target.addEventListener('pointermove', onPointerMove, { passive: true });
+    target.addEventListener('pointerleave', onPointerLeave, { passive: true });
+    return () => {
+      target.removeEventListener('pointermove', onPointerMove);
+      target.removeEventListener('pointerleave', onPointerLeave);
+      ctrl.setGaze(null);
+    };
+  }, [isFollowingPointer, effectiveIsPlaying, markId, seedId, reducedMotion]);
+
+  useEffect(() => {
+    if (!actionSignal || actionSignal.id === lastActionSignalIdRef.current) return;
+    lastActionSignalIdRef.current = actionSignal.id;
+    const ctrl = controllerRef.current;
+    if (!ctrl || !effectiveIsPlaying) return;
+    if (actionSignal.kind === 'bounce') {
+      ctrl.poke('bounce', { turns: 1 });
+      ctrl.blink();
+    } else if (actionSignal.kind === 'spin') {
+      ctrl.poke('spin', { turns: 1 });
+    } else if (actionSignal.kind === 'talk' && !compareOriginal) {
+      ctrl.setTalking(true);
+    }
+  }, [actionSignal, effectiveIsPlaying, compareOriginal]);
 
   const handlePoke = () => {
     if (!interactivePoke || effectiveIsStatic || !controllerRef.current) return;
@@ -595,6 +748,8 @@ export function GrokBotFailureRow({
           shape={preset.shape}
           color={preset.color}
           eyeColor="#FAF8F5"
+          eyeStyle={preset.eyeStyle}
+          mouthStyle={preset.mouthStyle}
           state="idle"
           size={36}
           isStatic={reducedMotion}
@@ -1049,11 +1204,14 @@ export function GrokBotWorkingSlot({
           shape={preset.shape}
           color={preset.color}
           eyeColor="#FAF8F5"
+          eyeStyle={preset.eyeStyle}
+          mouthStyle={preset.mouthStyle}
           state={mascotState}
           size={36}
           isStatic={reducedMotion}
           isPlaying={!reducedMotion && (isBusy || Boolean(settlementOutcome) || isReflecting || showLearningOutcome)}
           isEmphasized={emphasized}
+          isTalking={Boolean(isStreaming) && normalizeMouthStyle(preset.mouthStyle) !== 'none'}
           interactivePoke={true}
         />
           <span className="sand-activity-mark-label">

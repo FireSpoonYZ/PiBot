@@ -15,6 +15,10 @@ export interface StartDesktopPetHostOptions {
   onOpenFiles?: (fileId?: string) => void;
 }
 
+const AVATAR_CONFIG_STORE_KEY = 'bot-hub-avatar-config-v2';
+const AVATAR_UPDATED_EVENT = 'pibot:avatar-updated';
+const BOT_DIRECTORY_CHANGED_EVENT = 'pibot:bot-directory-changed';
+
 /** The main document owns the existing client; the pet never opens a second broker connection. */
 export async function startDesktopPetHost(
   api: DesktopPanelApi,
@@ -37,14 +41,26 @@ export async function startDesktopPetHost(
     },
   );
   let started = false;
+  let disposed = false;
+  let refreshQueued = false;
   const start = () => {
-    if (started) return;
+    if (started || disposed) return;
     started = true;
     controller.start();
   };
   const stop = () => {
     started = false;
+    refreshQueued = false;
     controller.stop();
+  };
+  const triggerRefresh = () => {
+    if (disposed || !started || refreshQueued) return;
+    refreshQueued = true;
+    queueMicrotask(() => {
+      refreshQueued = false;
+      if (disposed || !started) return;
+      void controller.refresh();
+    });
   };
   const unlistenAction = await listen<DesktopPetAction>(PET_EVENTS.action, ({ payload }) => {
     if (payload.kind === 'download-file') {
@@ -89,12 +105,46 @@ export async function startDesktopPetHost(
     if (payload.visible) start();
     else stop();
   });
-  // Reloading the main document must reconnect an already-open pet.
-  if ((await petWindow('status')).visible) start();
-  return () => {
+  const unlistenDirectory = await listen(BOT_DIRECTORY_CHANGED_EVENT, () => {
+    triggerRefresh();
+  });
+  const hasWindow = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === AVATAR_CONFIG_STORE_KEY) {
+      triggerRefresh();
+    }
+  };
+  const onAvatarUpdated = () => {
+    triggerRefresh();
+  };
+  const onDirectoryChangedDom = () => {
+    triggerRefresh();
+  };
+  if (hasWindow) {
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(AVATAR_UPDATED_EVENT, onAvatarUpdated);
+    window.addEventListener(BOT_DIRECTORY_CHANGED_EVENT, onDirectoryChangedDom);
+  }
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
     unlistenAction();
     unlistenFileDrop();
     unlistenWindow();
+    unlistenDirectory();
+    if (hasWindow && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(AVATAR_UPDATED_EVENT, onAvatarUpdated);
+      window.removeEventListener(BOT_DIRECTORY_CHANGED_EVENT, onDirectoryChangedDom);
+    }
     stop();
   };
+  // Reloading the main document must reconnect an already-open pet.
+  try {
+    if ((await petWindow('status')).visible) start();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return dispose;
 }

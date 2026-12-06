@@ -1408,3 +1408,89 @@ test('collaborative channel history and streaming stay isolated while activity d
   assert.equal(snap.mascotState, 'streaming');
   h.controller.stop();
 });
+
+test('refresh reloads primary bot eyeStyle and mouthStyle live without flickering avatarReady or interrupting observation', async () => {
+  const baseAvatar = {
+    id: 'pink-pebble',
+    shape: 'pebble',
+    color: '#DF4191',
+    rotation: -14,
+    expressionIndex: 1,
+    labelZh: '粉红胶囊',
+    labelEn: 'Pink Pebble',
+    eyeStyle: 'auto',
+    mouthStyle: 'none',
+  };
+  const h = harness();
+  h.bots[1] = {
+    ...h.bots[1],
+    avatar: { ...baseAvatar },
+    avatarRevision: 2,
+  };
+
+  h.controller.start();
+  await settle();
+  assert.equal(h.controller.snapshot().connection, 'ready');
+  assert.equal(h.controller.snapshot().avatarReady, true);
+  assert.deepEqual(h.controller.snapshot().avatar, baseAvatar);
+  assert.equal(h.controller.snapshot().avatarRevision, 2);
+  assert.equal(h.watches.length, 1);
+
+  // Eye + mouth edit via direct controller.refresh() updates immediately without avatarReady flicker or re-subscribing
+  const happySmirk = { ...baseAvatar, eyeStyle: 'happy', mouthStyle: 'smirk' };
+  h.bots[1] = {
+    ...h.bots[1],
+    avatar: happySmirk,
+    avatarRevision: 3,
+  };
+  const beforeDirectRefresh = h.snapshots.length;
+  await h.controller.refresh();
+  const afterDirectRefresh = h.snapshots.slice(beforeDirectRefresh);
+  assert.ok(afterDirectRefresh.length >= 1);
+  assert.ok(afterDirectRefresh.every((snap) => snap.avatarReady === true));
+  assert.ok(afterDirectRefresh.every((snap) => snap.connection === 'ready'));
+  assert.deepEqual(h.controller.snapshot().avatar, happySmirk);
+  assert.equal(h.controller.snapshot().avatarRevision, 3);
+  assert.equal(h.watches.length, 1);
+  assert.equal(h.watches[0].closed, 0);
+
+  // Mouth-only edit via refresh action updates cleanly
+  const happySmile = { ...baseAvatar, eyeStyle: 'happy', mouthStyle: 'smile' };
+  h.bots[1] = {
+    ...h.bots[1],
+    avatar: happySmile,
+    avatarRevision: 4,
+  };
+  const beforeActionRefresh = h.snapshots.length;
+  const actionRes = await h.controller.handleAction({ id: 'refresh-mouth', kind: 'refresh' });
+  assert.equal(actionRes.ok, true);
+  const afterActionRefresh = h.snapshots.slice(beforeActionRefresh);
+  assert.ok(afterActionRefresh.length >= 1);
+  assert.ok(afterActionRefresh.every((snap) => snap.avatarReady === true));
+  assert.deepEqual(h.controller.snapshot().avatar, happySmile);
+  assert.equal(h.controller.snapshot().avatarRevision, 4);
+  assert.equal(h.watches.length, 1);
+
+  // Resetting avatar to null on Center publishes null with bumped revision without flickering avatarReady
+  h.bots[1] = {
+    ...h.bots[1],
+    avatar: null,
+    avatarRevision: 5,
+  };
+  const beforeResetRefresh = h.snapshots.length;
+  await h.controller.refresh();
+  const afterResetRefresh = h.snapshots.slice(beforeResetRefresh);
+  assert.ok(afterResetRefresh.length >= 1);
+  assert.ok(afterResetRefresh.every((snap) => snap.avatarReady === true));
+  assert.equal(h.controller.snapshot().avatar, null);
+  assert.equal(h.controller.snapshot().avatarRevision, 5);
+
+  // Calling refresh() while stopped is a safe no-op
+  h.controller.stop();
+  const dirCallsBeforeStoppedRefresh = h.calls.filter((call) => call.op === 'bot_directory').length;
+  await h.controller.refresh();
+  assert.equal(
+    h.calls.filter((call) => call.op === 'bot_directory').length,
+    dirCallsBeforeStoppedRefresh,
+  );
+});

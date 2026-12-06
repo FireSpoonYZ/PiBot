@@ -21,6 +21,30 @@ export const BOT_AVATAR_SHAPES = Object.freeze([
   'cylinder',
 ]);
 
+export const AVATAR_SHAPES = BOT_AVATAR_SHAPES;
+
+export const BOT_AVATAR_EYE_STYLES = Object.freeze([
+  'auto',
+  'happy',
+  'sleepy',
+  'squinted',
+  'surprised',
+  'inspecting',
+  'calm',
+  'confused',
+]);
+
+export const BOT_AVATAR_MOUTH_STYLES = Object.freeze([
+  'none',
+  'smile',
+  'smirk',
+  'oh',
+  'grin',
+  'flat',
+  'unsure',
+  'frown',
+]);
+
 export const BOT_THINKING_LEVELS = Object.freeze([
   'off',
   'minimal',
@@ -63,7 +87,7 @@ const SOUL_REVISION_SCHEMA = {
   description: 'Current lowercase 64-character hex SHA-256 revision from pibot_bot_soul_get; fails with REQUEST_CONFLICT if stale.',
 };
 
-const BOT_AVATAR_OBJECT_SCHEMA = {
+export const BOT_AVATAR_OBJECT_SCHEMA = {
   type: 'object',
   required: ['id', 'shape', 'color', 'rotation', 'expressionIndex', 'labelZh', 'labelEn'],
   additionalProperties: false,
@@ -105,6 +129,16 @@ const BOT_AVATAR_OBJECT_SCHEMA = {
       type: 'string',
       maxLength: 128,
       description: 'English display label for the avatar.',
+    },
+    eyeStyle: {
+      type: 'string',
+      enum: [...BOT_AVATAR_EYE_STYLES],
+      description: 'Optional mascot eye expression style override (defaults to auto when omitted).',
+    },
+    mouthStyle: {
+      type: 'string',
+      enum: [...BOT_AVATAR_MOUTH_STYLES],
+      description: 'Optional mascot mouth style override (defaults to none when omitted).',
     },
   },
 };
@@ -330,14 +364,14 @@ export const operations = Object.freeze([
   defineOperation({
     name: 'pibot_bot_set_avatar',
     description:
-      'Set a Bot\'s structured mascot avatar (exact 7-field BotAvatar object) or clear it to default (null) using CAS (expectedRevision). Arbitrary extra keys are rejected.',
+      'Set a Bot\'s structured mascot avatar (BotAvatar object with the 7 required base fields plus optional eyeStyle and mouthStyle overrides) or clear it to default (null) using CAS (expectedRevision). Arbitrary extra keys are rejected.',
     properties: {
       deviceId: DEVICE_ID_SCHEMA,
       botId: BOT_ID_SCHEMA,
       expectedRevision: REVISION_SCHEMA,
       avatar: {
         anyOf: [BOT_AVATAR_OBJECT_SCHEMA, { type: 'null' }],
-        description: 'Structured 7-field BotAvatar object, or null to reset to the default avatar.',
+        description: 'Structured BotAvatar object (7 required base fields plus optional eyeStyle and mouthStyle), or null to reset to the default avatar.',
       },
     },
     required: ['deviceId', 'botId', 'expectedRevision', 'avatar'],

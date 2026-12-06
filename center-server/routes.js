@@ -25,6 +25,11 @@ import {
   CENTER_HOST_EVENTS_PROTOCOL,
   CENTER_TASKS_CHANGED_EVENT,
 } from '../center-contract/host-events.js';
+import {
+  AVATAR_SHAPES,
+  BOT_AVATAR_EYE_STYLES,
+  BOT_AVATAR_MOUTH_STYLES,
+} from '../center-contract/operations/bots.js';
 
 const HOST_EVENT_CAPABILITIES = JSON.stringify({ protocol: CENTER_HOST_EVENTS_PROTOCOL, events: [...CENTER_HOST_ADVERTISED_EVENTS] });
 // Explicit whitelist of SSE event names permitted on /api/host/events.
@@ -110,12 +115,14 @@ const avatarWriteSchema = {
         type: 'object', required: ['id', 'shape', 'color', 'rotation', 'expressionIndex', 'labelZh', 'labelEn'],
         properties: {
           id: { type: 'string', maxLength: 128 },
-          shape: { enum: ['blob', 'cloud', 'squircle', 'gem', 'bean', 'arch', 'crystal', 'teardrop', 'pebble', 'wedge', 'shield', 'dome', 'hex', 'leaf', 'egg', 'tablet', 'capsule', 'cylinder'] },
+          shape: { type: 'string', enum: [...AVATAR_SHAPES] },
           color: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
           rotation: { type: 'number', minimum: -360, maximum: 360 },
           expressionIndex: { type: 'integer', minimum: 0, maximum: 5 },
           labelZh: { type: 'string', maxLength: 128 },
           labelEn: { type: 'string', maxLength: 128 },
+          eyeStyle: { type: 'string', enum: [...BOT_AVATAR_EYE_STYLES] },
+          mouthStyle: { type: 'string', enum: [...BOT_AVATAR_MOUTH_STYLES] },
         },
         additionalProperties: false,
       },

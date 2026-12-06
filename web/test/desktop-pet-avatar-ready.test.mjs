@@ -9,6 +9,7 @@ import {
 import { INITIAL_PET_SNAPSHOT } from '../../desktop/web/src/pet/protocol.ts';
 
 const petAppTsx = readFileSync(new URL('../../desktop/web/src/pet/PetApp.tsx', import.meta.url), 'utf8');
+const petHostTs = readFileSync(new URL('../../desktop/web/src/pet/host.ts', import.meta.url), 'utf8');
 const petCss = readFileSync(new URL('../../desktop/web/src/pet/pet.css', import.meta.url), 'utf8');
 const petProtocolTs = readFileSync(new URL('../../desktop/web/src/pet/protocol.ts', import.meta.url), 'utf8');
 const desktopPetRs = readFileSync(new URL('../../desktop/src-tauri/src/desktop_pet.rs', import.meta.url), 'utf8');
@@ -181,4 +182,129 @@ test('desktop pet startup reveal contract defers native window show and avatar m
   assert.match(desktopPetRs, /"reveal"\s*=>/);
   assert.match(desktopPetRs, /should_show_window_on_show_action/);
   assert.match(desktopPetRs, /should_show_window_on_reveal_action/);
+});
+
+test('sameBotAvatar and resolvePetAvatarState normalize default eyeStyle/mouthStyle and detect eye/mouth-only edits', () => {
+  const resolver = makeResolver();
+
+  // Omitted eyeStyle/mouthStyle match canonical defaults ('auto' / 'none')
+  assert.equal(
+    sameBotAvatar(PINK_PEBBLE, { ...PINK_PEBBLE, eyeStyle: 'auto', mouthStyle: 'none' }),
+    true,
+  );
+  assert.equal(
+    sameBotAvatar({ ...PINK_PEBBLE, eyeStyle: undefined, mouthStyle: undefined }, { ...PINK_PEBBLE, eyeStyle: 'auto', mouthStyle: 'none' }),
+    true,
+  );
+
+  // Eye-only and mouth-only edits are detected immediately
+  assert.equal(
+    sameBotAvatar(PINK_PEBBLE, { ...PINK_PEBBLE, eyeStyle: 'happy' }),
+    false,
+  );
+  assert.equal(
+    sameBotAvatar({ ...PINK_PEBBLE, eyeStyle: 'happy' }, { ...PINK_PEBBLE, eyeStyle: 'sleepy' }),
+    false,
+  );
+  assert.equal(
+    sameBotAvatar(PINK_PEBBLE, { ...PINK_PEBBLE, mouthStyle: 'smirk' }),
+    false,
+  );
+  assert.equal(
+    sameBotAvatar({ ...PINK_PEBBLE, mouthStyle: 'smirk' }, { ...PINK_PEBBLE, mouthStyle: 'smile' }),
+    false,
+  );
+  assert.equal(
+    sameBotAvatar({ ...PINK_PEBBLE, mouthStyle: 'smirk' }, { ...PINK_PEBBLE, mouthStyle: 'none' }),
+    false,
+  );
+  assert.equal(
+    sameBotAvatar({ ...PINK_PEBBLE, mouthStyle: 'smirk' }, PINK_PEBBLE),
+    false,
+  );
+
+  // resolvePetAvatarState preserves identity for equivalent defaults and updates on eye/mouth-only changes
+  const s1 = resolvePetAvatarState(
+    {
+      deviceId: 'local-device',
+      botId: 'main-1',
+      botName: 'Luna',
+      avatar: PINK_PEBBLE,
+      avatarReady: true,
+      avatarRevision: 2,
+    },
+    INITIAL_RESOLVED_PET_AVATAR_STATE,
+    resolver,
+  );
+  const s1ExplicitDefaults = resolvePetAvatarState(
+    {
+      deviceId: 'local-device',
+      botId: 'main-1',
+      botName: 'Luna',
+      avatar: { ...PINK_PEBBLE, eyeStyle: 'auto', mouthStyle: 'none' },
+      avatarReady: true,
+      avatarRevision: 2,
+    },
+    s1,
+    resolver,
+  );
+  assert.equal(s1ExplicitDefaults, s1);
+
+  const s2Smirk = resolvePetAvatarState(
+    {
+      deviceId: 'local-device',
+      botId: 'main-1',
+      botName: 'Luna',
+      avatar: { ...PINK_PEBBLE, eyeStyle: 'happy', mouthStyle: 'smirk' },
+      avatarReady: true,
+      avatarRevision: 3,
+    },
+    s1,
+    resolver,
+  );
+  assert.notEqual(s2Smirk, s1);
+  assert.equal(s2Smirk.avatar?.eyeStyle, 'happy');
+  assert.equal(s2Smirk.avatar?.mouthStyle, 'smirk');
+
+  const s3Smile = resolvePetAvatarState(
+    {
+      deviceId: 'local-device',
+      botId: 'main-1',
+      botName: 'Luna',
+      avatar: { ...PINK_PEBBLE, eyeStyle: 'happy', mouthStyle: 'smile' },
+      avatarReady: true,
+      avatarRevision: 4,
+    },
+    s2Smirk,
+    resolver,
+  );
+  assert.notEqual(s3Smile, s2Smirk);
+  assert.equal(s3Smile.avatar?.mouthStyle, 'smile');
+});
+
+test('desktop pet wires eyeStyle, mouthStyle, talking mouth animation, pointer gaze, and live avatar sync', () => {
+  // PetApp passes eyeStyle, mouthStyle, isTalking, and mouse gaze to GrokBotAnimatedMark
+  assert.match(
+    petAppTsx,
+    /\{resolvedAvatar \? \([\s\S]*?<GrokBotAnimatedMark[\s\S]*?eyeStyle=\{resolvedAvatar\.eyeStyle\}[\s\S]*?mouthStyle=\{resolvedAvatar\.mouthStyle\}[\s\S]*?isTalking=\{isPetTalking\}[\s\S]*?isFollowingPointer=\{pageVisible\}/,
+  );
+  // Speaking uses 'streaming' when a custom mouth is active and keeps 'dictating' otherwise
+  assert.match(petAppTsx, /const hasCustomMouth = normalizeMouthStyle\(resolvedAvatar\?\.mouthStyle\) !== 'none';/);
+  assert.match(petAppTsx, /speaking\s*\?\s*\(hasCustomMouth \? 'streaming' : 'dictating'\)/);
+  assert.match(petAppTsx, /const isPetTalking = displayedMascotState === 'streaming' \|\| \(speaking && hasCustomMouth\);/);
+
+  // PetApp storage listener refreshes rev-0 local fallback when bot-hub-avatar-config-v2 changes
+  assert.match(petAppTsx, /const AVATAR_CONFIG_STORE_KEY = 'bot-hub-avatar-config-v2';/);
+  assert.match(petAppTsx, /event\.key === AVATAR_CONFIG_STORE_KEY/);
+  assert.match(petAppTsx, /window\.addEventListener\('storage',\s*onStorage\)/);
+  assert.match(petAppTsx, /window\.removeEventListener\('storage',\s*onStorage\)/);
+
+  // Host subscribes to directory-changed, avatar-updated, and storage events and cleans up on dispose
+  assert.match(petHostTs, /'pibot:bot-directory-changed'/);
+  assert.match(petHostTs, /'pibot:avatar-updated'/);
+  assert.match(petHostTs, /'bot-hub-avatar-config-v2'/);
+  assert.match(petHostTs, /controller\.refresh\(\)/);
+  assert.match(petHostTs, /unlistenDirectory\(\)/);
+  assert.match(petHostTs, /window\.removeEventListener\('storage',\s*onStorage\)/);
+  assert.match(petHostTs, /window\.removeEventListener\(AVATAR_UPDATED_EVENT,\s*onAvatarUpdated\)/);
 });
