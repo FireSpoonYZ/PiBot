@@ -4,15 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  AGENT_SYSTEM_FILE,
+  AGENT_NAME,
   AGENT_TOOL_IMAGE_HOOKS_FILE,
   BRIDGE_ALLOW_RULE,
   ensureIsolatedProfile,
-  ensureSessionAgent,
   resolveProfile,
-  sessionAgentName,
+  sessionBridgeServerName,
 } from '../../center-server/antigravity/profile.ts';
-import { AcpConnection, buildAcpChildEnv } from '../../center-server/antigravity/vendor/acp/connection.ts';
+import { AcpConnection, buildAcpChildEnv, SessionRouter } from '../../center-server/antigravity/vendor/acp/connection.ts';
 import { AcpDriver } from '../../center-server/antigravity/vendor/acp/driver.ts';
 import { ACP_TOOL_IMAGE_HOOK_NAME } from '../../center-server/antigravity/vendor/acp/tool-image-hook.ts';
 import {
@@ -23,7 +22,7 @@ import {
 
 const MODEL_ID = 'gemini-4-neon';
 
-test('profile writes PreInvocation tool-image hook, preserves settings + BRIDGE_ALLOW_RULE, and keeps initial SOUL on cold recovery', () => {
+test('profile writes static pibot-center agent + PreInvocation tool-image hook, preserves settings + BRIDGE_ALLOW_RULE, and scopes deterministic bridge server names', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-profile-'));
   try {
     const profile = resolveProfile({ dataRoot: root, geminiHome: path.join(root, 'gemini') });
@@ -36,6 +35,7 @@ test('profile writes PreInvocation tool-image hook, preserves settings + BRIDGE_
     ensureIsolatedProfile(profile);
 
     const defaultAgent = fs.readFileSync(profile.agentPath, 'utf8');
+    assert.match(defaultAgent, new RegExp(`^name: ${AGENT_NAME}$`, 'm'));
     assert.match(defaultAgent, /^excludeDefaultComponents: true$/m);
     assert.match(defaultAgent, /^inheritCustomizations: false$/m);
     assert.match(defaultAgent, /^inheritMcp: true$/m);
@@ -56,43 +56,16 @@ test('profile writes PreInvocation tool-image hook, preserves settings + BRIDGE_
       existingSetting: true,
     });
 
-    const agentName = sessionAgentName('["dev-1","sess-1"]');
-    assert.match(agentName, /^pibot-s-[0-9a-f]{24}$/);
-    const writtenName = ensureSessionAgent(profile, {
-      agentName,
-      initialSystemPrompt: 'INITIAL_SESSION_SOUL_DO_NOT_OVERWRITE',
-    });
-    assert.equal(writtenName, agentName);
+    // Only the single static `pibot-center` directory exists under config/agents.
+    const agentDirs = fs.readdirSync(path.join(profile.geminiHome, 'config', 'agents'));
+    assert.deepEqual(agentDirs, [AGENT_NAME]);
 
-    const sessionAgentDir = path.join(profile.geminiHome, 'config', 'agents', agentName);
-    const sessionAgentPath = path.join(sessionAgentDir, AGENT_SYSTEM_FILE);
-    const sessionHooksPath = path.join(sessionAgentDir, AGENT_TOOL_IMAGE_HOOKS_FILE);
-    const initialContent = fs.readFileSync(sessionAgentPath, 'utf8');
-    assert.match(initialContent, new RegExp(`^name: ${agentName}$`, 'm'));
-    assert.match(initialContent, /^excludeDefaultComponents: true$/m);
-    assert.match(initialContent, /^tools: \[\]$/m);
-    assert.match(initialContent, /^hooks:\n  - "\.\/tool-image-hooks\.json"$/m);
-    assert.equal(fs.existsSync(path.join(sessionAgentDir, 'recall-hooks.json')), false);
-    assert.equal(fs.existsSync(sessionHooksPath), true);
-    assert.ok(initialContent.includes('INITIAL_SESSION_SOUL_DO_NOT_OVERWRITE'));
-
-    // Cold recovery calls ensureSessionAgent without initialSystemPrompt: existing agent.md must be preserved
-    // and existing tool-image-hooks.json is refreshed if stale.
-    fs.writeFileSync(sessionHooksPath, '{"stale":true}\n', 'utf8');
-    ensureSessionAgent(profile, { agentName });
-    assert.equal(fs.readFileSync(sessionAgentPath, 'utf8'), initialContent);
-    const refreshedHooks = JSON.parse(fs.readFileSync(sessionHooksPath, 'utf8'));
-    assert.deepEqual(Object.keys(refreshedHooks), [ACP_TOOL_IMAGE_HOOK_NAME]);
-
-    // Pre-fix legacy agent dir without tool-image-hooks.json keeps its existing agent.md untouched.
-    const legacyName = sessionAgentName('["dev-1","sess-legacy"]');
-    const legacyDir = path.join(profile.geminiHome, 'config', 'agents', legacyName);
-    fs.mkdirSync(legacyDir, { recursive: true });
-    const legacyPath = path.join(legacyDir, AGENT_SYSTEM_FILE);
-    fs.writeFileSync(legacyPath, '---\nname: legacy\ntools: []\n---\nLEGACY\n', 'utf8');
-    ensureSessionAgent(profile, { agentName: legacyName });
-    assert.equal(fs.readFileSync(legacyPath, 'utf8'), '---\nname: legacy\ntools: []\n---\nLEGACY\n');
-    assert.equal(fs.existsSync(path.join(legacyDir, AGENT_TOOL_IMAGE_HOOKS_FILE)), false);
+    // Deterministic per-session MCP bridge server names avoid collisions across concurrent sessions.
+    const srvA = sessionBridgeServerName('["dev-1","sess-1"]');
+    const srvB = sessionBridgeServerName('["dev-1","sess-2"]');
+    assert.match(srvA, /^pibot-bridge-[0-9a-f]{12}$/);
+    assert.equal(srvA, sessionBridgeServerName('["dev-1","sess-1"]'));
+    assert.notEqual(srvA, srvB);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -194,6 +167,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         leakedAgyKeys,
         keepCheck: process.env.PIBOT_ENV_KEEP_CHECK ?? null,
         extraCheck: process.env.EXTRA_TEST_FLAG ?? null,
+        disableAutoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
       }));
       send({
         method: 'session/update',
@@ -211,6 +185,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   try {
     const built = buildAcpChildEnv({ EXTRA_TEST_FLAG: 'yes' });
     assert.equal(Object.keys(built).some((k) => /^(?:ANTIGRAVITY_|PI_AGY_RECALL_|PI_AGY_IMAGE_HOOK_)/i.test(k)), false);
+    assert.equal(built.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
     assert.equal(built.PIBOT_ENV_KEEP_CHECK, 'visible');
     assert.equal(built.EXTRA_TEST_FLAG, 'yes');
 
@@ -235,6 +210,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.deepEqual(report.emptyOpts.result, { outcome: { outcome: 'cancelled' } });
     assert.ok(report.unsupportedFs.error, 'unsupported fs/* server requests must still be rejected');
     assert.deepEqual(report.leakedAgyKeys, []);
+    assert.equal(report.disableAutoUpdate, 'true');
     assert.equal(report.keepCheck, 'visible');
     assert.equal(report.extraCheck, 'yes');
   } finally {
@@ -346,6 +322,8 @@ test('openAntigravity emits native_tool_start/end for non-bridge native tools an
     ctx.emit({ type: 'tool_done', toolCallId: 'mcp-1', name: 'codemode', args: { code: '1+1' }, output: '2', mcpServer: 'pibot-bridge' });
     ctx.emit({ type: 'tool_start', toolCallId: 'mcp-2', name: 'read', args: { path: 'a.txt' }, mcpServer: 'pi-bridge-1' });
     ctx.emit({ type: 'tool_error', toolCallId: 'mcp-2', name: 'read', message: 'enoent', mcpServer: 'pi-bridge-1' });
+    ctx.emit({ type: 'tool_start', toolCallId: 'mcp-3', name: 'codemode', args: {}, mcpServer: 'pibot-bridge-a1b2c3d4e5f6' });
+    ctx.emit({ type: 'tool_done', toolCallId: 'mcp-3', name: 'codemode', args: {}, output: 'ok', mcpServer: 'pibot-bridge-a1b2c3d4e5f6' });
     ctx.emit({ type: 'text', delta: 'Completed.' });
     ctx.finish();
   });
@@ -443,5 +421,163 @@ for await (const line of createInterface({ input: process.stdin })) {
     globalThis.setTimeout = origSetTimeout;
     await driver.close('shutdown');
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('SessionRouter + shared AcpSharedServer multiplexes concurrent sessions on ONE child PID, buffers early notifications, and negotiates systemPrompt.append vs <context> fallback', { timeout: 20_000 }, async () => {
+  // 1. Direct SessionRouter unit check: early notifications during in-flight session/new and session/resume
+  const router = new SessionRouter();
+  const endNew = router.beginNewSession();
+  assert.equal(router.routeUpdate('early-new-1', { seq: 1 }), true);
+  assert.equal(router.routeUpdate('early-new-1', { seq: 2 }), true);
+  router.registerSession('early-new-1', [{ id: 'model' }]);
+  endNew();
+
+  const receivedNew = [];
+  const detachNew = router.attach('early-new-1', (u) => receivedNew.push(u));
+  assert.deepEqual(receivedNew, [{ seq: 1 }, { seq: 2 }]);
+  router.routeUpdate('early-new-1', { seq: 3 });
+  assert.deepEqual(receivedNew, [{ seq: 1 }, { seq: 2 }, { seq: 3 }]);
+  detachNew();
+
+  router.prepareSession('early-resume-1');
+  router.routeUpdate('early-resume-1', { seq: 'r1' });
+  const receivedResume = [];
+  router.attach('early-resume-1', (u) => receivedResume.push(u));
+  router.registerSession('early-resume-1', []);
+  assert.deepEqual(receivedResume, [{ seq: 'r1' }]);
+
+  // 2. Full openAntigravity shared process multiplexing + systemPrompt.append capability negotiation
+  for (const advertiseAppend of [true, false]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-shared-mux-'));
+    const workspaceDir = path.join(root, 'antigravity', 'workspace');
+    const logFile = path.join(workspaceDir, 'mux-log.jsonl');
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    fs.writeFileSync(path.join(workspaceDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
+    fs.writeFileSync(path.join(workspaceDir, 'acp'), `
+const fs = require('node:fs');
+const path = require('node:path');
+const { createInterface } = require('node:readline');
+const logFile = path.join(__dirname, 'mux-log.jsonl');
+const advertiseAppend = ${advertiseAppend};
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n');
+let seq = 0;
+
+for (const rl of [createInterface({ input: process.stdin })]) {
+  rl.on('line', (line) => {
+    const { id, method, params } = JSON.parse(line);
+    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), method, params }) + '\\n');
+    if (method === 'initialize') {
+      send({
+        id,
+        result: {
+          agentInfo: { name: 'fake-mux-agy', version: '1.5.25' },
+          agentCapabilities: advertiseAppend
+            ? { _meta: { antigravity: { systemPrompt: { append: true } } } }
+            : {},
+        },
+      });
+      return;
+    }
+    if (method === 'session/new') {
+      const sid = 'mux-conv-' + (++seq);
+      // Emit an early session/update BEFORE the session/new response settles on client microtask queue!
+      send({
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'early:' + sid } } },
+      });
+      send({ id, result: { sessionId: sid, configOptions: [] } });
+      return;
+    }
+    if (method === 'session/prompt') {
+      setTimeout(() => {
+        send({
+          method: 'session/update',
+          params: {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply:' + params.sessionId } },
+          },
+        });
+        send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 } } });
+      }, 25);
+      return;
+    }
+    if (id !== undefined) send({ id, result: {} });
+  });
+}
+`, 'utf8');
+
+    const service = openAntigravity({
+      dataRoot: root,
+      bin: process.execPath,
+      geminiHome: path.join(root, 'antigravity', 'gemini'),
+    });
+
+    try {
+      const [evA, evB] = await Promise.all([
+        collectRunEvents(service.run({
+          deviceId: 'dev-mux',
+          sessionId: 'sess-A',
+          runId: 'run-A',
+          modelId: MODEL_ID,
+          initialSystemPrompt: 'SOUL_ALPHA',
+          tools: [],
+          inputs: [{ text: 'Hello A' }],
+        })),
+        collectRunEvents(service.run({
+          deviceId: 'dev-mux',
+          sessionId: 'sess-B',
+          runId: 'run-B',
+          modelId: MODEL_ID,
+          initialSystemPrompt: 'SOUL_BETA',
+          tools: [],
+          inputs: [{ text: 'Hello B' }],
+        })),
+      ]);
+
+      const doneA = evA.at(-1);
+      const doneB = evB.at(-1);
+      assert.equal(doneA?.type, 'turn_done');
+      assert.equal(doneB?.type, 'turn_done');
+      assert.notEqual(doneA.conversationId, doneB.conversationId);
+
+      // Each session received strictly its own early buffered thought chunk and its own message chunk!
+      assert.deepEqual(evA.filter((e) => e.type === 'thought_delta').map((e) => e.delta), [`early:${doneA.conversationId}`]);
+      assert.deepEqual(evB.filter((e) => e.type === 'thought_delta').map((e) => e.delta), [`early:${doneB.conversationId}`]);
+      assert.deepEqual(evA.filter((e) => e.type === 'text_delta').map((e) => e.delta), [`reply:${doneA.conversationId}`]);
+      assert.deepEqual(evB.filter((e) => e.type === 'text_delta').map((e) => e.delta), [`reply:${doneB.conversationId}`]);
+
+      const frames = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(JSON.parse);
+      const uniquePids = new Set(frames.map((f) => f.pid));
+      assert.equal(uniquePids.size, 1, 'concurrent sessions must share ONE agy acp parent process');
+      assert.ok(frames[0].argv.includes('--process-per-session'));
+      assert.ok(frames[0].argv.includes(AGENT_NAME));
+
+      const agentDirs = fs.readdirSync(path.join(root, 'antigravity', 'gemini', 'config', 'agents'));
+      assert.deepEqual(agentDirs, [AGENT_NAME], 'must not write per-session pibot-s-* agent.md directories');
+
+      const newFrames = frames.filter((f) => f.method === 'session/new');
+      const promptFrames = frames.filter((f) => f.method === 'session/prompt');
+      assert.equal(newFrames.length, 2);
+      assert.notEqual(newFrames[0].params.mcpServers[0].name, newFrames[1].params.mcpServers[0].name);
+
+      if (advertiseAppend) {
+        const appends = newFrames.map((f) => f.params._meta?.antigravity?.systemPrompt?.append).sort();
+        assert.deepEqual(appends, ['SOUL_ALPHA', 'SOUL_BETA']);
+        for (const pf of promptFrames) {
+          assert.equal(pf.params.prompt[0].text.includes('<context key="instructions">'), false);
+        }
+      } else {
+        for (const nf of newFrames) {
+          assert.equal(nf.params._meta, undefined);
+        }
+        const prompts = promptFrames.map((f) => f.params.prompt[0].text).sort();
+        assert.match(prompts[0], /^<context key="instructions">\nSOUL_ALPHA\n<\/context>\n\nHello A$/);
+        assert.match(prompts[1], /^<context key="instructions">\nSOUL_BETA\n<\/context>\n\nHello B$/);
+      }
+    } finally {
+      await service.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   }
 });

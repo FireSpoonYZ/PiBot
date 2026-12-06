@@ -6,9 +6,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  AGY_ACCOUNT_DISABLED_FAILURE,
   AGY_HISTORY_CHANGED,
+  AGY_QUOTA_EXHAUSTED,
   ANTIGRAVITY_PROVIDER_ID,
 } from '../../center-contract/antigravity.js';
+import {
+  classifyTurnError,
+  classifyTurnNotice,
+  isEmptyOutputRetryChunk,
+} from '../../center-server/antigravity/dialect.ts';
+import { AGENT_NAME } from '../../center-server/antigravity/profile.ts';
 import { openMessageLog } from '../../host-core/messages.js';
 import { registerAuth } from '../../center-server/auth.js';
 import { openCenterStore } from '../../center-server/data/index.js';
@@ -16,7 +24,7 @@ import { openHostBridge } from '../../center-server/host-bridge.js';
 import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
 import { makeSessionKey, SessionStore } from '../../center-server/antigravity/sessions.ts';
-import { mapStopReason, TextAccumulator } from '../../center-server/antigravity/vendor/acp/events.ts';
+import { mapStopReason, mapUpdate, TextAccumulator } from '../../center-server/antigravity/vendor/acp/events.ts';
 import {
   collectRunEvents,
   createControlledAcpDriverHarness,
@@ -625,7 +633,7 @@ test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active ru
     const [r0, r1, r2] = harness.runs.slice(0, 3);
     assert.equal(new Set([r0.driver, r1.driver, r2.driver]).size, 3);
     assert.equal(new Set([r0.conversationId, r1.conversationId, r2.conversationId]).size, 3);
-    assert.equal(new Set([r0.req.agentName, r1.req.agentName, r2.req.agentName]).size, 3);
+    assert.deepEqual([r0.req.agentName, r1.req.agentName, r2.req.agentName], [AGENT_NAME, AGENT_NAME, AGENT_NAME]);
     assert.equal(new Set([r0.mcp.token, r1.mcp.token, r2.mcp.token]).size, 3);
 
     // 2. Active session + 67 more idle sessions => 70 total idle sessions -> at least 6 oldest idle drivers evicted
@@ -826,5 +834,350 @@ test('center-server/routes.js allows bot and global model switches across AGY wi
     bridge.close();
     store.close();
     fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('AntigravityDialect suppresses empty-output retry chunks, classifies quota/executor/RPC/poisoning notices, and preserves multi-paragraph prose', async () => {
+  // 1. Empty-output retry chunks are suppressed at both mapUpdate and openAntigravity stream levels.
+  assert.equal(isEmptyOutputRetryChunk('⚠ Model produced invalid output.\n'), true);
+  assert.equal(isEmptyOutputRetryChunk('  ⚠️ Model produced invalid output.  '), true);
+  assert.equal(isEmptyOutputRetryChunk('⚠ Model produced invalid output. More text.'), false);
+  assert.equal(
+    mapUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ Model produced invalid output.\n' } }),
+    null,
+  );
+
+  // 2. Standalone quota notices -> AGY_QUOTA_EXHAUSTED; multi-line or >2048 chars rejected.
+  assert.deepEqual(
+    classifyTurnNotice('⚠ You have exhausted your quota on this model. Try again in 2 hours.'),
+    { code: AGY_QUOTA_EXHAUSTED, message: 'You have exhausted your quota on this model. Try again in 2 hours.' },
+  );
+  assert.deepEqual(
+    classifyTurnNotice('⚠ You have exhausted your capacity on this model'),
+    { code: AGY_QUOTA_EXHAUSTED, message: 'You have exhausted your capacity on this model' },
+  );
+  assert.deepEqual(
+    classifyTurnNotice('⚠ Individual quota reached for claude-opus-4-6.'),
+    { code: AGY_QUOTA_EXHAUSTED, message: 'Individual quota reached for claude-opus-4-6.' },
+  );
+  assert.equal(
+    classifyTurnNotice('⚠ You have exhausted your quota on this model.\n\nHere is how to switch models.'),
+    null,
+  );
+  assert.equal(
+    classifyTurnNotice('⚠ You have exhausted your quota on this model. ' + 'x'.repeat(2050)),
+    null,
+  );
+
+  // 3. Standalone executor / Google RPC / network failure notices -> turn error (unless multi-paragraph prose!).
+  for (const notice of [
+    '⚠ agent executor error: upstream stream reset by peer',
+    '⚠ failed to construct executor: missing backend config',
+    '⚠ request failed: HTTP 502 Bad Gateway',
+    '⚠ RESOURCE_EXHAUSTED: model overloaded',
+    '⚠ DEADLINE_EXCEEDED: backend timed out',
+    '⚠ INTERNAL: Internal error encountered.',
+    '⚠ UNAVAILABLE: service temporarily unavailable',
+    '⚠ There was a network issue connecting to the server, please try again.',
+  ]) {
+    const classified = classifyTurnNotice(notice);
+    assert.ok(classified, `expected notice to be classified: ${notice}`);
+    assert.equal(classified.code, undefined);
+    assert.equal(classified.message.startsWith('⚠'), false);
+    assert.equal(classifyTurnNotice(`${notice}\n\nExplanation paragraph quoting the notice above.`), null);
+  }
+  assert.deepEqual(
+    classifyTurnNotice('⚠ UNAUTHENTICATED: Request had invalid authentication credentials.'),
+    { code: 'UNAUTHENTICATED', message: 'UNAUTHENTICATED: Request had invalid authentication credentials.' },
+  );
+  assert.deepEqual(
+    classifyTurnNotice('⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.'),
+    { code: AGY_ACCOUNT_DISABLED_FAILURE.code, message: AGY_ACCOUNT_DISABLED_FAILURE.message },
+  );
+
+  // 4. Session loss & poisoning notices and RPC errors -> AGY_HISTORY_CHANGED (/clear).
+  for (const poisonedNotice of [
+    '⚠ Session not found: conv-abc',
+    '⚠ Failed to rebuild agent: missing trajectory step',
+    '⚠ INVALID_ARGUMENT: 400 Corrupted thought signature in turn 3',
+    '⚠ agent executor error: unknown model key MODEL_PLACEHOLDER_M26',
+    '⚠ failed to construct executor: plan model not specified',
+  ]) {
+    const res = classifyTurnNotice(poisonedNotice);
+    assert.equal(res?.code, AGY_HISTORY_CHANGED, `expected AGY_HISTORY_CHANGED for: ${poisonedNotice}`);
+    assert.match(res?.message ?? '', /\/clear/);
+  }
+  // Ordinary assistant prose mentioning "Session not found" without ⚠ must NEVER be misclassified!
+  assert.equal(classifyTurnNotice('Session not found in the application cache.'), null);
+
+  for (const rpcErr of [
+    new Error('Session not found'),
+    new Error('Failed to rebuild agent: corrupted state'),
+    Object.assign(new Error('Request failed with 400'), { data: { message: 'Corrupted thought signature' } }),
+    new Error('unknown model key MODEL_PLACEHOLDER_M18'),
+    new Error('failed to construct executor: plan model not specified'),
+  ]) {
+    const res = classifyTurnError(rpcErr);
+    assert.equal(res.code, AGY_HISTORY_CHANGED);
+    assert.match(res.message, /\/clear/);
+  }
+
+  // 5. End-to-end through openAntigravity: retry chunk stripped before real answer, and standalone quota notice turns into error event!
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-dialect-e2e-'));
+  let mode = 'retry-then-ok';
+  const harness = createControlledAcpDriverHarness(({ emit, finish }) => {
+    if (mode === 'retry-then-ok') {
+      emit({ type: 'text', delta: '⚠ Model produced invalid output.\n' });
+      emit({ type: 'text', delta: 'Clean answer after internal retry.' });
+      finish({ response: 'Clean answer after internal retry.' });
+      return;
+    }
+    const quotaText = '⚠ You have exhausted your quota on this model.';
+    emit({ type: 'text', delta: quotaText });
+    finish({ response: quotaText });
+  });
+  const service = openAntigravity({ dataRoot: root, bin: 'mocked-agy', geminiHome: path.join(root, 'antigravity', 'gemini') });
+  try {
+    const ev1 = await collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'dialect-s1',
+      runId: 'dialect-r1',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'test retry' }],
+    }));
+    assert.equal(ev1.at(-1)?.type, 'turn_done');
+    assert.equal(ev1.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), 'Clean answer after internal retry.');
+
+    mode = 'quota';
+    const ev2 = await collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'dialect-s1',
+      runId: 'dialect-r2',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'test quota' }],
+    }));
+    assert.equal(ev2.at(-1)?.type, 'error');
+    assert.equal(ev2.at(-1)?.code, AGY_QUOTA_EXHAUSTED);
+    assert.equal(ev2.some((e) => e.type === 'turn_done'), false);
+  } finally {
+    await service.close();
+    harness.restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Two-Slot AcpTurnFlight caps wire concurrency at 2 (active + steering), queues 3rd+ steers in pendingSteers, handles early steering settlement, and isolates cancel per session', { timeout: 20_000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-two-slot-flight-'));
+  const workspaceDir = installFakeAcpWorkspace(root, String.raw`
+const fs = require('node:fs');
+const path = require('node:path');
+const { createInterface } = require('node:readline');
+
+const reportFile = path.join(__dirname, 'flight-report.json');
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+
+let sessionSeq = 0;
+let inFlightOnWire = 0;
+let maxInFlightOnWire = 0;
+const wireHistory = [];
+const activePromptsBySession = new Map();
+
+function recordStart(sessionId, id, text) {
+  inFlightOnWire += 1;
+  if (inFlightOnWire > maxInFlightOnWire) maxInFlightOnWire = inFlightOnWire;
+  wireHistory.push({ event: 'start', sessionId, text, inFlightOnWire });
+  const list = activePromptsBySession.get(sessionId) ?? [];
+  list.push({ id, text });
+  activePromptsBySession.set(sessionId, list);
+  fs.writeFileSync(reportFile, JSON.stringify({ maxInFlightOnWire, wireHistory }, null, 2));
+}
+
+function finishPrompt(sessionId, entry, stopReason, usage, chunkText) {
+  const list = activePromptsBySession.get(sessionId) ?? [];
+  const idx = list.indexOf(entry);
+  if (idx === -1) return;
+  list.splice(idx, 1);
+  inFlightOnWire = Math.max(0, inFlightOnWire - 1);
+  wireHistory.push({ event: 'end', sessionId, text: entry.text, stopReason, inFlightOnWire });
+  fs.writeFileSync(reportFile, JSON.stringify({ maxInFlightOnWire, wireHistory }, null, 2));
+  if (chunkText) {
+    send({
+      method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunkText } } },
+    });
+  }
+  send({ id: entry.id, result: { stopReason, ...(usage ? { usage } : {}) } });
+}
+
+for (const rl of [createInterface({ input: process.stdin })]) {
+  rl.on('line', (line) => {
+    const { id, method, params } = JSON.parse(line);
+    if (method === 'initialize') {
+      send({ id, result: { agentInfo: { name: 'fake-two-slot', version: '1.5.25' } } });
+      return;
+    }
+    if (method === 'session/new') {
+      send({ id, result: { sessionId: 'flight-conv-' + (++sessionSeq), configOptions: [] } });
+      return;
+    }
+    if (method === 'session/cancel') {
+      const list = [...(activePromptsBySession.get(params.sessionId) ?? [])];
+      for (const entry of list) {
+        finishPrompt(params.sessionId, entry, 'cancelled');
+      }
+      return;
+    }
+    if (method === 'session/prompt') {
+      const text = params.prompt.at(-1).text;
+      const sid = params.sessionId;
+      const entry = { id, text };
+      recordStart(sid, id, text);
+      // Fix the list entry reference to the exact one stored by recordStart:
+      const stored = activePromptsBySession.get(sid).at(-1);
+
+      if (text === 'P1_INITIAL') {
+        send({
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[P1_READY]' } } },
+        });
+        // Hold P1 until S1 arrives AND settles early, proving early-settled steering promotion!
+        return;
+      }
+      if (text === 'S1_EARLY') {
+        const p1 = (activePromptsBySession.get(sid) ?? []).find((e) => e.text === 'P1_INITIAL');
+        // Settle S1 FIRST while P1 is still active on the wire!
+        setTimeout(() => {
+          finishPrompt(sid, stored, 'end_turn', { inputTokens: 20, outputTokens: 5, totalTokens: 25 }, '[S1]');
+          // Then settle P1 20ms later -> flight must promote already-settled S1 and dispatch S2 + S3 (2 at a time)!
+          setTimeout(() => {
+            if (p1) finishPrompt(sid, p1, 'end_turn', { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, '[P1]');
+          }, 20);
+        }, 25);
+        return;
+      }
+      if (text === 'S2_QUEUED' || text === 'S3_QUEUED') {
+        setTimeout(() => {
+          finishPrompt(sid, stored, 'end_turn', { inputTokens: 30, outputTokens: 10, totalTokens: 40 }, '[' + text.slice(0, 2) + ']');
+        }, 25);
+        return;
+      }
+      if (text === 'SIBLING_CANCEL_TARGET') {
+        send({
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'TARGET_OPEN' } } },
+        });
+        return;
+      }
+      if (text === 'SIBLING_SURVIVOR') {
+        setTimeout(() => {
+          finishPrompt(sid, stored, 'end_turn', { inputTokens: 7, outputTokens: 3, totalTokens: 10 }, 'SURVIVOR_DONE');
+        }, 80);
+        return;
+      }
+      finishPrompt(sid, stored, 'end_turn', { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, 'ok');
+      return;
+    }
+    if (id !== undefined) send({ id, result: {} });
+  });
+}
+`);
+
+  const service = openAntigravity({
+    dataRoot: root,
+    bin: process.execPath,
+    geminiHome: path.join(root, 'antigravity', 'gemini'),
+  });
+
+  try {
+    // Part 1: P1 + 3 steers (S1, S2, S3) -> strictly <= 2 prompts on the wire at once!
+    const stream = service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'flight-sess-1',
+      runId: 'flight-run-1',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'P1_INITIAL' }],
+    });
+    const iter = stream[Symbol.asyncIterator]();
+    const events = [];
+    while (!events.some((e) => e.type === 'text_delta' && e.delta.includes('[P1_READY]'))) {
+      const step = await iter.next();
+      assert.equal(step.done, false);
+      events.push(step.value);
+    }
+
+    // Queue 3 steers rapidly while P1_INITIAL is still active on the wire:
+    // S1 enters `steeringSlot` (wire=2); S2 and S3 must stay in `pendingSteers[]` (wire stays 2)!
+    await service.steer({ deviceId: DEVICE_ID, sessionId: 'flight-sess-1', runId: 'flight-run-1', inputs: [{ text: 'S1_EARLY' }] });
+    await service.steer({ deviceId: DEVICE_ID, sessionId: 'flight-sess-1', runId: 'flight-run-1', inputs: [{ text: 'S2_QUEUED' }] });
+    await service.steer({ deviceId: DEVICE_ID, sessionId: 'flight-sess-1', runId: 'flight-run-1', inputs: [{ text: 'S3_QUEUED' }] });
+
+    for (;;) {
+      const step = await iter.next();
+      if (step.done) break;
+      events.push(step.value);
+    }
+
+    const done = events.filter((e) => e.type === 'turn_done');
+    assert.equal(done.length, 1);
+    assert.deepEqual(done[0].usage, {
+      input: 90, // 10 + 20 + 30 + 30
+      output: 30, // 5 + 5 + 10 + 10
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+    });
+    const fullText = events.filter((e) => e.type === 'text_delta').map((e) => e.delta).join('');
+    assert.ok(fullText.includes('[S1]') && fullText.includes('[P1]') && fullText.includes('[S2]') && fullText.includes('[S3]'));
+
+    const report = JSON.parse(fs.readFileSync(path.join(workspaceDir, 'flight-report.json'), 'utf8'));
+    assert.equal(report.maxInFlightOnWire, 2, 'Two-Slot flight must never exceed 2 concurrent prompts on the wire');
+    const startedTexts = report.wireHistory.filter((h) => h.event === 'start').map((h) => h.text);
+    assert.deepEqual(startedTexts, ['P1_INITIAL', 'S1_EARLY', 'S2_QUEUED', 'S3_QUEUED']);
+
+    // Part 2: Cancelling one session on the shared server never kills a concurrent sibling session!
+    const targetStream = service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'cancel-target-sess',
+      runId: 'cancel-target-run',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'SIBLING_CANCEL_TARGET' }],
+    });
+    const survivorPromise = collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'survivor-sess',
+      runId: 'survivor-run',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'SIBLING_SURVIVOR' }],
+    }));
+
+    const targetIter = targetStream[Symbol.asyncIterator]();
+    let sawTargetOpen = false;
+    while (!sawTargetOpen) {
+      const step = await targetIter.next();
+      assert.equal(step.done, false);
+      if (step.value.type === 'text_delta' && step.value.delta.includes('TARGET_OPEN')) sawTargetOpen = true;
+    }
+
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'cancel-target-sess', runId: 'cancel-target-run' });
+    const targetRest = [];
+    for (;;) {
+      const step = await targetIter.next();
+      if (step.done) break;
+      targetRest.push(step.value);
+    }
+    assert.equal(targetRest.at(-1)?.type, 'error');
+    assert.equal(targetRest.at(-1)?.aborted, true);
+
+    const survivorEvents = await survivorPromise;
+    assert.equal(survivorEvents.at(-1)?.type, 'turn_done', 'sibling session on shared server must finish unharmed');
+    assert.equal(survivorEvents.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), 'SURVIVOR_DONE');
+  } finally {
+    await service.close();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

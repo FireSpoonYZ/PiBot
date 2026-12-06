@@ -14,7 +14,7 @@ import type {
 } from "../../center-contract/antigravity.js";
 import type { McpCallToolResult, McpContentBlock, McpToolDefinition } from "./mcp-bridge.ts";
 
-const BRIDGE_SERVER_RE = /^(?:pibot|pi)-bridge(?:-\d+)?$/i;
+const BRIDGE_SERVER_RE = /^(?:pibot|pi)-bridge(?:-[a-z0-9]+)?$/i;
 
 export const POLL_TOOL_NAME = ANTIGRAVITY_POLL_TOOL.name;
 
@@ -118,6 +118,14 @@ export function formatTurnPrompt({
 	const body = inputParts.join("\n\n");
 	if (body.length > 0 || blocks.length === 0) blocks.push(body);
 	return { text: blocks.join("\n\n"), images };
+}
+
+export function prependInitialInstructions(promptText: string, initialSystemPrompt?: string): string {
+	if (typeof initialSystemPrompt !== "string" || initialSystemPrompt.length === 0) {
+		return promptText;
+	}
+	const block = `<context key="instructions">\n${initialSystemPrompt}\n</context>`;
+	return promptText.length > 0 ? `${block}\n\n${promptText}` : block;
 }
 
 export function assertPromptFits(text: string, images: readonly AntigravityImageBlock[] = []): void {

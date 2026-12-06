@@ -190,10 +190,9 @@ export async function probeAcpAuth(
 	const conn = new AcpConnection({
 		cwd: profile.workspaceDir,
 		bin: profile.bin,
-		binArgs: ["acp", "--agent", AGENT_NAME],
+		binArgs: ["acp", "--agent", AGENT_NAME, "--process-per-session"],
 		geminiDir: profile.geminiHome,
 		log: () => {},
-		onUpdate: () => {},
 		onExit: () => {},
 		mcpServers: () => [],
 	});

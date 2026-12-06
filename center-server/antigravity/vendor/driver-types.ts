@@ -1,6 +1,4 @@
-// Engine-agnostic turn-driver contract for the Antigravity ACP driver.
-
-export type UsageEstimate = "estimate" | "direct" | "off";
+// Turn-driver types for the Antigravity ACP bridge.
 
 export type DriverState = "idle" | "starting" | "ready" | "running" | "dead";
 
@@ -17,12 +15,12 @@ export interface DriverProfile {
 }
 
 export interface DriverTurnRequest extends DriverProfile {
-	/** Existing native session to reuse (hot) or resume (cold via session/resume).
-	 *  Failed resumes settle with `sessionLoadFailed: true` so the caller can ask
-	 *  the user to /clear instead of silently replaying history. */
+	/** Existing native session to reuse (hot) or resume (cold via session/resume). */
 	conversationId?: string | null;
-	/** Custom agy agent name for this session (passed via `--agent`). */
+	/** Custom agy agent name (static `pibot-center`). */
 	agentName?: string;
+	/** Initial system instructions for a brand-new native session (`session/new`). */
+	initialSystemPrompt?: string;
 	prompt: string;
 	/** Persist session binding after session setup and before the first prompt is sent. */
 	beforePrompt?: (info: { conversationId: string }) => void | Promise<void>;
@@ -76,52 +74,20 @@ export interface TurnOutcome {
 	status: "OK" | "ERROR" | "UNKNOWN";
 	response: string;
 	error?: string;
+	rawError?: unknown;
 	usage?: AgyUsage;
 	finished: boolean;
 	aborted: boolean;
-	/** ACP could not resume the requested session before dispatching a prompt.
-	 *  Authentication errors do not set this flag. */
+	/** ACP could not resume the requested session before dispatching a prompt. */
 	sessionLoadFailed?: true;
-	/** True once the driver dispatches session/prompt; false means no native input was sent. */
 	promptAttempted?: boolean;
-	/** A valid session/prompt terminal response was received, including cancellation. */
 	promptTerminal?: boolean;
 }
 
 export interface TurnHandle {
 	id: string;
-	/** Resolves when the turn settles (final prompt result, exit, abort, close). */
 	outcome: Promise<TurnOutcome>;
-	/** Pull the next activity. Resolves null once the activity stream closes. */
 	next(): Promise<DriverActivity | null>;
-}
-
-export interface DriverSnapshot {
-	state: DriverState;
-	pid?: number;
-	conversationId?: string;
-	stats: {
-		spawns: number;
-		turns: number;
-		reused: number;
-		recycles: number;
-		lastRecycleReason?: string;
-		recycleReasons: Record<string, number>;
-	};
-	lifecycle: string[];
-	engine?: "acp";
-	acp?: {
-		sessionId?: string;
-		prompts: number;
-		sessionsCreated: number;
-		sessionsLoaded: number;
-		kills: number;
-		serverVersion?: string;
-		reconnects: number;
-		agentName?: string;
-		agentTitle?: string;
-		usageSeen: boolean;
-	};
 }
 
 export interface TurnDriver {
@@ -130,13 +96,9 @@ export interface TurnDriver {
 	readonly activeSessionId: string | null;
 	readonly activeHandle: TurnHandle | null;
 	run(request: DriverTurnRequest): Promise<TurnHandle>;
-	/** Send an in-flight steer prompt on the active native session. */
 	steer(prompt: string, images?: ToolResultImage[]): Promise<void>;
-	/** Queue tool-result images for delivery on the next PreInvocation hook of the active turn. */
 	queueToolResultImages?(toolCallId: string, images: readonly ToolResultImage[]): void;
-	/** Send native session/cancel to the active turn (with teardown safety net). */
 	cancel(): void;
 	set onTurnEnd(fn: ((outcome: TurnOutcome) => void) | undefined);
-	snapshot(): DriverSnapshot;
 	close(reason: "recycle" | "shutdown", cause?: string): Promise<void>;
 }

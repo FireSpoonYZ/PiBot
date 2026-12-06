@@ -6,17 +6,14 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const PI_DURABLE_VERSION = '1.5.2';
 
+const LEGACY_GENERATION_IMPORTS_ENTRIES_PATCHED = `import { AssistantEntry, ResetEntry, SystemEntry, ToolResultEntry, UserEntry } from "../entries.js";`;
 const GENERATION_IMPORTS_ENTRIES_ORIGINAL = `import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.js";`;
 
-const GENERATION_IMPORTS_ENTRIES_PATCHED = `import { AssistantEntry, ResetEntry, SystemEntry, ToolResultEntry, UserEntry } from "../entries.js";`;
-
+const LEGACY_GENERATION_IMPORTS_INBOX_PATCHED = `import { applyBoundary, hasQueuedReset, InboxDoc, prepareBoundary, withdrawQueuedInputs } from "./inbox.js";`;
 const GENERATION_IMPORTS_INBOX_ORIGINAL = `import { applyBoundary, hasQueuedReset, prepareBoundary, withdrawQueuedInputs } from "./inbox.js";`;
 
-const GENERATION_IMPORTS_INBOX_PATCHED = `import { applyBoundary, hasQueuedReset, InboxDoc, prepareBoundary, withdrawQueuedInputs } from "./inbox.js";`;
-
+const LEGACY_GENERATION_IMPORTS_PROVIDER_PATCHED = `import { ensureProviderSessionId, ProviderDoc } from "./provider.js";`;
 const GENERATION_IMPORTS_PROVIDER_ORIGINAL = `import { ensureProviderSessionId } from "./provider.js";`;
-
-const GENERATION_IMPORTS_PROVIDER_PATCHED = `import { ensureProviderSessionId, ProviderDoc } from "./provider.js";`;
 
 const GENERATION_ORIGINAL = `            const threshold = compacted === undefined
                 ? thresholdCompaction(view, entries, resolved.contextWindow, compactionPolicy(settings, model, agent.compaction))
@@ -44,7 +41,7 @@ const GENERATION_REQUEST_ORIGINAL = `            const message = await streamRes
             const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
             await classify(runtime, request, message, context);`;
 
-const LEGACY_GENERATION_REQUEST_PATCHED = `            let { message, emittedOutput } = await streamResponse(runtime, model, messages, options, attempt, context);
+const GENERATION_REQUEST_RECOVERY_TAIL = `            let { message, emittedOutput } = await streamResponse(runtime, model, messages, options, attempt, context);
             if (!runtime.signal.aborted &&
                 !context.abortSignal?.aborted &&
                 compacted === undefined &&
@@ -67,7 +64,8 @@ const LEGACY_GENERATION_REQUEST_PATCHED = `            let { message, emittedOut
             const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
             await classify(runtime, request, message, context);`;
 
-const GENERATION_REQUEST_PATCHED = `            const externalProvider = runtime.models.getProvider?.(ref.provider);
+function makeExternalRequestPatch(helpersEntries) {
+  return `            const externalProvider = runtime.models.getProvider?.(ref.provider);
             if (typeof externalProvider?.runExternalTurn === "function") {
                 return await externalProvider.runExternalTurn({
                     task,
@@ -82,62 +80,35 @@ const GENERATION_REQUEST_PATCHED = `            const externalProvider = runtime
                     messages,
                     options,
                     helpers: {
-                        LiveDoc,
-                        InboxDoc,
-                        ProviderDoc,
-                        AssistantEntry,
-                        ToolResultEntry,
-                        SystemEntry,
-                        UserEntry,
-                        ResetEntry,
-                        ToolTask,
-                        PROGRESS_COMMIT,
-                        PartialChanges,
-                        copyJson,
-                        getCurrentTools,
-                        appendAssistant,
-                        appendToolResult,
-                        harnessError,
-                        convertPartial,
-                        endRun,
-                        startRun,
-                        prepareFailure,
-                        endFailedRun,
-                        prepareBoundary,
-                        applyBoundary,
-                        hasQueuedReset,
-                        asksAfterRun,
-                        holdRun,
-                        addTools,
-                        classify: (message) => classify(runtime, { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages, external: true }, message, context),
-                        answer: (message) => answer(runtime, message, context),
-                        finishExternalTerminate: (assistantId, resultEntryIds, controls) => finishExternalTerminate(runtime, assistantId, resultEntryIds, controls, context),
-                        createExternalToolTask: (tx, assistantId, callId, unoffered) => tx.createTask(ToolTask, { kind: "model", assistant: assistantId, callId, ...(unoffered === undefined ? {} : { unoffered }) }, { ownership: { kind: "task", taskId: runtime.taskId }, abandonOnRestart: true }),
+${helpersEntries}
                     },
                 });
             }
-            let { message, emittedOutput } = await streamResponse(runtime, model, messages, options, attempt, context);
-            if (!runtime.signal.aborted &&
-                !context.abortSignal?.aborted &&
-                compacted === undefined &&
-                !emittedOutput &&
-                message.stopReason === "error" &&
-                isContextOverflow(message)) {
-                let recovered;
-                await runtime.hooks.each("recoverContextOverflow", async (hook) => {
-                    if (recovered !== undefined || runtime.signal.aborted || context.abortSignal?.aborted)
-                        return;
-                    const decision = await hook({ model, messages, error: message, attempt, cutoff }, runtime, context);
-                    if (Array.isArray(decision?.messages))
-                        recovered = decision.messages;
-                });
-                if (recovered !== undefined && !runtime.signal.aborted && !context.abortSignal?.aborted) {
-                    messages = recovered;
-                    ({ message } = await streamResponse(runtime, model, messages, options, attempt, context));
-                }
-            }
-            const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
-            await classify(runtime, request, message, context);`;
+${GENERATION_REQUEST_RECOVERY_TAIL}`;
+}
+
+const LEGACY_GENERATION_REQUEST_SPRAWL_PATCHED = makeExternalRequestPatch(
+  [
+    'LiveDoc', 'InboxDoc', 'ProviderDoc', 'AssistantEntry', 'ToolResultEntry', 'SystemEntry',
+    'UserEntry', 'ResetEntry', 'ToolTask', 'PROGRESS_COMMIT', 'PartialChanges', 'copyJson',
+    'getCurrentTools', 'appendAssistant', 'appendToolResult', 'harnessError', 'convertPartial',
+    'endRun', 'startRun', 'prepareFailure', 'endFailedRun', 'prepareBoundary', 'applyBoundary',
+    'hasQueuedReset', 'asksAfterRun', 'holdRun', 'addTools',
+    'classify: (message) => classify(runtime, { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages, external: true }, message, context)',
+    'answer: (message) => answer(runtime, message, context)',
+    'finishExternalTerminate: (assistantId, resultEntryIds, controls) => finishExternalTerminate(runtime, assistantId, resultEntryIds, controls, context)',
+    'createExternalToolTask: (tx, assistantId, callId, unoffered) => tx.createTask(ToolTask, { kind: "model", assistant: assistantId, callId, ...(unoffered === undefined ? {} : { unoffered }) }, { ownership: { kind: "task", taskId: runtime.taskId }, abandonOnRestart: true })',
+  ]
+    .map((entry) => `                        ${entry},`)
+    .join('\n'),
+);
+
+const GENERATION_REQUEST_PATCHED = makeExternalRequestPatch(`                        PartialChanges,
+                        appendAssistant,
+                        appendToolResult,
+                        addTools,
+                        classify: (message) => classify(runtime, { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages, external: true }, message, context),
+                        finishExternalTerminate: (assistantId, resultEntryIds, controls) => finishExternalTerminate(runtime, assistantId, resultEntryIds, controls, context),`);
 
 const GENERATION_INTERRUPTED_ORIGINAL = `async function interrupted(runtime, checkpoint, context) {
     const { attempt, compacted } = checkpoint;
@@ -401,9 +372,9 @@ function applyExactPatches(filePath, patches) {
       continue;
     }
     if (origCount === 0 && patchedCount === 0 && legacyPatched.length > 0) {
-      const matchedLegacy = legacyPatched.filter((legacy) => countOccurrences(source, legacy) === 1);
-      if (matchedLegacy.length === 1) {
-        source = source.replace(matchedLegacy[0], () => patched);
+      const matchedLegacy = legacyPatched.find((legacy) => countOccurrences(source, legacy) === 1);
+      if (matchedLegacy !== undefined) {
+        source = source.replace(matchedLegacy, () => patched);
         changed = true;
         continue;
       }
@@ -446,34 +417,40 @@ export function patchPiDurable(nodeModulesDir = path.join(HERE, 'node_modules'))
       `Expected @earendil-works/pi-durable@${PI_DURABLE_VERSION}, found ${pkg.name}@${pkg.version}`
     );
   }
-  const generationChanged = applyExactPatches(
-    path.join(pkgDir, 'dist', 'harness', 'generation.js'),
-    [
-      { original: GENERATION_IMPORTS_ENTRIES_ORIGINAL, patched: GENERATION_IMPORTS_ENTRIES_PATCHED },
-      { original: GENERATION_IMPORTS_INBOX_ORIGINAL, patched: GENERATION_IMPORTS_INBOX_PATCHED },
-      { original: GENERATION_IMPORTS_PROVIDER_ORIGINAL, patched: GENERATION_IMPORTS_PROVIDER_PATCHED },
-      { original: GENERATION_ORIGINAL, patched: GENERATION_PATCHED },
-      {
-        original: GENERATION_REQUEST_ORIGINAL,
-        patched: GENERATION_REQUEST_PATCHED,
-        legacyPatched: [LEGACY_GENERATION_REQUEST_PATCHED],
-      },
-      { original: GENERATION_INTERRUPTED_ORIGINAL, patched: GENERATION_INTERRUPTED_PATCHED },
-      { original: GENERATION_STREAM_ORIGINAL, patched: GENERATION_STREAM_PATCHED },
-      {
-        original: GENERATION_CLASSIFY_COMPACTION_ORIGINAL,
-        patched: GENERATION_CLASSIFY_COMPACTION_PATCHED,
-      },
-      {
-        original: GENERATION_CLASSIFY_RETRY_ORIGINAL,
-        patched: GENERATION_CLASSIFY_RETRY_PATCHED,
-      },
-      {
-        original: GENERATION_EXTERNAL_TERMINATE_ORIGINAL,
-        patched: GENERATION_EXTERNAL_TERMINATE_PATCHED,
-      },
-    ]
-  );
+  const generationPath = path.join(pkgDir, 'dist', 'harness', 'generation.js');
+  let generationImportsReverted = false;
+  for (const [patched, original] of [
+    [LEGACY_GENERATION_IMPORTS_ENTRIES_PATCHED, GENERATION_IMPORTS_ENTRIES_ORIGINAL],
+    [LEGACY_GENERATION_IMPORTS_INBOX_PATCHED, GENERATION_IMPORTS_INBOX_ORIGINAL],
+    [LEGACY_GENERATION_IMPORTS_PROVIDER_PATCHED, GENERATION_IMPORTS_PROVIDER_ORIGINAL],
+  ]) {
+    if (revertExactPatchIfPresent(generationPath, patched, original)) {
+      generationImportsReverted = true;
+    }
+  }
+  const generationPatched = applyExactPatches(generationPath, [
+    { original: GENERATION_ORIGINAL, patched: GENERATION_PATCHED },
+    {
+      original: GENERATION_REQUEST_ORIGINAL,
+      patched: GENERATION_REQUEST_PATCHED,
+      legacyPatched: [LEGACY_GENERATION_REQUEST_SPRAWL_PATCHED, GENERATION_REQUEST_RECOVERY_TAIL],
+    },
+    { original: GENERATION_INTERRUPTED_ORIGINAL, patched: GENERATION_INTERRUPTED_PATCHED },
+    { original: GENERATION_STREAM_ORIGINAL, patched: GENERATION_STREAM_PATCHED },
+    {
+      original: GENERATION_CLASSIFY_COMPACTION_ORIGINAL,
+      patched: GENERATION_CLASSIFY_COMPACTION_PATCHED,
+    },
+    {
+      original: GENERATION_CLASSIFY_RETRY_ORIGINAL,
+      patched: GENERATION_CLASSIFY_RETRY_PATCHED,
+    },
+    {
+      original: GENERATION_EXTERNAL_TERMINATE_ORIGINAL,
+      patched: GENERATION_EXTERNAL_TERMINATE_PATCHED,
+    },
+  ]);
+  const generationChanged = generationImportsReverted || generationPatched;
   const typesPath = path.join(pkgDir, 'dist', 'harness', 'types.d.ts');
   const typesChanged = existsSync(typesPath)
     ? applyExactPatches(typesPath, [

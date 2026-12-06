@@ -12,18 +12,18 @@
 //   - close() => Promise<void>
 
 import {
-	AGY_ACCOUNT_DISABLED_FAILURE,
 	AGY_HISTORY_CHANGED,
 	ANTIGRAVITY_ESCALATE_AFTER_MS,
 } from "../../center-contract/antigravity.js";
 import { hasStoredAcpAuthToken, loginAcpProfile, logoutAcpProfile, probeAcpAuth } from "./auth.ts";
 import { probeAcpCatalog, resolveSessionThoughtLevel } from "./catalog.ts";
+import { classifyTurnError, classifyTurnNotice, isEmptyOutputRetryChunk } from "./dialect.ts";
 import { SharedMcpBridge } from "./mcp-bridge.ts";
 import {
 	AGENT_NAME,
-	ensureSessionAgent,
+	ensureIsolatedProfile,
 	resolveProfile,
-	sessionAgentName,
+	sessionBridgeServerName,
 } from "./profile.ts";
 import { makeSessionKey, SessionStore } from "./sessions.ts";
 import {
@@ -31,16 +31,15 @@ import {
 	formatTurnPrompt,
 	isAllowedBridgeServer,
 	POLL_TOOL_NAME,
+	prependInitialInstructions,
 	RunToolWaiters,
 	toMcpToolDefinitions,
 } from "./tool-waiters.ts";
-import { AcpDriver } from "./vendor/acp/driver.ts";
+import { AcpDriver, AcpSharedServer } from "./vendor/acp/driver.ts";
 import { redactText } from "./vendor/redact.ts";
 
 const AUTH_CACHE_TTL_MS = 60_000;
 const MAX_IDLE_SESSIONS = 64;
-// ACP emits this provider notice as ordinary text followed by end_turn; a quotation inside an answer is not a failure.
-const ACCOUNT_DISABLED_NOTICE = /^\s*(?:⚠\uFE0F?\s*)?This service has been disabled in this account for violation of Terms of Service\.\s+Please submit an appeal to continue using this product\.\s*$/u;
 
 function isValidId(value) {
 	return typeof value === "string" && value.length > 0 && value.length <= 256 &&
@@ -63,13 +62,9 @@ function createArgumentError(message) {
 
 function awaitWithAbort(promise, signal, message = "Antigravity auth check aborted") {
 	if (!signal) return promise;
-	if (signal.aborted) {
-		return Promise.reject(createAbortError(message));
-	}
+	if (signal.aborted) return Promise.reject(createAbortError(message));
 	return new Promise((resolve, reject) => {
-		const onAbort = () => {
-			reject(createAbortError(message));
-		};
+		const onAbort = () => reject(createAbortError(message));
 		signal.addEventListener("abort", onAbort, { once: true });
 		promise.then(
 			(value) => {
@@ -101,9 +96,8 @@ function toAntigravityUsage(usage) {
 	const input = usage.input_tokens ?? 0;
 	const output = (usage.output_tokens ?? 0) + (usage.thinking_tokens ?? 0);
 	const cacheRead = usage.cache_read_tokens ?? 0;
-	const cacheWrite = 0;
 	const totalTokens = usage.total_tokens ?? (input + output + cacheRead);
-	return { input, output, cacheRead, cacheWrite, totalTokens };
+	return { input, output, cacheRead, cacheWrite: 0, totalTokens };
 }
 
 function createEventStream({ onClose } = {}) {
@@ -113,45 +107,36 @@ function createEventStream({ onClose } = {}) {
 
 	const push = (event) => {
 		if (ended) return;
-		if (waiters.length > 0) {
-			waiters.shift()({ value: event, done: false });
-		} else {
-			queue.push(event);
-		}
+		if (waiters.length > 0) waiters.shift()({ value: event, done: false });
+		else queue.push(event);
 	};
 
 	const end = () => {
 		if (ended) return;
 		ended = true;
-		while (waiters.length > 0) {
-			waiters.shift()({ value: undefined, done: true });
-		}
+		while (waiters.length > 0) waiters.shift()({ value: undefined, done: true });
 	};
 
-	const iterable = {
-		[Symbol.asyncIterator]() {
-			return {
-				next() {
-					if (queue.length > 0) {
-						return Promise.resolve({ value: queue.shift(), done: false });
-					}
-					if (ended) {
+	return {
+		push,
+		end,
+		iterable: {
+			[Symbol.asyncIterator]() {
+				return {
+					next() {
+						if (queue.length > 0) return Promise.resolve({ value: queue.shift(), done: false });
+						if (ended) return Promise.resolve({ value: undefined, done: true });
+						return new Promise((resolve) => waiters.push(resolve));
+					},
+					return() {
+						end();
+						onClose?.();
 						return Promise.resolve({ value: undefined, done: true });
-					}
-					return new Promise((resolve) => {
-						waiters.push(resolve);
-					});
-				},
-				return() {
-					end();
-					onClose?.();
-					return Promise.resolve({ value: undefined, done: true });
-				},
-			};
+					},
+				};
+			},
 		},
 	};
-
-	return { iterable, push, end };
 }
 
 export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } = {}) {
@@ -159,6 +144,14 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	const usesDefaultAgyBin = bin === undefined && !process.env.PIBOT_AGY_BIN;
 	const store = new SessionStore(profile.sessionsPath);
 	const mcpBridge = new SharedMcpBridge();
+	const sharedServer = new AcpSharedServer({
+		cwd: profile.workspaceDir,
+		bin: profile.bin,
+		binArgs: ["acp", "--agent", AGENT_NAME, "--process-per-session"],
+		geminiDir: profile.geminiHome,
+		enableToolImages: true,
+		beforeStart: () => ensureIsolatedProfile(profile),
+	});
 	const sessions = new Map();
 	const activeCatalogs = new Set();
 	const activeAuthProbes = new Set();
@@ -187,7 +180,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		registration?.unregister();
 	}
 
-	function registerConnectionMcp(slot) {
+	function registerSessionMcp(slot) {
 		invalidateMcpRegistration(slot);
 		const reg = mcpBridge.registerSession({
 			listTools: () => slot.currentTools,
@@ -212,13 +205,9 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				const run = slot.activeRun;
 				invalidateMcpRegistration(slot);
 				if (run) {
-					if (!run.aborted) {
-						run.deliveryError ??= error;
-					}
+					if (!run.aborted) run.deliveryError ??= error;
 					run.waiters.failAll("Antigravity MCP result delivery failed");
-					if (!run.abortController.signal.aborted) {
-						run.abortController.abort();
-					}
+					if (!run.abortController.signal.aborted) run.abortController.abort();
 					run.recyclePromise ??= slot.driver.close("recycle", "mcp delivery error").catch(() => {});
 				}
 			},
@@ -233,35 +222,31 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		let slot = sessions.get(key);
 		if (slot) return slot;
 
+		const bridgeName = sessionBridgeServerName(key);
 		const driver = new AcpDriver({
-			bin: profile.bin,
-			binArgs: (request) => ["acp", "--agent", request.agentName || AGENT_NAME, "--process-per-session"],
-			geminiDir: profile.geminiHome,
-			enableToolImages: true,
+			server: sharedServer,
 			resolveEffort: resolveSessionThoughtLevel,
-			mcpServers: () => (slot.mcpToken ? [mcpBridge.serverConfig(slot.mcpToken)] : []),
+			mcpServers: () => (slot.mcpToken ? [mcpBridge.serverConfig(slot.mcpToken, bridgeName)] : []),
 		});
 
 		slot = {
 			key,
 			deviceId,
 			sessionId,
+			bridgeName,
 			driver,
 			mcpToken: "",
 			mcpRegistration: null,
 			currentTools: [],
 			activeRun: null,
-			queuedRuns: new Set(),
-			serialChain: Promise.resolve(),
-			serialUsers: 0,
+			locked: false,
+			pendingQueue: [],
 			retiring: false,
 			lastUsedAt: Date.now(),
 		};
 
 		driver.onTurnEnd = () => {
-			if (!driver.alive && slot.mcpRegistration) {
-				invalidateMcpRegistration(slot);
-			}
+			if (!driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
 			void trimIdleSessions();
 		};
 
@@ -270,20 +255,57 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	}
 
 	function isIdleSlot(slot) {
-		return !slot.activeRun && slot.queuedRuns.size === 0 && slot.serialUsers === 0 && !slot.driver.activeHandle;
+		return !slot.locked && !slot.activeRun && slot.pendingQueue.length === 0 && !slot.driver.activeHandle;
 	}
 
-	async function retireSessionResources(slot, reason) {
+	function acquireSlotTurn(slot, runId) {
+		if (!slot.locked) {
+			slot.locked = true;
+			return { waiter: null, ready: Promise.resolve() };
+		}
+		let wake;
+		const ready = new Promise((resolve) => { wake = resolve; });
+		const waiter = { runId, cancelled: false, wake };
+		slot.pendingQueue.push(waiter);
+		return { waiter, ready };
+	}
+
+	function releaseSlotTurn(slot) {
+		while (slot.pendingQueue.length > 0) {
+			const next = slot.pendingQueue.shift();
+			if (!next.cancelled) {
+				next.wake();
+				return;
+			}
+		}
+		slot.locked = false;
+	}
+
+	function cancelQueuedWaiters(slot, scoped, runId) {
+		let matched = false;
+		for (let i = slot.pendingQueue.length - 1; i >= 0; i -= 1) {
+			const entry = slot.pendingQueue[i];
+			if (!scoped || entry.runId === runId) {
+				entry.cancelled = true;
+				slot.pendingQueue.splice(i, 1);
+				entry.wake();
+				matched = true;
+				if (scoped) break;
+			}
+		}
+		return matched;
+	}
+
+	async function retireSlot(slot, reason, mode = "recycle") {
+		cancelQueuedWaiters(slot, false, undefined);
 		const run = slot.activeRun;
 		if (run) {
 			run.aborted = true;
 			run.waiters.failAll(reason);
-			if (!run.abortController.signal.aborted) {
-				run.abortController.abort();
-			}
+			if (!run.abortController.signal.aborted) run.abortController.abort();
 		}
 		invalidateMcpRegistration(slot);
-		await slot.driver.close("recycle", reason);
+		await slot.driver.close(mode, reason).catch(() => {});
 	}
 
 	function trimIdleSessions() {
@@ -295,19 +317,15 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			for (const slot of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_SESSIONS))) {
 				if (closed || slot.retiring || !isIdleSlot(slot) || sessions.get(slot.key) !== slot) continue;
 				slot.retiring = true;
-				let release;
-				const prev = slot.serialChain;
-				slot.serialChain = new Promise((resolve) => { release = resolve; });
+				slot.locked = true;
 				try {
-					await prev;
-					if (closed || !isIdleSlot(slot)) continue;
-					await retireSessionResources(slot, "idle session limit");
-					if (isIdleSlot(slot) && sessions.get(slot.key) === slot) {
+					await retireSlot(slot, "idle session limit", "recycle");
+					if (slot.pendingQueue.length === 0 && !slot.activeRun && sessions.get(slot.key) === slot) {
 						sessions.delete(slot.key);
 					}
 				} finally {
 					slot.retiring = false;
-					release();
+					releaseSlotTurn(slot);
 				}
 			}
 		}).catch((error) => {
@@ -319,39 +337,39 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	async function recycleIdleDrivers(reason) {
 		const tasks = [];
 		for (const slot of [...sessions.values()]) {
-			if (!isIdleSlot(slot) || slot.retiring || slot.driver.state !== "ready") {
-				continue;
-			}
-			let release;
-			slot.serialUsers += 1;
-			const prev = slot.serialChain;
-			slot.serialChain = new Promise((resolve) => {
-				release = resolve;
-			});
-			tasks.push(
-				prev
-					.then(async () => {
-						if (
-							!closed &&
-							!slot.activeRun &&
-							slot.queuedRuns.size === 0 &&
-							!slot.driver.activeHandle &&
-							slot.driver.state === "ready"
-						) {
-							await retireSessionResources(slot, reason);
-						}
-					})
-					.catch(() => {})
-					.finally(() => {
-						slot.serialUsers -= 1;
-						release();
-					}),
-			);
+			if (slot.retiring || !isIdleSlot(slot) || slot.driver.state !== "ready") continue;
+			slot.locked = true;
+			tasks.push(retireSlot(slot, reason, "recycle").finally(() => releaseSlotTurn(slot)));
 		}
-		if (tasks.length > 0) {
-			await Promise.allSettled(tasks);
+		if (tasks.length > 0) await Promise.allSettled(tasks);
+		if ([...sessions.values()].every((slot) => isIdleSlot(slot))) {
+			await sharedServer.close(reason);
 		}
 		await trimIdleSessions();
+	}
+
+	async function abortPendingProbesAndLogin() {
+		const pendingLogin = activeLogin;
+		if (pendingLogin) pendingLogin.abortController.abort();
+		const pendingAuth = [...activeAuthProbes];
+		for (const entry of pendingAuth) entry.abortController.abort();
+		const pendingCats = [...activeCatalogs];
+		for (const entry of pendingCats) entry.abortController.abort();
+		await Promise.allSettled([
+			...(pendingLogin ? [pendingLogin.promise] : []),
+			...pendingAuth.map((entry) => entry.promise),
+			...pendingCats.map((entry) => entry.promise),
+		]);
+	}
+
+	function resolveRunOverrideError(run) {
+		if (run?.incompatibleImageError) {
+			return { type: "error", code: AGY_HISTORY_CHANGED, message: run.incompatibleImageError.message };
+		}
+		if (run?.deliveryError) {
+			return { type: "error", message: redactText(run.deliveryError.message) };
+		}
+		return null;
 	}
 
 	async function executeRun(stream, params, signal, onAbortRef) {
@@ -382,13 +400,8 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		}
 
 		const slot = getOrCreateSession(deviceId, sessionId);
-		const queued = { runId, cancelled: false };
-		slot.queuedRuns.add(queued);
-		slot.serialUsers += 1;
-
-		let releaseSerial;
-		const previousSerial = slot.serialChain;
-		slot.serialChain = new Promise((resolve) => { releaseSerial = resolve; });
+		const { waiter, ready } = acquireSlotTurn(slot, runId);
+		let holdsSlotLock = waiter === null;
 
 		let run = null;
 		let runFinished = false;
@@ -396,21 +409,24 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 		const abortRun = (reason = "Operation aborted") => {
 			if (runFinished) return;
-			queued.cancelled = true;
+			if (waiter) {
+				waiter.cancelled = true;
+				const idx = slot.pendingQueue.indexOf(waiter);
+				if (idx >= 0) slot.pendingQueue.splice(idx, 1);
+				waiter.wake();
+			}
 			if (!run) return;
 			run.aborted = true;
 			run.waiters.failAll(reason);
-			if (!run.abortController.signal.aborted) {
-				run.abortController.abort();
-			}
+			if (!run.abortController.signal.aborted) run.abortController.abort();
 		};
 		onAbortRef.current = () => abortRun("Antigravity stream closed");
 
-		const isCancelled = () => closed || signal?.aborted || queued.cancelled || Boolean(run?.aborted);
+		const isCancelled = () => closed || signal?.aborted || Boolean(waiter?.cancelled) || Boolean(run?.aborted);
 
 		try {
-			await previousSerial;
-			slot.queuedRuns.delete(queued);
+			await ready;
+			if (waiter && !waiter.cancelled) holdsSlotLock = true;
 			if (isCancelled()) {
 				stream.push({ type: "error", message: "Operation aborted", aborted: true });
 				return;
@@ -427,19 +443,13 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			}
 
 			const formatted = formatTurnPrompt({ sections, routeNote, inputs });
-			assertPromptFits(formatted.text, formatted.images);
+			const effectiveCheckText =
+				!existing && typeof initialSystemPrompt === "string" && initialSystemPrompt.length > 0
+					? prependInitialInstructions(formatted.text, initialSystemPrompt)
+					: formatted.text;
+			assertPromptFits(effectiveCheckText, formatted.images);
 
-			let agentName;
-			if (!existing) {
-				agentName = sessionAgentName(slot.key);
-				ensureSessionAgent(profile, {
-					agentName,
-					initialSystemPrompt: typeof initialSystemPrompt === "string" ? initialSystemPrompt : "",
-				});
-			} else {
-				agentName = ensureSessionAgent(profile, { agentName: existing.agentName });
-			}
-
+			ensureIsolatedProfile(profile);
 			await mcpBridge.ensureStarted();
 			if (isCancelled()) {
 				stream.push({ type: "error", message: "Operation aborted", aborted: true });
@@ -448,14 +458,12 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 			const mcpTools = toMcpToolDefinitions(Array.isArray(tools) ? tools : []);
 			slot.currentTools = mcpTools;
-			if (!slot.driver.alive && slot.mcpRegistration) {
-				invalidateMcpRegistration(slot);
-			}
+			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
 			if (!slot.mcpRegistration) {
 				if (slot.driver.alive) {
 					await slot.driver.close("recycle", "mcp registration reset").catch(() => {});
 				}
-				registerConnectionMcp(slot);
+				registerSessionMcp(slot);
 			}
 
 			const runAbort = new AbortController();
@@ -481,9 +489,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 						run.incompatibleImageError ??= err;
 						run.aborted = true;
 						run.waiters.failAll(err.message);
-						if (!run.abortController.signal.aborted) {
-							run.abortController.abort();
-						}
+						if (!run.abortController.signal.aborted) run.abortController.abort();
 						throw err;
 					}
 					if (typeof slot.driver.queueToolResultImages !== "function") {
@@ -511,9 +517,8 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 			if (signal) {
 				const onCallerAbort = () => abortRun("Operation aborted");
-				if (signal.aborted) {
-					onCallerAbort();
-				} else {
+				if (signal.aborted) onCallerAbort();
+				else {
 					signal.addEventListener("abort", onCallerAbort, { once: true });
 					detachCallerSignal = () => signal.removeEventListener("abort", onCallerAbort);
 				}
@@ -530,13 +535,16 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				...(reasoning !== undefined ? { effort: reasoning } : {}),
 				mode: "default",
 				...(existing?.conversationId ? { conversationId: existing.conversationId } : {}),
-				agentName,
+				agentName: AGENT_NAME,
+				...(!existing && typeof initialSystemPrompt === "string" && initialSystemPrompt.length > 0
+					? { initialSystemPrompt }
+					: {}),
 				prompt: formatted.text,
 				...(formatted.images.length > 0 ? { images: formatted.images } : {}),
 				beforePrompt: async ({ conversationId }) => {
 					if (isCancelled()) throw createAbortError("Operation aborted");
 					if (!existing) {
-						store.set(slot.key, { conversationId, agentName, toolImageHook: true });
+						store.set(slot.key, { conversationId, agentName: AGENT_NAME, toolImageHook: true });
 						try {
 							await store.flush();
 						} catch (err) {
@@ -558,7 +566,9 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 						if (activity.delta) stream.push({ type: "thought_delta", delta: activity.delta });
 						break;
 					case "text":
-						if (activity.delta) stream.push({ type: "text_delta", delta: activity.delta });
+						if (activity.delta && !isEmptyOutputRetryChunk(activity.delta)) {
+							stream.push({ type: "text_delta", delta: activity.delta });
+						}
 						break;
 					case "usage": {
 						const usage = toPiUsagePartial(activity.usage);
@@ -601,50 +611,32 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			}
 
 			const outcome = await handle.outcome;
-			if (run.incompatibleImageError) {
-				stream.push({
-					type: "error",
-					code: AGY_HISTORY_CHANGED,
-					message: run.incompatibleImageError.message,
-				});
-				return;
-			}
-			if (run.deliveryError) {
-				stream.push({ type: "error", message: redactText(run.deliveryError.message) });
-				return;
-			}
-			if (outcome.sessionLoadFailed) {
-				stream.push({
-					type: "error",
-					code: AGY_HISTORY_CHANGED,
-					message: "The native Antigravity session could not be resumed; use /clear to start a new session.",
-				});
+			const preDeliveryOverride = resolveRunOverrideError(run);
+			if (preDeliveryOverride) {
+				stream.push(preDeliveryOverride);
 				return;
 			}
 			if (outcome.aborted || run.aborted) {
 				stream.push({ type: "error", message: "Operation aborted", aborted: true });
 				return;
 			}
-			if (outcome.status === "ERROR" || outcome.status !== "OK") {
-				invalidateAuthCacheIfNeeded(outcome.error);
+			if (outcome.sessionLoadFailed || outcome.status !== "OK") {
+				const classified = classifyTurnError(outcome.rawError ?? outcome.error, {
+					sessionLoadFailed: outcome.sessionLoadFailed,
+				});
+				invalidateAuthCacheIfNeeded(classified);
 				stream.push({
 					type: "error",
-					message: redactText(outcome.error ?? "Antigravity turn failed"),
+					...(classified.code ? { code: classified.code } : {}),
+					message: classified.message,
 				});
 				return;
 			}
 
 			await slot.mcpRegistration?.waitForDeliveries({ signal: runAbort.signal });
-			if (run.incompatibleImageError) {
-				stream.push({
-					type: "error",
-					code: AGY_HISTORY_CHANGED,
-					message: run.incompatibleImageError.message,
-				});
-				return;
-			}
-			if (run.deliveryError) {
-				stream.push({ type: "error", message: redactText(run.deliveryError.message) });
+			const postDeliveryOverride = resolveRunOverrideError(run);
+			if (postDeliveryOverride) {
+				stream.push(postDeliveryOverride);
 				return;
 			}
 			if (run.aborted) {
@@ -652,10 +644,17 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				return;
 			}
 
-			if (ACCOUNT_DISABLED_NOTICE.test(outcome.response)) {
-				stream.push({ type: "error", ...AGY_ACCOUNT_DISABLED_FAILURE });
+			const noticeFailure = classifyTurnNotice(outcome.response);
+			if (noticeFailure) {
+				invalidateAuthCacheIfNeeded(noticeFailure);
+				stream.push({
+					type: "error",
+					...(noticeFailure.code ? { code: noticeFailure.code } : {}),
+					message: noticeFailure.message,
+				});
 				return;
 			}
+
 			const usage = toAntigravityUsage(outcome.usage);
 			stream.push({
 				type: "turn_done",
@@ -664,59 +663,45 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			});
 		} catch (error) {
 			invalidateAuthCacheIfNeeded(error);
-			if (run?.incompatibleImageError) {
-				stream.push({
-					type: "error",
-					code: AGY_HISTORY_CHANGED,
-					message: run.incompatibleImageError.message,
-				});
-			} else if (run?.deliveryError) {
-				stream.push({ type: "error", message: redactText(run.deliveryError.message) });
+			const override = resolveRunOverrideError(run);
+			if (override) {
+				stream.push(override);
 			} else if (isCancelled() || error?.name === "AbortError") {
 				stream.push({ type: "error", message: "Operation aborted", aborted: true });
 			} else {
-				const code = typeof error?.code === "string" ? error.code : undefined;
-				const message = redactText(error instanceof Error ? error.message : String(error));
-				stream.push({ type: "error", ...(code ? { code } : {}), message });
+				const classified = classifyTurnError(error);
+				invalidateAuthCacheIfNeeded(classified);
+				stream.push({
+					type: "error",
+					...(classified.code ? { code: classified.code } : {}),
+					message: classified.message,
+				});
 			}
 		} finally {
 			runFinished = true;
 			detachCallerSignal?.();
-			slot.queuedRuns.delete(queued);
 			if (run) {
 				run.waiters.failAll("Antigravity run ended");
-				if (slot.activeRun === run) {
-					slot.activeRun = null;
-				}
-				if (run.recyclePromise) {
-					await run.recyclePromise;
-				}
+				if (slot.activeRun === run) slot.activeRun = null;
+				if (run.recyclePromise) await run.recyclePromise;
 				run.resolveSettled();
 			}
-			if (!slot.driver.alive && slot.mcpRegistration) {
-				invalidateMcpRegistration(slot);
-			}
+			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
 			slot.lastUsedAt = Date.now();
 			stream.end();
-			slot.serialUsers -= 1;
-			releaseSerial();
-			void trimIdleSessions();
+			if (holdsSlotLock) {
+				releaseSlotTurn(slot);
+				void trimIdleSessions();
+			}
 		}
 	}
 
 	return {
 		async authStatus({ signal } = {}) {
-			if (closed) {
-				throw new Error("Antigravity service is closed");
-			}
-			if (signal?.aborted) {
-				throw createAbortError("Antigravity auth check aborted");
-			}
+			if (closed) throw new Error("Antigravity service is closed");
+			if (signal?.aborted) throw createAbortError("Antigravity auth check aborted");
 			if (usesDefaultAgyBin && !hasStoredAcpAuthToken(profile)) {
-				cachedAuth = {
-					authenticated: false,
-					expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-				};
+				cachedAuth = { authenticated: false, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
 				return { authenticated: false };
 			}
 			if (cachedAuth && Date.now() < cachedAuth.expiresAt) {
@@ -733,18 +718,13 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 					.then((authenticated) => {
 						const result = Boolean(authenticated);
 						if (!closed && authEpoch === startEpoch) {
-							cachedAuth = {
-								authenticated: result,
-								expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-							};
+							cachedAuth = { authenticated: result, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
 						}
 						return { authenticated: result };
 					})
 					.finally(() => {
 						activeAuthProbes.delete(entry);
-						if (inflightAuthStatus === sharedPromise) {
-							inflightAuthStatus = null;
-						}
+						if (inflightAuthStatus === sharedPromise) inflightAuthStatus = null;
 					});
 				sharedPromise.catch(() => {});
 				inflightAuthStatus = sharedPromise;
@@ -754,107 +734,53 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 		async login({ notify, prompt, signal } = {}) {
 			const makeAbortError = () => createAbortError("Antigravity 登录已取消");
-			if (closed) {
-				throw new Error("Antigravity service is closed");
-			}
-			if (signal?.aborted) {
-				throw makeAbortError();
-			}
+			if (closed) throw new Error("Antigravity service is closed");
+			if (signal?.aborted) throw makeAbortError();
 			if (activeLogin) {
 				activeLogin.abortController.abort();
 				await activeLogin.promise.catch(() => {});
 			}
-			if (closed) {
-				throw new Error("Antigravity service is closed");
-			}
-			if (signal?.aborted) {
-				throw makeAbortError();
-			}
+			if (closed) throw new Error("Antigravity service is closed");
+			if (signal?.aborted) throw makeAbortError();
 
 			const ac = new AbortController();
 			const onCallerAbort = () => ac.abort();
 			signal?.addEventListener("abort", onCallerAbort, { once: true });
 
-			const loginPromise = loginAcpProfile(profile, {
-				notify,
-				prompt,
-				signal: ac.signal,
-			});
+			const loginPromise = loginAcpProfile(profile, { notify, prompt, signal: ac.signal });
 			const entry = { abortController: ac, promise: loginPromise };
 			activeLogin = entry;
 			try {
 				await loginPromise;
 				if (!closed && !ac.signal.aborted) {
 					authEpoch += 1;
-					cachedAuth = {
-						authenticated: true,
-						expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-					};
+					cachedAuth = { authenticated: true, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
 					await recycleIdleDrivers("post-login");
 				}
 			} finally {
 				signal?.removeEventListener("abort", onCallerAbort);
-				if (activeLogin === entry) {
-					activeLogin = null;
-				}
+				if (activeLogin === entry) activeLogin = null;
 			}
 		},
 
 		async logout() {
-			if (closed) {
-				throw new Error("Antigravity service is closed");
-			}
+			if (closed) throw new Error("Antigravity service is closed");
 			authEpoch += 1;
 			cachedAuth = null;
 			inflightAuthStatus = null;
-			if (activeLogin) {
-				activeLogin.abortController.abort();
-				await activeLogin.promise.catch(() => {});
-			}
-			const pendingAuthProbes = [...activeAuthProbes];
-			for (const entry of pendingAuthProbes) {
-				entry.abortController.abort();
-			}
-			const pendingCatalogs = [...activeCatalogs];
-			for (const entry of pendingCatalogs) {
-				entry.abortController.abort();
-			}
-			await Promise.allSettled([
-				...pendingAuthProbes.map((entry) => entry.promise),
-				...pendingCatalogs.map((entry) => entry.promise),
-			]);
+			await abortPendingProbesAndLogin();
 			const allSlots = [...sessions.values()];
 			sessions.clear();
-			await Promise.allSettled(
-				allSlots.map(async (slot) => {
-					for (const queued of slot.queuedRuns) {
-						queued.cancelled = true;
-					}
-					const run = slot.activeRun;
-					if (run) {
-						run.aborted = true;
-						run.waiters.failAll("Antigravity logged out");
-						if (!run.abortController.signal.aborted) {
-							run.abortController.abort();
-						}
-					}
-					invalidateMcpRegistration(slot);
-					await slot.driver.close("recycle", "oauth logout").catch(() => {});
-				}),
-			);
+			await Promise.allSettled(allSlots.map((slot) => retireSlot(slot, "oauth logout", "recycle")));
+			await sharedServer.close("oauth logout");
 			logoutAcpProfile(profile);
 			if (!closed) {
-				cachedAuth = {
-					authenticated: false,
-					expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-				};
+				cachedAuth = { authenticated: false, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
 			}
 		},
 
 		async catalog({ signal } = {}) {
-			if (closed) {
-				throw new Error("Antigravity service is closed");
-			}
+			if (closed) throw new Error("Antigravity service is closed");
 			const ac = new AbortController();
 			const onCallerAbort = () => ac.abort();
 			if (signal?.aborted) ac.abort();
@@ -876,9 +802,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 		run(params = {}, { signal } = {}) {
 			const onAbortRef = { current: null };
-			const stream = createEventStream({
-				onClose: () => onAbortRef.current?.(),
-			});
+			const stream = createEventStream({ onClose: () => onAbortRef.current?.() });
 			void executeRun(stream, params, signal, onAbortRef).catch((err) => {
 				stream.push({
 					type: "error",
@@ -890,9 +814,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		},
 
 		async submitToolResult({ deviceId, sessionId, runId, callId, content, isError = false } = {}) {
-			if (closed) {
-				throw createStateError("Antigravity service is closed");
-			}
+			if (closed) throw createStateError("Antigravity service is closed");
 			if (
 				typeof deviceId !== "string" || !deviceId ||
 				typeof sessionId !== "string" || !sessionId ||
@@ -913,9 +835,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		},
 
 		async steer({ deviceId, sessionId, runId, sections, routeNote, inputs } = {}) {
-			if (closed) {
-				throw createStateError("Antigravity service is closed");
-			}
+			if (closed) throw createStateError("Antigravity service is closed");
 			if (
 				typeof deviceId !== "string" || !deviceId ||
 				typeof sessionId !== "string" || !sessionId ||
@@ -949,39 +869,21 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		async cancel(params = {}) {
 			const { deviceId, sessionId, runId } = params;
 			const scoped = Object.hasOwn(params, "runId") && runId !== undefined;
-			if (scoped && !isValidId(runId)) {
-				throw createArgumentError("Invalid runId");
-			}
-			if (typeof deviceId !== "string" || !deviceId || typeof sessionId !== "string" || !sessionId) {
-				return;
-			}
+			if (scoped && !isValidId(runId)) throw createArgumentError("Invalid runId");
+			if (typeof deviceId !== "string" || !deviceId || typeof sessionId !== "string" || !sessionId) return;
 			const slot = sessions.get(makeSessionKey(deviceId, sessionId));
 			if (!slot) return;
-			for (const queued of slot.queuedRuns) {
-				if (!scoped || queued.runId === runId) {
-					queued.cancelled = true;
-					if (scoped) return;
-				}
-			}
+			if (cancelQueuedWaiters(slot, scoped, runId) && scoped) return;
 			const run = slot.activeRun;
 			if (!run || (scoped && run.runId !== runId)) return;
 			run.aborted = true;
 			run.waiters.failAll("Antigravity run cancelled");
-			if (!run.abortController.signal.aborted) {
-				run.abortController.abort();
-			}
+			if (!run.abortController.signal.aborted) run.abortController.abort();
 			const handle = run.handle ?? slot.driver.activeHandle;
-			if (handle) {
-				await handle.outcome.catch(() => {});
-			} else {
-				await run.settledPromise;
-			}
-			if (run.recyclePromise) {
-				await run.recyclePromise;
-			}
-			if (!slot.driver.alive && slot.mcpRegistration) {
-				invalidateMcpRegistration(slot);
-			}
+			if (handle) await handle.outcome.catch(() => {});
+			else await run.settledPromise;
+			if (run.recyclePromise) await run.recyclePromise;
+			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
 		},
 
 		async close() {
@@ -991,40 +893,13 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			authEpoch += 1;
 			cachedAuth = null;
 			inflightAuthStatus = null;
-			const pendingLogin = activeLogin;
-			if (pendingLogin) {
-				pendingLogin.abortController.abort();
-			}
-			const pendingAuthProbes = [...activeAuthProbes];
-			for (const entry of pendingAuthProbes) {
-				entry.abortController.abort();
-			}
-			const pendingCatalogs = [...activeCatalogs];
-			for (const entry of pendingCatalogs) {
-				entry.abortController.abort();
-			}
 			const allSlots = [...sessions.values()];
 			sessions.clear();
 			await Promise.allSettled([
-				...(pendingLogin ? [pendingLogin.promise] : []),
-				...pendingAuthProbes.map((entry) => entry.promise),
-				...pendingCatalogs.map((entry) => entry.promise),
-				...allSlots.map(async (slot) => {
-					for (const queued of slot.queuedRuns) {
-						queued.cancelled = true;
-					}
-					const run = slot.activeRun;
-					if (run) {
-						run.aborted = true;
-						run.waiters.failAll("Antigravity service closed");
-						if (!run.abortController.signal.aborted) {
-							run.abortController.abort();
-						}
-					}
-					invalidateMcpRegistration(slot);
-					await slot.driver.close("shutdown", "service close");
-				}),
+				abortPendingProbesAndLogin(),
+				...allSlots.map((slot) => retireSlot(slot, "service close", "shutdown")),
 			]);
+			await sharedServer.close("service close");
 			await mcpBridge.close();
 			await store.flush();
 		},

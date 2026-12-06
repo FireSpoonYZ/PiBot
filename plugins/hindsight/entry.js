@@ -61,8 +61,10 @@ export function createPlugin({ installationId, version, dataDir, host }) {
         host.assertCapabilityAllowed(botId, installationId);
       };
       const getBotPolicy = (id) => {
-        if (id !== botId || !active || closed) return { enabled: false, canWrite: false };
-        try { host.assertCapabilityAllowed(botId, installationId); } catch { return { enabled: false, canWrite: false }; }
+        if (id !== botId || !active || closed) return { enabled: false, canWrite: false, autoRecall: false };
+        try { host.assertCapabilityAllowed(botId, installationId); } catch { return { enabled: false, canWrite: false, autoRecall: false }; }
+        // Antigravity ACP keeps a stateful server-side trajectory; disable per-turn ephemeral
+        // autoRecall while preserving durable retain tracking and explicit Hindsight tools.
         return { enabled: true, canRead: true, canWrite: mode === 'read-write', mode, retentionFloor: policy.floor,
           autoRecall: host.isAntigravityBot?.(botId) !== true };
       };
@@ -179,7 +181,9 @@ export function createPlugin({ installationId, version, dataDir, host }) {
             check();
             if (await host.resolveConversationBot(api.conversationId) !== botId) return undefined;
             check();
-            return memory.beforeRequest(request, api, context);
+            const result = await memory.beforeRequest(request, api, context);
+            // Belt-and-suspenders: stateful Antigravity trajectories must never receive ephemeral recall injection.
+            return host.isAntigravityBot?.(botId) === true ? undefined : result;
           },
         },
         actions,
