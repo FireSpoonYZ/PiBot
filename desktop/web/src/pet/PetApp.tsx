@@ -107,7 +107,7 @@ import {
 import { resolvePetTheme } from './theme';
 import { createPetVoice, voiceError, type PetVoiceStatus } from './voice';
 import { VoiceSettings } from './VoiceSettings';
-import { petWindow } from './windowApi';
+import { petSurfaceWidth, petWindow } from './windowApi';
 
 const AUTO_READ_KEY = 'pibot-desktop-pet-auto-read:v1';
 const AUTO_FADE_KEY = 'pibot-desktop-pet-auto-fade:v1';
@@ -253,6 +253,7 @@ export function PetApp() {
   const [avatarState, setAvatarState] = useState<ResolvedPetAvatarState>(INITIAL_RESOLVED_PET_AVATAR_STATE);
   const avatarStateRef = useRef<ResolvedPetAvatarState>(INITIAL_RESOLVED_PET_AVATAR_STATE);
   const windowRevealedRef = useRef(false);
+  const [windowStatusReady, setWindowStatusReady] = useState(false);
   const resolvedAvatar = avatarState.avatar;
   const hasResolvedAvatar = resolvedAvatar !== null;
   const [layout, setLayout] = useState<PetOrientation>({
@@ -943,6 +944,7 @@ export function PetApp() {
         windowDropActionRef.current = windowState.dropAction;
       }
       applyWindowState(windowState, true);
+      setWindowStatusReady(true);
       if (typeof windowState.focused === 'boolean') {
         composerStateRef.current = {
           ...composerStateRef.current,
@@ -1596,7 +1598,7 @@ export function PetApp() {
   // Measure visible stage envelope & hit-test rectangles and sync to Rust native window.
   const syncNativeLayoutRef = useRef<() => void>(() => {});
   const syncNativeLayout = useCallback(() => {
-    if (!avatarStateRef.current.avatar) return;
+    if (!avatarStateRef.current.avatar || !windowStatusReady) return;
     if (!shouldSyncNormalNativeLayout(composerStateRef.current.phase)) return;
     const env = envelopeRef.current;
     const stage = stageRef.current;
@@ -1629,7 +1631,7 @@ export function PetApp() {
     // preventing stale clipped regions while the window is still growing.
     const sizeMatches = doesViewportMatchLayout(
       { width: stage.clientWidth, height: stage.clientHeight },
-      { width, height },
+      { width: petSurfaceWidth(width), height },
     );
 
     const hitRects: PetWindowHitRect[] = [];
@@ -1671,7 +1673,7 @@ export function PetApp() {
         }
       })
       .catch(() => { /* Window may be closing */ });
-  }, [activeBubble, applyWindowState, ctxMenuOpen, resetStageScroll, showComposer]);
+  }, [activeBubble, applyWindowState, ctxMenuOpen, resetStageScroll, showComposer, windowStatusReady]);
 
   syncNativeLayoutRef.current = syncNativeLayout;
 
@@ -1684,7 +1686,7 @@ export function PetApp() {
   // Keep the native pet window hidden until the real avatar has been resolved
   // and mounted into the DOM (child GrokBotAnimatedMark useEffect runs first).
   useEffect(() => {
-    if (!hasResolvedAvatar || windowRevealedRef.current) return;
+    if (!hasResolvedAvatar || !windowStatusReady || windowRevealedRef.current) return;
     let cancelled = false;
     void petWindow('reveal')
       .then((nextState) => {
@@ -1700,7 +1702,7 @@ export function PetApp() {
     return () => {
       cancelled = true;
     };
-  }, [applyWindowState, hasResolvedAvatar]);
+  }, [applyWindowState, hasResolvedAvatar, windowStatusReady]);
 
   useEffect(() => {
     const env = envelopeRef.current;

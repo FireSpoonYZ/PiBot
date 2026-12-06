@@ -372,6 +372,7 @@ pub struct DesktopPetWindowState {
   panel_side: &'static str,
   composer_above: bool,
   composited: bool,
+  reserve_composer_width: bool,
   width: u32,
   height: u32,
   drop_action: PetDropAction,
@@ -392,6 +393,7 @@ fn state_with_focus(
     panel_side: geo.panel_side.as_str(),
     composer_above: geo.current_composer_offset < 0.0,
     composited: geo.composited,
+    reserve_composer_width: cfg!(windows),
     width: geo.current_logical_size.0.round().max(1.0) as u32,
     height: geo.current_logical_size.1.round().max(1.0) as u32,
     drop_action: pet.drop_action(),
@@ -722,6 +724,21 @@ fn plan_dynamic_resize(
     anchor_pos: anchor_clamped,
     collapsed_pos,
   }
+}
+
+fn pending_hit_rects(
+  previous: &[LogicalHitRect], old_anchor: PhysicalPosition<i32>, new_anchor: PhysicalPosition<i32>, scale: f64,
+) -> Vec<LogicalHitRect> {
+  if previous.is_empty() {
+    return vec![LogicalHitRect {
+      x: f64::from(new_anchor.x) / scale - AVATAR_HALF_SIZE,
+      y: f64::from(new_anchor.y) / scale - AVATAR_HALF_SIZE,
+      width: 2.0 * AVATAR_HALF_SIZE, height: 2.0 * AVATAR_HALF_SIZE, radius: 0,
+    }];
+  }
+  let dx = f64::from(new_anchor.x - old_anchor.x) / scale;
+  let dy = f64::from(new_anchor.y - old_anchor.y) / scale;
+  previous.iter().map(|r| LogicalHitRect { x: r.x + dx, y: r.y + dy, ..*r }).collect()
 }
 
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -1580,7 +1597,8 @@ pub async fn desktop_pet_screen(app: AppHandle, webview: Webview) -> Result<Opti
 async fn apply_layout(
   app: &AppHandle,
   window: &WebviewWindow,
-  request: PetWindowLayoutRequest,
+  mut request: PetWindowLayoutRequest,
+  content_expanded: Option<bool>,
 ) -> Result<Option<bool>, BridgeError> {
   let pet = app.state::<DesktopPet>();
   let frame = PetFrame::read(&pet, window).await?;
@@ -1614,10 +1632,10 @@ async fn apply_layout(
   let old_position = frame.position;
   let was_expanded = pet.expanded.load(Ordering::Acquire);
 
-  let (plan, size_changed) = {
+  let (plan, size_changed, collapsed_pos_changed) = {
     let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+    let previous_collapsed_pos = geo.last_collapsed_pos;
     geo.composited = composited;
-    geo.hit_rects = request.hit_rects.clone();
     let plan = (old_position.is_some() || !pet.compositor_positioned).then(|| {
       let cur_pos = old_position.or(geo.last_collapsed_pos).unwrap_or_default();
       let cur_composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
@@ -1642,6 +1660,15 @@ async fn apply_layout(
     let size_changed = current_size.width.abs_diff(target_size.width) > 1
       || current_size.height.abs_diff(target_size.height) > 1
       || plan.is_some_and(|p| p.dock_side != geo.dock_side || p.panel_side != geo.panel_side);
+    if let Some(p) = plan.filter(|_| cfg!(windows) && request.hit_rects.is_empty()) {
+      // WebView2 has not measured the new layout. Keep the last shape relative to the avatar,
+      // rather than making the entire transparent reserve clickable between two frames.
+      let previous = mascot_anchor_in_window(current_size, geo.dock_side, geo.panel_side,
+        (geo.current_composer_offset * scale).round() as i32, scale);
+      let next = mascot_anchor_in_window(target_size, p.dock_side, p.panel_side, next_composer_h_phys, scale);
+      request.hit_rects = pending_hit_rects(&geo.hit_rects, previous, next, scale);
+    }
+    geo.hit_rects = request.hit_rects.clone();
     geo.apply_placement(plan);
     // Never persist compositor-relative coordinates over the X11/desktop preference.
     if let Some(p) = plan.filter(|_| !pet.compositor_positioned) {
@@ -1649,10 +1676,11 @@ async fn apply_layout(
     }
     geo.current_logical_size = applied_logical;
     geo.current_composer_offset = composer_offset;
-    (plan, size_changed)
+    (plan, size_changed, geo.last_collapsed_pos != previous_collapsed_pos)
   };
 
-  pet.expanded.store(is_expanded_size(target_size, collapsed_size), Ordering::Release);
+  let expanded = content_expanded.unwrap_or_else(|| is_expanded_size(target_size, collapsed_size));
+  pet.expanded.store(expanded, Ordering::Release);
 
   let probed_focused = {
     let _guard = pet.begin_layout_apply();
@@ -1715,6 +1743,10 @@ async fn apply_layout(
     }
   };
 
+  // A DPI-triggered layout can settle a drag before the debounced Moved event saves its position.
+  if cfg!(windows) && collapsed_pos_changed && pet.revealed.load(Ordering::Acquire) && pet.visible.load(Ordering::Acquire) {
+    save_current_preference(app, true);
+  }
   let prev_focused = pet.focused.load(Ordering::Acquire);
   let focus_resolution = resolve_focus_after_layout(prev_focused, probed_focused, request.focus);
   pet.focused.store(focus_resolution.stored_focused, Ordering::Release);
@@ -2046,6 +2078,7 @@ pub async fn control_with_layout(
             hit_rects: Vec::new(),
             placement: None,
           },
+          None,
         )
         .await?;
         focus_override = Some(reported_focused);
@@ -2056,7 +2089,7 @@ pub async fn control_with_layout(
         BridgeError::new("INVALID_ARGUMENT", "layout is required", "not-sent")
       })?;
       if let Some(window) = app.get_webview_window(PET_LABEL) {
-        let reported_focused = apply_layout(app, &window, req).await?;
+        let reported_focused = apply_layout(app, &window, req, expanded).await?;
         focus_override = Some(reported_focused);
       }
     }
@@ -2477,8 +2510,11 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else { return };
         let Some(monitor) = window_monitor(&win) else { return };
         let work = WorkArea::from_monitor(&monitor);
-        // An open panel must flip around the dragged avatar before clamping the whole window.
-        let clamped = if pet.expanded.load(Ordering::Acquire) { pos } else { clamp_to_area(pos, size, work) };
+        let scale = resolve_scale_factor(Some(&monitor), &win).unwrap_or(1.0);
+        let collapsed_size = cap_size(LogicalSize::<f64>::from(COLLAPSED_SIZE).to_physical(scale), Some(work));
+        // A reserved Windows surface, like an open panel, follows the avatar rather than its left edge.
+        let track_avatar = pet.expanded.load(Ordering::Acquire) || (cfg!(windows) && is_expanded_size(size, collapsed_size));
+        let clamped = if track_avatar { pos } else { clamp_to_area(pos, size, work) };
         if clamped != pos {
           let _guard = pet.begin_layout_apply();
           #[cfg(windows)]
@@ -2491,18 +2527,13 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let _ = sync_windows_webview_after_layout(&win, hwnd_raw, true, false).await;
           }
         }
-        let scale = resolve_scale_factor(Some(&monitor), &win).unwrap_or(1.0);
-        let collapsed_size = cap_size(
-          LogicalSize::new(COLLAPSED_SIZE.0, COLLAPSED_SIZE.1).to_physical::<u32>(scale),
-          Some(work),
-        );
         let (dock_changed, moved_by_user) = {
           let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
           if !moved_externally(clamped, geo.expected_window_pos) {
             (false, false)
           } else {
             geo.expected_window_pos = Some(clamped);
-            if !pet.expanded.load(Ordering::Acquire) {
+            if !track_avatar {
               let preferred = preferred_collapsed_dock_side(clamped, collapsed_size, Some(work));
               let changed = preferred != geo.dock_side;
               geo.dock_side = preferred;
@@ -2525,7 +2556,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         if dock_changed {
           publish(&app);
         }
-        if moved_by_user && pet.expanded.load(Ordering::Acquire) {
+        if moved_by_user && track_avatar {
           let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ());
         }
         if moved_by_user && pet.visible.load(Ordering::Acquire) {
@@ -2554,16 +2585,16 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         return;
       }
       if let Some(win) = app.get_webview_window(PET_LABEL) {
-        let composited = {
+        let (hit_rects, composited) = {
           let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-          // Old anchor coordinates and hit rects are in the previous monitor's pixels.
+          // Screen anchors are physical; the cached WebView hit rectangles are logical.
           geo.expected_window_pos = None;
           geo.anchor_pos = None;
-          geo.hit_rects.clear();
-          geo.composited
+          if !cfg!(windows) { geo.hit_rects.clear(); }
+          (geo.hit_rects.clone(), geo.composited)
         };
-        apply_window_region(&win, &[], composited);
-        if pet.expanded.load(Ordering::Acquire) { let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ()); }
+        apply_window_region(&win, &hit_rects, composited);
+        if cfg!(windows) || pet.expanded.load(Ordering::Acquire) { let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ()); }
       }
     }
     WindowEvent::DragDrop(drag_event) => {
@@ -2921,6 +2952,18 @@ mod tests {
     assert_eq!(scaled.len(), 2);
     assert_eq!(scaled[0].0, RectI { x: 0, y: 10, width: 96, height: 80 });
     assert_eq!(scaled[1].0, RectI { x: 300, y: 200, width: 100, height: 100 });
+  }
+
+  #[test]
+  fn unmeasured_layout_keeps_only_the_previous_targets_relative_to_the_avatar() {
+    let old = PhysicalPosition::new(240, 96);
+    let new = PhysicalPosition::new(240, 174);
+    let initial = pending_hit_rects(&[], old, old, 1.5);
+    assert!(point_hits_pet_rects(160.0, 64.0, &initial));
+    assert!(!point_hits_pet_rects(12.0, 64.0, &initial));
+    let moved = pending_hit_rects(&initial, old, new, 1.5);
+    assert_eq!(moved[0].y - initial[0].y, 52.0);
+    assert_eq!(moved[0].x, initial[0].x);
   }
 
   #[test]
@@ -3512,6 +3555,7 @@ mod tests {
       panel_side: "top",
       composer_above: false,
       composited: true,
+      reserve_composer_width: true,
       width: 320,
       height: 180,
       drop_action: PetDropAction::LibraryOnly,
