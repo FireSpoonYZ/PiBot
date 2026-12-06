@@ -40,6 +40,7 @@ import {
 import {
   GrokBotAnimatedMark,
   getDefaultBotAvatarPreset,
+  normalizeMouthStyle,
   resolveBotAvatarPreset,
 } from '../../../../web/src/GrokBotAvatar';
 import { isBotActivityBusy } from '../../../../web/src/botActivity';
@@ -112,6 +113,7 @@ import { petSurfaceWidth, petWindow } from './windowApi';
 const AUTO_READ_KEY = 'pibot-desktop-pet-auto-read:v1';
 const AUTO_FADE_KEY = 'pibot-desktop-pet-auto-fade:v1';
 const DND_KEY = 'pibot-desktop-pet-dnd:v1';
+const AVATAR_CONFIG_STORE_KEY = 'bot-hub-avatar-config-v2';
 const AUTO_FADE_MS = 10_000;
 const PROACTIVE_AUTO_TUCK_MS = 15_000;
 
@@ -974,7 +976,7 @@ export function PetApp() {
     windowVisibleRef.current = false;
   }, [clearAvatarPressResetTimer, clearComposerTimers, clearMascotDwellTimer, voice]);
 
-  // Theme & page visibility sync
+  // Theme, local avatar fallback & page visibility sync
   useEffect(() => {
     const visibility = () => setPageVisible(!document.hidden);
     const mql = typeof window.matchMedia === 'function'
@@ -986,14 +988,30 @@ export function PetApp() {
       document.documentElement.dataset.theme = theme;
       document.documentElement.style.colorScheme = resolved;
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === 'desktop-theme' || event.key === 'pibot.ui-theme.v1') {
+        syncTheme();
+      }
+      if (event.key === null || event.key === AVATAR_CONFIG_STORE_KEY) {
+        const current = snapshotRef.current;
+        const hasCenterRevision = typeof current.avatarRevision === 'number' && current.avatarRevision > 0;
+        if (current.avatarReady && !current.avatar && !hasCenterRevision) {
+          const nextAvatarState = resolvePetAvatarState(current, avatarStateRef.current, PET_AVATAR_RESOLVER);
+          if (nextAvatarState !== avatarStateRef.current) {
+            avatarStateRef.current = nextAvatarState;
+            setAvatarState(nextAvatarState);
+          }
+        }
+      }
+    };
     syncTheme();
     document.addEventListener('visibilitychange', visibility);
-    window.addEventListener('storage', syncTheme);
+    window.addEventListener('storage', onStorage);
     if (mql?.addEventListener) mql.addEventListener('change', syncTheme);
     else if (mql?.addListener) mql.addListener(syncTheme);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
-      window.removeEventListener('storage', syncTheme);
+      window.removeEventListener('storage', onStorage);
       if (mql?.removeEventListener) mql.removeEventListener('change', syncTheme);
       else if (mql?.removeListener) mql.removeListener(syncTheme);
     };
@@ -1730,12 +1748,13 @@ export function PetApp() {
   }, [tryCommitComposerOpen]);
 
   const currentTargetKey = targetKey(snapshot);
+  const hasCustomMouth = normalizeMouthStyle(resolvedAvatar?.mouthStyle) !== 'none';
   const localMascotOverride: GrokMascotState | null = recording
     ? 'listening'
     : transcribing
       ? 'thinking'
       : speaking
-        ? 'dictating'
+        ? (hasCustomMouth ? 'streaming' : 'dictating')
         : null;
   const rawMascotState: GrokMascotState = localMascotOverride ?? snapshot.mascotState;
   const hasLocalMascotOverride = localMascotOverride !== null;
@@ -1792,6 +1811,7 @@ export function PetApp() {
       ? 'primary'
       : 'attention';
 
+  const isPetTalking = displayedMascotState === 'streaming' || (speaking && hasCustomMouth);
   const canRecallReply = Boolean(latestReply && (!activeBubble || activeBubble.kind !== 'speech'));
   canRecallReplyRef.current = canRecallReply;
   const dropActive = dropState?.phase === 'enter' || dropState?.phase === 'uploading';
@@ -2563,11 +2583,15 @@ export function PetApp() {
                 seedId={avatarState.seedKey || targetKey(snapshot) || 'desktop-pet'}
                 shape={resolvedAvatar.shape}
                 color={resolvedAvatar.color}
+                eyeStyle={resolvedAvatar.eyeStyle}
+                mouthStyle={resolvedAvatar.mouthStyle}
                 state={displayedMascotState}
                 size={88}
                 maxFrameRate={busy || recording || transcribing || speaking ? 30 : 18}
                 isPlaying={pageVisible}
                 isStatic={false}
+                isTalking={isPetTalking}
+                isFollowingPointer={pageVisible}
               />
             ) : null}
             {showDotBadge ? <span className={`pet-badge-dot is-${dotTone}`} aria-hidden="true" /> : null}

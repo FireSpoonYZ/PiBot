@@ -901,7 +901,7 @@ export function HostPage({
   const [editVoiceLang, setEditVoiceLang] = useState('自动'); // i18n-ok
 
   // Avatar Picker state (isolated per botKey so cross-Bot navigation never overwrites another Bot's draft)
-  const [avatarTabByBot, setAvatarTabByBot] = useState<Record<string, 'shape' | 'expression'>>({});
+  const [avatarTabByBot, setAvatarTabByBot] = useState<Record<string, 'shape' | 'eyes' | 'mouth'>>({});
   const [draftAvatarsByBot, setDraftAvatarsByBot] = useState<Record<string, BotAvatar>>({});
 
   // Bot Soul & Extensions state
@@ -3907,9 +3907,11 @@ export function HostPage({
     setDraftAvatarsByBot(prev =>
       prev[draftKey] ? prev : { ...prev, [draftKey]: { ...currentPreset } },
     );
-    setAvatarTabByBot(prev =>
-      prev[draftKey] ? prev : { ...prev, [draftKey]: 'shape' },
-    );
+    setAvatarTabByBot(prev => {
+      const existing = prev[draftKey] as string | undefined;
+      if (existing === 'shape' || existing === 'eyes' || existing === 'mouth') return prev;
+      return { ...prev, [draftKey]: existing === 'expression' ? 'eyes' : 'shape' };
+    });
     nav.push({
       screen: 'bot-avatar',
       botKey: targetBotKey,
@@ -8365,8 +8367,14 @@ export function HostPage({
         const fallbackAvatar: BotAvatar = targetBot
           ? resolveBotAvatarPreset(botAvatarKey(targetBot), targetBot.role, targetBot.isPrimary)
           : editAvatarPreset;
-        const currentDraftAvatar = draftAvatarsByBot[draftKey] ?? fallbackAvatar;
-        const currentAvatarTab = avatarTabByBot[draftKey] ?? 'shape';
+        const currentDraftAvatar: BotAvatar = draftAvatarsByBot[draftKey] ?? fallbackAvatar;
+        const rawAvatarTab = avatarTabByBot[draftKey] as string | undefined;
+        const currentAvatarTab: 'shape' | 'eyes' | 'mouth' =
+          rawAvatarTab === 'shape' || rawAvatarTab === 'eyes' || rawAvatarTab === 'mouth'
+            ? rawAvatarTab
+            : rawAvatarTab === 'expression'
+              ? 'eyes'
+              : 'shape';
         return (
           <BotAvatarScreen
             activeBot={targetBot}
@@ -8388,7 +8396,7 @@ export function HostPage({
             }}
             onDone={() =>
               void action.run(async () => {
-                const avatarToSave = currentDraftAvatar;
+                const avatarToSave: BotAvatar = { ...currentDraftAvatar };
                 if (nav.previous?.screen === 'bot-profile' && targetBot) {
                   await saveAvatar(targetBot, avatarToSave);
                 }

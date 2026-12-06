@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { BOT_PRESETS, BOT_PRESET_SKILLS } from '../../center-contract/bot-presets.js';
+import {
+  AVATAR_SHAPES,
+  BOT_AVATAR_EYE_STYLES,
+  BOT_AVATAR_MOUTH_STYLES,
+} from '../../center-contract/operations/bots.js';
 
 const MAX_SOUL_BYTES = 64 * 1024;
 const MAX_ID_BYTES = 256;
@@ -14,26 +19,9 @@ const MODEL_REF_RE = /^[^/\s]+\/.+$/u;
 const VISIBLE_ASCII_DEVICE_ID_RE = /^[\x21-\x7e]{1,200}$/;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
-const AVATAR_SHAPES = new Set([
-  'blob',
-  'cloud',
-  'squircle',
-  'gem',
-  'bean',
-  'arch',
-  'crystal',
-  'teardrop',
-  'pebble',
-  'wedge',
-  'shield',
-  'dome',
-  'hex',
-  'leaf',
-  'egg',
-  'tablet',
-  'capsule',
-  'cylinder',
-]);
+const AVATAR_SHAPE_SET = new Set(AVATAR_SHAPES);
+const AVATAR_EYE_STYLE_SET = new Set(BOT_AVATAR_EYE_STYLES);
+const AVATAR_MOUTH_STYLE_SET = new Set(BOT_AVATAR_MOUTH_STYLES);
 
 const AVATAR_KEYS = new Set([
   'id',
@@ -43,6 +31,8 @@ const AVATAR_KEYS = new Set([
   'expressionIndex',
   'labelZh',
   'labelEn',
+  'eyeStyle',
+  'mouthStyle',
 ]);
 
 const THINKING_LEVELS = new Set([
@@ -256,7 +246,7 @@ function normalizeAvatarInput(raw) {
   ) {
     fail('INVALID_ARGUMENT', 'avatar.id must be a non-empty string of at most 128 characters');
   }
-  if (typeof raw.shape !== 'string' || !AVATAR_SHAPES.has(raw.shape)) {
+  if (typeof raw.shape !== 'string' || !AVATAR_SHAPE_SET.has(raw.shape)) {
     fail('INVALID_ARGUMENT', 'avatar.shape is not a supported shape');
   }
   if (typeof raw.color !== 'string' || !HEX_COLOR_RE.test(raw.color)) {
@@ -284,7 +274,13 @@ function normalizeAvatarInput(raw) {
   ) {
     fail('INVALID_ARGUMENT', 'avatar.labelEn must be a string of at most 128 characters');
   }
-  return {
+  if (raw.eyeStyle !== undefined && (typeof raw.eyeStyle !== 'string' || !AVATAR_EYE_STYLE_SET.has(raw.eyeStyle))) {
+    fail('INVALID_ARGUMENT', 'avatar.eyeStyle is not a supported eye style');
+  }
+  if (raw.mouthStyle !== undefined && (typeof raw.mouthStyle !== 'string' || !AVATAR_MOUTH_STYLE_SET.has(raw.mouthStyle))) {
+    fail('INVALID_ARGUMENT', 'avatar.mouthStyle is not a supported mouth style');
+  }
+  const normalized = {
     id: raw.id,
     shape: raw.shape,
     color: raw.color,
@@ -293,6 +289,13 @@ function normalizeAvatarInput(raw) {
     labelZh: raw.labelZh,
     labelEn: raw.labelEn,
   };
+  if (raw.eyeStyle !== undefined) {
+    normalized.eyeStyle = raw.eyeStyle;
+  }
+  if (raw.mouthStyle !== undefined) {
+    normalized.mouthStyle = raw.mouthStyle;
+  }
+  return normalized;
 }
 
 function assertActor(actor) {
@@ -523,7 +526,7 @@ function sanitizeAvatar(raw) {
   if (
     typeof raw.id !== 'string' ||
     typeof raw.shape !== 'string' ||
-    !AVATAR_SHAPES.has(raw.shape) ||
+    !AVATAR_SHAPE_SET.has(raw.shape) ||
     typeof raw.color !== 'string' ||
     !HEX_COLOR_RE.test(raw.color) ||
     typeof raw.rotation !== 'number' ||
@@ -538,7 +541,7 @@ function sanitizeAvatar(raw) {
   ) {
     return null;
   }
-  return {
+  const avatar = {
     id: raw.id,
     shape: raw.shape,
     color: raw.color,
@@ -547,6 +550,13 @@ function sanitizeAvatar(raw) {
     labelZh: raw.labelZh,
     labelEn: raw.labelEn,
   };
+  if (typeof raw.eyeStyle === 'string' && AVATAR_EYE_STYLE_SET.has(raw.eyeStyle)) {
+    avatar.eyeStyle = raw.eyeStyle;
+  }
+  if (typeof raw.mouthStyle === 'string' && AVATAR_MOUTH_STYLE_SET.has(raw.mouthStyle)) {
+    avatar.mouthStyle = raw.mouthStyle;
+  }
+  return avatar;
 }
 
 function sanitizeResolvedModel(raw) {

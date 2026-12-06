@@ -5,7 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   operations,
+  AVATAR_SHAPES,
   BOT_AVATAR_SHAPES,
+  BOT_AVATAR_EYE_STYLES,
+  BOT_AVATAR_MOUTH_STYLES,
+  BOT_AVATAR_OBJECT_SCHEMA,
   BOT_THINKING_LEVELS,
   BOT_SESSION_ACTIONS,
 } from '../../center-contract/operations/bots.js';
@@ -450,12 +454,23 @@ test('contract operations and server handlers have exact 1-to-1 correspondence a
     assert.deepEqual([...op.audiences], ['oauth']);
   }
 
-  // Verify strict structured avatar schema (no raw arbitrary object)
+  // Verify strict structured avatar schema (7 required base fields + optional eyeStyle/mouthStyle, no arbitrary extra keys)
+  assert.deepEqual([...AVATAR_SHAPES], [...BOT_AVATAR_SHAPES]);
+  assert.equal(AVATAR_SHAPES.length, 18);
+  assert.deepEqual(
+    [...BOT_AVATAR_EYE_STYLES],
+    ['auto', 'happy', 'sleepy', 'squinted', 'surprised', 'inspecting', 'calm', 'confused'],
+  );
+  assert.deepEqual(
+    [...BOT_AVATAR_MOUTH_STYLES],
+    ['none', 'smile', 'smirk', 'oh', 'grin', 'flat', 'unsure', 'frown'],
+  );
   const avatarOp = operations.find((op) => op.name === 'pibot_bot_set_avatar');
   assert.ok(avatarOp);
   const avatarVariants = avatarOp.inputSchema.properties.avatar.anyOf;
   assert.equal(avatarVariants.length, 2);
   const avatarObjectSchema = avatarVariants.find((variant) => variant.type === 'object');
+  assert.deepEqual(avatarObjectSchema, BOT_AVATAR_OBJECT_SCHEMA);
   assert.equal(avatarObjectSchema.additionalProperties, false);
   assert.deepEqual(avatarObjectSchema.required, [
     'id',
@@ -466,8 +481,12 @@ test('contract operations and server handlers have exact 1-to-1 correspondence a
     'labelZh',
     'labelEn',
   ]);
-  assert.deepEqual(avatarObjectSchema.properties.shape.enum, [...BOT_AVATAR_SHAPES]);
+  assert.deepEqual(avatarObjectSchema.properties.shape.enum, [...AVATAR_SHAPES]);
   assert.equal(avatarObjectSchema.properties.color.pattern, '^#[0-9a-fA-F]{6}$');
+  assert.equal(avatarObjectSchema.properties.eyeStyle.type, 'string');
+  assert.deepEqual(avatarObjectSchema.properties.eyeStyle.enum, [...BOT_AVATAR_EYE_STYLES]);
+  assert.equal(avatarObjectSchema.properties.mouthStyle.type, 'string');
+  assert.deepEqual(avatarObjectSchema.properties.mouthStyle.enum, [...BOT_AVATAR_MOUTH_STYLES]);
 
   const modelOp = operations.find((op) => op.name === 'pibot_bot_set_model');
   assert.deepEqual(
@@ -881,6 +900,8 @@ test('production invokeOwnerAction and openCenterStore: bots_list uses reusable 
       ['GET /api/devices/:deviceId/bots', (req) => store.listDeviceBots(req.params.deviceId).map((bot) => store.withResolvedModel(bot))],
       ['GET /api/devices/:deviceId/bots/:botId/model-config', (req) => store.getBotModelConfig(req.params.deviceId, req.params.botId)],
       ['PUT /api/devices/:deviceId/bots/:botId/model-config', (req) => store.putBotModelConfig(req.params.deviceId, req.params.botId, req.body.expectedRevision, req.body.value)],
+      ['GET /api/devices/:deviceId/bots/:botId/avatar', (req) => store.getBotAvatar(req.params.deviceId, req.params.botId)],
+      ['PUT /api/devices/:deviceId/bots/:botId/avatar', (req) => store.putBotAvatar(req.params.deviceId, req.params.botId, req.body.expectedRevision, req.body.value)],
     ]);
     const handlers = createHandlers({
       owner: (method, routePath, input) => invokeOwnerAction(actions, method, routePath, input),
@@ -906,11 +927,192 @@ test('production invokeOwnerAction and openCenterStore: bots_list uses reusable 
     assert.equal(cleared.effective.modelRef, 'openai/gpt-5');
     assert.equal(cleared.effective.codemode, true);
 
+    // Persisting avatar with optional eyeStyle and mouthStyle survives SQLite round-trip and list reads.
+    const avatarSaved = await handlers.pibot_bot_set_avatar(
+      {
+        deviceId: 'dev-1',
+        botId: 'bot-1',
+        expectedRevision: 0,
+        avatar: makeAvatar({ eyeStyle: 'sleepy', mouthStyle: 'grin' }),
+      },
+      oauthActor,
+    );
+    assert.equal(avatarSaved.revision, 1);
+    assert.equal(avatarSaved.value.eyeStyle, 'sleepy');
+    assert.equal(avatarSaved.value.mouthStyle, 'grin');
+    assert.deepEqual(store.getBotAvatar('dev-1', 'bot-1').value, makeAvatar({ eyeStyle: 'sleepy', mouthStyle: 'grin' }));
+
     const listedAfter = await handlers.pibot_bots_list({ deviceId: 'dev-1' }, oauthActor);
     assert.equal(listedAfter.bots[0].resolvedModel.effectiveModelRef, 'openai/gpt-5');
     assert.equal(listedAfter.bots[0].resolvedModel.source, 'center_default');
+    assert.equal(listedAfter.bots[0].avatar.eyeStyle, 'sleepy');
+    assert.equal(listedAfter.bots[0].avatar.mouthStyle, 'grin');
   } finally {
     store.close();
     fs.rmSync(dataRoot, { recursive: true, force: true });
   }
+});
+
+test('pibot_bot_set_avatar and read operations validate and preserve optional eyeStyle/mouthStyle while keeping legacy 7-field compatibility', async () => {
+  const { handlers, ownerCalls } = createHarness();
+  const actor = { kind: 'oauth', clientId: 'client-avatar' };
+
+  // Legacy 7-field write stays cleanly 7-field (does not synthesize eyeStyle/mouthStyle keys)
+  const legacySaved = await handlers.pibot_bot_set_avatar(
+    {
+      deviceId: 'dev-1',
+      botId: 'bot-1',
+      expectedRevision: 1,
+      avatar: makeAvatar({ id: 'legacy-blob', shape: 'blob', color: '#2B70F6', rotation: 0, expressionIndex: 0 }),
+    },
+    actor,
+  );
+  assert.equal(legacySaved.revision, 2);
+  assert.equal('eyeStyle' in legacySaved.value, false);
+  assert.equal('mouthStyle' in legacySaved.value, false);
+  const legacyWriteBody = ownerCalls.at(-1).body;
+  assert.equal('eyeStyle' in legacyWriteBody.value, false);
+  assert.equal('mouthStyle' in legacyWriteBody.value, false);
+
+  // Single optional field writes preserve only the provided field
+  const eyeOnly = await handlers.pibot_bot_set_avatar(
+    {
+      deviceId: 'dev-1',
+      botId: 'bot-1',
+      expectedRevision: 2,
+      avatar: makeAvatar({ eyeStyle: 'happy' }),
+    },
+    actor,
+  );
+  assert.equal(eyeOnly.revision, 3);
+  assert.equal(eyeOnly.value.eyeStyle, 'happy');
+  assert.equal('mouthStyle' in eyeOnly.value, false);
+
+  const mouthOnly = await handlers.pibot_bot_set_avatar(
+    {
+      deviceId: 'dev-1',
+      botId: 'bot-1',
+      expectedRevision: 3,
+      avatar: makeAvatar({ mouthStyle: 'smirk' }),
+    },
+    actor,
+  );
+  assert.equal(mouthOnly.revision, 4);
+  assert.equal('eyeStyle' in mouthOnly.value, false);
+  assert.equal(mouthOnly.value.mouthStyle, 'smirk');
+
+  // All canonical eyeStyle and mouthStyle enum values are accepted and preserved on write receipts
+  let rev = 4;
+  for (let i = 0; i < BOT_AVATAR_EYE_STYLES.length; i += 1) {
+    const eyeStyle = BOT_AVATAR_EYE_STYLES[i];
+    const mouthStyle = BOT_AVATAR_MOUTH_STYLES[i];
+    const receipt = await handlers.pibot_bot_set_avatar(
+      {
+        deviceId: 'dev-1',
+        botId: 'bot-1',
+        expectedRevision: rev,
+        avatar: makeAvatar({ eyeStyle, mouthStyle }),
+      },
+      actor,
+    );
+    rev += 1;
+    assert.equal(receipt.revision, rev);
+    assert.equal(receipt.value.eyeStyle, eyeStyle);
+    assert.equal(receipt.value.mouthStyle, mouthStyle);
+  }
+
+  // Last combo ('confused' + 'frown') is preserved by sanitizeAvatar across pibot_bot_get and pibot_bots_list
+  const expectedEye = BOT_AVATAR_EYE_STYLES.at(-1);
+  const expectedMouth = BOT_AVATAR_MOUTH_STYLES.at(-1);
+  const detail = await handlers.pibot_bot_get({ deviceId: 'dev-1', botId: 'bot-1' }, actor);
+  assert.equal(detail.avatar.revision, rev);
+  assert.equal(detail.avatar.value.eyeStyle, expectedEye);
+  assert.equal(detail.avatar.value.mouthStyle, expectedMouth);
+  assert.equal(detail.bot.avatar.eyeStyle, expectedEye);
+  assert.equal(detail.bot.avatar.mouthStyle, expectedMouth);
+
+  const listed = await handlers.pibot_bots_list({ deviceId: 'dev-1' }, actor);
+  const alpha = listed.bots.find((b) => b.botId === 'bot-1');
+  assert.equal(alpha.avatar.eyeStyle, expectedEye);
+  assert.equal(alpha.avatar.mouthStyle, expectedMouth);
+
+  // Invalid eyeStyle / mouthStyle enum values, non-string types, and unknown extra keys are rejected
+  for (const invalidAvatar of [
+    makeAvatar({ eyeStyle: 'laser' }),
+    makeAvatar({ eyeStyle: '' }),
+    makeAvatar({ eyeStyle: null }),
+    makeAvatar({ eyeStyle: 123 }),
+    makeAvatar({ mouthStyle: 'fangs' }),
+    makeAvatar({ mouthStyle: '' }),
+    makeAvatar({ mouthStyle: null }),
+    makeAvatar({ mouthStyle: false }),
+    { ...makeAvatar({ eyeStyle: 'calm', mouthStyle: 'smile' }), hatStyle: 'crown' },
+  ]) {
+    await assert.rejects(
+      () =>
+        handlers.pibot_bot_set_avatar(
+          { deviceId: 'dev-1', botId: 'bot-1', expectedRevision: rev, avatar: invalidAvatar },
+          actor,
+        ),
+      (err) => err?.code === 'INVALID_ARGUMENT',
+    );
+  }
+
+  // sanitizeAvatar on reads strips unknown fields and invalid optional enum values while keeping valid eyeStyle/mouthStyle
+  const storedBots = [
+    {
+      deviceId: 'dev-1',
+      botId: 'bot-valid',
+      name: 'Valid',
+      avatar: { ...makeAvatar({ eyeStyle: 'surprised', mouthStyle: 'oh' }), injectedControl: 'drop-me' },
+      avatarRevision: 2,
+    },
+    {
+      deviceId: 'dev-1',
+      botId: 'bot-bad-opt',
+      name: 'BadOpt',
+      avatar: { ...makeAvatar(), eyeStyle: 'corrupted-eye', mouthStyle: 42 },
+      avatarRevision: 1,
+    },
+  ];
+  const sanitizeHandlers = createHandlers({
+    async owner(method, routePattern, { params = {} } = {}) {
+      const key = `${method} ${routePattern}`;
+      if (key === 'GET /api/devices') {
+        return [{ deviceId: 'dev-1', name: 'Workstation', platform: 'linux', online: false }];
+      }
+      if (key === 'GET /api/devices/:deviceId/bots') return storedBots;
+      if (key === 'GET /api/devices/:deviceId/bots/:botId/model-config') {
+        return { global: {}, overrides: {}, effective: {}, revision: 0 };
+      }
+      if (key === 'GET /api/devices/:deviceId/bots/:botId/cwd') return { value: null, revision: 0 };
+      if (key === 'GET /api/devices/:deviceId/bots/:botId/avatar') {
+        const bot = storedBots.find((b) => b.botId === params.botId);
+        return { value: bot?.avatar ?? null, revision: bot?.avatarRevision ?? 0 };
+      }
+      throw new Error(`Unexpected route: ${key}`);
+    },
+    bridge: { deviceId: 'center-internal', async call() { throw new Error('unexpected bridge call'); } },
+  });
+
+  const sanitizedList = await sanitizeHandlers.pibot_bots_list({ deviceId: 'dev-1' }, actor);
+  const validFromList = sanitizedList.bots.find((b) => b.botId === 'bot-valid');
+  assert.equal('injectedControl' in validFromList.avatar, false);
+  assert.equal(validFromList.avatar.eyeStyle, 'surprised');
+  assert.equal(validFromList.avatar.mouthStyle, 'oh');
+
+  const badOptFromList = sanitizedList.bots.find((b) => b.botId === 'bot-bad-opt');
+  assert.equal('eyeStyle' in badOptFromList.avatar, false);
+  assert.equal('mouthStyle' in badOptFromList.avatar, false);
+  assert.equal(badOptFromList.avatar.shape, 'blob');
+
+  const validDetail = await sanitizeHandlers.pibot_bot_get({ deviceId: 'dev-1', botId: 'bot-valid' }, actor);
+  assert.equal('injectedControl' in validDetail.avatar.value, false);
+  assert.equal(validDetail.avatar.value.eyeStyle, 'surprised');
+  assert.equal(validDetail.avatar.value.mouthStyle, 'oh');
+
+  const badOptDetail = await sanitizeHandlers.pibot_bot_get({ deviceId: 'dev-1', botId: 'bot-bad-opt' }, actor);
+  assert.equal('eyeStyle' in badOptDetail.avatar.value, false);
+  assert.equal('mouthStyle' in badOptDetail.avatar.value, false);
+  assert.equal(badOptDetail.avatar.value.id, 'jarvis-blue');
 });

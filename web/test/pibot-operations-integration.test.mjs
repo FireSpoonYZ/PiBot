@@ -166,3 +166,468 @@ test('owner UI, deferred Bot tool and OAuth MCP share actual Center operations w
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('pibot_bot_set_avatar shares the same Center implementation across Owner HTTP, Bot tool, and authorized MCP with strict validation and authorization', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-avatar-operations-'));
+  const store = openCenterStore({ dataRoot, encryptionKey: randomBytes(32) });
+  const bridge = openHostBridge({ dataRoot, store, relay: { getStatus: () => ({ onlineDeviceIds: [] }) } });
+  const app = Fastify();
+  let routes;
+  try {
+    app.setErrorHandler((err, _req, reply) => reply.code(
+      ({
+        FORBIDDEN: 403,
+        INVALID_ARGUMENT: 400,
+        VALIDATION_FAILED: 400,
+        NOT_FOUND: 404,
+        REVISION_CONFLICT: 409,
+        UNAUTHENTICATED: 401,
+      })[err.code] ?? 500,
+    ).send({ error: err.code ?? 'INTERNAL_ERROR' }));
+
+    const password = 'owner-password-for-avatar-test';
+    await registerAuth(app, { ownerPasswordHash: hashOwnerPassword(password), sessionKey: randomBytes(32) });
+    const { listReleases } = registerClientReleaseRoutes(app, {
+      store,
+      dataRoot,
+      registry: bridge.registry,
+      internalDeviceId: bridge.deviceId,
+      publicUrl,
+    });
+    routes = registerRoutes(app, {
+      store,
+      bridge,
+      packages: {},
+      execution: {},
+      oauth: {},
+      linkUrl: 'wss://center.example.test/v1/link',
+      turns: {},
+      catalog: { status: () => ({ source: 'test' }) },
+      publicUrl,
+      listReleases,
+      createOperations: openOperations,
+    });
+
+    const botsWriteClient = {
+      clientId: 'bots-write-client',
+      clientSecret: randomBytes(32).toString('base64url'),
+      redirectUris: ['https://mcp-client.example.test/callback'],
+      scopes: ['pibot:bots:read', 'pibot:bots:write'],
+    };
+    const botsReadOnlyClient = {
+      clientId: 'bots-read-only-client',
+      clientSecret: randomBytes(32).toString('base64url'),
+      redirectUris: ['https://mcp-client.example.test/callback'],
+      scopes: ['pibot:bots:read'],
+    };
+    const { authenticate } = registerMcpOAuth(app, {
+      publicUrl,
+      clients: [botsWriteClient, botsReadOnlyClient],
+      supportedScopes: operationScopes,
+    });
+    registerMcp(app, { publicUrl, authenticate, operations: routes.operations });
+    await app.ready();
+
+    const deviceId = 'avatar-host';
+    const botId = 'avatar-bot';
+    const deviceToken = randomBytes(32).toString('base64url');
+    bridge.registry.register({ deviceId, token: deviceToken, displayName: 'Avatar Host' });
+    store.replaceDeviceBots(deviceId, [{ deviceId, botId, name: 'Avatar Bot' }]);
+
+    const hostHeaders = { authorization: `Bearer ${deviceToken}`, 'x-device-id': deviceId };
+    const hostCall = (name, args = {}, fields = {}, headers = hostHeaders) => app.inject({
+      method: 'POST',
+      url: '/api/host/operations/call',
+      headers,
+      payload: { botId, name, args, ...fields },
+    });
+
+    const botTools = createOperationTools({});
+    const setAvatarTool = botTools.find((item) => item.name === 'pibot_bot_set_avatar');
+    assert.ok(setAvatarTool);
+    assert.equal(setAvatarTool.deferred, true);
+    assert.equal(setAvatarTool.replay, 'unsafe');
+
+    const legacyAvatar = {
+      id: 'jarvis-blue',
+      shape: 'blob',
+      color: '#2B70F6',
+      rotation: 0,
+      expressionIndex: 0,
+      labelZh: '经典蓝',
+      labelEn: 'Classic Blue',
+    };
+
+    // Owner session + CSRF token for owner HTTP writes and OAuth consent
+    const beforeLogin = await app.inject({ method: 'GET', url: '/api/session' });
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/session',
+      headers: { cookie: cookie(beforeLogin), 'x-csrf-token': beforeLogin.json().csrfToken },
+      payload: { password },
+    });
+    assert.equal(login.statusCode, 200, login.body);
+    const loginCookie = cookie(login);
+    const afterLogin = await app.inject({
+      method: 'GET',
+      url: '/api/session',
+      headers: { cookie: loginCookie },
+    });
+    assert.equal(afterLogin.statusCode, 200, afterLogin.body);
+    assert.equal(afterLogin.json().authenticated, true);
+    const ownerCookie = afterLogin.headers['set-cookie'] ? cookie(afterLogin) : loginCookie;
+    const owner = { cookie: ownerCookie };
+    const ownerWrite = { cookie: ownerCookie, 'x-csrf-token': afterLogin.json().csrfToken };
+
+    // 1. Owner HTTP: legacy 7-field write, invalid enum / unknown field rejection (400 VALIDATION_FAILED), and eyeStyle/mouthStyle write
+    const ownerLegacy = await app.inject({
+      method: 'PUT',
+      url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+      headers: ownerWrite,
+      payload: { expectedRevision: 0, value: legacyAvatar },
+    });
+    assert.equal(ownerLegacy.statusCode, 200, ownerLegacy.body);
+    assert.equal(ownerLegacy.json().revision, 1);
+    assert.deepEqual(ownerLegacy.json().value, legacyAvatar);
+    assert.equal('eyeStyle' in ownerLegacy.json().value, false);
+    assert.equal('mouthStyle' in ownerLegacy.json().value, false);
+
+    for (const invalidValue of [
+      { ...legacyAvatar, eyeStyle: 'laser' },
+      { ...legacyAvatar, mouthStyle: 'fangs' },
+      { ...legacyAvatar, eyeStyle: 'happy', hatStyle: 'crown' },
+    ]) {
+      const badOwnerWrite = await app.inject({
+        method: 'PUT',
+        url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+        headers: ownerWrite,
+        payload: { expectedRevision: 1, value: invalidValue },
+      });
+      assert.equal(badOwnerWrite.statusCode, 400, badOwnerWrite.body);
+      assert.equal(badOwnerWrite.json().error, 'VALIDATION_FAILED');
+    }
+
+    const ownerStyled = await app.inject({
+      method: 'PUT',
+      url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+      headers: ownerWrite,
+      payload: {
+        expectedRevision: 1,
+        value: { ...legacyAvatar, eyeStyle: 'happy', mouthStyle: 'smile' },
+      },
+    });
+    assert.equal(ownerStyled.statusCode, 200, ownerStyled.body);
+    assert.equal(ownerStyled.json().revision, 2);
+    assert.equal(ownerStyled.json().value.eyeStyle, 'happy');
+    assert.equal(ownerStyled.json().value.mouthStyle, 'smile');
+
+    const ownerRead1 = await app.inject({
+      method: 'GET',
+      url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+      headers: owner,
+    });
+    assert.equal(ownerRead1.statusCode, 200, ownerRead1.body);
+    assert.equal(ownerRead1.json().revision, 2);
+    assert.equal(ownerRead1.json().value.eyeStyle, 'happy');
+    assert.equal(ownerRead1.json().value.mouthStyle, 'smile');
+
+    // 2. Bot built-in tool (/api/host/operations/call): shares the same CAS revision & store
+    const botAvatarUpdate = await hostCall('pibot_bot_set_avatar', {
+      deviceId,
+      botId,
+      expectedRevision: 2,
+      avatar: {
+        ...legacyAvatar,
+        id: 'coral-wedge',
+        shape: 'wedge',
+        color: '#EA403C',
+        rotation: 12,
+        expressionIndex: 2,
+        eyeStyle: 'inspecting',
+        mouthStyle: 'smirk',
+      },
+    });
+    assert.equal(botAvatarUpdate.statusCode, 200, botAvatarUpdate.body);
+    assert.equal(botAvatarUpdate.json().revision, 3);
+    assert.equal(botAvatarUpdate.json().value.shape, 'wedge');
+    assert.equal(botAvatarUpdate.json().value.eyeStyle, 'inspecting');
+    assert.equal(botAvatarUpdate.json().value.mouthStyle, 'smirk');
+
+    // Owner HTTP immediately observes Bot tool's write
+    const ownerRead2 = await app.inject({
+      method: 'GET',
+      url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+      headers: owner,
+    });
+    assert.equal(ownerRead2.statusCode, 200, ownerRead2.body);
+    assert.equal(ownerRead2.json().revision, 3);
+    assert.equal(ownerRead2.json().value.eyeStyle, 'inspecting');
+    assert.equal(ownerRead2.json().value.mouthStyle, 'smirk');
+
+    // Bot read operations preserve eyeStyle/mouthStyle
+    const botGet = await hostCall('pibot_bot_get', { deviceId, botId });
+    assert.equal(botGet.statusCode, 200, botGet.body);
+    assert.equal(botGet.json().avatar.revision, 3);
+    assert.equal(botGet.json().avatar.value.eyeStyle, 'inspecting');
+    assert.equal(botGet.json().avatar.value.mouthStyle, 'smirk');
+    assert.equal(botGet.json().bot.avatar.eyeStyle, 'inspecting');
+    assert.equal(botGet.json().bot.avatar.mouthStyle, 'smirk');
+
+    const botList = await hostCall('pibot_bots_list', { deviceId });
+    assert.equal(botList.statusCode, 200, botList.body);
+    assert.equal(botList.json().bots[0].avatar.eyeStyle, 'inspecting');
+    assert.equal(botList.json().bots[0].avatar.mouthStyle, 'smirk');
+
+    // Bot CAS conflict, invalid enum, unknown field, and absent Bot rejections
+    assert.equal(
+      (await hostCall('pibot_bot_set_avatar', { deviceId, botId, expectedRevision: 2, avatar: legacyAvatar })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await hostCall('pibot_bot_set_avatar', {
+        deviceId,
+        botId,
+        expectedRevision: 3,
+        avatar: { ...legacyAvatar, eyeStyle: 'laser' },
+      })).statusCode,
+      400,
+    );
+    assert.equal(
+      (await hostCall('pibot_bot_set_avatar', {
+        deviceId,
+        botId,
+        expectedRevision: 3,
+        avatar: { ...legacyAvatar, unknownKey: true },
+      })).statusCode,
+      400,
+    );
+    assert.equal(
+      (await hostCall('pibot_bot_set_avatar', { deviceId, botId, expectedRevision: 3, avatar: legacyAvatar }, { botId: 'absent-bot' })).statusCode,
+      403,
+    );
+
+    // 3. Authorized Center MCP (/mcp with pibot:bots:write) & read-only MCP (/mcp with pibot:bots:read)
+    const resource = publicUrl + '/mcp';
+    const issueToken = async (targetClient) => {
+      const verifier = randomBytes(32).toString('base64url');
+      const consent = await app.inject({
+        method: 'GET',
+        url: MCP_OAUTH_PATHS.authorize + '?' + form({
+          response_type: 'code',
+          client_id: targetClient.clientId,
+          redirect_uri: targetClient.redirectUris[0],
+          scope: targetClient.scopes.join(' '),
+          state: 'avatar-mcp-state',
+          resource,
+          code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+          code_challenge_method: 'S256',
+        }),
+        headers: owner,
+      });
+      assert.equal(consent.statusCode, 200, consent.body);
+      const approved = await app.inject({
+        method: 'POST',
+        url: MCP_OAUTH_PATHS.authorize,
+        headers: { ...owner, 'content-type': 'application/x-www-form-urlencoded' },
+        payload: form({
+          consent_id: /name="consent_id" value="([^"]+)"/.exec(consent.body)[1],
+          csrf_token: /name="csrf_token" value="([^"]+)"/.exec(consent.body)[1],
+          decision: 'approve',
+        }),
+      });
+      assert.equal(approved.statusCode, 302, approved.body);
+      const grant = await app.inject({
+        method: 'POST',
+        url: MCP_OAUTH_PATHS.token,
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        payload: form({
+          grant_type: 'authorization_code',
+          code: new URL(approved.headers.location).searchParams.get('code'),
+          code_verifier: verifier,
+          redirect_uri: targetClient.redirectUris[0],
+          client_id: targetClient.clientId,
+          client_secret: targetClient.clientSecret,
+          resource,
+        }),
+      });
+      assert.equal(grant.statusCode, 200, grant.body);
+      return grant.json().access_token;
+    };
+
+    const botsWriteToken = await issueToken(botsWriteClient);
+    const botsReadOnlyToken = await issueToken(botsReadOnlyClient);
+    const rpc = (method, params = {}, bearer = botsWriteToken) => app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: { authorization: `Bearer ${bearer}`, accept: 'application/json, text/event-stream' },
+      payload: { jsonrpc: '2.0', id: 1, method, params },
+    });
+    const parseMcpPayload = (response) => {
+      const result = response.json().result;
+      assert.ok(result && !result.isError, response.body);
+      return result.structuredContent ?? JSON.parse(result.content[0].text);
+    };
+
+    const writeToolsList = await rpc('tools/list', {}, botsWriteToken);
+    assert.equal(writeToolsList.statusCode, 200, writeToolsList.body);
+    const mcpSetAvatarTool = writeToolsList.json().result.tools.find((t) => t.name === 'pibot_bot_set_avatar');
+    assert.ok(mcpSetAvatarTool);
+    const mcpAvatarObjSchema = mcpSetAvatarTool.inputSchema.properties.avatar.anyOf.find((v) => v.type === 'object');
+    assert.ok(mcpAvatarObjSchema.properties.eyeStyle);
+    assert.ok(mcpAvatarObjSchema.properties.mouthStyle);
+
+    // Authorized MCP write with eyeStyle & mouthStyle
+    const mcpStyledWrite = await rpc('tools/call', {
+      name: 'pibot_bot_set_avatar',
+      arguments: {
+        deviceId,
+        botId,
+        expectedRevision: 3,
+        avatar: {
+          ...legacyAvatar,
+          id: 'mint-hex',
+          shape: 'hex',
+          color: '#10B981',
+          eyeStyle: 'surprised',
+          mouthStyle: 'oh',
+        },
+      },
+    }, botsWriteToken);
+    assert.equal(mcpStyledWrite.statusCode, 200, mcpStyledWrite.body);
+    const mcpStyledPayload = parseMcpPayload(mcpStyledWrite);
+    assert.equal(mcpStyledPayload.revision, 4);
+    assert.equal(mcpStyledPayload.value.shape, 'hex');
+    assert.equal(mcpStyledPayload.value.eyeStyle, 'surprised');
+    assert.equal(mcpStyledPayload.value.mouthStyle, 'oh');
+
+    // Read-only MCP token can read eyeStyle/mouthStyle via pibot_bot_get and pibot_bots_list
+    const mcpGet = await rpc('tools/call', {
+      name: 'pibot_bot_get',
+      arguments: { deviceId, botId },
+    }, botsReadOnlyToken);
+    assert.equal(mcpGet.statusCode, 200, mcpGet.body);
+    const mcpGetPayload = parseMcpPayload(mcpGet);
+    assert.equal(mcpGetPayload.avatar.revision, 4);
+    assert.equal(mcpGetPayload.avatar.value.eyeStyle, 'surprised');
+    assert.equal(mcpGetPayload.avatar.value.mouthStyle, 'oh');
+    assert.equal(mcpGetPayload.bot.avatar.eyeStyle, 'surprised');
+    assert.equal(mcpGetPayload.bot.avatar.mouthStyle, 'oh');
+
+    const mcpList = await rpc('tools/call', {
+      name: 'pibot_bots_list',
+      arguments: { deviceId },
+    }, botsReadOnlyToken);
+    assert.equal(mcpList.statusCode, 200, mcpList.body);
+    const mcpListPayload = parseMcpPayload(mcpList);
+    assert.equal(mcpListPayload.bots[0].avatar.eyeStyle, 'surprised');
+    assert.equal(mcpListPayload.bots[0].avatar.mouthStyle, 'oh');
+
+    // Authorized MCP legacy 7-field write preserves clean 7-field object and updates Owner HTTP view
+    const mcpLegacyWrite = await rpc('tools/call', {
+      name: 'pibot_bot_set_avatar',
+      arguments: { deviceId, botId, expectedRevision: 4, avatar: legacyAvatar },
+    }, botsWriteToken);
+    assert.equal(mcpLegacyWrite.statusCode, 200, mcpLegacyWrite.body);
+    const mcpLegacyPayload = parseMcpPayload(mcpLegacyWrite);
+    assert.equal(mcpLegacyPayload.revision, 5);
+    assert.deepEqual(mcpLegacyPayload.value, legacyAvatar);
+    assert.equal('eyeStyle' in mcpLegacyPayload.value, false);
+    assert.equal('mouthStyle' in mcpLegacyPayload.value, false);
+
+    const ownerRead3 = await app.inject({
+      method: 'GET',
+      url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+      headers: owner,
+    });
+    assert.equal(ownerRead3.statusCode, 200, ownerRead3.body);
+    assert.equal(ownerRead3.json().revision, 5);
+    assert.deepEqual(ownerRead3.json().value, legacyAvatar);
+
+    // Invalid mouthStyle via authorized MCP is rejected without mutating stored avatar
+    const mcpInvalidWrite = await rpc('tools/call', {
+      name: 'pibot_bot_set_avatar',
+      arguments: {
+        deviceId,
+        botId,
+        expectedRevision: 5,
+        avatar: { ...legacyAvatar, mouthStyle: 'fangs' },
+      },
+    }, botsWriteToken);
+    assert.equal(mcpInvalidWrite.statusCode, 200, mcpInvalidWrite.body);
+    assert.ok(mcpInvalidWrite.json().result?.isError || mcpInvalidWrite.json().error, mcpInvalidWrite.body);
+    assert.equal(store.getBotAvatar(deviceId, botId).revision, 5);
+
+    // 4. Unauthorized rejections
+    // 4a. OAuth MCP token with only pibot:bots:read (missing pibot:bots:write) cannot see or call pibot_bot_set_avatar
+    const readOnlyTools = (await rpc('tools/list', {}, botsReadOnlyToken)).json().result.tools.map((t) => t.name);
+    assert.equal(readOnlyTools.includes('pibot_bot_get'), true);
+    assert.equal(readOnlyTools.includes('pibot_bots_list'), true);
+    assert.equal(readOnlyTools.includes('pibot_bot_set_avatar'), false);
+
+    const readOnlyDenied = await rpc('tools/call', {
+      name: 'pibot_bot_set_avatar',
+      arguments: {
+        deviceId,
+        botId,
+        expectedRevision: 5,
+        avatar: { ...legacyAvatar, eyeStyle: 'calm', mouthStyle: 'grin' },
+      },
+    }, botsReadOnlyToken);
+    assert.equal(readOnlyDenied.statusCode, 200, readOnlyDenied.body);
+    assert.ok(readOnlyDenied.json().result?.isError || readOnlyDenied.json().error, readOnlyDenied.body);
+    assert.equal(store.getBotAvatar(deviceId, botId).revision, 5);
+
+    // 4b. Device token (and legacy admin OAuth token) rejected on /mcp with 401 + resource_metadata
+    const oldAdminToken = (await app.inject({
+      method: 'POST',
+      url: '/api/oauth/token',
+      headers: hostHeaders,
+      payload: {},
+    })).json().accessToken;
+    for (const incompatible of [deviceToken, oldAdminToken]) {
+      const deniedList = await rpc('tools/list', {}, incompatible);
+      assert.equal(deniedList.statusCode, 401);
+      assert.match(deniedList.headers['www-authenticate'], /resource_metadata=/);
+      const deniedCall = await rpc('tools/call', {
+        name: 'pibot_bot_set_avatar',
+        arguments: { deviceId, botId, expectedRevision: 5, avatar: legacyAvatar },
+      }, incompatible);
+      assert.equal(deniedCall.statusCode, 401);
+      assert.match(deniedCall.headers['www-authenticate'], /resource_metadata=/);
+    }
+    assert.equal(store.getBotAvatar(deviceId, botId).revision, 5);
+
+    // 4c. Revoked device OAuth grant rejected on /api/host/operations/call with 403
+    store.setDeviceOAuthGrantEnabled(deviceId, false);
+    const revokedHostCall = await hostCall('pibot_bot_set_avatar', {
+      deviceId,
+      botId,
+      expectedRevision: 5,
+      avatar: { ...legacyAvatar, eyeStyle: 'sleepy', mouthStyle: 'flat' },
+    });
+    assert.equal(revokedHostCall.statusCode, 403, revokedHostCall.body);
+    assert.equal(store.getBotAvatar(deviceId, botId).revision, 5);
+
+    // 4d. MCP OAuth token cannot call Owner HTTP or Host operations endpoints directly
+    const mcpOnOwner = await app.inject({
+      method: 'PUT',
+      url: `/api/devices/${deviceId}/bots/${botId}/avatar`,
+      headers: { authorization: `Bearer ${botsWriteToken}` },
+      payload: { expectedRevision: 5, value: legacyAvatar },
+    });
+    assert.equal(mcpOnOwner.statusCode, 401);
+    const mcpOnHost = await hostCall(
+      'pibot_bot_set_avatar',
+      { deviceId, botId, expectedRevision: 5, avatar: legacyAvatar },
+      {},
+      { ...hostHeaders, authorization: `Bearer ${botsWriteToken}` },
+    );
+    assert.equal(mcpOnHost.statusCode, 401);
+  } finally {
+    routes?.close();
+    await app.close();
+    bridge.close();
+    store.close();
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
