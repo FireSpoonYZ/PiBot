@@ -2,7 +2,7 @@
  * Single quiet inline metadata line — zero competing pills. */
 .msg-attr {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 0 var(--space-1, 4px);
   min-width: 0;
@@ -13,6 +13,29 @@
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   margin-bottom: var(--space-1, 4px);
   overflow-wrap: anywhere;
+}
+
+.msg-attr-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.msg-attr[data-source-kind="schedule"] .msg-attr-icon,
+.msg-attr[data-source-kind="task_dispatch"] .msg-attr-icon {
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.msg-attr[data-source-kind="webhook"] .msg-attr-icon {
+  color: var(--state-attention, var(--color-warning, var(--warn)));
+}
+
+.msg-attr[data-source-kind="google-workspace-rule"] .msg-attr-icon {
+  color: var(--state-info, var(--color-info));
 }
 
 .msg-attr-sender {
@@ -50,7 +73,8 @@
 }
 
 .msg-attr-host .msg-attr-channel {
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-weight: var(--weight-medium, 500);
 }
 
 /* Collaborative turn wrapper (shared across desktop/mobile). */

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import {
   groupProcessTimelineSteps,
   partitionAssistantTurnBlocks,
@@ -8,6 +8,11 @@ import {
   type ChatTurn,
   type ChatTurnBlock,
 } from './chatTurnModel';
+import {
+  collectRunningTools,
+  collectToolsFromBlocks,
+  summarizeToolCalls,
+} from './chat-enhancements/semanticTools';
 import {
   readToolPresentation,
   type GoogleApprovalSubmitPayload,
@@ -21,6 +26,25 @@ import { TurnToolCallsSection } from './hub/shared';
 import './turn-process-rail.css';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+const REVEAL_MATCH_EVENT = 'pibot:reveal-match';
+
+function ThinkingDisclosure({
+  text,
+  t,
+}: {
+  text: string;
+  t: (zh: string, en: string) => string;
+}) {
+  return (
+    <details className="bot-chat-thinking turn-thinking-disclosure">
+      <summary>
+        <ChevronRight size={12} aria-hidden="true" className="turn-thinking-chevron" />
+        <span>{t('思考过程', 'Thinking')}</span>
+      </summary>
+      <pre>{text}</pre>
+    </details>
+  );
+}
 
 export interface TurnProcessRailProps {
   blocks: readonly ChatTurnBlock[];
@@ -57,6 +81,18 @@ export function TurnProcessRail({
     }
   }, [expanded]);
 
+  useEffect(() => {
+    const el = collapseRef.current;
+    if (!el) return;
+    const onRevealMatch = () => {
+      setUserOpen(true);
+    };
+    el.addEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
+    return () => {
+      el.removeEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
+    };
+  }, []);
+
   const steps = groupProcessTimelineSteps(blocks);
   if (steps.length === 0) return null;
 
@@ -67,17 +103,60 @@ export function TurnProcessRail({
     else if (block.kind === 'tools') toolCount += block.tools.length;
   }
 
-  const titleLabel = isLive ? t('推进中', 'Working') : t('过程记录', 'Process');
+  const allTools = collectToolsFromBlocks(blocks);
+  const runningTools = isLive ? collectRunningTools(allTools) : [];
+  const hasActiveRunningTools = isLive && runningTools.length > 0;
+  const semanticSummary =
+    allTools.length > 0
+      ? summarizeToolCalls(hasActiveRunningTools ? runningTools : allTools, t, {
+          isLive: hasActiveRunningTools,
+        })
+      : null;
+  const hasSpecializedPhrase = Boolean(semanticSummary?.phrase && !semanticSummary.genericOnly);
+
   const stepEn = narrationCount === 1 ? '1 step' : `${narrationCount} steps`;
   const toolEn = toolCount === 1 ? '1 tool' : `${toolCount} tools`;
-  const metaLabel =
-    narrationCount > 0 && toolCount > 0
-      ? t(`${narrationCount} 步 · ${toolCount} 次工具`, `${stepEn} · ${toolEn}`)
-      : narrationCount > 0
-        ? t(`${narrationCount} 步`, stepEn)
-        : toolCount > 0
-          ? t(`${toolCount} 次工具`, toolEn)
-          : t('思考过程', 'Thinking');
+
+  let titleLabel: string;
+  let metaLabel = '';
+
+  if (hasActiveRunningTools && semanticSummary?.phrase) {
+    titleLabel = semanticSummary.phrase;
+    const parts: string[] = [];
+    if (narrationCount > 0) parts.push(t(`${narrationCount} 步`, stepEn));
+    if (allTools.length > runningTools.length) {
+      parts.push(t(`共 ${toolCount} 次工具`, `${toolCount} total`));
+    }
+    if (semanticSummary.errorCount > 0) {
+      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
+    }
+    metaLabel = parts.join(' · ');
+  } else if (isLive && hasSpecializedPhrase && semanticSummary?.phrase) {
+    titleLabel = t('推进中', 'Working');
+    const parts = [semanticSummary.phrase];
+    if (semanticSummary.errorCount > 0) {
+      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
+    }
+    metaLabel = parts.join(' · ');
+  } else if (!isLive && hasSpecializedPhrase && semanticSummary?.phrase) {
+    titleLabel = semanticSummary.phrase;
+    const parts: string[] = [];
+    if (narrationCount > 0) parts.push(t(`${narrationCount} 步`, stepEn));
+    if (semanticSummary.errorCount > 0) {
+      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
+    }
+    metaLabel = parts.join(' · ');
+  } else {
+    titleLabel = isLive ? t('推进中', 'Working') : t('过程记录', 'Process');
+    metaLabel =
+      narrationCount > 0 && toolCount > 0
+        ? t(`${narrationCount} 步 · ${toolCount} 次工具`, `${stepEn} · ${toolEn}`)
+        : narrationCount > 0
+          ? t(`${narrationCount} 步`, stepEn)
+          : toolCount > 0
+            ? t(`${toolCount} 次工具`, toolEn)
+            : t('思考过程', 'Thinking');
+  }
 
   return (
     <div className={`turn-process-rail${isLive ? ' is-live' : ''}`}>
@@ -86,6 +165,7 @@ export function TurnProcessRail({
         className="turn-process-trigger"
         aria-expanded={expanded}
         aria-controls={bodyId}
+        title={metaLabel ? `${titleLabel} · ${metaLabel}` : titleLabel}
         onClick={() => setUserOpen(!expanded)}
       >
         <span className="turn-process-icon" aria-hidden="true">
@@ -101,8 +181,12 @@ export function TurnProcessRail({
           )}
         </span>
         <span className="turn-process-title">{titleLabel}</span>
-        <span className="turn-process-sep" aria-hidden="true">·</span>
-        <span className="turn-process-meta tabular-nums">{metaLabel}</span>
+        {metaLabel ? (
+          <>
+            <span className="turn-process-sep" aria-hidden="true">·</span>
+            <span className="turn-process-meta tabular-nums">{metaLabel}</span>
+          </>
+        ) : null}
         <ChevronDown
           size={13}
           aria-hidden="true"
@@ -136,10 +220,7 @@ export function TurnProcessRail({
                   <div className="turn-process-step-extras">
                     {step.blocks.map((block) =>
                       block.kind === 'thinking' ? (
-                        <details key={block.id} className="bot-chat-thinking">
-                          <summary>{t('思考过程', 'Thinking')}</summary>
-                          <pre>{block.text}</pre>
-                        </details>
+                        <ThinkingDisclosure key={block.id} text={block.text} t={t} />
                       ) : block.kind === 'tools' ? (
                         <Fragment key={block.id}>{renderToolBlock(block)}</Fragment>
                       ) : null,
@@ -182,6 +263,8 @@ export interface AssistantTurnBodyProps {
   variant?: 'mobile' | 'desktop';
   requesterName?: string;
   trackEntryIds?: boolean;
+  /** 进行中问卷已提升到输入框 Dock 时传入其 key，抑制行内重复渲染。 */
+  suppressedQuestionnaireKey?: string;
   googleContext?: GoogleChatCardContext;
   onOpenLink?: (href: string) => void | Promise<unknown>;
   onSubmitQuestionnaire?: (installationId: string, input: QuestionnaireSubmitPayload) => Promise<unknown>;
@@ -228,6 +311,7 @@ export function AssistantTurnBody({
   variant,
   requesterName,
   trackEntryIds,
+  suppressedQuestionnaireKey,
   googleContext,
   onOpenLink,
   onSubmitQuestionnaire,
@@ -250,6 +334,7 @@ export function AssistantTurnBody({
     disabled,
     variant,
     requesterName,
+    suppressedQuestionnaireKey,
     googleContext,
     onSubmitQuestionnaire,
     onSubmitVaultUnlock,
@@ -313,12 +398,7 @@ export function AssistantTurnBody({
             return renderTools(block.tools, block.id);
           }
           if (block.kind === 'thinking') {
-            return (
-              <details key={block.id} className="bot-chat-thinking">
-                <summary>{t('思考过程', 'Thinking')}</summary>
-                <pre>{block.text}</pre>
-              </details>
-            );
+            return <ThinkingDisclosure key={block.id} text={block.text} t={t} />;
           }
           return (
             <div
@@ -336,12 +416,7 @@ export function AssistantTurnBody({
 
   return (
     <>
-      {turn.thinking ? (
-        <details className="bot-chat-thinking">
-          <summary>{t('思考过程', 'Thinking')}</summary>
-          <pre>{turn.thinking}</pre>
-        </details>
-      ) : null}
+      {turn.thinking ? <ThinkingDisclosure text={turn.thinking} t={t} /> : null}
       {turn.tools && turn.tools.length > 0 ? renderTools(turn.tools) : null}
       {turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} /> : null}
     </>

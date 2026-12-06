@@ -147,7 +147,10 @@
 }
 
 .turn-process-meta {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -354,29 +357,105 @@
   margin-bottom: 0;
 }
 
-.turn-process-step-extras .bot-chat-thinking {
+/* ------------------------------------------------------------------ */
+/* Faint Muted Thinking Disclosure (No Heavy Boxed Border)             */
+/* ------------------------------------------------------------------ */
+
+.bot-chat-thinking,
+.turn-process-step-extras .bot-chat-thinking,
+.bot-chat-thinking.turn-thinking-disclosure,
+.desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  font-family: var(--font-sans);
   font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-muted, var(--ink-tertiary, var(--muted)));
+}
+
+.bot-chat-thinking > summary,
+.turn-process-step-extras .bot-chat-thinking > summary,
+.bot-chat-thinking.turn-thinking-disclosure > summary,
+.desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > summary {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  list-style: none;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-regular, 400);
+  line-height: 1.4;
+  color: var(--ink-muted, var(--ink-tertiary, var(--muted)));
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.bot-chat-thinking > summary::-webkit-details-marker,
+.desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > summary::before {
+  content: none;
+  display: none;
+}
+
+.bot-chat-thinking.turn-thinking-disclosure[open] > summary,
+.desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure[open] > summary {
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
 }
 
-.turn-process-step-extras .bot-chat-thinking > summary {
-  cursor: pointer;
-  user-select: none;
+.turn-thinking-chevron {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  opacity: 0.75;
+  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
-.turn-process-step-extras .bot-chat-thinking > pre {
-  margin: var(--space-1, 4px) 0 0;
-  padding: var(--space-2, 8px) var(--space-3, 12px);
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-family: var(--font-mono);
+.bot-chat-thinking[open] > summary .turn-thinking-chevron {
+  transform: rotate(90deg);
+}
+
+.bot-chat-thinking > summary:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 2px;
+}
+
+.bot-chat-thinking > pre,
+.turn-process-step-extras .bot-chat-thinking > pre,
+.bot-chat-thinking.turn-thinking-disclosure > pre,
+.desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > pre {
+  margin: var(--space-1, 4px) 0 var(--space-1, 4px) 5px;
+  padding: 2px 0 2px var(--space-3, 12px);
+  border: 0;
+  border-top: 0;
+  border-left: 2px solid var(--border-default, var(--color-line, var(--line)));
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-family: var(--font-sans);
   font-size: var(--text-xs, 0.75rem);
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 220px;
+  max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -480,6 +559,11 @@
     background: var(--surface-1, var(--color-surface-1, var(--surface)));
     color: var(--ink-primary, var(--color-text, var(--text)));
   }
+
+  .bot-chat-thinking > summary:hover,
+  .desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > summary:hover {
+    color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -510,6 +594,12 @@
     padding: 6px 10px;
     font-size: var(--text-sm, 0.8125rem);
   }
+
+  .bot-chat-thinking > summary,
+  .bot-chat-thinking.turn-thinking-disclosure > summary {
+    min-height: 32px;
+    padding: 6px 6px 6px 0;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -521,7 +611,9 @@
   .turn-process-chevron,
   .turn-process-collapse,
   .turn-process-collapse.is-open,
-  .turn-process-footer-btn {
+  .turn-process-footer-btn,
+  .bot-chat-thinking > summary,
+  .turn-thinking-chevron {
     transition: none;
   }
 

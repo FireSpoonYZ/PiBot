@@ -12,7 +12,7 @@ function questionsForPresentation(questions) {
     ...(q.multiSelect === true ? { multiSelect: true } : {}),
     options: q.options.map((o) => ({
       label: o.label,
-      description: o.description,
+      ...(typeof o.description === 'string' && o.description.length > 0 ? { description: o.description } : {}),
       ...(typeof o.preview === 'string' && o.preview.length > 0 ? { preview: o.preview } : {}),
     })),
   }));

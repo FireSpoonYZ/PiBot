@@ -3420,7 +3420,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
     submitScheduled(botId, input) {
       assertNonBlank(botId, 'botId');
-      if (!isPlainObject(input) || Object.keys(input).some((key) => !['requestId', 'text', 'stopEpoch'].includes(key)) ||
+      if (!isPlainObject(input) || Object.keys(input).some((key) => !['requestId', 'text', 'stopEpoch', 'title'].includes(key)) ||
+          (input.title !== undefined && typeof input.title !== 'string') ||
           !Number.isSafeInteger(input.stopEpoch) || input.stopEpoch < 0 || input.stopEpoch > turns.stopEpoch(botId)) {
         throw errWithCode('invalid schedule handoff', 'INVALID_ARGUMENT');
       }
@@ -3429,10 +3430,13 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       if (!resumed || !centerOnline || closing || isMaintenance() || turns.isRecoveryPending()) {
         throw errWithCode('schedule handoff is not ready', 'RUNTIME_BUSY');
       }
+      const scheduleName = typeof input.title === 'string' && input.title.trim() !== ''
+        ? input.title.trim().slice(0, 200)
+        : '定时任务';
       return submitPrimary(botId, {
         requestId: input.requestId,
         text: input.text,
-        origin: { sender: { kind: 'host', name: '定时任务' }, replyTo: null },
+        origin: { sender: { kind: 'host', name: scheduleName }, replyTo: null },
       }, input.stopEpoch, { trustedSourceType: 'schedule' });
     },
 

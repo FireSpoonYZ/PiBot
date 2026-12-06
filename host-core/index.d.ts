@@ -915,7 +915,7 @@ export interface TodoPresentation {
 
 export interface QuestionnaireOptionPresentation {
   label: string;
-  description: string;
+  description?: string;
   preview?: string;
 }
 

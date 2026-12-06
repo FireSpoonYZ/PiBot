@@ -75,7 +75,7 @@ function readQuestionnaire(value: unknown): QuestionnairePresentation | null {
     isNonEmpty(q.header) &&
     Array.isArray(q.options) &&
     q.options.length >= 1 &&
-    q.options.every((opt) => isRecord(opt) && isNonEmpty(opt.label) && isNonEmpty(opt.description)),
+    q.options.every((opt) => isRecord(opt) && isNonEmpty(opt.label) && (opt.description === undefined || typeof opt.description === 'string')),
   );
   return validQuestions ? (value as unknown as QuestionnairePresentation) : null;
 }

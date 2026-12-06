@@ -6,6 +6,7 @@ import {
   Globe,
   MessageSquare,
   Mic,
+  Minimize2,
   MoreHorizontal,
   Paperclip,
   RefreshCw,
@@ -52,8 +53,8 @@ import {
   type CenterFilesTransport,
   type FileMentionEditorHandle,
 } from '../center-files';
-import type { DesktopPanelApi } from '../../../desktop/web/src/types';
-import type { BotLiveState, ImageAttachment } from '../../../host-core/index.js';
+import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { BotLiveState, ContextStatus, ImageAttachment } from '../../../host-core/index.js';
 import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution';
 import { Markdown } from '../Markdown';
 import type { FormattedBotModel } from '../bot-settings/modelDisplay';
@@ -81,13 +82,38 @@ import {
   isEditablePrimaryUserTurn,
   type UnifiedQueuedStripItem,
 } from '../composerFlowControl';
-import { ComposerEditBanner, PendingQueueStrip } from '../ComposerFlowStrips';
-import type {
-  GoogleApprovalSubmitPayload,
-  GoogleChatCardContext,
-  QuestionnaireSubmitPayload,
-  VaultUnlockSubmitPayload,
+import { ComposerEditBanner, PendingQueueStrip, QuoteReplyBanner, type QuoteReplyItem } from '../ComposerFlowStrips';
+import {
+  QuestionnaireCard,
+  findActiveDockableQuestionnaire,
+  type GoogleApprovalSubmitPayload,
+  type GoogleChatCardContext,
+  type QuestionnaireSubmitPayload,
+  type VaultUnlockSubmitPayload,
 } from '../ToolPresentation';
+import {
+  ScheduleFoldGroup,
+  ScheduleRunGroup,
+  groupScheduleTurnsForDisplay,
+} from '../ScheduleTurnUi';
+import {
+  CollapsibleUserBubble,
+  InChatFindBar,
+  SelectionQuotePopover,
+  jumpToTurnElement,
+  scrollTurnToTop,
+  useInChatFindShortcut,
+} from '../chat-enhancements';
+import {
+  ContextUsageMeter,
+  QuickModelEffortPopover,
+  TextAttachmentPills,
+  getSteerModifierLabel,
+  shouldConvertPasteToTextPill,
+  useChatDensity,
+  useModifierSteerPreview,
+  type PastedTextAttachment,
+} from '../composer-enhancements';
 import {
   IMAGE_MAX_COUNT,
   ImageAttachmentThumb,
@@ -314,6 +340,27 @@ export interface ChatScreenProps {
   showLocalComposerStop: boolean;
   isDeletingActiveBot: boolean;
   onSendMessage(delivery: TurnDeliveryMode): void;
+
+  // Context usage, quick model/effort switcher, quote reply, long paste pills
+  contextStatus?: ContextStatus | null;
+  contextStatusLoading?: boolean;
+  onRefreshContextStatus?: () => void;
+  contextPopoverOpen?: boolean;
+  onContextPopoverOpenChange?: (open: boolean) => void;
+  connectedToCenter?: boolean;
+  modelBrokerIdentity?: DesktopIdentity | null;
+  modelTargetDeviceId?: string;
+  modelPopoverOpen?: boolean;
+  onModelPopoverOpenChange?: (open: boolean) => void;
+  onOpenChatModel?: () => void;
+  onOpenChatContext?: () => void;
+  onOpenModelSettings?: () => void;
+  onModelSwitched?: (prevName: string, nextName: string) => void;
+  activeQuote?: QuoteReplyItem | null;
+  onSetActiveQuote?: (quote: QuoteReplyItem | null) => void;
+  localPastedTexts?: readonly PastedTextAttachment[];
+  onAddLocalPastedText?: (text: string) => void;
+  onRemoveLocalPastedText?: (id: string) => void;
 }
 
 export function ChatScreen({
@@ -474,10 +521,30 @@ export function ChatScreen({
   showLocalComposerStop,
   isDeletingActiveBot,
   onSendMessage,
+  contextStatus = null,
+  contextStatusLoading = false,
+  onRefreshContextStatus,
+  contextPopoverOpen,
+  onContextPopoverOpenChange,
+  connectedToCenter = false,
+  modelBrokerIdentity = null,
+  modelTargetDeviceId,
+  modelPopoverOpen,
+  onModelPopoverOpenChange,
+  onOpenChatModel,
+  onOpenChatContext,
+  onOpenModelSettings,
+  onModelSwitched,
+  activeQuote = null,
+  onSetActiveQuote,
+  localPastedTexts = [],
+  onAddLocalPastedText,
+  onRemoveLocalPastedText,
 }: ChatScreenProps) {
   const t = useText();
   const centerConn = useCenterConnection();
   const { notify, dismiss } = useNotice();
+  const { density, toggleDensity } = useChatDensity();
   const [remoteDockState, setRemoteDockState] = useState<{ botKey: string; items: ConditionDockItem[] }>({
     botKey: '',
     items: [],
@@ -719,20 +786,22 @@ export function ChatScreen({
   );
   const activeBotBannerTask = activeBotTaskContext.linkedTask;
   const activeBotFocusedStep = activeBotTaskContext.focusedStep;
-  const hasLocalDraft =
-    Boolean(effectiveLocalDraft.trim()) ||
-    hasCenterFileRefs(effectiveLocalBodyParts) ||
-    effectiveLocalAttachments.length > 0;
-  const isVoiceActive = Boolean(voiceCapturing);
-  const isLocalVoiceActive = Boolean(voiceCapturing && voiceCapturing.botId === activeBot.botId);
-
-  // Center Files: onscreen file resolution, preview, 1-click download, and local upload state.
   const scopedEditing =
     activeEditing &&
     activeEditing.botKey === activeBot.key &&
     (!activeChatScope || activeEditing.scopeKey === activeChatScope)
       ? activeEditing
       : null;
+  const hasLocalPastedTexts = !scopedEditing && localPastedTexts.length > 0;
+  const hasLocalDraft =
+    Boolean(effectiveLocalDraft.trim()) ||
+    hasCenterFileRefs(effectiveLocalBodyParts) ||
+    effectiveLocalAttachments.length > 0 ||
+    hasLocalPastedTexts;
+  const isVoiceActive = Boolean(voiceCapturing);
+  const isLocalVoiceActive = Boolean(voiceCapturing && voiceCapturing.botId === activeBot.botId);
+
+  // Center Files: onscreen file resolution, preview, 1-click download, and local upload state.
   const [resolvedFileMap, setResolvedFileMap] = useState<Map<string, CenterFileResolveItem>>(() => new Map());
   const [currentLibraryId, setCurrentLibraryId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<CenterFileRecord | null>(null);
@@ -1203,11 +1272,61 @@ export function ChatScreen({
         : '';
 
   const showSkeletonState = visibleTurns.length === 0 && chatHistoryLoading && !displayGeneratingText;
-  const showSearchEmptyState = visibleTurns.length === 0 && !showSkeletonState && chatSearchActive;
-  const showBotEmptyState = visibleTurns.length === 0 && !showSkeletonState && !chatSearchActive && !displayGeneratingText;
-  const showEmptyOverlay = showSkeletonState || showSearchEmptyState || showBotEmptyState;
+  const showBotEmptyState = visibleTurns.length === 0 && !showSkeletonState && !displayGeneratingText;
+  const showEmptyOverlay = showSkeletonState || showBotEmptyState;
 
   const isArchived = Boolean(activeBot.archivedAt);
+  const activeDockedQa = useMemo(
+    () =>
+      findActiveDockableQuestionnaire(visibleTurns, {
+        active: isBotBusy && !activeBot.archivedAt,
+        disabled: Boolean(activeBot.archivedAt) || !botPanelConnected,
+      }),
+    [visibleTurns, isBotBusy, activeBot.archivedAt, botPanelConnected],
+  );
+  const displayGroups = useMemo(
+    () => groupScheduleTurnsForDisplay(visibleTurns, { forceExpand: chatSearchActive }),
+    [visibleTurns, chatSearchActive],
+  );
+  const lastVisibleTurn = visibleTurns[visibleTurns.length - 1];
+  const findContentVersion = `${activeBot.key}:${visibleTurns.length}:${lastVisibleTurn?.id ?? ''}:${lastVisibleTurn?.text.length ?? 0}:${displayGeneratingText.length}`;
+  useInChatFindShortcut({
+    enabled: visible && !anyDrawerOpen,
+    onOpen: () => {
+      if (!chatSearchOpen) onToggleChatSearch();
+    },
+  });
+  const localSteerPreviewActive =
+    visible &&
+    !isRemoteComposer &&
+    !coarsePointer &&
+    !scopedEditing &&
+    !isVoiceActive &&
+    canSteerLocal &&
+    hasLocalDraft &&
+    !isPreLlmChat &&
+    !isStoppingChat &&
+    !sendingReceipt &&
+    !editSubmitting &&
+    Boolean(activeChatScope) &&
+    !action.busy &&
+    !slashBusy &&
+    !imageUploading &&
+    !isDeletingActiveBot;
+  const localSteerModifierHeld = useModifierSteerPreview(localSteerPreviewActive);
+  const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
+  const handleQuoteSelection = useCallback(
+    (payload: { turnId: string; text: string }) => {
+      if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote) return;
+      const matched = visibleTurns.find(item => item.id === payload.turnId);
+      const author = matched?.role === 'user' ? t('我', 'You') : matched?.attribution?.name || activeBot.role;
+      onSetActiveQuote({ turnId: payload.turnId, text: payload.text, author });
+      if (!isRemoteComposer) {
+        requestAnimationFrame(() => composerEditorRef.current?.focus());
+      }
+    },
+    [activeBot.archivedAt, activeBot.role, scopedEditing, onSetActiveQuote, visibleTurns, isRemoteComposer, composerEditorRef, t],
+  );
   const activeRemoteDockItems =
     !isArchived && isRemoteComposer && remoteDockState.botKey === activeBot.key
       ? remoteDockState.items
@@ -1260,6 +1379,13 @@ export function ChatScreen({
       icon: <Search size={18} aria-hidden="true" />,
       onSelect: () => onToggleChatSearch(),
     });
+    items.push({
+      key: 'density',
+      label: t('紧凑视图', 'Compact view'),
+      icon: <Minimize2 size={18} aria-hidden="true" />,
+      checked: density === 'compact',
+      onSelect: toggleDensity,
+    });
     if (!activeBot.isPrimary && !activeBot.archivedAt) {
       items.push({
         key: 'primary',
@@ -1308,6 +1434,8 @@ export function ChatScreen({
     onOpenBotDmList,
     onOpenBrowser,
     onToggleChatSearch,
+    density,
+    toggleDensity,
     onSetPrimaryBot,
     onRequestArchiveBot,
     onUnarchiveBot,
@@ -1322,6 +1450,28 @@ export function ChatScreen({
 
     if (activeRemoteDockItems.length > 0) {
       items.push(...activeRemoteDockItems);
+    }
+
+    if (activeDockedQa) {
+      items.push({
+        id: 'active-questionnaire',
+        priority: 90,
+        tone: 'info',
+        label: t('待回答问题', 'Questions'),
+        collapsible: false,
+        render: () => (
+          <QuestionnaireCard
+            key={activeDockedQa.key}
+            presentation={activeDockedQa.presentation}
+            active
+            docked
+            collapsible
+            disabled={Boolean(activeBot.archivedAt) || !botPanelConnected}
+            onSubmit={input => onSubmitQuestionnaire(activeDockedQa.presentation.installationId, input)}
+            t={t}
+          />
+        ),
+      });
     }
 
     if (showBrowserStrip && onOpenBrowser && browserTakeoverHint) {
@@ -1400,6 +1550,25 @@ export function ChatScreen({
       });
     }
 
+    if (activeQuote && !scopedEditing) {
+      items.push({
+        id: 'quote-reply',
+        priority: 40,
+        tone: 'info',
+        label: t('引用回复', 'Quote reply'),
+        collapsible: false,
+        render: () => (
+          <QuoteReplyBanner
+            quote={activeQuote}
+            disabled={editSubmitting}
+            onJump={turnId => jumpToTurnElement(chatScrollRef.current, turnId)}
+            onCancel={() => onSetActiveQuote?.(null)}
+            tr={t}
+          />
+        ),
+      });
+    }
+
     if (showLocalQueueStrip) {
       items.push({
         id: 'local-queue',
@@ -1457,6 +1626,10 @@ export function ChatScreen({
   }, [
     isArchived,
     activeRemoteDockItems,
+    activeDockedQa,
+    activeBot.archivedAt,
+    botPanelConnected,
+    onSubmitQuestionnaire,
     showBrowserStrip,
     onOpenBrowser,
     browserTakeoverHint,
@@ -1479,6 +1652,9 @@ export function ChatScreen({
     scopedEditing,
     editSubmitting,
     onCancelEditTurn,
+    activeQuote,
+    chatScrollRef,
+    onSetActiveQuote,
     showLocalQueueStrip,
     localQueuedStripItems,
     queueActionBusy,
@@ -1505,7 +1681,8 @@ export function ChatScreen({
 
   return (
     <main
-      className={`bot-chat-view grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}`}
+      className={`bot-chat-view grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}${chatSearchActive ? ' is-searching' : ''}`}
+      data-chat-density={density}
       aria-hidden={!visible || undefined}
       style={visible ? undefined : { display: 'none' }}
     >
@@ -1520,69 +1697,40 @@ export function ChatScreen({
           <ArrowLeft size={20} aria-hidden="true" />
         </button>
 
-        {chatSearchOpen ? (
-          <div className="grok-chat-header-search" role="search">
-            <Search size={15} className="grok-chat-header-search-icon" aria-hidden="true" />
-            <input
-              type="search"
-              value={chatSearchQuery}
-              onChange={e => onChangeChatSearchQuery(e.target.value)}
-              placeholder={t('查找聊天内容…', 'Search messages…')}
-              aria-label={t('查找聊天内容', 'Search messages')}
-              autoFocus
-            />
-            {chatSearchActive ? (
-              <span className="grok-chat-header-search-count tabular-nums" aria-live="polite">
-                {t(`${visibleTurns.length} 条`, `${visibleTurns.length}`)}
+        <button
+          type="button"
+          className="grok-chat-center-pill grok-chat-identity-btn"
+          onClick={() => onOpenBotProfile(activeBot)}
+          aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
+        >
+          <GrokBotAvatar
+            preset={activeBotPreset}
+            isPrimary={activeBot.isPrimary}
+            busy={isBotBusy}
+            reflecting={Boolean(effectiveChatLive?.learning?.active)}
+            offline={activeBot.online === false}
+            size={28}
+          />
+          <span className="grok-chat-pill-meta">
+            <span className="grok-chat-pill-name">{activeBot.role}</span>
+            {normalSubtitle ? (
+              <span className={`grok-chat-pill-sub${normalSubtitleToneClass}`}>
+                <span className="grok-chat-pill-sub-text">{normalSubtitle}</span>
               </span>
             ) : null}
-            <button
-              type="button"
-              className="grok-chat-header-search-close"
-              aria-label={t('关闭搜索', 'Close search')}
-              onClick={onCloseChatSearch}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="grok-chat-center-pill grok-chat-identity-btn"
-              onClick={() => onOpenBotProfile(activeBot)}
-              aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
-            >
-              <GrokBotAvatar
-                preset={activeBotPreset}
-                isPrimary={activeBot.isPrimary}
-                busy={isBotBusy}
-                reflecting={Boolean(effectiveChatLive?.learning?.active)}
-                offline={activeBot.online === false}
-                size={28}
-              />
-              <span className="grok-chat-pill-meta">
-                <span className="grok-chat-pill-name">{activeBot.role}</span>
-                {normalSubtitle ? (
-                  <span className={`grok-chat-pill-sub${normalSubtitleToneClass}`}>
-                    <span className="grok-chat-pill-sub-text">{normalSubtitle}</span>
-                  </span>
-                ) : null}
-              </span>
-            </button>
+          </span>
+        </button>
 
-            <ConnectionStatusPopover
-              phase={connectionPhase}
-              reason={connectionDetail.trim() || centerConn.error.trim() || null}
-              compact
-              align="end"
-              side="bottom"
-              onRetry={onRetryConnection}
-              retrying={ipcReconnecting}
-              onOpenSettings={onOpenCenterSettings}
-            />
-          </>
-        )}
+        <ConnectionStatusPopover
+          phase={connectionPhase}
+          reason={connectionDetail.trim() || centerConn.error.trim() || null}
+          compact
+          align="end"
+          side="bottom"
+          onRetry={onRetryConnection}
+          retrying={ipcReconnecting}
+          onOpenSettings={onOpenCenterSettings}
+        />
 
         <PopoverMenu
           open={visible && chatTopMenuOpen}
@@ -1610,6 +1758,16 @@ export function ChatScreen({
         />
       </header>
 
+      <InChatFindBar
+        open={visible && chatSearchOpen}
+        query={chatSearchQuery}
+        onQueryChange={onChangeChatSearchQuery}
+        onClose={onCloseChatSearch}
+        containerRef={chatScrollRef}
+        contentVersion={findContentVersion}
+        className="grok-chat-find-bar"
+      />
+
       <section
         className="bot-chat-messages"
         ref={chatScrollRef}
@@ -1636,16 +1794,6 @@ export function ChatScreen({
               <div className="bot-chat-skeleton-bar is-short" aria-hidden="true" />
               <div className="bot-chat-skeleton-bar is-wide" aria-hidden="true" />
               <div className="bot-chat-skeleton-bar is-medium" aria-hidden="true" />
-            </div>
-          </div>
-
-          <div
-            className={`bot-chat-state-layer${showSearchEmptyState ? ' is-active' : ''}`}
-            role={showSearchEmptyState ? 'status' : undefined}
-            aria-hidden={!showSearchEmptyState || undefined}
-          >
-            <div className="bot-chat-search-empty">
-              {t('没有匹配的消息', 'No matching messages')}
             </div>
           </div>
 
@@ -1683,7 +1831,11 @@ export function ChatScreen({
               const editingTargetIdx = scopedEditing
                 ? visibleTurns.findIndex(item => item.role === 'user' && item.entryId === scopedEditing.entryId)
                 : -1;
-              return visibleTurns.map((turn, turnIdx) => {
+              const renderScheduleTriggerExtra = (triggerTurn: ChatTurn) =>
+                triggerTurn.attachments && triggerTurn.attachments.length > 0 ? (
+                  <SentAttachments attachments={triggerTurn.attachments} fetcher={turnAttachmentFetcher} />
+                ) : null;
+              const renderTurn = (turn: ChatTurn, turnIdx: number) => {
                 const isLastTurn = turnIdx === visibleTurns.length - 1;
                 const isLastAssistantTurn = turn.role === 'assistant' && isLastTurn;
                 const isStreamingTurn =
@@ -1711,6 +1863,15 @@ export function ChatScreen({
                   t,
                 ) : '';
                 const hasBubbleActions = Boolean(copyText.trim() || turnEditable || canRetryTurn);
+                const canQuoteTurn = Boolean(!activeBot.archivedAt && !scopedEditing && onSetActiveQuote && copyText.trim());
+                const handleQuoteTurn = (textToQuote: string) => {
+                  if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote || !textToQuote.trim()) return;
+                  const author = turn.role === 'user' ? t('我', 'You') : turn.attribution?.name || activeBot.role;
+                  onSetActiveQuote({ turnId: turn.id, text: textToQuote.trim(), author });
+                  if (!isRemoteComposer) {
+                    requestAnimationFrame(() => composerEditorRef.current?.focus());
+                  }
+                };
                 const renderUserText = () =>
                   turn.bodyParts && hasCenterFileRefs(turn.bodyParts) ? (
                     <InlineFileBody
@@ -1755,6 +1916,7 @@ export function ChatScreen({
                     isLatestTurn={isLastTurn}
                     disabled={Boolean(activeBot.archivedAt) || !botPanelConnected}
                     variant="mobile"
+                    suppressedQuestionnaireKey={activeDockedQa?.key}
                     googleContext={googleContext}
                     onSubmitQuestionnaire={onSubmitQuestionnaire}
                     onSubmitVaultUnlock={onSubmitVaultUnlock}
@@ -1768,6 +1930,7 @@ export function ChatScreen({
 
                 if (isDmTurn) {
                   const dmSummary = resolveBotDmTurnSummary(turn, visibleTurns, turnIdx, t);
+                  const canQuoteDm = Boolean(!activeBot.archivedAt && !scopedEditing && onSetActiveQuote && dmSummary.copyText.trim());
                   return (
                     <div
                       key={turn.id}
@@ -1788,10 +1951,10 @@ export function ChatScreen({
                         {turn.role === 'assistant' ? (
                           <>
                             {showArticle ? (
-                              <>
+                              <div className="bot-chat-quotable" data-quotable-turn={turn.id}>
                                 {renderAssistantBody(true)}
                                 {renderPublishedFiles()}
-                              </>
+                              </div>
                             ) : null}
                             {isAssistantFailure ? (
                               <GrokBotFailureRow
@@ -1811,7 +1974,9 @@ export function ChatScreen({
                                 fetcher={turnAttachmentFetcher}
                               />
                             ) : null}
-                            {renderUserText()}
+                            <CollapsibleUserBubble text={turn.text} forceExpand={chatSearchActive}>
+                              {renderUserText()}
+                            </CollapsibleUserBubble>
                           </>
                         )}
                         <ChatTurnMeta
@@ -1819,6 +1984,8 @@ export function ChatScreen({
                           timestamp={turn.timestamp}
                           durationMs={showTurnDuration ? turn.durationMs : undefined}
                           copyText={dmSummary.copyText}
+                          onQuoteReply={canQuoteDm ? () => handleQuoteTurn(dmSummary.copyText) : undefined}
+                          onScrollToTop={!coarsePointer ? () => scrollTurnToTop(chatScrollRef.current, turn.id) : undefined}
                         />
                       </BotDmFoldCard>
                     </div>
@@ -1866,10 +2033,10 @@ export function ChatScreen({
                           />
                         )}
                         {turn.role === 'assistant' ? (
-                          <>
+                          <div className="bot-chat-quotable" data-quotable-turn={turn.id}>
                             {renderAssistantBody(false)}
                             {renderPublishedFiles()}
-                          </>
+                          </div>
                         ) : null}
                         {turn.role === 'user' && turn.attachments && turn.attachments.length > 0 ? (
                           <SentAttachments
@@ -1877,7 +2044,11 @@ export function ChatScreen({
                             fetcher={turnAttachmentFetcher}
                           />
                         ) : null}
-                        {turn.role === 'user' ? renderUserText() : null}
+                        {turn.role === 'user' ? (
+                          <CollapsibleUserBubble text={turn.text} forceExpand={chatSearchActive}>
+                            {renderUserText()}
+                          </CollapsibleUserBubble>
+                        ) : null}
                       </article>
                     ) : null}
                     {isAssistantFailure ? (
@@ -1895,12 +2066,46 @@ export function ChatScreen({
                       durationMs={showTurnDuration ? turn.durationMs : undefined}
                       copyText={copyText}
                       onEdit={turnEditable && !coarsePointer ? () => onStartEditTurn(turn) : undefined}
+                      onQuoteReply={canQuoteTurn ? () => handleQuoteTurn(copyText) : undefined}
+                      onScrollToTop={!coarsePointer ? () => scrollTurnToTop(chatScrollRef.current, turn.id) : undefined}
                     />
                   </div>
                 );
+              };
+
+              return displayGroups.map(group => {
+                if (group.kind === 'schedule-fold-group') {
+                  return (
+                    <ScheduleFoldGroup
+                      key={group.id}
+                      id={group.id}
+                      runs={group.runs}
+                      forceExpand={chatSearchActive}
+                      renderReply={(replyTurn, replyIdx) => renderTurn(replyTurn, replyIdx)}
+                      renderTriggerExtra={triggerTurn => renderScheduleTriggerExtra(triggerTurn)}
+                    />
+                  );
+                }
+                if (group.kind === 'schedule-run') {
+                  return (
+                    <ScheduleRunGroup
+                      key={group.id}
+                      run={group}
+                      forceExpandTrigger={chatSearchActive}
+                      renderReply={(replyTurn, replyIdx) => renderTurn(replyTurn, replyIdx)}
+                      triggerExtraContent={renderScheduleTriggerExtra(group.triggerTurn)}
+                    />
+                  );
+                }
+                return renderTurn(group.turn, group.index);
               });
             })()}
           </div>
+          <SelectionQuotePopover
+            containerRef={chatScrollRef}
+            onQuote={handleQuoteSelection}
+            disabled={!visible || Boolean(activeBot.archivedAt) || Boolean(scopedEditing) || !onSetActiveQuote}
+          />
           <GrokBotWorkingSlot
             key={activeBot.key}
             botKey={activeBot.key}
@@ -1949,6 +2154,43 @@ export function ChatScreen({
 
         {/* Unified priority-ordered ConditionDock above composer */}
         <ConditionDock key={activeBot.key} items={dockItems} className="chat-condition-dock" />
+
+        {visible && !isArchived && !isLocalVoiceActive && (activeBot.hostKind === 'local' || isRemoteComposer) ? (
+          <div className="grok-composer-meta-row">
+            <QuickModelEffortPopover
+              api={remoteApi && modelBrokerIdentity ? remoteApi : undefined}
+              identity={modelBrokerIdentity}
+              deviceId={modelTargetDeviceId}
+              botId={activeBot.botId}
+              fallbackBot={activeBot}
+              connectedToCenter={connectedToCenter}
+              disabled={isArchived}
+              open={modelPopoverOpen}
+              onOpenChange={onModelPopoverOpenChange}
+              onOpenFullSettings={onOpenModelSettings}
+              onModelSwitched={onModelSwitched}
+              align="start"
+              side="top"
+            />
+            <ContextUsageMeter
+              status={contextStatus}
+              loading={contextStatusLoading}
+              onOpen={onRefreshContextStatus}
+              onCompact={() => onRunSlashCommand('/compact')}
+              compactDisabled={
+                isArchived ||
+                !botPanelConnected ||
+                Boolean(slashBusy) ||
+                (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))
+              }
+              compacting={slashBusy === '/compact'}
+              open={contextPopoverOpen}
+              onOpenChange={onContextPopoverOpenChange}
+              align="end"
+              side="top"
+            />
+          </div>
+        ) : null}
 
         {!visible ? null : activeBot.archivedAt ? (
           <div className="grok-card-group composer-archived-banner" role="status">
@@ -2031,6 +2273,11 @@ export function ChatScreen({
             onTaskMessageSent={onTaskMessageSent}
             onDockItemsChange={onRemoteDockItemsChange}
             hideInlineEditBanner
+            activeQuote={activeQuote}
+            onClearQuote={() => onSetActiveQuote?.(null)}
+            onRestoreQuote={quote => onSetActiveQuote?.(quote)}
+            onOpenModel={onOpenChatModel}
+            onOpenContext={onOpenChatContext}
           />
         ) : activeBot.hostKind === 'remote' ? (
           <p className="hint" role="status">{t('连接目标设备后可输入消息。', 'Connect to the device to enter a message.')}</p>
@@ -2065,6 +2312,16 @@ export function ChatScreen({
                     }
                   />
                 </div>
+              ) : null}
+            </SmoothExpand>
+
+            <SmoothExpand open={hasLocalPastedTexts}>
+              {hasLocalPastedTexts ? (
+                <TextAttachmentPills
+                  attachments={localPastedTexts}
+                  disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
+                  onRemove={id => onRemoveLocalPastedText?.(id)}
+                />
               ) : null}
             </SmoothExpand>
 
@@ -2170,6 +2427,15 @@ export function ChatScreen({
                     onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickLocalCenterFiles() : undefined}
                     onClickFile={openFilePreviewFromRef}
                     onPasteImages={files => onPickLocalImages('photos', files)}
+                    onPaste={e => {
+                      if (scopedEditing || !activeChatScope || Boolean(slashBusy) || editSubmitting || !onAddLocalPastedText) return;
+                      const items = e.clipboardData?.items;
+                      if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
+                      const plain = e.clipboardData?.getData('text/plain') ?? '';
+                      if (!plain || !shouldConvertPasteToTextPill(plain)) return;
+                      e.preventDefault();
+                      onAddLocalPastedText(plain);
+                    }}
                     onKeyDown={e => {
                       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Escape' && scopedEditing && !editSubmitting) {
@@ -2183,6 +2449,11 @@ export function ChatScreen({
                         return;
                       }
                       if (slash.onKeyDown(e)) return;
+                      if (e.key === 'Escape' && !scopedEditing && activeQuote) {
+                        e.preventDefault();
+                        onSetActiveQuote?.(null);
+                        return;
+                      }
                       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                         e.preventDefault();
                         if (!activeChatScope) return;
@@ -2247,9 +2518,10 @@ export function ChatScreen({
                           {!scopedEditing && canSteerLocal ? (
                             <button
                               type="button"
-                              className="grok-composer-steer-btn"
+                              className={`grok-composer-steer-btn${localSteerModifierHeld ? ' is-steer-preview' : ''}`}
+                              data-steer-preview={localSteerModifierHeld ? 'true' : undefined}
                               aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
-                              title={t('打断并立即发送 (Ctrl+Enter)', 'Interrupt & send immediately (Ctrl+Enter)')}
+                              title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
                               disabled={!activeChatScope || sendingReceipt || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
                               onClick={() => onSendMessage('steer')}
                             >

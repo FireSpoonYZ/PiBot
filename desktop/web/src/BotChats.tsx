@@ -29,6 +29,7 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
+  Rows3,
   Search,
   Settings,
   Sparkles,
@@ -84,6 +85,7 @@ import type {
   BotDirectoryEntry,
   BotRecord,
   ClearHistoryResult,
+  ContextStatus,
   MessageMember,
   CompactResult,
   DevicesDirectoryItem,
@@ -101,7 +103,9 @@ import type {
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
 import {
+  QuestionnaireCard,
   readToolPresentation,
+  type ActiveDockableQuestionnaire,
   type GoogleApprovalSubmitPayload,
   type GoogleChatCardContext,
   type QuestionnaireSubmitPayload,
@@ -157,7 +161,35 @@ import {
   stripTrailingHostAttachmentLines,
   type UnifiedQueuedStripItem,
 } from '../../../web/src/composerFlowControl';
-import { ComposerEditBanner, PendingQueueStrip } from '../../../web/src/ComposerFlowStrips';
+import {
+  ComposerEditBanner,
+  PendingQueueStrip,
+  QuoteReplyBanner,
+  type QuoteReplyItem,
+} from '../../../web/src/ComposerFlowStrips';
+import {
+  jumpToTurnElement,
+  useInChatFindShortcut,
+  type SelectionQuotePayload,
+} from '../../../web/src/chat-enhancements';
+import {
+  ContextUsageMeter,
+  QuickModelEffortPopover,
+  TextAttachmentPills,
+  createPastedTextAttachment,
+  getSteerModifierLabel,
+  parseSlashCommand,
+  parseUiSlashCommand,
+  serializeMessageWithTextAttachments,
+  shouldConvertPasteToTextPill,
+  useChatDensity,
+  useModifierSteerPreview,
+  useTypingRedirect,
+  useUnifiedSlashAutocomplete,
+  type PastedTextAttachment,
+  type SlashCommandName,
+  type SlashSkillItem,
+} from '../../../web/src/composer-enhancements';
 import { BotAvatarStudio } from './BotAvatarStudio';
 import { targetApi } from './targetApi';
 import { HistoryEpochChangedError, readHistoryPage } from './history';
@@ -1550,15 +1582,43 @@ function CreateGroupForm({
   );
 }
 
-const SLASH_COMMANDS: ReadonlyArray<{ command: SlashCommandName; label: string; desc: string }> = [
-  { command: '/clear', label: '/clear', desc: '清空当前对话历史' },
-  { command: '/compact', label: '/compact', desc: '压缩上下文记忆' },
-];
-type SlashCommandName = '/clear' | '/compact';
-/** 与手机端 Host.tsx parseSlashCommand 一致：整段输入精确匹配命令才走控制方法，否则是普通文本。 */
-function parseSlashCommand(text: string): SlashCommandName | null {
-  const trimmed = text.trim();
-  return SLASH_COMMANDS.find((c) => c.command === trimmed)?.command ?? null;
+interface CrossBotAttentionItem {
+  deviceId: string;
+  botId: string;
+  role: string;
+  questionnaire?: { conversationId: string; requestId: string };
+}
+
+interface StoredPastedTextDraft {
+  items: PastedTextAttachment[];
+  nextSeq: number;
+}
+
+const MAX_PASTED_TEXT_DRAFT_BOTS = 40;
+const pastedTextDraftStore = new Map<string, StoredPastedTextDraft>();
+
+function readPastedTextDraft(key: string): StoredPastedTextDraft {
+  const existing = pastedTextDraftStore.get(key);
+  if (!existing) return { items: [], nextSeq: 0 };
+  return { items: [...existing.items], nextSeq: existing.nextSeq };
+}
+
+function writePastedTextDraft(key: string, draft: StoredPastedTextDraft): void {
+  if (!key) return;
+  if (draft.items.length === 0) {
+    pastedTextDraftStore.delete(key);
+    return;
+  }
+  if (pastedTextDraftStore.has(key)) {
+    pastedTextDraftStore.delete(key);
+  }
+  pastedTextDraftStore.set(key, { items: [...draft.items], nextSeq: draft.nextSeq });
+  if (pastedTextDraftStore.size > MAX_PASTED_TEXT_DRAFT_BOTS) {
+    const oldestKey = pastedTextDraftStore.keys().next().value;
+    if (oldestKey !== undefined) {
+      pastedTextDraftStore.delete(oldestKey);
+    }
+  }
 }
 
 type SendNotice = {
@@ -1566,7 +1626,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, onReleaseNotSent, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, onInsertSlash, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, onReleaseNotSent, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1585,6 +1645,9 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   attachmentFetcher: AttachmentFetcher | null;
   onPickImage: (input?: File[] | 'clipboard') => void;
   hasNativeClipboardImage?: boolean;
+  pastedTextAttachments?: readonly PastedTextAttachment[];
+  onAddPastedText?: (content: string) => void;
+  onRemovePastedText?: (id: string) => void;
   canPick: boolean;
   onPick: () => void;
   sendState: 'idle' | 'sending';
@@ -1612,8 +1675,16 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onRestoreTurnAdmission?: () => void;
   canRestoreTurnAdmission?: boolean;
   canCancelTurnAdmission?: boolean;
-  /** 斜杠命令先填回输入框；用户显式发送后由发送路径调用 clearHistory/compact，不当作模型 prompt。 */
+  /** 斜杠命令或技能回填到输入框。 */
   onInsertSlash: (command: string) => void;
+  /** 精确匹配核心斜杠命令后执行控制方法（/clear、/compact）。 */
+  onRunSlash?: (command: SlashCommandName) => void;
+  /** UI 快捷命令 `/model` 触发打开快速模型切换浮层。 */
+  onOpenModelPopover?: () => void;
+  /** UI 快捷命令 `/context` 触发打开上下文用量浮层。 */
+  onOpenContextPopover?: () => void;
+  /** 当前 Bot 已启用的技能列表，用于统一斜杠补全。 */
+  skills?: readonly SlashSkillItem[];
   onOpenSendRecord?: () => void;
   queuedItems?: readonly UnifiedQueuedStripItem[];
   queueBusy?: boolean;
@@ -1623,61 +1694,65 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onSteerQueued?: (item: UnifiedQueuedStripItem) => void;
   isEditingTurn?: boolean;
   onCancelEditTurn?: () => void;
+  hasQuoteReply?: boolean;
+  onCancelQuoteReply?: () => void;
+  hasDockedQuestionnaire?: boolean;
+  bottomLeftControl?: ReactNode;
+  bottomRightControl?: ReactNode;
   extraDockItems?: readonly ConditionDockItem[];
 }) {
   const t = useText();
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
   const hasFileChips = hasCenterFileRefs(bodyParts);
+  const steerModLabel = getSteerModifierLabel();
 
-  const slashMatches = useMemo(() => {
-    if (hasFileChips) return [];
-    const firstLine = text.split('\n', 1)[0] ?? '';
-    if (!firstLine.startsWith('/')) return [];
-    const q = firstLine.slice(1).toLowerCase();
-    if (firstLine.includes(' ')) return [];
-    return SLASH_COMMANDS.filter((c) => c.label.slice(1).startsWith(q));
-  }, [text, hasFileChips]);
+  const slash = useUnifiedSlashAutocomplete({
+    text,
+    disabled: disabled || isEditingTurn || hasFileChips,
+    onText: (nextText) => {
+      onInsertSlash(nextText);
+      editorRef.current?.focus();
+    },
+    onRun: (command) => {
+      if (onRunSlash) {
+        onRunSlash(command);
+      } else {
+        onSend('followUp');
+      }
+    },
+    onOpenModel: onOpenModelPopover,
+    onOpenContext: onOpenContextPopover,
+    skills,
+  });
 
-  const slashOpen = !isEditingTurn && slashMatches.length > 0 && !disabled && dismissedSlash !== text;
-
-  useEffect(() => {
-    setSlashIndex(0);
-  }, [text]);
-
-  function pickSlash(command: string) {
-    setDismissedSlash(command);
-    onInsertSlash(command);
-    editorRef.current?.focus();
-  }
+  const handleEditorPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLDivElement>) => {
+      if (disabled || isEditingTurn || !onAddPastedText) return;
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const hasImageItem =
+        Array.from(dt.files ?? []).some((f) => f.type.startsWith('image/')) ||
+        Array.from(dt.items ?? []).some((it) => it.kind === 'file' && it.type.startsWith('image/'));
+      if (hasImageItem) return;
+      const plain = dt.getData('text/plain');
+      if (!plain || !shouldConvertPasteToTextPill(plain)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onAddPastedText(plain);
+    },
+    [disabled, isEditingTurn, onAddPastedText],
+  );
 
   function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (slashOpen) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashIndex((i) => Math.min(slashMatches.length - 1, i + 1));
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlashIndex((i) => Math.max(0, i - 1));
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
-        pickSlash(slashMatches[Math.min(slashIndex, slashMatches.length - 1)].command);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setDismissedSlash(text);
-        return;
-      }
-    }
+    if (slash.onKeyDown(e)) return;
     if (e.key === 'Escape' && isEditingTurn && onCancelEditTurn) {
       e.preventDefault();
       onCancelEditTurn();
+      return;
+    }
+    if (e.key === 'Escape' && hasQuoteReply && onCancelQuoteReply) {
+      e.preventDefault();
+      onCancelQuoteReply();
       return;
     }
     if (
@@ -1715,19 +1790,33 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   const footerStatus = receiptBusy ? '' : (sendNotice?.text ?? '');
   const footerHint =
     isEditingTurn
-      ? 'Enter 重新发送 · Shift+Enter 换行 · Esc 取消编辑'
+      ? t('Enter 重新发送 · Shift+Enter 换行 · Esc 取消编辑', 'Enter resend · Shift+Enter newline · Esc cancel')
       : canSteer
-        ? 'Enter 排队 · Ctrl+Enter 立即插入 · Shift+Enter 换行'
+        ? t(`Enter 排队 · ${steerModLabel}+Enter 立即插入 · Shift+Enter 换行`, `Enter queue · ${steerModLabel}+Enter steer · Shift+Enter newline`)
         : isLlmRunning
-          ? 'Enter 排队 · Shift+Enter 换行'
+          ? t('Enter 排队 · Shift+Enter 换行', 'Enter queue · Shift+Enter newline')
           : filesTransport
-            ? 'Enter 发送 · Shift+Enter 换行 · @ 引用文件 · / 呼出命令'
-            : 'Enter 发送 · Shift+Enter 换行 · / 呼出命令';
+            ? t('Enter 发送 · @ 引用文件 · / 呼出命令', 'Enter send · @ files · / commands')
+            : t('Enter 发送 · Shift+Enter 换行 · / 呼出命令', 'Enter send · Shift+Enter newline · / commands');
   const footerRecordAction = sendState === 'idle' && sendNotice?.showRecordAction &&
     !notSentAttempt && !sendError
     ? onOpenSendRecord
     : undefined;
-  const hasInputContent = text.trim().length > 0 || attachments.length > 0 || hasFileChips;
+  const hasInputContent =
+    text.trim().length > 0 ||
+    attachments.length > 0 ||
+    hasFileChips ||
+    pastedTextAttachments.length > 0;
+  const steerPreviewActive = useModifierSteerPreview(
+    isLlmRunning &&
+      canSteer &&
+      hasInputContent &&
+      !isEditingTurn &&
+      !disabled &&
+      !receiptBusy &&
+      !isPreLlm &&
+      !isStopping,
+  );
 
   const composerPlusMenuItems = useMemo<PopoverMenuItem[]>(() => {
     const items: PopoverMenuItem[] = [];
@@ -1916,7 +2005,10 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
 
   return (
     <div className={`composer bot-composer${dropHover ? ' is-drop-hover' : ''}`}>
-      <ConditionDock items={dockItems} className="bot-condition-dock" />
+      <ConditionDock
+        items={dockItems}
+        className={`bot-condition-dock${hasDockedQuestionnaire ? ' has-docked-qa' : ''}`}
+      />
       {uploadItems.length > 0 ? (
         <div className="composer-upload-strip">
           <UploadProgressStrip
@@ -1926,17 +2018,24 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
           />
         </div>
       ) : null}
-      {files.length > 0 || attachments.length > 0 ? (
+      {files.length > 0 || attachments.length > 0 || pastedTextAttachments.length > 0 ? (
         <div className="composer-extras">
+          {pastedTextAttachments.length > 0 ? (
+            <TextAttachmentPills
+              attachments={pastedTextAttachments}
+              onRemove={onRemovePastedText}
+              disabled={disabled}
+            />
+          ) : null}
           {files.length > 0 ? (
             <>
-              <p className="hint">已引用 {files.length} 个路径，发送时按原文引用，不会上传文件。</p>
+              <p className="hint">{t(`已引用 ${files.length} 个路径，发送时按原文引用，不会上传文件。`, `${files.length} local path(s) referenced as text (not uploaded).`)}</p>
               <div className="file-refs">
                 {files.map((f, i) => (
                   <span key={`${f.path}#${i}`} className="file-ref" title={f.path}>
                     <FileText size={12} aria-hidden="true" />
                     {f.name} · {f.size} B
-                    <button type="button" onClick={() => onRemoveFile(i)} disabled={disabled} aria-label={`移除 ${f.name}`}>
+                    <button type="button" onClick={() => onRemoveFile(i)} disabled={disabled} aria-label={t(`移除 ${f.name}`, `Remove ${f.name}`)}>
                       <X size={12} aria-hidden="true" />
                     </button>
                   </span>
@@ -1945,7 +2044,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             </>
           ) : null}
           {attachments.length > 0 ? (
-            <div className="attachments" role="group" aria-label="图片附件">
+            <div className="attachments" role="group" aria-label={t('图片附件', 'Image attachments')}>
               {attachments.map((att, i) => (
                 <ImageAttachmentThumb
                   key={att.id}
@@ -1953,7 +2052,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
                   fetcher={attachmentFetcher}
                   disabled={disabled}
                   onRemove={() => onRemoveAttachment(i)}
-                  t={(zh, en) => zh}
+                  t={t}
                 />
               ))}
             </div>
@@ -1961,22 +2060,27 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         </div>
       ) : null}
       <div className="composer-input-wrap">
-        {slashOpen ? (
-          <div className="slash-popover" role="listbox" aria-label="斜杠命令">
-            {slashMatches.map((c, i) => (
+        {slash.open ? (
+          <div
+            id={slash.listboxId}
+            className="slash-popover"
+            role="listbox"
+            aria-label={t('斜杠命令与技能', 'Slash commands & skills')}
+          >
+            {slash.matches.map((item, i) => (
               <button
-                key={c.command}
+                key={item.id}
                 type="button"
-                role="option"
-                aria-selected={i === slashIndex}
-                className={`slash-option${i === slashIndex ? ' active' : ''}`}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  pickSlash(c.command);
-                }}
+                {...slash.optionProps(i)}
+                className={`slash-option${i === slash.activeIndex ? ' active' : ''}`}
               >
-                <span className="slash-cmd">{c.label}</span>
-                <span className="slash-desc">{c.desc}</span>
+                <span className="slash-cmd">{item.name}</span>
+                {item.kind !== 'command' ? (
+                  <span className={`slash-kind-badge is-${item.kind}`}>
+                    {item.kind === 'skill' ? t('技能', 'Skill') : t('快捷', 'Panel')}
+                  </span>
+                ) : null}
+                <span className="slash-desc">{t(item.zh, item.en)}</span>
               </button>
             ))}
           </div>
@@ -1984,6 +2088,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         <div
           className="composer-row"
           onPaste={(e) => {
+            if (e.defaultPrevented) return;
             const decision = decideImagePasteAction(e.clipboardData, {
               isDesktopLinux: isDesktopLinuxPlatform(),
               hasNativeClipboard: hasNativeClipboardImage,
@@ -2020,15 +2125,16 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             disabled={disabled}
             placeholder={
               isEditingTurn
-                ? '编辑消息内容…'
+                ? t('编辑消息内容…', 'Edit message…')
                 : filesTransport
-                  ? '输入消息，@ 引用文件，/ 呼出命令…'
-                  : '输入消息，/ 呼出命令…'
+                  ? t('输入消息，@ 引用文件，/ 呼出命令…', 'Type a message, @ files, / commands…')
+                  : t('输入消息，/ 呼出命令…', 'Type a message, / commands…')
             }
-            ariaLabel={isEditingTurn ? '编辑历史消息' : '输入消息'}
-            slashActive={slashOpen}
+            ariaLabel={isEditingTurn ? t('编辑历史消息', 'Edit previous message') : t('输入消息', 'Message input')}
+            slashActive={slash.open}
             submitOnEnter={false}
             onKeyDown={onKeyDown}
+            onPaste={handleEditorPaste}
             onPickUpload={filesTransport && onPickCenterFiles ? onPickCenterFiles : undefined}
             onClickFile={onClickEditorFile}
             onPasteImages={(pastedFiles) => onPickImage(pastedFiles)}
@@ -2039,33 +2145,45 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               type="button"
               className="composer-stop"
               disabled
-              aria-label="正在停止…"
-              title="正在停止…"
+              aria-label={t('正在停止…', 'Stopping…')}
+              title={t('正在停止…', 'Stopping…')}
             >
               <RefreshCw size={15} className="grok-spin" aria-hidden="true" />
             </button>
           ) : isPreLlm || receiptBusy ? null : isLlmRunning ? (
             <>
-              {canSteer && hasInputContent && !isEditingTurn ? (
+              {canSteer && hasInputContent && !isEditingTurn && !steerPreviewActive ? (
                 <button
                   type="button"
                   className="composer-steer"
                   onClick={() => onSend('steer')}
                   disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
-                  aria-label="打断并立即发送"
-                  title="打断并立即发送 (Ctrl+Enter)"
+                  aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
+                  title={t(`打断并立即发送 (${steerModLabel}+Enter)`, `Interrupt & send immediately (${steerModLabel}+Enter)`)}
                 >
                   <Zap size={14} aria-hidden="true" />
                 </button>
               ) : null}
-              {hasInputContent || !canStop ? (
+              {steerPreviewActive ? (
+                <button
+                  type="button"
+                  className="composer-send composer-steer-preview primary-button"
+                  onClick={() => onSend('steer')}
+                  disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
+                  aria-label={t('打断并发送', 'Steer')}
+                  title={t(`打断并立即发送 (${steerModLabel}+Enter)`, `Interrupt & send immediately (${steerModLabel}+Enter)`)}
+                >
+                  <Zap size={14} aria-hidden="true" />
+                  <span>{t('打断并发送', 'Steer')}</span>
+                </button>
+              ) : hasInputContent || !canStop ? (
                 <button
                   type="button"
                   className="composer-send primary-button"
                   onClick={() => onSend('followUp')}
                   disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
-                  aria-label="排队发送"
-                  title={canSteer ? 'Enter 排队发送 · Ctrl+Enter 立即插入' : 'Enter 排队发送'}
+                  aria-label={t('排队发送', 'Queue message')}
+                  title={canSteer ? t(`Enter 排队发送 · ${steerModLabel}+Enter 立即插入`, `Enter queue · ${steerModLabel}+Enter steer`) : t('Enter 排队发送', 'Enter to queue')}
                 >
                   <SendButtonIcon busy={false} size={16} />
                 </button>
@@ -2077,8 +2195,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               className="composer-send primary-button"
               onClick={() => onSend('followUp')}
               disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
-              aria-label={isEditingTurn ? '重新发送' : '发送'}
-              title={isEditingTurn ? 'Enter 重新发送 · Esc 取消编辑' : 'Enter 发送 · Shift+Enter 换行'}
+              aria-label={isEditingTurn ? t('重新发送', 'Resend') : t('发送', 'Send')}
+              title={isEditingTurn ? t('Enter 重新发送 · Esc 取消编辑', 'Enter resend · Esc cancel') : t('Enter 发送 · Shift+Enter 换行', 'Enter send · Shift+Enter newline')}
             >
               <SendButtonIcon busy={false} size={16} />
             </button>
@@ -2090,8 +2208,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               className="composer-stop"
               onClick={onStop}
               disabled={stopDisabled}
-              aria-label="停止此 Bot"
-              title="停止当前执行并将排队消息撤回输入框"
+              aria-label={t('停止此 Bot', 'Stop this bot')}
+              title={t('停止当前执行并将排队消息撤回输入框', 'Stop current run and recall queued messages to input')}
             >
               <Square size={14} aria-hidden="true" />
             </button>
@@ -2099,13 +2217,21 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         </div>
       </div>
       <div className="composer-footer">
+        {bottomLeftControl ? (
+          <div className="composer-controls-left">{bottomLeftControl}</div>
+        ) : null}
         <div className="composer-footer-text" title={footerStatus || footerHint}>
           <span role="status">{footerStatus}</span>
           {footerStatus ? null : footerHint}
         </div>
-        {footerRecordAction ? (
-          <button type="button" className="composer-record-link" onClick={footerRecordAction}>打开发送记录</button>
-        ) : null}
+        <div className="composer-controls-right">
+          {footerRecordAction ? (
+            <button type="button" className="composer-record-link" onClick={footerRecordAction}>
+              {t('打开发送记录', 'Open send records')}
+            </button>
+          ) : null}
+          {bottomRightControl}
+        </div>
       </div>
     </div>
   );
@@ -2458,6 +2584,8 @@ function PrimaryChatPane({
   filesTransport = null,
   quoteFileRequest = null,
   onQuoteFileConsumed,
+  otherAttentionBots = [],
+  onJumpToAttentionBot,
 }: {
   api: DesktopPanelApi;
   /** 未按目标在线收窄的原 api：仅中心权威操作（cwd get/set）使用。 */
@@ -2510,6 +2638,8 @@ function PrimaryChatPane({
   filesTransport?: CenterFilesTransport | null;
   quoteFileRequest?: QuoteFileRequest | null;
   onQuoteFileConsumed?: (seq: number) => void;
+  otherAttentionBots?: readonly CrossBotAttentionItem[];
+  onJumpToAttentionBot?: (target: CrossBotAttentionItem) => void;
 }) {
   const t = useText();
   const notice = useNotice();
@@ -2544,14 +2674,31 @@ function PrimaryChatPane({
   const browserDialogOpen = inspectorWorkspaceVisible && browserOpen;
   const [chatSearch, setChatSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const inspectorTriggerRef = useRef<HTMLElement | null>(null);
   const browserTriggerRef = useRef<HTMLElement | null>(null);
   const confirmTriggerRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<FileMentionEditorHandle | null>(null);
+  const transcriptScrollRef = useRef<HTMLElement | null>(null);
   const autoFocusedRef = useRef(false);
+  const { density, toggleDensity } = useChatDensity();
+  const [activeQuestionnaire, setActiveQuestionnaire] = useState<ActiveDockableQuestionnaire | null>(null);
+  const [quoteReply, setQuoteReply] = useState<QuoteReplyItem | null>(null);
+  const pastedDraftKey = `${bot.deviceId}:${bot.botId}`;
+  const [pastedTextAttachments, setPastedTextAttachments] = useState<PastedTextAttachment[]>(
+    () => readPastedTextDraft(pastedDraftKey).items,
+  );
+  const pastedTextSeqRef = useRef<number>(readPastedTextDraft(pastedDraftKey).nextSeq);
+  const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+  const contextReqSeqRef = useRef(0);
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const [botSkills, setBotSkills] = useState<SlashSkillItem[]>([]);
+  const connectedToCenter = Boolean(
+    centerApi.identity?.kind === 'relay' && centerApi.transportConnected && !centerInterrupted,
+  );
   /** 本聊天最新的 Host 准入状态（Host-queued 回执中的 admission）；null 表示无等待项。 */
   const [turnAdmission, setTurnAdmission] = useState<TurnAdmissionView | null>(null);
   const lastEditedAdmissionRef = useRef<{
@@ -2760,7 +2907,15 @@ function PrimaryChatPane({
     setConfirmArchive(false);
     setConfirmDelete(false);
     setConfirmClear(false);
-  }, [bot.botId]);
+    setActiveQuestionnaire(null);
+    setQuoteReply(null);
+    setContextStatus(null);
+    setContextPopoverOpen(false);
+    setModelPopoverOpen(false);
+    const stored = readPastedTextDraft(`${bot.deviceId}:${bot.botId}`);
+    setPastedTextAttachments(stored.items);
+    pastedTextSeqRef.current = stored.nextSeq;
+  }, [bot.deviceId, bot.botId]);
 
   const lastInspectorSeqRef = useRef(0);
   useEffect(() => {
@@ -2813,6 +2968,117 @@ function PrimaryChatPane({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  const refreshContextStatus = useCallback(async () => {
+    const current = api.identity;
+    if (!current || !api.transportConnected || !readsActive || isArchived) {
+      return;
+    }
+    const reqSeq = ++contextReqSeqRef.current;
+    setContextLoading(true);
+    try {
+      const status = await api.call(current, 'contextStatus', { botId: bot.botId });
+      if (!mountedRef.current || contextReqSeqRef.current !== reqSeq || sessionKey(api.identity) !== sess) return;
+      setContextStatus(status ?? null);
+    } catch {
+      if (!mountedRef.current || contextReqSeqRef.current !== reqSeq || sessionKey(api.identity) !== sess) return;
+      setContextStatus(null);
+    } finally {
+      if (mountedRef.current && contextReqSeqRef.current === reqSeq) {
+        setContextLoading(false);
+      }
+    }
+  }, [api, bot.botId, isArchived, readsActive, sess]);
+
+  useEffect(() => {
+    if (!pageActive || !online || isArchived || !identity) return;
+    void refreshContextStatus();
+  }, [pageActive, online, isArchived, identity, bot.botId, refreshContextStatus]);
+
+  useEffect(() => {
+    const cid = centerApi.identity;
+    if (!connectedToCenter || !cid || isArchived || !pageActive) {
+      setBotSkills([]);
+      return;
+    }
+    let cancelled = false;
+    void centerApi
+      .broker(cid, 'center_bot_capabilities_get', { deviceId: bot.deviceId, botId: bot.botId })
+      .then((entries) => {
+        if (cancelled || !mountedRef.current || !Array.isArray(entries)) return;
+        const next: SlashSkillItem[] = [];
+        for (const entry of entries) {
+          if (
+            entry?.installation?.kind === 'skill' &&
+            entry.installation.enabled &&
+            entry.installation.activation?.status === 'enabled' &&
+            entry.config?.enabled
+          ) {
+            const name =
+              entry.installation.ownerBot?.skillName?.trim() ||
+              entry.installation.displayName?.trim() ||
+              '';
+            if (name) {
+              next.push({
+                name,
+                description:
+                  entry.installation.displayName && entry.installation.displayName !== name
+                    ? entry.installation.displayName
+                    : undefined,
+              });
+            }
+          }
+        }
+        setBotSkills(next);
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) setBotSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [centerApi, connectedToCenter, bot.deviceId, bot.botId, isArchived, pageActive]);
+
+  const addPastedTextAttachment = useCallback(
+    (content: string) => {
+      const nextIdx = pastedTextSeqRef.current + 1;
+      pastedTextSeqRef.current = nextIdx;
+      const item = createPastedTextAttachment(content, nextIdx);
+      setPastedTextAttachments((prev) => {
+        const next = [...prev, item];
+        writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
+        return next;
+      });
+      if (sendError) setSendError(null);
+      if (lastSendRecordId) setSendNotice(null);
+    },
+    [lastSendRecordId, pastedDraftKey, sendError],
+  );
+
+  const removePastedTextAttachment = useCallback(
+    (id: string) => {
+      setPastedTextAttachments((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
+        return next;
+      });
+    },
+    [pastedDraftKey],
+  );
+
+  const handleQuoteReply = useCallback(
+    (payload: SelectionQuotePayload) => {
+      const trimmed = payload.text.trim();
+      if (isArchived || !trimmed) return;
+      setEditingTurn(null);
+      setQuoteReply({
+        turnId: payload.turnId,
+        text: trimmed,
+      });
+      window.setTimeout(() => composerRef.current?.focus(), 0);
+    },
+    [isArchived],
+  );
 
   const isCurrentSession = useCallback(() =>
     mountedRef.current && sessionKey(api.identity) === sess && readScope.isCurrent(readRevision), [api, sess, readScope, readRevision]);
@@ -2955,6 +3221,7 @@ function PrimaryChatPane({
       composerSessionSeqRef.current += 1;
       setClearDone(true);
       void loadRawLatest('full');
+      void refreshContextStatus();
       window.setTimeout(() => {
         if (mountedRef.current) setClearDone(false);
       }, 2200);
@@ -3014,6 +3281,7 @@ function PrimaryChatPane({
     files: composer.files,
     attachments: composer.attachments,
     bodyParts: composer.bodyParts,
+    pastedTextCount: pastedTextAttachments.length,
     attempt: composer.attempt,
     editText: composer.editText,
     activeEditing: Boolean(activeEditing),
@@ -3026,6 +3294,7 @@ function PrimaryChatPane({
     files: composer.files,
     attachments: composer.attachments,
     bodyParts: composer.bodyParts,
+    pastedTextCount: pastedTextAttachments.length,
     attempt: composer.attempt,
     editText: composer.editText,
     activeEditing: Boolean(activeEditing),
@@ -3412,6 +3681,7 @@ function PrimaryChatPane({
         latest.text === commandText &&
         latest.files.length === 0 &&
         latest.attachments.length === 0 &&
+        latest.pastedTextCount === 0 &&
         !hasCenterFileRefs(latest.bodyParts)
       ) {
         latest.editText('');
@@ -3419,6 +3689,7 @@ function PrimaryChatPane({
       // 服务端成功后立即重读完整可见历史（busy 下降沿兜底也会补跑）。
       if (!isCurrentSession()) return;
       void loadRawLatest('full');
+      void refreshContextStatus();
       setSendNotice({
         text: command === '/clear'
           ? '已清空当前对话并重置上下文'
@@ -3564,6 +3835,26 @@ function PrimaryChatPane({
     }
   }
 
+  function handleRunSlashCommand(command: SlashCommandName): boolean {
+    if (
+      live?.busy ||
+      (command === '/clear' && (isBotActivityBusy(resolveBotActivity(live)) || (live?.queuedCount ?? 0) > 0 || stopping)) ||
+      composer.attempt ||
+      composer.files.length > 0 ||
+      composer.attachments.length > 0 ||
+      pastedTextAttachments.length > 0
+    ) {
+      setSendError(t('请等待当前任务结束、处理未确认的发送，并移除附件或路径引用后再执行命令。', 'Wait for the current turn, resolve unconfirmed sends, and clear attachments/paths before running this command.'));
+      return false;
+    }
+    if (!online) {
+      setSendError(t(`离线：${command} 未执行，当前输入保留，连接后请重试。`, `Offline: ${command} not run; draft kept until reconnected.`));
+      return false;
+    }
+    void runSlash(command);
+    return true;
+  }
+
   async function handleSend(delivery: TurnDeliveryMode = 'followUp') {
     if (activeEditing) {
       await submitEditedTurn();
@@ -3588,25 +3879,30 @@ function PrimaryChatPane({
     const msg = prepared.text;
     const hasFileChips = Boolean(prepared.bodyParts && prepared.bodyParts.length > 0);
     const attachmentIds = composer.attachments.map((a) => a.id);
-    if (!msg && attachmentIds.length === 0 && !hasFileChips) return;
+    const pastedSnapshot = pastedTextAttachments;
+    const hasPastedText = pastedSnapshot.length > 0;
+    const quoteSnapshot = quoteReply;
+    const quoteText = quoteSnapshot?.text.trim() ?? '';
+    if (!msg && attachmentIds.length === 0 && !hasFileChips && !hasPastedText) return;
     setLastSendRecordId(undefined);
     setSendNotice(null);
-    const command = hasFileChips ? null : parseSlashCommand(msg);
+    if (!hasFileChips && attachmentIds.length === 0 && !hasPastedText && !quoteText) {
+      const uiCommand = parseUiSlashCommand(msg);
+      if (uiCommand === '/model') {
+        composer.editText('');
+        setModelPopoverOpen(true);
+        return;
+      }
+      if (uiCommand === '/context') {
+        composer.editText('');
+        setContextPopoverOpen(true);
+        void refreshContextStatus();
+        return;
+      }
+    }
+    const command = hasFileChips || hasPastedText || quoteText ? undefined : parseSlashCommand(msg);
     if (command && attachmentIds.length === 0) {
-      if (
-        live?.busy ||
-        (command === '/clear' && (isBotActivityBusy(resolveBotActivity(live)) || (live?.queuedCount ?? 0) > 0 || stopping)) ||
-        composer.attempt ||
-        composer.files.length > 0
-      ) {
-        setSendError('请等待当前任务结束、处理未确认的发送，并移除路径引用后再执行命令。');
-        return;
-      }
-      if (!online) {
-        setSendError('离线：' + command + ' 未执行，当前输入保留，连接后请重试。');
-        return;
-      }
-      void runSlash(command);
+      handleRunSlashCommand(command);
       return;
     }
     const filesNow = composer.files;
@@ -3614,13 +3910,32 @@ function PrimaryChatPane({
     const capturedTaskScopeKey = taskScopeKey;
     const capturedBotSnapshot = { deviceId: bot.deviceId, botId: bot.botId, role: bot.role };
     const taskPrefix = resolvedTaskContext.taskPrefix;
-    const localFilesSuffix = filesNow.length
-      ? (msg || taskPrefix ? '\n' : '') + filesNow.map((f) => `[文件路径引用，未上传] ${f.path}`).join('\n')
+    const quotePrefix = quoteText
+      ? `${quoteText.split(/\r?\n/).map((line) => `> ${line}`).join('\n')}\n\n`
       : '';
-    const decorated = decorateBodyPartsForSend(prepared, {
-      prefix: taskPrefix || '',
-      suffix: localFilesSuffix,
-    });
+    const combinedPrefix = `${taskPrefix || ''}${quotePrefix}`;
+    const pastedBlocks = hasPastedText
+      ? serializeMessageWithTextAttachments('', pastedSnapshot)
+      : '';
+    const pastedSuffix = pastedBlocks
+      ? (msg || combinedPrefix ? `\n\n${pastedBlocks}` : pastedBlocks)
+      : '';
+    const hasBodyBeforeLocalFiles = Boolean(msg || combinedPrefix || pastedBlocks);
+    const localFilesSuffix = filesNow.length
+      ? (hasBodyBeforeLocalFiles ? '\n' : '') + filesNow.map((f) => `[文件路径引用，未上传] ${f.path}`).join('\n')
+      : '';
+    const decorated: { text: string; bodyParts?: BodyPart[] } = hasFileChips
+      ? decorateBodyPartsForSend(prepared, {
+          prefix: combinedPrefix,
+          suffix: `${pastedSuffix}${localFilesSuffix}`,
+        })
+      : {
+          text:
+            serializeMessageWithTextAttachments(
+              combinedPrefix ? (msg ? `${combinedPrefix}${msg}` : combinedPrefix.trimEnd()) : msg,
+              pastedSnapshot,
+            ) + localFilesSuffix,
+        };
     const requestId = crypto.randomUUID();
     const input: PendingEnqueueInput = {
       kind: 'primary',
@@ -3658,6 +3973,17 @@ function PrimaryChatPane({
       }
       if (!rec) return;
       composer.setPending(started.handle, rec.id);
+      if (hasPastedText) {
+        const sentIds = new Set(pastedSnapshot.map((item) => item.id));
+        setPastedTextAttachments((prev) => {
+          const next = prev.filter((item) => !sentIds.has(item.id));
+          writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
+          return next;
+        });
+      }
+      if (quoteSnapshot) {
+        setQuoteReply((cur) => (cur === quoteSnapshot ? null : cur));
+      }
       const pendingId = rec.id;
       setLastSendRecordId(pendingId);
       if (!api.transportConnected || sessionKey(api.identity) !== sess) {
@@ -4201,13 +4527,16 @@ function PrimaryChatPane({
     }
   }, [api, identity, isCurrentSession, loadRawLatest]);
 
-  // busy true→false 下降沿触发合并刷新；live.busy 首帧为 true 也等下一轮完结。
+  // busy true→false 下降沿触发合并刷新与上下文用量刷新；live.busy 首帧为 true 也等下一轮完结。
   useEffect(() => {
     const wasBusy = prevBusyRef.current;
     const busy = Boolean(live?.busy);
     prevBusyRef.current = busy;
-    if (wasBusy && !busy) void loadRawLatest();
-  }, [live?.busy, loadRawLatest]);
+    if (wasBusy && !busy) {
+      void loadRawLatest();
+      void refreshContextStatus();
+    }
+  }, [live?.busy, loadRawLatest, refreshContextStatus]);
 
   // 问卷等待集合变化后，尾页之前条目的等待覆盖可能已过期：下一次读取改为完整读取。
   const liveWaitsSignature = durableWaitsSignature(live?.durableWaits);
@@ -4582,14 +4911,25 @@ function PrimaryChatPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, identity, online, bot.botId]);
 
-  // Ctrl+F 会话内搜索 / Ctrl+. 工作台 由 BotChats 顶层 window 快捷键转发到此；全屏浏览器/弹窗开启时禁止误触发。
+  // Ctrl+F 会话内查找（上下文保留高亮）与 Ctrl+. 工作台；全屏浏览器/弹窗开启时禁止误触发。
   const primaryShortcutBlockedRef = useRef(false);
+  useInChatFindShortcut({
+    enabled: Boolean(
+      inspectorWorkspaceVisible &&
+      transcriptVisible &&
+      !inspectorTab,
+    ),
+    onOpen: () => {
+      if (primaryShortcutBlockedRef.current || hasBlockingWorkbenchOverlay()) return;
+      if (searchOpen) {
+        stageRef.current?.querySelector<HTMLInputElement>('.pb-find-input')?.focus();
+      } else {
+        setSearchOpen(true);
+      }
+    },
+  });
+
   useEffect(() => {
-    function onSearch() {
-      if (!inspectorWorkspaceVisibleRef.current || primaryShortcutBlockedRef.current || hasBlockingWorkbenchOverlay()) return;
-      setSearchOpen(true);
-      window.setTimeout(() => searchInputRef.current?.focus(), 0);
-    }
     function onInspector() {
       if (!inspectorWorkspaceVisibleRef.current || primaryShortcutBlockedRef.current || hasBlockingWorkbenchOverlay()) return;
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -4599,10 +4939,8 @@ function PrimaryChatPane({
         return 'profile';
       });
     }
-    window.addEventListener('botchats:chat-search', onSearch);
     window.addEventListener('botchats:toggle-inspector', onInspector);
     return () => {
-      window.removeEventListener('botchats:chat-search', onSearch);
       window.removeEventListener('botchats:toggle-inspector', onInspector);
     };
   }, []);
@@ -4665,6 +5003,23 @@ function PrimaryChatPane({
   const focusQuestionnaire = transcriptActive && questionnaireLive && questionnaireRequestId &&
     (live.busy || live.durableWaits?.some(wait => wait.requestId === questionnaireRequestId))
     ? questionnaireRequestId : undefined;
+
+  useEffect(() => {
+    if (!focusQuestionnaire || !onQuestionnaireFocused || !online || isArchived || !activeQuestionnaire || document.hidden) return;
+    const root = stageRef.current;
+    if (!root) return;
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(focusQuestionnaire)
+      : focusQuestionnaire.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const el = root.querySelector(`[data-active-questionnaire="${escaped}"]`);
+    if (!el) return;
+    const question = el.querySelector('fieldset[data-unanswered]');
+    const control = question?.querySelector<HTMLElement>('.tp-options input:enabled, summary') ??
+      el.querySelector<HTMLButtonElement>('button.tp-btn-primary:enabled');
+    if (!control) return;
+    control.focus({ preventScroll: true });
+    onQuestionnaireFocused(focusQuestionnaire);
+  }, [focusQuestionnaire, onQuestionnaireFocused, online, isArchived, activeQuestionnaire]);
   // 停止独立门禁：只关联在线/归档/停止进行中，不被发送、发送锁或附件上传禁用。
   const stopDisabled = !online || isArchived || stopping;
   // 主聊天任务直接停止并撤回排队消息到输入框；仅打断群聊/私信/后台任务时弹二次确认。
@@ -4752,7 +5107,11 @@ function PrimaryChatPane({
     isSending: isSendingMessage,
     isStopping: stopping,
     pendingAdmissionWaiting: live === null && effectiveTurnAdmission !== null && effectiveTurnAdmission.phase !== 'failed',
-    hasDraft: composerText.trim().length > 0 || composerAttachments.length > 0 || hasCenterFileRefs(composerBodyParts),
+    hasDraft:
+      composerText.trim().length > 0 ||
+      composerAttachments.length > 0 ||
+      hasCenterFileRefs(composerBodyParts) ||
+      (!activeEditing && pastedTextAttachments.length > 0),
     canStop,
   });
   const isStoppingPhase = desktopComposerAction === 'stopping';
@@ -4817,6 +5176,27 @@ function PrimaryChatPane({
     : null;
   const settingsTab = inspectorPage && inspectorPage.id !== 'management' ? inspectorPage.id : null;
   primaryShortcutBlockedRef.current = browserOpen || stopConfirmOpen || confirmArchive || confirmDelete || confirmClear;
+  useTypingRedirect({
+    enabled: Boolean(
+      pageActive &&
+      chatWorkspaceActive &&
+      transcriptVisible &&
+      !isArchived &&
+      !disabled &&
+      !inspectorTab &&
+      !searchOpen &&
+      !stopConfirmOpen &&
+      !confirmArchive &&
+      !confirmDelete &&
+      !confirmClear &&
+      !modelPopoverOpen &&
+      !contextPopoverOpen,
+    ),
+    containerRef: stageRef,
+    onFocusComposer: () => {
+      composerRef.current?.focus();
+    },
+  });
   const inspectorTitle = inspectorPage?.label ??
     (isProfilePage
       ? 'Bot 资料'
@@ -4876,6 +5256,14 @@ function PrimaryChatPane({
           onSelect: () => void handleUnarchive(),
         },
     {
+      key: 'toggle-density',
+      label: t('紧凑视图', 'Compact view'),
+      icon: <Rows3 size={16} aria-hidden="true" />,
+      checked: density === 'compact',
+      separatorBefore: true,
+      onSelect: () => toggleDensity(),
+    },
+    {
       key: 'raw-history',
       label: t('诊断与原始记录', 'Diagnostics & raw history'),
       icon: <History size={16} aria-hidden="true" />,
@@ -4906,6 +5294,32 @@ function PrimaryChatPane({
   const primaryDockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
+
+    if (activeQuestionnaire) {
+      items.push({
+        id: 'active-questionnaire',
+        priority: 90,
+        tone: 'attention',
+        label: t('待你确认', 'Needs confirmation'),
+        badge:
+          activeQuestionnaire.presentation.questions.length > 1
+            ? t(`${activeQuestionnaire.presentation.questions.length} 题`, `${activeQuestionnaire.presentation.questions.length} Qs`)
+            : undefined,
+        collapsible: false,
+        render: () => (
+          <QuestionnaireCard
+            key={activeQuestionnaire.key}
+            presentation={activeQuestionnaire.presentation}
+            active
+            docked
+            collapsible
+            disabled={!online || isArchived}
+            onSubmit={(input) => submitQuestionnaire(activeQuestionnaire.presentation.installationId, input)}
+            t={t}
+          />
+        ),
+      });
+    }
 
     if (taskActionFailure) {
       const failureText =
@@ -5052,6 +5466,27 @@ function PrimaryChatPane({
       });
     }
 
+    if (!activeEditing && quoteReply) {
+      items.push({
+        id: 'quote-reply',
+        priority: 40,
+        tone: 'info',
+        label: t('引用回复', 'Quote reply'),
+        collapsible: false,
+        render: () => (
+          <QuoteReplyBanner
+            quote={quoteReply}
+            disabled={disabled || receiptBusy}
+            onJump={(turnId) => {
+              jumpToTurnElement(transcriptScrollRef.current, turnId);
+            }}
+            onCancel={() => setQuoteReply(null)}
+            tr={t}
+          />
+        ),
+      });
+    }
+
     if (hasTaskQuote && bannerTask) {
       items.push({
         id: 'task-quote',
@@ -5124,12 +5559,20 @@ function PrimaryChatPane({
     return items;
   }, [
     isArchived,
+    activeQuestionnaire,
+    online,
+    submitQuestionnaire,
+    t,
     taskActionFailure,
     taskActionRetrying,
     onRetryTaskAction,
     onDismissTaskAction,
     pendingBrowserTakeover,
     hasTaskPrompt,
+    activeEditing,
+    quoteReply,
+    disabled,
+    receiptBusy,
     hasTaskQuote,
     bannerTask,
     bot.deviceId,
@@ -5149,7 +5592,6 @@ function PrimaryChatPane({
     inspectorTab,
   ]);
   const example = '帮我梳理今天的待办事项。';
-  const connectedToCenter = Boolean(centerApi.identity?.kind === 'relay' && centerApi.transportConnected && !centerInterrupted);
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter });
 
   return (
@@ -5222,53 +5664,37 @@ function PrimaryChatPane({
         </button>
 
         <div className="chat-header-actions">
-          {searchOpen ? (
-            <div className="chat-search-bar">
-              <Search size={14} aria-hidden="true" />
-              <input
-                ref={searchInputRef}
-                value={chatSearch}
-                onChange={(e) => setChatSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setSearchOpen(false);
-                    setChatSearch('');
-                    window.setTimeout(() => searchButtonRef.current?.focus(), 0);
-                  }
-                }}
-                placeholder={t('搜索本会话…', 'Search this conversation…')}
-                aria-label={t('会话内搜索', 'Search in conversation')}
-              />
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => {
-                  setSearchOpen(false);
-                  setChatSearch('');
-                  window.setTimeout(() => searchButtonRef.current?.focus(), 0);
-                }}
-                aria-label={t('关闭搜索', 'Close search')}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          ) : (
+          {otherAttentionBots.length > 0 && onJumpToAttentionBot ? (
             <button
-              ref={searchButtonRef}
               type="button"
-              className="icon-button"
-              onClick={() => {
-                setSearchOpen(true);
-                window.setTimeout(() => searchInputRef.current?.focus(), 0);
-              }}
-              title={t(`会话内搜索（${SHORTCUT_MOD_LABEL}F）`, `Search in conversation (${SHORTCUT_MOD_LABEL}F)`)}
-              aria-label={t('会话内搜索', 'Search in conversation')}
+              className="chat-attention-pill"
+              onClick={() => onJumpToAttentionBot(otherAttentionBots[0])}
+              title={t(`切换到待确认的 Bot：${otherAttentionBots.map((item) => item.role).join('、')}`, `Switch to bot needing confirmation: ${otherAttentionBots.map((item) => item.role).join(', ')}`)}
             >
-              <Search size={17} aria-hidden="true" />
+              <span className="chat-attention-dot" aria-hidden="true" />
+              <span className="chat-attention-text">
+                {otherAttentionBots.length === 1
+                  ? t(`待你确认 · ${otherAttentionBots[0].role}`, `Needs you · ${otherAttentionBots[0].role}`)
+                  : t(`待你确认 · ${otherAttentionBots[0].role} +${otherAttentionBots.length - 1}`, `Needs you · ${otherAttentionBots[0].role} +${otherAttentionBots.length - 1}`)}
+              </span>
             </button>
-          )}
+          ) : null}
+          <button
+            ref={searchButtonRef}
+            type="button"
+            className={`icon-button${searchOpen ? ' is-active' : ''}`}
+            aria-pressed={searchOpen}
+            onClick={() => {
+              setSearchOpen((prev) => {
+                if (prev) setChatSearch('');
+                return !prev;
+              });
+            }}
+            title={t(`会话内查找（${SHORTCUT_MOD_LABEL}F）`, `Find in conversation (${SHORTCUT_MOD_LABEL}F)`)}
+            aria-label={t('会话内查找', 'Find in conversation')}
+          >
+            <Search size={17} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className={`secondary-button chat-action-pill${inspectorTab === 'browser' ? ' active' : ''}`}
@@ -5309,7 +5735,7 @@ function PrimaryChatPane({
         </div>
       </header>
 
-      {awaitingAnswer ? <p className="chat-awaiting-answer" role="status">{awaitingAnswer}</p> : null}
+      {awaitingAnswer && !activeQuestionnaire ? <p className="chat-awaiting-answer" role="status">{awaitingAnswer}</p> : null}
 
       {isManagementPage ? null : managementError}
 
@@ -5349,10 +5775,22 @@ function PrimaryChatPane({
         bot={bot}
         knownBots={knownBots}
         activity={transcriptActivity}
-        awaitingAnswer={Boolean(awaitingAnswer)}
+        awaitingAnswer={Boolean(awaitingAnswer || activeQuestionnaire)}
         avatarKey={botAvatarKey(bot)}
         devicePlatform={devicePlatform}
         search={chatSearch}
+        findOpen={searchOpen}
+        onSearchChange={setChatSearch}
+        onCloseFind={() => {
+          setSearchOpen(false);
+          setChatSearch('');
+          window.setTimeout(() => searchButtonRef.current?.focus(), 0);
+        }}
+        density={density}
+        suppressedQuestionnaireKey={activeQuestionnaire?.key}
+        onActiveQuestionnaireChange={setActiveQuestionnaire}
+        onQuoteReply={handleQuoteReply}
+        transcriptScrollRef={transcriptScrollRef}
         boardResultId={boardResultId}
         onViewedResult={onViewedResult}
         questionnaireRequestId={focusQuestionnaire}
@@ -5498,6 +5936,9 @@ function PrimaryChatPane({
           attachmentFetcher={attachmentFetcher}
           onPickImage={pickImage}
           hasNativeClipboardImage={Boolean(api.pickImages)}
+          pastedTextAttachments={activeEditing ? [] : pastedTextAttachments}
+          onAddPastedText={activeEditing ? undefined : addPastedTextAttachment}
+          onRemovePastedText={activeEditing ? undefined : removePastedTextAttachment}
           canPick={!isArchived && !activeEditing && identity?.kind === 'local'}
           onPick={pickFile}
           sendState={sendState}
@@ -5522,7 +5963,8 @@ function PrimaryChatPane({
                 !!composer.key &&
                 (composer.text.trim().length > 0 ||
                   composer.attachments.length > 0 ||
-                  hasCenterFileRefs(composer.bodyParts)) &&
+                  hasCenterFileRefs(composer.bodyParts) ||
+                  pastedTextAttachments.length > 0) &&
                 !composer.attempt &&
                 !imageUploading
           }
@@ -5543,6 +5985,15 @@ function PrimaryChatPane({
           canRestoreTurnAdmission={Boolean(!activeEditing && effectiveTurnAdmission?.phase === 'failed' && online && !isArchived && !queueBusy && !stopping && sendState === 'idle')}
           canCancelTurnAdmission={Boolean(!activeEditing && effectiveTurnAdmission?.phase === 'failed' && canStop && !stopDisabled)}
           onInsertSlash={(cmd) => composer.editText(cmd)}
+          onRunSlash={(cmd) => {
+            handleRunSlashCommand(cmd);
+          }}
+          onOpenModelPopover={() => setModelPopoverOpen(true)}
+          onOpenContextPopover={() => {
+            setContextPopoverOpen(true);
+            void refreshContextStatus();
+          }}
+          skills={botSkills}
           onOpenSendRecord={activeEditing ? undefined : openSendRecord}
           queuedItems={queuedStripItems}
           queueBusy={queueBusy}
@@ -5556,9 +6007,91 @@ function PrimaryChatPane({
             setSendError(null);
             window.setTimeout(() => composerRef.current?.focus(), 0);
           }}
+          hasQuoteReply={Boolean(!activeEditing && quoteReply)}
+          onCancelQuoteReply={() => setQuoteReply(null)}
+          hasDockedQuestionnaire={Boolean(activeQuestionnaire)}
+          bottomLeftControl={
+            <QuickModelEffortPopover
+              api={centerApi}
+              identity={centerApi.identity}
+              deviceId={bot.deviceId}
+              botId={bot.botId}
+              fallbackBot={bot as DesktopBotDirectoryEntry}
+              connectedToCenter={connectedToCenter}
+              disabled={isArchived}
+              onOpenFullSettings={() => openInspector('model')}
+              onModelSwitched={(prevName, nextName) => {
+                notice.notify({
+                  id: `quick-model-switched:${bot.botId}`,
+                  tone: 'info',
+                  title: t(`已切换模型：${prevName} → ${nextName}`, `Switched model: ${prevName} → ${nextName}`),
+                });
+                onLiveActivityRef.current?.();
+                void refreshContextStatus();
+              }}
+              open={modelPopoverOpen}
+              onOpenChange={setModelPopoverOpen}
+              align="start"
+              side="top"
+            />
+          }
+          bottomRightControl={
+            <ContextUsageMeter
+              status={contextStatus}
+              loading={contextLoading}
+              showPercent
+              onCompact={() => {
+                if (
+                  !online ||
+                  isArchived ||
+                  Boolean(live?.busy) ||
+                  liveBusy ||
+                  stopping ||
+                  slashBusy !== null ||
+                  Boolean(composer.attempt) ||
+                  disabled
+                ) {
+                  return;
+                }
+                setContextPopoverOpen(false);
+                void runSlash('/compact');
+              }}
+              compactDisabled={
+                !online ||
+                isArchived ||
+                Boolean(live?.busy) ||
+                liveBusy ||
+                stopping ||
+                slashBusy !== null ||
+                Boolean(composer.attempt) ||
+                disabled
+              }
+              compacting={slashBusy === '/compact'}
+              onOpen={() => {
+                void refreshContextStatus();
+              }}
+              open={contextPopoverOpen}
+              onOpenChange={setContextPopoverOpen}
+              align="end"
+              side="top"
+            />
+          }
           extraDockItems={primaryDockItems}
         />
       )}
+      {chatDropHover ? (
+        <div className="chat-drop-overlay" aria-live="polite">
+          <div className="chat-drop-overlay-card">
+            <Upload size={26} aria-hidden="true" />
+            <div className="chat-drop-overlay-title">
+              {t('松开以上传并附加到当前对话', 'Drop to attach or upload to this conversation')}
+            </div>
+            <div className="chat-drop-overlay-desc">
+              {t('图片与文件将上传至中心文件库并自动插入 @引用', 'Images and files upload to Center Files and insert as @mentions')}
+            </div>
+          </div>
+        </div>
+      ) : null}
       <FilePreviewModal
         file={editorPreviewFile}
         transport={filesTransport}
@@ -6694,9 +7227,6 @@ export function BotChats({
       } else if (k === 'b') {
         e.preventDefault();
         setListCollapsed((v) => !v);
-      } else if (k === 'f' && shortcutStateRef.current.canChatShortcut) {
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent('botchats:chat-search'));
       } else if (e.key === '.' && shortcutStateRef.current.canChatShortcut) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('botchats:toggle-inspector'));
@@ -6915,6 +7445,70 @@ export function BotChats({
   const selectedBot = profileReady && selected
     ? bots.find((b) => b.deviceId === selected.deviceId && b.botId === selected.botId) ?? null
     : null;
+  const otherAttentionBots = useMemo<CrossBotAttentionItem[]>(() => {
+    if (!profileReady || !selectedBot) return [];
+    const items: CrossBotAttentionItem[] = [];
+    const seenKeys = new Set<string>();
+    const activeKey = `${selectedBot.deviceId}:${selectedBot.botId}`;
+    for (const bot of bots) {
+      if (bot.archivedAt) continue;
+      const key = `${bot.deviceId}:${bot.botId}`;
+      if (key === activeKey || seenKeys.has(key)) continue;
+
+      const bKey = botBoardKey(profileKey, bot.deviceId, bot.botId);
+      const record = board.records.get(bKey);
+      const boardItem = record?.item;
+      const controlling =
+        boardItem?.activity.phase === 'stopping' || boardItem?.activity.phase === 'interrupting';
+      if (record?.generation === sess && !record.error && boardItem?.attention && !controlling) {
+        seenKeys.add(key);
+        items.push({
+          deviceId: bot.deviceId,
+          botId: bot.botId,
+          role: bot.role,
+          questionnaire:
+            boardItem.activity.source === 'primary' || boardItem.activity.source === 'background'
+              ? { conversationId: boardItem.conversationId, requestId: boardItem.attention.requestId }
+              : undefined,
+        });
+        continue;
+      }
+
+      const hasWaitingPrompt = globalTasks.tasks.some(
+        (task) => Boolean(task.pendingPrompt) && isTaskWaitingForBot(task, bot.deviceId, bot.botId),
+      );
+      if (hasWaitingPrompt) {
+        seenKeys.add(key);
+        items.push({
+          deviceId: bot.deviceId,
+          botId: bot.botId,
+          role: bot.role,
+        });
+      }
+    }
+    return items;
+  }, [profileReady, selectedBot, bots, profileKey, board.records, sess, globalTasks.tasks]);
+  const handleJumpToAttentionBot = useCallback(
+    (target: CrossBotAttentionItem) => {
+      const matched = bots.find((b) => b.deviceId === target.deviceId && b.botId === target.botId);
+      setReturnTaskId(null);
+      setJumpedTaskQuote(null);
+      setSelected({
+        deviceId: target.deviceId,
+        botId: target.botId,
+        questionnaire:
+          target.questionnaire &&
+          matched &&
+          target.questionnaire.conversationId === matched.primaryConversationId
+            ? { ...target.questionnaire, session: sess }
+            : undefined,
+      });
+      setDeviceFilter('all');
+      setStage(null);
+      setRoomSettingsOpen(false);
+    },
+    [bots, sess],
+  );
   const scopedApi = useMemo(
     () =>
       identity && selectedBot && (identity.kind !== 'local' || identity.targetDeviceId === selectedBot.deviceId)
@@ -8441,6 +9035,8 @@ export function BotChats({
             filesTransport={filesTransport}
             quoteFileRequest={!stage ? quoteFileRequest : null}
             onQuoteFileConsumed={onQuoteFileConsumed}
+            otherAttentionBots={otherAttentionBots}
+            onJumpToAttentionBot={handleJumpToAttentionBot}
           />
           </div>
           );

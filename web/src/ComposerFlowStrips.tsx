@@ -1,9 +1,10 @@
 import { useEffect, useId, useState } from 'react';
-import { ChevronDown, ChevronUp, CornerUpLeft, Pencil, X, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CornerUpLeft, Pencil, Quote, X, Zap } from 'lucide-react';
 import type { UnifiedQueuedStripItem } from './composerFlowControl';
 import { Button, IconButton } from './components/ui';
 import { useText } from './ui';
 import { useCoarsePointer } from './useCoarsePointer';
+import './composer-enhancements/composer-enhancements.css';
 
 type TranslateFn = (zh: string, en: string) => string;
 
@@ -15,6 +16,8 @@ export interface PendingQueueStripProps {
   onRecallAll: () => void;
   onDiscard: (item: UnifiedQueuedStripItem) => void;
   onSteer?: (item: UnifiedQueuedStripItem) => void;
+  onMoveUp?: (index: number) => void;
+  onMoveDown?: (index: number) => void;
   tr?: TranslateFn;
 }
 
@@ -26,6 +29,8 @@ export function PendingQueueStrip({
   onRecallAll,
   onDiscard,
   onSteer,
+  onMoveUp,
+  onMoveDown,
   tr,
 }: PendingQueueStripProps) {
   const fallbackT = useText();
@@ -41,6 +46,42 @@ export function PendingQueueStrip({
   }, [items.length, expanded]);
 
   if (items.length === 0) return null;
+
+  const renderMoveButton = (direction: 'up' | 'down', index: number, isDisabled: boolean) => {
+    const label = direction === 'up' ? t('上移此排队消息', 'Move queued message up') : t('下移此排队消息', 'Move queued message down');
+    const icon = direction === 'up' ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />;
+    const handleClick = () => {
+      if (isDisabled) return;
+      if (direction === 'up') onMoveUp?.(index);
+      else onMoveDown?.(index);
+    };
+    if (isCoarse) {
+      return (
+        <IconButton
+          size="sm"
+          variant="ghost"
+          className="cf-queue-icon-btn is-reorder-btn"
+          disabled={isDisabled}
+          onClick={handleClick}
+          label={label}
+        >
+          {icon}
+        </IconButton>
+      );
+    }
+    return (
+      <button
+        type="button"
+        className="cf-queue-icon-btn is-reorder-btn"
+        disabled={isDisabled}
+        onClick={handleClick}
+        title={label}
+        aria-label={label}
+      >
+        {icon}
+      </button>
+    );
+  };
 
   const renderSteerButton = (item: UnifiedQueuedStripItem) => {
     const label = t('打断并立即插入', 'Interrupt & send immediately');
@@ -148,6 +189,7 @@ export function PendingQueueStrip({
   const hostCount = items.filter(item => item.source === 'host').length;
   const outboxCount = items.length - hostCount;
   const onlyOutbox = outboxCount === items.length;
+  const canReorder = Boolean(onMoveUp || onMoveDown);
   const recallAllTitle = onlyOutbox
     ? t('将全部待发送消息撤回到输入框', 'Recall all pending messages into composer')
     : t('将全部排队消息撤回到输入框', 'Recall all queued messages into composer');
@@ -159,7 +201,7 @@ export function PendingQueueStrip({
     >
       {expanded ? (
         <div id={listId} className="cf-queue-expanded-list">
-          {items.map(item => {
+          {items.map((item, index) => {
             const isOutbox = item.source === 'outbox';
             const isSteer = !isOutbox && item.delivery === 'steer';
             const showSubrowTag = isOutbox || isSteer || outboxCount > 0;
@@ -172,6 +214,9 @@ export function PendingQueueStrip({
                   onClick={() => onRecall(item)}
                   title={isCoarse ? undefined : t('撤回到输入框继续编辑', 'Recall into composer to edit')}
                 >
+                  <span className="cf-queue-index tabular-nums" aria-hidden="true">
+                    {index + 1}
+                  </span>
                   <span className="cf-queue-lead-icon" aria-hidden="true">
                     {isSteer ? <Zap size={12} /> : <CornerUpLeft size={12} />}
                   </span>
@@ -192,6 +237,8 @@ export function PendingQueueStrip({
                   </span>
                 </button>
                 <div className="cf-queue-actions">
+                  {canReorder && onMoveUp ? renderMoveButton('up', index, disabled || index === 0) : null}
+                  {canReorder && onMoveDown ? renderMoveButton('down', index, disabled || index === items.length - 1) : null}
                   {canSteer && !isOutbox && !isSteer && onSteer ? renderSteerButton(item) : null}
                   {renderDiscardButton(item, isOutbox)}
                 </div>
@@ -304,6 +351,99 @@ export function ComposerEditBanner({
           onClick={onCancel}
           title={t('取消编辑 (Esc)', 'Cancel edit (Esc)')}
           aria-label={t('取消编辑', 'Cancel edit')}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface QuoteReplyItem {
+  turnId: string;
+  text: string;
+  author?: string;
+}
+
+export interface QuoteReplyBannerProps {
+  quote: QuoteReplyItem | null | undefined;
+  disabled?: boolean;
+  onJump?: (turnId: string) => void;
+  onCancel: () => void;
+  tr?: TranslateFn;
+  className?: string;
+}
+
+export function QuoteReplyBanner({
+  quote,
+  disabled = false,
+  onJump,
+  onCancel,
+  tr,
+  className = '',
+}: QuoteReplyBannerProps) {
+  const fallbackT = useText();
+  const t = tr ?? fallbackT;
+  const isCoarse = useCoarsePointer();
+
+  if (!quote) return null;
+
+  const snippet = quote.text.replace(/\s+/g, ' ').trim() || t('引用消息', 'Quoted message');
+  const jumpLabel = t('跳转到原消息', 'Jump to original message');
+  const cancelLabel = t('取消引用', 'Cancel quote');
+
+  const bodyContent = (
+    <>
+      <span className="cf-quote-banner-accent" aria-hidden="true" />
+      <span className="cf-quote-banner-icon" aria-hidden="true">
+        <Quote size={12} />
+      </span>
+      <span className="cf-quote-banner-copy">
+        {quote.author ? <span className="cf-quote-banner-author">{quote.author}</span> : null}
+        <span className="cf-quote-banner-text">{snippet}</span>
+      </span>
+    </>
+  );
+
+  return (
+    <div
+      className={['cf-quote-banner', className].filter(Boolean).join(' ')}
+      role="region"
+      aria-label={t('引用回复', 'Quote reply')}
+    >
+      {onJump ? (
+        <button
+          type="button"
+          className="cf-quote-banner-main is-clickable"
+          disabled={disabled}
+          onClick={() => onJump(quote.turnId)}
+          title={isCoarse ? undefined : jumpLabel}
+          aria-label={jumpLabel}
+        >
+          {bodyContent}
+        </button>
+      ) : (
+        <div className="cf-quote-banner-main">{bodyContent}</div>
+      )}
+      {isCoarse ? (
+        <IconButton
+          size="sm"
+          variant="ghost"
+          className="cf-queue-icon-btn"
+          disabled={disabled}
+          onClick={onCancel}
+          label={cancelLabel}
+        >
+          <X size={13} aria-hidden="true" />
+        </IconButton>
+      ) : (
+        <button
+          type="button"
+          className="cf-queue-icon-btn"
+          disabled={disabled}
+          onClick={onCancel}
+          title={t('取消引用 (Esc)', 'Cancel quote (Esc)')}
+          aria-label={cancelLabel}
         >
           <X size={13} aria-hidden="true" />
         </button>

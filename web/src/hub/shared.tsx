@@ -116,6 +116,21 @@ import {
 import { readToolPresentation } from '../ToolPresentation';
 import { ToolCallCard, type ToolCallCardProps } from '../ToolCallCard';
 import {
+  SLASH_COMMANDS,
+  UI_SLASH_COMMANDS,
+  buildUnifiedSlashCatalog,
+  matchUnifiedSlashItems,
+  parseSlashCommand,
+  parseUiSlashCommand,
+  slashMatches,
+  useUnifiedSlashAutocomplete,
+  type SlashCommandName,
+  type SlashSkillItem,
+  type UiSlashCommandName,
+  type UnifiedSlashItem,
+  type UseUnifiedSlashAutocompleteOptions,
+} from '../composer-enhancements/unifiedSlash';
+import {
   IMAGE_MAX_COUNT,
   IMAGE_MAX_TOTAL_BYTES,
   ImageAttachmentThumb,
@@ -939,17 +954,20 @@ export function extractSmartArgEntries(
   return entries;
 }
 
+export type TurnToolCallsSectionProps = Omit<ToolCallCardProps, 'tool'> & {
+  tools: ChatToolCallItem[];
+  t: (zh: string, en: string) => string;
+};
+
 export function TurnToolCallsSection({
   tools,
   t,
   collapseOutput,
   presentationOnly = false,
   autoExpandSendTo = true,
+  suppressedQuestionnaireKey,
   ...cardProps
-}: Omit<ToolCallCardProps, 'tool'> & {
-  tools: ChatToolCallItem[];
-  t: (zh: string, en: string) => string;
-}) {
+}: TurnToolCallsSectionProps) {
   const hasVisibleSendTo = (item: ChatToolCallItem): boolean => {
     if (
       item.name === 'send_to' &&
@@ -989,6 +1007,7 @@ export function TurnToolCallsSection({
       collapseOutput={collapseOutput}
       presentationOnly={presentationOnly}
       autoExpandSendTo={autoExpandSendTo}
+      suppressedQuestionnaireKey={suppressedQuestionnaireKey}
       {...cardProps}
     />
   ));
@@ -1057,88 +1076,29 @@ export function TurnToolCallsSection({
   );
 }
 
-export const SLASH_COMMANDS = [
-  { name: '/clear', zh: '清空当前对话并重置模型上下文', en: 'Clear history and reset model context' }, // i18n-ok
-  { name: '/compact', zh: '压缩较早的上下文', en: 'Compact earlier context' }, // i18n-ok
-] as const;
-export type SlashCommandName = (typeof SLASH_COMMANDS)[number]['name'];
-
-export function slashMatches(text: string) {
-  return text.startsWith('/') && !/\s/.test(text)
-    ? SLASH_COMMANDS.filter(command => command.name.startsWith(text))
-    : [];
-}
-
-export function parseSlashCommand(text: string): SlashCommandName | undefined {
-  const trimmed = text.trim();
-  return SLASH_COMMANDS.find(command => command.name === trimmed)?.name;
-}
+export {
+  SLASH_COMMANDS,
+  UI_SLASH_COMMANDS,
+  buildUnifiedSlashCatalog,
+  matchUnifiedSlashItems,
+  parseSlashCommand,
+  parseUiSlashCommand,
+  slashMatches,
+  useUnifiedSlashAutocomplete,
+  type SlashCommandName,
+  type SlashSkillItem,
+  type UiSlashCommandName,
+  type UnifiedSlashItem,
+  type UseUnifiedSlashAutocompleteOptions,
+};
 
 /**
- * 两处输入框共用的 slash 补全：仅整段输入为 / 或命令前缀时出现，按前缀筛选；↑↓ 选择，Tab/点击只补全，
- * Enter 在未完整匹配时补全、已输入完整命令时执行，Esc 隐藏至输入再次变化；Shift+Enter 与 IME 不触发。
- * 补全只写调用方给的现有草稿路径。
+ * 两处输入框共用的 slash 补全：支持 /clear、/compact，并按回调可选启用 /model、/context 与 skills。
+ * ↑↓ 选择，Tab 补全，Enter 在未完整匹配主机命令时补全、已完整匹配时执行，UI 快捷命令立即执行，
+ * Esc 隐藏至输入再次变化；Shift+Enter 与 IME 不触发。
  */
-export function useSlashAutocomplete({ text, disabled, onText, onRun }: {
-  text: string;
-  disabled: boolean;
-  onText(text: string): void;
-  onRun(command: SlashCommandName): void;
-}) {
-  const listboxId = useId();
-  const [active, setActive] = useState(0);
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  const matches = slashMatches(text);
-  const open = !disabled && matches.length > 0 && dismissed !== text;
-  const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
-  // 输入一变就清掉 Esc 的隐藏标记与选中项：/ → Esc → /c → / 应重新展开。
-  useEffect(() => { setActive(0); setDismissed(null); }, [text]);
-  const choose = (index: number) => {
-    const command = matches[index];
-    if (command) onText(command.name);
-  };
-  // true 表示已消费该按键，调用方不再执行原有发送逻辑。
-  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>): boolean => {
-    if (!open || event.nativeEvent.isComposing || event.keyCode === 229) return false;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      setActive(previous => (previous + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
-      return true;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      setDismissed(text);
-      return true;
-    }
-    if (event.key === 'Tab' && !event.shiftKey) {
-      event.preventDefault();
-      choose(activeIndex);
-      return true;
-    }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      if (matches.some(command => command.name === text)) onRun(text as SlashCommandName);
-      else choose(activeIndex);
-      return true;
-    }
-    return false;
-  };
-  const textareaProps = {
-    'aria-autocomplete': 'list' as const,
-    'aria-controls': open ? listboxId : undefined,
-    'aria-expanded': open,
-    'aria-activedescendant': open ? `${listboxId}-${activeIndex}` : undefined,
-  };
-  const optionProps = (index: number) => ({
-    id: `${listboxId}-${index}`,
-    role: 'option' as const,
-    'aria-selected': index === activeIndex,
-    // 不抢 textarea 焦点：点击补全后输入框仍保持聚焦。
-    onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
-    onClick: () => choose(index),
-    onMouseEnter: () => setActive(index),
-  });
-  return { open, matches, activeIndex, listboxId, textareaProps, optionProps, onKeyDown };
+export function useSlashAutocomplete(options: UseUnifiedSlashAutocompleteOptions) {
+  return useUnifiedSlashAutocomplete(options);
 }
 
 export const soulBytes = (text: string): number => {

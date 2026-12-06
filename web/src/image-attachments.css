@@ -1,0 +1,507 @@
+/* Shared Image Attachments & Multi-Image Gallery Lightbox Styles (Android + Desktop).
+ * Uses PiBot design tokens exclusively (Warm Mineral Stone / Obsidian Moss + Always-Dark Stage);
+ * zero raw hex/rgb/hsl color literals and full reduced-motion + coarse-pointer support.
+ */
+
+/* Error state with inline retry button inside sent/composer attachment boxes */
+.image-attachment .pb-image-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-3, 12px);
+  border: 1px solid var(--state-danger-border, var(--border-default));
+  background: var(--state-danger-soft, var(--surface-1));
+  color: var(--state-danger-ink, var(--state-danger));
+}
+
+.image-attachment .pb-image-error-text {
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.35;
+  text-align: center;
+}
+
+.image-attachment .pb-image-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--state-danger-border, var(--border-default));
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-raised, var(--ground));
+  color: var(--ink-primary);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.image-attachment .pb-image-retry-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .image-attachment .pb-image-retry-btn:hover:not(:disabled) {
+    background: var(--surface-1);
+    border-color: var(--border-strong);
+  }
+}
+
+.image-attachment .pb-image-retry-btn:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 2px;
+}
+
+.image-attachment .pb-image-error-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--state-danger);
+}
+
+.image-attachment .pb-image-error-compact svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.image-attachment .pb-image-retry-thumb {
+  cursor: pointer;
+}
+
+/* Fullscreen Gallery Lightbox (always-dark theater stage) */
+.image-attachment-viewer.pb-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-lightbox, 450);
+  background: var(--scrim);
+  background: color-mix(in srgb, var(--stage-dark-ground) 90%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.image-attachment-viewer-content.pb-lightbox-content {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-lightbox, 450) + 1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  outline: none;
+  cursor: default;
+  color: var(--stage-dark-ink);
+}
+
+.pb-lightbox-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding:
+    calc(var(--top, 0px) + var(--space-3, 12px))
+    calc(var(--safe-right, 0px) + var(--space-4, 16px))
+    var(--space-2, 8px)
+    calc(var(--safe-left, 0px) + var(--space-4, 16px));
+  z-index: 2;
+}
+
+.pb-lightbox-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pb-lightbox-counter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-full, 999px);
+  background: var(--media-badge-bg);
+  color: var(--stage-dark-ink);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.pb-lightbox-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--stage-dark-ink);
+}
+
+.pb-lightbox-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex: none;
+}
+
+.pb-lightbox-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-full, 999px);
+  background: var(--media-badge-bg);
+  box-shadow: var(--shadow-popover);
+}
+
+.pb-lightbox-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 34px;
+  min-height: auto;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--stage-dark-ink);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-lightbox-btn svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.pb-lightbox-zoom-label {
+  min-width: 48px;
+  padding: 0 6px;
+}
+
+.pb-lightbox-btn.is-success {
+  color: var(--state-live);
+}
+
+.pb-lightbox-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-lightbox-btn:hover:not(:disabled) {
+    background: var(--stage-dark-raised);
+  }
+}
+
+.pb-lightbox-btn:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 1px;
+}
+
+/* Override legacy absolute close position inside the structured lightbox topbar */
+.image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-topbar .image-attachment-viewer-close.pb-lightbox-close {
+  position: static;
+  top: auto;
+  right: auto;
+  width: 38px;
+  height: 38px;
+  min-height: auto;
+  padding: 0;
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-full, 999px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--media-badge-bg);
+  color: var(--stage-dark-ink);
+  box-shadow: var(--shadow-popover);
+  flex: none;
+}
+
+.image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-topbar .image-attachment-viewer-close.pb-lightbox-close svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-topbar .image-attachment-viewer-close.pb-lightbox-close:hover:not(:disabled) {
+    background: var(--stage-dark-raised);
+  }
+}
+
+/* Scrollable image stage */
+.pb-lightbox-stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.pb-lightbox-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding:
+    var(--space-2, 8px)
+    calc(var(--safe-right, 0px) + var(--space-7, 28px))
+    calc(var(--bottom, 0px) + var(--space-5, 20px))
+    calc(var(--safe-left, 0px) + var(--space-7, 28px));
+  cursor: zoom-out;
+}
+
+.image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-img {
+  display: block;
+  margin: auto;
+  flex: none;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-md, 12px);
+  box-shadow: var(--shadow-float);
+  cursor: zoom-in;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-img.is-zoomed {
+  cursor: zoom-out;
+}
+
+/* Prev / Next gallery arrows */
+.pb-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  min-height: auto;
+  padding: 0;
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-full, 999px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--media-badge-bg);
+  color: var(--stage-dark-ink);
+  box-shadow: var(--shadow-popover);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-lightbox-nav.is-prev {
+  left: calc(var(--safe-left, 0px) + var(--space-4, 16px));
+}
+
+.pb-lightbox-nav.is-next {
+  right: calc(var(--safe-right, 0px) + var(--space-4, 16px));
+}
+
+.pb-lightbox-nav svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.pb-lightbox-nav:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-lightbox-nav:hover:not(:disabled) {
+    background: var(--stage-dark-raised);
+  }
+}
+
+.pb-lightbox-nav:active:not(:disabled) {
+  transform: translateY(-50%) scale(0.95);
+}
+
+.pb-lightbox-nav:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 2px;
+}
+
+/* Loading / Error state inside lightbox */
+.pb-lightbox-state {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3, 12px);
+  padding: var(--space-5, 20px) var(--space-6, 24px);
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-md, 12px);
+  background: var(--stage-dark-surface);
+  color: var(--stage-dark-ink);
+  font-size: var(--text-sm, 0.8125rem);
+  cursor: default;
+}
+
+.pb-lightbox-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: auto;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-full, 999px);
+  background: var(--stage-dark-raised);
+  color: var(--stage-dark-ink);
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.pb-lightbox-retry-btn:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 2px;
+}
+
+/* Ephemeral copy/download status pill */
+.pb-lightbox-feedback {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--bottom, 0px) + var(--space-5, 20px));
+  transform: translateX(-50%);
+  z-index: 3;
+  max-width: calc(100vw - var(--space-8, 32px));
+  padding: 8px 14px;
+  border: 1px solid var(--stage-dark-border);
+  border-radius: var(--radius-full, 999px);
+  background: var(--stage-dark-surface);
+  color: var(--stage-dark-ink);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  box-shadow: var(--shadow-float);
+  text-align: center;
+  pointer-events: none;
+}
+
+.pb-lightbox-feedback.is-success {
+  border-color: var(--state-live-border);
+  color: var(--state-live);
+}
+
+.pb-lightbox-feedback.is-warn {
+  border-color: var(--state-attention-border);
+  color: var(--state-attention);
+}
+
+/* Responsive compact toolbar on narrow screens */
+@media (max-width: 640px) {
+  .pb-lightbox-topbar {
+    gap: var(--space-2, 8px);
+    padding:
+      calc(var(--top, 0px) + var(--space-2, 8px))
+      calc(var(--safe-right, 0px) + var(--space-3, 12px))
+      var(--space-2, 8px)
+      calc(var(--safe-left, 0px) + var(--space-3, 12px));
+  }
+
+  .pb-lightbox-name {
+    display: none;
+  }
+
+  .pb-lightbox-btn-label {
+    display: none;
+  }
+
+  .pb-lightbox-stage {
+    padding:
+      var(--space-2, 8px)
+      calc(var(--safe-right, 0px) + var(--space-3, 12px))
+      calc(var(--bottom, 0px) + var(--space-4, 16px))
+      calc(var(--safe-left, 0px) + var(--space-3, 12px));
+  }
+
+  .pb-lightbox-nav {
+    width: 40px;
+    height: 40px;
+  }
+
+  .pb-lightbox-nav.is-prev {
+    left: calc(var(--safe-left, 0px) + var(--space-2, 8px));
+  }
+
+  .pb-lightbox-nav.is-next {
+    right: calc(var(--safe-right, 0px) + var(--space-2, 8px));
+  }
+}
+
+@media (pointer: coarse) {
+  .pb-lightbox-btn {
+    min-width: 38px;
+    height: 36px;
+  }
+
+  .image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-topbar .image-attachment-viewer-close.pb-lightbox-close {
+    width: 42px;
+    height: 42px;
+  }
+
+  .image-attachment .pb-image-retry-btn {
+    height: 34px;
+    padding: 0 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-attachment .pb-image-retry-btn,
+  .pb-lightbox-btn,
+  .pb-lightbox-nav {
+    transition: none;
+  }
+}

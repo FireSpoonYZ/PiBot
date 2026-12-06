@@ -1,5 +1,5 @@
-import { useId, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Check, ChevronDown, Copy, X } from 'lucide-react';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import type { ChatToolCallItem } from './chatTurnModel';
 import {
@@ -9,6 +9,8 @@ import {
   resolveToolPresentationActive,
 } from './chatTurnModel';
 import { BotDmFoldCard } from './BotDmCard';
+import { copyToClipboard } from './center-admin/primitives';
+import { LabelStack } from './layout';
 import {
   readToolPresentation,
   ToolPresentationCard,
@@ -22,6 +24,69 @@ import { useCoarsePointer } from './useCoarsePointer';
 import './tool-call-card.css';
 
 const COMPACT_ARG_VALUE_LIMIT = 80;
+
+function ToolSectionCopyButton({
+  value,
+  ariaLabel,
+  t,
+}: {
+  value: string;
+  ariaLabel: string;
+  t: (zh: string, en: string) => string;
+}) {
+  const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const mountedRef = useRef(true);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = () => {
+    void copyToClipboard(value).then((ok) => {
+      if (!mountedRef.current) return;
+      setState(ok ? 'copied' : 'error');
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current) setState('idle');
+      }, 1_600);
+    });
+  };
+
+  const idleText = t('复制', 'Copy');
+  const copiedText = t('已复制', 'Copied');
+  const errorTextLabel = t('失败', 'Failed');
+  const activeText = state === 'copied' ? copiedText : state === 'error' ? errorTextLabel : idleText;
+
+  return (
+    <button
+      type="button"
+      className="tool-call-copy-btn"
+      data-find-skip="true"
+      data-copied={state === 'copied' || undefined}
+      data-copy-error={state === 'error' || undefined}
+      aria-label={state === 'copied' ? copiedText : state === 'error' ? t('复制失败', 'Copy failed') : ariaLabel}
+      onClick={handleCopy}
+    >
+      {state === 'copied' ? (
+        <Check size={11} aria-hidden="true" />
+      ) : state === 'error' ? (
+        <X size={11} aria-hidden="true" />
+      ) : (
+        <Copy size={11} aria-hidden="true" />
+      )}
+      <LabelStack active={activeText} labels={[idleText, copiedText, errorTextLabel]} />
+    </button>
+  );
+}
 
 function formatCompactArgValue(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -69,6 +134,8 @@ export interface ToolCallCardProps {
   autoExpandSendTo?: boolean;
   /** 内部嵌套层级计数（默认 0），用于限制最大缩进 2 层。 */
   depth?: number;
+  /** 当进行中的待回答问卷已提升到输入框上方 Dock 时，传入其唯一键以抑制行内重复渲染。 */
+  suppressedQuestionnaireKey?: string;
   googleContext?: GoogleChatCardContext;
   onSubmitQuestionnaire?: (installationId: string, input: QuestionnaireSubmitPayload) => Promise<unknown>;
   onSubmitVaultUnlock?: (input: VaultUnlockSubmitPayload) => Promise<unknown>;
@@ -96,6 +163,7 @@ export function ToolCallCard({
   presentationOnly = false,
   autoExpandSendTo = true,
   depth = 0,
+  suppressedQuestionnaireKey,
   googleContext,
   onSubmitQuestionnaire,
   onSubmitVaultUnlock,
@@ -219,8 +287,15 @@ export function ToolCallCard({
   const presentationActive = resolveToolPresentationActive(tool, presentation, active, disabled, isLatestTurn);
   const questionnaireInterrupted = presentation?.kind === 'questionnaire' && presentation.status === 'pending' &&
     (tool.status === 'error' || tool.status === 'interrupted' || tool.status === 'cancelled');
+  const suppressInlinePresentation = Boolean(
+    suppressedQuestionnaireKey &&
+      presentation?.kind === 'questionnaire' &&
+      presentation.status === 'pending' &&
+      presentationActive &&
+      presentationKey === suppressedQuestionnaireKey,
+  );
 
-  const presentationCard = presentation ? (
+  const presentationCard = presentation && !suppressInlinePresentation ? (
     <ToolPresentationCard
       key={`${scopeKey}:${tool.id}:${presentation.kind}:${presentationKey}`}
       presentation={presentation}
@@ -275,6 +350,7 @@ export function ToolCallCard({
             autoExpandSendTo={autoExpandSendTo}
             defaultOpen={defaultOpen}
             depth={depth + 1}
+            suppressedQuestionnaireKey={suppressedQuestionnaireKey}
             googleContext={googleContext}
             onSubmitQuestionnaire={onSubmitQuestionnaire}
             onSubmitVaultUnlock={onSubmitVaultUnlock}
@@ -321,19 +397,32 @@ export function ToolCallCard({
     <div id={panelId} className="tool-call-panel">
       {tool.error ? (
         <div className="tool-call-section">
-          <span className="tool-call-label">{t('错误', 'Error')}</span>
+          <div className="tool-call-section-head">
+            <span className="tool-call-label">{t('错误', 'Error')}</span>
+            <ToolSectionCopyButton value={tool.error} ariaLabel={t('复制错误信息', 'Copy error')} t={t} />
+          </div>
           <pre className="tool-call-error">{tool.error}</pre>
         </div>
       ) : null}
 
       {script !== undefined ? (
         <div className="tool-call-section">
-          <span className="tool-call-label">{t('脚本', 'Script')}</span>
+          <div className="tool-call-section-head">
+            <span className="tool-call-label">{t('脚本', 'Script')}</span>
+            {script.length > 0 ? (
+              <ToolSectionCopyButton value={script} ariaLabel={t('复制脚本', 'Copy script')} t={t} />
+            ) : null}
+          </div>
           <pre className="tool-call-code">{script}</pre>
         </div>
       ) : mobileCompact && argsEntries.length > 0 ? (
         <div className="tool-call-section">
-          <span className="tool-call-label">{t('参数', 'Arguments')}</span>
+          <div className="tool-call-section-head">
+            <span className="tool-call-label">{t('参数', 'Arguments')}</span>
+            {args !== undefined ? (
+              <ToolSectionCopyButton value={args} ariaLabel={t('复制参数', 'Copy arguments')} t={t} />
+            ) : null}
+          </div>
           <dl className="tool-call-kv-list">
             {argsEntries.map(([key, rawValue]) => {
               const formatted = formatCompactArgValue(rawValue);
@@ -381,14 +470,20 @@ export function ToolCallCard({
         </div>
       ) : args !== undefined ? (
         <div className="tool-call-section">
-          <span className="tool-call-label">{t('参数', 'Arguments')}</span>
+          <div className="tool-call-section-head">
+            <span className="tool-call-label">{t('参数', 'Arguments')}</span>
+            <ToolSectionCopyButton value={args} ariaLabel={t('复制参数', 'Copy arguments')} t={t} />
+          </div>
           <pre className="tool-call-code">{args}</pre>
         </div>
       ) : codemode ? (
         <p className="tool-call-notice">{t('此记录未保留脚本。', 'The script is not available in this record.')}</p>
       ) : tool.argSummary ? (
         <div className="tool-call-section">
-          <span className="tool-call-label">{t('参数摘要', 'Argument preview')}</span>
+          <div className="tool-call-section-head">
+            <span className="tool-call-label">{t('参数摘要', 'Argument preview')}</span>
+            <ToolSectionCopyButton value={tool.argSummary} ariaLabel={t('复制参数摘要', 'Copy argument preview')} t={t} />
+          </div>
           <pre className="tool-call-code">{tool.argSummary}</pre>
         </div>
       ) : null}
@@ -408,10 +503,19 @@ export function ToolCallCard({
 
       {tool.output !== undefined ? (
         <div className="tool-call-section">
-          <span className="tool-call-label">
-            {tool.status === 'running' ? t('实时输出', 'Live output') : t('输出', 'Output')}
-          </span>
-          <pre className="tool-call-code">{tool.output}</pre>
+          <div className="tool-call-section-head">
+            <span className="tool-call-label">
+              {tool.status === 'running' ? t('实时输出', 'Live output') : t('输出', 'Output')}
+            </span>
+            {tool.output.length > 0 ? (
+              <ToolSectionCopyButton value={tool.output} ariaLabel={t('复制输出', 'Copy output')} t={t} />
+            ) : null}
+          </div>
+          {tool.output.length > 0 || tool.status === 'running' ? (
+            <pre className="tool-call-code">{tool.output}</pre>
+          ) : (
+            <p className="tool-call-notice">{t('（空输出）', '(Empty output)')}</p>
+          )}
         </div>
       ) : codemode ? (
         <p className="tool-call-notice">{t('暂无记录的文本输出。', 'No recorded text output is available.')}</p>
