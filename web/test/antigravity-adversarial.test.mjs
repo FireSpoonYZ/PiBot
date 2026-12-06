@@ -9,6 +9,7 @@ import {
   AGY_HISTORY_CHANGED,
   ANTIGRAVITY_PROVIDER_ID,
 } from '../../center-contract/antigravity.js';
+import { openMessageLog } from '../../host-core/messages.js';
 import { registerAuth } from '../../center-server/auth.js';
 import { openCenterStore } from '../../center-server/data/index.js';
 import { openHostBridge } from '../../center-server/host-bridge.js';
@@ -20,6 +21,7 @@ import {
   collectRunEvents,
   createControlledAcpDriverHarness,
   openAntigravity,
+  openTestHostRuntime,
   waitUntil,
 } from './helpers/antigravity-sync-harness.mjs';
 
@@ -96,6 +98,66 @@ for (const rl of [createInterface({ input: process.stdin })]) {
   });
 }
 `;
+
+test('an ACP account-disabled notice returns one failure to the original DM sender; quoting it remains a normal answer', async () => {
+  const notice = '⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.';
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-account-disabled-'));
+  const driver = createControlledAcpDriverHarness(({ emit, finish }) => {
+    emit({ type: 'text', delta: notice.slice(0, 40) });
+    emit({ type: 'text', delta: notice.slice(40) });
+    finish(); // ACP reports a successful end_turn even for this notice.
+  });
+  const center = openAntigravity({ dataRoot: root, bin: 'mocked-agy', geminiHome: path.join(root, 'gemini') });
+  let env;
+  let log;
+  try {
+    env = await openTestHostRuntime({
+      rootDir: root,
+      antigravityClient: { run: (params, options) => center.run({ ...params, deviceId: env.deviceId }, options) },
+    });
+    const sender = await env.runtime.createBot({ requestId: 'sender', role: 'Win主助手' });
+    log = openMessageLog({ dataRoot: env.host.dataRoot });
+    const { scope } = log.createScope({
+      requestId: 'dm', kind: 'dm',
+      members: [sender, env.bot].map(({ botId }) => ({ deviceId: env.deviceId, botId })),
+    });
+    const request = log.publish({
+      messageId: 'check-status', scopeId: scope.scopeId, author: { kind: 'bot', botId: sender.botId },
+      category: 'request', text: '请核查', replyTo: null,
+    });
+    const activity = await waitUntil(async () => {
+      const state = await env.runtime.getWorkActivity(env.bot.botId, scope.scopeId);
+      return !state.pending && state.handledLocalId >= request.localId ? state : null;
+    });
+    assert.equal(activity.lastDecision.outcome, 'failed');
+    assert.equal(activity.lastError.code, 'AGY_ACCOUNT_DISABLED');
+    const replies = () => log.inbox(sender.botId, { scopeId: scope.scopeId }).items
+      .map(({ message }) => message).filter(message => message.replyTo === 'check-status');
+    await waitUntil(() => replies().length > 0);
+    assert.equal(replies().length, 1);
+    assert.equal(replies()[0].category, 'reply');
+    assert.match(replies()[0].text, /AGY_ACCOUNT_DISABLED.*申诉/);
+    assert.equal(driver.runs.length, 1, 'a permanent failure must not prompt the model again');
+
+    const explanation = '\n这是上游提示的原文。';
+    driver.setHandler(({ emit, finish }) => {
+      emit({ type: 'text', delta: notice });
+      emit({ type: 'text', delta: explanation });
+      finish();
+    });
+    await env.runtime.submit(env.bot.botId, { requestId: 'quote', text: '解释这条提示' });
+    const result = await env.waitForSubmission(env.bot.botId, 'quote');
+    assert.equal(result.status, 'done');
+    assert.equal(result.answerText, notice + explanation);
+    assert.equal(replies().length, 1);
+  } finally {
+    log?.close();
+    await env?.close();
+    await center.close();
+    driver.restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('Hot reuse skips session/new + session/resume + unchanged config, and switches AGY model via set_config_option without rebuild', { timeout: 20_000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-hot-switch-'));

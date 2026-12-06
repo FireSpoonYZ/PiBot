@@ -12,6 +12,7 @@
 //   - close() => Promise<void>
 
 import {
+	AGY_ACCOUNT_DISABLED_FAILURE,
 	AGY_HISTORY_CHANGED,
 	ANTIGRAVITY_ESCALATE_AFTER_MS,
 } from "../../center-contract/antigravity.js";
@@ -38,6 +39,8 @@ import { redactText } from "./vendor/redact.ts";
 
 const AUTH_CACHE_TTL_MS = 60_000;
 const MAX_IDLE_SESSIONS = 64;
+// ACP emits this provider notice as ordinary text followed by end_turn; a quotation inside an answer is not a failure.
+const ACCOUNT_DISABLED_NOTICE = /^\s*(?:⚠\uFE0F?\s*)?This service has been disabled in this account for violation of Terms of Service\.\s+Please submit an appeal to continue using this product\.\s*$/u;
 
 function isValidId(value) {
 	return typeof value === "string" && value.length > 0 && value.length <= 256 &&
@@ -649,6 +652,10 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				return;
 			}
 
+			if (ACCOUNT_DISABLED_NOTICE.test(outcome.response)) {
+				stream.push({ type: "error", ...AGY_ACCOUNT_DISABLED_FAILURE });
+				return;
+			}
 			const usage = toAntigravityUsage(outcome.usage);
 			stream.push({
 				type: "turn_done",

@@ -7,6 +7,7 @@ export const ANTIGRAVITY_CANCEL_PATH: '/api/host/antigravity/cancel';
 export const ANTIGRAVITY_MAX_FRAME_BYTES: 33554432;
 export const ANTIGRAVITY_ESCALATE_AFTER_MS: 150000;
 export const AGY_HISTORY_CHANGED: 'AGY_HISTORY_CHANGED';
+export const AGY_ACCOUNT_DISABLED_FAILURE: Readonly<{ code: 'AGY_ACCOUNT_DISABLED'; message: string }>;
 export const ANTIGRAVITY_POLL_TOOL: {
   name: 'bridge_poll_result';
   description: string;

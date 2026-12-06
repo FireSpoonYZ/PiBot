@@ -56,6 +56,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 - **冷启动恢复**：进程空闲回收、Center 重启或异常退出后，下次对话通过 `session/resume` 恢复同一 `conversationId`（零历史帧重放），并经 `set_config_option` 重新设置当前 `model` 与 `thought_level`。
 - **原生会话失效与旧会话升级**：若 `session/resume` 确认原生会话丢失或损坏，Center 明确返回 `AGY_HISTORY_CHANGED` 要求 `/clear`，不静默重放历史。升级后缺少新游标（`AntigravityCursorDoc`）的既有非空 AGY 会话同样一次性返回 `AGY_HISTORY_CHANGED` 要求 `/clear`。
 - **运行中崩溃**：标记为 interrupted，不自动重发；下一条真实用户输入继续沿用同一原生会话。
+- **上游账号停用**：整轮回复只有已知的停用通告时，即使 ACP 正常结束，Center 也返回 `AGY_ACCOUNT_DISABLED`。Host 给原私信发送方回一条明确的失败原因，不再催促模型回复；正文中引用该通告仍是普通回复。
 
 ### Host 单游标与动态 section 增量
 

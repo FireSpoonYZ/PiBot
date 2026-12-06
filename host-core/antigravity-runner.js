@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { defineDoc, SystemEntry } from '@earendil-works/pi-durable';
 import { calculateCost } from '@earendil-works/pi-ai/models';
-import { AGY_HISTORY_CHANGED } from '../center-contract/antigravity.js';
+import { AGY_ACCOUNT_DISABLED_FAILURE, AGY_HISTORY_CHANGED } from '../center-contract/antigravity.js';
+import { GenerationFailureState } from './generation-failure.js';
 
 const TURN_ROUTING_SECTION = 'host-turn-routing';
 const CAPABILITY_STATUS_SECTION = 'host-capability-status';
@@ -1075,6 +1076,13 @@ export function createAntigravityRunner({ antigravityClient }) {
             await flushAndStopPartial();
             if (runtime.signal.aborted) {
               runtime.signal.throwIfAborted();
+            }
+            if (!event.aborted && event.code === AGY_ACCOUNT_DISABLED_FAILURE.code) {
+              // Work receipts use the trusted diagnostic for this task, never raw provider text.
+              await runtime.commit(async (tx) => {
+                const doc = await tx.doc(GenerationFailureState, conversationId, String(runtime.taskId), null);
+                doc.failure = { ...AGY_ACCOUNT_DISABLED_FAILURE };
+              }, context);
             }
             const errMsg = makeAssistantMessage({
               model,
