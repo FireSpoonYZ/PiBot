@@ -27,8 +27,17 @@ const CONTROL_ERRORS = new Set(['INVALID_ARGUMENT', 'BOT_NOT_FOUND', 'SCOPE_NOT_
 // NOT_CONNECTED 来自 Bot 准入队列关闭（runtime 已在关闭）：只拒绝新准入，不升级为 fatal。
 const AUTO_ERRORS = new Set(['WORK_CONTEXT_INACTIVE', 'NOT_CONNECTED', 'BOT_NOT_FOUND', 'SCOPE_DELETED']);
 const WORK_ERRORS = new Set(['WORK_STOPPED', 'WORK_CONTEXT_INACTIVE', 'STALE_INPUT', 'MODEL_REQUIRED', 'MODEL_NOT_FOUND', 'AGY_HISTORY_CHANGED', 'CONTEXT_LIMIT', 'WORK_GENERATION_FAILED']);
-// 已知的确定模型配置失败：可立即请求级结算并回执；离线/忙碌/SessionFailed/未知仍按暂不可达处理。
-const DETERMINATE_CONFIG_CODES = new Set(['MODEL_REQUIRED', 'MODEL_NOT_FOUND', 'AGY_HISTORY_CHANGED']);
+// 已知的确定业务/配置失败：可立即请求级结算并回执；离线/忙碌/SessionFailed/未知仍按原语义处理。
+const DETERMINATE_CONFIG_CODES = new Set(['MODEL_REQUIRED', 'MODEL_NOT_FOUND', 'AGY_HISTORY_CHANGED', 'BOT_ARCHIVED']);
+
+function determinateFailureMessage(code) {
+  if (code === 'MODEL_REQUIRED') return 'center model is required';
+  if (code === 'AGY_HISTORY_CHANGED') {
+    return 'Cannot continue this conversation after switching between Antigravity and another provider. Use /clear first.';
+  }
+  if (code === 'BOT_ARCHIVED') return 'Bot is archived and read-only';
+  return 'work model is not available';
+}
 const PUBLICATION_ERRORS = new Set([...WORK_ERRORS, 'INVALID_ARGUMENT', 'BOT_CONTEXT_REQUIRED', 'BOT_NOT_FOUND', 'SCOPE_NOT_FOUND', 'SCOPE_FORBIDDEN', 'SCOPE_DELETED', 'MESSAGE_NOT_FOUND', 'REQUEST_CONFLICT']);
 const SCOPE_MESSAGE_KIND = 'host.scope-message';
 const WORK_TRIGGER_KIND = 'host.work-trigger';
@@ -249,7 +258,8 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       active = false;
       clearInterval(timer);
       timer = null;
-      console.error('Work decision runtime failed; close and reopen the runtime.');
+      const reason = typeof error?.code === 'string' ? error.code : (error?.name || 'Error');
+      console.error(`Work decision runtime failed (${reason}); close and reopen the runtime.`);
     }
     return fatalError;
   }
@@ -911,12 +921,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       if (error instanceof SessionFailed || error?.code === 'UNSUPPORTED_SCHEMA') throw error;
       if (error?.code && DETERMINATE_CONFIG_CODES.has(error.code)) {
         // 固定安全文案与已定错误契约一致，不回传原始 error.message。
-        const message = error.code === 'MODEL_REQUIRED'
-          ? 'center model is required'
-          : error.code === 'AGY_HISTORY_CHANGED'
-            ? 'Cannot continue this conversation after switching between Antigravity and another provider. Use /clear first.'
-            : 'work model is not available';
-        return { configFailure: { code: error.code, message } };
+        return { configFailure: { code: error.code, message: determinateFailureMessage(error.code) } };
       }
       // 主会话暂不可达（离线/忙碌/其它瞬时错误）：本轮放弃，下轮 poll 重试。
       return null;
@@ -934,6 +939,17 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
 
   async function submitPending(binding, bot) {
     const harness = getHarness();
+    if (host.getBot(bot.botId)?.archivedAt) {
+      const settled = await harness.commit(async (tx) => {
+        const meta = await tx.doc(WorkContextState, binding.nativeId);
+        const state = await tx.doc(WorkDecisionState, binding.nativeId);
+        if (!state.pending || state.pending.interruption || state.pending.takeover) return false;
+        settleFailedDecision(state, meta, { code: 'BOT_ARCHIVED', message: determinateFailureMessage('BOT_ARCHIVED') });
+        return true;
+      }, context);
+      if (settled) await drainFailureNotices(bot.botId, binding);
+      return;
+    }
     // 已有 pending 缺执行目标的回填/结算：统一 turn 无 executionNativeId 时先尝试
     // syncPrimaryImport；确定的模型配置失败按同一 settleFailedDecision 结算（含
     // notices 回执），暂不可达仍保留下轮重试，SessionFailed 继续上抛。
@@ -949,6 +965,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
               settleFailedDecision(state, meta, imported.configFailure);
             }
           }, context);
+          await drainFailureNotices(bot.botId, binding);
           return;
         }
       }
@@ -989,18 +1006,14 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     } catch (error) {
       if (error instanceof ConversationBusy) return;
       if (error?.code && DETERMINATE_CONFIG_CODES.has(error.code)) {
-        const message = error.code === 'MODEL_REQUIRED'
-          ? 'center model is required'
-          : error.code === 'AGY_HISTORY_CHANGED'
-            ? 'Cannot continue this conversation after switching between Antigravity and another provider. Use /clear first.'
-            : 'work model is not available';
         await harness.commit(async (tx) => {
           const meta = await tx.doc(WorkContextState, binding.nativeId);
           const state = await tx.doc(WorkDecisionState, binding.nativeId);
           if (state.pending?.requestId === input.requestId) {
-            settleFailedDecision(state, meta, { code: error.code, message });
+            settleFailedDecision(state, meta, { code: error.code, message: determinateFailureMessage(error.code) });
           }
         }, context);
+        await drainFailureNotices(bot.botId, binding);
         return;
       }
       throw error;
@@ -1360,7 +1373,10 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     // syncWorkContext（archive 历史），不推进主会话水位。
     let primary = null;
     let configFailure = null;
-    if (unified) {
+    if (bot.archivedAt) {
+      if (metaSnap.kind !== 'dm') return { started: false, deferred: false };
+      configFailure = { code: 'BOT_ARCHIVED', message: determinateFailureMessage('BOT_ARCHIVED') };
+    } else if (unified) {
       if (turnGate.canRunWork && !(await turnGate.canRunWork(bot.botId))) {
         return { started: false, deferred: true };
       }
@@ -1396,7 +1412,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
           if (item.selfEcho) continue;
           const message = item.message ?? {};
           if (message.category === 'reply' && typeof message.replyTo === 'string' && !replyOrigins.has(message.replyTo)) {
-            const originRec = await sessions.replyOrigin(metaSnap.botId, message);
+            const originRec = bot.archivedAt ? null : await sessions.replyOrigin(metaSnap.botId, message);
             replyOrigins.set(message.replyTo, originRec);
             if (typeof originRec?.replyTarget?.scopeId === 'string') {
               await warmScope(originRec.replyTarget.scopeId);
@@ -1595,11 +1611,14 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       // 不投 native、不阻塞后续新请求。legacy selectModel 同样移到冻结后判定。
       if (configFailure !== null) {
         settleFailedDecision(state, meta, configFailure);
-        return { created: false };
+        return { created: false, failed: true };
       }
-      if (!await selectModel(tx, binding.nativeId, meta, state, bot)) return { created: false };
+      if (!await selectModel(tx, binding.nativeId, meta, state, bot)) return { created: false, failed: true };
       return { created: true, requestId };
     }, context);
+    if (commitOutcome?.failed && !closing && !fatalError) {
+      await drainFailureNotices(bot.botId, binding);
+    }
     // Persist the request identity before admission; crash recovery resubmits this exact request, not another turn.
     if (commitOutcome?.created && !closing && !fatalError) {
       await submitPending(binding, bot);
@@ -1709,6 +1728,14 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       throw error;
     }
     if (!resolved.binding && !inboxAfter(botId, scopeId, 0, 1).items.length) return;
+    if (resolved.bot.archivedAt && resolved.binding) {
+      const metaSnap = await getHarness().snapshot(WorkContextState, resolved.binding.nativeId, context);
+      const stateSnap = await getHarness().snapshot(WorkDecisionState, resolved.binding.nativeId, context);
+      const hasPending = Boolean(stateSnap?.pending);
+      const hasNotices = Object.values(stateSnap?.notices ?? {}).some((n) => n && n.published !== true && n.delivery !== 'failed');
+      const cursor = Math.min(metaSnap?.lastImportedLocalId ?? 0, stateSnap?.handledLocalId ?? 0);
+      if (!hasPending && !hasNotices && inboxAfter(botId, scopeId, cursor, 1).items.length === 0) return;
+    }
     const imported = await getWorkContexts().syncWorkContext(botId, scopeId, { limit: 200 });
     let second;
     try { second = await getWorkContexts().resolveWorkContext(botId, scopeId); }
@@ -1925,7 +1952,8 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       const eligibleCandidates = [];
       for (const m of scopeMembers) {
         if (!active || closing || fatalError) return;
-        if (m.deviceId !== host.deviceId || !host.getBot(m.botId)) continue;
+        const memberBot = host.getBot(m.botId);
+        if (m.deviceId !== host.deviceId || !memberBot || memberBot.archivedAt) continue;
         const botId = m.botId;
         const key = JSON.stringify([botId, scopeId]);
         const inspection = await admit(async () => {
@@ -2083,7 +2111,8 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
             if (groupMember.deviceId !== host.deviceId) return [];
             if (!isCurrent()) return [];
             const botId = groupMember.botId;
-            if (!host.getBot(botId)) return [];
+            const memberBot = host.getBot(botId);
+            if (!memberBot || memberBot.archivedAt) return [];
             const beforeMaxLocalId = latestRoomPublicLocalId(scopeId);
             const key = JSON.stringify([botId, scopeId]);
             const startRes = await admit(async () => {
@@ -2194,7 +2223,8 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       if (completedCurrentEpoch && settledThroughLocalId > 0) {
         for (const m of scopeMembers) {
           if (!active || closing || fatalError) return;
-          if (m.deviceId !== host.deviceId || !host.getBot(m.botId)) continue;
+          const memberBot = host.getBot(m.botId);
+          if (m.deviceId !== host.deviceId || !memberBot || memberBot.archivedAt) continue;
           if (deferredBots.has(m.botId)) continue;
           const botId = m.botId;
           const key = JSON.stringify([botId, scopeId]);
@@ -2303,9 +2333,10 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       if (!active || closing) break;
       // 跳过本机已删除的 Bot：旧 scope 成员与 WorkIndex 绑定保留为历史，
       // 不删除数据，但已不存在的 Bot 不调度工作（authorize 只会 BOT_NOT_FOUND）。
-      if (!host.getBot(botId)) continue;
+      const bot = host.getBot(botId);
+      if (!bot) continue;
       if (activeRoomIds.has(scopeId)) {
-        roomScopesToSchedule.add(scopeId);
+        if (!bot.archivedAt) roomScopesToSchedule.add(scopeId);
         continue;
       }
       if (!lanes.has(key)) tasks.push(admit(() => advance(botId, scopeId), key, AUTO_ERRORS, botId));

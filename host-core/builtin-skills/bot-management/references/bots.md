@@ -4,7 +4,7 @@ All tools take `deviceId` + `botId` for the TARGET Bot — which may be another 
 
 ## Finding targets
 
-`list_bots({offset?, limit?})` pages the device+Bot directory. Entries are `{type:'device'|'bot'|'error'}`; Bot entries carry `botId, name, description, isPrimary, archivedAt, deviceId, deviceName, platform, online`. Follow `nextOffset` until null; per-device errors appear as error entries, not silent gaps.
+`list_bots({offset?, limit?, includeArchived?})` pages the device+Bot directory. Archived read-only Bots are excluded by default; pass `includeArchived: true` to inspect or unarchive them (they cannot accept DMs or tasks). Entries are `{type:'device'|'bot'|'error'}`; Bot entries carry `botId, name, description, isPrimary, archivedAt, deviceId, deviceName, platform, online`. Follow `nextOffset` until null; per-device errors appear as error entries, not silent gaps.
 
 `get_bot({deviceId, botId})` returns full metadata, workspace `cwd`, primary/archive status, last activity.
 

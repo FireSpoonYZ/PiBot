@@ -283,3 +283,16 @@ test('directory projection ignores remote bot online jitter and omits online/off
   assert.match(outOnline, /远端执行 Bot/);
 });
 
+test('directory projection excludes archived Bots from dispatchable team summary', () => {
+  const output = projectTaskContext({
+    ...identity,
+    directoryBots: [
+      bot('active', { deviceId: 'dev-linux', botId: 'bot-ops', name: 'linux运维助手', archivedAt: null }),
+      bot('archived', { deviceId: 'dev-linux', botId: 'bot-research', name: '调研助手', archivedAt: '2026-11-29T00:00:00.000Z' }),
+    ],
+  });
+  assert.match(output, /linux运维助手/);
+  assert.doesNotMatch(output, /调研助手/);
+  assert.match(output, /目录展示 1\/1/);
+});
+
