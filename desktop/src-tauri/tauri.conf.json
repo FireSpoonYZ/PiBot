@@ -1,6 +1,6 @@
 {
   "productName": "pibot",
-  "version": "0.0.43",
+  "version": "0.0.44",
   "identifier": "com.example.launcherprobe.desktop",
   "build": {
     "beforeBuildCommand": "node ../host-core/build-desktop.js --web",
