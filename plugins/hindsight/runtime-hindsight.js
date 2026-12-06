@@ -1,7 +1,9 @@
-// host-core/runtime-hindsight.js
+// plugins/hindsight/runtime-hindsight.js
 // M13 Hindsight -> Pi Durable 记忆适配器 engine：接线 client/store/sources/service，
-// 在 protected beforeRequest 链中先持久化输入跟踪再计算临时 recall 注入，并驱动
-// 后台 outbox/pump。构造零网络零 store；hindsight.sqlite 惰性打开。
+// 在 protected beforeRequest 链中拆分为两项独立职责：
+// 1) trackRequestForRetain：持久化输入跟踪并驱动后台 outbox/pump（autoRetain）；
+// 2) injectEphemeralRecall：仅对无状态轮次计算并注入临时 recall/mental-models。
+// 构造零网络零 store；hindsight.sqlite 惰性打开。
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -58,7 +60,7 @@ function endpointHashOf(baseUrl) {
 /**
  * 创建 Hindsight 记忆控制器。config 为 parseHindsightOptions 的归一化结果（或 null）。
  * Disabled 时不创建 client、不打开 store、不注册任何后台状态。
- * getBotPolicy(botId) 返回每 Bot 策略 {enabled,mode,canRead,canWrite,retentionFloor}；未提供时全部放行。
+ * getBotPolicy(botId) 返回每 Bot 策略 {enabled,mode,canRead,canWrite,retentionFloor,autoRecall}；未提供时全部放行。
  */
 export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getWorkActivity, config, context, getBotPolicy, documents, countMessageTokens, tryRunBackgroundTask, dataPrivacy = null }) {
   const { ContextState } = documents;
@@ -73,6 +75,13 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
   function canWriteFor(botId) {
     const policy = policyFor(botId);
     return policy === null || (policy.enabled === true && policy.canWrite === true);
+  }
+
+  // 仅无状态轮次可注入临时 autoRecall；有状态轨迹（如 Antigravity ACP，autoRecall=false）
+  // 严禁按轮注入 <hindsight-memory>/<hindsight-mental-models>，保留 autoRetain 与显式工具。
+  function canAutoRecallFor(botId) {
+    const policy = policyFor(botId);
+    return policy === null || (policy.enabled === true && policy.autoRecall !== false);
   }
 
   let store = null;
@@ -440,6 +449,7 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
   }
 
   async function computeRecall(contextRow, capture, api, callContext) {
+    if (!canAutoRecallFor(capture.identity.botId)) return null;
     const banks = [{ bankId: contextRow.bankId, target: contextRow.target }];
     if (config.sharedMemory) {
       const sharedRow = buildContext(capture.identity, SHARED_TARGET);
@@ -475,6 +485,7 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
       saveRecall(contextRow.key, { key: cacheKey, at, message: null, outcome: 'unavailable', errorCode: failure });
       return null;
     }
+    if (!canAutoRecallFor(capture.identity.botId)) return null;
     let mentalModels = '';
     if (typeof client.listMentalModels === 'function') {
       try {
@@ -527,6 +538,82 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     return prepared;
   }
 
+  /**
+   * 持久化输入来源跟踪（用于 autoRetain）：
+   * 捕获未完成输入提交、确保本地 context 行、为可写 Bot 持久化待收集 runs 并唤醒后台 outbox pump。
+   * 不执行任何远端 recall / mental-models 查询，也不修改请求消息。
+   */
+  async function trackRequestForRetain(api, callContext) {
+    let capture;
+    try {
+      capture = await sources.captureRequest(api, callContext);
+    } catch (err) {
+      if (STORE_FATAL_CODES.has(err?.code)) failAdapter(err);
+      throw err;
+    }
+    if (!capture || capture.runs.length === 0) {
+      assertOpen();
+      callContext.abortSignal?.throwIfAborted();
+      return null;
+    }
+
+    // 关闭/只读 Bot 不记录 run、不启动 pump；只读仍允许临时 recall，关闭则已在上游返回 null。
+    const contextRow = buildContext(capture.identity, capture.target);
+    // recall/cache 与 runs 外键均依赖本地 context 行：只读也先建跟踪上下文，但不记录 run、不启动写入 pump。
+    let localStore;
+    try {
+      localStore = getStore();
+      localStore.ensureContext(contextRow);
+    } catch (err) {
+      failAdapter(err);
+      throw err;
+    }
+    if (capture.canWrite) {
+      // 即使查询为空也先持久化输入跟踪，确保 provider 运行前本地已记录。
+      try {
+        localStore.recordRuns(contextRow, capture.runs);
+      } catch (err) {
+        failAdapter(err);
+        throw err;
+      }
+      activatePump();
+    }
+
+    assertOpen();
+    callContext.abortSignal?.throwIfAborted();
+    return { capture, contextRow };
+  }
+
+  /**
+   * 仅无状态轮次的临时 recall 注入：查询 Hindsight recall 与 mental models，
+   * 在上下文预算内附加 ephemeral hindsightRecall 消息；autoRecall=false 时绝不触发网络查询或注入。
+   */
+  async function injectEphemeralRecall(harness, request, { capture, contextRow }, api, callContext) {
+    if (!canAutoRecallFor(capture.identity.botId)) return undefined;
+    if (typeof capture.query !== 'string' || capture.query.length === 0) return undefined;
+
+    const recall = await computeRecall(contextRow, capture, api, callContext);
+    assertOpen();
+    callContext.abortSignal?.throwIfAborted();
+    if (!canAutoRecallFor(capture.identity.botId)) return undefined;
+    if (!recall) return undefined;
+    const message = recall.message;
+    if (!message) return undefined;
+
+    const prepared = await readPrepared(harness, api, callContext);
+    assertOpen();
+    callContext.abortSignal?.throwIfAborted();
+    if (!canAutoRecallFor(capture.identity.botId)) return undefined;
+    // 必须匹配本任务投影；无 prepared/任务不匹配时跳过注入（不扩大模型上下文）。
+    if (!prepared || prepared.taskId !== String(api.taskId)) return undefined;
+    if (prepared.tokenCount + countMessageTokens({ text: message.content }) >= prepared.contextWindow) {
+      saveRecallOutcome(recall, 'budget');
+      return undefined;
+    }
+    saveRecallOutcome(recall, 'injected');
+    return { messages: [...request.messages, { ...message, hindsightRecall: true }] };
+  }
+
   function beforeRequest(request, api, callContext) {
     if (!config) return undefined;
     // 准入跟踪：quiesce/fatal 期间拒绝放行 provider；已接纳的 hook 在返回前复查。
@@ -535,66 +622,12 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
       const harness = getHarness();
       if (!harness) return undefined;
 
-      let capture;
-      try {
-        capture = await sources.captureRequest(api, callContext);
-      } catch (err) {
-        if (STORE_FATAL_CODES.has(err?.code)) failAdapter(err);
-        throw err;
-      }
-      if (!capture || capture.runs.length === 0) {
-        assertOpen();
-        callContext.abortSignal?.throwIfAborted();
-        return undefined;
-      }
+      const tracked = await trackRequestForRetain(api, callContext);
+      if (!tracked) return undefined;
 
-      // 关闭/只读 Bot 不记录 run、不启动 pump；只读仍允许临时 recall，关闭则已在上游返回 null。
-      const contextRow = buildContext(capture.identity, capture.target);
-      // recall/cache 需要本地 context 行：只读也先建跟踪上下文，但不记录 run、不启动写入 pump。
-      let localStore;
-      try {
-        localStore = getStore();
-        localStore.ensureContext(contextRow);
-      } catch (err) {
-        failAdapter(err);
-        throw err;
-      }
-      if (capture.canWrite) {
-        // 即使查询为空也先持久化输入跟踪，确保 provider 运行前本地已记录。
-        try {
-          localStore.recordRuns(contextRow, capture.runs);
-        } catch (err) {
-          failAdapter(err);
-          throw err;
-        }
-        activatePump();
-      }
-
-      assertOpen();
-      callContext.abortSignal?.throwIfAborted();
-
-      // Keep source registration and auto-retain above; ACP history only receives explicit memory tool results.
-      if (policyFor(capture.identity.botId)?.autoRecall === false) return undefined;
-      if (typeof capture.query !== 'string' || capture.query.length === 0) return undefined;
-
-      const recall = await computeRecall(contextRow, capture, api, callContext);
-      assertOpen();
-      callContext.abortSignal?.throwIfAborted();
-      if (!recall) return undefined;
-      const message = recall.message;
-      if (!message) return undefined;
-
-      const prepared = await readPrepared(harness, api, callContext);
-      assertOpen();
-      callContext.abortSignal?.throwIfAborted();
-      // 必须匹配本任务投影；无 prepared/任务不匹配时跳过注入（不扩大模型上下文）。
-      if (!prepared || prepared.taskId !== String(api.taskId)) return undefined;
-      if (prepared.tokenCount + countMessageTokens({ text: message.content }) >= prepared.contextWindow) {
-        saveRecallOutcome(recall, 'budget');
-        return undefined;
-      }
-      saveRecallOutcome(recall, 'injected');
-      return { messages: [...request.messages, { ...message, hindsightRecall: true }] };
+      // Retain source tracking above applies to all writable Bots; ephemeral autoRecall is stateless-only.
+      if (!canAutoRecallFor(tracked.capture.identity.botId)) return undefined;
+      return injectEphemeralRecall(harness, request, tracked, api, callContext);
     });
   }
 

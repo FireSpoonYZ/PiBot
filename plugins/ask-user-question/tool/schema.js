@@ -32,7 +32,7 @@ export const OptionSchema = {
       type: 'string',
       maxLength: MAX_DESCRIPTION_LENGTH,
       description:
-        'Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.',
+        'Optional brief explanation of what this option means or what will happen if chosen. Omit when the label is already self-explanatory.',
     },
     preview: {
       type: 'string',
@@ -41,7 +41,7 @@ export const OptionSchema = {
         'Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.',
     },
   },
-  required: ['label', 'description'],
+  required: ['label'],
   additionalProperties: false,
 };
 

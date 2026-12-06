@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "id": "e-launcher.hindsight",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "kind": "plugin",
   "displayName": "Hindsight",
   "hostApi": "^1.0.0",

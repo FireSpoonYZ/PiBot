@@ -24,7 +24,9 @@ export function sameBotAvatar(a: BotAvatar | null, b: BotAvatar | null): boolean
     a.shape === b.shape &&
     a.color === b.color &&
     a.rotation === b.rotation &&
-    a.expressionIndex === b.expressionIndex
+    a.expressionIndex === b.expressionIndex &&
+    (a.eyeStyle ?? 'auto') === (b.eyeStyle ?? 'auto') &&
+    (a.mouthStyle ?? 'none') === (b.mouthStyle ?? 'none')
   );
 }
 

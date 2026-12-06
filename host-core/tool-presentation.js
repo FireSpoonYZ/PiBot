@@ -258,7 +258,9 @@ function checkOption(option, onError) {
   if (!isPlainObject(option)) onError('option must be an object');
   rejectUnknownFields(option, OPTION_KEYS, onError);
   checkText(option.label, QUESTIONNAIRE_OPTION_LABEL_MAX_UNITS, 1, onError);
-  checkText(option.description, QUESTIONNAIRE_OPTION_DESCRIPTION_MAX_UNITS, 1, onError);
+  if (option.description !== undefined) {
+    checkText(option.description, QUESTIONNAIRE_OPTION_DESCRIPTION_MAX_UNITS, 0, onError);
+  }
   if (option.preview !== undefined) checkText(option.preview, QUESTIONNAIRE_PREVIEW_MAX_UNITS, 0, onError);
 }
 
@@ -748,7 +750,8 @@ function buildPresentation(value) {
         question: question.question,
         header: question.header,
         options: question.options.map((option) => {
-          const projectedOption = { label: option.label, description: option.description };
+          const projectedOption = { label: option.label };
+          if (option.description !== undefined) projectedOption.description = option.description;
           if (option.preview !== undefined) projectedOption.preview = option.preview;
           return projectedOption;
         }),

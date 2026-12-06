@@ -1,62 +1,155 @@
-// AcpDriver: native-turn ACP driver for agy 1.5.12+.
-//
-// Key mechanics:
-//   - Hot turns on an already-bound live connection skip session/new and
-//     session/resume, only applying model/thought_level when changed.
-//   - Cold starts with an existing conversationId use session/resume and
-//     unconditionally re-apply model, thought_level, and mode (section 9).
-//   - Steer dispatches a concurrent session/prompt on the same session; the
-//     turn stays open until the final in-flight prompt settles, merging usage.
-//   - Cancel sends session/cancel without killing the process immediately,
-//     keeping a 10s safety-net timer before forced teardown.
+// Shared ACP server + per-session Two-Slot (`active` + `steering` + `pendingSteers[]`)
+// turn flight modeled on Orca's `AcpSharedServer` and `AcpTurnFlight`.
 
 import { randomUUID } from "node:crypto";
+import { buildSystemPromptAppendMeta } from "../../dialect.ts";
+import { prependInitialInstructions } from "../../tool-waiters.ts";
 import type {
 	AgyUsage,
 	DriverActivity,
-	DriverSnapshot,
 	DriverState,
 	DriverTurnRequest,
 	ToolResultImage,
 	TurnDriver,
 	TurnHandle,
 	TurnOutcome,
-	UsageEstimate,
 } from "../driver-types.ts";
 import { AcpAuthError, AcpConnection, type AcpMcpServer } from "./connection.ts";
 import { type AcpEditDiff, mapStopReason, mapUpdate, TextAccumulator } from "./events.ts";
-import { estimateTokens, synthesizeUsage } from "./usage-estimate.ts";
 
-const LIFECYCLE_LIMIT = 24;
 const CANCEL_SAFETY_NET_MS = 10_000;
 
-export interface AcpDriverOptions {
-	/** agy CLI binary. Tests may substitute node with a fake-server script. */
+export interface AcpSharedServerOptions {
+	cwd: string | (() => string);
 	bin: string | (() => string);
-	/** Extra argv (production: ["acp", "--agent", ...]; tests: fake-server script). */
-	binArgs?: string[] | ((request: DriverTurnRequest) => string[]);
-	/** Isolated Gemini profile directory forwarded via `--gemini-dir`. */
+	binArgs?: string[] | (() => string[]);
 	geminiDir?: string;
 	extraEnv?: Record<string, string>;
-	/** Enable private loopback PreInvocation hook listener for tool-result images. */
 	enableToolImages?: boolean;
-	/** Select a native effort using the just-selected model's session options. */
-	resolveEffort?: (requested: string, configOptions: unknown) => string | undefined;
-	/** Bridge registration for session/new and session/resume. */
-	mcpServers?: () => AcpMcpServer[];
-	/** Fallback usage synthesis when the server does not send PromptResponse.usage. */
-	usageEstimate?: UsageEstimate | (() => UsageEstimate);
+	beforeStart?: () => void;
 	log?: (msg: string, data?: unknown) => void;
 }
 
-interface AccumulatedUsage {
-	hasExact: boolean;
-	input_tokens: number;
-	output_tokens: number;
-	thinking_tokens: number;
-	cache_read_tokens: number;
-	hasThinking: boolean;
-	hasCacheRead: boolean;
+type ExitInfo = { code: number | null; signal: string | null; stderrTail: string };
+type ExitListener = (conn: AcpConnection, info: ExitInfo) => void;
+
+/** Owns ONE shared `agy acp --agent pibot-center --process-per-session` child process
+ *  and loopback `ToolImageHook` listener, multiplexing all native sessions via `SessionRouter`. */
+export class AcpSharedServer {
+	#opts: AcpSharedServerOptions;
+	#conn: AcpConnection | undefined;
+	#starting: Promise<AcpConnection> | undefined;
+	#pendingExits = new Set<Promise<void>>();
+	#exitListeners = new Set<ExitListener>();
+
+	constructor(opts: AcpSharedServerOptions) {
+		this.#opts = opts;
+	}
+
+	get alive(): boolean {
+		return Boolean(this.#conn?.alive && !this.#conn.toolImagesUnavailable);
+	}
+
+	get currentConnection(): AcpConnection | undefined {
+		return this.#conn?.alive ? this.#conn : undefined;
+	}
+
+	onConnectionExit(listener: ExitListener): () => void {
+		this.#exitListeners.add(listener);
+		return () => this.#exitListeners.delete(listener);
+	}
+
+	ensureConnection(fallbackCwd?: string): Promise<AcpConnection> {
+		if (this.#conn?.alive && !this.#conn.toolImagesUnavailable) return Promise.resolve(this.#conn);
+		if (this.#starting) return this.#starting;
+		if (this.#conn) {
+			const stale = this.#conn;
+			this.#conn = undefined;
+			stale.abortAll("tool image hook unavailable");
+			stale.kill();
+		}
+
+		let startPromise!: Promise<AcpConnection>;
+		startPromise = (async () => {
+			this.#opts.beforeStart?.();
+			const bin = typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin;
+			const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
+			const cwd = fallbackCwd ?? (typeof this.#opts.cwd === "function" ? this.#opts.cwd() : this.#opts.cwd);
+			const conn = new AcpConnection({
+				cwd,
+				bin,
+				binArgs,
+				geminiDir: this.#opts.geminiDir,
+				extraEnv: this.#opts.extraEnv,
+				enableToolImages: this.#opts.enableToolImages,
+				log: (msg, data) => this.#opts.log?.(msg, data),
+				onExit: (info) => this.#handleExit(conn, info),
+			});
+			this.#conn = conn;
+			const started = conn.start();
+			const exitWait = conn.waitForExit().finally(() => this.#pendingExits.delete(exitWait));
+			this.#pendingExits.add(exitWait);
+			try {
+				await started;
+				if (this.#conn !== conn || !conn.alive) throw new Error("ACP connection closed during startup");
+				return conn;
+			} catch (err) {
+				if (this.#conn === conn) this.#conn = undefined;
+				conn.kill();
+				throw err;
+			} finally {
+				if (this.#starting === startPromise) this.#starting = undefined;
+			}
+		})();
+
+		this.#starting = startPromise;
+		return startPromise;
+	}
+
+	#handleExit(conn: AcpConnection, info: ExitInfo): void {
+		if (this.#conn === conn) this.#conn = undefined;
+		for (const listener of [...this.#exitListeners]) {
+			try {
+				listener(conn, info);
+			} catch {
+				/* isolate session listeners */
+			}
+		}
+	}
+
+	async close(reason = "shared server closed"): Promise<void> {
+		const inflight = this.#starting;
+		this.#starting = undefined;
+		const conn = this.#conn;
+		this.#conn = undefined;
+		conn?.abortAll(reason);
+		conn?.kill();
+		if (inflight) await inflight.catch(() => {});
+		if (this.#pendingExits.size > 0) await Promise.allSettled([...this.#pendingExits]);
+	}
+}
+
+export interface AcpDriverOptions {
+	server?: AcpSharedServer;
+	bin?: string | (() => string);
+	binArgs?: string[] | ((request: DriverTurnRequest) => string[]);
+	geminiDir?: string;
+	extraEnv?: Record<string, string>;
+	enableToolImages?: boolean;
+	resolveEffort?: (requested: string, configOptions: unknown) => string | undefined;
+	mcpServers?: () => AcpMcpServer[];
+	log?: (msg: string, data?: unknown) => void;
+}
+
+interface QueuedSteer {
+	prompt: string;
+	images?: readonly ToolResultImage[];
+}
+
+interface PromptFlightSlot {
+	settled: boolean;
+	result?: { stopReason: string; usage?: AgyUsage };
+	error?: unknown;
 }
 
 interface ActiveTurn {
@@ -69,16 +162,21 @@ interface ActiveTurn {
 	resolve: (o: TurnOutcome) => void;
 	outcome: Promise<TurnOutcome>;
 	response: TextAccumulator;
-	textTokens: number;
-	thoughtTokens: number;
-	textDeltas: number;
-	thoughtDeltas: number;
-	estimatedInputTokens: number;
 	toolBatches: number;
 	toolBatchOpen: boolean;
 	contextUsed: number | undefined;
-	inFlightPrompts: number;
-	accumulatedUsage: AccumulatedUsage;
+	activeSlot: PromptFlightSlot | null;
+	steeringSlot: PromptFlightSlot | null;
+	pendingSteers: QueuedSteer[];
+	usage: {
+		hasExact: boolean;
+		input_tokens: number;
+		output_tokens: number;
+		thinking_tokens: number;
+		cache_read_tokens: number;
+		hasThinking: boolean;
+		hasCacheRead: boolean;
+	};
 	lastStopReason: string | undefined;
 	sawResult: boolean;
 	promptStarted: boolean;
@@ -86,55 +184,71 @@ interface ActiveTurn {
 	aborted: boolean;
 	cancelTimer?: ReturnType<typeof setTimeout>;
 	abortCleanup?: () => void;
+	detachUpdates?: () => void;
 	toolCalls: Map<string, { name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string }>;
 }
 
-/** Map mode onto ACP session modes. */
 export function acpMode(mode?: string): string {
 	return mode === "plan" ? "plan" : mode === "accept-edits" ? "accept-edits" : "default";
 }
 
 export class AcpDriver implements TurnDriver {
 	#opts: AcpDriverOptions;
-	#state: DriverState = "idle";
-	#conn: AcpConnection | undefined;
-	#pendingExits = new Set<Promise<void>>();
-	#generation = 0;
-	#active: ActiveTurn | undefined;
-	#queueTail: Promise<void> = Promise.resolve();
-	#lifecycle: string[] = [];
-	#onTurnEnd: ((outcome: TurnOutcome) => void) | undefined;
-	#stats = {
-		spawns: 0,
-		turns: 0,
-		prompts: 0,
-		reused: 0,
-		sessionsCreated: 0,
-		sessionsLoaded: 0,
-		kills: 0,
-	};
-	#serverVersion: string | undefined;
-	#agentName: string | undefined;
+	#server: AcpSharedServer;
+	#ownsServer: boolean;
+	#unsubscribeExit: () => void;
+	#boundConn: AcpConnection | undefined;
+	#boundSessionId: string | null = null;
+	#lastSessionId: string | undefined;
 	#appliedModel: string | null = null;
 	#appliedEffort: string | null = null;
-	#lastSessionId: string | undefined;
-	#agentInfo: { name?: string; title?: string } | undefined;
+	#active: ActiveTurn | undefined;
+	#closed = false;
+	#onTurnEnd: ((outcome: TurnOutcome) => void) | undefined;
+	#lastRequest: DriverTurnRequest | undefined;
 
 	constructor(opts: AcpDriverOptions) {
 		this.#opts = opts;
-		this.#log("driver-created", { bin: typeof opts.bin === "function" ? "(resolved per turn)" : opts.bin });
+		if (opts.server) {
+			this.#server = opts.server;
+			this.#ownsServer = false;
+		} else {
+			if (!opts.bin) throw new Error("AcpDriver requires either `server` or `bin`");
+			const { bin, binArgs } = opts;
+			this.#server = new AcpSharedServer({
+				cwd: () => this.#lastRequest?.cwd ?? process.cwd(),
+				bin,
+				binArgs: () =>
+					typeof binArgs === "function"
+						? binArgs(this.#lastRequest ?? { cwd: process.cwd(), model: "", prompt: "" })
+						: (binArgs ?? []),
+				geminiDir: opts.geminiDir,
+				extraEnv: opts.extraEnv,
+				enableToolImages: opts.enableToolImages,
+				log: opts.log,
+			});
+			this.#ownsServer = true;
+		}
+		this.#unsubscribeExit = this.#server.onConnectionExit((conn, info) => this.#onSharedConnectionExit(conn, info));
 	}
 
 	get state(): DriverState {
-		return this.#state;
+		if (this.#active && !this.#active.closed) return "running";
+		if (this.alive) return "ready";
+		return this.#closed ? "dead" : "idle";
 	}
 
 	get alive(): boolean {
-		return Boolean(this.#conn?.alive);
+		return Boolean(
+			!this.#closed &&
+			this.#boundConn?.alive &&
+			this.#boundSessionId &&
+			this.#boundConn.hasSession(this.#boundSessionId),
+		);
 	}
 
 	get activeSessionId(): string | null {
-		return this.#conn?.alive ? this.#conn.activeSessionId : null;
+		return this.alive ? this.#boundSessionId : null;
 	}
 
 	get activeHandle(): TurnHandle | null {
@@ -146,149 +260,120 @@ export class AcpDriver implements TurnDriver {
 		this.#onTurnEnd = fn;
 	}
 
-	/** Send a steer prompt on the active native session while a turn is running.
-	 *  Writes the JSON-RPC frame synchronously to stdin and returns without
-	 *  waiting for the prompt to settle. */
-	async steer(prompt: string, images?: ToolResultImage[]): Promise<void> {
-		const turn = this.#active;
-		const conn = this.#conn;
-		if (!turn || turn.closed || turn.aborted || !turn.promptStarted || !conn?.alive) {
-			throw Object.assign(new Error("Cannot steer: no active native Antigravity prompt"), {
-				code: "INVALID_STATE",
-			});
-		}
-		turn.estimatedInputTokens += estimateTokens(prompt);
-		this.#log("steer", {
-			sessionId: turn.sessionId,
-			inFlight: turn.inFlightPrompts + 1,
-			images: images?.length ?? 0,
-		});
-		this.#dispatchPrompt(turn, conn, prompt, images);
+	get onTurnEnd(): ((outcome: TurnOutcome) => void) | undefined {
+		return this.#onTurnEnd;
 	}
 
-	/** Queue tool-result images for delivery on the next PreInvocation hook of the active turn. */
+	/** Two-Slot `AcpTurnFlight` steer: at most 1 `active` + 1 overlapping `steering`
+	 *  prompt on the wire at once; 3rd+ steers queue in `pendingSteers[]`. */
+	async steer(prompt: string, images?: ToolResultImage[]): Promise<void> {
+		const turn = this.#active;
+		const conn = this.#boundConn;
+		if (!turn || turn.closed || turn.aborted || !turn.promptStarted || !turn.activeSlot || !conn?.alive) {
+			throw Object.assign(new Error("Cannot steer: no active native Antigravity prompt"), { code: "INVALID_STATE" });
+		}
+		if (!turn.steeringSlot) {
+			turn.steeringSlot = this.#sendPromptSlot(turn, conn, prompt, images);
+		} else {
+			turn.pendingSteers.push({ prompt, images });
+		}
+	}
+
 	queueToolResultImages(toolCallId: string, images: readonly ToolResultImage[]): void {
 		const turn = this.#active;
-		if (!turn || turn.closed || turn.aborted || !turn.promptStarted || !this.#conn?.alive) {
+		const conn = this.#boundConn;
+		if (!turn || turn.closed || turn.aborted || !turn.promptStarted || !conn?.alive) {
 			throw new Error("Tool image delivery requires an active native prompt");
 		}
-		this.#conn.queueToolResultImages(turn.sessionId, toolCallId, images);
+		conn.queueToolResultImages(turn.sessionId, toolCallId, images);
 	}
 
 	cancel(): void {
 		const turn = this.#active;
-		if (!turn || turn.closed) return;
-		this.#abortTurn(turn);
+		if (turn && !turn.closed) this.#abortTurn(turn);
 	}
 
-	/** Turns are serialized per driver instance. */
 	run(request: DriverTurnRequest): Promise<TurnHandle> {
-		let release!: () => void;
-		const prev = this.#queueTail;
-		this.#queueTail = new Promise<void>((r) => (release = r));
-		return prev
-			.then(() => this.#runExclusive(request))
-			.then((handle) => {
-				void handle.outcome.catch(() => {}).then(() => release());
-				return handle;
-			})
-			.catch((err) => {
-				release();
-				throw err;
-			});
-	}
-
-	#runExclusive(request: DriverTurnRequest): Promise<TurnHandle> {
 		if (request.signal?.aborted) return Promise.reject(new Error("aborted before start"));
-
+		if (this.#active && !this.#active.closed) {
+			return Promise.reject(Object.assign(new Error("Session already has an active native turn"), { code: "INVALID_STATE" }));
+		}
+		this.#closed = false;
+		this.#lastRequest = request;
 		const turn = this.#createTurn(request);
 		this.#active = turn;
-		this.#state = "running";
-		this.#stats.turns += 1;
-		this.#log("turn-start", {
-			model: request.model,
-			effort: request.effort,
-			mode: request.mode ?? "default",
-			agentName: request.agentName,
-			conversation: request.conversationId ?? null,
-			images: request.images?.length ?? 0,
-		});
 
 		if (request.signal) {
 			const onAbort = () => this.#abortTurn(turn);
-			if (request.signal.aborted) {
-				onAbort();
-			} else {
+			if (request.signal.aborted) onAbort();
+			else {
 				request.signal.addEventListener("abort", onAbort, { once: true });
 				turn.abortCleanup = () => request.signal!.removeEventListener("abort", onAbort);
 			}
 		}
 
-		void this.#executeTurn(turn).catch((err: unknown) => {
-			this.#failTurn(turn, `ACP turn failed: ${describe(err)}`);
-		});
+		void this.#executeTurn(turn).catch((err: unknown) => this.#failTurn(turn, `ACP turn failed: ${describe(err)}`, err));
 		return Promise.resolve(this.#makeHandle(turn));
 	}
 
 	async #executeTurn(turn: ActiveTurn): Promise<void> {
-		const request = turn.request;
-		const conn = await this.#ensureConnection(request);
+		const { request } = turn;
+		const conn = await this.#server.ensureConnection(request.cwd);
 		if (turn.closed) return;
 
-		const hotReuse = Boolean(request.conversationId) && conn.alive && conn.activeSessionId === request.conversationId;
+		let promptText = request.prompt;
+		const hotReuse =
+			Boolean(request.conversationId) &&
+			this.#boundConn === conn &&
+			this.#boundSessionId === request.conversationId &&
+			conn.hasSession(request.conversationId!);
+
 		if (hotReuse) {
 			turn.sessionId = request.conversationId!;
-			this.#stats.reused += 1;
-			this.#log("session-reuse", { sessionId: turn.sessionId });
+			turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
 		} else {
+			const mcpServers = this.#mcpServers();
 			try {
 				if (request.conversationId) {
-					this.#log("session-resume", { sessionId: request.conversationId });
-					this.#stats.sessionsLoaded += 1;
-					await conn.resumeSession(request.conversationId, request.cwd);
 					turn.sessionId = request.conversationId;
+					turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
+					await conn.resumeSession(request.conversationId, request.cwd, { mcpServers });
 				} else {
-					const created = await conn.newSession(request.cwd);
+					const initPrompt = request.initialSystemPrompt;
+					const useMetaAppend = Boolean(initPrompt) && conn.supportsSystemPromptAppend;
+					const created = await conn.newSession(request.cwd, {
+						mcpServers,
+						...(useMetaAppend ? { _meta: buildSystemPromptAppendMeta(initPrompt!) } : {}),
+					});
+					if (initPrompt && !useMetaAppend) {
+						promptText = prependInitialInstructions(request.prompt, initPrompt);
+					}
 					turn.sessionId = created.sessionId;
-					this.#stats.sessionsCreated += 1;
-					this.#log("session-new", { sessionId: created.sessionId });
+					turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
 				}
 			} catch (err) {
 				if (turn.closed) return;
-				if (turn.aborted) {
-					this.#settle(turn, {
-						conversationId: turn.sessionId,
-						status: "OK",
-						response: turn.response.text,
-						finished: true,
-						aborted: true,
-					});
-					return;
-				}
+				if (turn.aborted) return this.#settleAborted(turn);
 				const sessionLoadFailed = Boolean(request.conversationId) && !(err instanceof AcpAuthError);
-				this.#log(request.conversationId ? "session-resume-failed" : "session-new-failed", {
-					sessionId: request.conversationId ?? null,
-					message: err instanceof Error ? err.message : String(err),
-				});
 				this.#settle(turn, {
 					conversationId: request.conversationId ?? turn.sessionId,
 					status: "ERROR",
 					response: turn.response.text,
 					error: `ACP session failed: ${describe(err)}`,
+					rawError: err,
 					finished: true,
 					aborted: false,
 					...(sessionLoadFailed ? { sessionLoadFailed: true } : {}),
 				});
 				return;
 			}
-			// Cold new/resume always resets server-side model & thought_level to defaults
-			// (section 9): clear local cache so they are re-applied below.
+			this.#boundConn = conn;
+			this.#boundSessionId = turn.sessionId;
 			this.#appliedModel = null;
 			this.#appliedEffort = null;
 		}
 		if (turn.closed) return;
 
-		// Apply model and thought_level when changed (or always after cold new/resume).
 		try {
 			if (request.model !== this.#appliedModel) {
 				await conn.setConfigOption(turn.sessionId, "model", request.model);
@@ -297,7 +382,7 @@ export class AcpDriver implements TurnDriver {
 			}
 			if (request.effort) {
 				const effort = this.#opts.resolveEffort
-					? this.#opts.resolveEffort(request.effort, conn.lastConfigOptions)
+					? this.#opts.resolveEffort(request.effort, conn.getSessionConfigOptions(turn.sessionId))
 					: request.effort;
 				if (effort && effort !== this.#appliedEffort) {
 					await conn.setConfigOption(turn.sessionId, "thought_level", effort);
@@ -306,168 +391,162 @@ export class AcpDriver implements TurnDriver {
 			}
 		} catch (err) {
 			if (turn.closed) return;
-			if (turn.aborted) {
-				this.#settle(turn, {
-					conversationId: turn.sessionId,
-					status: "OK",
-					response: turn.response.text,
-					finished: true,
-					aborted: true,
-				});
-				return;
-			}
-			this.#failTurn(turn, `ACP model selection failed: ${describe(err)}`);
-			return;
+			if (turn.aborted) return this.#settleAborted(turn);
+			return this.#failTurn(turn, `ACP model selection failed: ${describe(err)}`, err);
 		}
 		if (!hotReuse) {
-			try {
-				await conn.setConfigOption(turn.sessionId, "mode", acpMode(request.mode));
-			} catch (err) {
-				this.#log("mode-apply-failed", { message: describe(err) });
-			}
+			await conn.setConfigOption(turn.sessionId, "mode", acpMode(request.mode)).catch((err) => {
+				this.#opts.log?.("mode-apply-failed", { message: describe(err) });
+			});
 		}
 		if (turn.closed) return;
 
-		this.#emitLiveEstimate(turn);
-
 		try {
-			if (turn.closed || turn.aborted || request.signal?.aborted) {
-				if (!turn.closed) {
-					this.#settle(turn, {
-						conversationId: turn.sessionId,
-						status: "OK",
-						response: turn.response.text,
-						finished: true,
-						aborted: true,
-					});
-				}
-				return;
-			}
+			if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
 			await request.beforePrompt?.({ conversationId: turn.sessionId });
-			if (turn.closed || turn.aborted || request.signal?.aborted) {
-				if (!turn.closed) {
-					this.#settle(turn, {
-						conversationId: turn.sessionId,
-						status: "OK",
-						response: turn.response.text,
-						finished: true,
-						aborted: true,
-					});
-				}
-				return;
-			}
+			if (turn.closed) return;
+			if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
 			conn.beginTurnHooks(turn.sessionId);
 			turn.promptStarted = true;
-			this.#dispatchPrompt(turn, conn, request.prompt, request.images);
+			turn.activeSlot = this.#sendPromptSlot(turn, conn, promptText, request.images);
 		} catch (err) {
 			if (turn.closed) return;
-			const aborted = turn.aborted;
-			this.#settle(turn, {
-				conversationId: turn.sessionId,
-				status: aborted ? "OK" : "ERROR",
-				response: turn.response.text,
-				error: aborted ? undefined : `ACP prompt failed: ${describe(err)}`,
-				finished: true,
-				aborted,
-			});
+			if (turn.aborted) return this.#settleAborted(turn);
+			this.#failTurn(turn, `ACP prompt failed: ${describe(err)}`, err);
 		}
 	}
 
-	#dispatchPrompt(
+	#sendPromptSlot(
 		turn: ActiveTurn,
 		conn: AcpConnection,
 		prompt: string,
 		images?: readonly ToolResultImage[],
-	): void {
-		turn.inFlightPrompts += 1;
-		this.#stats.prompts += 1;
+	): PromptFlightSlot {
+		const slot: PromptFlightSlot = { settled: false };
 		void conn.prompt(turn.sessionId, prompt, images ?? []).then(
 			(result) => {
-				if (turn.closed) return;
-				turn.inFlightPrompts = Math.max(0, turn.inFlightPrompts - 1);
-				this.#accumulateUsage(turn, result.usage);
-				turn.lastStopReason = result.stopReason;
-				turn.promptTerminal = true;
-				if (turn.inFlightPrompts > 0) {
-					// Earlier prompt superseded by steer: keep turn & stream open
-					// until the final in-flight prompt settles.
-					return;
-				}
-				turn.sawResult = true;
-				let settleUsage: AgyUsage | undefined;
-				if (turn.accumulatedUsage.hasExact) {
-					const merged: AgyUsage = {
-						input_tokens: turn.accumulatedUsage.input_tokens,
-						output_tokens: turn.accumulatedUsage.output_tokens,
-						...(turn.accumulatedUsage.hasThinking
-							? { thinking_tokens: turn.accumulatedUsage.thinking_tokens }
-							: {}),
-						...(turn.accumulatedUsage.hasCacheRead
-							? { cache_read_tokens: turn.accumulatedUsage.cache_read_tokens }
-							: {}),
-					};
-					settleUsage = this.#contextCorrectedUsage(turn, merged);
-					this.#emit(turn, { type: "usage", usage: settleUsage });
-				}
-				const mapped = mapStopReason(turn.lastStopReason);
-				if (mapped.status === "OK" && !mapped.aborted && !turn.aborted) {
-					try {
-						conn.assertTurnImagesDelivered();
-					} catch (err) {
-						this.#failTurn(turn, describe(err));
-						return;
-					}
-				}
-				this.#settle(turn, {
-					conversationId: turn.sessionId,
-					status: mapped.status,
-					response: turn.response.text,
-					usage: settleUsage,
-					error: mapped.error,
-					finished: true,
-					aborted: mapped.aborted,
-				});
+				slot.settled = true;
+				slot.result = result;
+				this.#advanceFlight(turn, conn);
 			},
 			(err: unknown) => {
-				if (turn.closed) return;
-				turn.inFlightPrompts = Math.max(0, turn.inFlightPrompts - 1);
-				const aborted = turn.aborted;
-				if (aborted && turn.inFlightPrompts > 0) {
-					return;
-				}
-				this.#settle(turn, {
-					conversationId: turn.sessionId,
-					status: aborted ? "OK" : "ERROR",
-					response: turn.response.text,
-					error: aborted ? undefined : `ACP prompt failed: ${describe(err)}`,
-					finished: true,
-					aborted,
-				});
+				slot.settled = true;
+				slot.error = err;
+				this.#advanceFlight(turn, conn);
 			},
 		);
+		return slot;
+	}
+
+	#advanceFlight(turn: ActiveTurn, conn: AcpConnection): void {
+		if (turn.closed) return;
+
+		if (turn.steeringSlot?.settled && turn.steeringSlot.error !== undefined && !turn.aborted) {
+			const err = turn.steeringSlot.error;
+			turn.pendingSteers.length = 0;
+			turn.activeSlot = null;
+			turn.steeringSlot = null;
+			try { conn.cancel(turn.sessionId); } catch { /* ignore */ }
+			return this.#failTurn(turn, `ACP prompt failed: ${describe(err)}`, err);
+		}
+
+		while (turn.activeSlot?.settled) {
+			const finished = turn.activeSlot;
+			if (finished.error !== undefined && !turn.aborted) {
+				const hadSteeringInFlight = Boolean(turn.steeringSlot && !turn.steeringSlot.settled);
+				turn.pendingSteers.length = 0;
+				turn.activeSlot = null;
+				turn.steeringSlot = null;
+				if (hadSteeringInFlight) {
+					try { conn.cancel(turn.sessionId); } catch { /* ignore */ }
+				}
+				return this.#failTurn(turn, `ACP prompt failed: ${describe(finished.error)}`, finished.error);
+			}
+
+			if (finished.result) {
+				this.#accumulateUsage(turn, finished.result.usage);
+				turn.lastStopReason = finished.result.stopReason;
+				turn.promptTerminal = true;
+			}
+
+			if (turn.steeringSlot) {
+				turn.activeSlot = turn.steeringSlot;
+				turn.steeringSlot = null;
+			} else if (!turn.aborted && turn.pendingSteers.length > 0) {
+				const next = turn.pendingSteers.shift()!;
+				turn.activeSlot = this.#sendPromptSlot(turn, conn, next.prompt, next.images);
+			} else {
+				turn.activeSlot = null;
+				break;
+			}
+
+			if (!turn.aborted && !turn.steeringSlot && turn.pendingSteers.length > 0) {
+				const next = turn.pendingSteers.shift()!;
+				turn.steeringSlot = this.#sendPromptSlot(turn, conn, next.prompt, next.images);
+			}
+		}
+
+		if (turn.activeSlot !== null) return;
+		if (turn.aborted) return this.#settleAborted(turn);
+
+		turn.sawResult = true;
+		let settleUsage: AgyUsage | undefined;
+		if (turn.usage.hasExact) {
+			const merged: AgyUsage = {
+				input_tokens: turn.usage.input_tokens,
+				output_tokens: turn.usage.output_tokens,
+				...(turn.usage.hasThinking ? { thinking_tokens: turn.usage.thinking_tokens } : {}),
+				...(turn.usage.hasCacheRead ? { cache_read_tokens: turn.usage.cache_read_tokens } : {}),
+			};
+			const derived = (merged.input_tokens ?? 0) + (merged.output_tokens ?? 0) +
+				Math.ceil((merged.cache_read_tokens ?? 0) / (turn.toolBatches + 1));
+			settleUsage = { ...merged, total_tokens: turn.contextUsed ?? derived };
+			this.#emit(turn, { type: "usage", usage: settleUsage });
+		}
+		const mapped = mapStopReason(turn.lastStopReason);
+		if (mapped.status === "OK" && !mapped.aborted) {
+			try {
+				conn.assertTurnImagesDelivered(turn.sessionId);
+			} catch (err) {
+				return this.#failTurn(turn, describe(err), err);
+			}
+		}
+		this.#settle(turn, {
+			conversationId: turn.sessionId,
+			status: mapped.status,
+			response: turn.response.text,
+			usage: settleUsage,
+			error: mapped.error,
+			finished: true,
+			aborted: mapped.aborted,
+		});
 	}
 
 	#accumulateUsage(turn: ActiveTurn, usage: AgyUsage | undefined): void {
 		if (!usage) return;
-		turn.accumulatedUsage.hasExact = true;
-		turn.accumulatedUsage.input_tokens += usage.input_tokens ?? 0;
-		turn.accumulatedUsage.output_tokens += usage.output_tokens ?? 0;
+		turn.usage.hasExact = true;
+		turn.usage.input_tokens += usage.input_tokens ?? 0;
+		turn.usage.output_tokens += usage.output_tokens ?? 0;
 		if (usage.thinking_tokens !== undefined) {
-			turn.accumulatedUsage.hasThinking = true;
-			turn.accumulatedUsage.thinking_tokens += usage.thinking_tokens;
+			turn.usage.hasThinking = true;
+			turn.usage.thinking_tokens += usage.thinking_tokens;
 		}
 		if (usage.cache_read_tokens !== undefined) {
-			turn.accumulatedUsage.hasCacheRead = true;
-			turn.accumulatedUsage.cache_read_tokens += usage.cache_read_tokens;
+			turn.usage.hasCacheRead = true;
+			turn.usage.cache_read_tokens += usage.cache_read_tokens;
+		}
+	}
+
+	#mcpServers(): AcpMcpServer[] {
+		try {
+			return this.#opts.mcpServers?.() ?? [];
+		} catch {
+			return [];
 		}
 	}
 
 	#makeHandle(turn: ActiveTurn): TurnHandle {
-		return {
-			id: turn.id,
-			outcome: turn.outcome,
-			next: () => this.#nextActivity(turn),
-		};
+		return { id: turn.id, outcome: turn.outcome, next: () => this.#nextActivity(turn) };
 	}
 
 	async #nextActivity(turn: ActiveTurn): Promise<DriverActivity | null> {
@@ -484,45 +563,40 @@ export class AcpDriver implements TurnDriver {
 		turn.buffer.push(activity);
 	}
 
-	#onConnectionUpdate(sessionId: string | null, update: unknown): void {
-		const turn = this.#active;
-		if (!turn || turn.closed) return;
-		if (sessionId !== null && sessionId !== turn.sessionId) return;
+	#onSessionUpdate(turn: ActiveTurn, update: unknown): void {
+		if (turn.closed || this.#active !== turn) return;
 		const mapped = mapUpdate(update);
 		if (!mapped) return;
 		switch (mapped.kind) {
 			case "text": {
 				const emit = turn.response.append(mapped.delta);
 				if (emit) {
-					turn.textDeltas += 1;
-					turn.textTokens += estimateTokens(emit);
 					turn.toolBatchOpen = false;
-					this.#emitLiveEstimate(turn);
 					this.#emit(turn, { type: "text", delta: emit });
 				}
 				return;
 			}
-			case "thought": {
-				if (!mapped.delta) return;
-				turn.thoughtDeltas += 1;
-				turn.thoughtTokens += estimateTokens(mapped.delta);
-				turn.toolBatchOpen = false;
-				this.#emitLiveEstimate(turn);
-				this.#emit(turn, { type: "thought", delta: mapped.delta });
+			case "thought":
+				if (mapped.delta) {
+					turn.toolBatchOpen = false;
+					this.#emit(turn, { type: "thought", delta: mapped.delta });
+				}
 				return;
-			}
-			case "usage": {
+			case "usage":
 				turn.contextUsed = mapped.used;
 				this.#emit(turn, { type: "usage", usage: { total_tokens: mapped.used } });
 				return;
-			}
-			case "tool_start": {
+			case "tool_start":
 				if (!turn.toolBatchOpen) {
 					turn.toolBatches += 1;
 					turn.toolBatchOpen = true;
 				}
-				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer };
-				turn.toolCalls.set(mapped.toolCallId, entry);
+				turn.toolCalls.set(mapped.toolCallId, {
+					name: mapped.name,
+					args: mapped.args,
+					diff: mapped.diff,
+					mcpServer: mapped.mcpServer,
+				});
 				this.#emit(turn, {
 					type: "tool_start",
 					name: mapped.name,
@@ -531,7 +605,6 @@ export class AcpDriver implements TurnDriver {
 					toolCallId: mapped.toolCallId,
 				});
 				return;
-			}
 			case "tool_done": {
 				let entry = turn.toolCalls.get(mapped.toolCallId);
 				if (!entry && turn.toolCalls.size === 1) {
@@ -539,12 +612,10 @@ export class AcpDriver implements TurnDriver {
 					turn.toolCalls.clear();
 				}
 				turn.toolCalls.delete(mapped.toolCallId);
-				const name = entry?.name ?? "tool";
-				const args = entry?.args ?? {};
 				this.#emit(turn, {
 					type: "tool_done",
-					name,
-					args,
+					name: entry?.name ?? "tool",
+					args: entry?.args ?? {},
 					output: mapped.output,
 					diff: mapped.diff ?? entry?.diff,
 					mcpServer: mapped.mcpServer ?? entry?.mcpServer,
@@ -555,10 +626,9 @@ export class AcpDriver implements TurnDriver {
 			case "tool_error": {
 				const entry = turn.toolCalls.get(mapped.toolCallId);
 				turn.toolCalls.delete(mapped.toolCallId);
-				const name = entry?.name ?? "tool";
 				this.#emit(turn, {
 					type: "tool_error",
-					name,
+					name: entry?.name ?? "tool",
 					message: mapped.message,
 					mcpServer: mapped.mcpServer ?? entry?.mcpServer,
 					toolCallId: mapped.toolCallId,
@@ -570,24 +640,15 @@ export class AcpDriver implements TurnDriver {
 		}
 	}
 
-	#onConnectionExit(conn: AcpConnection, info: { code: number | null; signal: string | null; stderrTail: string }): void {
-		if (this.#conn !== conn) {
-			this.#log("stale-connection-exited", { tail: info.stderrTail.slice(-200) });
-			return;
-		}
+	#onSharedConnectionExit(conn: AcpConnection, info: ExitInfo): void {
+		if (this.#boundConn !== conn && this.#active === undefined) return;
 		const turn = this.#active;
-		this.#conn = undefined;
-		this.#agentName = undefined;
-		this.#appliedModel = null;
-		this.#appliedEffort = null;
-		this.#state = "dead";
-		const turnActive = Boolean(turn && !turn.closed && !turn.aborted && !turn.sawResult);
-		this.#log("connection-exited", {
-			expected: !turnActive,
-			code: info.code,
-			signal: info.signal,
-			tail: info.stderrTail.slice(-200),
-		});
+		if (this.#boundConn === conn) {
+			this.#boundConn = undefined;
+			this.#boundSessionId = null;
+			this.#appliedModel = null;
+			this.#appliedEffort = null;
+		}
 		if (!turn || turn.closed) return;
 		if (turn.aborted || turn.sawResult) {
 			this.#settle(turn, {
@@ -603,103 +664,42 @@ export class AcpDriver implements TurnDriver {
 		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
-	#ensureConnection(request: DriverTurnRequest): Promise<AcpConnection> {
-		const previous = this.#conn;
-		if (previous?.alive) {
-			if (request.agentName === this.#agentName && !previous.toolImagesUnavailable) {
-				return Promise.resolve(previous);
-			}
-			const prevAgent = this.#agentName;
-			this.#conn = undefined;
-			this.#agentName = undefined;
-			this.#appliedModel = null;
-			this.#appliedEffort = null;
-			this.#log(previous.toolImagesUnavailable ? "recycle-tool-image-hook" : "recycle-agent-changed", {
-				from: prevAgent,
-				to: request.agentName,
-			});
-			previous.abortAll(previous.toolImagesUnavailable ? "tool image hook unavailable" : "native agent changed");
-			previous.kill();
-		}
-		this.#generation += 1;
-		this.#state = "starting";
-		this.#stats.spawns += 1;
-		this.#appliedModel = null;
-		this.#appliedEffort = null;
-		const conn = new AcpConnection({
-			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
-			binArgs: typeof this.#opts.binArgs === "function" ? this.#opts.binArgs(request) : this.#opts.binArgs,
-			geminiDir: this.#opts.geminiDir,
-			extraEnv: this.#opts.extraEnv,
-			enableToolImages: this.#opts.enableToolImages,
-			cwd: request.cwd,
-			mcpServers: this.#opts.mcpServers,
-			log: (msg, data) => this.#log(msg, data),
-			onUpdate: (sessionId, update) => this.#onConnectionUpdate(sessionId, update),
-			onExit: (info) => this.#onConnectionExit(conn, info),
-		});
-		this.#conn = conn;
-		this.#agentName = request.agentName;
-		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
-		const started = conn.start();
-		const exitWait = conn.waitForExit().finally(() => {
-			this.#pendingExits.delete(exitWait);
-		});
-		this.#pendingExits.add(exitWait);
-		return started
-			.then(() => {
-				if (this.#conn !== conn || !conn.alive) throw new Error("ACP connection closed during startup");
-				this.#serverVersion = conn.serverVersion();
-				const info = conn.agentInfo as { name?: unknown; title?: unknown } | undefined;
-				this.#agentInfo = {
-					name: typeof info?.name === "string" ? info.name : undefined,
-					title: typeof info?.title === "string" ? info.title : undefined,
-				};
-				this.#state = "ready";
-				return conn;
-			})
-			.catch((err) => {
-				if (this.#conn === conn) {
-					this.#state = "dead";
-					this.#conn = undefined;
-					this.#agentName = undefined;
-					this.#appliedModel = null;
-					this.#appliedEffort = null;
-				}
-				conn.kill();
-				this.#log("start-failed", { message: describe(err) });
-				throw err;
-			});
-	}
-
-	/** Send native session/cancel, waiting up to 10s before falling back to teardown. */
 	#abortTurn(turn: ActiveTurn): void {
 		if (turn.closed || turn.aborted) return;
 		turn.aborted = true;
-		const conn = this.#conn;
+		turn.pendingSteers.length = 0;
+		const conn = this.#boundConn ?? this.#server.currentConnection;
 		if (turn.sessionId) conn?.cancelTurnHooks(turn.sessionId);
-		if (!conn?.alive || turn.sessionId === "" || !turn.promptStarted) {
-			this.#teardownAbort(turn);
-			return;
+		if (!conn?.alive || !turn.sessionId || !turn.promptStarted) {
+			return this.#settleAborted(turn);
 		}
 		try {
 			conn.cancel(turn.sessionId);
 			turn.cancelTimer = setTimeout(() => {
-				if (!turn.closed) this.#teardownAbort(turn);
+				if (!turn.closed) this.#forceSettleHungCancel(turn, conn);
 			}, CANCEL_SAFETY_NET_MS);
 			turn.cancelTimer.unref?.();
-		} catch (err) {
-			this.#log("cancel-failed", { message: describe(err) });
-			this.#teardownAbort(turn);
+		} catch {
+			this.#forceSettleHungCancel(turn, conn);
 		}
 	}
 
-	#teardownAbort(turn: ActiveTurn): void {
-		this.#stats.kills += 1;
-		this.#log("teardown-abort", { sessionId: turn.sessionId });
-		turn.aborted = true;
-		this.#conn?.abortAll("abort: connection torn down");
-		this.#conn?.kill();
+	#forceSettleHungCancel(turn: ActiveTurn, conn: AcpConnection): void {
+		const sessionId = turn.sessionId;
+		if (this.#boundSessionId === sessionId) {
+			this.#boundSessionId = null;
+			this.#appliedModel = null;
+			this.#appliedEffort = null;
+		}
+		if (sessionId && conn.alive) {
+			void conn.closeSession(sessionId).catch((err: unknown) => {
+				if (err instanceof Error && /ACP request timed out/i.test(err.message)) {
+					conn.abortAll("shared ACP server hung on session/close");
+					conn.kill();
+				}
+			});
+		}
+		this.#settleAborted(turn);
 	}
 
 	#createTurn(request: DriverTurnRequest): ActiveTurn {
@@ -715,16 +715,13 @@ export class AcpDriver implements TurnDriver {
 			resolve,
 			outcome,
 			response: new TextAccumulator(),
-			textTokens: 0,
-			thoughtTokens: 0,
-			textDeltas: 0,
-			thoughtDeltas: 0,
-			estimatedInputTokens: estimateTokens(request.prompt),
 			toolBatches: 0,
 			toolBatchOpen: false,
 			contextUsed: undefined,
-			inFlightPrompts: 0,
-			accumulatedUsage: {
+			activeSlot: null,
+			steeringSlot: null,
+			pendingSteers: [],
+			usage: {
 				hasExact: false,
 				input_tokens: 0,
 				output_tokens: 0,
@@ -742,26 +739,23 @@ export class AcpDriver implements TurnDriver {
 		};
 	}
 
-	// --- settling ----------------------------------------------------------------
+	#settleAborted(turn: ActiveTurn): void {
+		this.#settle(turn, {
+			conversationId: turn.sessionId,
+			status: "OK",
+			response: turn.response.text,
+			finished: true,
+			aborted: true,
+		});
+	}
 
 	#settle(turn: ActiveTurn, outcome: TurnOutcome): void {
 		if (turn.closed) return;
 		const flushed = turn.response.flush();
-		if (flushed) {
-			turn.textDeltas += 1;
-			turn.textTokens += estimateTokens(flushed);
-			this.#emit(turn, { type: "text", delta: flushed });
-		}
+		if (flushed) this.#emit(turn, { type: "text", delta: flushed });
 		outcome.response = turn.response.text;
 		outcome.promptAttempted = turn.promptStarted;
 		outcome.promptTerminal = turn.promptTerminal;
-		if (outcome.status === "OK" && !outcome.aborted && outcome.usage === undefined) {
-			const usage = this.#syntheticUsage(turn);
-			if (usage) {
-				outcome.usage = usage;
-				this.#emit(turn, { type: "usage", usage });
-			}
-		}
 		turn.closed = true;
 		if (turn.cancelTimer) {
 			clearTimeout(turn.cancelTimer);
@@ -769,9 +763,10 @@ export class AcpDriver implements TurnDriver {
 		}
 		turn.abortCleanup?.();
 		turn.abortCleanup = undefined;
-		this.#conn?.releaseTurnHooks();
-		this.#active = undefined;
-		this.#state = this.#conn?.alive ? "ready" : "dead";
+		turn.detachUpdates?.();
+		turn.detachUpdates = undefined;
+		if (turn.sessionId) this.#boundConn?.releaseTurnHooks(turn.sessionId);
+		if (this.#active === turn) this.#active = undefined;
 		if (outcome.conversationId) this.#lastSessionId = outcome.conversationId;
 		for (const wake of turn.wake) wake();
 		turn.wake = [];
@@ -783,66 +778,19 @@ export class AcpDriver implements TurnDriver {
 		}
 	}
 
-	#failTurn(turn: ActiveTurn, message: string): void {
+	#failTurn(turn: ActiveTurn, message: string, rawError?: unknown): void {
 		this.#settle(turn, {
 			conversationId: turn.sessionId,
 			status: "ERROR",
 			response: turn.response.text,
 			error: message,
+			...(rawError !== undefined ? { rawError } : {}),
 			finished: true,
 			aborted: turn.aborted,
 		});
 	}
 
-	#usageMode(): UsageEstimate {
-		const opt = this.#opts.usageEstimate;
-		return (typeof opt === "function" ? opt() : opt) ?? "estimate";
-	}
-
-	#emitLiveEstimate(turn: ActiveTurn): void {
-		const usage = this.#syntheticUsage(turn);
-		if (usage) this.#emit(turn, { type: "usage", usage });
-	}
-
-	#syntheticUsage(turn: ActiveTurn): AgyUsage | undefined {
-		const mode = this.#usageMode();
-		if (mode === "off") return undefined;
-		if (this.#conn?.exactUsageSeen) return undefined;
-		const usage = synthesizeUsage({
-			mode,
-			prompt: turn.request.prompt,
-			inputTokens: turn.estimatedInputTokens,
-			textTokens: turn.textTokens,
-			thoughtTokens: turn.thoughtTokens,
-			textDeltas: turn.textDeltas,
-			thoughtDeltas: turn.thoughtDeltas,
-		});
-		if (usage && turn.contextUsed !== undefined) return { ...usage, total_tokens: turn.contextUsed };
-		return usage;
-	}
-
-	#contextCorrectedUsage(turn: ActiveTurn, usage: AgyUsage): AgyUsage {
-		return { ...usage, total_tokens: turn.contextUsed ?? this.#derivedContextTokens(turn, usage) };
-	}
-
-	#derivedContextTokens(turn: ActiveTurn, usage: AgyUsage): number {
-		const input = usage.input_tokens ?? 0;
-		const output = usage.output_tokens ?? 0;
-		const cacheRead = usage.cache_read_tokens ?? 0;
-		return input + output + Math.ceil(cacheRead / (turn.toolBatches + 1));
-	}
-
-	#log(msg: string, data?: unknown): void {
-		const line = `${new Date().toISOString().slice(11, 19)} ${msg}${data !== undefined ? ` ${JSON.stringify(data)}` : ""}`;
-		this.#lifecycle.push(line);
-		if (this.#lifecycle.length > LIFECYCLE_LIMIT) this.#lifecycle.shift();
-		this.#opts.log?.(msg, data);
-	}
-
-	// --- TurnDriver surface ----------------------------------------------------
-
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {
-		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 		const turn = this.#active;
 		if (turn && !turn.closed) {
 			this.#settle(turn, {
@@ -854,53 +802,40 @@ export class AcpDriver implements TurnDriver {
 				aborted: false,
 			});
 		}
-		this.#conn?.abortAll(`driver ${reason}`);
-		this.#conn?.kill();
-		this.#conn = undefined;
-		this.#agentName = undefined;
+		const conn = this.#boundConn;
+		const sessionId = this.#boundSessionId;
+		this.#boundConn = undefined;
+		this.#boundSessionId = null;
 		this.#appliedModel = null;
 		this.#appliedEffort = null;
-		this.#state = "dead";
-		if (this.#pendingExits.size > 0) {
-			await Promise.allSettled([...this.#pendingExits]);
+		this.#closed = true;
+
+		if (this.#ownsServer) {
+			if (reason === "shutdown") this.#unsubscribeExit();
+			await this.#server.close(`driver ${reason}${cause ? `: ${cause}` : ""}`);
+			return;
+		}
+		if (reason === "shutdown" || cause === "oauth logout") {
+			if (reason === "shutdown") this.#unsubscribeExit();
+			if (sessionId) conn?.detachSession(sessionId);
+			return;
+		}
+		if (conn?.alive && sessionId) {
+			if (turn && !turn.sawResult) {
+				try { conn.cancel(sessionId); } catch { /* ignore */ }
+			}
+			await conn.closeSession(sessionId).catch(() => {});
 		}
 	}
 
-	snapshot(): DriverSnapshot {
-		const sessionId = (this.#active?.sessionId || undefined) ?? this.#conn?.activeSessionId ?? this.#lastSessionId;
-		return {
-			state: this.#state,
-			pid: this.#conn?.pid,
-			conversationId: sessionId,
-			stats: {
-				spawns: this.#stats.spawns,
-				turns: this.#stats.turns,
-				reused: this.#stats.reused,
-				recycles: this.#stats.kills,
-				lastRecycleReason: undefined,
-				recycleReasons: {},
-			},
-			lifecycle: [...this.#lifecycle],
-			engine: "acp",
-			acp: {
-				sessionId,
-				prompts: this.#stats.prompts,
-				sessionsCreated: this.#stats.sessionsCreated,
-				sessionsLoaded: this.#stats.sessionsLoaded,
-				kills: this.#stats.kills,
-				serverVersion: this.#serverVersion,
-				reconnects: Math.max(0, this.#stats.spawns - 1),
-				agentName: this.#agentInfo?.name,
-				agentTitle: this.#agentInfo?.title,
-				usageSeen: this.#conn?.usageSeen ?? false,
-			},
-		};
+	snapshot(): Record<string, unknown> {
+		const sessionId = this.#active?.sessionId || this.#boundSessionId || this.#lastSessionId;
+		return { state: this.state, pid: this.#boundConn?.pid, conversationId: sessionId, engine: "acp" };
 	}
 }
 
 function describe(err: unknown): string {
-	if (err instanceof Error) return err.message;
-	return String(err);
+	return err instanceof Error ? err.message : String(err);
 }
 
 export type { AcpMcpServer } from "./connection.ts";

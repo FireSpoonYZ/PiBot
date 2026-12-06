@@ -2,6 +2,16 @@
  * Scoped under .desktop-shell; consumes canonical Wave 1 design tokens with desktop
  * legacy fallbacks (zero raw hex/rgb/hsl). KaTeX CSS is imported once in app.css. */
 
+.desktop-shell .desktop-transcript-shell {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .desktop-shell .desktop-transcript {
   flex: 1;
   min-width: 0;
@@ -16,6 +26,188 @@
   font-size: var(--text-md, 0.9375rem);
   line-height: 1.65;
   color: var(--ink-primary, var(--text));
+}
+
+@media (min-width: 760px) {
+  .desktop-shell .desktop-transcript {
+    padding-right: var(--space-7, 28px);
+  }
+}
+
+.desktop-shell .desktop-transcript-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  min-height: 100%;
+  min-width: 0;
+  width: 100%;
+}
+
+.desktop-shell .desktop-transcript-find-bar {
+  position: absolute;
+  top: var(--space-3, 12px);
+  right: var(--space-6, 24px);
+  z-index: var(--z-sticky, 10);
+  width: min(380px, calc(100% - 32px));
+}
+
+/* Floating jump-to-latest pill */
+.desktop-shell .desktop-jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-3, 12px);
+  transform: translateX(-50%);
+  z-index: var(--z-sticky, 10);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 13px;
+  border: 1px solid var(--border-default, var(--line));
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-overlay, var(--surface-raised, var(--surface)));
+  color: var(--ink-primary, var(--text));
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.desktop-shell .desktop-jump-latest.has-new {
+  border-color: var(--signal-primary-border, var(--accent));
+  background: var(--signal-primary, var(--accent));
+  color: var(--signal-primary-ink, var(--bg));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .desktop-shell .desktop-jump-latest:hover {
+    border-color: var(--border-strong, var(--line));
+    background: var(--surface-1, var(--surface));
+  }
+
+  .desktop-shell .desktop-jump-latest.has-new:hover {
+    border-color: var(--signal-primary-hover, var(--signal-primary, var(--accent)));
+    background: var(--signal-primary-hover, var(--signal-primary, var(--accent)));
+    color: var(--signal-primary-ink, var(--bg));
+  }
+}
+
+.desktop-shell .desktop-jump-latest:active {
+  transform: translateX(-50%) scale(0.97);
+}
+
+.desktop-shell .desktop-jump-latest:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--accent));
+  outline-offset: 2px;
+}
+
+/* Compact density overrides inside desktop transcript */
+.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript {
+  padding-top: var(--space-2, 8px);
+  padding-bottom: var(--space-2, 8px);
+  gap: var(--space-2, 8px);
+}
+
+.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript-content {
+  gap: var(--space-2, 8px);
+}
+
+.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript .bot-chat-bubble {
+  padding: 2px 0;
+  gap: var(--space-1, 4px);
+  font-size: var(--text-sm, 0.8125rem);
+  line-height: 1.5;
+}
+
+.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript .bot-chat-bubble.user {
+  padding: 7px 11px;
+}
+
+.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript .bot-chat-turn-meta {
+  margin-top: 2px;
+}
+
+/* Desktop right-click turn context menu (portaled to document.body) */
+.desktop-turn-context-menu {
+  position: fixed;
+  z-index: var(--z-popover, 100);
+  min-width: 168px;
+  max-width: min(260px, calc(100vw - 16px));
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--border-subtle, var(--line-subtle));
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-overlay, var(--surface-raised, var(--surface)));
+  color: var(--ink-primary, var(--text));
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-sans);
+}
+
+.desktop-turn-context-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex-shrink: 0;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--ink-primary, var(--text));
+  font-family: var(--font-sans);
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.desktop-turn-context-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-secondary, var(--muted));
+}
+
+.desktop-turn-context-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .desktop-turn-context-item:hover {
+    background: var(--surface-1, var(--surface));
+  }
+
+  .desktop-turn-context-item:hover .desktop-turn-context-icon {
+    color: var(--ink-primary, var(--text));
+  }
+}
+
+.desktop-turn-context-item:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--accent));
+  outline-offset: -2px;
+  background: var(--surface-1, var(--surface));
 }
 
 /* Top history pagination bar */
@@ -503,6 +695,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .desktop-shell .desktop-jump-latest,
+  .desktop-turn-context-item,
   .desktop-shell .desktop-transcript .bot-chat-bubble.is-editing-after,
   .desktop-shell .desktop-transcript .bot-chat-thinking > summary::before,
   .desktop-shell .desktop-transcript .bot-chat-turn .bot-chat-turn-action,

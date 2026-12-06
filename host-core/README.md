@@ -910,7 +910,7 @@ pi-durable 的 HookRunner 会吞掉普通 hook 抛错，因此请求阶段失败
 
 退出当前成员名单时不开始新推理，并终止/对账已绑定的待处理工作；旧冻结收件与历史仍可导入/读取。不把退群写成 owner stopped、不丢未处理输入；重入后若未被 owner 停止且无阻塞错误，可继续处理。
 
-生成失败只结算本次冻结请求批：持久化 `lastError` 诊断（`GenerationFailureState` 家族按 String(taskId) 记安全 code/固定文案），并以普通 bot 作者身份向原请求 replyTo 发送 `[Host 执行失败]` 回执，不阻塞后续新到消息、不再要求 `resumeWork` 清 scope 闸门。旧 `state.error` 阻塞 scope 的历史积压由迁移边界封存、绝不重放；新到消息正常触发执行。意外存储/schema 故障不吞掉或重置：驱动停止轮询、保留 fatal 错误，activity/变更操作向调用方暴露，需正确关闭/重开并处理原因；主私聊不因工作驱动 fatal 被自动改成停止。
+生成失败只结算本次冻结请求批：持久化 `lastError` 诊断（`GenerationFailureState` 家族按 String(taskId) 记安全 code/固定文案），并以普通 bot 作者身份向原请求 replyTo 发送 `[Host 执行失败]` 回执，不阻塞后续新到消息、不再要求 `resumeWork` 清 scope 闸门。旧 `state.error` 阻塞 scope 的历史积压由迁移边界封存、绝不重放；新到消息正常触发执行。群聊和私信的后台扫描遇到临时锁库、运行时忙或已知的短时连接错误时，依次等待 1、2、4 秒重试。重扫先按原 requestId 核对持久提交，不重发私信或直接重复工具操作。重试耗尽、持久会话已失效、数据库损坏或 schema 不兼容时仍停止轮询并暴露 fatal 错误；关闭 Host 会取消退避等待。主私聊不因工作驱动 fatal 被自动改成停止。
 
 ### Bot 通信工具与异步消息
 

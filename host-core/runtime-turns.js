@@ -474,7 +474,7 @@ export function createTurnAdmission(deps) {
   async function canRunWork(botId) {
     if (closing || !canAdmit() || stopped(botId)) return false;
     const bot = host.getBot(botId);
-    if (!bot) return false;
+    if (!bot || bot.archivedAt) return false;
     if ((await readQueue(bot.primaryConversationId))
         .some((entry) => entry.phase !== 'cancelled')) return false;
     return !(await botNativeBusy(bot));

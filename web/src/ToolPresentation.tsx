@@ -1,14 +1,18 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   CircleDot,
   ClipboardList,
   ListTodo,
   MessageSquarePlus,
+  Pencil,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -23,6 +27,11 @@ import type {
   VaultUnlockPresentation,
 } from '../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
+import {
+  isActiveDurableQuestionnaireTool,
+  type ChatToolCallItem,
+  type ChatTurn,
+} from './chatTurnModel';
 import { Markdown } from './Markdown';
 import { ActionSlip, InlineBanner, type ActionSlipTone } from './components/ui';
 import type { TaskStatus, TaskStepStatus } from './tasks/types';
@@ -159,7 +168,7 @@ function checkTodoTask(task: unknown): boolean {
 function checkOption(option: unknown): boolean {
   if (!isRecord(option)) return false;
   if (!isNonEmptyString(option.label)) return false;
-  if (!isNonEmptyString(option.description)) return false;
+  if (!isOptString(option.description)) return false;
   return isOptString(option.preview);
 }
 
@@ -339,6 +348,95 @@ export function readToolPresentation(value: unknown): ToolPresentation | null {
   return null;
 }
 
+export interface ActiveDockableQuestionnaire {
+  turnId: string;
+  toolId: string;
+  tool: ChatToolCallItem;
+  presentation: QuestionnairePresentation;
+  /** Stable identity key (`installationId:conversationId:requestId`) for React keys & inline suppression. */
+  key: string;
+}
+
+export interface FindActiveDockableQuestionnaireOptions {
+  /** Whether live (non-durable) running tool slots are interactive (default true). */
+  active?: boolean;
+  /** When true (e.g. archived/offline), returns null so no dock card is hoisted. */
+  disabled?: boolean;
+}
+
+function collectTurnTools(turn: ChatTurn): readonly ChatToolCallItem[] {
+  if (turn.tools && turn.tools.length > 0) return turn.tools;
+  if (!turn.blocks || turn.blocks.length === 0) return [];
+  const out: ChatToolCallItem[] = [];
+  for (const block of turn.blocks) {
+    if (block.kind === 'tools') out.push(...block.tools);
+  }
+  return out;
+}
+
+function findPendingQuestionnaireInTools(
+  tools: readonly ChatToolCallItem[],
+  parentRunning: boolean,
+  allowLive: boolean,
+): { tool: ChatToolCallItem; presentation: QuestionnairePresentation } | null {
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    const tool = tools[i];
+    if (!tool) continue;
+    const running = tool.status === 'running';
+    if (tool.children && tool.children.length > 0 && parentRunning && running) {
+      const nested = findPendingQuestionnaireInTools(tool.children, true, allowLive);
+      if (nested) return nested;
+    }
+    const parsed = readToolPresentation(tool.presentation);
+    if (!parsed || parsed.kind !== 'questionnaire' || parsed.status !== 'pending') {
+      continue;
+    }
+    const isLiveRunning = allowLive && parentRunning && running && tool.presentationLive === true;
+    const isDurable = isActiveDurableQuestionnaireTool(tool);
+    if (isLiveRunning || isDurable) {
+      return { tool, presentation: parsed };
+    }
+  }
+  return null;
+}
+
+function questionnairePresentationKey(
+  presentation: Pick<QuestionnairePresentation, 'installationId' | 'conversationId' | 'requestId'>,
+): string {
+  return `${presentation.installationId}:${presentation.conversationId}:${presentation.requestId}`;
+}
+
+/**
+ * Find the latest active pending questionnaire in a transcript so desktop & mobile
+ * integrators can hoist it into ConditionDock above the composer and hide only
+ * that active pending card inline while keeping settled receipts in the transcript.
+ */
+export function findActiveDockableQuestionnaire(
+  turns: readonly ChatTurn[],
+  options?: FindActiveDockableQuestionnaireOptions,
+): ActiveDockableQuestionnaire | null {
+  if (options?.disabled) return null;
+  const allowLive = options?.active !== false;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (!turn || turn.role !== 'assistant') continue;
+    const tools = collectTurnTools(turn);
+    if (tools.length === 0) continue;
+    const found = findPendingQuestionnaireInTools(tools, true, allowLive);
+    if (found) {
+      const { tool, presentation } = found;
+      return {
+        turnId: turn.id,
+        toolId: tool.id,
+        tool,
+        presentation,
+        key: questionnairePresentationKey(presentation),
+      };
+    }
+  }
+  return null;
+}
+
 export interface ToolPresentationCardProps {
   presentation: ToolPresentation | CenterFilePublishedPresentation;
   /** 仅当前活跃工具的 pending 交互可提交；历史卡片一律只读。 */
@@ -346,6 +444,16 @@ export interface ToolPresentationCardProps {
   disabled?: boolean;
   questionnaireInterrupted?: boolean;
   variant?: 'desktop' | 'pet-bubble';
+  /** Hoisted above the composer (e.g. inside ConditionDock): elevated surface + keyboard shortcuts. */
+  docked?: boolean;
+  /** Allows collapsing a pending questionnaire to its 1-line header strip. */
+  collapsible?: boolean;
+  /** Initial collapsed state when `collapsible` is true (uncontrolled). */
+  defaultCollapsed?: boolean;
+  /** Controlled collapsed state when `collapsible` is true. */
+  collapsed?: boolean;
+  /** Callback fired when collapse state toggles. */
+  onCollapsedChange?: (collapsed: boolean) => void;
   requesterName?: string;
   googleContext?: GoogleChatCardContext;
   onSubmit?: (input: QuestionnaireSubmitPayload) => Promise<unknown>;
@@ -366,6 +474,11 @@ export function ToolPresentationCard({
   disabled = false,
   questionnaireInterrupted = false,
   variant,
+  docked = false,
+  collapsible = false,
+  defaultCollapsed = false,
+  collapsed,
+  onCollapsedChange,
   requesterName,
   googleContext,
   onSubmit,
@@ -432,12 +545,17 @@ export function ToolPresentationCard({
   }
   return (
     <QuestionnaireCard
-      key={presentation.requestId}
+      key={questionnairePresentationKey(presentation)}
       presentation={presentation}
       active={active && presentation.status === 'pending' && Boolean(onSubmit)}
       disabled={disabled}
       interrupted={questionnaireInterrupted && presentation.status === 'pending'}
       embeddedBubble={variant === 'pet-bubble'}
+      docked={docked}
+      collapsible={collapsible}
+      defaultCollapsed={defaultCollapsed}
+      collapsed={collapsed}
+      onCollapsedChange={onCollapsedChange}
       onSubmit={onSubmit}
       onDismissBubble={onDismissBubble}
       t={t}
@@ -620,45 +738,84 @@ function OptionPreview({ preview }: { preview: string }) {
   );
 }
 
-function QuestionnaireCard({
-  presentation,
-  active,
-  disabled,
-  interrupted,
-  embeddedBubble,
-  onSubmit,
-  onDismissBubble,
-  t,
-}: {
+const RECOMMENDED_SUFFIX_RE = /\s*(?:\(\s*(?:recommended|\u63A8\u8350)\s*\)|\uFF08\s*(?:recommended|\u63A8\u8350)\s*\uFF09)\s*$/i;
+
+function parseOptionLabel(label: string): { text: string; recommended: boolean } {
+  const match = RECOMMENDED_SUFFIX_RE.exec(label);
+  if (!match) return { text: label, recommended: false };
+  const stripped = label.slice(0, match.index).trimEnd();
+  if (!stripped) return { text: label, recommended: false };
+  return { text: stripped, recommended: true };
+}
+
+export interface QuestionnaireCardProps {
   presentation: QuestionnairePresentation;
   active: boolean;
-  disabled: boolean;
-  interrupted: boolean;
-  embeddedBubble: boolean;
+  disabled?: boolean;
+  interrupted?: boolean;
+  embeddedBubble?: boolean;
+  docked?: boolean;
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
   onSubmit?: (input: QuestionnaireSubmitPayload) => Promise<unknown>;
   onDismissBubble?: () => void;
-  t: (zh: string, en: string) => string;
-}) {
+  t?: (zh: string, en: string) => string;
+}
+
+export function QuestionnaireCard({
+  presentation,
+  active,
+  disabled = false,
+  interrupted = false,
+  embeddedBubble = false,
+  docked = false,
+  collapsible = false,
+  defaultCollapsed = false,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
+  onSubmit,
+  onDismissBubble,
+  t: propT,
+}: QuestionnaireCardProps) {
+  const fallbackT = useText();
+  const t = propT ?? fallbackT;
   const errorId = useId();
-  const editable = active && !disabled && !interrupted;
+  const questionTitleId = useId();
+  const bodyRegionId = useId();
+  const canInteract = active && presentation.status === 'pending' && Boolean(onSubmit) && !interrupted;
+  const editable = canInteract && !disabled;
   const [localStatus, setLocalStatus] = useState<'settled' | null>(null);
   const [step, setStep] = useState(0);
   const [selectedMap, setSelectedMap] = useState<Record<number, number[]>>({});
-  const [customOpenMap, setCustomOpenMap] = useState<Record<number, boolean>>({});
   const [customTextMap, setCustomTextMap] = useState<Record<number, string>>({});
+  const [customFocusIndex, setCustomFocusIndex] = useState<number | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
   const [globalNote, setGlobalNote] = useState('');
   const [error, setError] = useState('');
   const [showValidation, setShowValidation] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState(defaultCollapsed);
   /** 成功提交后保持锁定直到 live/历史终态卡片替换，防双击重复提交。 */
   const [submitted, setSubmitted] = useState(false);
   /** 同一 tick 内防重入：state 更新晚于同步 onChange 链。 */
   const submittingRef = useRef(false);
+  const presentationKey = questionnairePresentationKey(presentation);
+  const prevPresentationKeyRef = useRef(presentationKey);
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const customInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const noteInputRef = useRef<HTMLInputElement | null>(null);
   const busy = submitting || submitted;
+
+  const isCollapsed = collapsible
+    ? (controlledCollapsed !== undefined ? controlledCollapsed : uncontrolledCollapsed)
+    : false;
+  const setCollapsed = (next: boolean) => {
+    if (!collapsible) return;
+    if (controlledCollapsed === undefined) setUncontrolledCollapsed(next);
+    onCollapsedChange?.(next);
+  };
 
   const totalQuestions = presentation.questions.length;
   const clampedStep = Math.min(Math.max(0, step), Math.max(0, totalQuestions - 1));
@@ -672,6 +829,27 @@ function QuestionnaireCard({
   };
 
   useEffect(() => cancelAutoAdvance, []);
+
+  // Guard direct <QuestionnaireCard> callers that omit `key={docked.key}` from leaking
+  // draft state across requests or across conversations that share a numeric requestId.
+  useEffect(() => {
+    if (prevPresentationKeyRef.current === presentationKey) return;
+    prevPresentationKeyRef.current = presentationKey;
+    cancelAutoAdvance();
+    submittingRef.current = false;
+    setLocalStatus(null);
+    setStep(0);
+    setSelectedMap({});
+    setCustomTextMap({});
+    setCustomFocusIndex(null);
+    setNoteOpen(false);
+    setGlobalNote('');
+    setError('');
+    setShowValidation(false);
+    setSubmitting(false);
+    setSubmitted(false);
+    setUncontrolledCollapsed(defaultCollapsed);
+  }, [presentationKey, defaultCollapsed]);
 
   const selectedFor = (index: number): number[] => selectedMap[index] ?? [];
   const isQuestionAnswered = (index: number): boolean =>
@@ -697,10 +875,9 @@ function QuestionnaireCard({
         : [optionIndex];
       return { ...prev, [questionIndex]: next };
     });
-    // 单选下 custom 与选项互斥：点选项即清掉已输入的自定义文本并收起输入行。
+    // 单选下 custom 与选项互斥：点选项即清掉已输入的自定义文本。
     if (!multi) {
       setCustomTextMap(prev => (prev[questionIndex] ? { ...prev, [questionIndex]: '' } : prev));
-      setCustomOpenMap(prev => (prev[questionIndex] ? { ...prev, [questionIndex]: false } : prev));
     }
     clearError();
 
@@ -718,23 +895,6 @@ function QuestionnaireCard({
         autoAdvanceTimerRef.current = null;
         setStep(current => (current === questionIndex ? questionIndex + 1 : current));
       }, 220);
-    }
-  };
-
-  const toggleCustomRow = (questionIndex: number, multi: boolean) => {
-    cancelAutoAdvance();
-    const currentlyOpen = Boolean(customOpenMap[questionIndex] || (customTextMap[questionIndex] ?? '').trim());
-    const nextOpen = !currentlyOpen;
-    setCustomOpenMap(prev => ({ ...prev, [questionIndex]: nextOpen }));
-    if (nextOpen && !multi) {
-      setSelectedMap(prev => ((prev[questionIndex] ?? []).length > 0 ? { ...prev, [questionIndex]: [] } : prev));
-    }
-    if (!nextOpen) {
-      setCustomTextMap(prev => (prev[questionIndex] ? { ...prev, [questionIndex]: '' } : prev));
-    }
-    clearError();
-    if (nextOpen) {
-      requestAnimationFrame(() => customInputRefs.current[questionIndex]?.focus());
     }
   };
 
@@ -769,6 +929,7 @@ function QuestionnaireCard({
       const unansweredCount = presentation.questions.filter((_q, idx) => !isQuestionAnswered(idx)).length;
       if (unansweredCount > 0) {
         setShowValidation(true);
+        if (isCollapsed) setCollapsed(false);
         if (useStepper && firstUnanswered >= 0) setStep(firstUnanswered);
         setError(t(`还有 ${unansweredCount} 道题未回答，请选择选项或填写自定义回答后再提交。`, `${unansweredCount} question(s) unanswered. Select an option or enter a custom answer before submitting.`));
         return;
@@ -807,127 +968,50 @@ function QuestionnaireCard({
   const displayStatus = interrupted ? 'cancelled' : presentation.status;
   const isPendingView = presentation.status === 'pending' && !interrupted && !settledLocally;
   const answeredCount = presentation.questions.filter((_q, idx) => isQuestionAnswered(idx)).length;
+  const allAnswered = answeredCount === totalQuestions;
+  const currentAnswered = isQuestionAnswered(clampedStep);
   const isLastStep = !useStepper || clampedStep === totalQuestions - 1;
+  const nextUnansweredAfter = presentation.questions.findIndex((_q, idx) => idx > clampedStep && !isQuestionAnswered(idx));
+  const firstUnansweredBefore = presentation.questions.findIndex((_q, idx) => idx < clampedStep && !isQuestionAnswered(idx));
+  const nextUnanswered = nextUnansweredAfter >= 0 ? nextUnansweredAfter : firstUnansweredBefore;
   const inputDisabled = !editable || busy || settledLocally;
 
-  const renderQuestion = (index: number) => {
-    const question = presentation.questions[index];
-    if (!question) return null;
-    const selected = selectedFor(index);
-    const groupName = `tp-q-${presentation.requestId}-${index}`;
-    const multi = question.multiSelect === true;
-    const customText = customTextMap[index] ?? '';
-    const customActive = Boolean(customOpenMap[index] || customText.trim());
-    const unanswered = !isQuestionAnswered(index);
-    const invalid = showValidation && unanswered;
-    const questionScope = question.header || question.question || `#${index + 1}`;
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!docked || !editable || busy || isCollapsed) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
 
-    return (
-      <fieldset
-        key={index}
-        className={`qa-section${invalid ? ' is-unanswered' : ''}`}
-        disabled={inputDisabled}
-        data-unanswered={unanswered ? '' : undefined}
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid && error ? errorId : undefined}
-      >
-        {(!useStepper || multi || !editable) ? (
-          <div className="qa-eyebrow-row">
-            {!useStepper ? (
-              <span className="qa-eyebrow">{question.header}</span>
-            ) : (
-              <span />
-            )}
-            <div className="qa-eyebrow-meta">
-              {multi ? <span className="qa-multi-hint">{t('可多选', 'Multi-select')}</span> : null}
-              {!editable ? (
-                <span className="qa-readonly-tag">{t('只读', 'Read-only')}</span>
-              ) : null}
-              {!useStepper && embeddedBubble && onDismissBubble ? (
-                <button
-                  type="button"
-                  className="qa-dismiss-btn"
-                  title={t('收起气泡', 'Dismiss')}
-                  aria-label={t('收起气泡', 'Dismiss')}
-                  onClick={onDismissBubble}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-        <legend className="qa-prompt">{question.question}</legend>
-        <div className="tp-options qa-options" role="group" aria-label={questionScope}>
-          {question.options.map((option, optionIndex) => {
-            const checked = selected.includes(optionIndex);
-            return (
-              <label key={optionIndex} className={`qa-opt${checked ? ' is-selected' : ''}`}>
-                <input
-                  className="qa-sr-input"
-                  type={multi ? 'checkbox' : 'radio'}
-                  name={groupName}
-                  checked={checked}
-                  disabled={inputDisabled}
-                  onChange={() => toggleOption(index, optionIndex, multi)}
-                />
-                <span className={`qa-indicator${multi ? ' is-check' : ''}`} aria-hidden="true">
-                  {multi ? (
-                    <Check size={11} strokeWidth={3.1} aria-hidden="true" />
-                  ) : (
-                    <span className="qa-indicator-dot" />
-                  )}
-                </span>
-                <span className="qa-opt-text">
-                  <span className="qa-opt-label">{option.label}</span>
-                  <span className="qa-opt-desc">{option.description}</span>
-                </span>
-                <span className="qa-opt-key tabular-nums" aria-hidden="true">{optionIndex + 1}</span>
-              </label>
-            );
-          })}
+    const target = event.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+      if (tag === 'INPUT') {
+        const inputType = (target as HTMLInputElement).type;
+        if (inputType !== 'radio' && inputType !== 'checkbox') return;
+      }
+    }
 
-          <div className={`qa-custom-row${customActive ? ' is-active' : ''}`}>
-            <button
-              type="button"
-              className="qa-custom-trigger"
-              disabled={inputDisabled}
-              aria-expanded={customActive}
-              onClick={() => toggleCustomRow(index, multi)}
-            >
-              <span className={`qa-indicator${multi ? ' is-check' : ''}`} aria-hidden="true">
-                {customActive ? (
-                  multi ? <Check size={11} strokeWidth={3.1} aria-hidden="true" /> : <span className="qa-indicator-dot" />
-                ) : null}
-              </span>
-              <span className="qa-custom-label">{t('其他，自己输入…', 'Other, write your own…')}</span>
-            </button>
-            {customActive ? (
-              <input
-                ref={el => { customInputRefs.current[index] = el; }}
-                type="text"
-                className="qa-custom-input"
-                aria-label={t(`${questionScope}：自定义回答（可选）`, `${questionScope}: Custom answer (optional)`)}
-                placeholder={t('输入你的想法…', 'Type your answer…')}
-                value={customText}
-                maxLength={CUSTOM_TEXT_LIMIT}
-                disabled={inputDisabled}
-                aria-invalid={invalid || undefined}
-                aria-describedby={invalid && error ? errorId : undefined}
-                onChange={event => changeCustomText(index, multi, event.target.value)}
-              />
-            ) : null}
-          </div>
-        </div>
+    if (/^[1-9]$/.test(event.key)) {
+      const optionIndex = Number(event.key) - 1;
+      const currentQuestion = presentation.questions[clampedStep];
+      if (currentQuestion && optionIndex < currentQuestion.options.length) {
+        event.preventDefault();
+        toggleOption(clampedStep, optionIndex, currentQuestion.multiSelect === true);
+      }
+      return;
+    }
 
-        {/* preview 只限单选选项（上游契约）；multi 的 preview 字段不渲染。 */}
-        {!multi && question.options.map((option, optionIndex) =>
-          option.preview && selected.includes(optionIndex) ? (
-            <OptionPreview key={`preview-${optionIndex}`} preview={option.preview} />
-          ) : null,
-        )}
-      </fieldset>
-    );
+    if (event.key === 'Enter' && !event.shiftKey) {
+      if (target?.closest('button, a')) return;
+      event.preventDefault();
+      if (useStepper && !isLastStep) {
+        goToStep(clampedStep + 1);
+      } else if (useStepper && !currentAnswered && nextUnanswered >= 0) {
+        goToStep(nextUnanswered);
+      } else {
+        void handleSubmit(false);
+      }
+    }
   };
 
   if (!isPendingView) {
@@ -935,59 +1019,42 @@ function QuestionnaireCard({
     const receiptTitle = interrupted
       ? t('已中断', 'Interrupted')
       : settledLocally
-        ? t('已结算（以先到回答为准）', 'Settled (first answer won)')
+        ? t('已结算', 'Settled')
         : cancelled
           ? t('已取消', 'Cancelled')
           : t('已确认', 'Confirmed');
     const answers = presentation.result?.answers ?? [];
+    const hasExtras = Boolean(
+      answers.some(a => Boolean(a.notes || a.preview)) ||
+      presentation.result?.unanswered?.length ||
+      presentation.result?.globalNote,
+    );
 
     return (
       <div className="tp-questionnaire-wrap">
         <section
           role="group"
           aria-label={t('问卷结果', 'Questionnaire result')}
-          className={`qa-card is-${displayStatus}${embeddedBubble ? ' is-bubble' : ''}`}
+          className={`qa-receipt-bar is-${displayStatus}${embeddedBubble ? ' is-bubble' : ''}`}
         >
-          <div className="qa-receipt">
-            <div className="qa-receipt-head">
-              <span
-                role="status"
-                className={`qa-receipt-status${cancelled ? ' is-cancelled' : ''}`}
-              >
-                {cancelled ? (
-                  <X size={13} aria-hidden="true" />
-                ) : (
-                  <Check size={14} strokeWidth={2.6} aria-hidden="true" />
-                )}
-                <span>{receiptTitle}</span>
-              </span>
-              {embeddedBubble && onDismissBubble ? (
-                <button
-                  type="button"
-                  className="qa-dismiss-btn"
-                  title={t('收起气泡', 'Dismiss')}
-                  aria-label={t('收起气泡', 'Dismiss')}
-                  onClick={onDismissBubble}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-
-            {interrupted ? (
-              <div className="qa-receipt-empty">{t('该问卷已中断，无法继续提交。', 'This questionnaire was interrupted.')}</div>
-            ) : settledLocally ? (
-              <div className="qa-receipt-empty">
-                {t('该请求已被其他提交结算，回答以先到者为准。', 'This request was already settled; the first answer won.')}
-              </div>
-            ) : cancelled && answers.length === 0 ? (
-              <div className="qa-receipt-empty">{t('用户已取消该问卷。', 'The questionnaire was cancelled.')}</div>
-            ) : null}
+          <div className="qa-receipt-main">
+            <span
+              role="status"
+              className={`qa-receipt-status${cancelled ? ' is-cancelled' : ''}`}
+            >
+              {cancelled ? (
+                <X size={13} aria-hidden="true" />
+              ) : (
+                <Check size={13} strokeWidth={2.7} aria-hidden="true" />
+              )}
+              <span>{receiptTitle}</span>
+            </span>
 
             {answers.length > 0 ? (
-              <div className="qa-receipt-rows">
+              <span className="qa-receipt-summary">
                 {answers.map((answer: QuestionnaireAnswerPresentation, index) => {
                   const matchedHeader = presentation.questions[answer.questionIndex]?.header;
+                  const label = matchedHeader || answer.question || `#${answer.questionIndex + 1}`;
                   const valueText =
                     answer.kind === 'multi' && answer.selected?.length
                       ? answer.answer
@@ -995,181 +1062,423 @@ function QuestionnaireCard({
                         : answer.selected.join(t('、', ', '))
                       : answer.answer ?? t('（未回答）', '(unanswered)');
                   return (
-                    <div key={index} className="qa-receipt-item">
-                      <div className="qa-receipt-row">
-                        <span className="qa-receipt-q" title={answer.question}>
-                          {matchedHeader || answer.question || `#${answer.questionIndex + 1}`}
-                        </span>
-                        <span className="qa-receipt-a">{valueText}</span>
-                      </div>
-                      {answer.notes ? (
-                        <div className="qa-receipt-subnote">{t('备注：', 'Notes: ')}{answer.notes}</div>
-                      ) : null}
-                      {answer.preview ? <OptionPreview preview={answer.preview} /> : null}
-                    </div>
+                    <span key={index} className="qa-receipt-pair">
+                      <span className="qa-receipt-sep" aria-hidden="true">·</span>
+                      <span className="qa-receipt-q" title={answer.question}>{label}</span>
+                      <span className="qa-receipt-colon" aria-hidden="true">{t('：', ': ')}</span>
+                      <span className="qa-receipt-a">{valueText}</span>
+                    </span>
                   );
                 })}
-              </div>
+              </span>
+            ) : interrupted ? (
+              <span className="qa-receipt-detail">
+                <span className="qa-receipt-sep" aria-hidden="true">·</span>
+                <span>{t('该问卷已中断，无法继续提交', 'This questionnaire was interrupted')}</span>
+              </span>
+            ) : settledLocally ? (
+              <span className="qa-receipt-detail">
+                <span className="qa-receipt-sep" aria-hidden="true">·</span>
+                <span>{t('已由其他提交结算，以先到回答为准', 'Already settled; first answer won')}</span>
+              </span>
+            ) : cancelled ? (
+              <span className="qa-receipt-detail">
+                <span className="qa-receipt-sep" aria-hidden="true">·</span>
+                <span>{t('用户已取消该问卷', 'Questionnaire cancelled')}</span>
+              </span>
             ) : null}
 
-            {presentation.result?.unanswered?.length ? (
-              <div className="qa-receipt-empty tabular-nums">
-                {presentation.result.unanswered.length}{t(' 题未回答', ' unanswered')}
-              </div>
-            ) : null}
-            {presentation.result?.globalNote ? (
-              <div className="qa-receipt-note">{t('补充：', 'Note: ')}{presentation.result.globalNote}</div>
+            {embeddedBubble && onDismissBubble ? (
+              <button
+                type="button"
+                className="qa-icon-btn qa-receipt-dismiss"
+                title={t('收起气泡', 'Dismiss')}
+                aria-label={t('收起气泡', 'Dismiss')}
+                onClick={onDismissBubble}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
             ) : null}
           </div>
+
+          {hasExtras ? (
+            <div className="qa-receipt-extras">
+              {answers.map((answer, index) => (
+                answer.notes || answer.preview ? (
+                  <div key={index} className="qa-receipt-extra-item">
+                    {answer.notes ? (
+                      <div className="qa-receipt-subnote">{t('备注：', 'Notes: ')}{answer.notes}</div>
+                    ) : null}
+                    {answer.preview ? <OptionPreview preview={answer.preview} /> : null}
+                  </div>
+                ) : null
+              ))}
+              {presentation.result?.unanswered?.length ? (
+                <div className="qa-receipt-subnote tabular-nums">
+                  {presentation.result.unanswered.length}{t(' 题未回答', ' unanswered')}
+                </div>
+              ) : null}
+              {presentation.result?.globalNote ? (
+                <div className="qa-receipt-subnote">{t('补充：', 'Note: ')}{presentation.result.globalNote}</div>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       </div>
     );
   }
 
+  const currentQuestion = presentation.questions[clampedStep];
+  if (!currentQuestion) return null;
+
+  const selected = selectedFor(clampedStep);
+  const groupName = `tp-q-${presentationKey}-${clampedStep}`;
+  const multi = currentQuestion.multiSelect === true;
+  const customText = customTextMap[clampedStep] ?? '';
+  const customFilled = Boolean(customText.trim());
+  const customFocused = customFocusIndex === clampedStep;
+  const unanswered = !currentAnswered;
+  const invalid = showValidation && unanswered;
+  const questionScope = currentQuestion.header || currentQuestion.question || `#${clampedStep + 1}`;
+  const isBubbleDismissible = embeddedBubble && Boolean(onDismissBubble);
+
+  const headMainContent = (
+    <>
+      <span className="qa-head-question" id={questionTitleId}>
+        {currentQuestion.question}
+      </span>
+      {multi ? <span className="qa-multi-pill">{t('可多选', 'Multi-select')}</span> : null}
+      {!editable ? <span className="qa-readonly-tag">{t('只读', 'Read-only')}</span> : null}
+    </>
+  );
+
+  // Dynamic single right-side CTA: quiet outline when unanswered, solid primary when answered.
+  // Server requires all questions answered unless cancelled, so Skip advances to the next
+  // (or earliest remaining) unanswered step rather than submitting an invalid partial payload.
+  const showSkipAction = editable && useStepper && !currentAnswered && (!isLastStep || nextUnanswered >= 0);
+  const showNextAction = editable && useStepper && !isLastStep && currentAnswered;
+  const ctaIsPrimary = submitting || submitted || showNextAction || currentAnswered;
+
+  const handlePrimaryCta = () => {
+    if (showSkipAction) {
+      goToStep(!isLastStep ? clampedStep + 1 : nextUnanswered);
+      return;
+    }
+    if (showNextAction) {
+      goToStep(clampedStep + 1);
+      return;
+    }
+    void handleSubmit(false);
+  };
+
+  const ctaLabel = submitting
+    ? t('提交中…', 'Submitting…')
+    : submitted
+      ? t('已提交', 'Submitted')
+      : showSkipAction
+        ? t('跳过', 'Skip')
+        : showNextAction
+          ? t('下一题', 'Next')
+          : useStepper && !allAnswered
+            ? `${t('提交', 'Submit')} (${answeredCount}/${totalQuestions})`
+            : t('提交', 'Submit');
+
+  const cardClasses = [
+    'qa-card',
+    `is-${displayStatus}`,
+    embeddedBubble ? 'is-bubble' : '',
+    docked ? 'is-docked' : '',
+    isCollapsed ? 'is-collapsed' : '',
+  ].filter(Boolean).join(' ');
+
   return (
     <div
-      className="tp-questionnaire-wrap"
+      className={`tp-questionnaire-wrap${docked ? ' is-docked' : ''}`}
       data-active-questionnaire={editable && !busy && !settledLocally ? presentation.requestId : undefined}
     >
       <section
         role="group"
         aria-label={t('问卷', 'Questionnaire')}
-        className={`qa-card is-${displayStatus}${embeddedBubble ? ' is-bubble' : ''}`}
+        tabIndex={docked ? -1 : undefined}
+        className={cardClasses}
+        onKeyDown={handleCardKeyDown}
       >
-        {useStepper ? (
-          <div className="qa-stepper">
-            <div className="qa-steps" role="tablist" aria-label={t('问题步骤', 'Question steps')}>
-              {presentation.questions.map((question, idx) => {
-                const done = isQuestionAnswered(idx);
-                const current = idx === clampedStep;
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    role="tab"
-                    aria-selected={current}
-                    className={`qa-step-pill${current ? ' is-current' : ''}${done ? ' is-done' : ''}`}
-                    onClick={() => goToStep(idx)}
-                  >
-                    <span className="qa-step-num tabular-nums" aria-hidden="true">
-                      {done && !current ? <Check size={10} strokeWidth={3} /> : idx + 1}
-                    </span>
-                    <span className="qa-step-label">{question.header}</span>
-                  </button>
-                );
-              })}
+        <header className="qa-head">
+          {collapsible ? (
+            <button
+              type="button"
+              className="qa-head-main qa-head-toggle"
+              aria-expanded={!isCollapsed}
+              aria-controls={bodyRegionId}
+              onClick={() => setCollapsed(!isCollapsed)}
+            >
+              {headMainContent}
+            </button>
+          ) : (
+            <div className="qa-head-main">
+              {headMainContent}
             </div>
-            <div className="qa-stepper-right">
-              <span className="qa-step-counter tabular-nums">
-                {clampedStep + 1}/{totalQuestions}
+          )}
+
+          <div className="qa-head-controls">
+            {currentAnswered ? (
+              <span
+                className="qa-head-answered"
+                title={t('已选择', 'Answered')}
+                aria-label={t('已选择', 'Answered')}
+              >
+                <Check size={12} strokeWidth={2.8} aria-hidden="true" />
               </span>
-              {embeddedBubble && onDismissBubble ? (
+            ) : null}
+
+            {useStepper ? (
+              <div className="qa-head-pager" aria-label={t('问题步骤', 'Question steps')}>
                 <button
                   type="button"
-                  className="qa-dismiss-btn"
-                  title={t('收起气泡', 'Dismiss')}
-                  aria-label={t('收起气泡', 'Dismiss')}
-                  onClick={onDismissBubble}
+                  className="qa-icon-btn"
+                  disabled={clampedStep <= 0 || busy}
+                  title={t('上一题', 'Previous question')}
+                  aria-label={t('上一题', 'Previous question')}
+                  onClick={() => goToStep(clampedStep - 1)}
                 >
-                  <X size={13} aria-hidden="true" />
+                  <ChevronLeft size={14} aria-hidden="true" />
                 </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
+                <span
+                  className="qa-step-counter tabular-nums"
+                  title={t(`已答 ${answeredCount}/${totalQuestions}`, `${answeredCount}/${totalQuestions} answered`)}
+                >
+                  {clampedStep + 1} / {totalQuestions}
+                </span>
+                <button
+                  type="button"
+                  className="qa-icon-btn"
+                  disabled={clampedStep >= totalQuestions - 1 || busy}
+                  title={t('下一题', 'Next question')}
+                  aria-label={t('下一题', 'Next question')}
+                  onClick={() => goToStep(clampedStep + 1)}
+                >
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
 
-        <div className="qa-body">
-          {renderQuestion(clampedStep)}
-
-          {noteOpen ? (
-            <div className="qa-note-box">
-              <input
-                ref={noteInputRef}
-                type="text"
-                className="qa-note-input"
-                aria-label={t('整体备注（可选）', 'Overall note (optional)')}
-                placeholder={t('添加补充说明（可选）…', 'Add an overall note (optional)…')}
-                value={globalNote}
-                maxLength={GLOBAL_NOTE_LIMIT}
-                disabled={inputDisabled}
-                onChange={event => { setGlobalNote(event.target.value); clearError(); }}
-              />
-            </div>
-          ) : null}
-
-          {error ? (
-            <div id={errorId} className="tp-error-wrap">
-              <InlineBanner tone="danger" role="alert" compact title={error} />
-            </div>
-          ) : null}
-        </div>
-
-        <footer className="qa-footer">
-          <div className="qa-foot-left">
-            <button
-              type="button"
-              className={`qa-note-btn${globalNote.trim() ? ' is-has' : ''}`}
-              disabled={inputDisabled}
-              aria-expanded={noteOpen}
-              onClick={() => {
-                const next = !noteOpen;
-                setNoteOpen(next);
-                if (next) requestAnimationFrame(() => noteInputRef.current?.focus());
-              }}
-            >
-              <MessageSquarePlus size={13} aria-hidden="true" />
-              <span>{globalNote.trim() ? t('已添说明', 'Note added') : t('补充说明', 'Add note')}</span>
-            </button>
-          </div>
-          <div className="qa-foot-right">
-            <button
-              type="button"
-              className="qa-btn-ghost"
-              disabled={!editable || busy}
-              onClick={() => void handleSubmit(true)}
-            >
-              {t('取消', 'Cancel')}
-            </button>
-            {useStepper ? (
+            {collapsible ? (
               <button
                 type="button"
-                className="qa-btn-secondary"
-                disabled={clampedStep <= 0 || busy}
-                onClick={() => goToStep(clampedStep - 1)}
+                className="qa-icon-btn"
+                aria-expanded={!isCollapsed}
+                aria-controls={bodyRegionId}
+                title={isCollapsed ? t('展开', 'Expand') : t('收起', 'Collapse')}
+                aria-label={isCollapsed ? t('展开问题', 'Expand question') : t('收起问题', 'Collapse question')}
+                onClick={() => setCollapsed(!isCollapsed)}
               >
-                <ArrowLeft size={13} aria-hidden="true" />
-                <span>{t('上一题', 'Back')}</span>
+                <ChevronDown
+                  size={14}
+                  aria-hidden="true"
+                  className={`qa-collapse-chevron${isCollapsed ? ' is-collapsed' : ''}`}
+                />
               </button>
             ) : null}
-            {useStepper && !isLastStep ? (
+
+            {isBubbleDismissible ? (
               <button
                 type="button"
-                className="qa-btn-primary tp-btn-primary"
+                className="qa-icon-btn"
+                title={t('收起气泡', 'Dismiss')}
+                aria-label={t('收起气泡', 'Dismiss')}
+                onClick={onDismissBubble}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            ) : editable ? (
+              <button
+                type="button"
+                className="qa-icon-btn"
                 disabled={busy}
-                onClick={() => goToStep(clampedStep + 1)}
+                title={t('取消问卷', 'Cancel questionnaire')}
+                aria-label={t('取消问卷', 'Cancel questionnaire')}
+                onClick={() => void handleSubmit(true)}
               >
-                <span>{t('下一题', 'Next')}</span>
-                <ArrowRight size={13} aria-hidden="true" />
+                <X size={13} aria-hidden="true" />
               </button>
-            ) : (
-              <button
-                type="button"
-                className="qa-btn-primary tp-btn-primary"
-                disabled={!editable || busy}
-                aria-describedby={error ? errorId : undefined}
-                onClick={() => void handleSubmit(false)}
-              >
-                {submitting
-                  ? t('提交中…', 'Submitting…')
-                  : submitted
-                    ? t('已提交', 'Submitted')
-                    : useStepper
-                      ? `${t('确认提交', 'Submit')} (${answeredCount}/${totalQuestions})`
-                      : t('确认提交', 'Submit')}
-              </button>
-            )}
+            ) : null}
           </div>
-        </footer>
+        </header>
+
+        {!isCollapsed ? (
+          <div id={bodyRegionId} className="qa-panel">
+            <div className="qa-body">
+              <fieldset
+                key={clampedStep}
+                className={`qa-section${invalid ? ' is-unanswered' : ''}`}
+                disabled={inputDisabled}
+                data-unanswered={unanswered ? '' : undefined}
+                aria-labelledby={questionTitleId}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid && error ? errorId : undefined}
+              >
+                <legend className="sr-only">{currentQuestion.question}</legend>
+                <div className="tp-options qa-options" role="group" aria-label={questionScope}>
+                  {currentQuestion.options.map((option, optionIndex) => {
+                    const checked = selected.includes(optionIndex);
+                    const parsed = parseOptionLabel(option.label);
+                    const hasDesc = Boolean(option.description && option.description.trim().length > 0);
+                    return (
+                      <label
+                        key={optionIndex}
+                        className={`qa-opt${checked ? ' is-selected' : ''}${hasDesc ? ' has-desc' : ''}${inputDisabled ? ' is-disabled' : ''}`}
+                      >
+                        <input
+                          className="qa-sr-input"
+                          type={multi ? 'checkbox' : 'radio'}
+                          name={groupName}
+                          checked={checked}
+                          disabled={inputDisabled}
+                          onChange={() => toggleOption(clampedStep, optionIndex, multi)}
+                        />
+                        <span className="qa-num-badge tabular-nums" aria-hidden="true">
+                          {checked ? (
+                            <Check size={13} strokeWidth={2.8} aria-hidden="true" />
+                          ) : (
+                            optionIndex + 1
+                          )}
+                        </span>
+                        <span className="qa-opt-text">
+                          <span className="qa-opt-label-row">
+                            {parsed.recommended ? (
+                              <>
+                                <span className="sr-only">{option.label}</span>
+                                <span className="qa-opt-label" aria-hidden="true">{parsed.text}</span>
+                                <span className="qa-rec-pill" aria-hidden="true">{t('推荐', 'Recommended')}</span>
+                              </>
+                            ) : (
+                              <span className="qa-opt-label">{parsed.text}</span>
+                            )}
+                          </span>
+                          {hasDesc ? <span className="qa-opt-desc">{option.description}</span> : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+
+                  <div
+                    className={`qa-custom-row${customFilled ? ' is-selected' : ''}${customFocused ? ' is-focused' : ''}${inputDisabled ? ' is-disabled' : ''}`}
+                    onClick={() => {
+                      if (!inputDisabled) customInputRefs.current[clampedStep]?.focus();
+                    }}
+                  >
+                    <span className="qa-num-badge qa-custom-badge" aria-hidden="true">
+                      {customFilled ? (
+                        <Check size={13} strokeWidth={2.8} aria-hidden="true" />
+                      ) : (
+                        <Pencil size={12} strokeWidth={2} aria-hidden="true" />
+                      )}
+                    </span>
+                    <input
+                      ref={el => { customInputRefs.current[clampedStep] = el; }}
+                      type="text"
+                      className="qa-custom-inline-input"
+                      aria-label={t(`${questionScope}：自定义回答（可选）`, `${questionScope}: Custom answer (optional)`)}
+                      placeholder={t('其他，直接输入…', 'Other, type your own…')}
+                      value={customText}
+                      maxLength={CUSTOM_TEXT_LIMIT}
+                      disabled={inputDisabled}
+                      aria-invalid={invalid || undefined}
+                      aria-describedby={invalid && error ? errorId : undefined}
+                      onFocus={() => setCustomFocusIndex(clampedStep)}
+                      onBlur={() => setCustomFocusIndex(prev => (prev === clampedStep ? null : prev))}
+                      onChange={event => changeCustomText(clampedStep, multi, event.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {/* preview 只限单选选项（上游契约）；multi 的 preview 字段不渲染。 */}
+                {!multi && currentQuestion.options.map((option, optionIndex) =>
+                  option.preview && selected.includes(optionIndex) ? (
+                    <OptionPreview key={`preview-${optionIndex}`} preview={option.preview} />
+                  ) : null,
+                )}
+              </fieldset>
+
+              {noteOpen ? (
+                <div className="qa-note-box">
+                  <input
+                    ref={noteInputRef}
+                    type="text"
+                    className="qa-note-input"
+                    aria-label={t('整体备注（可选）', 'Overall note (optional)')}
+                    placeholder={t('添加补充说明（可选）…', 'Add an overall note (optional)…')}
+                    value={globalNote}
+                    maxLength={GLOBAL_NOTE_LIMIT}
+                    disabled={inputDisabled}
+                    onChange={event => { setGlobalNote(event.target.value); clearError(); }}
+                  />
+                </div>
+              ) : null}
+
+              {error ? (
+                <div id={errorId} className="tp-error-wrap">
+                  <InlineBanner tone="danger" role="alert" compact title={error} />
+                </div>
+              ) : null}
+            </div>
+
+            {canInteract ? (
+              <footer className="qa-footer">
+                <div className="qa-foot-left">
+                  {useStepper && clampedStep > 0 ? (
+                    <button
+                      type="button"
+                      className="qa-btn-quiet"
+                      disabled={busy}
+                      onClick={() => goToStep(clampedStep - 1)}
+                    >
+                      <ArrowLeft size={13} aria-hidden="true" />
+                      <span>{t('上一步', 'Back')}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`qa-note-btn${globalNote.trim() ? ' is-has' : ''}`}
+                    disabled={inputDisabled}
+                    aria-expanded={noteOpen}
+                    onClick={() => {
+                      const next = !noteOpen;
+                      setNoteOpen(next);
+                      if (next) requestAnimationFrame(() => noteInputRef.current?.focus());
+                    }}
+                  >
+                    <MessageSquarePlus size={13} aria-hidden="true" />
+                    <span>{globalNote.trim() ? t('已添说明', 'Note added') : t('补充说明', 'Add note')}</span>
+                  </button>
+                  {isBubbleDismissible && editable ? (
+                    <button
+                      type="button"
+                      className="qa-btn-quiet"
+                      disabled={busy}
+                      onClick={() => void handleSubmit(true)}
+                    >
+                      {t('取消', 'Cancel')}
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="qa-foot-right">
+                  <button
+                    type="button"
+                    className={ctaIsPrimary ? 'qa-btn-primary tp-btn-primary' : 'qa-btn-outline'}
+                    disabled={(!showSkipAction && !showNextAction && !editable) || busy}
+                    aria-describedby={error ? errorId : undefined}
+                    onClick={handlePrimaryCta}
+                  >
+                    <span>{ctaLabel}</span>
+                    {showSkipAction || showNextAction ? <ArrowRight size={13} aria-hidden="true" /> : null}
+                  </button>
+                </div>
+              </footer>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     </div>
   );

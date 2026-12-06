@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import {
+  AGY_ACCOUNT_DISABLED_FAILURE,
+  AGY_QUOTA_EXHAUSTED,
   ANTIGRAVITY_CANCEL_PATH,
   ANTIGRAVITY_PROVIDER_ID,
   ANTIGRAVITY_RUN_PATH,
@@ -352,4 +354,37 @@ test('POST /api/host/antigravity/run enforces device/model authorization (403) a
   }
 
   assert.equal(runCalls, 0, 'rejected requests must never invoke antigravity.run');
+});
+
+test('POST /api/host/antigravity/run preserves AGY_QUOTA_EXHAUSTED and AGY_ACCOUNT_DISABLED error codes over NDJSON', { timeout: 10_000 }, async (t) => {
+  let thrownCode = AGY_QUOTA_EXHAUSTED;
+  const fixture = await openHttpFixture(t, {
+    antigravity: {
+      run() {
+        return (async function* () {
+          throw Object.assign(new Error('upstream quota hit'), { code: thrownCode });
+        })();
+      },
+    },
+  });
+
+  const body = {
+    sessionId: 'sess-err-code',
+    runId: 'run-err-1',
+    modelId: MODEL_ID,
+    tools: [],
+    inputs: [{ text: 'hello' }],
+  };
+
+  const quotaRes = await fixture.postRaw(ANTIGRAVITY_RUN_PATH, body);
+  assert.equal(quotaRes.status, 200);
+  const quotaEvent = JSON.parse((await quotaRes.text()).trim());
+  assert.equal(quotaEvent.type, 'error');
+  assert.equal(quotaEvent.code, AGY_QUOTA_EXHAUSTED);
+
+  thrownCode = AGY_ACCOUNT_DISABLED_FAILURE.code;
+  const disabledRes = await fixture.postRaw(ANTIGRAVITY_RUN_PATH, { ...body, runId: 'run-err-2' });
+  assert.equal(disabledRes.status, 200);
+  const disabledEvent = JSON.parse((await disabledRes.text()).trim());
+  assert.deepEqual(disabledEvent, { type: 'error', ...AGY_ACCOUNT_DISABLED_FAILURE });
 });

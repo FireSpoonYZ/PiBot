@@ -4,7 +4,10 @@ import type {
   CenterFilePublishedPresentation,
   CenterFileRecord,
 } from '../../../../center-contract/index.js';
-import type { QuestionnairePresentation } from '../../../../host-core/index.js';
+import type {
+  BotLearningLiveState,
+  QuestionnairePresentation,
+} from '../../../../host-core/index.js';
 import type { BotActivity } from '../../../../web/src/botActivity';
 import type { GrokMascotState } from '../../../../web/src/grokMascotEngine';
 
@@ -97,6 +100,11 @@ export interface DesktopPetSnapshot {
   avatarRevision?: number;
   activity: BotActivity;
   mascotState: GrokMascotState;
+  activeToolName: string | null;
+  hasThinking: boolean;
+  toolCount: number;
+  learning: BotLearningLiveState | null;
+  awaitingSecurityApproval: boolean;
   messages: PetMessage[];
   hasPendingUserTurn: boolean;
   streamingText: string;
@@ -179,6 +187,7 @@ export interface DesktopPetWindowState {
   panelSide?: PetPanelSide;
   composerAbove?: boolean;
   composited?: boolean;
+  reserveComposerWidth?: boolean;
   width?: number;
   height?: number;
   dropAction?: DesktopPetDropAction;
@@ -211,6 +220,11 @@ export const INITIAL_PET_SNAPSHOT: DesktopPetSnapshot = {
   avatarReady: false,
   activity: { phase: 'idle', source: null, scopeId: null, requestId: null, startedAt: null },
   mascotState: 'idle',
+  activeToolName: null,
+  hasThinking: false,
+  toolCount: 0,
+  learning: null,
+  awaitingSecurityApproval: false,
   messages: [],
   hasPendingUserTurn: false,
   streamingText: '',

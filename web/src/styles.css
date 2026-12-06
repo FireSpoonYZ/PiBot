@@ -822,6 +822,12 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .sand-activity-slot.is-settling { opacity: 0.92; transition: opacity 320ms ease; }
 @keyframes sand-activity-enter { from { opacity: 0; transform: translateY(6px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .sand-activity-mark { display: inline-flex; align-items: center; gap: 10px; max-width: 92%; }
+.sand-activity-notice-row { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+.grok-bot-empty-hero { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; padding: 0; border: 0; border-radius: var(--radius-xl); background: transparent; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--scrim) 22%, transparent)); transition: transform var(--dur-fast) var(--ease-out); }
+.grok-bot-empty-hero.is-static { cursor: default; }
+.grok-bot-empty-hero:not(.is-static):active { transform: scale(0.94); }
+.grok-bot-empty-hero:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 4px; }
+.grok-bot-empty-hero .grok-bot-platform-badge svg { width: 64%; height: 64%; }
 .sand-grok-bot-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
 .sand-grok-bot-mark.is-interactive { cursor: pointer; }
 .sand-grok-bot-mark.is-interactive:active { transform: scale(0.92); transition: transform 100ms ease; }
@@ -861,6 +867,7 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
   .grok-subpage,
   .grok-left-drawer,
   .grok-bot-avatar,
+  .grok-bot-empty-hero,
   .hub-top-spinner-indicator,
   .hub-top-spinner-indicator svg,
   .hub-hero-button,
@@ -880,5 +887,5 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
   .bot-hub-shell.drawer-left-active .bot-chat-view.is-scaled { transform: none; }
   :is(.button, .secondary-button, .danger-button, .icon-button, .quiet-button, .small-button, .send-button, .hub-primary-submit, .hub-outline-btn, .snippet-chip, .grok-composer-action-pill, .grok-computer-action-chip, .grok-computer-start-pill, .grok-weekday-chip, .grok-model-quick-chip, .grok-discover-btn, .image-attachment-viewer-close):active:not(:disabled),
   :is(.hub-circle-btn, .grok-floating-circle-btn, .grok-chat-center-pill, .hub-hero-button, .grok-profile-edit-pill, .grok-done-pill-btn, .grok-composer-plus-circle):active:not(:disabled),
-  :is(.hub-bot-row, .grok-computer-circle-btn, .grok-computer-takeover-pill, .bot-tool-detail-mini-btn, .grok-profile-avatar-btn, .grok-edit-avatar-wrap, .grok-shape-cell, .grok-color-swatch, .sand-grok-bot-mark.is-interactive, .grok-notice-action-pill):active { transform: none; }
+  :is(.hub-bot-row, .grok-computer-circle-btn, .grok-computer-takeover-pill, .bot-tool-detail-mini-btn, .grok-profile-avatar-btn, .grok-edit-avatar-wrap, .grok-shape-cell, .grok-color-swatch, .sand-grok-bot-mark.is-interactive, .grok-bot-empty-hero:not(.is-static), .grok-notice-action-pill):active { transform: none; }
 }

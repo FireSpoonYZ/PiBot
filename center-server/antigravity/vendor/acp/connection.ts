@@ -1,18 +1,9 @@
-// ACP connection: owns the agy acp process, the JSON-RPC session over its
-// stdio, and the protocol methods the driver needs.
-//
-// Verified live against agy 1.5.12:
-//   - initialize: {protocolVersion:1, clientCapabilities{fs:false,terminal:false}}
-//   - model and thought_level are separate session config options
-//   - session/resume restores a session without replaying history frames
-//   - session/prompt is stateless on the connection and supports concurrent
-//     in-flight prompts on the same session (steer)
-//   - session/cancel is a notification; the prompt settles with stopReason cancelled
-//   - session/request_permission auto-allows the first allow* option (Center server)
-//   - mcpServers entries: {name, type:"http", url, headers:[]}
-//   - child process env strips ANTIGRAVITY_* variables to isolate nested runs
+// ACP connection + multiplexed SessionRouter: owns the shared `agy acp` process,
+// JSON-RPC session over stdio, per-session notification/config routing, and shared
+// PreInvocation tool-image hook bindings.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { supportsSystemPromptAppend } from "../../dialect.ts";
 import type { AgyUsage, ToolResultImage } from "../driver-types.ts";
 import { redactText } from "../redact.ts";
 import { frameCarriesUsage } from "./events.ts";
@@ -34,8 +25,7 @@ export interface AcpSessionInfo {
 	sessionId: string;
 }
 
-/** Auth failed (-32000 family). Message carries the remediation the server
- *  provided plus the sign-in pointer. */
+/** Auth failed (-32000 family). */
 export class AcpAuthError extends Error {
 	readonly code = "UNAUTHENTICATED";
 
@@ -48,8 +38,7 @@ export class AcpAuthError extends Error {
 export interface AcpConnectionOptions {
 	/** Process working directory for the spawned server. */
 	cwd: string;
-	/** Resolved server binary (or node executable when binArgs carries the
-	 *  fake-server script for tests). */
+	/** Resolved server binary (or node executable when binArgs carries a fake-server script). */
 	bin: string;
 	binArgs?: string[];
 	/** Isolated Gemini profile directory forwarded via `--gemini-dir`. */
@@ -58,25 +47,25 @@ export interface AcpConnectionOptions {
 	/** Enable private loopback PreInvocation hook listener for tool-result images. */
 	enableToolImages?: boolean;
 	log: (msg: string, data?: unknown) => void;
-	/** Incoming `session/update` payloads. */
-	onUpdate: (sessionId: string | null, update: unknown) => void;
+	/** Optional connection-wide `session/update` observer (in addition to per-session router listeners). */
+	onUpdate?: (sessionId: string | null, update: unknown) => void;
 	/** Process exit. Fires exactly once. */
 	onExit: (info: { code: number | null; signal: string | null; stderrTail: string }) => void;
-	/** mcpServers entries for session/new and session/resume. Evaluated lazily per call. */
+	/** Fallback mcpServers entries when `newSession`/`resumeSession` omits explicit `mcpServers`. */
 	mcpServers?: () => AcpMcpServer[];
 }
 
 const INIT_TIMEOUT_MS = 30_000;
 const SESSION_OP_TIMEOUT_MS = 20_000;
+const MAX_BUFFERED_SESSION_UPDATES = 256;
+const MAX_UNCLAIMED_NEW_SESSIONS = 64;
 
-/** One session/request_permission option block. */
 export interface AcpPermissionOption {
 	optionId?: string;
 	kind?: string;
 	name?: string;
 }
 
-/** Payload received for `session/request_permission`. */
 export interface AcpPermissionRequest {
 	sessionId?: string;
 	options: AcpPermissionOption[];
@@ -91,19 +80,186 @@ export interface AcpPermissionRequest {
 	[key: string]: unknown;
 }
 
+interface SessionRouteEntry {
+	sessionId: string;
+	registered: boolean;
+	configOptions: unknown;
+	listener?: (update: unknown) => void;
+	bufferedUpdates: unknown[];
+}
+
+/** Multiplexed session router modeled on Orca's `AcpSharedServerSessionRouter`:
+ *  routes `session/update` notifications by `params.sessionId` and buffers early
+ *  frames emitted while `session/new` or `session/resume` is still in flight. */
+export class SessionRouter {
+	#sessions = new Map<string, SessionRouteEntry>();
+	#unclaimedUpdates = new Map<string, unknown[]>();
+	#inflightNewCount = 0;
+
+	get size(): number {
+		return this.#sessions.size;
+	}
+
+	has(sessionId: string): boolean {
+		return Boolean(this.#sessions.get(sessionId)?.registered);
+	}
+
+	beginNewSession(): () => void {
+		this.#inflightNewCount += 1;
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			this.#inflightNewCount = Math.max(0, this.#inflightNewCount - 1);
+			if (this.#inflightNewCount === 0) {
+				this.#unclaimedUpdates.clear();
+			}
+		};
+	}
+
+	prepareSession(sessionId: string): void {
+		if (!sessionId || this.#sessions.has(sessionId)) return;
+		this.#sessions.set(sessionId, {
+			sessionId,
+			registered: false,
+			configOptions: undefined,
+			bufferedUpdates: [],
+		});
+	}
+
+	registerSession(sessionId: string, configOptions?: unknown): void {
+		let entry = this.#sessions.get(sessionId);
+		if (!entry) {
+			entry = {
+				sessionId,
+				registered: true,
+				configOptions,
+				bufferedUpdates: [],
+			};
+			this.#sessions.set(sessionId, entry);
+		} else {
+			entry.registered = true;
+			if (configOptions !== undefined) entry.configOptions = configOptions;
+		}
+		const unclaimed = this.#unclaimedUpdates.get(sessionId);
+		if (unclaimed) {
+			this.#unclaimedUpdates.delete(sessionId);
+			for (const item of unclaimed) {
+				if (entry.bufferedUpdates.length < MAX_BUFFERED_SESSION_UPDATES) {
+					entry.bufferedUpdates.push(item);
+				}
+			}
+		}
+		this.#flush(entry);
+	}
+
+	abortPreparedSession(sessionId: string): void {
+		const entry = this.#sessions.get(sessionId);
+		if (entry && !entry.registered) {
+			this.#sessions.delete(sessionId);
+		}
+	}
+
+	updateConfigOptions(sessionId: string, configOptions: unknown): void {
+		const entry = this.#sessions.get(sessionId);
+		if (entry) entry.configOptions = configOptions;
+	}
+
+	getConfigOptions(sessionId: string): unknown {
+		return this.#sessions.get(sessionId)?.configOptions;
+	}
+
+	attach(sessionId: string, listener: (update: unknown) => void): () => void {
+		let entry = this.#sessions.get(sessionId);
+		if (!entry) {
+			entry = {
+				sessionId,
+				registered: false,
+				configOptions: undefined,
+				bufferedUpdates: [],
+			};
+			this.#sessions.set(sessionId, entry);
+		}
+		entry.listener = listener;
+		this.#flush(entry);
+		return () => {
+			const current = this.#sessions.get(sessionId);
+			if (current?.listener === listener) {
+				current.listener = undefined;
+			}
+		};
+	}
+
+	routeUpdate(rawSessionId: string | null | undefined, update: unknown): boolean {
+		const sessionId =
+			typeof rawSessionId === "string" && rawSessionId.length > 0
+				? rawSessionId
+				: this.#sessions.size === 1
+					? this.#sessions.keys().next().value
+					: undefined;
+		if (!sessionId) return false;
+
+		const entry = this.#sessions.get(sessionId);
+		if (entry) {
+			if (entry.listener) {
+				entry.listener(update);
+			} else if (entry.bufferedUpdates.length < MAX_BUFFERED_SESSION_UPDATES) {
+				entry.bufferedUpdates.push(update);
+			}
+			return true;
+		}
+
+		if (this.#inflightNewCount > 0) {
+			let queue = this.#unclaimedUpdates.get(sessionId);
+			if (!queue) {
+				if (this.#unclaimedUpdates.size >= MAX_UNCLAIMED_NEW_SESSIONS) return false;
+				queue = [];
+				this.#unclaimedUpdates.set(sessionId, queue);
+			}
+			if (queue.length < MAX_BUFFERED_SESSION_UPDATES) {
+				queue.push(update);
+			}
+			return true;
+		}
+
+		return false;
+	}
+
+	removeSession(sessionId: string): void {
+		this.#sessions.delete(sessionId);
+		this.#unclaimedUpdates.delete(sessionId);
+	}
+
+	clear(): void {
+		this.#sessions.clear();
+		this.#unclaimedUpdates.clear();
+		this.#inflightNewCount = 0;
+	}
+
+	#flush(entry: SessionRouteEntry): void {
+		if (!entry.listener || entry.bufferedUpdates.length === 0) return;
+		const queued = entry.bufferedUpdates.splice(0);
+		for (const item of queued) {
+			entry.listener?.(item);
+		}
+	}
+}
+
 interface TurnHooks {
 	sessionId: string;
 	binding: AcpToolImageBinding;
 	cancelled: boolean;
 }
 
-/** Copy `process.env` with `ANTIGRAVITY_*` and internal hook env keys stripped, then merge `extraEnv`. */
+/** Copy `process.env` with `ANTIGRAVITY_*` and internal hook env keys stripped,
+ *  enforce `AGY_CLI_DISABLE_AUTO_UPDATE=true`, then merge `extraEnv`. */
 export function buildAcpChildEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
 		if (/^(?:ANTIGRAVITY_|PI_AGY_RECALL_|PI_AGY_IMAGE_HOOK_)/i.test(key)) continue;
 		env[key] = value;
 	}
+	env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
 	if (extraEnv) {
 		Object.assign(env, extraEnv);
 	}
@@ -114,27 +270,32 @@ export class AcpConnection {
 	#opts: AcpConnectionOptions;
 	#child: ChildProcess | undefined;
 	#rpc: JsonRpcSession | undefined;
+	#router = new SessionRouter();
 	#stderrTail = "";
 	#startPromise: Promise<void> | undefined;
-	#exitPromise: Promise<void> | undefined;
-	#resolveExit: (() => void) | undefined;
+	#exitPromise: Promise<void>;
+	#resolveExit!: () => void;
 	#toolImageHook: AcpToolImageHook | undefined;
-	#turnHooks: TurnHooks | undefined;
+	#turnHooks = new Map<string, TurnHooks>();
 	#usageSeen = false;
-	/** Set ONLY by a parsed PromptResponse.usage; this gates estimate
-	 *  suppression. #usageSeen stays diagnostic: any usage-shaped frame trips
-	 *  it, and the connection outlives turns. */
 	#exactUsageSeen = false;
 	#exited = false;
 	#killed = false;
-	#updateSessionId: string | null = null;
 	#activeSessionId: string | null = null;
 	agentInfo: Record<string, unknown> | undefined;
-	/** Last known mode/model config echo from session/new, session/resume, or set_config_option. */
+	agentCapabilities: Record<string, unknown> | undefined;
+	/** Most recently updated configOptions echo (use `getSessionConfigOptions(sessionId)` on shared servers). */
 	lastConfigOptions: unknown = undefined;
 
 	constructor(opts: AcpConnectionOptions) {
 		this.#opts = opts;
+		this.#exitPromise = new Promise<void>((resolve) => {
+			this.#resolveExit = resolve;
+		});
+	}
+
+	get router(): SessionRouter {
+		return this.#router;
 	}
 
 	get alive(): boolean {
@@ -157,32 +318,54 @@ export class AcpConnection {
 		return this.#usageSeen;
 	}
 
-	/** True once the server sent real per-turn usage (PromptResponse.usage). */
 	get exactUsageSeen(): boolean {
 		return this.#exactUsageSeen;
+	}
+
+	get supportsSystemPromptAppend(): boolean {
+		return supportsSystemPromptAppend(this.agentCapabilities);
 	}
 
 	get toolImagesUnavailable(): boolean {
 		return Boolean(this.#opts.enableToolImages && !this.#toolImageHook?.listening);
 	}
 
+	hasSession(sessionId: string): boolean {
+		return this.alive && this.#router.has(sessionId);
+	}
+
+	attachSessionUpdates(sessionId: string, listener: (update: unknown) => void): () => void {
+		return this.#router.attach(sessionId, listener);
+	}
+
+	detachSession(sessionId: string): void {
+		this.releaseTurnHooks(sessionId);
+		this.#router.removeSession(sessionId);
+		if (this.#activeSessionId === sessionId) {
+			this.#activeSessionId = null;
+		}
+	}
+
+	getSessionConfigOptions(sessionId: string): unknown {
+		return this.#router.getConfigOptions(sessionId) ?? this.lastConfigOptions;
+	}
+
 	beginTurnHooks(sessionId: string): void {
-		this.releaseTurnHooks();
+		this.releaseTurnHooks(sessionId);
 		if (!this.#opts.enableToolImages || !this.#toolImageHook?.listening) return;
-		this.#turnHooks = {
+		this.#turnHooks.set(sessionId, {
 			sessionId,
 			binding: this.#toolImageHook.bind(sessionId),
 			cancelled: false,
-		};
+		});
 	}
 
 	queueToolResultImages(sessionId: string, toolCallId: string, images: readonly ToolResultImage[]): void {
-		const hooks = this.#turnHooks;
+		const hooks = this.#turnHooks.get(sessionId);
 		if (
 			!this.#opts.enableToolImages ||
 			!this.#toolImageHook?.listening ||
 			!hooks ||
-			hooks.sessionId !== sessionId ||
 			hooks.cancelled
 		) {
 			throw new Error("Tool image delivery is unavailable for this native turn");
@@ -190,25 +373,37 @@ export class AcpConnection {
 		hooks.binding.queueToolResultImages(toolCallId, images);
 	}
 
-	assertTurnImagesDelivered(): void {
-		const hooks = this.#turnHooks;
+	assertTurnImagesDelivered(sessionId?: string): void {
+		const hooks = sessionId
+			? this.#turnHooks.get(sessionId)
+			: this.#turnHooks.size === 1
+				? this.#turnHooks.values().next().value
+				: undefined;
 		if (hooks && !hooks.cancelled) {
 			hooks.binding.assertImagesDelivered();
 		}
 	}
 
 	cancelTurnHooks(sessionId: string): void {
-		const hooks = this.#turnHooks;
-		if (hooks && hooks.sessionId === sessionId) {
+		const hooks = this.#turnHooks.get(sessionId);
+		if (hooks) {
 			hooks.cancelled = true;
+			this.#turnHooks.delete(sessionId);
 			hooks.binding.release();
 		}
 	}
 
-	releaseTurnHooks(): void {
-		const hooks = this.#turnHooks;
-		this.#turnHooks = undefined;
-		hooks?.binding.release();
+	releaseTurnHooks(sessionId?: string): void {
+		if (sessionId !== undefined) {
+			const hooks = this.#turnHooks.get(sessionId);
+			this.#turnHooks.delete(sessionId);
+			hooks?.binding.release();
+			return;
+		}
+		for (const hooks of this.#turnHooks.values()) {
+			hooks.binding.release();
+		}
+		this.#turnHooks.clear();
 	}
 
 	#closeToolImageHook(): void {
@@ -217,14 +412,12 @@ export class AcpConnection {
 		this.#toolImageHook = undefined;
 	}
 
-	/** Spawn the server and perform the initialize handshake. Idempotent per
-	 *  instance: call once. */
+	/** Spawn the server and perform the initialize handshake. Idempotent per instance. */
 	start(): Promise<void> {
 		this.#startPromise ??= this.#start().catch((err) => {
 			this.#closeToolImageHook();
 			if (!this.#child) {
-				this.#resolveExit?.();
-				this.#resolveExit = undefined;
+				this.#resolveExit();
 			}
 			throw err;
 		});
@@ -232,14 +425,14 @@ export class AcpConnection {
 	}
 
 	async #start(): Promise<void> {
-		if (this.#killed) throw new Error("ACP connection closed before startup");
+		if (this.#killed) {
+			this.#resolveExit();
+			throw new Error("ACP connection closed before startup");
+		}
 		const args = [...(this.#opts.binArgs ?? [])];
 		if (this.#opts.geminiDir) {
 			args.push("--gemini-dir", this.#opts.geminiDir);
 		}
-		this.#exitPromise = new Promise<void>((resolve) => {
-			this.#resolveExit = resolve;
-		});
 		if (this.#opts.enableToolImages) {
 			try {
 				this.#toolImageHook = await createToolImageHook();
@@ -292,18 +485,18 @@ export class AcpConnection {
 		});
 		child.on("error", (err) => {
 			this.#opts.log("spawn-error", { message: redactText(err.message) });
-			this.#resolveExit?.();
-			this.#resolveExit = undefined;
 			this.#finish(redactText(err.message));
+			this.#resolveExit();
 		});
 		child.on("exit", (code, signal) => {
 			this.#opts.log("exit", { code: code ?? signal ?? "?" });
-			this.#resolveExit?.();
-			this.#resolveExit = undefined;
 			const where = signal ? `signal ${signal}` : code !== null ? `code ${code}` : "";
 			const tail = redactText(this.#stderrTail.trim());
 			const detail = [where, tail || "process gone"].filter(Boolean).join(": ");
 			this.#finish(detail, code, signal);
+		});
+		child.on("close", () => {
+			this.#resolveExit();
 		});
 
 		const result = (await this.request(
@@ -316,7 +509,14 @@ export class AcpConnection {
 		)) as Record<string, unknown> | undefined;
 		const info = result?.agentInfo;
 		if (typeof info === "object" && info !== null) this.agentInfo = info as Record<string, unknown>;
-		this.#opts.log("initialized", { version: this.serverVersion() });
+		const caps = result?.agentCapabilities;
+		if (typeof caps === "object" && caps !== null) {
+			this.agentCapabilities = caps as Record<string, unknown>;
+		}
+		this.#opts.log("initialized", {
+			version: this.serverVersion(),
+			systemPromptAppend: this.supportsSystemPromptAppend,
+		});
 	}
 
 	serverVersion(): string | undefined {
@@ -324,31 +524,53 @@ export class AcpConnection {
 		return typeof v === "string" ? v : undefined;
 	}
 
-	async newSession(cwd: string): Promise<AcpSessionInfo> {
-		const result = (await this.request(
-			"session/new",
-			{ cwd, mcpServers: this.#mcpServers() },
-			SESSION_OP_TIMEOUT_MS,
-		)) as Record<string, unknown>;
-		const sessionId = result.sessionId;
-		if (typeof sessionId !== "string" || sessionId.length === 0) {
-			throw new Error("ACP session/new returned no sessionId");
+	async newSession(
+		cwd: string,
+		opts: { mcpServers?: AcpMcpServer[]; _meta?: Record<string, unknown> } = {},
+	): Promise<AcpSessionInfo> {
+		const endInflight = this.#router.beginNewSession();
+		try {
+			const result = (await this.request(
+				"session/new",
+				{
+					cwd,
+					mcpServers: opts.mcpServers ?? this.#mcpServers(),
+					...(opts._meta ? { _meta: opts._meta } : {}),
+				},
+				SESSION_OP_TIMEOUT_MS,
+			)) as Record<string, unknown>;
+			const sessionId = result.sessionId;
+			if (typeof sessionId !== "string" || sessionId.length === 0) {
+				throw new Error("ACP session/new returned no sessionId");
+			}
+			this.#router.registerSession(sessionId, result.configOptions);
+			this.#activeSessionId = sessionId;
+			this.lastConfigOptions = result.configOptions;
+			return { sessionId };
+		} finally {
+			endInflight();
 		}
-		this.#updateSessionId = sessionId;
-		this.#activeSessionId = sessionId;
-		this.lastConfigOptions = result.configOptions;
-		return { sessionId };
 	}
 
-	async resumeSession(sessionId: string, cwd: string): Promise<void> {
-		const result = (await this.request(
-			"session/resume",
-			{ sessionId, cwd, mcpServers: this.#mcpServers() },
-			SESSION_OP_TIMEOUT_MS,
-		)) as Record<string, unknown> | undefined;
-		this.#updateSessionId = sessionId;
-		this.#activeSessionId = sessionId;
-		this.lastConfigOptions = result?.configOptions;
+	async resumeSession(
+		sessionId: string,
+		cwd: string,
+		opts: { mcpServers?: AcpMcpServer[] } = {},
+	): Promise<void> {
+		this.#router.prepareSession(sessionId);
+		try {
+			const result = (await this.request(
+				"session/resume",
+				{ sessionId, cwd, mcpServers: opts.mcpServers ?? this.#mcpServers() },
+				SESSION_OP_TIMEOUT_MS,
+			)) as Record<string, unknown> | undefined;
+			this.#router.registerSession(sessionId, result?.configOptions);
+			this.#activeSessionId = sessionId;
+			this.lastConfigOptions = result?.configOptions;
+		} catch (err) {
+			this.#router.abortPreparedSession(sessionId);
+			throw err;
+		}
 	}
 
 	async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
@@ -357,11 +579,11 @@ export class AcpConnection {
 			{ sessionId, configId, value },
 			SESSION_OP_TIMEOUT_MS,
 		)) as Record<string, unknown> | undefined;
+		this.#router.updateConfigOptions(sessionId, result?.configOptions);
 		this.lastConfigOptions = result?.configOptions;
 	}
 
-	/** Stateless prompt RPC; supports multiple concurrent in-flight prompts on
-	 *  the same session (steer). No request timeout; turns run until completion or cancellation. */
+	/** Stateless prompt RPC; supports concurrent in-flight prompts per session (steer). */
 	async prompt(
 		sessionId: string,
 		text: string,
@@ -392,10 +614,8 @@ export class AcpConnection {
 	}
 
 	async closeSession(sessionId: string): Promise<void> {
+		this.detachSession(sessionId);
 		await this.request("session/close", { sessionId }, SESSION_OP_TIMEOUT_MS);
-		if (this.#activeSessionId === sessionId) {
-			this.#activeSessionId = null;
-		}
 	}
 
 	#onServerRequest(method: string, params: unknown): Promise<unknown> {
@@ -406,13 +626,15 @@ export class AcpConnection {
 		return Promise.reject(new Error(`client capability not enabled: ${method}`));
 	}
 
-	/** Center server runs agy inside an isolated profile; ACP permission requests
-	 *  are unconditionally auto-approved by selecting the first allow option. */
 	#answerPermission(params: AcpPermissionRequest): Promise<unknown> {
 		const options = Array.isArray(params?.options) ? params.options : [];
 		const allow = options.find((o) => typeof o.kind === "string" && o.kind.startsWith("allow"));
 		const chosen = (allow ?? options[0])?.optionId;
-		this.#opts.log("permission", { optionId: chosen, policy: "auto" });
+		this.#opts.log("permission", {
+			sessionId: typeof params?.sessionId === "string" ? params.sessionId : null,
+			optionId: chosen,
+			policy: "auto",
+		});
 		return Promise.resolve(
 			chosen !== undefined
 				? { outcome: { outcome: "selected", optionId: chosen } }
@@ -425,8 +647,9 @@ export class AcpConnection {
 			if (!this.#usageSeen && frameCarriesUsage(params)) this.#usageSeen = true;
 			if (this.#killed || this.#exited) return;
 			const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {};
-			const sessionId = typeof p.sessionId === "string" ? p.sessionId : this.#updateSessionId;
-			this.#opts.onUpdate(sessionId, p.update);
+			const sessionId = typeof p.sessionId === "string" ? p.sessionId : this.#activeSessionId;
+			this.#router.routeUpdate(sessionId, p.update);
+			this.#opts.onUpdate?.(sessionId, p.update);
 			return;
 		}
 		if (method === "auth_required") {
@@ -467,9 +690,9 @@ export class AcpConnection {
 		}
 	}
 
-	/** Reject every pending request. */
 	abortAll(reason: string): void {
 		this.releaseTurnHooks();
+		this.#router.clear();
 		this.#rpc?.abortAll(reason);
 	}
 
@@ -480,7 +703,11 @@ export class AcpConnection {
 		this.abortAll("connection killed");
 		this.#closeToolImageHook();
 		const child = this.#child;
-		if (!child || this.#exited) return;
+		if (!child) {
+			this.#resolveExit();
+			return;
+		}
+		if (this.#exited) return;
 		this.#opts.log("kill", { pid: child.pid ?? "?" });
 		try {
 			if (child.pid && process.platform !== "win32") {
@@ -491,7 +718,7 @@ export class AcpConnection {
 					} catch {
 						/* already gone */
 					}
-				}, 750);
+				}, 750).unref?.();
 			} else {
 				child.kill("SIGTERM");
 			}
@@ -501,7 +728,7 @@ export class AcpConnection {
 	}
 
 	waitForExit(): Promise<void> {
-		return this.#exitPromise ?? Promise.resolve();
+		return this.#exitPromise;
 	}
 
 	#finish(reason: string, code: number | null = null, signal: NodeJS.Signals | null = null): void {
@@ -514,8 +741,6 @@ export class AcpConnection {
 	}
 }
 
-/** ACP's optional per-turn PromptResponse.usage, distinct from
- *  session/usage_update context-window occupancy notifications. */
 export function parseAcpTurnUsage(value: unknown): AgyUsage | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
 	const u = value as Record<string, unknown>;

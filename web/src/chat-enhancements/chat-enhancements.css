@@ -1,0 +1,683 @@
+/* Shared Chat UX Enhancements — Warm Mineral Stone (Light) / Obsidian Moss (Dark).
+ * Pure canonical design-system tokens ONLY (zero raw color literals, zero Tailwind).
+ * Cross-platform WebView safe: Android WebView, macOS 13.5 WKWebView, WebKitGTK 4.1, WebView2. */
+
+/* ------------------------------------------------------------------ */
+/* 1. CollapsibleUserBubble                                            */
+/* ------------------------------------------------------------------ */
+
+.pb-collapsible-bubble {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.pb-collapsible-bubble-body {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pb-collapsible-bubble-body.is-collapsed {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, var(--ink-primary) 62%, transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--ink-primary) 62%, transparent 100%);
+}
+
+.pb-collapsible-bubble-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: var(--space-1, 4px);
+}
+
+.pb-collapse-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px var(--space-2, 8px);
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-collapse-toggle > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-collapse-toggle:hover {
+    background: var(--signal-primary-soft, transparent);
+    color: var(--signal-primary-hover, var(--signal-primary));
+  }
+}
+
+.pb-collapse-toggle:active {
+  opacity: 0.8;
+}
+
+.pb-collapse-toggle:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. SelectionQuotePopover                                            */
+/* ------------------------------------------------------------------ */
+
+.pb-quote-popover {
+  position: fixed;
+  z-index: var(--z-popover, 100);
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--border-default, var(--color-line, var(--line)));
+  background: var(--surface-overlay, var(--color-surface-2, var(--bg)));
+  box-shadow: var(--shadow-popover);
+  pointer-events: auto;
+  animation: pb-popover-enter var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) both;
+}
+
+@keyframes pb-popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pb-quote-popover-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px var(--space-3, 12px);
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-quote-popover-btn > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-quote-popover-btn:hover {
+    background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  }
+}
+
+.pb-quote-popover-btn:active {
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+}
+
+.pb-quote-popover-btn:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. UserMessageRail (Desktop-only Slim Right-Edge Minimap)           */
+/* ------------------------------------------------------------------ */
+
+.pb-user-rail {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  z-index: var(--z-sticky, 10);
+  display: flex;
+  align-items: center;
+  padding: var(--space-2, 8px) 2px;
+  pointer-events: auto;
+}
+
+.pb-user-rail-ticks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-user-rail.is-open .pb-user-rail-ticks {
+  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+}
+
+.pb-user-rail-tick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  width: 20px;
+  height: 10px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  cursor: pointer;
+}
+
+.pb-user-rail-tick:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 1px;
+}
+
+.pb-user-rail-tick-bar {
+  display: block;
+  width: 9px;
+  height: 2px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--border-strong, var(--ink-muted));
+  transition:
+    width var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-user-rail-tick.is-active .pb-user-rail-tick-bar {
+  width: 15px;
+  height: 2.5px;
+  background: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-user-rail-tick:hover .pb-user-rail-tick-bar {
+    width: 15px;
+    background: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  }
+
+  .pb-user-rail-tick.is-active:hover .pb-user-rail-tick-bar {
+    background: var(--signal-primary-hover, var(--signal-primary));
+  }
+}
+
+.pb-user-rail-panel {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: var(--z-popover, 100);
+  width: 256px;
+  max-width: min(272px, 42vw);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px);
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line, var(--line)));
+  background: var(--surface-overlay, var(--color-surface-2, var(--bg)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-sans);
+  animation: pb-rail-panel-in var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) both;
+}
+
+@keyframes pb-rail-panel-in {
+  from {
+    opacity: 0;
+    transform: translate(6px, -50%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%) scale(1);
+  }
+}
+
+.pb-user-rail-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  padding: 2px var(--space-1, 4px) 0;
+}
+
+.pb-user-rail-panel-title {
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.pb-user-rail-panel-count {
+  font-size: var(--text-2xs, 0.6875rem);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-user-rail-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 var(--space-2, 8px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  transition: border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-user-rail-search:focus-within {
+  border-color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.pb-user-rail-search-icon {
+  flex: none;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-user-rail-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 26px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  outline: none;
+}
+
+.pb-user-rail-search input:focus,
+.pb-user-rail-search input:focus-visible {
+  outline: none;
+  border: 0;
+  background: transparent;
+}
+
+.pb-user-rail-search input::placeholder {
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  opacity: 1;
+}
+
+.pb-user-rail-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  cursor: pointer;
+}
+
+.pb-user-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(48vh, 280px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+}
+
+.pb-user-rail-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-shrink: 0;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  min-height: auto;
+  padding: 6px var(--space-2, 8px);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-user-rail-item.is-active {
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+  border-color: var(--signal-primary-border, var(--border-subtle));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-user-rail-item:hover:not(.is-active) {
+    background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  }
+
+  .pb-user-rail-search-clear:hover {
+    background: var(--surface-1, var(--color-surface-1, var(--surface)));
+    color: var(--ink-primary, var(--color-text, var(--text)));
+  }
+}
+
+.pb-user-rail-item:focus-visible,
+.pb-user-rail-search-clear:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 1px;
+}
+
+.pb-user-rail-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  width: 100%;
+  font-size: var(--text-2xs, 0.6875rem);
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-user-rail-item.is-active .pb-user-rail-item-idx {
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+  font-weight: var(--weight-semibold, 600);
+}
+
+.pb-user-rail-item-idx,
+.pb-user-rail-item-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-user-rail-item-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  width: 100%;
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.4;
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  overflow-wrap: anywhere;
+}
+
+.pb-user-rail-empty {
+  padding: var(--space-4, 16px) var(--space-2, 8px);
+  text-align: center;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+/* Landed jump highlight animation applied briefly to target [data-turn-id]. */
+.pb-turn-landed {
+  border-radius: var(--radius-md, 12px);
+  animation: pb-turn-landed-pulse 1400ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) both;
+}
+
+@keyframes pb-turn-landed-pulse {
+  0% {
+    background-color: var(--signal-primary-soft, var(--color-primary-soft));
+    box-shadow: 0 0 0 2px var(--signal-primary-border, var(--border-default));
+  }
+  68% {
+    background-color: var(--signal-primary-soft, var(--color-primary-soft));
+    box-shadow: 0 0 0 2px var(--signal-primary-border, var(--border-default));
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+@media (pointer: coarse), (max-width: 759px) {
+  .pb-user-rail {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. InChatFindBar & Text-Node <mark> Highlights                      */
+/* ------------------------------------------------------------------ */
+
+.pb-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 420px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-default, var(--color-line, var(--line)));
+  background: var(--surface-overlay, var(--color-surface-2, var(--bg)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-sans);
+}
+
+.pb-find-bar:focus-within {
+  border-color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.pb-find-input-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pb-find-icon {
+  flex: none;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-find-input {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-family: var(--font-sans);
+  font-size: var(--text-sm, 0.8125rem);
+  line-height: 1.35;
+  outline: none;
+}
+
+.pb-find-input:focus,
+.pb-find-input:focus-visible {
+  outline: none;
+  border: 0;
+  background: transparent;
+}
+
+.pb-find-input::placeholder {
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  opacity: 1;
+}
+
+.pb-find-count {
+  flex: none;
+  font-size: var(--text-xs, 0.75rem);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  white-space: nowrap;
+  padding-inline: 2px;
+}
+
+.pb-find-count.is-empty {
+  color: var(--state-attention, var(--color-warning, var(--warning)));
+}
+
+.pb-find-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+}
+
+.pb-find-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-find-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-find-btn:hover:not(:disabled) {
+    background: var(--surface-1, var(--color-surface-1, var(--surface)));
+    color: var(--ink-primary, var(--color-text, var(--text)));
+  }
+}
+
+.pb-find-btn:active:not(:disabled) {
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+}
+
+.pb-find-btn:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 1px;
+}
+
+/* Text-node match highlight marks. */
+mark.pb-find-hit {
+  background: var(--state-attention-soft, var(--warn-soft));
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+  box-shadow: inset 0 0 0 1px var(--state-attention-border, var(--border-default));
+}
+
+mark.pb-find-hit.is-active {
+  background: var(--state-attention, var(--color-warning, var(--warning)));
+  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
+  box-shadow: 0 0 0 1px var(--state-attention, var(--color-warning, var(--warning)));
+}
+
+/* ------------------------------------------------------------------ */
+/* Coarse Pointer Touch Targets                                        */
+/* ------------------------------------------------------------------ */
+
+@media (pointer: coarse) {
+  .pb-collapse-toggle {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: var(--text-sm, 0.8125rem);
+  }
+
+  .pb-collapse-toggle::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: max(100%, var(--tap-min, 44px));
+    height: max(100%, var(--tap-min, 44px));
+  }
+
+  .pb-find-bar {
+    max-width: 100%;
+    min-height: var(--tap-min, 44px);
+    padding: 4px 6px 4px var(--space-3, 12px);
+  }
+
+  .pb-find-input {
+    min-height: 34px;
+    font-size: var(--text-md, 0.9375rem);
+  }
+
+  .pb-find-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .pb-find-btn::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: var(--tap-min, 44px);
+    height: var(--tap-min, 44px);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Reduced Motion                                                      */
+/* ------------------------------------------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  .pb-collapse-toggle,
+  .pb-quote-popover-btn,
+  .pb-user-rail-ticks,
+  .pb-user-rail-tick-bar,
+  .pb-user-rail-search,
+  .pb-user-rail-item,
+  .pb-find-btn {
+    transition: none;
+  }
+
+  .pb-quote-popover,
+  .pb-user-rail-panel {
+    animation: none;
+  }
+
+  .pb-turn-landed {
+    animation: none;
+    background-color: var(--signal-primary-soft, var(--color-primary-soft));
+    box-shadow: 0 0 0 2px var(--signal-primary-border, var(--border-default));
+  }
+}

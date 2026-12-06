@@ -12,14 +12,12 @@ Adapted from upstream [`@estebanforge/pi-antigravity-bridge`](https://www.npmjs.
 - `driver-types.ts` <- `src/driver-types.ts`
 - `frame-guard.ts` <- `src/frame-guard.ts`
 - `redact.ts` <- `src/redact.ts`
-- `stream-events.ts` <- `src/stream-events.ts`
 - `stream-sanitizer.ts` <- `src/stream-sanitizer.ts`
 - `acp/connection.ts` <- `src/acp/connection.ts`
 - `acp/driver.ts` <- `src/acp/driver.ts`
 - `acp/events.ts` <- `src/acp/events.ts`
 - `acp/jsonrpc.ts` <- `src/acp/jsonrpc.ts`
 - `acp/tool-image-hook.ts` and `acp/tool-image-hook-client.cjs` are adapted from `src/acp/recall-hook.ts` and `src/acp/recall-hook-client.cjs` in `@firespoon/pi-antigravity-bridge` `1.10.11` (`04f72f47558d5496fd3d2b56113ac90aebf2380e`) under the same MIT license, narrowed specifically to `PreInvocation` tool-result image delivery.
-- `acp/usage-estimate.ts` <- `src/acp/usage-estimate.ts`
 
 ## Adaptations for `center-server`
 

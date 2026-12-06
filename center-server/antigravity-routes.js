@@ -1,5 +1,7 @@
 import {
+  AGY_ACCOUNT_DISABLED_FAILURE,
   AGY_HISTORY_CHANGED,
+  AGY_QUOTA_EXHAUSTED,
   ANTIGRAVITY_API,
   ANTIGRAVITY_CANCEL_PATH,
   ANTIGRAVITY_PROVIDER_ID,
@@ -278,6 +280,12 @@ function normalizeCatalogModel(item) {
 function safeRunErrorEvent(error) {
   if (error?.code === AGY_HISTORY_CHANGED) {
     return { type: 'error', code: AGY_HISTORY_CHANGED, message: 'Antigravity session requires /clear before continuing' };
+  }
+  if (error?.code === AGY_ACCOUNT_DISABLED_FAILURE.code) {
+    return { type: 'error', ...AGY_ACCOUNT_DISABLED_FAILURE };
+  }
+  if (error?.code === AGY_QUOTA_EXHAUSTED) {
+    return { type: 'error', code: AGY_QUOTA_EXHAUSTED, message: 'Antigravity model quota exhausted' };
   }
   if (error?.name === 'TimeoutError' || error?.code === 'TIMEOUT') {
     return { type: 'error', code: 'TIMEOUT', message: 'Stream timed out' };

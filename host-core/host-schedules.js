@@ -88,7 +88,8 @@ function handoffOf(run) {
       (handoff.state !== 'pending' && handoff.state !== 'accepted') ||
       !Number.isSafeInteger(handoff.stopEpoch) || handoff.stopEpoch < 0 ||
       !isPlainObject(handoff.input) || handoff.input.requestId !== run.requestId ||
-      typeof handoff.input.text !== 'string' || handoff.input.text.trim() === '') return null;
+      typeof handoff.input.text !== 'string' || handoff.input.text.trim() === '' ||
+      (handoff.input.title !== undefined && typeof handoff.input.title !== 'string')) return null;
   return handoff;
 }
 
@@ -458,12 +459,16 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
   function newRun(taskId, task, occurrence, revision) {
     const now = Date.now();
     const taskOwner = ownerOf(task);
+    const title = typeof task.title === 'string' && task.title.trim() !== ''
+      ? task.title.trim().slice(0, 200)
+      : undefined;
     return {
       id: randomUUID(),
       taskId,
       revision,
       occurrence,
       requestId: stableRequestId(taskId, revision, occurrence),
+      ...(title ? { title } : {}),
       prompt: task.prompt,
       skills: task.skills?.slice() ?? [],
       vibrate: Boolean(task.vibrate),
@@ -776,10 +781,17 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
               run.status === 'dispatching' && !run.submitted && run.handoff === undefined) {
             // Freeze before any submit. A later stop makes this epoch stale; the
             // Host will durably return a cancelled receipt instead of reviving it.
+            const runTitle = typeof run.title === 'string' && run.title.trim() !== ''
+              ? run.title.trim().slice(0, 200)
+              : undefined;
             run.handoff = {
               version: HANDOFF_VERSION,
               state: 'pending',
-              input: { requestId: run.requestId, text: scheduleText(run) },
+              input: {
+                requestId: run.requestId,
+                text: scheduleText(run),
+                ...(runTitle ? { title: runTitle } : {}),
+              },
               stopEpoch: result.stopEpoch,
             };
             continueNow = true;
@@ -912,10 +924,13 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       } else if (step.kind === 'submit') {
         // Older runtimes retain single-attempt semantics and never acquire a new
         // handoff marker. Only the fenced internal API permits automatic retry.
+        const runTitle = typeof step.run.title === 'string' && step.run.title.trim() !== ''
+          ? step.run.title.trim().slice(0, 200)
+          : undefined;
         promise = rt.submit(botId, {
           requestId,
           text: scheduleText(step.run),
-          origin: { sender: { kind: 'host' }, replyTo: null },
+          origin: { sender: { kind: 'host', ...(runTitle ? { name: runTitle } : {}) }, replyTo: null },
         });
       } else {
         promise = rt.getSubmission(botId, requestId);

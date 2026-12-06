@@ -199,6 +199,36 @@ test('createToolImageHook + tool-image-hook-client validates formats, HMAC, dedu
     assert.deepEqual(JSON.parse(leaked.stdout), {}, 'aborted turn images must never leak into the next turn');
     assert.doesNotThrow(() => binding4.assertImagesDelivered());
     binding4.release();
+
+    // Concurrent session bindings on the shared listener isolate queued images strictly by conversationId
+    const bindA = hook.bind('conv-shared-A');
+    const bindB = hook.bind('conv-shared-B');
+    bindA.queueToolResultImages('call-A', [{ data: PNG_1X1, mimeType: 'image/png' }]);
+    bindB.queueToolResultImages('call-B', [{ data: JPEG_TINY, mimeType: 'image/jpeg' }]);
+
+    const readB = await runHookClient(
+      JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'conv-shared-B' }),
+      hook.env,
+    );
+    assert.equal(readB.code, 0);
+    const parsedB = JSON.parse(readB.stdout);
+    assert.equal(parsedB.injectSteps.length, 1);
+    assert.equal(parsedB.injectSteps[0].systemMessage.media[0].mimeType, 'image/jpeg');
+    assert.doesNotThrow(() => bindB.assertImagesDelivered());
+    // conv-shared-A must still have its unconsumed PNG intact!
+    assert.throws(() => bindA.assertImagesDelivered(), /before consuming the tool image hook/);
+
+    bindB.release();
+    const readA = await runHookClient(
+      JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'conv-shared-A' }),
+      hook.env,
+    );
+    assert.equal(readA.code, 0);
+    const parsedA = JSON.parse(readA.stdout);
+    assert.equal(parsedA.injectSteps.length, 1);
+    assert.equal(parsedA.injectSteps[0].systemMessage.media[0].mimeType, 'image/png');
+    assert.doesNotThrow(() => bindA.assertImagesDelivered());
+    bindA.release();
   } finally {
     hook.close();
   }

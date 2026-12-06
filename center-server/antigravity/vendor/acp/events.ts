@@ -14,6 +14,7 @@
 //   - available_commands_update { availableCommands: [...] }
 // Exact turn usage is read from PromptResponse by the connection.
 
+import { isEmptyOutputRetryChunk } from "../../dialect.ts";
 import { StreamSanitizer, sanitizeSystemMessage } from "../stream-sanitizer.ts";
 
 export { StreamSanitizer, sanitizeSystemMessage };
@@ -47,8 +48,11 @@ export function mapUpdate(update: unknown): MappedUpdate {
 	const kind = u.sessionUpdate;
 	if (typeof kind !== "string") return null;
 	switch (kind) {
-		case "agent_message_chunk":
-			return { kind: "text", delta: chunkText(u.content) };
+		case "agent_message_chunk": {
+			const delta = chunkText(u.content);
+			if (isEmptyOutputRetryChunk(delta)) return null;
+			return { kind: "text", delta };
+		}
 		case "agent_thought_chunk":
 			return { kind: "thought", delta: chunkText(u.content) };
 		case "user_message_chunk":
@@ -128,7 +132,7 @@ function rawArguments(rawInput: unknown): Record<string, unknown> {
 
 /** Only our known server prefix is unambiguous without _meta. */
 function nativeMcpTool(update: Record<string, unknown>): { name: string; server: string } | undefined {
-	const match = /^mcp_((?:pibot|pi)-bridge(?:-\d+)?)_(.+)$/.exec(stringField(update.name) ?? "");
+	const match = /^mcp_((?:pibot|pi)-bridge(?:-[a-z0-9]+)?)_(.+)$/i.exec(stringField(update.name) ?? "");
 	return match ? { server: match[1]!, name: match[2]! } : undefined;
 }
 

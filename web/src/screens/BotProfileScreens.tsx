@@ -27,14 +27,20 @@ import { mobileHaptic } from '../native/tauri-host';
 import { formatBotModelSummary, type FormattedBotModel } from '../bot-settings/modelDisplay';
 import {
   GROK_COLOR_PALETTE,
-  GROK_EXPRESSION_LIST,
   GROK_SHAPE_ORDER,
   GrokBotAvatar,
   JARVIS_AVATAR_PRESET,
   getDefaultBotAvatarPreset,
+  normalizeEyeStyle,
+  normalizeMouthStyle,
   resolveBotAvatarPreset,
   type GrokAvatarPreset,
 } from '../GrokBotAvatar';
+import {
+  AvatarEyePicker,
+  AvatarLivePreviewStage,
+  AvatarMouthPicker,
+} from '../AvatarExpressionControls';
 import { botAvatarKey } from '../botAvatarSync';
 import type { BotPresetCategory, BotPresetItem } from '../botPresets';
 import { ErrorNotice, useText } from '../ui';
@@ -631,10 +637,14 @@ export function BotProfileManageScreen({
   );
 }
 
+export type BotAvatarTab = 'shape' | 'eyes' | 'mouth';
+
+const BOT_AVATAR_TABS: readonly BotAvatarTab[] = ['shape', 'eyes', 'mouth'];
+
 export interface BotAvatarScreenProps {
   activeBot: MobileBotItem | null;
-  avatarTab: 'shape' | 'expression';
-  onChangeAvatarTab(tab: 'shape' | 'expression'): void;
+  avatarTab: BotAvatarTab;
+  onChangeAvatarTab(tab: BotAvatarTab): void;
   draftAvatar: GrokAvatarPreset;
   setDraftAvatar: Dispatch<SetStateAction<GrokAvatarPreset>>;
   action: ActionController;
@@ -654,27 +664,43 @@ export function BotAvatarScreen({
 }: BotAvatarScreenProps) {
   const t = useText();
   const baseId = useId();
+  const activeTab: BotAvatarTab =
+    avatarTab === 'shape' || avatarTab === 'eyes' || avatarTab === 'mouth'
+      ? avatarTab
+      : 'eyes';
   const shapeTabId = `${baseId}-shape-tab`;
-  const exprTabId = `${baseId}-expr-tab`;
+  const eyesTabId = `${baseId}-eyes-tab`;
+  const mouthTabId = `${baseId}-mouth-tab`;
   const shapePanelId = `${baseId}-shape-panel`;
-  const exprPanelId = `${baseId}-expr-panel`;
+  const eyesPanelId = `${baseId}-eyes-panel`;
+  const mouthPanelId = `${baseId}-mouth-panel`;
   const shapeTabRef = useRef<HTMLButtonElement>(null);
-  const exprTabRef = useRef<HTMLButtonElement>(null);
+  const eyesTabRef = useRef<HTMLButtonElement>(null);
+  const mouthTabRef = useRef<HTMLButtonElement>(null);
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    let nextTab: 'shape' | 'expression' | null = null;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      nextTab = avatarTab === 'shape' ? 'expression' : 'shape';
+    const currentIndex = BOT_AVATAR_TABS.indexOf(activeTab);
+    let nextTab: BotAvatarTab | null = null;
+    if (event.key === 'ArrowRight') {
+      nextTab = BOT_AVATAR_TABS[(currentIndex + 1) % BOT_AVATAR_TABS.length];
+    } else if (event.key === 'ArrowLeft') {
+      nextTab = BOT_AVATAR_TABS[(currentIndex - 1 + BOT_AVATAR_TABS.length) % BOT_AVATAR_TABS.length];
     } else if (event.key === 'Home') {
       nextTab = 'shape';
     } else if (event.key === 'End') {
-      nextTab = 'expression';
+      nextTab = 'mouth';
     }
     if (!nextTab) return;
     event.preventDefault();
     onChangeAvatarTab(nextTab);
     requestAnimationFrame(() => {
-      (nextTab === 'shape' ? shapeTabRef : exprTabRef).current?.focus();
+      const targetRef =
+        nextTab === 'shape'
+          ? shapeTabRef
+          : nextTab === 'eyes'
+            ? eyesTabRef
+            : mouthTabRef;
+      targetRef.current?.focus();
     });
   };
 
@@ -703,7 +729,12 @@ export function BotAvatarScreen({
       </header>
 
       <div className="grok-subpage-scroll">
-        {/* Top Segmented Tabs */}
+        {/* Interactive Live Preview Stage */}
+        <div className="grok-avatar-big-preview grok-avatar-live-stage-wrap">
+          <AvatarLivePreviewStage preset={draftAvatar} />
+        </div>
+
+        {/* 3-Tab Segmented Control */}
         <div
           className="grok-segmented-tabs"
           role="tablist"
@@ -714,39 +745,48 @@ export function BotAvatarScreen({
             id={shapeTabId}
             type="button"
             role="tab"
-            aria-selected={avatarTab === 'shape'}
+            aria-selected={activeTab === 'shape'}
             aria-controls={shapePanelId}
-            tabIndex={avatarTab === 'shape' ? 0 : -1}
-            className={avatarTab === 'shape' ? 'active' : ''}
+            tabIndex={activeTab === 'shape' ? 0 : -1}
+            className={activeTab === 'shape' ? 'active' : ''}
             onClick={() => onChangeAvatarTab('shape')}
             onKeyDown={handleTabKeyDown}
           >
             {t('形状', 'Shape')}
           </button>
           <button
-            ref={exprTabRef}
-            id={exprTabId}
+            ref={eyesTabRef}
+            id={eyesTabId}
             type="button"
             role="tab"
-            aria-selected={avatarTab === 'expression'}
-            aria-controls={exprPanelId}
-            tabIndex={avatarTab === 'expression' ? 0 : -1}
-            className={avatarTab === 'expression' ? 'active' : ''}
-            onClick={() => onChangeAvatarTab('expression')}
+            aria-selected={activeTab === 'eyes'}
+            aria-controls={eyesPanelId}
+            tabIndex={activeTab === 'eyes' ? 0 : -1}
+            className={activeTab === 'eyes' ? 'active' : ''}
+            onClick={() => onChangeAvatarTab('eyes')}
             onKeyDown={handleTabKeyDown}
           >
-            {t('表情', 'Expression')}
+            {t('眼睛', 'Eyes')}
+          </button>
+          <button
+            ref={mouthTabRef}
+            id={mouthTabId}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'mouth'}
+            aria-controls={mouthPanelId}
+            tabIndex={activeTab === 'mouth' ? 0 : -1}
+            className={activeTab === 'mouth' ? 'active' : ''}
+            onClick={() => onChangeAvatarTab('mouth')}
+            onKeyDown={handleTabKeyDown}
+          >
+            {t('嘴巴', 'Mouth')}
           </button>
         </div>
 
-        {/* Large Centered Live Preview */}
-        <div className="grok-avatar-big-preview">
-          <GrokBotAvatar preset={draftAvatar} size={118} />
-        </div>
-
-        {/* Avatar shapes, expressions and online colors. */}
+        {/* Avatar shapes, eyes, mouths and online colors. */}
         <section className="grok-avatar-card">
-          {avatarTab === 'shape' ? (
+          {activeTab === 'shape' ? (
             <div
               id={shapePanelId}
               role="tabpanel"
@@ -777,70 +817,74 @@ export function BotAvatarScreen({
                     aria-label={t(`形状：${item.labelZh}`, `Shape: ${item.labelEn}`)}
                     aria-pressed={selected}
                   >
-                    <GrokBotAvatar preset={itemPreset} size={46} />
+                    <GrokBotAvatar preset={itemPreset} size={36} />
                   </button>
                 );
               })}
+            </div>
+          ) : activeTab === 'eyes' ? (
+            <div
+              id={eyesPanelId}
+              role="tabpanel"
+              aria-labelledby={eyesTabId}
+              className="grok-avatar-expression-panel"
+            >
+              <AvatarEyePicker
+                value={normalizeEyeStyle(draftAvatar.eyeStyle)}
+                onChange={nextEyeStyle =>
+                  setDraftAvatar(prev => ({
+                    ...prev,
+                    eyeStyle: normalizeEyeStyle(nextEyeStyle),
+                  }))
+                }
+              />
             </div>
           ) : (
             <div
-              id={exprPanelId}
+              id={mouthPanelId}
               role="tabpanel"
-              aria-labelledby={exprTabId}
-              className="grok-expressions-grid"
+              aria-labelledby={mouthTabId}
+              className="grok-avatar-expression-panel"
             >
-              {GROK_EXPRESSION_LIST.map(expr => {
-                const selected = draftAvatar.expressionIndex === expr.index;
-                const exprPreset: GrokAvatarPreset = {
-                  ...draftAvatar,
-                  expressionIndex: expr.index,
-                };
+              <AvatarMouthPicker
+                value={normalizeMouthStyle(draftAvatar.mouthStyle)}
+                onChange={nextMouthStyle =>
+                  setDraftAvatar(prev => ({
+                    ...prev,
+                    mouthStyle: normalizeMouthStyle(nextMouthStyle),
+                  }))
+                }
+              />
+            </div>
+          )}
+
+          {/* Persistent Selectable Color Swatches */}
+          <div className="grok-avatar-color-section">
+            <span className="grok-avatar-subsection-label">{t('颜色', 'Color')}</span>
+            <div className="grok-colors-grid" role="group" aria-label={t('选择颜色', 'Choose color')}>
+              {GROK_COLOR_PALETTE.map(c => {
+                const selected = draftAvatar.color.toLowerCase() === c.hex.toLowerCase();
                 return (
                   <button
-                    key={expr.index}
+                    key={c.id}
                     type="button"
-                    className={`grok-expression-cell${selected ? ' selected' : ''}`}
+                    className={`grok-color-swatch${selected ? ' selected' : ''}`}
                     onClick={() =>
                       setDraftAvatar(prev => ({
                         ...prev,
-                        expressionIndex: expr.index,
+                        id: `${prev.shape}-${c.id}`,
+                        color: c.hex,
                       }))
                     }
-                    aria-label={t(`表情：${expr.labelZh}`, `Expression: ${expr.labelEn}`)}
+                    aria-label={t(`颜色：${c.labelZh}`, `Color: ${c.labelEn}`)}
+                    title={t(c.labelZh, c.labelEn)}
                     aria-pressed={selected}
                   >
-                    <GrokBotAvatar preset={exprPreset} size={52} />
-                    <span>{t(expr.labelZh, expr.labelEn)}</span>
+                    <span style={{ backgroundColor: c.hex }} />
                   </button>
                 );
               })}
             </div>
-          )}
-
-          {/* Selectable Color Swatches */}
-          <div className="grok-colors-grid" role="group" aria-label={t('选择颜色', 'Choose color')}>
-            {GROK_COLOR_PALETTE.map(c => {
-              const selected = draftAvatar.color.toLowerCase() === c.hex.toLowerCase();
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`grok-color-swatch${selected ? ' selected' : ''}`}
-                  onClick={() =>
-                    setDraftAvatar(prev => ({
-                      ...prev,
-                      id: `${prev.shape}-${c.id}`,
-                      color: c.hex,
-                    }))
-                  }
-                  aria-label={t(`颜色：${c.labelZh}`, `Color: ${c.labelEn}`)}
-                  title={t(c.labelZh, c.labelEn)}
-                  aria-pressed={selected}
-                >
-                  <span style={{ backgroundColor: c.hex }} />
-                </button>
-              );
-            })}
           </div>
 
           <div className="grok-avatar-card-footer">
@@ -851,7 +895,11 @@ export function BotAvatarScreen({
                 const def = activeBot
                   ? getDefaultBotAvatarPreset(botAvatarKey(activeBot), activeBot.role, activeBot.isPrimary)
                   : JARVIS_AVATAR_PRESET;
-                setDraftAvatar({ ...def });
+                setDraftAvatar({
+                  ...def,
+                  eyeStyle: 'auto',
+                  mouthStyle: 'none',
+                });
               }}
             >
               {t('重置为默认', 'Reset to default')}

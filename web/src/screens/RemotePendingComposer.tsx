@@ -44,7 +44,16 @@ import {
   resolveAttachmentMetasByIds,
   type UnifiedQueuedStripItem,
 } from '../composerFlowControl';
-import { ComposerEditBanner, PendingQueueStrip } from '../ComposerFlowStrips';
+import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
+import {
+  TextAttachmentPills,
+  createPastedTextAttachment,
+  getSteerModifierLabel,
+  serializeMessageWithTextAttachments,
+  shouldConvertPasteToTextPill,
+  useModifierSteerPreview,
+  type PastedTextAttachment,
+} from '../composer-enhancements';
 import {
   IMAGE_MAX_COUNT,
   IMAGE_MAX_TOTAL_BYTES,
@@ -65,6 +74,7 @@ import { SendButtonIcon } from '../SendButtonIcon';
 import {
   appendTextToBodyParts,
   parseSlashCommand,
+  parseUiSlashCommand,
   stripTrailingHostAttachmentLinesFromBodyParts,
   trimBodyParts,
   useSlashAutocomplete,
@@ -83,6 +93,17 @@ import {
   type ChatPending,
   type RemoteTaskContext,
 } from './types';
+
+function formatQuoteReplyPrefix(quote: QuoteReplyItem | null | undefined): string {
+  const raw = quote?.text?.trim();
+  if (!raw) return '';
+  const quoted = raw
+    .split(/\r\n|\r|\n/)
+    .slice(0, 6)
+    .map(line => `> ${line}`)
+    .join('\n');
+  return `${quoted}\n\n`;
+}
 
 export interface RemotePendingComposerProps {
   api: DesktopPanelApi;
@@ -137,6 +158,11 @@ export interface RemotePendingComposerProps {
   floatingDockContainer?: HTMLElement | null;
   onDockItemsChange?: (items: ConditionDockItem[]) => void;
   hideInlineEditBanner?: boolean;
+  activeQuote?: QuoteReplyItem | null;
+  onClearQuote?: () => void;
+  onRestoreQuote?: (quote: QuoteReplyItem) => void;
+  onOpenModel?: () => void;
+  onOpenContext?: () => void;
 }
 
 export function RemotePendingComposer({
@@ -181,6 +207,11 @@ export function RemotePendingComposer({
   floatingDockContainer,
   onDockItemsChange,
   hideInlineEditBanner = false,
+  activeQuote = null,
+  onClearQuote,
+  onRestoreQuote,
+  onOpenModel,
+  onOpenContext,
 }: RemotePendingComposerProps) {
   const t = useText();
   const { notify, dismiss } = useNotice();
@@ -251,6 +282,13 @@ export function RemotePendingComposer({
   const outboxFetchSeqRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
+  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
+  const pastedTextCounterRef = useRef(1);
+
+  useEffect(() => {
+    setPastedTexts([]);
+    pastedTextCounterRef.current = 1;
+  }, [botId, identity.profileId, identity.targetDeviceId, identity.generation, composer.key]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -811,7 +849,13 @@ export function RemotePendingComposer({
   };
 
   // The editor can restore a rejected send only while this exact input is still mounted.
-  const localSubmission = useRef<{ requestId: string; key: string; content: DesktopDraftEntry } | null>(null);
+  const localSubmission = useRef<{
+    requestId: string;
+    key: string;
+    content: DesktopDraftEntry;
+    pastedTexts?: PastedTextAttachment[];
+    quote?: QuoteReplyItem | null;
+  } | null>(null);
   const reportRejected = (requestId: string, errorCode?: string) => {
     onClearPending(requestId);
     if (!mountedRef.current) return;
@@ -821,6 +865,12 @@ export function RemotePendingComposer({
       const { text, files, attachments, bodyParts } = original.content;
       for (const file of files) composer.addFile(file);
       composer.mergeRecalled([text], attachments, original.key, bodyParts ? [bodyParts] : undefined);
+      if (original.pastedTexts && original.pastedTexts.length > 0) {
+        setPastedTexts(prev => [...original.pastedTexts!, ...prev]);
+      }
+      if (original.quote) {
+        onRestoreQuote?.(original.quote);
+      }
     }
     setNotice(errorCode === 'AGY_HISTORY_CHANGED'
       ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
@@ -931,6 +981,8 @@ export function RemotePendingComposer({
     disabled: Boolean(editingTurn) || Boolean(composer.attempt) || blocked || commandLocked || hasRemoteFileRefs,
     onText: text => composer.editText(text),
     onRun: command => void runCommand(command),
+    onOpenModel,
+    onOpenContext,
   });
 
   const waitingForReceipt =
@@ -942,7 +994,12 @@ export function RemotePendingComposer({
     Boolean(editSubmitting) ||
     pending?.phase === 'sending' ||
     Boolean(composer.attempt && (composer.attempt.phase === 'locked' || composer.attempt.phase === 'enqueued'));
-  const hasRemoteDraft = Boolean(effectiveText.trim()) || hasRemoteFileRefs || effectiveAttachments.length > 0;
+  const hasRemotePastedTexts = !editingTurn && pastedTexts.length > 0;
+  const hasRemoteDraft =
+    Boolean(effectiveText.trim()) ||
+    hasRemoteFileRefs ||
+    effectiveAttachments.length > 0 ||
+    hasRemotePastedTexts;
   const remoteComposerAction = resolveComposerActionKind({
     phase: activity.phase,
     online,
@@ -960,6 +1017,21 @@ export function RemotePendingComposer({
     archived: false,
     isStopping: stopBusy || isStoppingPhase,
   });
+  const steerPreviewActive =
+    !coarsePointer &&
+    !editingTurn &&
+    canSteerRemote &&
+    hasRemoteDraft &&
+    !isPreLlmPhase &&
+    !isStoppingPhase &&
+    !waitingForReceipt &&
+    !editSubmitting &&
+    !imageUploading &&
+    !commandLocked &&
+    !blocked &&
+    !composer.attempt;
+  const steerModifierHeld = useModifierSteerPreview(steerPreviewActive);
+  const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
   const showRemoteComposerStop =
     !editSubmitting &&
     shouldShowComposerStop({
@@ -980,10 +1052,25 @@ export function RemotePendingComposer({
     const trimmedParts = hasChips ? trimBodyParts(composer.bodyParts) : [];
     const trimmed = hasChips ? flattenBodyParts(trimmedParts) : composer.text.trim();
     const attachmentIds = composer.attachments.map((a) => a.id);
-    if (!trimmed && !hasChips && attachmentIds.length === 0) return;
+    const capturedPastedTexts = pastedTexts;
+    const capturedQuote = activeQuote;
+    if (!trimmed && !hasChips && attachmentIds.length === 0 && capturedPastedTexts.length === 0) return;
     const command = !hasChips ? parseSlashCommand(trimmed) : undefined;
-    if (command && attachmentIds.length === 0) {
+    if (command && attachmentIds.length === 0 && capturedPastedTexts.length === 0) {
       await runCommand(command);
+      return;
+    }
+    const uiCommand = !hasChips && attachmentIds.length === 0 && capturedPastedTexts.length === 0
+      ? parseUiSlashCommand(trimmed)
+      : undefined;
+    if (uiCommand === '/model' && onOpenModel) {
+      composer.editText('');
+      onOpenModel();
+      return;
+    }
+    if (uiCommand === '/context' && onOpenContext) {
+      composer.editText('');
+      onOpenContext();
       return;
     }
     if (!online || !api.transportConnected) {
@@ -991,7 +1078,8 @@ export function RemotePendingComposer({
       return;
     }
     const frozenTaskContext = taskContext;
-    const prefix = frozenTaskContext?.prefix ?? '';
+    const quotePrefix = formatQuoteReplyPrefix(capturedQuote);
+    const prefix = `${frozenTaskContext?.prefix ?? ''}${quotePrefix}`;
     const filesSuffix = composer.files.length
       ? composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`).join('\n')
       : '';
@@ -999,6 +1087,12 @@ export function RemotePendingComposer({
     let text: string;
     if (hasChips) {
       let parts = prefix ? transformBodyPartsWithPrefix(prefix, trimmedParts) : trimmedParts;
+      if (capturedPastedTexts.length > 0) {
+        const pastedSerialized = serializeMessageWithTextAttachments('', capturedPastedTexts);
+        if (pastedSerialized) {
+          parts = appendTextToBodyParts(parts, pastedSerialized, '\n\n');
+        }
+      }
       if (filesSuffix) {
         parts = normalizeBodyParts([
           ...parts,
@@ -1010,7 +1104,8 @@ export function RemotePendingComposer({
       finalBodyParts = parts;
       text = flattenBodyParts(parts);
     } else {
-      const bodyText = prefix ? (trimmed ? `${prefix}${trimmed}` : prefix.trimEnd()) : trimmed;
+      const mergedDraft = serializeMessageWithTextAttachments(trimmed, capturedPastedTexts);
+      const bodyText = prefix ? (mergedDraft ? `${prefix}${mergedDraft}` : prefix.trimEnd()) : mergedDraft;
       text = bodyText + (filesSuffix ? (bodyText ? '\n' : '') + filesSuffix : '');
     }
     composerSessionRef.current += 1;
@@ -1025,12 +1120,30 @@ export function RemotePendingComposer({
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     });
     if (!started || started.attempt.input.kind !== 'primary') return;
+    if (capturedPastedTexts.length > 0) {
+      setPastedTexts([]);
+      pastedTextCounterRef.current = 1;
+    }
+    if (capturedQuote) {
+      onClearQuote?.();
+    }
+    const restoreExtraDraft = () => {
+      if (mountedRef.current && capturedPastedTexts.length > 0) {
+        setPastedTexts(prev => [...capturedPastedTexts, ...prev]);
+      }
+      if (capturedQuote) {
+        onRestoreQuote?.(capturedQuote);
+      }
+    };
     sending.current = true;
     setSendingNow(true);
     const requestId = started.attempt.input.requestId;
     localSubmission.current = {
-      requestId, key: started.handle.key,
+      requestId,
+      key: started.handle.key,
       content: { text: composer.text, files: composer.files, attachments: composer.attachments, bodyParts: composer.bodyParts },
+      ...(capturedPastedTexts.length > 0 ? { pastedTexts: capturedPastedTexts } : {}),
+      ...(capturedQuote ? { quote: capturedQuote } : {}),
     };
     onStarted(requestId, text, started.attempt.input.attachments, started.attempt.input.delivery, finalBodyParts);
     onUserSend?.();
@@ -1041,6 +1154,7 @@ export function RemotePendingComposer({
         composer.markNotSent(started.handle, t('无法保存请求', 'Cannot save request'));
         composer.releaseIfNotSent(started.handle);
         localSubmission.current = null;
+        restoreExtraDraft();
         onClearPending(requestId);
         if (mountedRef.current) setNotice(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
         return;
@@ -1049,6 +1163,7 @@ export function RemotePendingComposer({
         composer.markNotSent(started.handle, t('目标离线', 'Target offline'));
         composer.releaseIfNotSent(started.handle);
         localSubmission.current = null;
+        restoreExtraDraft();
         onClearPending(requestId);
         onOffline();
         return;
@@ -1062,6 +1177,7 @@ export function RemotePendingComposer({
           composer.markNotSent(started.handle, message);
           composer.releaseIfNotSent(started.handle);
           localSubmission.current = null;
+          restoreExtraDraft();
           onClearPending(requestId);
           if (mountedRef.current) setNotice(message);
         } else {
@@ -1263,6 +1379,16 @@ export function RemotePendingComposer({
         ) : null}
       </SmoothExpand>
 
+      <SmoothExpand open={hasRemotePastedTexts}>
+        {hasRemotePastedTexts ? (
+          <TextAttachmentPills
+            attachments={pastedTexts}
+            disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+            onRemove={id => setPastedTexts(prev => prev.filter(item => item.id !== id))}
+          />
+        ) : null}
+      </SmoothExpand>
+
       <SmoothExpand open={effectiveAttachments.length > 0}>
         {effectiveAttachments.length > 0 ? (
           <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
@@ -1340,6 +1466,16 @@ export function RemotePendingComposer({
               onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickCenterFiles() : undefined}
               onClickFile={onPreviewFile}
               onPasteImages={files => pickRemoteImages('photos', files)}
+              onPaste={e => {
+                if (editingTurn || Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)) return;
+                const items = e.clipboardData?.items;
+                if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
+                const plain = e.clipboardData?.getData('text/plain') ?? '';
+                if (!plain || !shouldConvertPasteToTextPill(plain)) return;
+                e.preventDefault();
+                const nextIdx = pastedTextCounterRef.current++;
+                setPastedTexts(prev => [...prev, createPastedTextAttachment(plain, nextIdx)]);
+              }}
               ariaLabel={t('消息', 'Message')}
               onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -1354,6 +1490,11 @@ export function RemotePendingComposer({
                   return;
                 }
                 if (slash.onKeyDown(e)) return;
+                if (e.key === 'Escape' && !editingTurn && activeQuote) {
+                  e.preventDefault();
+                  onClearQuote?.();
+                  return;
+                }
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
                   if (editingTurn) onSubmitEditTurn?.();
@@ -1425,9 +1566,10 @@ export function RemotePendingComposer({
                     {!editingTurn && canSteerRemote ? (
                       <button
                         type="button"
-                        className="grok-composer-steer-btn"
+                        className={`grok-composer-steer-btn${steerModifierHeld ? ' is-steer-preview' : ''}`}
+                        data-steer-preview={steerModifierHeld ? 'true' : undefined}
                         aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
-                        title={t('打断并立即发送 (Ctrl+Enter)', 'Interrupt & send immediately (Ctrl+Enter)')}
+                        title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
                         disabled={waitingForReceipt || imageUploading || Boolean(composer.attempt) || blocked || commandLocked}
                         onClick={() => void send('steer')}
                       >
@@ -1437,7 +1579,7 @@ export function RemotePendingComposer({
                     <button
                       type="button"
                       className="grok-composer-action-pill send"
-                      disabled={waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
+                      disabled={waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
                       onClick={() => void send('followUp')}
                       aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
                     >

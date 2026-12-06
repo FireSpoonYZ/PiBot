@@ -225,7 +225,10 @@ export class SharedMcpBridge {
 		};
 	}
 
-	serverConfig(token: string): {
+	serverConfig(
+		token: string,
+		serverName: string = BRIDGE_MCP_NAME,
+	): {
 		name: string;
 		type: "http";
 		url: string;
@@ -235,7 +238,7 @@ export class SharedMcpBridge {
 			throw new Error("SharedMcpBridge must be started before generating serverConfig");
 		}
 		return {
-			name: BRIDGE_MCP_NAME,
+			name: serverName,
 			type: "http",
 			url: `http://127.0.0.1:${this.#port}/mcp`,
 			headers: [{ name: TOKEN_HEADER, value: token }],

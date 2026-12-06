@@ -11,7 +11,7 @@ import {
   ANTIGRAVITY_PROVIDER_ID,
 } from '../../center-contract/antigravity.js';
 import { createAntigravityProvider } from '../../host-core/antigravity-provider.js';
-import { AntigravityCursorDoc, collectSectionDiff } from '../../host-core/antigravity-runner.js';
+import { AntigravityCursorDoc, collectSectionDiff, createAntigravityRunner } from '../../host-core/antigravity-runner.js';
 import { openHost } from '../../host-core/host.js';
 import { openRuntime } from '../../host-core/runtime.js';
 import { PrimaryIndex } from '../../host-core/runtime-docs.js';
@@ -406,6 +406,106 @@ test('collectSectionDiff extracts initialSystemPrompt on first turn and emits on
     { key: 'dynamic-a', value: null },
     { key: 'instructions', value: null },
   ]);
+});
+
+test('Ephemeral Hindsight recall and mental-model blocks are excluded from AGY user inputs and section diffs', async () => {
+  const sys = (id, sections) => ({
+    id,
+    kind: SystemEntry.kind,
+    model: [{ role: 'system', content: '', sections, timestamp: id }],
+  });
+
+  const diff = collectSectionDiff(
+    [
+      sys(1, {
+        instructions: '<instructions>\nSOUL\n</instructions>',
+        'hindsight-memory': '<hindsight-memory>\nRecall A\n</hindsight-memory>',
+        'hindsight-mental-models': '<hindsight-mental-models>\nModel A\n</hindsight-mental-models>',
+        'sneaky-custom': '<hindsight-mental-models>\nModel B\n</hindsight-mental-models>',
+        'legit-section': 'Keep me',
+      }),
+    ],
+    null,
+    1,
+  );
+  assert.equal(diff.initialSystemPrompt, '<instructions>\nSOUL\n</instructions>');
+  assert.deepEqual(diff.sections, [{ key: 'legit-section', value: 'Keep me' }]);
+
+  const capturedPayloads = [];
+  const classified = [];
+  let cursorDoc = { sessionId: null, dispatchedThrough: null };
+  let liveDoc = {};
+  class NoopPartialChanges {
+    observe() {}
+    take() { return []; }
+    commit() {}
+    restore() {}
+  }
+
+  const runner = createAntigravityRunner({
+    antigravityClient: {
+      run(payload) {
+        capturedPayloads.push(payload);
+        return (async function* () {
+          yield { type: 'text_delta', delta: 'clean' };
+          yield { type: 'turn_done' };
+        })();
+      },
+    },
+  });
+
+  await runner({
+    runtime: {
+      conversationId: 1,
+      now: () => 1_700_000_000_000,
+      signal: new AbortController().signal,
+      settings: { progress: { partialIntervalMs: 1000 } },
+      setTimer: () => () => {},
+      async snapshot() { return cursorDoc; },
+      async commit(fn) {
+        return fn({
+          async doc(def) { return def === 'LiveDoc' ? liveDoc : cursorDoc; },
+        });
+      },
+    },
+    context: {},
+    model: { id: MODEL_ID, api: ANTIGRAVITY_API, provider: ANTIGRAVITY_PROVIDER_ID, reasoning: false },
+    thinkingLevel: 'off',
+    cutoff: 4,
+    attempt: 0,
+    view: {
+      entries: [
+        sys(1, { instructions: 'Base instructions', 'hindsight-memory': '<hindsight-memory>skip</hindsight-memory>' }),
+        { id: 2, kind: 'pi.user', model: [{ role: 'user', content: 'Real user prompt' }], data: {} },
+        { id: 3, kind: 'pi.user', model: [{ role: 'user', content: 'Derived memory', hindsightRecall: true }], data: {} },
+        { id: 4, kind: 'pi.user', model: [{ role: 'user', content: '<hindsight-mental-models>\n# M1\n</hindsight-mental-models>' }], data: {} },
+      ],
+      contributions: [
+        [],
+        [{ role: 'user', content: 'Real user prompt' }],
+        [{ role: 'user', content: 'Derived memory', hindsightRecall: true }],
+        [{ role: 'user', content: '<hindsight-mental-models>\n# M1\n</hindsight-mental-models>' }],
+      ],
+      messages: [],
+    },
+    messages: [
+      { role: 'system', content: '', sections: { 'host-turn-routing': 'Scheduled turn' }, timestamp: 0 },
+      { role: 'user', content: 'Injected recall', hindsightRecall: true, timestamp: 0 },
+    ],
+    options: { sessionId: 'hygiene-sess-1' },
+    helpers: {
+      PartialChanges: NoopPartialChanges,
+      LiveDoc: 'LiveDoc',
+      async classify(msg) { classified.push(msg); },
+    },
+  });
+
+  assert.equal(capturedPayloads.length, 1);
+  assert.deepEqual(capturedPayloads[0].inputs, [{ text: 'Real user prompt' }]);
+  assert.equal(capturedPayloads[0].routeNote, 'Scheduled turn');
+  assert.equal(capturedPayloads[0].sections, undefined);
+  assert.equal(classified.length, 1);
+  assert.equal(classified[0].stopReason, 'stop');
 });
 
 test('Host persists AntigravityCursorDoc before /run and never re-dispatches prior user, assistant, toolResult, or image content', async () => {

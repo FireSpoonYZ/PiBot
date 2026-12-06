@@ -635,6 +635,98 @@
   contain-intrinsic-size: none;
 }
 
+/* Assistant prose container for SelectionQuotePopover targeting. */
+.bot-chat-quotable {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Context-preserving in-chat find bar directly under the floating header. */
+.grok-chat-find-bar {
+  flex: none;
+  width: auto;
+  max-width: none;
+  margin: 0 var(--space-4, 16px) var(--space-1, 4px);
+}
+
+.bot-chat-view.is-searching .bot-chat-turns-list > .bot-chat-turn {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
+/* Scheme A scheduled task runs & fold groups inside mobile transcript. */
+.bot-chat-turns-list > .pb-sched-run,
+.bot-chat-turns-list > .pb-sched-fold {
+  width: 100%;
+  min-width: 0;
+}
+
+.pb-sched-run-reply > .bot-chat-turn {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
+/* Compact model/effort switcher + context usage ring above composer pill. */
+.grok-composer-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+  margin-bottom: 6px;
+  padding: 0 2px;
+  overflow: visible;
+}
+
+.grok-composer-meta-row .ce-model-anchor {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: calc(100% - 44px);
+}
+
+.grok-composer-meta-row .ce-ctx-anchor {
+  margin-left: auto;
+  flex: none;
+}
+
+.grok-chat-composer-area .ce-text-pills {
+  margin-bottom: 6px;
+}
+
+/* Hardware-keyboard Ctrl/Cmd hold highlight for Steer interrupt send. */
+.grok-composer-steer-btn.is-steer-preview {
+  background: var(--signal-primary-soft);
+  color: var(--signal-primary);
+  border-color: var(--signal-primary-border);
+  box-shadow: 0 0 0 2px var(--signal-primary-soft);
+  transform: scale(1.05);
+}
+
+/* Compact chat density mode toggled via top menu. */
+.bot-chat-view[data-chat-density='compact'] .bot-chat-messages {
+  padding-top: var(--space-2, 8px);
+  padding-bottom: var(--space-4, 16px);
+}
+
+.bot-chat-view[data-chat-density='compact'] .bot-chat-messages-content,
+.bot-chat-view[data-chat-density='compact'] .bot-chat-turns-list {
+  gap: var(--space-2, 8px);
+}
+
+.bot-chat-view[data-chat-density='compact'] .bot-chat-bubble.user {
+  padding: 7px 11px;
+  line-height: 1.45;
+}
+
+.bot-chat-view[data-chat-density='compact'] .bot-chat-bubble.assistant {
+  padding: 2px 0;
+  line-height: 1.55;
+}
+
+.bot-chat-view[data-chat-density='compact'] .bot-chat-turn-meta {
+  margin-top: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bot-chat-empty-overlay,
   .bot-chat-state-layer,
@@ -650,7 +742,8 @@
     animation: none;
   }
 
-  .bot-chat-jump-latest:active {
+  .bot-chat-jump-latest:active,
+  .grok-composer-steer-btn.is-steer-preview {
     transform: none;
   }
 }

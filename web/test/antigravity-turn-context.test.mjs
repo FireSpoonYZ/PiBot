@@ -21,6 +21,7 @@ import { PrimaryIndex } from '../../host-core/runtime-docs.js';
 import { DurableWaitIndex } from '../../host-core/runtime-waits.js';
 import { apply as applyDelta } from '../../host-core/node_modules/@earendil-works/chord/dist/delta/index.js';
 import {
+  InboxDoc,
   LiveDoc,
   ProviderDoc,
   UsageDoc,
@@ -790,7 +791,7 @@ test('Non-bridge native_tool_start/native_tool_end projects live.tools and histo
   }
 });
 
-test('Real-time steer advances cursor and settles with active run while followUp queues; 409 INVALID_STATE rolls back cursor and retries as next turn', async () => {
+test('Custody-first steer keeps InboxDoc custody until Center accepts; 409 INVALID_STATE leaves item queued and runs it automatically as next turn', async () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-steer-'));
   const cwd = path.join(rootDir, 'workspace');
   fs.mkdirSync(cwd, { recursive: true });
@@ -801,14 +802,14 @@ test('Real-time steer advances cursor and settles with active run while followUp
   const releaseRun1 = Promise.withResolvers();
   const run3Started = Promise.withResolvers();
   const releaseRun3 = Promise.withResolvers();
-  const steerAcceptedObserved = Promise.withResolvers();
 
   let env;
   let bot;
   let steerMode = 'accept';
-  let cursorAtAcceptedSteer = null;
-  let liveAtAcceptedSteer = null;
-  let cursorAtRejectedSteer = null;
+  let cursorDuringAcceptedSteer = null;
+  let inboxDuringAcceptedSteer = null;
+  let cursorDuringRejectedSteer = null;
+  let inboxDuringRejectedSteer = null;
 
   const waitOrAbort = (promise, signal) =>
     new Promise((resolve, reject) => {
@@ -858,12 +859,12 @@ test('Real-time steer advances cursor and settles with active run while followUp
       steerCalls.push(cloned);
       const nativeId = getPrimaryNativeId(env.durableDbPath, bot.primaryConversationId);
       if (steerMode === 'accept') {
-        cursorAtAcceptedSteer = readDurableDoc(env.durableDbPath, AntigravityCursorDoc, 'conversation', nativeId);
-        liveAtAcceptedSteer = readDurableDoc(env.durableDbPath, LiveDoc, 'conversation', nativeId);
-        steerAcceptedObserved.resolve();
+        cursorDuringAcceptedSteer = readDurableDoc(env.durableDbPath, AntigravityCursorDoc, 'conversation', nativeId);
+        inboxDuringAcceptedSteer = readDurableDoc(env.durableDbPath, InboxDoc, 'conversation', nativeId);
         return { ok: true };
       }
-      cursorAtRejectedSteer = readDurableDoc(env.durableDbPath, AntigravityCursorDoc, 'conversation', nativeId);
+      cursorDuringRejectedSteer = readDurableDoc(env.durableDbPath, AntigravityCursorDoc, 'conversation', nativeId);
+      inboxDuringRejectedSteer = readDurableDoc(env.durableDbPath, InboxDoc, 'conversation', nativeId);
       throw Object.assign(new Error('Run already finishing'), { statusCode: 409, code: 'INVALID_STATE' });
     },
     async cancel() { return { ok: true }; },
@@ -874,7 +875,7 @@ test('Real-time steer advances cursor and settles with active run while followUp
     bot = await env.runtime.createBot({ requestId: 'steer-bot', role: 'Steer Test', cwd, makePrimary: true });
     await env.applySnapshot(env.makeSnapshot(2, [{ botId: bot.botId, cwd, model: BASE_MODEL_SEL, capabilities: [] }]));
 
-    // Part A: Active Turn 1 receives queued followUp + real-time steer.
+    // Part A: Active Turn 1 receives queued followUp + real-time custody-first steer.
     await env.runtime.submit(bot.botId, { requestId: 'turn-1', text: 'Initial long turn', origin: USER_ORIGIN });
     await run1Started.promise;
 
@@ -895,16 +896,47 @@ test('Real-time steer advances cursor and settles with active run while followUp
       origin: USER_ORIGIN,
     });
 
-    await steerAcceptedObserved.promise;
+    const placedAfterAccept = await waitUntil(
+      () => {
+        if (steerCalls.length < 1) return null;
+        const cur = readDurableDoc(env.durableDbPath, AntigravityCursorDoc, 'conversation', nativeId);
+        const live = readDurableDoc(env.durableDbPath, LiveDoc, 'conversation', nativeId);
+        const inbox = readDurableDoc(env.durableDbPath, InboxDoc, 'conversation', nativeId);
+        if (
+          cur?.dispatchedThrough > cursorAtRun1Start.dispatchedThrough &&
+          live?.run?.inputs?.length === 2
+        ) {
+          return { cur, live, inbox };
+        }
+        return null;
+      },
+      { label: 'steer placement committed after Center accepted steer' },
+    );
+
     assert.equal(steerCalls.length, 1);
     assert.equal(steerCalls[0].sessionId, runCalls[0].sessionId);
     assert.equal(steerCalls[0].runId, runCalls[0].runId);
     assert.deepEqual(steerCalls[0].inputs, [{ text: 'Urgent mid-turn steer' }]);
-    assert.ok(
-      cursorAtAcceptedSteer.dispatchedThrough > cursorAtRun1Start.dispatchedThrough,
-      'cursor must advance durably BEFORE antigravityClient.steer is invoked',
+    assert.equal(
+      cursorDuringAcceptedSteer.dispatchedThrough,
+      cursorAtRun1Start.dispatchedThrough,
+      'custody-first: cursor must NOT advance before antigravityClient.steer resolves',
     );
-    assert.equal(liveAtAcceptedSteer?.run?.inputs?.length, 2, 'steer submission must join live.run.inputs');
+    assert.equal(
+      inboxDuringAcceptedSteer?.items?.some((item) => item.mode === 'steer'),
+      true,
+      'custody-first: InboxDoc must retain steer item until antigravityClient.steer succeeds',
+    );
+    assert.equal(
+      placedAfterAccept.inbox?.items?.some((item) => item.mode === 'steer'),
+      false,
+      'accepted steer must leave InboxDoc once placed',
+    );
+    assert.equal(
+      (await env.runtime.getSubmission(bot.botId, 'followup-1'))?.status,
+      'queued',
+      'followUp must remain queued until turn 1 ends',
+    );
     assert.equal(runCalls.length, 1, 'followUp must stay queued until turn 1 ends');
 
     releaseRun1.resolve();
@@ -923,7 +955,7 @@ test('Real-time steer advances cursor and settles with active run while followUp
     assert.equal(runCalls[1].sessionId, runCalls[0].sessionId);
     assert.deepEqual(runCalls[1].inputs, [{ text: 'Queued followUp message' }]);
 
-    // Part B: Center returns 409 INVALID_STATE for steer -> cursor rolls back and message runs as next turn without loss.
+    // Part B: Center returns 409 INVALID_STATE for steer -> item stays in InboxDoc untouched and runs as next turn.
     steerMode = 'reject-409';
     await env.runtime.submit(bot.botId, { requestId: 'turn-3', text: 'Turn racing with steer', origin: USER_ORIGIN });
     await run3Started.promise;
@@ -936,17 +968,22 @@ test('Real-time steer advances cursor and settles with active run while followUp
       origin: USER_ORIGIN,
     });
 
-    await waitUntil(
-      () => {
-        if (steerCalls.length < 2) return false;
-        const cur = readDurableDoc(env.durableDbPath, AntigravityCursorDoc, 'conversation', nativeId);
-        return cur?.dispatchedThrough === cursorBeforeRace.dispatchedThrough;
-      },
-      { label: 'cursor rollback after 409 INVALID_STATE steer rejection' },
+    await waitUntil(() => steerCalls.length >= 2, { label: '409 INVALID_STATE steer call observed' });
+    assert.equal(
+      cursorDuringRejectedSteer?.dispatchedThrough,
+      cursorBeforeRace.dispatchedThrough,
+      '409 steer must never advance AntigravityCursorDoc',
     );
-    assert.ok(
-      cursorAtRejectedSteer?.dispatchedThrough > cursorBeforeRace.dispatchedThrough,
-      'steer must advance cursor before Center call and roll it back on 409 INVALID_STATE',
+    assert.equal(
+      inboxDuringRejectedSteer?.items?.some((item) => item.mode === 'steer'),
+      true,
+      '409 steer must remain in InboxDoc custody',
+    );
+    const inboxAfter409 = readDurableDoc(env.durableDbPath, InboxDoc, 'conversation', nativeId);
+    assert.equal(
+      inboxAfter409?.items?.some((item) => item.mode === 'steer'),
+      true,
+      'steer rejected with 409 must stay queued in InboxDoc until turn_done',
     );
 
     releaseRun3.resolve();
@@ -961,6 +998,13 @@ test('Real-time steer advances cursor and settles with active run while followUp
     assert.equal(runCalls.length, 4);
     assert.equal(runCalls[3].sessionId, runCalls[0].sessionId);
     assert.deepEqual(runCalls[3].inputs, [{ text: 'Late steer during finish race' }]);
+
+    const historyItems = (await env.runtime.history(bot.botId, { limit: 50 })).items;
+    assert.equal(
+      historyItems.some((entry) => Array.isArray(entry?.edits) || entry?.data?.requeuedSteer === true),
+      false,
+      'custody-first steer must never append synthetic omit/requeuedSteer entries',
+    );
   } finally {
     try {
       await env?.runtime?.close();

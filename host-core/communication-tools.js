@@ -328,17 +328,25 @@ export function createCommunicationTools({ host, getHarness, getMessageLog, publ
     ...(collaboration ? [
       tool({
         name: 'list_bots',
-        description: 'List devices and Bots on your network to find an online peer. Each item with type "bot" includes its name, role description, online status, and the bot.deviceId and bot.botId to pass to ensure_dm. Use nextOffset to page until it is null. Items with type "error" identify devices whose Bots could not be read. Membership may change while paging.',
-        properties: { offset: { type: 'integer', minimum: 0 }, limit: LIMIT_SCHEMA },
+        description: 'List devices and active Bots on your network to find an online peer for ensure_dm/send_to. Archived read-only Bots are excluded by default; pass includeArchived: true to inspect or unarchive them (archived Bots cannot accept DMs or tasks). Use nextOffset to page until null. Items with type "error" identify devices whose Bots could not be read.',
+        properties: {
+          offset: { type: 'integer', minimum: 0 },
+          limit: LIMIT_SCHEMA,
+          includeArchived: { type: 'boolean', description: 'Include archived read-only Bots (default false).' },
+        },
         async run(args) {
           const snapshot = await collaboration.listBots();
+          const includeArchived = args.includeArchived === true;
           const entries = [
             ...snapshot.devices.map((device) => ({ type: 'device', device })),
-            ...snapshot.bots.map((bot) => ({ type: 'bot', bot: {
-              botId: bot.botId, name: bot.role, description: bot.description ?? '',
-              isPrimary: Boolean(bot.isPrimary), archivedAt: bot.archivedAt ?? null,
-              deviceId: bot.deviceId, deviceName: bot.deviceName, platform: bot.platform, online: bot.online,
-            } })),
+            ...snapshot.bots
+              .filter((bot) => includeArchived || !bot.archivedAt)
+              .map((bot) => ({ type: 'bot', bot: {
+                botId: bot.botId, name: bot.role, description: bot.description ?? '',
+                isPrimary: Boolean(bot.isPrimary), archivedAt: bot.archivedAt ?? null,
+                deviceId: bot.deviceId, deviceName: bot.deviceName, platform: bot.platform,
+                online: Boolean(bot.online) && !bot.archivedAt,
+              } })),
             ...snapshot.errors.map((error) => ({ type: 'error', error })),
           ];
           const offset = args.offset ?? 0;

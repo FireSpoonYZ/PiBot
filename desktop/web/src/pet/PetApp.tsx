@@ -17,6 +17,7 @@ import {
   SendHorizontal,
   Settings2,
   ShieldAlert,
+  Sparkles,
   Square,
   Upload,
   Volume2,
@@ -40,10 +41,21 @@ import {
 import {
   GrokBotAnimatedMark,
   getDefaultBotAvatarPreset,
+  normalizeMouthStyle,
   resolveBotAvatarPreset,
+  useReducedMotion,
+  type GrokAnimatedMarkActionSignal,
 } from '../../../../web/src/GrokBotAvatar';
-import { isBotActivityBusy } from '../../../../web/src/botActivity';
+import {
+  isBotActivityBusy,
+  isBotPreLlmPhase,
+  parseBotActivityStartedAt,
+} from '../../../../web/src/botActivity';
 import type { GrokMascotState } from '../../../../web/src/grokMascotEngine';
+import {
+  resolveUnifiedMascotState,
+  type MascotTransientEvent,
+} from '../../../../web/src/mascotStateMachine';
 import { classifyMarkdownLink } from '../../../../web/src/markdownLink';
 import {
   ToolPresentationCard,
@@ -104,14 +116,26 @@ import {
   planMascotTransition,
   type DismissedStreamState,
 } from './petPresentation';
+import {
+  createPetAmbientState,
+  isRapidDragMotion,
+  onPetInteraction,
+  resolvePetMaxFrameRate,
+  stepPetAmbient,
+  type PetAmbientActionKind,
+  type PetAmbientState,
+  type PetInteractionKind,
+  type PetInteractionPayload,
+} from './ambientLifecycle';
 import { resolvePetTheme } from './theme';
 import { createPetVoice, voiceError, type PetVoiceStatus } from './voice';
 import { VoiceSettings } from './VoiceSettings';
-import { petWindow } from './windowApi';
+import { petSurfaceWidth, petWindow } from './windowApi';
 
 const AUTO_READ_KEY = 'pibot-desktop-pet-auto-read:v1';
 const AUTO_FADE_KEY = 'pibot-desktop-pet-auto-fade:v1';
 const DND_KEY = 'pibot-desktop-pet-dnd:v1';
+const AVATAR_CONFIG_STORE_KEY = 'bot-hub-avatar-config-v2';
 const AUTO_FADE_MS = 10_000;
 const PROACTIVE_AUTO_TUCK_MS = 15_000;
 
@@ -253,6 +277,7 @@ export function PetApp() {
   const [avatarState, setAvatarState] = useState<ResolvedPetAvatarState>(INITIAL_RESOLVED_PET_AVATAR_STATE);
   const avatarStateRef = useRef<ResolvedPetAvatarState>(INITIAL_RESOLVED_PET_AVATAR_STATE);
   const windowRevealedRef = useRef(false);
+  const [windowStatusReady, setWindowStatusReady] = useState(false);
   const resolvedAvatar = avatarState.avatar;
   const hasResolvedAvatar = resolvedAvatar !== null;
   const [layout, setLayout] = useState<PetOrientation>({
@@ -270,8 +295,13 @@ export function PetApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ctxMenuOpen, setCtxMenuOpen] = useState(false);
   const [hoveringDock, setHoveringDock] = useState(false);
+  const [hoveringAvatar, setHoveringAvatar] = useState(false);
+  const hoveringAvatarRef = useRef(false);
   const [hoveringBubble, setHoveringBubble] = useState(false);
   const [bubbleFocused, setBubbleFocused] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const [composerText, setComposerText] = useState('');
   const composerTextRef = useRef('');
   const composerInputRevisionRef = useRef(0);
@@ -305,8 +335,33 @@ export function PetApp() {
   const pendingRpcRef = useRef<Map<string, PendingRpc>>(new Map());
   const [displayedMascotState, setDisplayedMascotState] = useState<GrokMascotState>(INITIAL_PET_SNAPSHOT.mascotState);
   const displayedMascotStateRef = useRef<GrokMascotState>(INITIAL_PET_SNAPSHOT.mascotState);
+  const pendingMascotDwellStateRef = useRef<GrokMascotState | null>(null);
   const mascotDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mascotTargetKeyRef = useRef<string>(targetKey(INITIAL_PET_SNAPSHOT));
+  const [ambientState, setAmbientState] = useState<PetAmbientState>(() =>
+    createPetAmbientState(Date.now(), 'desktop-pet'),
+  );
+  const ambientStateRef = useRef<PetAmbientState>(ambientState);
+  const [actionSignal, setActionSignal] = useState<GrokAnimatedMarkActionSignal | null>(null);
+  const actionSignalSeqRef = useRef(0);
+  const [securityAlertPulse, setSecurityAlertPulse] = useState(false);
+  const [freshFailureActive, setFreshFailureActive] = useState(false);
+  const [reflectionReadingPhase, setReflectionReadingPhase] = useState(false);
+  const [pulseThinkingMorph, setPulseThinkingMorph] = useState(false);
+  const isDraggingRef = useRef(false);
+  const dragEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastScreenPosRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+  const isPetAmbientIdleRef = useRef(true);
+  const dndModeRef = useRef(dndMode);
+  dndModeRef.current = dndMode;
+  const wasBusyRef = useRef(false);
+  const busyStartedAtRef = useRef<number | null>(null);
+  const busyPeakToolCountRef = useRef(0);
+  const busyTargetKeyRef = useRef<string>(targetKey(INITIAL_PET_SNAPSHOT));
+  const seenProactiveAlertIdRef = useRef<string | null>(null);
+  const seenLearningOutcomeSeqRef = useRef<number | null>(null);
+  const failureTargetKeyRef = useRef<string>(targetKey(INITIAL_PET_SNAPSHOT));
+  const lastActivityPhaseRef = useRef(INITIAL_PET_SNAPSHOT.activity.phase);
 
   const stageRef = useRef<HTMLElement | null>(null);
   const envelopeRef = useRef<HTMLDivElement | null>(null);
@@ -314,7 +369,15 @@ export function PetApp() {
   const composerAreaRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
-  const pointerRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const pointerRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    ts: number;
+    lastX: number;
+    lastY: number;
+    lastTs: number;
+  } | null>(null);
   const avatarPressValidRef = useRef(false);
   const lastLayoutKeyRef = useRef('');
   const focusPendingRef = useRef(false);
@@ -335,7 +398,55 @@ export function PetApp() {
       clearTimeout(mascotDwellTimerRef.current);
       mascotDwellTimerRef.current = null;
     }
+    pendingMascotDwellStateRef.current = null;
   }, []);
+
+  const clearDragEndTimer = useCallback(() => {
+    if (dragEndTimerRef.current !== null) {
+      clearTimeout(dragEndTimerRef.current);
+      dragEndTimerRef.current = null;
+    }
+  }, []);
+
+  const emitActionSignal = useCallback((kind: PetAmbientActionKind) => {
+    if (reducedMotionRef.current) return;
+    actionSignalSeqRef.current += 1;
+    setActionSignal({ id: actionSignalSeqRef.current, kind });
+  }, []);
+
+  const triggerInteraction = useCallback((kind: PetInteractionKind, payload?: PetInteractionPayload) => {
+    const result = onPetInteraction(ambientStateRef.current, kind, Date.now(), payload);
+    if (result.state !== ambientStateRef.current) {
+      ambientStateRef.current = result.state;
+      setAmbientState(result.state);
+    }
+    if (result.action) {
+      emitActionSignal(result.action);
+    }
+  }, [emitActionSignal]);
+
+  const stepAmbientNow = useCallback((nowMs: number = Date.now()) => {
+    const next = stepPetAmbient(ambientStateRef.current, {
+      nowMs,
+      isIdle: isPetAmbientIdleRef.current,
+      dndMode: dndModeRef.current,
+      isHovering: hoveringAvatarRef.current,
+      isDragging: isDraggingRef.current,
+      reducedMotion: reducedMotionRef.current,
+    });
+    if (next !== ambientStateRef.current) {
+      ambientStateRef.current = next;
+      setAmbientState(next);
+    }
+  }, []);
+
+  const endPetDrag = useCallback(() => {
+    clearDragEndTimer();
+    lastScreenPosRef.current = null;
+    if (!isDraggingRef.current) return;
+    isDraggingRef.current = false;
+    triggerInteraction('drag-end');
+  }, [clearDragEndTimer, triggerInteraction]);
 
   const clearDismissedStream = useCallback(() => {
     dismissedStreamRef.current = null;
@@ -728,7 +839,11 @@ export function PetApp() {
           setRecentQuestionId(null);
           setForcedReplyId(null);
           initialReplyCapturedRef.current = null;
+          seenLearningOutcomeSeqRef.current = null;
           clearComposerInput();
+          if (previousKey && nextKey) {
+            triggerInteraction('bot-switch');
+          }
         }
 
         // Capture existing latest assistant message ID on the first ready snapshot for each
@@ -836,6 +951,11 @@ export function PetApp() {
         }
         if (!payload.visible) {
           windowRevealedRef.current = false;
+          clearDragEndTimer();
+          isDraggingRef.current = false;
+          lastScreenPosRef.current = null;
+          hoveringAvatarRef.current = false;
+          setHoveringAvatar(false);
           cancelRecording();
           stopReading();
           requestCloseComposer({ immediate: true });
@@ -849,6 +969,26 @@ export function PetApp() {
 
       const moved = await listen(PET_EVENTS.reposition, () => {
         if (disposed) return;
+        if (isDraggingRef.current) {
+          const nowMs = Date.now();
+          const screenX = typeof window.screenX === 'number' ? window.screenX : 0;
+          const screenY = typeof window.screenY === 'number' ? window.screenY : 0;
+          const prevPos = lastScreenPosRef.current;
+          if (prevPos) {
+            const dx = screenX - prevPos.x;
+            const dy = screenY - prevPos.y;
+            const dtMs = Math.max(1, nowMs - prevPos.ts);
+            if (isRapidDragMotion(dx, dy, dtMs)) {
+              triggerInteraction('drag-shake');
+            }
+          }
+          lastScreenPosRef.current = { x: screenX, y: screenY, ts: nowMs };
+          clearDragEndTimer();
+          dragEndTimerRef.current = setTimeout(() => {
+            dragEndTimerRef.current = null;
+            endPetDrag();
+          }, 320);
+        }
         clearTimeout(repositionTimer);
         repositionTimer = setTimeout(() => {
           lastLayoutKeyRef.current = '';
@@ -881,17 +1021,21 @@ export function PetApp() {
           const batchId = payload.batchId ?? '';
           const cachedFeedback = batchId ? pendingDropFeedbackRef.current.get(batchId) ?? null : null;
           if (batchId) pendingDropFeedbackRef.current.delete(batchId);
+          const uploadedFiles = Array.isArray(payload.files) ? payload.files : [];
           setDropState((prev) => ({
             phase: payload.phase === 'done' ? 'done' : 'error',
             batchId,
             dropAction:
               payload.dropAction ??
               (prev && 'dropAction' in prev ? prev.dropAction : windowDropActionRef.current),
-            files: Array.isArray(payload.files) ? payload.files : [],
+            files: uploadedFiles,
             skipped: Array.isArray(payload.skipped) ? payload.skipped : [],
             error: payload.error,
             feedback: cachedFeedback,
           }));
+          if (payload.phase === 'done' && uploadedFiles.length > 0 && !payload.error) {
+            triggerInteraction('drop-complete', { fileCount: uploadedFiles.length });
+          }
         }
       });
       if (disposed) { fileDropListener(); return; }
@@ -943,6 +1087,7 @@ export function PetApp() {
         windowDropActionRef.current = windowState.dropAction;
       }
       applyWindowState(windowState, true);
+      setWindowStatusReady(true);
       if (typeof windowState.focused === 'boolean') {
         composerStateRef.current = {
           ...composerStateRef.current,
@@ -962,17 +1107,18 @@ export function PetApp() {
       });
       pendingRpcRef.current.clear();
     };
-  }, [applyWindowState, cancelRecording, clearComposerInput, clearDismissedStream, report, requestCloseComposer, stopReading, t, updateComposerState]);
+  }, [applyWindowState, cancelRecording, clearComposerInput, clearDismissedStream, clearDragEndTimer, endPetDrag, report, requestCloseComposer, stopReading, t, triggerInteraction, updateComposerState]);
 
   useEffect(() => () => {
     clearComposerTimers();
     clearAvatarPressResetTimer();
     clearMascotDwellTimer();
+    clearDragEndTimer();
     voice.dispose();
     windowVisibleRef.current = false;
-  }, [clearAvatarPressResetTimer, clearComposerTimers, clearMascotDwellTimer, voice]);
+  }, [clearAvatarPressResetTimer, clearComposerTimers, clearDragEndTimer, clearMascotDwellTimer, voice]);
 
-  // Theme & page visibility sync
+  // Theme, local avatar fallback & page visibility sync
   useEffect(() => {
     const visibility = () => setPageVisible(!document.hidden);
     const mql = typeof window.matchMedia === 'function'
@@ -984,14 +1130,30 @@ export function PetApp() {
       document.documentElement.dataset.theme = theme;
       document.documentElement.style.colorScheme = resolved;
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === 'desktop-theme' || event.key === 'pibot.ui-theme.v1') {
+        syncTheme();
+      }
+      if (event.key === null || event.key === AVATAR_CONFIG_STORE_KEY) {
+        const current = snapshotRef.current;
+        const hasCenterRevision = typeof current.avatarRevision === 'number' && current.avatarRevision > 0;
+        if (current.avatarReady && !current.avatar && !hasCenterRevision) {
+          const nextAvatarState = resolvePetAvatarState(current, avatarStateRef.current, PET_AVATAR_RESOLVER);
+          if (nextAvatarState !== avatarStateRef.current) {
+            avatarStateRef.current = nextAvatarState;
+            setAvatarState(nextAvatarState);
+          }
+        }
+      }
+    };
     syncTheme();
     document.addEventListener('visibilitychange', visibility);
-    window.addEventListener('storage', syncTheme);
+    window.addEventListener('storage', onStorage);
     if (mql?.addEventListener) mql.addEventListener('change', syncTheme);
     else if (mql?.addListener) mql.addListener(syncTheme);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
-      window.removeEventListener('storage', syncTheme);
+      window.removeEventListener('storage', onStorage);
       if (mql?.removeEventListener) mql.removeEventListener('change', syncTheme);
       else if (mql?.removeListener) mql.removeListener(syncTheme);
     };
@@ -1046,11 +1208,19 @@ export function PetApp() {
   // Dismiss quick composer automatically when the pet window genuinely loses OS focus
   useEffect(() => {
     const onWindowFocus = () => {
+      if (isDraggingRef.current) {
+        endPetDrag();
+      }
       const result = evaluateComposerFocusEvent(composerStateRef.current, {
         kind: 'window-focus',
         now: Date.now(),
       });
       updateComposerState(result.state);
+    };
+    const onWindowPointerUp = () => {
+      if (isDraggingRef.current) {
+        endPetDrag();
+      }
     };
     const onWindowBlur = () => {
       const result = evaluateComposerFocusEvent(composerStateRef.current, {
@@ -1067,11 +1237,13 @@ export function PetApp() {
     };
     window.addEventListener('focus', onWindowFocus);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('pointerup', onWindowPointerUp);
     return () => {
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('pointerup', onWindowPointerUp);
     };
-  }, [requestCloseComposer, updateComposerState]);
+  }, [endPetDrag, requestCloseComposer, updateComposerState]);
 
   // Auto-grow composer textarea (1–3 lines) before layout measurement
   useLayoutEffect(() => {
@@ -1119,6 +1291,7 @@ export function PetApp() {
     setForcedReplyId(null);
     clearDismissedStream();
     stopReading();
+    triggerInteraction('activity');
     try {
       await postAction({
         id: flight.id,
@@ -1131,7 +1304,7 @@ export function PetApp() {
       if (sendFlightRef.current === flight) { sendFlightRef.current = null; setSendFlight(null); }
       report(error);
     }
-  }, [clearDismissedStream, report, stopReading, t]);
+  }, [clearDismissedStream, report, stopReading, t, triggerInteraction]);
 
   const submitQuestionnaire = useCallback(async (input: QuestionnaireSubmitPayload): Promise<unknown> => {
     const state = snapshotRef.current;
@@ -1147,8 +1320,9 @@ export function PetApp() {
       installationId: activeQ.presentation.installationId,
       input,
     });
+    triggerInteraction(input.cancelled ? 'activity' : 'questionnaire-submit');
     return result.data;
-  }, [sendActionAwait, t]);
+  }, [sendActionAwait, t, triggerInteraction]);
 
   const openFilesInMain = useCallback((fileId?: string) => {
     void postAction({
@@ -1218,6 +1392,7 @@ export function PetApp() {
       });
       setForcedReplyId(null);
       clearDismissedStream();
+      triggerInteraction('drop-complete', { fileCount: files.length });
       setDropState((prev) =>
         prev && (prev.phase === 'done' || prev.phase === 'error') && prev.batchId === batchId
           ? {
@@ -1249,7 +1424,7 @@ export function PetApp() {
           : prev,
       );
     }
-  }, [clearDismissedStream, sendActionAwait, t]);
+  }, [clearDismissedStream, sendActionAwait, t, triggerInteraction]);
 
   // Dismiss completed "sent" drop bubble automatically once the bot starts streaming or after a brief pause
   useEffect(() => {
@@ -1286,6 +1461,7 @@ export function PetApp() {
     setNotice('');
     setReplyToRead(null);
     stopReading();
+    triggerInteraction('activity');
     const recording: Recording = {
       key: targetKey(snapshotRef.current),
       fromComposer,
@@ -1596,7 +1772,7 @@ export function PetApp() {
   // Measure visible stage envelope & hit-test rectangles and sync to Rust native window.
   const syncNativeLayoutRef = useRef<() => void>(() => {});
   const syncNativeLayout = useCallback(() => {
-    if (!avatarStateRef.current.avatar) return;
+    if (!avatarStateRef.current.avatar || !windowStatusReady) return;
     if (!shouldSyncNormalNativeLayout(composerStateRef.current.phase)) return;
     const env = envelopeRef.current;
     const stage = stageRef.current;
@@ -1629,7 +1805,7 @@ export function PetApp() {
     // preventing stale clipped regions while the window is still growing.
     const sizeMatches = doesViewportMatchLayout(
       { width: stage.clientWidth, height: stage.clientHeight },
-      { width, height },
+      { width: petSurfaceWidth(width), height },
     );
 
     const hitRects: PetWindowHitRect[] = [];
@@ -1671,7 +1847,7 @@ export function PetApp() {
         }
       })
       .catch(() => { /* Window may be closing */ });
-  }, [activeBubble, applyWindowState, ctxMenuOpen, resetStageScroll, showComposer]);
+  }, [activeBubble, applyWindowState, ctxMenuOpen, resetStageScroll, showComposer, windowStatusReady]);
 
   syncNativeLayoutRef.current = syncNativeLayout;
 
@@ -1684,7 +1860,7 @@ export function PetApp() {
   // Keep the native pet window hidden until the real avatar has been resolved
   // and mounted into the DOM (child GrokBotAnimatedMark useEffect runs first).
   useEffect(() => {
-    if (!hasResolvedAvatar || windowRevealedRef.current) return;
+    if (!hasResolvedAvatar || !windowStatusReady || windowRevealedRef.current) return;
     let cancelled = false;
     void petWindow('reveal')
       .then((nextState) => {
@@ -1693,6 +1869,7 @@ export function PetApp() {
         windowVisibleRef.current = nextState.visible;
         applyWindowState(nextState);
         setPageVisible(!document.hidden);
+        triggerInteraction('reveal');
         lastLayoutKeyRef.current = '';
         syncNativeLayoutRef.current();
       })
@@ -1700,7 +1877,7 @@ export function PetApp() {
     return () => {
       cancelled = true;
     };
-  }, [applyWindowState, hasResolvedAvatar]);
+  }, [applyWindowState, hasResolvedAvatar, triggerInteraction, windowStatusReady]);
 
   useEffect(() => {
     const env = envelopeRef.current;
@@ -1728,14 +1905,242 @@ export function PetApp() {
   }, [tryCommitComposerOpen]);
 
   const currentTargetKey = targetKey(snapshot);
-  const localMascotOverride: GrokMascotState | null = recording
-    ? 'listening'
-    : transcribing
-      ? 'thinking'
-      : speaking
-        ? 'dictating'
-        : null;
-  const rawMascotState: GrokMascotState = localMascotOverride ?? snapshot.mascotState;
+  const hasCustomMouth = normalizeMouthStyle(resolvedAvatar?.mouthStyle) !== 'none';
+  const isDropUploading = dropState?.phase === 'uploading';
+  const awaitingSecurityApproval = Boolean(snapshot.awaitingSecurityApproval || snapshot.handoff);
+  const securityAlertKey = snapshot.handoff?.id ?? (snapshot.awaitingSecurityApproval ? 'security' : '');
+  const awaitingQuestionnaire = Boolean(snapshot.questionnaire?.interactive);
+  const isStreamingReply = Boolean(snapshot.streamingText);
+  const learningActive = Boolean(snapshot.connection === 'ready' && !busy && snapshot.learning?.active);
+  const isPhaseLed =
+    busy &&
+    (isBotPreLlmPhase(snapshot.activity.phase) ||
+      snapshot.activity.phase === 'queued' ||
+      snapshot.activity.phase === 'preparing' ||
+      snapshot.activity.phase === 'compacting' ||
+      snapshot.activity.phase === 'interrupting' ||
+      snapshot.activity.phase === 'stopping');
+
+  // Security handoff/approval: 2.5s alerting ('bang') burst then calm vigilant 'suspicious'.
+  useEffect(() => {
+    if (!securityAlertKey || snapshot.connection !== 'ready' || reducedMotion) {
+      setSecurityAlertPulse(false);
+      return undefined;
+    }
+    setSecurityAlertPulse(true);
+    const timer = window.setTimeout(() => setSecurityAlertPulse(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [reducedMotion, securityAlertKey, snapshot.connection]);
+
+  // Brief failure expression when a turn newly settles into 'failed' (so idle life stays interactive afterward).
+  useEffect(() => {
+    if (failureTargetKeyRef.current !== currentTargetKey) {
+      failureTargetKeyRef.current = currentTargetKey;
+      lastActivityPhaseRef.current = snapshot.activity.phase;
+      setFreshFailureActive(false);
+      return undefined;
+    }
+    const prevPhase = lastActivityPhaseRef.current;
+    lastActivityPhaseRef.current = snapshot.activity.phase;
+    if (snapshot.connection !== 'ready') {
+      setFreshFailureActive(false);
+      return undefined;
+    }
+    if (snapshot.activity.phase === 'failed' && prevPhase !== 'failed') {
+      setFreshFailureActive(true);
+      const timer = window.setTimeout(() => setFreshFailureActive(false), 3500);
+      return () => window.clearTimeout(timer);
+    }
+    if (snapshot.activity.phase !== 'failed') {
+      setFreshFailureActive(false);
+    }
+    return undefined;
+  }, [currentTargetKey, snapshot.activity.phase, snapshot.connection]);
+
+  // New proactive board alert triggers a 2.2s 'notifying' burst (unless DND suppresses popups).
+  useEffect(() => {
+    const resultId = snapshot.proactiveAlert?.resultId ?? null;
+    if (!resultId) return;
+    if (seenProactiveAlertIdRef.current === resultId) return;
+    seenProactiveAlertIdRef.current = resultId;
+    if (!dndMode) {
+      triggerInteraction('proactive-alert');
+    }
+  }, [dndMode, snapshot.proactiveAlert?.resultId, triggerInteraction]);
+
+  // Track busy -> idle successful turn settlement for 'finished' vs 'excited' burst.
+  useEffect(() => {
+    const parsedStartedAt = parseBotActivityStartedAt(snapshot.activity);
+    if (busyTargetKeyRef.current !== currentTargetKey) {
+      busyTargetKeyRef.current = currentTargetKey;
+      wasBusyRef.current = busy;
+      busyStartedAtRef.current = busy ? (parsedStartedAt ?? Date.now()) : null;
+      busyPeakToolCountRef.current = busy ? snapshot.toolCount : 0;
+      return;
+    }
+    if (busy) {
+      if (!wasBusyRef.current) {
+        busyStartedAtRef.current = parsedStartedAt ?? Date.now();
+        busyPeakToolCountRef.current = snapshot.toolCount;
+      } else {
+        busyPeakToolCountRef.current = Math.max(busyPeakToolCountRef.current, snapshot.toolCount);
+        if (busyStartedAtRef.current === null && parsedStartedAt !== null) {
+          busyStartedAtRef.current = parsedStartedAt;
+        }
+      }
+      wasBusyRef.current = true;
+      return;
+    }
+    if (wasBusyRef.current) {
+      wasBusyRef.current = false;
+      if (
+        snapshot.connection === 'ready' &&
+        snapshot.activity.phase !== 'failed' &&
+        snapshot.activity.phase !== 'stopped'
+      ) {
+        const elapsedMs = busyStartedAtRef.current !== null
+          ? Math.max(0, Date.now() - busyStartedAtRef.current)
+          : 0;
+        const peakToolCount = Math.max(busyPeakToolCountRef.current, snapshot.toolCount);
+        triggerInteraction('reply-finished', { elapsedMs, toolCount: peakToolCount });
+      }
+      busyStartedAtRef.current = null;
+      busyPeakToolCountRef.current = 0;
+    }
+  }, [busy, currentTargetKey, snapshot.activity, snapshot.connection, snapshot.toolCount, triggerInteraction]);
+
+  // Silent self-learning reflection: alternate 'curious' / 'reading' every 4.5s unless writing.
+  useEffect(() => {
+    if (!learningActive || snapshot.learning?.phase === 'writing' || !pageVisible || reducedMotion) {
+      setReflectionReadingPhase(false);
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      setReflectionReadingPhase((prev) => !prev);
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [learningActive, pageVisible, reducedMotion, snapshot.learning?.phase]);
+
+  // Fresh meaningful self-learning outcome triggers 'celebrate' (new/updated skill) or 'proud'.
+  useEffect(() => {
+    const outcome = snapshot.learning?.lastOutcome ?? null;
+    if (!outcome) return;
+    if (seenLearningOutcomeSeqRef.current === outcome.seq) return;
+    seenLearningOutcomeSeqRef.current = outcome.seq;
+    if (busy || snapshot.connection !== 'ready') return;
+    const hasMeaningfulSave =
+      outcome.status === 'completed' &&
+      ((outcome.updatedSkills?.length ?? 0) > 0 ||
+        (outcome.archivedSkills?.length ?? 0) > 0 ||
+        outcome.memoryUpdated === true);
+    if (!hasMeaningfulSave) return;
+    const finishedMs = Date.parse(outcome.finishedAt);
+    const isFresh = Number.isFinite(finishedMs) ? Date.now() - finishedMs <= 12_000 : true;
+    if (!isFresh) return;
+    triggerInteraction('learning-saved', { hasNewSkill: (outcome.updatedSkills?.length ?? 0) > 0 });
+  }, [busy, snapshot.connection, snapshot.learning?.lastOutcome, triggerInteraction]);
+
+  // Long reasoning pause (busy, no streaming, no active tool) alternates 'working' / 'thinking' ('dots') every 4.2s.
+  useEffect(() => {
+    if (
+      !busy ||
+      isStreamingReply ||
+      Boolean(snapshot.activeToolName) ||
+      isPhaseLed ||
+      !pageVisible ||
+      reducedMotion
+    ) {
+      setPulseThinkingMorph(false);
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      setPulseThinkingMorph((prev) => !prev);
+    }, 4200);
+    return () => window.clearInterval(timer);
+  }, [busy, isPhaseLed, isStreamingReply, pageVisible, reducedMotion, snapshot.activeToolName]);
+
+  const isPetAmbientIdle =
+    !busy &&
+    !isStreamingReply &&
+    !recording &&
+    !transcribing &&
+    !speaking &&
+    !isDropUploading &&
+    !awaitingSecurityApproval &&
+    !awaitingQuestionnaire &&
+    !learningActive &&
+    !freshFailureActive &&
+    !showComposer &&
+    !ctxMenuOpen &&
+    !settingsOpen;
+  isPetAmbientIdleRef.current = isPetAmbientIdle;
+
+  // Single lightweight 1s ambient lifecycle tick while visible and motion is allowed.
+  useEffect(() => {
+    if (!pageVisible || reducedMotion) {
+      if (reducedMotion) {
+        stepAmbientNow();
+      }
+      return undefined;
+    }
+    stepAmbientNow();
+    const timer = window.setInterval(() => {
+      stepAmbientNow();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pageVisible, reducedMotion, stepAmbientNow]);
+
+  useEffect(() => {
+    stepAmbientNow();
+  }, [dndMode, isPetAmbientIdle, stepAmbientNow]);
+
+  const localMascotOverride: GrokMascotState | null = isDropUploading
+    ? 'uploading'
+    : recording
+      ? 'listening'
+      : transcribing
+        ? 'thinking'
+        : speaking
+          ? (hasCustomMouth ? 'streaming' : 'dictating')
+          : !reducedMotion && (ambientState.state === 'dragging' || ambientState.state === 'scared')
+            ? ambientState.state
+            : null;
+
+  const activeAmbientBurst = ambientState.burst?.state ?? null;
+  const transientBurstEvent: MascotTransientEvent | null =
+    !reducedMotion && activeAmbientBurst && activeAmbientBurst !== 'proud'
+      ? activeAmbientBurst
+      : null;
+
+  const unifiedMascotState: GrokMascotState = resolveUnifiedMascotState({
+    isStopping: snapshot.connection === 'ready' && snapshot.activity.phase === 'stopping',
+    activityPhase: snapshot.connection === 'ready' ? snapshot.activity.phase : 'idle',
+    awaitingSecurityApproval: snapshot.connection === 'ready' && awaitingSecurityApproval,
+    alertPulseActive: securityAlertPulse,
+    isUploading: isDropUploading,
+    isTranscribing: transcribing,
+    isVoiceListening: recording,
+    isSpeakingTts: speaking,
+    hasCustomMouth,
+    awaitingResponse: snapshot.connection === 'ready' && awaitingQuestionnaire,
+    isStreaming: snapshot.connection === 'ready' && isStreamingReply,
+    isBusy: snapshot.connection === 'ready' && busy,
+    isPreLlmWaiting: snapshot.connection === 'ready' && busy && isBotPreLlmPhase(snapshot.activity.phase),
+    activeToolName: snapshot.connection === 'ready' ? snapshot.activeToolName : null,
+    pulseThinkingMorph,
+    transientEvent: transientBurstEvent,
+    settlementOutcome: freshFailureActive ? 'failed' : null,
+    learningActive,
+    learningPhase: snapshot.learning?.phase ?? null,
+    learningMode: snapshot.learning?.mode ?? null,
+    reflectionReadingPhase,
+    ambientState: reducedMotion ? 'idle' : ambientState.state,
+  });
+
+  const rawMascotState: GrokMascotState =
+    snapshot.connection === 'ready' && (snapshot.activity.phase === 'stopping' || awaitingSecurityApproval)
+      ? unifiedMascotState
+      : (localMascotOverride ?? unifiedMascotState);
   const hasLocalMascotOverride = localMascotOverride !== null;
 
   useEffect(() => {
@@ -1767,12 +2172,14 @@ export function PetApp() {
       return;
     }
 
+    pendingMascotDwellStateRef.current = plan.state;
     if (mascotDwellTimerRef.current === null) {
-      const nextState = plan.state;
       mascotDwellTimerRef.current = setTimeout(() => {
         mascotDwellTimerRef.current = null;
-        displayedMascotStateRef.current = nextState;
-        setDisplayedMascotState(nextState);
+        const committed = pendingMascotDwellStateRef.current ?? plan.state;
+        pendingMascotDwellStateRef.current = null;
+        displayedMascotStateRef.current = committed;
+        setDisplayedMascotState(committed);
       }, plan.delayMs);
     }
   }, [clearMascotDwellTimer, currentTargetKey, hasLocalMascotOverride, rawMascotState]);
@@ -1790,6 +2197,14 @@ export function PetApp() {
       ? 'primary'
       : 'attention';
 
+  const petMaxFrameRate = resolvePetMaxFrameRate({
+    mascotState: displayedMascotState,
+    busy,
+    recording,
+    transcribing,
+    speaking,
+  });
+  const isPetTalking = displayedMascotState === 'streaming' || (speaking && hasCustomMouth);
   const canRecallReply = Boolean(latestReply && (!activeBubble || activeBubble.kind !== 'speech'));
   canRecallReplyRef.current = canRecallReply;
   const dropActive = dropState?.phase === 'enter' || dropState?.phase === 'uploading';
@@ -1853,6 +2268,7 @@ export function PetApp() {
                     className="pet-ctx-item"
                     onClick={() => {
                       setCtxMenuOpen(false);
+                      triggerInteraction('open-composer');
                       if (composerStateRef.current.phase === 'open' || composerStateRef.current.phase === 'opening') {
                         requestCloseComposer();
                       } else {
@@ -1862,6 +2278,18 @@ export function PetApp() {
                     }}
                   >
                     <span>{composerRequested ? t('收起输入条', 'Close prompt') : t('唤出输入条', 'Quick prompt')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pet-ctx-item"
+                    onClick={() => {
+                      setCtxMenuOpen(false);
+                      triggerInteraction('poke');
+                    }}
+                  >
+                    <span>{t('逗一逗', 'Play with pet')}</span>
+                    <Sparkles size={12} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -1928,6 +2356,7 @@ export function PetApp() {
                       const next = !dndMode;
                       setDndMode(next);
                       writeLocal(DND_KEY, String(next));
+                      triggerInteraction('activity');
                       setCtxMenuOpen(false);
                     }}
                   >
@@ -2471,13 +2900,25 @@ export function PetApp() {
             type="button"
             className="pet-avatar"
             data-drop-active={dropActive ? 'true' : 'false'}
+            data-dragging={ambientState.isDragging ? 'true' : 'false'}
             data-pet-hit="true"
             data-pet-hit-pad="10"
             data-pet-hit-radius="26"
             aria-expanded={showComposer}
-            aria-label={t('单击对话，拖动移动，右键菜单', 'Click to chat, drag to move, right-click for menu') + ' · ' + snapshot.botName}
+            aria-label={t('单击对话，双击逗宠，拖动移动，右键菜单', 'Click to chat, double-click to play, drag to move, right-click for menu') + ' · ' + snapshot.botName}
+            onPointerEnter={() => {
+              hoveringAvatarRef.current = true;
+              setHoveringAvatar(true);
+              triggerInteraction('hover');
+            }}
+            onPointerLeave={() => {
+              hoveringAvatarRef.current = false;
+              setHoveringAvatar(false);
+              stepAmbientNow();
+            }}
             onContextMenu={(event) => {
               event.preventDefault();
+              triggerInteraction('activity');
               focusPendingRef.current = true;
               setCtxMenuOpen((open) => !open);
             }}
@@ -2486,29 +2927,82 @@ export function PetApp() {
               setCtxMenuOpen(false);
               clearAvatarPressResetTimer();
               avatarPressValidRef.current = true;
-              pointerRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+              const nowMs = Date.now();
+              pointerRef.current = {
+                id: event.pointerId,
+                x: event.clientX,
+                y: event.clientY,
+                ts: nowMs,
+                lastX: event.clientX,
+                lastY: event.clientY,
+                lastTs: nowMs,
+              };
               event.currentTarget.setPointerCapture(event.pointerId);
             }}
             onPointerMove={(event) => {
               const pointer = pointerRef.current;
               if (!pointer || pointer.id !== event.pointerId) return;
-              if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6) return;
+              const nowMs = Date.now();
+              if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6) {
+                pointer.lastX = event.clientX;
+                pointer.lastY = event.clientY;
+                pointer.lastTs = nowMs;
+                return;
+              }
+              const stepDx = event.clientX - pointer.lastX;
+              const stepDy = event.clientY - pointer.lastY;
+              const stepDtMs = Math.max(1, nowMs - pointer.lastTs);
+              const totalDx = event.clientX - pointer.x;
+              const totalDy = event.clientY - pointer.y;
+              const totalDtMs = Math.max(1, nowMs - pointer.ts);
               clearAvatarPressResetTimer();
               pointerRef.current = null;
               avatarPressValidRef.current = false;
               if (event.currentTarget.hasPointerCapture(event.pointerId)) {
                 event.currentTarget.releasePointerCapture(event.pointerId);
               }
-              void petWindow('drag').catch(report);
+              isDraggingRef.current = true;
+              lastScreenPosRef.current = {
+                x: typeof window.screenX === 'number' ? window.screenX : 0,
+                y: typeof window.screenY === 'number' ? window.screenY : 0,
+                ts: nowMs,
+              };
+              if (
+                isRapidDragMotion(stepDx, stepDy, stepDtMs) ||
+                isRapidDragMotion(totalDx, totalDy, totalDtMs)
+              ) {
+                triggerInteraction('drag-shake');
+              } else {
+                triggerInteraction('drag-start');
+              }
+              void petWindow('drag')
+                .then(() => {
+                  if (!isDraggingRef.current) return;
+                  clearDragEndTimer();
+                  dragEndTimerRef.current = setTimeout(() => {
+                    dragEndTimerRef.current = null;
+                    endPetDrag();
+                  }, 260);
+                })
+                .catch((error) => {
+                  endPetDrag();
+                  report(error);
+                });
             }}
             onPointerUp={() => {
               pointerRef.current = null;
               scheduleAvatarPressReset();
+              if (isDraggingRef.current) {
+                endPetDrag();
+              }
             }}
             onPointerCancel={() => {
               clearAvatarPressResetTimer();
               pointerRef.current = null;
               avatarPressValidRef.current = false;
+              if (isDraggingRef.current) {
+                endPetDrag();
+              }
             }}
             onLostPointerCapture={() => {
               pointerRef.current = null;
@@ -2518,6 +3012,16 @@ export function PetApp() {
               if (event.detail > 0 && !avatarPressValidRef.current) return;
               clearAvatarPressResetTimer();
               avatarPressValidRef.current = false;
+              if (event.detail >= 2) {
+                if (
+                  composerStateRef.current.phase === 'open' ||
+                  composerStateRef.current.phase === 'opening'
+                ) {
+                  requestCloseComposer();
+                }
+                return;
+              }
+              triggerInteraction('open-composer');
               if (settingsOpen) {
                 setSettingsOpen(false);
                 return;
@@ -2555,17 +3059,35 @@ export function PetApp() {
                 requestCloseComposer();
               }
             }}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              if (isDraggingRef.current || settingsOpen) return;
+              if (
+                composerStateRef.current.phase === 'open' ||
+                composerStateRef.current.phase === 'opening'
+              ) {
+                requestCloseComposer();
+              }
+              triggerInteraction('poke');
+            }}
           >
             {resolvedAvatar ? (
               <GrokBotAnimatedMark
                 seedId={avatarState.seedKey || targetKey(snapshot) || 'desktop-pet'}
                 shape={resolvedAvatar.shape}
                 color={resolvedAvatar.color}
+                eyeStyle={resolvedAvatar.eyeStyle}
+                mouthStyle={resolvedAvatar.mouthStyle}
+                allowSemanticEyeOverride={true}
                 state={displayedMascotState}
                 size={88}
-                maxFrameRate={busy || recording || transcribing || speaking ? 30 : 18}
+                maxFrameRate={petMaxFrameRate}
                 isPlaying={pageVisible}
-                isStatic={false}
+                isStatic={reducedMotion}
+                isEmphasized={hoveringAvatar}
+                isTalking={isPetTalking}
+                isFollowingPointer={pageVisible}
+                actionSignal={actionSignal}
               />
             ) : null}
             {showDotBadge ? <span className={`pet-badge-dot is-${dotTone}`} aria-hidden="true" /> : null}

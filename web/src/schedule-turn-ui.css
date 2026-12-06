@@ -1,0 +1,519 @@
+/* Scheduled turn hygiene, trigger strip, run grouping, and Scheme A fold group
+ * (shared across desktop & mobile). Strict Warm Mineral Stone / Obsidian Moss
+ * tokens from design-system/tokens.css; zero raw color literals; WebView-safe. */
+
+/* -------------------------------------------------------------------------- */
+/* Grouped scheduled run (trigger strip + paired assistant reply)             */
+/* -------------------------------------------------------------------------- */
+
+.pb-sched-run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  width: 100%;
+  min-width: 0;
+  padding-left: var(--space-3, 12px);
+  border-left: 2px solid var(--signal-primary-border, var(--border-default, var(--line)));
+  transition: border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-run.is-streaming {
+  border-left-color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.pb-sched-run.is-error {
+  border-left-color: var(--state-danger-border, var(--state-danger, var(--danger)));
+}
+
+.pb-sched-run.is-nested {
+  gap: 6px;
+  padding-left: 10px;
+}
+
+.pb-sched-run-reply {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Compact 1-line ScheduleTriggerStrip (collapsed by default)                 */
+/* -------------------------------------------------------------------------- */
+
+.pb-sched-trigger-strip {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-family: var(--font-sans);
+  overflow: hidden;
+  transition:
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-trigger-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px 6px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-sched-trigger-strip:hover {
+    border-color: var(--border-default, var(--color-line, var(--line)));
+  }
+
+  .pb-sched-trigger-bar:hover {
+    background: var(--surface-raised, var(--color-surface-2, var(--surface)));
+  }
+}
+
+.pb-sched-trigger-bar:active {
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+}
+
+.pb-sched-trigger-bar:active .pb-sched-trigger-icon {
+  transform: scale(0.95);
+}
+
+.pb-sched-trigger-bar:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: -2px;
+  border-radius: var(--radius-md, 12px);
+}
+
+.pb-sched-trigger-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs, 6px);
+  background: var(--signal-primary-soft, var(--color-primary-soft, var(--accent-soft)));
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+  transition: transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-trigger-heading {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.pb-sched-trigger-kind {
+  flex: none;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  white-space: nowrap;
+}
+
+.pb-sched-trigger-sep {
+  flex: none;
+  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
+  user-select: none;
+}
+
+.pb-sched-trigger-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pb-sched-trigger-skills {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pb-sched-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 132px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-raised, var(--color-surface-2, var(--surface)));
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 0.6875rem);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pb-sched-skill-chip.is-more {
+  max-width: none;
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-sched-trigger-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 0.6875rem);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
+  white-space: nowrap;
+}
+
+.pb-sched-trigger-chevron {
+  flex: none;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-trigger-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+/* Expanded trigger panel: single flat surface separated by a hairline. */
+.pb-sched-trigger-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: 10px var(--space-3, 12px) var(--space-3, 12px);
+  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  background: var(--surface-raised, var(--color-surface-2, var(--surface)));
+  min-width: 0;
+}
+
+.pb-sched-trigger-skills-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pb-sched-trigger-skills-label {
+  font-size: var(--text-2xs, 0.6875rem);
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  white-space: nowrap;
+}
+
+.pb-sched-trigger-prompt {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm, 0.8125rem);
+  line-height: 1.58;
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pb-sched-trigger-prompt.is-empty {
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-style: italic;
+}
+
+.pb-sched-raw-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding-top: var(--space-1, 4px);
+  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+}
+
+.pb-sched-raw-toggle {
+  position: relative;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 4px);
+  min-height: 26px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-raw-toggle::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max(100%, var(--tap-min, 44px));
+  height: max(100%, var(--tap-min, 44px));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-sched-raw-toggle:hover {
+    color: var(--ink-primary, var(--color-text, var(--text)));
+  }
+}
+
+.pb-sched-raw-toggle:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 2px;
+}
+
+.pb-sched-raw-pre {
+  margin: 0;
+  padding: var(--space-2, 8px) 10px;
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  border-radius: var(--radius-xs, 6px);
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 0.6875rem);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Scheme A ScheduleFoldGroup (2+ earlier consecutive completed runs)         */
+/* -------------------------------------------------------------------------- */
+
+.pb-sched-fold {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  font-family: var(--font-sans);
+  overflow: hidden;
+  transition:
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-fold-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px var(--space-3, 12px) 7px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pb-sched-fold:hover {
+    border-color: var(--border-default, var(--color-line, var(--line)));
+  }
+
+  .pb-sched-fold-header:hover {
+    background: var(--surface-raised, var(--color-surface-2, var(--surface)));
+  }
+}
+
+.pb-sched-fold-header:active {
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+}
+
+.pb-sched-fold-header:active .pb-sched-fold-badge {
+  transform: scale(0.95);
+}
+
+.pb-sched-fold-header:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: -2px;
+  border-radius: var(--radius-md, 12px);
+}
+
+.pb-sched-fold-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs, 6px);
+  background: var(--signal-primary-soft, var(--color-primary-soft, var(--accent-soft)));
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+  transition: transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-fold-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.pb-sched-fold-count {
+  flex: none;
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-primary, var(--color-text, var(--text)));
+  white-space: nowrap;
+}
+
+.pb-sched-fold-sep {
+  flex: none;
+  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
+  user-select: none;
+}
+
+.pb-sched-fold-latest {
+  flex: 1 1 80px;
+  min-width: 0;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-regular, 400);
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pb-sched-fold-latest-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-sched-fold-latest-title {
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.pb-sched-fold-latest-preview {
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+}
+
+.pb-sched-fold-chevron {
+  flex: none;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.pb-sched-fold-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.pb-sched-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  padding: var(--space-3, 12px);
+  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  background: var(--ground, var(--color-bg, var(--bg)));
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Responsive & Reduced Motion                                                */
+/* -------------------------------------------------------------------------- */
+
+@media (max-width: 520px) {
+  .pb-sched-run {
+    padding-left: 10px;
+  }
+
+  .pb-sched-trigger-skills {
+    display: none;
+  }
+
+  .pb-sched-fold-summary {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .pb-sched-fold-sep {
+    display: none;
+  }
+
+  .pb-sched-fold-latest {
+    flex: 1 0 100%;
+  }
+
+  .pb-sched-fold-body {
+    padding: 10px;
+  }
+}
+
+@media (pointer: coarse) {
+  .pb-sched-trigger-bar,
+  .pb-sched-fold-header {
+    min-height: var(--tap-min, 44px);
+    padding: var(--space-2, 8px) var(--space-3, 12px) var(--space-2, 8px) 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pb-sched-run,
+  .pb-sched-trigger-strip,
+  .pb-sched-trigger-bar,
+  .pb-sched-trigger-icon,
+  .pb-sched-trigger-chevron,
+  .pb-sched-raw-toggle,
+  .pb-sched-fold,
+  .pb-sched-fold-header,
+  .pb-sched-fold-badge,
+  .pb-sched-fold-chevron {
+    transition: none;
+  }
+}

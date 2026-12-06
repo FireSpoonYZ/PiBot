@@ -185,7 +185,7 @@ function directorySection(bots, task, deviceId, botId, limit) {
 /** executionContext comes only from the Host's validated frozen turn. */
 export function projectTaskContext({ activeTasks = [], directoryBots = [], deviceId, botId, executionContext = null } = {}) {
   const tasks = items(activeTasks).filter((task) => id(task.id));
-  const bots = items(directoryBots).filter((bot) => id(bot.botId) && id(bot.deviceId));
+  const bots = items(directoryBots).filter((bot) => id(bot.botId) && id(bot.deviceId) && !bot.archivedAt);
   const context = object(executionContext) && id(executionContext.taskId) ? executionContext : null;
   const focus = context ? tasks.find((task) => task.id === context.taskId) : null;
   const sections = [RULES];

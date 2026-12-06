@@ -1,6 +1,6 @@
 /* Shared Markdown Surface Styles (Android + Desktop).
- * Full-width left-aligned prose, crisp inset code blocks, clean hairline tables,
- * zero raw color literals, and full reduced-motion support.
+ * Full-width left-aligned prose, crisp inset code cards with header & syntax tokens,
+ * clean hairline tables, zero raw color literals, and full reduced-motion support.
  */
 
 .markdown {
@@ -75,6 +75,218 @@
   border-radius: var(--radius-xs, 6px);
   border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
   background: var(--surface-inset, var(--color-surface-1, var(--surface)));
+}
+
+/* Upgraded fenced code block card (header bar + wrap toggle + copy action) */
+.md-code-card {
+  margin: 12px 0;
+  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-inset, var(--color-surface-1, var(--surface)));
+  overflow: hidden;
+}
+
+.md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  min-height: 36px;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+}
+
+.md-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  letter-spacing: 0.01em;
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  user-select: none;
+}
+
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.md-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: auto;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.md-code-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .md-code-btn:hover:not(:disabled) {
+    background: var(--surface-raised, var(--color-surface-2));
+    border-color: var(--border-subtle, var(--color-line, var(--line)));
+    color: var(--ink-primary, var(--color-text, var(--text)));
+  }
+}
+
+.md-code-btn:active:not(:disabled) {
+  opacity: 0.78;
+}
+
+.md-code-btn:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 1px;
+}
+
+.md-code-btn.is-active {
+  background: var(--signal-primary-soft, var(--color-primary-soft));
+  border-color: var(--signal-primary-border, var(--border-default));
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.md-code-btn.is-copied {
+  background: var(--state-live-soft, var(--ok-soft));
+  border-color: var(--state-live-border, var(--border-default));
+  color: var(--state-live-ink, var(--state-live, var(--ok)));
+}
+
+.md-code-btn.is-error {
+  background: var(--state-danger-soft, var(--danger-soft));
+  border-color: var(--state-danger-border, var(--border-default));
+  color: var(--state-danger-ink, var(--state-danger, var(--danger)));
+}
+
+@media (pointer: coarse) {
+  .md-code-btn {
+    height: 32px;
+    padding: 0 10px;
+  }
+}
+
+.markdown .md-code-card .md-code-pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 14px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.markdown .md-code-card .md-code-pre.is-wrapped {
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdown .md-code-card .md-code-pre:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: -2px;
+  border-radius: 0 0 var(--radius-md, 12px) var(--radius-md, 12px);
+}
+
+.markdown .md-code-card .md-code-pre > code {
+  display: block;
+  font-size: 1em;
+}
+
+/* Lightweight syntax highlight token classes (strictly PiBot CSS tokens) */
+.pb-hl-comment {
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-style: italic;
+}
+
+.pb-hl-keyword {
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+  font-weight: var(--weight-medium, 500);
+}
+
+.pb-hl-string {
+  color: var(--state-live-ink, var(--state-live, var(--ok)));
+}
+
+.pb-hl-number {
+  color: var(--state-attention-ink, var(--state-attention, var(--warn)));
+}
+
+.pb-hl-type {
+  color: var(--state-info-ink, var(--state-info, var(--color-info)));
+}
+
+.pb-hl-function {
+  color: var(--state-info, var(--color-info));
+}
+
+.pb-hl-property {
+  color: var(--state-info, var(--color-info));
+}
+
+.pb-hl-tag {
+  color: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.pb-hl-attr {
+  color: var(--state-attention, var(--warn));
+}
+
+.pb-hl-variable {
+  color: var(--state-danger, var(--danger));
+}
+
+.pb-hl-operator,
+.pb-hl-punctuation {
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.pb-hl-diff-add {
+  background: var(--state-live-soft, var(--ok-soft));
+  color: var(--state-live-ink, var(--state-live, var(--ok)));
+  border-radius: 3px;
+}
+
+.pb-hl-diff-del {
+  background: var(--state-danger-soft, var(--danger-soft));
+  color: var(--state-danger-ink, var(--state-danger, var(--danger)));
+  border-radius: 3px;
+}
+
+.pb-hl-diff-hunk {
+  background: var(--state-info-soft, var(--brand-soft));
+  color: var(--state-info-ink, var(--state-info, var(--color-info)));
+  border-radius: 3px;
 }
 
 .markdown blockquote {
@@ -197,7 +409,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .markdown :is(a, .markdown-host-path) {
+  .markdown :is(a, .markdown-host-path),
+  .md-code-btn {
     transition: none;
   }
 }

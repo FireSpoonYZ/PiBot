@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { petWindow, petSurfaceWidth } from '../../desktop/web/src/pet/windowApi.ts';
 import { placePetPanels } from '../../desktop/web/src/pet/screenPlacement.ts';
 
 const petCss = readFileSync(new URL('../../desktop/web/src/pet/pet.css', import.meta.url), 'utf8');
@@ -163,4 +164,42 @@ test('Floating UI flips and aligns using the pet monitor, including after a drag
   const nearBottom = screen(1751, 890);
   assert.equal((await placePetPanels(nearBottom, { width: 320, height: 180, composerHeight: 52 })).composerAbove, false);
   assert.equal((await placePetPanels(nearBottom, { width: 320, height: 210, composerHeight: 82 })).composerAbove, true);
+});
+
+test('Windows keeps one surface and alignment across a composer toggle without reporting closed content as expanded', async (t) => {
+  const screen = { width: 1920, height: 1080, dock: { x: 0, y: 0, width: 120, height: 128 } };
+  let reserveComposerWidth = true;
+  const originalWindow = globalThis.window;
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
+    if (cmd === 'desktop_pet_screen') return screen;
+    return args.action === 'status' ? { reserveComposerWidth } : args;
+  } } };
+  t.after(() => {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  });
+  const closed = { width: 164, height: 128 };
+  const open = { width: 320, height: 180, composerHeight: 52 };
+  await petWindow('status');
+  for (const [x, y, side] of [[0, 0, 'left'], [600, 450, 'center'], [1800, 952, 'right']]) {
+    Object.assign(screen.dock, { x, y });
+    const idle = await petWindow('set-layout', undefined, closed);
+    const chat = await petWindow('set-layout', undefined, open);
+    assert.equal(idle.expanded, false);
+    assert.equal(chat.expanded, true);
+    assert.equal(idle.layout.width, chat.layout.width);
+    assert.equal(idle.layout.placement.dockSide, side);
+    assert.equal(chat.layout.placement.dockSide, side);
+  }
+  // Closing a wider bubble discards the obsolete edge alignment; the next normal open is centered.
+  Object.assign(screen.dock, { x: 110, y: 450 });
+  const bubble = await petWindow('set-layout', undefined, { width: 356, height: 404 });
+  assert.equal(bubble.layout.width, 356);
+  assert.equal(bubble.layout.placement.dockSide, 'left');
+  screen.dockSide = bubble.layout.placement.dockSide;
+  assert.equal((await petWindow('set-layout', undefined, closed)).layout.placement.dockSide, 'center');
+  reserveComposerWidth = false;
+  await petWindow('status');
+  assert.equal(petSurfaceWidth(closed.width), closed.width);
+  assert.equal((await petWindow('set-layout', undefined, closed)).layout.placement, undefined);
 });

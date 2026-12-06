@@ -71,6 +71,7 @@ import type {
   BotLiveState,
   ClearHistoryResult,
   CompactResult,
+  ContextStatus,
   DevicesDirectoryItem,
   ImageAttachment,
   RemoteControlMethodMap,
@@ -143,6 +144,12 @@ import {
   stripTrailingHostAttachmentLines,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
+import type { QuoteReplyItem } from './ComposerFlowStrips';
+import {
+  createPastedTextAttachment,
+  serializeMessageWithTextAttachments,
+  type PastedTextAttachment,
+} from './composer-enhancements';
 import type { GoogleApprovalSubmitPayload, QuestionnaireSubmitPayload, VaultUnlockSubmitPayload } from './ToolPresentation';
 import {
   IMAGE_MAX_COUNT,
@@ -223,6 +230,7 @@ import {
   maxHistoryEntryId,
   SlashCommandName,
   parseSlashCommand,
+  parseUiSlashCommand,
   useSlashAutocomplete,
   soulBytes,
   parseBotSoul,
@@ -722,6 +730,36 @@ export function HostPage({
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [bubbleActionTurn, setBubbleActionTurn] = useState<BubbleActionTurnState | null>(null);
   const [pendingRemoteQuote, setPendingRemoteQuote] = useState<{ seq: number; text: string; mode?: 'quote' | 'append' } | null>(null);
+  const [activeQuote, setActiveQuote] = useState<QuoteReplyItem | null>(null);
+  const activeQuoteRef = useRef<QuoteReplyItem | null>(activeQuote);
+  activeQuoteRef.current = activeQuote;
+  const updateActiveQuote = useCallback((quote: QuoteReplyItem | null) => {
+    activeQuoteRef.current = quote;
+    setActiveQuote(quote);
+  }, []);
+  const [localPastedTexts, setLocalPastedTexts] = useState<PastedTextAttachment[]>([]);
+  const localPastedTextsRef = useRef<PastedTextAttachment[]>(localPastedTexts);
+  localPastedTextsRef.current = localPastedTexts;
+  const localPastedTextCounterRef = useRef(1);
+  const addLocalPastedText = useCallback((content: string) => {
+    const idx = localPastedTextCounterRef.current++;
+    const next = [...localPastedTextsRef.current, createPastedTextAttachment(content, idx)];
+    localPastedTextsRef.current = next;
+    setLocalPastedTexts(next);
+  }, []);
+  const removeLocalPastedText = useCallback((id: string) => {
+    const next = localPastedTextsRef.current.filter(item => item.id !== id);
+    localPastedTextsRef.current = next;
+    setLocalPastedTexts(next);
+  }, []);
+  const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
+  const [contextStatusLoading, setContextStatusLoading] = useState(false);
+  const contextStatusReqSeqRef = useRef(0);
+  const refreshContextStatusRef = useRef<() => void>(() => {});
+  const [chatModelPopoverOpen, setChatModelPopoverOpen] = useState(false);
+  const [chatContextPopoverOpen, setChatContextPopoverOpen] = useState(false);
+  const handleOpenChatModelRef = useRef<() => void>(() => {});
+  const handleOpenChatContextRef = useRef<() => void>(() => {});
   // 当前聊天输入会话代际与归属：切换 Bot/scope 或退出聊天即递增并清空未发编辑，
   // 阻断 A→B→A 在途图像/停止/撤回/语音/命令回填新会话。
   const chatComposerSessionRef = useRef(0);
@@ -744,9 +782,16 @@ export function HostPage({
     chatDraftRef.current = '';
     chatDraftBodyPartsRef.current = [];
     chatDraftAttachmentsRef.current = [];
+    localPastedTextsRef.current = [];
+    localPastedTextCounterRef.current = 1;
+    activeQuoteRef.current = null;
     setChatDraft('');
     setChatDraftBodyParts([]);
     setChatDraftAttachments([]);
+    setLocalPastedTexts([]);
+    setActiveQuote(null);
+    setChatModelPopoverOpen(false);
+    setChatContextPopoverOpen(false);
     setComposerImageError('');
     setStopError('');
     setPendingRemoteQuote(null);
@@ -856,7 +901,7 @@ export function HostPage({
   const [editVoiceLang, setEditVoiceLang] = useState('自动'); // i18n-ok
 
   // Avatar Picker state (isolated per botKey so cross-Bot navigation never overwrites another Bot's draft)
-  const [avatarTabByBot, setAvatarTabByBot] = useState<Record<string, 'shape' | 'expression'>>({});
+  const [avatarTabByBot, setAvatarTabByBot] = useState<Record<string, 'shape' | 'eyes' | 'mouth'>>({});
   const [draftAvatarsByBot, setDraftAvatarsByBot] = useState<Record<string, BotAvatar>>({});
 
   // Bot Soul & Extensions state
@@ -3862,9 +3907,11 @@ export function HostPage({
     setDraftAvatarsByBot(prev =>
       prev[draftKey] ? prev : { ...prev, [draftKey]: { ...currentPreset } },
     );
-    setAvatarTabByBot(prev =>
-      prev[draftKey] ? prev : { ...prev, [draftKey]: 'shape' },
-    );
+    setAvatarTabByBot(prev => {
+      const existing = prev[draftKey] as string | undefined;
+      if (existing === 'shape' || existing === 'eyes' || existing === 'mouth') return prev;
+      return { ...prev, [draftKey]: existing === 'expression' ? 'eyes' : 'shape' };
+    });
     nav.push({
       screen: 'bot-avatar',
       botKey: targetBotKey,
@@ -3996,6 +4043,7 @@ export function HostPage({
         const doneText = t('已清空当前对话并重置上下文', 'Conversation cleared and context reset');
         setClearNotice(doneText);
         window.setTimeout(() => setClearNotice(prev => prev === doneText ? '' : prev), 2500);
+        refreshContextStatusRef.current();
         return true;
       }
       // 切换或重进会话后只影响服务端，不改新会话的输入/UI。
@@ -4018,6 +4066,7 @@ export function HostPage({
         : t('没有可压缩的历史', 'Nothing to compact');
       setClearNotice(compactText);
       window.setTimeout(() => setClearNotice(prev => prev === compactText ? '' : prev), 2500);
+      refreshContextStatusRef.current();
       return true;
     } catch (error) {
       // 异步完成时已切到别的会话或已重进：不向新会话写错误/提示，也不把失败当成成功。
@@ -4067,9 +4116,23 @@ export function HostPage({
       const hasFileRefs = hasCenterFileRefs(trimmedParts);
       const trimmed = hasFileRefs ? flattenBodyParts(trimmedParts) : draftSnapshot.trim();
       const draftAttachmentMetas = [...chatDraftAttachmentsRef.current];
-      if (!trimmed && !hasFileRefs && draftAttachmentMetas.length === 0) return;
+      const pastedTextsSnapshot = [...localPastedTextsRef.current];
+      const quoteSnapshot = activeQuoteRef.current;
+      if (!trimmed && !hasFileRefs && draftAttachmentMetas.length === 0 && pastedTextsSnapshot.length === 0) return;
       const command = parseSlashCommand(trimmed);
-      if (command && !hasFileRefs && draftAttachmentMetas.length === 0) { await runSlashCommand(command); return; }
+      if (command && !hasFileRefs && draftAttachmentMetas.length === 0 && pastedTextsSnapshot.length === 0) { await runSlashCommand(command); return; }
+      const uiCommand = !hasFileRefs && draftAttachmentMetas.length === 0 && pastedTextsSnapshot.length === 0
+        ? parseUiSlashCommand(trimmed)
+        : undefined;
+      if (uiCommand) {
+        chatDraftRef.current = '';
+        chatDraftBodyPartsRef.current = [];
+        setChatDraft('');
+        setChatDraftBodyParts([]);
+        if (uiCommand === '/model') handleOpenChatModelRef.current();
+        else if (uiCommand === '/context') handleOpenChatContextRef.current();
+        return;
+      }
       if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
         setOfflineNotice({ botKey: bot.key, text: t('中心离线，未发送。', 'Center offline; not sent.') });
         return;
@@ -4079,12 +4142,29 @@ export function HostPage({
       const capturedTaskScopeKey = taskScopeKey;
       const linkedTaskSnapshot = activeBotLinkedTask;
       const taskPrefix = activeBotTaskPrefix;
-      const composedBodyParts = hasFileRefs
-        ? (taskPrefix ? transformBodyPartsWithPrefix(taskPrefix, trimmedParts) : trimmedParts)
-        : undefined;
-      const composedText = composedBodyParts
-        ? flattenBodyParts(composedBodyParts)
-        : (taskPrefix ? (trimmed ? `${taskPrefix}${trimmed}` : taskPrefix.trimEnd()) : trimmed);
+      const quoteRaw = quoteSnapshot?.text?.trim() ?? '';
+      const quotePrefix = quoteRaw
+        ? `${quoteRaw.split(/\r\n|\r|\n/).slice(0, 6).map(line => `> ${line}`).join('\n')}\n\n`
+        : '';
+      const combinedPrefix = `${taskPrefix}${quotePrefix}`;
+      let composedBodyParts: BodyPart[] | undefined;
+      let composedText: string;
+      if (hasFileRefs) {
+        let parts = combinedPrefix ? transformBodyPartsWithPrefix(combinedPrefix, trimmedParts) : trimmedParts;
+        if (pastedTextsSnapshot.length > 0) {
+          const pastedSerialized = serializeMessageWithTextAttachments('', pastedTextsSnapshot);
+          if (pastedSerialized) {
+            parts = appendTextToBodyParts(parts, pastedSerialized, '\n\n');
+          }
+        }
+        composedBodyParts = normalizeBodyParts(parts);
+        composedText = flattenBodyParts(composedBodyParts);
+      } else {
+        const mergedDraft = serializeMessageWithTextAttachments(trimmed, pastedTextsSnapshot);
+        composedText = combinedPrefix
+          ? (mergedDraft ? `${combinedPrefix}${mergedDraft}` : combinedPrefix.trimEnd())
+          : mergedDraft;
+      }
       const attachmentIds = draftAttachmentMetas.map((a) => a.id);
       const submission: ChatPending = {
         botKey: bot.key, scopeKey, requestId: uuid(), text: composedText,
@@ -4102,9 +4182,14 @@ export function HostPage({
       chatDraftRef.current = '';
       chatDraftBodyPartsRef.current = [];
       chatDraftAttachmentsRef.current = [];
+      localPastedTextsRef.current = [];
+      localPastedTextCounterRef.current = 1;
+      activeQuoteRef.current = null;
       setChatDraft('');
       setChatDraftBodyParts([]);
       setChatDraftAttachments([]);
+      setLocalPastedTexts([]);
+      setActiveQuote(null);
       setComposerImageError('');
       setComposerMenuOpen(false);
       setChatTopMenuOpen(false);
@@ -4149,6 +4234,15 @@ export function HostPage({
         setChatDraft(restored);
         setChatDraftBodyParts(restoredParts);
         setChatDraftAttachments(restoredAtts);
+        if (pastedTextsSnapshot.length > 0) {
+          const restoredPasted = [...pastedTextsSnapshot, ...localPastedTextsRef.current];
+          localPastedTextsRef.current = restoredPasted;
+          setLocalPastedTexts(restoredPasted);
+        }
+        if (quoteSnapshot && !activeQuoteRef.current) {
+          activeQuoteRef.current = quoteSnapshot;
+          setActiveQuote(quoteSnapshot);
+        }
       };
       try {
         // Let React paint the optimistic turn before persistent storage or IPC.
@@ -4162,7 +4256,7 @@ export function HostPage({
           if (isSameChatComposerSession(scopeKey, capturedSession)) setOfflineNotice({ botKey: bot.key, text: t('目标离线，未发送。', 'Target offline; not sent.') });
           return;
         }
-        updateBotMeta(bot.key, { lastText: trimmed, updatedAt: Date.now(), unread: false });
+        updateBotMeta(bot.key, { lastText: trimmed || (pastedTextsSnapshot[0]?.content.slice(0, 80) ?? ''), updatedAt: Date.now(), unread: false });
         let receipt: HostSubmission;
         try {
           const result = await BotHost.call({
@@ -5191,6 +5285,7 @@ export function HostPage({
   const closeModelTarget = useCallback(() => {
     setModelTarget(null);
     refreshDirectoryAfterConfig();
+    refreshContextStatusRef.current();
   }, [refreshDirectoryAfterConfig]);
 
   const openModelPickerSheet = (tab: 'model' | 'capabilities' = 'model') => {
@@ -6139,28 +6234,8 @@ export function HostPage({
     [chatTurnsAfterDm, hideToolOutput, hideBotDm],
   );
   const chatSearchActive = chatSearchOpen && Boolean(chatSearchQuery.trim());
-  const visibleTurns = useMemo(() => {
-    const q = chatSearchQuery.trim().toLowerCase();
-    if (!chatSearchOpen || !q) return displayedChatTurns;
-    return displayedChatTurns.filter(
-      turn =>
-        turn.text.toLowerCase().includes(q) ||
-        Boolean(turn.attribution?.name && turn.attribution.name.toLowerCase().includes(q)) ||
-        Boolean(turn.publishedFiles?.some(file => file.name.toLowerCase().includes(q))) ||
-        Boolean(
-          turn.tools?.some(
-            tool =>
-              (isBotDmSendToTool(tool, turn) &&
-                ((tool.sendTo?.text && tool.sendTo.text.toLowerCase().includes(q)) ||
-                  (tool.sendTo?.targetName && tool.sendTo.targetName.toLowerCase().includes(q)))) ||
-              (!hideToolOutput &&
-                (tool.name.toLowerCase().includes(q) ||
-                  (tool.argSummary && tool.argSummary.toLowerCase().includes(q)) ||
-                  (tool.output && tool.output.toLowerCase().includes(q)))),
-          ),
-        ),
-    );
-  }, [displayedChatTurns, chatSearchOpen, chatSearchQuery, hideToolOutput]);
+  // Context-preserving in-chat find: never hide non-matching turns; InChatFindBar highlights matches in place.
+  const visibleTurns = displayedChatTurns;
 
   const markViewedBoardResult = useMarkViewedBoardResult(board, activeBoardTarget, active && screen === 'chat');
   useEffect(() => {
@@ -6784,6 +6859,8 @@ export function HostPage({
       setChatDraftBodyParts(nextParts);
     },
     onRun: command => void action.run(() => runSlashCommand(command)),
+    onOpenModel: () => handleOpenChatModelRef.current(),
+    onOpenContext: () => handleOpenChatContextRef.current(),
   });
   const anyDrawerOpen = leftDrawerOpen;
   const botIsOffline = (bot: UnifiedBotItem) => bot.hostKind === 'local'
@@ -7075,6 +7152,169 @@ export function HostPage({
     () => (chatScreenBot ? formatBotModelSummary(chatScreenBot, { connectedToCenter }) : null),
     [chatScreenBot, connectedToCenter],
   );
+
+  const contextTargetBot = chatScreenBot ?? activeBot ?? null;
+  const contextTargetBotRef = useRef<UnifiedBotItem | null>(contextTargetBot);
+  contextTargetBotRef.current = contextTargetBot;
+  const contextTargetBotKey = contextTargetBot?.key ?? '';
+  const contextTargetBotId = contextTargetBot?.botId ?? '';
+  const contextTargetHostKind = contextTargetBot?.hostKind ?? '';
+  const contextTargetArchived = Boolean(contextTargetBot?.archivedAt);
+  const contextTargetOnline = contextTargetBot?.online !== false;
+
+  const refreshContextStatus = useCallback(() => {
+    const bot = contextTargetBotRef.current;
+    if (!bot || bot.archivedAt || screenRef.current !== 'chat') {
+      setContextStatus(null);
+      setContextStatusLoading(false);
+      return;
+    }
+    const seq = ++contextStatusReqSeqRef.current;
+    const applyResult = (status: ContextStatus | null) => {
+      if (contextStatusReqSeqRef.current !== seq) return;
+      setContextStatus(status);
+      setContextStatusLoading(false);
+    };
+    if (bot.hostKind === 'local') {
+      if (localHostRef.current?.phase !== 'running') {
+        applyResult(null);
+        return;
+      }
+      setContextStatusLoading(true);
+      void BotHost.call({ method: 'contextStatus', params: { botId: bot.botId } })
+        .then(env => {
+          const raw = env?.result as ContextStatus | null | undefined;
+          applyResult(raw && typeof raw === 'object' ? raw : null);
+        })
+        .catch(() => {
+          applyResult(null);
+        });
+      return;
+    }
+    const api = remoteClientRef.current?.api;
+    if (bot.hostKind === 'remote' && remoteConnected && bot.online !== false && bot.remoteIdentity && api) {
+      setContextStatusLoading(true);
+      void api
+        .call(bot.remoteIdentity, 'contextStatus', { botId: bot.botId })
+        .then(res => {
+          const raw = res as ContextStatus | null | undefined;
+          applyResult(raw && typeof raw === 'object' ? raw : null);
+        })
+        .catch(() => {
+          applyResult(null);
+        });
+      return;
+    }
+    applyResult(null);
+  }, [
+    contextTargetBotKey,
+    contextTargetBotId,
+    contextTargetHostKind,
+    contextTargetArchived,
+    contextTargetOnline,
+    remoteConnected,
+    remoteIdentity?.generation,
+    localHost?.phase,
+  ]);
+  refreshContextStatusRef.current = refreshContextStatus;
+
+  useEffect(() => {
+    setChatModelPopoverOpen(false);
+    setChatContextPopoverOpen(false);
+  }, [screen, contextTargetBotKey]);
+
+  useEffect(() => {
+    contextStatusReqSeqRef.current += 1;
+    setContextStatus(null);
+    setContextStatusLoading(false);
+    if (screen === 'chat' && contextTargetBotKey && !contextTargetArchived) {
+      refreshContextStatus();
+    }
+  }, [
+    screen,
+    contextTargetBotKey,
+    contextTargetArchived,
+    contextTargetOnline,
+    localHost?.phase,
+    remoteConnected,
+    remoteIdentity?.generation,
+    refreshContextStatus,
+  ]);
+
+  const prevChatBusyForContextRef = useRef(false);
+  useEffect(() => {
+    const wasBusy = prevChatBusyForContextRef.current;
+    prevChatBusyForContextRef.current = isBotBusy;
+    if (screen === 'chat' && wasBusy && !isBotBusy && contextTargetBotKey && !contextTargetArchived) {
+      refreshContextStatus();
+    }
+  }, [screen, isBotBusy, contextTargetBotKey, contextTargetArchived, refreshContextStatus]);
+
+  const chatModelTargetDeviceId = chatScreenBot
+    ? chatScreenBot.hostKind === 'local'
+      ? (localHost?.deviceId || chatScreenBot.deviceId || '')
+      : chatScreenBot.hostId
+    : '';
+  const chatModelBrokerIdentity = useMemo<DesktopIdentity | null>(() => {
+    const api = remoteClientRef.current?.api;
+    if (!chatScreenBot || !api || !remoteConnected || !remoteIdentity || !chatModelTargetDeviceId) {
+      return null;
+    }
+    try {
+      return api.identityForTarget(chatModelTargetDeviceId);
+    } catch {
+      return null;
+    }
+  }, [
+    chatScreenBot?.key,
+    remoteConnected,
+    remoteIdentity?.profileId,
+    remoteIdentity?.generation,
+    chatModelTargetDeviceId,
+  ]);
+
+  const openChatModelSettings = useCallback(() => {
+    const target = contextTargetBotRef.current;
+    if (!target) return;
+    setChatModelPopoverOpen(false);
+    const api = remoteClientRef.current?.api;
+    if (remoteIdentity && remoteConnected && api && chatModelTargetDeviceId && target.key === activeBot?.key) {
+      try {
+        setModelTarget({
+          botKey: target.key,
+          botId: target.botId,
+          center: activeCenter,
+          identity: api.identityForTarget(chatModelTargetDeviceId),
+          api,
+          tab: 'model',
+        });
+        return;
+      } catch {
+        // Fallback to bot profile if broker target is not addressable
+      }
+    }
+    openBotProfile(target);
+  }, [contextTargetBotKey, activeBot?.key, remoteIdentity, remoteConnected, chatModelTargetDeviceId, activeCenter, openBotProfile]);
+
+  const handleOpenChatModel = useCallback(() => {
+    if (remoteClientRef.current?.api && chatModelBrokerIdentity && chatModelTargetDeviceId) {
+      setChatModelPopoverOpen(true);
+    } else {
+      openChatModelSettings();
+    }
+  }, [chatModelBrokerIdentity, chatModelTargetDeviceId, openChatModelSettings]);
+  handleOpenChatModelRef.current = handleOpenChatModel;
+
+  const handleOpenChatContext = useCallback(() => {
+    setChatContextPopoverOpen(true);
+    refreshContextStatus();
+  }, [refreshContextStatus]);
+  handleOpenChatContextRef.current = handleOpenChatContext;
+
+  const handleChatModelSwitched = useCallback(() => {
+    refreshDirectoryAfterConfig();
+    refreshContextStatus();
+  }, [refreshDirectoryAfterConfig, refreshContextStatus]);
 
   // C4: 当保活 ChatScreen 隐藏且 activeBot 临时切去其它 Bot 资料页时，保留隐藏态原 Bot 的已渲染轮次不闪烁。
   const lastChatScreenTurnsRef = useRef<{
@@ -7848,6 +8088,25 @@ export function HostPage({
           showLocalComposerStop={showLocalComposerStop}
           isDeletingActiveBot={deletingBots.current.has(chatScreenBot.key)}
           onSendMessage={delivery => void sendMessage(delivery)}
+          contextStatus={contextStatus}
+          contextStatusLoading={contextStatusLoading}
+          onRefreshContextStatus={refreshContextStatus}
+          contextPopoverOpen={chatContextPopoverOpen}
+          onContextPopoverOpenChange={setChatContextPopoverOpen}
+          connectedToCenter={connectedToCenter}
+          modelBrokerIdentity={chatModelBrokerIdentity}
+          modelTargetDeviceId={chatModelTargetDeviceId || undefined}
+          modelPopoverOpen={chatModelPopoverOpen}
+          onModelPopoverOpenChange={setChatModelPopoverOpen}
+          onOpenChatModel={handleOpenChatModel}
+          onOpenChatContext={handleOpenChatContext}
+          onOpenModelSettings={openChatModelSettings}
+          onModelSwitched={handleChatModelSwitched}
+          activeQuote={activeQuote}
+          onSetActiveQuote={updateActiveQuote}
+          localPastedTexts={localPastedTexts}
+          onAddLocalPastedText={addLocalPastedText}
+          onRemoveLocalPastedText={removeLocalPastedText}
         />
       )}
 
@@ -8108,8 +8367,14 @@ export function HostPage({
         const fallbackAvatar: BotAvatar = targetBot
           ? resolveBotAvatarPreset(botAvatarKey(targetBot), targetBot.role, targetBot.isPrimary)
           : editAvatarPreset;
-        const currentDraftAvatar = draftAvatarsByBot[draftKey] ?? fallbackAvatar;
-        const currentAvatarTab = avatarTabByBot[draftKey] ?? 'shape';
+        const currentDraftAvatar: BotAvatar = draftAvatarsByBot[draftKey] ?? fallbackAvatar;
+        const rawAvatarTab = avatarTabByBot[draftKey] as string | undefined;
+        const currentAvatarTab: 'shape' | 'eyes' | 'mouth' =
+          rawAvatarTab === 'shape' || rawAvatarTab === 'eyes' || rawAvatarTab === 'mouth'
+            ? rawAvatarTab
+            : rawAvatarTab === 'expression'
+              ? 'eyes'
+              : 'shape';
         return (
           <BotAvatarScreen
             activeBot={targetBot}
@@ -8131,7 +8396,7 @@ export function HostPage({
             }}
             onDone={() =>
               void action.run(async () => {
-                const avatarToSave = currentDraftAvatar;
+                const avatarToSave: BotAvatar = { ...currentDraftAvatar };
                 if (nav.previous?.screen === 'bot-profile' && targetBot) {
                   await saveAvatar(targetBot, avatarToSave);
                 }
@@ -8383,7 +8648,7 @@ export function HostPage({
       {modelTarget && activeBot?.key === modelTarget.botKey && activeBot.botId === modelTarget.botId &&
         activeCenter === modelTarget.center && remoteConnected && remoteIdentity?.generation === modelTarget.identity.generation &&
         (activeBot.hostKind === 'local' ? localHost?.deviceId : activeBot.hostId) === modelTarget.identity.targetDeviceId &&
-        (screen === 'bot-profile' || screen === 'bot-profile-manage' || (screen === 'bot-edit' && editMode === 'edit')) &&
+        (screen === 'chat' || screen === 'bot-profile' || screen === 'bot-profile-manage' || (screen === 'bot-edit' && editMode === 'edit')) &&
         (modelTarget.tab === 'capabilities' ? (
           <CapabilitiesPage
             key={`${modelTarget.center}|${modelTarget.botKey}|${modelTarget.identity.generation}|capabilities`}
@@ -8595,30 +8860,9 @@ export function HostPage({
                 icon: <Quote size={18} />,
                 onSelect: () => {
                   bubbleSheetSkipAutoFocusRef.current = true;
-                  const quoted =
-                    textToUse
-                      .split('\n')
-                      .slice(0, 6)
-                      .map(line => `> ${line}`)
-                      .join('\n') + '\n\n';
-                  if (activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current) {
-                    setPendingRemoteQuote(prev => ({ seq: (prev?.seq ?? 0) + 1, text: textToUse }));
-                  } else {
-                    const prevDraft = chatDraftRef.current;
-                    const prevParts =
-                      chatDraftBodyPartsRef.current.length > 0
-                        ? chatDraftBodyPartsRef.current
-                        : plainTextToBodyParts(prevDraft);
-                    const nextParts = hasCenterFileRefs(prevParts)
-                      ? appendTextToBodyParts(prevParts, quoted, '\n')
-                      : plainTextToBodyParts(prevDraft ? `${prevDraft.trimEnd()}\n${quoted}` : quoted);
-                    const nextText = hasCenterFileRefs(nextParts)
-                      ? flattenBodyParts(nextParts)
-                      : (prevDraft ? `${prevDraft.trimEnd()}\n${quoted}` : quoted);
-                    chatDraftRef.current = nextText;
-                    chatDraftBodyPartsRef.current = nextParts;
-                    setChatDraft(nextText);
-                    setChatDraftBodyParts(nextParts);
+                  const author = turn.role === 'user' ? t('我', 'You') : turn.attribution?.name || activeBot.role;
+                  updateActiveQuote({ turnId: turn.id, text: textToUse, author });
+                  if (!(activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current)) {
                     requestAnimationFrame(() => composerEditorRef.current?.focus());
                   }
                 },

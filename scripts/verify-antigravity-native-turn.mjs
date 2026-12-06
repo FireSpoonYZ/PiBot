@@ -1637,10 +1637,10 @@ async function run() {
       });
 
       const sessionsAfterT1 = readDeviceSessions(sessionsPath, deviceId);
-      assertRecord('Turn 1 persisted convId1 and agentName1 in sessions.json', () => {
+      assertRecord('Turn 1 persisted convId1 and static pibot-center agentName in sessions.json', () => {
         assert.equal(sessionsAfterT1.length, 1, `Expected 1 session in sessions.json after Turn 1, got ${sessionsAfterT1.length}`);
         assert.ok(typeof sessionsAfterT1[0].conversationId === 'string' && sessionsAfterT1[0].conversationId.length > 0);
-        assert.ok(typeof sessionsAfterT1[0].agentName === 'string' && sessionsAfterT1[0].agentName.length > 0);
+        assert.equal(sessionsAfterT1[0].agentName, 'pibot-center');
       });
       sessionId1 = sessionsAfterT1[0].sessionId;
       convId1 = sessionsAfterT1[0].conversationId;
@@ -1651,9 +1651,10 @@ async function run() {
 
       const agentMdPath = path.join(geminiDir, 'config', 'agents', agentName1, 'agent.md');
       const toolImageHookPath = path.join(geminiDir, 'config', 'agents', agentName1, 'tool-image-hooks.json');
-      assertRecord('Per-session custom agent.md + tool-image-hooks.json created without recall-hooks.json', () => {
+      assertRecord('Static pibot-center agent.md + tool-image-hooks.json created without per-session pibot-s-* directories or recall-hooks.json', () => {
         assert.equal(existsSync(agentMdPath), true, `Expected custom agent file at ${agentMdPath}`);
         assert.equal(existsSync(toolImageHookPath), true, `Expected tool-image hook config at ${toolImageHookPath}`);
+        assert.deepEqual(readdirSync(path.join(geminiDir, 'config', 'agents')), ['pibot-center'], 'Only static pibot-center directory should exist');
         assert.equal(sessionsAfterT1[0].toolImageHook, true, 'Session entry must record toolImageHook: true');
         assert.equal(findFilesByName(geminiDir, 'recall-hooks.json').length, 0, 'No recall-hooks.json should exist');
       });
@@ -2123,7 +2124,8 @@ async function run() {
         const s2 = newSessions[0];
         assert.ok(typeof s2.conversationId === 'string' && s2.conversationId.length > 0);
         assert.notEqual(s2.conversationId, convId1, 'New session after /clear must have convId2 !== convId1');
-        assert.notEqual(s2.agentName, agentName1, 'New session after /clear must have a distinct agentName');
+        assert.equal(s2.agentName, 'pibot-center', 'New session after /clear shares static pibot-center agentName');
+        assert.deepEqual(readdirSync(path.join(geminiDir, 'config', 'agents')), ['pibot-center'], 'No per-session agent directories should be created after /clear');
       });
 
       const s2 = newSessions[0];
