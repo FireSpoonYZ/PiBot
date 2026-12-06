@@ -438,6 +438,8 @@ test('planMascotTransition delays only non-overridden streaming-to-working trans
     ['streaming', 'listening'],
     ['streaming', 'thinking'],
     ['streaming', 'dictating'],
+    ['streaming', 'alerting'],
+    ['streaming', 'suspicious'],
     ['working', 'blocked'],
     ['working', 'idle'],
     ['blocked', 'working'],
@@ -453,6 +455,33 @@ test('planMascotTransition delays only non-overridden streaming-to-working trans
       planMascotTransition({ displayed, target, hasLocalOverride: true }),
       { kind: 'immediate', state: target },
       `${displayed} -> ${target} (override)`,
+    );
+  }
+
+  // Streaming -> non-streaming tool/work states also share the one-sided dwell delay unless locally overridden
+  const delayedToolTargets = [
+    'working',
+    'running',
+    'searching',
+    'writing',
+    'reading',
+    'progress',
+    'uploading',
+    'sending',
+    'receiving',
+    'spawning',
+    'waiting',
+  ];
+  for (const target of delayedToolTargets) {
+    assert.deepEqual(
+      planMascotTransition({ displayed: 'streaming', target, hasLocalOverride: false }),
+      { kind: 'delay', state: target, delayMs: STREAMING_TO_WORKING_DWELL_MS },
+      `streaming -> ${target} should dwell without override`,
+    );
+    assert.deepEqual(
+      planMascotTransition({ displayed: 'streaming', target, hasLocalOverride: true }),
+      { kind: 'immediate', state: target },
+      `streaming -> ${target} should commit immediately with local override`,
     );
   }
 });

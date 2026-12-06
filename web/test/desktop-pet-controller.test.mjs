@@ -561,9 +561,13 @@ test('stop clears stale streamingText, messages, and cards before reopen', async
   assert.equal(activeSnap.hasPendingUserTurn, false);
   assert.equal(activeSnap.questionnaire?.presentation.requestId, 'req-qa-1');
   assert.equal(activeSnap.handoff?.kind, 'vault-unlock');
+  assert.equal(activeSnap.awaitingSecurityApproval, true);
   assert.equal(activeSnap.canStop, true);
-  assert.equal(activeSnap.mascotState, 'blocked');
-  assert.equal('activeToolName' in activeSnap, false);
+  assert.equal(activeSnap.mascotState, 'alerting');
+  assert.equal(activeSnap.activeToolName, 'task_progress');
+  assert.equal(activeSnap.toolCount, 4);
+  assert.equal(activeSnap.hasThinking, false);
+  assert.equal(activeSnap.learning, null);
   assert.equal('todo' in activeSnap, false);
   assert.equal('task' in activeSnap, false);
 
@@ -586,7 +590,11 @@ test('stop clears stale streamingText, messages, and cards before reopen', async
     assert.equal(snap.questionnaire, null);
     assert.equal(snap.settledQuestionnaire, null);
     assert.equal(snap.handoff, null);
-    assert.equal('activeToolName' in snap, false);
+    assert.equal(snap.awaitingSecurityApproval, false);
+    assert.equal(snap.activeToolName, null);
+    assert.equal(snap.hasThinking, false);
+    assert.equal(snap.toolCount, 0);
+    assert.equal(snap.learning, null);
     assert.equal('todo' in snap, false);
     assert.equal('task' in snap, false);
     assert.equal(snap.canStop, false);
@@ -618,7 +626,11 @@ test('stop clears stale streamingText, messages, and cards before reopen', async
   assert.equal(afterDeliver[0].canStop, false);
   assert.equal(afterDeliver[0].questionnaire, null);
   assert.equal(afterDeliver[0].handoff, null);
-  assert.equal('activeToolName' in afterDeliver[0], false);
+  assert.equal(afterDeliver[0].awaitingSecurityApproval, false);
+  assert.equal(afterDeliver[0].activeToolName, null);
+  assert.equal(afterDeliver[0].hasThinking, false);
+  assert.equal(afterDeliver[0].toolCount, 0);
+  assert.equal(afterDeliver[0].learning, null);
   assert.equal('todo' in afterDeliver[0], false);
   assert.equal('task' in afterDeliver[0], false);
   assert.deepEqual(afterDeliver[0].messages, [
@@ -694,10 +706,13 @@ test('live stream end marks controller offline while keeping questionnaire read-
   const beforeEnd = h.controller.snapshot();
   assert.equal(beforeEnd.questionnaire?.interactive, true);
   assert.equal(beforeEnd.handoff?.kind, 'vault-unlock');
-  assert.equal(beforeEnd.mascotState, 'blocked');
+  assert.equal(beforeEnd.awaitingSecurityApproval, true);
+  assert.equal(beforeEnd.mascotState, 'alerting');
   assert.equal(beforeEnd.hasPendingUserTurn, true);
   assert.equal(typeof beforeEnd.generationId, 'string');
-  assert.equal('activeToolName' in beforeEnd, false);
+  assert.equal(beforeEnd.activeToolName, 'vault_unlock');
+  assert.equal(beforeEnd.toolCount, 3);
+  assert.equal(beforeEnd.hasThinking, false);
   assert.equal('todo' in beforeEnd, false);
   assert.equal('task' in beforeEnd, false);
 
@@ -709,9 +724,13 @@ test('live stream end marks controller offline while keeping questionnaire read-
   assert.equal(offline.hasPendingUserTurn, false);
   assert.equal(offline.mascotState, 'idle');
   assert.equal(offline.handoff, null);
+  assert.equal(offline.awaitingSecurityApproval, false);
+  assert.equal(offline.activeToolName, null);
+  assert.equal(offline.hasThinking, false);
+  assert.equal(offline.toolCount, 0);
+  assert.equal(offline.learning, null);
   assert.equal(offline.questionnaire?.presentation.requestId, 'req-qa-1');
   assert.equal(offline.questionnaire?.interactive, false);
-  assert.equal('activeToolName' in offline, false);
   assert.equal('todo' in offline, false);
   assert.equal('task' in offline, false);
   h.controller.stop();
@@ -892,7 +911,7 @@ test('offline primary from Center keeps real avatar ready, unconfigured marks re
   controller.stop();
 });
 
-test('multi-step tool turn tracks pending user turn, stable working mascot, and fresh generationId per segment', async () => {
+test('multi-step tool turn tracks pending user turn, expressive per-tool mascot morphs, and fresh generationId per segment', async () => {
   const runningActivity = {
     phase: 'running',
     source: 'primary',
@@ -960,7 +979,7 @@ test('multi-step tool turn tracks pending user turn, stable working mascot, and 
   assert.equal(snap.streamingText, 'Checking files first.');
   assert.equal(snap.generationId, firstGenId);
 
-  // 3. Intermediate text commits, generation clears, and multiple tools run without per-tool mascot morphs
+  // 3. Intermediate text commits, generation clears, and running tools drive expressive mascot morphs
   const withIntermediate = [...withUser, history(3, 'assistant', 'Checking files first.')];
   emit({
     history: withIntermediate,
@@ -977,14 +996,17 @@ test('multi-step tool turn tracks pending user turn, stable working mascot, and 
   ]);
   assert.equal(snap.streamingText, '');
   assert.equal(snap.generationId, null);
-  assert.equal(snap.mascotState, 'working');
-  assert.equal('activeToolName' in snap, false);
+  assert.equal(snap.mascotState, 'searching');
+  assert.equal(snap.activeToolName, 'grep');
+  assert.equal(snap.toolCount, 1);
   assert.equal('todo' in snap, false);
   assert.equal('task' in snap, false);
 
   emit({ tools: [toolSlot('call-1', 'grep', 'done'), toolSlot('call-2', 'write_file', 'running')] });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(snap.mascotState, 'writing');
+  assert.equal(snap.activeToolName, 'write_file');
+  assert.equal(snap.toolCount, 2);
   assert.equal(snap.generationId, null);
 
   emit({
@@ -995,7 +1017,9 @@ test('multi-step tool turn tracks pending user turn, stable working mascot, and 
     ],
   });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(snap.mascotState, 'progress');
+  assert.equal(snap.activeToolName, 'bash');
+  assert.equal(snap.toolCount, 3);
   assert.equal(snap.generationId, null);
 
   // 4. Next streaming segment gets a fresh generationId
@@ -1251,9 +1275,10 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
 
   // 1. Durable wait questionnaire while idle (busy: false) -> blocked
   assert.equal(h.controller.snapshot().questionnaire?.interactive, true);
+  assert.equal(h.controller.snapshot().awaitingSecurityApproval, false);
   assert.equal(h.controller.snapshot().mascotState, 'blocked');
 
-  // 2. Running handoff -> blocked
+  // 2. Running security approval handoff -> alerting (PetApp decays alerting -> suspicious after 2.5s)
   emit({
     busy: true,
     activity: runningActivity,
@@ -1262,7 +1287,8 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
   });
   assert.equal(h.controller.snapshot().questionnaire, null);
   assert.equal(h.controller.snapshot().handoff?.kind, 'vault-unlock');
-  assert.equal(h.controller.snapshot().mascotState, 'blocked');
+  assert.equal(h.controller.snapshot().awaitingSecurityApproval, true);
+  assert.equal(h.controller.snapshot().mascotState, 'alerting');
 
   // 3. Stopping overrides running handoff -> powering-down
   emit({ activity: stoppingActivity });
@@ -1276,6 +1302,7 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
     activity: failedActivity,
   });
   assert.equal(h.controller.snapshot().handoff, null);
+  assert.equal(h.controller.snapshot().awaitingSecurityApproval, false);
   assert.equal(h.controller.snapshot().mascotState, 'failed');
   assert.equal(h.controller.snapshot().error, 'Upstream failed');
 
@@ -1286,12 +1313,16 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
     tools: [runningVaultTool],
   });
   assert.equal(h.controller.snapshot().handoff?.kind, 'vault-unlock');
-  assert.equal(h.controller.snapshot().mascotState, 'blocked');
+  assert.equal(h.controller.snapshot().awaitingSecurityApproval, true);
+  assert.equal(h.controller.snapshot().mascotState, 'alerting');
 
   watch.callback({ frame: { type: 'end' } });
   const offline = h.controller.snapshot();
   assert.equal(offline.connection, 'offline');
   assert.equal(offline.handoff, null);
+  assert.equal(offline.awaitingSecurityApproval, false);
+  assert.equal(offline.activeToolName, null);
+  assert.equal(offline.toolCount, 0);
   assert.equal(offline.mascotState, 'idle');
   assert.equal(offline.generationId, null);
   assert.equal(offline.hasPendingUserTurn, false);
@@ -1493,4 +1524,150 @@ test('refresh reloads primary bot eyeStyle and mouthStyle live without flickerin
     h.calls.filter((call) => call.op === 'bot_directory').length,
     dirCallsBeforeStoppedRefresh,
   );
+});
+
+test('resolvePetMascotState and live telemetry cover security approval, phases, tools, thinking, and learning', async () => {
+  const mkActivity = (phase) => ({ phase, source: 'primary', scopeId: null, requestId: 't-rich', startedAt: null });
+
+  // Priority: stopping > awaitingSecurityApproval > awaitingUser > streaming > compacting/waiting/tool > failed > learning > idle
+  assert.equal(
+    resolvePetMascotState({
+      connection: 'ready',
+      activity: mkActivity('stopping'),
+      isStreaming: true,
+      awaitingUser: true,
+      awaitingSecurityApproval: true,
+    }),
+    'powering-down',
+  );
+  assert.equal(
+    resolvePetMascotState({
+      connection: 'ready',
+      activity: mkActivity('running'),
+      isStreaming: true,
+      awaitingUser: true,
+      awaitingSecurityApproval: true,
+    }),
+    'alerting',
+  );
+  assert.equal(
+    resolvePetMascotState({
+      connection: 'ready',
+      activity: mkActivity('compacting'),
+      isStreaming: false,
+      awaitingUser: false,
+    }),
+    'spawning',
+  );
+  for (const phase of ['queued', 'preparing', 'interrupting']) {
+    assert.equal(
+      resolvePetMascotState({
+        connection: 'ready',
+        activity: mkActivity(phase),
+        isStreaming: false,
+        awaitingUser: false,
+      }),
+      'waiting',
+      `expected waiting for activity.phase=${phase}`,
+    );
+  }
+  const toolCases = [
+    ['center_file_upload', 'uploading'],
+    ['web_search', 'searching'],
+    ['edit_file', 'writing'],
+    ['mail_send', 'sending'],
+    ['gmail_list', 'receiving'],
+    ['invoke_subagent', 'spawning'],
+    ['bash', 'progress'],
+    ['poll_status', 'waiting'],
+    ['read_file', 'reading'],
+    ['custom_unmapped_tool', 'working'],
+  ];
+  for (const [toolName, expected] of toolCases) {
+    assert.equal(
+      resolvePetMascotState({
+        connection: 'ready',
+        activity: mkActivity('running'),
+        isStreaming: false,
+        awaitingUser: false,
+        activeToolName: toolName,
+      }),
+      expected,
+      `tool ${toolName} should map to ${expected}`,
+    );
+  }
+  assert.equal(
+    resolvePetMascotState({
+      connection: 'ready',
+      activity: mkActivity('idle'),
+      isStreaming: false,
+      awaitingUser: false,
+      learning: { active: true, phase: 'reading' },
+    }),
+    'curious',
+  );
+  assert.equal(
+    resolvePetMascotState({
+      connection: 'ready',
+      activity: mkActivity('idle'),
+      isStreaming: false,
+      awaitingUser: false,
+      learning: { active: true, phase: 'writing' },
+    }),
+    'writing',
+  );
+
+  // Live telemetry projection for hasThinking, learning, and room/dm suppression
+  const h = harness();
+  h.controller.start();
+  await settle();
+  const watch = h.watches[0];
+  const emit = (changes) => watch.callback({ frame: { type: 'update', botId: 'local-main', changes } });
+
+  // Thinking in live generation without streaming text sets hasThinking: true
+  emit({
+    busy: true,
+    activity: mkActivity('running'),
+    generation: { text: '', thinking: 'Considering options...' },
+    tools: [],
+  });
+  assert.equal(h.controller.snapshot().hasThinking, true);
+  assert.equal(h.controller.snapshot().mascotState, 'working');
+
+  // Streaming text clears hasThinking
+  emit({
+    generation: { text: 'Here is the plan', thinking: 'Considering options...' },
+  });
+  assert.equal(h.controller.snapshot().hasThinking, false);
+  assert.equal(h.controller.snapshot().mascotState, 'streaming');
+
+  // Collaborative DM turn suppresses activeToolName, toolCount, and hasThinking
+  emit({
+    busy: true,
+    activity: { phase: 'running', source: 'dm', scopeId: 'dm-1', requestId: 'dm-r1', startedAt: null },
+    generation: { text: '', thinking: 'Secret DM thought' },
+    tools: [{ callId: 'c-dm', name: 'web_search', status: 'running', output: '', truncated: false, droppedBytes: 0, droppedLines: 0 }],
+  });
+  assert.equal(h.controller.snapshot().activeToolName, null);
+  assert.equal(h.controller.snapshot().toolCount, 0);
+  assert.equal(h.controller.snapshot().hasThinking, false);
+  assert.equal(h.controller.snapshot().mascotState, 'working');
+
+  // Self-learning active while idle surfaces learning state and writing/curious mascotState
+  emit({
+    busy: false,
+    activity: mkActivity('idle'),
+    generation: null,
+    tools: [],
+    learning: { active: true, phase: 'writing', mode: 'reflect', seq: 1 },
+  });
+  assert.equal(h.controller.snapshot().learning?.phase, 'writing');
+  assert.equal(h.controller.snapshot().mascotState, 'writing');
+
+  h.controller.stop();
+  assert.equal(h.controller.snapshot().learning, null);
+  assert.equal(h.controller.snapshot().hasThinking, false);
+  assert.equal(h.controller.snapshot().activeToolName, null);
+  assert.equal(h.controller.snapshot().toolCount, 0);
+  assert.equal(h.controller.snapshot().awaitingSecurityApproval, false);
 });

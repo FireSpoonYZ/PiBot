@@ -115,9 +115,12 @@ import BotBrowserPanel from '../../../web/src/bot-browser/BotBrowserPanel';
 import { desktopNativeBrowser, type DesktopNativeBrowser } from './nativeBrowser';
 import { createGoogleSetupDesktopBridge } from './googleSetupWindow';
 import { createBrowserFrameSubscriber } from '../../../web/src/bot-browser/relayStream';
-import { GOOGLE_APPROVAL_ACTION } from '../../../center-contract/google-workspace.js';
+import {
+  GOOGLE_APPROVAL_ACTION,
+  GOOGLE_APPROVAL_PRESENTATION_KIND,
+} from '../../../center-contract/google-workspace.js';
 import { createBrowserControlRequest } from '../../../web/src/google/googleClient';
-import { GrokBotAvatar } from '../../../web/src/GrokBotAvatar';
+import { GrokBotAvatar, type MascotTransientEvent } from '../../../web/src/GrokBotAvatar';
 import { BotBoard } from '../../../web/src/BotBoard';
 import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget } from '../../../web/src/useBotBoard';
 import {
@@ -2758,9 +2761,49 @@ function PrimaryChatPane({
   const onLiveActivityRef = useRef(onLiveActivity);
   onLiveActivityRef.current = onLiveActivity;
 
+  const [transientEvent, setTransientEvent] = useState<MascotTransientEvent | null>(null);
+  const transientTimerRef = useRef<number | null>(null);
+  const transientActiveRef = useRef(true);
+  const transientScope = `${sess}:${bot.botId}`;
+  const transientScopeRef = useRef(transientScope);
+  transientScopeRef.current = transientScope;
+  const emitTransientEvent = useCallback((event: MascotTransientEvent, expectedScope?: string, durationMs = 1650) => {
+    if (!transientActiveRef.current) return;
+    if (expectedScope !== undefined && transientScopeRef.current !== expectedScope) return;
+    if (transientTimerRef.current !== null) {
+      window.clearTimeout(transientTimerRef.current);
+      transientTimerRef.current = null;
+    }
+    setTransientEvent(event);
+    transientTimerRef.current = window.setTimeout(() => {
+      transientTimerRef.current = null;
+      if (transientActiveRef.current) {
+        setTransientEvent(null);
+      }
+    }, durationMs);
+  }, []);
+  useEffect(() => {
+    transientActiveRef.current = true;
+    return () => {
+      transientActiveRef.current = false;
+      if (transientTimerRef.current !== null) {
+        window.clearTimeout(transientTimerRef.current);
+        transientTimerRef.current = null;
+      }
+    };
+  }, []);
+  useEffect(() => {
+    if (transientTimerRef.current !== null) {
+      window.clearTimeout(transientTimerRef.current);
+      transientTimerRef.current = null;
+    }
+    setTransientEvent(null);
+  }, [transientScope]);
+
   /** 问卷提交复用现有 callCapabilityAction；deviceId/botId 取自当前身份与 Bot。 */
   const submitQuestionnaire = useCallback(
     async (installationId: string, input: QuestionnaireSubmitPayload): Promise<unknown> => {
+      const originScope = transientScopeRef.current;
       const current = api.identity;
       if (isArchived || !identity || !current || !api.transportConnected ||
         current.profileId !== identity.profileId || current.targetDeviceId !== identity.targetDeviceId ||
@@ -2777,9 +2820,12 @@ function PrimaryChatPane({
           input,
         },
       });
+      if (!input.cancelled) {
+        emitTransientEvent('approving', originScope);
+      }
       return reply?.result;
     },
-    [api, identity, isArchived, bot.botId],
+    [api, identity, isArchived, bot.botId, emitTransientEvent],
   );
 
   // Private prompts are tied to this Host generation and never queued or sent as chat.
@@ -2796,12 +2842,26 @@ function PrimaryChatPane({
     return api.call(identity, method, input);
   }, [api, identity, isArchived]);
   const submitVaultUnlock = useCallback(
-    (input: VaultUnlockSubmitPayload) => callPrivateChatControl('vaultControl', { action: 'respondUnlock', ...input }),
-    [callPrivateChatControl],
+    async (input: VaultUnlockSubmitPayload) => {
+      const originScope = transientScopeRef.current;
+      const result = await callPrivateChatControl('vaultControl', { action: 'respondUnlock', ...input });
+      if (!input.cancelled) {
+        emitTransientEvent('approving', originScope);
+      }
+      return result;
+    },
+    [callPrivateChatControl, emitTransientEvent],
   );
   const respondGoogleApproval = useCallback(
-    (input: GoogleApprovalSubmitPayload) => callPrivateChatControl(GOOGLE_APPROVAL_ACTION, input),
-    [callPrivateChatControl],
+    async (input: GoogleApprovalSubmitPayload) => {
+      const originScope = transientScopeRef.current;
+      const result = await callPrivateChatControl(GOOGLE_APPROVAL_ACTION, input);
+      if (!('cancelled' in input && input.cancelled)) {
+        emitTransientEvent('approving', originScope);
+      }
+      return result;
+    },
+    [callPrivateChatControl, emitTransientEvent],
   );
 
   const fallbackCallBrowser = useMemo(
@@ -3703,6 +3763,7 @@ function PrimaryChatPane({
     } catch (e) {
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
       setSendNotice(null);
+      emitTransientEvent('confused');
       if (command === '/clear') {
         const { message, isUnknown } = describeClearError('/clear', e, api.transportConnected, tErr);
         setSendError(message);
@@ -3845,10 +3906,12 @@ function PrimaryChatPane({
       pastedTextAttachments.length > 0
     ) {
       setSendError(t('请等待当前任务结束、处理未确认的发送，并移除附件或路径引用后再执行命令。', 'Wait for the current turn, resolve unconfirmed sends, and clear attachments/paths before running this command.'));
+      emitTransientEvent('confused');
       return false;
     }
     if (!online) {
       setSendError(t(`离线：${command} 未执行，当前输入保留，连接后请重试。`, `Offline: ${command} not run; draft kept until reconnected.`));
+      emitTransientEvent('confused');
       return false;
     }
     void runSlash(command);
@@ -4053,6 +4116,7 @@ function PrimaryChatPane({
     } else if (rec.state === 'rejected') {
       // 确定终态：本地 attempt 结束，原记录保留在待发送面板
       composer.finishSend(handle);
+      emitTransientEvent('confused');
       setSendError(
         rec.lastError?.code === 'MODEL_NO_VISION'
           ? 'MODEL_NO_VISION: model does not accept image input'
@@ -4967,6 +5031,20 @@ function PrimaryChatPane({
 
   // 正文从 Host 受理起显示任务活动；live 就绪后以 live.turnAdmission 为权威，未受理发送中不伪装成 queued。
   const effectiveTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : (rawLive !== null ? null : turnAdmission);
+  const failedAdmissionKey =
+    effectiveTurnAdmission?.phase === 'failed'
+      ? `${sess}:${bot.botId}:${effectiveTurnAdmission.requestId}:${effectiveTurnAdmission.error?.code ?? ''}`
+      : null;
+  const lastFailedAdmissionKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!failedAdmissionKey) {
+      lastFailedAdmissionKeyRef.current = null;
+      return;
+    }
+    if (lastFailedAdmissionKeyRef.current === failedAdmissionKey) return;
+    lastFailedAdmissionKeyRef.current = failedAdmissionKey;
+    emitTransientEvent('confused');
+  }, [failedAdmissionKey, emitTransientEvent]);
   const liveActivity = resolveBotActivity(live);
   const transcriptActivity: BotActivity =
     stopping && liveActivity.phase !== 'stopping' && liveActivity.phase !== 'interrupting'
@@ -5174,6 +5252,23 @@ function PrimaryChatPane({
         ?.map(tool => (tool.status === 'running' ? readToolPresentation(tool.presentation) : null))
         .find(pres => pres?.kind === 'google-browser-takeover') ?? null)
     : null;
+  const isUploading = imageUploading || uploadStrip.items.some((item) => item.status === 'uploading');
+  const awaitingSecurityApproval = Boolean(
+    pendingBrowserTakeover ||
+      (online &&
+        !isArchived &&
+        live?.busy &&
+        !liveEnded &&
+        !liveError &&
+        live.tools?.some((tool) => {
+          if (tool.status !== 'running' || !tool.presentation) return false;
+          const pres = readToolPresentation(tool.presentation);
+          return (
+            (pres?.kind === 'vault-unlock' && pres.status === 'pending') ||
+            (pres?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND && pres.status === 'pending')
+          );
+        })),
+  );
   const settingsTab = inspectorPage && inspectorPage.id !== 'management' ? inspectorPage.id : null;
   primaryShortcutBlockedRef.current = browserOpen || stopConfirmOpen || confirmArchive || confirmDelete || confirmClear;
   useTypingRedirect({
@@ -5421,6 +5516,7 @@ function PrimaryChatPane({
             onCycleWaitingTask={onCycleWaitingTask}
             onConfirmPlan={async (taskId, expectedRevision) => {
               if (!onRunTaskAction) return;
+              const originScope = transientScopeRef.current;
               setTaskBannerBusy(true);
               try {
                 const target = tasks.find((item) => item.id === taskId);
@@ -5435,6 +5531,7 @@ function PrimaryChatPane({
                   },
                   { rethrow: true },
                 );
+                emitTransientEvent('celebrate', originScope);
               } finally {
                 setTaskBannerBusy(false);
               }
@@ -5442,6 +5539,7 @@ function PrimaryChatPane({
             onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
             onAnswerPrompt={async (taskId, answer, expectedRevision) => {
               if (!onRunTaskAction) return;
+              const originScope = transientScopeRef.current;
               setTaskBannerBusy(true);
               try {
                 const target = tasks.find((item) => item.id === taskId);
@@ -5457,6 +5555,7 @@ function PrimaryChatPane({
                   },
                   { rethrow: true },
                 );
+                emitTransientEvent('approving', originScope);
               } finally {
                 setTaskBannerBusy(false);
               }
@@ -5511,6 +5610,7 @@ function PrimaryChatPane({
             onCycleWaitingTask={onCycleWaitingTask}
             onConfirmPlan={async (taskId, expectedRevision) => {
               if (!onRunTaskAction) return;
+              const originScope = transientScopeRef.current;
               setTaskBannerBusy(true);
               try {
                 const target = tasks.find((item) => item.id === taskId);
@@ -5525,6 +5625,7 @@ function PrimaryChatPane({
                   },
                   { rethrow: true },
                 );
+                emitTransientEvent('celebrate', originScope);
               } finally {
                 setTaskBannerBusy(false);
               }
@@ -5532,6 +5633,7 @@ function PrimaryChatPane({
             onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
             onAnswerPrompt={async (taskId, answer, expectedRevision) => {
               if (!onRunTaskAction) return;
+              const originScope = transientScopeRef.current;
               setTaskBannerBusy(true);
               try {
                 const target = tasks.find((item) => item.id === taskId);
@@ -5547,6 +5649,7 @@ function PrimaryChatPane({
                   },
                   { rethrow: true },
                 );
+                emitTransientEvent('approving', originScope);
               } finally {
                 setTaskBannerBusy(false);
               }
@@ -5590,6 +5693,7 @@ function PrimaryChatPane({
     taskScopeKey,
     onOpenTask,
     inspectorTab,
+    emitTransientEvent,
   ]);
   const example = '帮我梳理今天的待办事项。';
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter });
@@ -5776,6 +5880,9 @@ function PrimaryChatPane({
         knownBots={knownBots}
         activity={transcriptActivity}
         awaitingAnswer={Boolean(awaitingAnswer || activeQuestionnaire)}
+        awaitingSecurityApproval={awaitingSecurityApproval}
+        isUploading={isUploading}
+        transientEvent={transientEvent}
         avatarKey={botAvatarKey(bot)}
         devicePlatform={devicePlatform}
         search={chatSearch}
@@ -5829,6 +5936,7 @@ function PrimaryChatPane({
         onConfirmTaskPlan={
           !isArchived && onRunTaskAction
             ? async (taskId) => {
+                const originScope = transientScopeRef.current;
                 const target = tasks.find((item) => item.id === taskId);
                 await onRunTaskAction(
                   {
@@ -5841,12 +5949,14 @@ function PrimaryChatPane({
                   },
                   { rethrow: true },
                 );
+                emitTransientEvent('celebrate', originScope);
               }
             : undefined
         }
         onAnswerTaskPrompt={
           !isArchived && onRunTaskAction
             ? async (taskId, answer) => {
+                const originScope = transientScopeRef.current;
                 const target = tasks.find((item) => item.id === taskId);
                 await onRunTaskAction(
                   {
@@ -5860,6 +5970,7 @@ function PrimaryChatPane({
                   },
                   { rethrow: true },
                 );
+                emitTransientEvent('approving', originScope);
               }
             : undefined
         }

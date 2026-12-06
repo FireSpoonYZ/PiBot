@@ -6,8 +6,10 @@ import type {
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../../center-contract/google-workspace.js';
 import type {
   BotDirectoryEntry,
+  BotLearningLiveState,
   BotLiveState,
   LiveHistoryItem,
+  LiveTool,
   QuestionnairePresentation,
 } from '../../../../host-core/index.js';
 import {
@@ -17,6 +19,7 @@ import {
   type BotActivity,
 } from '../../../../web/src/botActivity.ts';
 import type { GrokMascotState } from '../../../../web/src/grokMascotEngine.ts';
+import { resolveBotToolMascotState } from '../../../../web/src/mascotStateMachine.ts';
 import { toError } from '../api.ts';
 import { hostStatus, type HostStatus } from '../hostService.ts';
 import type { DesktopIdentity, DesktopPanelApi, ObservationHandle } from '../types';
@@ -353,19 +356,103 @@ export function projectPetMessages(history: readonly LiveHistoryItem[]): PetMess
   return projectPetTranscript(history).messages;
 }
 
+function extractActiveToolName(tools: readonly LiveTool[] | undefined): string | null {
+  if (!Array.isArray(tools)) return null;
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    const tool = tools[i];
+    if (!tool || tool.status !== 'running') continue;
+    const name = typeof tool.name === 'string' ? tool.name.trim() : '';
+    if (name) return name;
+  }
+  return null;
+}
+
+function hasThinkingPayload(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (!Array.isArray(value)) return false;
+  for (const part of value) {
+    if (!isRecord(part) || part.type !== 'thinking') continue;
+    if (typeof part.thinking === 'string' && part.thinking.trim().length > 0) return true;
+    if (typeof part.text === 'string' && part.text.trim().length > 0) return true;
+  }
+  return false;
+}
+
+function detectLiveThinking(live: BotLiveState, hasStreamingText: boolean): boolean {
+  if (hasStreamingText) return false;
+  const rawGen: unknown = live.generation;
+  if (isRecord(rawGen)) {
+    if (hasThinkingPayload(rawGen.thinking) || hasThinkingPayload(rawGen.blocks)) {
+      return true;
+    }
+  }
+  const history = Array.isArray(live.history) ? live.history : [];
+  const cutoff = history.reduce((last, item) => (item?.kind === 'pi.reset' ? Math.max(last, item.id) : last), 0);
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (!item || item.id <= cutoff) continue;
+    if (item.kind === 'host.scope-message') continue;
+    const channel = item.attribution?.channel;
+    if (channel === 'room' || channel === 'dm') continue;
+    const rawModel: unknown = (item as LiveHistoryItem & { model?: unknown }).model;
+    const blocks: readonly unknown[] = Array.isArray(rawModel) && rawModel.length > 0
+      ? rawModel
+      : Array.isArray(item.messages)
+        ? item.messages
+        : [];
+    for (let j = blocks.length - 1; j >= 0; j -= 1) {
+      const msg = blocks[j];
+      if (!isRecord(msg)) continue;
+      if (msg.role === 'user') return false;
+      if (msg.role === 'assistant') {
+        if (
+          hasThinkingPayload(msg.thinking) ||
+          hasThinkingPayload(msg.content) ||
+          hasThinkingPayload(msg.blocks)
+        ) {
+          return true;
+        }
+        if (typeof msg.text === 'string' && msg.text.trim().length > 0) {
+          return false;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function resolvePetMascotState(params: {
   connection: DesktopPetSnapshot['connection'];
   activity: BotActivity;
   isStreaming: boolean;
   awaitingUser: boolean;
+  activeToolName?: string | null;
+  awaitingSecurityApproval?: boolean;
+  learning?: BotLearningLiveState | null;
 }): GrokMascotState {
   if (params.connection !== 'ready') return 'idle';
   if (params.activity.phase === 'stopping') return 'powering-down';
+  if (params.awaitingSecurityApproval) return 'alerting';
   if (params.awaitingUser) return 'blocked';
   if (isBotActivityBusy(params.activity)) {
-    return params.isStreaming ? 'streaming' : 'working';
+    if (params.isStreaming) return 'streaming';
+    if (params.activity.phase === 'compacting') return 'spawning';
+    if (
+      params.activity.phase === 'queued' ||
+      params.activity.phase === 'preparing' ||
+      params.activity.phase === 'interrupting'
+    ) {
+      return 'waiting';
+    }
+    if (typeof params.activeToolName === 'string' && params.activeToolName.trim()) {
+      return resolveBotToolMascotState(params.activeToolName);
+    }
+    return 'working';
   }
   if (params.activity.phase === 'failed') return 'failed';
+  if (params.learning?.active) {
+    return params.learning.phase === 'writing' ? 'writing' : 'curious';
+  }
   return 'idle';
 }
 
@@ -568,6 +655,7 @@ export function createDesktopPetController(
       botId: null, botName: 'PiBot', avatar: null, avatarReady: false, avatarRevision: undefined, messages: [],
       hasPendingUserTurn: false,
       activity: resolveBotActivity(null), mascotState: 'idle',
+      activeToolName: null, hasThinking: false, toolCount: 0, learning: null, awaitingSecurityApproval: false,
       streamingText: '', generationId: null, canStop: false,
       questionnaire: null, settledQuestionnaire: null, handoff: null,
     });
@@ -578,6 +666,7 @@ export function createDesktopPetController(
     publish({
       connection: 'offline', error: message, canStop: false,
       activity: resolveBotActivity(null), mascotState: 'idle',
+      activeToolName: null, hasThinking: false, toolCount: 0, learning: null, awaitingSecurityApproval: false,
       hasPendingUserTurn: false, streamingText: '', generationId: null,
       handoff: null,
       questionnaire: value.questionnaire
@@ -607,7 +696,13 @@ export function createDesktopPetController(
     }
     const transcript = projectPetTranscript(next.history);
     const cards = projectPetCards(next, activity, true);
-    const awaitingUser = Boolean(cards.questionnaire?.interactive || cards.handoff);
+    const tools = Array.isArray(next.tools) ? next.tools : [];
+    const activeToolName = suppressStreaming ? null : extractActiveToolName(tools);
+    const toolCount = suppressStreaming ? 0 : tools.length;
+    const hasThinking = suppressStreaming ? false : detectLiveThinking(next, Boolean(text));
+    const learning = next.learning ?? null;
+    const awaitingSecurityApproval = Boolean(cards.handoff);
+    const awaitingUser = Boolean(cards.questionnaire?.interactive || awaitingSecurityApproval);
     publish({
       connection: 'ready',
       activity,
@@ -617,7 +712,15 @@ export function createDesktopPetController(
         activity,
         isStreaming: Boolean(text),
         awaitingUser,
+        activeToolName,
+        awaitingSecurityApproval,
+        learning,
       }),
+      activeToolName,
+      hasThinking,
+      toolCount,
+      learning,
+      awaitingSecurityApproval,
       messages: transcript.messages,
       hasPendingUserTurn: transcript.hasPendingUserTurn,
       streamingText: text,
@@ -963,6 +1066,11 @@ export function createDesktopPetController(
       hasPendingUserTurn: false,
       activity: resolveBotActivity(null),
       mascotState: 'idle',
+      activeToolName: null,
+      hasThinking: false,
+      toolCount: 0,
+      learning: null,
+      awaitingSecurityApproval: false,
       streamingText: '',
       generationId: null,
       canStop: false,

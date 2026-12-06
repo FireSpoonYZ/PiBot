@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, Code2, Copy, Pencil, Quote } from 'lucide-react';
 import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
 import {
@@ -33,6 +34,7 @@ import { BotDmFoldCard, resolveBotDmTurnSummary } from '../../../web/src/BotDmCa
 import { isWebhookAttribution, MessageAttribution as MessageAttributionBadge } from '../../../web/src/MessageAttribution';
 import {
   findActiveDockableQuestionnaire,
+  readToolPresentation,
   type ActiveDockableQuestionnaire,
   type GoogleApprovalSubmitPayload,
   type GoogleChatCardContext,
@@ -64,10 +66,11 @@ import {
   useViewportInsetEffect,
 } from '../../../web/src/components/ui/Overlay';
 import {
-  GrokBotAvatar,
+  GrokBotEmptyHero,
   GrokBotFailureRow,
   GrokBotWorkingSlot,
   resolveBotAvatarPreset,
+  type MascotTransientEvent,
 } from '../../../web/src/GrokBotAvatar';
 import {
   isBotActivityBusy,
@@ -116,6 +119,9 @@ export interface ChatTranscriptProps {
    *  缺省（预览等无父级场景）按 idle 处理，不在此处二次推导。 */
   activity?: BotActivity | null;
   awaitingAnswer?: boolean;
+  awaitingSecurityApproval?: boolean;
+  isUploading?: boolean;
+  transientEvent?: MascotTransientEvent | null;
   /** 与 BotChats 持久化头像键一致（local:local:botId / remote:profileId:deviceId:botId）；
    *  缺省回退 deviceId:botId，仅供无持久化上下文的预览使用。 */
   avatarKey?: string;
@@ -361,6 +367,9 @@ export function ChatTranscript({
   bot,
   activity = null,
   awaitingAnswer = false,
+  awaitingSecurityApproval = false,
+  isUploading = false,
+  transientEvent = null,
   avatarKey,
   devicePlatform,
   search,
@@ -728,13 +737,52 @@ export function ChatTranscript({
   const latestTurnHasError = Boolean(latestTurn?.role === 'assistant' && latestTurn.error);
   const liveStale = effectiveClearedThrough > 0 && live !== null && effectiveLive === null;
   const phaseFailed = !liveStale && activity?.phase === 'failed';
+  const latestAssistantToolCount = useMemo(() => {
+    let turnToolCount = 0;
+    if (latestTurn?.role === 'assistant') {
+      if (latestTurn.tools && latestTurn.tools.length > 0) {
+        turnToolCount = latestTurn.tools.length;
+      } else if (latestTurn.blocks && latestTurn.blocks.length > 0) {
+        for (const block of latestTurn.blocks) {
+          if (block.kind === 'tools') turnToolCount += block.tools.length;
+        }
+      }
+    }
+    if (isBusy && !liveIsCollaborative) {
+      const liveToolCount = asArray<LiveTool>(effectiveLive?.tools).length;
+      return Math.max(turnToolCount, liveToolCount);
+    }
+    return turnToolCount;
+  }, [latestTurn, isBusy, liveIsCollaborative, effectiveLive?.tools]);
+  const hasPendingSecurityApprovalTool = useMemo(() => {
+    if (disabled || archived || liveStale || !isBusy) return false;
+    const tools = asArray<LiveTool>(effectiveLive?.tools);
+    for (const tool of tools) {
+      if (tool?.status !== 'running' || !tool.presentation) continue;
+      const pres = readToolPresentation(tool.presentation);
+      if (!pres) continue;
+      if (pres.kind === 'vault-unlock' && pres.status === 'pending') return true;
+      if (pres.kind === GOOGLE_APPROVAL_PRESENTATION_KIND && pres.status === 'pending') return true;
+      if (pres.kind === 'google-browser-takeover') return true;
+    }
+    return false;
+  }, [disabled, archived, liveStale, isBusy, effectiveLive?.tools]);
+  const effectiveAwaitingSecurityApproval = Boolean(
+    !disabled && !archived && (awaitingSecurityApproval || hasPendingSecurityApprovalTool),
+  );
   const admissionError = useMemo(() => {
     const adm = effectiveLive?.turnAdmission;
     if (!adm || adm.phase !== 'failed') return null;
     const msg = adm.error?.message || adm.error?.code || '';
     return msg ? String(msg) : 'admission_failed';
   }, [effectiveLive?.turnAdmission]);
-  const showFusedFailure = phaseFailed && !slotBusy && !awaitingAnswer && !admissionError && !latestTurnHasError;
+  const showFusedFailure =
+    phaseFailed &&
+    !slotBusy &&
+    !awaitingAnswer &&
+    !effectiveAwaitingSecurityApproval &&
+    !admissionError &&
+    !latestTurnHasError;
   const rawActivityError =
     activity?.error?.message?.trim() || activity?.error?.code?.trim() || '';
   const fusedFailureDetail = showFusedFailure ? rawActivityError : '';
@@ -1278,7 +1326,16 @@ export function ChatTranscript({
 
             {visibleTurns.length === 0 && !displayGeneratingText ? (
               <div className="desktop-transcript-empty bot-chat-empty">
-                <GrokBotAvatar preset={avatarPreset} isPrimary={bot.isPrimary} starBadge={bot.isPrimary} platformBadge={platformBadge} offline={disabled} size={84} />
+                <GrokBotEmptyHero
+                  botKey={botKey}
+                  preset={avatarPreset}
+                  roleName={bot.role}
+                  isPrimary={bot.isPrimary}
+                  starBadge={bot.isPrimary}
+                  platformBadge={platformBadge}
+                  offline={disabled}
+                  size={84}
+                />
                 <h2>{bot.role}</h2>
                 <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
                 {emptyActions && !loading && !error ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
@@ -1320,7 +1377,7 @@ export function ChatTranscript({
               })
             )}
 
-            {!awaitingAnswer ? <GrokBotWorkingSlot
+            <GrokBotWorkingSlot
               key={botKey}
               botKey={botKey}
               preset={avatarPreset}
@@ -1333,11 +1390,17 @@ export function ChatTranscript({
               hasThinking={Boolean(lastTurn?.role === 'assistant' && lastTurn.thinking && !displayGeneratingText)}
               queuedCount={effectiveLive?.queuedCount ?? 0}
               hasError={latestTurnHasError || phaseFailed}
+              isUploading={Boolean(isUploading)}
+              isLoadingHistory={Boolean(loading && visibleTurns.length === 0)}
+              awaitingResponse={Boolean(awaitingAnswer)}
+              awaitingSecurityApproval={effectiveAwaitingSecurityApproval}
+              toolCount={latestAssistantToolCount}
+              transientEvent={transientEvent}
               startedAt={workingSlotStartedAt}
               failure={slotFailure}
               reserveSlot
               t={t}
-            /> : null}
+            />
             <ErrorNotice error={linkError} onDismiss={() => setLinkError('')} compact />
           </div>
         </section>

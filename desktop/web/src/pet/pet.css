@@ -840,6 +840,7 @@ button svg { flex: none; }
   transition: transform var(--dur-press) var(--ease-out);
 }
 .pet-avatar:active { cursor: grabbing; transform: scale(0.95); }
+.pet-avatar[data-dragging="true"] { cursor: grabbing; }
 
 .pet-avatar .sand-grok-bot-mark {
   position: relative;

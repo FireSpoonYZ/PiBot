@@ -25,6 +25,7 @@ import type {
   CenterFileRefPart,
   CenterFileResolveItem,
 } from '../../../center-contract/index.js';
+import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import type { HostSubmission, TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useCenterConnection } from '../native/CenterGate';
@@ -60,11 +61,13 @@ import { Markdown } from '../Markdown';
 import type { FormattedBotModel } from '../bot-settings/modelDisplay';
 import {
   GrokBotAvatar,
+  GrokBotEmptyHero,
   GrokBotFailureRow,
   GrokBotWorkingSlot,
   resolveBotAvatarPreset,
   type GrokWorkingSlotNotice,
   type GrokWorkingSlotNoticeAction,
+  type MascotTransientEvent,
 } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
 import { isBotActivityBusy, type BotActivity } from '../botActivity';
@@ -74,6 +77,7 @@ import {
   isBotDmTurn,
   resolveAssistantCopyText,
   resolveAssistantFailureDetail,
+  type ChatToolCallItem,
   type ChatTurn,
 } from '../chatTurnModel';
 import { AssistantTurnBody } from '../TurnProcessRail';
@@ -86,6 +90,7 @@ import { ComposerEditBanner, PendingQueueStrip, QuoteReplyBanner, type QuoteRepl
 import {
   QuestionnaireCard,
   findActiveDockableQuestionnaire,
+  readToolPresentation,
   type GoogleApprovalSubmitPayload,
   type GoogleChatCardContext,
   type QuestionnaireSubmitPayload,
@@ -131,6 +136,8 @@ import {
 import {
   PlatformLogoIcon,
   formatArchivedRemainingDays,
+  parseSlashCommand,
+  parseUiSlashCommand,
   type SlashCommandName,
   type TurnAdmissionStatus,
   type useSlashAutocomplete,
@@ -153,6 +160,61 @@ const CHAT_IMAGE_ERROR_NOTICE_ID = 'chat-image-error';
 const CHAT_TASK_ACTION_ERROR_NOTICE_ID = 'chat-task-action-error';
 const CHAT_OFFLINE_NOTICE_ID = 'chat-offline-notice';
 const EMPTY_DOCK_ITEMS: readonly ConditionDockItem[] = [];
+const TRANSIENT_MASCOT_EVENT_MS = 1600;
+
+function collectTurnTools(turn: ChatTurn): readonly ChatToolCallItem[] {
+  if (turn.tools && turn.tools.length > 0) return turn.tools;
+  if (!turn.blocks || turn.blocks.length === 0) return [];
+  const out: ChatToolCallItem[] = [];
+  for (const block of turn.blocks) {
+    if (block.kind === 'tools') out.push(...block.tools);
+  }
+  return out;
+}
+
+function countToolsInList(tools: readonly ChatToolCallItem[]): number {
+  let total = 0;
+  for (const tool of tools) {
+    if (tool.name === 'codemode' && tool.children && tool.children.length > 0) {
+      total += tool.children.length;
+    } else {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+function hasActiveSecurityApprovalInTools(
+  tools: readonly ChatToolCallItem[],
+  parentRunning: boolean,
+): boolean {
+  if (!parentRunning) return false;
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    const tool = tools[i];
+    if (!tool || tool.status !== 'running') continue;
+    if (tool.children && tool.children.length > 0 && hasActiveSecurityApprovalInTools(tool.children, true)) {
+      return true;
+    }
+    const parsed = readToolPresentation(tool.presentation);
+    if (!parsed) continue;
+    if (tool.presentationLive === true) {
+      if (parsed.kind === 'vault-unlock' && parsed.status === 'pending') return true;
+      if (
+        parsed.kind === GOOGLE_APPROVAL_PRESENTATION_KIND &&
+        (parsed.status === 'pending' || parsed.status === 'submitting')
+      ) {
+        return true;
+      }
+    }
+    if (parsed.kind === 'google-browser-takeover') {
+      const phase = parsed.phase ?? '';
+      if (phase !== 'done' && phase !== 'completed' && phase !== 'closed' && phase !== 'cancelled') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export interface ChatScreenProps {
   visible: boolean;
@@ -599,6 +661,60 @@ export function ChatScreen({
     cancelBubbleLongPress();
   }, [cancelBubbleLongPress]);
 
+  const mountedRef = useRef(true);
+  const activeBotKeyRef = useRef(activeBot.key);
+  activeBotKeyRef.current = activeBot.key;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const [transientMascot, setTransientMascot] = useState<{
+    botKey: string;
+    event: MascotTransientEvent;
+  } | null>(null);
+  const transientMascotTimerRef = useRef<number | null>(null);
+
+  const clearTransientMascot = useCallback(() => {
+    if (transientMascotTimerRef.current !== null) {
+      window.clearTimeout(transientMascotTimerRef.current);
+      transientMascotTimerRef.current = null;
+    }
+    setTransientMascot(null);
+  }, []);
+
+  const triggerTransientMascot = useCallback((event: MascotTransientEvent) => {
+    if (!mountedRef.current) return;
+    const targetBotKey = activeBotKeyRef.current;
+    if (transientMascotTimerRef.current !== null) {
+      window.clearTimeout(transientMascotTimerRef.current);
+    }
+    setTransientMascot({ botKey: targetBotKey, event });
+    transientMascotTimerRef.current = window.setTimeout(() => {
+      transientMascotTimerRef.current = null;
+      if (mountedRef.current) {
+        setTransientMascot(prev => (prev?.botKey === targetBotKey ? null : prev));
+      }
+    }, TRANSIENT_MASCOT_EVENT_MS);
+  }, []);
+
+  useEffect(() => {
+    clearTransientMascot();
+  }, [activeBot.key, clearTransientMascot]);
+
+  useEffect(() => () => {
+    if (transientMascotTimerRef.current !== null) {
+      window.clearTimeout(transientMascotTimerRef.current);
+      transientMascotTimerRef.current = null;
+    }
+  }, []);
+
+  const activeTransientEvent: MascotTransientEvent | null =
+    transientMascot && transientMascot.botKey === activeBot.key ? transientMascot.event : null;
+
   // C7: conn 系统提示走 F1 浮层通知，不插入消息流。
   useEffect(() => {
     const err = visible && chatStatusKind === 'conn' ? centerConn.error.trim() : '';
@@ -656,10 +772,16 @@ export function ChatScreen({
       ? (stopError || action.error).trim()
       : '';
 
+  const prevComposerAsyncErrorRef = useRef('');
   useEffect(() => {
     if (!composerAsyncError) {
+      prevComposerAsyncErrorRef.current = '';
       dismiss(CHAT_COMPOSER_ERROR_NOTICE_ID);
       return;
+    }
+    if (prevComposerAsyncErrorRef.current !== composerAsyncError) {
+      prevComposerAsyncErrorRef.current = composerAsyncError;
+      triggerTransientMascot('confused');
     }
     const humanized = humanizeError(composerAsyncError, tRef.current);
     const title = humanized?.title || composerAsyncError;
@@ -670,16 +792,22 @@ export function ChatScreen({
       title,
       detail: detailParts.length > 0 ? detailParts.join('\n') : undefined,
     });
-  }, [composerAsyncError, activeBot.key, notify, dismiss]);
+  }, [composerAsyncError, activeBot.key, notify, dismiss, triggerTransientMascot]);
 
   // C6: 本机图片上传/选图错误走 F1 浮层。
   const activeImageError =
     visible && !activeBot.archivedAt && !isRemoteComposer ? composerImageError.trim() : '';
 
+  const prevActiveImageErrorRef = useRef('');
   useEffect(() => {
     if (!activeImageError) {
+      prevActiveImageErrorRef.current = '';
       dismiss(CHAT_IMAGE_ERROR_NOTICE_ID);
       return;
+    }
+    if (prevActiveImageErrorRef.current !== activeImageError) {
+      prevActiveImageErrorRef.current = activeImageError;
+      triggerTransientMascot('confused');
     }
     const humanized = humanizeError(activeImageError, tRef.current);
     const title = humanized?.title || activeImageError;
@@ -690,7 +818,7 @@ export function ChatScreen({
       title,
       detail: detailParts.length > 0 ? detailParts.join('\n') : undefined,
     });
-  }, [activeImageError, activeBot.key, notify, dismiss]);
+  }, [activeImageError, activeBot.key, notify, dismiss, triggerTransientMascot]);
 
   // C6: 任务联动动作失败走 F1 浮层，保留「仅重试任务动作」操作并支持同 Bot 多条未解失败队列。
   const taskFailurePrefix = `${taskScopeKey}|${activeBot.deviceId}:${activeBot.botId}`;
@@ -810,8 +938,38 @@ export function ChatScreen({
     items: [],
   });
   const localUploadItems = localUploadState.botKey === activeBot.key ? localUploadState.items : [];
-  const [localFileUploading, setLocalFileUploading] = useState(false);
-  const mountedRef = useRef(true);
+  const [localFileUploadBotKey, setLocalFileUploadBotKey] = useState<string | null>(null);
+  const localFileUploading = localFileUploadBotKey !== null;
+  const [remoteFileUploadBotKey, setRemoteFileUploadBotKey] = useState<string | null>(null);
+  const remoteFilesTransport = useMemo<CenterFilesTransport | null>(() => {
+    if (!filesTransport?.pickAndUpload) return filesTransport;
+    const origPickAndUpload = filesTransport.pickAndUpload.bind(filesTransport);
+    return {
+      ...filesTransport,
+      pickAndUpload: async onProgress => {
+        const capturedBotKey = activeBotKeyRef.current;
+        setRemoteFileUploadBotKey(capturedBotKey);
+        try {
+          return await origPickAndUpload(onProgress);
+        } catch (err) {
+          if (mountedRef.current && activeBotKeyRef.current === capturedBotKey) {
+            triggerTransientMascot('confused');
+          }
+          throw err;
+        } finally {
+          if (mountedRef.current) {
+            setRemoteFileUploadBotKey(prev => (prev === capturedBotKey ? null : prev));
+          }
+        }
+      },
+    };
+  }, [filesTransport, triggerTransientMascot]);
+  const isUploading = Boolean(
+    localFileUploadBotKey === activeBot.key ||
+      remoteFileUploadBotKey === activeBot.key ||
+      localUploadItems.some(item => item.status === 'uploading') ||
+      (!isRemoteComposer && imageUploading),
+  );
   const localDraftSessionRef = useRef(0);
   const effectiveLocalBodyPartsRef = useRef(effectiveLocalBodyParts);
   effectiveLocalBodyPartsRef.current = effectiveLocalBodyParts;
@@ -819,19 +977,10 @@ export function ChatScreen({
   scopedEditingRef.current = scopedEditing;
   const isRemoteComposerRef = useRef(isRemoteComposer);
   isRemoteComposerRef.current = isRemoteComposer;
-  const activeBotKeyRef = useRef(activeBot.key);
-  activeBotKeyRef.current = activeBot.key;
   const activeChatScopeRef = useRef(activeChatScope);
   activeChatScopeRef.current = activeChatScope;
   const activeBotArchivedRef = useRef(Boolean(activeBot.archivedAt));
   activeBotArchivedRef.current = Boolean(activeBot.archivedAt);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     localDraftSessionRef.current += 1;
@@ -1074,7 +1223,7 @@ export function ChatScreen({
           entryId: scopedEditingRef.current.entryId,
         }
       : null;
-    setLocalFileUploading(true);
+    setLocalFileUploadBotKey(capturedBotKey);
     try {
       const uploaded = await filesTransport.pickAndUpload(progress => {
         if (!mountedRef.current) return;
@@ -1129,6 +1278,9 @@ export function ChatScreen({
       }
     } catch (err) {
       if (mountedRef.current) {
+        if (activeBotKeyRef.current === capturedBotKey) {
+          triggerTransientMascot('confused');
+        }
         notify({
           id: `local-file-upload-error:${capturedBotKey}`,
           tone: 'error',
@@ -1137,9 +1289,11 @@ export function ChatScreen({
         });
       }
     } finally {
-      if (mountedRef.current) setLocalFileUploading(false);
+      if (mountedRef.current) {
+        setLocalFileUploadBotKey(prev => (prev === capturedBotKey ? null : prev));
+      }
     }
-  }, [filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, activeChatScope, t]);
+  }, [filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, activeChatScope, t, triggerTransientMascot]);
 
   useEffect(() => {
     if (
@@ -1283,6 +1437,197 @@ export function ChatScreen({
         disabled: Boolean(activeBot.archivedAt) || !botPanelConnected,
       }),
     [visibleTurns, isBotBusy, activeBot.archivedAt, botPanelConnected],
+  );
+  const awaitingResponse = Boolean(activeDockedQa);
+  const awaitingSecurityApproval = useMemo(() => {
+    if (isArchived || !botPanelConnected) return false;
+    if (browserTakeoverHint) return true;
+    const liveTools = effectiveChatLive?.tools;
+    if (Array.isArray(liveTools)) {
+      for (let i = liveTools.length - 1; i >= 0; i -= 1) {
+        const slot = liveTools[i];
+        if (!slot || slot.status !== 'running') continue;
+        const parsed = readToolPresentation(slot.presentation);
+        if (!parsed) continue;
+        if (parsed.kind === 'vault-unlock' && parsed.status === 'pending') return true;
+        if (
+          parsed.kind === GOOGLE_APPROVAL_PRESENTATION_KIND &&
+          (parsed.status === 'pending' || parsed.status === 'submitting')
+        ) {
+          return true;
+        }
+        if (parsed.kind === 'google-browser-takeover') {
+          const phase = parsed.phase ?? '';
+          if (phase !== 'done' && phase !== 'completed' && phase !== 'closed' && phase !== 'cancelled') {
+            return true;
+          }
+        }
+      }
+    }
+    if (!isBotBusy) return false;
+    for (let i = visibleTurns.length - 1; i >= 0; i -= 1) {
+      const turn = visibleTurns[i];
+      if (!turn || turn.role !== 'assistant') continue;
+      const tools = collectTurnTools(turn);
+      if (tools.length > 0 && hasActiveSecurityApprovalInTools(tools, true)) {
+        return true;
+      }
+    }
+    return false;
+  }, [isArchived, botPanelConnected, browserTakeoverHint, effectiveChatLive?.tools, isBotBusy, visibleTurns]);
+
+  const latestTurnToolCount = useMemo(() => {
+    const assistantTurn =
+      latestTurn?.role === 'assistant'
+        ? latestTurn
+        : !isBotBusy && visibleTurns[visibleTurns.length - 1]?.role === 'assistant'
+          ? visibleTurns[visibleTurns.length - 1]
+          : undefined;
+    const turnToolsCount = assistantTurn ? countToolsInList(collectTurnTools(assistantTurn)) : 0;
+    const liveTools = effectiveChatLive?.tools;
+    let liveToolsCount = 0;
+    if (isBotBusy && Array.isArray(liveTools) && liveTools.length > 0) {
+      const parentIdsWithChildren = new Set<string>();
+      for (const slot of liveTools) {
+        if (slot?.parentCallId) parentIdsWithChildren.add(slot.parentCallId);
+      }
+      for (const slot of liveTools) {
+        if (!slot) continue;
+        if (slot.name === 'codemode' && parentIdsWithChildren.has(slot.callId)) continue;
+        liveToolsCount += 1;
+      }
+    }
+    return Math.max(turnToolsCount, liveToolsCount);
+  }, [latestTurn, visibleTurns, isBotBusy, effectiveChatLive?.tools]);
+
+  const handleSubmitQuestionnaire = useCallback(
+    async (installationId: string, input: QuestionnaireSubmitPayload) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      const result = await onSubmitQuestionnaire(installationId, input);
+      if (!input.cancelled && activeBotKeyRef.current === capturedBotKey) {
+        triggerTransientMascot('approving');
+      }
+      return result;
+    },
+    [onSubmitQuestionnaire, triggerTransientMascot],
+  );
+
+  const handleSubmitVaultUnlock = useCallback(
+    async (input: VaultUnlockSubmitPayload) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      const result = await onSubmitVaultUnlock(input);
+      if (input.cancelled !== true && activeBotKeyRef.current === capturedBotKey) {
+        const status =
+          result && typeof result === 'object' && 'status' in result
+            ? (result as { status?: unknown }).status
+            : undefined;
+        if (status === undefined || status === 'unlocked') {
+          triggerTransientMascot('approving');
+        }
+      }
+      return result;
+    },
+    [onSubmitVaultUnlock, triggerTransientMascot],
+  );
+
+  const handleRespondGoogleApproval = useCallback(
+    async (input: GoogleApprovalSubmitPayload) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      const result = await onRespondGoogleApproval(input);
+      if (input.cancelled !== true && activeBotKeyRef.current === capturedBotKey) {
+        triggerTransientMascot('approving');
+      }
+      return result;
+    },
+    [onRespondGoogleApproval, triggerTransientMascot],
+  );
+
+  const handleConfirmTaskPlanFromTurn = useCallback(
+    async (taskId: string) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      await onConfirmTaskPlanFromTurn(taskId);
+      if (activeBotKeyRef.current === capturedBotKey) {
+        triggerTransientMascot('approving');
+      }
+    },
+    [onConfirmTaskPlanFromTurn, triggerTransientMascot],
+  );
+
+  const handleAnswerTaskPromptFromTurn = useCallback(
+    async (taskId: string, answer: string) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      await onAnswerTaskPromptFromTurn(taskId, answer);
+      if (activeBotKeyRef.current === capturedBotKey) {
+        triggerTransientMascot('approving');
+      }
+    },
+    [onAnswerTaskPromptFromTurn, triggerTransientMascot],
+  );
+
+  const handleConfirmTaskPlanFromBanner = useCallback(
+    async (taskId: string, expectedRevision?: number) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      await onConfirmTaskPlanFromBanner(taskId, expectedRevision);
+      if (activeBotKeyRef.current === capturedBotKey) {
+        triggerTransientMascot('approving');
+      }
+    },
+    [onConfirmTaskPlanFromBanner, triggerTransientMascot],
+  );
+
+  const handleAnswerTaskPromptFromBanner = useCallback(
+    async (taskId: string, answer: string, expectedRevision?: number) => {
+      const capturedBotKey = activeBotKeyRef.current;
+      await onAnswerTaskPromptFromBanner(taskId, answer, expectedRevision);
+      if (activeBotKeyRef.current === capturedBotKey) {
+        triggerTransientMascot('approving');
+      }
+    },
+    [onAnswerTaskPromptFromBanner, triggerTransientMascot],
+  );
+
+  const handleRunSlashCommand = useCallback(
+    async (command: SlashCommandName): Promise<boolean> => {
+      const capturedBotKey = activeBotKeyRef.current;
+      try {
+        return await onRunSlashCommand(command);
+      } catch (err) {
+        if (activeBotKeyRef.current === capturedBotKey) {
+          triggerTransientMascot('confused');
+        }
+        throw err;
+      }
+    },
+    [onRunSlashCommand, triggerTransientMascot],
+  );
+
+  const handleSendLocalMessage = useCallback(
+    (delivery: TurnDeliveryMode) => {
+      const trimmed = effectiveLocalDraft.trim();
+      const hasOnlyText =
+        !hasCenterFileRefs(effectiveLocalBodyParts) &&
+        effectiveLocalAttachments.length === 0 &&
+        !hasLocalPastedTexts;
+      if (
+        hasOnlyText &&
+        /^\/[a-zA-Z0-9_-]+$/.test(trimmed) &&
+        !parseSlashCommand(trimmed) &&
+        !parseUiSlashCommand(trimmed) &&
+        slash.matches.length === 0
+      ) {
+        triggerTransientMascot('confused');
+      }
+      onSendMessage(delivery);
+    },
+    [
+      effectiveLocalDraft,
+      effectiveLocalBodyParts,
+      effectiveLocalAttachments.length,
+      hasLocalPastedTexts,
+      slash.matches.length,
+      onSendMessage,
+      triggerTransientMascot,
+    ],
   );
   const displayGroups = useMemo(
     () => groupScheduleTurnsForDisplay(visibleTurns, { forceExpand: chatSearchActive }),
@@ -1467,7 +1812,7 @@ export function ChatScreen({
             docked
             collapsible
             disabled={Boolean(activeBot.archivedAt) || !botPanelConnected}
-            onSubmit={input => onSubmitQuestionnaire(activeDockedQa.presentation.installationId, input)}
+            onSubmit={input => handleSubmitQuestionnaire(activeDockedQa.presentation.installationId, input)}
             t={t}
           />
         ),
@@ -1525,9 +1870,9 @@ export function ChatScreen({
             busy={taskBannerBusy}
             onClearQuote={onClearJumpedTaskQuote}
             onCycleWaitingTask={onCycleWaitingTask}
-            onConfirmPlan={onConfirmTaskPlanFromBanner}
+            onConfirmPlan={handleConfirmTaskPlanFromBanner}
             onOpenTaskDetail={onOpenTaskDetail}
-            onAnswerPrompt={onAnswerTaskPromptFromBanner}
+            onAnswerPrompt={handleAnswerTaskPromptFromBanner}
           />
         ),
       });
@@ -1614,9 +1959,9 @@ export function ChatScreen({
             busy={taskBannerBusy}
             onClearQuote={onClearJumpedTaskQuote}
             onCycleWaitingTask={onCycleWaitingTask}
-            onConfirmPlan={onConfirmTaskPlanFromBanner}
+            onConfirmPlan={handleConfirmTaskPlanFromBanner}
             onOpenTaskDetail={onOpenTaskDetail}
-            onAnswerPrompt={onAnswerTaskPromptFromBanner}
+            onAnswerPrompt={handleAnswerTaskPromptFromBanner}
           />
         ),
       });
@@ -1629,7 +1974,7 @@ export function ChatScreen({
     activeDockedQa,
     activeBot.archivedAt,
     botPanelConnected,
-    onSubmitQuestionnaire,
+    handleSubmitQuestionnaire,
     showBrowserStrip,
     onOpenBrowser,
     browserTakeoverHint,
@@ -1646,9 +1991,9 @@ export function ChatScreen({
     taskBannerBusy,
     onClearJumpedTaskQuote,
     onCycleWaitingTask,
-    onConfirmTaskPlanFromBanner,
+    handleConfirmTaskPlanFromBanner,
     onOpenTaskDetail,
-    onAnswerTaskPromptFromBanner,
+    handleAnswerTaskPromptFromBanner,
     scopedEditing,
     editSubmitting,
     onCancelEditTurn,
@@ -1802,25 +2147,33 @@ export function ChatScreen({
             aria-hidden={!showBotEmptyState || undefined}
           >
             <div className="bot-chat-empty">
-              <button
-                type="button"
-                className="bot-chat-empty-avatar-btn"
-                tabIndex={showBotEmptyState ? 0 : -1}
-                onClick={() => onOpenBotProfile(activeBot)}
-              >
-                <GrokBotAvatar
-                  preset={activeBotPreset}
-                  isPrimary={activeBot.isPrimary}
-                  starBadge={activeBot.isPrimary}
-                  platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
-                  size={76}
-                />
-              </button>
+              <GrokBotEmptyHero
+                botKey={activeBot.key}
+                roleName={activeBot.role}
+                preset={activeBotPreset}
+                isPrimary={activeBot.isPrimary}
+                starBadge={activeBot.isPrimary}
+                platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
+                offline={activeBot.online === false}
+                size={76}
+                isActive={visible && showBotEmptyState}
+                tabIndex={visible && showBotEmptyState ? 0 : -1}
+              />
               <h2>{activeBot.role}</h2>
               <p>
                 {activeBot.description ||
                   t('点击顶部名称可管理头像、人设、定时任务与电脑屏幕。', 'Tap the top pill to manage avatar, persona, schedules, and computer screen.')}
               </p>
+              <button
+                type="button"
+                className="grok-profile-edit-pill"
+                style={{ marginTop: 4 }}
+                tabIndex={visible && showBotEmptyState ? 0 : -1}
+                aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
+                onClick={() => onOpenBotProfile(activeBot)}
+              >
+                {t('查看资料', 'View profile')}
+              </button>
             </div>
           </div>
         </div>
@@ -1918,12 +2271,12 @@ export function ChatScreen({
                     variant="mobile"
                     suppressedQuestionnaireKey={activeDockedQa?.key}
                     googleContext={googleContext}
-                    onSubmitQuestionnaire={onSubmitQuestionnaire}
-                    onSubmitVaultUnlock={onSubmitVaultUnlock}
-                    onRespondGoogleApproval={visible ? onRespondGoogleApproval : undefined}
+                    onSubmitQuestionnaire={handleSubmitQuestionnaire}
+                    onSubmitVaultUnlock={handleSubmitVaultUnlock}
+                    onRespondGoogleApproval={visible ? handleRespondGoogleApproval : undefined}
                     onOpenTask={onOpenTaskDetail}
-                    onConfirmTaskPlan={onConfirmTaskPlanFromTurn}
-                    onAnswerTaskPrompt={onAnswerTaskPromptFromTurn}
+                    onConfirmTaskPlan={handleConfirmTaskPlanFromTurn}
+                    onAnswerTaskPrompt={handleAnswerTaskPromptFromTurn}
                     t={t}
                   />
                 );
@@ -2113,6 +2466,13 @@ export function ChatScreen({
             isBusy={isBotActivityBusy(botActivity) || Boolean(sendingOptimistic)}
             isSending={Boolean(sendingOptimistic) && !isBotActivityBusy(rawBotActivity)}
             isRecovering={chatPending?.botKey === activeBot.key && (!activeChatScope || chatPending.scopeKey === activeChatScope) && chatPending.phase === 'recovering'}
+            isUploading={isUploading}
+            isVoiceListening={!isRemoteComposer && isLocalVoiceActive}
+            voiceLevel={voiceLevel}
+            awaitingResponse={awaitingResponse}
+            awaitingSecurityApproval={awaitingSecurityApproval}
+            toolCount={latestTurnToolCount}
+            transientEvent={activeTransientEvent}
             isStreaming={Boolean(displayGeneratingText)}
             activeToolName={displayLiveToolName}
             hasThinking={Boolean(
@@ -2176,7 +2536,7 @@ export function ChatScreen({
               status={contextStatus}
               loading={contextStatusLoading}
               onOpen={onRefreshContextStatus}
-              onCompact={() => onRunSlashCommand('/compact')}
+              onCompact={() => handleRunSlashCommand('/compact')}
               compactDisabled={
                 isArchived ||
                 !botPanelConnected ||
@@ -2237,7 +2597,7 @@ export function ChatScreen({
             onOffline={() => onShowOfflineNotice(t('目标离线，请恢复连接后再试。', 'Target offline; try again after reconnecting.'))}
             composerMenuOpen={visible && composerMenuOpen}
             onToggleComposerMenu={onToggleComposerMenu}
-            onRunCommand={onRunSlashCommand}
+            onRunCommand={handleRunSlashCommand}
             commandBusy={Boolean(slashBusy)}
             canStop={canStopBot}
             stopping={isStoppingBot}
@@ -2259,7 +2619,7 @@ export function ChatScreen({
                 : null
             }
             onConsumedFileQuote={onConsumedFileQuote}
-            filesTransport={filesTransport}
+            filesTransport={remoteFilesTransport}
             onPreviewFile={openFilePreviewFromRef}
             taskContext={{
               scopeKey: taskScopeKey,
@@ -2422,7 +2782,7 @@ export function ChatScreen({
                     onSubmit={() => {
                       if (!activeChatScope) return;
                       if (scopedEditing) onSubmitEditedTurn();
-                      else if (!isPreLlmChat && !isStoppingChat) onSendMessage('followUp');
+                      else if (!isPreLlmChat && !isStoppingChat) handleSendLocalMessage('followUp');
                     }}
                     onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickLocalCenterFiles() : undefined}
                     onClickFile={openFilePreviewFromRef}
@@ -2458,7 +2818,7 @@ export function ChatScreen({
                         e.preventDefault();
                         if (!activeChatScope) return;
                         if (scopedEditing) onSubmitEditedTurn();
-                        else if (!isPreLlmChat && !isStoppingChat) onSendMessage(canSteerLocal ? 'steer' : 'followUp');
+                        else if (!isPreLlmChat && !isStoppingChat) handleSendLocalMessage(canSteerLocal ? 'steer' : 'followUp');
                       }
                     }}
                   />
@@ -2523,7 +2883,7 @@ export function ChatScreen({
                               aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
                               title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
                               disabled={!activeChatScope || sendingReceipt || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
-                              onClick={() => onSendMessage('steer')}
+                              onClick={() => handleSendLocalMessage('steer')}
                             >
                               <Zap size={16} />
                             </button>
@@ -2535,7 +2895,7 @@ export function ChatScreen({
                             disabled={!activeChatScope || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
                             onClick={() => {
                               if (scopedEditing) onSubmitEditedTurn();
-                              else onSendMessage('followUp');
+                              else handleSendLocalMessage('followUp');
                             }}
                           >
                             <SendButtonIcon busy={false} />

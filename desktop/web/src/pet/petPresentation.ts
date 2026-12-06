@@ -3,6 +3,20 @@ import type { PetMessage } from './protocol.ts';
 
 export const STREAMING_TO_WORKING_DWELL_MS = 450;
 
+const STREAMING_DWELL_TARGET_STATES: ReadonlySet<GrokMascotState> = new Set<GrokMascotState>([
+  'working',
+  'running',
+  'searching',
+  'writing',
+  'reading',
+  'progress',
+  'uploading',
+  'sending',
+  'receiving',
+  'spawning',
+  'waiting',
+]);
+
 export interface DismissedStreamState {
   /** Last committed message ID in snapshot.messages when user dismissed streaming, or '' if none. */
   anchor: string;
@@ -13,7 +27,7 @@ export interface DismissedStreamState {
 export type MascotTransitionPlan =
   | { kind: 'noop' }
   | { kind: 'immediate'; state: GrokMascotState }
-  | { kind: 'delay'; state: 'working'; delayMs: number };
+  | { kind: 'delay'; state: GrokMascotState; delayMs: number };
 
 export function captureDismissedStream(
   messages: readonly Pick<PetMessage, 'id'>[],
@@ -85,8 +99,12 @@ export function planMascotTransition(params: {
   if (params.displayed === params.target) {
     return { kind: 'noop' };
   }
-  if (!params.hasLocalOverride && params.displayed === 'streaming' && params.target === 'working') {
-    return { kind: 'delay', state: 'working', delayMs: STREAMING_TO_WORKING_DWELL_MS };
+  if (
+    !params.hasLocalOverride &&
+    params.displayed === 'streaming' &&
+    STREAMING_DWELL_TARGET_STATES.has(params.target)
+  ) {
+    return { kind: 'delay', state: params.target, delayMs: STREAMING_TO_WORKING_DWELL_MS };
   }
   return { kind: 'immediate', state: params.target };
 }

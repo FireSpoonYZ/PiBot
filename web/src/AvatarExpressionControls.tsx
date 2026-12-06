@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   GROK_EYE_STYLE_LIST,
   GROK_MOUTH_STYLE_LIST,
@@ -13,6 +13,13 @@ import {
   type BotAvatarMouthStyle,
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
+import type { GrokMascotState } from './grokMascotEngine';
+import {
+  MASCOT_SHOWCASE_CATALOG,
+  MASCOT_SHOWCASE_GROUPS,
+  type MascotShowcaseGroup,
+  type MascotShowcaseItem,
+} from './mascotStateMachine';
 import { useText } from './ui';
 import './AvatarExpressionControls.css';
 
@@ -20,6 +27,13 @@ const SPEECH_SECOND_LINE_MS = 1170;
 const SPEECH_DURATION_MS = 2550;
 const BOUNCE_HINT_MS = 850;
 const SPIN_HINT_MS = 1150;
+
+// Engine states with a finite one-shot clip/hold that auto-transition back to 'idle'.
+const ONE_SHOT_SHOWCASE_DURATION_MS: Partial<Record<GrokMascotState, number>> = {
+  waking: 1850,
+  failed: 3550,
+  approving: 4550,
+};
 
 type StageActionSignal = {
   id: number;
@@ -178,6 +192,83 @@ function SpinIcon() {
   );
 }
 
+function ShowcaseIcon() {
+  return (
+    <svg
+      className="avatar-expr-icon"
+      viewBox="0 0 20 20"
+      width={15}
+      height={15}
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M9.5 3.2 11 7.6l4.4 1.5-4.4 1.5L9.5 15l-1.5-4.4-4.4-1.5L8 7.6l1.5-4.4Z"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15.4 3.5v2.6M14.1 4.8h2.6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function ChevronDownIcon({ expanded }: { expanded: boolean }) {
+  return (
+    <svg
+      className={`avatar-expr-chevron${expanded ? ' is-expanded' : ''}`}
+      viewBox="0 0 16 16"
+      width={12}
+      height={12}
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M4.25 6.25 8 10l3.75-3.75"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ResetIdleIcon() {
+  return (
+    <svg
+      className="avatar-expr-reset-icon"
+      viewBox="0 0 16 16"
+      width={13}
+      height={13}
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M4.3 5.7A4.6 4.6 0 1 1 3.7 9.4"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <path
+        d="M3.6 3.2v2.7h2.7"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function NoMouthGlyph({ compact }: { compact: boolean }) {
   return (
     <svg
@@ -221,12 +312,17 @@ export function AvatarLivePreviewStage({
   const [speechPhase, setSpeechPhase] = useState<0 | 1>(0);
   const [activePoke, setActivePoke] = useState<'bounce' | 'spin' | null>(null);
   const [actionSignal, setActionSignal] = useState<StageActionSignal | null>(null);
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<MascotShowcaseGroup>('showcase');
+  const [previewState, setPreviewState] = useState<GrokMascotState | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
   const signalSeqRef = useRef(0);
   const speechMidTimerRef = useRef<number | null>(null);
   const speechEndTimerRef = useRef<number | null>(null);
   const pokeTimerRef = useRef<number | null>(null);
+  const showcaseTimerRef = useRef<number | null>(null);
+  const tabButtonRefs = useRef<Partial<Record<MascotShowcaseGroup, HTMLButtonElement | null>>>({});
   const prevReducedRef = useRef(prefersReducedMotion);
 
   const normalizedEye = normalizeEyeStyle(preset.eyeStyle);
@@ -254,25 +350,35 @@ export function AvatarLivePreviewStage({
     }
   }, []);
 
+  const clearShowcaseTimer = useCallback(() => {
+    if (showcaseTimerRef.current !== null) {
+      window.clearTimeout(showcaseTimerRef.current);
+      showcaseTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       clearSpeechTimers();
       clearPokeTimer();
+      clearShowcaseTimer();
     };
-  }, [clearSpeechTimers, clearPokeTimer]);
+  }, [clearSpeechTimers, clearPokeTimer, clearShowcaseTimer]);
 
   // Automatically pause if OS reduced-motion preference turns on.
   useEffect(() => {
     if (!prevReducedRef.current && prefersReducedMotion) {
       clearSpeechTimers();
       clearPokeTimer();
+      clearShowcaseTimer();
       setTalking(false);
       setSpeechPhase(0);
       setActivePoke(null);
+      setPreviewState(null);
       setPlaying(false);
     }
     prevReducedRef.current = prefersReducedMotion;
-  }, [prefersReducedMotion, clearSpeechTimers, clearPokeTimer]);
+  }, [prefersReducedMotion, clearSpeechTimers, clearPokeTimer, clearShowcaseTimer]);
 
   // Exit original comparison automatically when the user picks a new eye or mouth style.
   useEffect(() => {
@@ -292,6 +398,24 @@ export function AvatarLivePreviewStage({
         : { ...preset, eyeStyle: normalizedEye, mouthStyle: normalizedMouth },
     [preset, comparing, normalizedEye, normalizedMouth],
   );
+
+  const visibleShowcaseItems = useMemo(
+    () => MASCOT_SHOWCASE_CATALOG.filter((item) => item.group === activeGroup),
+    [activeGroup],
+  );
+
+  const activeShowcaseItem = useMemo<MascotShowcaseItem | null>(
+    () => (previewState ? MASCOT_SHOWCASE_CATALOG.find((item) => item.id === previewState) ?? null : null),
+    [previewState],
+  );
+
+  const activeShowcaseLabel = activeShowcaseItem
+    ? t(activeShowcaseItem.labelZh, activeShowcaseItem.labelEn)
+    : '';
+
+  const showcasePanelId = `avatar-showcase-tray-${stageId}`;
+  const showcaseTabPrefix = `avatar-showcase-tab-${stageId}`;
+  const showcaseTabPanelId = `avatar-showcase-panel-${stageId}`;
 
   const shapeLabel = resolveShapeLabel(preset, t);
   const markSize = compact ? 136 : 176;
@@ -319,9 +443,11 @@ export function AvatarLivePreviewStage({
       if (!next) {
         clearSpeechTimers();
         clearPokeTimer();
+        clearShowcaseTimer();
         setTalking(false);
         setSpeechPhase(0);
         setActivePoke(null);
+        setPreviewState(null);
       }
       setAnnouncement(next ? t('正在播放动画', 'Animation playing') : t('动画已暂停', 'Animation paused'));
       return next;
@@ -330,6 +456,10 @@ export function AvatarLivePreviewStage({
 
   const handleBounce = () => {
     if (!playing) return;
+    if (activeShowcaseItem?.group === 'work') {
+      clearShowcaseTimer();
+      setPreviewState(null);
+    }
     clearPokeTimer();
     setActivePoke('bounce');
     emitAction('bounce');
@@ -342,6 +472,10 @@ export function AvatarLivePreviewStage({
 
   const handleSpin = () => {
     if (!playing) return;
+    if (activeShowcaseItem?.group === 'work') {
+      clearShowcaseTimer();
+      setPreviewState(null);
+    }
     clearPokeTimer();
     setActivePoke('spin');
     emitAction('spin');
@@ -355,6 +489,8 @@ export function AvatarLivePreviewStage({
   const handleSpeak = () => {
     if (!playing) return;
     clearSpeechTimers();
+    clearShowcaseTimer();
+    setPreviewState(null);
     setSpeechPhase(0);
     setTalking(true);
     emitAction('talk');
@@ -372,6 +508,75 @@ export function AvatarLivePreviewStage({
     }, SPEECH_DURATION_MS);
   };
 
+  const handleToggleShowcase = () => {
+    setShowcaseOpen((prev) => {
+      const next = !prev;
+      if (next && activeShowcaseItem) {
+        setActiveGroup(activeShowcaseItem.group);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectShowcase = (item: MascotShowcaseItem) => {
+    if (!playing) return;
+    clearSpeechTimers();
+    clearPokeTimer();
+    clearShowcaseTimer();
+    setTalking(false);
+    setSpeechPhase(0);
+    setActivePoke(null);
+
+    if (previewState === item.id) {
+      setPreviewState(null);
+      setAnnouncement(t('已恢复待机', 'Returned to idle'));
+      return;
+    }
+
+    const label = t(item.labelZh, item.labelEn);
+    setPreviewState(item.id);
+    setAnnouncement(t(`正在试演：${label}`, `Previewing: ${label}`));
+
+    const oneShotMs = ONE_SHOT_SHOWCASE_DURATION_MS[item.id];
+    if (oneShotMs) {
+      showcaseTimerRef.current = window.setTimeout(() => {
+        showcaseTimerRef.current = null;
+        setPreviewState((current) => (current === item.id ? null : current));
+      }, oneShotMs);
+    }
+  };
+
+  const handleResetShowcase = () => {
+    if (!playing && previewState === null) return;
+    clearShowcaseTimer();
+    setPreviewState(null);
+    setAnnouncement(t('已恢复待机', 'Returned to idle'));
+  };
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const count = MASCOT_SHOWCASE_GROUPS.length;
+    if (count === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % count;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + count) % count;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextGroup = MASCOT_SHOWCASE_GROUPS[nextIndex]?.id;
+    if (!nextGroup) return;
+    setActiveGroup(nextGroup);
+    tabButtonRefs.current[nextGroup]?.focus();
+  };
+
+  const effectiveMarkState: GrokMascotState = talking ? 'streaming' : previewState ?? 'idle';
+  const effectiveIsTalking = talking || Boolean(activeShowcaseItem?.demoTalking);
+
   const captionText = !talking
     ? ''
     : speechPhase === 0
@@ -380,21 +585,26 @@ export function AvatarLivePreviewStage({
 
   const hintText = !playing
     ? t('已暂停，可继续试装', 'Paused · keep styling')
-    : comparing
-      ? t('原版对照中', 'Comparing original')
-      : talking
-        ? t('正在试播说话…', 'Previewing speech…')
-        : activePoke === 'spin'
-          ? t('转身中…', 'Spinning…')
-          : activePoke === 'bounce'
-            ? t('弹一下！', 'Bounced!')
-            : t('点它，弹一下', 'Tap to bounce');
+    : comparing && activeShowcaseLabel
+      ? t(`原版对照 · ${activeShowcaseLabel}`, `Original · ${activeShowcaseLabel}`)
+      : comparing
+        ? t('原版对照中', 'Comparing original')
+        : talking
+          ? t('正在试播说话…', 'Previewing speech…')
+          : activePoke === 'spin'
+            ? t('转身中…', 'Spinning…')
+            : activePoke === 'bounce'
+              ? t('弹一下！', 'Bounced!')
+              : activeShowcaseLabel
+                ? t(`试演中：${activeShowcaseLabel}`, `Preview: ${activeShowcaseLabel}`)
+                : t('点它，弹一下', 'Tap to bounce');
 
   return (
     <div
       className={`avatar-expr-stage${compact ? ' is-compact' : ''}${className ? ` ${className}` : ''}`}
       data-comparing={comparing ? 'true' : 'false'}
       data-playing={playing ? 'true' : 'false'}
+      data-preview-state={effectiveMarkState}
     >
       <section
         className="avatar-expr-stage-surface"
@@ -439,11 +649,11 @@ export function AvatarLivePreviewStage({
             eyeColor="#FAF8F5"
             eyeStyle={normalizedEye}
             mouthStyle={normalizedMouth}
-            state={talking ? 'streaming' : 'idle'}
+            state={effectiveMarkState}
             size={markSize}
             isPlaying={playing}
             isStatic={!playing}
-            isTalking={talking}
+            isTalking={effectiveIsTalking}
             isFollowingPointer={playing}
             compareOriginal={comparing}
             actionSignal={actionSignal}
@@ -493,7 +703,114 @@ export function AvatarLivePreviewStage({
           </span>
           <span>{t('转一圈', 'Spin')}</span>
         </button>
+        <button
+          type="button"
+          className={`avatar-expr-action-btn avatar-expr-action-btn--showcase${showcaseOpen ? ' is-open' : ''}${previewState !== null ? ' has-preview' : ''}`}
+          aria-expanded={showcaseOpen}
+          aria-controls={showcasePanelId}
+          onClick={handleToggleShowcase}
+        >
+          <span className="avatar-expr-btn-icon" aria-hidden="true">
+            <ShowcaseIcon />
+          </span>
+          <span>{t('动作试演', 'Animations')}</span>
+          {previewState !== null && !showcaseOpen ? (
+            <span className="avatar-expr-live-dot" aria-hidden="true" />
+          ) : null}
+          <ChevronDownIcon expanded={showcaseOpen} />
+        </button>
       </div>
+
+      {showcaseOpen ? (
+        <div
+          id={showcasePanelId}
+          className="avatar-expr-showcase-tray"
+          role="region"
+          aria-label={t('动作试演面板', 'Animation showcase')}
+        >
+          <div
+            className="avatar-expr-showcase-tabs"
+            role="tablist"
+            aria-label={t('动作分类', 'Animation categories')}
+          >
+            {MASCOT_SHOWCASE_GROUPS.map((group, index) => {
+              const selected = activeGroup === group.id;
+              const hasActivePreview = activeShowcaseItem?.group === group.id;
+              const tabId = `${showcaseTabPrefix}-${group.id}`;
+              const tabLabel = t(group.labelZh, group.labelEn);
+              return (
+                <button
+                  key={group.id}
+                  ref={(el) => {
+                    tabButtonRefs.current[group.id] = el;
+                  }}
+                  id={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={showcaseTabPanelId}
+                  tabIndex={selected ? 0 : -1}
+                  className={`avatar-expr-showcase-tab${selected ? ' is-selected' : ''}${hasActivePreview ? ' has-preview' : ''}`}
+                  onClick={() => setActiveGroup(group.id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                >
+                  <span className="avatar-expr-showcase-tab-label">{tabLabel}</span>
+                  {hasActivePreview ? (
+                    <span className="avatar-expr-showcase-tab-dot" aria-hidden="true" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            id={showcaseTabPanelId}
+            className="avatar-expr-showcase-grid"
+            role="tabpanel"
+            aria-labelledby={`${showcaseTabPrefix}-${activeGroup}`}
+          >
+            {visibleShowcaseItems.map((item) => {
+              const active = previewState === item.id;
+              const label = t(item.labelZh, item.labelEn);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`avatar-expr-showcase-chip${active ? ' is-active' : ''}`}
+                  aria-pressed={active}
+                  title={label}
+                  data-showcase-state={item.id}
+                  disabled={!playing}
+                  onClick={() => handleSelectShowcase(item)}
+                >
+                  <span className="avatar-expr-showcase-chip-label">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="avatar-expr-showcase-footer">
+            <span className="avatar-expr-showcase-status">
+              {!playing
+                ? t('已暂停，点「播放」可试演', 'Paused · press Play to preview')
+                : activeShowcaseLabel
+                  ? t(`试演中：${activeShowcaseLabel}`, `Playing: ${activeShowcaseLabel}`)
+                  : t('点选试演，再点恢复待机', 'Pick one · tap again for idle')}
+            </span>
+            {previewState !== null ? (
+              <button
+                type="button"
+                className="avatar-expr-showcase-reset-btn"
+                disabled={!playing}
+                onClick={handleResetShowcase}
+              >
+                <ResetIdleIcon />
+                <span>{t('恢复待机', 'Back to idle')}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       <div className="avatar-expr-sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
