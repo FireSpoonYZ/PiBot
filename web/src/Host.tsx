@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { selectActiveLiveTool } from './liveToolActivity';
 import {
   Archive,
   ChevronRight,
@@ -6080,21 +6081,17 @@ export function HostPage({
     [activeBot, localHost?.phase, localHost?.deviceId, remoteConnected, t],
   );
 
-  const activeLiveToolName = useMemo(() => {
-    const tools = array<Record<string, unknown>>(effectiveChatLive?.tools);
-    for (let i = tools.length - 1; i >= 0; i--) {
-      const slot = tools[i];
-      const name = typeof slot?.name === 'string' ? slot.name.trim() : '';
-      const status = typeof slot?.status === 'string' ? slot.status : '';
-      if (name && (status === 'running' || status === 'pending' || status === 'started' || !status)) {
-        return name;
-      }
-    }
-    const last = tools[tools.length - 1];
-    return typeof last?.name === 'string' && effectiveChatLive?.busy && !liveGeneratingText
-      ? last.name.trim()
-      : null;
-  }, [effectiveChatLive?.tools, effectiveChatLive?.busy, liveGeneratingText]);
+  const activeLiveTool = useMemo(
+    () =>
+      selectActiveLiveTool(array<Record<string, unknown>>(effectiveChatLive?.tools), {
+        busy: Boolean(effectiveChatLive?.busy),
+        generatingText: liveGeneratingText,
+        lingerLastSettled: false,
+        nestedPriority: true,
+      }),
+    [effectiveChatLive?.tools, effectiveChatLive?.busy, liveGeneratingText],
+  );
+  const activeLiveToolName = activeLiveTool?.name ?? null;
 
   const prevChatBusyRef = useRef(false);
   useEffect(() => {
@@ -6195,7 +6192,8 @@ export function HostPage({
     isBotBusy && (chatLiveChannel === 'room' || (hideBotDm && chatLiveChannel === 'dm')),
   );
   // 群聊以及隐藏态 Bot 私聊的流式文本/工具名不渲染进 1v1 聊天忙状态。
-  const displayLiveToolName = chatLiveIsCollaborative || hideToolOutput ? null : activeLiveToolName;
+  const displayLiveTool = chatLiveIsCollaborative || hideToolOutput ? null : activeLiveTool;
+  const displayLiveToolName = displayLiveTool?.name ?? null;
   const displayGeneratingText = chatLiveIsCollaborative ? '' : liveGeneratingText;
 
   const allChatTurns = useMemo(() => {
@@ -7766,6 +7764,7 @@ export function HostPage({
           sendingOptimistic={sendingOptimistic}
           sendingReceipt={sendingReceipt}
           displayGeneratingText={displayGeneratingText}
+          displayLiveTool={displayLiveTool}
           displayLiveToolName={displayLiveToolName}
           activityFailure={activityFailure}
           effectiveFailureNotice={effectiveFailureNotice}

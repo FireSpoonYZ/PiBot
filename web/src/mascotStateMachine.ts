@@ -1,4 +1,6 @@
+import { classifyBotTool } from './botToolActivity.ts';
 import type { GrokMascotState } from './grokMascotEngine.ts';
+import type { ActiveLiveTool } from './liveToolActivity.ts';
 
 /**
  * Strong semantic states whose own eye expression carries critical state meaning
@@ -27,43 +29,17 @@ export function isStrongSemanticEyeState(state: GrokMascotState): boolean {
   return STRONG_SEMANTIC_EYE_STATES.has(state);
 }
 
-const TOOL_UPLOADING_RE = /upload|center_file_upload|attach/;
-const TOOL_SEARCHING_RE = /search|grep|glob|find|web_search|query|recall|lookup/;
-const TOOL_WRITING_RE = /write|(?:^|[^a-z])edit|(?:^|[^a-z])patch|create|save|update|append|format/;
-const TOOL_SENDING_RE = /send|message|notify|post|reply|mail_send|dispatch/;
-const TOOL_RECEIVING_RE =
-  /receive|fetch|download|pull|sync|get_mail|list_mail|calendar_list|gmail_get|gmail_list|read_mail|inbox/;
-const TOOL_SPAWNING_RE = /subagent|spawn|delegate|invoke_subagent|swarm|compact/;
-const TOOL_PROGRESS_RE =
-  /bash|exec|shell|cmd|(?:^|[^a-z])run(?:$|[^a-z]|ning|ner|s)|terminal|script|build|install|test|compile/;
-const TOOL_WAITING_RE = /wait|sleep|poll|watch/;
-const TOOL_READING_RE = /read|view|(?:^|[^a-z])(?:cat|ls)(?:$|[^a-z])|browse|open|inspect/;
-
-function normalizeToolToken(toolName?: string | null): string {
-  if (typeof toolName !== 'string') return '';
-  return toolName
-    .trim()
-    .replace(/([a-z])([A-Z])/g, '$1_$2')
-    .toLowerCase();
+export function canonicalMascotState(state: GrokMascotState): GrokMascotState {
+  if (state === 'orbit') return 'waiting';
+  if (state === 'radar') return 'searching';
+  return state;
 }
 
 /**
- * Maps an active Bot / MCP tool name to the most expressive Grok mascot state
- * (covering dock, radar, pencil, send, receive, gather, progress, orbit, reading, working).
+ * Maps an active Bot / MCP tool name to its authoritative Grok mascot state.
  */
 export function resolveBotToolMascotState(toolName?: string | null): GrokMascotState {
-  const tool = normalizeToolToken(toolName);
-  if (!tool) return 'working';
-  if (TOOL_UPLOADING_RE.test(tool)) return 'uploading';
-  if (TOOL_SEARCHING_RE.test(tool)) return 'searching';
-  if (TOOL_WRITING_RE.test(tool)) return 'writing';
-  if (TOOL_SENDING_RE.test(tool)) return 'sending';
-  if (TOOL_RECEIVING_RE.test(tool)) return 'receiving';
-  if (TOOL_SPAWNING_RE.test(tool)) return 'spawning';
-  if (TOOL_PROGRESS_RE.test(tool)) return 'progress';
-  if (TOOL_WAITING_RE.test(tool)) return 'waiting';
-  if (TOOL_READING_RE.test(tool)) return 'reading';
-  return 'working';
+  return classifyBotTool(toolName).state;
 }
 
 export type MascotTransientEvent =
@@ -123,6 +99,36 @@ export type MascotActivityPhase =
 
 export type MascotSettlementOutcome = 'success' | 'failed' | 'error' | 'stopped' | null;
 
+export type MascotRung =
+  | 'stopping'
+  | 'security'
+  | 'danger'
+  | 'upload'
+  | 'voice'
+  | 'interaction'
+  | 'questionnaire'
+  | 'streaming'
+  | 'busy-phase'
+  | 'busy-tool'
+  | 'busy-codemode'
+  | 'busy-spawning'
+  | 'busy-thinking'
+  | 'busy-idle'
+  | 'history'
+  | 'transient'
+  | 'settlement'
+  | 'learning'
+  | 'learning-saved'
+  | 'ambient'
+  | 'idle';
+
+export interface MascotDecision {
+  readonly state: GrokMascotState;
+  readonly rung: MascotRung;
+  readonly tool: ActiveLiveTool | null;
+  readonly toolKey: string | null;
+}
+
 export interface UnifiedMascotInput {
   // 1. Stopping / powering down
   isStopping?: boolean;
@@ -145,6 +151,9 @@ export interface UnifiedMascotInput {
   isSpeakingTts?: boolean;
   hasCustomMouth?: boolean;
 
+  // 5.5. Physical desktop-pet interaction override (dragging / scared)
+  interactionOverride?: 'dragging' | 'scared' | null;
+
   // 6. Awaiting user response (pending questionnaire — preempts streaming/busy while ask_user_question is active)
   awaitingResponse?: boolean;
 
@@ -154,6 +163,7 @@ export interface UnifiedMascotInput {
   // 8. Busy execution
   isBusy?: boolean;
   isPreLlmWaiting?: boolean;
+  activeTool?: ActiveLiveTool | null;
   activeToolName?: string | null;
   isSpawning?: boolean;
   pulseThinkingMorph?: boolean;
@@ -194,61 +204,95 @@ function isBusyActivityPhase(phase?: MascotActivityPhase | null): boolean {
   );
 }
 
+function decision(state: GrokMascotState, rung: MascotRung): MascotDecision {
+  return { state, rung, tool: null, toolKey: null };
+}
+
+function resolveInputTool(input: UnifiedMascotInput): ActiveLiveTool | null {
+  if (input.activeTool && typeof input.activeTool.name === 'string') {
+    const trimmed = input.activeTool.name.trim();
+    if (trimmed) {
+      return trimmed === input.activeTool.name
+        ? input.activeTool
+        : { ...input.activeTool, name: trimmed };
+    }
+  }
+  if (typeof input.activeToolName === 'string') {
+    const trimmed = input.activeToolName.trim();
+    if (trimmed) {
+      const isCodemode = trimmed.toLowerCase() === 'codemode';
+      return {
+        name: trimmed,
+        callId: null,
+        parentCallId: null,
+        parentName: null,
+        source: isCodemode ? 'codemode' : 'top',
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Pure priority arbitrator mapping live chat / voice / tool / learning / ambient
- * signals to a single deterministic `GrokMascotState`.
+ * signals to a deterministic `MascotDecision` (state + priority rung + active tool).
  */
-export function resolveUnifiedMascotState(input: UnifiedMascotInput): GrokMascotState {
+export function resolveUnifiedMascotDecision(input: UnifiedMascotInput): MascotDecision {
   // 1. Stopping
   if (input.isStopping || input.activityPhase === 'stopping') {
-    return 'powering-down';
+    return decision('powering-down', 'stopping');
   }
 
   // 2. Security approval
   if (input.awaitingSecurityApproval) {
-    return input.alertPulseActive ? 'alerting' : 'suspicious';
+    return decision(input.alertPulseActive ? 'alerting' : 'suspicious', 'security');
   }
 
   // 3. Danger alert burst
   if (input.dangerAlertActive) {
-    return 'alerting';
+    return decision('alerting', 'danger');
   }
 
   // 4. File upload
   if (input.isUploading) {
-    return 'uploading';
+    return decision('uploading', 'upload');
   }
 
   // 5. Voice active
   if (input.isTranscribing) {
-    return 'thinking';
+    return decision('thinking', 'voice');
   }
   if (input.isVoiceListening) {
     const level =
       typeof input.voiceLevel === 'number' && Number.isFinite(input.voiceLevel)
         ? input.voiceLevel
         : 0;
-    return level > 0.12 ? 'dictating' : 'listening';
+    return decision(level > 0.12 ? 'dictating' : 'listening', 'voice');
   }
   if (input.isSpeakingTts) {
-    return input.hasCustomMouth ? 'streaming' : 'dictating';
+    return decision(input.hasCustomMouth ? 'streaming' : 'dictating', 'voice');
+  }
+
+  // 5.5. Desktop pet physical interaction override
+  if (input.interactionOverride === 'dragging' || input.interactionOverride === 'scared') {
+    return decision(input.interactionOverride, 'interaction');
   }
 
   // 6. Pending questionnaire (must preempt streaming/busy since ask_user_question runs while turn is busy)
   if (input.awaitingResponse) {
-    return 'blocked';
+    return decision('blocked', 'questionnaire');
   }
 
   // 7. Streaming text
   if (input.isStreaming) {
-    return 'streaming';
+    return decision('streaming', 'streaming');
   }
 
   // 8. Busy execution
   const isBusy = input.isBusy ?? isBusyActivityPhase(input.activityPhase);
   if (isBusy) {
     if (input.activityPhase === 'compacting') {
-      return 'spawning';
+      return decision('spawning', 'busy-phase');
     }
     if (
       input.isPreLlmWaiting ||
@@ -256,36 +300,43 @@ export function resolveUnifiedMascotState(input: UnifiedMascotInput): GrokMascot
       input.activityPhase === 'preparing' ||
       input.activityPhase === 'interrupting'
     ) {
-      return 'waiting';
+      return decision('waiting', 'busy-phase');
     }
-    if (typeof input.activeToolName === 'string' && input.activeToolName.trim()) {
-      return resolveBotToolMascotState(input.activeToolName);
+    const tool = resolveInputTool(input);
+    if (tool) {
+      const state = resolveBotToolMascotState(tool.name);
+      const isPureCodemode =
+        tool.source === 'codemode' ||
+        (!tool.parentCallId && tool.name.toLowerCase() === 'codemode');
+      const rung: MascotRung = isPureCodemode ? 'busy-codemode' : 'busy-tool';
+      const toolKey = tool.callId ?? `${state}:${tool.name}`;
+      return { state, rung, tool, toolKey };
     }
     if (input.isSpawning) {
-      return 'spawning';
+      return decision('spawning', 'busy-spawning');
     }
     if (input.pulseThinkingMorph) {
-      return 'thinking';
+      return decision('thinking', 'busy-thinking');
     }
-    return 'working';
+    return decision('working', 'busy-idle');
   }
 
   // 9. History loading / recovery
   if (input.isLoadingHistory || input.isRecovering) {
-    return 'loading';
+    return decision('loading', 'history');
   }
 
   // 10. One-shot transient event
   if (input.transientEvent && input.transientEvent !== 'none') {
-    return input.transientEvent;
+    return decision(input.transientEvent, 'transient');
   }
 
   // 11. Settlement outcome
   if (input.settlementOutcome === 'failed' || input.settlementOutcome === 'error') {
-    return 'failed';
+    return decision('failed', 'settlement');
   }
   if (input.settlementOutcome === 'stopped') {
-    return 'idle';
+    return decision('idle', 'settlement');
   }
   if (input.settlementOutcome === 'success') {
     const elapsedSeconds =
@@ -296,35 +347,39 @@ export function resolveUnifiedMascotState(input: UnifiedMascotInput): GrokMascot
       typeof input.toolCount === 'number' && Number.isFinite(input.toolCount)
         ? input.toolCount
         : 0;
-    return elapsedSeconds >= 20 || toolCount >= 3 ? 'excited' : 'finished';
+    return decision(elapsedSeconds >= 20 || toolCount >= 3 ? 'excited' : 'finished', 'settlement');
   }
 
   // 12. Silent self-learning active
   if (input.learningActive) {
     if (input.learningPhase === 'writing') {
-      return 'writing';
+      return decision('writing', 'learning');
     }
     if (input.learningMode === 'curate') {
-      return input.reflectionReadingPhase ? 'curious' : 'reading';
+      return decision(input.reflectionReadingPhase ? 'curious' : 'reading', 'learning');
     }
-    return input.reflectionReadingPhase ? 'reading' : 'curious';
+    return decision(input.reflectionReadingPhase ? 'reading' : 'curious', 'learning');
   }
 
   // 13. Self-learning saved outcome
   if (input.learningSavedOutcome) {
-    return input.learningSavedNewSkill ? 'celebrate' : 'proud';
+    return decision(input.learningSavedNewSkill ? 'celebrate' : 'proud', 'learning-saved');
   }
 
   // 14. Desktop pet ambient lifecycle override
   if (input.ambientState) {
-    return input.ambientState;
+    return decision(input.ambientState, 'ambient');
   }
 
   // 15. Default calm idle
-  return 'idle';
+  return decision('idle', 'idle');
 }
 
-export type MascotShowcaseGroup = 'showcase' | 'emotion' | 'work';
+export function resolveUnifiedMascotState(input: UnifiedMascotInput): GrokMascotState {
+  return resolveUnifiedMascotDecision(input).state;
+}
+
+export type MascotShowcaseGroup = 'showcase' | 'emotion' | 'action' | 'symbol';
 
 export interface MascotShowcaseItem {
   readonly id: GrokMascotState;
@@ -341,7 +396,8 @@ export const MASCOT_SHOWCASE_GROUPS: ReadonlyArray<{
 }> = [
   { id: 'showcase', labelZh: '展示', labelEn: 'Showcase' }, // i18n-ok
   { id: 'emotion', labelZh: '情绪', labelEn: 'Emotions' }, // i18n-ok
-  { id: 'work', labelZh: '状态与技能', labelEn: 'Actions' }, // i18n-ok
+  { id: 'action', labelZh: '干活', labelEn: 'At work' }, // i18n-ok
+  { id: 'symbol', labelZh: '符号', labelEn: 'Symbols' }, // i18n-ok
 ];
 
 export const MASCOT_SHOWCASE_CATALOG: ReadonlyArray<MascotShowcaseItem> = [
@@ -358,6 +414,7 @@ export const MASCOT_SHOWCASE_CATALOG: ReadonlyArray<MascotShowcaseItem> = [
   { id: 'happy', group: 'emotion', labelZh: '开心', labelEn: 'Happy' }, // i18n-ok
   { id: 'laughing', group: 'emotion', labelZh: '大笑', labelEn: 'Laughing', demoTalking: true }, // i18n-ok
   { id: 'shy', group: 'emotion', labelZh: '害羞', labelEn: 'Shy' }, // i18n-ok
+  { id: 'bouncing', group: 'emotion', labelZh: '弹球', labelEn: 'Bouncing' }, // i18n-ok
   { id: 'drowsy', group: 'emotion', labelZh: '犯困', labelEn: 'Drowsy' }, // i18n-ok
   { id: 'sleeping', group: 'emotion', labelZh: '睡觉', labelEn: 'Sleeping' }, // i18n-ok
   { id: 'waking', group: 'emotion', labelZh: '惊醒', labelEn: 'Waking' }, // i18n-ok
@@ -367,18 +424,26 @@ export const MASCOT_SHOWCASE_CATALOG: ReadonlyArray<MascotShowcaseItem> = [
   { id: 'scared', group: 'emotion', labelZh: '吓一跳', labelEn: 'Scared' }, // i18n-ok
   { id: 'failed', group: 'emotion', labelZh: '失落', labelEn: 'Downcast' }, // i18n-ok
 
-  // Work & skill states (all 13 procedural morphs)
-  { id: 'thinking', group: 'work', labelZh: '思考', labelEn: 'Thinking' }, // i18n-ok
-  { id: 'searching', group: 'work', labelZh: '搜索', labelEn: 'Searching' }, // i18n-ok
-  { id: 'writing', group: 'work', labelZh: '书写', labelEn: 'Writing' }, // i18n-ok
-  { id: 'uploading', group: 'work', labelZh: '上传', labelEn: 'Uploading' }, // i18n-ok
-  { id: 'receiving', group: 'work', labelZh: '接收', labelEn: 'Receiving' }, // i18n-ok
-  { id: 'sending', group: 'work', labelZh: '发送', labelEn: 'Sending' }, // i18n-ok
-  { id: 'spawning', group: 'work', labelZh: '汇聚', labelEn: 'Gathering' }, // i18n-ok
-  { id: 'progress', group: 'work', labelZh: '进度', labelEn: 'Progress' }, // i18n-ok
-  { id: 'waiting', group: 'work', labelZh: '等待', labelEn: 'Waiting' }, // i18n-ok
-  { id: 'dictating', group: 'work', labelZh: '声波', labelEn: 'Voice Wave' }, // i18n-ok
-  { id: 'bouncing', group: 'work', labelZh: '弹球', labelEn: 'Bouncing' }, // i18n-ok
-  { id: 'alerting', group: 'work', labelZh: '告警', labelEn: 'Alerting' }, // i18n-ok
-  { id: 'powering-down', group: 'work', labelZh: '待机', labelEn: 'Standby' }, // i18n-ok
+  // Face-visible work action states (custom eyes & mouth remain visible)
+  { id: 'reading', group: 'action', labelZh: '阅读', labelEn: 'Reading' }, // i18n-ok
+  { id: 'coding', group: 'action', labelZh: '写代码', labelEn: 'Coding' }, // i18n-ok
+  { id: 'running', group: 'action', labelZh: '执行', labelEn: 'Running' }, // i18n-ok
+  { id: 'computing', group: 'action', labelZh: '运算', labelEn: 'Computing' }, // i18n-ok
+  { id: 'controlling', group: 'action', labelZh: '操控', labelEn: 'Controlling' }, // i18n-ok
+  { id: 'working', group: 'action', labelZh: '忙碌', labelEn: 'Working' }, // i18n-ok
+  { id: 'streaming', group: 'action', labelZh: '回复', labelEn: 'Replying', demoTalking: true }, // i18n-ok
+
+  // Geometric symbol morph states
+  { id: 'thinking', group: 'symbol', labelZh: '思考', labelEn: 'Thinking' }, // i18n-ok
+  { id: 'searching', group: 'symbol', labelZh: '搜索', labelEn: 'Searching' }, // i18n-ok
+  { id: 'writing', group: 'symbol', labelZh: '书写', labelEn: 'Writing' }, // i18n-ok
+  { id: 'uploading', group: 'symbol', labelZh: '上传', labelEn: 'Uploading' }, // i18n-ok
+  { id: 'receiving', group: 'symbol', labelZh: '接收', labelEn: 'Receiving' }, // i18n-ok
+  { id: 'sending', group: 'symbol', labelZh: '发送', labelEn: 'Sending' }, // i18n-ok
+  { id: 'spawning', group: 'symbol', labelZh: '汇聚', labelEn: 'Gathering' }, // i18n-ok
+  { id: 'waiting', group: 'symbol', labelZh: '等待', labelEn: 'Waiting' }, // i18n-ok
+  { id: 'loading', group: 'symbol', labelZh: '加载', labelEn: 'Loading' }, // i18n-ok
+  { id: 'dictating', group: 'symbol', labelZh: '声波', labelEn: 'Voice Wave' }, // i18n-ok
+  { id: 'alerting', group: 'symbol', labelZh: '告警', labelEn: 'Alerting' }, // i18n-ok
+  { id: 'powering-down', group: 'symbol', labelZh: '待机', labelEn: 'Standby' }, // i18n-ok
 ];

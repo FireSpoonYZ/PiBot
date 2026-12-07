@@ -27,6 +27,7 @@ import type {
 } from '../../../center-contract/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import type { HostSubmission, TurnDeliveryMode } from '../native';
+import type { ActiveLiveTool } from '../liveToolActivity';
 import { mobileHaptic } from '../native/tauri-host';
 import { useCenterConnection } from '../native/CenterGate';
 import { ConnectionStatusPopover, type ConnectionPhase } from '../connection';
@@ -275,6 +276,7 @@ export interface ChatScreenProps {
   sendingOptimistic: boolean;
   sendingReceipt: boolean;
   displayGeneratingText: string;
+  displayLiveTool?: ActiveLiveTool | null;
   displayLiveToolName: string | null | undefined;
   activityFailure: string | undefined;
   effectiveFailureNotice: string | undefined;
@@ -478,6 +480,7 @@ export function ChatScreen({
   sendingOptimistic,
   sendingReceipt,
   displayGeneratingText,
+  displayLiveTool,
   displayLiveToolName,
   activityFailure,
   effectiveFailureNotice,
@@ -2474,6 +2477,7 @@ export function ChatScreen({
             toolCount={latestTurnToolCount}
             transientEvent={activeTransientEvent}
             isStreaming={Boolean(displayGeneratingText)}
+            activeTool={displayLiveTool}
             activeToolName={displayLiveToolName}
             hasThinking={Boolean(
               visibleTurns[visibleTurns.length - 1]?.role === 'assistant' &&

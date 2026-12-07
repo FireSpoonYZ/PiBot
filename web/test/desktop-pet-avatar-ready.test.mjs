@@ -6,7 +6,9 @@ import {
   resolvePetAvatarState,
   sameBotAvatar,
 } from '../../desktop/web/src/pet/avatarReady.ts';
+import { derivePetMascotInput } from '../../desktop/web/src/pet/petPresentation.ts';
 import { INITIAL_PET_SNAPSHOT } from '../../desktop/web/src/pet/protocol.ts';
+import { resolveUnifiedMascotDecision } from '../src/mascotStateMachine.ts';
 
 const petAppTsx = readFileSync(new URL('../../desktop/web/src/pet/PetApp.tsx', import.meta.url), 'utf8');
 const petHostTs = readFileSync(new URL('../../desktop/web/src/pet/host.ts', import.meta.url), 'utf8');
@@ -290,7 +292,19 @@ test('desktop pet wires eyeStyle, mouthStyle, talking mouth animation, pointer g
   );
   // Speaking uses 'streaming' when a custom mouth is active and keeps 'dictating' otherwise
   assert.match(petAppTsx, /const hasCustomMouth = normalizeMouthStyle\(resolvedAvatar\?\.mouthStyle\) !== 'none';/);
-  assert.match(petAppTsx, /speaking\s*\?\s*\(hasCustomMouth \? 'streaming' : 'dictating'\)/);
+  assert.match(petAppTsx, /derivePetMascotInput\(snapshot,\s*\{[\s\S]*?speaking,[\s\S]*?hasCustomMouth,/);
+  assert.equal(
+    resolveUnifiedMascotDecision(
+      derivePetMascotInput(INITIAL_PET_SNAPSHOT, { speaking: true, hasCustomMouth: true }),
+    ).state,
+    'streaming',
+  );
+  assert.equal(
+    resolveUnifiedMascotDecision(
+      derivePetMascotInput(INITIAL_PET_SNAPSHOT, { speaking: true, hasCustomMouth: false }),
+    ).state,
+    'dictating',
+  );
   assert.match(petAppTsx, /const isPetTalking = displayedMascotState === 'streaming' \|\| \(speaking && hasCustomMouth\);/);
 
   // PetApp storage listener refreshes rev-0 local fallback when bot-hub-avatar-config-v2 changes

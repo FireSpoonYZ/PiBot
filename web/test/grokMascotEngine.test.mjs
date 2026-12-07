@@ -10,13 +10,16 @@ import {
   normalizeEyeStyle,
   normalizeMouthStyle,
 } from '../src/grokAvatarExpressions.ts';
+import * as engineModule from '../src/grokMascotEngine.ts';
 import {
   GROK_POKE_TYPES,
   createGrokMascotController,
+  getGrokMascotClip,
+  getGrokMascotStateSpec,
+  isGrokMorphState,
   normalizeGrokBodyShape,
   renderGrokMascotFrameSvg,
   renderStaticGrokAvatarMarkup,
-  resolveGrokMascotState,
 } from '../src/grokMascotEngine.ts';
 
 const UI_SHAPES_18 = [
@@ -145,17 +148,8 @@ test('normalizeGrokBodyShape maps aliases and defaults unknown shapes to cloud',
   assert.equal(normalizeGrokBodyShape(null), 'cloud');
 });
 
-test('resolveGrokMascotState maps busy, tool, streaming, and settlement states', () => {
-  assert.equal(resolveGrokMascotState({ isBusy: false }), 'idle');
-  assert.equal(resolveGrokMascotState({ isBusy: false, settlementOutcome: 'success' }), 'finished');
-  assert.equal(resolveGrokMascotState({ isBusy: false, settlementOutcome: 'error' }), 'failed');
-  assert.equal(resolveGrokMascotState({ isBusy: true }), 'working');
-  assert.equal(resolveGrokMascotState({ isBusy: true, isStreaming: true }), 'streaming');
-  assert.equal(resolveGrokMascotState({ isBusy: true, activeToolName: 'grep' }), 'searching');
-  assert.equal(resolveGrokMascotState({ isBusy: true, activeToolName: 'write_file' }), 'writing');
-  assert.equal(resolveGrokMascotState({ isBusy: true, activeToolName: 'read_file' }), 'reading');
-  assert.equal(resolveGrokMascotState({ isBusy: true, activeToolName: 'bash' }), 'running');
-  assert.equal(resolveGrokMascotState({ isBusy: true, activeToolName: 'subagent' }), 'waiting');
+test('dead resolveGrokMascotState is removed and GROK_POKE_TYPES stays canonical', () => {
+  assert.equal('resolveGrokMascotState' in engineModule, false);
   assert.deepEqual([...GROK_POKE_TYPES], ['spin', 'bounce', 'nod']);
 });
 
@@ -672,5 +666,229 @@ test('custom polygon & single-eye styles blink and semantic-override morph clean
         assert.equal(parsed.eyeCount, 1, `cyclops style ${eyeStyle} must keep exactly 1 eye path on ${shape}`);
       }
     }
+  }
+});
+
+test('new face-visible action clips, compact *_S variants, loop seams, loader morph, 36px stroke guards, and periodic face reveals', () => {
+  const primaryClips = ['Read_A', 'Code_A', 'Run_A', 'Compute_A', 'Control_A'];
+  const allNewClipNames = [...primaryClips, 'Run_B', ...primaryClips.map((n) => `${n}_S`)];
+
+  for (const name of allNewClipNames) {
+    const clip = getGrokMascotClip(name);
+    assert.ok(clip && typeof clip === 'object', `missing clip ${name} in co`);
+    assert.ok(clip.duration > 0, `invalid duration on ${name}`);
+
+    // Verify monotonic keyframe timestamps and seamless loop boundaries (za tolerances)
+    for (const [trackName, maxTol] of [
+      ['rotation', 4],
+      ['position', 0.015],
+      ['squash', 0.02],
+      ['scale', 0.02],
+    ]) {
+      const kfs = clip.tracks?.[trackName];
+      assert.ok(Array.isArray(kfs) && kfs.length >= 2, `missing track ${trackName} on ${name}`);
+      for (let i = 1; i < kfs.length; i += 1) {
+        assert.ok(
+          kfs[i].t > kfs[i - 1].t,
+          `non-increasing keyframe t on ${name}.${trackName}: ${kfs[i - 1].t} -> ${kfs[i].t}`,
+        );
+      }
+      const first = kfs[0].v;
+      const last = kfs[kfs.length - 1].v;
+      const dist = Math.hypot(...first.map((v, idx) => v - last[idx]));
+      assert.ok(
+        dist < maxTol,
+        `loop seam gap on ${name}.${trackName}: dist=${dist} >= ${maxTol}`,
+      );
+    }
+  }
+
+  // Action states wire distinct clips + compactClips and keep face visible at t=0 (isStatic) and during playback
+  const actionStates = ['reading', 'coding', 'running', 'computing', 'controlling'];
+  const workingSvg = renderGrokMascotFrameSvg({
+    id: 'cmp_working',
+    body: 'cloud',
+    inkColor: '#2B70F6',
+    eyeColor: '#FAF8F5',
+    eyeStyle: 'star',
+    mouthStyle: 'smirk',
+    state: 'working',
+    advanceSeconds: 0.45,
+    size: 88,
+    seed: 17,
+  });
+  const actionSvgs = new Set();
+  for (const state of actionStates) {
+    const spec = getGrokMascotStateSpec(state);
+    assert.ok(spec && Array.isArray(spec.compactClips) && spec.compactClips.length > 0, `expected compactClips on ${state}`);
+    assert.equal(isGrokMorphState(state), false, `${state} must be non-morph`);
+
+    const staticSvg = renderGrokMascotFrameSvg({
+      id: `static_${state}`,
+      body: 'cloud',
+      inkColor: '#2B70F6',
+      eyeColor: '#FAF8F5',
+      eyeStyle: 'star',
+      mouthStyle: 'smirk',
+      state,
+      isStatic: true,
+      size: 36,
+      seed: 17,
+    });
+    const staticBounds = parseSvgLayerBounds(staticSvg);
+    assert.ok(staticBounds.eyeCount > 0, `expected visible eyes at t=0 static pose for ${state}`);
+    assert.equal(staticBounds.mouthCount, 1, `expected visible mouth at t=0 static pose for ${state}`);
+
+    const animSvg = renderGrokMascotFrameSvg({
+      id: `cmp_${state}`,
+      body: 'cloud',
+      inkColor: '#2B70F6',
+      eyeColor: '#FAF8F5',
+      eyeStyle: 'star',
+      mouthStyle: 'smirk',
+      state,
+      advanceSeconds: 0.45,
+      size: 88,
+      seed: 17,
+    });
+    assert.notEqual(animSvg, workingSvg, `${state} must not fall back to Working_A~F`);
+    actionSvgs.add(animSvg.replace(`id="cmp_${state}"`, 'id="cmp"').replaceAll(`cmp_${state}-`, 'cmp-'));
+  }
+  assert.equal(actionSvgs.size, actionStates.length, 'each action state must produce distinct choreography');
+
+  // Exhaustive render across new states × 18 UI shapes × {28, 36, 88, 176}
+  for (const state of [...actionStates, 'loading']) {
+    for (const shape of UI_SHAPES_18) {
+      for (const size of [28, 36, 88, 176]) {
+        const svg = renderGrokMascotFrameSvg({
+          id: `m_${state}_${shape}_${size}`,
+          body: shape,
+          inkColor: '#2B70F6',
+          eyeColor: '#FAF8F5',
+          eyeStyle: 'happy',
+          mouthStyle: 'smile',
+          state,
+          advanceSeconds: 0.55,
+          size,
+          seed: 21,
+        });
+        assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'));
+        assert.ok(!/NaN|Infinity|undefined/.test(svg), `invalid SVG token for ${state}/${shape}/${size}`);
+      }
+    }
+  }
+
+  // 36px minimum stroke guard (>= 1.2 CSS px) on searching, loading, writing
+  const markScale192 = (0.6 * 192) / (2 * 114.2705);
+  for (const [state, zoomAt36] of [
+    ['searching', 1.14],
+    ['loading', 1.32],
+    ['writing', 1.18],
+  ]) {
+    const svg36 = renderGrokMascotFrameSvg({
+      id: `guard_${state}`,
+      body: 'cloud',
+      inkColor: '#2B70F6',
+      eyeColor: '#FAF8F5',
+      state,
+      advanceSeconds: 0.8,
+      size: 36,
+      seed: 5,
+    });
+    const widths = [...svg36.matchAll(/stroke-width="([^"]+)"/g)].map((m) => Number(m[1]));
+    assert.ok(widths.length > 0, `expected stroke elements for ${state} at 36px`);
+    for (const w of widths) {
+      const cssPx = w * markScale192 * (36 / 192) * zoomAt36;
+      assert.ok(cssPx >= 1.2, `36px stroke too thin on ${state}: width=${w}, cssPx=${cssPx}`);
+    }
+  }
+
+  // Loader morph: distinct from progress, round linecap, breathing arc fraction within [0.14, 0.60]
+  const loadingSvg = renderGrokMascotFrameSvg({
+    id: 'cmp_loader',
+    body: 'cloud',
+    inkColor: '#2B70F6',
+    eyeColor: '#FAF8F5',
+    state: 'loading',
+    advanceSeconds: 0.9,
+    size: 88,
+    seed: 5,
+  });
+  const progressSvg = renderGrokMascotFrameSvg({
+    id: 'cmp_loader',
+    body: 'cloud',
+    inkColor: '#2B70F6',
+    eyeColor: '#FAF8F5',
+    state: 'progress',
+    advanceSeconds: 0.9,
+    size: 88,
+    seed: 5,
+  });
+  assert.notEqual(loadingSvg, progressSvg, 'loading (loader) must be visually distinct from progress');
+  assert.ok(loadingSvg.includes('stroke-linecap="round"'), 'loader arc must use round linecap');
+
+  for (const t of [0.5, 0.85, 1.2, 1.55, 1.9, 2.25]) {
+    const sample = renderGrokMascotFrameSvg({
+      id: 'loader_frac',
+      body: 'cloud',
+      inkColor: '#2B70F6',
+      eyeColor: '#FAF8F5',
+      state: 'loading',
+      advanceSeconds: t,
+      size: 88,
+      seed: 5,
+    });
+    const dashMatch = /stroke-dasharray="([0-9.]+)\s+([0-9.]+)"/.exec(sample);
+    assert.ok(dashMatch, `expected loader arc dasharray at t=${t}`);
+    const frac = Number(dashMatch[1]) / Number(dashMatch[2]);
+    assert.ok(frac >= 0.139 && frac <= 0.601, `loader fraction out of [0.14, 0.60] at t=${t}: ${frac}`);
+  }
+
+  // Periodic face reveal on long-running morphs (searching: 4.0s, waiting: 3.5s, writing: 5.0s)
+  for (const [state, revealSampleTime] of [
+    ['waiting', 4.2],
+    ['searching', 4.7],
+    ['writing', 5.7],
+  ]) {
+    const revealSvg = renderGrokMascotFrameSvg({
+      id: `reveal_${state}`,
+      body: 'blob',
+      inkColor: '#2B70F6',
+      eyeColor: '#FAF8F5',
+      eyeStyle: 'happy',
+      mouthStyle: 'smile',
+      state,
+      advanceSeconds: revealSampleTime,
+      size: 88,
+      seed: 5,
+    });
+    const parsed = parseSvgLayerBounds(revealSvg);
+    assert.ok(parsed.eyeCount > 0, `expected periodic face reveal eyes on ${state} at t=${revealSampleTime}s`);
+  }
+
+  // isGrokMorphState covers every morph state in so
+  const expectedMorphStates = [
+    'thinking',
+    'searching',
+    'waiting',
+    'orbit',
+    'radar',
+    'progress',
+    'loading',
+    'spawning',
+    'dictating',
+    'sending',
+    'receiving',
+    'uploading',
+    'writing',
+    'alerting',
+    'bouncing',
+    'powering-down',
+  ];
+  for (const s of expectedMorphStates) {
+    assert.equal(isGrokMorphState(s), true, `expected ${s} to be a morph state`);
+  }
+  for (const s of ['idle', 'streaming', 'working', ...actionStates]) {
+    assert.equal(isGrokMorphState(s), false, `expected ${s} to be a non-morph state`);
   }
 });

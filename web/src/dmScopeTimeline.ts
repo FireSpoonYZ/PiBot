@@ -17,6 +17,7 @@ import {
   type KnownBotSummary,
   type MessageAttribution,
 } from './chatTurnModel.ts';
+import { selectActiveLiveTool, type ActiveLiveTool } from './liveToolActivity.ts';
 
 export interface MemberPrimarySourceState {
   member: MessageMember;
@@ -31,6 +32,7 @@ export interface DmMemberLiveStatus {
   isBusy: boolean;
   activity: BotActivity;
   isStreaming: boolean;
+  activeTool?: ActiveLiveTool | null;
   activeToolName: string | null;
   hasThinking: boolean;
   startedAt: number | null;
@@ -74,6 +76,7 @@ export interface MemberDmLiveResolution {
   activity: BotActivity;
   isBusy: boolean;
   isStreaming: boolean;
+  activeTool?: ActiveLiveTool | null;
   activeToolName: string | null;
   hasThinking: boolean;
   startedAt: number | null;
@@ -420,21 +423,6 @@ function scanExecutionBoundaries(
   };
 }
 
-function resolveActiveLiveToolName(
-  tools: readonly LiveTool[],
-  isBusy: boolean,
-  liveGeneratingText: string,
-): string | null {
-  if (!isBusy) return null;
-  for (let i = tools.length - 1; i >= 0; i -= 1) {
-    const name = typeof tools[i]?.name === 'string' ? tools[i].name.trim() : '';
-    if (name && tools[i]?.status !== 'done') return name;
-  }
-  const last = tools[tools.length - 1];
-  const lastName = typeof last?.name === 'string' ? last.name.trim() : '';
-  return lastName && !liveGeneratingText.trim() ? lastName : null;
-}
-
 /**
  * Leak-proof 3-tier live gating for a single DM participant BEFORE parseHistoryEntries:
  *   1. live.generation.attribution (authoritative if present)
@@ -456,6 +444,7 @@ export function resolveMemberLiveForDmScope(
       activity: IDLE_ACTIVITY,
       isBusy: false,
       isStreaming: false,
+      activeTool: null,
       activeToolName: null,
       hasThinking: false,
       startedAt: null,
@@ -534,9 +523,15 @@ export function resolveMemberLiveForDmScope(
     ? asArray<Record<string, unknown>>(effectiveLive.tools)
     : undefined;
   const isStreaming = parseBusy && liveGeneratingText.trim().length > 0;
-  const activeToolName = parseBusy
-    ? resolveActiveLiveToolName(asArray<LiveTool>(effectiveLive.tools), true, liveGeneratingText)
+  const activeTool = parseBusy
+    ? selectActiveLiveTool(asArray<LiveTool>(effectiveLive.tools), {
+        busy: true,
+        generatingText: liveGeneratingText,
+        lingerLastSettled: false,
+        nestedPriority: true,
+      })
     : null;
+  const activeToolName = activeTool?.name ?? null;
   const hasThinking = Boolean(isBusy && !isStreaming && scanned.latestSegmentHasThinking);
   const startedAt = isBusy ? resolveActiveActivityStartedAt(scopedActivity) : null;
 
@@ -572,6 +567,7 @@ export function resolveMemberLiveForDmScope(
     activity: scopedActivity,
     isBusy,
     isStreaming,
+    activeTool,
     activeToolName,
     hasThinking,
     startedAt,
@@ -1734,6 +1730,7 @@ export function buildDmScopeTimeline({
       isBusy: liveRes.isBusy,
       activity: liveRes.activity,
       isStreaming: liveRes.isStreaming,
+      activeTool: hideToolOutput ? null : (liveRes.activeTool ?? null),
       activeToolName: hideToolOutput ? null : liveRes.activeToolName,
       hasThinking,
       startedAt: liveRes.startedAt,

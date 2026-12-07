@@ -4,9 +4,15 @@ import {
   STREAMING_TO_WORKING_DWELL_MS,
   canAutoShowLatestReply,
   captureDismissedStream,
+  derivePetMascotInput,
   planMascotTransition,
   reconcileDismissedStream,
 } from '../../desktop/web/src/pet/petPresentation.ts';
+import { isBotActivityBusy, isBotPreLlmPhase } from '../src/botActivity.ts';
+import {
+  resolveUnifiedMascotDecision,
+  resolveUnifiedMascotState,
+} from '../src/mascotStateMachine.ts';
 
 test('STREAMING_TO_WORKING_DWELL_MS matches the one-sided mascot dwell window', () => {
   assert.equal(STREAMING_TO_WORKING_DWELL_MS, 450);
@@ -471,6 +477,9 @@ test('planMascotTransition delays only non-overridden streaming-to-working trans
     'receiving',
     'spawning',
     'waiting',
+    'coding',
+    'computing',
+    'controlling',
   ];
   for (const target of delayedToolTargets) {
     assert.deepEqual(
@@ -484,4 +493,126 @@ test('planMascotTransition delays only non-overridden streaming-to-working trans
       `streaming -> ${target} should commit immediately with local override`,
     );
   }
+});
+
+test('derivePetMascotInput exhaustively matches legacy PetApp double-arbitration across all 1,536 signal combinations', () => {
+  const legacyRawMascotState = (snapshot, local) => {
+    const busy = local.busy ?? isBotActivityBusy(snapshot.activity);
+    const awaitingSecurityApproval = Boolean(snapshot.awaitingSecurityApproval || snapshot.handoff);
+    const awaitingQuestionnaire = Boolean(snapshot.questionnaire?.interactive);
+    const isStreamingReply = Boolean(snapshot.streamingText);
+    const learningActive = Boolean(snapshot.connection === 'ready' && !busy && snapshot.learning?.active);
+
+    const localMascotOverride = local.isDropUploading
+      ? 'uploading'
+      : local.recording
+        ? 'listening'
+        : local.transcribing
+          ? 'thinking'
+          : local.speaking
+            ? (local.hasCustomMouth ? 'streaming' : 'dictating')
+            : !local.reducedMotion &&
+                (local.ambientState === 'dragging' || local.ambientState === 'scared')
+              ? local.ambientState
+              : null;
+
+    const unifiedMascotState = resolveUnifiedMascotState({
+      isStopping: snapshot.connection === 'ready' && snapshot.activity.phase === 'stopping',
+      activityPhase: snapshot.connection === 'ready' ? snapshot.activity.phase : 'idle',
+      awaitingSecurityApproval: snapshot.connection === 'ready' && awaitingSecurityApproval,
+      alertPulseActive: local.securityAlertPulse,
+      isUploading: local.isDropUploading,
+      isTranscribing: local.transcribing,
+      isVoiceListening: local.recording,
+      isSpeakingTts: local.speaking,
+      hasCustomMouth: local.hasCustomMouth,
+      awaitingResponse: snapshot.connection === 'ready' && awaitingQuestionnaire,
+      isStreaming: snapshot.connection === 'ready' && isStreamingReply,
+      isBusy: snapshot.connection === 'ready' && busy,
+      isPreLlmWaiting:
+        snapshot.connection === 'ready' && busy && isBotPreLlmPhase(snapshot.activity.phase),
+      activeToolName: snapshot.connection === 'ready' ? snapshot.activeToolName : null,
+      pulseThinkingMorph: local.pulseThinkingMorph,
+      transientEvent: local.transientBurstEvent ?? null,
+      settlementOutcome: local.freshFailureActive ? 'failed' : null,
+      learningActive,
+      learningPhase: snapshot.learning?.phase ?? null,
+      learningMode: snapshot.learning?.mode ?? null,
+      reflectionReadingPhase: local.reflectionReadingPhase,
+      ambientState: local.reducedMotion ? 'idle' : local.ambientState,
+    });
+
+    return snapshot.connection === 'ready' &&
+      (snapshot.activity.phase === 'stopping' || awaitingSecurityApproval)
+      ? unifiedMascotState
+      : (localMascotOverride ?? unifiedMascotState);
+  };
+
+  const bools = [false, true];
+  let checked = 0;
+
+  for (const connection of ['ready', 'offline']) {
+    for (const stopping of bools) {
+      for (const security of bools) {
+        for (const isDropUploading of bools) {
+          for (const recording of bools) {
+            for (const transcribing of bools) {
+              for (const speaking of bools) {
+                for (const hasCustomMouth of bools) {
+                  for (const ambientState of ['idle', 'dragging', 'scared']) {
+                    for (const reducedMotion of bools) {
+                      const snapshot = {
+                        connection,
+                        activity: {
+                          phase: stopping ? 'stopping' : 'running',
+                          source: 'primary',
+                          scopeId: null,
+                          requestId: 'r1',
+                          startedAt: null,
+                        },
+                        awaitingSecurityApproval: security,
+                        handoff: null,
+                        questionnaire: { interactive: true },
+                        streamingText: 'Reply',
+                        activeTool: null,
+                        activeToolName: 'read',
+                        learning: null,
+                      };
+                      const local = {
+                        isDropUploading,
+                        recording,
+                        transcribing,
+                        speaking,
+                        hasCustomMouth,
+                        securityAlertPulse: true,
+                        pulseThinkingMorph: false,
+                        reflectionReadingPhase: false,
+                        freshFailureActive: false,
+                        transientBurstEvent: null,
+                        ambientState,
+                        reducedMotion,
+                      };
+
+                      const expected = legacyRawMascotState(snapshot, local);
+                      const actual = resolveUnifiedMascotDecision(
+                        derivePetMascotInput(snapshot, local),
+                      ).state;
+                      assert.equal(
+                        actual,
+                        expected,
+                        `mismatch for ${JSON.stringify({ connection, stopping, security, isDropUploading, recording, transcribing, speaking, hasCustomMouth, ambientState, reducedMotion })}`,
+                      );
+                      checked += 1;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  assert.equal(checked, 1536);
 });

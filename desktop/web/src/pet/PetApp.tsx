@@ -54,9 +54,11 @@ import {
 } from '../../../../web/src/botActivity';
 import type { GrokMascotState } from '../../../../web/src/grokMascotEngine';
 import {
-  resolveUnifiedMascotState,
+  resolveUnifiedMascotDecision,
   type MascotTransientEvent,
 } from '../../../../web/src/mascotStateMachine';
+import { useMascotPresenter } from '../../../../web/src/useMascotPresenter';
+import { useMascotPulses } from '../../../../web/src/useMascotPulses';
 import { classifyMarkdownLink } from '../../../../web/src/markdownLink';
 import {
   ToolPresentationCard,
@@ -118,9 +120,9 @@ import {
 } from './avatarReady';
 import {
   captureDismissedStream,
+  derivePetMascotInput,
   reconcileDismissedStream,
   canAutoShowLatestReply,
-  planMascotTransition,
   type DismissedStreamState,
 } from './petPresentation';
 import {
@@ -354,21 +356,13 @@ export function PetApp() {
   const [recentQuestionId, setRecentQuestionId] = useState<string | null>(null);
   const initialReplyCapturedRef = useRef<string | null>(null);
   const pendingRpcRef = useRef<Map<string, PendingRpc>>(new Map());
-  const [displayedMascotState, setDisplayedMascotState] = useState<GrokMascotState>(INITIAL_PET_SNAPSHOT.mascotState);
-  const displayedMascotStateRef = useRef<GrokMascotState>(INITIAL_PET_SNAPSHOT.mascotState);
-  const pendingMascotDwellStateRef = useRef<GrokMascotState | null>(null);
-  const mascotDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mascotTargetKeyRef = useRef<string>(targetKey(INITIAL_PET_SNAPSHOT));
   const [ambientState, setAmbientState] = useState<PetAmbientState>(() =>
     createPetAmbientState(Date.now(), 'desktop-pet'),
   );
   const ambientStateRef = useRef<PetAmbientState>(ambientState);
   const [actionSignal, setActionSignal] = useState<GrokAnimatedMarkActionSignal | null>(null);
   const actionSignalSeqRef = useRef(0);
-  const [securityAlertPulse, setSecurityAlertPulse] = useState(false);
   const [freshFailureActive, setFreshFailureActive] = useState(false);
-  const [reflectionReadingPhase, setReflectionReadingPhase] = useState(false);
-  const [pulseThinkingMorph, setPulseThinkingMorph] = useState(false);
   const isDraggingRef = useRef(false);
   const dragEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScreenPosRef = useRef<{ x: number; y: number; ts: number } | null>(null);
@@ -415,14 +409,6 @@ export function PetApp() {
   const dockCompact = composerPhase === 'open' || composerPhase === 'closing';
 
   const report = useCallback((error: unknown) => setNotice(voiceError(error)), []);
-
-  const clearMascotDwellTimer = useCallback(() => {
-    if (mascotDwellTimerRef.current !== null) {
-      clearTimeout(mascotDwellTimerRef.current);
-      mascotDwellTimerRef.current = null;
-    }
-    pendingMascotDwellStateRef.current = null;
-  }, []);
 
   const clearDragEndTimer = useCallback(() => {
     if (dragEndTimerRef.current !== null) {
@@ -1242,11 +1228,10 @@ export function PetApp() {
     clearComposerTimers();
     clearAvatarPressResetTimer();
     clearAvatarRightPressTimer();
-    clearMascotDwellTimer();
     clearDragEndTimer();
     voice.dispose();
     windowVisibleRef.current = false;
-  }, [clearAvatarPressResetTimer, clearAvatarRightPressTimer, clearComposerTimers, clearDragEndTimer, clearMascotDwellTimer, voice]);
+  }, [clearAvatarPressResetTimer, clearAvatarRightPressTimer, clearComposerTimers, clearDragEndTimer, voice]);
 
   // Theme, local avatar fallback & page visibility sync
   useEffect(() => {
@@ -2101,16 +2086,14 @@ export function PetApp() {
       snapshot.activity.phase === 'interrupting' ||
       snapshot.activity.phase === 'stopping');
 
-  // Security handoff/approval: 2.5s alerting ('bang') burst then calm vigilant 'suspicious'.
-  useEffect(() => {
-    if (!securityAlertKey || snapshot.connection !== 'ready' || reducedMotion) {
-      setSecurityAlertPulse(false);
-      return undefined;
-    }
-    setSecurityAlertPulse(true);
-    const timer = window.setTimeout(() => setSecurityAlertPulse(false), 2500);
-    return () => window.clearTimeout(timer);
-  }, [reducedMotion, securityAlertKey, snapshot.connection]);
+  const hasActivePetTool = Boolean(snapshot.activeTool?.name || snapshot.activeToolName);
+  const { pulseThinkingMorph, reflectionReadingPhase, securityAlertPulse } = useMascotPulses({
+    thinkingEligible: busy && !isStreamingReply && !hasActivePetTool && !isPhaseLed,
+    reflectionEligible: learningActive && snapshot.learning?.phase !== 'writing',
+    securityKey: securityAlertKey || null,
+    enabled: pageVisible && !reducedMotion,
+    securityEnabled: snapshot.connection === 'ready' && !reducedMotion,
+  });
 
   // Brief failure expression when a turn newly settles into 'failed' (so idle life stays interactive afterward).
   useEffect(() => {
@@ -2189,18 +2172,6 @@ export function PetApp() {
     }
   }, [busy, currentTargetKey, snapshot.activity, snapshot.connection, snapshot.toolCount, triggerInteraction]);
 
-  // Silent self-learning reflection: alternate 'curious' / 'reading' every 4.5s unless writing.
-  useEffect(() => {
-    if (!learningActive || snapshot.learning?.phase === 'writing' || !pageVisible || reducedMotion) {
-      setReflectionReadingPhase(false);
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      setReflectionReadingPhase((prev) => !prev);
-    }, 4500);
-    return () => window.clearInterval(timer);
-  }, [learningActive, pageVisible, reducedMotion, snapshot.learning?.phase]);
-
   // Fresh meaningful self-learning outcome triggers 'celebrate' (new/updated skill) or 'proud'.
   useEffect(() => {
     const outcome = snapshot.learning?.lastOutcome ?? null;
@@ -2219,25 +2190,6 @@ export function PetApp() {
     if (!isFresh) return;
     triggerInteraction('learning-saved', { hasNewSkill: (outcome.updatedSkills?.length ?? 0) > 0 });
   }, [busy, snapshot.connection, snapshot.learning?.lastOutcome, triggerInteraction]);
-
-  // Long reasoning pause (busy, no streaming, no active tool) alternates 'working' / 'thinking' ('dots') every 4.2s.
-  useEffect(() => {
-    if (
-      !busy ||
-      isStreamingReply ||
-      Boolean(snapshot.activeToolName) ||
-      isPhaseLed ||
-      !pageVisible ||
-      reducedMotion
-    ) {
-      setPulseThinkingMorph(false);
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      setPulseThinkingMorph((prev) => !prev);
-    }, 4200);
-    return () => window.clearInterval(timer);
-  }, [busy, isPhaseLed, isStreamingReply, pageVisible, reducedMotion, snapshot.activeToolName]);
 
   const isPetAmbientIdle =
     !busy &&
@@ -2274,95 +2226,32 @@ export function PetApp() {
     stepAmbientNow();
   }, [dndMode, isPetAmbientIdle, stepAmbientNow]);
 
-  const localMascotOverride: GrokMascotState | null = isDropUploading
-    ? 'uploading'
-    : recording
-      ? 'listening'
-      : transcribing
-        ? 'thinking'
-        : speaking
-          ? (hasCustomMouth ? 'streaming' : 'dictating')
-          : !reducedMotion && (ambientState.state === 'dragging' || ambientState.state === 'scared')
-            ? ambientState.state
-            : null;
-
   const activeAmbientBurst = ambientState.burst?.state ?? null;
   const transientBurstEvent: MascotTransientEvent | null =
     !reducedMotion && activeAmbientBurst && activeAmbientBurst !== 'proud'
       ? activeAmbientBurst
       : null;
 
-  const unifiedMascotState: GrokMascotState = resolveUnifiedMascotState({
-    isStopping: snapshot.connection === 'ready' && snapshot.activity.phase === 'stopping',
-    activityPhase: snapshot.connection === 'ready' ? snapshot.activity.phase : 'idle',
-    awaitingSecurityApproval: snapshot.connection === 'ready' && awaitingSecurityApproval,
-    alertPulseActive: securityAlertPulse,
-    isUploading: isDropUploading,
-    isTranscribing: transcribing,
-    isVoiceListening: recording,
-    isSpeakingTts: speaking,
-    hasCustomMouth,
-    awaitingResponse: snapshot.connection === 'ready' && awaitingQuestionnaire,
-    isStreaming: snapshot.connection === 'ready' && isStreamingReply,
-    isBusy: snapshot.connection === 'ready' && busy,
-    isPreLlmWaiting: snapshot.connection === 'ready' && busy && isBotPreLlmPhase(snapshot.activity.phase),
-    activeToolName: snapshot.connection === 'ready' ? snapshot.activeToolName : null,
-    pulseThinkingMorph,
-    transientEvent: transientBurstEvent,
-    settlementOutcome: freshFailureActive ? 'failed' : null,
-    learningActive,
-    learningPhase: snapshot.learning?.phase ?? null,
-    learningMode: snapshot.learning?.mode ?? null,
-    reflectionReadingPhase,
-    ambientState: reducedMotion ? 'idle' : ambientState.state,
-  });
-
-  const rawMascotState: GrokMascotState =
-    snapshot.connection === 'ready' && (snapshot.activity.phase === 'stopping' || awaitingSecurityApproval)
-      ? unifiedMascotState
-      : (localMascotOverride ?? unifiedMascotState);
-  const hasLocalMascotOverride = localMascotOverride !== null;
-
-  useEffect(() => {
-    if (mascotTargetKeyRef.current !== currentTargetKey) {
-      mascotTargetKeyRef.current = currentTargetKey;
-      clearMascotDwellTimer();
-      if (displayedMascotStateRef.current !== rawMascotState) {
-        displayedMascotStateRef.current = rawMascotState;
-        setDisplayedMascotState(rawMascotState);
-      }
-      return;
-    }
-
-    const plan = planMascotTransition({
-      displayed: displayedMascotStateRef.current,
-      target: rawMascotState,
-      hasLocalOverride: hasLocalMascotOverride,
-    });
-
-    if (plan.kind === 'noop') {
-      clearMascotDwellTimer();
-      return;
-    }
-
-    if (plan.kind === 'immediate') {
-      clearMascotDwellTimer();
-      displayedMascotStateRef.current = plan.state;
-      setDisplayedMascotState(plan.state);
-      return;
-    }
-
-    pendingMascotDwellStateRef.current = plan.state;
-    if (mascotDwellTimerRef.current === null) {
-      mascotDwellTimerRef.current = setTimeout(() => {
-        mascotDwellTimerRef.current = null;
-        const committed = pendingMascotDwellStateRef.current ?? plan.state;
-        pendingMascotDwellStateRef.current = null;
-        displayedMascotStateRef.current = committed;
-        setDisplayedMascotState(committed);
-      }, plan.delayMs);
-    }
-  }, [clearMascotDwellTimer, currentTargetKey, hasLocalMascotOverride, rawMascotState]);
+  const mascotDecision = resolveUnifiedMascotDecision(
+    derivePetMascotInput(snapshot, {
+      isDropUploading,
+      recording,
+      transcribing,
+      speaking,
+      hasCustomMouth,
+      busy,
+      securityAlertPulse,
+      pulseThinkingMorph,
+      reflectionReadingPhase,
+      freshFailureActive,
+      learningActive,
+      transientBurstEvent,
+      ambientState: ambientState.state,
+      reducedMotion,
+    }),
+  );
+  const presentedMascot = useMascotPresenter(mascotDecision, currentTargetKey);
+  const displayedMascotState: GrokMascotState = presentedMascot.state;
   const showDotBadge =
     hasResolvedAvatar && (
       snapshot.connection !== 'ready' ||

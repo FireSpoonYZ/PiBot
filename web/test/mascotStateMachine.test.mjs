@@ -4,13 +4,16 @@ import {
   MASCOT_SHOWCASE_CATALOG,
   MASCOT_SHOWCASE_GROUPS,
   STRONG_SEMANTIC_EYE_STATES,
+  canonicalMascotState,
   isStrongSemanticEyeState,
   resolveBotToolMascotState,
+  resolveUnifiedMascotDecision,
   resolveUnifiedMascotState,
 } from '../src/mascotStateMachine.ts';
 import {
   STRONG_SEMANTIC_EYE_STATES as ENGINE_STRONG_SEMANTIC_EYE_STATES,
   createGrokMascotController,
+  isGrokMorphState,
   isStrongSemanticEyeState as engineIsStrongSemanticEyeState,
   renderGrokMascotFrameSvg,
   renderStaticGrokAvatarMarkup,
@@ -32,15 +35,15 @@ test('resolveBotToolMascotState maps every tool category across all work morphs 
     ['recall_memory', 'searching'],
     ['lookupUser', 'searching'],
 
-    // writing (pencil morph)
-    ['write_file', 'writing'],
-    ['edit_file', 'writing'],
-    ['apply_patch', 'writing'],
+    // coding & writing
+    ['write_file', 'coding'],
+    ['edit_file', 'coding'],
+    ['apply_patch', 'coding'],
     ['create_doc', 'writing'],
     ['save_note', 'writing'],
     ['update_config', 'writing'],
     ['append_log', 'writing'],
-    ['formatCode', 'writing'],
+    ['formatCode', 'coding'],
 
     // sending (send morph)
     ['send_message', 'sending'],
@@ -71,19 +74,19 @@ test('resolveBotToolMascotState maps every tool category across all work morphs 
     ['swarm_run', 'spawning'],
     ['compact_context', 'spawning'],
 
-    // progress (progress morph)
-    ['bash', 'progress'],
-    ['exec_cmd', 'progress'],
-    ['shell_eval', 'progress'],
-    ['cmd_line', 'progress'],
-    ['run_command', 'progress'],
-    ['runCommand', 'progress'],
-    ['terminal_exec', 'progress'],
-    ['script_runner', 'progress'],
-    ['build_apk', 'progress'],
-    ['npm_install', 'progress'],
-    ['test_suite', 'progress'],
-    ['compile_ts', 'progress'],
+    // running (face-visible Run_A~B)
+    ['bash', 'running'],
+    ['exec_cmd', 'running'],
+    ['shell_eval', 'running'],
+    ['cmd_line', 'running'],
+    ['run_command', 'running'],
+    ['runCommand', 'running'],
+    ['terminal_exec', 'running'],
+    ['script_runner', 'running'],
+    ['build_apk', 'running'],
+    ['npm_install', 'running'],
+    ['test_suite', 'running'],
+    ['compile_ts', 'running'],
 
     // waiting (orbit morph)
     ['wait_for_job', 'waiting'],
@@ -590,20 +593,85 @@ test('strong semantic eye override yields custom eyeStyle on semantic states and
   assert.notEqual(staticHappy, staticAuto);
 });
 
-test('MASCOT_SHOWCASE_CATALOG covers all 13 morphs and showcase clips, and all states render valid SVG', () => {
+test('MASCOT_SHOWCASE_CATALOG separates face-visible action states from geometric symbol morphs, and all states render valid SVG', () => {
   assert.deepEqual(
     MASCOT_SHOWCASE_GROUPS.map((g) => g.id),
-    ['showcase', 'emotion', 'work'],
+    ['showcase', 'emotion', 'action', 'symbol'],
   );
+
+  assert.equal(canonicalMascotState('orbit'), 'waiting');
+  assert.equal(canonicalMascotState('radar'), 'searching');
+  assert.equal(canonicalMascotState('reading'), 'reading');
+
+  // Verify resolveUnifiedMascotDecision rung & interactionOverride contract
+  assert.deepEqual(
+    resolveUnifiedMascotDecision({
+      interactionOverride: 'dragging',
+      awaitingResponse: true,
+      isStreaming: true,
+      isBusy: true,
+      activeToolName: 'read',
+    }),
+    { state: 'dragging', rung: 'interaction', tool: null, toolKey: null },
+  );
+  assert.equal(
+    resolveUnifiedMascotDecision({
+      isUploading: true,
+      interactionOverride: 'scared',
+    }).state,
+    'uploading',
+  );
+  assert.equal(
+    resolveUnifiedMascotDecision({
+      isVoiceListening: true,
+      interactionOverride: 'dragging',
+    }).state,
+    'listening',
+  );
+  const pureCodemodeDecision = resolveUnifiedMascotDecision({
+    isBusy: true,
+    activeTool: {
+      name: 'codemode',
+      callId: 'c1',
+      parentCallId: null,
+      parentName: null,
+      source: 'codemode',
+    },
+  });
+  assert.equal(pureCodemodeDecision.state, 'computing');
+  assert.equal(pureCodemodeDecision.rung, 'busy-codemode');
+
+  const nestedReadDecision = resolveUnifiedMascotDecision({
+    isBusy: true,
+    activeTool: {
+      name: 'read',
+      callId: 'n1',
+      parentCallId: 'c1',
+      parentName: 'codemode',
+      source: 'nested',
+    },
+  });
+  assert.equal(nestedReadDecision.state, 'reading');
+  assert.equal(nestedReadDecision.rung, 'busy-tool');
+  assert.equal(nestedReadDecision.toolKey, 'n1');
 
   const ids = MASCOT_SHOWCASE_CATALOG.map((item) => item.id);
   assert.equal(new Set(ids).size, ids.length, 'catalog IDs must be unique');
+  for (const deprecatedAlias of ['orbit', 'radar', 'progress']) {
+    assert.equal(ids.includes(deprecatedAlias), false, `${deprecatedAlias} must not appear in showcase catalog`);
+  }
 
   const validGroups = new Set(MASCOT_SHOWCASE_GROUPS.map((g) => g.id));
   for (const item of MASCOT_SHOWCASE_CATALOG) {
     assert.ok(validGroups.has(item.group), `invalid group for ${item.id}: ${item.group}`);
     assert.ok(item.labelZh.trim().length > 0, `missing labelZh for ${item.id}`);
     assert.ok(item.labelEn.trim().length > 0, `missing labelEn for ${item.id}`);
+    if (item.group === 'action') {
+      assert.equal(isGrokMorphState(item.id), false, `action item ${item.id} must be non-morph`);
+    }
+    if (item.group === 'symbol') {
+      assert.equal(isGrokMorphState(item.id), true, `symbol item ${item.id} must be morph`);
+    }
   }
 
   // Required showcase clips (Marketing_A~D, Rotation_B, Logo_A~B)
@@ -612,29 +680,39 @@ test('MASCOT_SHOWCASE_CATALOG covers all 13 morphs and showcase clips, and all s
     assert.ok(item && item.group === 'showcase', `expected showcase entry for ${showcaseState}`);
   }
 
-  // All 13 procedural morphs must be present in the 'work' group
-  const all13MorphStates = [
-    'thinking', // dots
-    'waiting', // orbit
-    'searching', // radar
-    'progress', // progress
-    'spawning', // gather
-    'dictating', // wave
-    'sending', // send
-    'receiving', // receive
-    'uploading', // dock
-    'bouncing', // ball
-    'writing', // pencil
-    'alerting', // bang
-    'powering-down', // standby
-  ];
-  for (const morphState of all13MorphStates) {
-    const item = MASCOT_SHOWCASE_CATALOG.find((e) => e.id === morphState);
-    assert.ok(item && item.group === 'work', `expected work entry covering morph state ${morphState}`);
+  // Required face-visible work actions
+  for (const actionState of ['reading', 'coding', 'running', 'computing', 'controlling', 'working', 'streaming']) {
+    const item = MASCOT_SHOWCASE_CATALOG.find((e) => e.id === actionState);
+    assert.ok(item && item.group === 'action', `expected action entry for ${actionState}`);
+  }
 
-    // Confirm each of the 13 morphs renders a valid SVG and hides eyes once morphed (amount >= 0.5)
+  // All 12 symbol morphs + bouncing morph render valid SVGs and hide eyes once morphed (amount >= 0.5)
+  const symbolMorphStates = [
+    'thinking',
+    'waiting',
+    'searching',
+    'loading',
+    'spawning',
+    'dictating',
+    'sending',
+    'receiving',
+    'uploading',
+    'writing',
+    'alerting',
+    'powering-down',
+  ];
+  for (const morphState of symbolMorphStates) {
+    const item = MASCOT_SHOWCASE_CATALOG.find((e) => e.id === morphState);
+    assert.ok(item && item.group === 'symbol', `expected symbol entry covering morph state ${morphState}`);
+  }
+  assert.equal(
+    MASCOT_SHOWCASE_CATALOG.find((e) => e.id === 'bouncing')?.group,
+    'emotion',
+  );
+
+  for (const morphState of [...symbolMorphStates, 'bouncing', 'progress']) {
     const svg = renderGrokMascotFrameSvg({
-      id: `morph13_${morphState}`,
+      id: `morph_${morphState}`,
       body: 'cloud',
       inkColor: '#2B70F6',
       eyeColor: '#FAF8F5',
@@ -667,6 +745,7 @@ test('MASCOT_SHOWCASE_CATALOG covers all 13 morphs and showcase clips, and all s
     'loading',
     'orbit',
     'radar',
+    'progress',
   ];
   const allStatesToRender = [...new Set([...ids, ...extraStates])];
   for (const state of allStatesToRender) {
