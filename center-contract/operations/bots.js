@@ -32,6 +32,14 @@ export const BOT_AVATAR_EYE_STYLES = Object.freeze([
   'inspecting',
   'calm',
   'confused',
+  'sad',
+  'wink',
+  'lashes',
+  'relieved',
+  'half',
+  'star',
+  'cyclops',
+  'cyclops_up',
 ]);
 
 export const BOT_AVATAR_MOUTH_STYLES = Object.freeze([
@@ -43,6 +51,8 @@ export const BOT_AVATAR_MOUTH_STYLES = Object.freeze([
   'flat',
   'unsure',
   'frown',
+  'shock',
+  'tiny',
 ]);
 
 export const BOT_THINKING_LEVELS = Object.freeze([

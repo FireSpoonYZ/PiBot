@@ -16,6 +16,7 @@ import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
+import { selectActiveLiveTool } from '../../../web/src/liveToolActivity';
 import {
   chatTurnsWithoutBotDm,
   chatTurnsWithoutToolOutput,
@@ -509,16 +510,16 @@ export function ChatTranscript({
     }),
   [mergedItems, effectiveClearedThrough, effectiveLive, isBusy, displayGeneratingText, liveAttribution, bot.botId, liveIsCollaborative, knownBots, activeDurableWaits]);
 
-  const activeLiveToolName = useMemo(() => {
+  const activeLiveTool = useMemo(() => {
     if (liveIsCollaborative || hideToolOutput) return null;
-    const tools = asArray<LiveTool>(effectiveLive?.tools);
-    for (let i = tools.length - 1; i >= 0; i -= 1) {
-      const name = typeof tools[i]?.name === 'string' ? tools[i].name.trim() : '';
-      if (name && tools[i]?.status !== 'done') return name;
-    }
-    const last = tools[tools.length - 1];
-    return typeof last?.name === 'string' && isBusy && !liveGeneratingText ? last.name.trim() : null;
+    return selectActiveLiveTool(asArray<LiveTool>(effectiveLive?.tools), {
+      busy: isBusy,
+      generatingText: liveGeneratingText,
+      lingerLastSettled: false,
+      nestedPriority: true,
+    });
   }, [effectiveLive?.tools, isBusy, liveGeneratingText, liveIsCollaborative, hideToolOutput]);
+  const activeLiveToolName = activeLiveTool?.name ?? null;
 
   const turnsAfterDmFilter = useMemo(
     () => (hideBotDm ? chatTurnsWithoutBotDm(allTurns) : allTurns),
@@ -1386,6 +1387,7 @@ export function ChatTranscript({
               learning={effectiveLive?.learning ?? null}
               onOpenLearnedSkills={onOpenLearnedSkills}
               isStreaming={Boolean(displayGeneratingText)}
+              activeTool={activeLiveTool}
               activeToolName={activeLiveToolName}
               hasThinking={Boolean(lastTurn?.role === 'assistant' && lastTurn.thinking && !displayGeneratingText)}
               queuedCount={effectiveLive?.queuedCount ?? 0}

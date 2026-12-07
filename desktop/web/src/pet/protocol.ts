@@ -9,7 +9,7 @@ import type {
   QuestionnairePresentation,
 } from '../../../../host-core/index.js';
 import type { BotActivity } from '../../../../web/src/botActivity';
-import type { GrokMascotState } from '../../../../web/src/grokMascotEngine';
+import type { ActiveLiveTool } from '../../../../web/src/liveToolActivity';
 
 export const PET_EVENTS = {
   action: 'pibot:pet-action',
@@ -99,7 +99,7 @@ export interface DesktopPetSnapshot {
   avatarReady: boolean;
   avatarRevision?: number;
   activity: BotActivity;
-  mascotState: GrokMascotState;
+  activeTool: ActiveLiveTool | null;
   activeToolName: string | null;
   hasThinking: boolean;
   toolCount: number;
@@ -188,6 +188,7 @@ export interface DesktopPetWindowState {
   composerAbove?: boolean;
   composited?: boolean;
   reserveComposerWidth?: boolean;
+  compositorPositioned?: boolean;
   width?: number;
   height?: number;
   dropAction?: DesktopPetDropAction;
@@ -219,7 +220,7 @@ export const INITIAL_PET_SNAPSHOT: DesktopPetSnapshot = {
   avatar: null,
   avatarReady: false,
   activity: { phase: 'idle', source: null, scopeId: null, requestId: null, startedAt: null },
-  mascotState: 'idle',
+  activeTool: null,
   activeToolName: null,
   hasThinking: false,
   toolCount: 0,

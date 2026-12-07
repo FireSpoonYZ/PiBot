@@ -119,12 +119,54 @@ export type ComposerFocusEvent =
       kind: 'composer-blur';
       targetInComposer: boolean;
       targetInDock: boolean;
+      targetInMenu?: boolean;
       hasRelatedTarget: boolean;
       documentHasFocus: boolean;
       now: number;
       isRecording?: boolean;
       isAvatarPressing?: boolean;
     };
+
+export interface ContextMenuFocusState {
+  open: boolean;
+  token: number;
+  /** True once the window was focused at menu open or gained focus since opening. */
+  hasObservedFocus: boolean;
+  /** Latest native window focus from `onFocusChanged` / `status`. */
+  tauriFocused: boolean;
+  /** Latest DOM focus from `window` focus/blur / `document.hasFocus()`. */
+  domFocused: boolean;
+}
+
+export type ContextMenuFocusEvent =
+  | {
+      kind: 'window-state-snapshot';
+      focused: boolean;
+      documentHasFocus: boolean;
+    }
+  | {
+      kind: 'tauri-focus-changed';
+      focused: boolean;
+      documentHasFocus: boolean;
+    }
+  | {
+      kind: 'window-focus';
+    }
+  | {
+      kind: 'window-blur';
+      documentHasFocus: boolean;
+    }
+  | {
+      kind: 'native-status-probe';
+      token: number;
+      focused: boolean;
+    };
+
+export interface ContextMenuFocusTransition {
+  state: ContextMenuFocusState;
+  shouldDismiss: boolean;
+  needsStatusProbe: boolean;
+}
 
 export interface ComposerFocusTransition {
   state: ComposerState;
@@ -496,7 +538,7 @@ export function evaluateComposerFocusEvent(
   if (state.phase !== 'open' || blocked) {
     return { state, shouldDismiss: false };
   }
-  if (event.targetInComposer || event.targetInDock) {
+  if (event.targetInComposer || event.targetInDock || event.targetInMenu) {
     return { state, shouldDismiss: false };
   }
   if (event.hasRelatedTarget) {
@@ -507,4 +549,147 @@ export function evaluateComposerFocusEvent(
     return { state, shouldDismiss: false };
   }
   return { state, shouldDismiss: true };
+}
+
+export function createInitialContextMenuFocusState(
+  initial?: { tauriFocused?: boolean; domFocused?: boolean },
+): ContextMenuFocusState {
+  return {
+    open: false,
+    token: 0,
+    hasObservedFocus: false,
+    tauriFocused: Boolean(initial?.tauriFocused),
+    domFocused: Boolean(initial?.domFocused),
+  };
+}
+
+export function openContextMenuFocus(
+  state: ContextMenuFocusState,
+  documentHasFocus: boolean,
+): ContextMenuFocusState {
+  const domFocused = documentHasFocus || state.domFocused;
+  return {
+    ...state,
+    open: true,
+    token: state.token + 1,
+    domFocused,
+    hasObservedFocus: state.tauriFocused || domFocused,
+  };
+}
+
+export function closeContextMenuFocus(state: ContextMenuFocusState): ContextMenuFocusState {
+  if (!state.open && !state.hasObservedFocus) {
+    return state;
+  }
+  return {
+    ...state,
+    open: false,
+    token: state.token + 1,
+    hasObservedFocus: false,
+  };
+}
+
+export function evaluateContextMenuFocusEvent(
+  state: ContextMenuFocusState,
+  event: ContextMenuFocusEvent,
+): ContextMenuFocusTransition {
+  if (event.kind === 'window-state-snapshot') {
+    if (event.focused) {
+      return {
+        state: {
+          ...state,
+          tauriFocused: true,
+          hasObservedFocus: state.open ? true : state.hasObservedFocus,
+        },
+        shouldDismiss: false,
+        needsStatusProbe: false,
+      };
+    }
+    // `pibot:pet-window` snapshots come from `set-layout` as well as focus events;
+    // never treat a `focused: false` layout snapshot as focus loss while the menu is open.
+    if (!state.open && !event.documentHasFocus) {
+      return {
+        state: { ...state, tauriFocused: false },
+        shouldDismiss: false,
+        needsStatusProbe: false,
+      };
+    }
+    return { state, shouldDismiss: false, needsStatusProbe: false };
+  }
+
+  if (event.kind === 'window-focus') {
+    return {
+      state: {
+        ...state,
+        domFocused: true,
+        hasObservedFocus: state.open ? true : state.hasObservedFocus,
+      },
+      shouldDismiss: false,
+      needsStatusProbe: false,
+    };
+  }
+
+  if (event.kind === 'tauri-focus-changed') {
+    if (event.focused) {
+      return {
+        state: {
+          ...state,
+          tauriFocused: true,
+          hasObservedFocus: state.open ? true : state.hasObservedFocus,
+        },
+        shouldDismiss: false,
+        needsStatusProbe: false,
+      };
+    }
+    const hadFocus = state.tauriFocused || state.hasObservedFocus;
+    const next: ContextMenuFocusState = { ...state, tauriFocused: false };
+    if (!state.open || !hadFocus) {
+      return { state: next, shouldDismiss: false, needsStatusProbe: false };
+    }
+    if (!event.documentHasFocus) {
+      return {
+        state: closeContextMenuFocus(next),
+        shouldDismiss: true,
+        needsStatusProbe: false,
+      };
+    }
+    return { state: next, shouldDismiss: false, needsStatusProbe: true };
+  }
+
+  if (event.kind === 'window-blur') {
+    const hadFocus = state.domFocused || state.hasObservedFocus;
+    const next: ContextMenuFocusState = { ...state, domFocused: event.documentHasFocus };
+    if (!state.open || !hadFocus || event.documentHasFocus) {
+      return { state: next, shouldDismiss: false, needsStatusProbe: false };
+    }
+    if (!state.tauriFocused) {
+      return {
+        state: closeContextMenuFocus(next),
+        shouldDismiss: true,
+        needsStatusProbe: false,
+      };
+    }
+    return { state: next, shouldDismiss: false, needsStatusProbe: true };
+  }
+
+  // event.kind === 'native-status-probe'
+  if (!state.open || state.token !== event.token) {
+    return {
+      state: { ...state, tauriFocused: event.focused },
+      shouldDismiss: false,
+      needsStatusProbe: false,
+    };
+  }
+  if (event.focused) {
+    return {
+      state: { ...state, tauriFocused: true, hasObservedFocus: true },
+      shouldDismiss: false,
+      needsStatusProbe: false,
+    };
+  }
+  return {
+    state: closeContextMenuFocus({ ...state, tauriFocused: false }),
+    shouldDismiss: true,
+    needsStatusProbe: false,
+  };
 }

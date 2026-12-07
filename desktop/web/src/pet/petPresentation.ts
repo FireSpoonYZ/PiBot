@@ -1,21 +1,17 @@
+import { isBotActivityBusy, isBotPreLlmPhase } from '../../../../web/src/botActivity.ts';
 import type { GrokMascotState } from '../../../../web/src/grokMascotEngine.ts';
-import type { PetMessage } from './protocol.ts';
+import {
+  MASCOT_DWELL,
+  STREAMING_DWELL_TARGET_STATES,
+} from '../../../../web/src/mascotPresenter.ts';
+import type {
+  MascotAmbientState,
+  MascotTransientEvent,
+  UnifiedMascotInput,
+} from '../../../../web/src/mascotStateMachine.ts';
+import type { DesktopPetSnapshot, PetMessage } from './protocol.ts';
 
-export const STREAMING_TO_WORKING_DWELL_MS = 450;
-
-const STREAMING_DWELL_TARGET_STATES: ReadonlySet<GrokMascotState> = new Set<GrokMascotState>([
-  'working',
-  'running',
-  'searching',
-  'writing',
-  'reading',
-  'progress',
-  'uploading',
-  'sending',
-  'receiving',
-  'spawning',
-  'waiting',
-]);
+export const STREAMING_TO_WORKING_DWELL_MS = MASCOT_DWELL.streamingExitMs;
 
 export interface DismissedStreamState {
   /** Last committed message ID in snapshot.messages when user dismissed streaming, or '' if none. */
@@ -28,6 +24,84 @@ export type MascotTransitionPlan =
   | { kind: 'noop' }
   | { kind: 'immediate'; state: GrokMascotState }
   | { kind: 'delay'; state: GrokMascotState; delayMs: number };
+
+export interface PetLocalMascotSignals {
+  isDropUploading?: boolean;
+  recording?: boolean;
+  transcribing?: boolean;
+  speaking?: boolean;
+  hasCustomMouth?: boolean;
+  busy?: boolean;
+  securityAlertPulse?: boolean;
+  pulseThinkingMorph?: boolean;
+  reflectionReadingPhase?: boolean;
+  freshFailureActive?: boolean;
+  learningActive?: boolean;
+  transientBurstEvent?: MascotTransientEvent | null;
+  ambientState?: MascotAmbientState | null;
+  reducedMotion?: boolean;
+}
+
+export type PetMascotSnapshotLike = Pick<
+  DesktopPetSnapshot,
+  | 'connection'
+  | 'activity'
+  | 'awaitingSecurityApproval'
+  | 'handoff'
+  | 'questionnaire'
+  | 'streamingText'
+  | 'activeToolName'
+  | 'learning'
+> & {
+  activeTool?: DesktopPetSnapshot['activeTool'];
+};
+
+export function derivePetMascotInput(
+  snapshot: PetMascotSnapshotLike,
+  local: PetLocalMascotSignals = {},
+): UnifiedMascotInput {
+  const ready = snapshot.connection === 'ready';
+  const busy = local.busy ?? isBotActivityBusy(snapshot.activity);
+  const awaitingSecurityApproval = Boolean(snapshot.awaitingSecurityApproval || snapshot.handoff);
+  const awaitingQuestionnaire = Boolean(snapshot.questionnaire?.interactive);
+  const isStreamingReply = Boolean(snapshot.streamingText);
+  const learningActive = local.learningActive ?? Boolean(ready && !busy && snapshot.learning?.active);
+  const reducedMotion = Boolean(local.reducedMotion);
+  const ambient = local.ambientState ?? 'idle';
+  const interactionOverride: 'dragging' | 'scared' | null =
+    !reducedMotion && (ambient === 'dragging' || ambient === 'scared') ? ambient : null;
+
+  const recording = Boolean(local.recording);
+  const transcribing = !recording && Boolean(local.transcribing);
+  const speaking = !recording && !transcribing && Boolean(local.speaking);
+
+  return {
+    isStopping: ready && snapshot.activity.phase === 'stopping',
+    activityPhase: ready ? snapshot.activity.phase : 'idle',
+    awaitingSecurityApproval: ready && awaitingSecurityApproval,
+    alertPulseActive: Boolean(local.securityAlertPulse),
+    isUploading: Boolean(local.isDropUploading),
+    isTranscribing: transcribing,
+    isVoiceListening: recording,
+    isSpeakingTts: speaking,
+    hasCustomMouth: Boolean(local.hasCustomMouth),
+    interactionOverride,
+    awaitingResponse: ready && awaitingQuestionnaire,
+    isStreaming: ready && isStreamingReply,
+    isBusy: ready && busy,
+    isPreLlmWaiting: ready && busy && isBotPreLlmPhase(snapshot.activity.phase),
+    activeTool: ready ? (snapshot.activeTool ?? null) : null,
+    activeToolName: ready ? snapshot.activeToolName : null,
+    pulseThinkingMorph: Boolean(local.pulseThinkingMorph),
+    transientEvent: local.transientBurstEvent ?? null,
+    settlementOutcome: local.freshFailureActive ? 'failed' : null,
+    learningActive,
+    learningPhase: snapshot.learning?.phase ?? null,
+    learningMode: snapshot.learning?.mode ?? null,
+    reflectionReadingPhase: Boolean(local.reflectionReadingPhase),
+    ambientState: reducedMotion ? 'idle' : ambient,
+  };
+}
 
 export function captureDismissedStream(
   messages: readonly Pick<PetMessage, 'id'>[],

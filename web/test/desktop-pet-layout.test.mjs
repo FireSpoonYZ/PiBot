@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { petWindow, petSurfaceWidth } from '../../desktop/web/src/pet/windowApi.ts';
+import { onPetPrePlacement, petWindow, petSurfaceWidth } from '../../desktop/web/src/pet/windowApi.ts';
 import { placePetPanels } from '../../desktop/web/src/pet/screenPlacement.ts';
 
 const petCss = readFileSync(new URL('../../desktop/web/src/pet/pet.css', import.meta.url), 'utf8');
@@ -202,4 +202,146 @@ test('Windows keeps one surface and alignment across a composer toggle without r
   await petWindow('status');
   assert.equal(petSurfaceWidth(closed.width), closed.width);
   assert.equal((await petWindow('set-layout', undefined, closed)).layout.placement, undefined);
+});
+
+test('niri reserves 320px width, preserves horizontal dock across open/close/vertical-flip, and falls back cleanly without IPC', async (t) => {
+  // 1. Vertical flip (`top <-> bottom`) preserves original horizontal alignment instead of jumping to `center`
+  const topMidLeft = {
+    width: 1920,
+    height: 1080,
+    dock: { x: 400, y: 16, width: 120, height: 128 },
+    dockSide: 'left',
+    panelSide: 'top',
+  };
+  assert.deepEqual(
+    await placePetPanels(topMidLeft, { width: 320, height: 340, composerHeight: 0 }),
+    { dockSide: 'left', panelSide: 'bottom', composerAbove: false },
+  );
+  const topMidRight = {
+    width: 1920,
+    height: 1080,
+    dock: { x: 1400, y: 16, width: 120, height: 128 },
+    dockSide: 'right',
+    panelSide: 'top',
+  };
+  assert.deepEqual(
+    await placePetPanels(topMidRight, { width: 320, height: 340, composerHeight: 0 }),
+    { dockSide: 'right', panelSide: 'bottom', composerAbove: false },
+  );
+
+  // 2. Native niri (`compositorPositioned: true, reserveComposerWidth: true`) across corners, drags, small screens & IPC fallback
+  let currentScreen = {
+    width: 1920,
+    height: 1080,
+    dock: { x: 16, y: 16, width: 120, height: 128 },
+    dockSide: 'left',
+  };
+  let ipcShouldReject = false;
+  const events = [];
+  const originalWindow = globalThis.window;
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (cmd, args) => {
+        if (cmd === 'desktop_pet_screen') {
+          events.push('screen');
+          if (ipcShouldReject) throw new Error('niri socket unavailable');
+          return currentScreen;
+        }
+        events.push(`pet:${args.action}`);
+        if (args.action === 'status') {
+          return { reserveComposerWidth: true, compositorPositioned: true };
+        }
+        return args;
+      },
+    },
+  };
+  const stopPrePlacement = onPetPrePlacement((p) => {
+    events.push(`pre:${p.dockSide}:${p.panelSide}:${p.composerAbove}`);
+  });
+  t.after(() => {
+    stopPrePlacement();
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  });
+
+  const closed = { width: 164, height: 128 };
+  const menu = { width: 238, height: 336 };
+  const composer = { width: 320, height: 180, composerHeight: 52 };
+
+  await petWindow('status');
+  assert.equal(petSurfaceWidth(164), 320);
+  assert.equal(petSurfaceWidth(238), 320);
+  assert.equal(petSurfaceWidth(320), 320);
+
+  // Dragged from top-left (`dockSide: 'left'`) to middle `(600, 500)`: open composer, menu, and close all keep `'left'`!
+  currentScreen = {
+    width: 1920,
+    height: 1080,
+    dock: { x: 600, y: 500, width: 120, height: 128 },
+    dockSide: 'left',
+  };
+  const openMid = await petWindow('set-layout', undefined, composer);
+  assert.equal(openMid.expanded, true);
+  assert.equal(openMid.layout.width, 320);
+  assert.deepEqual(openMid.layout.placement, { dockSide: 'left', panelSide: 'top', composerAbove: false });
+
+  const menuMid = await petWindow('set-layout', undefined, menu);
+  assert.equal(menuMid.expanded, true);
+  assert.equal(menuMid.layout.width, 320);
+  assert.deepEqual(menuMid.layout.placement, { dockSide: 'left', panelSide: 'top', composerAbove: false });
+
+  const closedMid = await petWindow('set-layout', undefined, closed);
+  assert.equal(closedMid.expanded, false);
+  assert.equal(closedMid.layout.width, 320);
+  assert.equal(closedMid.layout.placement.dockSide, 'left');
+
+  // Dragged from left all the way to bottom-right `(1800, 952)`: flips once to `'right'` + `composerAbove: true`,
+  // fires pre-placement BEFORE native resize IPC, and stays `'right'` across close & menu reopen!
+  currentScreen = {
+    width: 1920,
+    height: 1080,
+    dock: { x: 1800, y: 952, width: 120, height: 128 },
+    dockSide: 'left',
+  };
+  events.length = 0;
+  const openBottomRight = await petWindow('set-layout', undefined, composer);
+  assert.deepEqual(openBottomRight.layout.placement, { dockSide: 'right', panelSide: 'top', composerAbove: true });
+  assert.deepEqual(events, ['screen', 'pre:right:top:true', 'pet:set-layout']);
+
+  currentScreen.dockSide = 'right';
+  const closeBottomRight = await petWindow('set-layout', undefined, closed);
+  assert.equal(closeBottomRight.expanded, false);
+  assert.equal(closeBottomRight.layout.placement.dockSide, 'right');
+
+  const menuBottomRight = await petWindow('set-layout', undefined, menu);
+  assert.deepEqual(menuBottomRight.layout.placement, { dockSide: 'right', panelSide: 'top', composerAbove: false });
+
+  // Small screen / fractional scale capped bounds (`300 x 240`)
+  currentScreen = {
+    width: 300,
+    height: 240,
+    dock: { x: 170, y: 112, width: 120, height: 128 },
+    dockSide: 'right',
+  };
+  const smallOpen = await petWindow('set-layout', undefined, { width: 368, height: 480, composerHeight: 52 });
+  assert.equal(smallOpen.layout.placement.composerAbove, true);
+
+  // NIRI_SOCKET unavailable / IPC error fallback: degrades cleanly to `placement: undefined` without failing `set-layout`
+  ipcShouldReject = true;
+  const fallbackOpen = await petWindow('set-layout', undefined, composer);
+  assert.equal(fallbackOpen.layout.width, 320);
+  assert.equal(fallbackOpen.layout.placement, undefined);
+});
+
+test('upward-opening composer CSS and context menu focus/co-open wiring stay intact', () => {
+  const openingAbove = extractRule(petCss, '.pet-stage[data-composer-phase="opening"][data-composer-above="true"]');
+  const closingAbove = extractRule(petCss, '.pet-stage[data-composer-phase="closing"][data-composer-above="true"]');
+  assert.match(openingAbove, /justify-content\s*:\s*flex-end\s*;/);
+  assert.match(closingAbove, /justify-content\s*:\s*flex-end\s*;/);
+
+  assert.match(petAppTsx, /getCurrentWindow\(\)\.onFocusChanged\(/);
+  assert.match(petAppTsx, /kind:\s*'window-state-snapshot'/);
+  assert.match(petAppTsx, /kind:\s*'tauri-focus-changed'/);
+  assert.match(petAppTsx, /className="pet-ctx-menu"[\s\S]*?onMouseDown=\{\(event\)\s*=>\s*\{[\s\S]*?event\.preventDefault\(\)/);
+  assert.match(petAppTsx, /const shouldClosePrompt =[\s\S]*?composerRequested \|\|/);
 });

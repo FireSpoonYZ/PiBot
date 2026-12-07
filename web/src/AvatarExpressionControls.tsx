@@ -13,7 +13,7 @@ import {
   type BotAvatarMouthStyle,
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
-import type { GrokMascotState } from './grokMascotEngine';
+import { isGrokMorphState, type GrokMascotState } from './grokMascotEngine';
 import {
   MASCOT_SHOWCASE_CATALOG,
   MASCOT_SHOWCASE_GROUPS,
@@ -456,7 +456,10 @@ export function AvatarLivePreviewStage({
 
   const handleBounce = () => {
     if (!playing) return;
-    if (activeShowcaseItem?.group === 'work') {
+    if (
+      activeShowcaseItem &&
+      (activeShowcaseItem.group === 'symbol' || isGrokMorphState(activeShowcaseItem.id))
+    ) {
       clearShowcaseTimer();
       setPreviewState(null);
     }
@@ -472,7 +475,10 @@ export function AvatarLivePreviewStage({
 
   const handleSpin = () => {
     if (!playing) return;
-    if (activeShowcaseItem?.group === 'work') {
+    if (
+      activeShowcaseItem &&
+      (activeShowcaseItem.group === 'symbol' || isGrokMorphState(activeShowcaseItem.id))
+    ) {
       clearShowcaseTimer();
       setPreviewState(null);
     }
@@ -667,7 +673,25 @@ export function AvatarLivePreviewStage({
 
         <div className="avatar-expr-stage-bottom">
           <span className="avatar-expr-thumb">
-            <GrokBotAvatar preset={effectivePreset} size={32} preferProcedural />
+            {activeShowcaseItem &&
+            (activeShowcaseItem.group === 'action' || activeShowcaseItem.group === 'symbol') ? (
+              <GrokBotAnimatedMark
+                seedId={`avatar-preview-thumb-${stageId}`}
+                shape={effectivePreset.shape}
+                color={effectivePreset.color}
+                eyeColor="#FAF8F5"
+                eyeStyle={effectivePreset.eyeStyle}
+                mouthStyle={effectivePreset.mouthStyle}
+                state={effectiveMarkState}
+                size={32}
+                isPlaying={playing}
+                isStatic={!playing}
+                isTalking={effectiveIsTalking}
+                compareOriginal={comparing}
+              />
+            ) : (
+              <GrokBotAvatar preset={effectivePreset} size={32} preferProcedural />
+            )}
             <span className="avatar-expr-thumb-label">
               {compact ? '32px' : t('32px 头像', '32px avatar')}
             </span>

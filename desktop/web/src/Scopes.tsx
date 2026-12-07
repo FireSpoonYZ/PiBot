@@ -2216,6 +2216,7 @@ function ScopeDetail({
                           preset={memberPreset}
                           isBusy={status.isBusy}
                           isStreaming={status.isStreaming}
+                          activeTool={hideToolOutput ? null : (status.activeTool ?? null)}
                           activeToolName={hideToolOutput ? null : status.activeToolName}
                           hasThinking={!hideToolOutput && status.hasThinking}
                           startedAt={status.startedAt}

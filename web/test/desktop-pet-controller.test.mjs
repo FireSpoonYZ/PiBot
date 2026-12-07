@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as petControllerModule from '../../desktop/web/src/pet/controller.ts';
 import {
   createDesktopPetController,
   projectPetCards,
   projectPetMessages,
   projectPetTranscript,
-  resolvePetMascotState,
 } from '../../desktop/web/src/pet/controller.ts';
+import { derivePetMascotInput } from '../../desktop/web/src/pet/petPresentation.ts';
+import { resolveUnifiedMascotState } from '../src/mascotStateMachine.ts';
+
+function petMascotState(snap, localOverrides = {}) {
+  return resolveUnifiedMascotState(
+    derivePetMascotInput(snap, {
+      securityAlertPulse: Boolean(snap.awaitingSecurityApproval || snap.handoff),
+      freshFailureActive: snap.connection === 'ready' && snap.activity.phase === 'failed',
+      ...localOverrides,
+    }),
+  );
+}
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const history = (id, role, text, kind = 'pi.message', extra = {}) => ({
@@ -128,7 +140,8 @@ test('busy reflects bot activity including DM work; stop targets that bot', asyn
     activity: { phase: 'running', source: 'dm', scopeId: 'dm-one', requestId: 'turn-one', startedAt: null },
   } } });
   assert.equal(h.controller.snapshot().canStop, true);
-  assert.notEqual(h.controller.snapshot().mascotState, 'idle');
+  assert.equal('mascotState' in h.controller.snapshot(), false);
+  assert.notEqual(petMascotState(h.controller.snapshot()), 'idle');
   await h.controller.handleAction(h.action('stop'));
   assert.deepEqual(h.calls.at(-1).params, { botId: 'local-main' });
   assert.equal(h.calls.at(-1).op, 'abort');
@@ -563,7 +576,7 @@ test('stop clears stale streamingText, messages, and cards before reopen', async
   assert.equal(activeSnap.handoff?.kind, 'vault-unlock');
   assert.equal(activeSnap.awaitingSecurityApproval, true);
   assert.equal(activeSnap.canStop, true);
-  assert.equal(activeSnap.mascotState, 'alerting');
+  assert.equal(petMascotState(activeSnap), 'alerting');
   assert.equal(activeSnap.activeToolName, 'task_progress');
   assert.equal(activeSnap.toolCount, 4);
   assert.equal(activeSnap.hasThinking, false);
@@ -598,7 +611,8 @@ test('stop clears stale streamingText, messages, and cards before reopen', async
     assert.equal('todo' in snap, false);
     assert.equal('task' in snap, false);
     assert.equal(snap.canStop, false);
-    assert.equal(snap.mascotState, 'idle');
+    assert.equal(snap.activeTool, null);
+    assert.equal(petMascotState(snap), 'idle');
     assert.equal(snap.generationId, null);
     assert.equal(snap.activity.phase, 'idle');
     assert.equal(snap.error, null);
@@ -622,7 +636,8 @@ test('stop clears stale streamingText, messages, and cards before reopen', async
   assert.equal(afterDeliver[0].streamingText, '');
   assert.equal(afterDeliver[0].generationId, null);
   assert.equal(afterDeliver[0].hasPendingUserTurn, false);
-  assert.equal(afterDeliver[0].mascotState, 'idle');
+  assert.equal(afterDeliver[0].activeTool, null);
+  assert.equal(petMascotState(afterDeliver[0]), 'idle');
   assert.equal(afterDeliver[0].canStop, false);
   assert.equal(afterDeliver[0].questionnaire, null);
   assert.equal(afterDeliver[0].handoff, null);
@@ -707,7 +722,7 @@ test('live stream end marks controller offline while keeping questionnaire read-
   assert.equal(beforeEnd.questionnaire?.interactive, true);
   assert.equal(beforeEnd.handoff?.kind, 'vault-unlock');
   assert.equal(beforeEnd.awaitingSecurityApproval, true);
-  assert.equal(beforeEnd.mascotState, 'alerting');
+  assert.equal(petMascotState(beforeEnd), 'alerting');
   assert.equal(beforeEnd.hasPendingUserTurn, true);
   assert.equal(typeof beforeEnd.generationId, 'string');
   assert.equal(beforeEnd.activeToolName, 'vault_unlock');
@@ -722,7 +737,8 @@ test('live stream end marks controller offline while keeping questionnaire read-
   assert.equal(offline.streamingText, '');
   assert.equal(offline.generationId, null);
   assert.equal(offline.hasPendingUserTurn, false);
-  assert.equal(offline.mascotState, 'idle');
+  assert.equal(offline.activeTool, null);
+  assert.equal(petMascotState(offline), 'idle');
   assert.equal(offline.handoff, null);
   assert.equal(offline.awaitingSecurityApproval, false);
   assert.equal(offline.activeToolName, null);
@@ -944,7 +960,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
   const emit = (changes) => watch.callback({ frame: { type: 'update', botId: 'local-main', changes } });
 
   assert.equal(h.controller.snapshot().hasPendingUserTurn, false);
-  assert.equal(h.controller.snapshot().mascotState, 'idle');
+  assert.equal(petMascotState(h.controller.snapshot()), 'idle');
   assert.equal(h.controller.snapshot().generationId, null);
 
   // 1. User turn starts: pending user turn + working mascot
@@ -959,7 +975,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
   });
   let snap = h.controller.snapshot();
   assert.equal(snap.hasPendingUserTurn, true);
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(petMascotState(snap), 'working');
   assert.equal(snap.streamingText, '');
   assert.equal(snap.generationId, null);
   assert.equal(snap.canStop, true);
@@ -967,7 +983,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
   // 2. Intermediate streaming segment gets a non-null generationId and keeps it as text grows
   emit({ generation: { text: 'Checking', truncated: false } });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'streaming');
+  assert.equal(petMascotState(snap), 'streaming');
   assert.equal(snap.streamingText, 'Checking');
   const firstGenId = snap.generationId;
   assert.equal(typeof firstGenId, 'string');
@@ -975,11 +991,11 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
 
   emit({ generation: { text: 'Checking files first.', truncated: false } });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'streaming');
+  assert.equal(petMascotState(snap), 'streaming');
   assert.equal(snap.streamingText, 'Checking files first.');
   assert.equal(snap.generationId, firstGenId);
 
-  // 3. Intermediate text commits, generation clears, and running tools drive expressive mascot morphs
+  // 3. Intermediate text commits, generation clears, and running tools drive expressive mascot states
   const withIntermediate = [...withUser, history(3, 'assistant', 'Checking files first.')];
   emit({
     history: withIntermediate,
@@ -996,7 +1012,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
   ]);
   assert.equal(snap.streamingText, '');
   assert.equal(snap.generationId, null);
-  assert.equal(snap.mascotState, 'searching');
+  assert.equal(petMascotState(snap), 'searching');
   assert.equal(snap.activeToolName, 'grep');
   assert.equal(snap.toolCount, 1);
   assert.equal('todo' in snap, false);
@@ -1004,7 +1020,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
 
   emit({ tools: [toolSlot('call-1', 'grep', 'done'), toolSlot('call-2', 'write_file', 'running')] });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'writing');
+  assert.equal(petMascotState(snap), 'coding');
   assert.equal(snap.activeToolName, 'write_file');
   assert.equal(snap.toolCount, 2);
   assert.equal(snap.generationId, null);
@@ -1017,7 +1033,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
     ],
   });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'progress');
+  assert.equal(petMascotState(snap), 'running');
   assert.equal(snap.activeToolName, 'bash');
   assert.equal(snap.toolCount, 3);
   assert.equal(snap.generationId, null);
@@ -1032,7 +1048,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
     generation: { text: 'Build fixed and verified.', truncated: false },
   });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'streaming');
+  assert.equal(petMascotState(snap), 'streaming');
   assert.equal(snap.streamingText, 'Build fixed and verified.');
   assert.equal(typeof snap.generationId, 'string');
   assert.notEqual(snap.generationId, firstGenId);
@@ -1048,7 +1064,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
     tools: [],
   });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(petMascotState(snap), 'working');
   assert.equal(snap.streamingText, '');
   assert.equal(snap.generationId, null);
   assert.equal(snap.hasPendingUserTurn, false);
@@ -1066,7 +1082,7 @@ test('multi-step tool turn tracks pending user turn, expressive per-tool mascot 
     generation: null,
   });
   snap = h.controller.snapshot();
-  assert.equal(snap.mascotState, 'idle');
+  assert.equal(petMascotState(snap), 'idle');
   assert.equal(snap.canStop, false);
   assert.equal(snap.hasPendingUserTurn, false);
   assert.equal(snap.messages.at(-1)?.text, 'Build fixed and verified.');
@@ -1188,40 +1204,54 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
     error: { code: 'PROVIDER_ERROR', message: 'Upstream failed' },
   };
 
+  assert.equal('resolvePetMascotState' in petControllerModule, false);
+
+  const mkSnap = ({ connection, activity, isStreaming, awaitingUser, awaitingSecurityApproval = false }) => ({
+    connection,
+    activity,
+    awaitingSecurityApproval,
+    handoff: null,
+    questionnaire: awaitingUser ? { interactive: true } : null,
+    streamingText: isStreaming ? 'Streaming...' : '',
+    activeTool: null,
+    activeToolName: null,
+    learning: null,
+  });
+
   assert.equal(
-    resolvePetMascotState({ connection: 'offline', activity: stoppingActivity, isStreaming: true, awaitingUser: true }),
+    petMascotState(mkSnap({ connection: 'offline', activity: stoppingActivity, isStreaming: true, awaitingUser: true })),
     'idle',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'connecting', activity: runningActivity, isStreaming: true, awaitingUser: false }),
+    petMascotState(mkSnap({ connection: 'connecting', activity: runningActivity, isStreaming: true, awaitingUser: false })),
     'idle',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: stoppingActivity, isStreaming: true, awaitingUser: true }),
+    petMascotState(mkSnap({ connection: 'ready', activity: stoppingActivity, isStreaming: true, awaitingUser: true })),
     'powering-down',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: idleActivity, isStreaming: false, awaitingUser: true }),
+    petMascotState(mkSnap({ connection: 'ready', activity: idleActivity, isStreaming: false, awaitingUser: true })),
     'blocked',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: runningActivity, isStreaming: true, awaitingUser: true }),
+    petMascotState(mkSnap({ connection: 'ready', activity: runningActivity, isStreaming: true, awaitingUser: true })),
     'blocked',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: runningActivity, isStreaming: true, awaitingUser: false }),
+    petMascotState(mkSnap({ connection: 'ready', activity: runningActivity, isStreaming: true, awaitingUser: false })),
     'streaming',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: runningActivity, isStreaming: false, awaitingUser: false }),
+    petMascotState(mkSnap({ connection: 'ready', activity: runningActivity, isStreaming: false, awaitingUser: false })),
     'working',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: failedActivity, isStreaming: false, awaitingUser: false }),
+    petMascotState(mkSnap({ connection: 'ready', activity: failedActivity, isStreaming: false, awaitingUser: false })),
     'failed',
   );
   assert.equal(
-    resolvePetMascotState({ connection: 'ready', activity: idleActivity, isStreaming: false, awaitingUser: false }),
+    petMascotState(mkSnap({ connection: 'ready', activity: idleActivity, isStreaming: false, awaitingUser: false })),
     'idle',
   );
 
@@ -1276,7 +1306,7 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
   // 1. Durable wait questionnaire while idle (busy: false) -> blocked
   assert.equal(h.controller.snapshot().questionnaire?.interactive, true);
   assert.equal(h.controller.snapshot().awaitingSecurityApproval, false);
-  assert.equal(h.controller.snapshot().mascotState, 'blocked');
+  assert.equal(petMascotState(h.controller.snapshot()), 'blocked');
 
   // 2. Running security approval handoff -> alerting (PetApp decays alerting -> suspicious after 2.5s)
   emit({
@@ -1288,12 +1318,12 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
   assert.equal(h.controller.snapshot().questionnaire, null);
   assert.equal(h.controller.snapshot().handoff?.kind, 'vault-unlock');
   assert.equal(h.controller.snapshot().awaitingSecurityApproval, true);
-  assert.equal(h.controller.snapshot().mascotState, 'alerting');
+  assert.equal(petMascotState(h.controller.snapshot()), 'alerting');
 
   // 3. Stopping overrides running handoff -> powering-down
   emit({ activity: stoppingActivity });
   assert.equal(h.controller.snapshot().handoff?.kind, 'vault-unlock');
-  assert.equal(h.controller.snapshot().mascotState, 'powering-down');
+  assert.equal(petMascotState(h.controller.snapshot()), 'powering-down');
 
   // 4. Failed activity -> failed
   emit({
@@ -1303,10 +1333,10 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
   });
   assert.equal(h.controller.snapshot().handoff, null);
   assert.equal(h.controller.snapshot().awaitingSecurityApproval, false);
-  assert.equal(h.controller.snapshot().mascotState, 'failed');
+  assert.equal(petMascotState(h.controller.snapshot()), 'failed');
   assert.equal(h.controller.snapshot().error, 'Upstream failed');
 
-  // 5. markOffline clears active handoff and resets mascotState to idle
+  // 5. markOffline clears active handoff and resets mascot state to idle
   emit({
     busy: true,
     activity: runningActivity,
@@ -1314,16 +1344,17 @@ test('macro mascot state enforces connection, stopping, awaitingUser, busy, and 
   });
   assert.equal(h.controller.snapshot().handoff?.kind, 'vault-unlock');
   assert.equal(h.controller.snapshot().awaitingSecurityApproval, true);
-  assert.equal(h.controller.snapshot().mascotState, 'alerting');
+  assert.equal(petMascotState(h.controller.snapshot()), 'alerting');
 
   watch.callback({ frame: { type: 'end' } });
   const offline = h.controller.snapshot();
   assert.equal(offline.connection, 'offline');
   assert.equal(offline.handoff, null);
   assert.equal(offline.awaitingSecurityApproval, false);
+  assert.equal(offline.activeTool, null);
   assert.equal(offline.activeToolName, null);
   assert.equal(offline.toolCount, 0);
-  assert.equal(offline.mascotState, 'idle');
+  assert.equal(petMascotState(offline), 'idle');
   assert.equal(offline.generationId, null);
   assert.equal(offline.hasPendingUserTurn, false);
   h.controller.stop();
@@ -1376,7 +1407,7 @@ test('collaborative channel history and streaming stay isolated while activity d
   assert.equal(snap.generationId, null);
   assert.equal(snap.hasPendingUserTurn, false);
   assert.equal(snap.canStop, true);
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(petMascotState(snap), 'working');
 
   // 2. DM activity & streaming (even without generation.attribution) stay suppressed
   const withDmHistory = [
@@ -1396,7 +1427,7 @@ test('collaborative channel history and streaming stay isolated while activity d
   assert.equal(snap.generationId, null);
   assert.equal(snap.hasPendingUserTurn, false);
   assert.equal(snap.canStop, true);
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(petMascotState(snap), 'working');
 
   // 3. Collaborative generation attribution suppresses streaming even if activity.source is primary
   emit({
@@ -1411,7 +1442,7 @@ test('collaborative channel history and streaming stay isolated while activity d
   snap = h.controller.snapshot();
   assert.equal(snap.streamingText, '');
   assert.equal(snap.generationId, null);
-  assert.equal(snap.mascotState, 'working');
+  assert.equal(petMascotState(snap), 'working');
 
   // 4. Primary turn after collaborative turns still surfaces normally
   emit({
@@ -1436,7 +1467,7 @@ test('collaborative channel history and streaming stay isolated while activity d
   assert.equal(snap.hasPendingUserTurn, true);
   assert.equal(snap.streamingText, 'Primary stream');
   assert.equal(typeof snap.generationId, 'string');
-  assert.equal(snap.mascotState, 'streaming');
+  assert.equal(petMascotState(snap), 'streaming');
   h.controller.stop();
 });
 
@@ -1526,47 +1557,58 @@ test('refresh reloads primary bot eyeStyle and mouthStyle live without flickerin
   );
 });
 
-test('resolvePetMascotState and live telemetry cover security approval, phases, tools, thinking, and learning', async () => {
+test('derivePetMascotInput and live telemetry cover security approval, phases, tools, codemode nested calls, thinking, and learning', async () => {
   const mkActivity = (phase) => ({ phase, source: 'primary', scopeId: null, requestId: 't-rich', startedAt: null });
+  const mkRichSnap = ({
+    connection = 'ready',
+    activity,
+    isStreaming = false,
+    awaitingUser = false,
+    awaitingSecurityApproval = false,
+    activeToolName = null,
+    learning = null,
+  }) => ({
+    connection,
+    activity,
+    awaitingSecurityApproval,
+    handoff: null,
+    questionnaire: awaitingUser ? { interactive: true } : null,
+    streamingText: isStreaming ? 'Streaming...' : '',
+    activeTool: null,
+    activeToolName,
+    learning,
+  });
 
   // Priority: stopping > awaitingSecurityApproval > awaitingUser > streaming > compacting/waiting/tool > failed > learning > idle
   assert.equal(
-    resolvePetMascotState({
-      connection: 'ready',
-      activity: mkActivity('stopping'),
-      isStreaming: true,
-      awaitingUser: true,
-      awaitingSecurityApproval: true,
-    }),
+    petMascotState(
+      mkRichSnap({
+        activity: mkActivity('stopping'),
+        isStreaming: true,
+        awaitingUser: true,
+        awaitingSecurityApproval: true,
+      }),
+    ),
     'powering-down',
   );
   assert.equal(
-    resolvePetMascotState({
-      connection: 'ready',
-      activity: mkActivity('running'),
-      isStreaming: true,
-      awaitingUser: true,
-      awaitingSecurityApproval: true,
-    }),
+    petMascotState(
+      mkRichSnap({
+        activity: mkActivity('running'),
+        isStreaming: true,
+        awaitingUser: true,
+        awaitingSecurityApproval: true,
+      }),
+    ),
     'alerting',
   );
   assert.equal(
-    resolvePetMascotState({
-      connection: 'ready',
-      activity: mkActivity('compacting'),
-      isStreaming: false,
-      awaitingUser: false,
-    }),
+    petMascotState(mkRichSnap({ activity: mkActivity('compacting') })),
     'spawning',
   );
   for (const phase of ['queued', 'preparing', 'interrupting']) {
     assert.equal(
-      resolvePetMascotState({
-        connection: 'ready',
-        activity: mkActivity(phase),
-        isStreaming: false,
-        awaitingUser: false,
-      }),
+      petMascotState(mkRichSnap({ activity: mkActivity(phase) })),
       'waiting',
       `expected waiting for activity.phase=${phase}`,
     );
@@ -1574,50 +1616,34 @@ test('resolvePetMascotState and live telemetry cover security approval, phases, 
   const toolCases = [
     ['center_file_upload', 'uploading'],
     ['web_search', 'searching'],
-    ['edit_file', 'writing'],
+    ['edit_file', 'coding'],
     ['mail_send', 'sending'],
     ['gmail_list', 'receiving'],
     ['invoke_subagent', 'spawning'],
-    ['bash', 'progress'],
+    ['bash', 'running'],
+    ['codemode', 'computing'],
+    ['bot_browser', 'controlling'],
     ['poll_status', 'waiting'],
     ['read_file', 'reading'],
     ['custom_unmapped_tool', 'working'],
   ];
   for (const [toolName, expected] of toolCases) {
     assert.equal(
-      resolvePetMascotState({
-        connection: 'ready',
-        activity: mkActivity('running'),
-        isStreaming: false,
-        awaitingUser: false,
-        activeToolName: toolName,
-      }),
+      petMascotState(mkRichSnap({ activity: mkActivity('running'), activeToolName: toolName })),
       expected,
       `tool ${toolName} should map to ${expected}`,
     );
   }
   assert.equal(
-    resolvePetMascotState({
-      connection: 'ready',
-      activity: mkActivity('idle'),
-      isStreaming: false,
-      awaitingUser: false,
-      learning: { active: true, phase: 'reading' },
-    }),
+    petMascotState(mkRichSnap({ activity: mkActivity('idle'), learning: { active: true, phase: 'reading' } })),
     'curious',
   );
   assert.equal(
-    resolvePetMascotState({
-      connection: 'ready',
-      activity: mkActivity('idle'),
-      isStreaming: false,
-      awaitingUser: false,
-      learning: { active: true, phase: 'writing' },
-    }),
+    petMascotState(mkRichSnap({ activity: mkActivity('idle'), learning: { active: true, phase: 'writing' } })),
     'writing',
   );
 
-  // Live telemetry projection for hasThinking, learning, and room/dm suppression
+  // Live telemetry projection for hasThinking, codemode nested calls, learning, and room/dm suppression
   const h = harness();
   h.controller.start();
   await settle();
@@ -1632,28 +1658,52 @@ test('resolvePetMascotState and live telemetry cover security approval, phases, 
     tools: [],
   });
   assert.equal(h.controller.snapshot().hasThinking, true);
-  assert.equal(h.controller.snapshot().mascotState, 'working');
+  assert.equal(petMascotState(h.controller.snapshot()), 'working');
+
+  // Codemode with running nested child surfaces nested tool; once child settles, surfaces codemode -> computing
+  emit({
+    tools: [
+      { callId: 'cm-1', name: 'codemode', status: 'running', output: '', truncated: false, droppedBytes: 0, droppedLines: 0 },
+      { callId: 'nest-1', parentCallId: 'cm-1', name: 'read', status: 'running', output: '', truncated: false, droppedBytes: 0, droppedLines: 0 },
+    ],
+  });
+  assert.equal(h.controller.snapshot().activeTool?.source, 'nested');
+  assert.equal(h.controller.snapshot().activeTool?.parentName, 'codemode');
+  assert.equal(h.controller.snapshot().activeToolName, 'read');
+  assert.equal(petMascotState(h.controller.snapshot()), 'reading');
+
+  emit({
+    tools: [
+      { callId: 'cm-1', name: 'codemode', status: 'running', output: '', truncated: false, droppedBytes: 0, droppedLines: 0 },
+      { callId: 'nest-1', parentCallId: 'cm-1', name: 'read', status: 'done', output: '', truncated: false, droppedBytes: 0, droppedLines: 0 },
+    ],
+  });
+  assert.equal(h.controller.snapshot().activeTool?.source, 'codemode');
+  assert.equal(h.controller.snapshot().activeToolName, 'codemode');
+  assert.equal(petMascotState(h.controller.snapshot()), 'computing');
 
   // Streaming text clears hasThinking
   emit({
+    tools: [],
     generation: { text: 'Here is the plan', thinking: 'Considering options...' },
   });
   assert.equal(h.controller.snapshot().hasThinking, false);
-  assert.equal(h.controller.snapshot().mascotState, 'streaming');
+  assert.equal(petMascotState(h.controller.snapshot()), 'streaming');
 
-  // Collaborative DM turn suppresses activeToolName, toolCount, and hasThinking
+  // Collaborative DM turn suppresses activeTool, activeToolName, toolCount, and hasThinking
   emit({
     busy: true,
     activity: { phase: 'running', source: 'dm', scopeId: 'dm-1', requestId: 'dm-r1', startedAt: null },
     generation: { text: '', thinking: 'Secret DM thought' },
     tools: [{ callId: 'c-dm', name: 'web_search', status: 'running', output: '', truncated: false, droppedBytes: 0, droppedLines: 0 }],
   });
+  assert.equal(h.controller.snapshot().activeTool, null);
   assert.equal(h.controller.snapshot().activeToolName, null);
   assert.equal(h.controller.snapshot().toolCount, 0);
   assert.equal(h.controller.snapshot().hasThinking, false);
-  assert.equal(h.controller.snapshot().mascotState, 'working');
+  assert.equal(petMascotState(h.controller.snapshot()), 'working');
 
-  // Self-learning active while idle surfaces learning state and writing/curious mascotState
+  // Self-learning active while idle surfaces learning state and writing/curious mascot state
   emit({
     busy: false,
     activity: mkActivity('idle'),
@@ -1662,11 +1712,12 @@ test('resolvePetMascotState and live telemetry cover security approval, phases, 
     learning: { active: true, phase: 'writing', mode: 'reflect', seq: 1 },
   });
   assert.equal(h.controller.snapshot().learning?.phase, 'writing');
-  assert.equal(h.controller.snapshot().mascotState, 'writing');
+  assert.equal(petMascotState(h.controller.snapshot()), 'writing');
 
   h.controller.stop();
   assert.equal(h.controller.snapshot().learning, null);
   assert.equal(h.controller.snapshot().hasThinking, false);
+  assert.equal(h.controller.snapshot().activeTool, null);
   assert.equal(h.controller.snapshot().activeToolName, null);
   assert.equal(h.controller.snapshot().toolCount, 0);
   assert.equal(h.controller.snapshot().awaitingSecurityApproval, false);

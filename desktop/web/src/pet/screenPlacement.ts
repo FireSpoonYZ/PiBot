@@ -23,8 +23,12 @@ export async function placePetPanels(screen: PetScreen, layout: PetWindowLayoutR
   const side = screen.panelSide ?? 'top';
   const opposite = side === 'top' ? 'bottom' : 'top';
   const alignment = screen.dockSide === 'left' ? '-start' : screen.dockSide === 'right' ? '-end' : '';
+  const alignments = Array.from(new Set<'' | '-start' | '-end'>([alignment, '', '-start', '-end']));
   const preferred: Placement = `${side}${alignment}`;
-  const candidates: Placement[] = [side, `${side}-start`, `${side}-end`, opposite, `${opposite}-start`, `${opposite}-end`];
+  const candidates: Placement[] = [
+    ...alignments.map((a): Placement => `${side}${a}`),
+    ...alignments.map((a): Placement => `${opposite}${a}`),
+  ];
   const result = await computePosition(anchor, { x: 0, y: 0, width, height }, {
     platform, placement: preferred,
     // The native window contains the anchor too; its near edge overlaps the whole dock.

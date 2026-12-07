@@ -241,7 +241,15 @@ export type BotAvatarEyeStyle =
   | 'surprised'
   | 'inspecting'
   | 'calm'
-  | 'confused';
+  | 'confused'
+  | 'sad'
+  | 'wink'
+  | 'lashes'
+  | 'relieved'
+  | 'half'
+  | 'star'
+  | 'cyclops'
+  | 'cyclops_up';
 export type BotAvatarMouthStyle =
   | 'none'
   | 'smile'
@@ -250,7 +258,9 @@ export type BotAvatarMouthStyle =
   | 'grin'
   | 'flat'
   | 'unsure'
-  | 'frown';
+  | 'frown'
+  | 'shock'
+  | 'tiny';
 export interface BotAvatar {
   id: string;
   shape: string;

@@ -3,6 +3,8 @@ import { ChevronDown } from 'lucide-react';
 import type { BotAvatar, BotAvatarEyeStyle, BotAvatarMouthStyle } from '../../center-contract/index.js';
 import type { BotLearningLiveState, BotLearningOutcomeSummary } from '../../host-core/index.js';
 import { botActivityText, isBotLlmRunningPhase, isBotPreLlmPhase, type BotActivity } from './botActivity';
+import { formatBotToolStatusLabel } from './botToolActivity';
+import type { ActiveLiveTool } from './liveToolActivity';
 import { useText } from './ui';
 import {
   GROK_EXPRESSIONS,
@@ -31,9 +33,13 @@ import {
   type GrokPokeType,
 } from './grokMascotEngine';
 import {
+  resolveUnifiedMascotDecision,
   resolveUnifiedMascotState,
+  type MascotDecision,
   type MascotTransientEvent,
 } from './mascotStateMachine';
+import { useMascotPresenter } from './useMascotPresenter';
+import { useMascotPulses } from './useMascotPulses';
 
 export {
   GROK_EYE_STYLE_LIST,
@@ -893,6 +899,7 @@ export interface GrokBotWorkingSlotProps {
   preset: GrokAvatarPreset;
   isBusy: boolean;
   isStreaming: boolean;
+  activeTool?: ActiveLiveTool | null;
   activeToolName?: string | null;
   hasThinking?: boolean;
   queuedCount?: number;
@@ -929,7 +936,6 @@ const PERMANENT_SLOT_STYLE = {
 };
 
 const FAILURE_PLAYBACK_MS = 3200;
-const SECURITY_ALERT_PULSE_MS = 2500;
 const DANGER_NOTICE_ALERT_MS = 2200;
 const LEARNING_CELEBRATE_MS = 2500;
 const TRANSIENT_EVENT_MS = 1600;
@@ -1069,6 +1075,7 @@ export function GrokBotWorkingSlot({
   preset,
   isBusy,
   isStreaming,
+  activeTool,
   activeToolName,
   hasThinking,
   queuedCount = 0,
@@ -1128,14 +1135,7 @@ export function GrokBotWorkingSlot({
   const [settlingFadingOut, setSettlingFadingOut] = useState(false);
   const [learningOutcome, setLearningOutcome] = useState<BotLearningOutcomeSummary | null>(null);
   const [learningCelebrateActive, setLearningCelebrateActive] = useState(false);
-  const [reflectionReadingPhase, setReflectionReadingPhase] = useState(false);
   const [emphasized, setEmphasized] = useState(false);
-  const [pulseThinkingMorph, setPulseThinkingMorph] = useState(false);
-  const [securityAlertPulse, setSecurityAlertPulse] = useState<boolean>(() => Boolean(awaitingSecurityApproval));
-  const [prevSecurityApproval, setPrevSecurityApproval] = useState<{ botKey: string; active: boolean }>(() => ({
-    botKey,
-    active: Boolean(awaitingSecurityApproval),
-  }));
   const incomingTransient: MascotTransientEvent | null =
     transientEvent && transientEvent !== 'none' ? transientEvent : null;
   const [transientExpired, setTransientExpired] = useState(false);
@@ -1169,12 +1169,6 @@ export function GrokBotWorkingSlot({
   const [prevDangerNoticeKey, setPrevDangerNoticeKey] = useState(dangerNoticeKey);
 
   // C2：在渲染期同步比较上一帧状态，彻底消除切换瞬间的一帧空白或错态闪烁。
-  if (prevSecurityApproval.botKey !== botKey || prevSecurityApproval.active !== Boolean(awaitingSecurityApproval)) {
-    const nextActive = Boolean(awaitingSecurityApproval);
-    setPrevSecurityApproval({ botKey, active: nextActive });
-    setSecurityAlertPulse(nextActive);
-  }
-
   if (prevTransientTrack.botKey !== botKey || prevTransientTrack.event !== incomingTransient) {
     setPrevTransientTrack({ botKey, event: incomingTransient });
     setTransientExpired(false);
@@ -1331,14 +1325,6 @@ export function GrokBotWorkingSlot({
   }, [learningOutcome]);
 
   useEffect(() => {
-    if (!securityAlertPulse) return undefined;
-    const timer = window.setTimeout(() => {
-      setSecurityAlertPulse(false);
-    }, SECURITY_ALERT_PULSE_MS);
-    return () => window.clearTimeout(timer);
-  }, [securityAlertPulse, botKey]);
-
-  useEffect(() => {
     if (!incomingTransient) return undefined;
     const timer = window.setTimeout(() => {
       setTransientExpired(true);
@@ -1382,29 +1368,85 @@ export function GrokBotWorkingSlot({
 
   const isReflecting = !hasHigherPriorityLiveState && Boolean(learning?.active);
   const showLearningOutcome = !hasHigherPriorityLiveState && !isReflecting && Boolean(learningOutcome);
+  const effectiveInputToolName = activeTool?.name?.trim() || activeToolName?.trim() || '';
 
-  useEffect(() => {
-    if (!isReflecting || learning?.phase === 'writing') {
-      setReflectionReadingPhase(false);
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      setReflectionReadingPhase(prev => !prev);
-    }, 4500);
-    return () => window.clearInterval(timer);
-  }, [isReflecting, learning?.phase]);
+  const { pulseThinkingMorph, reflectionReadingPhase, securityAlertPulse } = useMascotPulses({
+    thinkingEligible: Boolean(
+      isBusy && !isStreaming && !effectiveInputToolName && !isPhaseLed && !awaitingResponse,
+    ),
+    reflectionEligible: Boolean(isReflecting && learning?.phase !== 'writing'),
+    securityKey: awaitingSecurityApproval ? `${botKey}:sec` : null,
+  });
 
-  useEffect(() => {
-    if (!isBusy || isStreaming || activeToolName || isPhaseLed || awaitingResponse) {
-      setPulseThinkingMorph(false);
-      return undefined;
-    }
-    // Animate the selected avatar, with periodic thinking-dot morphs during long reasoning pauses.
-    const cycle = window.setInterval(() => {
-      setPulseThinkingMorph(prev => !prev);
-    }, 4200);
-    return () => window.clearInterval(cycle);
-  }, [isBusy, isStreaming, activeToolName, isPhaseLed, awaitingResponse]);
+  const isIdle =
+    !hasForegroundInteraction &&
+    !isRecovering &&
+    !isLoadingHistory &&
+    !awaitingResponse &&
+    !activeTransientEvent &&
+    !settlementOutcome &&
+    !settledActivity &&
+    !isReflecting &&
+    !showLearningOutcome;
+
+  const isStopping = activity?.phase === 'stopping';
+  const isAwaitingUserAnswer =
+    Boolean(awaitingResponse) &&
+    !isStopping &&
+    !awaitingSecurityApproval &&
+    !isUploading &&
+    !isTranscribing &&
+    !isVoiceListening;
+  const isSettledOnly =
+    Boolean(settledActivity) &&
+    !hasForegroundInteraction &&
+    !isRecovering &&
+    !isLoadingHistory &&
+    !awaitingResponse &&
+    !activeTransientEvent;
+
+  const rawMascotDecision: MascotDecision = activeFailure
+    ? { state: 'failed', rung: 'settlement', tool: null, toolKey: null }
+    : isIdle || isSettledOnly || (showSlotNotice && Boolean(slotNotice))
+      ? { state: 'idle', rung: 'idle', tool: null, toolKey: null }
+      : resolveUnifiedMascotDecision({
+          isStopping,
+          activityPhase: activity?.phase ?? null,
+          awaitingSecurityApproval: Boolean(awaitingSecurityApproval),
+          alertPulseActive: securityAlertPulse,
+          dangerAlertActive: false,
+          isUploading: Boolean(isUploading),
+          isTranscribing: Boolean(isTranscribing),
+          isVoiceListening: Boolean(isVoiceListening),
+          voiceLevel,
+          isSpeakingTts: false,
+          hasCustomMouth: normalizeMouthStyle(preset.mouthStyle) !== 'none',
+          isStreaming: Boolean(isStreaming),
+          isBusy: Boolean(isBusy),
+          isPreLlmWaiting,
+          activeTool: isPhaseLed ? null : activeTool,
+          activeToolName: isPhaseLed ? null : activeToolName,
+          isSpawning: false,
+          pulseThinkingMorph:
+            pulseThinkingMorph && !effectiveInputToolName && !isStreaming && !isPhaseLed,
+          isLoadingHistory: Boolean(isLoadingHistory),
+          isRecovering: Boolean(isRecovering),
+          awaitingResponse: Boolean(awaitingResponse),
+          transientEvent: activeTransientEvent,
+          settlementOutcome,
+          elapsedSeconds: finalElapsedSec,
+          toolCount: settlementOutcome
+            ? Math.max(finalToolCount, normalizedToolCount)
+            : normalizedToolCount,
+          learningActive: isReflecting,
+          learningPhase: learning?.phase ?? null,
+          learningMode: learning?.mode ?? null,
+          reflectionReadingPhase,
+          learningSavedOutcome: showLearningOutcome,
+          learningSavedNewSkill: learningCelebrateActive,
+        });
+
+  const presentedDecision = useMascotPresenter(rawMascotDecision, botKey);
 
   if (activeFailure) {
     return <GrokBotFailureRow botKey={botKey} preset={preset} {...activeFailure} t={t} />;
@@ -1476,17 +1518,6 @@ export function GrokBotWorkingSlot({
     );
   }
 
-  const isIdle =
-    !hasForegroundInteraction &&
-    !isRecovering &&
-    !isLoadingHistory &&
-    !awaitingResponse &&
-    !activeTransientEvent &&
-    !settlementOutcome &&
-    !settledActivity &&
-    !isReflecting &&
-    !showLearningOutcome;
-
   if (isIdle) {
     if (!reserveSlot) return null;
     return (
@@ -1506,56 +1537,7 @@ export function GrokBotWorkingSlot({
     );
   }
 
-  const isStopping = activity?.phase === 'stopping';
-  const isAwaitingUserAnswer =
-    Boolean(awaitingResponse) &&
-    !isStopping &&
-    !awaitingSecurityApproval &&
-    !isUploading &&
-    !isTranscribing &&
-    !isVoiceListening;
-  const isSettledOnly =
-    Boolean(settledActivity) &&
-    !hasForegroundInteraction &&
-    !isRecovering &&
-    !isLoadingHistory &&
-    !awaitingResponse &&
-    !activeTransientEvent;
-
-  const mascotState: GrokMascotState = isSettledOnly
-    ? 'idle'
-    : resolveUnifiedMascotState({
-        isStopping,
-        activityPhase: activity?.phase ?? null,
-        awaitingSecurityApproval: Boolean(awaitingSecurityApproval),
-        alertPulseActive: securityAlertPulse,
-        dangerAlertActive: false,
-        isUploading: Boolean(isUploading),
-        isTranscribing: Boolean(isTranscribing),
-        isVoiceListening: Boolean(isVoiceListening),
-        voiceLevel,
-        isSpeakingTts: false,
-        hasCustomMouth: normalizeMouthStyle(preset.mouthStyle) !== 'none',
-        isStreaming: Boolean(isStreaming),
-        isBusy: Boolean(isBusy),
-        isPreLlmWaiting,
-        activeToolName: isPhaseLed ? null : activeToolName,
-        isSpawning: false,
-        pulseThinkingMorph: pulseThinkingMorph && !activeToolName && !isStreaming && !isPhaseLed,
-        isLoadingHistory: Boolean(isLoadingHistory),
-        isRecovering: Boolean(isRecovering),
-        awaitingResponse: Boolean(awaitingResponse),
-        transientEvent: activeTransientEvent,
-        settlementOutcome,
-        elapsedSeconds: finalElapsedSec,
-        toolCount: settlementOutcome ? Math.max(finalToolCount, normalizedToolCount) : normalizedToolCount,
-        learningActive: isReflecting,
-        learningPhase: learning?.phase ?? null,
-        learningMode: learning?.mode ?? null,
-        reflectionReadingPhase,
-        learningSavedOutcome: showLearningOutcome,
-        learningSavedNewSkill: learningCelebrateActive,
-      });
+  const mascotState: GrokMascotState = isSettledOnly ? 'idle' : presentedDecision.state;
 
   const statusText = (() => {
     if (isStopping && activity) return botActivityText(activity, t);
@@ -1569,40 +1551,12 @@ export function GrokBotWorkingSlot({
     if (isBusy) {
       if (isSending) return t('发送中', 'Sending');
       if (isPhaseLed && activity) return botActivityText(activity, t);
-      const tool = (activeToolName || '').trim();
-      if (tool) {
-        const lower = tool.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
-        if (/upload|center_file_upload|attach/.test(lower)) {
-          return `${t('正在上传', 'Uploading')} · ${tool}`;
-        }
-        if (/search|grep|glob|find|web_search|query|recall|lookup/.test(lower)) {
-          return `${t('正在搜索', 'Searching')} · ${tool}`;
-        }
-        if (/write|edit|patch|create|save|update|append|format/.test(lower)) {
-          return `${t('正在编写', 'Writing')} · ${tool}`;
-        }
-        if (/send|message|notify|post|reply|mail_send|dispatch/.test(lower)) {
-          return `${t('正在发送', 'Sending')} · ${tool}`;
-        }
-        if (/receive|fetch|download|pull|sync|get_mail|list_mail|calendar_list|gmail_get|gmail_list|read_mail|inbox|mail/.test(lower)) {
-          return `${t('正在获取', 'Receiving')} · ${tool}`;
-        }
-        if (/subagent|spawn|delegate|invoke_subagent|swarm/.test(lower)) {
-          return `${t('正在协同处理', 'Delegating')} · ${tool}`;
-        }
-        if (/shower|android_apps/.test(lower)) {
-          return `${t('正在操作屏幕', 'Controlling screen')} · ${tool}`;
-        }
-        if (/bash|exec|shell|cmd|(?:^|[^a-z])run(?:$|[^a-z]|ning|ner|s)|terminal|script|build|install|test|compile/.test(lower)) {
-          return `${t('正在执行命令', 'Running command')} · ${tool}`;
-        }
-        if (/wait|sleep|poll|watch/.test(lower)) {
-          return `${t('正在等待', 'Waiting')} · ${tool}`;
-        }
-        if (/read|view|(?:^|[^a-z])(?:cat|ls)(?:$|[^a-z])|browse|open|inspect/.test(lower)) {
-          return `${t('正在读取', 'Reading')} · ${tool}`;
-        }
-        return `${t('正在调用工具', 'Using tool')} · ${tool}`;
+      const displayTool = presentedDecision.tool;
+      const toolName = displayTool?.name?.trim() || effectiveInputToolName;
+      if (toolName) {
+        return formatBotToolStatusLabel(toolName, t, {
+          parentName: displayTool?.parentName ?? activeTool?.parentName ?? null,
+        });
       }
       if (hasThinking) {
         return t('正在深入思考…', 'Thinking…');

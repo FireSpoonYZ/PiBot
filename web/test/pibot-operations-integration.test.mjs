@@ -343,15 +343,15 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
         color: '#EA403C',
         rotation: 12,
         expressionIndex: 2,
-        eyeStyle: 'inspecting',
-        mouthStyle: 'smirk',
+        eyeStyle: 'cyclops',
+        mouthStyle: 'tiny',
       },
     });
     assert.equal(botAvatarUpdate.statusCode, 200, botAvatarUpdate.body);
     assert.equal(botAvatarUpdate.json().revision, 3);
     assert.equal(botAvatarUpdate.json().value.shape, 'wedge');
-    assert.equal(botAvatarUpdate.json().value.eyeStyle, 'inspecting');
-    assert.equal(botAvatarUpdate.json().value.mouthStyle, 'smirk');
+    assert.equal(botAvatarUpdate.json().value.eyeStyle, 'cyclops');
+    assert.equal(botAvatarUpdate.json().value.mouthStyle, 'tiny');
 
     // Owner HTTP immediately observes Bot tool's write
     const ownerRead2 = await app.inject({
@@ -361,22 +361,22 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
     });
     assert.equal(ownerRead2.statusCode, 200, ownerRead2.body);
     assert.equal(ownerRead2.json().revision, 3);
-    assert.equal(ownerRead2.json().value.eyeStyle, 'inspecting');
-    assert.equal(ownerRead2.json().value.mouthStyle, 'smirk');
+    assert.equal(ownerRead2.json().value.eyeStyle, 'cyclops');
+    assert.equal(ownerRead2.json().value.mouthStyle, 'tiny');
 
     // Bot read operations preserve eyeStyle/mouthStyle
     const botGet = await hostCall('pibot_bot_get', { deviceId, botId });
     assert.equal(botGet.statusCode, 200, botGet.body);
     assert.equal(botGet.json().avatar.revision, 3);
-    assert.equal(botGet.json().avatar.value.eyeStyle, 'inspecting');
-    assert.equal(botGet.json().avatar.value.mouthStyle, 'smirk');
-    assert.equal(botGet.json().bot.avatar.eyeStyle, 'inspecting');
-    assert.equal(botGet.json().bot.avatar.mouthStyle, 'smirk');
+    assert.equal(botGet.json().avatar.value.eyeStyle, 'cyclops');
+    assert.equal(botGet.json().avatar.value.mouthStyle, 'tiny');
+    assert.equal(botGet.json().bot.avatar.eyeStyle, 'cyclops');
+    assert.equal(botGet.json().bot.avatar.mouthStyle, 'tiny');
 
     const botList = await hostCall('pibot_bots_list', { deviceId });
     assert.equal(botList.statusCode, 200, botList.body);
-    assert.equal(botList.json().bots[0].avatar.eyeStyle, 'inspecting');
-    assert.equal(botList.json().bots[0].avatar.mouthStyle, 'smirk');
+    assert.equal(botList.json().bots[0].avatar.eyeStyle, 'cyclops');
+    assert.equal(botList.json().bots[0].avatar.mouthStyle, 'tiny');
 
     // Bot CAS conflict, invalid enum, unknown field, and absent Bot rejections
     assert.equal(
@@ -476,7 +476,7 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
     assert.ok(mcpAvatarObjSchema.properties.eyeStyle);
     assert.ok(mcpAvatarObjSchema.properties.mouthStyle);
 
-    // Authorized MCP write with eyeStyle & mouthStyle
+    // Authorized MCP write with eyeStyle & mouthStyle (including newly added minimalist styles)
     const mcpStyledWrite = await rpc('tools/call', {
       name: 'pibot_bot_set_avatar',
       arguments: {
@@ -488,8 +488,8 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
           id: 'mint-hex',
           shape: 'hex',
           color: '#10B981',
-          eyeStyle: 'surprised',
-          mouthStyle: 'oh',
+          eyeStyle: 'star',
+          mouthStyle: 'shock',
         },
       },
     }, botsWriteToken);
@@ -497,8 +497,8 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
     const mcpStyledPayload = parseMcpPayload(mcpStyledWrite);
     assert.equal(mcpStyledPayload.revision, 4);
     assert.equal(mcpStyledPayload.value.shape, 'hex');
-    assert.equal(mcpStyledPayload.value.eyeStyle, 'surprised');
-    assert.equal(mcpStyledPayload.value.mouthStyle, 'oh');
+    assert.equal(mcpStyledPayload.value.eyeStyle, 'star');
+    assert.equal(mcpStyledPayload.value.mouthStyle, 'shock');
 
     // Read-only MCP token can read eyeStyle/mouthStyle via pibot_bot_get and pibot_bots_list
     const mcpGet = await rpc('tools/call', {
@@ -508,10 +508,10 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
     assert.equal(mcpGet.statusCode, 200, mcpGet.body);
     const mcpGetPayload = parseMcpPayload(mcpGet);
     assert.equal(mcpGetPayload.avatar.revision, 4);
-    assert.equal(mcpGetPayload.avatar.value.eyeStyle, 'surprised');
-    assert.equal(mcpGetPayload.avatar.value.mouthStyle, 'oh');
-    assert.equal(mcpGetPayload.bot.avatar.eyeStyle, 'surprised');
-    assert.equal(mcpGetPayload.bot.avatar.mouthStyle, 'oh');
+    assert.equal(mcpGetPayload.avatar.value.eyeStyle, 'star');
+    assert.equal(mcpGetPayload.avatar.value.mouthStyle, 'shock');
+    assert.equal(mcpGetPayload.bot.avatar.eyeStyle, 'star');
+    assert.equal(mcpGetPayload.bot.avatar.mouthStyle, 'shock');
 
     const mcpList = await rpc('tools/call', {
       name: 'pibot_bots_list',
@@ -519,8 +519,8 @@ test('pibot_bot_set_avatar shares the same Center implementation across Owner HT
     }, botsReadOnlyToken);
     assert.equal(mcpList.statusCode, 200, mcpList.body);
     const mcpListPayload = parseMcpPayload(mcpList);
-    assert.equal(mcpListPayload.bots[0].avatar.eyeStyle, 'surprised');
-    assert.equal(mcpListPayload.bots[0].avatar.mouthStyle, 'oh');
+    assert.equal(mcpListPayload.bots[0].avatar.eyeStyle, 'star');
+    assert.equal(mcpListPayload.bots[0].avatar.mouthStyle, 'shock');
 
     // Authorized MCP legacy 7-field write preserves clean 7-field object and updates Owner HTTP view
     const mcpLegacyWrite = await rpc('tools/call', {

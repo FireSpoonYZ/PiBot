@@ -6,7 +6,6 @@ import type {
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../../center-contract/google-workspace.js';
 import type {
   BotDirectoryEntry,
-  BotLearningLiveState,
   BotLiveState,
   LiveHistoryItem,
   LiveTool,
@@ -14,12 +13,10 @@ import type {
 } from '../../../../host-core/index.js';
 import {
   canStopBotActivity,
-  isBotActivityBusy,
   resolveBotActivity,
   type BotActivity,
 } from '../../../../web/src/botActivity.ts';
-import type { GrokMascotState } from '../../../../web/src/grokMascotEngine.ts';
-import { resolveBotToolMascotState } from '../../../../web/src/mascotStateMachine.ts';
+import { selectActiveLiveTool } from '../../../../web/src/liveToolActivity.ts';
 import { toError } from '../api.ts';
 import { hostStatus, type HostStatus } from '../hostService.ts';
 import type { DesktopIdentity, DesktopPanelApi, ObservationHandle } from '../types';
@@ -356,17 +353,6 @@ export function projectPetMessages(history: readonly LiveHistoryItem[]): PetMess
   return projectPetTranscript(history).messages;
 }
 
-function extractActiveToolName(tools: readonly LiveTool[] | undefined): string | null {
-  if (!Array.isArray(tools)) return null;
-  for (let i = tools.length - 1; i >= 0; i -= 1) {
-    const tool = tools[i];
-    if (!tool || tool.status !== 'running') continue;
-    const name = typeof tool.name === 'string' ? tool.name.trim() : '';
-    if (name) return name;
-  }
-  return null;
-}
-
 function hasThinkingPayload(value: unknown): boolean {
   if (typeof value === 'string') return value.trim().length > 0;
   if (!Array.isArray(value)) return false;
@@ -419,41 +405,6 @@ function detectLiveThinking(live: BotLiveState, hasStreamingText: boolean): bool
     }
   }
   return false;
-}
-
-export function resolvePetMascotState(params: {
-  connection: DesktopPetSnapshot['connection'];
-  activity: BotActivity;
-  isStreaming: boolean;
-  awaitingUser: boolean;
-  activeToolName?: string | null;
-  awaitingSecurityApproval?: boolean;
-  learning?: BotLearningLiveState | null;
-}): GrokMascotState {
-  if (params.connection !== 'ready') return 'idle';
-  if (params.activity.phase === 'stopping') return 'powering-down';
-  if (params.awaitingSecurityApproval) return 'alerting';
-  if (params.awaitingUser) return 'blocked';
-  if (isBotActivityBusy(params.activity)) {
-    if (params.isStreaming) return 'streaming';
-    if (params.activity.phase === 'compacting') return 'spawning';
-    if (
-      params.activity.phase === 'queued' ||
-      params.activity.phase === 'preparing' ||
-      params.activity.phase === 'interrupting'
-    ) {
-      return 'waiting';
-    }
-    if (typeof params.activeToolName === 'string' && params.activeToolName.trim()) {
-      return resolveBotToolMascotState(params.activeToolName);
-    }
-    return 'working';
-  }
-  if (params.activity.phase === 'failed') return 'failed';
-  if (params.learning?.active) {
-    return params.learning.phase === 'writing' ? 'writing' : 'curious';
-  }
-  return 'idle';
 }
 
 /** Project active interactive cards (questionnaire, security handoff) for pet bubbles. */
@@ -654,8 +605,8 @@ export function createDesktopPetController(
       connection: 'connecting',
       botId: null, botName: 'PiBot', avatar: null, avatarReady: false, avatarRevision: undefined, messages: [],
       hasPendingUserTurn: false,
-      activity: resolveBotActivity(null), mascotState: 'idle',
-      activeToolName: null, hasThinking: false, toolCount: 0, learning: null, awaitingSecurityApproval: false,
+      activity: resolveBotActivity(null),
+      activeTool: null, activeToolName: null, hasThinking: false, toolCount: 0, learning: null, awaitingSecurityApproval: false,
       streamingText: '', generationId: null, canStop: false,
       questionnaire: null, settledQuestionnaire: null, handoff: null,
     });
@@ -665,8 +616,8 @@ export function createDesktopPetController(
     closeObservation();
     publish({
       connection: 'offline', error: message, canStop: false,
-      activity: resolveBotActivity(null), mascotState: 'idle',
-      activeToolName: null, hasThinking: false, toolCount: 0, learning: null, awaitingSecurityApproval: false,
+      activity: resolveBotActivity(null),
+      activeTool: null, activeToolName: null, hasThinking: false, toolCount: 0, learning: null, awaitingSecurityApproval: false,
       hasPendingUserTurn: false, streamingText: '', generationId: null,
       handoff: null,
       questionnaire: value.questionnaire
@@ -697,25 +648,23 @@ export function createDesktopPetController(
     const transcript = projectPetTranscript(next.history);
     const cards = projectPetCards(next, activity, true);
     const tools = Array.isArray(next.tools) ? next.tools : [];
-    const activeToolName = suppressStreaming ? null : extractActiveToolName(tools);
+    const activeTool = suppressStreaming
+      ? null
+      : selectActiveLiveTool(tools, {
+          includePending: false,
+          lingerLastSettled: false,
+          nestedPriority: true,
+        });
+    const activeToolName = activeTool?.name ?? null;
     const toolCount = suppressStreaming ? 0 : tools.length;
     const hasThinking = suppressStreaming ? false : detectLiveThinking(next, Boolean(text));
     const learning = next.learning ?? null;
     const awaitingSecurityApproval = Boolean(cards.handoff);
-    const awaitingUser = Boolean(cards.questionnaire?.interactive || awaitingSecurityApproval);
     publish({
       connection: 'ready',
       activity,
       canStop: canStopBotActivity(activity),
-      mascotState: resolvePetMascotState({
-        connection: 'ready',
-        activity,
-        isStreaming: Boolean(text),
-        awaitingUser,
-        activeToolName,
-        awaitingSecurityApproval,
-        learning,
-      }),
+      activeTool,
       activeToolName,
       hasThinking,
       toolCount,
@@ -1065,7 +1014,7 @@ export function createDesktopPetController(
       messages: [],
       hasPendingUserTurn: false,
       activity: resolveBotActivity(null),
-      mascotState: 'idle',
+      activeTool: null,
       activeToolName: null,
       hasThinking: false,
       toolCount: 0,
