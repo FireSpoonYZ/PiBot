@@ -424,7 +424,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 });
 
-test('SessionRouter + shared AcpSharedServer multiplexes concurrent sessions on ONE child PID, buffers early notifications, and negotiates systemPrompt.append vs <context> fallback', { timeout: 20_000 }, async () => {
+test('SessionRouter + shared AcpSharedServer isolates updates and effort on one PID and negotiates systemPrompt.append', { timeout: 20_000 }, async () => {
   // 1. Direct SessionRouter unit check: early notifications during in-flight session/new and session/resume
   const router = new SessionRouter();
   const endNew = router.beginNewSession();
@@ -436,6 +436,9 @@ test('SessionRouter + shared AcpSharedServer multiplexes concurrent sessions on 
   const receivedNew = [];
   const detachNew = router.attach('early-new-1', (u) => receivedNew.push(u));
   assert.deepEqual(receivedNew, [{ seq: 1 }, { seq: 2 }]);
+  for (const missingId of [undefined, null, '']) {
+    assert.equal(router.routeUpdate(missingId, { seq: 'unowned' }), false);
+  }
   router.routeUpdate('early-new-1', { seq: 3 });
   assert.deepEqual(receivedNew, [{ seq: 1 }, { seq: 2 }, { seq: 3 }]);
   detachNew();
@@ -462,6 +465,22 @@ const logFile = path.join(__dirname, 'mux-log.jsonl');
 const advertiseAppend = ${advertiseAppend};
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n');
 let seq = 0;
+let limitedSession;
+let pendingPair = [];
+const lowOnlyOptions = [{
+  id: 'thought_level', type: 'select', name: 'Thought level', currentValue: 'low',
+  options: [{ value: 'low', name: 'Low' }],
+}];
+function finishPrompt({ id, sessionId }) {
+  send({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply:' + sessionId } },
+    },
+  });
+  send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 } } });
+}
 
 for (const rl of [createInterface({ input: process.stdin })]) {
   rl.on('line', (line) => {
@@ -486,20 +505,27 @@ for (const rl of [createInterface({ input: process.stdin })]) {
         method: 'session/update',
         params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'early:' + sid } } },
       });
-      send({ id, result: { sessionId: sid, configOptions: [] } });
+      send({ id, result: { sessionId: sid } });
+      return;
+    }
+    if (method === 'session/set_config_option') {
+      if (params.configId === 'model' && params.value === 'limited-model') limitedSession = params.sessionId;
+      const result = params.sessionId === limitedSession ? { configOptions: lowOnlyOptions } : {};
+      send({ id, result });
       return;
     }
     if (method === 'session/prompt') {
-      setTimeout(() => {
-        send({
-          method: 'session/update',
-          params: {
-            sessionId: params.sessionId,
-            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply:' + params.sessionId } },
-          },
-        });
-        send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 } } });
-      }, 25);
+      const prompt = { id, sessionId: params.sessionId };
+      if (!pendingPair) return finishPrompt(prompt);
+      pendingPair.push(prompt);
+      if (pendingPair.length < 2) return;
+      // Both sessions are listening. An update without an owner must reach neither.
+      send({
+        method: 'session/update',
+        params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unowned' } } },
+      });
+      pendingPair.forEach(finishPrompt);
+      pendingPair = null;
       return;
     }
     if (id !== undefined) send({ id, result: {} });
@@ -528,7 +554,7 @@ for (const rl of [createInterface({ input: process.stdin })]) {
           deviceId: 'dev-mux',
           sessionId: 'sess-B',
           runId: 'run-B',
-          modelId: MODEL_ID,
+          modelId: 'limited-model',
           initialSystemPrompt: 'SOUL_BETA',
           tools: [],
           inputs: [{ text: 'Hello B' }],
@@ -575,6 +601,24 @@ for (const rl of [createInterface({ input: process.stdin })]) {
         assert.match(prompts[0], /^<context key="instructions">\nSOUL_ALPHA\n<\/context>\n\nHello A$/);
         assert.match(prompts[1], /^<context key="instructions">\nSOUL_BETA\n<\/context>\n\nHello B$/);
       }
+
+      // B's reply advertises only low. A reuses its session and has no options of its own.
+      for (const [name, modelId, conversationId] of [
+        ['B', 'limited-model', doneB.conversationId],
+        ['A', MODEL_ID, doneA.conversationId],
+      ]) {
+        const events = await collectRunEvents(service.run({
+          deviceId: 'dev-mux', sessionId: 'sess-' + name, runId: 'warm-' + name,
+          modelId, reasoning: 'high', tools: [], inputs: [{ text: 'Continue' }],
+        }));
+        assert.equal(events.at(-1)?.type, 'turn_done');
+        assert.equal(events.at(-1).conversationId, conversationId);
+      }
+      const warmFrames = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(frames.length).map(JSON.parse);
+      assert.deepEqual(warmFrames.filter((f) => f.method === 'session/set_config_option').map((f) => f.params), [
+        { sessionId: doneB.conversationId, configId: 'thought_level', value: 'low' },
+        { sessionId: doneA.conversationId, configId: 'thought_level', value: 'high' },
+      ]);
     } finally {
       await service.close();
       fs.rmSync(root, { recursive: true, force: true });
