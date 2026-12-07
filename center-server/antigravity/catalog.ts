@@ -210,7 +210,7 @@ export async function probeAcpCatalog(
 			throw new Error("Antigravity catalog probe aborted");
 		}
 		const session = await conn.newSession(profile.workspaceDir);
-		const initialConfig = asConfigOptions(conn.lastConfigOptions);
+		const initialConfig = asConfigOptions(conn.getSessionConfigOptions(session.sessionId));
 		const modelOpt = findConfigOption(initialConfig, "model");
 		const modelItems = flattenOptions(modelOpt?.options);
 		if (!modelOpt || modelItems.length === 0) {
@@ -227,7 +227,7 @@ export async function probeAcpCatalog(
 				perModelConfig = initialConfig;
 			} else {
 				await conn.setConfigOption(session.sessionId, modelOpt.id, item.value);
-				perModelConfig = asConfigOptions(conn.lastConfigOptions);
+				perModelConfig = asConfigOptions(conn.getSessionConfigOptions(session.sessionId));
 			}
 			const thoughtOpt = findConfigOption(perModelConfig, "thought_level");
 			const thinking = buildThinkingProfile(thoughtOpt);

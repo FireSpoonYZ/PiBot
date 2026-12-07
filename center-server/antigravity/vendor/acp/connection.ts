@@ -48,7 +48,7 @@ export interface AcpConnectionOptions {
 	enableToolImages?: boolean;
 	log: (msg: string, data?: unknown) => void;
 	/** Optional connection-wide `session/update` observer (in addition to per-session router listeners). */
-	onUpdate?: (sessionId: string | null, update: unknown) => void;
+	onUpdate?: (sessionId: string, update: unknown) => void;
 	/** Process exit. Fires exactly once. */
 	onExit: (info: { code: number | null; signal: string | null; stderrTail: string }) => void;
 	/** Fallback mcpServers entries when `newSession`/`resumeSession` omits explicit `mcpServers`. */
@@ -190,14 +190,8 @@ export class SessionRouter {
 		};
 	}
 
-	routeUpdate(rawSessionId: string | null | undefined, update: unknown): boolean {
-		const sessionId =
-			typeof rawSessionId === "string" && rawSessionId.length > 0
-				? rawSessionId
-				: this.#sessions.size === 1
-					? this.#sessions.keys().next().value
-					: undefined;
-		if (!sessionId) return false;
+	routeUpdate(sessionId: string | null | undefined, update: unknown): boolean {
+		if (typeof sessionId !== "string" || sessionId.length === 0) return false;
 
 		const entry = this.#sessions.get(sessionId);
 		if (entry) {
@@ -281,11 +275,8 @@ export class AcpConnection {
 	#exactUsageSeen = false;
 	#exited = false;
 	#killed = false;
-	#activeSessionId: string | null = null;
 	agentInfo: Record<string, unknown> | undefined;
 	agentCapabilities: Record<string, unknown> | undefined;
-	/** Most recently updated configOptions echo (use `getSessionConfigOptions(sessionId)` on shared servers). */
-	lastConfigOptions: unknown = undefined;
 
 	constructor(opts: AcpConnectionOptions) {
 		this.#opts = opts;
@@ -300,10 +291,6 @@ export class AcpConnection {
 
 	get alive(): boolean {
 		return this.#child !== undefined && !this.#exited && !this.#killed;
-	}
-
-	get activeSessionId(): string | null {
-		return this.#activeSessionId;
 	}
 
 	get pid(): number | undefined {
@@ -341,13 +328,10 @@ export class AcpConnection {
 	detachSession(sessionId: string): void {
 		this.releaseTurnHooks(sessionId);
 		this.#router.removeSession(sessionId);
-		if (this.#activeSessionId === sessionId) {
-			this.#activeSessionId = null;
-		}
 	}
 
 	getSessionConfigOptions(sessionId: string): unknown {
-		return this.#router.getConfigOptions(sessionId) ?? this.lastConfigOptions;
+		return this.#router.getConfigOptions(sessionId);
 	}
 
 	beginTurnHooks(sessionId: string): void {
@@ -544,8 +528,6 @@ export class AcpConnection {
 				throw new Error("ACP session/new returned no sessionId");
 			}
 			this.#router.registerSession(sessionId, result.configOptions);
-			this.#activeSessionId = sessionId;
-			this.lastConfigOptions = result.configOptions;
 			return { sessionId };
 		} finally {
 			endInflight();
@@ -565,8 +547,6 @@ export class AcpConnection {
 				SESSION_OP_TIMEOUT_MS,
 			)) as Record<string, unknown> | undefined;
 			this.#router.registerSession(sessionId, result?.configOptions);
-			this.#activeSessionId = sessionId;
-			this.lastConfigOptions = result?.configOptions;
 		} catch (err) {
 			this.#router.abortPreparedSession(sessionId);
 			throw err;
@@ -580,7 +560,6 @@ export class AcpConnection {
 			SESSION_OP_TIMEOUT_MS,
 		)) as Record<string, unknown> | undefined;
 		this.#router.updateConfigOptions(sessionId, result?.configOptions);
-		this.lastConfigOptions = result?.configOptions;
 	}
 
 	/** Stateless prompt RPC; supports concurrent in-flight prompts per session (steer). */
@@ -644,10 +623,11 @@ export class AcpConnection {
 
 	#onNotification(method: string, params: unknown): void {
 		if (method === "session/update") {
-			if (!this.#usageSeen && frameCarriesUsage(params)) this.#usageSeen = true;
 			if (this.#killed || this.#exited) return;
 			const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {};
-			const sessionId = typeof p.sessionId === "string" ? p.sessionId : this.#activeSessionId;
+			const sessionId = p.sessionId;
+			if (typeof sessionId !== "string" || sessionId.length === 0) return;
+			if (!this.#usageSeen && frameCarriesUsage(params)) this.#usageSeen = true;
 			this.#router.routeUpdate(sessionId, p.update);
 			this.#opts.onUpdate?.(sessionId, p.update);
 			return;
@@ -699,7 +679,6 @@ export class AcpConnection {
 	kill(): void {
 		if (this.#killed) return;
 		this.#killed = true;
-		this.#activeSessionId = null;
 		this.abortAll("connection killed");
 		this.#closeToolImageHook();
 		const child = this.#child;
@@ -734,7 +713,6 @@ export class AcpConnection {
 	#finish(reason: string, code: number | null = null, signal: NodeJS.Signals | null = null): void {
 		if (this.#exited) return;
 		this.#exited = true;
-		this.#activeSessionId = null;
 		this.abortAll(`connection exited: ${reason || "process gone"}`);
 		this.#closeToolImageHook();
 		this.#opts.onExit({ code, signal, stderrTail: redactText(this.#stderrTail) });
