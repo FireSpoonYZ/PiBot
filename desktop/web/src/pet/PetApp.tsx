@@ -139,7 +139,7 @@ import {
 import { resolvePetTheme } from './theme';
 import { createPetVoice, voiceError, type PetVoiceStatus } from './voice';
 import { VoiceSettings } from './VoiceSettings';
-import { onPetPrePlacement, petSurfaceWidth, petWindow } from './windowApi';
+import { onPetPrePlacement, petWindow } from './windowApi';
 
 const AUTO_READ_KEY = 'pibot-desktop-pet-auto-read:v1';
 const AUTO_FADE_KEY = 'pibot-desktop-pet-auto-fade:v1';
@@ -287,6 +287,7 @@ export function PetApp() {
   const avatarStateRef = useRef<ResolvedPetAvatarState>(INITIAL_RESOLVED_PET_AVATAR_STATE);
   const windowRevealedRef = useRef(false);
   const [windowStatusReady, setWindowStatusReady] = useState(false);
+  const [fixedSurface, setFixedSurface] = useState(false);
   const resolvedAvatar = avatarState.avatar;
   const hasResolvedAvatar = resolvedAvatar !== null;
   const [layout, setLayout] = useState<PetOrientation>({
@@ -741,7 +742,7 @@ export function PetApp() {
       .then((nextWindowState) => {
         if (typeof nextWindowState.width === 'number' && typeof nextWindowState.height === 'number') {
           nativeAppliedSizeRef.current = {
-            requestedW: petSurfaceWidth(target.width),
+            requestedW: target.width,
             requestedH: target.height,
             appliedW: nextWindowState.width,
             appliedH: nextWindowState.height,
@@ -817,7 +818,7 @@ export function PetApp() {
         .then((nextWindowState) => {
           if (typeof nextWindowState.width === 'number' && typeof nextWindowState.height === 'number') {
             nativeAppliedSizeRef.current = {
-              requestedW: petSurfaceWidth(target.width),
+              requestedW: target.width,
               requestedH: target.height,
               appliedW: nextWindowState.width,
               appliedH: nextWindowState.height,
@@ -1197,6 +1198,7 @@ export function PetApp() {
         windowDropActionRef.current = windowState.dropAction;
       }
       applyWindowState(windowState, true);
+      setFixedSurface(windowState.fixedSurface === true);
       setWindowStatusReady(true);
       if (typeof windowState.focused === 'boolean') {
         composerStateRef.current = {
@@ -1391,7 +1393,32 @@ export function PetApp() {
   // Apply vertical flip (`composerAbove` / collapsed `panelSide`) before native GTK/compositor resize
   // so upward-opening transitional frames keep the mascot anchored to the bottom of the growing surface.
   useEffect(() => {
-    return onPetPrePlacement((placement) => {
+    return onPetPrePlacement((placement, screen, width) => {
+      const stage = stageRef.current;
+      if (fixedSurface && stage) {
+        const { dock } = screen;
+        const w = Math.min(width, screen.width);
+        const left = placement.dockSide === 'left' ? dock.x : placement.dockSide === 'right'
+          ? dock.x + dock.width - w : dock.x + (dock.width - w) / 2;
+        const shift = Math.max(0, Math.min(screen.width - w, left)) - left;
+        const vars = {
+          '--pet-panel-shift': shift,
+          '--pet-panel-width': Math.max(1, screen.width - 24),
+          '--pet-room-above': Math.max(1, dock.y - 14),
+          '--pet-room-below': Math.max(1, screen.height - dock.y - dock.height - 14),
+        };
+        let changed = false;
+        for (const [name, value] of Object.entries(vars)) {
+          const css = `${value}px`;
+          if (stage.style.getPropertyValue(name) !== css) {
+            stage.style.setProperty(name, css);
+            changed = true;
+          }
+        }
+        setLayout((prev) => mergePetOrientation(prev, placement));
+        if (changed) requestAnimationFrame(() => syncNativeLayoutRef.current());
+        return;
+      }
       const phase = composerStateRef.current.phase;
       if (phase === 'opening') {
         const patch: Partial<PetOrientation> = {
@@ -1412,7 +1439,7 @@ export function PetApp() {
         }
       }
     });
-  }, [readViewportSize]);
+  }, [fixedSurface, readViewportSize]);
 
   const sendText = useCallback(async (
     text: string,
@@ -1930,7 +1957,19 @@ export function PetApp() {
 
     // Use unscaled offset dimensions (immune to CSS transform animations and LTR left-overflow).
     let contentW = env.offsetWidth;
-    const contentH = env.offsetHeight;
+    const composerEl = composerAreaRef.current;
+    const composerHeight = showComposer && composerEl
+      ? Math.ceil(composerEl.offsetHeight + PET_LAYOUT_CONSTANTS.COMPOSER_GAP)
+      : 0;
+    let contentH = env.offsetHeight;
+    if (fixedSurface) {
+      stage.style.setProperty('--pet-composer-space', `${composerHeight}px`);
+      // An opposite-side composer sits outside the envelope. Measure the natural (unclipped) panel
+      // to avoid choosing the wrong side just because its previous side had less room.
+      const body = env.querySelector<HTMLElement>('.pet-bubble-content');
+      contentH = measureNonComposerContent().baseContentHeight + composerHeight
+        + (body ? Math.max(0, body.scrollHeight - body.clientHeight) : 0);
+    }
     for (let i = 0; i < env.children.length; i += 1) {
       const child = env.children[i] as HTMLElement;
       if (child.offsetWidth > contentW) contentW = child.offsetWidth;
@@ -1945,22 +1984,15 @@ export function PetApp() {
     const height = hasOverlay
       ? Math.min(PET_LAYOUT_CONSTANTS.MAX_STAGE_H, Math.max(PET_LAYOUT_CONSTANTS.COLLAPSED_H, envH))
       : PET_LAYOUT_CONSTANTS.COLLAPSED_H;
-    const composerEl = composerAreaRef.current;
-    const composerHeight = showComposer && composerEl
-      ? Math.ceil(composerEl.offsetHeight + PET_LAYOUT_CONSTANTS.COMPOSER_GAP)
-      : 0;
-
-    // Only include hit-rects once the viewport has caught up to the target size,
-    // preventing stale clipped regions while the window is still growing.
-    const surfaceWidth = petSurfaceWidth(width);
+    // Dynamic surfaces must catch up first; fixed surfaces always use live window-local hit rectangles.
     const capped = nativeAppliedSizeRef.current;
-    const expectedWidth = capped && capped.requestedW === surfaceWidth
-      ? Math.min(surfaceWidth, capped.appliedW)
-      : surfaceWidth;
+    const expectedWidth = capped && capped.requestedW === width
+      ? Math.min(width, capped.appliedW)
+      : width;
     const expectedHeight = capped && capped.requestedH === height
       ? Math.min(height, capped.appliedH)
       : height;
-    const sizeMatches = doesViewportMatchLayout(
+    const sizeMatches = fixedSurface || doesViewportMatchLayout(
       { width: stage.clientWidth, height: stage.clientHeight },
       { width: expectedWidth, height: expectedHeight },
     );
@@ -2000,7 +2032,7 @@ export function PetApp() {
       .then((nextState) => {
         if (typeof nextState.width === 'number' && typeof nextState.height === 'number') {
           nativeAppliedSizeRef.current = {
-            requestedW: surfaceWidth,
+            requestedW: width,
             requestedH: height,
             appliedW: nextState.width,
             appliedH: nextState.height,
@@ -2012,7 +2044,7 @@ export function PetApp() {
         }
       })
       .catch(() => { /* Window may be closing */ });
-  }, [activeBubble, applyWindowState, ctxMenuOpen, resetStageScroll, showComposer, windowStatusReady]);
+  }, [activeBubble, applyWindowState, ctxMenuOpen, fixedSurface, measureNonComposerContent, resetStageScroll, showComposer, windowStatusReady]);
 
   syncNativeLayoutRef.current = syncNativeLayout;
 
@@ -2061,13 +2093,14 @@ export function PetApp() {
     const observer = new ResizeObserver(handleViewportOrContentChange);
     observer.observe(env);
     if (stage) observer.observe(stage);
+    if (composerAreaRef.current) observer.observe(composerAreaRef.current);
     window.addEventListener('resize', handleViewportOrContentChange);
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener('resize', handleViewportOrContentChange);
     };
-  }, [tryCommitComposerOpen]);
+  }, [showComposer, tryCommitComposerOpen]);
 
   const currentTargetKey = targetKey(snapshot);
   const hasCustomMouth = normalizeMouthStyle(resolvedAvatar?.mouthStyle) !== 'none';
@@ -2282,6 +2315,7 @@ export function PetApp() {
     <main
       ref={stageRef}
       className="pet-stage"
+      data-fixed-surface={fixedSurface || undefined}
       data-avatar-ready={hasResolvedAvatar ? 'true' : 'false'}
       data-dock-side={layout.dockSide}
       data-panel-side={layout.panelSide}
@@ -2315,7 +2349,7 @@ export function PetApp() {
               data-pet-hit-radius={activeBubble.kind === 'voice' ? '24' : '18'}
               aria-label={t('桌宠气泡', 'Pet bubble')}
             >
-              {activeBubble.kind === 'menu' ? (
+              <div className="pet-bubble-content">{activeBubble.kind === 'menu' ? (
                 <div
                   ref={ctxMenuRef}
                   className="pet-ctx-menu"
@@ -2879,8 +2913,7 @@ export function PetApp() {
                     </div>
                   ) : null}
                 </div>
-              )}
-
+              )}</div>
               <span className="pet-bubble-tail" aria-hidden="true" />
             </section>
           </div>

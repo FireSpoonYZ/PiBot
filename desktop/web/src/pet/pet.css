@@ -145,6 +145,56 @@ button svg { flex: none; }
   overflow: visible;
 }
 
+/* Windows and niri: the real surface never follows an overlay. Keep the dock at its center.
+   The bubble grows inward from the dock; an opposite-side composer is out of flow so neither
+   its mount nor a later text/recall resize can push the avatar for even one paint. */
+.pet-stage[data-fixed-surface] .pet-envelope {
+  position: absolute;
+  right: calc(50% - 48px);
+  bottom: calc(50% - 52px);
+}
+.pet-stage[data-fixed-surface][data-dock-side="left"] .pet-envelope {
+  right: auto;
+  left: calc(50% - 48px);
+}
+.pet-stage[data-fixed-surface][data-dock-side="center"] .pet-envelope {
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+}
+.pet-stage[data-fixed-surface][data-panel-side="bottom"] .pet-envelope {
+  top: calc(50% - 52px);
+  bottom: auto;
+}
+.pet-stage[data-fixed-surface][data-panel-side="top"][data-composer-above="false"] .pet-composer-area {
+  position: absolute;
+  top: 100%;
+}
+.pet-stage[data-fixed-surface][data-panel-side="bottom"][data-composer-above="true"] .pet-composer-area {
+  position: absolute;
+  bottom: 100%;
+}
+.pet-stage[data-fixed-surface] .pet-bubble,
+.pet-stage[data-fixed-surface] .pet-composer-area > * {
+  position: relative;
+  left: var(--pet-panel-shift, 0px);
+  max-width: var(--pet-panel-width, calc(100vw - 24px));
+}
+.pet-bubble-content { display: contents; }
+.pet-stage[data-fixed-surface] { --bubble-room: var(--pet-room-above, calc(50vh - 78px)); }
+.pet-stage[data-fixed-surface][data-panel-side="bottom"] { --bubble-room: var(--pet-room-below, calc(50vh - 78px)); }
+.pet-stage[data-fixed-surface][data-panel-side="top"][data-composer-above="true"],
+.pet-stage[data-fixed-surface][data-panel-side="bottom"][data-composer-above="false"] {
+  --shared-space: var(--pet-composer-space, 0px);
+}
+.pet-stage[data-fixed-surface] .pet-bubble-content {
+  display: block;
+  max-height: max(1px, calc(var(--bubble-room) - var(--shared-space, 0px)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: inherit;
+}
+
 /* Comic pointed speech tail aligned straight to mascot center */
 .pet-bubble-tail {
   position: absolute;
@@ -775,6 +825,7 @@ button svg { flex: none; }
 .pet-stage[data-dock-side="center"] .pet-dock:not(.is-composer-open) {
   display: grid;
   grid-template-columns: 37px 96px 37px;
+  grid-template-rows: 104px;
   align-items: center;
   justify-items: start;
   gap: 0;

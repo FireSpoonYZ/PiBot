@@ -2,12 +2,10 @@
 use std::{io, time::Duration};
 
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, net::UnixStream, time::timeout};
 
-use std::sync::atomic::Ordering;
-
-use super::{DesktopPet, PET_LABEL, REPOSITION_EVENT};
+use super::{PET_LABEL, REPOSITION_EVENT};
 
 struct Socket(BufReader<UnixStream>);
 
@@ -41,8 +39,6 @@ fn layout_position(layout: &Value) -> Option<(f64, f64)> {
 }
 
 pub(super) struct PetWindow {
-  id: u64,
-  pub workspace_id: u64,
   pub position: (f64, f64),
   pub size: (f64, f64),
   pub output_origin: (f64, f64),
@@ -64,23 +60,12 @@ impl PetWindow {
       let pair = |v: &Value| Some((v[0].as_f64()?, v[1].as_f64()?));
       let position = layout_position(layout)?;
       Some(Self {
-        id: w["id"].as_u64()?,
-        workspace_id: workspace,
         position,
         size: pair(&layout["window_size"])?,
         output_origin: (screen["x"].as_f64()?, screen["y"].as_f64()?),
         output_size: (screen["width"].as_f64()?, screen["height"].as_f64()?),
       })
     }).await.ok().flatten()
-  }
-
-  pub async fn move_by(&self, x: f64, y: f64) -> io::Result<()> {
-    // SetFixed is relative to niri's struts; AdjustFixed uses the same units as the observed tile.
-    timeout(Duration::from_millis(200), async {
-      Socket::connect().await?.request(json!({"Action": {"MoveFloatingWindow": {
-        "id": self.id, "x": {"AdjustFixed": x}, "y": {"AdjustFixed": y}
-      }}})).await.map(|_| ())
-    }).await?
   }
 }
 
@@ -90,61 +75,28 @@ pub(super) async fn watch_moves(app: tauri::AppHandle) -> io::Result<()> {
   socket.request(json!("EventStream")).await?;
   let mut id = None;
   let mut workspace = None;
-  let mut last_position: Option<(u64, (f64, f64))> = None;
+  let mut last_position = None;
   loop {
     let event = socket.read().await?;
-    if let Some(windows) = event["WindowsChanged"]["windows"].as_array() {
-      let pet = windows.iter().find(|w| our_pet(w));
-      id = pet.and_then(|w| w["id"].as_u64());
-      workspace = pet.and_then(|w| w["workspace_id"].as_u64());
-      if let (Some(ws), Some(pos)) = (workspace, pet.and_then(|w| layout_position(&w["layout"]))) {
-        let pet_state = app.state::<DesktopPet>();
-        let mut geo = pet_state.geometry.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = super::evaluate_niri_layout_move(
-          &mut last_position,
-          &mut geo.expected_niri_move,
-          ws,
-          pos,
-        );
-      }
-    }
-    let mut changed = event.get("WorkspacesChanged").is_some();
+    let snapshot = event["WindowsChanged"]["windows"].as_array();
     let opened = &event["WindowOpenedOrChanged"]["window"];
-    if our_pet(opened) {
-      id = opened["id"].as_u64();
-      let next_workspace = opened["workspace_id"].as_u64();
-      let ws_changed = workspace.is_some() && workspace != next_workspace;
-      workspace = next_workspace;
-      if let (Some(ws), Some(pos)) = (workspace, layout_position(&opened["layout"])) {
-        let pet_state = app.state::<DesktopPet>();
-        let mut geo = pet_state.geometry.lock().unwrap_or_else(|e| e.into_inner());
-        changed |= super::evaluate_niri_layout_move(
-          &mut last_position,
-          &mut geo.expected_niri_move,
-          ws,
-          pos,
-        );
-      } else if ws_changed {
-        changed = true;
-      }
+    let window = snapshot.and_then(|windows| windows.iter().find(|w| our_pet(w)))
+      .or_else(|| our_pet(opened).then_some(opened));
+    let mut layout = None;
+    if let Some(window) = window {
+      id = window["id"].as_u64();
+      workspace = window["workspace_id"].as_u64();
+      layout = Some(&window["layout"]);
+    } else if let (Some(id), Some(changes)) = (id, event["WindowLayoutsChanged"]["changes"].as_array()) {
+      layout = changes.iter().find(|change| change[0].as_u64() == Some(id)).map(|change| &change[1]);
     }
-    let Some(id) = id else { continue };
-    if let (Some(ws), Some(changes)) = (workspace, event["WindowLayoutsChanged"]["changes"].as_array()) {
-      if let Some(change) = changes.iter().find(|c| c[0].as_u64() == Some(id)) {
-        if let Some(pos) = layout_position(&change[1]) {
-          let pet_state = app.state::<DesktopPet>();
-          let mut geo = pet_state.geometry.lock().unwrap_or_else(|e| e.into_inner());
-          changed |= super::evaluate_niri_layout_move(
-            &mut last_position,
-            &mut geo.expected_niri_move,
-            ws,
-            pos,
-          );
-        }
-      }
+    let mut changed = workspace.is_some() && event.get("WorkspacesChanged").is_some();
+    if let Some(layout) = layout {
+      // Moving windows temporarily have neither a workspace nor a position. Re-place panels on drop only.
+      let next = workspace.zip(layout_position(layout));
+      changed |= next.is_some() && next != last_position && snapshot.is_none();
+      last_position = next;
     }
-    if changed && app.state::<DesktopPet>().expanded.load(Ordering::Acquire) {
-      let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ());
-    }
+    if changed { let _ = app.emit_to(PET_LABEL, REPOSITION_EVENT, ()); }
   }
 }
