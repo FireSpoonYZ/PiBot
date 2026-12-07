@@ -48,16 +48,16 @@ X11（含 XWayland）下，PiBot 已向窗口管理器请求让桌宠置顶并�
 
 如果你在 KDE「系统设置 → 窗口管理 → 窗口规则」或 PiBot「设置 → 外观与对话 → 悬浮桌宠 → KDE 窗口规则」中移除了该规则，后续启动和更新会尊重选择、不再强行写回；随时可在上述设置项中一键「应用规则 / 重新应用」或「移除规则」。若 `~/.config/kwinrulesrc` 为外部管理的符号链接（如 Nix / dotfiles），PiBot 会跳过自动改写，安装包中仍保留 `/usr/share/pibot/desktop-pet.kwinrule`（源码 [`desktop-pet.kwinrule`](linux/desktop-pet.kwinrule)）供手动导入或声明式引用。
 
-### niri：聊天框只露出一条边，点别处才闪现
+### niri：浮窗几何、面板避边与点击穿透
 
-即使桌宠已经悬浮，niri 也可能向 GTK 3 发送平铺状态。此时窗口可能要等到失焦才采用聊天框请求的新尺寸，恰好撞上「点外部收起」。[桌宠专用规则](linux/desktop-pet.niri.kdl)同时设置 `open-floating true` 和 `tiled-state false`，只匹配标题为 `PiBot` 的桌宠，不影响 `Pi Bot` 主窗口。
+Windows 和原生 niri 下，头像固定在透明浮窗中央；菜单、聊天框和气泡在窗口内根据可见空间翻向，透明区域不拦截点击。拖动期间 niri 暂不报告窗口坐标时保留上一次面板朝向，松手后再定位面板。[桌宠专用规则](linux/desktop-pet.niri.kdl)仅匹配标题为 `PiBot` 的桌宠。`open-floating true`、`tiled-state false` 保持浮动，`clip-to-geometry false` 允许绘制头像外的面板；主窗口 `Pi Bot` 不受影响。
 
 - **niri 25.11 及以上，且安装包包含该规则**：在 `~/.config/niri/config.kdl` 顶层的通用窗口规则之后添加 `include "/usr/share/pibot/desktop-pet.niri.kdl"`。
 - **niri 25.05～25.08，或使用旧安装包**：把上面链接中完整的 `window-rule` 块复制到配置末尾。PiBot 不会自动改写你的 niri 配置。
 
-保存后运行 `niri validate`，再隐藏并重新显示桌宠，让新建窗口应用规则。若规则没有匹配，可用 `niri msg pick-window` 点选桌宠，核对实际的 `app_id` 和 `title`。
+保存后运行 `niri validate`，再隐藏并重新显示桌宠，让新建窗口应用规则。已手工复制旧规则且全局启用了 `clip-to-geometry` 的用户，需补上桌宠专属的 `clip-to-geometry false`。若规则没有匹配，可用 `niri msg pick-window` 点选桌宠，核对实际的 `app_id` 和 `title`。
 
-桌宠默认在头像下方打开输入框；贴近底边时翻到上方，贴近左右边缘时向屏幕内侧对齐。回复气泡和输入框分别避让，拖动或内容变大后会重新定位。原生 niri 会话通过 `NIRI_SOCKET` 获取桌宠所在显示器及浮窗位置，只移动本进程的桌宠，不影响主窗口。若 niri 没有提供浮窗几何信息，桌宠仍可使用，但不能保证避开屏幕边缘。
+桌宠默认在头像下方打开输入框；贴近底边时翻到上方，贴近左右边缘时向屏幕内侧对齐。回复气泡和输入框分别避让，拖动或内容变大后会重新定位。原生 niri 会话通过 `NIRI_SOCKET` 获取桌宠所在显示器及浮窗位置，只读这些坐标，不发补偿移窗命令。若 niri 没有提供浮窗几何信息，桌宠仍可使用，但不能保证避开屏幕边缘。
 
 ### 语音
 

@@ -22,25 +22,18 @@ export interface ComputedPetPlacement {
 let layoutQueue: Promise<unknown> = Promise.resolve();
 
 // Native capabilities are fixed for the lifetime of this WebView. PetApp reads status before layout.
-let reserveComposerWidth = false;
-let compositorPositioned = false;
-let prePlacementListener: ((placement: ComputedPetPlacement) => void) | null = null;
+let fixedSurface = false;
 
-export function onPetPrePlacement(
-  listener: ((placement: ComputedPetPlacement) => void) | null,
-): () => void {
+type PlacementListener = (placement: ComputedPetPlacement, screen: PetScreen, width: number) => void;
+let prePlacementListener: PlacementListener | null = null;
+
+export function onPetPrePlacement(listener: PlacementListener | null): () => void {
   prePlacementListener = listener;
   return () => {
     if (prePlacementListener === listener) {
       prePlacementListener = null;
     }
   };
-}
-
-export function petSurfaceWidth(contentWidth: number): number {
-  return reserveComposerWidth
-    ? Math.max(contentWidth, PET_LAYOUT_CONSTANTS.COMPOSER_PILL_WIDTH + 2 * PET_LAYOUT_CONSTANTS.STAGE_PAD)
-    : contentWidth;
 }
 
 export function petWindow(
@@ -51,8 +44,7 @@ export function petWindow(
   if (action !== 'set-layout' || !layout) {
     const control = () => invoke<DesktopPetWindowState>('desktop_pet', { action, expanded, layout });
     if (action === 'status') return control().then(state => {
-      reserveComposerWidth = state.reserveComposerWidth === true;
-      compositorPositioned = state.compositorPositioned === true;
+      fixedSurface = state.fixedSurface === true;
       return state;
     });
     return action === 'reveal' ? layoutQueue.then(control, control) : control();
@@ -60,25 +52,13 @@ export function petWindow(
   // Keep the screen measurement and its resize ordered with subsequent opens/closes.
   const apply = async () => {
     const expandedSize = layout.width > PET_LAYOUT_CONSTANTS.COLLAPSED_W || layout.height > PET_LAYOUT_CONSTANTS.COLLAPSED_H;
-    const surface = { ...layout, width: petSurfaceWidth(layout.width) };
-    const screen = reserveComposerWidth || expandedSize
+    const screen = fixedSurface || expandedSize
       ? await invoke<PetScreen | null>('desktop_pet_screen').catch(() => null)
       : null;
-    // On Windows, close discards the previous wide panel's alignment so the next open re-centers.
-    // On compositor-positioned niri, preserve horizontal dockSide across open/close to avoid X moves.
-    const placementScreen = screen && reserveComposerWidth && !expandedSize
-      ? {
-          ...screen,
-          dockSide: compositorPositioned ? screen.dockSide : undefined,
-          panelSide: undefined,
-        }
-      : screen;
-    const placement = placementScreen ? await placePetPanels(placementScreen, surface) : undefined;
-    if (placement && prePlacementListener) {
-      prePlacementListener(placement);
-    }
+    const placement = screen ? await placePetPanels(screen, layout) : undefined;
+    if (screen && placement) prePlacementListener?.(placement, screen, layout.width);
     return invoke<DesktopPetWindowState>('desktop_pet', {
-      action, expanded: reserveComposerWidth ? expandedSize : undefined, layout: { ...surface, placement },
+      action, expanded: fixedSurface ? expandedSize : undefined, layout: { ...layout, placement },
     });
   };
   const result = layoutQueue.then(apply, apply);

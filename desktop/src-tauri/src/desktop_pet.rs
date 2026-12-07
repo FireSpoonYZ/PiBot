@@ -29,8 +29,6 @@ const WINDOW_EVENT: &str = "pibot:pet-window";
 const PET_FILE_DROP_EVENT: &str = "pibot:pet-file-drop";
 /// Ambient mascot window: holds the 96px mascot + hover rail + shadow breathing room.
 const COLLAPSED_SIZE: (f64, f64) = (164.0, 128.0);
-/// Reserved logical width matching the single-line quick composer (296px pill + 2 * 12px padding).
-const RESERVED_COMPOSER_WIDTH: f64 = 320.0;
 const EXPANDED_SIZE: (f64, f64) = (380.0, 560.0);
 const MAX_STAGE_WIDTH: f64 = 520.0;
 const MAX_STAGE_HEIGHT: f64 = 720.0;
@@ -110,6 +108,14 @@ impl WorkArea {
     }
   }
 
+  fn visible_in_surface(self, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> Option<Self> {
+    let x = self.x.max(pos.x);
+    let y = self.y.max(pos.y);
+    let right = (self.x + self.width as i32).min(pos.x + size.width as i32);
+    let bottom = (self.y + self.height as i32).min(pos.y + size.height as i32);
+    (right > x && bottom > y).then(|| Self { x, y, width: (right - x) as u32, height: (bottom - y) as u32 })
+  }
+
   fn contains(self, pos: PhysicalPosition<i32>) -> bool {
     pos.x >= self.x
       && pos.y >= self.y
@@ -160,13 +166,6 @@ pub struct PetWindowLayoutRequest {
   placement: Option<PanelPlacement>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ExpectedNiriMove {
-  workspace_id: u64,
-  position: (f64, f64),
-}
-
 struct PetGeometry {
   dock_side: DockSide,
   panel_side: PanelSide,
@@ -174,7 +173,6 @@ struct PetGeometry {
   last_collapsed_pos: Option<PhysicalPosition<i32>>,
   anchor_pos: Option<PhysicalPosition<i32>>,
   expected_window_pos: Option<PhysicalPosition<i32>>,
-  expected_niri_move: Option<ExpectedNiriMove>,
   current_logical_size: (f64, f64),
   // Signed offset: positive below the dock, negative above it.
   current_composer_offset: f64,
@@ -191,7 +189,6 @@ impl Default for PetGeometry {
       last_collapsed_pos: None,
       anchor_pos: None,
       expected_window_pos: None,
-      expected_niri_move: None,
       current_logical_size: COLLAPSED_SIZE,
       current_composer_offset: 0.0,
       hit_rects: Vec::new(),
@@ -276,6 +273,10 @@ impl DesktopPet {
     }
     #[cfg(not(target_os = "linux"))]
     Self::default()
+  }
+
+  fn fixed_surface(&self) -> bool {
+    cfg!(windows) || self.compositor_positioned
   }
 
   fn drop_action(&self) -> PetDropAction {
@@ -385,9 +386,7 @@ pub struct DesktopPetWindowState {
   panel_side: &'static str,
   composer_above: bool,
   composited: bool,
-  reserve_composer_width: bool,
-  #[serde(skip_serializing_if = "std::ops::Not::not")]
-  compositor_positioned: bool,
+  fixed_surface: bool,
   width: u32,
   height: u32,
   drop_action: PetDropAction,
@@ -408,8 +407,7 @@ fn state_with_focus(
     panel_side: geo.panel_side.as_str(),
     composer_above: geo.current_composer_offset < 0.0,
     composited: geo.composited,
-    reserve_composer_width: cfg!(windows) || pet.compositor_positioned,
-    compositor_positioned: pet.compositor_positioned,
+    fixed_surface: pet.fixed_surface(),
     width: geo.current_logical_size.0.round().max(1.0) as u32,
     height: geo.current_logical_size.1.round().max(1.0) as u32,
     drop_action: pet.drop_action(),
@@ -641,23 +639,26 @@ struct DynamicResizePlan {
 }
 
 impl PetGeometry {
-  fn apply_placement(&mut self, plan: Option<DynamicResizePlan>) {
-    if let Some(plan) = plan {
-      self.dock_side = plan.dock_side;
-      self.panel_side = plan.panel_side;
-      self.anchor_pos = Some(plan.anchor_pos);
-      self.expected_window_pos = Some(plan.window_pos);
+  fn update_panel_placement(&mut self, placement: Option<PanelPlacement>, composer_height: f64) {
+    // During an interactive niri move there is no workspace or screen position. This is not a new placement.
+    let above = if let Some(p) = placement {
+      self.dock_side = p.dock_side;
+      self.panel_side = p.panel_side;
+      p.composer_above
     } else {
-      // Before map or without compositor IPC, GTK's surface-local origin is not a screen position.
-      self.dock_side = DockSide::Left;
-      self.panel_side = PanelSide::Bottom;
-      self.anchor_pos = None;
-      self.expected_window_pos = None;
-      self.expected_niri_move = None;
-    }
+      self.current_composer_offset < 0.0
+    };
+    self.current_composer_offset = if above { -composer_height } else { composer_height };
   }
 
-  fn fallback_avatar_hit_rect(&self) -> LogicalHitRect {
+  fn fallback_avatar_hit_rect(&self, fixed: bool) -> LogicalHitRect {
+    if fixed {
+      let half = AVATAR_HALF_SIZE + AVATAR_HIT_PAD;
+      return LogicalHitRect {
+        x: self.current_logical_size.0 / 2.0 - half, y: self.current_logical_size.1 / 2.0 - half,
+        width: half * 2.0, height: half * 2.0, radius: AVATAR_HIT_RADIUS,
+      };
+    }
     default_avatar_hit_rect(
       self.current_logical_size,
       self.dock_side,
@@ -692,38 +693,18 @@ fn default_avatar_hit_rect(
   }
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn niri_pos_matches(a: (f64, f64), b: (f64, f64)) -> bool {
-  (a.0 - b.0).abs() <= 1.5 && (a.1 - b.1).abs() <= 1.5
+// The largest supported panel can extend to either side of the same, immovable local avatar center.
+fn fixed_surface_size(monitor: Option<&Monitor>) -> (f64, f64) {
+  let width = 2.0 * (MAX_STAGE_WIDTH - EDGE_ANCHOR_OFFSET_X);
+  let height = 2.0 * (MAX_STAGE_HEIGHT - DOCK_CENTER_OFFSET_Y);
+  monitor.map_or((width, height), |m| {
+    let work = m.work_area().size.to_logical::<f64>(m.scale_factor());
+    (width.min(work.width).floor(), height.min(work.height).floor())
+  })
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn evaluate_niri_layout_move(
-  last_position: &mut Option<(u64, (f64, f64))>,
-  expected_move: &mut Option<ExpectedNiriMove>,
-  workspace_id: u64,
-  next_position: (f64, f64),
-) -> bool {
-  let prev = *last_position;
-  *last_position = Some((workspace_id, next_position));
-  let Some((prev_ws, prev_pos)) = prev else {
-    return false;
-  };
-  let same_spot = prev_ws == workspace_id
-    && (next_position.0 - prev_pos.0).abs() <= 0.05
-    && (next_position.1 - prev_pos.1).abs() <= 0.05;
-  if same_spot {
-    return false;
-  }
-  if let Some(exp) = *expected_move {
-    if exp.workspace_id == workspace_id && niri_pos_matches(next_position, exp.position) {
-      // Consume programmatic move echo once so dragging away and back is never swallowed.
-      *expected_move = None;
-      return false;
-    }
-    *expected_move = None;
-  }
-  true
+fn surface_center(pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> PhysicalPosition<i32> {
+  PhysicalPosition::new(pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2)
 }
 
 fn is_expanded_size(target: PhysicalSize<u32>, collapsed: PhysicalSize<u32>) -> bool {
@@ -974,62 +955,6 @@ fn resolve_focus_on_query(prev_focused: bool, probed_focused: Option<bool>) -> b
   probed_focused.unwrap_or(prev_focused)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PostRegionAction {
-  KeepCleared,
-  Clear { redraw: bool },
-  ApplyRects,
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WindowsLayoutCommitPlan {
-  clear_region_before_pos: bool,
-  run_set_window_pos: bool,
-  move_window: bool,
-  resize_window: bool,
-  x: i32,
-  y: i32,
-  width: i32,
-  height: i32,
-  post_region: PostRegionAction,
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn plan_windows_layout_commit(
-  current_pos: Option<PhysicalPosition<i32>>,
-  current_outer_size: PhysicalSize<u32>,
-  target_pos: PhysicalPosition<i32>,
-  target_outer_size: PhysicalSize<u32>,
-  has_region_rects: bool,
-) -> WindowsLayoutCommitPlan {
-  let pos_changed = current_pos != Some(target_pos);
-  let size_changed = current_outer_size != target_outer_size;
-  let run_set_window_pos = pos_changed || size_changed;
-  // Clear any stale window region before SetWindowPos whenever dimensions change
-  // (growing OR shrinking) with bRedraw=FALSE so no intermediate frame clips against old bounds.
-  let clear_region_before_pos = size_changed;
-  let post_region = if has_region_rects {
-    PostRegionAction::ApplyRects
-  } else if clear_region_before_pos && run_set_window_pos {
-    PostRegionAction::KeepCleared
-  } else {
-    PostRegionAction::Clear { redraw: true }
-  };
-  WindowsLayoutCommitPlan {
-    clear_region_before_pos,
-    run_set_window_pos,
-    move_window: pos_changed,
-    resize_window: size_changed,
-    x: target_pos.x,
-    y: target_pos.y,
-    width: target_outer_size.width as i32,
-    height: target_outer_size.height as i32,
-    post_region,
-  }
-}
-
 fn select_monitor_index_for_position(
   monitors: &[(WorkArea, WorkArea)],
   pos: PhysicalPosition<i32>,
@@ -1254,114 +1179,6 @@ async fn sync_windows_webview_after_layout(
 }
 
 #[cfg(windows)]
-async fn apply_windows_layout_atomic(
-  window: &WebviewWindow,
-  target_pos: PhysicalPosition<i32>,
-  target_size: PhysicalSize<u32>,
-  scale: f64,
-  hit_rects: Vec<LogicalHitRect>,
-  focus: bool,
-) -> Result<Option<bool>, BridgeError> {
-  let hwnd_raw = window
-    .hwnd()
-    .map_err(|_| native_error("Could not read desktop pet handle"))?
-    .0 as isize;
-  let (tx, rx) = tokio::sync::oneshot::channel();
-  window
-    .run_on_main_thread(move || {
-      use windows_sys::Win32::Foundation::HWND;
-      use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, SetForegroundWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-      };
-      let hwnd = hwnd_raw as HWND;
-      let outcome = unsafe {
-        let (cur_pos, cur_outer, (frame_w, frame_h)) = measure_hwnd_geometry(hwnd);
-        let target_outer = PhysicalSize::new(
-          target_size.width.saturating_add(frame_w),
-          target_size.height.saturating_add(frame_h),
-        );
-        let commit = plan_windows_layout_commit(
-          cur_pos,
-          cur_outer.unwrap_or(target_outer),
-          target_pos,
-          target_outer,
-          !hit_rects.is_empty(),
-        );
-
-        if commit.clear_region_before_pos {
-          set_hwnd_region(hwnd, &[], false);
-        }
-
-        let pos_ok = if commit.run_set_window_pos {
-          let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-          if !commit.move_window {
-            flags |= SWP_NOMOVE;
-          }
-          if !commit.resize_window {
-            flags |= SWP_NOSIZE;
-          }
-          // Synchronous atomic move+resize (no SWP_ASYNCWINDOWPOS) so DWM commits both together.
-          SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            commit.x,
-            commit.y,
-            commit.width,
-            commit.height,
-            flags,
-          ) != 0
-        } else {
-          true
-        };
-
-        let (_, actual_outer, _) = measure_hwnd_geometry(hwnd);
-        let final_size = actual_outer.unwrap_or(target_outer);
-        match commit.post_region {
-          PostRegionAction::ApplyRects => {
-            let rects: Vec<RectI> = scale_hit_rects(
-              &hit_rects,
-              final_size.width as i32,
-              final_size.height as i32,
-              scale,
-            )
-            .into_iter()
-            .map(|(r, _)| r)
-            .collect();
-            set_hwnd_region(hwnd, &rects, true);
-          }
-          PostRegionAction::Clear { redraw } => {
-            set_hwnd_region(hwnd, &[], redraw);
-          }
-          PostRegionAction::KeepCleared => {}
-        }
-
-        if focus {
-          let fg = GetForegroundWindow();
-          if !hwnd_matches_window(hwnd, fg, false) {
-            let _ = SetForegroundWindow(hwnd);
-          }
-        }
-
-        (pos_ok, commit.move_window, query_hwnd_focused(hwnd_raw))
-      };
-      let _ = tx.send(outcome);
-    })
-    .map_err(|_| native_error("Could not schedule desktop pet layout update"))?;
-
-  let (pos_ok, moved, focused_after_pos) = rx
-    .await
-    .map_err(|_| native_error("Desktop pet layout update was cancelled"))?;
-  if !pos_ok {
-    return Err(native_error("Could not resize desktop pet"));
-  }
-  if focus && !focused_after_pos {
-    let _ = window.set_focus();
-  }
-  Ok(sync_windows_webview_after_layout(window, hwnd_raw, moved, focus).await)
-}
-
-#[cfg(windows)]
 async fn position_windows_pet_on_create(
   window: &WebviewWindow,
   target_pos: PhysicalPosition<i32>,
@@ -1499,26 +1316,19 @@ fn apply_window_region(
 ) {
   #[cfg(windows)]
   {
-    let _ = (logical_size, fallback_rect, composited);
+    let _ = (logical_size, composited);
     let Ok(hwnd_raw) = window.hwnd().map(|h| h.0 as isize) else { return };
-    let monitor = window_monitor(window);
-    let scale = resolve_scale_factor(monitor.as_ref(), window).unwrap_or(1.0);
+    let scale = window.scale_factor().unwrap_or(1.0);
     let hit_rects = hit_rects.to_vec();
     let _ = window.run_on_main_thread(move || unsafe {
       let hwnd = hwnd_raw as windows_sys::Win32::Foundation::HWND;
-      if hit_rects.is_empty() {
-        set_hwnd_region(hwnd, &[], true);
-        return;
-      }
-      let (_, Some(size), _) = measure_hwnd_geometry(hwnd) else {
-        set_hwnd_region(hwnd, &[], true);
-        return;
-      };
-      let rects: Vec<RectI> =
-        scale_hit_rects(&hit_rects, size.width as i32, size.height as i32, scale)
-          .into_iter()
-          .map(|(r, _)| r)
-          .collect();
+      let (_, Some(size), _) = measure_hwnd_geometry(hwnd) else { return };
+      let w = size.width as i32;
+      let h = size.height as i32;
+      let mut scaled = scale_hit_rects(&hit_rects, w, h, scale);
+      if scaled.is_empty() { scaled = scale_hit_rects(&[fallback_rect], w, h, scale); }
+      if scaled.is_empty() { return; } // Never make the transparent reserve an input target.
+      let rects: Vec<_> = scaled.into_iter().map(|(r, _)| r).collect();
       set_hwnd_region(hwnd, &rects, true);
     });
   }
@@ -1604,7 +1414,7 @@ fn apply_linux_size_lock(window: &WebviewWindow, size: Option<PhysicalSize<u32>>
   let _ = window.set_max_size(size);
 }
 
-#[cfg(all(not(target_os = "linux"), not(windows)))]
+#[cfg(not(target_os = "linux"))]
 fn apply_linux_size_lock(_window: &WebviewWindow, _size: Option<PhysicalSize<u32>>) {}
 
 struct PetFrame {
@@ -1612,8 +1422,6 @@ struct PetFrame {
   area: Option<WorkArea>,
   position: Option<PhysicalPosition<i32>>,
   size: PhysicalSize<u32>,
-  #[cfg(target_os = "linux")]
-  niri: Option<niri::PetWindow>,
 }
 
 impl PetFrame {
@@ -1631,24 +1439,30 @@ impl PetFrame {
         let px = |v: f64| (v * scale).round() as i32;
         let size = |(width, height)| LogicalSize::new(width, height).to_physical::<u32>(scale);
         let output = size(w.output_size);
+        let actor_size = size(w.size);
+        let center = surface_center(PhysicalPosition::new(px(ox + w.position.0), px(oy + w.position.1)), actor_size);
+        let buffer = size(pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).current_logical_size);
         return Ok(Self {
           scale, area: Some(WorkArea { x: px(ox), y: px(oy), width: output.width, height: output.height }),
-          position: Some(PhysicalPosition::new(px(ox + w.position.0), px(oy + w.position.1))),
-          size: size(w.size), niri: Some(w),
+          position: Some(PhysicalPosition::new(center.x - buffer.width as i32 / 2, center.y - buffer.height as i32 / 2)),
+          size: buffer,
         });
       }
     }
-    let fallback_logical = if pet.compositor_positioned {
-      (RESERVED_COMPOSER_WIDTH, COLLAPSED_SIZE.1)
-    } else {
-      COLLAPSED_SIZE
-    };
+    #[cfg(windows)]
+    if let (Ok(pos), Ok(size)) = (window.inner_position(), window.inner_size()) {
+      // A transparent reserve can straddle monitors. Panel limits belong to the avatar's monitor.
+      return Ok(Self {
+        scale: window.scale_factor().unwrap_or(scale),
+        area: monitor_for_position(window, surface_center(pos, size)).as_ref().map(WorkArea::from_monitor),
+        position: Some(pos), size,
+      });
+    }
+    let fallback_logical = pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).current_logical_size;
     Ok(Self {
       scale, area: monitor.as_ref().map(WorkArea::from_monitor),
       position: if pet.compositor_positioned { None } else { window.outer_position().ok() },
       size: window.outer_size().unwrap_or_else(|_| LogicalSize::<f64>::from(fallback_logical).to_physical(scale)),
-      #[cfg(target_os = "linux")]
-      niri: None,
     })
   }
 }
@@ -1678,9 +1492,17 @@ pub async fn desktop_pet_screen(app: AppHandle, webview: Webview) -> Result<Opti
   let _operation = pet.operation.lock().await;
   let frame = PetFrame::read(&pet, &window).await?;
   let (Some(pos), Some(area)) = (frame.position, frame.area) else { return Ok(None) };
+  let area = if pet.fixed_surface() {
+    let Some(visible) = area.visible_in_surface(pos, frame.size) else { return Ok(None) };
+    visible
+  } else { area };
   let geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-  let anchor = screen_anchor(pos, frame.size, geo.dock_side, geo.panel_side,
-    (geo.current_composer_offset * frame.scale).round() as i32, geo.anchor_pos, geo.expected_window_pos, frame.scale);
+  let anchor = if pet.fixed_surface() {
+    surface_center(pos, frame.size)
+  } else {
+    screen_anchor(pos, frame.size, geo.dock_side, geo.panel_side,
+      (geo.current_composer_offset * frame.scale).round() as i32, geo.anchor_pos, geo.expected_window_pos, frame.scale)
+  };
   let expanded = pet.expanded.load(Ordering::Acquire);
   Ok(Some(PetScreen {
     width: f64::from(area.width) / frame.scale, height: f64::from(area.height) / frame.scale,
@@ -1689,7 +1511,7 @@ pub async fn desktop_pet_screen(app: AppHandle, webview: Webview) -> Result<Opti
       y: f64::from(anchor.y - area.y) / frame.scale - DOCK_CENTER_OFFSET_Y,
       width: EDGE_ANCHOR_OFFSET_X * 2.0, height: DOCK_CENTER_OFFSET_Y * 2.0,
     },
-    dock_side: (expanded || pet.compositor_positioned).then(|| geo.dock_side.as_str()),
+    dock_side: (expanded || pet.fixed_surface()).then(|| geo.dock_side.as_str()),
     panel_side: expanded.then(|| geo.panel_side.as_str()),
   }))
 }
@@ -1701,6 +1523,43 @@ async fn apply_layout(
   content_expanded: Option<bool>,
 ) -> Result<Option<bool>, BridgeError> {
   let pet = app.state::<DesktopPet>();
+  if pet.fixed_surface() {
+    // Content may change the input region and focus, never the HWND/Wayland surface geometry.
+    let scale = window.scale_factor().map_err(|_| native_error("Could not read pet scale"))?;
+    let surface = if pet.compositor_positioned {
+      // GTK configure sizes can refer to the compact xdg geometry, not the fixed WebView allocation.
+      pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).current_logical_size
+    } else {
+      let size = window.inner_size().map_err(|_| native_error("Could not read pet surface"))?.to_logical::<f64>(scale);
+      (size.width, size.height)
+    };
+    let (width, height) = sanitize_logical_size(request.width, request.height);
+    let expanded = content_expanded.unwrap_or(width > COLLAPSED_SIZE.0 || height > COLLAPSED_SIZE.1);
+    let (rects, fallback, composited) = {
+      let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
+      geo.current_logical_size = surface;
+      geo.update_panel_placement(request.placement, sanitize_composer_height(request.composer_height, height));
+      let fallback = geo.fallback_avatar_hit_rect(true);
+      if !request.hit_rects.is_empty() {
+        geo.hit_rects = request.hit_rects;
+      } else if !expanded || geo.hit_rects.is_empty() {
+        geo.hit_rects = vec![fallback];
+      }
+      (geo.hit_rects.clone(), fallback, geo.composited)
+    };
+    pet.expanded.store(expanded, Ordering::Release);
+    apply_window_region(window, &rects, surface, fallback, composited);
+    if request.focus {
+      let _ = window.set_focus();
+      #[cfg(windows)]
+      if let Ok(hwnd_raw) = window.hwnd().map(|h| h.0 as isize) {
+        sync_windows_webview_after_layout(window, hwnd_raw, false, true).await;
+      }
+    }
+    let focus = resolve_focus_after_layout(pet.focused.load(Ordering::Acquire), query_window_focused(window), request.focus);
+    pet.focused.store(focus.stored_focused, Ordering::Release);
+    return Ok(focus.reported_focused);
+  }
   let frame = PetFrame::read(&pet, window).await?;
   let scale = frame.scale;
   let area = frame.area;
@@ -1733,11 +1592,10 @@ async fn apply_layout(
   let was_expanded = pet.expanded.load(Ordering::Acquire);
   let expanded = content_expanded.unwrap_or_else(|| is_expanded_size(target_size, collapsed_size));
 
-  let (plan, size_changed, collapsed_pos_changed, fallback_rect) = {
+  let (plan, size_changed, fallback_rect) = {
     let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-    let previous_collapsed_pos = geo.last_collapsed_pos;
     geo.composited = composited;
-    let plan = (old_position.is_some() || !pet.compositor_positioned).then(|| {
+    let plan = {
       let cur_pos = old_position.or(geo.last_collapsed_pos).unwrap_or_default();
       let cur_composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
       plan_dynamic_resize(
@@ -1757,10 +1615,10 @@ async fn apply_layout(
         scale,
         request.placement,
       )
-    });
+    };
     let size_changed = current_size.width.abs_diff(target_size.width) > 1
       || current_size.height.abs_diff(target_size.height) > 1
-      || plan.is_some_and(|p| p.dock_side != geo.dock_side || p.panel_side != geo.panel_side);
+      || plan.dock_side != geo.dock_side || plan.panel_side != geo.panel_side;
     if cfg!(any(windows, target_os = "linux")) && request.hit_rects.is_empty() {
       // Keep only active targets relative to the avatar until the WebView measures the new layout,
       // rather than making the entire transparent reserve clickable between frames.
@@ -1771,140 +1629,99 @@ async fn apply_layout(
         (geo.current_composer_offset * scale).round() as i32,
         scale,
       );
-      let (next_dock, next_panel, next_comp_phys) = match plan {
-        Some(p) => (p.dock_side, p.panel_side, next_composer_h_phys),
-        None => (
-          DockSide::Left,
-          PanelSide::Bottom,
-          (composer_h_logical * scale).round() as i32,
-        ),
-      };
-      let next = mascot_anchor_in_window(target_size, next_dock, next_panel, next_comp_phys, scale);
+      let next = mascot_anchor_in_window(target_size, plan.dock_side, plan.panel_side, next_composer_h_phys, scale);
       let prev_rects: &[LogicalHitRect] = if expanded { &geo.hit_rects } else { &[] };
       request.hit_rects = pending_hit_rects(prev_rects, previous, next, scale);
     }
     geo.hit_rects = request.hit_rects.clone();
-    geo.apply_placement(plan);
-    // Never persist compositor-relative coordinates over the X11/desktop preference.
-    if let Some(p) = plan.filter(|_| !pet.compositor_positioned) {
-      geo.last_collapsed_pos = Some(p.collapsed_pos);
-    }
+    geo.dock_side = plan.dock_side;
+    geo.panel_side = plan.panel_side;
+    geo.anchor_pos = Some(plan.anchor_pos);
+    geo.expected_window_pos = Some(plan.window_pos);
+    geo.last_collapsed_pos = Some(plan.collapsed_pos);
     geo.current_logical_size = applied_logical;
     geo.current_composer_offset = composer_offset;
-    let fallback_rect = geo.fallback_avatar_hit_rect();
-    (plan, size_changed, geo.last_collapsed_pos != previous_collapsed_pos, fallback_rect)
+    let fallback_rect = geo.fallback_avatar_hit_rect(false);
+    (plan, size_changed, fallback_rect)
   };
 
   pet.expanded.store(expanded, Ordering::Release);
 
   let probed_focused = {
     let _guard = pet.begin_layout_apply();
-    #[cfg(windows)]
-    {
-      let _ = (size_changed, fallback_rect);
-      apply_windows_layout_atomic(
-        window,
-        plan.expect("Windows owns pet placement").window_pos,
-        target_size,
-        scale,
-        request.hit_rects,
-        request.focus,
-      )
-      .await?
-    }
-    #[cfg(not(windows))]
-    {
-      #[cfg(target_os = "linux")]
-      let mut effective_fallback_rect = fallback_rect;
-      #[cfg(not(target_os = "linux"))]
-      let effective_fallback_rect = fallback_rect;
-
-      #[cfg(target_os = "linux")]
-      if let (Some(niri), Some(pos), Some(plan)) = (frame.niri.as_ref(), old_position, plan) {
-        let dx = f64::from(plan.window_pos.x - pos.x) / scale;
-        let dy = f64::from(plan.window_pos.y - pos.y) / scale;
-        if dx.abs() >= 0.5 || dy.abs() >= 0.5 {
-          {
-            let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-            geo.expected_niri_move = Some(ExpectedNiriMove {
-              workspace_id: niri.workspace_id,
-              position: (niri.position.0 + dx, niri.position.1 + dy),
-            });
-          }
-          if niri.move_by(dx, dy).await.is_err() {
-            // Losing compositor IPC must not also prevent the GTK resize or opening the input.
-            let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-            geo.apply_placement(None);
-            geo.current_composer_offset = composer_h_logical;
-            effective_fallback_rect = geo.fallback_avatar_hit_rect();
-            let prev_rects: &[LogicalHitRect] = if expanded { &request.hit_rects } else { &[] };
-            let prev_anchor = mascot_anchor_in_window(
-              target_size,
-              plan.dock_side,
-              plan.panel_side,
-              next_composer_h_phys,
-              scale,
-            );
-            let local_anchor = mascot_anchor_in_window(
-              target_size,
-              DockSide::Left,
-              PanelSide::Bottom,
-              (composer_h_logical * scale).round() as i32,
-              scale,
-            );
-            let adjusted = pending_hit_rects(prev_rects, prev_anchor, local_anchor, scale);
-            geo.hit_rects = adjusted.clone();
-            request.hit_rects = adjusted;
-          }
-        }
-      }
-      let target_pos = plan.filter(|_| !pet.compositor_positioned).map(|p| p.window_pos);
-      let move_to = target_pos.filter(|p| Some(*p) != old_position);
-      if size_changed {
-        let growing =
-          target_size.width > current_size.width || target_size.height > current_size.height;
-        apply_linux_size_lock(window, None);
-        if let Some(pos) = move_to.filter(|_| growing) {
-          let _ = window.set_position(pos);
-        }
-        window
-          .set_size(target_size)
-          .map_err(|_| native_error("Could not resize desktop pet"))?;
-        apply_linux_size_lock(window, Some(target_size));
-        let post_resize_pos = if growing {
-          target_pos.filter(|pos| window.outer_position().ok() != Some(*pos))
-        } else {
-          move_to
-        };
-        if let Some(pos) = post_resize_pos {
-          let _ = window.set_position(pos);
-        }
-      } else if let Some(pos) = move_to {
+    let target_pos = Some(plan.window_pos);
+    let move_to = target_pos.filter(|p| Some(*p) != old_position);
+    if size_changed {
+      let growing =
+        target_size.width > current_size.width || target_size.height > current_size.height;
+      apply_linux_size_lock(window, None);
+      if let Some(pos) = move_to.filter(|_| growing) {
         let _ = window.set_position(pos);
       }
-
-      apply_window_region(
-        window,
-        &request.hit_rects,
-        applied_logical,
-        effective_fallback_rect,
-        composited,
-      );
-      if request.focus {
-        let _ = window.set_focus();
+      window
+        .set_size(target_size)
+        .map_err(|_| native_error("Could not resize desktop pet"))?;
+      apply_linux_size_lock(window, Some(target_size));
+      let post_resize_pos = if growing {
+        target_pos.filter(|pos| window.outer_position().ok() != Some(*pos))
+      } else {
+        move_to
+      };
+      if let Some(pos) = post_resize_pos {
+        let _ = window.set_position(pos);
       }
-      query_window_focused(window)
+    } else if let Some(pos) = move_to {
+      let _ = window.set_position(pos);
     }
+
+    apply_window_region(
+      window,
+      &request.hit_rects,
+      applied_logical,
+      fallback_rect,
+      composited,
+    );
+    if request.focus {
+      let _ = window.set_focus();
+    }
+    query_window_focused(window)
   };
 
-  // A DPI-triggered layout can settle a drag before the debounced Moved event saves its position.
-  if cfg!(windows) && collapsed_pos_changed && pet.revealed.load(Ordering::Acquire) && pet.visible.load(Ordering::Acquire) {
-    save_current_preference(app, true);
-  }
   let prev_focused = pet.focused.load(Ordering::Acquire);
   let focus_resolution = resolve_focus_after_layout(prev_focused, probed_focused, request.focus);
   pet.focused.store(focus_resolution.stored_focused, Ordering::Release);
   Ok(focus_resolution.reported_focused)
+}
+
+#[cfg(target_os = "linux")]
+async fn set_niri_actor_geometry(window: &WebviewWindow, (width, height): (f64, f64)) -> Result<(), BridgeError> {
+  // niri treats holes inside xdg_window_geometry as activation targets. Advertise the avatar,
+  // not its transparent buffer, as the toplevel. Actual controls still use the wl_surface input region.
+  let win = window.clone();
+  let (tx, rx) = tokio::sync::oneshot::channel();
+  window.run_on_main_thread(move || {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+    let configured = win.gtk_window().ok().map(|gtk| {
+      // Tao installs an empty CSD titlebar even on undecorated Wayland windows. Its GTK
+      // allocation would reset our margins to zero and feed another configure back to niri.
+      gtk.set_titlebar(None::<&gtk::Widget>);
+      let configured = std::cell::Cell::new(false);
+      gtk.connect_size_allocate(move |widget, allocation| {
+        let (w, h) = (width as i32, height as i32);
+        if configured.get() || allocation.width() != w || allocation.height() != h { return; }
+        if let Some(gdk) = widget.window() {
+          configured.set(true);
+          let x = ((w - 96) / 2).max(0);
+          let y = ((h - 96) / 2).max(0);
+          gdk.set_shadow_width(x, x, y, y);
+          // GDK preserves the old geometry when applying margins; retain the allocated buffer.
+          gdk.resize(w, h);
+        }
+      });
+    });
+    let _ = tx.send(configured);
+  }).map_err(|_| native_error("Could not schedule pet window geometry"))?;
+  rx.await.ok().flatten().ok_or_else(|| native_error("Could not configure pet window geometry"))
 }
 
 async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
@@ -1912,11 +1729,11 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
   // native Wayland (and KDE X11) apply keep-above and skip-taskbar immediately on map.
   crate::kde_window_rule::ensure_auto_configured(app).await;
   let pet = app.state::<DesktopPet>();
-  let initial_inner_size = if pet.compositor_positioned {
-    (RESERVED_COMPOSER_WIDTH, COLLAPSED_SIZE.1)
-  } else {
-    COLLAPSED_SIZE
-  };
+  let initial_inner_size = if pet.fixed_surface() {
+    fixed_surface_size(app.get_window("main").and_then(|main| monitor_of_window(&main))
+      .or_else(|| app.primary_monitor().ok().flatten())
+      .or_else(|| app.available_monitors().ok()?.into_iter().next()).as_ref())
+  } else { COLLAPSED_SIZE };
   let builder = WebviewWindowBuilder::new(app, PET_LABEL, WebviewUrl::App("index.html?view=pet".into()))
     // The KWin and niri rules match "PiBot" exactly; the main window is "Pi Bot".
     .title("PiBot")
@@ -1953,6 +1770,14 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
   };
   let window = builder.build().map_err(|_| native_error("Could not create desktop pet"))?;
 
+  #[cfg(target_os = "linux")]
+  if pet.compositor_positioned {
+    if let Err(error) = set_niri_actor_geometry(&window, initial_inner_size).await {
+      let _ = window.destroy();
+      return Err(error);
+    }
+  }
+
   let saved_pos = pet.geometry.lock().unwrap_or_else(|e| e.into_inner()).last_collapsed_pos;
   let monitor = if pet.compositor_positioned {
     None
@@ -1964,6 +1789,7 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
   };
 
   let composited = detect_composited(&window);
+  let mut collapsed_pos = saved_pos;
   let mut initial_pos = saved_pos;
   let mut initial_anchor = None;
   let mut initial_dock = DockSide::Right;
@@ -1976,7 +1802,6 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
       LogicalSize::new(COLLAPSED_SIZE.0, COLLAPSED_SIZE.1).to_physical::<u32>(scale),
       Some(work),
     );
-    initial_logical = effective_logical_size(COLLAPSED_SIZE, size, Some(work), scale);
     let target = saved_pos.unwrap_or_else(|| {
       let margin = (16.0 * scale).round() as i32;
       PhysicalPosition::new(
@@ -1985,17 +1810,25 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
       )
     });
     let clamped = clamp_position(target, size, &monitor);
-    initial_pos = Some(clamped);
+    collapsed_pos = Some(clamped);
     initial_dock = preferred_collapsed_dock_side(clamped, size, Some(work));
     let offset = mascot_anchor_in_window(size, initial_dock, PanelSide::Top, 0, scale);
     initial_anchor = Some(PhysicalPosition::new(clamped.x + offset.x, clamped.y + offset.y));
     let _guard = pet.begin_layout_apply();
     #[cfg(windows)]
     {
-      position_windows_pet_on_create(&window, clamped, size).await;
+      let (w, h) = fixed_surface_size(Some(&monitor));
+      let surface = LogicalSize::new(w, h).to_physical::<u32>(scale);
+      let anchor = initial_anchor.unwrap();
+      let pos = PhysicalPosition::new(anchor.x - surface.width as i32 / 2, anchor.y - surface.height as i32 / 2);
+      initial_logical = (w, h);
+      initial_pos = Some(pos);
+      position_windows_pet_on_create(&window, pos, surface).await;
     }
     #[cfg(not(windows))]
     {
+      initial_pos = Some(clamped);
+      initial_logical = effective_logical_size(COLLAPSED_SIZE, size, Some(work), scale);
       apply_linux_size_lock(&window, None);
       let _ = window.set_size(size);
       apply_linux_size_lock(&window, Some(size));
@@ -2008,19 +1841,21 @@ async fn create(app: &AppHandle) -> Result<WebviewWindow, BridgeError> {
     geo.composited = composited;
     geo.current_logical_size = initial_logical;
     geo.current_composer_offset = 0.0;
-    geo.expected_niri_move = None;
     geo.hit_rects.clear();
     if pet.compositor_positioned {
-      geo.apply_placement(None);
+      geo.dock_side = DockSide::Center;
+      geo.panel_side = PanelSide::Bottom;
+      geo.anchor_pos = None;
+      geo.expected_window_pos = None;
     } else {
       geo.dock_side = initial_dock;
       geo.panel_side = PanelSide::Top;
       geo.anchor_pos = initial_anchor;
       geo.expected_window_pos = initial_pos;
-      geo.last_collapsed_pos = initial_pos;
+      geo.last_collapsed_pos = collapsed_pos;
     }
-    let fallback_rect = geo.fallback_avatar_hit_rect();
-    if cfg!(target_os = "linux") {
+    let fallback_rect = geo.fallback_avatar_hit_rect(pet.fixed_surface());
+    if pet.fixed_surface() || cfg!(target_os = "linux") {
       geo.hit_rects.push(fallback_rect);
     }
     (geo.hit_rects.clone(), fallback_rect)
@@ -2043,7 +1878,9 @@ fn snapshot_collapsed_pos_before_hide(app: &AppHandle, window: &WebviewWindow) {
     area,
   );
   let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
-  let anchor = if !moved_externally(pos, geo.expected_window_pos) {
+  let anchor = if pet.fixed_surface() {
+    surface_center(pos, cur_size)
+  } else if !moved_externally(pos, geo.expected_window_pos) {
     geo.anchor_pos.unwrap_or_else(|| {
       let composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
       let offset = mascot_anchor_in_window(cur_size, geo.dock_side, geo.panel_side, composer_h_phys, scale);
@@ -2156,7 +1993,7 @@ pub async fn control_with_layout(
           (
             geo.hit_rects.clone(),
             geo.current_logical_size,
-            geo.fallback_avatar_hit_rect(),
+            geo.fallback_avatar_hit_rect(pet.fixed_surface()),
             composited,
           )
         };
@@ -2196,7 +2033,7 @@ pub async fn control_with_layout(
             (
               geo.hit_rects.clone(),
               geo.current_logical_size,
-              geo.fallback_avatar_hit_rect(),
+              geo.fallback_avatar_hit_rect(pet.fixed_surface()),
               composited,
             )
           };
@@ -2688,8 +2525,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         let work = WorkArea::from_monitor(&monitor);
         let scale = resolve_scale_factor(Some(&monitor), &win).unwrap_or(1.0);
         let collapsed_size = cap_size(LogicalSize::<f64>::from(COLLAPSED_SIZE).to_physical(scale), Some(work));
-        // A reserved Windows surface, like an open panel, follows the avatar rather than its left edge.
-        let track_avatar = pet.expanded.load(Ordering::Acquire) || (cfg!(windows) && is_expanded_size(size, collapsed_size));
+        // Persistence is relative to the avatar, not the transparent reserve.
+        let track_avatar = pet.fixed_surface() || pet.expanded.load(Ordering::Acquire);
         let clamped = if track_avatar { pos } else { clamp_to_area(pos, size, work) };
         if clamped != pos {
           let _guard = pet.begin_layout_apply();
@@ -2720,7 +2557,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             } else {
               let composer_h_phys = (geo.current_composer_offset * scale).round() as i32;
               let offset = mascot_anchor_in_window(size, geo.dock_side, geo.panel_side, composer_h_phys, scale);
-              let anchor = PhysicalPosition::new(clamped.x + offset.x, clamped.y + offset.y);
+              let anchor = if pet.fixed_surface() { surface_center(clamped, size) } else {
+                PhysicalPosition::new(clamped.x + offset.x, clamped.y + offset.y)
+              };
               let collapsed_dock = preferred_collapsed_dock_side_for_anchor(anchor.x, Some(work));
               let collapsed_pos = collapsed_pos_from_anchor(anchor, collapsed_size, collapsed_dock, Some(work), scale);
               geo.anchor_pos = Some(anchor);
@@ -2752,7 +2591,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
           (
             geo.hit_rects.clone(),
             geo.current_logical_size,
-            geo.fallback_avatar_hit_rect(),
+            geo.fallback_avatar_hit_rect(pet.fixed_surface()),
             geo.composited,
           )
         };
@@ -2770,12 +2609,11 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
           let mut geo = pet.geometry.lock().unwrap_or_else(|e| e.into_inner());
           // Screen anchors are physical; the cached WebView hit rectangles are logical.
           geo.expected_window_pos = None;
-          geo.expected_niri_move = None;
           geo.anchor_pos = None;
           (
             geo.hit_rects.clone(),
             geo.current_logical_size,
-            geo.fallback_avatar_hit_rect(),
+            geo.fallback_avatar_hit_rect(pet.fixed_surface()),
             geo.composited,
           )
         };
@@ -2806,7 +2644,6 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         geo.panel_side = PanelSide::Top;
         geo.anchor_pos = None;
         geo.expected_window_pos = None;
-        geo.expected_niri_move = None;
         geo.current_logical_size = COLLAPSED_SIZE;
         geo.current_composer_offset = 0.0;
         geo.hit_rects.clear();
@@ -2827,22 +2664,20 @@ mod tests {
   const PROBE_1X: PhysicalSize<u32> = PhysicalSize::new(380, 480);
 
   #[test]
-  fn missing_compositor_geometry_keeps_avatar_local_and_preserves_saved_screen_position() {
-    let saved = Some(PhysicalPosition::new(1750, 880));
-    let mut geo = PetGeometry {
-      last_collapsed_pos: saved,
-      anchor_pos: saved,
-      expected_window_pos: saved,
-      ..PetGeometry::default()
-    };
-    for (size, composer_height) in [
-      (COLLAPSED_1X, 0), (PhysicalSize::new(320, 180), 52), (PROBE_1X, 79), (COLLAPSED_1X, 0),
-    ] {
-      geo.apply_placement(None);
-      let center = mascot_anchor_in_window(size, geo.dock_side, geo.panel_side, composer_height, 1.0);
-      assert_eq!(center, PhysicalPosition::new(60, 64));
-      assert_eq!(geo.last_collapsed_pos, saved);
-      assert_eq!((geo.expected_window_pos, geo.anchor_pos), (None, None));
+  fn fixed_surface_keeps_the_grab_point_through_panel_flips_and_missing_drag_geometry() {
+    let mut geo = PetGeometry { current_logical_size: (920.0, 864.0), ..PetGeometry::default() };
+    let avatar = geo.fallback_avatar_hit_rect(true);
+    assert_eq!((avatar.x + avatar.width / 2.0, avatar.y + avatar.height / 2.0), (460.0, 432.0));
+    let work = WorkArea { x: 0, y: 0, width: 1536, height: 864 };
+    let pos = PhysicalPosition::new(1016, 368);
+    let size = PhysicalSize::new(920, 864);
+    assert_eq!(surface_center(pos, size), PhysicalPosition::new(1476, 800));
+    assert_eq!(work.visible_in_surface(pos, size), Some(WorkArea { x: 1016, y: 368, width: 520, height: 496 }));
+    for dock in [DockSide::Right, DockSide::Left, DockSide::Center] {
+      geo.update_panel_placement(Some(PanelPlacement { dock_side: dock, panel_side: PanelSide::Top, composer_above: true }), 52.0);
+      geo.update_panel_placement(None, 52.0);
+      assert_eq!((geo.dock_side, geo.panel_side, geo.current_composer_offset), (dock, PanelSide::Top, -52.0));
+      assert_eq!(geo.fallback_avatar_hit_rect(true), avatar);
     }
   }
 
@@ -3539,88 +3374,6 @@ mod tests {
   }
 
   #[test]
-  fn windows_layout_commit_plan_orders_region_clear_and_atomic_pos_correctly() {
-    // 1. Expand (grow + move left) with empty hit_rects while opening
-    let grow_empty = plan_windows_layout_commit(
-      Some(PhysicalPosition::new(2999, 1446)),
-      PhysicalSize::new(246, 192),
-      PhysicalPosition::new(2915, 1446),
-      PhysicalSize::new(480, 270),
-      false,
-    );
-    assert!(grow_empty.clear_region_before_pos);
-    assert!(grow_empty.run_set_window_pos);
-    assert!(grow_empty.move_window);
-    assert!(grow_empty.resize_window);
-    assert_eq!(grow_empty.post_region, PostRegionAction::KeepCleared);
-
-    // 2. Expand with non-empty hit_rects: clears stale region before SetWindowPos, applies new after
-    let grow_rects = plan_windows_layout_commit(
-      Some(PhysicalPosition::new(2999, 1446)),
-      PhysicalSize::new(246, 192),
-      PhysicalPosition::new(2915, 1446),
-      PhysicalSize::new(480, 270),
-      true,
-    );
-    assert!(grow_rects.clear_region_before_pos);
-    assert!(grow_rects.run_set_window_pos);
-    assert_eq!(grow_rects.post_region, PostRegionAction::ApplyRects);
-
-    // 3. Shrink (collapse back to right-docked collapsed bounds): MUST still clear stale region
-    //    before SetWindowPos so old right-offset rects do not clip the smaller window.
-    let shrink = plan_windows_layout_commit(
-      Some(PhysicalPosition::new(2915, 1446)),
-      PhysicalSize::new(480, 270),
-      PhysicalPosition::new(2999, 1446),
-      PhysicalSize::new(246, 192),
-      true,
-    );
-    assert!(shrink.clear_region_before_pos);
-    assert!(shrink.run_set_window_pos);
-    assert!(shrink.move_window);
-    assert!(shrink.resize_window);
-    assert_eq!(shrink.post_region, PostRegionAction::ApplyRects);
-
-    // 4. Hit-rects-only update after viewport matches: no SetWindowPos, applies rects directly
-    let rects_only = plan_windows_layout_commit(
-      Some(PhysicalPosition::new(2915, 1446)),
-      PhysicalSize::new(480, 270),
-      PhysicalPosition::new(2915, 1446),
-      PhysicalSize::new(480, 270),
-      true,
-    );
-    assert!(!rects_only.clear_region_before_pos);
-    assert!(!rects_only.run_set_window_pos);
-    assert_eq!(rects_only.post_region, PostRegionAction::ApplyRects);
-
-    // 5. Move-only without size change: window-relative region stays valid before move
-    let move_only = plan_windows_layout_commit(
-      Some(PhysicalPosition::new(2915, 1446)),
-      PhysicalSize::new(480, 270),
-      PhysicalPosition::new(2800, 1400),
-      PhysicalSize::new(480, 270),
-      true,
-    );
-    assert!(!move_only.clear_region_before_pos);
-    assert!(move_only.run_set_window_pos);
-    assert!(move_only.move_window);
-    assert!(!move_only.resize_window);
-    assert_eq!(move_only.post_region, PostRegionAction::ApplyRects);
-
-    // 6. Clear hit-rects without geometry change
-    let clear_only = plan_windows_layout_commit(
-      Some(PhysicalPosition::new(2915, 1446)),
-      PhysicalSize::new(480, 270),
-      PhysicalPosition::new(2915, 1446),
-      PhysicalSize::new(480, 270),
-      false,
-    );
-    assert!(!clear_only.clear_region_before_pos);
-    assert!(!clear_only.run_set_window_pos);
-    assert_eq!(clear_only.post_region, PostRegionAction::Clear { redraw: true });
-  }
-
-  #[test]
   fn scale_hit_rects_handles_hidpi_and_post_resize_bounds() {
     let rects = vec![
       // Avatar centered in 320x180 expanded composer window
@@ -3744,8 +3497,7 @@ mod tests {
       panel_side: "top",
       composer_above: false,
       composited: true,
-      reserve_composer_width: true,
-      compositor_positioned: false,
+      fixed_surface: true,
       width: 320,
       height: 180,
       drop_action: PetDropAction::LibraryOnly,
@@ -3895,70 +3647,4 @@ mod tests {
     assert_eq!(non_comp, vec![(RectI { x: 12, y: 12, width: 140, height: 104 }, DOCK_RADIUS)]);
   }
 
-  #[test]
-  fn niri_move_echo_filter_suppresses_programmatic_moves_without_swallowing_real_drags() {
-    let mut last_pos = None;
-    let mut expected = None;
-
-    // Initial WindowsChanged snapshot seeds position without triggering reposition
-    assert!(!evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1584.0, 936.0)));
-
-    // Pure GTK resize without position change does not trigger reposition
-    assert!(!evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1584.0, 936.0)));
-
-    // Programmatic upward move_by(0, -52) at bottom-right corner:
-    expected = Some(ExpectedNiriMove {
-      workspace_id: 1,
-      position: (1584.0, 884.0),
-    });
-    // 1st WindowLayoutsChanged from MoveFloatingWindow matches expected -> suppressed & consumed
-    assert!(!evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1584.0, 884.0)));
-    assert_eq!(expected, None);
-    // 2nd WindowLayoutsChanged when GTK commits 320x180 buffer at same spot -> suppressed
-    assert!(!evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1584.0, 884.0)));
-
-    // User drags away to (1400, 700) AND drags right back to (1584, 884) -> BOTH detected!
-    assert!(evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1400.0, 700.0)));
-    assert!(evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1584.0, 884.0)));
-
-    // User interrupts an expected programmatic move by dragging elsewhere -> detected & expected cleared
-    expected = Some(ExpectedNiriMove {
-      workspace_id: 1,
-      position: (1584.0, 936.0),
-    });
-    assert!(evaluate_niri_layout_move(&mut last_pos, &mut expected, 1, (1200.0, 600.0)));
-    assert_eq!(expected, None);
-
-    // Moving to another workspace at the same workspace-local coordinates still triggers reposition
-    assert!(evaluate_niri_layout_move(&mut last_pos, &mut expected, 2, (1200.0, 600.0)));
-  }
-
-  #[test]
-  fn compositor_positioned_window_state_serializes_capability_cleanly() {
-    let niri_state = DesktopPetWindowState {
-      visible: true,
-      expanded: false,
-      focused: Some(false),
-      dock_side: "left",
-      panel_side: "bottom",
-      composer_above: false,
-      composited: true,
-      reserve_composer_width: true,
-      compositor_positioned: true,
-      width: 320,
-      height: 128,
-      drop_action: PetDropAction::LibraryOnly,
-    };
-    let v = serde_json::to_value(niri_state).unwrap();
-    assert_eq!(v["reserveComposerWidth"], true);
-    assert_eq!(v["compositorPositioned"], true);
-    assert_eq!(v["width"], 320);
-
-    let win_state = DesktopPetWindowState {
-      compositor_positioned: false,
-      ..niri_state
-    };
-    let v2 = serde_json::to_value(win_state).unwrap();
-    assert!(v2.get("compositorPositioned").is_none());
-  }
 }

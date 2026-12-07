@@ -187,8 +187,7 @@ export interface DesktopPetWindowState {
   panelSide?: PetPanelSide;
   composerAbove?: boolean;
   composited?: boolean;
-  reserveComposerWidth?: boolean;
-  compositorPositioned?: boolean;
+  fixedSurface?: boolean;
   width?: number;
   height?: number;
   dropAction?: DesktopPetDropAction;

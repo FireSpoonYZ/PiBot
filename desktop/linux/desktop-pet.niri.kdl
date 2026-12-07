@@ -1,8 +1,9 @@
-// PiBot's pet is a GTK 3 window that resizes itself; the main window is "Pi Bot".
+// PiBot's pet is a transparent GTK 3 floating window; the main window is "Pi Bot".
 window-rule {
     match app-id="^pibot$" title="^PiBot$"
     open-floating true
     tiled-state false
+    clip-to-geometry false
     default-floating-position x=16 y=16 relative-to="top-left"
     focus-ring { off; }
     border { off; }
