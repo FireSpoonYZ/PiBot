@@ -84,6 +84,10 @@ button svg { flex: none; }
 .pet-stage[data-composer-phase="closing"] {
   justify-content: flex-start;
 }
+.pet-stage[data-composer-phase="opening"][data-composer-above="true"],
+.pet-stage[data-composer-phase="closing"][data-composer-above="true"] {
+  justify-content: flex-end;
+}
 .pet-stage[data-composer-phase="opening"] .pet-hover-rail,
 .pet-stage[data-composer-phase="closing"] .pet-hover-rail {
   opacity: 0;

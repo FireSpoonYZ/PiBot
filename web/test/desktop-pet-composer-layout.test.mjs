@@ -6,15 +6,19 @@ import {
   beginComposerClose,
   beginComposerOpen,
   canCommitComposerOpen,
+  closeContextMenuFocus,
   commitComposerOpen,
   completeComposerClose,
   createInitialComposerState,
+  createInitialContextMenuFocusState,
   doesViewportMatchLayout,
   estimateComposerHeight,
   evaluateComposerFocusEvent,
+  evaluateContextMenuFocusEvent,
   forceCloseComposer,
   isViewportReadyForTarget,
   mergePetOrientation,
+  openContextMenuFocus,
   planComposerCloseLayout,
   planComposerOpenLayout,
   shouldHoldOrientationUpdate,
@@ -715,4 +719,143 @@ test('all six dockSide x panelSide orientations and recall/bubble combinations s
       }
     }
   }
+});
+
+test('context menu focus state ignores set-layout focused:false snapshots, protects unfocused open, and closes on genuine focus loss', () => {
+  // 1. Open menu from unfocused pet window: set-layout `focused: false` snapshots NEVER close menu
+  let menu = createInitialContextMenuFocusState({ tauriFocused: false, domFocused: false });
+  menu = openContextMenuFocus(menu, false);
+  assert.equal(menu.open, true);
+  assert.equal(menu.hasObservedFocus, false);
+
+  for (const docFocused of [false, true]) {
+    const snap = evaluateContextMenuFocusEvent(menu, {
+      kind: 'window-state-snapshot',
+      focused: false,
+      documentHasFocus: docFocused,
+    });
+    assert.equal(snap.shouldDismiss, false);
+    assert.equal(snap.needsStatusProbe, false);
+    menu = snap.state;
+  }
+
+  // Spurious blur before focus was ever observed does not insta-close
+  let res = evaluateContextMenuFocusEvent(menu, {
+    kind: 'tauri-focus-changed',
+    focused: false,
+    documentHasFocus: false,
+  });
+  assert.equal(res.shouldDismiss, false);
+
+  // 2. Compositor grants focus (`onFocusChanged(true)`) -> hasObservedFocus becomes true
+  res = evaluateContextMenuFocusEvent(res.state, {
+    kind: 'tauri-focus-changed',
+    focused: true,
+    documentHasFocus: true,
+  });
+  assert.equal(res.shouldDismiss, false);
+  assert.equal(res.state.hasObservedFocus, true);
+  assert.equal(res.state.tauriFocused, true);
+
+  // Even while focused, a `set-layout` snapshot with `focused: false` is ignored
+  const afterLayoutSnap = evaluateContextMenuFocusEvent(res.state, {
+    kind: 'window-state-snapshot',
+    focused: false,
+    documentHasFocus: true,
+  });
+  assert.equal(afterLayoutSnap.shouldDismiss, false);
+  assert.equal(afterLayoutSnap.state.tauriFocused, true);
+
+  // 3a. Switching to another window when documentHasFocus is already false -> immediate dismiss
+  const directLoss = evaluateContextMenuFocusEvent(res.state, {
+    kind: 'tauri-focus-changed',
+    focused: false,
+    documentHasFocus: false,
+  });
+  assert.equal(directLoss.shouldDismiss, true);
+  assert.equal(directLoss.state.open, false);
+
+  // 3b. Linux/Wayland WebKitGTK (document.hasFocus() stays true on GtkWindow deactivation)
+  //     vs Windows WebView2 (parent HWND yields focus to child WebView2 HWND):
+  //     probes `petWindow('status')` to distinguish genuine loss from child HWND focus transfer.
+  const ambiguousBlur = evaluateContextMenuFocusEvent(res.state, {
+    kind: 'tauri-focus-changed',
+    focused: false,
+    documentHasFocus: true,
+  });
+  assert.equal(ambiguousBlur.shouldDismiss, false);
+  assert.equal(ambiguousBlur.needsStatusProbe, true);
+
+  // Windows WebView2 child HWND holds focus -> `status.focused === true` keeps menu open
+  const windowsChildFocus = evaluateContextMenuFocusEvent(ambiguousBlur.state, {
+    kind: 'native-status-probe',
+    token: ambiguousBlur.state.token,
+    focused: true,
+  });
+  assert.equal(windowsChildFocus.shouldDismiss, false);
+  assert.equal(windowsChildFocus.state.open, true);
+  assert.equal(windowsChildFocus.state.tauriFocused, true);
+
+  // Stale probe token is ignored
+  const staleProbe = evaluateContextMenuFocusEvent(ambiguousBlur.state, {
+    kind: 'native-status-probe',
+    token: ambiguousBlur.state.token - 1,
+    focused: false,
+  });
+  assert.equal(staleProbe.shouldDismiss, false);
+
+  // niri/Wayland genuine focus loss -> `status.focused === false` closes menu immediately
+  const waylandLoss = evaluateContextMenuFocusEvent(ambiguousBlur.state, {
+    kind: 'native-status-probe',
+    token: ambiguousBlur.state.token,
+    focused: false,
+  });
+  assert.equal(waylandLoss.shouldDismiss, true);
+  assert.equal(waylandLoss.state.open, false);
+
+  // Explicit close resets open & observed focus
+  const reopened = openContextMenuFocus(createInitialContextMenuFocusState({ tauriFocused: true }), true);
+  assert.equal(reopened.hasObservedFocus, true);
+  const closed = closeContextMenuFocus(reopened);
+  assert.equal(closed.open, false);
+  assert.equal(closed.hasObservedFocus, false);
+});
+
+test('composer-blur preserves open composer and draft when interacting with co-open context menu', () => {
+  const target = planComposerOpenLayout({
+    baseContentWidth: 140,
+    baseContentHeight: 104,
+    canRecallReply: false,
+    draft: 'keep this draft',
+  });
+  let state = beginComposerOpen(createInitialComposerState(), target);
+  state = ackComposerOpenNative(state, state.token, { dockSide: 'right', panelSide: 'top', focused: true });
+  state = commitComposerOpen(state, 1000, true).state;
+  state = evaluateComposerFocusEvent(state, { kind: 'composer-focus', now: 1010 }).state;
+
+  // Focus moving into `.pet-ctx-menu` (with or without relatedTarget) never dismisses composer
+  assert.equal(
+    evaluateComposerFocusEvent(state, {
+      kind: 'composer-blur',
+      targetInComposer: false,
+      targetInDock: false,
+      targetInMenu: true,
+      hasRelatedTarget: true,
+      documentHasFocus: true,
+      now: 1200,
+    }).shouldDismiss,
+    false,
+  );
+  assert.equal(
+    evaluateComposerFocusEvent(state, {
+      kind: 'composer-blur',
+      targetInComposer: false,
+      targetInDock: false,
+      targetInMenu: true,
+      hasRelatedTarget: false,
+      documentHasFocus: true,
+      now: 1200,
+    }).shouldDismiss,
+    false,
+  );
 });
