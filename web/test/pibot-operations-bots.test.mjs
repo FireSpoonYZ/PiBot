@@ -459,11 +459,28 @@ test('contract operations and server handlers have exact 1-to-1 correspondence a
   assert.equal(AVATAR_SHAPES.length, 18);
   assert.deepEqual(
     [...BOT_AVATAR_EYE_STYLES],
-    ['auto', 'happy', 'sleepy', 'squinted', 'surprised', 'inspecting', 'calm', 'confused'],
+    [
+      'auto',
+      'happy',
+      'sleepy',
+      'squinted',
+      'surprised',
+      'inspecting',
+      'calm',
+      'confused',
+      'sad',
+      'wink',
+      'lashes',
+      'relieved',
+      'half',
+      'star',
+      'cyclops',
+      'cyclops_up',
+    ],
   );
   assert.deepEqual(
     [...BOT_AVATAR_MOUTH_STYLES],
-    ['none', 'smile', 'smirk', 'oh', 'grin', 'flat', 'unsure', 'frown'],
+    ['none', 'smile', 'smirk', 'oh', 'grin', 'flat', 'unsure', 'frown', 'shock', 'tiny'],
   );
   const avatarOp = operations.find((op) => op.name === 'pibot_bot_set_avatar');
   assert.ok(avatarOp);
@@ -1003,9 +1020,10 @@ test('pibot_bot_set_avatar and read operations validate and preserve optional ey
 
   // All canonical eyeStyle and mouthStyle enum values are accepted and preserved on write receipts
   let rev = 4;
-  for (let i = 0; i < BOT_AVATAR_EYE_STYLES.length; i += 1) {
-    const eyeStyle = BOT_AVATAR_EYE_STYLES[i];
-    const mouthStyle = BOT_AVATAR_MOUTH_STYLES[i];
+  const stepCount = Math.max(BOT_AVATAR_EYE_STYLES.length, BOT_AVATAR_MOUTH_STYLES.length);
+  for (let i = 0; i < stepCount; i += 1) {
+    const eyeStyle = BOT_AVATAR_EYE_STYLES[i % BOT_AVATAR_EYE_STYLES.length];
+    const mouthStyle = BOT_AVATAR_MOUTH_STYLES[i % BOT_AVATAR_MOUTH_STYLES.length];
     const receipt = await handlers.pibot_bot_set_avatar(
       {
         deviceId: 'dev-1',
@@ -1021,9 +1039,9 @@ test('pibot_bot_set_avatar and read operations validate and preserve optional ey
     assert.equal(receipt.value.mouthStyle, mouthStyle);
   }
 
-  // Last combo ('confused' + 'frown') is preserved by sanitizeAvatar across pibot_bot_get and pibot_bots_list
-  const expectedEye = BOT_AVATAR_EYE_STYLES.at(-1);
-  const expectedMouth = BOT_AVATAR_MOUTH_STYLES.at(-1);
+  // Last combo is preserved by sanitizeAvatar across pibot_bot_get and pibot_bots_list
+  const expectedEye = BOT_AVATAR_EYE_STYLES[(stepCount - 1) % BOT_AVATAR_EYE_STYLES.length];
+  const expectedMouth = BOT_AVATAR_MOUTH_STYLES[(stepCount - 1) % BOT_AVATAR_MOUTH_STYLES.length];
   const detail = await handlers.pibot_bot_get({ deviceId: 'dev-1', botId: 'bot-1' }, actor);
   assert.equal(detail.avatar.revision, rev);
   assert.equal(detail.avatar.value.eyeStyle, expectedEye);

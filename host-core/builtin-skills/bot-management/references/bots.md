@@ -17,8 +17,8 @@ All tools take `deviceId` + `botId` for the TARGET Bot — which may be another 
 
 - `pibot_bot_set_avatar({deviceId, botId, expectedRevision, avatar})` — set a Bot's structured mascot avatar or pass `avatar: null` to reset to the default avatar. CAS via `expectedRevision` from `pibot_bot_get` (never guess; re-read on revision conflict).
 - When `avatar` is an object, provide the 7 required base fields (`id`, `shape`, `color` `#RRGGBB`, `rotation` `-360..360`, `expressionIndex` `0..5`, `labelZh`, `labelEn`) plus optional overrides:
-  - `eyeStyle` (optional; defaults to `auto` when omitted): `auto|happy|sleepy|squinted|surprised|inspecting|calm|confused`
-  - `mouthStyle` (optional; defaults to `none` when omitted): `none|smile|smirk|oh|grin|flat|unsure|frown`
+  - `eyeStyle` (optional; defaults to `auto` when omitted): `auto|happy|sleepy|squinted|surprised|inspecting|calm|confused|sad|wink|lashes|relieved|half|star|cyclops|cyclops_up`
+  - `mouthStyle` (optional; defaults to `none` when omitted): `none|smile|smirk|oh|grin|flat|unsure|frown|shock|tiny`
 - Unknown fields or unsupported enum values are rejected.
 
 ## SOUL

@@ -17,6 +17,14 @@ export const GROK_EYE_STYLE_LIST: ReadonlyArray<GrokStyleOption<BotAvatarEyeStyl
   { id: 'inspecting', labelZh: '大小眼', labelEn: 'Curious' }, // i18n-ok
   { id: 'calm', labelZh: '温柔', labelEn: 'Calm' }, // i18n-ok
   { id: 'confused', labelZh: '呆萌', labelEn: 'Confused' }, // i18n-ok
+  { id: 'sad', labelZh: '委屈', labelEn: 'Downcast' }, // i18n-ok
+  { id: 'wink', labelZh: '眨眼', labelEn: 'Wink' }, // i18n-ok
+  { id: 'lashes', labelZh: '睫毛笑眼', labelEn: 'Lashes' }, // i18n-ok
+  { id: 'relieved', labelZh: '松口气', labelEn: 'Relieved' }, // i18n-ok
+  { id: 'half', labelZh: '半睁眼', labelEn: 'Unamused' }, // i18n-ok
+  { id: 'star', labelZh: '星星眼', labelEn: 'Starry' }, // i18n-ok
+  { id: 'cyclops', labelZh: '独眼', labelEn: 'Cyclops' }, // i18n-ok
+  { id: 'cyclops_up', labelZh: '独眼向上', labelEn: 'Cyclops Up' }, // i18n-ok
 ];
 
 export const GROK_MOUTH_STYLE_LIST: ReadonlyArray<GrokStyleOption<BotAvatarMouthStyle>> = [
@@ -28,6 +36,8 @@ export const GROK_MOUTH_STYLE_LIST: ReadonlyArray<GrokStyleOption<BotAvatarMouth
   { id: 'flat', labelZh: '淡定', labelEn: 'Flat' }, // i18n-ok
   { id: 'unsure', labelZh: '迟疑', labelEn: 'Unsure' }, // i18n-ok
   { id: 'frown', labelZh: '撇嘴', labelEn: 'Frown' }, // i18n-ok
+  { id: 'shock', labelZh: '震惊', labelEn: 'Shock' }, // i18n-ok
+  { id: 'tiny', labelZh: '小嘴', labelEn: 'Tiny' }, // i18n-ok
 ];
 
 const EYE_STYLE_SET = new Set<string>(GROK_EYE_STYLE_LIST.map((item) => item.id));
@@ -67,6 +77,13 @@ export const GROK_EYE_BASE_BOTTOM: Readonly<Record<string, number>> = {
   squinted: -0.13,
   calm: -0.247,
   confused: -0.291,
+  wink: -0.285,
+  lashes: -0.155,
+  relieved: -0.185,
+  half: -0.235,
+  star: -0.205,
+  cyclops: -0.275,
+  cyclops_up: -0.175,
 };
 
 export function getEyeBaseBottom(faceName?: string | null): number {
@@ -146,10 +163,12 @@ const BASE_SPEECH_BEATS: ReadonlyArray<readonly [number, number, number]> = [
 const MOUTH_OPTICAL_DROP: Readonly<Record<BotAvatarMouthStyle, number>> = {
   none: 0,
   flat: 0.016,
+  tiny: 0.014,
   frown: 0.004,
   smile: 0.003,
   unsure: 0.002,
   grin: 0,
+  shock: 0,
   smirk: 0,
   oh: 0,
 };
@@ -328,8 +347,46 @@ export function buildCanonicalMouthLoop(style: BotAvatarMouthStyle, jawInput = 0
     return normalizeLoopTopToZero(loop);
   }
 
+  if (kind === 'shock') {
+    const w = 0.196 + 0.014 * jaw;
+    const c = 0.036;
+    const depth = 0.168 + 0.114 * jaw;
+    const archRy = Math.max(0.04, depth - c);
+    const loop: MouthPoint[] = [];
+    const archSteps = 22;
+    for (let k = 0; k <= archSteps; k++) {
+      const ang = Math.PI - (k / archSteps) * Math.PI;
+      loop.push({
+        x: w * Math.cos(ang),
+        y: -archRy + archRy * Math.sin(ang),
+      });
+    }
+    const cornerSteps = 6;
+    for (let k = 1; k < cornerSteps; k++) {
+      const ang = -(k / cornerSteps) * (Math.PI / 2);
+      loop.push({ x: w - c + c * Math.cos(ang), y: -archRy + c * Math.sin(ang) });
+    }
+    const baseSteps = 14;
+    const tuck = 0.014 * (1 - 0.55 * jaw);
+    for (let k = 0; k <= baseSteps; k++) {
+      const u = 1 - (2 * k) / baseSteps;
+      loop.push({ x: (w - c) * u, y: -depth + tuck * (1 - u * u) });
+    }
+    for (let k = 1; k < cornerSteps; k++) {
+      const ang = -Math.PI / 2 - (k / cornerSteps) * (Math.PI / 2);
+      loop.push({ x: -(w - c) + c * Math.cos(ang), y: -archRy + c * Math.sin(ang) });
+    }
+    return normalizeLoopTopToZero(loop);
+  }
+
   const jawBell = (s: number, depth: number) =>
     depth * jaw * Math.pow(Math.max(0, 1 - s * s), 0.72);
+
+  if (kind === 'tiny') {
+    const w = 0.058 - 0.008 * jaw;
+    const spine = sampleSpine(10, (s) => ({ x: w * s, y: 0 }));
+    return normalizeLoopTopToZero(buildRoundedStrokeLoop(spine, 0.046, (s) => jawBell(s, 0.138)));
+  }
 
   if (kind === 'smile') {
     const w = 0.212 - 0.026 * jaw;
@@ -833,18 +890,182 @@ function makeQuadStrokeLoop(
   return pts;
 }
 
+function ensureCcwLoop(pts: ReadonlyArray<[number, number]>): Array<[number, number]> {
+  let area2 = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % n];
+    area2 += x0 * y1 - x1 * y0;
+  }
+  return area2 >= 0 ? [...pts] : [...pts].reverse();
+}
+
+function rotateLoopPoints(
+  pts: ReadonlyArray<[number, number]>,
+  rad: number,
+): Array<[number, number]> {
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  return pts.map(([x, y]) => [x * cosA - y * sinA, x * sinA + y * cosA]);
+}
+
+function makeLashesArcLoop(): Array<[number, number]> {
+  const cy = -0.05;
+  const r = 0.15;
+  const w = 0.094;
+  const pts: Array<[number, number]> = [];
+  const arcSegs = 44;
+  const capSegs = 10;
+  for (let i = 0; i <= arcSegs; i++) {
+    const a = (i / arcSegs) * Math.PI;
+    const lash1 = 0.088 * Math.exp(-Math.pow((a - 0.2) / 0.135, 2));
+    const lash2 = 0.082 * Math.exp(-Math.pow((a - 0.66) / 0.135, 2));
+    const rOut = r + w + lash1 + lash2;
+    pts.push([rOut * Math.cos(a), cy + rOut * Math.sin(a)]);
+  }
+  for (let i = 1; i < capSegs; i++) {
+    const a = Math.PI + (i / capSegs) * Math.PI;
+    pts.push([-r + w * Math.cos(a), cy + w * Math.sin(a)]);
+  }
+  for (let i = arcSegs; i >= 0; i--) {
+    const a = (i / arcSegs) * Math.PI;
+    pts.push([(r - w) * Math.cos(a), cy + (r - w) * Math.sin(a)]);
+  }
+  const outerBaseR = r + 0.088 * Math.exp(-Math.pow(0.2 / 0.135, 2));
+  const outerMid = (outerBaseR + w + (r - w)) * 0.5;
+  const outerCapW = (outerBaseR + w - (r - w)) * 0.5;
+  for (let i = 1; i < capSegs; i++) {
+    const a = -Math.PI + (i / capSegs) * Math.PI;
+    pts.push([outerMid + outerCapW * Math.cos(a), cy + outerCapW * Math.sin(a)]);
+  }
+  return ensureCcwLoop(pts);
+}
+
+function makeRelievedEyeLoops(): Array<Array<[number, number]>> {
+  const closedLid = ensureCcwLoop(
+    makeQuadStrokeLoop([-0.13, -0.025], [0, -0.105], [0.13, -0.025], 0.072),
+  );
+  const slantedBrow = ensureCcwLoop(
+    makeQuadStrokeLoop([-0.105, 0.205], [0.015, 0.16], [0.145, 0.13], 0.056),
+  );
+  return [closedLid, slantedBrow];
+}
+
+function makeHalfLiddedEyeLoop(): Array<[number, number]> {
+  const w = 0.245;
+  const yTop = 0.085;
+  const yBot = -0.235;
+  const c = 0.048;
+  const cy = yTop - c;
+  const ry = cy - yBot;
+  const pts: Array<[number, number]> = [];
+  const cornerSteps = 6;
+  for (let k = 0; k <= cornerSteps; k++) {
+    const a = (k / cornerSteps) * (Math.PI / 2);
+    pts.push([w - c + c * Math.cos(a), cy + c * Math.sin(a)]);
+  }
+  for (let k = 1; k < cornerSteps; k++) {
+    const a = Math.PI / 2 + (k / cornerSteps) * (Math.PI / 2);
+    pts.push([-(w - c) + c * Math.cos(a), cy + c * Math.sin(a)]);
+  }
+  const bellySteps = 24;
+  for (let k = 0; k <= bellySteps; k++) {
+    const a = Math.PI + (k / bellySteps) * Math.PI;
+    pts.push([w * Math.cos(a), cy + ry * Math.sin(a)]);
+  }
+  return ensureCcwLoop(pts);
+}
+
+function makeStarEyeLoop(): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  const segs = 60;
+  for (let i = 0; i < segs; i++) {
+    const a = Math.PI / 2 + (i / segs) * Math.PI * 2;
+    const wave = Math.cos(5 * (a - Math.PI / 2));
+    const r = 0.192 + 0.074 * wave;
+    pts.push([r * Math.cos(a), r * Math.sin(a)]);
+  }
+  return ensureCcwLoop(pts);
+}
+
+function makeCyclopsUpLoop(): Array<[number, number]> {
+  const w = 0.295;
+  const yBot = -0.175;
+  const yTop = 0.275;
+  const c = 0.055;
+  const cy = yBot + c;
+  const ry = yTop - cy;
+  const pts: Array<[number, number]> = [];
+  const archSteps = 26;
+  for (let k = 0; k <= archSteps; k++) {
+    const a = (k / archSteps) * Math.PI;
+    pts.push([w * Math.cos(a), cy + ry * Math.sin(a)]);
+  }
+  const cornerSteps = 6;
+  for (let k = 1; k <= cornerSteps; k++) {
+    const a = Math.PI + (k / cornerSteps) * (Math.PI / 2);
+    pts.push([-(w - c) + c * Math.cos(a), cy + c * Math.sin(a)]);
+  }
+  for (let k = 0; k < cornerSteps; k++) {
+    const a = -Math.PI / 2 + (k / cornerSteps) * (Math.PI / 2);
+    pts.push([w - c + c * Math.cos(a), cy + c * Math.sin(a)]);
+  }
+  return ensureCcwLoop(pts);
+}
+
+export interface CustomEyeSlotSpec {
+  readonly off: [number, number];
+  readonly loops: ReadonlyArray<ReadonlyArray<[number, number]>>;
+  readonly centered?: boolean;
+}
+
+export const CUSTOM_EYE_STYLE_RIG_DEFS: Readonly<
+  Record<
+    'lashes' | 'relieved' | 'half' | 'star' | 'cyclops' | 'cyclops_up',
+    readonly [CustomEyeSlotSpec, CustomEyeSlotSpec | null]
+  >
+> = (() => {
+  const lashesLoop = makeLashesArcLoop();
+  const relievedLoops = makeRelievedEyeLoops();
+  const halfLoop = makeHalfLiddedEyeLoop();
+  const starLoop = makeStarEyeLoop();
+  const cyclopsLoop = ensureCcwLoop(makeEllipseLoop(0.3, 0.3, 44));
+  const cyclopsUpLoop = makeCyclopsUpLoop();
+  return {
+    lashes: [
+      { off: [-0.01, 0.02], loops: [lashesLoop] },
+      { off: [-0.01, 0.02], loops: [lashesLoop] },
+    ],
+    relieved: [
+      { off: [0.01, -0.01], loops: relievedLoops },
+      { off: [0.01, -0.01], loops: relievedLoops },
+    ],
+    half: [
+      { off: [0.02, 0.01], loops: [halfLoop] },
+      { off: [0.02, 0.01], loops: [halfLoop] },
+    ],
+    star: [
+      { off: [0.02, 0.02], loops: [starLoop] },
+      { off: [0.02, 0.02], loops: [starLoop] },
+    ],
+    cyclops: [{ off: [0, 0.025], loops: [cyclopsLoop], centered: true }, null],
+    cyclops_up: [{ off: [0, 0.01], loops: [cyclopsUpLoop], centered: true }, null],
+  };
+})();
+
 function projectEyeTangentLoopToSvgPath(
   localLoop: ReadonlyArray<[number, number]>,
-  side: -1 | 1,
+  side: -1 | 0 | 1,
   off: [number, number],
   radius = 50,
   cx = 50,
   cy = 50,
 ): string {
-  const sinL = Math.sin(EYE_LON);
-  const cosL = Math.cos(EYE_LON);
+  const sinL = side === 0 ? 0 : Math.sin(EYE_LON);
+  const cosL = side === 0 ? 1 : Math.cos(EYE_LON);
   const mx = side * sinL;
-  const cxAxis = side * cosL;
+  const cxAxis = side === 0 ? 1 : side * cosL;
   let d = '';
   for (let k = 0; k < localLoop.length; k++) {
     const i = off[0] + localLoop[k][0];
@@ -861,6 +1082,22 @@ function projectEyeTangentLoopToSvgPath(
   return `${d}Z`;
 }
 
+function projectCustomEyeSpecToSvgPath(spec: readonly [CustomEyeSlotSpec, CustomEyeSlotSpec | null]): string {
+  let d = '';
+  const [first, second] = spec;
+  const firstSide: -1 | 0 | 1 = first.centered ? 0 : -1;
+  for (const loop of first.loops) {
+    d += projectEyeTangentLoopToSvgPath(loop, firstSide, first.off);
+  }
+  if (second) {
+    const secondSide: -1 | 0 | 1 = second.centered ? 0 : 1;
+    for (const loop of second.loops) {
+      d += projectEyeTangentLoopToSvgPath(loop, secondSide, second.off);
+    }
+  }
+  return d;
+}
+
 const eyeGlyphCache = new Map<BotAvatarEyeStyle, { viewBox: string; pathD: string }>();
 const mouthGlyphCache = new Map<BotAvatarMouthStyle, { viewBox: string; pathD: string | null }>();
 
@@ -868,6 +1105,22 @@ export function getEyeGlyphSvgData(style: BotAvatarEyeStyle): { viewBox: string;
   const key = normalizeEyeStyle(style);
   const cached = eyeGlyphCache.get(key);
   if (cached) return cached;
+
+  if (
+    key === 'lashes' ||
+    key === 'relieved' ||
+    key === 'half' ||
+    key === 'star' ||
+    key === 'cyclops' ||
+    key === 'cyclops_up'
+  ) {
+    const result = {
+      viewBox: EYE_GLYPH_VIEWBOX,
+      pathD: projectCustomEyeSpecToSvgPath(CUSTOM_EYE_STYLE_RIG_DEFS[key]),
+    };
+    eyeGlyphCache.set(key, result);
+    return result;
+  }
 
   let leftLoop: Array<[number, number]>;
   let rightLoop: Array<[number, number]>;
@@ -928,6 +1181,21 @@ export function getEyeGlyphSvgData(style: BotAvatarEyeStyle): { viewBox: string;
       rightLoop = loop;
       leftOff = [-0.1, 0];
       rightOff = [-0.1, 0];
+      break;
+    }
+    case 'sad': {
+      const loop = rotateLoopPoints(makeCapsuleLoop(0.13, 0.12, false), (28 * Math.PI) / 180);
+      leftLoop = loop;
+      rightLoop = loop;
+      leftOff = [-0.05, 0];
+      rightOff = [-0.05, 0];
+      break;
+    }
+    case 'wink': {
+      leftLoop = makeCapsuleLoop(0.13, 0.155, false);
+      rightLoop = makeHappyArcLoop();
+      leftOff = [0, 0];
+      rightOff = [0.03, 0.03];
       break;
     }
     case 'auto':

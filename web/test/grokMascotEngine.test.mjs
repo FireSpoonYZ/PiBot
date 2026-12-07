@@ -40,9 +40,9 @@ const UI_SHAPES_18 = [
   'cylinder',
 ];
 
-const EYE_STYLES_8 = GROK_EYE_STYLE_LIST.map((item) => item.id);
-const MOUTH_STYLES_8 = GROK_MOUTH_STYLE_LIST.map((item) => item.id);
-const VISIBLE_MOUTHS_7 = MOUTH_STYLES_8.filter((style) => style !== 'none');
+const ALL_EYE_STYLES = GROK_EYE_STYLE_LIST.map((item) => item.id);
+const ALL_MOUTH_STYLES = GROK_MOUTH_STYLE_LIST.map((item) => item.id);
+const VISIBLE_MOUTHS = ALL_MOUTH_STYLES.filter((style) => style !== 'none');
 
 function stripMouthPaths(svg) {
   return svg.replace(/<path\b[^>]*class="grok-bot-mouth"[^>]*\/>/g, '');
@@ -176,7 +176,7 @@ test('renderGrokMascotFrameSvg renders valid 2.5D cloud SVG across working and m
 });
 
 test('grokAvatarExpressions exports canonical styles, normalizers, picker glyphs, and speech cadence', () => {
-  assert.deepEqual(EYE_STYLES_8, [
+  assert.deepEqual(ALL_EYE_STYLES, [
     'auto',
     'happy',
     'sleepy',
@@ -185,8 +185,16 @@ test('grokAvatarExpressions exports canonical styles, normalizers, picker glyphs
     'inspecting',
     'calm',
     'confused',
+    'sad',
+    'wink',
+    'lashes',
+    'relieved',
+    'half',
+    'star',
+    'cyclops',
+    'cyclops_up',
   ]);
-  assert.deepEqual(MOUTH_STYLES_8, [
+  assert.deepEqual(ALL_MOUTH_STYLES, [
     'none',
     'smile',
     'smirk',
@@ -195,12 +203,16 @@ test('grokAvatarExpressions exports canonical styles, normalizers, picker glyphs
     'flat',
     'unsure',
     'frown',
+    'shock',
+    'tiny',
   ]);
 
   assert.equal(normalizeEyeStyle('HAPPY'), 'happy');
+  assert.equal(normalizeEyeStyle('CYCLOPS_UP'), 'cyclops_up');
   assert.equal(normalizeEyeStyle('invalid-eye'), 'auto');
   assert.equal(normalizeEyeStyle(null), 'auto');
   assert.equal(normalizeMouthStyle('SMIRK'), 'smirk');
+  assert.equal(normalizeMouthStyle('SHOCK'), 'shock');
   assert.equal(normalizeMouthStyle('invalid-mouth'), 'none');
   assert.equal(normalizeMouthStyle(undefined), 'none');
 
@@ -208,20 +220,22 @@ test('grokAvatarExpressions exports canonical styles, normalizers, picker glyphs
   assert.equal(hasCustomAvatarExpression({}), false);
   assert.equal(hasCustomAvatarExpression({ eyeStyle: 'auto', mouthStyle: 'none' }), false);
   assert.equal(hasCustomAvatarExpression({ eyeStyle: 'happy', mouthStyle: 'none' }), true);
+  assert.equal(hasCustomAvatarExpression({ eyeStyle: 'cyclops', mouthStyle: 'none' }), true);
   assert.equal(hasCustomAvatarExpression({ eyeStyle: 'auto', mouthStyle: 'smirk' }), true);
+  assert.equal(hasCustomAvatarExpression({ eyeStyle: 'auto', mouthStyle: 'tiny' }), true);
 
-  for (const eye of EYE_STYLES_8) {
+  for (const eye of ALL_EYE_STYLES) {
     const glyph = getEyeGlyphSvgData(eye);
     const [vx, vy, vw, vh] = glyph.viewBox.split(/\s+/).map(Number);
     assert.ok(glyph.pathD.startsWith('M'), `expected eye path for ${eye}`);
     assert.ok(!/NaN|Infinity|undefined/.test(glyph.pathD), `invalid coord in eye glyph ${eye}`);
     const b = extractPathBounds(glyph.pathD);
-    assert.ok(b.minX >= vx && b.maxX <= vx + vw, `eye glyph ${eye} X out of viewBox`);
-    assert.ok(b.minY >= vy && b.maxY <= vy + vh, `eye glyph ${eye} Y out of viewBox`);
+    assert.ok(b.minX >= vx && b.maxX <= vx + vw, `eye glyph ${eye} X out of viewBox: [${b.minX}, ${b.maxX}]`);
+    assert.ok(b.minY >= vy && b.maxY <= vy + vh, `eye glyph ${eye} Y out of viewBox: [${b.minY}, ${b.maxY}]`);
   }
 
   assert.equal(getMouthGlyphSvgData('none').pathD, null);
-  for (const mouth of VISIBLE_MOUTHS_7) {
+  for (const mouth of VISIBLE_MOUTHS) {
     const glyph = getMouthGlyphSvgData(mouth);
     assert.ok(typeof glyph.pathD === 'string' && glyph.pathD.startsWith('M'), `expected mouth path for ${mouth}`);
     assert.ok(!/NaN|Infinity|undefined/.test(glyph.pathD), `invalid coord in mouth glyph ${mouth}`);
@@ -247,10 +261,10 @@ test('grokAvatarExpressions exports canonical styles, normalizers, picker glyphs
   assert.ok(pauseJaw < 0.05, `expected mid-phrase breath pause < 0.05, got ${pauseJaw}`);
 });
 
-test('all 18 UI shapes × 8 eyes × 8 mouths render cleanly with unique IDs and zero NaN/Infinity', () => {
+test('all 18 UI shapes × 16 eyes × 10 mouths render cleanly with unique IDs and zero NaN/Infinity', () => {
   for (const shape of UI_SHAPES_18) {
-    for (const eyeStyle of EYE_STYLES_8) {
-      for (const mouthStyle of MOUTH_STYLES_8) {
+    for (const eyeStyle of ALL_EYE_STYLES) {
+      for (const mouthStyle of ALL_MOUTH_STYLES) {
         const idPrefix = `st_${shape}_${eyeStyle}_${mouthStyle}`;
         const svg = renderStaticGrokAvatarMarkup({
           shape,
@@ -277,9 +291,9 @@ test('all 18 UI shapes × 8 eyes × 8 mouths render cleanly with unique IDs and 
 });
 
 test('INVARIANT 1 (只调嘴、不动眼): removing mouth path leaves SVG byte-for-byte identical to mouthStyle:none', () => {
-  // Static avatar parity across all 18 UI shapes × 8 eyes × 7 visible mouths
+  // Static avatar parity across all 18 UI shapes × 16 eyes × 9 visible mouths
   for (const shape of UI_SHAPES_18) {
-    for (const eyeStyle of EYE_STYLES_8) {
+    for (const eyeStyle of ALL_EYE_STYLES) {
       const idPrefix = `parity_static_${shape}_${eyeStyle}`;
       const baseline = renderStaticGrokAvatarMarkup({
         shape,
@@ -290,7 +304,7 @@ test('INVARIANT 1 (只调嘴、不动眼): removing mouth path leaves SVG byte-f
         idPrefix,
         size: 40,
       });
-      for (const mouthStyle of VISIBLE_MOUTHS_7) {
+      for (const mouthStyle of VISIBLE_MOUTHS) {
         const withMouth = renderStaticGrokAvatarMarkup({
           shape,
           color: '#EA403C',
@@ -311,7 +325,7 @@ test('INVARIANT 1 (只调嘴、不动眼): removing mouth path leaves SVG byte-f
 
   // Animated frame parity across all 18 UI shapes × key eyes × all visible mouths × jaw 0 & 1
   for (const shape of UI_SHAPES_18) {
-    for (const eyeStyle of ['auto', 'happy', 'surprised', 'inspecting']) {
+    for (const eyeStyle of ['auto', 'happy', 'surprised', 'inspecting', 'star', 'cyclops', 'relieved']) {
       const id = `parity_anim_${shape}_${eyeStyle}`;
       const omitted = renderGrokMascotFrameSvg({
         id,
@@ -338,7 +352,7 @@ test('INVARIANT 1 (只调嘴、不动眼): removing mouth path leaves SVG byte-f
       if (eyeStyle === 'auto') {
         assert.equal(baseline, omitted, `auto+none must match stock omitted options on ${shape}`);
       }
-      for (const mouthStyle of VISIBLE_MOUTHS_7) {
+      for (const mouthStyle of VISIBLE_MOUTHS) {
         for (const jaw of [0, 1]) {
           const withMouth = renderGrokMascotFrameSvg({
             id,
@@ -365,10 +379,10 @@ test('INVARIANT 1 (只调嘴、不动眼): removing mouth path leaves SVG byte-f
 });
 
 test('INVARIANT 2 (嘴巴不要太靠下，不要重叠): mouth clears eyes, stays inside chin, and opens downward across all 18 UI shapes', () => {
-  // 1. Exhaustive static geometry audit across all 18 UI shapes × 8 eyes × 7 visible mouths
+  // 1. Exhaustive static geometry audit across all 18 UI shapes × 16 eyes × 9 visible mouths
   for (const shape of UI_SHAPES_18) {
-    for (const eyeStyle of EYE_STYLES_8) {
-      for (const mouthStyle of VISIBLE_MOUTHS_7) {
+    for (const eyeStyle of ALL_EYE_STYLES) {
+      for (const mouthStyle of VISIBLE_MOUTHS) {
         const svg = renderStaticGrokAvatarMarkup({
           shape,
           color: '#2B70F6',
@@ -416,10 +430,10 @@ test('INVARIANT 2 (嘴巴不要太靠下，不要重叠): mouth clears eyes, sta
     }
   }
 
-  // 2. Jaw sweep (0 -> 0.5 -> 1) across all 18 UI shapes × short/medium/tall eyes × all 7 visible mouths
+  // 2. Jaw sweep (0 -> 0.5 -> 1) across all 18 UI shapes × short/medium/tall/custom eyes × all 9 visible mouths
   for (const shape of UI_SHAPES_18) {
-    for (const eyeStyle of ['happy', 'auto', 'surprised']) {
-      for (const mouthStyle of VISIBLE_MOUTHS_7) {
+    for (const eyeStyle of ['happy', 'auto', 'surprised', 'cyclops', 'star']) {
+      for (const mouthStyle of VISIBLE_MOUTHS) {
         const restSvg = renderGrokMascotFrameSvg({
           id: `jaw0_${shape}_${eyeStyle}_${mouthStyle}`,
           body: shape,
@@ -631,5 +645,32 @@ test('mouth hides cleanly when morph hides the face (morph.amount >= 0.5) and sh
       }
     }
     assert.ok(sawVisibleStreaming, `expected at least one front-facing streaming sample on ${shape}`);
+  }
+});
+
+test('custom polygon & single-eye styles blink and semantic-override morph cleanly without NaN or phantom eyes', () => {
+  for (const eyeStyle of ['sad', 'wink', 'lashes', 'relieved', 'half', 'star', 'cyclops', 'cyclops_up']) {
+    for (const shape of ['blob', 'cloud', 'wedge', 'squircle']) {
+      const yieldedSvg = renderGrokMascotFrameSvg({
+        id: `sem_${shape}_${eyeStyle}`,
+        body: shape,
+        inkColor: '#EA403C',
+        eyeColor: '#FAF8F5',
+        eyeStyle,
+        mouthStyle: 'shock',
+        allowSemanticEyeOverride: true,
+        state: 'waking',
+        advanceSeconds: 1.9,
+        size: 88,
+        seed: 9,
+      });
+      assert.ok(!/NaN|Infinity|undefined/.test(yieldedSvg), `invalid SVG during waking->idle transition for ${shape}/${eyeStyle}`);
+      const parsed = parseSvgLayerBounds(yieldedSvg);
+      assert.ok(parsed.eyeCount > 0, `expected visible restored eyes for ${shape}/${eyeStyle}`);
+      assert.equal(parsed.mouthCount, 1, `expected visible mouth for ${shape}/${eyeStyle}`);
+      if ((eyeStyle === 'cyclops' || eyeStyle === 'cyclops_up') && shape !== 'blob') {
+        assert.equal(parsed.eyeCount, 1, `cyclops style ${eyeStyle} must keep exactly 1 eye path on ${shape}`);
+      }
+    }
   }
 });
