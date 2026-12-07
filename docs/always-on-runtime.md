@@ -125,7 +125,7 @@ UI 的可答性由 Host 查询 Wait 并核对真实工具 taskId 后投影。历
 
 1. 升级前停止 Host，并备份完整数据目录，包括 Durable、调度和消息数据库；SQLite 备份应包含一致的 WAL 状态。建议先升级 Center 和客户端，再升级 Host。远端链路通过 WebSocket 握手协商 Live 扩展：任一端不支持时，普通聊天仍可用，独立问卷在该链路上只读；可以从支持扩展的客户端或 Host 本机回答。代理需要保留 `X-PiBot-Live-Extensions` 请求与响应头。
 2. 新版首次恢复先处理未完成的取消，再恢复 TurnPin 与等待交接。观察遗留问卷、定时 occurrence 和消息归属，不手动改写 requestId、受理证据或停止代次。
-3. 问卷和 Tasks 插件均为 `1.1.0`。新 Center 会初始化当前内置版本；已部署的 Center 不会覆盖既有安装或恢复已卸载插件。为已有安装运行 `npm run center:prepare`（或从新版 Center 的构建产物取包），在浏览器的 **Center 管理 → 能力/工具 → 对应插件 → 更新、部署状态与卸载**，分别选择 `build/builtin-plugins/ask-user-question.tgz`、`build/builtin-plugins/tasks.tgz`，点击 **上传并原地更新**。这会保留安装 ID、全局启停和每个 Bot 的绑定。等目标 Host 应用部署后再验证问卷和任务上下文。
+3. 问卷插件为 `1.1.0`，Tasks 插件为 `1.1.1`。新 Center 会初始化当前内置版本；已部署的 Center 不会覆盖既有安装或恢复已卸载插件。为已有安装运行 `npm run center:prepare`（或从新版 Center 的构建产物取包），在浏览器的 **Center 管理 → 能力/工具 → 对应插件 → 更新、部署状态与卸载**，分别选择 `build/builtin-plugins/ask-user-question.tgz`、`build/builtin-plugins/tasks.tgz`，点击 **上传并原地更新**。这会保留安装 ID、全局启停和每个 Bot 的绑定。等目标 Host 应用部署后再验证问卷和任务上下文。
 4. 降级前，在新版回答或停止仍待处理的独立问卷并核对回执。旧 Host 不能恢复新 Wait，直接替换程序不会使待答任务完成。若必须恢复备份，连同对应版本一起恢复，并核对备份之后的消息交付及外部副作用；数据库回滚不会撤销外部动作。
 
 本分支的提交、文档和自动测试不代表已经部署或完成 Android 真机验收。

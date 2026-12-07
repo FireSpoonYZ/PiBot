@@ -1,6 +1,6 @@
 # Tasks — Host 受管内置插件
 
-统一全局任务与步骤跟进插件（替代打包与新授权中的 `plugins/todo`；历史 `todo` 卡片呈现仍由宿主保留只读兼容）。npm 包名 `@e-launcher/tasks`，版本 `1.1.0`，能力 ID `e-launcher.tasks`，要求 Host API `^1.0.0` 和 Durable API `1.4.0`，无 npm 依赖，无配置项与凭据（config schema 为空对象）。
+统一全局任务与步骤跟进插件（替代打包与新授权中的 `plugins/todo`；历史 `todo` 卡片呈现仍由宿主保留只读兼容）。npm 包名 `@e-launcher/tasks`，版本 `1.1.1`，能力 ID `e-launcher.tasks`，要求 Host API `^1.0.0` 和 Durable API `1.4.0`，无 npm 依赖，无配置项与凭据（config schema 为空对象）。
 
 ## 行为与接口
 
