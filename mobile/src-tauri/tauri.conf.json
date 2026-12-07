@@ -1,6 +1,6 @@
 {
   "productName": "pibot",
-  "version": "0.0.46",
+  "version": "0.0.47",
   "identifier": "com.example.launcherprobe",
   "build": {
     "frontendDist": "../build/web"

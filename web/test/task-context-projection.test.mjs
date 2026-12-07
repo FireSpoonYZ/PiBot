@@ -296,3 +296,108 @@ test('directory projection excludes archived Bots from dispatchable team summary
   assert.match(output, /目录展示 1\/1/);
 });
 
+async function taskToolFixture(t, directory, current = task(1)) {
+  const calls = [];
+  const plugin = createPlugin({ installationId: 'tasks', host: pluginHost({
+    listDirectoryBots: () => directory,
+    async invoke(_botId, payload) {
+      calls.push(payload);
+      if (payload.action === 'list') return { tasks: [current] };
+      return { task: current };
+    },
+  }) });
+  t.after(() => plugin.close());
+  const instance = await plugin.forBot(identity);
+  const tool = instance.durableContributions.tools[0];
+  const api = { conversationId: 7, taskId: 'native-7', async details() {} };
+  return { calls, run: (args) => tool.execute(args, api, {}) };
+}
+
+const archivedAt = '2026-11-29T00:00:00.000Z';
+
+test('assign resolves the active namesake, and restoring its peer requires disambiguation again', async (t) => {
+  const active = bot('active', { name: '运维助手' });
+  const peer = bot('old', { name: active.name, deviceId: identity.deviceId, archivedAt });
+  const { calls, run } = await taskToolFixture(t, [peer, active]);
+  const args = { action: 'assign', taskId: 'task-001', coordinatorBotId: active.name };
+  const assigned = await run(args);
+  assert.ok(!assigned.isError, assigned.output[0].text);
+  assert.deepEqual(calls.at(-1), {
+    action: 'assign', taskId: args.taskId, expectedRevision: 2,
+    coordinatorDeviceId: active.deviceId, coordinatorBotId: active.botId,
+  });
+
+  peer.archivedAt = null;
+  calls.length = 0;
+  const ambiguous = await run(args);
+  assert.equal(ambiguous.isError, true);
+  assert.equal(JSON.parse(ambiguous.output[0].text).code, 'INVALID_ARGUMENT');
+  assert.ok(!calls.some((payload) => payload.action === 'assign'));
+
+  const qualified = await run({ ...args, coordinatorDeviceId: peer.deviceId, coordinatorBotId: peer.botId });
+  assert.ok(!qualified.isError, qualified.output[0].text);
+  assert.equal(calls.at(-1).coordinatorBotId, peer.botId);
+  assert.equal(calls.at(-1).coordinatorDeviceId, peer.deviceId);
+});
+
+test('update_step skips an archived local namesake and keeps the local preference after restore', async (t) => {
+  const remote = bot('remote', { name: '执行助手' });
+  const local = bot('local', { deviceId: identity.deviceId, name: remote.name, archivedAt });
+  const { calls, run } = await taskToolFixture(t, [local, remote]);
+  const args = { action: 'update_step', taskId: 'task-001', stepId: 'step-001', botId: remote.name };
+  async function expectAssignee(expected) {
+    const result = await run(args);
+    assert.ok(!result.isError, result.output[0].text);
+    assert.deepEqual(calls.at(-1), {
+      action: 'update', taskId: args.taskId, expectedRevision: 2,
+      stepPatches: [{ stepId: args.stepId, deviceId: expected.deviceId, botId: expected.botId }],
+    });
+  }
+  await expectAssignee(remote);
+  local.archivedAt = null;
+  await expectAssignee(local);
+});
+
+test('create infers coordinator and step devices from active entries for a shared botId', async (t) => {
+  const remote = bot('remote');
+  const local = bot('local', { deviceId: identity.deviceId, botId: remote.botId, archivedAt });
+  const { calls, run } = await taskToolFixture(t, [local, remote]);
+  const result = await run({
+    action: 'create', title: '共享 ID', coordinatorBotId: remote.botId,
+    steps: [{ text: '核查', botId: remote.botId }],
+  });
+  assert.ok(!result.isError, result.output[0].text);
+  const payload = calls.at(-1);
+  assert.equal(payload.action, 'create');
+  assert.equal(payload.coordinatorDeviceId, remote.deviceId);
+  assert.equal(payload.coordinatorBotId, remote.botId);
+  assert.deepEqual(payload.steps, [{ text: '核查', status: 'todo', deviceId: remote.deviceId, botId: remote.botId }]);
+});
+
+test('list resolves archived names and get preserves historical owner names in text and cards', async (t) => {
+  const former = bot('former', { name: '历史负责人', archivedAt });
+  const current = task(1, { status: 'done', coordinatorDeviceId: former.deviceId, coordinatorBotId: former.botId,
+    steps: [step(1, { status: 'done', deviceId: former.deviceId, botId: former.botId })] });
+  const { calls, run } = await taskToolFixture(t, [former], current);
+  const listed = await run({ action: 'list', botId: former.name, status: 'done' });
+  assert.match(listed.output[0].text, /task-001/);
+  assert.deepEqual(calls.at(-1), {
+    action: 'list', status: 'done', botDeviceId: former.deviceId, botId: former.botId, limit: 50,
+  });
+
+  const fetched = await run({ action: 'get', taskId: current.id });
+  assert.match(fetched.output[0].text, /协调人=历史负责人/);
+  assert.match(fetched.output[0].text, /\(@历史负责人\)/);
+  assert.equal(fetched.details.presentation.stepsPreview[0].botName, former.name);
+});
+
+test('assign never reinterprets an exact archived botId as an active display name', async (t) => {
+  const archived = bot('former', { archivedAt });
+  const active = bot('active', { name: archived.botId });
+  const { calls, run } = await taskToolFixture(t, [active, archived]);
+  await run({ action: 'assign', taskId: 'task-001', coordinatorBotId: archived.botId });
+  assert.deepEqual(calls.at(-1), {
+    action: 'assign', taskId: 'task-001', expectedRevision: 2,
+    coordinatorDeviceId: archived.deviceId, coordinatorBotId: archived.botId,
+  });
+});

@@ -168,22 +168,28 @@ function isCoordinator(task, selfDeviceId, selfBotId) {
   return task?.coordinatorBotId === selfBotId && (!task.coordinatorDeviceId || task.coordinatorDeviceId === selfDeviceId);
 }
 
-function resolveBotTarget(inputBotId, inputDeviceId, directoryBots, selfDeviceId, selfBotId, fallbackToSelf, requireUniqueDevice = false) {
+function resolveBotTarget(inputBotId, inputDeviceId, directoryBots, selfDeviceId, selfBotId, {
+  fallbackToSelf = false,
+  requireUniqueDevice = false,
+  includeArchived = false,
+} = {}) {
   if (inputBotId === null) return { deviceId: null, botId: null };
   const botRef = cleanOptionalText(inputBotId);
   const devRef = cleanOptionalText(inputDeviceId);
   if (botRef) {
     if (devRef) return { deviceId: devRef, botId: botRef };
-    const byId = directoryBots.filter((b) => b.botId === botRef);
-    if (byId.length === 1) return { deviceId: byId[0].deviceId, botId: byId[0].botId };
-    if (byId.length > 1) {
-      if (requireUniqueDevice) {
+    const exactMatches = directoryBots.filter((b) => b.botId === botRef);
+    if (exactMatches.length) {
+      const preferred = includeArchived ? exactMatches : exactMatches.filter((b) => !b.archivedAt);
+      // An archived exact ID still identifies its Bot. Let Center validate it.
+      const byId = preferred.length ? preferred : exactMatches;
+      if (requireUniqueDevice && byId.length > 1) {
         throw err('INVALID_ARGUMENT', `botId "${botRef}" 在多台设备上存在，请明确传入 deviceId/coordinatorDeviceId。`);
       }
-      const local = byId.find((b) => b.deviceId === selfDeviceId);
-      return { deviceId: (local ?? byId[0]).deviceId, botId: (local ?? byId[0]).botId };
+      const target = byId.find((b) => b.deviceId === selfDeviceId) ?? byId[0];
+      return { deviceId: target.deviceId, botId: target.botId };
     }
-    const byName = directoryBots.filter((b) => botDisplayName(b) === botRef);
+    const byName = directoryBots.filter((b) => (includeArchived || !b.archivedAt) && botDisplayName(b) === botRef);
     if (byName.length === 1) return { deviceId: byName[0].deviceId, botId: byName[0].botId };
     if (byName.length > 1) {
       if (requireUniqueDevice) {
@@ -215,7 +221,7 @@ function normalizeStepInput(step, directoryBots, selfDeviceId, selfBotId, defaul
     directoryBots,
     selfDeviceId,
     selfBotId,
-    !explicitUnassigned,
+    { fallbackToSelf: !explicitUnassigned },
   );
   const status = step.status ?? (target.botId ? defaultStatus : 'unassigned');
   const out = {
@@ -504,7 +510,7 @@ export function createTaskTool({ defineTool, installationId, host, deviceId: sel
         const cursor = normalizeListCursor(args.cursor);
         const listStatus = args.status ?? 'all';
         const target = args.botId || args.deviceId
-          ? resolveBotTarget(args.botId, args.deviceId, directoryBots, selfDeviceId, selfBotId, false)
+          ? resolveBotTarget(args.botId, args.deviceId, directoryBots, selfDeviceId, selfBotId, { includeArchived: true })
           : null;
         const res = await host.tasks.invoke(
           selfBotId,
@@ -540,8 +546,7 @@ export function createTaskTool({ defineTool, installationId, host, deviceId: sel
           directoryBots,
           selfDeviceId,
           selfBotId,
-          false,
-          true,
+          { requireUniqueDevice: true },
         );
         if (!target.botId || !target.deviceId) {
           throw err('INVALID_ARGUMENT', 'assign requires valid coordinatorDeviceId and coordinatorBotId');
@@ -598,7 +603,9 @@ export function createTaskTool({ defineTool, installationId, host, deviceId: sel
             ? false
             : undefined;
         const coordTarget = args.coordinatorBotId || args.coordinatorDeviceId
-          ? resolveBotTarget(args.coordinatorBotId, args.coordinatorDeviceId, directoryBots, selfDeviceId, selfBotId, true, true)
+          ? resolveBotTarget(args.coordinatorBotId, args.coordinatorDeviceId, directoryBots, selfDeviceId, selfBotId, {
+              fallbackToSelf: true, requireUniqueDevice: true,
+            })
           : { deviceId: selfDeviceId, botId: selfBotId };
         const payload = {
           action: 'create',
@@ -919,7 +926,7 @@ export function createTaskTool({ defineTool, installationId, host, deviceId: sel
         if (cleanOptionalText(args.text)) patch.text = cleanOptionalText(args.text);
         if (args.status !== undefined) patch.status = args.status;
         if (args.botId !== undefined || args.deviceId !== undefined) {
-          const target = resolveBotTarget(args.botId, args.deviceId, directoryBots, selfDeviceId, selfBotId, false);
+          const target = resolveBotTarget(args.botId, args.deviceId, directoryBots, selfDeviceId, selfBotId);
           if (!coord && (target.botId !== selfBotId || target.deviceId !== selfDeviceId)) {
             throw err('FORBIDDEN', '仅任务协调人可以改派步骤负责人。');
           }

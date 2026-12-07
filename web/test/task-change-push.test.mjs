@@ -462,6 +462,45 @@ test('createTaskStore emits tasks-changed only after transaction COMMIT and disc
   }
 });
 
+test('Center rejects archived task and step targets atomically and accepts new assignments after restore', (t) => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-task-archive-'));
+  const store = openCenterStore({ dataRoot, encryptionKey: randomBytes(32) });
+  t.after(() => { store.close(); removeDirSafe(dataRoot); });
+  const coordinator = { deviceId: 'dev-a', botId: 'coordinator' };
+  const peer = { deviceId: 'dev-b', botId: 'peer' };
+  store.replaceDeviceBots(coordinator.deviceId, [{ ...coordinator, name: 'Coordinator' }]);
+  const syncPeer = (archivedAt) => store.replaceDeviceBots(peer.deviceId, [{ ...peer, name: 'Peer', archivedAt }]);
+  syncPeer('2026-11-29T00:00:00.000Z');
+  const run = (payload, actor = coordinator) => store.executeTaskAction(payload, { actor: { kind: 'bot', ...actor } }).result.task;
+  const created = run({
+    action: 'create', text: 'Transfer coordination', directStart: true,
+    steps: [{ id: 's1', text: 'Existing step', ...coordinator }],
+  });
+  const read = () => run({ action: 'get', taskId: created.id });
+  const before = read();
+  const assign = {
+    action: 'assign', taskId: before.id, expectedRevision: before.revision,
+    coordinatorDeviceId: peer.deviceId, coordinatorBotId: peer.botId,
+  };
+  const updateStep = {
+    action: 'update', taskId: before.id, expectedRevision: before.revision,
+    stepPatches: [{ stepId: 's1', ...peer }],
+  };
+  for (const payload of [assign, updateStep]) {
+    assert.throws(() => run(payload), { code: 'INVALID_STATE', message: /已归档/ });
+    assert.deepEqual(read(), before);
+  }
+
+  syncPeer(null);
+  const transferred = run(assign);
+  assert.equal(transferred.coordinatorDeviceId, peer.deviceId);
+  assert.equal(transferred.coordinatorBotId, peer.botId);
+  assert.deepEqual(transferred.steps, before.steps);
+  const reassigned = run({ ...updateStep, expectedRevision: transferred.revision }, peer);
+  assert.equal(reassigned.steps[0].deviceId, peer.deviceId);
+  assert.equal(reassigned.steps[0].botId, peer.botId);
+});
+
 test('Center tasks-changed covers committed mutations, no-dispatch updates, claim, timeout, failed receipt and delete while ignoring reads, duplicate lease renewals and failed writes', { timeout: 15_000 }, async () => {
   const center = await openListeningCenter();
   let client1 = null;
