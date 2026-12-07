@@ -33,8 +33,16 @@ fn our_pet(w: &Value) -> bool {
   w["pid"].as_u64() == Some(u64::from(std::process::id())) && w["app_id"] == "pibot" && w["title"] == "PiBot"
 }
 
+fn layout_position(layout: &Value) -> Option<(f64, f64)> {
+  let pair = |v: &Value| Some((v[0].as_f64()?, v[1].as_f64()?));
+  let tile = pair(&layout["tile_pos_in_workspace_view"])?;
+  let offset = pair(&layout["window_offset_in_tile"]).unwrap_or((0.0, 0.0));
+  Some((tile.0 + offset.0, tile.1 + offset.1))
+}
+
 pub(super) struct PetWindow {
   id: u64,
+  pub workspace_id: u64,
   pub position: (f64, f64),
   pub size: (f64, f64),
   pub output_origin: (f64, f64),
@@ -54,11 +62,13 @@ impl PetWindow {
       let screen = &outputs["Outputs"][output]["logical"];
       let layout = &w["layout"];
       let pair = |v: &Value| Some((v[0].as_f64()?, v[1].as_f64()?));
-      let tile = pair(&layout["tile_pos_in_workspace_view"])?;
-      let offset = pair(&layout["window_offset_in_tile"])?;
+      let position = layout_position(layout)?;
       Some(Self {
-        id: w["id"].as_u64()?, position: (tile.0 + offset.0, tile.1 + offset.1),
-        size: pair(&layout["window_size"])?, output_origin: (screen["x"].as_f64()?, screen["y"].as_f64()?),
+        id: w["id"].as_u64()?,
+        workspace_id: workspace,
+        position,
+        size: pair(&layout["window_size"])?,
+        output_origin: (screen["x"].as_f64()?, screen["y"].as_f64()?),
         output_size: (screen["width"].as_f64()?, screen["height"].as_f64()?),
       })
     }).await.ok().flatten()
@@ -80,28 +90,57 @@ pub(super) async fn watch_moves(app: tauri::AppHandle) -> io::Result<()> {
   socket.request(json!("EventStream")).await?;
   let mut id = None;
   let mut workspace = None;
-  let mut last_position = Value::Null;
+  let mut last_position: Option<(u64, (f64, f64))> = None;
   loop {
     let event = socket.read().await?;
     if let Some(windows) = event["WindowsChanged"]["windows"].as_array() {
       let pet = windows.iter().find(|w| our_pet(w));
       id = pet.and_then(|w| w["id"].as_u64());
       workspace = pet.and_then(|w| w["workspace_id"].as_u64());
+      if let (Some(ws), Some(pos)) = (workspace, pet.and_then(|w| layout_position(&w["layout"]))) {
+        let pet_state = app.state::<DesktopPet>();
+        let mut geo = pet_state.geometry.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = super::evaluate_niri_layout_move(
+          &mut last_position,
+          &mut geo.expected_niri_move,
+          ws,
+          pos,
+        );
+      }
     }
     let mut changed = event.get("WorkspacesChanged").is_some();
     let opened = &event["WindowOpenedOrChanged"]["window"];
     if our_pet(opened) {
       id = opened["id"].as_u64();
       let next_workspace = opened["workspace_id"].as_u64();
-      changed = workspace != next_workspace;
+      let ws_changed = workspace.is_some() && workspace != next_workspace;
       workspace = next_workspace;
+      if let (Some(ws), Some(pos)) = (workspace, layout_position(&opened["layout"])) {
+        let pet_state = app.state::<DesktopPet>();
+        let mut geo = pet_state.geometry.lock().unwrap_or_else(|e| e.into_inner());
+        changed |= super::evaluate_niri_layout_move(
+          &mut last_position,
+          &mut geo.expected_niri_move,
+          ws,
+          pos,
+        );
+      } else if ws_changed {
+        changed = true;
+      }
     }
     let Some(id) = id else { continue };
-    if let Some(changes) = event["WindowLayoutsChanged"]["changes"].as_array() {
+    if let (Some(ws), Some(changes)) = (workspace, event["WindowLayoutsChanged"]["changes"].as_array()) {
       if let Some(change) = changes.iter().find(|c| c[0].as_u64() == Some(id)) {
-        let position = &change[1]["tile_pos_in_workspace_view"];
-        changed = *position != last_position;
-        last_position = position.clone();
+        if let Some(pos) = layout_position(&change[1]) {
+          let pet_state = app.state::<DesktopPet>();
+          let mut geo = pet_state.geometry.lock().unwrap_or_else(|e| e.into_inner());
+          changed |= super::evaluate_niri_layout_move(
+            &mut last_position,
+            &mut geo.expected_niri_move,
+            ws,
+            pos,
+          );
+        }
       }
     }
     if changed && app.state::<DesktopPet>().expanded.load(Ordering::Acquire) {

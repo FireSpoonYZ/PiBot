@@ -188,6 +188,7 @@ export interface DesktopPetWindowState {
   composerAbove?: boolean;
   composited?: boolean;
   reserveComposerWidth?: boolean;
+  compositorPositioned?: boolean;
   width?: number;
   height?: number;
   dropAction?: DesktopPetDropAction;
