@@ -31,7 +31,8 @@ const TASK_CREATE_STATUS_SET = new Set(['triaging', 'working']);
 const TASK_STEP_STATUS_SET = new Set(['unassigned', 'todo', 'working', 'waiting', 'blocked', 'done', 'cancelled']);
 const TASK_ADOPTION_PHASE_SET = new Set(['recorded', 'adjusting', 'needs_scope', 'adopted']);
 
-const SCHEDULE_LIST_FIELDS = new Set(['deviceId', 'botId', 'cursor', 'limit']);
+const SCHEDULE_LIST_FIELDS = new Set(['deviceId', 'botId', 'cursor', 'limit', 'enabled']);
+const SCHEDULE_GET_FIELDS = new Set(['deviceId', 'botId', 'id']);
 const SCHEDULE_MUTABLE_KEYS = [
   'title',
   'prompt',
@@ -603,7 +604,20 @@ export function createHandlers(deps = {}) {
       const input = { action: 'list' };
       if (inputArgs.cursor !== undefined) input.cursor = inputArgs.cursor;
       if (inputArgs.limit !== undefined) input.limit = inputArgs.limit;
+      if (inputArgs.enabled !== undefined) input.enabled = inputArgs.enabled;
       const params = normalizeScheduleControlParams({ botId, input });
+      return deps.bridge.call(deviceId, 'scheduleTask', params);
+    },
+
+    async automation_schedule_get(args, rawActor) {
+      const actor = validateActor(rawActor);
+      const inputArgs = requirePlainObject(args);
+      rejectUnknownFields(inputArgs, SCHEDULE_GET_FIELDS);
+      const { deviceId, botId } = resolveScheduleTarget(inputArgs, actor, deps.bridge);
+      const params = normalizeScheduleControlParams({
+        botId,
+        input: { action: 'get', id: inputArgs.id },
+      });
       return deps.bridge.call(deviceId, 'scheduleTask', params);
     },
 

@@ -389,6 +389,23 @@ function formatTaskSummaryText(task, directoryBots, extraNote) {
   return lines.join('\n');
 }
 
+function formatStepUpdateText(task, stepId, directoryBots, extraNote) {
+  const { done, total } = computeStepCounts(task);
+  const updatedStep = (Array.isArray(task.steps) ? task.steps : []).find((s) => s.id === stepId);
+  const lines = [
+    `taskId: ${task.id}`,
+    `状态: ${task.status} (revision=${task.revision ?? 0}, 进度=${done}/${total})`,
+  ];
+  if (updatedStep) {
+    const owner = resolveStepBotName(updatedStep, directoryBots) || updatedStep.botId;
+    const ownerTag = owner ? ` (@${owner})` : '';
+    const preservedTag = updatedStep.preserved ? ' [保留成果]' : '';
+    lines.push(`已更新步骤: [${updatedStep.status}] ${updatedStep.id}: ${updatedStep.text}${ownerTag}${preservedTag}`);
+  }
+  if (extraNote) lines.push(extraNote);
+  return lines.join('\n');
+}
+
 function normalizeListCursor(cursor) {
   if (cursor === undefined) return undefined;
   if (cursor === null) return null;
@@ -477,12 +494,12 @@ export function createTaskTool({ defineTool, installationId, host, deviceId: sel
     return res.task;
   }
 
-  async function publishTaskResult(task, directoryBots, api, context, { isCreate = false, cardLabel, extraNote } = {}) {
+  async function publishTaskResult(task, directoryBots, api, context, { isCreate = false, cardLabel, extraNote, text } = {}) {
     const presentation = buildTaskPresentation(installationId, task, directoryBots, selfBotId, { isCreate, cardLabel });
     const details = { presentation };
     await api.details(details, context);
     return {
-      output: [{ type: 'text', text: formatTaskSummaryText(task, directoryBots, extraNote) }],
+      output: [{ type: 'text', text: text ?? formatTaskSummaryText(task, directoryBots, extraNote) }],
       details,
     };
   }
@@ -968,7 +985,9 @@ export function createTaskTool({ defineTool, installationId, host, deviceId: sel
           : patch.status === 'done'
             ? '本步骤已标记完成，请在当前对话回复正文中简要输出本步骤的执行结果。'
             : undefined;
-        return publishTaskResult(task, directoryBots, api, context, { extraNote });
+        return publishTaskResult(task, directoryBots, api, context, {
+          text: formatStepUpdateText(task, stepId, directoryBots, extraNote),
+        });
       }
 
       case 'update': {

@@ -75,7 +75,8 @@ final class BotHostSchedules {
             "repeat", "time", "date", "weekday", "weekdays", "monthDay", "alarmMode", "vibrate", "deleteAfterRun");
     private static final Set<String> MUTATION_ID_FIELDS = Set.of("action", "id", "revision");
     private static final Set<String> ENABLE_FIELDS = Set.of("action", "id", "revision", "enabled");
-    private static final Set<String> LIST_FIELDS = Set.of("action", "cursor", "limit");
+    private static final Set<String> LIST_FIELDS = Set.of("action", "cursor", "limit", "enabled");
+    private static final Set<String> GET_FIELDS = Set.of("action", "id");
 
     private static volatile BotHostSchedules instance;
 
@@ -357,6 +358,9 @@ final class BotHostSchedules {
             case "list":
                 requireKeys(input, LIST_FIELDS);
                 return list(owner, input);
+            case "get":
+                requireKeys(input, GET_FIELDS);
+                return get(owner, input);
             case "requestExactAlarm":
                 return requestExactAlarmFromBridge();
             case "learningSkillCall":
@@ -417,6 +421,10 @@ final class BotHostSchedules {
                         case "list" -> {
                             requireKeys(input, LIST_FIELDS);
                             yield enrichPrompt(list(owner, input));
+                        }
+                        case "get" -> {
+                            requireKeys(input, GET_FIELDS);
+                            yield get(owner, input);
                         }
                         default -> throw new IllegalArgumentException("未知操作");
                     };
@@ -719,6 +727,25 @@ final class BotHostSchedules {
         });
     }
 
+    private JSONObject get(Owner owner, JSONObject input) {
+        return inTx(db -> {
+            State st = load(db);
+            String id = requiredId(input);
+            int index = indexOfTask(st, owner, id);
+            if (index < 0) throw new IllegalStateException("任务不存在");
+            JSONObject task = st.tasks.getJSONObject(index);
+            ZoneId zone = ZoneId.systemDefault();
+            try {
+                JSONObject result = alarmStatus(st, zone).put("task", taskDTO(task, st.runs));
+                JSONArray single = new JSONArray().put(task);
+                describeStatutory(result, single, zone);
+                return result;
+            } catch (JSONException impossible) {
+                throw new IllegalStateException("响应构造失败");
+            }
+        });
+    }
+
     private JSONObject list(Owner owner, JSONObject input) {
         return inTx(db -> {
             State st = load(db);
@@ -735,10 +762,19 @@ final class BotHostSchedules {
                 }
                 limit = ((Number) raw).intValue();
             }
+            Boolean enabledFilter = null;
+            if (input.has("enabled")) {
+                Object raw = input.opt("enabled");
+                if (!(raw instanceof Boolean)) {
+                    throw new IllegalArgumentException("enabled 必须是布尔值");
+                }
+                enabledFilter = (Boolean) raw;
+            }
             JSONArray matched = new JSONArray();
             for (int i = 0; i < st.tasks.length(); i++) {
                 JSONObject task = st.tasks.getJSONObject(i);
                 if (!ownerMatches(task, owner)) continue;
+                if (enabledFilter != null && task.optBoolean("enabled", true) != enabledFilter) continue;
                 String id = task.optString("id");
                 if (cursor != null && id.compareTo(cursor) <= 0) continue;
                 matched.put(task);
@@ -750,14 +786,17 @@ final class BotHostSchedules {
             String nextCursor = null;
             if (count < ids.length) nextCursor = ids[count - 1]; // 仅当仍有剩余匹配任务
             JSONArray page = new JSONArray();
+            JSONArray pageRaw = new JSONArray();
             for (int i = 0; i < count; i++) {
-                page.put(taskDTO(findTaskById(matched, ids[i]), st.runs));
+                JSONObject task = findTaskById(matched, ids[i]);
+                pageRaw.put(task);
+                page.put(taskSummaryDTO(task, st.runs, true));
             }
             ZoneId zone = ZoneId.systemDefault();
             try {
                 JSONObject result = alarmStatus(st, zone).put("tasks", page);
                 result.put("nextCursor", nextCursor == null ? JSONObject.NULL : nextCursor);
-                describeStatutory(result, page, zone);
+                describeStatutory(result, pageRaw, zone);
                 return result;
             } catch (JSONException impossible) {
                 throw new IllegalStateException("响应构造失败");
@@ -1786,6 +1825,22 @@ final class BotHostSchedules {
         return -1;
     }
 
+    private JSONObject taskSummaryDTO(JSONObject task, JSONArray runs, boolean includeLatestRun) throws JSONException {
+        JSONObject dto = new JSONObject();
+        String[] keys = {"id", "revision", "enabled", "title", "repeat", "time", "date",
+                "weekday", "weekdays", "monthDay", "nextRunAt"};
+        for (String key : keys) {
+            if (task.has(key)) dto.put(key, task.get(key));
+        }
+        if (includeLatestRun) {
+            Object latest = latestRun(runs, task.optString("id"));
+            if (latest != JSONObject.NULL) {
+                dto.put("latestRun", latest);
+            }
+        }
+        return dto;
+    }
+
     private JSONObject taskDTO(JSONObject task, JSONArray runs) throws JSONException {
         JSONObject dto = new JSONObject();
         dto.put("skills", task.has("skills") ? task.getJSONArray("skills") : new JSONArray());
@@ -1823,7 +1878,7 @@ final class BotHostSchedules {
     private JSONObject mutationResult(State st, JSONObject task) {
         ZoneId zone = ZoneId.systemDefault();
         try {
-            JSONObject result = alarmStatus(st, zone).put("task", taskDTO(task, st.runs));
+            JSONObject result = alarmStatus(st, zone).put("task", taskSummaryDTO(task, st.runs, false));
             JSONArray single = new JSONArray().put(task);
             describeStatutory(result, single, zone);
             return result;

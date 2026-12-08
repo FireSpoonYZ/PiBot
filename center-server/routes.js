@@ -540,10 +540,12 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
       ...(req.body?.cwd ? { cwd: text(req.body.cwd, 'cwd') } : {}),
       ...(typeof req.body?.makePrimary === 'boolean' ? { makePrimary: req.body.makePrimary } : {}),
     });
+    const devicePlatform = bridge.registry.get(deviceId)?.platform;
     let bot = store.upsertDeviceBot(deviceId, {
       ...created,
       deviceId,
       name: typeof created?.name === 'string' ? created.name : created?.role ?? text(req.body?.role, 'role'),
+      ...(typeof created?.platform === 'string' ? {} : devicePlatform ? { platform: devicePlatform } : {}),
       ...(typeof req.body?.makePrimary === 'boolean' && created?.isPrimary === undefined ? { isPrimary: req.body.makePrimary } : {}),
     });
     // 创建回执是新 Bot cwd 的唯一隐式初始化来源：中心仍缺值时按其声明的实际目录
@@ -1111,7 +1113,11 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   host('POST', '/api/host/bootstrap', async req => {
     const body = object(req.body); const id = req.centerDevice.deviceId;
     if (body.deviceId !== id || body.capabilityProtocol !== 1 || !Array.isArray(body.bots) || body.bots.some(bot => !bot || bot.deviceId !== id || typeof bot.botId !== 'string' || !bot.botId || typeof bot.name !== 'string')) fail('INVALID_ARGUMENT', 'Invalid bootstrap');
-    store.replaceDeviceBots(id, body.bots.filter(bot => typeof bot.isPrimary === 'boolean'), { bumpRevision: true });
+    const platform = req.centerDevice.platform ?? bridge.registry.get(id)?.platform;
+    const bots = body.bots
+      .filter(bot => typeof bot.isPrimary === 'boolean')
+      .map(bot => (typeof bot.platform === 'string' || !platform ? bot : { ...bot, platform }));
+    store.replaceDeviceBots(id, bots, { bumpRevision: true });
     await packages.reconcileDevice(id);
     scheduleTaskReconcile(id);
     // snapshotTag 与 GET /api/host/snapshot 的 ETag 同口径；旧 Host 忽略该字段。
@@ -1122,7 +1128,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     const body = object(req.body); const id = req.centerDevice.deviceId;
     if (body.deviceId !== id || !Array.isArray(body.bots)) fail('INVALID_ARGUMENT', 'Invalid bots sync');
     const known = new Set(store.listDeviceBots(id).map(bot => bot.botId));
-    const result = store.replaceDeviceBots(id, body.bots, { bumpRevision: false });
+    const platform = req.centerDevice.platform ?? bridge.registry.get(id)?.platform;
+    const bots = body.bots.map(bot => (typeof bot?.platform === 'string' || !platform ? bot : { ...bot, platform }));
+    const result = store.replaceDeviceBots(id, bots, { bumpRevision: false });
     if (body.bots.some(bot => !known.has(bot.botId))) {
       await packages.reconcileDevice(id);
       notify(id);

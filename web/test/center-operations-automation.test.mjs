@@ -213,12 +213,19 @@ test('all automation handlers reject missing, invalid, or spoofed actors', async
 test('automation_schedule_* calls fixed Host scheduleTask RPC with strict targeting and CAS validation', async () => {
   const env = createAutomationHarness();
   try {
-    // Bot defaults to its own deviceId and botId.
-    const listed = await env.handlers.automation_schedule_list({}, BOT_COORD);
+    // Bot defaults to its own deviceId and botId; supports enabled filter and single-item get.
+    const listed = await env.handlers.automation_schedule_list({ enabled: true }, BOT_COORD);
     assert.equal(listed.deviceId, 'dev-1');
     assert.equal(listed.botId, 'bot-coord');
     assert.equal(listed.action, 'list');
+    assert.equal(listed.input.enabled, true);
     assert.equal(env.bridgeCalls.at(-1).method, 'scheduleTask');
+
+    const fetched = await env.handlers.automation_schedule_get({ id: SAMPLE_UUID }, BOT_COORD);
+    assert.equal(fetched.deviceId, 'dev-1');
+    assert.equal(fetched.botId, 'bot-coord');
+    assert.equal(fetched.action, 'get');
+    assert.equal(fetched.input.id, SAMPLE_UUID);
 
     // Bot targeting another device must specify botId explicitly.
     await assert.rejects(
@@ -342,7 +349,20 @@ test('openOperations exposes dated one-shot schedule create/update with schema, 
     assert.equal(calls, 0);
     const created = await ops.call(botActor, 'automation_schedule_create', create);
     assert.equal(created.task.date, create.date);
+    assert.equal(Object.hasOwn(created.task, 'prompt'), false);
     assert.equal(created.task.nextRunAt, zonedWallTimeToEpochMs(2028, 2, 29, 20, 0, created.timeZone));
+    const detail = await ops.call({ ...oauth, scopes: ['pibot:automation:read'] }, 'automation_schedule_get', {
+      ...target,
+      id: created.task.id,
+    });
+    assert.equal(detail.task.prompt, create.prompt);
+    await assert.rejects(
+      ops.call({ ...oauth, scopes: ['pibot:automation:write'] }, 'automation_schedule_get', {
+        ...target,
+        id: created.task.id,
+      }),
+      { code: 'FORBIDDEN' },
+    );
     const update = (actor, patch) => ops.call(actor, 'automation_schedule_update', { ...target,
       id: created.task.id, revision: created.task.revision, ...patch });
     const changed = await update({ ...oauth, scopes: ['pibot:automation:write'] }, { date: '2028-03-01' });

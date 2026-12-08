@@ -5393,7 +5393,7 @@ export function HostPage({
     setScheduleEditing('new');
   };
 
-  const openScheduleEdit = (task: BotScheduleTask) => {
+  const populateScheduleDraft = (task: BotScheduleTask) => {
     const days =
       task.weekdays && task.weekdays.length > 0
         ? task.weekdays.slice().sort((a, b) => a - b)
@@ -5418,6 +5418,50 @@ export function HostPage({
     setScheduleDraft(initialDraft);
     setScheduleDraftBaseline(initialDraft);
     setScheduleEditing('edit');
+  };
+
+  const openScheduleEdit = (task: BotScheduleTask) => {
+    if (typeof task.prompt === 'string') {
+      populateScheduleDraft(task);
+      return;
+    }
+    void action.run(async () => {
+      if (!activeBot) return;
+      let rawResult: unknown;
+      if (activeBot.hostKind === 'local') {
+        const owner = await resolveLocalBotScheduleOwner();
+        if (!owner) return;
+        const env = await BotHost.call({
+          method: 'uiScheduleTask',
+          params: {
+            botId: owner.botId,
+            conversationId: owner.conversationId,
+            input: { action: 'get', id: task.id },
+          },
+        });
+        rawResult = env.result;
+      } else if (activeBot.hostKind === 'remote') {
+        if (!activeBot.remoteIdentity || !remoteClientRef.current || !remoteConnected || activeBot.online === false) {
+          throw new Error(t('目标设备离线，无法读取完整指令', 'Target device is offline; unable to load full schedule details'));
+        }
+        rawResult = await remoteClientRef.current.api.call(activeBot.remoteIdentity, 'scheduleTask', {
+          botId: activeBot.botId,
+          input: { action: 'get', id: task.id },
+        });
+      } else {
+        return;
+      }
+      const raw = record(rawResult);
+      const detailed = (record(raw.task) as unknown as BotScheduleTask);
+      if (!detailed || typeof detailed.id !== 'string') {
+        throw new Error(t('无法读取定时任务详情', 'Failed to load schedule details'));
+      }
+      setBotScheduleState(prev => ({
+        ...prev,
+        tasks: prev.tasks.map(item => (item.id === detailed.id ? { ...item, ...detailed } : item)),
+      }));
+      populateScheduleDraft(detailed);
+    });
   };
 
   const executeActiveBotSchedule = async (input: Record<string, unknown>) => {
