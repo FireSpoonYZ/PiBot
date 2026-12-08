@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type * as React from 'react';
 import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
+import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { LabelStack } from '../layout';
 import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
@@ -831,6 +832,12 @@ export function DevicesTab({
       const updated = await api.putBotModelConfig(targetDeviceId, targetBotId, {
         expectedRevision: cfgModel.revision,
         value: nextOverrides,
+      });
+      publishBotModelConfigChange({
+        kind: 'bot',
+        deviceId: targetDeviceId,
+        botId: targetBotId,
+        config: updated,
       });
       if (botEditorGenRef.current === gen) {
         setCfgModel(updated);

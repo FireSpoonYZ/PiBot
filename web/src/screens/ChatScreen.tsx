@@ -228,7 +228,7 @@ export interface ChatScreenProps {
   connectionDetail: string;
   ipcReconnecting: boolean;
   onRetryConnection(): void;
-  activeBotModelSummary: FormattedBotModel | null;
+  activeBotModelSummary?: FormattedBotModel | null;
   coarsePointer: boolean;
   inTauriUi: boolean;
   collapseToolOutput: boolean;
@@ -438,7 +438,6 @@ export function ChatScreen({
   connectionDetail,
   ipcReconnecting,
   onRetryConnection,
-  activeBotModelSummary,
   coarsePointer,
   inTauriUi,
   collapseToolOutput,
@@ -1410,23 +1409,12 @@ export function ChatScreen({
     t,
   ]);
 
-  const normalSubtitle = hasRemoteConfigured
-    ? [
-        activeBot.online === false
-          ? `${activeBot.hostLabel} · ${t('离线', 'Offline')}`
-          : activeBot.hostLabel,
-        activeBotModelSummary?.headerText,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : (activeBotModelSummary?.headerText ?? '');
+  const normalSubtitle =
+    hasRemoteConfigured && activeBot.online === false
+      ? t('离线', 'Offline')
+      : '';
 
-  const normalSubtitleToneClass =
-    activeBot.online === false
-      ? ' is-danger'
-      : activeBotModelSummary?.tone === 'warn'
-        ? ' is-warn'
-        : '';
+  const normalSubtitleToneClass = normalSubtitle ? ' is-danger' : '';
 
   const showSkeletonState = visibleTurns.length === 0 && chatHistoryLoading && !displayGeneratingText;
   const showBotEmptyState = visibleTurns.length === 0 && !showSkeletonState && !displayGeneratingText;
@@ -2054,6 +2042,7 @@ export function ChatScreen({
           <GrokBotAvatar
             preset={activeBotPreset}
             isPrimary={activeBot.isPrimary}
+            platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
             busy={isBotBusy}
             reflecting={Boolean(effectiveChatLive?.learning?.active)}
             offline={activeBot.online === false}

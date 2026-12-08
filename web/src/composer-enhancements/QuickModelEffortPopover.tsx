@@ -231,10 +231,12 @@ function QuickModelEffortPopoverInner({
   const effectiveModelRef =
     typeof draft.modelRef === 'string' && draft.modelRef.trim()
       ? draft.modelRef
-      : (config?.global.modelRef
-        ?? config?.effective.modelRef
-        ?? fallbackBot?.resolvedModel?.effectiveModelRef
-        ?? (typeof fallbackBot?.modelRef === 'string' && fallbackBot.modelRef.trim() ? fallbackBot.modelRef.trim() : null));
+      : draft.modelRef === null
+        ? null
+        : (config?.global.modelRef
+          ?? config?.effective.modelRef
+          ?? fallbackBot?.resolvedModel?.effectiveModelRef
+          ?? (typeof fallbackBot?.modelRef === 'string' && fallbackBot.modelRef.trim() ? fallbackBot.modelRef.trim() : null));
 
   const effectiveModelEntry = useMemo(
     () => (effectiveModelRef ? models.find((m) => m.modelRef === effectiveModelRef) : undefined),
@@ -303,6 +305,18 @@ function QuickModelEffortPopoverInner({
     }
     return opts;
   }, [config, draftThinking, t]);
+
+  // Sync when bot_directory updates externally (e.g. modified on another device or by a bot tool).
+  const fallbackEffectiveRef = fallbackBot?.resolvedModel ? (fallbackBot.resolvedModel.effectiveModelRef ?? null) : undefined;
+  const prevFallbackEffectiveRef = useRef<string | null | undefined>(fallbackEffectiveRef);
+  useEffect(() => {
+    if (fallbackEffectiveRef === undefined || !config || state.busy) return;
+    const prev = prevFallbackEffectiveRef.current;
+    prevFallbackEffectiveRef.current = fallbackEffectiveRef;
+    if (prev === undefined || fallbackEffectiveRef === prev) return;
+    if (fallbackEffectiveRef === (config.effective.modelRef ?? null)) return;
+    void state.reload();
+  }, [fallbackEffectiveRef, config, state]);
 
   // Emit `onModelSwitched` strictly after CAS revision commits with no error.
   useEffect(() => {

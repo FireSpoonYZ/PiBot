@@ -3,6 +3,7 @@ import type * as React from 'react';
 import { ArrowLeft, Check, Plus, RefreshCw, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../center-contract/antigravity.js';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
+import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
@@ -603,6 +604,7 @@ export function ProvidersTab({
         value: next,
       });
       setModelConfig(updated);
+      publishBotModelConfigChange({ kind: 'all' });
       const refreshedPicker = await api.getModelPicker();
       setPicker(refreshedPicker);
       setModelCountByProvider(countModelsByProvider(refreshedPicker));
@@ -625,6 +627,7 @@ export function ProvidersTab({
     try {
       const res = await api.setModelStar(modelRef, nextStar);
       setPicker(prev => (prev ? { ...prev, starredModels: res.starredModels } : prev));
+      publishBotModelConfigChange({ kind: 'stars', starredModels: res.starredModels });
     } catch (err) {
       const msg = errorMessage(err, t('更新收藏状态失败，请重试', 'Failed to update star status. Please retry.'));
       if (activeModal?.kind === 'default-picker') setPickerError(msg);

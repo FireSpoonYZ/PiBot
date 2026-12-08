@@ -5735,7 +5735,7 @@ function PrimaryChatPane({
           aria-label={t(`打开${bot.role}的 Bot 设置`, `Open settings for ${bot.role}`)}
           aria-haspopup="dialog"
           aria-expanded={inspectorDialogOpen}
-          title={t(`Bot 设置（${SHORTCUT_MOD_LABEL}.）`, `Bot settings (${SHORTCUT_MOD_LABEL}.)`)}
+          title={t(`${deviceName} · Bot 设置（${SHORTCUT_MOD_LABEL}.）`, `${deviceName} · Bot settings (${SHORTCUT_MOD_LABEL}.)`)}
         >
           <GrokBotAvatar
             botKey={botAvatarKey(bot)}
@@ -5754,9 +5754,6 @@ function PrimaryChatPane({
                 {isPrimary && !isArchived ? '★ ' : ''}{bot.role}
               </span>
               {isArchived ? <span className="archived-pill">{t('已归档', 'Archived')}</span> : null}
-            </span>
-            <span className="chat-header-pill-sub">
-              {deviceName} · <span className={modelSummary.tone === 'warn' ? 'model-summary-warn' : undefined}>{modelSummary.headerText}</span>
             </span>
           </span>
           <span
@@ -6482,7 +6479,8 @@ function PrimaryChatPane({
                   onOpenCenterAdmin={onOpenCenterAdmin}
                   onOpenBrowser={() => setInspectorTab('browser')}
                   onModelSaved={(cfg) => {
-                    onBotUpdated({ botId: bot.botId, modelRef: cfg.overrides.modelRef ?? null });
+                    onBotUpdated({ botId: bot.botId, modelRef: cfg.effective.modelRef ?? cfg.overrides.modelRef ?? null });
+                    void refreshContextStatus();
                   }}
                 />
               ) : null}

@@ -4,6 +4,7 @@ import type { CenterBotModelConfig, CenterModelSelection, CenterModelPicker } fr
 import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import { errorText, useText } from '../ui';
 import { isCenterAuthOrBindError } from './centerAdminBroker';
+import { publishBotModelConfigChange, subscribeBotModelConfigChange } from './modelConfigSync';
 
 /** undefined = 跟随全局默认；null = 旧版遗留清空态；其它为本 Bot 覆盖值。 */
 export type Override<T> = T | null | undefined;
@@ -100,12 +101,21 @@ const applyToolMode = (next: CenterModelSelection, mode: ToolMode) => {
   next.codemodeOnly = true;
 };
 
+function failureCode(failure: unknown): string | undefined {
+  if (!failure || typeof failure !== 'object') return undefined;
+  const code = (failure as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
 export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentity, deviceId: string, botId: string): BotModelConfigState {
   const t = useText();
   const tRef = useRef(t);
   tRef.current = t;
+  const sourceRef = useRef<symbol | null>(null);
+  if (!sourceRef.current) sourceRef.current = Symbol('useBotModelConfig');
   const alive = useRef(false);
   const configRef = useRef<CenterBotModelConfig | undefined>(undefined);
+  const catalogRef = useRef<CenterModelPicker | undefined>(undefined);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingMutationsRef = useRef(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -164,6 +174,7 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
         api.broker(identity, 'center_bot_model_get', { deviceId, botId }),
       ]);
       if (!alive.current) return;
+      catalogRef.current = models;
       setCatalog(models);
       updateConfigState(next, pendingMutationsRef.current === 0);
     } catch (failure) {
@@ -182,6 +193,37 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, [reload]);
+
+  useEffect(() => {
+    return subscribeBotModelConfigChange((event) => {
+      if (!alive.current || event.source === sourceRef.current) return;
+      if (event.kind === 'stars') {
+        setCatalog(previous => {
+          const next = previous ? { ...previous, starredModels: event.starredModels } : previous;
+          catalogRef.current = next;
+          return next;
+        });
+        return;
+      }
+      if (event.kind === 'all') {
+        if (pendingMutationsRef.current === 0) void reload();
+        return;
+      }
+      if (event.deviceId !== deviceId || event.botId !== botId) return;
+      if (pendingMutationsRef.current > 0) return;
+      if (event.config) {
+        const nextCfg = event.config as CenterBotModelConfig;
+        updateConfigState(nextCfg, true);
+        const effRef = nextCfg.effective.modelRef;
+        const hasCatalogEntry = !effRef || Boolean(catalogRef.current?.models.some(m => m.modelRef === effRef));
+        if (!catalogRef.current || !hasCatalogEntry) {
+          void reload();
+        }
+      } else {
+        void reload();
+      }
+    });
+  }, [deviceId, botId, reload, updateConfigState]);
 
   const commitMutation = useCallback((mutate: (next: CenterModelSelection) => void, successText?: string): Promise<void> => {
     pendingMutationsRef.current += 1;
@@ -212,6 +254,7 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
         if (!alive.current) return;
         pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
         updateConfigState(next, pendingMutationsRef.current === 0);
+        publishBotModelConfigChange({ kind: 'bot', deviceId, botId, config: next, source: sourceRef.current ?? undefined });
         flashNotice(successText ?? tRef.current('已保存', 'Saved'));
       } catch (failure) {
         if (!alive.current) return;
@@ -220,6 +263,10 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
           setDraft({ ...configRef.current.overrides });
         }
         handleFailure(failure);
+        const code = failureCode(failure);
+        if ((code === 'REVISION_CONFLICT' || code === 'REQUEST_CONFLICT') && pendingMutationsRef.current === 0) {
+          void reload();
+        }
       } finally {
         if (alive.current) setSavingCount(c => Math.max(0, c - 1));
       }
@@ -227,7 +274,7 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
 
     saveQueueRef.current = task.catch(() => {});
     return task;
-  }, [api, identity, deviceId, botId, flashNotice, handleFailure, updateConfigState]);
+  }, [api, identity, deviceId, botId, flashNotice, handleFailure, reload, updateConfigState]);
 
   const selectModelRef = useCallback(
     (value: string | undefined) => commitMutation(next => assignSelectionKey(next, 'modelRef', value)),
@@ -257,14 +304,19 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
       });
       if (!alive.current) return;
       updateConfigState(next, true);
+      publishBotModelConfigChange({ kind: 'bot', deviceId, botId, config: next, source: sourceRef.current ?? undefined });
       flashNotice(successNotice || tRef.current('已保存', 'Saved'));
     } catch (failure) {
       if (!alive.current) return;
       handleFailure(failure);
+      const code = failureCode(failure);
+      if (code === 'REVISION_CONFLICT' || code === 'REQUEST_CONFLICT') {
+        void reload();
+      }
     } finally {
       if (alive.current) setSavingCount(c => Math.max(0, c - 1));
     }
-  }, [api, identity, deviceId, botId, draft, flashNotice, handleFailure, updateConfigState]);
+  }, [api, identity, deviceId, botId, draft, flashNotice, handleFailure, reload, updateConfigState]);
 
   const login = useCallback(async (_password: string) => {
     await reload();
@@ -318,7 +370,14 @@ export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentit
     setError,
     dismissError: () => setError(''),
     dismissNotice: () => setNotice(''),
-    setStarredModels: starredModels => setCatalog(previous => previous ? { ...previous, starredModels } : previous),
+    setStarredModels: starredModels => {
+      setCatalog(previous => {
+        const next = previous ? { ...previous, starredModels } : previous;
+        catalogRef.current = next;
+        return next;
+      });
+      publishBotModelConfigChange({ kind: 'stars', starredModels, source: sourceRef.current ?? undefined });
+    },
     setModelRef,
     setThinkingLevel,
     setCodemode,
