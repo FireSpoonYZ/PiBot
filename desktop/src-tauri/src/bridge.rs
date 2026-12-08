@@ -225,15 +225,48 @@ impl ObserverState {
   }
 
   fn enqueue(&mut self, frame: Value, terminal: bool) -> Result<(), BridgeError> {
+    let in_flight_bytes = self.in_flight.as_ref().map_or(0, |inf| inf.bytes);
+    if !terminal {
+      if let Some(tail) = self.fifo.back_mut().filter(|tail| !tail.terminal) {
+        if let Some(merged_frame) = try_coalesce_primary_event(&tail.frame, &frame) {
+          let merged_bytes = serde_json::to_vec(&merged_frame)
+            .map_err(|_| {
+              BridgeError::new(
+                "INVALID_JSON",
+                "failed to serialize observation frame",
+                "unconfirmed",
+              )
+            })?
+            .len();
+          let next_fifo_bytes = self
+            .fifo_bytes
+            .checked_sub(tail.bytes)
+            .and_then(|v| v.checked_add(merged_bytes))
+            .unwrap_or(usize::MAX);
+          if next_fifo_bytes.saturating_add(in_flight_bytes) > MAX_OBSERVER_FIFO_BYTES {
+            return Err(BridgeError::new(
+              "OBSERVER_OVERFLOW",
+              "observation event queue bounds exceeded",
+              "unconfirmed",
+            ));
+          }
+          tail.frame = merged_frame;
+          tail.bytes = merged_bytes;
+          self.fifo_bytes = next_fifo_bytes;
+          return Ok(());
+        }
+      }
+    }
+
     let bytes = serde_json::to_vec(&frame)
       .map_err(|_| {
         BridgeError::new("INVALID_JSON", "failed to serialize observation frame", "unconfirmed")
       })?
       .len();
     let in_flight_frames = usize::from(self.in_flight.is_some());
-    let in_flight_bytes = self.in_flight.as_ref().map_or(0, |inf| inf.bytes);
     if self.fifo.len() + in_flight_frames >= MAX_OBSERVER_FRAME_FIFO
-      || self.fifo_bytes + in_flight_bytes + bytes > MAX_OBSERVER_FIFO_BYTES
+      || self.fifo_bytes.saturating_add(in_flight_bytes).saturating_add(bytes)
+        > MAX_OBSERVER_FIFO_BYTES
     {
       return Err(BridgeError::new(
         "OBSERVER_OVERFLOW",
@@ -244,6 +277,98 @@ impl ObserverState {
     self.fifo.push_back(ObserverFrame { frame, bytes, terminal });
     self.fifo_bytes += bytes;
     Ok(())
+  }
+}
+
+enum PrimaryFrameKind<'a> {
+  Snapshot,
+  Update(&'a Map<String, Value>),
+}
+
+struct PrimaryEventMeta<'a> {
+  observation_id: &'a str,
+  bot_id: &'a str,
+  conversation_id: &'a str,
+  sequence: u64,
+  kind: PrimaryFrameKind<'a>,
+}
+
+fn parse_primary_event(event: &Value) -> Option<PrimaryEventMeta<'_>> {
+  let outer = event.as_object()?;
+  if outer.get("type").and_then(Value::as_str) != Some("event") || outer.contains_key("error") {
+    return None;
+  }
+  let observation_id = outer
+    .get("observationId")
+    .and_then(Value::as_str)
+    .filter(|s| !s.trim().is_empty())?;
+  let inner = outer.get("frame").and_then(Value::as_object)?;
+  if inner.contains_key("scopeId") {
+    return None;
+  }
+  let bot_id = inner
+    .get("botId")
+    .and_then(Value::as_str)
+    .filter(|s| !s.trim().is_empty())?;
+  let conversation_id = inner
+    .get("conversationId")
+    .and_then(Value::as_str)
+    .filter(|s| !s.trim().is_empty())?;
+  let sequence = inner.get("sequence").and_then(Value::as_u64)?;
+  let kind = match inner.get("type").and_then(Value::as_str)? {
+    "snapshot" => {
+      inner.get("state").and_then(Value::as_object)?;
+      PrimaryFrameKind::Snapshot
+    }
+    "update" => {
+      let changes = inner.get("changes").and_then(Value::as_object)?;
+      PrimaryFrameKind::Update(changes)
+    }
+    _ => return None,
+  };
+  Some(PrimaryEventMeta {
+    observation_id,
+    bot_id,
+    conversation_id,
+    sequence,
+    kind,
+  })
+}
+
+fn try_coalesce_primary_event(tail_event: &Value, incoming_event: &Value) -> Option<Value> {
+  let tail = parse_primary_event(tail_event)?;
+  let incoming = parse_primary_event(incoming_event)?;
+  if tail.observation_id != incoming.observation_id
+    || tail.bot_id != incoming.bot_id
+    || tail.conversation_id != incoming.conversation_id
+  {
+    return None;
+  }
+
+  match (tail.kind, incoming.kind) {
+    (PrimaryFrameKind::Snapshot | PrimaryFrameKind::Update(_), PrimaryFrameKind::Snapshot) => {
+      Some(incoming_event.clone())
+    }
+    (PrimaryFrameKind::Snapshot, PrimaryFrameKind::Update(incoming_changes)) => {
+      let mut merged = tail_event.clone();
+      let merged_frame = merged.get_mut("frame").and_then(Value::as_object_mut)?;
+      let merged_state = merged_frame.get_mut("state").and_then(Value::as_object_mut)?;
+      for (k, v) in incoming_changes {
+        merged_state.insert(k.clone(), v.clone());
+      }
+      merged_frame.insert("sequence".to_string(), Value::from(incoming.sequence));
+      Some(merged)
+    }
+    (PrimaryFrameKind::Update(_), PrimaryFrameKind::Update(incoming_changes)) => {
+      let mut merged = tail_event.clone();
+      let merged_frame = merged.get_mut("frame").and_then(Value::as_object_mut)?;
+      let merged_changes = merged_frame.get_mut("changes").and_then(Value::as_object_mut)?;
+      for (k, v) in incoming_changes {
+        merged_changes.insert(k.clone(), v.clone());
+      }
+      merged_frame.insert("sequence".to_string(), Value::from(incoming.sequence));
+      Some(merged)
+    }
   }
 }
 
@@ -1362,9 +1487,10 @@ fn handle_stdout_frame(
           .and_then(Value::as_str)
           == Some("end");
 
-      // Enqueue into the bounded per-observation FIFO, then pump the next frame
-      // when the in-flight event has been acked. Terminal frames stay until
-      // they are delivered and acked; no frame is dropped or merged.
+      // Enqueue into the bounded per-observation FIFO (coalescing consecutive
+      // queued primary chat snapshot/update frames at the tail), then pump the
+      // next frame when the in-flight event has been acked. Terminal frames
+      // stay ordered until they are delivered and acked.
       {
         let mut guard = session.lock().unwrap();
         let Some(state) = guard.observers.get_mut(&observation_id) else {
@@ -1743,5 +1869,553 @@ mod tests {
     *bridge.inner.session.lock().unwrap() = Some(Arc::clone(&session2));
     assert!(!is_session_current(&bridge.inner, &session1));
     assert!(is_session_current(&bridge.inner, &session2));
+  }
+
+  fn dummy_observer() -> ObserverState {
+    ObserverState::new(Channel::new(|_| Ok(())), 1, 1, false, false)
+  }
+
+  fn primary_snapshot(
+    obs_id: &str,
+    bot_id: &str,
+    conv_id: &str,
+    seq: u64,
+    state: Value,
+  ) -> Value {
+    json!({
+      "type": "event",
+      "observationId": obs_id,
+      "frame": {
+        "type": "snapshot",
+        "botId": bot_id,
+        "conversationId": conv_id,
+        "sequence": seq,
+        "state": state,
+      }
+    })
+  }
+
+  fn primary_update(
+    obs_id: &str,
+    bot_id: &str,
+    conv_id: &str,
+    seq: u64,
+    changes: Value,
+  ) -> Value {
+    json!({
+      "type": "event",
+      "observationId": obs_id,
+      "frame": {
+        "type": "update",
+        "botId": bot_id,
+        "conversationId": conv_id,
+        "sequence": seq,
+        "changes": changes,
+      }
+    })
+  }
+
+  #[test]
+  fn primary_updates_coalesce_while_in_flight_without_overflow() {
+    let mut state = dummy_observer();
+    state.in_flight = Some(InflightObservationEvent {
+      delivery_id: "g1-o1-d1".to_string(),
+      terminal: false,
+      bytes: 128,
+    });
+
+    // First queued update establishes fields including opaque tool/wait payloads.
+    state
+      .enqueue(
+        primary_update(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          2,
+          json!({
+            "busy": true,
+            "tools": [{"id": "t1", "status": "running"}],
+            "durableWaits": [{"id": "w1", "status": "pending"}],
+            "activity": {"phase": "running", "detail": "step-1"},
+            "queued": ["q1"],
+            "streamingText": "a",
+          }),
+        ),
+        false,
+      )
+      .unwrap();
+
+    // Enqueue > MAX_OBSERVER_FRAME_FIFO (8) consecutive updates while in_flight stays busy.
+    for seq in 3..=10u64 {
+      state
+        .enqueue(
+          primary_update(
+            "obs-1",
+            "bot-1",
+            "conv-1",
+            seq,
+            json!({ "streamingText": format!("chunk-{seq}") }),
+          ),
+          false,
+        )
+        .unwrap();
+    }
+
+    // Shallow top-level overwrite: replacing `activity` must NOT deep-merge `detail`.
+    state
+      .enqueue(
+        primary_update(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          11,
+          json!({ "activity": {"phase": "settling"} }),
+        ),
+        false,
+      )
+      .unwrap();
+    assert_eq!(
+      state.fifo.back().unwrap().frame["frame"]["changes"]["activity"],
+      json!({ "phase": "settling" })
+    );
+
+    // Explicit null, empty array, and busy: false must overwrite prior values verbatim.
+    state
+      .enqueue(
+        primary_update(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          12,
+          json!({ "activity": null, "queued": [], "busy": false, "lastEntryId": 42 }),
+        ),
+        false,
+      )
+      .unwrap();
+
+    assert_eq!(state.fifo.len(), 1);
+    let inflight = state.in_flight.as_ref().unwrap();
+    assert_eq!(inflight.delivery_id, "g1-o1-d1");
+    assert_eq!(inflight.bytes, 128);
+
+    let tail_event = &state.fifo.back().unwrap().frame;
+    assert!(tail_event.get("deliveryId").is_none());
+    let inner = tail_event["frame"].as_object().unwrap();
+    assert_eq!(inner.get("type").and_then(Value::as_str), Some("update"));
+    assert_eq!(inner.get("sequence").and_then(Value::as_u64), Some(12));
+    assert!(!inner.contains_key("baseSequence"));
+
+    let changes = inner.get("changes").and_then(Value::as_object).unwrap();
+    assert_eq!(changes.get("tools"), Some(&json!([{"id": "t1", "status": "running"}])));
+    assert_eq!(changes.get("durableWaits"), Some(&json!([{"id": "w1", "status": "pending"}])));
+    assert_eq!(changes.get("streamingText"), Some(&json!("chunk-10")));
+    assert_eq!(changes.get("activity"), Some(&Value::Null));
+    assert_eq!(changes.get("queued"), Some(&json!([])));
+    assert_eq!(changes.get("busy"), Some(&json!(false)));
+    assert_eq!(changes.get("lastEntryId"), Some(&json!(42)));
+  }
+
+  #[test]
+  fn primary_snapshot_and_update_coalesce_transitions() {
+    // snapshot + update -> stays snapshot with shallow-overwritten state & updated sequence
+    let mut state = dummy_observer();
+    state
+      .enqueue(
+        primary_snapshot(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          10,
+          json!({
+            "busy": true,
+            "tools": [{"id": "t1"}],
+            "durableWaits": [{"id": "w1"}],
+            "activity": {"phase": "running", "step": 1},
+            "keep": "unchanged",
+          }),
+        ),
+        false,
+      )
+      .unwrap();
+    state
+      .enqueue(
+        primary_update(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          11,
+          json!({
+            "activity": {"phase": "done"},
+            "queued": [],
+          }),
+        ),
+        false,
+      )
+      .unwrap();
+    assert_eq!(
+      state.fifo.back().unwrap().frame["frame"]["state"]["activity"],
+      json!({ "phase": "done" })
+    );
+    state
+      .enqueue(
+        primary_update(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          12,
+          json!({
+            "activity": null,
+            "busy": false,
+          }),
+        ),
+        false,
+      )
+      .unwrap();
+
+    assert_eq!(state.fifo.len(), 1);
+    let merged_snap = state.fifo.back().unwrap().frame["frame"].as_object().unwrap();
+    assert_eq!(merged_snap.get("type").and_then(Value::as_str), Some("snapshot"));
+    assert_eq!(merged_snap.get("sequence").and_then(Value::as_u64), Some(12));
+    let snap_state = merged_snap.get("state").and_then(Value::as_object).unwrap();
+    assert_eq!(snap_state.get("keep"), Some(&json!("unchanged")));
+    assert_eq!(snap_state.get("tools"), Some(&json!([{"id": "t1"}])));
+    assert_eq!(snap_state.get("durableWaits"), Some(&json!([{"id": "w1"}])));
+    assert_eq!(snap_state.get("queued"), Some(&json!([])));
+    assert_eq!(snap_state.get("activity"), Some(&Value::Null));
+    assert_eq!(snap_state.get("busy"), Some(&json!(false)));
+
+    // update + snapshot -> replaced wholesale by new snapshot (old optional fields vanish)
+    let mut state2 = dummy_observer();
+    state2
+      .enqueue(
+        primary_update(
+          "obs-1",
+          "bot-1",
+          "conv-1",
+          20,
+          json!({
+            "busy": true,
+            "obsoleteOptional": "stale",
+            "tools": [{"id": "old"}],
+          }),
+        ),
+        false,
+      )
+      .unwrap();
+    let incoming_snap = primary_snapshot(
+      "obs-1",
+      "bot-1",
+      "conv-1",
+      21,
+      json!({ "busy": false, "lastEntryId": 99 }),
+    );
+    state2.enqueue(incoming_snap.clone(), false).unwrap();
+    assert_eq!(state2.fifo.len(), 1);
+    assert_eq!(state2.fifo.back().unwrap().frame, incoming_snap);
+    assert!(state2.fifo.back().unwrap().frame["frame"]["state"].get("obsoleteOptional").is_none());
+
+    // snapshot + snapshot -> replaced wholesale by newer snapshot
+    let incoming_snap2 = primary_snapshot("obs-1", "bot-1", "conv-1", 22, json!({ "busy": false }));
+    state2.enqueue(incoming_snap2.clone(), false).unwrap();
+    assert_eq!(state2.fifo.len(), 1);
+    assert_eq!(state2.fifo.back().unwrap().frame, incoming_snap2);
+    assert!(state2.fifo.back().unwrap().frame["frame"]["state"].get("lastEntryId").is_none());
+  }
+
+  #[test]
+  fn primary_update_followed_by_end_preserves_order() {
+    let mut state = dummy_observer();
+    state.in_flight = Some(InflightObservationEvent {
+      delivery_id: "g1-o1-d1".to_string(),
+      terminal: false,
+      bytes: 64,
+    });
+
+    state
+      .enqueue(primary_update("obs-1", "bot-1", "conv-1", 1, json!({ "busy": true })), false)
+      .unwrap();
+    state
+      .enqueue(primary_update("obs-1", "bot-1", "conv-1", 2, json!({ "busy": false })), false)
+      .unwrap();
+    let end_event = json!({
+      "type": "event",
+      "observationId": "obs-1",
+      "frame": { "type": "end" }
+    });
+    state.enqueue(end_event.clone(), true).unwrap();
+
+    assert_eq!(state.fifo.len(), 2);
+    assert!(!state.fifo[0].terminal);
+    assert_eq!(state.fifo[0].frame["frame"]["sequence"].as_u64(), Some(2));
+    assert_eq!(state.fifo[0].frame["frame"]["changes"]["busy"], json!(false));
+    assert!(state.fifo[1].terminal);
+    assert_eq!(state.fifo[1].frame, end_event);
+  }
+
+  #[test]
+  fn non_primary_or_mismatched_frames_never_coalesce() {
+    let base = primary_update("obs-1", "bot-1", "conv-1", 1, json!({ "busy": true }));
+
+    let non_coalescing_pairs: Vec<(Value, Value)> = vec![
+      // Different observationId
+      (base.clone(), primary_update("obs-2", "bot-1", "conv-1", 2, json!({ "busy": false }))),
+      // Different botId
+      (base.clone(), primary_update("obs-1", "bot-2", "conv-1", 2, json!({ "busy": false }))),
+      // Different conversationId
+      (base.clone(), primary_update("obs-1", "bot-1", "conv-2", 2, json!({ "busy": false }))),
+      // Empty botId / conversationId
+      (base.clone(), primary_update("obs-1", "", "conv-1", 2, json!({ "busy": false }))),
+      (base.clone(), primary_update("obs-1", "bot-1", "", 2, json!({ "busy": false }))),
+      // Work frame carrying scopeId (non-null or null)
+      (
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "update",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "scopeId": "work-1",
+            "sequence": 1,
+            "changes": { "busy": true }
+          }
+        }),
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "update",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "scopeId": "work-1",
+            "sequence": 2,
+            "changes": { "busy": false }
+          }
+        }),
+      ),
+      (
+        base.clone(),
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "update",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "scopeId": null,
+            "sequence": 2,
+            "changes": { "busy": false }
+          }
+        }),
+      ),
+      // scope-snapshot + scope-update
+      (
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "scope-snapshot",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "sequence": 1,
+            "state": {}
+          }
+        }),
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "scope-update",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "sequence": 2,
+            "changes": {}
+          }
+        }),
+      ),
+      // browser-frame
+      (
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "browser-frame",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "sequence": 1,
+            "data": "a"
+          }
+        }),
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "browser-frame",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "sequence": 2,
+            "data": "b"
+          }
+        }),
+      ),
+      // Error envelope
+      (
+        base.clone(),
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "error": { "code": "TIMEOUT", "message": "boom", "outcome": "unconfirmed" }
+        }),
+      ),
+      // Invalid sequence (negative) or non-object changes
+      (
+        base.clone(),
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "update",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "sequence": -1,
+            "changes": { "busy": false }
+          }
+        }),
+      ),
+      (
+        base,
+        json!({
+          "type": "event",
+          "observationId": "obs-1",
+          "frame": {
+            "type": "update",
+            "botId": "bot-1",
+            "conversationId": "conv-1",
+            "sequence": 2,
+            "changes": []
+          }
+        }),
+      ),
+    ];
+
+    for (first, second) in non_coalescing_pairs {
+      assert!(try_coalesce_primary_event(&first, &second).is_none());
+      let mut state = dummy_observer();
+      state.enqueue(first, false).unwrap();
+      state.enqueue(second, false).unwrap();
+      assert_eq!(state.fifo.len(), 2);
+    }
+  }
+
+  #[test]
+  fn fifo_bytes_accounting_across_coalesce_dequeue_and_overflow() {
+    let session = dummy_session(1);
+    {
+      let mut guard = session.lock().unwrap();
+      guard.observers.insert("obs-1".to_string(), dummy_observer());
+      guard
+        .observers
+        .get_mut("obs-1")
+        .unwrap()
+        .enqueue(primary_snapshot("obs-1", "bot-1", "conv-1", 1, json!({ "busy": true })), false)
+        .unwrap();
+    }
+    // Pump first frame into in_flight; FIFO drains to 0 bytes.
+    assert!(pump_observation_channel(&session, "obs-1").is_ok());
+    {
+      let mut guard = session.lock().unwrap();
+      let state = guard.observers.get_mut("obs-1").unwrap();
+      assert!(state.fifo.is_empty());
+      assert_eq!(state.fifo_bytes, 0);
+      assert_eq!(state.in_flight.as_ref().unwrap().delivery_id, "g1-o1-d1");
+
+      // Multiple in-place coalesces that grow, shrink, and switch to snapshot.
+      let sequence_of_frames = [
+        primary_update("obs-1", "bot-1", "conv-1", 2, json!({ "text": "short" })),
+        primary_update("obs-1", "bot-1", "conv-1", 3, json!({ "text": "x".repeat(512) })),
+        primary_update("obs-1", "bot-1", "conv-1", 4, json!({ "text": null })),
+        primary_snapshot("obs-1", "bot-1", "conv-1", 5, json!({ "busy": false })),
+      ];
+      for ev in sequence_of_frames {
+        state.enqueue(ev, false).unwrap();
+        assert_eq!(state.fifo.len(), 1);
+        let expected = serde_json::to_vec(&state.fifo[0].frame).unwrap().len();
+        assert_eq!(state.fifo[0].bytes, expected);
+        assert_eq!(state.fifo_bytes, expected);
+      }
+
+      let end_ev = json!({
+        "type": "event",
+        "observationId": "obs-1",
+        "frame": { "type": "end" }
+      });
+      state.enqueue(end_ev, true).unwrap();
+      assert_eq!(state.fifo.len(), 2);
+      assert_eq!(state.fifo_bytes, state.fifo[0].bytes + state.fifo[1].bytes);
+
+      // Ack in_flight so next pump drains the coalesced snapshot.
+      state.in_flight = None;
+    }
+    assert!(pump_observation_channel(&session, "obs-1").is_ok());
+    {
+      let mut guard = session.lock().unwrap();
+      let state = guard.observers.get_mut("obs-1").unwrap();
+      assert_eq!(state.fifo.len(), 1);
+      assert_eq!(state.fifo_bytes, state.fifo[0].bytes);
+      assert_eq!(state.in_flight.as_ref().unwrap().delivery_id, "g1-o1-d2");
+      assert!(!state.in_flight.as_ref().unwrap().terminal);
+      state.in_flight = None;
+    }
+    // Pump final `end` frame and verify fifo_bytes returns to exact 0.
+    assert!(pump_observation_channel(&session, "obs-1").is_ok());
+    {
+      let guard = session.lock().unwrap();
+      let state = guard.observers.get("obs-1").unwrap();
+      assert!(state.fifo.is_empty());
+      assert_eq!(state.fifo_bytes, 0);
+      assert_eq!(state.in_flight.as_ref().unwrap().delivery_id, "g1-o1-d3");
+      assert!(state.in_flight.as_ref().unwrap().terminal);
+    }
+
+    // Overflow during coalesce must reject without corrupting tail or fifo_bytes.
+    let mut bounded = dummy_observer();
+    let initial = primary_update(
+      "obs-1",
+      "bot-1",
+      "conv-1",
+      1,
+      json!({ "note": "a".repeat(300) }),
+    );
+    bounded.enqueue(initial.clone(), false).unwrap();
+    let orig_bytes = bounded.fifo_bytes;
+    assert_eq!(orig_bytes, serde_json::to_vec(&initial).unwrap().len());
+    bounded.in_flight = Some(InflightObservationEvent {
+      delivery_id: "g1-o1-d1".to_string(),
+      terminal: false,
+      bytes: MAX_OBSERVER_FIFO_BYTES - orig_bytes - 10,
+    });
+
+    let err = bounded
+      .enqueue(
+        primary_update("obs-1", "bot-1", "conv-1", 2, json!({ "extra": "b".repeat(200) })),
+        false,
+      )
+      .unwrap_err();
+    assert_eq!(err.code, "OBSERVER_OVERFLOW");
+    assert_eq!(err.outcome, "unconfirmed");
+    assert_eq!(bounded.fifo.len(), 1);
+    assert_eq!(bounded.fifo_bytes, orig_bytes);
+    assert_eq!(bounded.fifo[0].bytes, orig_bytes);
+    assert_eq!(bounded.fifo[0].frame, initial);
+
+    // A shrinking coalesce at the same byte ceiling still succeeds and reduces fifo_bytes.
+    bounded
+      .enqueue(primary_update("obs-1", "bot-1", "conv-1", 3, json!({ "note": null })), false)
+      .unwrap();
+    assert_eq!(bounded.fifo.len(), 1);
+    let shrunk_bytes = serde_json::to_vec(&bounded.fifo[0].frame).unwrap().len();
+    assert!(shrunk_bytes < orig_bytes);
+    assert_eq!(bounded.fifo[0].bytes, shrunk_bytes);
+    assert_eq!(bounded.fifo_bytes, shrunk_bytes);
   }
 }

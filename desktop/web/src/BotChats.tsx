@@ -125,17 +125,23 @@ import { BotBoard } from '../../../web/src/BotBoard';
 import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget } from '../../../web/src/useBotBoard';
 import {
   advanceChatBoardRefresh,
+  advancePrimaryHistoryCatchUp,
   appendPrimaryHistoryTail,
+  createPrimaryLiveRecoveryState,
   durableWaitsSignature,
   hasPendingWaitOverlay,
   mergePrimaryHistoryTail,
+  onPrimaryLiveDisconnected,
+  onPrimaryLiveSnapshot,
   primaryHistoryTailKey,
   readHistoryLineage,
   readPrimaryHistoryTailCursor,
   trackLiveEntryForDirectory,
   type ChatBoardSyncState,
   type LiveEntryBaseline,
+  type PrimaryHistoryCatchUpState,
   type PrimaryHistoryTail,
+  type PrimaryLiveRecoveryState,
 } from './primaryChatSync';
 import {
   botActivityText,
@@ -3682,12 +3688,29 @@ function PrimaryChatPane({
   }
 
   const [observedLive, setObservedLive] = useState<{ session: string; state: BotLiveState } | null>(null);
-  const rawLive = observedLive && (!online || observedLive.session === sess) ? observedLive.state : null;
+  const observedLiveRef = useRef(observedLive);
+  observedLiveRef.current = observedLive;
+  const rawLive = observedLive ? observedLive.state : null;
   const live = isStaleLiveState(rawLive, clearedThroughEntryId) ? null : rawLive;
-  const [liveLast, setLiveLast] = useState<string | null>(null);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [liveRecovering, setLiveRecovering] = useState(false);
+  const liveRecoveringRef = useRef(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [liveEnded, setLiveEnded] = useState(false);
   const [watchTick, setWatchTick] = useState(0);
+  const hasSeenLive = live !== null;
+  const livePaused = !online || liveEnded || liveError !== null || (hasSeenLive && !liveConnected);
+  const recoveryRef = useRef<PrimaryLiveRecoveryState>(createPrimaryLiveRecoveryState());
+  const retryTimerRef = useRef<number | null>(null);
+  const tErrRef = useRef(tErr);
+  tErrRef.current = tErr;
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => clearRetryTimer(), [clearRetryTimer]);
   const [stoppingSession, setStoppingSession] = useState<string | null>(null);
   const [confirmedStopTarget, setConfirmedStopTarget] = useState<string | null>(null);
   const stopButtonRef = useRef<HTMLButtonElement>(null);
@@ -3832,6 +3855,10 @@ function PrimaryChatPane({
     if (imageUploading) return;
     const curActivity = resolveBotActivity(live);
     const curTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : turnAdmission;
+    if (livePaused) {
+      setSendError('实时状态未同步时暂无法编辑历史消息，当前编辑内容已保留，请等待同步恢复或按 Esc 取消。');
+      return;
+    }
     if (
       stopping ||
       Boolean(live?.busy) ||
@@ -4324,11 +4351,12 @@ function PrimaryChatPane({
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const hasLive = live !== null;
   useEffect(() => {
+    if (livePaused) return;
     const next = advanceChatBoardRefresh(boardSyncRef.current, rawTailKey, live);
     boardSyncRef.current = next;
     setBoardRefreshSeq(next.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawTailKey, hasLive, live?.busy, live?.lastEntryId]);
+  }, [livePaused, rawTailKey, hasLive, live?.busy, live?.lastEntryId]);
   const boardTarget: BotBoardTarget | undefined = identity ? {
     key: botBoardKey(`${identity.profileId}|${identity.kind}`, identity.targetDeviceId, bot.botId),
     hostKey: identity.targetDeviceId,
@@ -4347,7 +4375,7 @@ function PrimaryChatPane({
     refreshKey: String(boardRefreshSeq),
   });
   const transcriptActive = pageActive && transcriptVisible && online && chatBoard.visible &&
-    !inspectorTab && !liveEnded && !liveError;
+    !inspectorTab && !livePaused;
   const boardRecord = boardTarget ? chatBoard.records.get(boardTarget.key) : undefined;
   const resultId = boardRecord?.item?.conversationId === bot.primaryConversationId
     ? boardRecord.item.lastResult?.id
@@ -4379,7 +4407,6 @@ function PrimaryChatPane({
    */
   // 重连后的读取属于新代次，旧请求既不能覆盖它，也不能吞掉这次刷新。
   const latestFlightRef = useRef<{ session: string; dirty: boolean; full: boolean } | null>(null);
-  const prevBusyRef = useRef(false);
 
   const applyCutoff = useCallback((candidate: number, invalidateFlight = true): boolean => {
     const normalized = readClearedThroughEntryId(candidate) ?? 0;
@@ -4591,16 +4618,38 @@ function PrimaryChatPane({
     }
   }, [api, identity, isCurrentSession, loadRawLatest]);
 
-  // busy true→false 下降沿触发合并刷新与上下文用量刷新；live.busy 首帧为 true 也等下一轮完结。
+  // 历史水位补读：覆盖 busy 下降沿、合帧导致的 idle→idle 水位前移以及重连首帧补读。
+  const historyCatchUpRef = useRef<PrimaryHistoryCatchUpState | null>(null);
+  const needsReconnectCatchUpRef = useRef(false);
   useEffect(() => {
-    const wasBusy = prevBusyRef.current;
-    const busy = Boolean(live?.busy);
-    prevBusyRef.current = busy;
-    if (wasBusy && !busy) {
+    if (!online || !liveConnected || live === null) return;
+    const reconnected = needsReconnectCatchUpRef.current;
+    needsReconnectCatchUpRef.current = false;
+    const { state: nextState, shouldCatchUp } = advancePrimaryHistoryCatchUp(
+      historyCatchUpRef.current,
+      rawTailKey,
+      live,
+      { reconnected },
+    );
+    historyCatchUpRef.current = nextState;
+    if (shouldCatchUp) {
       void loadRawLatest();
       void refreshContextStatus();
     }
-  }, [live?.busy, loadRawLatest, refreshContextStatus]);
+  }, [online, liveConnected, rawTailKey, live, loadRawLatest, refreshContextStatus]);
+
+  const handleManualResync = useCallback(() => {
+    clearRetryTimer();
+    recoveryRef.current = createPrimaryLiveRecoveryState();
+    needsReconnectCatchUpRef.current = true;
+    liveRecoveringRef.current = false;
+    setLiveConnected(false);
+    setLiveRecovering(false);
+    setLiveError(null);
+    setLiveEnded(false);
+    setWatchTick((n) => n + 1);
+    void loadRaw();
+  }, [clearRetryTimer, loadRaw]);
 
   // 问卷等待集合变化后，尾页之前条目的等待覆盖可能已过期：下一次读取改为完整读取。
   const liveWaitsSignature = durableWaitsSignature(live?.durableWaits);
@@ -4615,45 +4664,125 @@ function PrimaryChatPane({
   const liveEntryBaselineRef = useRef<LiveEntryBaseline | null>(null);
 
   useEffect(() => {
-    // 离线/页面不可见（远端页切回本机）不发 observe：保留最后读取的 live 数据，重连后被动重建。
-    if (!identity || !api.transportConnected || !pageActive || !isCurrentSession()) return;
+    // 离线/页面不可见/已归档不发 observe：保留最后读取的 live 数据，重连或切回后被动重建。
+    if (!identity || !api.transportConnected || !online || !pageActive || isArchived || !isCurrentSession()) {
+      clearRetryTimer();
+      setLiveConnected(false);
+      if (observedLiveRef.current !== null) {
+        needsReconnectCatchUpRef.current = true;
+      }
+      if (!online) {
+        recoveryRef.current = createPrimaryLiveRecoveryState();
+        liveRecoveringRef.current = false;
+        setLiveRecovering(false);
+      } else if (!pageActive || isArchived) {
+        liveRecoveringRef.current = false;
+        setLiveRecovering(false);
+        if (isArchived) {
+          recoveryRef.current = createPrimaryLiveRecoveryState();
+          setLiveEnded(false);
+          setLiveError(null);
+        }
+      }
+      return;
+    }
     const localSess = sess;
     let disposed = false;
+    let settled = false;
     let handle: { close(): Promise<void> } | null = null;
+    const closeHandle = () => {
+      if (handle) {
+        const closing = handle;
+        handle = null;
+        void closing.close().catch(() => {});
+      }
+    };
+    const onObserveTerminal = (
+      terminal: { kind: 'end' } | { kind: 'error'; error: unknown; prefix?: string },
+    ) => {
+      if (disposed || settled || !isCurrentSession() || sessionKey(api.identity) !== localSess) return;
+      settled = true;
+      closeHandle();
+      clearRetryTimer();
+      const code = terminal.kind === 'error' ? toError(terminal.error).code : null;
+      if (code === 'BOT_NOT_FOUND') {
+        liveRecoveringRef.current = false;
+        setLiveRecovering(false);
+        setLiveConnected(false);
+        readScope.suspend();
+        onBotDeletedRef.current(bot.botId);
+        return;
+      }
+      needsReconnectCatchUpRef.current = true;
+      setLiveConnected(false);
+      setLiveEnded(true);
+      void loadRawLatest();
+      if (terminal.kind === 'end') {
+        onLiveActivityRef.current?.();
+      }
+      if (api.transportConnected && pageActive && !isArchived) {
+        const { state: nextRec, retryDelayMs } = onPrimaryLiveDisconnected(recoveryRef.current, {
+          code,
+          nowMs: Date.now(),
+        });
+        recoveryRef.current = nextRec;
+        if (retryDelayMs !== null) {
+          liveRecoveringRef.current = true;
+          setLiveRecovering(true);
+          setLiveError(null);
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            if (mountedRef.current) setWatchTick((n) => n + 1);
+          }, retryDelayMs);
+        } else {
+          liveRecoveringRef.current = false;
+          setLiveRecovering(false);
+          if (terminal.kind === 'error') {
+            setLiveError((terminal.prefix ?? '') + tErrRef.current(terminal.error));
+          } else {
+            setLiveError(null);
+          }
+        }
+      } else {
+        liveRecoveringRef.current = false;
+        setLiveRecovering(false);
+        if (!api.transportConnected) {
+          recoveryRef.current = createPrimaryLiveRecoveryState();
+          setLiveError(null);
+        }
+      }
+    };
     void (async () => {
       if (disposed) return;
-      setObservedLive(null);
-      setLiveError(null);
-      setLiveEnded(false);
-      setLiveLast(null);
+      setLiveConnected(false);
+      if (!liveRecoveringRef.current) {
+        setLiveError(null);
+        setLiveEnded(false);
+      }
       const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
       try {
         const h = api.observe(identity, target, (ev) => {
-          if (disposed || !isCurrentSession()) return;
+          if (disposed || settled || !isCurrentSession()) return;
           if (sessionKey(api.identity) !== localSess) return;
           if ('error' in ev) {
             const err = ev as Extract<DesktopObservationEvent, { error: unknown }>;
-            if (toError(err.error).code === 'BOT_NOT_FOUND') {
-              readScope.suspend();
-              onBotDeletedRef.current(bot.botId);
-              return;
-            }
-            setLiveError(tErr(err.error));
-            setLiveEnded(true);
+            onObserveTerminal({ kind: 'error', error: err.error });
             return;
           }
           const f = ev.frame;
           if (f.type === 'end') {
-            setLiveEnded(true);
-            setLiveLast(new Date().toISOString());
-            // 观察订阅结束兜底重读最新页；常规轮次完结由 busy 下降沿触发（见下）。
-            void loadRawLatest();
-            onLiveActivityRef.current?.();
+            onObserveTerminal({ kind: 'end' });
             return;
           }
           if ('scopeId' in f) return;
-          setLiveLast(new Date().toISOString());
           if (f.type === 'snapshot') {
+            clearRetryTimer();
+            recoveryRef.current = onPrimaryLiveSnapshot(recoveryRef.current, Date.now());
+            liveRecoveringRef.current = false;
+            setLiveConnected(true);
+            setLiveEnded(false);
+            setLiveError(null);
+            setLiveRecovering(false);
             const resetFromLive = latestResetEntryIdFromItems(f.state.history);
             const advanced = resetFromLive > cutoffRef.current ? applyCutoff(resetFromLive) : false;
             setObservedLive({ session: localSess, state: f.state });
@@ -4705,30 +4834,24 @@ function PrimaryChatPane({
             }
           }
         });
-        h.ready.catch((e) => {
-          if (!disposed && isCurrentSession()) {
-            if (toError(e).code === 'BOT_NOT_FOUND') {
-              readScope.suspend();
-              onBotDeletedRef.current(bot.botId);
-              return;
-            }
-            setLiveError('观察建立失败：' + tErr(e));
-            setLiveEnded(true);
-          }
-        });
-        handle = h;
-      } catch (e) {
-        if (!disposed && isCurrentSession()) {
-          setLiveError(tErr(e));
-          setLiveEnded(true);
+        if (disposed || settled) {
+          void h.close().catch(() => {});
+          return;
         }
+        handle = h;
+        h.ready.catch((e) => {
+          onObserveTerminal({ kind: 'error', error: e, prefix: '观察建立失败：' });
+        });
+      } catch (e) {
+        onObserveTerminal({ kind: 'error', error: e });
       }
     })();
     return () => {
       disposed = true;
-      if (handle) void handle.close().catch(() => {});
+      clearRetryTimer();
+      closeHandle();
     };
-  }, [api, applyCutoff, sess, bot.botId, watchTick, online, pageActive, loadRawLatest, isCurrentSession]);
+  }, [api, applyCutoff, clearRetryTimer, sess, bot.botId, watchTick, online, pageActive, isArchived, loadRawLatest, isCurrentSession, readScope]);
 
   async function stopTask() {
     if (!identity || stopping || !api.transportConnected) return;
@@ -4798,7 +4921,7 @@ function PrimaryChatPane({
       void refreshOutboxPending();
     } catch (e) {
       if (!isCurrentSession()) return;
-      setLiveError('停止失败：' + tErr(e));
+      setSendError('停止失败：' + tErr(e));
       reportUnlessTargetOffline(api, e);
     } finally {
       if (mountedRef.current) setStoppingSession(current => current === sess ? null : current);
@@ -4964,10 +5087,10 @@ function PrimaryChatPane({
     setRawError(null);
   }, [bot.botId]);
 
-  // 被动读取：离线不自动 call，重连后刷新。
+  // 被动读取：离线/不可见不自动 call，重连或切回页面后刷新。
   useEffect(() => {
-    if (identity && api.transportConnected) void loadRaw();
-  }, [loadRaw, identity, online]);
+    if (identity && api.transportConnected && pageActive) void loadRaw();
+  }, [loadRaw, identity, online, pageActive]);
 
   // 重连/切换后被动刷新 Host 准入状态；离线保留最后显示，不自动请求。
   useEffect(() => {
@@ -5068,7 +5191,7 @@ function PrimaryChatPane({
     : transcriptActivity;
   const liveBusy = isBotActivityBusy(activity);
   const canStop = canStopBotActivity(activity);
-  const questionnaireLive = online && !isArchived && live !== null && !liveEnded && !liveError &&
+  const questionnaireLive = !livePaused && online && !isArchived && live !== null &&
     activity.phase !== 'stopping' && activity.phase !== 'interrupting';
   const pendingQuestionnaire = questionnaireLive && live.busy && activity.source !== 'room' && activity.source !== 'dm'
     ? readToolPresentation(live.tools?.find(tool => tool.status === 'running' &&
@@ -5116,6 +5239,7 @@ function PrimaryChatPane({
   const isSendingMessage = receiptBusy && slashBusy === null;
   // 智能体忙碌时禁止发起或提交历史消息编辑；已打开的编辑内容保留，待空闲后可重试或按 Esc 取消。
   const isBusyForEdit =
+    livePaused ||
     liveBusy ||
     Boolean(live?.busy) ||
     (live?.queuedCount ?? 0) > 0 ||
@@ -5217,19 +5341,19 @@ function PrimaryChatPane({
 
   const statusText = !online
     ? `目标 ${deviceName}（${bot.role}）离线：显示最后读取的数据`
-    : liveError
-      ? liveError
-      : liveEnded
-        ? '实时状态更新已暂停'
-        : live
-          ? awaitingAnswer ?? (
-              isSendingMessage && !isBotActivityBusy(activity)
-                ? (activity.webhookStopPending ? '发送中 · Webhook停止待同步' : '发送中')
-                : botActivityText(activity, t)
-            )
-          : isSendingMessage
-            ? '发送中'
-            : '正在建立观察…';
+    : livePaused
+      ? (liveRecovering
+          ? t('实时进度已暂停，正在自动同步…', 'Live updates paused, syncing…')
+          : (liveError || t('实时进度已暂停', 'Live updates paused')))
+      : live
+        ? awaitingAnswer ?? (
+            isSendingMessage && !isBotActivityBusy(activity)
+              ? (activity.webhookStopPending ? '发送中 · Webhook停止待同步' : '发送中')
+              : botActivityText(activity, t)
+          )
+        : isSendingMessage
+          ? '发送中'
+          : '正在建立观察…';
 
   function openInspector(tab: InspectorTab, trigger?: HTMLElement | null) {
     const opener = trigger ?? (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -5247,27 +5371,26 @@ function PrimaryChatPane({
   const inspectorPage = inspectorPages.find(page => page.id === inspectorTab);
   const isProfilePage = inspectorTab === 'profile';
   const isManagementPage = inspectorTab === 'management';
-  const pendingBrowserTakeover = online && !isArchived && live?.busy && !liveEnded && !liveError
+  const pendingBrowserTakeover = !livePaused && online && !isArchived && live?.busy
     ? (live.tools
         ?.map(tool => (tool.status === 'running' ? readToolPresentation(tool.presentation) : null))
         .find(pres => pres?.kind === 'google-browser-takeover') ?? null)
     : null;
   const isUploading = imageUploading || uploadStrip.items.some((item) => item.status === 'uploading');
   const awaitingSecurityApproval = Boolean(
-    pendingBrowserTakeover ||
-      (online &&
-        !isArchived &&
-        live?.busy &&
-        !liveEnded &&
-        !liveError &&
-        live.tools?.some((tool) => {
-          if (tool.status !== 'running' || !tool.presentation) return false;
-          const pres = readToolPresentation(tool.presentation);
-          return (
-            (pres?.kind === 'vault-unlock' && pres.status === 'pending') ||
-            (pres?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND && pres.status === 'pending')
-          );
-        })),
+    !livePaused &&
+      (pendingBrowserTakeover ||
+        (online &&
+          !isArchived &&
+          live?.busy &&
+          live.tools?.some((tool) => {
+            if (tool.status !== 'running' || !tool.presentation) return false;
+            const pres = readToolPresentation(tool.presentation);
+            return (
+              (pres?.kind === 'vault-unlock' && pres.status === 'pending') ||
+              (pres?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND && pres.status === 'pending')
+            );
+          }))),
   );
   const settingsTab = inspectorPage && inspectorPage.id !== 'management' ? inspectorPage.id : null;
   primaryShortcutBlockedRef.current = browserOpen || stopConfirmOpen || confirmArchive || confirmDelete || confirmClear;
@@ -5390,7 +5513,7 @@ function PrimaryChatPane({
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
 
-    if (activeQuestionnaire) {
+    if (!livePaused && activeQuestionnaire) {
       items.push({
         id: 'active-questionnaire',
         priority: 90,
@@ -5408,7 +5531,7 @@ function PrimaryChatPane({
             active
             docked
             collapsible
-            disabled={!online || isArchived}
+            disabled={livePaused || !online || isArchived}
             onSubmit={(input) => submitQuestionnaire(activeQuestionnaire.presentation.installationId, input)}
             t={t}
           />
@@ -5662,6 +5785,7 @@ function PrimaryChatPane({
     return items;
   }, [
     isArchived,
+    livePaused,
     activeQuestionnaire,
     online,
     submitQuestionnaire,
@@ -5743,8 +5867,8 @@ function PrimaryChatPane({
             isPrimary={isPrimary && !isArchived}
             starBadge={isPrimary && !isArchived}
             platformBadge={devicePlatform}
-            busy={liveBusy}
-            reflecting={Boolean(live?.learning?.active)}
+            busy={!livePaused && liveBusy}
+            reflecting={Boolean(!livePaused && live?.learning?.active)}
             offline={!online}
             size={30}
           />
@@ -5757,7 +5881,7 @@ function PrimaryChatPane({
             </span>
           </span>
           <span
-            className={`live-dot${liveBusy ? ' busy' : online && !liveError ? ' online' : ''}`}
+            className={`live-dot${!livePaused && liveBusy ? ' busy' : online && !livePaused ? ' online' : ''}`}
             title={statusText}
             aria-label={statusText}
           />
@@ -5840,20 +5964,29 @@ function PrimaryChatPane({
 
       {isManagementPage ? null : managementError}
 
-      {liveEnded && online && !liveError && !rawError ? (
+      {online && livePaused && liveRecovering && !rawError ? (
         <InlineBanner
           compact
           tone="neutral"
           role="status"
           className="chat-top-banner"
-          title={t('实时状态更新已暂停，不影响 Bot 继续运行。', 'Live status updates paused; the bot continues running.')}
+          title={t('实时进度已暂停，正在自动同步最新结果…', 'Live updates paused, syncing latest results…')}
+        />
+      ) : null}
+      {online && liveEnded && !liveRecovering && !liveError && !rawError ? (
+        <InlineBanner
+          compact
+          tone="neutral"
+          role="status"
+          className="chat-top-banner"
+          title={t('实时进度已暂停。', 'Live updates paused.')}
           actions={
             <button
               type="button"
               className="secondary-button"
-              onClick={() => setWatchTick((n) => n + 1)}
+              onClick={handleManualResync}
             >
-              {t('重新同步', 'Reconnect stream')}
+              {t('重新同步', 'Resync')}
             </button>
           }
         />
@@ -5872,11 +6005,13 @@ function PrimaryChatPane({
       <ChatTranscript
         entries={rawItems}
         live={live}
+        livePaused={livePaused}
+        liveRecovering={online && liveRecovering}
         clearedThroughEntryId={clearedThroughEntryId}
         bot={bot}
         knownBots={knownBots}
         activity={transcriptActivity}
-        awaitingAnswer={Boolean(awaitingAnswer || activeQuestionnaire)}
+        awaitingAnswer={Boolean(!livePaused && (awaitingAnswer || activeQuestionnaire))}
         awaitingSecurityApproval={awaitingSecurityApproval}
         isUploading={isUploading}
         transientEvent={transientEvent}
@@ -5908,14 +6043,10 @@ function PrimaryChatPane({
         googleContext={googleContext}
         attachmentFetcher={attachmentFetcher}
         loading={online && rawLoading}
-        error={online ? (rawError || liveError) : null}
+        error={online ? (rawError || (!liveRecovering ? liveError : null)) : null}
         hasMore={false}
         onLoadMore={() => void loadRaw()}
-        onRetry={() => {
-          setLiveError(null);
-          setWatchTick((n) => n + 1);
-          void loadRaw();
-        }}
+        onRetry={handleManualResync}
         onOpenLearnedSkills={() => openInspector('skills')}
         canEditTurns={canEditTurns}
         editingEntryId={activeEditing?.entryId ?? null}
@@ -6117,7 +6248,7 @@ function PrimaryChatPane({
           }}
           hasQuoteReply={Boolean(!activeEditing && quoteReply)}
           onCancelQuoteReply={() => setQuoteReply(null)}
-          hasDockedQuestionnaire={Boolean(activeQuestionnaire)}
+          hasDockedQuestionnaire={Boolean(!livePaused && activeQuestionnaire)}
           bottomLeftControl={
             <QuickModelEffortPopover
               api={centerApi}

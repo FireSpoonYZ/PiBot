@@ -618,16 +618,22 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
     const ack = (ev: WireEvent): void => {
       if (typeof ev.deliveryId === 'string') {
         void this.transport.request('observe_ack', { observationId, deliveryId: ev.deliveryId }).catch((e) => {
-          // ACK 失败收束观察并显示错误；绝不重放 ACK 或自动重订阅。
+          // ACK 失败本地闭合观察并通知原订阅者；绝不重放 ACK、自动重订阅或弹全局横幅。
           if (!closed) {
             closed = true;
-            this.reportError(
-              new DesktopRemoteError({
-                code: 'OBSERVE_ACK_FAILED',
-                message: `观察确认失败，观察已关闭：${toError(e).message}`,
-                outcome: 'unconfirmed',
-              }),
-            );
+            try {
+              onEvent({
+                type: 'event',
+                observationId,
+                error: {
+                  code: 'OBSERVE_ACK_FAILED',
+                  message: `观察确认失败，观察已关闭：${toError(e).message}`,
+                  outcome: 'unconfirmed',
+                },
+              });
+            } catch (cbErr) {
+              this.reportError(cbErr);
+            }
             void ready
               .then(() => this.transport.unobserve(observationId), () => undefined)
               .catch(() => {});
