@@ -7,6 +7,7 @@
 // 且只输出固定安全文案，不回显原始错误消息。
 import { clipMemoryText, renderHindsightRecall } from './hindsight-format.js';
 import { createOperationCatalog } from './operations/operation-catalog.js';
+import { isRetryableError } from './client/client-retry.js';
 
 const MAX_OUTPUT_BYTES = 50 * 1024;
 
@@ -257,12 +258,37 @@ const REMOTE_CATALOG_TOOL_NAMES = new Set([
   'hindsight_knowledge',
 ]);
 
+/**
+ * 编目工具错误归类：只有网络/超时/5xx 才是后端不可用；HTTP 4xx 按状态映射，
+ * 其余普通错误都是网络调用之前抛出的本地校验/业务错误（配置禁用、参数缺失），
+ * 绝不能兜底成 HINDSIGHT_UNAVAILABLE 让模型误判后端宕机。
+ */
+function catalogErrorCode(error) {
+  if (TOOL_ERROR_CODES.has(error?.code)) return error.code;
+  const status = typeof error?.statusCode === 'number'
+    ? error.statusCode
+    : typeof error?.status === 'number' ? error.status : undefined;
+  if (status !== undefined && status >= 400 && status < 600) {
+    if (status === 401 || status === 403) return 'HINDSIGHT_AUTH_FAILED';
+    if (status === 404) return 'HINDSIGHT_NOT_FOUND';
+    if (status === 409) return 'HINDSIGHT_CONFLICT';
+    if (status >= 500) return 'HINDSIGHT_UNAVAILABLE';
+    return 'HINDSIGHT_INVALID_REQUEST';
+  }
+  if (isRetryableError(error)) return 'HINDSIGHT_UNAVAILABLE';
+  return 'INVALID_ARGUMENT';
+}
+
 function buildPiCatalogTools(controller, defineTool, namespace) {
   if (!controller?.piDeps) return [];
   const catalog = createOperationCatalog(controller.piDeps);
+  // banks.user.enabled 由宿主绑定时的 sharedMemory 配置决定（覆盖磁盘配置，随绑定重建而更新），
+  // 关闭时 retain_global 不可能成功，直接不暴露，避免诱导模型弃用主库 hindsight_retain。
+  const userBankEnabled = controller.piDeps.getConfig?.()?.banks?.user?.enabled === true;
   const extraTools = [];
   for (const catalogTool of catalog.tools) {
     if (DURABLE_CORE_TOOL_NAMES.has(catalogTool.name)) continue;
+    if (catalogTool.name === 'hindsight_retain_global' && !userBankEnabled) continue;
     const rawName = catalogTool.name;
     const suffix = rawName.startsWith('hindsight_')
       ? rawName.slice('hindsight_'.length)
@@ -319,17 +345,9 @@ function buildPiCatalogTools(controller, defineTool, namespace) {
             if (error?.name === 'AbortError' || context?.abortSignal?.aborted) {
               throw error;
             }
-            if (!TOOL_ERROR_CODES.has(error?.code)) {
-              return {
-                ...output({
-                  code: 'HINDSIGHT_UNAVAILABLE',
-                  message: SAFE_ERROR_MESSAGES.HINDSIGHT_UNAVAILABLE,
-                }),
-                isError: true,
-              };
-            }
-            const message = SAFE_ERROR_MESSAGES[error.code] ?? error.code;
-            return { ...output({ code: error.code, message }), isError: true };
+            const code = catalogErrorCode(error);
+            const message = SAFE_ERROR_MESSAGES[code] ?? code;
+            return { ...output({ code, message }), isError: true };
           }
         },
       }),
