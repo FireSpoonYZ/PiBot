@@ -193,9 +193,13 @@ export const operations = [
   // ---- Host Scheduled Tasks (fixed Host RPC: scheduleTask) ----
   defineOperation({
     name: 'automation_schedule_list',
-    description: 'List scheduled tasks for a target Bot on an online Host device via fixed scheduleTask RPC. Returns the target Host now (Unix ms) and timeZone alongside task summaries.',
+    description: 'List scheduled task summaries (without full prompt text) for a target Bot on an online Host device via fixed scheduleTask RPC. Supports optional enabled filter and cursor/limit pagination; returns the target Host now (Unix ms) and timeZone.',
     properties: {
       ...SCHEDULE_TARGET_PROPERTIES,
+      enabled: {
+        type: 'boolean',
+        description: 'Optional filter by enabled state (true for active schedules only, false for paused schedules only).',
+      },
       cursor: {
         anyOf: [
           { type: 'string', pattern: UUID_PATTERN },
@@ -211,6 +215,22 @@ export const operations = [
       },
     },
     required: [],
+    readOnly: true,
+    destructive: false,
+  }),
+
+  defineOperation({
+    name: 'automation_schedule_get',
+    description: 'Get full details (including full prompt, skills, and alarm settings) of a single scheduled task by UUID for a target Bot on an online Host device via fixed scheduleTask RPC.',
+    properties: {
+      ...SCHEDULE_TARGET_PROPERTIES,
+      id: {
+        type: 'string',
+        pattern: UUID_PATTERN,
+        description: 'Canonical UUID of the scheduled task to inspect.',
+      },
+    },
+    required: ['id'],
     readOnly: true,
     destructive: false,
   }),

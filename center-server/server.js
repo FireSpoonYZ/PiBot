@@ -149,6 +149,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
     // disconnect cleanup; the center keeps sole ownership of shutdown.
     relay = await openRelayServer({ dataRoot, httpServer: app.server, onHostDisconnect: (deviceId) => { if (!closing) learning?.cancelDevice(deviceId); } });
     bridge = openHostBridge({ dataRoot, store, relay });
+    store.setDevicePlatformResolver((deviceId) => bridge.registry.get(deviceId)?.platform);
     oauth = openMcpOAuth({ store, publicUrl });
     googleAccounts = await openGoogleAccounts({ store, publicUrl });
     googleWorkspaceMcp = createGoogleWorkspaceMcpAdapter({
@@ -159,7 +160,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
     const builtinAdapters = new Map([[GOOGLE_WORKSPACE_INSTALLATION_ID, googleWorkspaceMcp]]);
     execution = openCenterExecution({ store, packages: { getInstalled: id => packages.getInstalled(id) }, oauth, builtinAdapters });
     packages = await openPackageManager({ dataRoot, store, npmPath: npmPath || join(dirname(require.resolve('npm/package.json')), 'bin', 'npm-cli.js'), onChange: id => routes?.notifyInstallation(id), withActivation: (id, publish) => execution.withActivation(id, publish), probeCenterMcp: (installation, config, identity) => execution.probeGlobal(installation, config, identity) });
-    await initializeBuiltinPlugins({ dataRoot, store, packages });
+    await initializeBuiltinPlugins({ dataRoot, store, packages, bridge });
     antigravity = openAntigravity({ dataRoot });
     catalog = openModelCatalog({ store, dataRoot, antigravity, onChange: () => routes?.notifyAll() });
     await catalog.ready;

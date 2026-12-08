@@ -23,11 +23,16 @@ function errorResult(code, message) {
   return { output: [{ type: 'text', text: JSON.stringify({ code, message }) }], isError: true };
 }
 
-function summarize(doc, outcome) {
+function summarize(doc, outcome, { includeTasks = false } = {}) {
   const tasks = snapshotOf(doc);
   const counts = { pending: 0, in_progress: 0, completed: 0 };
   for (const task of tasks) counts[task.status] += 1;
-  return JSON.stringify({ ...outcome, total: tasks.length, ...counts, tasks });
+  return JSON.stringify({
+    ...outcome,
+    total: tasks.length,
+    ...counts,
+    ...(includeTasks ? { tasks } : {}),
+  });
 }
 
 // read is a DocumentReader (ToolExecutionApi or the section input's read).
@@ -35,7 +40,7 @@ async function run(args, read, commit, api, context, installationId, Todos) {
   if (args.action === 'list') {
     const doc = await read.snapshot(Todos, api.conversationId, context);
     return {
-      output: [{ type: 'text', text: summarize(doc, { status: 'ok', action: 'list' }) }],
+      output: [{ type: 'text', text: summarize(doc, { status: 'ok', action: 'list' }, { includeTasks: true }) }],
       details: { presentation: presentation(installationId, doc) },
     };
   }

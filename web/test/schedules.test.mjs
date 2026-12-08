@@ -211,9 +211,17 @@ test('createScheduleManager (Node SQLite): multi-bot CRUD, CAS, and durable one-
       time: '09:00',
     });
     assert.equal(createdWorker.task.title, '巡检任务');
-    assert.equal(createdWorker.task.prompt, '检查构建状态');
+    assert.equal(Object.hasOwn(createdWorker.task, 'prompt'), false);
     assert.equal(createdWorker.task.revision, 1);
     assert.equal(createdWorker.task.enabled, true);
+
+    // Single-item get returns full prompt and metadata
+    const workerDetail = await schedules.execute(workerBot, {
+      action: 'get',
+      id: createdWorker.task.id,
+    });
+    assert.equal(workerDetail.task.prompt, '检查构建状态');
+    assert.equal(workerDetail.task.revision, 1);
 
     // Primary bot's schedule list is isolated from workerBot's schedule list
     const primaryList = await schedules.execute(primaryBot, { action: 'list' });
@@ -447,6 +455,86 @@ test('schedule_task tool: works for non-primary Bot, room/dm contexts, and cross
     assert.equal(remoteCalls[0].botId, 'remote-bot-1');
 
     await schedules.close();
+  } finally {
+    await schedules?.close();
+    host.close();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('schedule_task slim receipts: 20x600-char list stays compact, supports enabled filter and get detail', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'schedule-slim-test-'));
+  const host = openHost({ dataRoot });
+  let schedules = null;
+  try {
+    const bot = host.createBot({
+      requestId: 'req-slim',
+      role: 'SlimBot',
+      cwd: dataRoot,
+      makePrimary: true,
+    });
+    schedules = createScheduleManager({ host, getRuntime: () => null, isOnline: () => true });
+    schedules.start();
+
+    const longPrompt = '每日巡检并汇总关键告警和日志变化，必要时输出处理建议。'.repeat(25);
+    assert.ok(longPrompt.length >= 600);
+
+    const createdIds = [];
+    for (let i = 0; i < 20; i += 1) {
+      const res = await schedules.execute(bot, {
+        action: 'create',
+        title: `定时任务 ${i + 1}`,
+        prompt: `${i + 1}: ${longPrompt}`,
+        repeat: 'daily',
+        time: `${String(i % 24).padStart(2, '0')}:30`,
+      });
+      assert.equal(Object.hasOwn(res.task, 'prompt'), false);
+      assert.equal(typeof res.task.nextRunAt, 'number');
+      createdIds.push(res.task.id);
+    }
+
+    // Disable 5 tasks via setEnabled and confirm compact receipt without prompt
+    for (let i = 0; i < 5; i += 1) {
+      const toggled = await schedules.execute(bot, {
+        action: 'setEnabled',
+        id: createdIds[i],
+        revision: 1,
+        enabled: false,
+      });
+      assert.equal(toggled.task.enabled, false);
+      assert.equal(toggled.task.revision, 2);
+      assert.equal(toggled.task.nextRunAt, 0);
+      assert.equal(Object.hasOwn(toggled.task, 'prompt'), false);
+    }
+
+    // Default list returns 20 compact summaries without prompt (< 4 KiB vs ~42 KiB previously)
+    const listedAll = await schedules.execute(bot, { action: 'list' });
+    assert.equal(listedAll.tasks.length, 20);
+    assert.equal(listedAll.tasks.every((item) => !Object.hasOwn(item, 'prompt')), true);
+    const allBytes = Buffer.byteLength(JSON.stringify(listedAll), 'utf8');
+    assert.ok(allBytes < 4500, `expected compact 20-item list (<4500 bytes), got ${allBytes}`);
+
+    // Filter enabled=true / enabled=false
+    const listedEnabled = await schedules.execute(bot, { action: 'list', enabled: true });
+    assert.equal(listedEnabled.tasks.length, 15);
+    assert.equal(listedEnabled.tasks.every((item) => item.enabled === true), true);
+
+    const listedPaused = await schedules.execute(bot, { action: 'list', enabled: false });
+    assert.equal(listedPaused.tasks.length, 5);
+    assert.equal(listedPaused.tasks.every((item) => item.enabled === false), true);
+
+    // Get returns full prompt for editing / inspection
+    const detail = await schedules.execute(bot, { action: 'get', id: createdIds[0] });
+    assert.equal(detail.task.id, createdIds[0]);
+    assert.equal(detail.task.prompt, `1: ${longPrompt}`);
+    assert.equal(detail.task.revision, 2);
+    assert.equal(detail.task.enabled, false);
+
+    // Unknown id returns NOT_FOUND
+    await assert.rejects(
+      () => schedules.execute(bot, { action: 'get', id: '00000000-0000-4000-8000-000000000099' }),
+      (err) => err?.code === 'NOT_FOUND',
+    );
   } finally {
     await schedules?.close();
     host.close();

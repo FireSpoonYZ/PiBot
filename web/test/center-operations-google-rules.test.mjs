@@ -117,9 +117,15 @@ test('automation scopes and botTargets gate listing, receipts, creation, and cha
   await assert.rejects(operations.call(read, createRule, { ...TARGET, ...RULE }), { code: 'FORBIDDEN' });
 
   const { rule: main } = await operations.call(write, createRule, { ...TARGET, ...RULE });
+  assert.equal(Object.hasOwn(main, 'instruction'), false);
   const { rule: other } = await operations.call({ kind: 'bot', ...OTHER }, createRule, RULE);
   const { items } = await operations.call(read, listRules, {});
   assert.deepEqual(items.map(item => item.id), [main.id]);
+  assert.equal(Object.hasOwn(items[0], 'instruction'), false);
+  const { rule: mainDetail } = await operations.call(read, 'automation_google_rule_get', { id: main.id });
+  assert.equal(mainDetail.instruction, RULE.instruction);
+  await assert.rejects(operations.call(read, 'automation_google_rule_get', { id: other.id }), { code: 'FORBIDDEN' });
+  await assert.rejects(operations.call(write, 'automation_google_rule_get', { id: main.id }), { code: 'FORBIDDEN' });
   await assert.rejects(operations.call(read, eventsList, { id: other.id }), { code: 'FORBIDDEN' });
   await assert.rejects(operations.call(write, createRule, { ...OTHER, ...RULE }), { code: 'FORBIDDEN' });
   for (const args of [{ id: main.id, botId: OTHER.botId }, { id: other.id, botId: TARGET.botId }]) {

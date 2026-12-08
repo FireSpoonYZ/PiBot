@@ -28,7 +28,7 @@ All tools take `deviceId` + `botId` for the TARGET Bot — which may be another 
 
 ## Model selection
 
-- `get_bot_model({deviceId, botId})` → Center-managed `modelRef` (provider/modelId), `thinkingLevel`, and the available catalog.
+- `get_bot_model({deviceId, botId, includeCatalog?})` → Center-managed `modelRef` (provider/modelId) and `thinkingLevel` (pass `includeCatalog: true` only when you need the available model catalog).
 - `set_bot_model({deviceId, botId, modelRef?, thinkingLevel?, codemode?, codemodeOnly?, expectedRevision?})` — `thinkingLevel` is one of `off|minimal|low|medium|high|xhigh|max`; `null` clears an override. CAS via `expectedRevision`.
 
 ## Capabilities

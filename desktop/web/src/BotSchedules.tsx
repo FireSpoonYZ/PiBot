@@ -305,7 +305,25 @@ export function BotSchedules({
     setNotice(null);
   }
 
-  function openEdit(task: ScheduleTaskItem) {
+  const loadTaskDetail = useCallback(
+    async (task: ScheduleTaskItem): Promise<ScheduleTaskItem | null> => {
+      if (typeof task.prompt === 'string') return task;
+      if (!online) return null;
+      const res = (await api.call(identity, 'scheduleTask', {
+        botId,
+        input: { action: 'get', id: task.id },
+      })) as Record<string, unknown>;
+      const detailed = res?.task as ScheduleTaskItem | undefined;
+      if (!detailed || typeof detailed.id !== 'string') return null;
+      if (mountedRef.current) {
+        setTasks((prev) => prev.map((item) => (item.id === detailed.id ? { ...item, ...detailed } : item)));
+      }
+      return detailed;
+    },
+    [api, identity, botId, online],
+  );
+
+  function applyEditDraft(task: ScheduleTaskItem) {
     const days =
       Array.isArray(task.weekdays) && task.weekdays.length > 0
         ? task.weekdays.slice().sort((a, b) => a - b)
@@ -330,6 +348,32 @@ export function BotSchedules({
     setEditing('edit');
     setError(null);
     setNotice(null);
+  }
+
+  async function openEdit(task: ScheduleTaskItem) {
+    if (typeof task.prompt === 'string') {
+      applyEditDraft(task);
+      return;
+    }
+    if (!online || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const detailed = await loadTaskDetail(task);
+      if (!mountedRef.current) return;
+      if (!detailed) {
+        setError(t('无法读取定时任务详情', 'Failed to load schedule details'));
+        return;
+      }
+      applyEditDraft(detailed);
+    } catch (e) {
+      if (mountedRef.current) {
+        setError(t(`读取定时任务详情失败：${toError(e).message}`, `Failed to load schedule details: ${toError(e).message}`));
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   async function toggleEnabled(task: ScheduleTaskItem) {
@@ -771,7 +815,7 @@ export function BotSchedules({
                     type="button"
                     className="bot-sched-card-body"
                     disabled={!online || busy}
-                    onClick={() => openEdit(task)}
+                    onClick={() => void openEdit(task)}
                   >
                     <strong className="bot-sched-title">{task.title || t('未命名定时任务', 'Untitled schedule')}</strong>
                     <span className="bot-sched-next">
@@ -797,7 +841,14 @@ export function BotSchedules({
                     <span className="bot-sched-toggle-knob" />
                   </button>
                 </div>
-                <details className="bot-sched-disclosure">
+                <details
+                  className="bot-sched-disclosure"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open && typeof task.prompt !== 'string' && online) {
+                      void loadTaskDetail(task).catch(() => {});
+                    }
+                  }}
+                >
                   <summary>
                     <ChevronRight size={13} className="bot-sched-disclosure-chevron" aria-hidden="true" />
                     <span>{t('任务详情', 'Details')}</span>

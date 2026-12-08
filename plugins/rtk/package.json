@@ -1,0 +1,7 @@
+{
+  "name": "@e-launcher/plugin-rtk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Built-in Pi Durable plugin wrapping bash with bundled rtk-oss v1.3.0 for compact human-readable command output"
+}

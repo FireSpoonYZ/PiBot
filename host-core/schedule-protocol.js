@@ -46,7 +46,8 @@ const UPDATE_FIELDS = new Set([
 
 const DELETE_FIELDS = new Set(['action', 'id', 'revision']);
 const ENABLE_FIELDS = new Set(['action', 'id', 'revision', 'enabled']);
-const LIST_FIELDS = new Set(['action', 'cursor', 'limit']);
+const LIST_FIELDS = new Set(['action', 'cursor', 'limit', 'enabled']);
+const GET_FIELDS = new Set(['action', 'id']);
 const EXACT_ALARM_FIELDS = new Set(['action']);
 
 export function validateScheduleSkills(value) {
@@ -177,7 +178,20 @@ export function normalizeScheduleTaskInput(input) {
         }
         out.limit = input.limit;
       }
+      if (input.enabled !== undefined) {
+        if (typeof input.enabled !== 'boolean') {
+          throw invalid('enabled 必须是布尔值');
+        }
+        out.enabled = input.enabled;
+      }
       return out;
+    }
+    case 'get': {
+      rejectUnknownFields(input, GET_FIELDS);
+      return {
+        action: 'get',
+        id: assertCanonicalUuid(input.id, 'id'),
+      };
     }
     case 'create': {
       rejectUnknownFields(input, CREATE_FIELDS);

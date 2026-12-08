@@ -388,3 +388,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## RTK (`rtk-oss`)
+
+The built-in `e-launcher.rtk` Pi Durable plugin bundles unmodified official OSS
+release binaries of **rtk-oss v1.3.0** (<https://github.com/rtk-ai/rtk/releases/tag/v1.3.0>)
+for Windows (`x86_64-pc-windows-msvc`) and Linux (`x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl`) at plugin archive build time via
+`scripts/prepare-builtin-plugins.mjs` with pinned SHA-256 verification. Android
+APKs do not bundle Linux binaries.
+
+- Repository: https://github.com/rtk-ai/rtk
+- Release tag: `v1.3.0` (`rtk-oss-*` assets)
+- License: Apache License 2.0; the full upstream license text is retained at
+  [`licenses/rtk-1.3.0-Apache-2.0.txt`](licenses/rtk-1.3.0-Apache-2.0.txt) and
+  bundled inside `rtk.tgz` as `LICENSE-RTK-APACHE-2.0.txt`.

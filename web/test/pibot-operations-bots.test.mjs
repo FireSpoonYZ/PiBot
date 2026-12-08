@@ -769,6 +769,7 @@ test('SOUL read/write enforces CAS, rejects self-targeting over Center relay wit
   );
   assert.equal(updated.revision, UPDATED_SHA256);
   assert.equal(updated.status, 'applied');
+  assert.equal('text' in updated, false);
   assert.equal('extraField' in updated, false);
 
   // Invalid revision or oversized SOUL text rejected before calling bridge

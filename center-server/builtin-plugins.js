@@ -11,7 +11,7 @@ const VERSIONED_UPGRADE_PLUGIN_IDS = new Set([
   'e-launcher.hindsight',
 ]);
 
-export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
+export async function initializeBuiltinPlugins({ dataRoot, store, packages, bridge }) {
   const directory = fileURLToPath(new URL('../build/builtin-plugins/', import.meta.url));
   const manifest = JSON.parse(await readFile(path.join(directory, 'manifest.json'), 'utf8'));
   const receiptFile = path.join(dataRoot, 'builtin-plugins.json');
@@ -81,7 +81,10 @@ export async function initializeBuiltinPlugins({ dataRoot, store, packages }) {
     initialized[retireKey] = true;
     await saveInitialized();
   }
-  // Bots that already existed when a new default capability (e.g. vault) shipped never ran initializeBotDefaults for it; the backfill is idempotent and keeps explicit disables.
-  store.backfillDefaultBindings();
+  // Bots that already existed when a new default capability (e.g. vault, rtk) shipped never ran initializeBotDefaults for it; the backfill is idempotent and keeps explicit disables.
+  const resolveDevicePlatform = typeof bridge?.registry?.get === 'function'
+    ? (deviceId) => bridge.registry.get(deviceId)?.platform
+    : undefined;
+  store.backfillDefaultBindings({ resolveDevicePlatform });
   store.reconcileMemoryPolicyBindings?.();
 }
