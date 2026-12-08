@@ -9,6 +9,7 @@ import {
   resolveToolPresentationActive,
 } from './chatTurnModel';
 import { BotDmFoldCard } from './BotDmCard';
+import { resolveToolDisplayParts } from './botToolActivity';
 import { copyToClipboard } from './center-admin/primitives';
 import { LabelStack } from './layout';
 import {
@@ -367,14 +368,21 @@ export function ToolCallCard({
   const sendToSummary = sendTo
     ? [sendToTarget, sendToAction].filter(Boolean).join(' · ')
     : undefined;
+  const mcpDisplay = !sendTo ? resolveToolDisplayParts(tool.name, tool.displayName) : null;
 
   const rowContent = (
     <>
       <span className="tool-call-icon" aria-hidden="true">{icon}</span>
       {sendTo ? (
         <span className="tool-call-name is-prose">{sendToSummary || tool.name}</span>
+      ) : mcpDisplay ? (
+        <span className="tool-call-name" title={isCoarse ? undefined : tool.name}>
+          <span className="tool-call-mcp-server">{mcpDisplay.server}</span>
+          <span className="tool-call-mcp-sep" aria-hidden="true">/</span>
+          <span>{mcpDisplay.tool}</span>
+        </span>
       ) : (
-        <span className="tool-call-name">{tool.name}</span>
+        <span className="tool-call-name">{tool.displayName || tool.name}</span>
       )}
       {!sendTo && tool.argSummary ? (
         <span className="tool-call-summary" title={isCoarse ? undefined : tool.argSummary}>

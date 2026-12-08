@@ -399,7 +399,7 @@ export function summarizeToolCalls(
     const tool = flattened[i];
     if (tool.status === 'running') hasRunning = true;
     if (tool.status === 'error') errorCount += 1;
-    const cat = classifyToolName(tool.name);
+    const cat = classifyToolName(tool.displayName || tool.name);
     counts[cat] = (counts[cat] ?? 0) + 1;
     if (!firstSeen.has(cat)) firstSeen.set(cat, i);
   }

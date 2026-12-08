@@ -565,7 +565,7 @@ export function createPluginManager({
     const plugin = capability.kind === 'mcp' ? await createMcpDriver(args)
       : capability.kind === 'skill' ? await createSkillDriver(args)
       : await loadNativePlugin({ ...args, entry: manifest.components?.host?.entry });
-    const instance = { key, installationId: id, plugin, manifest, version: capability.targetVersion,
+    const instance = { key, installationId: id, kind: capability.kind, plugin, manifest, version: capability.targetVersion,
       bots: new Map(), taskExtension: null };
     instances.set(key, instance);
     if (plugin.durableTasks?.length) {
@@ -746,6 +746,7 @@ export function createPluginManager({
   function validateStaged(botId, staged, keep, releasing, fail) {
     // 排除全部受管插件扩展（含将被替换的 releasing）：toolNames 先仅收集非插件内置扩展，
     // 再单独加回当前 Bot 保留的 keep 扩展，避免原位替换同一能力时与旧扩展自身工具名冲突。
+    const toolKey = (name) => String(name ?? '').toLowerCase();
     const pluginExtensions = new Set(releasing);
     for (const instance of instances.values()) {
       for (const entry of instance.bots.values()) {
@@ -754,17 +755,47 @@ export function createPluginManager({
     }
     const toolNames = new Set(registry.snapshot().installed()
       .filter((extension) => !pluginExtensions.has(extension))
-      .flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)));
+      .flatMap((extension) => (extension.tools ?? []).map((tool) => toolKey(tool.name))));
+    const mcpToolNames = new Set();
     let contextProvider = false;
     for (const id of keep) {
-      const entry = boundEntry(botId, id)?.entry;
-      for (const tool of entry?.extension?.tools ?? []) toolNames.add(tool.name);
+      const found = boundEntry(botId, id);
+      const entry = found?.entry;
+      const isMcp = found?.instance?.kind === 'mcp';
+      for (const tool of entry?.extension?.tools ?? []) {
+        const key = toolKey(tool.name);
+        toolNames.add(key);
+        if (isMcp) mcpToolNames.add(key);
+      }
       if (entry?.bot.requestContributions?.prepareContext) contextProvider = true;
     }
+    const ordered = [...staged].sort((a, b) => {
+      const aGoogle = a.id === GOOGLE_WORKSPACE_INSTALLATION_ID ? 0 : 1;
+      const bGoogle = b.id === GOOGLE_WORKSPACE_INSTALLATION_ID ? 0 : 1;
+      return aGoogle - bGoogle;
+    });
     const committed = [];
-    for (const stagedEntry of staged) {
-      const tools = stagedEntry.entry.extension.tools ?? [];
-      if (tools.some((tool) => toolNames.has(tool.name))) {
+    for (const stagedEntry of ordered) {
+      let tools = stagedEntry.entry.extension.tools ?? [];
+      const collidesNonMcp = (list) => list.some((tool) => {
+        const key = toolKey(tool.name);
+        return toolNames.has(key) && !mcpToolNames.has(key);
+      });
+      const collidesAny = (list) => list.some((tool) => toolNames.has(toolKey(tool.name)));
+      if (
+        stagedEntry.instance?.kind === 'mcp' &&
+        !collidesNonMcp(tools) &&
+        collidesAny(tools) &&
+        typeof stagedEntry.entry.bot.disambiguateTools === 'function'
+      ) {
+        stagedEntry.entry.bot.disambiguateTools();
+        stagedEntry.entry.extension = defineExtension({
+          name: stagedEntry.entry.extension.name,
+          ...guardContributions(stagedEntry.entry.bot, stagedEntry.id, botId, false),
+        });
+        tools = stagedEntry.entry.extension.tools ?? [];
+      }
+      if (collidesAny(tools)) {
         fail(stagedEntry.id, error('INVALID_STATE', 'capability tool name is not unique for this Bot'));
         continue;
       }
@@ -773,7 +804,12 @@ export function createPluginManager({
         fail(stagedEntry.id, error('INVALID_STATE', 'multiple context providers for this Bot'));
         continue;
       }
-      for (const tool of tools) toolNames.add(tool.name);
+      const isMcp = stagedEntry.instance?.kind === 'mcp';
+      for (const tool of tools) {
+        const key = toolKey(tool.name);
+        toolNames.add(key);
+        if (isMcp) mcpToolNames.add(key);
+      }
       if (provider) contextProvider = true;
       committed.push(stagedEntry);
     }

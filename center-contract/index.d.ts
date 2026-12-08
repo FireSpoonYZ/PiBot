@@ -546,7 +546,12 @@ export interface BootstrapRequest { deviceId: string; capabilityProtocol: 1; bot
 export interface BootstrapResponse { snapshot: DeviceRuntimeSnapshot }
 export interface CapabilityToolsListRequest { botId: string }
 export interface CapabilityTool { name: string; description?: string; inputSchema: JsonObject }
-export interface CapabilityToolsListResponse { tools: CapabilityTool[] }
+export interface CapabilityToolsListResponse {
+  tools: CapabilityTool[];
+  serverName?: string;
+  displayName?: string;
+  packageId?: string;
+}
 export interface CapabilityToolCallRequest { botId: string; name: string; args: JsonObject; callId: string }
 export interface CapabilityToolCallResponse { content: JsonObject[]; isError?: boolean; structuredContent?: JsonObject }
 export interface ArtifactUploadReceipt { artifactRef: string; digest: string; size: number }

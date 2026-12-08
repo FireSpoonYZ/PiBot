@@ -296,6 +296,52 @@ const TOKENS_READING = new Set([
 ]);
 
 const MCP_PREFIX_RE = /^mcp__([a-z0-9]+(?:_[a-z0-9]+)*?)__(.+)$/;
+const MCP_DISPLAY_RE = /^mcp__([A-Za-z0-9]+(?:_[A-Za-z0-9]+)*?)__(.+)$/;
+
+export interface ParsedMcpToolName {
+  server: string;
+  tool: string;
+}
+
+/** Parse `mcp__<server>__<tool>` into its server and tool segments (preserving tool casing). */
+export function parseMcpToolDisplayName(name?: string | null): ParsedMcpToolName | null {
+  if (typeof name !== 'string') return null;
+  const trimmed = name.trim();
+  const match = MCP_DISPLAY_RE.exec(trimmed);
+  if (!match) return null;
+  return { server: match[1], tool: match[2] };
+}
+
+/**
+ * Resolve an MCP tool call into `{ server, tool }` parts for friendly UI rendering.
+ * Handles canonical `mcp__<server>__<tool>` names as well as legacy recovered remote names
+ * (where `displayName` carries either `<product>__<tool>` or a bare remote tool name).
+ */
+export function resolveToolDisplayParts(
+  name?: string | null,
+  displayName?: string | null,
+): ParsedMcpToolName | null {
+  const cleanDisplay = typeof displayName === 'string' ? displayName.trim() : '';
+  if (cleanDisplay) {
+    const parsedDisplay = parseMcpToolDisplayName(cleanDisplay);
+    if (parsedDisplay) return parsedDisplay;
+    const sep = cleanDisplay.indexOf('__');
+    if (sep > 0 && sep + 2 < cleanDisplay.length) {
+      return { server: cleanDisplay.slice(0, sep), tool: cleanDisplay.slice(sep + 2) };
+    }
+    return { server: 'mcp', tool: cleanDisplay };
+  }
+  return parseMcpToolDisplayName(name);
+}
+
+/** Human-friendly single-line label for a tool name (formats MCP tools as `server / tool`). */
+export function formatToolDisplayName(name?: string | null, displayName?: string | null): string {
+  const parts = resolveToolDisplayParts(name, displayName);
+  if (parts) return `${parts.server} / ${parts.tool}`;
+  const cleanDisplay = typeof displayName === 'string' ? displayName.trim() : '';
+  if (cleanDisplay) return cleanDisplay;
+  return typeof name === 'string' ? name.trim() : '';
+}
 
 function hasAnyToken(tokens: readonly string[], target: ReadonlySet<string>): boolean {
   for (let i = 0; i < tokens.length; i += 1) {
@@ -397,5 +443,6 @@ export function formatBotToolStatusLabel(
   if (!clean) {
     return t(activity.verb.zh, activity.verb.en);
   }
-  return `${t(activity.verb.zh, activity.verb.en)} · ${clean}`;
+  const label = formatToolDisplayName(clean);
+  return `${t(activity.verb.zh, activity.verb.en)} · ${label}`;
 }

@@ -56,6 +56,8 @@ export interface KnownBotSummary {
 export interface ChatToolCallItem {
   id: string;
   name: string;
+  /** Optional recovered display name (e.g. legacy `mcp_<hash>` resolved from `tool_search` output). */
+  displayName?: string;
   status: 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
   /** done without an outcome is incomplete, not proof of success. */
   outcome?: 'ok' | 'error' | 'cancelled' | 'interrupted';
@@ -2610,6 +2612,48 @@ export function parseHistoryEntries(
   }
 
   finalizeCurrentAssistant(isBusy);
+
+  // Recover friendly remote names for legacy `mcp_<32-hex>` calls when an earlier `tool_search`
+  // output in the visible conversation window recorded `- mcp_<hash>: MCP tool <remoteName>: ...`.
+  const legacyMcpHashRe = /^mcp_[0-9a-f]{32}$/;
+  const toolSearchLegacyLineRe = /^-\s+(mcp_[0-9a-f]{32}):\s+MCP tool ([^\s:]+)(?::|$)/gm;
+  const legacyMcpNames = new Map<string, string>();
+  const visitTurnTools = (fn: (tool: ChatToolCallItem) => void) => {
+    const visited = new Set<ChatToolCallItem>();
+    const walk = (list: readonly ChatToolCallItem[] | undefined) => {
+      if (!list) return;
+      for (const tool of list) {
+        if (visited.has(tool)) continue;
+        visited.add(tool);
+        fn(tool);
+        if (tool.children) walk(tool.children);
+      }
+    };
+    for (const turn of turns) {
+      walk(turn.tools);
+      if (turn.blocks) {
+        for (const block of turn.blocks) {
+          if (block.kind === 'tools') walk(block.tools);
+        }
+      }
+    }
+  };
+  visitTurnTools((tool) => {
+    if (tool.name !== 'tool_search' || !tool.output) return;
+    toolSearchLegacyLineRe.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = toolSearchLegacyLineRe.exec(tool.output)) !== null) {
+      if (!legacyMcpNames.has(match[1])) legacyMcpNames.set(match[1], match[2]);
+    }
+  });
+  if (legacyMcpNames.size > 0) {
+    visitTurnTools((tool) => {
+      if (!tool.displayName && legacyMcpHashRe.test(tool.name)) {
+        const recovered = legacyMcpNames.get(tool.name);
+        if (recovered) tool.displayName = recovered;
+      }
+    });
+  }
 
   // Suppress settled silent `(pass)` / empty proactive Google Workspace assistant sweeps
   // (both host trigger bubble and assistant bubble) so background no-op checks do not clutter
