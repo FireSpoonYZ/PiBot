@@ -115,6 +115,7 @@ import {
 } from '../chatTurnModel';
 import { readToolPresentation } from '../ToolPresentation';
 import { ToolCallCard, type ToolCallCardProps } from '../ToolCallCard';
+import { formatToolDisplayName } from '../botToolActivity';
 import {
   SLASH_COMMANDS,
   UI_SLASH_COMMANDS,
@@ -1022,14 +1023,17 @@ export function TurnToolCallsSection({
   const errorCount = shouldAggregate ? tools.filter(item => item.status === 'error').length : 0;
   const showGroupError = errorCount > 0 && (!collapseOutput || groupOpen);
 
+  const runningToolLabel = runningTool ? formatToolDisplayName(runningTool.name, runningTool.displayName) : '';
+  const firstToolLabel = tools[0] ? formatToolDisplayName(tools[0].name, tools[0].displayName) : '';
+
   const groupTitle = !shouldAggregate
     ? ''
     : runningTool
       ? tools.length === 1
-        ? t(`正在调用 ${runningTool.name}`, `Running ${runningTool.name}`)
-        : t(`正在调用 ${runningTool.name} (${tools.length} 个工具)`, `Running ${runningTool.name} (${tools.length} tools)`)
+        ? t(`正在调用 ${runningToolLabel}`, `Running ${runningToolLabel}`)
+        : t(`正在调用 ${runningToolLabel} (${tools.length} 个工具)`, `Running ${runningToolLabel} (${tools.length} tools)`)
       : tools.length === 1
-        ? t(`已调用 ${tools[0].name}`, `Used ${tools[0].name}`)
+        ? t(`已调用 ${firstToolLabel}`, `Used ${firstToolLabel}`)
         : t(`已使用 ${tools.length} 个工具`, `Used ${tools.length} tools`);
 
   // 1-2 个工具与 3+ 工具始终共用同一个 .bot-chat-tools-group 根与 tools-list 容器，

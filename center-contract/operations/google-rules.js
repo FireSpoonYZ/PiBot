@@ -39,7 +39,7 @@ const NULLABLE_ADDRESS_LIST_SCHEMA = {
 export const googleRuleOperations = Object.freeze([
   defineOperation({
     name: 'automation_google_rule_list',
-    description: 'List configured Google Workspace trigger rules (Gmail/Calendar) for already-authorized accounts with safe metadata and runtime delivery status. Never exposes OAuth tokens or email/calendar bodies.',
+    description: 'List configured Google Workspace trigger rules (Gmail/Calendar) for already-authorized accounts with safe summary metadata (without full instruction text) and runtime delivery status. Use automation_google_rule_get for a single rule\'s full instruction. Never exposes OAuth tokens or email/calendar bodies.',
     properties: {
       deviceId: {
         type: 'string',
@@ -65,6 +65,21 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: [],
+    readOnly: true,
+    destructive: false,
+  }),
+
+  defineOperation({
+    name: 'automation_google_rule_get',
+    description: 'Get full details (including full instruction text, filters, and runtime delivery status) of a single configured Google Workspace trigger rule by ID. Never exposes OAuth tokens or email/calendar bodies.',
+    properties: {
+      id: {
+        type: 'string',
+        pattern: GOOGLE_RULE_ID_PATTERN,
+        description: 'Google trigger rule ID.',
+      },
+    },
+    required: ['id'],
     readOnly: true,
     destructive: false,
   }),

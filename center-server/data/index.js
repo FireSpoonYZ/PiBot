@@ -310,6 +310,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       configSchema: config.configSchema,
     };
   }
+  let devicePlatformResolver = null;
   /** Managed capabilities that get an enabled binding by default; overrides() can supply per-Bot defaults. */
   const DEFAULT_BINDINGS = {
     'e-launcher.billion-context': {},
@@ -317,7 +318,28 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     'e-launcher.tasks': {},
     'e-launcher.vault': {},
     'e-launcher.webfox': {},
+    'e-launcher.rtk': {},
   };
+  function normalizeDevicePlatform(raw) {
+    if (typeof raw !== 'string') return null;
+    const value = raw.trim().toLowerCase();
+    if (!value) return null;
+    if (value === 'win32' || value.startsWith('win')) return 'windows';
+    if (value === 'android' || value.includes('android')) return 'android';
+    if (value === 'linux' || value.includes('linux')) return 'linux';
+    if (value === 'darwin' || value === 'macos' || value.includes('mac')) return 'macos';
+    return value;
+  }
+  function isPlatformSupportedForDefault(installation, bot, resolveDevicePlatform) {
+    if (installation.kind !== 'plugin') return true;
+    const platforms = packageFor(installation)?.manifest?.platforms;
+    if (!Array.isArray(platforms) || platforms.length === 0) return true;
+    const platform = normalizeDevicePlatform(
+      bot?.platform ?? resolveDevicePlatform?.(bot?.deviceId) ?? devicePlatformResolver?.(bot?.deviceId),
+    );
+    if (!platform) return true;
+    return platforms.includes(platform);
+  }
   function isGlobalAutoSeed(installation) {
     return !(installation.kind === 'plugin' && DEFAULT_BINDINGS[installation.packageId])
       && installation.visibilityScope === 'global';
@@ -336,6 +358,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     for (const installation of store.listInstallations()) {
       const defaults = defaultBindingSpec(installation);
       if (!defaults || !activeInstallation(installation)) continue;
+      if (!isPlatformSupportedForDefault(installation, bot)) continue;
       const existing = bindingFor(bot.deviceId, bot.botId, installation.installationId);
       if (existing.revision !== 0 && !existing.autoRevoked) continue;
       const overrides = existing.revision !== 0 ? existing.overrides : (defaults.overrides?.(bot) ?? {});
@@ -359,12 +382,13 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
     return added;
   }
   /** Backfill default bindings on existing Bots when an installation reaches the active/global state; rows that already exist (incl. explicit disables/overrides) are untouched. Caller must hold a transaction. */
-  function seedBotDefaults(installation) {
+  function seedBotDefaults(installation, resolveDevicePlatform) {
     const defaults = defaultBindingSpec(installation);
     if (!defaults || !activeInstallation(installation)) return false;
     let added = false;
     const bots = db.prepare('SELECT json FROM device_bots').all().map(parse);
     for (const bot of bots) {
+      if (!isPlatformSupportedForDefault(installation, bot, resolveDevicePlatform)) continue;
       const existing = bindingFor(bot.deviceId, bot.botId, installation.installationId);
       if (existing.revision !== 0 && !existing.autoRevoked) continue;
       const overrides = existing.revision !== 0 ? existing.overrides : (defaults.overrides?.(bot) ?? {});
@@ -1525,13 +1549,17 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           return result;
         });
       },
+      /** Registers a lookup for device platform metadata used when seeding platform-scoped default plugin bindings. */
+      setDevicePlatformResolver(fn) {
+        devicePlatformResolver = typeof fn === 'function' ? fn : null;
+      },
       /** Seeds missing default bindings for every currently active default plugin or global skill. Explicit disables/overrides and globally inactive installations are untouched. */
-      backfillDefaultBindings() {
+      backfillDefaultBindings({ resolveDevicePlatform } = {}) {
         return transaction(() => {
           let changed = false;
           for (const installation of store.listInstallations()) {
             if (!defaultBindingSpec(installation)) continue;
-            if (seedBotDefaults(installation)) changed = true;
+            if (seedBotDefaults(installation, resolveDevicePlatform)) changed = true;
           }
           if (changed) bump();
           return changed;

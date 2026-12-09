@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "e-launcher.rtk",
+  "version": "1.0.0",
+  "kind": "plugin",
+  "displayName": "RTK 命令输出压缩",
+  "hostApi": "^1.0.0",
+  "durableApi": "1.5.2",
+  "components": {
+    "host": {
+      "entry": "entry.js"
+    }
+  },
+  "platforms": ["windows", "linux"],
+  "configSchema": "config.schema.json",
+  "stateVersion": 1,
+  "contributions": ["tools"]
+}

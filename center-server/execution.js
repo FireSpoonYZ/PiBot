@@ -122,7 +122,7 @@ export function openCenterExecution({ store, packages, oauth, builtinAdapters = 
       let client;
       try { client = await entry.promise; } catch (error) { retire(entry); throw error; }
       if (client.connectionState !== 'connected') { retire(entry); fail('INVALID_STATE', 'MCP connection closed'); }
-      return await work(client);
+      return await work(client, installation);
     } finally {
       if (entry && entry.users) {
         entry.users--;
@@ -154,7 +154,20 @@ export function openCenterExecution({ store, packages, oauth, builtinAdapters = 
           tools: (await client.listTools()).map(({ name, description, inputSchema }) => ({ name, ...(description ? { description } : {}), inputSchema })),
         }));
       }
-      return use(deviceId, id, input.botId, async client => ({ tools: (await client.listTools()).map(({ name, description, inputSchema }) => ({ name, ...(description ? { description } : {}), inputSchema })) }));
+      return use(deviceId, id, input.botId, async (client, installation) => {
+        const serverName = typeof client.serverInfo?.name === 'string' && client.serverInfo.name.trim()
+          ? client.serverInfo.name.trim() : undefined;
+        const displayName = typeof installation?.displayName === 'string' && installation.displayName.trim()
+          ? installation.displayName.trim() : undefined;
+        const packageId = typeof installation?.packageId === 'string' && installation.packageId.trim()
+          ? installation.packageId.trim() : undefined;
+        return {
+          tools: (await client.listTools()).map(({ name, description, inputSchema }) => ({ name, ...(description ? { description } : {}), inputSchema })),
+          ...(serverName ? { serverName } : {}),
+          ...(displayName ? { displayName } : {}),
+          ...(packageId ? { packageId } : {}),
+        };
+      });
     },
     /** Independent global validation: uses the global config only, never a Bot binding; one-shot connection. */
     async probeGlobal(installation, config, identity) {

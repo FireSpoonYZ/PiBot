@@ -257,9 +257,12 @@ export function createCollaborationService({
     return useClient((active) => active.call(deviceId, 'scheduleTask', { botId, input }, { signal }));
   }
 
-  async function getBotModel({ deviceId, botId, signal }) {
+  async function getBotModel({ deviceId, botId, includeCatalog = false, signal }) {
     const center = requireCenterClient();
     const config = await center.botModelGet(deviceId, botId, signal);
+    if (!includeCatalog) {
+      return { deviceId, botId, ...config };
+    }
     let availableModels = [];
     try {
       const catalog = await getLocalRuntime?.()?.getModelCatalog?.();

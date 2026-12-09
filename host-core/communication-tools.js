@@ -438,17 +438,31 @@ export function createCommunicationTools({ host, getHarness, getMessageLog, publ
         async run(args, identity, _log, _api, context) {
           assertTargetBot(args);
           const self = args.deviceId === host.deviceId && args.botId === identity.botId;
-          return collaboration.setBotSoul({ ...args, self, signal: context.abortSignal });
+          const result = await collaboration.setBotSoul({ ...args, self, signal: context.abortSignal });
+          if (result && typeof result === 'object' && !Array.isArray(result)) {
+            const { text: _omittedText, ...receipt } = result;
+            return receipt;
+          }
+          return result;
         },
       }),
       tool({
         name: 'get_bot_model',
-        description: 'Get a Bot\'s Center-managed model selection (modelRef and thinkingLevel) and the catalog of available models.',
-        properties: { deviceId: ID_SCHEMA, botId: ID_SCHEMA },
+        description: 'Get a Bot\'s Center-managed model selection (modelRef and thinkingLevel). Pass includeCatalog=true only when you also need the full catalog of available models.',
+        properties: {
+          deviceId: ID_SCHEMA,
+          botId: ID_SCHEMA,
+          includeCatalog: { type: 'boolean' },
+        },
         required: ['deviceId', 'botId'],
         async run(args, _identity, _log, _api, context) {
           assertTargetBot(args);
-          return collaboration.getBotModel({ ...args, signal: context.abortSignal });
+          return collaboration.getBotModel({
+            deviceId: args.deviceId,
+            botId: args.botId,
+            includeCatalog: args.includeCatalog === true,
+            signal: context.abortSignal,
+          });
         },
       }),
       tool({

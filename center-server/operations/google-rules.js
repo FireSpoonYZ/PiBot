@@ -92,6 +92,7 @@ const FORBIDDEN_BODY_KEYS = new Set([
 ]);
 
 const LIST_FIELDS = new Set(['deviceId', 'botId', 'account', 'enabled']);
+const GET_FIELDS = new Set(['id']);
 const EVENTS_FIELDS = new Set(['id', 'limit']);
 const SET_ENABLED_FIELDS = new Set(['id', 'enabled']);
 const CREATE_FIELDS = new Set([
@@ -367,7 +368,7 @@ function hasLegacyFrom(rule) {
   return rule.legacyFromPaused === true || (Array.isArray(rule.legacyFrom) && rule.legacyFrom.length > 0);
 }
 
-function sanitizeGoogleRule(rule) {
+function sanitizeGoogleRule(rule, { includeInstruction = true } = {}) {
   if (!isPlainObject(rule)) return rule;
   const source = rule.source === 'gmail' || rule.source === 'calendar' ? rule.source : null;
   const legacyFromPaused = hasLegacyFrom(rule);
@@ -392,7 +393,7 @@ function sanitizeGoogleRule(rule) {
       calendar: typeof rule.calendar === 'string' && rule.calendar ? rule.calendar : 'primary',
       minutesBefore: Number.isInteger(rule.minutesBefore) ? rule.minutesBefore : 10,
     } : {}),
-    instruction: rule.instruction,
+    ...(includeInstruction ? { instruction: rule.instruction } : {}),
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
     listeningSince: typeof rule.listeningSince === 'string' ? rule.listeningSince : null,
@@ -654,8 +655,18 @@ export function createGoogleRuleHandlers(deps = {}) {
       const rawItems = Array.isArray(res?.items) ? res.items : [];
       const items = rawItems
         .filter((rule) => isPlainObject(rule) && isTargetAllowedByActor(actor, rule.deviceId, rule.botId))
-        .map(sanitizeGoogleRule);
+        .map((rule) => sanitizeGoogleRule(rule, { includeInstruction: false }));
       return { items };
+    },
+
+    async automation_google_rule_get(args, rawActor) {
+      const actor = validateActor(rawActor);
+      const inputArgs = requirePlainObject(args);
+      assertCleanFields(inputArgs, GET_FIELDS);
+      const id = assertGoogleRuleId(inputArgs.id);
+      const existing = await getExistingGoogleRule(deps, id);
+      assertActorRuleTargetAllowed(actor, existing);
+      return { rule: sanitizeGoogleRule(existing, { includeInstruction: true }) };
     },
 
     async automation_google_rule_events_list(args, rawActor) {
@@ -736,7 +747,7 @@ export function createGoogleRuleHandlers(deps = {}) {
 
       const res = await invokeGoogleRules(deps, 'save', body);
       return {
-        rule: sanitizeGoogleRule(res?.rule ?? res),
+        rule: sanitizeGoogleRule(res?.rule ?? res, { includeInstruction: false }),
       };
     },
 
@@ -762,7 +773,7 @@ export function createGoogleRuleHandlers(deps = {}) {
         ...(typeof existing.updatedAt === 'string' && existing.updatedAt ? { expectedUpdatedAt: existing.updatedAt } : {}),
       });
       return {
-        rule: sanitizeGoogleRule(res?.rule ?? res),
+        rule: sanitizeGoogleRule(res?.rule ?? res, { includeInstruction: false }),
       };
     },
 
@@ -826,7 +837,7 @@ export function createGoogleRuleHandlers(deps = {}) {
 
       const res = await invokeGoogleRules(deps, 'save', patch);
       return {
-        rule: sanitizeGoogleRule(res?.rule ?? res),
+        rule: sanitizeGoogleRule(res?.rule ?? res, { includeInstruction: false }),
       };
     },
 
@@ -845,7 +856,7 @@ export function createGoogleRuleHandlers(deps = {}) {
       return {
         removed: true,
         id,
-        ...(res?.rule ? { rule: sanitizeGoogleRule(res.rule) } : {}),
+        ...(res?.rule ? { rule: sanitizeGoogleRule(res.rule, { includeInstruction: false }) } : {}),
       };
     },
 

@@ -247,7 +247,7 @@ export function createOperationCatalog(deps) {
         defineCatalogTool({
             name: "hindsight_retain_global",
             label: "Hindsight Retain User",
-            description: "Retain explicit durable user memory in the configured user bank. Use for stable user identity, preferences, and cross-project workflows only.",
+            description: "Store a durable note into this Bot's own shared memory bank — the same bank hindsight_retain uses with shared=true, shared across this Bot's conversations and never written by automatic transcripts. Prefer hindsight_retain (current bank) for ordinary notes; use this tool only for facts that must outlive any single conversation, such as stable user preferences or long-term workflow conventions.",
             parameters: Type.Object({
                 content: Type.String({ description: "Raw memory content to retain." }),
                 context: Type.String({ description: "Why this memory is durable user context." }),

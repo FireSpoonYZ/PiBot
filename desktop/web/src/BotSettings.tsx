@@ -22,6 +22,7 @@ import { openCenterManagement } from './CenterGate';
 import type { CenterAdminTab } from './SettingsPanel';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { BotSkillsPage } from '../../../web/src/bot-settings/BotSkillsPage';
+import { publishBotModelConfigChange, subscribeBotModelConfigChange } from '../../../web/src/bot-settings/modelConfigSync';
 import { ModelPicker } from '../../../web/src/bot-settings/ModelPicker';
 import { ActionBar, ConfirmDialog, useDirtyForm } from '../../../web/src/components/ui';
 import { Markdown } from '../../../web/src/Markdown';
@@ -310,6 +311,8 @@ function BotModelSection({
   const [error, setError] = useState<string | null>(null);
   const [customMode, setCustomMode] = useState(false);
 
+  const sourceRef = useRef<symbol | null>(null);
+  if (!sourceRef.current) sourceRef.current = Symbol('ModelStudioPanel');
   const aliveRef = useRef(true);
   const configRef = useRef<CenterBotModelConfig | null>(null);
   const saveChainRef = useRef(Promise.resolve());
@@ -350,6 +353,29 @@ function BotModelSection({
     void loadAll();
   }, [loadAll, generation]);
 
+  useEffect(() => {
+    return subscribeBotModelConfigChange((event) => {
+      if (!aliveRef.current || event.source === sourceRef.current) return;
+      if (event.kind === 'stars') {
+        setCatalog((prev) => (prev ? { ...prev, starredModels: event.starredModels } : prev));
+        return;
+      }
+      if (event.kind === 'all') {
+        void loadAll();
+        return;
+      }
+      if (!identity || event.deviceId !== identity.targetDeviceId || event.botId !== botId) return;
+      if (event.config) {
+        const nextCfg = event.config as CenterBotModelConfig;
+        configRef.current = nextCfg;
+        setConfig(nextCfg);
+        setCustomMode(typeof nextCfg.overrides.modelRef === 'string' && nextCfg.overrides.modelRef.length > 0);
+      } else {
+        void loadAll();
+      }
+    });
+  }, [identity, botId, loadAll]);
+
   const commitOverrides = (transform: (current: CenterModelSelection) => CenterModelSelection) => {
     if (!identity || !online || !configRef.current) return;
     setError(null);
@@ -370,6 +396,13 @@ function BotModelSection({
         configRef.current = updated;
         setConfig(updated);
         onModelSaved?.(updated);
+        publishBotModelConfigChange({
+          kind: 'bot',
+          deviceId: identity.targetDeviceId,
+          botId,
+          config: updated,
+          source: sourceRef.current ?? undefined,
+        });
         setSavedOk(true);
         clearTimeout(savedTimerRef.current);
         savedTimerRef.current = window.setTimeout(() => {
@@ -570,7 +603,10 @@ function BotModelSection({
                 identity={identity}
                 value={config.overrides.modelRef ?? null}
                 onChange={selectModelRef}
-                onStarsChange={(starredModels) => setCatalog((prev) => (prev ? { ...prev, starredModels } : prev))}
+                onStarsChange={(starredModels) => {
+                  setCatalog((prev) => (prev ? { ...prev, starredModels } : prev));
+                  publishBotModelConfigChange({ kind: 'stars', starredModels, source: sourceRef.current ?? undefined });
+                }}
                 disabled={!online}
                 onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('providers') : undefined}
               />

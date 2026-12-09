@@ -40,6 +40,10 @@ import {
 import {
   shouldIgnoreTypingRedirectTarget,
 } from '../src/composer-enhancements/useTypingRedirect.ts';
+import {
+  publishBotModelConfigChange,
+  subscribeBotModelConfigChange,
+} from '../src/bot-settings/modelConfigSync.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepoFile = (relPath) => readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -774,4 +778,76 @@ test('extracted helper re-exports remain intact on TextAttachmentPills, ContextU
   ]) {
     assert.match(barrelSrc, new RegExp(`\\b${symbol}\\b`), `index.ts must export ${symbol}`);
   }
+});
+
+test('modelConfigSync broadcasts bot, star, and global changes cleanly and isolates errors', () => {
+  const receivedA = [];
+  const receivedB = [];
+  const source = Symbol('settings');
+
+  const unsubThrowing = subscribeBotModelConfigChange(() => {
+    throw new Error('listener boom');
+  });
+  const unsubA = subscribeBotModelConfigChange((event) => receivedA.push(event));
+  const unsubB = subscribeBotModelConfigChange((event) => receivedB.push(event));
+
+  try {
+    const cfg = {
+      revision: 7,
+      global: { modelRef: 'antigravity/gemini-4-neon', thinkingLevel: 'max' },
+      overrides: { modelRef: 'local/qwen4-35b-a3b' },
+      effective: { modelRef: 'local/qwen4-35b-a3b', thinkingLevel: 'max' },
+    };
+    publishBotModelConfigChange({ kind: 'bot', deviceId: 'dev-linux', botId: 'bot-media', config: cfg, source });
+    publishBotModelConfigChange({ kind: 'stars', starredModels: ['local/qwen4-35b-a3b'] });
+
+    unsubA();
+    publishBotModelConfigChange({ kind: 'all' });
+
+    assert.equal(receivedA.length, 2);
+    assert.deepEqual(receivedA[0], {
+      kind: 'bot',
+      deviceId: 'dev-linux',
+      botId: 'bot-media',
+      config: cfg,
+      source,
+    });
+    assert.deepEqual(receivedA[1], { kind: 'stars', starredModels: ['local/qwen4-35b-a3b'] });
+
+    assert.equal(receivedB.length, 3);
+    assert.deepEqual(receivedB[2], { kind: 'all' });
+  } finally {
+    unsubThrowing();
+    unsubA();
+    unsubB();
+  }
+});
+
+test('model config sync wiring and simplified chat headers stay intact across desktop and mobile', () => {
+  const useBotModel = readRepoFile('web/src/bot-settings/useBotModelConfig.ts');
+  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(/);
+  assert.match(useBotModel, /\bsubscribeBotModelConfigChange\s*\(/);
+
+  const botSettings = readRepoFile('desktop/web/src/BotSettings.tsx');
+  assert.match(botSettings, /\bpublishBotModelConfigChange\s*\(/);
+  assert.match(botSettings, /\bsubscribeBotModelConfigChange\s*\(/);
+
+  const devicesTab = readRepoFile('web/src/center-admin/DevicesTab.tsx');
+  assert.match(devicesTab, /\bpublishBotModelConfigChange\s*\(/);
+
+  const providersTab = readRepoFile('web/src/center-admin/ProvidersTab.tsx');
+  assert.match(providersTab, /\bpublishBotModelConfigChange\s*\(/);
+
+  const popover = readRepoFile('web/src/composer-enhancements/QuickModelEffortPopover.tsx');
+  assert.match(popover, /fallbackBot\?\.resolvedModel/);
+  assert.match(popover, /state\.reload\s*\(/);
+
+  const botChats = readRepoFile('desktop/web/src/BotChats.tsx');
+  assert.doesNotMatch(botChats, /chat-header-pill-sub/);
+  assert.match(botChats, /className="chat-header-pill"[\s\S]*?platformBadge=\{devicePlatform\}/);
+  assert.match(botChats, /onModelSaved=\{\(cfg\)\s*=>\s*\{[\s\S]*?refreshContextStatus\(\)/);
+
+  const chatScreen = readRepoFile('web/src/screens/ChatScreen.tsx');
+  assert.doesNotMatch(chatScreen, /activeBotModelSummary\?\.headerText/);
+  assert.match(chatScreen, /grok-chat-identity-btn[\s\S]*?platformBadge=\{<PlatformLogoIcon\s+platform=\{activeBot\.platform\}/);
 });

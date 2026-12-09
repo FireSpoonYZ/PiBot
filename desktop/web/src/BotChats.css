@@ -422,13 +422,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-header-pill-sub {
-  font-size: var(--text-2xs);
-  color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .chat-header-settings-icon {
   flex: none;
   color: var(--ink-tertiary);

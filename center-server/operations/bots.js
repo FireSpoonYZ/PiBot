@@ -652,14 +652,16 @@ function sanitizeBot(raw, deviceInfo = null) {
   };
 }
 
-function sanitizeSoul(deviceId, botId, raw, { includeStatus = false } = {}) {
+function sanitizeSoul(deviceId, botId, raw, { includeStatus = false, includeText = true } = {}) {
   const out = {
     deviceId,
     botId: typeof raw?.botId === 'string' ? raw.botId : botId,
     path: typeof raw?.path === 'string' ? raw.path : `bots/${botId}/SOUL.md`,
     revision: typeof raw?.revision === 'string' ? raw.revision : '',
-    text: typeof raw?.text === 'string' ? raw.text : '',
   };
+  if (includeText) {
+    out.text = typeof raw?.text === 'string' ? raw.text : '';
+  }
   if (includeStatus) {
     out.status = typeof raw?.status === 'string' ? raw.status : 'applied';
   }
@@ -1037,7 +1039,7 @@ export function createHandlers(deps) {
         botId,
         input: { expectedRevision, text },
       });
-      return sanitizeSoul(deviceId, botId, updated, { includeStatus: true });
+      return sanitizeSoul(deviceId, botId, updated, { includeStatus: true, includeText: false });
     },
 
     async pibot_bot_set_cwd(args, actor) {

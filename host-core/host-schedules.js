@@ -153,6 +153,36 @@ function latestRunSummary(runs, taskId) {
   return summary;
 }
 
+const SUMMARY_DTO_KEYS = [
+  'id',
+  'revision',
+  'enabled',
+  'title',
+  'repeat',
+  'time',
+  'date',
+  'weekday',
+  'weekdays',
+  'monthDay',
+  'nextRunAt',
+];
+
+function taskSummaryDTO(task, runs = null, { includeLatestRun = false } = {}) {
+  const dto = {};
+  for (const key of SUMMARY_DTO_KEYS) {
+    if (task[key] !== undefined) {
+      dto[key] = Array.isArray(task[key]) ? task[key].slice() : task[key];
+    }
+  }
+  if (includeLatestRun && Array.isArray(runs)) {
+    const latestRun = latestRunSummary(runs, task.id);
+    if (latestRun !== null) {
+      dto.latestRun = latestRun;
+    }
+  }
+  return dto;
+}
+
 function taskDTO(task, runs) {
   const dto = {};
   const keys = [
@@ -424,7 +454,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     const zoneId = resolveSystemTimeZone();
     const result = {
       ...alarmStatus(st, zoneId),
-      task: taskDTO(task, st.runs),
+      task: taskSummaryDTO(task),
     };
     describeStatutory(result, [task], zoneId);
     return result;
@@ -1055,13 +1085,32 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     });
   }
 
+  function getOp(owner, input) {
+    return inTx((database) => {
+      const st = loadFromDb(database);
+      const id = assertCanonicalUuid(input.id, 'id');
+      const index = indexOfTask(st, owner, id);
+      if (index < 0) throw messageError('NOT_FOUND', '任务不存在');
+      const task = st.tasks[index];
+      const zoneId = resolveSystemTimeZone();
+      const result = {
+        ...alarmStatus(st, zoneId),
+        task: taskDTO(task, st.runs),
+      };
+      describeStatutory(result, [task], zoneId);
+      return result;
+    });
+  }
+
   function listOp(owner, input) {
     return inTx((database) => {
       const st = loadFromDb(database);
       const cursor = input.cursor !== undefined ? assertCanonicalUuid(input.cursor, 'cursor') : null;
       const limit = input.limit !== undefined ? input.limit : DEFAULT_LIST_LIMIT;
+      const enabledFilter = input.enabled;
       const matched = st.tasks.filter((task) => {
         if (!ownerMatches(task, owner)) return false;
+        if (enabledFilter !== undefined && (task.enabled !== false) !== enabledFilter) return false;
         if (cursor !== null && task.id.localeCompare(cursor) <= 0) return false;
         return true;
       });
@@ -1069,7 +1118,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       const count = Math.min(limit, matched.length);
       const nextCursor = count < matched.length ? matched[count - 1].id : null;
       const pageTasks = matched.slice(0, count);
-      const pageDtos = pageTasks.map((t) => taskDTO(t, st.runs));
+      const pageDtos = pageTasks.map((t) => taskSummaryDTO(t, st.runs, { includeLatestRun: true }));
       const zoneId = resolveSystemTimeZone();
       const result = {
         ...alarmStatus(st, zoneId),
@@ -1129,6 +1178,8 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
           return setEnabledOp(owner, normalized);
         case 'list':
           return listOp(owner, normalized);
+        case 'get':
+          return getOp(owner, normalized);
         default:
           throw invalidError(`未知操作: ${normalized.action}`);
       }

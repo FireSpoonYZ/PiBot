@@ -208,3 +208,163 @@ export function durableWaitsSignature(value: unknown): string | null {
   keys.sort();
   return JSON.stringify(keys);
 }
+
+export const PRIMARY_LIVE_MAX_AUTO_RETRIES = 3;
+export const PRIMARY_LIVE_RETRY_BASE_MS = 1_000;
+export const PRIMARY_LIVE_STABLE_RESET_MS = 10_000;
+
+export interface PrimaryHistoryCatchUpState {
+  key: string;
+  seenLive: boolean;
+  wasBusy: boolean;
+  lastEntryId: number | null;
+}
+
+/**
+ * Determines when persistent primary chat history should be caught up from live
+ * snapshots/updates:
+ * - First live frame for a scope only seeds the baseline (mount already triggers
+ *   `loadRaw()`), unless `options.reconnected === true` in which case we always
+ *   catch up once in case entries committed and left the live window while
+ *   disconnected (even if the bot is currently busy or already settled to idle).
+ * - While `busy === true` on a steady connection, no catch-up is triggered.
+ * - On `busy: true -> false` or when `lastEntryId` moves while idle (e.g. fast
+ *   turns coalesced across `busy: true`, clears, or background replies), triggers
+ *   a catch-up read.
+ */
+export function advancePrimaryHistoryCatchUp(
+  previous: PrimaryHistoryCatchUpState | null,
+  key: string,
+  live: { busy?: unknown; lastEntryId?: unknown } | null | undefined,
+  options?: { reconnected?: boolean },
+): { state: PrimaryHistoryCatchUpState; shouldCatchUp: boolean } {
+  const sameScope = previous !== null && previous.key === key;
+  const base: PrimaryHistoryCatchUpState = sameScope
+    ? previous
+    : { key, seenLive: false, wasBusy: false, lastEntryId: null };
+  if (!live) {
+    return { state: base, shouldCatchUp: false };
+  }
+  const busy = live.busy === true;
+  const lastEntryId = readLastEntryId(live.lastEntryId);
+  const next: PrimaryHistoryCatchUpState = {
+    key,
+    seenLive: true,
+    wasBusy: busy,
+    lastEntryId,
+  };
+  if (options?.reconnected === true) {
+    return { state: next, shouldCatchUp: true };
+  }
+  if (!base.seenLive) {
+    return { state: next, shouldCatchUp: false };
+  }
+  const settled = base.wasBusy && !busy;
+  const entryMovedWhileIdle = !busy && lastEntryId !== base.lastEntryId;
+  return { state: next, shouldCatchUp: settled || entryMovedWhileIdle };
+}
+
+const PERMANENT_PRIMARY_LIVE_ERROR_CODES = new Set<string>([
+  'BOT_NOT_FOUND',
+  'REVOKED',
+  'UNAUTHORIZED',
+  'CONTROL_UNAUTHORIZED',
+  'OAUTH_ACCESS_REVOKED',
+  'FORBIDDEN',
+  'SCOPE_FORBIDDEN',
+  'REPLACED',
+  'INVALID_ARGUMENT',
+  'UNSUPPORTED_SCHEMA',
+  'CONTROL_IDENTITY_MISMATCH',
+  'CERTIFICATE_ERROR',
+]);
+
+export function isPermanentPrimaryLiveErrorCode(code: string | null | undefined): boolean {
+  const trimmed = typeof code === 'string' ? code.trim() : '';
+  return trimmed.length > 0 && PERMANENT_PRIMARY_LIVE_ERROR_CODES.has(trimmed);
+}
+
+export interface PrimaryLiveRecoveryState {
+  attempts: number;
+  healthySinceMs: number | null;
+  lastFailureAtMs: number | null;
+  exhausted: boolean;
+}
+
+export function createPrimaryLiveRecoveryState(): PrimaryLiveRecoveryState {
+  return {
+    attempts: 0,
+    healthySinceMs: null,
+    lastFailureAtMs: null,
+    exhausted: false,
+  };
+}
+
+/**
+ * Records arrival of a healthy live snapshot. Keeps prior retry budget intact
+ * until at least `PRIMARY_LIVE_STABLE_RESET_MS` has elapsed since the last
+ * failure so a tight `snapshot -> end` loop cannot reset retries indefinitely.
+ */
+export function onPrimaryLiveSnapshot(
+  state: PrimaryLiveRecoveryState,
+  nowMs: number,
+): PrimaryLiveRecoveryState {
+  const healthySinceMs = state.healthySinceMs ?? nowMs;
+  const shouldResetBudget =
+    state.lastFailureAtMs === null || nowMs - state.lastFailureAtMs >= PRIMARY_LIVE_STABLE_RESET_MS;
+  return {
+    attempts: shouldResetBudget ? 0 : state.attempts,
+    healthySinceMs,
+    lastFailureAtMs: shouldResetBudget ? null : state.lastFailureAtMs,
+    exhausted: false,
+  };
+}
+
+/**
+ * Transitions recovery state when the live observation stream terminates with
+ * an `end` frame (`code` empty/null/undefined) or an error code.
+ * Returns `retryDelayMs: null` when automatic retries are disallowed (permanent
+ * error) or the bounded retry budget is exhausted.
+ */
+export function onPrimaryLiveDisconnected(
+  state: PrimaryLiveRecoveryState,
+  input: { code?: string | null; nowMs: number },
+): { state: PrimaryLiveRecoveryState; retryDelayMs: number | null } {
+  const { code, nowMs } = input;
+  if (isPermanentPrimaryLiveErrorCode(code)) {
+    return {
+      state: {
+        attempts: state.attempts,
+        healthySinceMs: null,
+        lastFailureAtMs: nowMs,
+        exhausted: true,
+      },
+      retryDelayMs: null,
+    };
+  }
+  const wasStable =
+    state.healthySinceMs !== null && nowMs - state.healthySinceMs >= PRIMARY_LIVE_STABLE_RESET_MS;
+  const priorAttempts = wasStable ? 0 : state.attempts;
+  if (priorAttempts >= PRIMARY_LIVE_MAX_AUTO_RETRIES) {
+    return {
+      state: {
+        attempts: priorAttempts,
+        healthySinceMs: null,
+        lastFailureAtMs: nowMs,
+        exhausted: true,
+      },
+      retryDelayMs: null,
+    };
+  }
+  const nextAttempts = priorAttempts + 1;
+  const retryDelayMs = PRIMARY_LIVE_RETRY_BASE_MS * (2 ** (nextAttempts - 1));
+  return {
+    state: {
+      attempts: nextAttempts,
+      healthySinceMs: null,
+      lastFailureAtMs: nowMs,
+      exhausted: false,
+    },
+    retryDelayMs,
+  };
+}

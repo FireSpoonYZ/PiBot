@@ -113,6 +113,10 @@ export interface ChatTranscriptEntry {
 export interface ChatTranscriptProps {
   entries: ChatTranscriptEntry[];
   live: BotLiveState | null;
+  /** 实时观察流已暂停/断流（含离线、观察结束或流错误）：保留 live.history 补缺防闪烁，但停掉旧计时与“调用中”动态态，禁用待确认交互。 */
+  livePaused?: boolean;
+  /** 实时观察流正在有界自动重连同步中。 */
+  liveRecovering?: boolean;
   /** 已知最新重置边界（pi.reset id）；用于立即屏蔽 <= 此值的旧合并条目与旧失败投影。 */
   clearedThroughEntryId?: number;
   bot: BotRecord;
@@ -364,6 +368,8 @@ function numericId(item: Record<string, unknown>): number {
 export function ChatTranscript({
   entries,
   live,
+  livePaused = false,
+  liveRecovering = false,
   clearedThroughEntryId = 0,
   bot,
   activity = null,
@@ -454,6 +460,8 @@ export function ChatTranscript({
     return history.some((item) => numericId(item) > effectiveClearedThrough) ? live : null;
   }, [live, effectiveClearedThrough]);
   const isBusy = effectiveLive?.busy === true;
+  const liveActive = isBusy && !livePaused;
+  const interactionDisabled = disabled || archived || livePaused;
   const liveGeneratingText = typeof effectiveLive?.generation?.text === 'string' ? effectiveLive.generation.text : '';
   // 工作槽覆盖排队/准备/停止中/压缩阶段：Host 原生 isBusy 之外的统一口径由父级 activity 提供。
   const slotBusy = isBusy || (effectiveLive !== null && activity !== null && isBotActivityBusy(activity));
@@ -472,10 +480,12 @@ export function ChatTranscript({
     () => normalizeAttribution((effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution),
     [effectiveLive?.generation],
   );
-  const activeDurableWaits = disabled || archived ? undefined : effectiveLive?.durableWaits;
+  const activeDurableWaits = interactionDisabled ? undefined : effectiveLive?.durableWaits;
   const mergedItems = useMemo(() => {
     // 与手机端 Host.tsx 相同：live 投影窗口先放，raw 分页后放（同 id 覆盖，细节更全），
     // 同时合入 Host 投影的 durable wait 状态（缺省 = 不支持/离线 -> 只读；[] = 已知无活跃）。
+    // 断流暂停态（livePaused）下保留 live.history 补缺防闪烁，但同 id 条目完全以最新持久 raw 为准，
+    // 绝不用断流前的旧 live 覆盖交互卡片状态。
     const byId = new Map<string, Record<string, unknown>>();
     for (const item of asArray<Record<string, unknown>>(effectiveLive?.history)) {
       const id = numericId(item);
@@ -486,10 +496,13 @@ export function ChatTranscript({
       const rec = item as unknown as Record<string, unknown>;
       const id = numericId(rec);
       if (effectiveClearedThrough > 0 && id > 0 && id <= effectiveClearedThrough) continue;
-      byId.set(String(item.id), mergeHistoryWaitProjection(rec, byId.get(String(item.id)), activeDurableWaits));
+      byId.set(
+        String(item.id),
+        mergeHistoryWaitProjection(rec, livePaused ? undefined : byId.get(String(item.id)), activeDurableWaits),
+      );
     }
     return [...byId.values()].sort((a, b) => numericId(a) - numericId(b));
-  }, [entries, effectiveLive?.history, effectiveClearedThrough, activeDurableWaits]);
+  }, [entries, effectiveLive?.history, effectiveClearedThrough, activeDurableWaits, livePaused]);
 
   // 群聊（room）以及用户选择隐藏时的 Bot 间私聊（dm）不向主对话页吐出流式正文与工具名。
   const liveChannel = liveAttribution?.channel ?? latestEntryChannel(mergedItems, bot.botId);
@@ -511,14 +524,14 @@ export function ChatTranscript({
   [mergedItems, effectiveClearedThrough, effectiveLive, isBusy, displayGeneratingText, liveAttribution, bot.botId, liveIsCollaborative, knownBots, activeDurableWaits]);
 
   const activeLiveTool = useMemo(() => {
-    if (liveIsCollaborative || hideToolOutput) return null;
+    if (livePaused || liveIsCollaborative || hideToolOutput) return null;
     return selectActiveLiveTool(asArray<LiveTool>(effectiveLive?.tools), {
       busy: isBusy,
       generatingText: liveGeneratingText,
       lingerLastSettled: false,
       nestedPriority: true,
     });
-  }, [effectiveLive?.tools, isBusy, liveGeneratingText, liveIsCollaborative, hideToolOutput]);
+  }, [effectiveLive?.tools, isBusy, liveGeneratingText, livePaused, liveIsCollaborative, hideToolOutput]);
   const activeLiveToolName = activeLiveTool?.name ?? null;
 
   const turnsAfterDmFilter = useMemo(
@@ -569,10 +582,10 @@ export function ChatTranscript({
   const activeDockableQuestionnaire = useMemo(
     () =>
       findActiveDockableQuestionnaire(visibleTurns, {
-        active: isBusy && !archived,
-        disabled: disabled || archived,
+        active: liveActive && !archived,
+        disabled: interactionDisabled,
       }),
-    [visibleTurns, isBusy, archived, disabled],
+    [visibleTurns, liveActive, archived, interactionDisabled],
   );
 
   const onActiveQuestionnaireChangeRef = useRef(onActiveQuestionnaireChange);
@@ -756,7 +769,7 @@ export function ChatTranscript({
     return turnToolCount;
   }, [latestTurn, isBusy, liveIsCollaborative, effectiveLive?.tools]);
   const hasPendingSecurityApprovalTool = useMemo(() => {
-    if (disabled || archived || liveStale || !isBusy) return false;
+    if (interactionDisabled || liveStale || !liveActive) return false;
     const tools = asArray<LiveTool>(effectiveLive?.tools);
     for (const tool of tools) {
       if (tool?.status !== 'running' || !tool.presentation) continue;
@@ -767,9 +780,9 @@ export function ChatTranscript({
       if (pres.kind === 'google-browser-takeover') return true;
     }
     return false;
-  }, [disabled, archived, liveStale, isBusy, effectiveLive?.tools]);
+  }, [interactionDisabled, liveStale, liveActive, effectiveLive?.tools]);
   const effectiveAwaitingSecurityApproval = Boolean(
-    !disabled && !archived && (awaitingSecurityApproval || hasPendingSecurityApprovalTool),
+    !interactionDisabled && (awaitingSecurityApproval || hasPendingSecurityApprovalTool),
   );
   const admissionError = useMemo(() => {
     const adm = effectiveLive?.turnAdmission;
@@ -778,6 +791,7 @@ export function ChatTranscript({
     return msg ? String(msg) : 'admission_failed';
   }, [effectiveLive?.turnAdmission]);
   const showFusedFailure =
+    !livePaused &&
     phaseFailed &&
     !slotBusy &&
     !awaitingAnswer &&
@@ -937,7 +951,7 @@ export function ChatTranscript({
   }, [boardResultId, onViewedResult, visibleTurns, loading, error, disabled]);
 
   useEffect(() => {
-    if (!questionnaireRequestId || !onQuestionnaireFocused || disabled || loading || document.hidden) return;
+    if (!questionnaireRequestId || !onQuestionnaireFocused || interactionDisabled || loading || document.hidden) return;
     const questionnaire = scrollRef.current?.querySelector(
       `[data-active-questionnaire="${CSS.escape(questionnaireRequestId)}"]`,
     );
@@ -950,7 +964,7 @@ export function ChatTranscript({
     control.focus({ preventScroll: true });
     handleTranscriptScroll();
     onQuestionnaireFocused(questionnaireRequestId);
-  }, [questionnaireRequestId, onQuestionnaireFocused, visibleTurns, disabled, loading, handleTranscriptScroll]);
+  }, [questionnaireRequestId, onQuestionnaireFocused, visibleTurns, interactionDisabled, loading, handleTranscriptScroll]);
 
   const handleTurnContextMenu = useCallback(
     (
@@ -1073,7 +1087,7 @@ export function ChatTranscript({
       turn.role === 'assistant' &&
       typeof turn.durationMs === 'number' &&
       turn.durationMs > 0 &&
-      !(isLastAssistantTurn && isBusy);
+      !(isLastAssistantTurn && (isBusy || livePaused));
     const turnAttr = turn.attribution;
     const isDmTurn = isBotDmTurn(turn);
     const isEditingTarget = editingTargetIdx === turnIdx;
@@ -1081,6 +1095,7 @@ export function ChatTranscript({
     const canEditThisTurn = Boolean(
       canEditTurns &&
         !slotBusy &&
+        !livePaused &&
         !archived &&
         !disabled &&
         onEditTurn &&
@@ -1097,7 +1112,7 @@ export function ChatTranscript({
     const renderAssistantBody = (insideDm: boolean) => (
       <AssistantTurnBody
         turn={turn}
-        isLive={isLastAssistantTurn && isBusy}
+        isLive={isLastAssistantTurn && liveActive}
         insideDm={insideDm}
         collapseToolOutput={collapseToolOutput}
         hideToolOutput={hideToolOutput}
@@ -1105,9 +1120,9 @@ export function ChatTranscript({
         forceExpand={Boolean(searchQuery)}
         suppressedQuestionnaireKey={suppressedQuestionnaireKey}
         scopeKey={scopeKey ?? `${botKey}:${bot.primaryConversationId}`}
-        active={isBusy && !archived}
+        active={liveActive && !archived}
         isLatestTurn={turn.id === latestTurn?.id}
-        disabled={disabled || archived}
+        disabled={interactionDisabled}
         variant="desktop"
         requesterName={bot.role}
         trackEntryIds
@@ -1378,31 +1393,40 @@ export function ChatTranscript({
               })
             )}
 
-            <GrokBotWorkingSlot
-              key={botKey}
-              botKey={botKey}
-              preset={avatarPreset}
-              isBusy={slotBusy}
-              activity={liveStale ? undefined : (activity ?? undefined)}
-              learning={effectiveLive?.learning ?? null}
-              onOpenLearnedSkills={onOpenLearnedSkills}
-              isStreaming={Boolean(displayGeneratingText)}
-              activeTool={activeLiveTool}
-              activeToolName={activeLiveToolName}
-              hasThinking={Boolean(lastTurn?.role === 'assistant' && lastTurn.thinking && !displayGeneratingText)}
-              queuedCount={effectiveLive?.queuedCount ?? 0}
-              hasError={latestTurnHasError || phaseFailed}
-              isUploading={Boolean(isUploading)}
-              isLoadingHistory={Boolean(loading && visibleTurns.length === 0)}
-              awaitingResponse={Boolean(awaitingAnswer)}
-              awaitingSecurityApproval={effectiveAwaitingSecurityApproval}
-              toolCount={latestAssistantToolCount}
-              transientEvent={transientEvent}
-              startedAt={workingSlotStartedAt}
-              failure={slotFailure}
-              reserveSlot
-              t={t}
-            />
+            {livePaused && !liveRecovering ? (
+              <div className="grok-working-slot-paused" style={{ minHeight: 36 }} aria-hidden="true" />
+            ) : (
+              <GrokBotWorkingSlot
+                key={botKey}
+                botKey={botKey}
+                preset={avatarPreset}
+                isBusy={livePaused ? false : slotBusy}
+                isRecovering={livePaused && liveRecovering}
+                activity={livePaused || liveStale ? undefined : (activity ?? undefined)}
+                learning={livePaused ? null : (effectiveLive?.learning ?? null)}
+                onOpenLearnedSkills={onOpenLearnedSkills}
+                isStreaming={livePaused ? false : Boolean(displayGeneratingText)}
+                activeTool={livePaused ? null : activeLiveTool}
+                activeToolName={livePaused ? null : activeLiveToolName}
+                hasThinking={
+                  livePaused
+                    ? false
+                    : Boolean(lastTurn?.role === 'assistant' && lastTurn.thinking && !displayGeneratingText)
+                }
+                queuedCount={livePaused ? 0 : (effectiveLive?.queuedCount ?? 0)}
+                hasError={livePaused ? false : (latestTurnHasError || phaseFailed)}
+                isUploading={Boolean(isUploading)}
+                isLoadingHistory={Boolean(loading && visibleTurns.length === 0)}
+                awaitingResponse={livePaused ? false : Boolean(awaitingAnswer)}
+                awaitingSecurityApproval={livePaused ? false : effectiveAwaitingSecurityApproval}
+                toolCount={livePaused ? 0 : latestAssistantToolCount}
+                transientEvent={livePaused ? null : transientEvent}
+                startedAt={livePaused ? undefined : workingSlotStartedAt}
+                failure={livePaused ? undefined : slotFailure}
+                reserveSlot
+                t={t}
+              />
+            )}
             <ErrorNotice error={linkError} onDismiss={() => setLinkError('')} compact />
           </div>
         </section>

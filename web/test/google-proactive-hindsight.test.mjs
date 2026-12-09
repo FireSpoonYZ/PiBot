@@ -164,8 +164,10 @@ test('Google-tainted existing and dedicated Bots cannot write or send model-buil
 
   for (const role of ['existing', 'dedicated']) {
     const botId = `bot-${role}`;
+    // sharedMemory must stay enabled here so retain_global is exposed and the privacy gate
+    // is the only thing stopping the write (the tool is hidden entirely when disabled).
     const binding = await plugin.forBot({
-      botId, deviceId, effectiveConfig: { baseUrl: f.baseUrl, mode: 'read-write', sharedMemory: false },
+      botId, deviceId, effectiveConfig: { baseUrl: f.baseUrl, mode: 'read-write', sharedMemory: true },
       credentials: {},
     });
     await binding.activate();
