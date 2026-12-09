@@ -1,4 +1,5 @@
 import { defineDoc, configure, AgentDoc, ResetEntry } from '@earendil-works/pi-durable';
+import { SCOPE_MESSAGE_KIND } from './bot-session-context.js';
 import { parseModelRef } from './runtime-models.js';
 import { ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
 
@@ -235,7 +236,13 @@ async function assertNativeModelChange(current, model, readPage) {
     const page = await readPage(cursor);
     for (const entry of page.items) {
       if (entry.kind === ResetEntry.kind) return;
-      if ((entry.model ?? []).some((message) => message.role !== 'system')) {
+      // Host-imported Bot↔Bot DM scope-messages use role:user only as a carrier; check raw envelope fields, not fallback attribution.
+      const isBotDmScopeMessage =
+        entry.kind === SCOPE_MESSAGE_KIND
+        && entry.data?.scopeKind === 'dm'
+        && entry.data?.message?.author?.kind === 'bot';
+      if ((entry.model ?? []).some((message) =>
+        message.role !== 'system' && !(isBotDmScopeMessage && message.role === 'user'))) {
         throw errWithCode(
           'Cannot continue a non-empty conversation after switching between Antigravity and another provider. Use /clear first.',
           'AGY_HISTORY_CHANGED',

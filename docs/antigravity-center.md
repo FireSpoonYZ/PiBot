@@ -86,7 +86,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 
 ## 模型切换、Steer、停止与问卷
 
-- **模型切换**：模型切换本身（含全局默认模型与单 Bot 模型、在线或离线设备、空会话或非空会话）均直接允许并持久保存。同一 Antigravity 会话内可直接切换到其他 `antigravity-acp/*` 模型（热连接通过 `set_config_option` 实时切换，冷恢复时自动重设 `model` 与 `thought_level`）。若非空会话发生跨服务商切换（非 AGY ↔ AGY），Host 不允许继续原对话，尝试继续对话会明确报错 `AGY_HISTORY_CHANGED`，需先 `/clear` 开启新会话（或切回原服务商模型继续）。
+- **模型切换**：模型切换本身（含全局默认模型与单 Bot 模型、在线或离线设备、空会话或非空会话）均直接允许并持久保存。同一 Antigravity 会话内可直接切换到其他 `antigravity-acp/*` 模型（热连接通过 `set_config_option` 实时切换，冷恢复时自动重设 `model` 与 `thought_level`）。若非空会话发生跨服务商切换（非 AGY ↔ AGY），Host 不允许继续原对话，尝试继续对话会明确报错 `AGY_HISTORY_CHANGED`，需先 `/clear` 开启新会话（或切回原服务商模型继续）；仅豁免尚未执行且只含导入 Bot DM 记录的会话（保留原消息，已绑定 AGY 不豁免）。
 - **Steer 与 followUp**：Host 侧采用 **Custody-first**（先调用 `/steer`，确认接受后再将 `InboxDoc` 条目落库并推进游标；遇 `409` 则留在 `InboxDoc` 供下一轮自然执行，无需历史 `omit` 改写）。Center 侧采用**双槽（`active` + `steering`）飞行状态机**：同一会话在途最多保持 1 个 `active` prompt 与 1 个重叠 `steering` prompt，其余排队于 `pendingSteers[]` 依次晋升；仅当**全部在途与排队 prompt** 结算后才合并各次 `usage` 并发出一次 `turn_done`。`followUp` 继续排队等待本轮结束。
 - **停止（Stop）**：Host 中止本机在途工具 → Center 以错误结束该会话挂起的 MCP 调用 → 向共享 `agy` 服务的目标 `sessionId` 发送 `session/cancel` 等待终态。单会话取消不终止共享服务、不删原生会话、不影响其他并发会话；仅在共享进程本身卡死或退出时才重建进程（已持久化的会话均在下一轮经冷 `session/resume` 恢复）。
 - **问卷（`ask_user_question`）**：AGY 会话下的所有问卷场景（含主聊并发与非主聊 DM/群/任务分发）统一通过 `control: { terminate: true }` 结束本轮（主聊仍创建真实 `DurableWait` pending 卡片，非主聊仅展示卡片不阻塞），MCP 向模型返回“问卷已展示，请结束本轮”，Host 经 `ExternalTurnSink` 统一收尾（`finishExternalTerminate`），用户提交的答案作为下一轮输入送入模型。
@@ -100,7 +100,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 - **Billion Context**：在 AGY 会话中不激活，不参与上下文准备、摘要或工具声明。
 - **Pi 压缩（Compaction）**：关闭 threshold / overflow 自动压缩与手动 `/compact`（输入 `/compact` 提示改用 `/clear`）；原生上下文压缩由 `agy` 自行管理。
 - **历史改写与分叉**：禁止编辑或回退已发送消息，禁止 fork 非空 AGY 会话。
-- **跨服务商续聊**：允许随时在 AGY 与其他模型服务商之间切换模型；但在非空会话中跨服务商切换后，Host 拒绝继续原对话并报错 `AGY_HISTORY_CHANGED`（需先 `/clear` 或切回原服务商）。
+- **跨服务商续聊**：允许随时在 AGY 与其他模型服务商之间切换模型；但在非空会话中跨服务商切换后，Host 拒绝继续原对话并报错 `AGY_HISTORY_CHANGED`（需先 `/clear` 或切回原服务商；仅豁免未执行且只含导入 Bot DM 的会话，保留原消息，已绑定 AGY 不豁免）。
 
 ## 隔离边界、安装部署与环境变量
 

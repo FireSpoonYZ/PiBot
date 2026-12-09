@@ -15,15 +15,17 @@ import {
 } from '../../center-contract/antigravity.js';
 import { buildThinkingProfile, resolveSessionThoughtLevel } from '../../center-server/antigravity/catalog.ts';
 import { AntigravityCursorDoc } from '../../host-core/antigravity-runner.js';
+import { createSessionMessageEntry } from '../../host-core/bot-session-context.js';
 import { openHost } from '../../host-core/host.js';
 import { openRuntime } from '../../host-core/runtime.js';
-import { PrimaryIndex } from '../../host-core/runtime-docs.js';
+import { PrimaryIndex, assertAntigravityModelSelection } from '../../host-core/runtime-docs.js';
 import { DurableWaitIndex } from '../../host-core/runtime-waits.js';
 import { apply as applyDelta } from '../../host-core/node_modules/@earendil-works/chord/dist/delta/index.js';
 import {
   InboxDoc,
   LiveDoc,
   ProviderDoc,
+  ResetEntry,
   UsageDoc,
 } from '../../host-core/node_modules/@earendil-works/pi-durable/dist/index.js';
 import { registerApiProvider } from '../../host-core/node_modules/@earendil-works/pi-ai/dist/compat.js';
@@ -1528,6 +1530,61 @@ test('Model switching is always allowed; Host rejects continuing incompatible cr
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
+  }
+});
+
+test('assertAntigravityModelSelection skips only confirmed Bot DM role:user imports across provider switches', async () => {
+  const agy = { provider: ANTIGRAVITY_PROVIDER_ID, modelId: MODEL_ID };
+  const cpa = { provider: 'cpa', modelId: 'gpt-5' };
+  const isHistoryChanged = (err) => err?.code === AGY_HISTORY_CHANGED;
+  const scopeEntry = ({ scopeKind = 'dm', author = { kind: 'bot', botId: 'peer-bot' }, selfEcho = false } = {}) =>
+    createSessionMessageEntry({
+      localId: selfEcho ? 2 : 1,
+      digest: selfEcho ? 'd2' : 'd1',
+      storedAt: '2026-05-01T12:00:00.000Z',
+      selfEcho,
+      message: {
+        messageId: selfEcho ? 'dm-reply' : 'dm-req',
+        scopeId: scopeKind === 'dm' ? 'scope-dm' : 'scope-room',
+        sourceDeviceId: 'dev-test',
+        author,
+        category: scopeKind === 'dm' ? (selfEcho ? 'reply' : 'request') : 'public',
+        text: 'msg',
+        createdAt: '2026-05-01T12:00:00.000Z',
+      },
+    }, scopeKind);
+
+  const check = (currentModel, nextModel, entries) => assertAntigravityModelSelection({
+    snapshot: async () => ({ model: currentModel }),
+    conversation: async () => ({
+      entries: async ({ order }) => ({ items: order === 'descending' ? [...entries].reverse() : [...entries] }),
+    }),
+  }, 'conv-1', nextModel);
+
+  const reset = { kind: ResetEntry.kind };
+  const user = { kind: 'pi.user', model: [{ role: 'user', content: 'hi' }] };
+  const assistant = { kind: 'pi.assistant', model: [{ role: 'assistant', content: [] }] };
+  const dmInbound = scopeEntry();
+  const dmSelfEcho = scopeEntry({ author: { kind: 'bot', botId: 'self-bot' }, selfEcho: true });
+  const unknownAuthorDm = scopeEntry({ author: { kind: 'unknown' } });
+  assert.equal(unknownAuthorDm.data.attribution.kind, 'bot');
+
+  // Pre-reset user/assistant stops at pi.reset; post-reset Bot DM user carriers pass in both directions.
+  const onlyBotDmAfterReset = [user, assistant, reset, dmInbound, dmSelfEcho];
+  await check(agy, cpa, onlyBotDmAfterReset);
+  await check(cpa, agy, onlyBotDmAfterReset);
+
+  const blocked = [
+    ['user behind Bot DM', [reset, user, dmInbound, dmSelfEcho]],
+    ['assistant behind Bot DM', [reset, assistant, dmInbound, dmSelfEcho]],
+    ['Bot DM carrying assistant role', [reset, { ...dmInbound, model: [...dmInbound.model, { role: 'assistant' }] }]],
+    ['room bot scope-message', [reset, scopeEntry({ scopeKind: 'room' })]],
+    ['user-authored DM', [reset, scopeEntry({ author: { kind: 'user' } })]],
+    ['unknown-author DM', [reset, unknownAuthorDm]],
+  ];
+  for (const [label, entries] of blocked) {
+    await assert.rejects(() => check(agy, cpa, entries), isHistoryChanged, `${label} (AGY -> cpa)`);
+    await assert.rejects(() => check(cpa, agy, entries), isHistoryChanged, `${label} (cpa -> AGY)`);
   }
 });
 

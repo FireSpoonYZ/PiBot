@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
-import {
+import * as chatTurnModel from '../src/chatTurnModel.ts';
+import * as semanticTools from '../src/chat-enhancements/semanticTools.ts';
+import { countCssLiterals } from '../../scripts/check-ui-literals.mjs';
+
+const {
   chatTurnsWithoutBotDm,
   chatTurnsWithoutToolOutput,
   groupProcessTimelineSteps,
@@ -8,7 +14,152 @@ import {
   parseHistoryEntries,
   partitionAssistantTurnBlocks,
   resolveAssistantCopyText,
-} from '../src/chatTurnModel.ts';
+} = chatTurnModel;
+
+const cjsRequire = createRequire(import.meta.url);
+const ts = cjsRequire('typescript');
+const React = cjsRequire('react');
+const jsxRuntime = cjsRequire('react/jsx-runtime');
+const { renderToStaticMarkup } = cjsRequire('react-dom/server');
+
+const readRepoText = (relPath) => readFileSync(new URL(relPath, import.meta.url), 'utf8');
+const zh = (z) => z;
+const en = (_z, e) => e;
+
+let cachedTurnProcessRailModule = null;
+
+function loadTurnProcessRailModule() {
+  if (cachedTurnProcessRailModule) return cachedTurnProcessRailModule;
+
+  const railSrc = readRepoText('../src/TurnProcessRail.tsx');
+  const { outputText } = ts.transpileModule(railSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+    fileName: 'TurnProcessRail.tsx',
+  });
+
+  const makeIcon = (iconName) =>
+    function MockIcon({ className, size, ...rest }) {
+      return React.createElement('svg', {
+        'data-icon': iconName,
+        width: size,
+        height: size,
+        className,
+        ...rest,
+      });
+    };
+
+  const stubs = {
+    react: React,
+    'react/jsx-runtime': jsxRuntime,
+    'lucide-react': {
+      ChevronDown: makeIcon('ChevronDown'),
+      ChevronRight: makeIcon('ChevronRight'),
+      ChevronUp: makeIcon('ChevronUp'),
+    },
+    './chatTurnModel': chatTurnModel,
+    './chat-enhancements/semanticTools': semanticTools,
+    './ToolPresentation': {
+      readToolPresentation(value) {
+        return value && typeof value === 'object' ? value : null;
+      },
+    },
+    './Markdown': {
+      Markdown({ text }) {
+        return React.createElement('div', { 'data-mock-markdown': 'true' }, text);
+      },
+    },
+    './ToolCallCard': {
+      ToolCallCard({ tool, collapseOutput, presentationOnly }) {
+        return React.createElement('div', {
+          'data-mock-tool-card': tool.id,
+          'data-tool-name': tool.name,
+          'data-collapse-output': String(Boolean(collapseOutput)),
+          'data-presentation-only': String(Boolean(presentationOnly)),
+        });
+      },
+    },
+    './hub/shared': {
+      TurnToolCallsSection({ tools, presentationOnly }) {
+        return React.createElement('div', {
+          'data-mock-tool-calls-section': String(tools.length),
+          'data-presentation-only': String(Boolean(presentationOnly)),
+        });
+      },
+    },
+    './turn-process-rail.css': {},
+  };
+
+  const moduleObj = { exports: {} };
+  const localRequire = (specifier) => {
+    if (Object.prototype.hasOwnProperty.call(stubs, specifier)) {
+      return stubs[specifier];
+    }
+    throw new Error(`Unexpected import in TurnProcessRail.tsx test loader: ${specifier}`);
+  };
+
+  const evaluate = new Function('exports', 'require', 'module', outputText);
+  evaluate(moduleObj.exports, localRequire, moduleObj);
+  cachedTurnProcessRailModule = moduleObj.exports;
+  return cachedTurnProcessRailModule;
+}
+
+function findTagsByClass(html, tagName, classToken) {
+  const escaped = classToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `<${tagName}\\b[^>]*\\bclass="(?:[^"]*\\s)?${escaped}(?:\\s[^"]*)?"[^>]*>`,
+    'g',
+  );
+  return html.match(re) ?? [];
+}
+
+function getAttr(tagHtml, attrName) {
+  const escaped = attrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`\\b${escaped}="([^"]*)"`).exec(tagHtml);
+  return match ? match[1] : null;
+}
+
+function hasClassToken(tagHtml, classToken) {
+  const cls = getAttr(tagHtml, 'class') ?? '';
+  return cls.split(/\s+/).includes(classToken);
+}
+
+function extractAtRuleBlock(css, header) {
+  const start = css.indexOf(header);
+  if (start === -1) return '';
+  const openBrace = css.indexOf('{', start);
+  if (openBrace === -1) return '';
+  let depth = 0;
+  for (let i = openBrace; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return css.slice(start, i + 1);
+    }
+  }
+  return '';
+}
+
+function extractBlockByPrefix(src, prefix) {
+  const start = src.indexOf(prefix);
+  if (start === -1) return '';
+  const bodyOpen = src.indexOf(') {', start);
+  if (bodyOpen === -1) return '';
+  const openBrace = bodyOpen + 2;
+  let depth = 0;
+  for (let i = openBrace; i < src.length; i += 1) {
+    if (src[i] === '{') depth += 1;
+    else if (src[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  return '';
+}
 
 function userEntry(id, text) {
   return {
@@ -506,4 +657,649 @@ test('groupProcessTimelineSteps pairs narration with following blocks and handle
   assert.deepEqual(textOnlySteps[1].blocks, []);
 
   assert.deepEqual(groupProcessTimelineSteps([]), []);
+});
+
+test('groupProcessTimelineSteps merges leading thinking into upcoming narration and handles screenshot, trailing, and standalone thinking cases', () => {
+  const th0 = { id: 'th-0', kind: 'thinking', text: 'Pre-step thinking' };
+  const th1 = { id: 'th-1', kind: 'thinking', text: 'Plan step 1' };
+  const text1 = { id: 't-1', kind: 'text', text: 'Checking config.', entryId: '201', interim: true };
+  const tools1 = {
+    id: 'tl-1',
+    kind: 'tools',
+    tools: [{ id: 'tc_1', name: 'read', status: 'done', outcome: 'ok' }],
+  };
+  const th2 = { id: 'th-2', kind: 'thinking', text: 'Plan step 2' };
+  const text2 = { id: 't-2', kind: 'text', text: 'Updating handler.', entryId: '202', interim: true };
+  const tools2 = {
+    id: 'tl-2',
+    kind: 'tools',
+    tools: [{ id: 'tc_2', name: 'edit', status: 'done', outcome: 'ok' }],
+  };
+  const th3 = { id: 'th-3', kind: 'thinking', text: 'Verify build' };
+  const tools3 = {
+    id: 'tl-3',
+    kind: 'tools',
+    tools: [{ id: 'tc_3', name: 'bash', status: 'done', outcome: 'ok' }],
+  };
+  const thEnd = { id: 'th-end', kind: 'thinking', text: 'Final reflection' };
+
+  // Leading thinking before first narration merges into Step 1; th2 attaches to Step 2, not Step 1.
+  const mergedSteps = groupProcessTimelineSteps([th1, text1, tools1, th2, text2, tools2]);
+  assert.equal(mergedSteps.length, 2);
+  assert.equal(mergedSteps[0].id, 't-1');
+  assert.equal(mergedSteps[0].text, 'Checking config.');
+  assert.equal(mergedSteps[0].entryId, '201');
+  assert.deepEqual(mergedSteps[0].blocks, [th1, tools1]);
+  assert.equal(mergedSteps[1].id, 't-2');
+  assert.equal(mergedSteps[1].text, 'Updating handler.');
+  assert.equal(mergedSteps[1].entryId, '202');
+  assert.deepEqual(mergedSteps[1].blocks, [th2, tools2]);
+
+  // Screenshot scenario: [th1, text1, tools1, th2, text2, tools2, th3, tools3] -> 2 steps.
+  const screenshotSteps = groupProcessTimelineSteps([th1, text1, tools1, th2, text2, tools2, th3, tools3]);
+  assert.equal(screenshotSteps.length, 2);
+  assert.equal(screenshotSteps[0].id, 't-1');
+  assert.equal(screenshotSteps[0].text, 'Checking config.');
+  assert.deepEqual(screenshotSteps[0].blocks, [th1, tools1]);
+  assert.equal(screenshotSteps[1].id, 't-2');
+  assert.equal(screenshotSteps[1].text, 'Updating handler.');
+  assert.deepEqual(screenshotSteps[1].blocks, [th2, tools2, th3, tools3]);
+
+  // Multiple leading thinking blocks before first narration merge in order into Step 1.
+  const multiLeadingSteps = groupProcessTimelineSteps([th0, th1, text1, tools1]);
+  assert.equal(multiLeadingSteps.length, 1);
+  assert.equal(multiLeadingSteps[0].id, 't-1');
+  assert.deepEqual(multiLeadingSteps[0].blocks, [th0, th1, tools1]);
+
+  // Trailing thinking with no subsequent narration attaches to the last step.
+  const trailingSteps = groupProcessTimelineSteps([text1, tools1, thEnd]);
+  assert.equal(trailingSteps.length, 1);
+  assert.equal(trailingSteps[0].id, 't-1');
+  assert.equal(trailingSteps[0].text, 'Checking config.');
+  assert.deepEqual(trailingSteps[0].blocks, [tools1, thEnd]);
+
+  // Standalone thinking-only creates 1 step with no text.
+  const standaloneThinking = groupProcessTimelineSteps([th0]);
+  assert.equal(standaloneThinking.length, 1);
+  assert.equal(standaloneThinking[0].id, 'th-0');
+  assert.equal(standaloneThinking[0].text, undefined);
+  assert.equal(standaloneThinking[0].entryId, undefined);
+  assert.deepEqual(standaloneThinking[0].blocks, [th0]);
+
+  const multiStandaloneThinking = groupProcessTimelineSteps([th0, th1]);
+  assert.equal(multiStandaloneThinking.length, 1);
+  assert.equal(multiStandaloneThinking[0].id, 'th-0');
+  assert.equal(multiStandaloneThinking[0].text, undefined);
+  assert.deepEqual(multiStandaloneThinking[0].blocks, [th0, th1]);
+});
+
+test('summarizeProcessStep formats thinking count, semantic tool phrase, duration, live phrasing, and error count', () => {
+  const { summarizeProcessStep } = loadTurnProcessRailModule();
+  assert.equal(typeof summarizeProcessStep, 'function');
+
+  // 1) Single thinking + 1 specialized tool with sub-second duration.
+  const singleStepBlocks = [
+    { id: 'th-1', kind: 'thinking', text: 'Plan' },
+    {
+      id: 'tl-1',
+      kind: 'tools',
+      tools: [{ id: 'tc-1', name: 'bash', status: 'done', outcome: 'ok', durationMs: 420 }],
+    },
+  ];
+  assert.deepEqual(summarizeProcessStep(singleStepBlocks, false, zh), {
+    summaryText: '思考过程 · 运行了 1 条命令',
+    durationLabel: '420ms',
+    thinkingCount: 1,
+    toolCount: 1,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+  assert.deepEqual(summarizeProcessStep(singleStepBlocks, false, en), {
+    summaryText: 'Thinking · Ran 1 command',
+    durationLabel: '420ms',
+    thinkingCount: 1,
+    toolCount: 1,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+
+  // 2) Multiple thinking blocks + multiple tools + summed duration ignoring non-positive/NaN values.
+  const multiStepBlocks = [
+    { id: 'th-1', kind: 'thinking', text: 'First' },
+    {
+      id: 'tl-1',
+      kind: 'tools',
+      tools: [
+        { id: 'tc-1', name: 'bash', status: 'done', outcome: 'ok', durationMs: 1200 },
+        { id: 'tc-2', name: 'bash', status: 'done', outcome: 'ok', durationMs: 0 },
+      ],
+    },
+    { id: 'th-2', kind: 'thinking', text: 'Second' },
+    {
+      id: 'tl-2',
+      kind: 'tools',
+      tools: [
+        { id: 'tc-3', name: 'read', status: 'done', outcome: 'ok', durationMs: 800 },
+        { id: 'tc-4', name: 'read', status: 'done', outcome: 'ok', durationMs: Number.NaN },
+      ],
+    },
+  ];
+  assert.deepEqual(summarizeProcessStep(multiStepBlocks, false, zh), {
+    summaryText: '2 次思考 · 运行了 2 条命令，读取了 2 个文件',
+    durationLabel: '2s',
+    thinkingCount: 2,
+    toolCount: 4,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+  assert.deepEqual(summarizeProcessStep(multiStepBlocks, false, en), {
+    summaryText: '2 thoughts · Ran 2 commands and read 2 files',
+    durationLabel: '2s',
+    thinkingCount: 2,
+    toolCount: 4,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+
+  // 3) Multiple thinking blocks only (no tools).
+  const multiThinkingOnly = [
+    { id: 'th-a', kind: 'thinking', text: 'A' },
+    { id: 'th-b', kind: 'thinking', text: 'B' },
+  ];
+  assert.deepEqual(summarizeProcessStep(multiThinkingOnly, false, zh), {
+    summaryText: '2 次思考',
+    durationLabel: null,
+    thinkingCount: 2,
+    toolCount: 0,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+  assert.deepEqual(summarizeProcessStep(multiThinkingOnly, false, en), {
+    summaryText: '2 thoughts',
+    durationLabel: null,
+    thinkingCount: 2,
+    toolCount: 0,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+
+  // 4) Live running step shows progressive running phrase, hides duration, and preserves error count.
+  const liveStepBlocks = [
+    { id: 'th-live', kind: 'thinking', text: 'Debugging' },
+    {
+      id: 'tl-live',
+      kind: 'tools',
+      tools: [
+        { id: 'tc-done', name: 'read', status: 'done', outcome: 'ok', durationMs: 500 },
+        { id: 'tc-run', name: 'bash', status: 'running' },
+        { id: 'tc-err', name: 'grep', status: 'error', outcome: 'error', durationMs: 250 },
+      ],
+    },
+  ];
+  assert.deepEqual(summarizeProcessStep(liveStepBlocks, true, zh), {
+    summaryText: '正在运行 1 条命令',
+    durationLabel: null,
+    thinkingCount: 1,
+    toolCount: 3,
+    errorCount: 1,
+    hasStepRunning: true,
+  });
+  assert.deepEqual(summarizeProcessStep(liveStepBlocks, true, en), {
+    summaryText: 'Running 1 command',
+    durationLabel: null,
+    thinkingCount: 1,
+    toolCount: 3,
+    errorCount: 1,
+    hasStepRunning: true,
+  });
+
+  // 5) Completed earlier step during a live turn uses settled phrasing, duration, and error count.
+  const settledDuringLive = [
+    {
+      id: 'tl-settled',
+      kind: 'tools',
+      tools: [
+        { id: 'tc-r', name: 'read', status: 'done', outcome: 'ok', durationMs: 1450 },
+        { id: 'tc-e', name: 'edit', status: 'error', outcome: 'error', durationMs: 300 },
+      ],
+    },
+  ];
+  assert.deepEqual(summarizeProcessStep(settledDuringLive, true, zh), {
+    summaryText: '读取了 1 个文件，修改了 1 个文件',
+    durationLabel: '1.8s',
+    thinkingCount: 0,
+    toolCount: 2,
+    errorCount: 1,
+    hasStepRunning: false,
+  });
+  assert.deepEqual(summarizeProcessStep(settledDuringLive, true, en), {
+    summaryText: 'Read 1 file and edited 1 file',
+    durationLabel: '1.8s',
+    thinkingCount: 0,
+    toolCount: 2,
+    errorCount: 1,
+    hasStepRunning: false,
+  });
+
+  // 6) Generic tools & codemode child expansion + minute duration formatting.
+  const genericBlocks = [
+    {
+      id: 'tl-gen',
+      kind: 'tools',
+      tools: [
+        { id: 'tc-g1', name: 'custom_alpha', status: 'done', outcome: 'ok', durationMs: 65_000 },
+        { id: 'tc-g2', name: 'custom_beta', status: 'done', outcome: 'ok' },
+      ],
+    },
+  ];
+  assert.deepEqual(summarizeProcessStep(genericBlocks, false, zh), {
+    summaryText: '调用了 2 个工具',
+    durationLabel: '1m 05s',
+    thinkingCount: 0,
+    toolCount: 2,
+    errorCount: 0,
+    hasStepRunning: false,
+  });
+
+  const codemodeLiveBlocks = [
+    {
+      id: 'tl-cm',
+      kind: 'tools',
+      tools: [
+        {
+          id: 'tc-cm',
+          name: 'codemode',
+          status: 'running',
+          children: [
+            { id: 'tc-cm-1', name: 'read', status: 'done', outcome: 'ok' },
+            { id: 'tc-cm-2', name: 'bash', status: 'running' },
+          ],
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(summarizeProcessStep(codemodeLiveBlocks, true, zh), {
+    summaryText: '正在运行 1 条命令',
+    durationLabel: null,
+    thinkingCount: 0,
+    toolCount: 2,
+    errorCount: 0,
+    hasStepRunning: true,
+  });
+
+  // 7) Empty blocks fallback.
+  assert.equal(summarizeProcessStep([], true, zh).summaryText, '执行中');
+  assert.equal(summarizeProcessStep([], true, en).summaryText, 'Working');
+  assert.equal(summarizeProcessStep([], false, zh).summaryText, '过程记录');
+  assert.equal(summarizeProcessStep([], false, en).summaryText, 'Process');
+});
+
+test('TurnProcessRail renders per-step process collapsed by default (even when live or errored), avoids double-wrapping single thinking, and honors forceExpand', () => {
+  const { TurnProcessRail } = loadTurnProcessRailModule();
+  const renderToolBlock = (block) =>
+    React.createElement('div', { 'data-rendered-tool-block': block.id }, block.tools.map((tool) => tool.id).join(','));
+
+  // 1) Screenshot scenario (settled): 2 steps, no orphan leading dot, both steps collapsed by default.
+  const settledBlocks = [
+    { id: 'th-1', kind: 'thinking', text: 'Plan 1' },
+    { id: 't-1', kind: 'text', text: 'Inspecting files.', interim: true },
+    {
+      id: 'tl-1',
+      kind: 'tools',
+      tools: [{ id: 'tc-1', name: 'read', status: 'done', outcome: 'ok', durationMs: 420 }],
+    },
+    { id: 'th-2', kind: 'thinking', text: 'Plan 2' },
+    { id: 't-2', kind: 'text', text: 'Running checks.', interim: true },
+    {
+      id: 'tl-2',
+      kind: 'tools',
+      tools: [{ id: 'tc-2', name: 'bash', status: 'done', outcome: 'ok', durationMs: 1200 }],
+    },
+    { id: 'th-3', kind: 'thinking', text: 'Follow-up' },
+    {
+      id: 'tl-3',
+      kind: 'tools',
+      tools: [{ id: 'tc-3', name: 'grep', status: 'done', outcome: 'ok', durationMs: 300 }],
+    },
+  ];
+  const settledHtml = renderToStaticMarkup(
+    React.createElement(TurnProcessRail, {
+      blocks: settledBlocks,
+      isLive: false,
+      renderToolBlock,
+      t: zh,
+    }),
+  );
+
+  assert.equal(findTagsByClass(settledHtml, 'div', 'turn-process-step').length, 2);
+  const settledStepToggles = findTagsByClass(settledHtml, 'button', 'turn-process-step-toggle');
+  const settledStepCollapses = findTagsByClass(settledHtml, 'div', 'turn-process-step-collapse');
+  const settledStepChevrons = findTagsByClass(settledHtml, 'svg', 'turn-process-step-chevron');
+  assert.equal(settledStepToggles.length, 2);
+  assert.equal(settledStepCollapses.length, 2);
+  assert.equal(settledStepChevrons.length, 2);
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(getAttr(settledStepToggles[i], 'aria-expanded'), 'false');
+    assert.equal(getAttr(settledStepToggles[i], 'aria-controls'), getAttr(settledStepCollapses[i], 'id'));
+    assert.equal(hasClassToken(settledStepCollapses[i], 'is-open'), false);
+    assert.equal(getAttr(settledStepCollapses[i], 'aria-hidden'), 'true');
+    assert.equal(hasClassToken(settledStepChevrons[i], 'is-open'), false);
+  }
+  assert.ok(settledHtml.includes('思考过程 · 读取了 1 个文件'));
+  assert.ok(settledHtml.includes('420ms'));
+  assert.ok(settledHtml.includes('2 次思考 · 运行了 1 条命令，搜索了 1 次'));
+  assert.ok(settledHtml.includes('1.5s'));
+
+  // 2) Live + error turn: outer rail opens while live, but errored and running steps BOTH stay collapsed by default.
+  const liveAndErrorBlocks = [
+    { id: 't-err', kind: 'text', text: 'Trying patch.', interim: true },
+    {
+      id: 'tl-err',
+      kind: 'tools',
+      tools: [{ id: 'tc-err', name: 'edit', status: 'error', outcome: 'error', durationMs: 350 }],
+    },
+    { id: 't-run', kind: 'text', text: 'Re-running command.', interim: true },
+    {
+      id: 'tl-run',
+      kind: 'tools',
+      tools: [{ id: 'tc-run', name: 'bash', status: 'running' }],
+    },
+  ];
+  const liveHtml = renderToStaticMarkup(
+    React.createElement(TurnProcessRail, {
+      blocks: liveAndErrorBlocks,
+      isLive: true,
+      renderToolBlock,
+      t: zh,
+    }),
+  );
+  const outerTrigger = findTagsByClass(liveHtml, 'button', 'turn-process-trigger')[0];
+  const outerCollapse = findTagsByClass(liveHtml, 'div', 'turn-process-collapse')[0];
+  assert.equal(getAttr(outerTrigger, 'aria-expanded'), 'true');
+  assert.equal(hasClassToken(outerCollapse, 'is-open'), true);
+
+  const stepProcesses = findTagsByClass(liveHtml, 'div', 'turn-process-step-process');
+  assert.equal(stepProcesses.length, 2);
+  assert.equal(hasClassToken(stepProcesses[0], 'is-error'), true);
+  assert.equal(hasClassToken(stepProcesses[0], 'is-running'), false);
+  assert.equal(hasClassToken(stepProcesses[1], 'is-running'), true);
+  assert.equal(hasClassToken(stepProcesses[1], 'is-error'), false);
+
+  const liveStepToggles = findTagsByClass(liveHtml, 'button', 'turn-process-step-toggle');
+  const liveStepCollapses = findTagsByClass(liveHtml, 'div', 'turn-process-step-collapse');
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(getAttr(liveStepToggles[i], 'aria-expanded'), 'false');
+    assert.equal(hasClassToken(liveStepCollapses[i], 'is-open'), false);
+    assert.equal(getAttr(liveStepCollapses[i], 'aria-hidden'), 'true');
+  }
+  assert.equal(findTagsByClass(liveHtml, 'span', 'turn-process-step-live-dot').length, 1);
+  assert.ok(liveHtml.includes('1 失败'));
+  assert.ok(liveHtml.includes('正在运行 1 条命令'));
+
+  // 3) Multiple thinking blocks (no tools) DO collapse under a step toggle; single thinking-only does NOT double-wrap.
+  const multiThinkingHtml = renderToStaticMarkup(
+    React.createElement(TurnProcessRail, {
+      blocks: [
+        { id: 't-m', kind: 'text', text: 'Analyzing options.', interim: true },
+        { id: 'th-m1', kind: 'thinking', text: 'Option A' },
+        { id: 'th-m2', kind: 'thinking', text: 'Option B' },
+      ],
+      isLive: false,
+      renderToolBlock,
+      t: zh,
+    }),
+  );
+  assert.equal(findTagsByClass(multiThinkingHtml, 'button', 'turn-process-step-toggle').length, 1);
+  assert.equal(getAttr(findTagsByClass(multiThinkingHtml, 'button', 'turn-process-step-toggle')[0], 'aria-expanded'), 'false');
+  assert.ok(multiThinkingHtml.includes('2 次思考'));
+  assert.equal(findTagsByClass(multiThinkingHtml, 'details', 'turn-thinking-disclosure').length, 2);
+
+  for (const singleThinkingBlocks of [
+    [
+      { id: 't-s', kind: 'text', text: 'Thinking it through.', interim: true },
+      { id: 'th-s', kind: 'thinking', text: 'Single thought' },
+    ],
+    [{ id: 'th-only', kind: 'thinking', text: 'Standalone single thought' }],
+  ]) {
+    const singleHtml = renderToStaticMarkup(
+      React.createElement(TurnProcessRail, {
+        blocks: singleThinkingBlocks,
+        isLive: false,
+        renderToolBlock,
+        t: zh,
+      }),
+    );
+    assert.equal(findTagsByClass(singleHtml, 'details', 'turn-thinking-disclosure').length, 1);
+    assert.equal(findTagsByClass(singleHtml, 'div', 'turn-process-step-process').length, 0);
+    assert.equal(findTagsByClass(singleHtml, 'button', 'turn-process-step-toggle').length, 0);
+    assert.equal(findTagsByClass(singleHtml, 'div', 'turn-process-step-collapse').length, 0);
+  }
+
+  // 4) Standalone tool-only step without step.text renders dot + step toggle cleanly without empty text container.
+  const toolOnlyHtml = renderToStaticMarkup(
+    React.createElement(TurnProcessRail, {
+      blocks: [
+        {
+          id: 'tl-only',
+          kind: 'tools',
+          tools: [{ id: 'tc-only', name: 'ls', status: 'done', outcome: 'ok', durationMs: 80 }],
+        },
+      ],
+      isLive: false,
+      renderToolBlock,
+      t: zh,
+    }),
+  );
+  assert.equal(findTagsByClass(toolOnlyHtml, 'span', 'turn-process-step-dot').length, 1);
+  assert.equal(findTagsByClass(toolOnlyHtml, 'div', 'turn-process-step-text').length, 0);
+  assert.equal(findTagsByClass(toolOnlyHtml, 'button', 'turn-process-step-toggle').length, 1);
+  assert.ok(toolOnlyHtml.includes('查看了 1 个目录'));
+
+  // 5) forceExpand opens both outer rail and per-step process blocks.
+  const forcedHtml = renderToStaticMarkup(
+    React.createElement(TurnProcessRail, {
+      blocks: settledBlocks,
+      isLive: false,
+      forceExpand: true,
+      renderToolBlock,
+      t: zh,
+    }),
+  );
+  assert.equal(getAttr(findTagsByClass(forcedHtml, 'button', 'turn-process-trigger')[0], 'aria-expanded'), 'true');
+  assert.equal(hasClassToken(findTagsByClass(forcedHtml, 'div', 'turn-process-collapse')[0], 'is-open'), true);
+  for (const toggle of findTagsByClass(forcedHtml, 'button', 'turn-process-step-toggle')) {
+    assert.equal(getAttr(toggle, 'aria-expanded'), 'true');
+  }
+  for (const collapse of findTagsByClass(forcedHtml, 'div', 'turn-process-step-collapse')) {
+    assert.equal(hasClassToken(collapse, 'is-open'), true);
+    assert.equal(getAttr(collapse, 'aria-hidden'), null);
+  }
+  for (const chevron of findTagsByClass(forcedHtml, 'svg', 'turn-process-step-chevron')) {
+    assert.equal(hasClassToken(chevron, 'is-open'), true);
+  }
+});
+
+test('AssistantTurnBody renders 3+ process tools directly as ToolCallCard without TurnToolCallsSection nesting and keeps imperative inert/reveal contracts', () => {
+  const { AssistantTurnBody } = loadTurnProcessRailModule();
+
+  const threeProcessTools = [
+    { id: 'tc-1', name: 'read', status: 'done', outcome: 'ok', durationMs: 100 },
+    { id: 'tc-2', name: 'grep', status: 'done', outcome: 'ok', durationMs: 120 },
+    { id: 'tc-3', name: 'bash', status: 'done', outcome: 'ok', durationMs: 200 },
+  ];
+  const turnWithManyTools = {
+    id: 'turn-1',
+    role: 'assistant',
+    entryId: 10,
+    text: 'Done.',
+    blocks: [
+      { id: 't-1', kind: 'text', text: 'Inspecting project.', interim: true },
+      { id: 'tl-1', kind: 'tools', tools: threeProcessTools },
+      { id: 't-final', kind: 'text', text: 'Done.' },
+    ],
+  };
+
+  // When !hideToolOutput, 3+ tools inside TurnProcessRail render directly as ToolCallCard items (no TurnToolCallsSection wrapper).
+  const normalHtml = renderToStaticMarkup(
+    React.createElement(AssistantTurnBody, {
+      turn: turnWithManyTools,
+      isLive: false,
+      insideDm: false,
+      collapseToolOutput: true,
+      hideToolOutput: false,
+      collapseBotDm: true,
+      scopeKey: 'scope-1',
+      active: true,
+      t: zh,
+    }),
+  );
+  assert.equal((normalHtml.match(/data-mock-tool-card="/g) ?? []).length, 3);
+  assert.equal((normalHtml.match(/data-mock-tool-calls-section="/g) ?? []).length, 0);
+  assert.equal((normalHtml.match(/data-collapse-output="true"/g) ?? []).length, 3);
+  assert.equal(
+    getAttr(findTagsByClass(normalHtml, 'button', 'turn-process-step-toggle')[0], 'aria-expanded'),
+    'false',
+  );
+
+  // When hideToolOutput is true, renderProcessToolBlock still delegates to TurnToolCallsSection (presentationOnly).
+  const hiddenHtml = renderToStaticMarkup(
+    React.createElement(AssistantTurnBody, {
+      turn: turnWithManyTools,
+      isLive: false,
+      insideDm: false,
+      collapseToolOutput: true,
+      hideToolOutput: true,
+      collapseBotDm: true,
+      scopeKey: 'scope-1',
+      active: true,
+      t: zh,
+    }),
+  );
+  assert.equal((hiddenHtml.match(/data-mock-tool-calls-section="3"/g) ?? []).length, 1);
+  assert.equal((hiddenHtml.match(/data-presentation-only="true"/g) ?? []).length, 1);
+
+  // Promoted interactive tools remain outside TurnProcessRail via TurnToolCallsSection while process tools stay direct.
+  const turnWithPromoted = {
+    id: 'turn-2',
+    role: 'assistant',
+    entryId: 11,
+    text: 'Confirmed.',
+    blocks: [
+      { id: 't-1', kind: 'text', text: 'Gathering inputs.', interim: true },
+      { id: 'tl-1', kind: 'tools', tools: threeProcessTools },
+      {
+        id: 'tl-qa',
+        kind: 'tools',
+        tools: [
+          {
+            id: 'tc-qa',
+            name: 'ask_user_question',
+            status: 'done',
+            outcome: 'ok',
+            presentation: { kind: 'questionnaire', requestId: 'q1' },
+          },
+        ],
+      },
+      { id: 't-final', kind: 'text', text: 'Confirmed.' },
+    ],
+  };
+  const promotedHtml = renderToStaticMarkup(
+    React.createElement(AssistantTurnBody, {
+      turn: turnWithPromoted,
+      isLive: false,
+      insideDm: false,
+      collapseToolOutput: false,
+      hideToolOutput: false,
+      collapseBotDm: true,
+      scopeKey: 'scope-1',
+      active: true,
+      t: zh,
+    }),
+  );
+  assert.equal((promotedHtml.match(/data-mock-tool-card="/g) ?? []).length, 3);
+  assert.equal((promotedHtml.match(/data-mock-tool-calls-section="1"/g) ?? []).length, 1);
+
+  // Imperative DOM contracts on TurnProcessStepProcess: default collapsed state, inert sync, and REVEAL_MATCH_EVENT listener.
+  const railSrc = readRepoText('../src/TurnProcessRail.tsx');
+  assert.match(railSrc, /const\s+REVEAL_MATCH_EVENT\s*=\s*['"]pibot:reveal-match['"]\s*;/);
+  const stepProcessFn = extractBlockByPrefix(railSrc, 'function TurnProcessStepProcess(');
+  assert.ok(stepProcessFn.length > 0, 'Expected TurnProcessStepProcess in web/src/TurnProcessRail.tsx');
+  assert.match(stepProcessFn, /const\s+\[userOpen,\s*setUserOpen\]\s*=\s*useState<boolean\s*\|\s*null>\(null\)\s*;/);
+  assert.match(stepProcessFn, /const\s+stepExpanded\s*=\s*userOpen\s*\?\?\s*Boolean\(forceExpand\)\s*;/);
+  assert.match(stepProcessFn, /onClick=\{\(\)\s*=>\s*setUserOpen\(!stepExpanded\)\}/);
+  assert.match(
+    stepProcessFn,
+    /useIsomorphicLayoutEffect\(\(\)\s*=>\s*\{[\s\S]*?collapseRef\.current[\s\S]*?\.inert\s*=\s*!stepExpanded;[\s\S]*?el\.setAttribute\('inert',\s*''\)[\s\S]*?el\.removeAttribute\('inert'\)/,
+  );
+  assert.match(
+    stepProcessFn,
+    /useEffect\(\(\)\s*=>\s*\{[\s\S]*?collapseRef\.current[\s\S]*?const\s+onRevealMatch\s*=\s*\(\)\s*=>\s*\{\s*setUserOpen\(true\);\s*\};[\s\S]*?el\.addEventListener\(REVEAL_MATCH_EVENT,\s*onRevealMatch\)[\s\S]*?el\.removeEventListener\(REVEAL_MATCH_EVENT,\s*onRevealMatch\)/,
+  );
+});
+
+test('turn-process-rail.css defines per-step collapse, pointer, and reduced-motion rules with zero raw color literals', () => {
+  const css = readRepoText('../src/turn-process-rail.css');
+
+  assert.equal(
+    countCssLiterals(css, 'web/src/turn-process-rail.css'),
+    0,
+    'web/src/turn-process-rail.css must use design-system tokens with zero raw color literals',
+  );
+
+  for (const selector of [
+    /\.turn-process-step-process\b/,
+    /\.turn-process-step-process\.is-running\b/,
+    /\.turn-process-step-process\.is-error\b/,
+    /\.turn-process-step-toggle\b/,
+    /\.turn-process-step-toggle\[aria-expanded="true"\]/,
+    /\.turn-process-step-toggle:focus-visible\b/,
+    /\.turn-process-step-chevron\b/,
+    /\.turn-process-step-chevron\.is-open\b/,
+    /\.turn-process-step-live-dot\b/,
+    /\.turn-process-step-summary\b/,
+    /\.turn-process-step-sep\b/,
+    /\.turn-process-step-duration\b/,
+    /\.turn-process-step-error\b/,
+    /\.turn-process-step-collapse\b/,
+    /\.turn-process-step-collapse\.is-open\b/,
+    /\.turn-process-step-collapse-inner\b/,
+    /\.turn-process-step-body\b/,
+  ]) {
+    assert.match(css, selector, `Expected ${selector} in web/src/turn-process-rail.css`);
+  }
+
+  assert.match(
+    css,
+    /\.turn-process-step-collapse\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-rows:\s*0fr;[\s\S]*?opacity:\s*0;[\s\S]*?pointer-events:\s*none;/,
+  );
+  assert.match(
+    css,
+    /\.turn-process-step-collapse\.is-open\s*\{[\s\S]*?grid-template-rows:\s*1fr;[\s\S]*?opacity:\s*1;[\s\S]*?pointer-events:\s*auto;/,
+  );
+
+  // Per-step collapse rules must not rely on :has() for WebView baseline compatibility.
+  assert.doesNotMatch(css, /\.turn-process-step-(?:process|toggle|collapse|body)[^\n{]*:has\(/);
+  assert.doesNotMatch(css, /:has\([^)]*\.turn-process-step-(?:process|toggle|collapse|body)/);
+
+  const fineHoverBlock = extractAtRuleBlock(css, '@media (hover: hover) and (pointer: fine)');
+  assert.match(fineHoverBlock, /\.turn-process-step-toggle:hover\b/);
+
+  const coarseBlock = extractAtRuleBlock(css, '@media (pointer: coarse)');
+  assert.match(coarseBlock, /\.turn-process-step-toggle\s*\{[\s\S]*?min-height:\s*32px;/);
+
+  const reducedMotionBlock = extractAtRuleBlock(css, '@media (prefers-reduced-motion: reduce)');
+  for (const selector of [
+    /\.turn-process-step-toggle\b/,
+    /\.turn-process-step-chevron\b/,
+    /\.turn-process-step-collapse\b/,
+    /\.turn-process-step-collapse\.is-open\b/,
+    /\.turn-process-step-toggle:active\b/,
+    /\.turn-process-step-live-dot::after\b/,
+  ]) {
+    assert.match(
+      reducedMotionBlock,
+      selector,
+      `Expected ${selector} inside @media (prefers-reduced-motion: reduce)`,
+    );
+  }
 });

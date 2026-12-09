@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import {
+  formatTurnDuration,
   groupProcessTimelineSteps,
   partitionAssistantTurnBlocks,
   pendingToolPrompts,
@@ -43,6 +44,204 @@ function ThinkingDisclosure({
       </summary>
       <pre>{text}</pre>
     </details>
+  );
+}
+
+export interface ProcessStepSummary {
+  summaryText: string;
+  durationLabel: string | null;
+  thinkingCount: number;
+  toolCount: number;
+  errorCount: number;
+  hasStepRunning: boolean;
+}
+
+export function summarizeProcessStep(
+  blocks: readonly ChatTurnBlock[],
+  isLive: boolean,
+  t: (zh: string, en: string) => string,
+): ProcessStepSummary {
+  let thinkingCount = 0;
+  for (const block of blocks) {
+    if (block.kind === 'thinking') thinkingCount += 1;
+  }
+
+  const stepTools = collectToolsFromBlocks(blocks);
+  const runningTools = isLive ? collectRunningTools(stepTools) : [];
+  const hasStepRunning = isLive && runningTools.length > 0;
+
+  const settledSummary =
+    stepTools.length > 0 ? summarizeToolCalls(stepTools, t, { isLive: false }) : null;
+  const semanticSummary = hasStepRunning
+    ? summarizeToolCalls(runningTools, t, { isLive: true })
+    : settledSummary;
+  const stepErrorCount = settledSummary?.errorCount ?? 0;
+
+  let summaryText: string;
+  if (hasStepRunning) {
+    summaryText = semanticSummary?.phrase || t('执行中', 'Working');
+  } else {
+    const summaryParts: string[] = [];
+    if (thinkingCount > 0) {
+      summaryParts.push(
+        thinkingCount === 1
+          ? t('思考过程', 'Thinking')
+          : t(`${thinkingCount} 次思考`, `${thinkingCount} thoughts`),
+      );
+    }
+    if (stepTools.length > 0 && semanticSummary?.phrase) {
+      summaryParts.push(semanticSummary.phrase);
+    }
+    summaryText =
+      summaryParts.length > 0
+        ? summaryParts.join(' · ')
+        : isLive
+          ? t('执行中', 'Working')
+          : t('过程记录', 'Process');
+  }
+
+  let totalDurationMs = 0;
+  if (!hasStepRunning && stepTools.length > 0) {
+    for (const tool of stepTools) {
+      if (
+        typeof tool.durationMs === 'number' &&
+        Number.isFinite(tool.durationMs) &&
+        tool.durationMs > 0
+      ) {
+        totalDurationMs += tool.durationMs;
+      }
+    }
+  }
+
+  const durationLabel =
+    !hasStepRunning && totalDurationMs > 0
+      ? totalDurationMs < 1000
+        ? `${Math.round(totalDurationMs)}ms`
+        : formatTurnDuration(totalDurationMs, (_zh, en) => en)
+      : null;
+
+  return {
+    summaryText,
+    durationLabel,
+    thinkingCount,
+    toolCount: settledSummary?.totalCount ?? stepTools.length,
+    errorCount: stepErrorCount,
+    hasStepRunning,
+  };
+}
+
+interface TurnProcessStepProcessProps {
+  blocks: readonly ChatTurnBlock[];
+  isLive: boolean;
+  forceExpand?: boolean;
+  renderToolBlock: (block: Extract<ChatTurnBlock, { kind: 'tools' }>) => ReactNode;
+  t: (zh: string, en: string) => string;
+}
+
+function TurnProcessStepProcess({
+  blocks,
+  isLive,
+  forceExpand,
+  renderToolBlock,
+  t,
+}: TurnProcessStepProcessProps) {
+  const stepBodyId = useId();
+  const collapseRef = useRef<HTMLDivElement | null>(null);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const stepExpanded = userOpen ?? Boolean(forceExpand);
+
+  useIsomorphicLayoutEffect(() => {
+    const el = collapseRef.current;
+    if (!el) return;
+    (el as HTMLDivElement & { inert?: boolean }).inert = !stepExpanded;
+    if (!stepExpanded) {
+      el.setAttribute('inert', '');
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [stepExpanded]);
+
+  useEffect(() => {
+    const el = collapseRef.current;
+    if (!el) return;
+    const onRevealMatch = () => {
+      setUserOpen(true);
+    };
+    el.addEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
+    return () => {
+      el.removeEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
+    };
+  }, []);
+
+  const {
+    summaryText,
+    durationLabel,
+    errorCount: stepErrorCount,
+    hasStepRunning,
+  } = summarizeProcessStep(blocks, isLive, t);
+
+  const errorLabel =
+    stepErrorCount > 0 ? t(`${stepErrorCount} 失败`, `${stepErrorCount} failed`) : '';
+  const titleParts = [
+    summaryText,
+    !hasStepRunning && durationLabel ? durationLabel : '',
+    errorLabel,
+  ].filter(Boolean);
+
+  return (
+    <div
+      className={`turn-process-step-process${hasStepRunning ? ' is-running' : ''}${stepErrorCount > 0 ? ' is-error' : ''}`}
+    >
+      <button
+        type="button"
+        className="turn-process-step-toggle"
+        aria-expanded={stepExpanded}
+        aria-controls={stepBodyId}
+        title={titleParts.join(' · ')}
+        onClick={() => setUserOpen(!stepExpanded)}
+      >
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className={`turn-process-step-chevron${stepExpanded ? ' is-open' : ''}`}
+        />
+        {hasStepRunning ? (
+          <span className="turn-process-step-live-dot" aria-hidden="true" />
+        ) : null}
+        <span className="turn-process-step-summary">{summaryText}</span>
+        {!hasStepRunning && durationLabel ? (
+          <>
+            <span className="turn-process-step-sep" aria-hidden="true">·</span>
+            <span className="turn-process-step-duration tabular-nums">{durationLabel}</span>
+          </>
+        ) : null}
+        {stepErrorCount > 0 ? (
+          <>
+            <span className="turn-process-step-sep" aria-hidden="true">·</span>
+            <span className="turn-process-step-error tabular-nums">{errorLabel}</span>
+          </>
+        ) : null}
+      </button>
+
+      <div
+        ref={collapseRef}
+        id={stepBodyId}
+        className={`turn-process-step-collapse${stepExpanded ? ' is-open' : ''}`}
+        aria-hidden={!stepExpanded || undefined}
+      >
+        <div className="turn-process-step-collapse-inner">
+          <div className="turn-process-step-body">
+            {blocks.map((block) =>
+              block.kind === 'thinking' ? (
+                <ThinkingDisclosure key={block.id} text={block.text} t={t} />
+              ) : block.kind === 'tools' ? (
+                <Fragment key={block.id}>{renderToolBlock(block)}</Fragment>
+              ) : null,
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -218,12 +417,16 @@ export function TurnProcessRail({
                 ) : null}
                 {step.blocks.length > 0 ? (
                   <div className="turn-process-step-extras">
-                    {step.blocks.map((block) =>
-                      block.kind === 'thinking' ? (
-                        <ThinkingDisclosure key={block.id} text={block.text} t={t} />
-                      ) : block.kind === 'tools' ? (
-                        <Fragment key={block.id}>{renderToolBlock(block)}</Fragment>
-                      ) : null,
+                    {step.blocks.length === 1 && step.blocks[0].kind === 'thinking' ? (
+                      <ThinkingDisclosure key={step.blocks[0].id} text={step.blocks[0].text} t={t} />
+                    ) : (
+                      <TurnProcessStepProcess
+                        blocks={step.blocks}
+                        isLive={isLive}
+                        forceExpand={forceExpand}
+                        renderToolBlock={renderToolBlock}
+                        t={t}
+                      />
                     )}
                   </div>
                 ) : null}
@@ -350,7 +553,7 @@ export function AssistantTurnBody({
   );
 
   const renderProcessToolBlock = (block: Extract<ChatTurnBlock, { kind: 'tools' }>) => {
-    if (block.tools.length < 3 && !hideToolOutput) {
+    if (!hideToolOutput) {
       return (
         <div
           key={block.id}

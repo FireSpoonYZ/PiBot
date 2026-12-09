@@ -1067,6 +1067,136 @@ test('findHighlight applies marks, skips chrome nodes, reveals hidden/details an
   clearFindHighlights(doc.root);
 });
 
+test('findHighlight skips .turn-process-step-toggle, searches closed .turn-process-step-collapse, and reveals both step and outer rail', () => {
+  const doc = createMockDom();
+
+  const rail = doc.createElement('div');
+  rail.className = 'turn-process-rail';
+
+  const outerTrigger = doc.createElement('button');
+  outerTrigger.className = 'turn-process-trigger';
+  outerTrigger.appendChild(doc.createTextNode('needle in outer trigger'));
+  rail.appendChild(outerTrigger);
+
+  const outerCollapse = doc.createElement('div');
+  outerCollapse.className = 'turn-process-collapse';
+  outerCollapse.setAttribute('aria-hidden', 'true');
+  outerCollapse.setAttribute('inert', '');
+
+  // Non-button node with .turn-process-step-toggle proves the class selector itself is skipped.
+  const stepToggleDiv = doc.createElement('div');
+  stepToggleDiv.className = 'turn-process-step-toggle';
+  stepToggleDiv.appendChild(doc.createTextNode('needle in step toggle chrome'));
+  outerCollapse.appendChild(stepToggleDiv);
+
+  const stepToggleBtn = doc.createElement('button');
+  stepToggleBtn.className = 'turn-process-step-toggle';
+  stepToggleBtn.appendChild(doc.createTextNode('needle in step toggle button'));
+  outerCollapse.appendChild(stepToggleBtn);
+
+  // Generic aria-hidden="true" chrome inside the rail must still be skipped.
+  const hiddenChrome = doc.createElement('span');
+  hiddenChrome.setAttribute('aria-hidden', 'true');
+  hiddenChrome.appendChild(doc.createTextNode('needle in generic aria-hidden'));
+  outerCollapse.appendChild(hiddenChrome);
+
+  // Closed per-step process collapse (aria-hidden="true" + inert, without .is-open).
+  const stepCollapse = doc.createElement('div');
+  stepCollapse.className = 'turn-process-step-collapse';
+  stepCollapse.setAttribute('aria-hidden', 'true');
+  stepCollapse.setAttribute('inert', '');
+
+  const stepInner = doc.createElement('div');
+  stepInner.className = 'turn-process-step-collapse-inner';
+  const stepBody = doc.createElement('div');
+  stepBody.className = 'turn-process-step-body';
+  const toolPre = doc.createElement('pre');
+  const toolText = doc.createTextNode('output with NEEDLE inside step');
+  toolPre.appendChild(toolText);
+  stepBody.appendChild(toolPre);
+  stepInner.appendChild(stepBody);
+  stepCollapse.appendChild(stepInner);
+  outerCollapse.appendChild(stepCollapse);
+
+  rail.appendChild(outerCollapse);
+  doc.root.appendChild(rail);
+
+  const result = applyFindHighlights(doc.root, 'needle');
+  assert.equal(result.count, 1);
+  assert.equal(result.truncated, false);
+  assert.equal(result.marks[0].textContent, 'NEEDLE');
+  assert.strictEqual(result.marks[0].parentElement, toolPre);
+
+  const opened = [];
+  stepCollapse.addEventListener(REVEAL_MATCH_EVENT, () => {
+    opened.push('step');
+    stepCollapse.classList.add('is-open');
+    stepCollapse.removeAttribute('aria-hidden');
+    stepCollapse.removeAttribute('inert');
+  });
+  outerCollapse.addEventListener(REVEAL_MATCH_EVENT, () => {
+    opened.push('rail');
+    outerCollapse.classList.add('is-open');
+    outerCollapse.removeAttribute('aria-hidden');
+    outerCollapse.removeAttribute('inert');
+  });
+
+  // Both step collapse and outer rail collapse are closed -> bubbling event opens both.
+  assert.equal(revealFindMatch(result.marks[0], doc.root), true);
+  assert.deepEqual(opened, ['step', 'rail']);
+  assert.equal(stepCollapse.classList.contains('is-open'), true);
+  assert.equal(outerCollapse.classList.contains('is-open'), true);
+  assert.equal(result.marks[0].scrollCalls.length, 1);
+
+  // Outer rail already open, only inner step collapse closed -> didExpand defers scroll via 2x rAF.
+  opened.length = 0;
+  stepCollapse.classList.remove('is-open');
+  stepCollapse.setAttribute('aria-hidden', 'true');
+  stepCollapse.setAttribute('inert', '');
+  result.marks[0].scrollCalls.length = 0;
+
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const rafQueue = [];
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      requestAnimationFrame(cb) {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    assert.equal(revealFindMatch(result.marks[0], doc.root), true);
+    assert.deepEqual(opened, ['step', 'rail']);
+    assert.equal(stepCollapse.classList.contains('is-open'), true);
+    assert.equal(result.marks[0].scrollCalls.length, 0);
+    assert.equal(rafQueue.length, 1);
+
+    rafQueue.shift()();
+    assert.equal(result.marks[0].scrollCalls.length, 0);
+    assert.equal(rafQueue.length, 1);
+
+    rafQueue.shift()();
+    assert.equal(result.marks[0].scrollCalls.length, 1);
+    assert.equal(rafQueue.length, 0);
+  } finally {
+    if (hadWindow && originalWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+    } else {
+      delete globalThis.window;
+    }
+  }
+
+  clearFindHighlights(doc.root);
+  assert.equal(toolPre.childNodes.length, 1);
+  assert.strictEqual(toolPre.childNodes[0], toolText);
+  assert.equal(toolText.data, 'output with NEEDLE inside step');
+});
+
 test('imageAttachments uses shared WeakMap cache, retry controls, gallery keyboard nav, and non-duplicated shared CSS', () => {
   const src = read('../src/imageAttachments.tsx');
 

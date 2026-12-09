@@ -358,6 +358,194 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* Per-Step Collapsible Process Disclosure                             */
+/* ------------------------------------------------------------------ */
+
+.turn-process-step-process {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+}
+
+.turn-process-step-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  margin: 0;
+  padding: 2px 6px 2px 0;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-regular, 400);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition:
+    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.turn-process-step-toggle[aria-expanded="true"] {
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.turn-process-step-process.is-running .turn-process-step-toggle {
+  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+}
+
+.turn-process-step-process.is-running .turn-process-step-summary {
+  color: var(--ink-primary, var(--color-text, var(--text)));
+}
+
+.turn-process-step-toggle:active {
+  transform: scale(0.985);
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+}
+
+.turn-process-step-process.is-running .turn-process-step-toggle:active {
+  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  color: var(--ink-primary, var(--color-text, var(--text)));
+}
+
+.turn-process-step-toggle:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline-offset: 2px;
+}
+
+.turn-process-step-chevron {
+  display: block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: currentColor;
+  opacity: 0.75;
+  transition:
+    transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.turn-process-step-chevron.is-open,
+.turn-process-step-toggle[aria-expanded="true"] .turn-process-step-chevron {
+  opacity: 1;
+}
+
+.turn-process-step-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.turn-process-step-live-dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--signal-primary, var(--color-primary, var(--accent)));
+}
+
+.turn-process-step-live-dot::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--signal-primary, var(--color-primary, var(--accent)));
+  opacity: 0;
+  transform: scale(0.8);
+  pointer-events: none;
+  animation: turn-process-dot-pulse 2s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite;
+}
+
+.turn-process-step-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-process-step-sep {
+  flex: none;
+  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
+  user-select: none;
+}
+
+.turn-process-step-duration {
+  flex: none;
+  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.turn-process-step-error {
+  flex: none;
+  color: var(--state-danger, var(--color-danger, var(--danger)));
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+}
+
+.turn-process-step-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  width: 100%;
+  min-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.turn-process-step-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 210ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity 210ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.turn-process-step-collapse-inner {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+.turn-process-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+  margin: var(--space-1, 4px) 0 2px 5px;
+  padding-left: 11px;
+  border-left: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+}
+
+.turn-process-step-process.is-error .turn-process-step-body {
+  border-left-color: var(--state-danger-border, var(--border-subtle, var(--color-line, var(--line))));
+}
+
+.turn-process-step .turn-process-step-body .bot-chat-tools,
+.turn-process-step .turn-process-step-body .bot-chat-tools-group,
+.turn-process-step .turn-process-step-body .bot-chat-thinking {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Faint Muted Thinking Disclosure (No Heavy Boxed Border)             */
 /* ------------------------------------------------------------------ */
 
@@ -555,6 +743,16 @@
     color: var(--ink-primary, var(--color-text, var(--text)));
   }
 
+  .turn-process-step-toggle:hover,
+  .turn-process-step-process.is-running .turn-process-step-toggle:hover {
+    background: var(--surface-1, var(--color-surface-1, var(--surface)));
+    color: var(--ink-primary, var(--color-text, var(--text)));
+  }
+
+  .turn-process-step-toggle:hover .turn-process-step-chevron {
+    opacity: 1;
+  }
+
   .turn-process-footer-btn:hover {
     background: var(--surface-1, var(--color-surface-1, var(--surface)));
     color: var(--ink-primary, var(--color-text, var(--text)));
@@ -595,6 +793,20 @@
     font-size: var(--text-sm, 0.8125rem);
   }
 
+  .turn-process-step-toggle {
+    min-height: 32px;
+    padding: 6px 8px 6px 0;
+  }
+
+  .turn-process-step-toggle::before {
+    content: '';
+    position: absolute;
+    top: -4px;
+    right: 0;
+    bottom: -4px;
+    left: -4px;
+  }
+
   .bot-chat-thinking > summary,
   .bot-chat-thinking.turn-thinking-disclosure > summary {
     min-height: 32px;
@@ -611,6 +823,10 @@
   .turn-process-chevron,
   .turn-process-collapse,
   .turn-process-collapse.is-open,
+  .turn-process-step-toggle,
+  .turn-process-step-chevron,
+  .turn-process-step-collapse,
+  .turn-process-step-collapse.is-open,
   .turn-process-footer-btn,
   .bot-chat-thinking > summary,
   .turn-thinking-chevron {
@@ -618,12 +834,14 @@
   }
 
   .turn-process-trigger:active,
+  .turn-process-step-toggle:active,
   .turn-process-footer-btn:active {
     transform: none;
   }
 
   .turn-process-live-dot::after,
-  .turn-process-step.is-active .turn-process-step-dot::after {
+  .turn-process-step.is-active .turn-process-step-dot::after,
+  .turn-process-step-live-dot::after {
     animation: none;
     opacity: 0.24;
     transform: scale(1);

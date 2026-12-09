@@ -26,6 +26,7 @@ const DEFAULT_SKIP_SELECTOR = [
   '.pb-collapse-toggle',
   '.tool-call-copy-btn',
   '.turn-process-trigger',
+  '.turn-process-step-toggle',
   '.turn-process-footer',
   '.bot-chat-tools-group-bar',
   '.bot-dm-fold-trigger',
@@ -148,7 +149,11 @@ function shouldSkipTextNode(
   while (el && el !== container) {
     if (el.hasAttribute(FIND_HIT_ATTR)) return true;
     if (el.hidden && el.getAttribute('hidden') !== 'until-found') return true;
-    if (el.getAttribute('aria-hidden') === 'true' && !el.classList.contains('turn-process-collapse')) {
+    if (
+      el.getAttribute('aria-hidden') === 'true' &&
+      !el.classList.contains('turn-process-collapse') &&
+      !el.classList.contains('turn-process-step-collapse')
+    ) {
       return true;
     }
     if (el.matches(skipSelector)) return true;
@@ -317,8 +322,9 @@ export function applyFindHighlights(
 }
 
 /**
- * Expand any closed `<details>`, `[hidden="until-found"]`, collapsed `TurnProcessRail`,
- * or collapsed `CollapsibleUserBubble` ancestors wrapping `mark`, then scroll `mark` into view.
+ * Expand any closed `<details>`, `[hidden="until-found"]`, collapsed `TurnProcessRail`
+ * (including per-step `.turn-process-step-collapse` containers), or collapsed
+ * `CollapsibleUserBubble` ancestors wrapping `mark`, then scroll `mark` into view.
  */
 export function revealFindMatch(
   mark: HTMLElement | null,
@@ -340,6 +346,7 @@ export function revealFindMatch(
     }
     if (
       (el.classList.contains('turn-process-collapse') && !el.classList.contains('is-open')) ||
+      (el.classList.contains('turn-process-step-collapse') && !el.classList.contains('is-open')) ||
       (el.getAttribute('data-collapsible-bubble') === 'true' && el.getAttribute('data-expanded') !== 'true')
     ) {
       didExpand = true;
@@ -347,7 +354,7 @@ export function revealFindMatch(
     el = el.parentElement;
   }
 
-  // Notify React-controlled folded containers (TurnProcessRail, CollapsibleUserBubble, etc.) to open.
+  // Notify React-controlled folded containers (TurnProcessRail, per-step process blocks, CollapsibleUserBubble, etc.) to open.
   try {
     mark.dispatchEvent(new CustomEvent(REVEAL_MATCH_EVENT, { bubbles: true }));
   } catch {
