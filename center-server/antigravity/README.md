@@ -40,12 +40,12 @@
 
 ## 模型切换、Steer、停止、问卷与 Hindsight 记忆隔离
 
-- **模型切换**：全局与单 Bot 模型切换始终放行（不再因设备离线或存在历史对话禁止切模）。同会话支持 AGY 模型间直接切换（`set_config_option`）；非空会话跨服务商切换（非 AGY ↔ AGY）后，Host 拒绝继续原对话并返回 `AGY_HISTORY_CHANGED` 要求 `/clear`（或切回原服务商模型继续）。
+- **模型切换**：全局与单 Bot 模型切换始终放行（不再因设备离线或存在历史对话禁止切模）。同会话支持 AGY 模型间直接切换（`set_config_option`）；非空会话跨服务商切换（非 AGY ↔ AGY）后，Host 拒绝继续原对话并返回 `AGY_HISTORY_CHANGED` 要求 `/clear`（或切回原服务商模型继续；仅豁免未执行且只含导入 Bot DM 的会话，保留原消息，已绑定 AGY 不豁免）。
 - **Steer**：Host 侧遵循 Custody-first（`InboxDoc` 条目仅在 Center 接受 `/steer` 后落库，`409` 原样留待下一轮）；Center 侧按双槽（`active` + `steering` + `pendingSteers[]`）顺序推进并在全部结算后合并 `usage` 发出一次 `turn_done`。
 - **Stop**：Host 中止本地工具 → Center 报错结束该会话挂起的 MCP 调用 → 向目标 `sessionId` 发送 `session/cancel` 等待终态，不杀共享服务、不删会话、不影响其他并发会话（仅共享进程本身卡死/退出时重建，既有会话均经冷 `session/resume` 恢复）。
 - **问卷（`ask_user_question`）**：主聊并发与非主聊场景统一通过 `control: { terminate: true }` 结束本轮，答案作为下一轮输入。
 - **Hindsight 记忆隔离**：[`plugins/hindsight/runtime-hindsight.js`](../../plugins/hindsight/runtime-hindsight.js) 将 `beforeRequest` 拆分为 `trackRequestForRetain` 与 `injectEphemeralRecall`，[`plugins/hindsight/entry.js`](../../plugins/hindsight/entry.js) 对 AGY Bot 强制 `autoRecall: false`（双重防线确保零 `recall`/`listMentalModels` 请求且返回 `undefined`），防止临时 `<hindsight-memory>` / `<hindsight-mental-models>` 块永久累积进有状态 `agy acp` 轨迹并造成陈旧记忆遮蔽；`trackRequestForRetain`（`autoRetain`）、既有 bank（`/clear` 不换 bank）与显式记忆工具（`recall`/`reflect`/`retain`/`correct` 等）均保持完整可用。
-- **其余明确禁用**：Billion Context、Pi 压缩（`/compact` 提示 `/clear`）、历史编辑/回退/fork、非空会话跨 provider 继续原对话。
+- **其余明确禁用**：Billion Context、Pi 压缩（`/compact` 提示 `/clear`）、历史编辑/回退/fork、非空会话跨 provider 继续原对话（上述未执行且只含导入 Bot DM 的会话除外）。
 
 ## 隔离、部署与源码索引
 
