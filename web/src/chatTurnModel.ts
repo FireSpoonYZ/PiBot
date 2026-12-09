@@ -3076,21 +3076,42 @@ export function groupProcessTimelineSteps(
   blocks: readonly ChatTurnBlock[],
 ): ProcessTimelineStep[] {
   const steps: ProcessTimelineStep[] = [];
+  let pendingThinking: ChatTurnBlock[] = [];
   for (const block of blocks) {
+    if (block.kind === 'thinking') {
+      pendingThinking.push(block);
+      continue;
+    }
     if (block.kind === 'text') {
       steps.push({
         id: block.id,
         text: block.text,
         ...(block.entryId !== undefined ? { entryId: block.entryId } : {}),
-        blocks: [],
+        blocks: pendingThinking.length > 0 ? [...pendingThinking] : [],
       });
+      pendingThinking = [];
       continue;
     }
     const prev = steps.at(-1);
     if (prev) {
-      prev.blocks.push(block);
+      prev.blocks.push(...pendingThinking, block);
     } else {
-      steps.push({ id: block.id, blocks: [block] });
+      steps.push({
+        id: (pendingThinking[0] ?? block).id,
+        blocks: [...pendingThinking, block],
+      });
+    }
+    pendingThinking = [];
+  }
+  if (pendingThinking.length > 0) {
+    const prev = steps.at(-1);
+    if (prev) {
+      prev.blocks.push(...pendingThinking);
+    } else {
+      steps.push({
+        id: pendingThinking[0].id,
+        blocks: [...pendingThinking],
+      });
     }
   }
   return steps;
