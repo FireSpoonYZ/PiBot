@@ -202,14 +202,12 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     throw new TypeError('openPendingClient: call must be a function');
   }
   const store = openPendingStore(dataRoot, deviceId);
-  let closed = false;
   let closePromise = null;
   const locks = new Map();
   const controllers = new Set();
-  const active = new Set();
 
   function assertOpen() {
-    if (closed) throw new Error('pending client is closed');
+    if (closePromise) throw new Error('pending client is closed');
   }
 
   // 每行串行，并发 send/reconcile 排队执行，杜绝首个受理前重复派发。
@@ -218,11 +216,9 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     const run = prev.then(() => task());
     const guarded = run.catch(() => {});
     locks.set(id, guarded);
-    const tracked = guarded.finally(() => {
+    guarded.then(() => {
       if (locks.get(id) === guarded) locks.delete(id);
-      active.delete(tracked);
     });
-    active.add(tracked);
     return run;
   }
 
@@ -325,7 +321,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   async function doReconcile(id, signal) {
-    if (closed) throw new Error('pending client is closed');
+    assertOpen();
     const record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
     if (record.state === 'accepted' || isTerminalRejected(record) || signal.aborted) return record;
@@ -334,7 +330,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   async function doSend(id, signal) {
-    if (closed) throw new Error('pending client is closed');
+    assertOpen();
     let record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
     // accepted 永不再次 mutation；REQUEST_CONFLICT 与本机已取消 rejected 保持（其余 rejected 可显式重试）。
@@ -347,7 +343,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
       record = reconciled;
       if (action !== 'missing') return record;
     }
-    if (closed || signal.aborted) return record;
+    if (closePromise || signal.aborted) return record;
 
     // 先持久化 sending 再派发；崩溃后重开将 sending 归为 unconfirmed。
     record = store.markSending(record.id);
@@ -417,7 +413,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   async function doCancel(id) {
-    if (closed) throw new Error('pending client is closed');
+    assertOpen();
     const record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
     if (isLocallyCancelled(record)) return record;
@@ -432,16 +428,14 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   function close() {
-    // 缓存同一 promise：重复 close 等同一次 join。
     if (!closePromise) {
-      closePromise = (async () => {
-        closed = true;
-        for (const controller of controllers) controller.abort();
-        await Promise.allSettled([...active]);
+      // 每行尾部包含其全部前序操作；先登记关闭，abort 监听器同步重入时复用同一 promise。
+      closePromise = Promise.all(locks.values()).then(() => {
         controllers.clear();
         locks.clear();
         store.close();
-      })();
+      });
+      for (const controller of controllers) controller.abort();
     }
     return closePromise;
   }

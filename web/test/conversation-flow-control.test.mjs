@@ -575,6 +575,64 @@ test('pending-store & pending-client: legacy v1 migration, delivery: steer persi
   }
 });
 
+test('pending-client close joins in-flight rows and a queued send before reopen', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-pending-close-'));
+  const replies = { first: createDeferred(), second: createDeferred() };
+  const calls = [];
+  const options = {
+    dataRoot, deviceId: 'dev-client',
+    call(_device, method, { requestId }, { signal }) {
+      calls.push({ method, requestId, signal });
+      return replies[requestId].promise;
+    },
+  };
+  let client;
+  try {
+    client = openPendingClient(options);
+    const enqueue = (requestId) => client.enqueue({ kind: 'primary', targetDeviceId: 'host', botId: 'bot', requestId, text: 'test' });
+    const first = await enqueue('first');
+    const second = await enqueue('second');
+    const firstSend = client.send(first.id);
+    const secondSend = client.send(second.id);
+    let queuedError;
+    client.send(second.id).catch((err) => { queuedError = err; });
+    await waitUntil(() => calls.length >= 2, { label: 'both submits dispatched' });
+
+    let reentrantClose;
+    calls[0].signal.addEventListener('abort', () => { reentrantClose = client.close(); });
+    const closing = client.close();
+    assert.equal(reentrantClose, closing);
+    assert.equal(client.close(), closing);
+    assert.ok(calls.every(({ signal }) => signal.aborted));
+    await assert.rejects(client.send(first.id), /pending client is closed/);
+
+    const receipt = { botId: 'bot', requestId: 'first', conversationId: null, submissionId: null, status: 'queued', answerText: null, reason: null };
+    replies.first.resolve(receipt);
+    const accepted = await firstSend;
+    assert.equal(accepted.state, 'accepted');
+    assert.deepEqual(accepted.receipt, receipt);
+    await new Promise(setImmediate);
+    assert.throws(() => openPendingStore(dataRoot, options.deviceId).close(), { code: 'PENDING_BUSY' });
+
+    const notSent = { code: 'NOT_CONNECTED', outcome: 'not-sent' };
+    replies.second.reject(notSent);
+    await closing;
+    assert.equal(queuedError?.message, 'pending client is closed');
+    const retryable = await secondSend;
+    assert.equal(retryable.state, 'pending');
+    assert.deepEqual(retryable.lastError, notSent);
+    client = openPendingClient(options);
+    assert.deepEqual(await client.get(first.id), accepted);
+    assert.deepEqual(await client.get(second.id), retryable);
+    assert.deepEqual(calls.map(({ method, requestId }) => [method, requestId]), [['submit', 'first'], ['submit', 'second']]);
+  } finally {
+    replies.first.resolve();
+    replies.second.resolve();
+    await client?.close();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('end-to-end full stack: followUp queue, withdrawQueued without stopping, steerQueued + delivery:steer postTools injection, abort recall, and editMessage (strict RUNTIME_BUSY + rewind + reset boundary + live rebind)', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'pibot-flow-e2e-'));
   const botCwd = mkdtempSync(join(tmpdir(), 'pibot-flow-cwd-'));
