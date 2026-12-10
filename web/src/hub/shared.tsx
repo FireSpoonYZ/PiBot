@@ -4,8 +4,9 @@ import { ChevronDown, Server } from 'lucide-react';
 import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
 import { readHistoryPage } from '../../../desktop/web/src/history';
 import type { ScopeConversation } from '../gbot-ui';
+import type { FrozenGroupCreateAttempt } from '../gbot-ui/groupCreate';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
-import type { BotLiveState, DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
+import type { BotLiveState, DevicesDirectoryItem } from '../../../host-core/index.js';
 import { pendingToolPrompts, type ChatToolCallItem } from '../chatTurnModel';
 import { readToolPresentation } from '../ToolPresentation';
 import { ToolCallCard, type ToolCallCardProps } from '../ToolCallCard';
@@ -106,12 +107,8 @@ export type HubScreen =
   | 'archived-bots'
   | 'pending';
 
-export interface GroupCreateAttempt {
-  requestId: string;
-  targetDeviceId: string;
+export interface GroupCreateAttempt extends FrozenGroupCreateAttempt {
   profileId?: string;
-  title?: string;
-  members: MessageMember[];
 }
 
 export interface RoomDeleteAttempt {

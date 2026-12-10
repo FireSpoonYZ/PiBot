@@ -215,6 +215,14 @@ import {
 } from '../../../web/src/gbot-ui/index';
 import type { ConversationMenuItem } from '../../../web/src/gbot-ui/ConversationContextMenu';
 import { useChatPins } from '../../../web/src/gbot-ui/chatPins';
+import {
+  freezeGroupCreateAttempt,
+  groupCreateInput,
+  pickGroupAuthorityDeviceId,
+  prepareGroupCreateDraft,
+  toggleGroupMember,
+  type FrozenGroupCreateAttempt,
+} from '../../../web/src/gbot-ui/groupCreate';
 import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
 import {
@@ -1202,13 +1210,6 @@ function CreateBotForm({
   );
 }
 
-interface FrozenGroupCreateAttempt {
-  requestId: string;
-  targetDeviceId: string;
-  title?: string;
-  members: MessageMember[];
-}
-
 function CreateGroupForm({
   api,
   currentDeviceId,
@@ -1279,59 +1280,27 @@ function CreateGroupForm({
     }
   }
 
-  function pickAuthorityDeviceId(selectedMembers: readonly MessageMember[]): string {
-    if (
-      currentDeviceId &&
-      selectedMembers.some((m) => m.deviceId === currentDeviceId) &&
-      resolveWriteApi(currentDeviceId)
-    ) {
-      return currentDeviceId;
-    }
-    for (const member of selectedMembers) {
-      if (resolveWriteApi(member.deviceId)) return member.deviceId;
-    }
-    return '';
-  }
-
-  function toggleMember(bot: { deviceId: string; botId: string }) {
+  function toggleMember(bot: MessageMember) {
     if (busy || frozenAttempt) return;
     setError(null);
-    setMembers((prev) => {
-      const exists = prev.some((m) => m.botId === bot.botId);
-      if (exists) return prev.filter((m) => m.botId !== bot.botId);
-      if (prev.length >= 64) return prev;
-      return [...prev, { deviceId: bot.deviceId, botId: bot.botId }];
-    });
+    setMembers(prev => toggleGroupMember(prev, bot));
   }
 
   async function submit() {
     if (sendingRef.current || busy) return;
     let attempt = frozenAttempt;
     if (!attempt) {
-      if (members.length < 2) {
-        setError('群聊至少需要选择 2 个 Bot。');
+      const draft = prepareGroupCreateDraft(members, title);
+      if ('error' in draft) {
+        setError(draft.error.zh);
         return;
       }
-      if (members.length > 64) {
-        setError('群聊最多支持 64 个成员。');
-        return;
-      }
-      const trimmedTitle = title.trim();
-      if ([...trimmedTitle].length > 120) {
-        setError('群名称最多 120 个字符。');
-        return;
-      }
-      const targetDeviceId = pickAuthorityDeviceId(members);
+      const targetDeviceId = pickGroupAuthorityDeviceId(draft.members, currentDeviceId, id => Boolean(resolveWriteApi(id)));
       if (!targetDeviceId) {
         setError('所选成员所在设备当前均离线或未连接，请至少包含一位在线设备上的 Bot。');
         return;
       }
-      attempt = {
-        requestId: crypto.randomUUID(),
-        targetDeviceId,
-        ...(trimmedTitle ? { title: trimmedTitle } : {}),
-        members: members.map((m) => ({ deviceId: m.deviceId, botId: m.botId })),
-      };
+      attempt = freezeGroupCreateAttempt(draft, targetDeviceId, crypto.randomUUID());
     }
 
     const wApi = resolveWriteApi(attempt.targetDeviceId);
@@ -1349,14 +1318,7 @@ function CreateGroupForm({
     setBusy(true);
     setError(null);
     try {
-      const scope = await wApi.mutateIntent(wIdentity, 'createScope', {
-        input: {
-          requestId: attempt.requestId,
-          kind: 'room',
-          members: attempt.members,
-          ...(attempt.title ? { title: attempt.title } : {}),
-        },
-      });
+      const scope = await wApi.mutateIntent(wIdentity, 'createScope', { input: groupCreateInput(attempt) });
       if (!mountedRef.current) return;
       onFreezeAttempt(null);
       setTitle('');

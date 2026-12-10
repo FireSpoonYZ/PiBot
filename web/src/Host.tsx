@@ -59,6 +59,13 @@ import {
   type ScopeConversationSource,
 } from './gbot-ui';
 import { useChatPins } from './gbot-ui/chatPins';
+import {
+  freezeGroupCreateAttempt,
+  groupCreateInput,
+  pickGroupAuthorityDeviceId,
+  prepareGroupCreateDraft,
+  toggleGroupMember,
+} from './gbot-ui/groupCreate';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
@@ -3634,20 +3641,6 @@ export function HostPage({
     }
   }, [roomWriteTargetApiMap, remoteDevices]);
 
-  const pickGroupAuthorityDeviceId = useCallback((members: readonly MessageMember[]): string => {
-    const localId = localHostRef.current?.deviceId ?? localHost?.deviceId;
-    if (localId && members.some(m => m.deviceId === localId)) {
-      if (resolveGroupWriteApi(localId)) return localId;
-      if (localHostRef.current?.phase === 'running' && (!getOrCreateRemoteClient || centerConn.ready)) {
-        return localId;
-      }
-    }
-    for (const member of members) {
-      if (resolveGroupWriteApi(member.deviceId)) return member.deviceId;
-    }
-    return '';
-  }, [localHost?.deviceId, resolveGroupWriteApi, getOrCreateRemoteClient, centerConn.ready]);
-
   const openCreateGroupPage = useCallback(() => {
     setHubAddMenuOpen(false);
     setHubContextMenu(null);
@@ -3666,15 +3659,10 @@ export function HostPage({
     nav.push({ screen: 'group-create' });
   }, [groupCreateAttempt, getOrCreateRemoteClient, ensureRemoteApi, syncRemoteBots, nav.push]);
 
-  const toggleGroupMember = useCallback((bot: { deviceId: string; botId: string }) => {
+  const handleToggleGroupMember = useCallback((bot: MessageMember) => {
     if (groupCreating || groupCreateAttempt) return;
     setGroupCreateError('');
-    setGroupMembers(prev => {
-      const exists = prev.some(m => m.botId === bot.botId);
-      if (exists) return prev.filter(m => m.botId !== bot.botId);
-      if (prev.length >= 64) return prev;
-      return [...prev, { deviceId: bot.deviceId, botId: bot.botId }];
-    });
+    setGroupMembers(prev => toggleGroupMember(prev, bot));
   }, [groupCreating, groupCreateAttempt]);
 
   const discardGroupCreateAttempt = useCallback(() => {
@@ -3687,23 +3675,20 @@ export function HostPage({
     if (groupCreateFlight.current || groupCreating) return;
     let attempt = groupCreateAttempt;
     if (!attempt) {
-      if (groupMembers.length < 2) {
-        setGroupCreateError(t('群聊至少需要选择 2 个 Bot。', 'Select at least 2 bots for a group chat.'));
-        return;
-      }
-      if (groupMembers.length > 64) {
-        setGroupCreateError(t('群聊最多支持 64 个成员。', 'A group chat supports up to 64 bots.'));
-        return;
-      }
-      const trimmedTitle = groupTitle.trim();
-      if ([...trimmedTitle].length > 120) {
-        setGroupCreateError(t('群名称最多 120 个字符。', 'Group name must be 120 characters or fewer.'));
+      const draft = prepareGroupCreateDraft(groupMembers, groupTitle);
+      if ('error' in draft) {
+        setGroupCreateError(t(draft.error.zh, draft.error.en));
         return;
       }
       if (getOrCreateRemoteClient && !remoteClientRef.current) {
         await ensureRemoteApi();
       }
-      const targetDeviceId = pickGroupAuthorityDeviceId(groupMembers);
+      const localId = localHostRef.current?.deviceId ?? localHost?.deviceId;
+      const targetDeviceId = pickGroupAuthorityDeviceId(draft.members, localId, deviceId => {
+        if (resolveGroupWriteApi(deviceId)) return true;
+        return deviceId === localId && localHostRef.current?.phase === 'running' &&
+          (!getOrCreateRemoteClient || centerConn.ready);
+      });
       if (!targetDeviceId) {
         setGroupCreateError(
           t('所选成员所在设备当前均离线或未连接中心，请至少包含一位在线设备上的 Bot。',
@@ -3712,11 +3697,8 @@ export function HostPage({
         return;
       }
       attempt = {
-        requestId: uuid(),
-        targetDeviceId,
+        ...freezeGroupCreateAttempt(draft, targetDeviceId, uuid()),
         profileId: remoteClientRef.current?.api.identity?.profileId,
-        ...(trimmedTitle ? { title: trimmedTitle } : {}),
-        members: groupMembers.map(m => ({ deviceId: m.deviceId, botId: m.botId })),
       };
     } else if (getOrCreateRemoteClient && !remoteClientRef.current) {
       await ensureRemoteApi();
@@ -3742,12 +3724,7 @@ export function HostPage({
     setGroupCreating(true);
     setGroupCreateError('');
     try {
-      const input = {
-        requestId: attempt.requestId,
-        kind: 'room' as const,
-        members: attempt.members,
-        ...(attempt.title ? { title: attempt.title } : {}),
-      };
+      const input = groupCreateInput(attempt);
       const createdScope: ScopeInfo = wApi && wIdentity && wApi.transportConnected
         ? await wApi.mutateIntent(wIdentity, 'createScope', { input })
         : ((await BotHost.call({ method: 'createScope', params: { input } })).result as ScopeInfo);
@@ -3833,7 +3810,7 @@ export function HostPage({
     groupTitle,
     getOrCreateRemoteClient,
     ensureRemoteApi,
-    pickGroupAuthorityDeviceId,
+    localHost?.deviceId,
     resolveGroupWriteApi,
     centerConn.ready,
     scopeConversationSources,
@@ -8275,7 +8252,7 @@ export function HostPage({
           onDismissGroupCreateError={() => setGroupCreateError('')}
           groupCreateAttempt={groupCreateAttempt}
           onDiscardGroupCreateAttempt={discardGroupCreateAttempt}
-          onToggleGroupMember={toggleGroupMember}
+          onToggleGroupMember={handleToggleGroupMember}
           botIsOffline={botIsOffline}
           onBack={() => {
             if (!popScreen()) nav.resetTo({ screen: 'hub' });
