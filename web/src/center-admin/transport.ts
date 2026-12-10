@@ -586,8 +586,8 @@ export function createCenterApi(transport: CenterTransport) {
     },
     saveGoogleRule: (body: GoogleRule) =>
       req<{ rule?: GoogleRule; rules?: GoogleRule[] } | GoogleRule>('POST', '/api/google/rules/save', body),
-    removeGoogleRule: (body: GoogleRuleRemoveRequest) =>
-      req<{ removed?: boolean; ok?: boolean } | void>('POST', '/api/google/rules/remove', body),
+    removeGoogleRule: ({ id }: GoogleRuleRemoveRequest) =>
+      req<{ removed?: boolean; ok?: boolean } | void>('POST', '/api/google/rules/remove', { id }),
     getGoogleAssistant: () => req<GoogleAssistantResponse>('GET', '/api/google/assistant'),
     saveGoogleAssistant: (body: GoogleAssistantSaveRequest) =>
       req<GoogleAssistantResponse>('POST', '/api/google/assistant/save', body),

@@ -1331,11 +1331,7 @@ export function GoogleTab({
     setDeletingRule(true);
     setRulesError('');
     try {
-      await api.removeGoogleRule({
-        id: rule.id,
-        deviceId: rule.deviceId,
-        botId: rule.botId,
-      });
+      await api.removeGoogleRule({ id: rule.id });
       setModal(null);
       await loadRules(activeBots);
       setBanner({
