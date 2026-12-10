@@ -1,8 +1,7 @@
-// Bot 设置（模型 / 插件技能 MCP / 高级）三个手机端页面共用的极简 UI 原语。
-// 所有样式以 .bs- 前缀限定在 bot-settings.css 中，不影响其它页面与桌面端。
+// Bot 设置共用的 UI 原语；.bs- 样式集中在 bot-settings.css。
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Loader2, Lock, Search, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Loader2, Search, X } from 'lucide-react';
 import { Switch as UiSwitch } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { useText } from '../ui';
@@ -50,7 +49,7 @@ export interface SettingsSheetProps {
   onClose(): void;
   /** 提供时在左上角显示返回箭头（用于页面内二级视图）。Esc 与系统返回优先触发返回。 */
   onBack?: () => void;
-  /** 固定在底部的操作区（通常是 SaveBar）。 */
+  /** 固定在底部的操作区。 */
   footer?: ReactNode;
   children: ReactNode;
 }
@@ -426,20 +425,6 @@ export function Disclosure({
   );
 }
 
-/** 键值列表（放在 Disclosure 或卡片中展示只读信息）。 */
-export function KeyValueList({ items }: { items: { key: string; label: ReactNode; value: ReactNode }[] }) {
-  return (
-    <dl className="bs-kv">
-      {items.map(item => (
-        <div className="bs-kv-item" key={item.key}>
-          <dt>{item.label}</dt>
-          <dd>{item.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* 状态块                                                              */
 /* ------------------------------------------------------------------ */
@@ -471,85 +456,6 @@ export function EmptyState({
       <span className="bs-state-title">{title}</span>
       {hint ? <span className="bs-state-hint">{hint}</span> : null}
       {action ? <div className="bs-state-action">{action}</div> : null}
-    </div>
-  );
-}
-
-export interface LoginCardProps {
-  /** 额外说明（例如“管理该 Bot 的能力需要管理员身份”）。 */
-  message?: ReactNode;
-  busy?: boolean;
-  /** 提交时输入框会立即清空，密码只经由参数传出。 */
-  onSubmit(password: string): void;
-}
-
-export function LoginCard({ message, busy = false, onSubmit }: LoginCardProps) {
-  const t = useText();
-  const [password, setPassword] = useState('');
-  const id = useId();
-  return (
-    <form
-      className="bs-login"
-      onSubmit={event => {
-        event.preventDefault();
-        const secret = password;
-        setPassword('');
-        onSubmit(secret);
-      }}
-    >
-      <span className="bs-login-icon" aria-hidden="true"><Lock aria-hidden="true" /></span>
-      <p className="bs-login-title">{t('需要中心管理员身份', 'Administrator sign-in required')}</p>
-      {message ? <p className="bs-login-hint">{message}</p> : null}
-      <label htmlFor={id} className="sr-only">{t('中心管理员密码', 'Center administrator password')}</label>
-      <input
-        id={id}
-        className="bs-input"
-        type="password"
-        autoComplete="current-password"
-        placeholder={t('中心管理员密码', 'Center administrator password')}
-        value={password}
-        onChange={event => setPassword(event.target.value)}
-      />
-      <button type="submit" className="bs-btn is-primary is-block" disabled={!password || busy}>
-        {t('登录', 'Log in')}
-      </button>
-    </form>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* 底部保存栏                                                          */
-/* ------------------------------------------------------------------ */
-
-export interface SaveBarProps {
-  dirty: boolean;
-  busy?: boolean;
-  onSave(): void;
-  /** 撤销未保存的更改（仅在 dirty 时显示）。 */
-  onReset?: () => void;
-  saveLabel?: string;
-  /** 替换左侧状态文字（例如“已保存到中心，等待设备应用”）。 */
-  status?: ReactNode;
-  /** 额外的次要按钮（放在撤销左侧）。 */
-  extra?: ReactNode;
-}
-
-export function SaveBar({ dirty, busy = false, onSave, onReset, saveLabel, status, extra }: SaveBarProps) {
-  const t = useText();
-  return (
-    <div className="bs-savebar">
-      <span className={`bs-savebar-status${dirty ? ' is-dirty' : ''}`}>
-        {status ?? (dirty ? t('有未保存的更改', 'Unsaved changes') : t('没有更改', 'No changes'))}
-      </span>
-      {extra}
-      {dirty && onReset ? (
-        <button type="button" className="bs-btn is-ghost" disabled={busy} onClick={onReset}>
-          {t('撤销', 'Discard')}
-        </button>
-      ) : null}
-      <button type="button" className="bs-btn is-primary" disabled={!dirty || busy} onClick={onSave}>
-        {busy ? t('保存中…', 'Saving…') : saveLabel ?? t('保存', 'Save')}
-      </button>
     </div>
   );
 }

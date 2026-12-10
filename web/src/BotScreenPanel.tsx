@@ -17,7 +17,6 @@ import { useExternalOverlayPresent } from './components/ui/Overlay';
 import { GrokBotAvatar, type GrokAvatarPreset } from './GrokBotAvatar';
 import { BotHost } from './native';
 import { resolveScreenClient, type ScreenViewState, type ScreenViewer } from './screen';
-import type { ShowerCall } from './ShowerPreview';
 import { ErrorNotice, errorText, useText } from './ui';
 
 /** 页面转场动画结束后再贴原生画面，避免动画过程中原生 TextureView 位置跳动。 */
@@ -55,6 +54,9 @@ interface RpcStatusSnapshot {
   phase: 'none' | 'connecting' | 'authentication-required' | 'live' | 'ended' | 'unavailable' | 'error';
   message?: string;
 }
+
+/** 平台无关的 6 方法 RPC：method 是 Shower 控制方法，params 是扁平 {botId,scopeId?,...}。 */
+export type ShowerCall = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
 export type BotScreenPanelProps = {
   botId: string;

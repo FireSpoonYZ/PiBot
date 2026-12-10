@@ -1,4 +1,4 @@
-/* Bot 设置三页（模型 / 插件技能 MCP / 高级）共用样式。全部以 .bs- 前缀限定，不影响其它页面与桌面端。
+/* Bot 设置共用样式，以 .bs- 前缀限定。
    设计原则：单列、留白充足、卡片无描边无阴影、只用一种强调色；低频信息折叠。 */
 
 .bs-backdrop,
@@ -234,7 +234,7 @@ button.bs-row:focus-visible, .bs-row-main:focus-visible { outline: 2px solid var
 .bs-status-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .bs-status-trailing { flex: none; }
 
-/* Disclosure / key-value */
+/* Disclosure */
 .bs-disclosure { display: flex; flex-direction: column; }
 .bs-disclosure-toggle { position: relative; display: flex; align-items: center; gap: 6px; align-self: flex-start; min-height: var(--tap-min, 44px); padding: var(--space-1, 4px) var(--space-2, 8px); border: 0; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--color-text-muted, var(--muted)); font-size: var(--text-sm, .82rem); font-weight: var(--weight-medium, 550); cursor: pointer; touch-action: manipulation; }
 @media (hover: hover) and (pointer: fine) {
@@ -245,10 +245,6 @@ button.bs-row:focus-visible, .bs-row-main:focus-visible { outline: 2px solid var
 .bs-disclosure-chevron { width: 15px !important; height: 15px !important; transition: transform var(--dur-fast, 180ms) ease; }
 .bs-disclosure.is-open .bs-disclosure-chevron { transform: rotate(180deg); }
 .bs-disclosure-body { margin-top: 6px; padding: var(--space-3, 12px) 14px; border-radius: var(--bs-radius, var(--radius-md, 12px)); background: var(--bs-card, var(--color-surface-2)); font-size: var(--text-sm, .8125rem); line-height: 1.5; color: var(--color-text-muted, var(--muted)); overflow-wrap: anywhere; }
-.bs-kv { margin: 0; display: flex; flex-direction: column; gap: var(--space-2, 8px); }
-.bs-kv-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4, 16px); }
-.bs-kv dt { flex: none; color: var(--color-text-muted, var(--muted)); font-size: var(--text-xs, .8rem); }
-.bs-kv dd { margin: 0; min-width: 0; text-align: right; color: var(--color-text, var(--text)); font-size: var(--text-xs, .8rem); overflow-wrap: anywhere; }
 
 /* States */
 .bs-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2, 8px); padding: 40px var(--space-4, 16px); text-align: center; color: var(--color-text-muted, var(--muted)); font-size: var(--text-sm, .88rem); }
@@ -258,14 +254,6 @@ button.bs-row:focus-visible, .bs-row-main:focus-visible { outline: 2px solid var
 .bs-state-hint { font-size: var(--text-xs, .8rem); line-height: 1.5; max-width: 320px; }
 @keyframes bs-spin { to { transform: rotate(360deg); } }
 .bs-spin { animation: bs-spin 900ms linear infinite; }
-
-/* Login */
-.bs-login { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: var(--space-6, 24px) var(--space-4, 16px) 18px; border-radius: var(--bs-radius, var(--radius-md, 12px)); background: var(--bs-card, var(--color-surface-2)); text-align: center; }
-.bs-login-icon { width: var(--tap-min, 44px); height: var(--tap-min, 44px); border-radius: var(--radius-full, 999px); display: inline-flex; align-items: center; justify-content: center; background: var(--color-bg, var(--bg)); color: var(--color-text, var(--text)); }
-.bs-login-icon svg { width: 20px; height: 20px; }
-.bs-login-title { margin: 2px 0 0; font-size: var(--text-md, .96rem); font-weight: var(--weight-semibold, 600); }
-.bs-login-hint { margin: -4px 0 4px; font-size: var(--text-xs, .8rem); line-height: 1.5; color: var(--color-text-muted, var(--muted)); }
-.bs-login .bs-input { width: 100%; text-align: left; background: var(--color-bg, var(--bg)); }
 
 /* Form controls (used by capability overrides etc.) */
 .bs-input, .bs-select, .bs-textarea { width: 100%; min-height: var(--tap-min, 44px); padding: 9px var(--space-3, 12px); border: 1px solid transparent; border-radius: var(--radius-md, 11px); background: var(--color-bg, var(--bg)); color: var(--color-text, var(--text)); font-size: var(--text-md, .92rem); }
@@ -290,7 +278,6 @@ button.bs-row:focus-visible, .bs-row-main:focus-visible { outline: 2px solid var
 .bs-btn.is-ghost { background: transparent; color: var(--color-text-muted, var(--muted)); padding: 0 var(--space-3, 12px); }
 .bs-btn.is-danger { color: var(--color-danger, var(--danger)); }
 .bs-btn.is-small { min-height: 32px; padding: 0 var(--space-3, 12px); font-size: var(--text-sm, .82rem); }
-.bs-btn.is-block { width: 100%; }
 .bs-btn:disabled { opacity: .48; cursor: not-allowed; }
 .bs-link { position: relative; display: inline-flex; align-items: center; gap: var(--space-1, 4px); flex-shrink: 0; white-space: nowrap; min-height: var(--tap-min, 44px); padding: var(--space-1, 4px) 2px; border: 0; background: transparent; color: var(--bs-accent, var(--color-primary)); font-size: var(--text-sm, .84rem); font-weight: var(--weight-medium, 550); cursor: pointer; touch-action: manipulation; }
 .bs-link svg { width: 14px; height: 14px; }
@@ -299,12 +286,6 @@ button.bs-row:focus-visible, .bs-row-main:focus-visible { outline: 2px solid var
 }
 .bs-link:active:not(:disabled) { opacity: .75; }
 .bs-link:focus-visible { outline: 2px solid var(--bs-accent, var(--color-primary)); outline-offset: 2px; }
-
-/* Save bar */
-.bs-savebar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2, 8px); }
-.bs-savebar-status { flex: 1; min-width: 0; font-size: var(--text-xs, .8rem); color: var(--color-text-muted, var(--muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bs-savebar-status.is-dirty { color: var(--color-text, var(--text)); font-weight: var(--weight-medium, 550); }
-.bs-savebar .bs-btn.is-primary { min-width: 88px; }
 
 /* Notices inside the sheet: tighten the global card spacing */
 .bs-sheet .inline-error { margin: 0; }

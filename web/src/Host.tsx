@@ -79,8 +79,7 @@ import type {
   ScopeInfo,
   ShowerTarget,
 } from '../../host-core/index.js';
-import type { ShowerCall } from './ShowerPreview';
-import { BotScreenPanel } from './BotScreenPanel';
+import { BotScreenPanel, type ShowerCall } from './BotScreenPanel';
 import BotBrowserPanel from './bot-browser/BotBrowserPanel';
 import { createAndroidNativePresenter } from './bot-browser/androidNativePresenter';
 import { createBrowserFrameSubscriber } from './bot-browser/relayStream';

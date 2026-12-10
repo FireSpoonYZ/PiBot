@@ -1,118 +1,12 @@
-// HostPage 共享的常量、类型与辅助组件（从 Host.tsx 原样迁出）。
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  Archive,
-  ArrowLeft,
-  ArrowUp,
-  AudioLines,
-  Brain,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  ChevronsUpDown,
-  Clock,
-  Code2,
-  Cpu,
-  ExternalLink,
-  FolderOpen,
-  Globe,
-  MessageSquare,
-  Mic,
-  Monitor,
-  MoreHorizontal,
-  PanelLeft,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  Puzzle,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Server,
-  Settings,
-  Sparkles,
-  Square,
-  Star,
-  Trash2,
-  User,
-  Users,
-  X,
-} from 'lucide-react';
-import {
-  BotHost,
-  openCenterManagement,
-  type BotSoul,
-  type HostBot,
-  type HostFrameEvent,
-  type HostHistoryPage,
-  type HostSettings,
-  type HostSettingsPayload,
-  type HostSnapshot,
-  type HostSubmission,
-  type HostVoiceEvent,
-  type HostVoiceSaveInput,
-  type HostVoiceSettings,
-} from '../native';
-import { mobileLocalRequest, onMobileStreamFailure } from '../native/tauri-host';
-import { ActiveCenter, useCenterConnection } from '../native/CenterGate';
-import { PendingPanel } from '../../../desktop/web/src/PendingPanel';
+// HostPage 共享的常量、类型与辅助组件。
+import { useState } from 'react';
+import { ChevronDown, Server } from 'lucide-react';
+import type { BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
 import { readHistoryPage } from '../../../desktop/web/src/history';
-import { Scopes } from '../../../desktop/web/src/Scopes';
-import { targetApi } from '../../../desktop/web/src/targetApi';
-import type { RoomApiResolver } from '../../../desktop/web/src/scope-api';
-import {
-  ConversationContextMenu,
-  ConversationGroupAvatar,
-  ConversationRow,
-  conversationTitle,
-  useConversationRowInteractions,
-  useScopeConversations,
-  type ConversationBot,
-  type ScopeConversation,
-  type ScopeConversationSource,
-} from '../gbot-ui';
-import { useChatPins } from '../gbot-ui/chatPins';
-import { SortablePinnedChat } from '../gbot-ui/SortablePinnedChat';
-import type { MessageMember } from '../../../host-core/index.js';
-import { createLocalScopeReadApi } from '../local-scope-api';
-import { MessageAttribution } from '../MessageAttribution';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
-import type { DesktopConnectionInput, DesktopUiProfile } from '../../../host-core/desktop-client.js';
-import type { BotLiveState, ClearHistoryResult, CompactResult, DevicesDirectoryItem, PendingCursor, PendingListPage, ScopeInfo, ShowerTarget } from '../../../host-core/index.js';
-import type { ShowerCall } from '../ShowerPreview';
-import { Markdown } from '../Markdown';
-import { BotScreenPanel } from '../BotScreenPanel';
-import { BotModelSheet, type BotSettingsTab } from '../BotModelSheet';
-import {
-  GROK_AVATAR_PRESETS,
-  GROK_COLOR_PALETTE,
-  GROK_EXPRESSION_LIST,
-  GROK_SHAPE_ORDER,
-  GrokBotAvatar,
-  GrokBotWorkingSlot,
-  JARVIS_AVATAR_PRESET,
-  getDefaultBotAvatarPreset,
-  resolveBotAvatarPreset,
-  saveBotAvatarConfig,
-  type GrokAvatarPreset,
-} from '../GrokBotAvatar';
-import { botAvatarKey, saveCentralBotAvatar, syncBotAvatarConfigs } from '../botAvatarSync';
-import {
-  canStopBotActivity,
-  isBotActivityBusy,
-  resolveBotActivity,
-  type BotActivity,
-} from '../botActivity';
-import {
-  formatTurnDuration,
-  latestEntryChannel,
-  parseHistoryEntries,
-  pendingToolPrompts,
-  resolveActiveTurnStartedAt,
-  type ChatToolCallItem,
-  type ChatTurnBlock,
-} from '../chatTurnModel';
+import type { ScopeConversation } from '../gbot-ui';
+import type { DesktopIdentity } from '../../../desktop/web/src/types';
+import type { BotLiveState, DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
+import { pendingToolPrompts, type ChatToolCallItem } from '../chatTurnModel';
 import { readToolPresentation } from '../ToolPresentation';
 import { ToolCallCard, type ToolCallCardProps } from '../ToolCallCard';
 import { formatToolDisplayName } from '../botToolActivity';
@@ -131,23 +25,9 @@ import {
   type UnifiedSlashItem,
   type UseUnifiedSlashAutocompleteOptions,
 } from '../composer-enhancements/unifiedSlash';
-import {
-  IMAGE_MAX_COUNT,
-  IMAGE_MAX_TOTAL_BYTES,
-  ImageAttachmentThumb,
-  ImagePickError,
-  SentAttachments,
-  attachmentFileName,
-  attachmentIdOf,
-  normalizeImageFile,
-  pickImagesFromInput,
-  type AttachmentFetcher,
-  type ImageAttachmentData,
-  type PickedImageSource,
-} from '../imageAttachments';
 import type { BodyPart } from '../../../center-contract/index.js';
 import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
-import { ErrorNotice, array, errorText, record, useAction, useText } from '../ui';
+import { array, record } from '../ui';
 
 export {
   BOT_PRESET_CATEGORIES,
@@ -410,34 +290,6 @@ export interface BotScheduleDraft {
   alarmMode: 'alarmClock' | 'exact';
   vibrate: boolean;
   deleteAfterRun: boolean;
-}
-
-export const WEEKDAY_SHORT_ZH = ['一', '二', '三', '四', '五', '六', '日']; // i18n-ok
-export const WEEKDAY_SHORT_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-export function formatScheduleRepeatLabel(
-  task: Pick<BotScheduleTask, 'repeat' | 'weekday' | 'weekdays' | 'monthDay'>,
-  t: (zh: string, en: string) => string,
-): string {
-  if (task.repeat === 'once') return t('单次执行', 'Once');
-  if (task.repeat === 'daily') return t('每天', 'Every day');
-  if (task.repeat === 'statutoryWorkday') return t('法定工作日', 'Workdays');
-  if (task.repeat === 'statutoryHoliday') return t('法定节假日', 'Holidays');
-  if (task.repeat === 'monthly') {
-    const day = task.monthDay ?? 1;
-    return t(`每月 ${day} 日`, `Day ${day} monthly`);
-  }
-  if (task.repeat === 'weekly') {
-    const days = (task.weekdays && task.weekdays.length > 0 ? task.weekdays : [task.weekday ?? 1])
-      .slice()
-      .sort((a, b) => a - b);
-    if (days.join(',') === '1,2,3,4,5') return t('周一至周五', 'Mon–Fri');
-    if (days.join(',') === '6,7') return t('周六日', 'Weekends');
-    if (days.length === 7) return t('每天', 'Every day');
-    return t(`每周 ${days.map(d => WEEKDAY_SHORT_ZH[(d - 1) % 7]).join('、')}`,
-      `Weekly ${days.map(d => WEEKDAY_SHORT_EN[(d - 1) % 7]).join(', ')}`);
-  }
-  return t('每天', 'Every day');
 }
 
 export function formatScheduleNextRun(
@@ -807,12 +659,6 @@ export async function fetchBotHistoryPages(
   throw new Error('History reset epoch kept changing during read');
 }
 
-export function mergeHistory(previous: Array<Record<string, unknown>>, next: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-  const items = new Map(previous.map(item => [String(item.id), item]));
-  for (const item of next) items.set(String(item.id), item);
-  return [...items.values()];
-}
-
 /** 同 scope+同代际的并发全量历史读取共用一个 flight；代际不符不共享（A→B→A、/clear、
     连接代际变化都不复用旧读）。fresh() 在每页边界判废：scope 被更新 flight 顶掉或代际失效
     时返回 null，读随之丢弃已读部分页，绝不回半截数据。 */
@@ -887,72 +733,6 @@ export function renderToolStepIcon(status: ChatToolCallItem['status']) {
       />
     </svg>
   );
-}
-
-export function extractSmartArgEntries(
-  toolName: string,
-  args?: Record<string, unknown>,
-): Array<{ label: string; value: string; mono?: boolean }> {
-  if (!args) return [];
-  const lower = toolName.toLowerCase();
-  const entries: Array<{ label: string; value: string; mono?: boolean }> = [];
-  const addStr = (key: string, label: string, mono = true) => {
-    const val = args[key];
-    if (typeof val === 'string' && val.trim()) {
-      entries.push({ label, value: val.trim(), mono });
-    }
-  };
-
-  if (lower === 'bash' || lower.endsWith('_bash') || lower === 'shell' || lower === 'exec') {
-    addStr('command', '$');
-    addStr('cmd', '$');
-    if (typeof args.timeout === 'number') {
-      entries.push({ label: 'timeout', value: `${args.timeout}s`, mono: true });
-    }
-    return entries;
-  }
-
-  if (lower === 'read' || lower === 'write' || lower === 'edit' || lower === 'lsp_fix') {
-    addStr('path', 'path');
-    addStr('file_path', 'path');
-    addStr('filePath', 'path');
-    if (typeof args.offset === 'number' || typeof args.limit === 'number') {
-      const range = [
-        typeof args.offset === 'number' ? `offset=${args.offset}` : '',
-        typeof args.limit === 'number' ? `limit=${args.limit}` : '',
-      ]
-        .filter(Boolean)
-        .join(', ');
-      if (range) entries.push({ label: 'range', value: range, mono: true });
-    }
-    if (Array.isArray(args.edits)) {
-      entries.push({ label: 'edits', value: `${args.edits.length} block(s)`, mono: true });
-    }
-    return entries;
-  }
-
-  if (lower === 'grep' || lower === 'find' || lower === 'ls' || lower === 'search') {
-    addStr('pattern', 'pattern');
-    addStr('query', 'query');
-    addStr('path', 'path');
-    addStr('glob', 'glob');
-    return entries;
-  }
-
-  if (lower === 'codemode') {
-    addStr('code', 'script');
-    return entries;
-  }
-
-  for (const [k, v] of Object.entries(args)) {
-    if (entries.length >= 4) break;
-    if (typeof v === 'string' && v.trim()) {
-      entries.push({ label: k, value: v.trim(), mono: true });
-    } else if (typeof v === 'number' || typeof v === 'boolean') {
-      entries.push({ label: k, value: String(v), mono: true });
-    }
-  }
-  return entries;
 }
 
 export type TurnToolCallsSectionProps = Omit<ToolCallCardProps, 'tool'> & {
