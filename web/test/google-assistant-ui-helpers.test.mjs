@@ -4,6 +4,7 @@ import {
   DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
   assistantRuntimeBadgeMeta,
   buildGoogleAssistantSetupPayload,
+  buildGoogleRuleFormSaveBody,
   canonicalChoices,
   googleApiEnableUrl,
   pickDefaultAssistantDeviceId,
@@ -66,6 +67,33 @@ test('assistant setup rejects missing targets or invalid Calendar lead times', (
     assert.ok(result.error);
   }
   assert.equal(buildGoogleAssistantSetupPayload({ ...dedicated, calendarLeadMinutes: 1440 }, enT).ok, true);
+});
+
+test('Gmail rule form edits carry the id but clear the sender only for a migration pause', () => {
+  const selected = { deviceId: 'dev-2', botId: 'bot-2', account: ' ada@example.test ', source: 'gmail', enabled: true };
+  const form = { ...selected, instruction: ' Notify me ', subjectContains: ' ', calendar: 'unused', minutesBefore: '30' };
+  const expected = { ...selected, instruction: 'Notify me', subjectContains: null };
+  const stored = {
+    ...expected, id: 'rule-1', deviceId: 'dev-1', botId: 'bot-1', account: 'other@example.test', enabled: false,
+    name: 'Old name', to: 'team@example.test', label: 'Inbox', runtime: { status: 'paused_disabled' },
+  };
+  for (const from of ['old@example.test', null]) {
+    assert.deepEqual(buildGoogleRuleFormSaveBody({ ...stored, from }, form), { ...expected, id: stored.id });
+  }
+  assert.deepEqual(buildGoogleRuleFormSaveBody(
+    { ...stored, runtime: { status: 'paused_legacy_from' } }, { ...form, subjectContains: ' invoice ' },
+  ), { ...expected, id: stored.id, enabled: false, from: null, subjectContains: 'invoice' });
+});
+
+test('Calendar rule forms default blank reminders to 15 minutes but retain zero', () => {
+  const selected = {
+    deviceId: 'dev-1', botId: 'bot-1', account: 'ada@example.test', source: 'calendar', enabled: false, instruction: 'Notify me',
+  };
+  const form = { ...selected, subjectContains: 'unused', calendar: ' ', minutesBefore: '' };
+  assert.deepEqual(buildGoogleRuleFormSaveBody(null, form), { ...selected, calendar: 'primary', minutesBefore: 15 });
+  assert.deepEqual(buildGoogleRuleFormSaveBody(null, { ...form, calendar: ' team ', minutesBefore: '0' }), {
+    ...selected, calendar: 'team', minutesBefore: 0,
+  });
 });
 
 test('Google service choices keep Files grouped and Contacts readiness independent', () => {
