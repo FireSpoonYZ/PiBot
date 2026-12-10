@@ -1,7 +1,7 @@
-// M20 手机远端页装配：把桌面 DesktopViewApiImpl 接到手机原生 client* 传输（私有同 UID Binder）。
-// 只复用 desktop/web 的 API 实现与其面板；Node broker 不在 Web bundle 内（host-core 只 import type）。
+// 手机远端页把共享 broker 客户端接到原生 client* 传输（私有同 UID Binder）。
 // 冷启动不创建 client child：只有用户显式打开远端页时 mobile shell 才调用 createMobileRemoteClient。
-import { DesktopRemoteError, createDesktopClient } from '../../../desktop/web/src/api';
+import { BrokerClient } from '../../../web/src/connection/brokerClient.ts';
+import { DesktopRemoteError } from '../../../web/src/connection/remoteError.ts';
 import type { DesktopTransport } from '../../../web/src/connection/transport.ts';
 import type {
   BrokerOpParams, BrokerOpResult, DesktopObservationEvent, DesktopPanelApi, PublicBrokerOperation,
@@ -9,7 +9,7 @@ import type {
 import {
   listenMobileClientFrames, mobileClientObserve, mobileClientRequest, mobileClientUnobserve,
   onMobileStreamFailure,
-} from '../../../web/src/native/tauri-host';
+} from '../../../web/src/native/tauri-host.ts';
 
 export interface MobileRemoteClient {
   api: DesktopPanelApi;
@@ -159,7 +159,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
     },
   };
 
-  const api = createDesktopClient(transport);
+  const api = new BrokerClient(transport);
 
   // 流故障与主动重连共用：旧身份立即失效，旧观察收束为错误帧，要求用户显式重新连接；
   // 不重连、不重发观察、不重放变更。

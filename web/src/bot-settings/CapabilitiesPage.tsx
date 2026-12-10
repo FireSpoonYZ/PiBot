@@ -9,7 +9,7 @@ import {
   flatFields,
   useBotCapabilities,
   type Field,
-} from '../../../desktop/web/src/useBotCapabilities';
+} from './useBotCapabilities.ts';
 import { ActionBar } from '../components/ui';
 import { createBrokerCenterTransport, createCenterApi } from '../center-admin/transport';
 import { openCenterManagement } from '../native';
