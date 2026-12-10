@@ -491,6 +491,30 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
     });
   }
 
+  async function isProactiveAssistantTurn(conversationId, taskId, context) {
+    const h = harness();
+    if (!h || conversationId === undefined || conversationId === null) return false;
+    if (taskId !== undefined && taskId !== null) {
+      const taskKey = String(taskId);
+      const state = await h.snapshot(BotSessionState, conversationId, context);
+      const reqId = state?.turnByTask?.[taskKey];
+      const turn = typeof reqId === 'string' && reqId !== ''
+        ? (state?.completedTurns?.[reqId] ??
+           (state?.activeTurn?.requestId === reqId ? state.activeTurn : null))
+        : (state?.activeTurn?.taskId !== undefined && String(state.activeTurn.taskId) === taskKey
+          ? state.activeTurn
+          : null);
+      if (turn) {
+        return turn.sender?.kind === 'host' && turn.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
+      }
+    }
+    // The board hook can run before the session freezes this task's turn.
+    const runContext = await getRunContext({ conversationId, taskId }, context);
+    return Boolean(runContext?.events?.some((event) =>
+      event?.source === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE ||
+      event?.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE));
+  }
+
   /**
    * recordOutgoing(api, stored, context)：publishWork 幂等落账后，把 category=request 的
    * 原始发起来源持久化（键 messageId），供迟到回复寻源。首次写入后绝不覆盖：
@@ -574,5 +598,5 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
     }, ctx);
   }
 
-  return { sync, beforeRequest, getTurn, getRunContext, recordOutgoing, markRepliesObserved, replyOrigin, reset };
+  return { sync, beforeRequest, getTurn, getRunContext, isProactiveAssistantTurn, recordOutgoing, markRepliesObserved, replyOrigin, reset };
 }

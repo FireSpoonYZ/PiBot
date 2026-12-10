@@ -798,7 +798,7 @@ test('Google-tainted ordinary replies redact directory previews and new and hist
     kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Confidential invoice details' }],
   });
 
-  const hooks = botBoardResultHooks(() => harness, { dataPrivacy });
+  const hooks = botBoardResultHooks(() => harness, { dataPrivacy, isProactiveAssistantTurn: () => false });
   for (const [answer, expected] of [[clean, 'Safe greeting'], [secret, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW]]) {
     const api = { conversationId, taskId: answer.id, entry: async () => answer };
     await hooks.beforeRequest({}, api, {});
