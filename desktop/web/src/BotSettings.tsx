@@ -8,6 +8,7 @@ import {
   SOUL_SNIPPETS,
   type BotPresetCategory,
 } from '../../../center-contract/bot-presets.js';
+import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import type {
   CenterBotModelConfig,
   CenterBotPreset,
@@ -376,7 +377,7 @@ function BotModelSection({
     });
   }, [identity, botId, loadAll]);
 
-  const commitOverrides = (transform: (current: CenterModelSelection) => CenterModelSelection) => {
+  const commitOverrides = (patch: CenterModelSelection) => {
     if (!identity || !online || !configRef.current) return;
     setError(null);
     setSaving(true);
@@ -384,7 +385,7 @@ function BotModelSection({
     saveChainRef.current = saveChainRef.current.then(async () => {
       const currentCfg = configRef.current;
       if (!currentCfg || !isCurrent(api, identity)) return;
-      const nextValue = transform({ ...currentCfg.overrides });
+      const nextValue = applyBotModelOverridePatch(currentCfg.overrides, patch);
       try {
         const updated = await api.broker(identity, 'center_bot_model_set', {
           deviceId: identity.targetDeviceId,
@@ -461,11 +462,7 @@ function BotModelSection({
   const selectFollowGlobal = () => {
     setCustomMode(false);
     if (config.overrides.modelRef !== undefined) {
-      commitOverrides((prev) => {
-        const next = { ...prev };
-        delete next.modelRef;
-        return next;
-      });
+      commitOverrides({ modelRef: null });
     }
   };
 
@@ -475,36 +472,17 @@ function BotModelSection({
 
   const selectModelRef = (modelRef: string) => {
     setCustomMode(true);
-    commitOverrides((prev) => ({ ...prev, modelRef }));
+    commitOverrides({ modelRef });
   };
 
   const selectThinking = (level: string | undefined) => {
-    commitOverrides((prev) => {
-      const next = { ...prev };
-      if (level === undefined) delete next.thinkingLevel;
-      else next.thinkingLevel = level;
-      return next;
-    });
+    commitOverrides({ thinkingLevel: level ?? null });
   };
 
   const selectCodemode = (choice: CodeModeChoice) => {
-    commitOverrides((prev) => {
-      const next = { ...prev };
-      if (choice === 'inherit') {
-        delete next.codemode;
-        delete next.codemodeOnly;
-      } else if (choice === 'standard') {
-        next.codemode = false;
-        next.codemodeOnly = false;
-      } else if (choice === 'hybrid') {
-        next.codemode = true;
-        next.codemodeOnly = false;
-      } else {
-        next.codemode = true;
-        next.codemodeOnly = true;
-      }
-      return next;
-    });
+    commitOverrides(choice === 'inherit'
+      ? { codemode: null, codemodeOnly: null }
+      : { codemode: choice !== 'standard', codemodeOnly: choice === 'only' });
   };
 
   const botOverrideEntry = hasBotOverride

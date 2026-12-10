@@ -10,6 +10,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEFAULT_GOOGLE_ASSISTANT_SOUL } from '../../center-contract/google-workspace.js';
+import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
 import {
   GOOGLE_ACTION_BODY_LIMIT,
   GOOGLE_CALLBACK_PATH,
@@ -647,22 +648,15 @@ export function registerGoogleWorkspaceRoutes(app, { route, store, bridge, publi
           } catch { /* best-effort */ }
 
           let modelApplied = false;
+          const { modelRef, thinkingLevel } = createSpec;
           if (
-            (createSpec.modelRef !== undefined || createSpec.thinkingLevel !== undefined)
+            (modelRef !== undefined || thinkingLevel !== undefined)
             && typeof store?.getBotModelConfig === 'function'
             && typeof store?.putBotModelConfig === 'function'
           ) {
             try {
               const currentModel = store.getBotModelConfig(deviceId, createdBotId);
-              const nextOverrides = { ...(currentModel?.overrides || {}) };
-              if (createSpec.modelRef !== undefined) {
-                if (createSpec.modelRef === null) delete nextOverrides.modelRef;
-                else nextOverrides.modelRef = createSpec.modelRef;
-              }
-              if (createSpec.thinkingLevel !== undefined) {
-                if (createSpec.thinkingLevel === null) delete nextOverrides.thinkingLevel;
-                else nextOverrides.thinkingLevel = createSpec.thinkingLevel;
-              }
+              const nextOverrides = applyBotModelOverridePatch(currentModel?.overrides ?? {}, { modelRef, thinkingLevel });
               store.putBotModelConfig(deviceId, createdBotId, currentModel?.revision ?? 0, nextOverrides);
               modelApplied = true;
             } catch { /* best-effort */ }

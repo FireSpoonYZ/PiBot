@@ -3,6 +3,7 @@ import type * as React from 'react';
 import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
+import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import { LabelStack } from '../layout';
 import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
@@ -685,7 +686,7 @@ export function DevicesTab({
         const currentCfg = await api.getBotModelConfig(targetDevice.deviceId, created.botId);
         await api.putBotModelConfig(targetDevice.deviceId, created.botId, {
           expectedRevision: currentCfg.revision,
-          value: { modelRef: newBotModelRef },
+          value: applyBotModelOverridePatch(currentCfg.overrides, { modelRef: newBotModelRef }),
         });
       }
       setActiveModal(null);
@@ -826,12 +827,9 @@ export function DevicesTab({
     setCfgInlineError('');
     setCfgInlineNotice('');
     try {
-      const nextOverrides = { ...cfgModel.overrides };
-      if (modelRef) nextOverrides.modelRef = modelRef;
-      else delete nextOverrides.modelRef;
       const updated = await api.putBotModelConfig(targetDeviceId, targetBotId, {
         expectedRevision: cfgModel.revision,
-        value: nextOverrides,
+        value: applyBotModelOverridePatch(cfgModel.overrides, { modelRef }),
       });
       publishBotModelConfigChange({
         kind: 'bot',
@@ -1214,9 +1212,14 @@ export function DevicesTab({
     const liveBot = bots.find(b => b.deviceId === cfgBot.deviceId && b.botId === cfgBot.botId) ?? cfgBot;
     const ownerDevice = devices.find(d => d.deviceId === liveBot.deviceId);
     const botOnline = Boolean(liveBot.online ?? ownerDevice?.online);
-    const currentEffectiveModel = cfgModel?.overrides.modelRef
-      ? picker?.models.find(m => m.modelRef === cfgModel.overrides.modelRef)?.name || cfgModel.overrides.modelRef
+    const followsGlobalModel = cfgModel !== null && cfgModel.overrides.modelRef === undefined;
+    const modelName = (ref?: string | null) => ref && (picker?.models.find(m => m.modelRef === ref)?.name || ref);
+    const currentEffectiveModel = cfgModel
+      ? modelName(cfgModel.effective.modelRef) || t('未配置模型', 'Model not set')
       : botModelDisplay(liveBot).label;
+    const cfgDefaultName = cfgModel
+      ? modelName(cfgModel.global.modelRef) || t('未设置', 'Not set')
+      : globalDefaultName;
     const profileDirty =
       cfgName !== savedProfile.name ||
       cfgDesc !== savedProfile.description ||
@@ -1283,19 +1286,20 @@ export function DevicesTab({
                   <div className="ca-section-head">
                     <h3 className="ca-section-title">{t('模型配置', 'Model selection')}</h3>
                     <span className="ca-muted">
-                      {cfgModelBusy ? t('保存中…', 'Saving…') : t('点击即保存', 'Saves immediately')}
+                      {!cfgModel ? t('模型配置未加载', 'Model settings unavailable')
+                        : cfgModelBusy ? t('保存中…', 'Saving…') : t('点击即保存', 'Saves immediately')}
                     </span>
                   </div>
                   <div className="ca-section-body">
                     <div className="ca-model-list ca-model-list-sm">
                       <button
                         type="button"
-                        className={`ca-model-option ${!cfgModel?.overrides.modelRef ? 'is-selected' : ''}`}
+                        className={`ca-model-option ${followsGlobalModel ? 'is-selected' : ''}`}
                         disabled={cfgModelBusy || !cfgModel}
                         onClick={() => void handleSetBotModel(null)}
                       >
-                        <span>{t(`跟随全局默认（${globalDefaultName}）`, `Follow global default (${globalDefaultName})`)}</span>
-                        {!cfgModel?.overrides.modelRef && <Check size={14} aria-hidden="true" />}
+                        <span>{t(`跟随全局默认（${cfgDefaultName}）`, `Follow global default (${cfgDefaultName})`)}</span>
+                        {followsGlobalModel && <Check size={14} aria-hidden="true" />}
                       </button>
                       {sortedPickerModels.map(m => {
                         const selected = cfgModel?.overrides.modelRef === m.modelRef;

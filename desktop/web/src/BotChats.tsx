@@ -156,6 +156,7 @@ import {
   type BotActivity,
 } from '../../../web/src/botActivity';
 import { botAvatarKey, syncBotAvatarConfigs } from '../../../web/src/botAvatarSync';
+import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import { formatBotModelSummary } from '../../../web/src/bot-settings/modelDisplay';
 import { BotSettings, type BotSettingsTab } from './BotSettings';
 import type { CenterModelPicker } from '../../../host-core/desktop-client.js';
@@ -904,7 +905,7 @@ function CreateBotForm({
             deviceId,
             botId: bot.botId,
             expectedRevision: cfg.revision,
-            value: { modelRef: selectedModelRef },
+            value: applyBotModelOverridePatch(cfg.overrides, { modelRef: selectedModelRef }),
           });
           createdBot = { ...createdBot, modelRef: selectedModelRef };
         } catch {
