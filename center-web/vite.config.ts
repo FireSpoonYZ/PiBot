@@ -6,7 +6,7 @@ export default defineConfig({
   publicDir: '../assets',
   plugins: [react()],
   resolve: {
-    dedupe: ['react', 'react-dom', '@radix-ui/react-dialog', 'lucide-react'],
+    dedupe: ['react', 'react-dom', '@radix-ui/react-dialog', 'lucide-react', 'uqr'],
   },
   server: {
     fs: {

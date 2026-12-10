@@ -1,5 +1,12 @@
 # Third-party source notices
 
+## uqr (QR code generation)
+
+The embedded and standalone Center interfaces use [uqr 0.1.3](https://github.com/unjs/uqr),
+by Anthony Fu, based on the [QR Code generator by Project Nayuki](https://github.com/nayuki/QR-Code-generator).
+Its [MIT license and copyright notices](assets/licenses/uqr-0.1.3-MIT.txt) ship as
+`licenses/uqr-0.1.3-MIT.txt` in the Android, desktop and standalone Center web assets.
+
 ## Bitwarden Password Manager CLI
 
 The center image bundles the unmodified official npm OSS build of
