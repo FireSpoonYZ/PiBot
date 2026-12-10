@@ -1,10 +1,10 @@
 // HostPage 共享的常量、类型与辅助组件。
 import { useState } from 'react';
 import { ChevronDown, Server } from 'lucide-react';
-import type { BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
+import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
 import { readHistoryPage } from '../../../desktop/web/src/history';
 import type { ScopeConversation } from '../gbot-ui';
-import type { DesktopIdentity } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import type { BotLiveState, DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
 import { pendingToolPrompts, type ChatToolCallItem } from '../chatTurnModel';
 import { readToolPresentation } from '../ToolPresentation';
@@ -593,6 +593,23 @@ export function makeClearError(message: string, code: string, outcome: 'responde
   err.code = code;
   err.outcome = outcome;
   return err;
+}
+
+export type BotHistorySource = Pick<BotHostPlugin, 'call'> | { api: Pick<DesktopPanelApi, 'call'>; identity: DesktopIdentity };
+
+export function readBotHistory(botId: string, source: BotHistorySource, fresh?: () => boolean): Promise<BotHistoryReadResult | null> {
+  return fetchBotHistoryPages(async (cursor, limit, chunked) => {
+    if (fresh && !fresh()) return null;
+    const params = {
+      botId, limit, googleApproval: true,
+      ...(chunked ? { chunked: true } : {}),
+      ...(cursor ? { cursor } : {}),
+    };
+    const page = 'api' in source
+      ? await source.api.call(source.identity, 'history', params)
+      : (await source.call({ method: 'history', params })).result;
+    return (page as HostHistoryPage) ?? null;
+  });
 }
 
 export async function fetchBotHistoryPages(

@@ -27,7 +27,7 @@ import {
   type BotSoul,
   type HostBot,
   type HostFrameEvent,
-  type HostHistoryPage,
+  type HostLiveFrame,
   type HostSnapshot,
   type HostSubmission,
   type HostVoiceEvent,
@@ -220,12 +220,13 @@ import {
   readCachedRemoteDevices,
   writeCachedRemoteDevices,
   BotHistoryReadResult,
+  type BotHistorySource,
   isStaleLiveState,
   maxResetEntryId,
   filterHistoryAfterCutoff,
   classifyClearError,
   makeClearError,
-  fetchBotHistoryPages,
+  readBotHistory,
   sharedHistoryRead,
   maxHistoryEntryId,
   SlashCommandName,
@@ -2650,6 +2651,29 @@ export function HostPage({
     }
   }, []);
 
+  const applyChatLiveFrame = useCallback((
+    frame: Extract<HostLiveFrame, { type: 'snapshot' | 'update' }>,
+    binding: ScopedLiveBinding | null | undefined,
+    cutoffTarget: Pick<ScopedLiveBinding, 'botKey' | 'scopeKey'> | null | undefined = binding,
+  ) => {
+    const history = frame.type === 'snapshot' ? frame.state.history : frame.changes.history;
+    if (cutoffTarget && Array.isArray(history)) {
+      const observedReset = maxResetEntryId(array<Record<string, unknown>>(history));
+      if (observedReset > 0) applyCutoff(cutoffTarget.botKey, cutoffTarget.scopeKey, observedReset);
+    }
+    if (frame.type === 'snapshot') {
+      if (binding) {
+        const { scopeKey, botKey, conversationId, transportKey } = binding;
+        setScopedChatLive({ scopeKey, botKey, conversationId, transportKey, state: frame.state });
+      }
+    } else {
+      // update 只把 changes 合并进同一绑定的已有快照；观察首帧必为 snapshot，update 不单独入栈。
+      setScopedChatLive(prev => prev && matchesScopedLiveBinding(prev, binding)
+        ? { ...prev, state: { ...prev.state, ...frame.changes } }
+        : prev);
+    }
+  }, [applyCutoff]);
+
   useEffect(() => {
     let alive = true;
     const handles: { remove(): void }[] = [];
@@ -2665,33 +2689,8 @@ export function HostPage({
         const f = ev.frame;
         if (!f) return;
         const target = observeTargetRef.current?.observationId === ev.observationId ? observeTargetRef.current : undefined;
-        if (f.type === 'snapshot') {
-          const observedReset = maxResetEntryId(array<Record<string, unknown>>(f.state.history));
-          if (observedReset > 0 && target) {
-            applyCutoff(target.botKey, target.scopeKey, observedReset);
-          }
-          if (target) {
-            setScopedChatLive({
-              scopeKey: target.scopeKey,
-              botKey: target.botKey,
-              conversationId: target.conversationId,
-              transportKey: target.transportKey,
-              state: f.state,
-            });
-          }
-        } else if (f.type === 'update') {
-          if (Array.isArray(f.changes.history)) {
-            const observedReset = maxResetEntryId(array<Record<string, unknown>>(f.changes.history));
-            if (observedReset > 0 && target) {
-              applyCutoff(target.botKey, target.scopeKey, observedReset);
-            }
-          }
-          // update 只把 changes 合并进同一绑定的已有快照；观察首帧必为 snapshot，update 不单独入栈。
-          setScopedChatLive(prev =>
-            prev && target && matchesScopedLiveBinding(prev, target)
-              ? { ...prev, state: { ...prev.state, ...f.changes } }
-              : prev,
-          );
+        if (f.type === 'snapshot' || f.type === 'update') {
+          applyChatLiveFrame(f, target);
         } else if (f.type === 'end') {
           observeIdRef.current = undefined;
           observeTargetRef.current = undefined;
@@ -2954,10 +2953,11 @@ export function HostPage({
       const syncLoading = () =>
         setChatHistoryLoading(Boolean(chatLoadingScope.current) && chatHistoryRef.current.length === 0);
       syncLoading();
-      const loadHistory = (read: (fresh: () => boolean) => Promise<BotHistoryReadResult | null>) => {
+      const loadHistory = (source: BotHistorySource) => {
         const start = async (): Promise<BotHistoryReadResult | null> =>
           sharedHistoryRead(chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-            () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch, read);
+            () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch,
+            fresh => readBotHistory(bot.botId, source, fresh));
         const isCurrent = () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch && current();
         void (async () => {
           try {
@@ -2981,14 +2981,7 @@ export function HostPage({
       if (bot.hostKind === 'local') {
         const snap = await ensureLocalHostRunning();
         if (!snap || snap.phase !== 'running' || !current()) { if (chatLoadingScope.current === loadingMarker) { chatLoadingScope.current = null; syncLoading(); } return; }
-        loadHistory(fresh => fetchBotHistoryPages(async (cursor, limit, chunked) => {
-          if (!fresh()) return null;
-          const histEnv = await BotHost.call({
-            method: 'history',
-            params: { botId: bot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
-          });
-          return (histEnv.result as HostHistoryPage) ?? null;
-        }));
+        loadHistory(BotHost);
         try {
           const obsId = uuid();
           const binding = buildScopedLiveBinding(
@@ -3010,41 +3003,17 @@ export function HostPage({
         if (!api.transportConnected || !current()) { if (chatLoadingScope.current === loadingMarker) { chatLoadingScope.current = null; syncLoading(); } return; }
         const identity = bot.remoteIdentity;
         const binding = buildScopedLiveBinding(bot, scopeKey, '', connectionEpochRef.current);
-        loadHistory(fresh => fetchBotHistoryPages(async (cursor, limit, chunked) => {
-          if (!fresh()) return null;
-          const page = await api.call(identity, 'history', {
-            botId: bot.botId,
-            limit,
-            googleApproval: true,
-            ...(chunked ? { chunked: true } : {}),
-            ...(cursor ? { cursor } : {}),
-          });
-          return (page as unknown as HostHistoryPage) ?? null;
-        }));
+        loadHistory({ api, identity });
+        // 远端没有完整会话绑定时仍处理 reset 水位，但不写 live 状态。
+        const cutoffTarget = binding ?? { botKey: bot.key, scopeKey };
         try {
           const handle = api.observe(identity, target, ev => {
             if (!current()) return;
             if ('error' in ev) { setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); return; }
             if (!('frame' in ev)) return;
             const frame = ev.frame;
-            if (frame.type === 'snapshot') {
-              const observedReset = maxResetEntryId(array<Record<string, unknown>>(frame.state.history));
-              if (observedReset > 0) {
-                applyCutoff(bot.key, scopeKey, observedReset);
-              }
-              if (binding) setScopedChatLive({ ...binding, state: frame.state });
-            } else if (frame.type === 'update') {
-              if (Array.isArray(frame.changes.history)) {
-                const observedReset = maxResetEntryId(array<Record<string, unknown>>(frame.changes.history));
-                if (observedReset > 0) {
-                  applyCutoff(bot.key, scopeKey, observedReset);
-                }
-              }
-              setScopedChatLive(prev =>
-                prev && binding && matchesScopedLiveBinding(prev, binding)
-                  ? { ...prev, state: { ...prev.state, ...frame.changes } }
-                  : prev,
-              );
+            if (frame.type === 'snapshot' || frame.type === 'update') {
+              applyChatLiveFrame(frame, binding, cutoffTarget);
             } else if (frame.type === 'end') {
               setScopedChatLive(undefined);
             }
@@ -3061,7 +3030,7 @@ export function HostPage({
         syncLoading();
       }
     },
-    [applyCutoff, applyFetchedHistory, cancelActiveObservation, ensureLocalHostRunning, t],
+    [applyChatLiveFrame, applyFetchedHistory, cancelActiveObservation, ensureLocalHostRunning, t],
   );
 
   // 本机或远端传输更换后，历史读取不再复用旧连接的结果。
@@ -3145,30 +3114,10 @@ export function HostPage({
     // flight 内只判 scope+代际有效（不携带本 effect 的 alive/提交身份）；活过本次轮询的共享读
     // 结果照样可用，但不带 stillOwned 的读绝不因本 effect 失效而返回半截。
     const readHistory = async (): Promise<BotHistoryReadResult | null> => {
-      const read = (fresh: () => boolean): Promise<BotHistoryReadResult | null> => {
-        if (chatHostKind === 'local') {
-          return fetchBotHistoryPages(async (cursor, limit, chunked) => {
-            if (!fresh()) return null;
-            const env = await BotHost.call({
-              method: 'history',
-              params: { botId: chatBotId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
-            });
-            return (env.result as HostHistoryPage) ?? null;
-          });
-        }
-        if (!remoteTarget) return Promise.resolve(null);
-        return fetchBotHistoryPages(async (cursor, limit, chunked) => {
-          if (!fresh()) return null;
-          const page = await remoteTarget.api.call(remoteTarget.identity, 'history', {
-            botId: chatBotId,
-            limit,
-            googleApproval: true,
-            ...(chunked ? { chunked: true } : {}),
-            ...(cursor ? { cursor } : {}),
-          });
-          return (page as unknown as HostHistoryPage) ?? null;
-        });
-      };
+      const source = chatHostKind === 'local' ? BotHost : remoteTarget;
+      const read = (fresh: () => boolean) => source
+        ? readBotHistory(chatBotId, source, fresh)
+        : Promise.resolve(null);
       if (!scopeKey) return read(() => true);
       return sharedHistoryRead(
         chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
@@ -4288,14 +4237,7 @@ export function HostPage({
         const result = await sharedHistoryRead(
           chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
           () => currentChatScope.current === scopeKey,
-          fresh => fetchBotHistoryPages(async (cursor, limit, chunked) => {
-            if (!fresh()) return null;
-            const env = await BotHost.call({
-              method: 'history',
-              params: { botId: bot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
-            });
-            return (env.result as HostHistoryPage) ?? null;
-          }),
+          fresh => readBotHistory(bot.botId, BotHost, fresh),
         ).catch(() => null);
         if (currentChatScope.current === scopeKey && stillOwned() && result) {
           applyFetchedHistory(bot.key, scopeKey, result);
@@ -4415,36 +4357,17 @@ export function HostPage({
         updatePending({ pending: submission, receipt });
         forceChatScrollBottom();
         updateBotMeta(bot.key, { lastText: trimmed, updatedAt: Date.now(), unread: false });
-        const readPages = async () => {
-          if (bot.hostKind === 'local') {
-            return fetchBotHistoryPages(async (cursor, limit, chunked) => {
-              const env = await BotHost.call({
-                method: 'history',
-                params: { botId: bot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
-              });
-              return (env.result as HostHistoryPage) ?? null;
-            });
-          }
-          const api = remoteClientRef.current?.api;
-          const identity = bot.remoteIdentity;
-          if (!api || !identity) return null;
-          return fetchBotHistoryPages(async (cursor, limit, chunked) => {
-            const page = await api.call(identity, 'history', {
-              botId: bot.botId,
-              limit,
-              googleApproval: true,
-              ...(chunked ? { chunked: true } : {}),
-              ...(cursor ? { cursor } : {}),
-            });
-            return (page as unknown as HostHistoryPage) ?? null;
-          });
-        };
         const freshResult = await sharedHistoryRead(
           chatHistoryFlights.current,
           scopeKey,
           chatHistoryEpoch,
           () => currentChatScope.current === scopeKey,
-          () => readPages(),
+          async () => {
+            if (bot.hostKind === 'local') return readBotHistory(bot.botId, BotHost);
+            const api = remoteClientRef.current?.api;
+            const identity = bot.remoteIdentity;
+            return api && identity ? readBotHistory(bot.botId, { api, identity }) : null;
+          },
         ).catch(() => null);
         if (freshResult) {
           applyFetchedHistory(bot.key, scopeKey, freshResult);
@@ -6148,30 +6071,11 @@ export function HostPage({
     const targetBot = activeBot;
     const scopeKey = currentChatScope.current;
     const read = (fresh: () => boolean): Promise<BotHistoryReadResult | null> => {
-      if (targetBot.hostKind === 'local') {
-        return fetchBotHistoryPages(async (cursor, limit, chunked) => {
-          if (!fresh()) return null;
-          const env = await BotHost.call({
-            method: 'history',
-            params: { botId: targetBot.botId, limit, googleApproval: true, ...(chunked ? { chunked: true } : {}), ...(cursor ? { cursor } : {}) },
-          });
-          return (env.result as HostHistoryPage) ?? null;
-        });
-      }
+      if (targetBot.hostKind === 'local') return readBotHistory(targetBot.botId, BotHost, fresh);
       if (targetBot.hostKind === 'remote' && targetBot.remoteIdentity && remoteClientRef.current?.api.transportConnected) {
         const api = remoteClientRef.current.api;
         const identity = targetBot.remoteIdentity;
-        return fetchBotHistoryPages(async (cursor, limit, chunked) => {
-          if (!fresh()) return null;
-          const page = await api.call(identity, 'history', {
-            botId: targetBot.botId,
-            limit,
-            googleApproval: true,
-            ...(chunked ? { chunked: true } : {}),
-            ...(cursor ? { cursor } : {}),
-          });
-          return (page as unknown as HostHistoryPage) ?? null;
-        });
+        return readBotHistory(targetBot.botId, { api, identity }, fresh);
       }
       return Promise.resolve(null);
     };
