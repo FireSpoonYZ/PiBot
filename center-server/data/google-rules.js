@@ -512,15 +512,12 @@ export function googleRulesStore(db, transaction, options = {}) {
     )`, params, nowIso, 'GOOGLE_ASSISTANT_UNAVAILABLE', 'Proactive Google assistant or target Bot is no longer available');
   }
 
-  const delivery = {
-    settlePendingForDevice(deviceId, nowIso) {
-      settlePending('device_id = ?', [deviceId], nowIso);
-    },
-    queryActiveForDevice(deviceId, afterTuple, limit, streamIndex = 1) {
+  const googleEventDeliveryMethods = (table, defaultStreamIndex, projectEvent, pendingMessage) => ({
+    queryActiveForDevice(deviceId, afterTuple, limit, streamIndex = defaultStreamIndex) {
       if (!Number.isSafeInteger(streamIndex) || streamIndex < 1) {
         fail('INVALID_ARGUMENT', 'Invalid delivery stream index');
       }
-      return db.prepare(`SELECT *, ? AS stream, rowid AS cursor_rowid FROM google_rule_events
+      return db.prepare(`SELECT *, ? AS stream, rowid AS cursor_rowid FROM ${table}
         WHERE device_id = ?
           AND status IN ('pending', 'dispatching', 'queued', 'running')
           ${afterTuple ? 'AND (received_at, ?, rowid) > (?, ?, ?)' : ''}
@@ -533,31 +530,38 @@ export function googleRulesStore(db, transaction, options = {}) {
         );
     },
     markDispatching(id, nowIso) {
-      db.prepare("UPDATE google_rule_events SET status = 'dispatching', updated_at = ? WHERE id = ? AND status = 'pending'")
+      db.prepare(`UPDATE ${table} SET status = 'dispatching', updated_at = ? WHERE id = ? AND status = 'pending'`)
         .run(nowIso, id);
     },
-    toHostDeliveryEvent,
     reportEvent(deviceId, id, input, nowMs = Date.now()) {
-      const row = db.prepare('SELECT * FROM google_rule_events WHERE id = ? AND device_id = ?').get(id, deviceId);
+      const row = db.prepare(`SELECT * FROM ${table} WHERE id = ? AND device_id = ?`).get(id, deviceId);
       if (!row) return null;
-      if (terminal.has(row.status)) return eventValue(row);
-      if (row.status === 'pending') fail('INVALID_STATE', 'Google rule event has not been dispatched');
-      if (!terminal.has(input.status) && progress[input.status] < progress[row.status]) return eventValue(row);
+      if (terminal.has(row.status)) return projectEvent(row);
+      if (row.status === 'pending') fail('INVALID_STATE', pendingMessage);
+      if (!terminal.has(input.status) && progress[input.status] < progress[row.status]) return projectEvent(row);
       const errorJson = input.error == null ? null : JSON.stringify(input.error);
       const admissionJson = input.status !== 'queued' ? null
         : input.admission === undefined ? row.admission_json
         : input.admission === null ? null : JSON.stringify(input.admission);
       if (row.status === input.status && row.error_json === errorJson && row.admission_json === admissionJson) {
-        return eventValue(row);
+        return projectEvent(row);
       }
       row.status = input.status;
       row.updated_at = isoOf(nowMs);
       row.error_json = errorJson;
       row.admission_json = admissionJson;
-      db.prepare('UPDATE google_rule_events SET status = ?, updated_at = ?, error_json = ?, admission_json = ? WHERE id = ?')
+      db.prepare(`UPDATE ${table} SET status = ?, updated_at = ?, error_json = ?, admission_json = ? WHERE id = ?`)
         .run(row.status, row.updated_at, row.error_json, row.admission_json, id);
-      return eventValue(row);
+      return projectEvent(row);
     },
+  });
+
+  const delivery = {
+    settlePendingForDevice(deviceId, nowIso) {
+      settlePending('device_id = ?', [deviceId], nowIso);
+    },
+    ...googleEventDeliveryMethods('google_rule_events', 1, eventValue, 'Google rule event has not been dispatched'),
+    toHostDeliveryEvent,
     stopForBot(deviceId, botId, nowIso) {
       cancelPending('device_id = ? AND bot_id = ?', [deviceId, botId], nowIso, 'USER_STOP', 'Google rule event cancelled by user stop');
       db.prepare(`UPDATE google_rule_events SET cancel_requested = 1, updated_at = ?
@@ -577,48 +581,8 @@ export function googleRulesStore(db, transaction, options = {}) {
     settlePendingForDevice(deviceId, nowIso) {
       settlePendingAssistant('device_id = ?', [deviceId], nowIso);
     },
-    queryActiveForDevice(deviceId, afterTuple, limit, streamIndex = 2) {
-      if (!Number.isSafeInteger(streamIndex) || streamIndex < 1) {
-        fail('INVALID_ARGUMENT', 'Invalid delivery stream index');
-      }
-      return db.prepare(`SELECT *, ? AS stream, rowid AS cursor_rowid FROM google_assistant_events
-        WHERE device_id = ?
-          AND status IN ('pending', 'dispatching', 'queued', 'running')
-          ${afterTuple ? 'AND (received_at, ?, rowid) > (?, ?, ?)' : ''}
-        ORDER BY received_at, rowid LIMIT ?`)
-        .all(
-          streamIndex,
-          deviceId,
-          ...(afterTuple ? [streamIndex, ...afterTuple] : []),
-          limit,
-        );
-    },
-    markDispatching(id, nowIso) {
-      db.prepare("UPDATE google_assistant_events SET status = 'dispatching', updated_at = ? WHERE id = ? AND status = 'pending'")
-        .run(nowIso, id);
-    },
+    ...googleEventDeliveryMethods('google_assistant_events', 2, assistantEventValue, 'Google assistant event has not been dispatched'),
     toHostDeliveryEvent: toAssistantHostDeliveryEvent,
-    reportEvent(deviceId, id, input, nowMs = Date.now()) {
-      const row = db.prepare('SELECT * FROM google_assistant_events WHERE id = ? AND device_id = ?').get(id, deviceId);
-      if (!row) return null;
-      if (terminal.has(row.status)) return assistantEventValue(row);
-      if (row.status === 'pending') fail('INVALID_STATE', 'Google assistant event has not been dispatched');
-      if (!terminal.has(input.status) && progress[input.status] < progress[row.status]) return assistantEventValue(row);
-      const errorJson = input.error == null ? null : JSON.stringify(input.error);
-      const admissionJson = input.status !== 'queued' ? null
-        : input.admission === undefined ? row.admission_json
-        : input.admission === null ? null : JSON.stringify(input.admission);
-      if (row.status === input.status && row.error_json === errorJson && row.admission_json === admissionJson) {
-        return assistantEventValue(row);
-      }
-      row.status = input.status;
-      row.updated_at = isoOf(nowMs);
-      row.error_json = errorJson;
-      row.admission_json = admissionJson;
-      db.prepare('UPDATE google_assistant_events SET status = ?, updated_at = ?, error_json = ?, admission_json = ? WHERE id = ?')
-        .run(row.status, row.updated_at, row.error_json, row.admission_json, id);
-      return assistantEventValue(row);
-    },
     stopForBot(deviceId, botId, nowIso) {
       cancelPendingAssistant('device_id = ? AND bot_id = ?', [deviceId, botId], nowIso, 'USER_STOP', 'Google assistant event cancelled by user stop');
       db.prepare(`UPDATE google_assistant_events SET cancel_requested = 1, updated_at = ?
