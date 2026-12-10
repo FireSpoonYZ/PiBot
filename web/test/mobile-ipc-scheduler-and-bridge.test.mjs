@@ -121,7 +121,7 @@ function installMockTauriWindow(t, invokeHandler) {
   };
 
   const saved = new Map();
-  for (const key of ['window', '__TAURI_INTERNALS__']) {
+  for (const key of ['window', '__TAURI_INTERNALS__', 'isTauri']) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: win });
@@ -516,6 +516,32 @@ test('tauri-host center-change envelope dispatches pibot DOM CustomEvents and fe
   unsubDir();
   await handle.remove();
   assert.equal(unlistened, 1);
+});
+
+test('a change subscription coalesces Tauri and DOM signals and releases late listeners', async (t) => {
+  const native = new Map();
+  const removed = [];
+  const { win, callbacks } = installMockTauriWindow(t, (cmd, { event, handler }) => {
+    if (cmd === 'plugin:event|listen') {
+      native.set(event, callbacks.get(handler).fn);
+      return handler;
+    }
+    if (cmd === 'plugin:event|unlisten') removed.push(event);
+  });
+  globalThis.isTauri = true;
+  win.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+
+  const { changed, capabilities } = DESKTOP_BOT_DIRECTORY_EVENTS;
+  const signals = [];
+  const unsubscribe = createDesktopBotDirectoryChangeFeed().subscribe((signal) => signals.push(signal));
+  native.get(changed)();
+  win.dispatchEvent(new Event(capabilities));
+  win.dispatchEvent(new Event(changed));
+  unsubscribe();
+  await settle();
+  native.get(changed)();
+  assert.deepEqual(signals, ['changed', 'capabilities']);
+  assert.deepEqual(removed.sort(), [changed, capabilities].sort());
 });
 
 test('android-runtime forwards tasks-changed/bot-directory-changed/capabilities center_events, allows global_task_changes & bot_sync, and supports 64 concurrent control calls', { timeout: 20_000 }, async () => {
