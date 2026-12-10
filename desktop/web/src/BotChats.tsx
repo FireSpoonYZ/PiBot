@@ -90,7 +90,6 @@ import type {
   CompactResult,
   DevicesDirectoryItem,
   PendingCursor,
-  PendingEnqueueInput,
   PendingListPage,
   PendingRecord,
   PrimarySubmission,
@@ -102,6 +101,7 @@ import type {
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
+import { deliverComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
   readToolPresentation,
@@ -4026,104 +4026,83 @@ function PrimaryChatPane({
               pastedSnapshot,
             ) + localFilesSuffix,
         };
-    const requestId = crypto.randomUUID();
-    const input: PendingEnqueueInput = {
+    const started = composer.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId: bot.botId,
-      requestId,
+      requestId: crypto.randomUUID(),
       text: decorated.text,
       ...(decorated.bodyParts ? { bodyParts: decorated.bodyParts } : {}),
       ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
-    };
-    const started = composer.beginSend(input);
+    });
     if (!started) return;
     composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
-    // 只发送冻结副本：await 后不重组身份/业务 ID。
-    const frozen = started.attempt.input;
+    const { handle } = started;
+    const markUnconfirmed = () => {
+      composer.markUnconfirmed(handle);
+      setSendError(null);
+    };
     try {
-      let rec: PendingRecord | null = null;
-      try {
-        rec = await api.pending(identity, 'pending_enqueue', { input: frozen });
-      } catch (e) {
-        // 只有本阶段明确 not-sent（无队列记录）才可声称未入队。
-        if (isNotSent(e)) {
-          const errMsg = '消息尚未发出。恢复编辑后可以重新发送。';
-          composer.markNotSent(started.handle, errMsg);
-          setSendError(errMsg);
-        } else {
-          composer.markUnconfirmed(started.handle);
-          setSendError(null);
+      const result = await deliverComposerAttempt(api, identity, composer, started, ({ id }) => {
+        if (hasPastedText) {
+          const sentIds = new Set(pastedSnapshot.map((item) => item.id));
+          setPastedTextAttachments((prev) => {
+            const next = prev.filter((item) => !sentIds.has(item.id));
+            writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
+            return next;
+          });
         }
+        if (quoteSnapshot) setQuoteReply((cur) => (cur === quoteSnapshot ? null : cur));
+        setLastSendRecordId(id);
+      }, () => sessionKey(api.identity) === sess);
+      if (result.kind === 'enqueue-empty') return;
+      if (result.kind === 'not-sent') {
+        const errMsg = '消息尚未发出。恢复编辑后可以重新发送。';
+        composer.markNotSent(handle, errMsg);
+        setSendError(errMsg);
         return;
       }
-      if (!rec) return;
-      composer.setPending(started.handle, rec.id);
-      if (hasPastedText) {
-        const sentIds = new Set(pastedSnapshot.map((item) => item.id));
-        setPastedTextAttachments((prev) => {
-          const next = prev.filter((item) => !sentIds.has(item.id));
-          writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
-          return next;
-        });
-      }
-      if (quoteSnapshot) {
-        setQuoteReply((cur) => (cur === quoteSnapshot ? null : cur));
-      }
-      const pendingId = rec.id;
-      setLastSendRecordId(pendingId);
-      if (!api.transportConnected || sessionKey(api.identity) !== sess) {
-        composer.finishSend(started.handle);
+      if (result.kind === 'queued-offline') {
+        composer.finishSend(handle);
         setSendNotice({
           text: '消息已加入发送记录。连接恢复后，可以从记录里发送。',
           showRecordAction: true,
         });
         return;
       }
-      try {
-        const sent = await api.pending(identity, 'pending_send', { id: pendingId });
-        reportSendRecord(started.handle, sent);
-        if (sent.state === 'accepted' && linkedTaskSnapshot && msg) {
-          if (
-            linkedTaskSnapshot.pendingPrompt?.kind === 'question' &&
-            isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)
-          ) {
-            void onRunTaskAction?.({
-              kind: 'answer_prompt',
-              scopeKey: capturedTaskScopeKey,
-              botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
-              taskId: linkedTaskSnapshot.id,
-              taskTitle: linkedTaskSnapshot.title,
-              answer: msg,
-            });
-          } else if (
-            linkedTaskSnapshot.pendingPrompt?.kind === 'plan' &&
-            isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)
-          ) {
-            void onRunTaskAction?.({
-              kind: 'update_task',
-              scopeKey: capturedTaskScopeKey,
-              botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
-              taskId: linkedTaskSnapshot.id,
-              taskTitle: linkedTaskSnapshot.title,
-              payload: {
-                taskId: linkedTaskSnapshot.id,
-                fromChatBotId: capturedBotSnapshot.botId,
-                fromChatDeviceId: capturedBotSnapshot.deviceId,
-                logText: `${capturedBotSnapshot.role} 对话补充：${msg.slice(0, 120)}`,
-              },
-            });
-          }
-        }
-      } catch (e) {
-        // 回执丢失/超时/未知：已入队，保留原 ID 锁，绝不标未入队。
-        composer.markUnconfirmed(started.handle);
-        setSendError(null);
+      if (result.kind !== 'record') {
+        markUnconfirmed();
+        return;
       }
+      try {
+        reportSendRecord(handle, result.record);
+        if (result.record.state !== 'accepted' || !msg || !linkedTaskSnapshot?.pendingPrompt ||
+            !isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)) return;
+        const task = {
+          scopeKey: capturedTaskScopeKey,
+          botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
+          taskId: linkedTaskSnapshot.id,
+          taskTitle: linkedTaskSnapshot.title,
+        };
+        if (linkedTaskSnapshot.pendingPrompt.kind === 'question') {
+          void onRunTaskAction?.({ ...task, kind: 'answer_prompt', answer: msg });
+        } else if (linkedTaskSnapshot.pendingPrompt.kind === 'plan') {
+          void onRunTaskAction?.({
+            ...task,
+            kind: 'update_task',
+            payload: {
+              taskId: task.taskId,
+              fromChatBotId: capturedBotSnapshot.botId,
+              fromChatDeviceId: capturedBotSnapshot.deviceId,
+              logText: `${capturedBotSnapshot.role} 对话补充：${msg.slice(0, 120)}`,
+            },
+          });
+        }
+      } catch { markUnconfirmed(); }
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');

@@ -12,6 +12,7 @@ import {
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
+import { deliverComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
 import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
 import type {
   ImageAttachment,
@@ -1127,20 +1128,28 @@ export function RemotePendingComposer({
     if (capturedQuote) {
       onClearQuote?.();
     }
-    const restoreExtraDraft = () => {
+    const { handle } = started;
+    const requestId = started.attempt.input.requestId;
+    const rollbackNotSent = (reason: string) => {
+      composer.markNotSent(handle, reason);
+      composer.releaseIfNotSent(handle);
+      localSubmission.current = null;
       if (mountedRef.current && capturedPastedTexts.length > 0) {
         setPastedTexts(prev => [...capturedPastedTexts, ...prev]);
       }
-      if (capturedQuote) {
-        onRestoreQuote?.(capturedQuote);
-      }
+      if (capturedQuote) onRestoreQuote?.(capturedQuote);
+      onClearPending(requestId);
+    };
+    const markUnconfirmed = () => {
+      composer.markUnconfirmed(handle);
+      onUnconfirmed(requestId);
+      if (mountedRef.current) setNotice('');
     };
     sending.current = true;
     setSendingNow(true);
-    const requestId = started.attempt.input.requestId;
     localSubmission.current = {
       requestId,
-      key: started.handle.key,
+      key: handle.key,
       content: { text: composer.text, files: composer.files, attachments: composer.attachments, bodyParts: composer.bodyParts },
       ...(capturedPastedTexts.length > 0 ? { pastedTexts: capturedPastedTexts } : {}),
       ...(capturedQuote ? { quote: capturedQuote } : {}),
@@ -1151,76 +1160,46 @@ export function RemotePendingComposer({
     try {
       await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
       if (!onPersist(requestId)) {
-        composer.markNotSent(started.handle, t('无法保存请求', 'Cannot save request'));
-        composer.releaseIfNotSent(started.handle);
-        localSubmission.current = null;
-        restoreExtraDraft();
-        onClearPending(requestId);
+        rollbackNotSent(t('无法保存请求', 'Cannot save request'));
         if (mountedRef.current) setNotice(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
         return;
       }
       if (!api.transportConnected) {
-        composer.markNotSent(started.handle, t('目标离线', 'Target offline'));
-        composer.releaseIfNotSent(started.handle);
-        localSubmission.current = null;
-        restoreExtraDraft();
-        onClearPending(requestId);
+        rollbackNotSent(t('目标离线', 'Target offline'));
         onOffline();
         return;
       }
-      let enqueuedPending;
-      try {
-        enqueuedPending = await api.pending(identity, 'pending_enqueue', { input: started.attempt.input });
-      } catch (error) {
-        const message = errorText(error);
-        if ((error as { outcome?: string })?.outcome === 'not-sent') {
-          composer.markNotSent(started.handle, message);
-          composer.releaseIfNotSent(started.handle);
-          localSubmission.current = null;
-          restoreExtraDraft();
-          onClearPending(requestId);
-          if (mountedRef.current) setNotice(message);
-        } else {
-          composer.markUnconfirmed(started.handle);
-          onUnconfirmed(requestId);
-          if (mountedRef.current) setNotice('');
-        }
+      const result = await deliverComposerAttempt(api, identity, composer, started, ({ id }) => onQueued(requestId, id));
+      if (result.kind === 'enqueue-empty') throw new TypeError('pending_enqueue returned no record');
+      if (result.kind === 'not-sent') {
+        const message = errorText(result.error);
+        rollbackNotSent(message);
+        if (mountedRef.current) setNotice(message);
         return;
       }
-      composer.setPending(started.handle, enqueuedPending.id);
-      onQueued(requestId, enqueuedPending.id);
-      if (!api.transportConnected) {
-        composer.markUnconfirmed(started.handle);
-        onUnconfirmed(requestId);
-        if (mountedRef.current) setNotice('');
-        void refreshOutboxPending();
-        return;
-      }
-      try {
-        const sent = await api.pending(identity, 'pending_send', { id: enqueuedPending.id });
-        if (sent.state === 'accepted') {
-          localSubmission.current = null;
-          composer.finishSend(started.handle);
-          if (mountedRef.current) {
-            mobileHaptic('tick');
-            setNotice('');
+      if (result.kind === 'record') {
+        const sent = result.record;
+        try {
+          if (sent.state === 'accepted') {
+            localSubmission.current = null;
+            composer.finishSend(handle);
+            if (mountedRef.current) {
+              mobileHaptic('tick');
+              setNotice('');
+            }
+            if (sent.receipt) onAccepted(sent.receipt as unknown as HostSubmission);
+            if (trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
+          } else if (sent.state === 'rejected') {
+            composer.finishSend(handle);
+            reportRejected(requestId, sent.lastError?.code);
+          } else {
+            markUnconfirmed();
           }
-          if (sent.receipt) onAccepted(sent.receipt as unknown as HostSubmission);
-          if (trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
-        } else if (sent.state === 'rejected') {
-          composer.finishSend(started.handle);
-          reportRejected(requestId, sent.lastError?.code);
-        } else {
-          composer.markUnconfirmed(started.handle);
-          onUnconfirmed(requestId);
-          if (mountedRef.current) setNotice('');
-        }
-      } catch {
-        composer.markUnconfirmed(started.handle);
-        onUnconfirmed(requestId);
-        if (mountedRef.current) setNotice('');
+        } catch { markUnconfirmed(); }
+      } else {
+        markUnconfirmed();
       }
-      void refreshOutboxPending();
+      if (result.kind !== 'enqueue-unknown') void refreshOutboxPending();
     } finally {
       sending.current = false;
       if (mountedRef.current) setSendingNow(false);

@@ -21,12 +21,12 @@ import type {
   MessageHistoryCursor,
   MessageMember,
   MessageHistoryPage,
-  PendingEnqueueInput,
   PendingRecord,
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
 import { useChatComposer } from './chatComposer';
+import { deliverComposerAttempt } from './chatComposerDelivery';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -65,7 +65,6 @@ import type {
 } from '../../../web/src/gbot-ui';
 import {
   GroupSettings,
-  isNotSent,
   isScopeDeleted,
   memberAvatar,
   scopeDeviceName,
@@ -556,56 +555,43 @@ function RoomComposer({
     if (!identity || sendState !== 'idle' || lockedRef.current) return;
     const prepared = trimBodyPartsForSend(composer.bodyParts);
     if (!prepared.text && !hasCenterFileRefs(prepared.bodyParts)) return;
-    const messageId = crypto.randomUUID();
-    const input: PendingEnqueueInput = {
+    const started = composer.beginSend({
       kind: 'room',
       targetDeviceId: identity.targetDeviceId,
       scopeId,
-      messageId,
+      messageId: crypto.randomUUID(),
       text: prepared.text,
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
-      replyTo: replyTo,
-    };
-    const started = composer.beginSend(input);
+      replyTo,
+    });
     if (!started) return;
     composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
     setLastRecord(null);
-    // 只发送冻结副本：await 后不重组 replyTo/业务 ID。
-    const frozen = started.attempt.input;
+    const { handle } = started;
+    const reportReceiptError = (error: unknown) => {
+      api.reportError(error);
+      composer.markUnconfirmed(handle);
+      setSendError(t(
+        '发送回执未确认。消息已入队，不会自动补发；请查询发送状态确认。',
+        'Send receipt unconfirmed. The message is queued and will not auto-resend; check send status to verify.',
+      ));
+    };
     try {
-      let rec: PendingRecord | null = null;
-      try {
-        rec = await api.pending(identity, 'pending_enqueue', { input: frozen });
-      } catch (e) {
-        api.reportError(e);
-        // 只有本阶段明确 not-sent（无队列记录）才可声称未入队。
-        if (isNotSent(e)) {
-          const errMsg = t(
-            '发送未入队。原消息未产生队列记录，可恢复编辑后重试。',
-            'Message was not queued. You can resume editing and try again.',
-          );
-          composer.markNotSent(started.handle, errMsg);
-          setSendError(errMsg);
-        } else {
-          const errMsg = t(
-            '发送结果未确认。已冻结原发送记录，不会自动补发；请查询发送状态确认。',
-            'Send result is unconfirmed. The original record is frozen and will not auto-resend; check send status to verify.',
-          );
-          composer.markUnconfirmed(started.handle);
-          setSendError(errMsg);
-        }
-        return;
-      }
-      if (!rec) return;
-      composer.setPending(started.handle, rec.id);
-      const pendingId = rec.id;
-      if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: pendingId, accepted: false });
-      if (mountedRef.current) onReplyTo(null);
-      if (!api.transportConnected || (desktop && sessionKey(api.identity) !== sessionKey(identity))) {
-        composer.finishSend(started.handle);
+      const result = await deliverComposerAttempt(api, identity, composer, started, ({ targetDeviceId, id }) => {
+        if (desktop && mountedRef.current) setLastRecord({ deviceId: targetDeviceId, id, accepted: false });
+        if (mountedRef.current) onReplyTo(null);
+      }, () => !desktop || sessionKey(api.identity) === sessionKey(identity));
+      if (result.kind === 'enqueue-empty') return;
+      if (result.kind === 'record') {
+        try { reportSendRecord(handle, result.record); }
+        catch (error) { reportReceiptError(error); }
+      } else if (result.kind === 'send-unknown') {
+        reportReceiptError(result.error);
+      } else if (result.kind === 'queued-offline') {
+        composer.finishSend(handle);
         setSendError(desktop
           ? t(
               `消息已入队。${deviceName}可用后，请从发送记录继续发送。`,
@@ -615,19 +601,17 @@ function RoomComposer({
               '离线：消息已入队，连接后请在待发送面板显式发送。',
               'Offline: message queued. Send it explicitly from Pending queue once connected.',
             ));
-        return;
-      }
-      try {
-        const sent = await api.pending(identity, 'pending_send', { id: pendingId });
-        reportSendRecord(started.handle, sent);
-      } catch (e) {
-        // 回执丢失/超时/未知：已入队，保留原 ID 锁，绝不标未入队。
-        api.reportError(e);
-        composer.markUnconfirmed(started.handle);
-        setSendError(t(
-          '发送回执未确认。消息已入队，不会自动补发；请查询发送状态确认。',
-          'Send receipt unconfirmed. The message is queued and will not auto-resend; check send status to verify.',
-        ));
+      } else {
+        api.reportError(result.error);
+        const message = result.kind === 'not-sent'
+          ? t('发送未入队。原消息未产生队列记录，可恢复编辑后重试。', 'Message was not queued. You can resume editing and try again.')
+          : t(
+              '发送结果未确认。已冻结原发送记录，不会自动补发；请查询发送状态确认。',
+              'Send result is unconfirmed. The original record is frozen and will not auto-resend; check send status to verify.',
+            );
+        if (result.kind === 'not-sent') composer.markNotSent(handle, message);
+        else composer.markUnconfirmed(handle);
+        setSendError(message);
       }
     } finally {
       lockedRef.current = false;
