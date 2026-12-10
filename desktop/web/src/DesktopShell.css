@@ -61,12 +61,6 @@
   white-space: nowrap;
 }
 
-.desktop-shell .rail-caption {
-  font-size: 10px;
-  color: var(--ink-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
 .desktop-shell .rail-group {
   display: flex;
   flex-direction: column;
@@ -126,37 +120,6 @@
   text-align: center;
 }
 
-.desktop-shell .rail-notice-popover {
-  position: absolute;
-  left: calc(100% + 10px);
-  bottom: 0;
-  z-index: var(--z-popover);
-  width: min(380px, calc(100vw - 96px));
-  max-height: min(60vh, 420px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.desktop-shell .rail-notice-popover > .grok-notice-card {
-  margin: 0;
-  box-shadow: var(--shadow-popover);
-}
-
-.desktop-shell .center-recovery {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: 6px var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--ink-secondary);
-  font-size: var(--text-sm);
-}
-.desktop-shell .center-recovery .secondary-button {
-  min-height: 28px;
-  padding: 2px 10px;
-}
-
 /* ---------- Workspace & Pending Device Selector ---------- */
 .desktop-shell .workspace-body {
   flex-direction: column;
@@ -164,20 +127,6 @@
 
 .desktop-shell .app-workspace {
   position: relative;
-}
-
-.desktop-shell .app-notices {
-  position: absolute;
-  top: var(--space-2);
-  right: 14px;
-  z-index: var(--z-popover);
-  width: min(460px, calc(100% - 28px));
-  pointer-events: none;
-}
-.desktop-shell .app-notices > .grok-notice-card {
-  margin: 0 0 var(--space-2);
-  pointer-events: auto;
-  box-shadow: var(--shadow-popover);
 }
 
 .desktop-shell .chat-workspace-host {
@@ -489,44 +438,6 @@
   }
 }
 
-/* ---------- Settings Dialog (Radix Dialog) — Compat Preserved ---------- */
-.desktop-dialog-overlay.settings-dialog-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-dialog);
-  background: var(--scrim);
-}
-
-.desktop-dialog.settings-dialog {
-  position: fixed;
-  z-index: calc(var(--z-dialog) + 1);
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(640px, 94vw);
-  max-height: min(84vh, 760px);
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-  background: var(--surface-overlay);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-float);
-}
-
-.desktop-dialog.client-settings-dialog {
-  width: min(480px, 94vw);
-}
-
-.desktop-dialog.settings-shell-dialog {
-  --bs-accent: var(--signal-primary);
-  width: min(760px, 94vw);
-  height: min(620px, 84vh);
-  max-height: 84vh;
-  transition: width var(--dur-fast) var(--ease-out), height var(--dur-fast) var(--ease-out);
-}
-
 .desktop-shell .center-recovery-banner {
   flex: none;
   margin: 0;
@@ -539,118 +450,6 @@
   min-height: 28px;
   padding: 2px 10px;
   font-size: var(--text-xs);
-}
-
-.desktop-dialog.settings-shell-dialog.settings-shell-center-admin {
-  width: 92vw;
-  max-width: 1120px;
-  height: 84vh;
-  max-height: 84vh;
-}
-
-.settings-shell-wrap {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.settings-shell-head {
-  flex: none;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.settings-shell-layout {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-}
-
-.settings-shell-nav {
-  flex: none;
-  width: 176px;
-  padding: var(--space-3) 10px;
-  border-right: 1px solid var(--border-subtle);
-  background: var(--surface-1);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.settings-nav-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 8px 11px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  text-align: left;
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-.settings-nav-item > span:not(.nav-status-dot) {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .settings-nav-item:hover:not(.active):not(:disabled) {
-    background: var(--surface-inset);
-    color: var(--ink-primary);
-  }
-}
-
-.settings-nav-item.active {
-  background: var(--surface-raised);
-  color: var(--signal-primary);
-  font-weight: var(--weight-semibold);
-  box-shadow: var(--shadow-control);
-}
-
-.settings-nav-item .nav-status-dot {
-  margin-left: auto;
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full);
-  background: var(--ink-muted);
-}
-.settings-nav-item .nav-status-dot.online { background: var(--state-live); }
-.settings-nav-item .nav-status-dot.warn { background: var(--state-attention); }
-
-.settings-shell-body {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--space-4) 22px 22px;
-}
-
-.settings-shell-body.center-admin-body {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.settings-center-admin-embed {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: auto;
-  overscroll-behavior: contain;
 }
 
 .settings-pane-header {
@@ -773,9 +572,6 @@
   margin: 0 18px 10px;
   font-size: var(--text-xs);
   color: var(--ink-secondary);
-}
-.client-settings-dialog .dialog-desc {
-  margin-left: 60px;
 }
 .desktop-dialog .dialog-body {
   flex: 1;

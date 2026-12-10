@@ -13,40 +13,6 @@
 .desktop-dialog .bot-cap p { margin: 0; }
 .bot-cap .bot-cap-item-status { font-size: 0.84rem; font-weight: 600; }
 
-/* Flat details inside capability card — prevents nested card box from global details rule */
-.desktop-shell .bot-cap .bot-cap-item-details,
-.desktop-dialog .bot-cap .bot-cap-item-details {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.desktop-shell .bot-cap .bot-cap-item-details > summary,
-.desktop-dialog .bot-cap .bot-cap-item-details > summary {
-  width: fit-content;
-  padding: 2px 0;
-  border: 0;
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .bot-cap .bot-cap-item-details > summary:hover,
-  .desktop-dialog .bot-cap .bot-cap-item-details > summary:hover {
-    color: var(--text);
-  }
-}
-.desktop-shell .bot-cap .bot-cap-item-details[open] > summary,
-.desktop-dialog .bot-cap .bot-cap-item-details[open] > summary {
-  margin-bottom: 6px;
-  border-bottom: 0;
-  color: var(--text);
-}
-.desktop-shell .bot-cap .bot-cap-item-details > :not(summary),
-.desktop-dialog .bot-cap .bot-cap-item-details > :not(summary) {
-  margin: 0;
-}
-
 .desktop-shell .bot-cap .metadata,
 .desktop-dialog .bot-cap .metadata {
   font-size: 0.8rem;
@@ -57,26 +23,6 @@
 .desktop-shell .bot-cap button:disabled,
 .desktop-dialog .bot-cap button:disabled { opacity: 0.45; }
 
-/* ————— Runtime / diagnostics ————— */
-.desktop-shell .bot-cap-runtime,
-.desktop-dialog .bot-cap-runtime {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-elevated);
-  border: 1px solid var(--line);
-}
-.desktop-shell .bot-cap .bot-cap-runtime-main,
-.desktop-dialog .bot-cap .bot-cap-runtime-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--text);
-}
 .desktop-shell .bot-cap-dot,
 .desktop-dialog .bot-cap-dot {
   width: 8px;
@@ -92,45 +38,6 @@
 }
 .desktop-shell .bot-cap-dot.is-offline,
 .desktop-dialog .bot-cap-dot.is-offline { background: var(--muted); }
-
-.desktop-shell .bot-cap-diag-toggle,
-.desktop-dialog .bot-cap-diag-toggle {
-  justify-self: start;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 26px;
-  padding: 2px 10px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 0.76rem;
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .bot-cap-diag-toggle:hover,
-  .desktop-dialog .bot-cap-diag-toggle:hover { color: var(--text); }
-}
-.desktop-shell .bot-cap-diag-chevron,
-.desktop-dialog .bot-cap-diag-chevron { transition: transform var(--dur-fast) var(--ease-out); }
-.desktop-shell .bot-cap-diag-chevron.open,
-.desktop-dialog .bot-cap-diag-chevron.open { transform: rotate(180deg); }
-.desktop-shell .bot-cap-diag,
-.desktop-dialog .bot-cap-diag {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-2) 10px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-}
-.desktop-shell .bot-cap .bot-cap-runtime-detail,
-.desktop-dialog .bot-cap .bot-cap-runtime-detail {
-  font-size: 0.74rem;
-  font-variant-numeric: tabular-nums;
-}
 
 /* ————— Notices / errors / empty state ————— */
 .desktop-shell .bot-cap-error,
@@ -172,56 +79,6 @@
   color: var(--muted);
   border-radius: var(--radius-md);
   border: 1px dashed var(--line);
-}
-
-/* ————— Admin login ————— */
-.desktop-shell .bot-cap-login,
-.desktop-dialog .bot-cap-login {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: var(--space-4);
-  border-radius: var(--radius-md);
-  background: var(--surface-elevated);
-  border: 1px solid var(--line);
-}
-.desktop-shell .bot-cap-login-head,
-.desktop-dialog .bot-cap-login-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 0.83rem;
-  color: var(--muted);
-  line-height: 1.4;
-}
-.desktop-shell .bot-cap-field,
-.desktop-dialog .bot-cap-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-weight: 500;
-  min-width: 0;
-}
-.desktop-shell .bot-cap-field-label,
-.desktop-dialog .bot-cap-field-label {
-  font-size: 0.84rem;
-  font-weight: 500;
-  color: var(--muted);
-}
-.desktop-shell .bot-cap-field input,
-.desktop-dialog .bot-cap-field input,
-.desktop-shell .bot-cap-field textarea,
-.desktop-dialog .bot-cap-field textarea {
-  width: 100%;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-}
-.desktop-shell .bot-cap-field textarea,
-.desktop-dialog .bot-cap-field textarea {
-  font: 0.82rem/1.45 var(--font-mono);
 }
 
 /* ————— Buttons ————— */
@@ -393,14 +250,6 @@
   padding-top: var(--space-3);
   border-top: 1px solid var(--line-subtle);
   gap: 10px !important;
-}
-.desktop-shell .bot-cap-editor-top,
-.desktop-dialog .bot-cap-editor-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
 }
 
 /* Field-level inherit/override rows */
