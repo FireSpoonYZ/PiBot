@@ -36,10 +36,13 @@ import {
   DESKTOP_TASK_EVENTS,
   createDesktopTaskChangeFeed,
 } from '../../desktop/web/src/taskChangeFeed.ts';
+import { createDesktopFilesTransport } from '../../desktop/web/src/centerFilesApi.ts';
+import { createWebFilesTransport } from '../src/center-files/webTransport.ts';
 import {
   MAX_CONCURRENT_IPC,
   P0_RESERVED,
   classifyIpcPriority,
+  createMobileFilesTransport,
   createTauriBotHost,
   listenCenterChange,
   mobileClientRequest,
@@ -139,6 +142,62 @@ function installMockTauriWindow(t, invokeHandler) {
   });
   return { win, target, callbacks };
 }
+
+test('only Android passes through a single Center Files resolve response', async (t) => {
+  const ids = Array.from({ length: 32 }, (_, i) =>
+    `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`,
+  );
+  const mixed = ['', 17, 'not-a-uuid', ids[0], ids[0]];
+  const raw = { libraryId: 'lib', items: null, extra: true };
+  const normalized = { libraryId: 'lib', items: [] };
+  const calls = [];
+  installMockTauriWindow(t, (command, args) => {
+    calls.push([command, args]);
+    return raw;
+  });
+  globalThis.isTauri = true;
+  t.mock.method(globalThis, 'fetch', async url => {
+    const request = new URL(url, 'https://center.test');
+    calls.push([request.pathname, request.searchParams.get('ids')]);
+    return Response.json(raw);
+  });
+
+  const web = createWebFilesTransport({ getCsrfToken: () => null });
+  assert.equal(await createMobileFilesTransport().resolve([...mixed, ...ids]), raw);
+  assert.deepEqual(await createDesktopFilesTransport().resolve(mixed), normalized);
+  assert.deepEqual(await web.resolve(mixed), normalized);
+  assert.deepEqual(calls, [
+    ['mobile_host_request', { method: 'centerFilesResolve', params: { ids } }],
+    ['desktop_files_resolve', { ids: ['not-a-uuid', ids[0]] }],
+    ['/api/files/resolve', `17,not-a-uuid,${ids[0]}`],
+  ]);
+});
+
+test('desktop file commands map parameter and callback errors, not readiness or listener errors', async (t) => {
+  const failure = new Error('test failure');
+  const fail = () => {
+    throw failure;
+  };
+  installMockTauriWindow(t, command => {
+    if (command === 'plugin:event|listen') throw failure;
+    assert.equal(command, 'desktop_files_pick_and_upload');
+    return { skipped: ['directory'] };
+  });
+  globalThis.isTauri = true;
+
+  const desktop = createDesktopFilesTransport({ onSkipped: fail });
+  const mapped = { name: 'DesktopRemoteError', code: 'INTERNAL', message: 'INTERNAL: test failure' };
+  const params = {
+    get q() {
+      throw failure;
+    },
+  };
+  await assert.rejects(desktop.list(params), mapped);
+  await assert.rejects(desktop.pickAndUpload(), mapped);
+  await assert.rejects(desktop.pickAndUpload(() => {}), error => error === failure);
+  const unavailable = createDesktopFilesTransport({ isAvailable: fail });
+  await assert.rejects(unavailable.resolve([]), error => error === failure);
+});
 
 test('tauri-host classifyIpcPriority maps bypass, P0 interactive/mutations, P1 handshake/reads, P2 directory/sync, and P3 maintenance', () => {
   assert.equal(MAX_CONCURRENT_IPC, 12);

@@ -13,12 +13,16 @@ import type {
   CenterFileListResponse,
   CenterFilePolicy,
   CenterFileRecord,
-  CenterFileResolveItem,
   CenterFileResolveResponse,
 } from '../../../center-contract/index.js';
 import type { DesktopObservationEvent } from '../../../host-core/desktop-client.js';
 import type { LiveTarget, ScopesLiveTarget } from '../../../host-core/index.js';
-import type { CenterFileUploadProgress, CenterFilesTransport } from '../center-files';
+import {
+  CENTER_FILE_RESOLVE_BATCH_LIMIT,
+  resolveCenterFileBatches,
+  uniqueCenterFileIds,
+} from '../center-files/resolveBatches.ts';
+import type { CenterFileUploadProgress, CenterFilesTransport } from '../center-files/types.ts';
 import type {
   BotHostPickImagesResult, BotHostPlugin, CenterSettings, HostCallResult, HostFrameEvent,
   HostSettings, HostSettingsPayload, HostSnapshot, HostStatus, HostVoiceEvent,
@@ -1170,7 +1174,6 @@ const CENTER_FILES_NOT_CONFIGURED_CODES = new Set([
   'CREDENTIALS_NOT_FOUND',
   'UNPAIRED',
 ]);
-const CENTER_FILES_RESOLVE_CHUNK = 32;
 const DOWNLOADED_MIME_CACHE_LIMIT = 64;
 const CENTER_FILE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1329,23 +1332,14 @@ export function createMobileFilesTransport(options?: MobileFilesTransportOptions
 
     async resolve(ids) {
       assertReady();
-      const unique = [
-        ...new Set(
-          ids.filter((id): id is string => typeof id === 'string' && CENTER_FILE_UUID_RE.test(id)),
-        ),
-      ];
-      if (unique.length === 0) return { libraryId: '', items: [] };
-      if (unique.length <= CENTER_FILES_RESOLVE_CHUNK) {
-        return centerFilesResolve(unique);
+      const uniqueIds = uniqueCenterFileIds(
+        ids.filter(id => typeof id === 'string' && CENTER_FILE_UUID_RE.test(id)),
+      );
+      // 单批原生回执原样透传，不裁掉扩展字段或归一化 items。
+      if (uniqueIds.length > 0 && uniqueIds.length <= CENTER_FILE_RESOLVE_BATCH_LIMIT) {
+        return centerFilesResolve(uniqueIds);
       }
-      let libraryId = '';
-      const items: CenterFileResolveItem[] = [];
-      for (let offset = 0; offset < unique.length; offset += CENTER_FILES_RESOLVE_CHUNK) {
-        const res = await centerFilesResolve(unique.slice(offset, offset + CENTER_FILES_RESOLVE_CHUNK));
-        if (!libraryId && res.libraryId) libraryId = res.libraryId;
-        if (Array.isArray(res.items)) items.push(...res.items);
-      }
-      return { libraryId, items };
+      return resolveCenterFileBatches(uniqueIds, centerFilesResolve);
     },
 
     async getPolicy() {
