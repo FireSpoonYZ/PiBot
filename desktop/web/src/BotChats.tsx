@@ -684,12 +684,10 @@ function RawEntryRow({ entry }: { entry: AnyRawEntry }) {
 }
 
 /** 原始历史工作台页签内容（非折叠容器，外层是 inspector 页签）。 */
-function RawHistoryPane({ items, loading, error, onLoadMore, hasMore, onRetry, offline }: {
+function RawHistoryPane({ items, loading, error, onRetry, offline }: {
   items: AnyRawEntry[];
   loading: boolean;
   error: string | null;
-  onLoadMore: () => void;
-  hasMore: boolean;
   onRetry: () => void;
   offline: boolean;
 }) {
@@ -707,11 +705,6 @@ function RawHistoryPane({ items, loading, error, onLoadMore, hasMore, onRetry, o
       ) : null}
       {items.map((it) => <RawEntryRow key={String(it.id)} entry={it} />)}
       {loading ? <div className="status">加载中…</div> : null}
-      {hasMore && !loading ? (
-        <button type="button" className="secondary-button" onClick={onLoadMore} disabled={offline}>
-          加载更多消息
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -4367,7 +4360,6 @@ function PrimaryChatPane({
   }, [api, sess, markViewedBoardResult]);
   const [rawLoading, setRawLoading] = useState(false);
   const [rawError, setRawError] = useState<string | null>(null);
-  const rawCursorRef = useRef<Record<string, unknown> | null>(null);
   // 上次已核对读取的尾游标（新 Host 用 primary-history-tail 只补新增，旧 Host 回退末页锚点续读）。
   const rawTailRef = useRef<PrimaryHistoryTail | null>(null);
   const rawItemsRef = useRef<AnyRawEntry[]>(rawItems);
@@ -4563,7 +4555,6 @@ function PrimaryChatPane({
       } else {
         rawTailRef.current = null;
       }
-      rawCursorRef.current = null;
       setRawError(null);
     } catch (e) {
       // 失败保留旧数据：重试按钮在聊天流顶部可见，下一次完结/重连也会再补跑。
@@ -5059,7 +5050,6 @@ function PrimaryChatPane({
 
   // 只换 Bot 才清旧显示；断开保留最后读取的数据。
   useEffect(() => {
-    rawCursorRef.current = null;
     rawTailRef.current = null;
     rawItemsRef.current = [];
     setRawItems([]);
@@ -5942,8 +5932,6 @@ function PrimaryChatPane({
         attachmentFetcher={attachmentFetcher}
         loading={online && rawLoading}
         error={online ? (rawError || (!liveRecovering ? liveError : null)) : null}
-        hasMore={false}
-        onLoadMore={() => void loadRaw()}
         onRetry={handleManualResync}
         onOpenLearnedSkills={() => openInspector('skills')}
         canEditTurns={canEditTurns}
@@ -6487,8 +6475,6 @@ function PrimaryChatPane({
                   items={rawItems}
                   loading={online && rawLoading}
                   error={rawError}
-                  onLoadMore={() => void loadRaw()}
-                  hasMore={false}
                   onRetry={() => void loadRaw()}
                   offline={!online}
                 />
