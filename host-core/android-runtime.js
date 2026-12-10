@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { messageError } from './message-protocol.js';
+import { readBoundedJsonLines } from './bounded-json-lines.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
 import { createControlClient } from './control-client.js';
 import { openHostService } from './host-service.js';
@@ -127,100 +128,20 @@ class OversizeError extends Error {
   }
 }
 
-/**
- * Read JSONL frames from a readable byte stream. Raw-byte limits: init/ordinary
- * command frames <=40MiB (including whitespace), native_result <=40MiB. UTF-8
- * and JSON decoding are fatal; a trailing partial line at EOF is a protocol
- * failure. Each incoming chunk is scanned once for newlines; the only repeated
- * scan is for a long unterminated partial line, which is capped at 40MiB.
- */
-async function* readFrames(input) {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let chunks = [];
-  let headPos = 0; // bytes already consumed inside chunks[0]
-  let size = 0; // unread raw bytes (sum of chunk lengths minus headPos)
+export const androidFramePolicy = Object.freeze({
+  oversize: () => messageError('BAD_FRAME', 'frame exceeds 40MiB limit'),
+  invalidUtf8: () => messageError('INVALID_UTF8', 'frame is not valid UTF-8'),
+  invalidJson: () => messageError('INVALID_JSON', 'frame is not valid JSON'),
+  incomplete: () => messageError('BAD_FRAME', 'stream ended with an incomplete frame'),
+  checkParsedSize(parsed, bytes) {
+    if (parsed && typeof parsed === 'object' && parsed.type !== 'native_result' && bytes > BRIDGE_MAX_CONTROL_BYTES) {
+      throw messageError('REQUEST_TOO_LARGE', 'command frame exceeds 40MiB');
+    }
+  },
+});
 
-  function recalcSize() {
-    size = 0;
-    for (const c of chunks) size += c.length;
-    size -= headPos;
-  }
-
-  // Incremental newline scan: the front chunk is only scanned forward from
-  // headPos, so many lines inside one chunk cost O(chunk) total. A line that
-  // spans chunks concatenates once; an unterminated partial line is capped by
-  // the 40MiB frame bound.
-  function takeLine() {
-    if (chunks.length === 0) return null;
-    const idx = chunks[0].indexOf(0x0a, headPos);
-    if (idx !== -1) {
-      let line = chunks[0].subarray(headPos, idx);
-      if (line.length > 0 && line[line.length - 1] === 0x0d) line = line.subarray(0, -1);
-      headPos = idx + 1;
-      if (headPos >= chunks[0].length) {
-        chunks.shift();
-        headPos = 0;
-      }
-      recalcSize();
-      return { line, bytes: line.length };
-    }
-    const parts = [chunks[0].subarray(headPos)];
-    let total = chunks[0].length - headPos;
-    for (let i = 1; i < chunks.length; i += 1) {
-      const b = chunks[i];
-      const j = b.indexOf(0x0a);
-      if (j !== -1) {
-        let tail = b.subarray(0, j);
-        if (tail.length > 0 && tail[tail.length - 1] === 0x0d) tail = tail.subarray(0, -1);
-        parts.push(tail);
-        const rest = b.subarray(j + 1);
-        chunks = rest.length > 0 ? [rest, ...chunks.slice(i + 1)] : chunks.slice(i + 1);
-        headPos = 0;
-        recalcSize();
-        return { line: Buffer.concat(parts), bytes: total + j };
-      }
-      parts.push(b);
-      total += b.length;
-    }
-    return null; // still an incomplete line
-  }
-
-  for await (const chunk of input) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    chunks.push(buf);
-    size += buf.length;
-    for (;;) {
-      const found = takeLine();
-      if (!found) break;
-      if (found.bytes > BRIDGE_MAX_FRAME_BYTES) {
-        throw messageError('BAD_FRAME', 'frame exceeds 40MiB limit');
-      }
-      let text;
-      try {
-        text = decoder.decode(found.line);
-      } catch {
-        throw messageError('INVALID_UTF8', 'frame is not valid UTF-8');
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw messageError('INVALID_JSON', 'frame is not valid JSON');
-      }
-      // Control frame raw-byte budget (including whitespace); native_result uses
-      // the 40MiB hard frame cap checked above.
-      if (parsed && typeof parsed === 'object' && parsed.type !== 'native_result') {
-        if (found.bytes > BRIDGE_MAX_CONTROL_BYTES) {
-          throw messageError('REQUEST_TOO_LARGE', 'command frame exceeds 40MiB');
-        }
-      }
-      yield parsed;
-    }
-    if (size > BRIDGE_MAX_FRAME_BYTES) {
-      throw messageError('BAD_FRAME', 'frame exceeds 40MiB limit');
-    }
-  }
-  if (size > 0) throw messageError('BAD_FRAME', 'stream ended with an incomplete frame');
+function readFrames(input) {
+  return readBoundedJsonLines(input, BRIDGE_MAX_FRAME_BYTES, androidFramePolicy);
 }
 
 /**
