@@ -1,6 +1,6 @@
 import type { BotAvatarConfig } from '../../center-contract/index.js';
 import type { BotDirectoryEntry } from '../../host-core/index.js';
-import type { DesktopPanelApi } from '../../desktop/web/src/types';
+import type { DesktopPanelApi } from './connection/types.ts';
 import {
   getSavedAvatarConfigMap,
   resetBotAvatarConfig,

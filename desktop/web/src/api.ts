@@ -1,6 +1,8 @@
 // Module 17 core API：Tauri 桥接 + DesktopViewApi 实现（core-owned，stage1 修正）。
 // 仅服务依赖 @tauri-apps/api（Tauri 2，固定 2.12.4）；host-core 只用于类型。
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { DesktopTransport, DesktopTransportEvent } from '../../../web/src/connection/transport.ts';
+export type { DesktopTransport } from '../../../web/src/connection/transport.ts';
 import type {
   LiveTarget,
   RemoteControlMethodMap,
@@ -87,31 +89,11 @@ const REMOTE_BROKER_OPS = new Set<string>([
   'global_task_changes',
 ]);
 
-type WireEvent = DesktopObservationEvent & { deliveryId?: string };
-
 interface ObserveInvokeArgs {
   observationId: string;
   targetDeviceId: string;
   target: LiveTarget | { kind: 'connection' };
-  onEvent: Channel<WireEvent>;
-}
-
-/**
- * 可注入的最小原生传输：默认是桌面 Tauri 的 4 个命令；手机远端页注入自己的 client* helper。
- * observe 的 deliveryId 由实现侧回执（桌面走 observe_ack，手机走原生 ACK 路径）。
- */
-export interface DesktopTransport {
-  readonly changeFeedEventsAvailable?: boolean;
-  request<K extends PublicBrokerOperation>(op: K, params: BrokerOpParams<K>): Promise<BrokerOpResult<K>>;
-  pickFile(): Promise<DesktopDraftFileRef | null>;
-  pickImages?(source: DesktopImagePickSource): Promise<DesktopPickedImage[]>;
-  observe(
-    observationId: string,
-    targetDeviceId: string,
-    target: LiveTarget | { kind: 'connection' },
-    onEvent: (event: WireEvent) => void,
-  ): Promise<void>;
-  unobserve(observationId: string): Promise<void>;
+  onEvent: Channel<DesktopTransportEvent>;
 }
 
 /** 默认桌面传输：Tauri 命令 → M17 broker sidecar；失败只规范化，不重试、不重放。 */
@@ -141,7 +123,7 @@ const tauriTransport: DesktopTransport = {
     }
   },
   async observe(observationId, targetDeviceId, target, onEvent): Promise<void> {
-    const channel = new Channel<WireEvent>();
+    const channel = new Channel<DesktopTransportEvent>();
     channel.onmessage = onEvent;
     try {
       // 直接用字面量：interface 无 index signature，先赋给变量再传 invoke 会 TS2345。
@@ -615,7 +597,7 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
     // 内部标记 handled，避免未被组件捕获时泄漏 unhandled rejection；组件仍可自行 catch。
     ready.catch(() => {});
 
-    const ack = (ev: WireEvent): void => {
+    const ack = (ev: DesktopTransportEvent): void => {
       if (typeof ev.deliveryId === 'string') {
         void this.transport.request('observe_ack', { observationId, deliveryId: ev.deliveryId }).catch((e) => {
           // ACK 失败本地闭合观察并通知原订阅者；绝不重放 ACK、自动重订阅或弹全局横幅。
@@ -642,7 +624,7 @@ export class DesktopViewApiImpl implements DesktopPanelApi {
       }
     };
 
-    const onWire = (ev: WireEvent): void => {
+    const onWire = (ev: DesktopTransportEvent): void => {
       const isErrorFrame = ev.type === 'event' && 'error' in ev;
       // 已关闭：忽略事件但仍确认迟到 deliveryId。
       if (closed) {

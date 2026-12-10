@@ -12,7 +12,7 @@ import type {
   SkillVisibilityScope,
 } from '../../../center-contract/index.js';
 import type { CenterBotCapabilityEntry } from '../../../host-core/desktop-client.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { ActionBar, ConfirmDialog } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { useNotice } from '../notice';

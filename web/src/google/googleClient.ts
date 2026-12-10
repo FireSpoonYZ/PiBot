@@ -1,6 +1,6 @@
 // Owner-broker API client for Center Google Workspace and target-Host browser control.
 // Never sends secrets or OAuth codes through chat messages, drafts, or durable outboxes.
-import type { BrowserControlInput, DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { BrowserControlInput, DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { centerAdminRequest, errorCodeOf, isCenterAuthOrBindError } from '../bot-settings/centerAdminBroker';
 import { buildGoogleRuleSaveBody } from '../center-admin/googleHelpers';
 export { buildGoogleRuleSaveBody };

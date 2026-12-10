@@ -25,7 +25,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelCatalogEntry } from '../../../host-core/index.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { formatBotModelSummary, type BotModelDisplayInput } from '../bot-settings/modelDisplay';
 import { useBotModelConfig, type BotModelConfigState } from '../bot-settings/useBotModelConfig';
 import {

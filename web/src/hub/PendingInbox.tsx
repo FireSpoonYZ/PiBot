@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Inbox, MessageSquare, Users, Bot } from 'lucide-react';
 import type { PendingRecord } from '../../../host-core/index.js';
 import type { DesktopUiIntent } from '../../../host-core/desktop-client.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { DevicesDirectoryItem } from '../../../host-core/index.js';
 import type { ScopeConversation } from '../gbot-ui';
 import type { UnifiedBotItem } from './shared';

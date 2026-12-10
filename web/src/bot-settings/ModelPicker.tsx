@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { Star } from 'lucide-react';
 import type { CenterModelPicker } from '../../../host-core/desktop-client.js';
 import type { ModelCatalogEntry } from '../../../host-core/index.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { ActionBar } from '../components/ui';
 import { ErrorNotice, errorText, useText } from '../ui';
 import { Badge, Chips, Row, SearchField } from './primitives';

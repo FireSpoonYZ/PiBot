@@ -55,7 +55,7 @@ import {
   type CenterFilesTransport,
   type FileMentionEditorHandle,
 } from '../center-files';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotLiveState, ContextStatus, ImageAttachment } from '../../../host-core/index.js';
 import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution';
 import { Markdown } from '../Markdown';

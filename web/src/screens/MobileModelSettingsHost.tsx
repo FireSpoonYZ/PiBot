@@ -1,4 +1,4 @@
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { ModelSettingsPage } from '../bot-settings/ModelSettingsPage';
 import { SettingsSheet } from '../bot-settings/primitives';
 import { useBotModelConfig } from '../bot-settings/useBotModelConfig';

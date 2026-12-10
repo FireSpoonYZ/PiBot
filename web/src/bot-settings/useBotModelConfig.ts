@@ -1,7 +1,7 @@
 // Bot 模型配置（模型 / 思考强度 / 工具调用方式）的数据层：读取、乐观即时保存、CAS 串行提交。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CenterBotModelConfig, CenterModelSelection, CenterModelPicker } from '../../../host-core/desktop-client.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { errorText, useText } from '../ui';
 import { isCenterAuthOrBindError } from './centerAdminBroker';
 import { publishBotModelConfigChange, subscribeBotModelConfigChange } from './modelConfigSync';

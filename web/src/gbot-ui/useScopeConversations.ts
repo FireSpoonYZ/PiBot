@@ -4,14 +4,15 @@
 // 每群 scopeHistory，仅真正旧 Host 逐群兜底）。每来源显式冻结 DesktopIdentity，不修改全局 identity。
 // 传入 partitionKey 时支持首帧同步从 localStorage 恢复同分区缓存，在线刷新后原地更新并写回缓存（F4 / H3 / H5）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopIdentity, ScopeReadApi } from '../../../desktop/web/src/scope-api';
+import type { ScopeReadApi } from '../connection/scope-api.ts';
 import type {
+  DesktopIdentity,
   DesktopObservationEvent,
   DesktopUiSnapshot,
   LiveTarget,
   ObservationHandle,
   RemoteControlMethodMap,
-} from '../../../desktop/web/src/types';
+} from '../connection/types.ts';
 import type {
   MessageHistoryPage,
   ScopeDirectorySnapshotFrame,

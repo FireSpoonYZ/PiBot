@@ -48,7 +48,7 @@ import {
 } from '../../desktop/web/src/botDirectorySync';
 import { createDesktopTaskChangeFeed } from '../../desktop/web/src/taskChangeFeed';
 import { targetApi } from '../../desktop/web/src/targetApi';
-import type { MemberApiResolver, RoomApiResolver } from '../../desktop/web/src/scope-api';
+import type { MemberApiResolver, RoomApiResolver } from './connection/scope-api.ts';
 import {
   ConversationContextMenu,
   conversationTitle,
@@ -65,7 +65,7 @@ import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
 import type { BodyPart, BotAvatar, CenterFileRecord } from '../../center-contract/index.js';
 import { GOOGLE_APPROVAL_ACTION } from '../../center-contract/google-workspace.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from './connection/types.ts';
 import type { DesktopUiProfile, CenterModelPicker } from '../../host-core/desktop-client.js';
 import type {
   BotBoardSnapshot,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Archive, Lock, Pencil, Pin, PinOff, RotateCcw, Unlock } from 'lucide-react';
 import type { Installation, InstallationSkillFilesResponse } from '../../../center-contract/index.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotSkillReviewInput } from '../../../host-core/index.js';
 import { centerAdminRequest } from '../bot-settings/centerAdminBroker';
 import { ConfirmDialog, InlineBanner } from '../components/ui';

@@ -1,6 +1,6 @@
 // Shared Google Workspace & Bot Browser UI contracts for PiBot chat cards and capability views.
 // Aligned with center-server/google-workspace/* and the Host presentation protocol.
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   GoogleService as GoogleServiceKey,
   GoogleServiceChoice,

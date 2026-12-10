@@ -1,4 +1,4 @@
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 
 export interface CenterAdminRequestParams {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';

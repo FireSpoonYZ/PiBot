@@ -4,7 +4,7 @@ import { ChevronDown, Server } from 'lucide-react';
 import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
 import { readHistoryPage } from '../../../desktop/web/src/history';
 import type { ScopeConversation } from '../gbot-ui';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotLiveState, DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
 import { pendingToolPrompts, type ChatToolCallItem } from '../chatTurnModel';
 import { readToolPresentation } from '../ToolPresentation';

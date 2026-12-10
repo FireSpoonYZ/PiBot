@@ -14,11 +14,11 @@ import type {
   ObservationHandle,
   RemoteControlMethodMap,
   RemoteControlOutcome,
-} from '../../desktop/web/src/types';
+} from './connection/types.ts';
 // DesktopLiveFrame 的真实导出在 host-core/desktop-client（types.ts 不 re-export 该名字）。
 import type { DesktopLiveFrame } from '../../host-core/desktop-client.js';
 import type { RemoteLiveEnd, ScopesLiveTarget } from '../../host-core/index.js';
-import type { ScopeReadApi } from '../../desktop/web/src/scope-api';
+import type { ScopeReadApi } from './connection/scope-api.ts';
 
 export interface LocalScopeApiOptions {
   /** 本机设备 ID（Host snapshot.deviceId；变化即换 sessionKey，旧响应被丢弃）。 */

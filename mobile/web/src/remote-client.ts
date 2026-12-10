@@ -2,11 +2,10 @@
 // 只复用 desktop/web 的 API 实现与其面板；Node broker 不在 Web bundle 内（host-core 只 import type）。
 // 冷启动不创建 client child：只有用户显式打开远端页时 mobile shell 才调用 createMobileRemoteClient。
 import { DesktopRemoteError, createDesktopClient } from '../../../desktop/web/src/api';
-import type { DesktopTransport } from '../../../desktop/web/src/api';
+import type { DesktopTransport } from '../../../web/src/connection/transport.ts';
 import type {
-  BrokerOpParams, BrokerOpResult, DesktopPanelApi, PublicBrokerOperation,
-} from '../../../desktop/web/src/types';
-import type { DesktopObservationEvent } from '../../../host-core/desktop-client.js';
+  BrokerOpParams, BrokerOpResult, DesktopObservationEvent, DesktopPanelApi, PublicBrokerOperation,
+} from '../../../web/src/connection/types.ts';
 import {
   listenMobileClientFrames, mobileClientObserve, mobileClientRequest, mobileClientUnobserve,
   onMobileStreamFailure,

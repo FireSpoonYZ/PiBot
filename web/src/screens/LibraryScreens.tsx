@@ -1,8 +1,8 @@
 import { useRef } from 'react';
 import { Archive, ArrowLeft, Globe } from 'lucide-react';
 import { Scopes, type ScopeBotInfo } from '../../../desktop/web/src/Scopes';
-import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from '../../../desktop/web/src/scope-api';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from '../connection/scope-api.ts';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
 import type { ScopeConversation, ScopeConversationSource } from '../gbot-ui';
 import { BotSkillsPage } from '../bot-settings/BotSkillsPage';

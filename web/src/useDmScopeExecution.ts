@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BotLiveState, LiveTool, MessageMember, StoredMessage } from '../../host-core/index.js';
-import type { DesktopIdentity, DesktopObservationEvent, ObservationHandle } from '../../desktop/web/src/types';
-import type { MemberApiResolver, ScopeReadApi } from '../../desktop/web/src/scope-api';
+import type { DesktopIdentity, DesktopObservationEvent, ObservationHandle } from './connection/types.ts';
+import type { MemberApiResolver, ScopeReadApi } from './connection/scope-api.ts';
 import { HistoryEpochChangedError, readHistoryPage } from '../../desktop/web/src/history';
 import type { MemberPrimarySourceState } from './dmScopeTimeline';
 

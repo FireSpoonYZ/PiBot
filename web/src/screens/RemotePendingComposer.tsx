@@ -13,7 +13,7 @@ import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
 import { deliverComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
-import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
   PendingCursor,

@@ -18,7 +18,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import {
   buildGoogleRuleFormSaveBody,
   calendarMinutesBeforeInputValue,
