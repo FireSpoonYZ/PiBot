@@ -6118,7 +6118,7 @@ export function HostPage({
     // 手机先按 id 合并，再从胜出的条目取 reset；同 id 的 raw 可能覆盖 live 的 reset。
     const merged = mergePrimaryHistoryEntries(chatHistory, effectiveChatLive?.history, activeDurableWaits);
     return filterHistoryAfterCutoff(merged, Math.max(currentClearedAfter, maxResetEntryId(merged)));
-  }, [chatHistory, effectiveChatLive, activeBot, currentClearedAfter, activeDurableWaits]);
+  }, [chatHistory, effectiveChatLive?.history, activeBot, currentClearedAfter, activeDurableWaits]);
 
   // generation.attribution 缺失但 tools 仍活跃时，用合并历史中最新执行来源判断当前是否群聊或隐藏私聊的后台工作。
   const chatLiveIsCollaborative = isBotBusy &&
@@ -6130,8 +6130,7 @@ export function HostPage({
 
   const allChatTurns = useMemo(() => {
     if (!activeBot) return [];
-    const effectiveClearedAfter = Math.max(currentClearedAfter, maxResetEntryId(allChatItems));
-    return parseHistoryEntries(allChatItems, effectiveClearedAfter, {
+    return parseHistoryEntries(allChatItems, currentClearedAfter, {
       liveTools: recoveringChat ? undefined : array<Record<string, unknown>>(effectiveChatLive?.tools),
       isBusy: isBotBusy,
       // 群聊（room）或隐藏态 Bot 私聊（dm）生成的流式文本不进 1v1 聊天。

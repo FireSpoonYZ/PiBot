@@ -255,7 +255,7 @@ function scanExecutionBoundaries(
     ? liveResolution.effectiveLive
     : source.unavailableReason === 'offline' || source.unavailableReason === 'not_found'
       ? null
-      : liveAfterHistoryCutoff(source.live, clearedThroughEntryId);
+      : liveAfterHistoryCutoff(source.live ?? null, clearedThroughEntryId);
   const mergedItems = mergeMemberPrimaryEntries(source, effectiveLive, clearedThroughEntryId);
   const selfBotId = source.member.botId;
   const byEntryId = new Map<number, MemberBoundaryContext>();

@@ -290,6 +290,18 @@ test('formatTurnDuration and formatWorkingElapsed format durations cleanly', () 
   assert.equal(formatWorkingElapsed(125), '2m 05s');
 });
 
+test('latestEntryChannel stops at the last execution source without reading older entries', () => {
+  const items = [
+    { kind: 'pi.user' },
+    { kind: 'host.work-trigger', data: { turn: { replyTarget: { kind: 'dm' } } } },
+    { kind: 'host.scope-message', attribution: { kind: 'bot', channel: 'room' } },
+    { kind: 'pi.compaction' },
+  ];
+  Object.defineProperty(items, 0, { get: () => assert.fail('read past the latest execution source') });
+  assert.equal(latestEntryChannel(items), 'dm');
+  assert.equal(latestEntryChannel([]), 'primary');
+});
+
 test('1v1 DM send_to inbound message, working steps, and outbound send_to render visibly while selfEcho and room turns stay hidden', () => {
   const knownBots = [
     { botId: 'bot_dispatcher', deviceId: 'dev_1', role: '总控助手' },

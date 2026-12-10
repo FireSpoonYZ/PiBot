@@ -1348,12 +1348,11 @@ export function latestEntryChannel(
   items: Array<Record<string, unknown>>,
   selfBotId?: string,
 ): MessageAttribution['channel'] {
-  let channel: MessageAttribution['channel'] = 'primary';
-  for (const item of items) {
-    const c = entryChannel(item, selfBotId);
-    if (c !== undefined) channel = c;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const channel = entryChannel(items[i], selfBotId);
+    if (channel !== undefined) return channel;
   }
-  return channel;
+  return 'primary';
 }
 
 export function isHiddenLiveChannel(
