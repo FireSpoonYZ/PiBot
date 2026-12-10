@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Ajv from '../../host-core/node_modules/ajv/dist/ajv.js';
 import {
   defineExtension,
@@ -14,6 +25,7 @@ import { createHostExecutionEnv } from '../../host-core/host-environment.js';
 import { openManagedInstaller } from '../../host-core/managed-install/index.js';
 import { digest } from '../../host-core/managed-install/archive.js';
 import { openCenterStore } from '../../center-server/data/index.js';
+import { openPackageManager } from '../../center-server/packages/index.js';
 import { createPlugin } from '../../plugins/rtk/entry.js';
 import {
   extractTarGzEntry,
@@ -28,6 +40,10 @@ import { rewriteCommandWithRtk, shouldAttemptRtkRewrite } from '../../plugins/rt
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BUILTIN_RTK_TGZ = path.join(ROOT, 'build', 'builtin-plugins', 'rtk.tgz');
 const STAGED_RTK_DIR = path.join(ROOT, 'build', 'builtin-plugin-source', 'rtk');
+const centerRequire = createRequire(new URL('../../center-server/package.json', import.meta.url));
+const hostRequire = createRequire(new URL('../../host-core/package.json', import.meta.url));
+const NPM_CLI = path.join(path.dirname(centerRequire.resolve('npm/package.json')), 'bin', 'npm-cli.js');
+const tar = hostRequire('tar');
 
 function makeToolApi(env, { taskKind = 'model', callId = 'call-1' } = {}) {
   let text = '';
@@ -106,12 +122,12 @@ test('shouldAttemptRtkRewrite only targets single human-readable commands and le
     'git diff',
     'ls -la',
     'ls -l',
-    'find . -maxdepth 2',
     'rg TODO host-core/',
     'cargo test',
     'pytest tests/',
     'npx tsc --noEmit',
-    'npm run build',
+    'npm install',
+    'npm ci',
   ]) {
     assert.equal(shouldAttemptRtkRewrite(ok), true, `expected eligible: ${ok}`);
   }
@@ -125,7 +141,7 @@ test('shouldAttemptRtkRewrite only targets single human-readable commands and le
     'git status; echo done',
     'echo $(git status)',
     'git status\ngit diff',
-    // Machine-readable flags
+    // Machine-readable flags (including after `--`)
     'git status --porcelain',
     'git status -sb',
     'git status -s',
@@ -139,6 +155,23 @@ test('shouldAttemptRtkRewrite only targets single human-readable commands and le
     'grep -c foo src/',
     'kubectl get pods -o json',
     'gh pr list --json number,title',
+    'cargo test -- --format json',
+    'npx vitest run -- --reporter=json',
+    // Package manager script runners
+    'npm run lint',
+    'npm run build',
+    'npm run test -- --json',
+    'npm test',
+    'pnpm lint',
+    'pnpm run lint',
+    'bun run lint',
+    'deno task lint',
+    // Excluded commands with semantic/truncation divergence (`git show`, `find`)
+    'git show HEAD',
+    'git show HEAD:large.json',
+    'find .',
+    'find . -maxdepth 2',
+    'find blocked',
     // Raw file/data readers & scripts
     'cat package.json',
     'head -n 20 package.json',
@@ -238,7 +271,12 @@ test('RTK plugin wraps bash via Durable wrapTool, shortens real git/ls output, s
 
     // 4. Error exit code preserved, single execution only
     const errRun = makeToolApi(env, { taskKind: 'model' });
-    const errRes = await wrappedBash.execute({ command: 'git nonexistent-subcommand-rtk-test' }, errRun.api, {});
+    const errRes = await wrappedBash.execute(
+      { command: 'git log -n 1 nonexistent-rev-rtk-test-0000000' },
+      errRun.api,
+      {},
+    );
+    assert.match(seenCommands[3], /rtk/);
     assert.equal(errRes.isError, true);
     assert.notEqual(errRes.structuredOutput.exitCode, 0);
     assert.equal(execCount, 4);
@@ -385,5 +423,268 @@ test('Center enables e-launcher.rtk by default for Windows/Linux Bots, skips And
   } finally {
     store.close();
     rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+async function makeMinimalRtkPluginArchive(workDir, version) {
+  const baseManifest = JSON.parse(readFileSync(path.join(ROOT, 'plugins', 'rtk', 'capability.json'), 'utf8'));
+  const configSchema = JSON.parse(readFileSync(path.join(ROOT, 'plugins', 'rtk', 'config.schema.json'), 'utf8'));
+  const pkgName = '@e-launcher/plugin-rtk';
+  const stage = path.join(workDir, `rtk-${version}`);
+  mkdirSync(stage, { recursive: true });
+
+  writeFileSync(
+    path.join(stage, 'package.json'),
+    JSON.stringify({ name: pkgName, version, private: true, type: 'module' }, null, 2) + '\n',
+  );
+  writeFileSync(
+    path.join(stage, 'capability.json'),
+    JSON.stringify({ ...baseManifest, version }, null, 2) + '\n',
+  );
+  writeFileSync(path.join(stage, 'config.schema.json'), JSON.stringify(configSchema, null, 2) + '\n');
+  writeFileSync(
+    path.join(stage, 'entry.js'),
+    `export function createPlugin() { return { version: '${version}', async forBot() { return {}; }, async close() {} }; }\nexport default createPlugin;\n`,
+  );
+  writeFileSync(
+    path.join(stage, 'package-lock.json'),
+    JSON.stringify(
+      {
+        name: pkgName,
+        version,
+        lockfileVersion: 3,
+        requires: true,
+        packages: { '': { name: pkgName, version } },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+
+  const archivePath = path.join(workDir, `rtk-${version}.tgz`);
+  await tar.create({ cwd: stage, file: archivePath, gzip: true, portable: true }, readdirSync(stage));
+  return readFileSync(archivePath);
+}
+
+async function createIsolatedRtkBuiltinFixture(archiveBytes, version) {
+  const fixtureRoot = mkdtempSync(path.join(tmpdir(), `rtk-builtin-fixture-${version}-`));
+  const builtinDir = path.join(fixtureRoot, 'build', 'builtin-plugins');
+  const serverDir = path.join(fixtureRoot, 'center-server');
+  mkdirSync(builtinDir, { recursive: true });
+  mkdirSync(serverDir, { recursive: true });
+  writeFileSync(path.join(fixtureRoot, 'package.json'), JSON.stringify({ type: 'module' }) + '\n');
+  writeFileSync(path.join(builtinDir, 'rtk.tgz'), archiveBytes);
+  writeFileSync(
+    path.join(builtinDir, 'manifest.json'),
+    JSON.stringify(
+      [
+        {
+          id: 'e-launcher.rtk',
+          kind: 'plugin',
+          version,
+          displayName: 'RTK 命令输出压缩',
+          enabled: true,
+          file: 'rtk.tgz',
+        },
+      ],
+      null,
+      2,
+    ) + '\n',
+  );
+
+  const builtinPluginsCopy = path.join(serverDir, 'builtin-plugins.js');
+  copyFileSync(path.join(ROOT, 'center-server', 'builtin-plugins.js'), builtinPluginsCopy);
+  const { initializeBuiltinPlugins } = await import(pathToFileURL(builtinPluginsCopy).href);
+
+  return {
+    fixtureRoot,
+    initializeBuiltinPlugins,
+    cleanup() {
+      rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    },
+  };
+}
+
+function openOfflineTestPackages(dataRoot, store) {
+  return openPackageManager({
+    dataRoot,
+    store,
+    npmPath: NPM_CLI,
+    onChange: () => {},
+    withActivation: async (_id, publish) => {
+      await publish();
+      return true;
+    },
+    probeCenterMcp: async () => ({ tools: [] }),
+  });
+}
+
+test('initializeBuiltinPlugins upgrades e-launcher.rtk 1.0.0 to 1.0.1 in place, preserves explicit Bot disable, and does not reinstall uninstalled plugin', async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), 'rtk-builtin-archives-'));
+  let fixtureV1 = null;
+  let fixtureV2 = null;
+  try {
+    const rtk100Bytes = await makeMinimalRtkPluginArchive(workDir, '1.0.0');
+    const rtk101Bytes = await makeMinimalRtkPluginArchive(workDir, '1.0.1');
+    fixtureV1 = await createIsolatedRtkBuiltinFixture(rtk100Bytes, '1.0.0');
+    fixtureV2 = await createIsolatedRtkBuiltinFixture(rtk101Bytes, '1.0.1');
+
+    // 1 & 2. Existing 1.0.0 installation upgrades in place to 1.0.1 while keeping explicit Bot-level enabled: false
+    {
+      const dataRoot = mkdtempSync(path.join(tmpdir(), 'rtk-upgrade-inplace-'));
+      const encryptionKey = Buffer.alloc(32, 5);
+      const platformsByDevice = new Map([
+        ['dev-win', 'windows'],
+        ['dev-android', 'android'],
+      ]);
+      const bridge = {
+        registry: {
+          get: (deviceId) => (platformsByDevice.has(deviceId) ? { platform: platformsByDevice.get(deviceId) } : null),
+        },
+      };
+      let store = null;
+      let packages = null;
+      try {
+        store = openCenterStore({ dataRoot, encryptionKey });
+        store.setDevicePlatformResolver((deviceId) => platformsByDevice.get(deviceId));
+        packages = await openOfflineTestPackages(dataRoot, store);
+
+        store.replaceDeviceBots('dev-win', [
+          { deviceId: 'dev-win', botId: 'bot-win-keep', name: 'WinKeep', isPrimary: true },
+          { deviceId: 'dev-win', botId: 'bot-win-off', name: 'WinOff', isPrimary: false },
+        ]);
+        store.replaceDeviceBots('dev-android', [
+          { deviceId: 'dev-android', botId: 'bot-android', name: 'AndroidBot', isPrimary: true },
+        ]);
+
+        await fixtureV1.initializeBuiltinPlugins({ dataRoot, store, packages, bridge });
+
+        const installsV1 = store.listInstallations().filter((inst) => inst.packageId === 'e-launcher.rtk');
+        assert.equal(installsV1.length, 1);
+        const instV1 = installsV1[0];
+        assert.equal(instV1.targetVersion, '1.0.0');
+        assert.equal(instV1.enabled, true);
+        assert.equal(instV1.activation?.status, 'enabled');
+
+        const receiptV1 = JSON.parse(readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receiptV1['e-launcher.rtk'], '1.0.0');
+
+        assert.equal(store.getBotCapability('dev-win', 'bot-win-keep', instV1.installationId).enabled, true);
+        const winOffBefore = store.getBotCapability('dev-win', 'bot-win-off', instV1.installationId);
+        assert.equal(winOffBefore.enabled, true);
+        assert.equal(store.getBotCapability('dev-android', 'bot-android', instV1.installationId).enabled, false);
+
+        const disabledBinding = store.putBotCapability('dev-win', 'bot-win-off', instV1.installationId, {
+          expectedRevision: winOffBefore.revision,
+          enabled: false,
+          overrides: {},
+        });
+        assert.equal(disabledBinding.enabled, false);
+
+        // Restart Center with manifest bumped to 1.0.1
+        await packages.close();
+        packages = null;
+        store.close();
+        store = null;
+
+        store = openCenterStore({ dataRoot, encryptionKey });
+        store.setDevicePlatformResolver((deviceId) => platformsByDevice.get(deviceId));
+        packages = await openOfflineTestPackages(dataRoot, store);
+
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages, bridge });
+
+        const installsV2 = store.listInstallations().filter((inst) => inst.packageId === 'e-launcher.rtk');
+        assert.equal(installsV2.length, 1);
+        const instV2 = installsV2[0];
+        assert.equal(instV2.installationId, instV1.installationId);
+        assert.equal(instV2.targetVersion, '1.0.1');
+        assert.notEqual(instV2.source.artifactRef, instV1.source.artifactRef);
+        assert.equal(instV2.enabled, true);
+        assert.equal(instV2.activation?.status, 'enabled');
+
+        const receiptV2 = JSON.parse(readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receiptV2['e-launcher.rtk'], '1.0.1');
+
+        assert.equal(store.getBotCapability('dev-win', 'bot-win-keep', instV1.installationId).enabled, true);
+        const winOffAfter = store.getBotCapability('dev-win', 'bot-win-off', instV1.installationId);
+        assert.equal(winOffAfter.enabled, false);
+        assert.equal(winOffAfter.revision, disabledBinding.revision);
+        assert.equal(store.getBotCapability('dev-android', 'bot-android', instV1.installationId).enabled, false);
+
+        // Subsequent startup at 1.0.1 is a no-op
+        const opsBefore = store.listOperations().length;
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages, bridge });
+        assert.equal(store.listOperations().length, opsBefore);
+      } finally {
+        if (packages) await packages.close();
+        if (store) store.close();
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+
+    // 3a. Receipt recorded 1.0.0 and installation row was removed: upgrading to 1.0.1 does NOT reinstall and advances receipt to 1.0.1
+    {
+      const dataRoot = mkdtempSync(path.join(tmpdir(), 'rtk-upgrade-removed-row-'));
+      let store = null;
+      let packages = null;
+      try {
+        writeFileSync(
+          path.join(dataRoot, 'builtin-plugins.json'),
+          JSON.stringify({ 'e-launcher.rtk': '1.0.0' }) + '\n',
+        );
+        store = openCenterStore({ dataRoot, encryptionKey: Buffer.alloc(32, 6) });
+        packages = await openOfflineTestPackages(dataRoot, store);
+
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+        assert.equal(
+          store.listInstallations().some((inst) => inst.packageId === 'e-launcher.rtk'),
+          false,
+        );
+        const receipt = JSON.parse(readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receipt['e-launcher.rtk'], '1.0.1');
+      } finally {
+        if (packages) await packages.close();
+        if (store) store.close();
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+
+    // 3b. User ran packages.uninstall after 1.0.0 initialization: upgrading to 1.0.1 never re-enables or creates a duplicate installation, and advances receipt to 1.0.1
+    {
+      const dataRoot = mkdtempSync(path.join(tmpdir(), 'rtk-upgrade-uninstalled-'));
+      let store = null;
+      let packages = null;
+      try {
+        store = openCenterStore({ dataRoot, encryptionKey: Buffer.alloc(32, 7) });
+        packages = await openOfflineTestPackages(dataRoot, store);
+
+        await fixtureV1.initializeBuiltinPlugins({ dataRoot, store, packages });
+        const instV1 = store.listInstallations().find((inst) => inst.packageId === 'e-launcher.rtk');
+        assert.ok(instV1);
+
+        const uninstallAccepted = await packages.uninstall(instV1.installationId, { requestId: randomUUID() });
+        await packages.idle();
+        assert.equal(store.getOperation(uninstallAccepted.operationId).phase, 'removed');
+        assert.equal(store.getInstallation(instV1.installationId).enabled, false);
+
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+        const installsAfter = store.listInstallations().filter((inst) => inst.packageId === 'e-launcher.rtk');
+        assert.equal(installsAfter.length, 1);
+        assert.equal(installsAfter[0].enabled, false);
+        assert.equal(installsAfter[0].activation?.status, 'disabled');
+        const receipt = JSON.parse(readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receipt['e-launcher.rtk'], '1.0.1');
+      } finally {
+        if (packages) await packages.close();
+        if (store) store.close();
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  } finally {
+    fixtureV1?.cleanup();
+    fixtureV2?.cleanup();
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

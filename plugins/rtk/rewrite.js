@@ -1,9 +1,10 @@
 // plugins/rtk/rewrite.js
 // Pre-execution filter and rtk-oss v1.3.0 command rewriter.
 // Only rewrites single, common human-readable commands before execution.
-// Leaves pipelines, redirects, subshells, compound scripts, raw file/data
-// commands, and machine-readable output flags untouched so execution happens
-// once with original semantics, errors, exit codes, and cancellation.
+// Leaves pipelines, redirects, subshells, compound scripts, package script
+// runners (`npm run`/`test`, `pnpm`, `bun`, `deno task`), `find`, `git show`,
+// raw file/data commands, and machine-readable output flags (including after
+// `--`) untouched; invokes the underlying shell once without post-error retry.
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -20,11 +21,11 @@ const SUBSTITUTION_RE = /\$\(/;
 
 // Human-readable command families worth compacting via rtk-oss.
 // Raw data/content readers (cat, head, tail, jq, curl, sed, awk, env, node,
-// python, etc.) are intentionally excluded so exact content is never lost.
+// python, find, etc.) and script-runner managers (pnpm, bun) are intentionally
+// excluded so exact content, traversal exit codes, and script outputs are preserved.
 const SIMPLE_ALLOWLIST = new Set([
   'ls',
   'tree',
-  'find',
   'grep',
   'rg',
   'pytest',
@@ -46,8 +47,6 @@ const SIMPLE_ALLOWLIST = new Set([
   'kubectl',
   'gh',
   'glab',
-  'pnpm',
-  'bun',
   'deno',
 ]);
 
@@ -55,7 +54,6 @@ const GIT_HUMAN_SUBCOMMANDS = new Set([
   'status',
   'log',
   'diff',
-  'show',
   'branch',
   'stash',
   'worktree',
@@ -72,7 +70,7 @@ const GIT_HUMAN_SUBCOMMANDS = new Set([
 
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
 
-const NPM_HUMAN_SUBCOMMANDS = new Set(['run', 'test', 'install', 'ci', 'i']);
+const NPM_HUMAN_SUBCOMMANDS = new Set(['install', 'ci', 'i']);
 const NPX_HUMAN_TOOLS = new Set(['tsc', 'eslint', 'prettier', 'vitest', 'jest', 'playwright']);
 
 // Flags indicating machine-readable, structured, exact-field, quiet, or help/version output.
@@ -194,7 +192,6 @@ export function splitSimpleCommand(command) {
 function hasMachineReadableFlags(tokens, baseCmd, subCmd) {
   for (let i = 1; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if (tok === '--') break;
     if (MACHINE_EXACT_FLAGS.has(tok) || MACHINE_VALUE_FLAGS.has(tok)) return true;
     if (MACHINE_PREFIX_FLAGS.some((prefix) => tok.startsWith(prefix))) return true;
     // `git status -s` / `-sb` is short machine-friendly output.
@@ -265,6 +262,8 @@ export function shouldAttemptRtkRewrite(command) {
     if (!sub || !NPX_HUMAN_TOOLS.has(sub)) return false;
     return !hasMachineReadableFlags(tokens, 'npx', sub);
   }
+
+  if (head === 'deno' && tokens[1] === 'task') return false;
 
   if (!SIMPLE_ALLOWLIST.has(head)) return false;
   return !hasMachineReadableFlags(tokens, head, tokens[1] ?? null);

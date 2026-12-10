@@ -10,10 +10,11 @@ Built-in Pi Durable plugin that wraps the existing `bash` tool via `host.sdk.wra
 ## Behavior
 
 - Enabled or disabled per Bot through the standard Center capability binding mechanism; when disabled, `bash` runs unwrapped.
-- Only rewrites single, common human-readable commands (such as `git status`, `git log`, `git diff`, `ls`, `find`, `grep`, `rg`, `cargo`, `pytest`, `go`, `tsc`, `eslint`, `vitest`, `jest`, `docker`, `kubectl`, `gradlew`, `mvn`).
+- Only rewrites single, common human-readable commands (such as `git status`, `git log`, `git diff`, `ls`, `grep`, `rg`, `cargo`, `pytest`, `go`, `tsc`, `eslint`, `vitest`, `jest`, `docker`, `kubectl`, `gradlew`, `mvn`).
 - Preserves raw commands unchanged for:
   - Code Mode / nested programmatic calls (`task.input.kind === 'nested'`)
   - Pipelines, redirections, command chains, subshells, and multiline scripts
   - Machine-readable flags (`--json`, `--porcelain`, `--format`, `--name-only`, `-o`, etc.)
   - Raw content readers (`cat`, `head`, `tail`, `jq`, `curl`, `sed`, `awk`, `node`, `python`, etc.)
-- Rewrite decisions happen before execution; every command runs once, preserving original errors, exit codes, and abort cancellation.
+  - Package manager script runners (`npm run`, `npm test`, `pnpm`, `bun`, `deno task`), `find`, and `git show`
+- Rewrite decisions happen before execution; the plugin invokes the underlying `bash` tool only once (no fallback retry on failure), preserving original errors, exit codes, and abort cancellation.
