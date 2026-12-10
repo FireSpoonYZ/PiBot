@@ -827,8 +827,6 @@ export async function openRuntime(options) {
     host,
     getHarness: () => harness,
     getWorkContexts: () => workContexts,
-    models,
-    defaultModel,
     context: CTX,
     collaboration,
     // 工作决策的 stop/resume/advance 在同一 Bot 队列内执行；scope lane 在前，Bot lane 在后。
