@@ -396,6 +396,25 @@ test('3-tier leak-proof live gating prevents primary, room, and other-DM live st
   assert.equal(tier3ResetToPrimary.isBusy, false);
 });
 
+test('turn extraction honors a supplied cutoff and null effectiveLive', () => {
+  const scopeId = 'scope_dm_1';
+  const assistant = {
+    id: 2,
+    kind: 'pi.assistant',
+    model: [{ role: 'assistant', content: [{ type: 'text', text: 'Progress' }] }],
+  };
+  const source = {
+    member: BOT_B,
+    rawEntries: [makeWorkTrigger(1, {}), assistant],
+    live: makeLiveState({ history: [{ ...assistant, id: 3, data: { attribution: makeDmAttr({ scopeId }) } }] }),
+  };
+  const liveResolution = resolveMemberLiveForDmScope(
+    { ...source, clearedThroughEntryId: 1, live: null }, scopeId,
+  );
+  assert.ok(extractMemberDmExecutionTurns(source, scopeId).length > 0);
+  assert.deepEqual(extractMemberDmExecutionTurns(source, scopeId, { liveResolution }), []);
+});
+
 test('read-only DM contract passes durableWaits: undefined so questionnaires stay non-interactive', () => {
   const questionnairePresentation = {
     kind: 'questionnaire',

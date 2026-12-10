@@ -286,14 +286,6 @@ function entryHasThinking(item: Record<string, unknown>): boolean {
   return false;
 }
 
-interface ScannedBoundaries {
-  byEntryId: Map<number, MemberBoundaryContext>;
-  latestBoundary: MemberBoundaryContext;
-  latestOpenAttribution: MessageAttribution | undefined;
-  latestSegmentHasError: boolean;
-  latestSegmentHasThinking: boolean;
-}
-
 function readChannel(value: unknown): MessageAttribution['channel'] | undefined {
   return typeof value === 'string' && VALID_CHANNELS.has(value as MessageAttribution['channel'])
     ? (value as MessageAttribution['channel'])
@@ -301,16 +293,24 @@ function readChannel(value: unknown): MessageAttribution['channel'] | undefined 
 }
 
 function scanExecutionBoundaries(
-  items: readonly Record<string, unknown>[],
-  selfBotId: string,
-): ScannedBoundaries {
+  source: MemberPrimarySourceState,
+  liveResolution?: MemberDmLiveResolution,
+) {
+  const clearedThroughEntryId = liveResolution
+    ? liveResolution.clearedThroughEntryId
+    : computeEffectiveClearedThrough(source);
+  const effectiveLive = liveResolution
+    ? liveResolution.effectiveLive
+    : resolveEffectiveLive(source, clearedThroughEntryId);
+  const mergedItems = mergeMemberPrimaryEntries(source, effectiveLive, clearedThroughEntryId);
+  const selfBotId = source.member.botId;
   const byEntryId = new Map<number, MemberBoundaryContext>();
   let current: MemberBoundaryContext = { channel: 'primary' };
   let latestOpenAttribution: MessageAttribution | undefined;
   let latestSegmentHasError = false;
   let latestSegmentHasThinking = false;
 
-  for (const item of items) {
+  for (const item of mergedItems) {
     if (!item || typeof item !== 'object') continue;
     const kind = typeof item.kind === 'string' ? item.kind : '';
     if (kind === 'pi.compaction' || kind === 'pi.reset') continue;
@@ -415,6 +415,9 @@ function scanExecutionBoundaries(
   }
 
   return {
+    mergedItems,
+    effectiveLive,
+    clearedThroughEntryId,
     byEntryId,
     latestBoundary: current,
     latestOpenAttribution,
@@ -433,11 +436,15 @@ export function resolveMemberLiveForDmScope(
   source: MemberPrimarySourceState,
   scopeId: string,
 ): MemberDmLiveResolution {
-  const clearedThroughEntryId = computeEffectiveClearedThrough(source);
-  const effectiveLive = resolveEffectiveLive(source, clearedThroughEntryId);
-  const mergedItems = mergeMemberPrimaryEntries(source, effectiveLive, clearedThroughEntryId);
-  const scanned = scanExecutionBoundaries(mergedItems, source.member.botId);
+  return resolveMemberLiveFromBoundaries(source.member, scopeId, scanExecutionBoundaries(source));
+}
 
+function resolveMemberLiveFromBoundaries(
+  member: MessageMember,
+  scopeId: string,
+  scanned: ReturnType<typeof scanExecutionBoundaries>,
+): MemberDmLiveResolution {
+  const { effectiveLive, clearedThroughEntryId } = scanned;
   if (!effectiveLive) {
     return {
       matched: false,
@@ -554,8 +561,8 @@ export function resolveMemberLiveForDmScope(
         kind: 'bot',
         channel: 'dm',
         direction: 'outgoing',
-        botId: source.member.botId,
-        deviceId: source.member.deviceId,
+        botId: member.botId,
+        deviceId: member.deviceId,
         scopeId,
         ...(boundaryTrigger ? { replyTo: boundaryTrigger } : {}),
       };
@@ -665,20 +672,24 @@ export function extractMemberDmExecutionTurns(
   scopeId: string,
   options?: ExtractMemberDmOptions,
 ): ChatTurn[] {
-  const liveRes = options?.liveResolution ?? resolveMemberLiveForDmScope(source, scopeId);
-  const mergedItems = mergeMemberPrimaryEntries(
-    source,
-    liveRes.effectiveLive,
-    liveRes.clearedThroughEntryId,
-  );
-  const scanned = scanExecutionBoundaries(mergedItems, source.member.botId);
+  return projectMemberDmScope(source, scopeId, options).scopedTurns;
+}
 
-  const parseBusy = Boolean(liveRes.effectiveLive?.busy && liveRes.matched);
+function projectMemberDmScope(
+  source: MemberPrimarySourceState,
+  scopeId: string,
+  options?: ExtractMemberDmOptions,
+) {
+  const supplied = options?.liveResolution;
+  const scanned = scanExecutionBoundaries(source, supplied);
+  const liveRes = supplied ?? resolveMemberLiveFromBoundaries(source.member, scopeId, scanned);
+
+  const parseBusy = Boolean(scanned.effectiveLive?.busy && liveRes.matched);
   const rawNestedSendToScopeById = collectRawNestedSendToScopes(
-    mergedItems,
+    scanned.mergedItems,
     parseBusy ? liveRes.liveTools : undefined,
   );
-  const parsedTurns = parseHistoryEntries(mergedItems, liveRes.clearedThroughEntryId, {
+  const parsedTurns = parseHistoryEntries(scanned.mergedItems, scanned.clearedThroughEntryId, {
     selfBotId: source.member.botId,
     knownBots: options?.knownBots,
     durableWaits: undefined,
@@ -758,7 +769,7 @@ export function extractMemberDmExecutionTurns(
     out.push(hydratedTurn);
   }
 
-  return out;
+  return { liveRes, scopedTurns: out };
 }
 
 interface ParsedArgSummary {
@@ -1694,11 +1705,7 @@ export function buildDmScopeTimeline({
   const liveStatuses: DmMemberLiveStatus[] = [];
 
   for (const source of members) {
-    const liveRes = resolveMemberLiveForDmScope(source, scopeId);
-    const scopedTurns = extractMemberDmExecutionTurns(source, scopeId, {
-      knownBots,
-      liveResolution: liveRes,
-    });
+    const { liveRes, scopedTurns } = projectMemberDmScope(source, scopeId, { knownBots });
     const stripped = stripRedundantDmSendTo(
       scopedTurns,
       source.member,
