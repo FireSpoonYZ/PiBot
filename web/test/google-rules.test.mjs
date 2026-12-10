@@ -223,18 +223,19 @@ test('a partial Calendar read with HTTP 429 keeps the existing reminder and hono
   assert.equal((await rules.manage('list')).items[0].runtime.rateLimited, false);
 });
 
-test('the Center admin client removes a Google rule using only its id', async (t) => {
+test('the Center admin client removes a rule by id without discarding unsupported target constraints', async (t) => {
   const env = fixture(t);
   const { id } = await env.save();
   const api = createCenterApi({
     request(method, path, body) {
       assert.equal(method, 'POST');
       assert.equal(path, '/api/google/rules/remove');
-      assert.deepEqual(body, { id });
       return env.rules.manage('remove', body);
     },
   });
-  await api.removeGoogleRule({ id, ...TARGET });
+  await assert.rejects(api.removeGoogleRule({ id, deviceId: 'another-device' }), { code: 'INVALID_ARGUMENT' });
+  assert.deepEqual(env.store.listGoogleRules().map(rule => rule.id), [id]);
+  await api.removeGoogleRule({ id });
   assert.deepEqual(env.store.listGoogleRules(), []);
 });
 
