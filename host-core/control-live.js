@@ -1,7 +1,6 @@
-// 模块 6：Bot 主会话/远端工作上下文实时预览。GET /v1/bots/:botId/live 与 work live
-// 经已认证本机 SSE 推送快照/更新/结束帧；观察生命周期只绑定 res close 与 req aborted，
-// 绝不误停正常 GET。反压只在 drain 复位时补发最新完整快照，不积压中间更新，也不阻塞
-// 运行时监听器。work live 帧由 watch.value 生成（含 scopeId，绑定前 conversationId 可为 null）。
+// Bot 主会话、远端工作上下文与 scope 目录经已认证本机 SSE 推送快照/更新/结束帧。
+// 观察生命周期只绑定 res close 与 req aborted，绝不误停正常 GET。反压只在 drain
+// 复位时补发最新快照，不积压中间更新，也不阻塞运行时监听器。
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -12,12 +11,47 @@ const SSE_HEADERS = {
 const HEARTBEAT_MS = 15000;
 const END_REASONS = new Set(['stopped', 'cancelled', 'session_closed', 'retired', 'listener_error', 'session_failed']);
 
+// work live 含 scopeId，绑定前 conversationId 可为 null。
+const BOT_LIVE = {
+  eventName: 'bot-live',
+  snapshotFrame: (watch) => ({
+    type: 'snapshot',
+    botId: watch.value.botId,
+    scopeId: watch.value.scopeId,
+    conversationId: watch.value.conversationId,
+    sequence: watch.value.sequence,
+    state: watch.value.state,
+  }),
+  endFrame: (watch, reason) => ({
+    type: 'end',
+    botId: watch.value.botId,
+    scopeId: watch.value.scopeId,
+    conversationId: watch.value.conversationId,
+    sequence: watch.value.sequence,
+    reason,
+  }),
+};
+
+const SCOPE_LIVE = {
+  eventName: 'scope-live',
+  // 目录快照由 watch 生成，保留其筛选及截断窗口。
+  snapshotFrame: (watch) => watch.snapshotFrame(),
+  endFrame: ({ value }, reason) => ({
+    type: 'end',
+    deviceId: value.deviceId,
+    sequence: value.sequence,
+    ...(value.scopeKind !== null ? { scopeKind: value.scopeKind } : {}),
+    ...(value.scopeId !== null ? { scopeId: value.scopeId } : {}),
+    reason,
+  }),
+};
+
 /**
  * SSE 处理器：在 watch 成功后才写 SSE 头，因此 bot/auth 错误仍由
  * dispatch 输出 JSON 错误。返回的 promise 在连接结束时才 resolve，宿主现有
  * inflight 跟踪与 server.closeAllConnections 因此能完整接管订阅释放。
  */
-function serveLive(req, res, getWatch) {
+function serveLive(req, res, getWatch, { eventName, snapshotFrame, endFrame }) {
   return new Promise((resolve, reject) => {
     (async () => {
       const watch = await getWatch();
@@ -45,23 +79,14 @@ function serveLive(req, res, getWatch) {
         const writeFrame = (frame) => {
           if (res.destroyed || res.writableEnded) return true;
           try {
-            return res.write('event: bot-live\ndata: ' + JSON.stringify(frame) + '\n\n');
+            return res.write('event: ' + eventName + '\ndata: ' + JSON.stringify(frame) + '\n\n');
           } catch {
             finish();
             return true;
           }
         };
 
-        const snapshotFrame = () => ({
-          type: 'snapshot',
-          botId: watch.value.botId,
-          scopeId: watch.value.scopeId,
-          conversationId: watch.value.conversationId,
-          sequence: watch.value.sequence,
-          state: watch.value.state,
-        });
-
-        const finish = (endFrame) => {
+        const finish = (endPayload) => {
           if (settled) return;
           settled = true;
           clearInterval(heartbeat);
@@ -70,7 +95,7 @@ function serveLive(req, res, getWatch) {
           res.removeListener('drain', onDrain);
           res.removeListener('error', onError);
           // end 帧由 closed.reason 生成，仅 best effort；写失败即忽略。
-          if (endFrame) writeFrame(endFrame);
+          if (endPayload) writeFrame(endPayload);
           // 只停止观察者，绝不动 runtime/提交工作；跟踪释放但不等待用户回调。
           watch.stop().catch(() => {});
           try { res.end(); } catch { res.destroy(); }
@@ -81,9 +106,9 @@ function serveLive(req, res, getWatch) {
           if (pendingEnd === null || settled) return;
           if (!receivedFrame) {
             // 会话先于 start 回调结束：start 可能永不回调，不能一直等首帧。
-            // 用 watch.value 补一帧快照再 best-effort end，保证 initial snapshot 必达。
+            // 补一帧当前快照再 best-effort end。
             receivedFrame = true;
-            blocked = !writeFrame(snapshotFrame());
+            blocked = !writeFrame(snapshotFrame(watch));
           }
           const end = pendingEnd;
           pendingEnd = null;
@@ -104,7 +129,7 @@ function serveLive(req, res, getWatch) {
           blocked = false;
           if (!needReset) return;
           needReset = false;
-          blocked = !writeFrame(snapshotFrame());
+          blocked = !writeFrame(snapshotFrame(watch));
         };
 
         const onClosed = () => finish();
@@ -127,24 +152,15 @@ function serveLive(req, res, getWatch) {
         res.on('error', onError);
         req.on('aborted', onAborted);
 
-        const endFrame = (reason) => ({
-          type: 'end',
-          botId: watch.value.botId,
-          scopeId: watch.value.scopeId,
-          conversationId: watch.value.conversationId,
-          sequence: watch.value.sequence,
-          reason,
-        });
-
         watch.closed.then(
           (end) => {
             if (settled) return;
-            pendingEnd = endFrame(END_REASONS.has(end?.reason) ? end.reason : 'session_failed');
+            pendingEnd = endFrame(watch, END_REASONS.has(end?.reason) ? end.reason : 'session_failed');
             maybeFinishEnded();
           },
           () => {
             if (settled) return;
-            pendingEnd = endFrame('session_failed');
+            pendingEnd = endFrame(watch, 'session_failed');
             maybeFinishEnded();
           },
         );
@@ -173,149 +189,13 @@ function serveLive(req, res, getWatch) {
 }
 
 export function serveBotLive(req, res, runtime, botId) {
-  return serveLive(req, res, () => runtime.watch(botId, {}));
+  return serveLive(req, res, () => runtime.watch(botId, {}), BOT_LIVE);
 }
 
 export function serveWorkLive(req, res, runtime, botId, scopeId) {
-  return serveLive(req, res, () => runtime.watchWork(botId, scopeId, {}));
+  return serveLive(req, res, () => runtime.watchWork(botId, scopeId, {}), BOT_LIVE);
 }
 
 export function serveScopesLive(req, res, runtime, options = {}) {
-  return new Promise((resolve, reject) => {
-    (async () => {
-      const watch = await runtime.watchScopes(options);
-      try {
-        if (req.readableAborted || req.socket.destroyed || res.destroyed) {
-          await watch.stop().catch(() => {});
-          resolve();
-          return;
-        }
-
-        res.writeHead(200, SSE_HEADERS);
-        res.flushHeaders();
-        res.setTimeout(0);
-        req.socket.setTimeout(0);
-
-        let settled = false;
-        let blocked = false;
-        let needReset = false;
-        let receivedFrame = false;
-        let pendingEnd = null;
-        let heartbeat = null;
-
-        const writeFrame = (frame) => {
-          if (res.destroyed || res.writableEnded) return true;
-          try {
-            return res.write('event: scope-live\ndata: ' + JSON.stringify(frame) + '\n\n');
-          } catch {
-            finish();
-            return true;
-          }
-        };
-
-        const snapshotFrame = () => watch.snapshotFrame();
-
-        const endFrame = (reason) => {
-          const current = watch.value;
-          return {
-            type: 'end',
-            deviceId: current.deviceId,
-            sequence: current.sequence,
-            ...(current.scopeKind !== null ? { scopeKind: current.scopeKind } : {}),
-            ...(current.scopeId !== null ? { scopeId: current.scopeId } : {}),
-            reason,
-          };
-        };
-
-        const finish = (endPayload) => {
-          if (settled) return;
-          settled = true;
-          clearInterval(heartbeat);
-          req.removeListener('aborted', onAborted);
-          res.removeListener('close', onClosed);
-          res.removeListener('drain', onDrain);
-          res.removeListener('error', onError);
-          if (endPayload) writeFrame(endPayload);
-          watch.stop().catch(() => {});
-          try { res.end(); } catch { res.destroy(); }
-          resolve();
-        };
-
-        const maybeFinishEnded = () => {
-          if (pendingEnd === null || settled) return;
-          if (!receivedFrame) {
-            receivedFrame = true;
-            blocked = !writeFrame(snapshotFrame());
-          }
-          const end = pendingEnd;
-          pendingEnd = null;
-          finish(end);
-        };
-
-        const onFrame = (frame) => {
-          if (settled) return;
-          receivedFrame = true;
-          if (blocked) { needReset = true; return; }
-          blocked = !writeFrame(frame);
-          maybeFinishEnded();
-        };
-
-        const onDrain = () => {
-          if (settled) return;
-          blocked = false;
-          if (!needReset) return;
-          needReset = false;
-          blocked = !writeFrame(snapshotFrame());
-        };
-
-        const onClosed = () => finish();
-        const onAborted = () => finish();
-        const onError = () => finish();
-
-        heartbeat = setInterval(() => {
-          if (settled || blocked) return;
-          try {
-            if (!res.destroyed && !res.writableEnded) {
-              blocked = !res.write(': heartbeat\n\n');
-            }
-          } catch { finish(); }
-        }, HEARTBEAT_MS);
-        heartbeat.unref();
-
-        res.on('drain', onDrain);
-        res.on('close', onClosed);
-        res.on('error', onError);
-        req.on('aborted', onAborted);
-
-        watch.closed.then(
-          (end) => {
-            if (settled) return;
-            pendingEnd = endFrame(END_REASONS.has(end?.reason) ? end.reason : 'session_failed');
-            maybeFinishEnded();
-          },
-          () => {
-            if (settled) return;
-            pendingEnd = endFrame('session_failed');
-            maybeFinishEnded();
-          },
-        );
-
-        if (!settled) {
-          try {
-            watch.start(onFrame);
-          } catch {
-            finish();
-          }
-        }
-      } catch (err) {
-        await watch.stop().catch(() => {});
-        if (res.headersSent) {
-          res.destroy();
-          resolve();
-        } else {
-          throw err;
-        }
-      }
-    })().catch(reject);
-  });
+  return serveLive(req, res, () => runtime.watchScopes(options), SCOPE_LIVE);
 }
