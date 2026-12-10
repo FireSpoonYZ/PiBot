@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import {
   ArrowDown,
   MessageSquare,
-  Plus,
   Quote,
   RefreshCw,
   Reply,
@@ -867,69 +866,6 @@ function RoomComposer({
           ) : null}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-/**
- * 成员编辑：只能从已知 Bot 候选（本目标 Host listBots + 宿主目录）选择，
- * 列表显示姓名头像；不再手输 deviceId/botId。
- */
-function MemberEditor({ current, candidates, names, onChange }: {
-  current: MessageMember[];
-  /** 可新增候选（宿主可传未归档子集）；归档过滤只影响新增，不隐藏现有成员。 */
-  candidates: readonly ConversationBot[];
-  /** 成员名字/头像目录：始终用 knownBots 合并全集（含已归档的现有成员）。 */
-  names: readonly ConversationBot[];
-  onChange: (members: MessageMember[]) => void;
-}) {
-  const t = useText();
-  const choices = candidates.filter(
-    (b) => !current.some((m) => m.deviceId === b.deviceId && m.botId === b.botId),
-  );
-  return (
-    <div className="form-grid">
-      {choices.length > 0 ? (
-        <div className="field">
-          <label>{t('添加成员', 'Add members')}</label>
-          <div className="member-quick-row">
-            {choices.map((b) => (
-              <button
-                key={`${b.deviceId}:${b.botId}`}
-                type="button"
-                className="member-chip"
-                onClick={() => onChange([...current, { deviceId: b.deviceId, botId: b.botId }])}
-                title={t(`添加成员 ${b.role}`, `Add member ${b.role}`)}
-              >
-                {memberAvatar(b, names, 22)}
-                <span className="member-chip-name">{b.role}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      <ul className="member-list">
-        {current.map((m) => {
-          const memberLabel = conversationMemberName(m, names, t);
-          return (
-            <li key={`${m.deviceId}:${m.botId}`} className="member-row">
-              <span className="member-row-avatar">{memberAvatar(m, names, 26)}</span>
-              <span className="member-row-text">
-                <span className="entity-title">{memberLabel}</span>
-              </span>
-              <button
-                type="button"
-                className="icon-button"
-                title={t(`移除成员 ${memberLabel}`, `Remove member ${memberLabel}`)}
-                aria-label={t(`移除成员 ${memberLabel}`, `Remove member ${memberLabel}`)}
-                onClick={() => onChange(current.filter((x) => !(x.deviceId === m.deviceId && x.botId === m.botId)))}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }
@@ -2322,92 +2258,6 @@ function ScopeDetail({
   );
 }
 
-function ScopeCreateForm({ api, bots, onCreated }: {
-  api: DesktopViewApi;
-  bots: readonly ConversationBot[];
-  onCreated: (s: ScopeInfo) => void;
-}) {
-  const t = useText();
-  const identity = api.identity;
-  const [kind, setKind] = useState<'room' | 'dm'>('room');
-  const [members, setMembers] = useState<MessageMember[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  async function submit() {
-    if (!identity || busy) return;
-    // room 最少 2 个成员（后端已拒绝单成员房间）；DM 固定 2 个。
-    if (kind === 'room' && members.length < 2) {
-      setError(t('群聊至少需要 2 个成员 Bot', 'A group chat needs at least 2 Bots'));
-      return;
-    }
-    if (kind === 'dm' && members.length !== 2) {
-      setError(t('智能体私聊固定两个 Bot', 'An agent DM requires exactly 2 Bots'));
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    const requestId = crypto.randomUUID();
-    try {
-      const scope = await api.mutateIntent(identity, 'createScope', {
-        input: { requestId, kind, members },
-      });
-      if (!mountedRef.current) return;
-      setKind('room');
-      setMembers([]);
-      onCreated(scope);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      setError(t('创建会话失败，请重试；未确认完成不会自动重发。', 'Failed to create conversation. Please retry; unconfirmed attempts will not auto-resend.'));
-      api.reportError(e);
-    } finally {
-      if (mountedRef.current) setBusy(false);
-    }
-  }
-
-  return (
-    <form className="form-grid scope-create-form" onSubmit={(ev) => { ev.preventDefault(); void submit(); }}>
-      <div className="field">
-        <label>{t('类型', 'Type')}</label>
-        <div className="kind-row pill-tabs scope-kind-tabs" role="radiogroup" aria-label={t('会话类型', 'Conversation type')}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={kind === 'room'}
-            className={kind === 'room' ? 'active' : ''}
-            onClick={() => setKind('room')}
-            disabled={busy}
-          >
-            <Users size={13} aria-hidden="true" /> {t('群聊房间', 'Group chat')}
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={kind === 'dm'}
-            className={kind === 'dm' ? 'active' : ''}
-            onClick={() => setKind('dm')}
-            disabled={busy}
-          >
-            <MessageSquare size={13} aria-hidden="true" /> {t('智能体私聊', 'Agent DM')}
-          </button>
-        </div>
-      </div>
-      <MemberEditor current={members} candidates={bots} names={bots} onChange={setMembers} />
-      {error ? <InlineBanner tone="danger" role="alert" compact title={error} /> : null}
-      <ActionBar align="end" className="form-actions">
-        <button type="submit" className="primary-button" disabled={busy || !identity || !api.transportConnected}>
-          {busy ? t('正在创建会话…', 'Creating conversation…') : t('创建会话', 'Create conversation')}
-        </button>
-      </ActionBar>
-    </form>
-  );
-}
-
 /** DM 行标题：另一成员名字（participant 是自身则取对方）；多会话靠预览/时间区分，不追加 scope ID。 */
 function dmRowTitle(
   scope: ScopeInfo,
@@ -2512,8 +2362,6 @@ export function Scopes({
   void onStopBot;
   void onOpenBot;
   const t = useText();
-  /** 写控件统一门槛：真实写方法全部存在 + 未声明只读。 */
-  const canWrite = !readOnly && isScopeWritableApi(api);
   const identity = api.identity;
   const sess = sessionKey(identity);
   const online = api.transportConnected;
@@ -2533,7 +2381,6 @@ export function Scopes({
   );
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRetryTick, setDetailRetryTick] = useState(0);
-  const [showCreate, setShowCreate] = useState(false);
   const [bots, setBots] = useState<BotRecord[]>([]);
   /** 目录 + 实时 listBots 合并后的命名/头像表（已知优先 listBots，目录提供归档/远端名与设备名）。 */
   const mergedBots = useMemo(() => mergeKnownBots(bots, knownBots), [bots, knownBots]);
@@ -2546,8 +2393,6 @@ export function Scopes({
       : scopeKind === 'room'
         ? t('群聊', 'Group chats')
         : t('群聊 / 智能体私聊', 'Groups / Agent DMs');
-  /** participant/scopeKind=dm 路径为只读 DM 浏览：隐藏创建等写入口。 */
-  const showCreateEntry = canWrite && !participant && scopeKind !== 'dm' && !detailOnly;
   /**
    * 会话行列表（两种类型同用 ConversationRow + 真实预览/时间）：
    * DM participant/scopeKind 过滤由 useScopeConversations + 下方 rowConversations 负责；
@@ -2748,12 +2593,6 @@ export function Scopes({
           >
             <RefreshCw size={14} aria-hidden="true" className={convList.loading ? 'scope-spin' : undefined} />
           </button>
-          {showCreateEntry ? (
-            <button type="button" className="toolbar-btn" onClick={() => setShowCreate((v) => !v)} disabled={!identity}>
-              <Plus size={13} aria-hidden="true" />
-              {showCreate ? t('取消新建', 'Cancel creation') : t('新建会话', 'New conversation')}
-            </button>
-          ) : null}
         </ActionBar>
         {convList.error ? (
           <InlineBanner
@@ -2783,24 +2622,12 @@ export function Scopes({
             title={t('离线：显示最后读取的会话列表，不自动请求。', 'Offline: showing cached conversations without auto-refresh.')}
           />
         ) : null}
-        {showCreate && showCreateEntry && identity && isScopeWritableApi(api) ? (
-          <ScopeCreateForm
-            api={api}
-            bots={mergedBots}
-            onCreated={(s) => {
-              setShowCreate(false);
-              selectScope(s.scope.scopeId);
-            }}
-          />
-        ) : null}
         {rowConversations.length === 0 && (!identity || !online || convList.loaded) && !convList.loading && !convList.error ? (
           <div className="empty-state">
             {participant
               ? (variant === 'desktop' ? t('暂无智能体间通信。', 'No agent communications yet.') : t('该 Bot 暂无私聊。', 'No direct chats for this Bot.'))
               : t('暂无会话。', 'No conversations yet.')}
-            {!participant && identity
-              ? t('点击“新建会话”创建。', ' Click “New conversation” to create one.')
-              : (!identity ? t('请先连接。', ' Connect first.') : '')}
+            {!identity ? t('请先连接。', ' Connect first.') : null}
           </div>
         ) : (
           <ul className="entity-list-items">

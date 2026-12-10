@@ -1422,7 +1422,6 @@ dialog::backdrop { background: var(--scrim); }
 }
 .entity-list-head { display: flex; align-items: center; gap: 8px; padding: 4px 14px 8px; }
 .entity-list-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; }
-.toolbar-btn { min-height: 30px; padding: 4px 10px; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
 .entity-list-items { list-style: none; }
 .entity-list-items li { margin: 0; }
 .entity-row {
@@ -1605,8 +1604,6 @@ details.raw-history > .raw-history-content {
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > label { font-size: 13px; color: var(--muted); }
 .checkbox-field { flex-direction: row; align-items: center; gap: 8px; }
-.kind-row { display: flex; flex-wrap: wrap; gap: 12px; }
-.kind-row label { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; }
 .hint { font-size: 12px; font-weight: var(--weight-regular); color: var(--muted); }
 .field .hint { font-size: 12px; font-weight: var(--weight-regular); color: var(--muted); }
 

@@ -246,7 +246,7 @@
   word-break: break-word;
 }
 
-/* Member list & candidate chips (shared by ScopeCreateForm and GroupSettings). */
+/* GroupSettings member list & candidate chips. */
 .scope-shell .scope-member-edit-btn {
   margin-left: auto;
   min-height: 30px;
@@ -577,24 +577,6 @@
   opacity: 0.45;
 }
 
-.scope-shell .toolbar-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 30px;
-  padding: var(--space-1) 10px;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
-  color: var(--ink-primary);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
 .scope-shell .entity-title {
   display: block;
   font-weight: var(--weight-semibold);
@@ -602,7 +584,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Create form & radio tabs. */
 .scope-shell .form-grid {
   display: flex;
   flex-direction: column;
@@ -625,48 +606,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-
-.scope-shell .kind-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.scope-shell .scope-kind-tabs {
-  display: inline-flex;
-  gap: var(--space-1);
-  padding: 3px;
-  border-radius: var(--radius-full);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-subtle);
-}
-
-.scope-shell .scope-kind-tabs > button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: transparent;
-  min-height: 28px;
-  padding: 3px 14px;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-secondary);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.scope-shell .scope-kind-tabs > button.active {
-  background: var(--signal-primary);
-  color: var(--signal-primary-ink);
-}
-
-.scope-shell .scope-create-form {
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .scope-shell .message-replyto {
@@ -700,14 +639,9 @@
   }
 
   .scope-shell .secondary-button:hover:not(:disabled),
-  .scope-shell .toolbar-btn:hover:not(:disabled),
   .scope-shell .load-more:hover:not(:disabled) {
     background: var(--surface-1);
     border-color: var(--border-strong);
-  }
-
-  .scope-shell .scope-kind-tabs > button:hover:not(.active):not(:disabled) {
-    color: var(--ink-primary);
   }
 
   .scope-shell .scope-dm-live-slots .sand-activity-detail-toggle:hover {
@@ -721,9 +655,7 @@
 .scope-shell .icon-button:active:not(:disabled),
 .scope-shell .primary-button:active:not(:disabled),
 .scope-shell .secondary-button:active:not(:disabled),
-.scope-shell .toolbar-btn:active:not(:disabled),
-.scope-shell .load-more:active:not(:disabled),
-.scope-shell .scope-kind-tabs > button:active:not(:disabled) {
+.scope-shell .load-more:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -739,8 +671,6 @@
   .scope-shell .icon-button,
   .scope-shell .primary-button,
   .scope-shell .secondary-button,
-  .scope-shell .toolbar-btn,
-  .scope-shell .scope-kind-tabs > button,
   .scope-shell .scope-dm-live-slots .sand-activity-detail-toggle svg {
     transition: none;
   }
@@ -750,9 +680,7 @@
   .scope-shell .icon-button:active:not(:disabled),
   .scope-shell .primary-button:active:not(:disabled),
   .scope-shell .secondary-button:active:not(:disabled),
-  .scope-shell .toolbar-btn:active:not(:disabled),
-  .scope-shell .load-more:active:not(:disabled),
-  .scope-shell .scope-kind-tabs > button:active:not(:disabled) {
+  .scope-shell .load-more:active:not(:disabled) {
     transform: none;
   }
 }
