@@ -1,213 +1,43 @@
-export type TaskStatus = 'triaging' | 'working' | 'waiting' | 'done' | 'cancelled';
+import type * as Host from '../../../host-core/index.js';
 
-export type TaskStepStatus =
-  | 'unassigned'
-  | 'todo'
-  | 'working'
-  | 'waiting'
-  | 'blocked'
-  | 'done'
-  | 'cancelled';
+export type {
+  TaskAdoption,
+  TaskBotRef,
+  TaskLogEntry,
+  TaskOrigin,
+  TaskStatus,
+  TaskStepStatus,
+} from '../../../host-core/index.js';
 
-export interface TaskOrigin {
-  kind: 'ui' | 'chat' | 'voice';
-  deviceId?: string | null;
-  botId?: string | null;
-  botName?: string | null;
-  conversationId?: string | null;
-  label: string;
-}
-
-export interface TaskBotRef {
-  deviceId: string;
-  botId: string;
-  botName?: string;
-}
-
-export interface TaskPendingPrompt {
-  kind: 'plan' | 'question';
-  deviceId: string;
-  botId: string;
-  botName?: string;
+export interface TaskPendingPrompt extends Host.TaskPendingPrompt {
   stepId?: string | null;
-  text: string;
-  options?: string[];
-  createdAt: number;
 }
 
-export interface TaskAdoption {
-  phase: 'recorded' | 'adjusting' | 'needs_scope' | 'adopted';
-  shortReceipt: string;
-  changeText: string;
-  scopeDesc?: string;
-  updatedAt: number;
-}
+export type TaskStep = Omit<
+  Host.TaskStep,
+  'previousResultSummary' | 'executionRevision' | 'claimedExecutionRevision'
+>;
 
-export interface TaskStep {
-  id: string;
-  parentStepId: string | null;
-  text: string;
-  status: TaskStepStatus;
-  deviceId: string | null;
-  botId: string | null;
-  botName?: string | null;
-  dependsOnStepIds?: string[];
-  preserved?: boolean;
-  relationNote?: string;
-  resultSummary?: string;
-  updatedAt: number;
-}
-
-export interface TaskLogEntry {
-  id: string;
-  time: number;
-  text: string;
-}
-
-export interface GlobalTask {
-  id: string;
-  title: string;
-  requirement: string;
-  status: TaskStatus;
-  summary: string;
-  origin: TaskOrigin;
-  coordinatorDeviceId: string | null;
-  coordinatorBotId: string | null;
-  botRefs: TaskBotRef[];
+export interface GlobalTask extends Host.GlobalTask {
   pendingPrompt: TaskPendingPrompt | null;
-  adoption: TaskAdoption | null;
   steps: TaskStep[];
-  logs: TaskLogEntry[];
-  revision: number;
-  createdAt: number;
-  updatedAt: number;
 }
 
-export interface TaskListCursor {
-  updatedAt: number;
-  id: string;
-}
+type HostTaskAction<Action extends Host.TaskActionInput['action']> =
+  Extract<Host.TaskActionInput, { action: Action }>;
+type HostStepPatch = NonNullable<HostTaskAction<'update'>['stepPatches']>[number];
 
+/** Keyset pagination cursor matching Center ordering (updatedAt DESC, id DESC). */
+export type TaskListCursor = NonNullable<HostTaskAction<'list'>['cursor']>;
+
+// Only expose actions and revision fields supported by the UI.
 export type TaskActionInput =
-  | {
-      action: 'list';
-      status?: 'all' | 'active' | 'waiting' | 'done';
-      botDeviceId?: string;
-      botId?: string;
-      limit?: number;
-      /** Keyset pagination cursor matching Center ordering (updatedAt DESC, id DESC). */
-      cursor?: TaskListCursor | null;
-    }
-  | {
-      action: 'get';
-      taskId: string;
-    }
-  | {
-      action: 'create';
-      text?: string;
-      title?: string;
-      requirement?: string;
-      origin?: Partial<TaskOrigin>;
-      coordinatorDeviceId?: string | null;
-      coordinatorBotId?: string | null;
-      actorBotId?: string;
-      directStart?: boolean;
-      pendingPrompt?: { kind: 'plan' | 'question'; text: string; options?: string[] } | null;
-      steps?: Array<{
-        id?: string;
-        parentStepId?: string | null;
-        text: string;
-        status?: TaskStepStatus;
-        deviceId?: string | null;
-        botId?: string | null;
-        dependsOnStepIds?: string[];
-        relationNote?: string;
-        resultSummary?: string;
-      }>;
-    }
-  | {
-      action: 'update';
-      taskId: string;
-      expectedRevision?: number;
-      actorBotId?: string;
-      fromChatBotId?: string;
-      fromChatDeviceId?: string;
-      title?: string;
-      requirement?: string;
-      status?: TaskStatus;
-      summary?: string;
-      coordinatorDeviceId?: string | null;
-      coordinatorBotId?: string | null;
-      steps?: Array<{
-        id?: string;
-        parentStepId?: string | null;
-        text: string;
-        status?: TaskStepStatus;
-        deviceId?: string | null;
-        botId?: string | null;
-        dependsOnStepIds?: string[];
-        preserved?: boolean;
-        relationNote?: string;
-        resultSummary?: string;
-      }>;
-      stepPatches?: Array<{
-        stepId: string;
-        parentStepId?: string | null;
-        text?: string;
-        status?: TaskStepStatus;
-        deviceId?: string | null;
-        botId?: string | null;
-        dependsOnStepIds?: string[];
-        preserved?: boolean;
-        relationNote?: string;
-        resultSummary?: string;
-      }>;
-      addSteps?: Array<{
-        id?: string;
-        parentStepId?: string | null;
-        afterStepId?: string | null;
-        text: string;
-        status?: TaskStepStatus;
-        deviceId?: string | null;
-        botId?: string | null;
-        dependsOnStepIds?: string[];
-        relationNote?: string;
-      }>;
-      pendingPrompt?: {
-        kind: 'plan' | 'question';
-        deviceId?: string;
-        botId?: string;
-        text: string;
-        options?: string[];
-      } | null;
-      adoption?: Partial<TaskAdoption> | null;
-      logText?: string;
-    }
-  | {
-      action: 'confirm_plan';
-      taskId: string;
-      expectedRevision?: number;
-    }
-  | {
-      action: 'answer_prompt';
-      taskId: string;
-      answer: string;
-      expectedRevision?: number;
-    }
-  | {
-      action: 'resolve_adoption_scope';
-      taskId: string;
-      scope: 'keep' | 'redo';
-      expectedRevision?: number;
-    }
-  | {
-      action: 'dismiss_adoption';
-      taskId: string;
-    }
-  | {
-      action: 'delete';
-      taskId: string;
-    };
+  | HostTaskAction<'list' | 'get' | 'create' | 'confirm_plan' | 'answer_prompt' | 'resolve_adoption_scope'>
+  | (Omit<HostTaskAction<'update'>, 'stepPatches'> & {
+      stepPatches?: Omit<HostStepPatch, 'expectedExecutionRevision'>[];
+    })
+  | Omit<HostTaskAction<'dismiss_adoption'>, 'expectedRevision'>
+  | Omit<HostTaskAction<'delete'>, 'expectedRevision'>;
 
 export interface TaskBotOption {
   deviceId: string;

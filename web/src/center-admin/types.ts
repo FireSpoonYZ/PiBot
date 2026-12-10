@@ -82,6 +82,11 @@ import type {
   SkillVisibilityScope,
   UpdateRequest,
 } from '../../../center-contract/index.js';
+import type {
+  GoogleService,
+  GoogleServiceChoice,
+  GoogleServiceReadinessState,
+} from '../../../center-contract/google-workspace.js';
 import type * as React from 'react';
 import type { CenterFileRecord, CenterFilesTransport } from '../center-files/types';
 import type {
@@ -405,26 +410,9 @@ export type ExternalVaultControlResult =
   | ExternalVaultCheckResult;
 
 // Google Workspace Center Control API (/api/google/*)
-export type GoogleServiceChoice = 'gmail' | 'calendar' | 'files' | 'contacts';
-
-export type GoogleServiceId =
-  | 'gmail'
-  | 'calendar'
-  | 'drive'
-  | 'docs'
-  | 'sheets'
-  | 'contacts'
-  | 'people';
-
-export type GoogleServiceState =
-  | 'ready'
-  | 'needs-permission'
-  | 'api-disabled'
-  | 'blocked-by-admin'
-  | 'invalid-client'
-  | 'error';
-
-export type GoogleServiceReadinessState = GoogleServiceState;
+export type { GoogleServiceChoice, GoogleServiceReadinessState };
+export type GoogleServiceId = GoogleService | 'people';
+export type GoogleServiceState = GoogleServiceReadinessState;
 
 export interface GoogleServiceReadiness {
   service: GoogleServiceId;
