@@ -319,8 +319,7 @@ public final class Main {
             }
             int id = virtualDisplay.getDisplay().getDisplayId();
             try {
-                ServiceManager.getWindowManager().setDisplayImePolicy(id,
-                        com.ai.assistance.shower.wrappers.WindowManager.DISPLAY_IME_POLICY_LOCAL);
+                ServiceManager.getWindowManager().setLocalImePolicy(id);
             } catch (RuntimeException exception) {
                 logToFile("Unable to set local IME policy: " + exception, exception);
             }
