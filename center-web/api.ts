@@ -1,5 +1,6 @@
 import {
   CenterApiError,
+  createCenterApi,
   createFetchCenterTransport,
 } from '../web/src/center-admin';
 import type { SetupRequest, SetupStatus } from '../web/src/center-admin';
@@ -22,15 +23,7 @@ export type {
   SetupStatus,
 };
 
-const id = encodeURIComponent;
-
-function request<T>(
-  path: string,
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
-  body?: unknown,
-): Promise<T> {
-  return webTransport.request<T>(method, path, body);
-}
+const centerApi = createCenterApi(webTransport);
 
 // Onboarding runs before any session exists, so /api/setup uses a raw fetch:
 // no CSRF token is required or available yet. A 404 on GET means an older
@@ -75,26 +68,22 @@ export const api = {
   getSetup: (signal?: AbortSignal) => setupRequest<SetupStatus>('GET', undefined, signal),
   submitSetup: (body: SetupRequest) => setupRequest<{ configured: boolean }>('POST', body),
   async session() {
-    const result = await request<SessionInfo>('/api/session');
+    const result = await centerApi.getSession();
     webTransport.setCsrfToken(result.csrfToken);
     return result;
   },
   async login(body: LoginRequest) {
-    const result = await request<SessionInfo>('/api/session', 'POST', body);
+    const result = await centerApi.login(body);
     webTransport.setCsrfToken(result.csrfToken);
     return result;
   },
   async logout() {
-    await request<void>('/api/session', 'DELETE');
+    await centerApi.logout();
     webTransport.setCsrfToken(null);
   },
-  createQrLogin: () => request<QrLoginChallengeResponse>('/api/session/qr', 'POST', {}),
+  createQrLogin: centerApi.createQrLogin,
   async claimQrLogin(challengeId: string, browserSecret: string) {
-    const result = await request<QrLoginClaimResponse>(
-      `/api/session/qr/${id(challengeId)}/claim`,
-      'POST',
-      { browserSecret },
-    );
+    const result = await centerApi.claimQrLogin(challengeId, browserSecret);
     if (result.status === 'approved' && result.csrfToken) {
       webTransport.setCsrfToken(result.csrfToken);
     }
