@@ -5488,6 +5488,30 @@ function PrimaryChatPane({
     bannerTask.pendingPrompt,
   );
   const hasTaskQuote = !isArchived && !hasTaskPrompt && Boolean(resolvedTaskContext.showQuoteStrip && bannerTask);
+  const respondToTaskPrompt = useCallback(async (
+    taskId: string,
+    action: { kind: 'confirm_plan' } | { kind: 'answer_prompt'; answer: string },
+    banner?: { expectedRevision: number | undefined },
+  ) => {
+    if (!onRunTaskAction) return;
+    const originScope = transientScopeRef.current;
+    if (banner) setTaskBannerBusy(true);
+    try {
+      const target = tasks.find((item) => item.id === taskId);
+      await onRunTaskAction({
+        ...action,
+        scopeKey: taskScopeKey,
+        botKey: `${bot.deviceId}:${bot.botId}`,
+        taskId,
+        taskTitle: target?.title ?? taskId,
+        // Only transcript actions look up the revision; a banner passes its rendered value, even if absent.
+        expectedRevision: banner ? banner.expectedRevision : target?.revision,
+      }, { rethrow: true });
+      emitTransientEvent(action.kind === 'confirm_plan' ? 'celebrate' : 'approving', originScope);
+    } finally {
+      if (banner) setTaskBannerBusy(false);
+    }
+  }, [onRunTaskAction, tasks, taskScopeKey, bot.deviceId, bot.botId, emitTransientEvent]);
   const primaryDockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
@@ -5589,6 +5613,28 @@ function PrimaryChatPane({
       });
     }
 
+    const renderTaskBanner = () => (
+      <TaskChatPromptBanner
+        variant="desktop"
+        embeddedInDock
+        botDeviceId={bot.deviceId}
+        botId={bot.botId}
+        task={bannerTask}
+        focusedStep={focusedStep}
+        showQuoteStrip={resolvedTaskContext.showQuoteStrip}
+        waitingTasksCount={resolvedTaskContext.waitingTasks.length}
+        waitingTaskIndex={resolvedTaskContext.waitingIndex}
+        bots={taskBots}
+        busy={taskBannerBusy}
+        onClearQuote={onClearTaskQuote}
+        onCycleWaitingTask={onCycleWaitingTask}
+        onConfirmPlan={(taskId, expectedRevision) =>
+          respondToTaskPrompt(taskId, { kind: 'confirm_plan' }, { expectedRevision })}
+        onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
+        onAnswerPrompt={(taskId, answer, expectedRevision) =>
+          respondToTaskPrompt(taskId, { kind: 'answer_prompt', answer }, { expectedRevision })}
+      />
+    );
     if (hasTaskPrompt && bannerTask?.pendingPrompt) {
       const promptKind = bannerTask.pendingPrompt.kind;
       items.push({
@@ -5601,69 +5647,7 @@ function PrimaryChatPane({
             ? `${resolvedTaskContext.waitingIndex + 1}/${resolvedTaskContext.waitingTasks.length}`
             : undefined,
         defaultExpanded: true,
-        render: () => (
-          <TaskChatPromptBanner
-            variant="desktop"
-            embeddedInDock
-            botDeviceId={bot.deviceId}
-            botId={bot.botId}
-            task={bannerTask}
-            focusedStep={focusedStep}
-            showQuoteStrip={resolvedTaskContext.showQuoteStrip}
-            waitingTasksCount={resolvedTaskContext.waitingTasks.length}
-            waitingTaskIndex={resolvedTaskContext.waitingIndex}
-            bots={taskBots}
-            busy={taskBannerBusy}
-            onClearQuote={onClearTaskQuote}
-            onCycleWaitingTask={onCycleWaitingTask}
-            onConfirmPlan={async (taskId, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'confirm_plan',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('celebrate', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-            onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
-            onAnswerPrompt={async (taskId, answer, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'answer_prompt',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    answer,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('approving', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-          />
-        ),
+        render: renderTaskBanner,
       });
     }
 
@@ -5695,69 +5679,7 @@ function PrimaryChatPane({
         tone: 'neutral',
         label: '关联任务',
         defaultExpanded: true,
-        render: () => (
-          <TaskChatPromptBanner
-            variant="desktop"
-            embeddedInDock
-            botDeviceId={bot.deviceId}
-            botId={bot.botId}
-            task={bannerTask}
-            focusedStep={focusedStep}
-            showQuoteStrip={resolvedTaskContext.showQuoteStrip}
-            waitingTasksCount={resolvedTaskContext.waitingTasks.length}
-            waitingTaskIndex={resolvedTaskContext.waitingIndex}
-            bots={taskBots}
-            busy={taskBannerBusy}
-            onClearQuote={onClearTaskQuote}
-            onCycleWaitingTask={onCycleWaitingTask}
-            onConfirmPlan={async (taskId, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'confirm_plan',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('celebrate', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-            onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
-            onAnswerPrompt={async (taskId, answer, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'answer_prompt',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    answer,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('approving', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-          />
-        ),
+        render: renderTaskBanner,
       });
     }
 
@@ -5791,12 +5713,9 @@ function PrimaryChatPane({
     taskBannerBusy,
     onClearTaskQuote,
     onCycleWaitingTask,
-    onRunTaskAction,
-    tasks,
-    taskScopeKey,
+    respondToTaskPrompt,
     onOpenTask,
     inspectorTab,
-    emitTransientEvent,
   ]);
   const example = '帮我梳理今天的待办事项。';
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter });
@@ -6042,43 +5961,12 @@ function PrimaryChatPane({
         onOpenTask={onOpenTask}
         onConfirmTaskPlan={
           !isArchived && onRunTaskAction
-            ? async (taskId) => {
-                const originScope = transientScopeRef.current;
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'confirm_plan',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    expectedRevision: target?.revision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('celebrate', originScope);
-              }
+            ? (taskId) => respondToTaskPrompt(taskId, { kind: 'confirm_plan' })
             : undefined
         }
         onAnswerTaskPrompt={
           !isArchived && onRunTaskAction
-            ? async (taskId, answer) => {
-                const originScope = transientScopeRef.current;
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'answer_prompt',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    answer,
-                    expectedRevision: target?.revision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('approving', originScope);
-              }
+            ? (taskId, answer) => respondToTaskPrompt(taskId, { kind: 'answer_prompt', answer })
             : undefined
         }
         emptyActions={
