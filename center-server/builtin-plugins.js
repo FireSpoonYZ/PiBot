@@ -9,6 +9,7 @@ const OPTIONAL_MEMORY_PACKAGE_IDS = new Set([
 ]);
 const VERSIONED_UPGRADE_PLUGIN_IDS = new Set([
   'e-launcher.hindsight',
+  'e-launcher.rtk',
 ]);
 
 export async function initializeBuiltinPlugins({ dataRoot, store, packages, bridge }) {
