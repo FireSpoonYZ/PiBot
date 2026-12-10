@@ -1,7 +1,7 @@
 // Shared Center Files and File Policy operation descriptors.
 // Pure JSON Schema contracts shared by Host Bot tools and the Center MCP server.
 
-import { defineOperation } from './schema.js';
+import { readOperation, writeOperation, destructiveOperation } from './schema.js';
 
 const UUID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 const SHA256_PATTERN = '^[0-9a-fA-F]{64}$';
@@ -30,7 +30,7 @@ const FILE_NAME_SCHEMA = {
 
 /** Operations registered under the `files` domain (`pibot:files:read` / `pibot:files:write`). */
 export const operations = Object.freeze([
-  defineOperation({
+  readOperation({
     name: 'files_list',
     description:
       'List files stored in the Center file library ordered by newest upload first, with optional case-insensitive literal substring search, detected file kind filter, and cursor pagination.',
@@ -59,12 +59,9 @@ export const operations = Object.freeze([
         description: 'Maximum number of file records to return (1-100, default 50).',
       },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'files_get',
     description:
       'Fetch metadata for a single Center file by fileId, or resolve a batch of up to 32 file UUIDs via ids (reporting active vs not_found status per fileId).',
@@ -81,12 +78,9 @@ export const operations = Object.freeze([
         description: 'Batch of 1-32 Center file UUIDs to resolve (provide either fileId or ids).',
       },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'files_preview',
     description:
       'Read a safe bounded preview of a Center file. Returns bounded UTF-8 text (up to 64 KiB with truncated flag) for text files, or previewKind metadata without rendering HTML, SVG, XML, PDF, or binary executables.',
@@ -94,11 +88,9 @@ export const operations = Object.freeze([
       fileId: FILE_ID_SCHEMA,
     },
     required: ['fileId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'files_rename',
     description:
       'Rename an existing Center file by fileId without modifying its binary content or breaking existing fileId references.',
@@ -107,11 +99,9 @@ export const operations = Object.freeze([
       name: FILE_NAME_SCHEMA,
     },
     required: ['fileId', 'name'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'files_delete',
     description:
       'Permanently delete a file from the Center file library and release its storage quota. Existing chat references remain visible as unavailable.',
@@ -119,11 +109,9 @@ export const operations = Object.freeze([
       fileId: FILE_ID_SCHEMA,
     },
     required: ['fileId'],
-    readOnly: false,
-    destructive: true,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'files_upload_part',
     description:
       'Upload a Center file sequentially in bounded base64 parts (external OAuth MCP callers only). Each part carries up to 128 KiB raw bytes, and total file size is capped at min(policy.maxFileBytes, 16 MiB); larger files return MCP_TRANSFER_TOO_LARGE and must use direct client or Web upload. Provide name on the first part (offset 0), pass the returned uploadId on subsequent parts, and set final=true (optionally with expectedSha256) to commit.',
@@ -159,12 +147,10 @@ export const operations = Object.freeze([
       },
     },
     required: ['offset', 'dataBase64', 'final'],
-    readOnly: false,
-    destructive: false,
     audiences: ['oauth'],
   }),
 
-  defineOperation({
+  readOperation({
     name: 'files_download_part',
     description:
       'Download a bounded byte range of a Center file sequentially (external OAuth MCP callers only). Files larger than min(policy.maxFileBytes, 16 MiB) are rejected with MCP_TRANSFER_TOO_LARGE and must use direct client or Web download. Returns metadata (fileId, name, mime, sizeBytes, sha256, offset, nextOffset, eof) and chunk bytes (up to 128 KiB per call).',
@@ -183,25 +169,19 @@ export const operations = Object.freeze([
       },
     },
     required: ['fileId', 'offset'],
-    readOnly: true,
-    destructive: false,
     audiences: ['oauth'],
   }),
 ]);
 
 /** Operations registered under the `file-policy` domain (`pibot:file-policy:read` / `pibot:file-policy:write`). */
 export const policyOperations = Object.freeze([
-  defineOperation({
+  readOperation({
     name: 'file_policy_get',
     description:
       'Read the Center file library policy and current usage: libraryId, maxFileBytes, quotaBytes, usedBytes, inFlightBytes, and CAS revision.',
-    properties: {},
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'file_policy_set',
     description:
       'Update the Center file library maxFileBytes and quotaBytes using optimistic CAS (expectedRevision from file_policy_get). Rejects quotaBytes below usedBytes + inFlightBytes or maxFileBytes exceeding quotaBytes. Reducing maxFileBytes does not affect existing stored files.',
@@ -223,7 +203,5 @@ export const policyOperations = Object.freeze([
       },
     },
     required: ['maxFileBytes', 'quotaBytes', 'expectedRevision'],
-    readOnly: false,
-    destructive: false,
   }),
 ]);

@@ -1,4 +1,4 @@
-import { defineOperation } from './schema.js';
+import { readOperation, writeOperation, destructiveOperation } from './schema.js';
 import { googleRuleOperations } from './google-rules.js';
 
 const UUID_PATTERN = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
@@ -191,7 +191,7 @@ const TASK_ADOPTION_SCHEMA = {
 
 export const operations = [
   // ---- Host Scheduled Tasks (fixed Host RPC: scheduleTask) ----
-  defineOperation({
+  readOperation({
     name: 'automation_schedule_list',
     description: 'List scheduled task summaries (without full prompt text) for a target Bot on an online Host device via fixed scheduleTask RPC. Supports optional enabled filter and cursor/limit pagination; returns the target Host now (Unix ms) and timeZone.',
     properties: {
@@ -214,12 +214,9 @@ export const operations = [
         description: 'Maximum number of scheduled tasks to return (1..50).',
       },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'automation_schedule_get',
     description: 'Get full details (including full prompt, skills, and alarm settings) of a single scheduled task by UUID for a target Bot on an online Host device via fixed scheduleTask RPC.',
     properties: {
@@ -231,11 +228,9 @@ export const operations = [
       },
     },
     required: ['id'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_schedule_create',
     description: 'Create a new scheduled task for a target Bot on an online Host device via fixed scheduleTask RPC. The Host allocates task id and revision. For a dated one-shot task, set repeat="once", date="YYYY-MM-DD", and time (evaluated in the target Host time zone; past timestamps are rejected; omit date to schedule the next matching wall-clock time). Receipt task.nextRunAt is the scheduled Unix ms timestamp.',
     properties: {
@@ -243,11 +238,9 @@ export const operations = [
       ...SCHEDULE_MUTABLE_PROPERTIES,
     },
     required: ['title', 'prompt', 'repeat', 'time'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_schedule_update',
     description: 'Update fields of an existing scheduled task on a Host device with strict revision CAS (fetch latest id and revision via automation_schedule_list first). Dated one-shot updates use repeat="once" with date="YYYY-MM-DD" in the target Host time zone, or pass date=null to clear the specified date.',
     properties: {
@@ -272,11 +265,9 @@ export const operations = [
       },
     },
     required: ['id', 'revision'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_schedule_set_enabled',
     description: 'Enable or disable an existing scheduled task on a Host device with strict revision CAS.',
     properties: {
@@ -297,11 +288,9 @@ export const operations = [
       },
     },
     required: ['id', 'revision', 'enabled'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'automation_schedule_delete',
     description: 'Delete an existing scheduled task on a Host device with strict revision CAS.',
     properties: {
@@ -318,12 +307,10 @@ export const operations = [
       },
     },
     required: ['id', 'revision'],
-    readOnly: false,
-    destructive: true,
   }),
 
   // ---- Center Global Tasks (plan & state read/write; user approvals excluded) ----
-  defineOperation({
+  readOperation({
     name: 'automation_task_list',
     description: 'List Center global tasks with optional status, Bot filter, limit, and cursor pagination.',
     properties: {
@@ -366,12 +353,9 @@ export const operations = [
         description: 'Pagination cursor from previous automation_task_list nextCursor.',
       },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'automation_task_get',
     description: 'Get full details, plan steps, pending prompt, adoption state, logs, and revision of a single Center global task.',
     properties: {
@@ -383,11 +367,9 @@ export const operations = [
       },
     },
     required: ['taskId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_task_create',
     description: 'Create a Center global task. Bot actors execute with their real Bot identity; OAuth callers use non-interactive Center task creation.',
     properties: {
@@ -435,11 +417,9 @@ export const operations = [
       pendingPrompt: TASK_PENDING_PROMPT_SCHEMA,
     },
     required: ['requirement'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_task_assign',
     description: 'Assign or transfer the coordinator Bot of a Center global task with strict expectedRevision CAS. Respects pending user confirmation gates.',
     properties: {
@@ -468,11 +448,9 @@ export const operations = [
       },
     },
     required: ['taskId', 'expectedRevision', 'coordinatorDeviceId', 'coordinatorBotId'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_task_update',
     description: 'Update plan steps, stepPatches, status, metadata, or submit a pendingPrompt on a Center global task with strict expectedRevision CAS. Enforces real Bot role permissions and never clears or bypasses pending user approvals (confirm_plan, answer_prompt, needs_scope).',
     properties: {
@@ -540,11 +518,9 @@ export const operations = [
       },
     },
     required: ['taskId', 'expectedRevision'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'automation_task_delete',
     description: 'Delete a Center global task with strict expectedRevision CAS (coordinator Bot or OAuth caller).',
     properties: {
@@ -561,21 +537,15 @@ export const operations = [
       },
     },
     required: ['taskId', 'expectedRevision'],
-    readOnly: false,
-    destructive: true,
   }),
 
   // ---- Center Webhooks (metadata/events read + non-secret update/delete) ----
-  defineOperation({
+  readOperation({
     name: 'automation_webhook_list',
     description: 'List configured Center webhook routes without exposing any Bearer tokens or token hashes.',
-    properties: {},
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'automation_webhook_events_list',
     description: 'List recent delivery events (up to 100, status and receipt metadata only; no raw payloads or tokens) for a Center webhook route.',
     properties: {
@@ -586,11 +556,9 @@ export const operations = [
       },
     },
     required: ['id'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_webhook_update',
     description: 'Update non-secret configuration (name, instruction, enabled, target deviceId/botId) of an existing Center webhook route. Never issues, exposes, or rotates Bearer tokens.',
     properties: {
@@ -629,11 +597,9 @@ export const operations = [
       },
     },
     required: ['id'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'automation_webhook_delete',
     description: 'Delete an existing Center webhook route and cancel its pending undelivered events.',
     properties: {
@@ -644,8 +610,6 @@ export const operations = [
       },
     },
     required: ['id'],
-    readOnly: false,
-    destructive: true,
   }),
 
   // ---- Google Workspace Trigger Rules (authorized accounts; safe read/events/edit/remove) ----
