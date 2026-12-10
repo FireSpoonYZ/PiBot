@@ -56,7 +56,7 @@ export interface DirectorySnapshotLike<TBot extends DirectoryBotLike> {
  *   already includes offline active devices and excludes deleted bots / revoked
  *   devices, so we must NOT resurrect removed bots from `previous`. We only
  *   preserve prior entries as offline if an active device had a transient probe
- *   error and returned no bots in `directory.bots`.
+ *   error and that specific bot is missing from `directory.bots`.
  * - In legacy/standalone mode (`changeFeed !== 'push'`), preserve the existing
  *   offline-device cache retention behavior.
  */
@@ -64,38 +64,34 @@ export function mergeBotDirectoryEntries<TBot extends DirectoryBotLike>(
   previous: readonly TBot[],
   directory: DirectorySnapshotLike<TBot>,
 ): TBot[] {
-  const errorDeviceIds = new Set(directory.errors.map((error) => error.deviceId));
-  if (directory.changeFeed === 'push') {
-    if (errorDeviceIds.size === 0) return [...directory.bots];
-    const knownDeviceIds = new Set(directory.devices.map((device) => device.deviceId));
-    return [
-      ...directory.bots,
-      ...previous
-        .filter(
-          (b) =>
-            errorDeviceIds.has(b.deviceId) &&
-            knownDeviceIds.has(b.deviceId) &&
-            !directory.bots.some((next) => next.deviceId === b.deviceId && next.botId === b.botId),
-        )
-        .map((b) => ({ ...b, online: false })),
-    ];
+  const isPush = directory.changeFeed === 'push';
+  const merged = [...directory.bots];
+  if (isPush && directory.errors.length === 0) return merged;
+
+  const knownDeviceIds = new Set<string>();
+  const unavailableDeviceIds = new Set(directory.errors.map((error) => error.deviceId));
+  for (const { deviceId, online } of directory.devices) {
+    knownDeviceIds.add(deviceId);
+    if (!isPush && !online) unavailableDeviceIds.add(deviceId);
   }
 
-  const unavailable = new Set(directory.devices.filter((d) => !d.online).map((d) => d.deviceId));
-  for (const deviceId of errorDeviceIds) unavailable.add(deviceId);
-  return [
-    ...directory.bots,
-    ...previous
-      .filter(
-        (b) =>
-          (unavailable.has(b.deviceId) ||
-            !directory.devices.some((d) => d.deviceId === b.deviceId)) &&
-          !directory.bots.some(
-            (next) => next.deviceId === b.deviceId && next.botId === b.botId,
-          ),
-      )
-      .map((b) => ({ ...b, online: false })),
-  ];
+  // Index only the snapshot: retained duplicates from previous must not suppress each other.
+  const botIdsByDevice = new Map<string, Set<string>>();
+  for (const { deviceId, botId } of merged) {
+    const ids = botIdsByDevice.get(deviceId);
+    if (ids) ids.add(botId);
+    else botIdsByDevice.set(deviceId, new Set([botId]));
+  }
+
+  for (const bot of previous) {
+    const keepOffline = knownDeviceIds.has(bot.deviceId)
+      ? unavailableDeviceIds.has(bot.deviceId)
+      : !isPush;
+    if (keepOffline && !botIdsByDevice.get(bot.deviceId)?.has(bot.botId)) {
+      merged.push({ ...bot, online: false });
+    }
+  }
+  return merged;
 }
 
 export function createBotDirectorySyncScheduler({
