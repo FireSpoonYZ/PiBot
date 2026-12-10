@@ -1,5 +1,5 @@
 // 仅供读取和规范化旧 Host 设置；运行时策略来自中心快照。
-import { normalizeHindsightConfig } from './hindsight-client.js';
+import { normalizeHindsightConfig } from './hindsight-config.js';
 
 const EXTENSION_ID = 'hindsight';
 

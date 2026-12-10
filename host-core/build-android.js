@@ -27,8 +27,6 @@ const ICU_ARCHIVE_SHA256 = '982619632b78887f1895b063e96e8c3cc7f99283337c8abbd05a
 const LICENSE_PREFIXES = ['license', 'licence', 'copying', 'notice'];
 // npm archives for the pinned @earendil-works packages (chord/pi-ai/pi-durable
 // 1.3.0) omit LICENSE files; use the verified in-repo upstream MIT copies instead.
-// @vectorize-io/hindsight-client 0.9.2 publishes dist/src/generated only, so its
-// MIT text must also be kept in-repo (licenses/hindsight-client-0.9.2-MIT.txt).
 // standardwebhooks 1.1.1 (arrives with the anthropic-messages API through
 // @anthropic-ai/sdk) ships no license file either. Its npm manifest declares MIT,
 // but the repository at the npm gitHead commit only carries the Apache-2.0 LICENSE
@@ -46,7 +44,6 @@ const UPSTREAM_LICENSE_ALLOWLIST = new Map([
   ['@earendil-works/pi-durable', { version: PI_MAIN_VERSION, declared: 'MIT', license: 'pi-1.5.2-MIT.txt' }],
   ['@earendil-works/pi-mcp', { version: PI_MAIN_VERSION, declared: 'MIT', license: 'pi-1.5.2-MIT.txt' }],
   ['@earendil-works/pi-telemetry', { version: PI_MAIN_VERSION, declared: 'MIT', license: 'pi-1.5.2-MIT.txt' }],
-  ['@vectorize-io/hindsight-client', { version: '0.9.2', declared: 'MIT', license: 'hindsight-client-0.9.2-MIT.txt' }],
   ['standardwebhooks', { version: '1.1.1', declared: 'MIT', license: 'standardwebhooks-1.1.1-LICENSE.txt' }],
   ['data-uri-to-buffer', { version: '4.0.1', declared: 'MIT', license: 'desktop/data-uri-to-buffer-4.0.1-MIT.txt' }],
 ]);
