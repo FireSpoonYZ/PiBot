@@ -844,7 +844,6 @@ export function useScopeConversations(
     const currentKind = kind;
     const translate = tRef.current;
     const mergedPool: ScopeConversation[] = [];
-    let onlineAttempted = false;
     let anyOnlineSucceeded = false;
 
     const purgeSnapshots = (idsToPurge: ReadonlySet<string>) => {
@@ -891,50 +890,6 @@ export function useScopeConversations(
       return;
     }
 
-    const snapPool: ScopeConversation[] = [];
-    for (const s of all) {
-      const acc = accountKey(s);
-      const snap = snapshots.get(acc);
-      const bots = s.bots ?? [];
-      if (snap) {
-        for (const item of snap.items) {
-          const scopeId = item.scope.scope.scopeId;
-          if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
-          if (currentKind && item.scope.scope.kind !== currentKind) continue;
-          snapPool.push({
-            ...item,
-            title: conversationTitle(item.scope.scope, bots, translate),
-          });
-        }
-      } else {
-        const cachedAcc = cachedByAccount.get(acc);
-        if (cachedAcc) {
-          for (const item of cachedAcc) {
-            snapPool.push({
-              ...item,
-              api: s.api,
-              identity: s.identity,
-              title: resolveCachedTitle(item, bots, translate),
-            });
-          }
-        }
-      }
-    }
-    if (
-      roundCacheKey !== null &&
-      (!pageActive || !docVisible || online.length === 0 || roundAwaitingSources)
-    ) {
-      for (const [acc, list] of cachedByAccount) {
-        if (presentAccounts.has(acc)) continue;
-        for (const item of list) {
-          snapPool.push({
-            ...item,
-            title: resolveCachedTitle(item, fallbackBots, translate),
-          });
-        }
-      }
-    }
-
     const commitItems = (
       nextItems: ScopeConversation[],
       nextHydratedFlag: boolean,
@@ -953,226 +908,240 @@ export function useScopeConversations(
       });
     };
 
-    if (pageActive && docVisible) {
-      if (online.length === 0) {
-        mergedPool.push(...snapPool);
-      } else {
-        onlineAttempted = true;
-        if (mode === 'all') setLoading(true);
-        const roundRemovedIds = new Set<string>();
-        const onlineAuthorityMap = new Map<
-          string,
-          { source: ScopeConversationSource; activeIds: Set<string> }
-        >();
-        const fetchSet = new Set(targetsToFetch.map(sourceKey));
-        for (const source of online) {
-          const sk = sourceKey(source);
-          const label = source.label ?? source.identity.targetDeviceId;
-          const acc = accountKey(source);
-          const prev = snapshots.get(acc);
+    const onlineAttempted = online.length > 0;
+    if (!onlineAttempted) {
+      for (const s of all) {
+        const acc = accountKey(s);
+        const snap = snapshots.get(acc);
+        const bots = s.bots ?? [];
+        if (snap) {
+          for (const item of snap.items) {
+            const scopeId = item.scope.scope.scopeId;
+            if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
+            if (currentKind && item.scope.scope.kind !== currentKind) continue;
+            mergedPool.push({
+              ...item,
+              title: conversationTitle(item.scope.scope, bots, translate),
+            });
+          }
+        } else {
           const cachedAcc = cachedByAccount.get(acc);
-          if (!fetchSet.has(sk)) {
-            // Live-managed source: reuse its in-memory live snapshot with zero RPC.
-            const liveItems = prev?.items ?? cachedAcc ?? [];
-            const activeIds = new Set<string>();
-            const bots = source.bots ?? [];
-            for (const item of liveItems) {
+          if (cachedAcc) {
+            for (const item of cachedAcc) {
+              mergedPool.push({
+                ...item,
+                api: s.api,
+                identity: s.identity,
+                title: resolveCachedTitle(item, bots, translate),
+              });
+            }
+          }
+        }
+      }
+      if (roundCacheKey !== null) {
+        for (const [acc, list] of cachedByAccount) {
+          if (presentAccounts.has(acc)) continue;
+          for (const item of list) {
+            mergedPool.push({
+              ...item,
+              title: resolveCachedTitle(item, fallbackBots, translate),
+            });
+          }
+        }
+      }
+    } else {
+      if (mode === 'all') setLoading(true);
+      const roundRemovedIds = new Set<string>();
+      const onlineAuthorityMap = new Map<
+        string,
+        { source: ScopeConversationSource; activeIds: Set<string> }
+      >();
+      const fetchSet = new Set(targetsToFetch.map(sourceKey));
+      for (const source of online) {
+        const sk = sourceKey(source);
+        const label = source.label ?? source.identity.targetDeviceId;
+        const acc = accountKey(source);
+        const prev = snapshots.get(acc);
+        const cachedAcc = cachedByAccount.get(acc);
+        if (!fetchSet.has(sk)) {
+          // Live-managed source: reuse its in-memory live snapshot with zero RPC.
+          const liveItems = prev?.items ?? cachedAcc ?? [];
+          const activeIds = new Set<string>();
+          const bots = source.bots ?? [];
+          for (const item of liveItems) {
+            const scopeId = item.scope.scope.scopeId;
+            if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
+            if (currentKind && item.scope.scope.kind !== currentKind) continue;
+            activeIds.add(scopeId);
+            mergedPool.push({
+              ...item,
+              api: source.api,
+              identity: source.identity,
+              title: conversationTitle(item.scope.scope, bots, translate),
+            });
+          }
+          const dir = liveDirsRef.current.get(sk);
+          if (!dir || !dir.truncated) {
+            onlineAuthorityMap.set(source.identity.targetDeviceId, { source, activeIds });
+          }
+          const syncState = sourceSyncRef.current.get(sk);
+          if (!syncState?.error && isScopeSourceLive(syncState)) {
+            anyOnlineSucceeded = true;
+          }
+          continue;
+        }
+        let prevHistory = prev?.history;
+        if (!prevHistory && cachedAcc && cachedAcc.length > 0) {
+          prevHistory = new Map<string, { preview: string; at: string | null }>();
+          for (const item of cachedAcc) {
+            if (item.lastActivityAt !== undefined || item.lastPreview) {
+              prevHistory.set(item.scope.scope.scopeId, {
+                preview: item.lastPreview,
+                at: item.lastActivityAt ?? null,
+              });
+            }
+          }
+        }
+        try {
+          const snap = await loadSource(
+            source,
+            currentKind,
+            prevHistory,
+            deletedScopeIds,
+            stillValid,
+            LIST_PAGE_LIMIT,
+            mode,
+          );
+          if (!stillValid()) return;
+          anyOnlineSucceeded = true;
+          settledSourcesRef.current.add(sk);
+          const prevSync = sourceSyncRef.current.get(sk);
+          const nextSync = onScopeSourceReadSuccess(
+            prevSync,
+            snap.error ? `${label}: ${snap.error}` : null,
+          );
+          sourceSyncRef.current.set(sk, nextSync);
+          if (prevSync?.transport !== nextSync.transport) {
+            syncFallbackFlag();
+          }
+          for (const deletedId of snap.deletedScopeIds) {
+            deletedScopeIds.add(deletedId);
+            roundRemovedIds.add(deletedId);
+          }
+          const activeIds = new Set(snap.scopes.map((s) => s.scope.scopeId));
+          onlineAuthorityMap.set(source.identity.targetDeviceId, { source, activeIds });
+          const prevItemsForDiff = prev?.items ?? cachedAcc;
+          if (prevItemsForDiff) {
+            for (const prevItem of prevItemsForDiff) {
+              if (currentKind && prevItem.scope.scope.kind !== currentKind) continue;
+              const prevId = prevItem.scope.scope.scopeId;
+              if (!activeIds.has(prevId)) {
+                roundRemovedIds.add(prevId);
+                if (
+                  prevItem.scope.isAuthority ||
+                  prevItem.scope.authorityDeviceId === source.identity.targetDeviceId
+                ) {
+                  deletedScopeIds.add(prevId);
+                }
+              }
+            }
+          }
+          const produced = buildItems(source, snap, translate);
+          snapshots.set(acc, { items: produced, history: snap.history });
+          mergedPool.push(...produced);
+        } catch (e) {
+          if (!stillValid()) return;
+          const msg = formatScopeErrorText(e);
+          if (msg === 'stale') return;
+          settledSourcesRef.current.add(sk);
+          const bots = source.bots ?? [];
+          const fallbackItems = prev?.items ?? cachedAcc;
+          if (fallbackItems) {
+            for (const item of fallbackItems) {
               const scopeId = item.scope.scope.scopeId;
               if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
               if (currentKind && item.scope.scope.kind !== currentKind) continue;
-              activeIds.add(scopeId);
               mergedPool.push({
                 ...item,
                 api: source.api,
                 identity: source.identity,
-                title: conversationTitle(item.scope.scope, bots, translate),
+                title: prev
+                  ? conversationTitle(item.scope.scope, bots, translate)
+                  : resolveCachedTitle(item, bots, translate),
               });
             }
-            const dir = liveDirsRef.current.get(sk);
-            if (!dir || !dir.truncated) {
-              onlineAuthorityMap.set(source.identity.targetDeviceId, { source, activeIds });
-            }
-            const syncState = sourceSyncRef.current.get(sk);
-            if (!syncState?.error && isScopeSourceLive(syncState)) {
-              anyOnlineSucceeded = true;
-            }
-            continue;
           }
-          let prevHistory = prev?.history;
-          if (!prevHistory && cachedAcc && cachedAcc.length > 0) {
-            prevHistory = new Map<string, { preview: string; at: string | null }>();
-            for (const item of cachedAcc) {
-              if (item.lastActivityAt !== undefined || item.lastPreview) {
-                prevHistory.set(item.scope.scope.scopeId, {
-                  preview: item.lastPreview,
-                  at: item.lastActivityAt ?? null,
-                });
-              }
-            }
+          const prevSync = sourceSyncRef.current.get(sk);
+          const nextSync = onScopeSourceReadFailure(prevSync, e, {
+            label,
+            mode,
+            identityKind: source.identity.kind,
+          });
+          sourceSyncRef.current.set(sk, nextSync);
+          if (prevSync?.transport !== nextSync.transport) {
+            syncFallbackFlag();
           }
-          try {
-            const snap = await loadSource(
-              source,
-              currentKind,
-              prevHistory,
-              deletedScopeIds,
-              stillValid,
-              LIST_PAGE_LIMIT,
-              mode,
-            );
-            if (!stillValid()) return;
-            anyOnlineSucceeded = true;
-            settledSourcesRef.current.add(sk);
-            const prevSync = sourceSyncRef.current.get(sk);
-            const nextSync = onScopeSourceReadSuccess(
-              prevSync,
-              snap.error ? `${label}: ${snap.error}` : null,
-            );
-            sourceSyncRef.current.set(sk, nextSync);
-            if (prevSync?.transport !== nextSync.transport) {
-              syncFallbackFlag();
-            }
-            for (const deletedId of snap.deletedScopeIds) {
-              deletedScopeIds.add(deletedId);
-              roundRemovedIds.add(deletedId);
-            }
-            const activeIds = new Set(snap.scopes.map((s) => s.scope.scopeId));
-            onlineAuthorityMap.set(source.identity.targetDeviceId, { source, activeIds });
-            const prevItemsForDiff = prev?.items ?? cachedAcc;
-            if (prevItemsForDiff) {
-              for (const prevItem of prevItemsForDiff) {
-                if (currentKind && prevItem.scope.scope.kind !== currentKind) continue;
-                const prevId = prevItem.scope.scope.scopeId;
-                if (!activeIds.has(prevId)) {
-                  roundRemovedIds.add(prevId);
-                  if (
-                    prevItem.scope.isAuthority ||
-                    prevItem.scope.authorityDeviceId === source.identity.targetDeviceId
-                  ) {
-                    deletedScopeIds.add(prevId);
-                  }
-                }
-              }
-            }
-            const produced = buildItems(source, snap, translate);
-            snapshots.set(acc, { items: produced, history: snap.history });
-            mergedPool.push(...produced);
-          } catch (e) {
-            if (!stillValid()) return;
-            const msg = formatScopeErrorText(e);
-            if (msg === 'stale') return;
-            settledSourcesRef.current.add(sk);
-            const bots = source.bots ?? [];
-            const fallbackItems = prev?.items ?? cachedAcc;
-            if (fallbackItems) {
-              for (const item of fallbackItems) {
-                const scopeId = item.scope.scope.scopeId;
-                if (deletedScopeIds.has(scopeId) || isScopeDeleted(item.scope)) continue;
-                if (currentKind && item.scope.scope.kind !== currentKind) continue;
-                mergedPool.push({
-                  ...item,
-                  api: source.api,
-                  identity: source.identity,
-                  title: prev
-                    ? conversationTitle(item.scope.scope, bots, translate)
-                    : resolveCachedTitle(item, bots, translate),
-                });
-              }
-            }
-            const prevSync = sourceSyncRef.current.get(sk);
-            const nextSync = onScopeSourceReadFailure(prevSync, e, {
-              label,
-              mode,
-              identityKind: source.identity.kind,
+        }
+      }
+      // 滞后副本孤儿核实：在线权威节点已不含某群时单点核实 getScopeState，确认墓碑即压制。
+      const probedOrphans = new Set<string>();
+      for (const item of mergedPool) {
+        const scopeId = item.scope.scope.scopeId;
+        const authDeviceId = item.scope.authorityDeviceId;
+        if (
+          item.scope.isAuthority ||
+          !authDeviceId ||
+          deletedScopeIds.has(scopeId) ||
+          probedOrphans.has(scopeId)
+        ) {
+          continue;
+        }
+        const authOnline = onlineAuthorityMap.get(authDeviceId);
+        if (!authOnline || authOnline.activeIds.has(scopeId)) continue;
+        probedOrphans.add(scopeId);
+        try {
+          const authLatest: ScopeInfo = await authOnline.source.api.call(
+            authOnline.source.identity,
+            'getScopeState',
+            { scopeId },
+          );
+          if (!stillValid()) return;
+          if (isScopeDeleted(authLatest)) {
+            deletedScopeIds.add(scopeId);
+            roundRemovedIds.add(scopeId);
+          }
+        } catch (checkErr) {
+          if (!stillValid()) return;
+          if ((checkErr as { code?: unknown })?.code === 'SCOPE_DELETED') {
+            deletedScopeIds.add(scopeId);
+            roundRemovedIds.add(scopeId);
+          }
+        }
+      }
+      purgeSnapshots(deletedScopeIds);
+      for (const s of all) {
+        if (s.api.transportConnected) continue;
+        const acc = accountKey(s);
+        const bots = s.bots ?? [];
+        const cached = snapshots.get(acc);
+        if (cached) {
+          cached.items = cached.items.filter(
+            (item) =>
+              !deletedScopeIds.has(item.scope.scope.scopeId) &&
+              !roundRemovedIds.has(item.scope.scope.scopeId) &&
+              !isScopeDeleted(item.scope),
+          );
+          for (const item of cached.items) {
+            if (currentKind && item.scope.scope.kind !== currentKind) continue;
+            mergedPool.push({
+              ...item,
+              title: conversationTitle(item.scope.scope, bots, translate),
             });
-            sourceSyncRef.current.set(sk, nextSync);
-            if (prevSync?.transport !== nextSync.transport) {
-              syncFallbackFlag();
-            }
           }
-        }
-        // 滞后副本孤儿核实：在线权威节点已不含某群时单点核实 getScopeState，确认墓碑即压制。
-        const probedOrphans = new Set<string>();
-        for (const item of mergedPool) {
-          const scopeId = item.scope.scope.scopeId;
-          const authDeviceId = item.scope.authorityDeviceId;
-          if (
-            item.scope.isAuthority ||
-            !authDeviceId ||
-            deletedScopeIds.has(scopeId) ||
-            probedOrphans.has(scopeId)
-          ) {
-            continue;
-          }
-          const authOnline = onlineAuthorityMap.get(authDeviceId);
-          if (!authOnline || authOnline.activeIds.has(scopeId)) continue;
-          probedOrphans.add(scopeId);
-          try {
-            const authLatest: ScopeInfo = await authOnline.source.api.call(
-              authOnline.source.identity,
-              'getScopeState',
-              { scopeId },
-            );
-            if (!stillValid()) return;
-            if (isScopeDeleted(authLatest)) {
-              deletedScopeIds.add(scopeId);
-              roundRemovedIds.add(scopeId);
-            }
-          } catch (checkErr) {
-            if (!stillValid()) return;
-            if ((checkErr as { code?: unknown })?.code === 'SCOPE_DELETED') {
-              deletedScopeIds.add(scopeId);
-              roundRemovedIds.add(scopeId);
-            }
-          }
-        }
-        purgeSnapshots(deletedScopeIds);
-        for (const s of all) {
-          if (s.api.transportConnected) continue;
-          const acc = accountKey(s);
-          const bots = s.bots ?? [];
-          const cached = snapshots.get(acc);
-          if (cached) {
-            cached.items = cached.items.filter(
-              (item) =>
-                !deletedScopeIds.has(item.scope.scope.scopeId) &&
-                !roundRemovedIds.has(item.scope.scope.scopeId) &&
-                !isScopeDeleted(item.scope),
-            );
-            for (const item of cached.items) {
-              if (currentKind && item.scope.scope.kind !== currentKind) continue;
-              mergedPool.push({
-                ...item,
-                title: conversationTitle(item.scope.scope, bots, translate),
-              });
-            }
-          } else {
-            const persisted = cachedByAccount.get(acc);
-            if (persisted) {
-              for (const item of persisted) {
-                const scopeId = item.scope.scope.scopeId;
-                if (
-                  deletedScopeIds.has(scopeId) ||
-                  roundRemovedIds.has(scopeId) ||
-                  isScopeDeleted(item.scope)
-                ) {
-                  continue;
-                }
-                if (currentKind && item.scope.scope.kind !== currentKind) continue;
-                mergedPool.push({
-                  ...item,
-                  api: s.api,
-                  identity: s.identity,
-                  title: resolveCachedTitle(item, bots, translate),
-                });
-              }
-            }
-          }
-        }
-        if (roundCacheKey !== null && (roundAwaitingSources || !anyOnlineSucceeded)) {
-          for (const [acc, list] of cachedByAccount) {
-            if (presentAccounts.has(acc)) continue;
-            for (const item of list) {
+        } else {
+          const persisted = cachedByAccount.get(acc);
+          if (persisted) {
+            for (const item of persisted) {
               const scopeId = item.scope.scope.scopeId;
               if (
                 deletedScopeIds.has(scopeId) ||
@@ -1181,26 +1150,45 @@ export function useScopeConversations(
               ) {
                 continue;
               }
-              const authOnline = item.scope.authorityDeviceId
-                ? onlineAuthorityMap.get(item.scope.authorityDeviceId)
-                : undefined;
-              if (authOnline && !authOnline.activeIds.has(scopeId)) {
-                continue;
-              }
+              if (currentKind && item.scope.scope.kind !== currentKind) continue;
               mergedPool.push({
                 ...item,
-                title: resolveCachedTitle(item, fallbackBots, translate),
+                api: s.api,
+                identity: s.identity,
+                title: resolveCachedTitle(item, bots, translate),
               });
             }
           }
         }
       }
+      if (roundCacheKey !== null && (roundAwaitingSources || !anyOnlineSucceeded)) {
+        for (const [acc, list] of cachedByAccount) {
+          if (presentAccounts.has(acc)) continue;
+          for (const item of list) {
+            const scopeId = item.scope.scope.scopeId;
+            if (
+              deletedScopeIds.has(scopeId) ||
+              roundRemovedIds.has(scopeId) ||
+              isScopeDeleted(item.scope)
+            ) {
+              continue;
+            }
+            const authOnline = item.scope.authorityDeviceId
+              ? onlineAuthorityMap.get(item.scope.authorityDeviceId)
+              : undefined;
+            if (authOnline && !authOnline.activeIds.has(scopeId)) {
+              continue;
+            }
+            mergedPool.push({
+              ...item,
+              title: resolveCachedTitle(item, fallbackBots, translate),
+            });
+          }
+        }
+      }
     }
     if (!stillValid()) return;
-    const finalItems = mergeItems(
-      onlineAttempted || mergedPool.length > 0 ? mergedPool : snapPool,
-      deletedScopeIds,
-    );
+    const finalItems = mergeItems(mergedPool, deletedScopeIds);
 
     if (roundCacheKey !== null) {
       const shouldPersist = anyOnlineSucceeded && (!roundAwaitingSources || finalItems.length > 0);
