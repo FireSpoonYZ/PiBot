@@ -125,9 +125,9 @@ import {
   chatTurnsWithoutBotDm,
   chatTurnsWithoutToolOutput,
   isBotDmSendToTool,
-  latestEntryChannel,
+  isHiddenLiveChannel,
   matchesScopedLiveBinding,
-  mergeHistoryWaitProjection,
+  mergePrimaryHistoryEntries,
   parseHistoryEntries,
   visibleAssistantTextEntryIds,
   resolveActiveTurnStartedAt,
@@ -6115,29 +6115,14 @@ export function HostPage({
 
   const allChatItems = useMemo(() => {
     if (!activeBot) return [] as Array<Record<string, unknown>>;
-    // raw history 是旧页，live 投影是新窗口：按 entry id 去重排序；同 id 保留 raw（工具/思考细节更全），
-    // 同时合入 Host 投影的 durable wait 状态（缺省 = 不支持/离线 -> 只读；[] = 已知无活跃）。
-    const byId = new Map<string, Record<string, unknown>>();
-    for (const item of array<Record<string, unknown>>(effectiveChatLive?.history)) {
-      byId.set(String(item.id), mergeHistoryWaitProjection(item, undefined, activeDurableWaits));
-    }
-    for (const item of chatHistory) {
-      byId.set(String(item.id), mergeHistoryWaitProjection(item, byId.get(String(item.id)), activeDurableWaits));
-    }
-    const numericId = (item: Record<string, unknown>) => {
-      const id = Number(item.id);
-      return Number.isFinite(id) ? id : 0;
-    };
-    const rawSorted = [...byId.values()].sort((a, b) => numericId(a) - numericId(b));
-    const effectiveClearedAfter = Math.max(currentClearedAfter, maxResetEntryId(rawSorted));
-    return filterHistoryAfterCutoff(rawSorted, effectiveClearedAfter);
+    // 手机先按 id 合并，再从胜出的条目取 reset；同 id 的 raw 可能覆盖 live 的 reset。
+    const merged = mergePrimaryHistoryEntries(chatHistory, effectiveChatLive?.history, activeDurableWaits);
+    return filterHistoryAfterCutoff(merged, Math.max(currentClearedAfter, maxResetEntryId(merged)));
   }, [chatHistory, effectiveChatLive, activeBot, currentClearedAfter, activeDurableWaits]);
 
   // generation.attribution 缺失但 tools 仍活跃时，用合并历史中最新执行来源判断当前是否群聊或隐藏私聊的后台工作。
-  const chatLiveChannel = liveGenerationAttr?.channel ?? latestEntryChannel(allChatItems, activeBot?.botId);
-  const chatLiveIsCollaborative = Boolean(
-    isBotBusy && (chatLiveChannel === 'room' || (hideBotDm && chatLiveChannel === 'dm')),
-  );
+  const chatLiveIsCollaborative = isBotBusy &&
+    isHiddenLiveChannel(allChatItems, activeBot?.botId, liveGenerationAttr, hideBotDm);
   // 群聊以及隐藏态 Bot 私聊的流式文本/工具名不渲染进 1v1 聊天忙状态。
   const displayLiveTool = chatLiveIsCollaborative || hideToolOutput ? null : activeLiveTool;
   const displayLiveToolName = displayLiveTool?.name ?? null;

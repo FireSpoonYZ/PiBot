@@ -413,6 +413,9 @@ test('turn extraction honors a supplied cutoff and null effectiveLive', () => {
   );
   assert.ok(extractMemberDmExecutionTurns(source, scopeId).length > 0);
   assert.deepEqual(extractMemberDmExecutionTurns(source, scopeId, { liveResolution }), []);
+  for (const unavailableReason of ['offline', 'not_found']) {
+    assert.equal(resolveMemberLiveForDmScope({ ...source, unavailableReason }, scopeId).effectiveLive, null);
+  }
 });
 
 test('read-only DM contract passes durableWaits: undefined so questionnaires stay non-interactive', () => {

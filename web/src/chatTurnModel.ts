@@ -1,4 +1,4 @@
-import type { ImageAttachment } from '../../host-core/index.js';
+import type { BotLiveState, ImageAttachment } from '../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import { resolveActiveActivityStartedAt, type BotActivity } from './botActivity.ts';
 import {
@@ -1356,6 +1356,49 @@ export function latestEntryChannel(
   return channel;
 }
 
+export function isHiddenLiveChannel(
+  items: Array<Record<string, unknown>>,
+  selfBotId: string | undefined,
+  liveAttribution: MessageAttribution | undefined,
+  hideBotDm: boolean,
+): boolean {
+  const channel = liveAttribution?.channel ?? latestEntryChannel(items, selfBotId);
+  return channel === 'room' || (hideBotDm && channel === 'dm');
+}
+
+type HistoryEntry = { id?: unknown; kind?: unknown };
+
+export function numericEntryId(item: HistoryEntry | null | undefined): number {
+  const id = Number(item?.id);
+  return Number.isFinite(id) ? id : 0;
+}
+
+/** Desktop and DM honor finite positive resets in either source, before same-id raw entries win. */
+export function resolveHistoryCutoff(
+  rawEntries: readonly HistoryEntry[],
+  liveHistory: readonly HistoryEntry[] | undefined,
+  clearedThroughEntryId = 0,
+): number {
+  let cutoff = Number.isSafeInteger(clearedThroughEntryId) && clearedThroughEntryId > 0 ? clearedThroughEntryId : 0;
+  for (const entries of [asArray<HistoryEntry>(liveHistory), rawEntries]) {
+    for (const item of entries) {
+      if (item?.kind === 'pi.reset') cutoff = Math.max(cutoff, numericEntryId(item));
+    }
+  }
+  return cutoff;
+}
+
+export function liveAfterHistoryCutoff(live: BotLiveState | null, cutoff: number): BotLiveState | null {
+  if (!live || cutoff <= 0) return live;
+  const lastId = live.lastEntryId;
+  if (typeof lastId === 'number' && Number.isFinite(lastId) && lastId > cutoff) return live;
+  const current = asArray<HistoryEntry>(live.history).some(item => {
+    const id = numericEntryId(item);
+    return id > cutoff || (id === cutoff && item?.kind === 'pi.reset');
+  });
+  return current ? live : null;
+}
+
 const MAX_DURABLE_WAITS = 64;
 const MAX_DURABLE_WAIT_ID_LEN = 1024;
 
@@ -1412,7 +1455,14 @@ export function mergeHistoryWaitProjection(
   live: Record<string, unknown> | undefined,
   durableWaits: unknown,
 ): Record<string, unknown> {
-  const active = parseActiveDurableWaits(durableWaits);
+  return overlayHistoryWait(raw, live, parseActiveDurableWaits(durableWaits));
+}
+
+function overlayHistoryWait(
+  raw: Record<string, unknown>,
+  live: Record<string, unknown> | undefined,
+  active: ReadonlySet<string> | null,
+): Record<string, unknown> {
   const latest = new Map<string, Record<string, unknown>>();
   if (Array.isArray(live?.messages)) {
     for (const message of live.messages) {
@@ -1482,6 +1532,30 @@ export function mergeHistoryWaitProjection(
     ...(isRawModelEntry ? { model: (raw.model as unknown[]).map((m) => overlay(m, true)) } : {}),
     ...(Array.isArray(raw.messages) ? { messages: raw.messages.map((m) => overlay(m, false)) } : {}),
   };
+}
+
+/** Primary chat lets raw win on String(id); without a known cutoff even reset markers participate in the merge. */
+export function mergePrimaryHistoryEntries(
+  rawEntries: readonly HistoryEntry[],
+  liveHistory: readonly HistoryEntry[] | undefined,
+  durableWaits: unknown,
+  clearedThroughEntryId = 0,
+  livePaused = false,
+): Array<Record<string, unknown>> {
+  const active = parseActiveDurableWaits(durableWaits);
+  const byId = new Map<string, Record<string, unknown>>();
+  const put = (item: HistoryEntry, usePrevious: boolean) => {
+    if (clearedThroughEntryId > 0) {
+      const id = numericEntryId(item);
+      if (id > 0 && id <= clearedThroughEntryId) return;
+    }
+    const key = String(item.id);
+    byId.set(key, overlayHistoryWait(item, usePrevious ? byId.get(key) : undefined, active));
+  };
+  for (const item of asArray<HistoryEntry>(liveHistory)) put(item, false);
+  // Paused raw entries never inherit a presentation, even from a preceding duplicate raw row.
+  for (const item of rawEntries) put(item, !livePaused);
+  return [...byId.values()].sort((a, b) => numericEntryId(a) - numericEntryId(b));
 }
 
 export interface ScopedLiveBinding {

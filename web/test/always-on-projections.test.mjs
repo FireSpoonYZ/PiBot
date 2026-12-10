@@ -14,7 +14,7 @@ import {
 } from '../../host-core/remote-live-protocol.js';
 import { LEGACY_ATTACHED_IMAGE_PREFIX } from '../../host-core/attachments.js';
 import { requestDetails, settledDetails } from '../../plugins/ask-user-question/presentation.js';
-import { mergeHistoryWaitProjection, parseHistoryEntries } from '../src/chatTurnModel.ts';
+import { mergeHistoryWaitProjection, mergePrimaryHistoryEntries, parseHistoryEntries } from '../src/chatTurnModel.ts';
 
 const questions = [{ header: 'Direction', question: 'Which direction?', options: [
   { label: 'A', description: 'First direction' }, { label: 'B', description: 'Second direction' },
@@ -105,6 +105,38 @@ test('client merges fresh wait state into full raw history, including cards outs
   assert.deepEqual(entry, before);
   const unrelated = { ...identity, conversationId: 12 };
   assert.equal(mergeHistoryWaitProjection(entry, undefined, [unrelated]).model[0].durableWait, false);
+});
+
+test('mergePrimaryHistoryEntries keeps live-only rows but never overlays a paused raw questionnaire', () => {
+  const answered = projectLiveState(view(), null, extras({ details: terminal, live: false, status: 'answered' })).history[1];
+  const previous = { ...answered, id: String(entry.id) };
+  for (const { raw, live } of [
+    { raw: [entry], live: [previous] },
+    { raw: [previous, entry], live: [] },
+  ]) {
+    for (const paused of [false, true]) {
+      const merged = mergePrimaryHistoryEntries([assistant, ...raw], [{ id: 'legacy' }, ...live], undefined, 0, paused);
+      assert.deepEqual(merged.map(item => item.id), ['legacy', assistant.id, entry.id]);
+      assert.deepEqual(merged[2].model[0].content, entry.model[0].content);
+      const [tool] = parseHistoryEntries(merged, 0, { durableWaits: undefined })[0].tools;
+      assert.equal(tool.presentation.status, paused ? 'pending' : 'answered');
+      assert.equal(tool.presentationLive, false);
+    }
+  }
+});
+
+test('mergePrimaryHistoryEntries validates the complete wait list once per merge, never across merges', () => {
+  let reads = 0;
+  const waits = [identity];
+  Object.defineProperty(waits, 0, { get() { reads++; return identity; } });
+  const authorized = waits => mergePrimaryHistoryEntries([assistant, entry], [entry], waits)[1].model[0].durableWait;
+  assert.equal(authorized(waits), true);
+  assert.equal(reads, 1);
+  waits.push({ ...identity, extra: true });
+  assert.equal(authorized(waits), false);
+  const forged = new Set([JSON.stringify([identity.installationId, identity.conversationId, identity.requestId])]);
+  assert.equal(authorized(forged), false);
+  assert.equal(mergeHistoryWaitProjection(entry, undefined, forged).model[0].durableWait, false);
 });
 
 test('wire accepts bounded active identities and rejects forged wait fields', () => {

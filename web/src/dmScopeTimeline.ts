@@ -8,9 +8,12 @@ import {
 import {
   chatTurnsWithoutToolOutput,
   entryAttribution,
+  liveAfterHistoryCutoff,
   mergeHistoryWaitProjection,
   normalizeAttribution,
+  numericEntryId,
   parseHistoryEntries,
+  resolveHistoryCutoff,
   type ChatToolCallItem,
   type ChatTurn,
   type ChatTurnBlock,
@@ -148,61 +151,10 @@ function isSilentPassText(value: string): boolean {
   return trimmed === '' || SILENT_PASS_RE.test(trimmed);
 }
 
-function numericEntryId(item: Record<string, unknown> | null | undefined): number {
-  if (!item) return 0;
-  const raw = item.id;
-  const id = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(id) ? id : 0;
-}
-
 function parseIsoMs(value: string | undefined | null): number | null {
   if (typeof value !== 'string' || value.trim() === '') return null;
   const ms = Date.parse(value);
   return Number.isFinite(ms) && ms > 0 ? ms : null;
-}
-
-function computeEffectiveClearedThrough(source: MemberPrimarySourceState): number {
-  let cutoff =
-    typeof source.clearedThroughEntryId === 'number' &&
-    Number.isSafeInteger(source.clearedThroughEntryId) &&
-    source.clearedThroughEntryId > 0
-      ? source.clearedThroughEntryId
-      : 0;
-  for (const item of asArray<Record<string, unknown>>(source.live?.history)) {
-    if (item?.kind === 'pi.reset') {
-      const id = numericEntryId(item);
-      if (id > cutoff) cutoff = id;
-    }
-  }
-  for (const item of source.rawEntries) {
-    if (item?.kind === 'pi.reset') {
-      const id = numericEntryId(item);
-      if (id > cutoff) cutoff = id;
-    }
-  }
-  return cutoff;
-}
-
-function resolveEffectiveLive(
-  source: MemberPrimarySourceState,
-  clearedThroughEntryId: number,
-): BotLiveState | null {
-  if (source.unavailableReason === 'offline' || source.unavailableReason === 'not_found') {
-    return null;
-  }
-  const live = source.live;
-  if (!live) return null;
-  if (clearedThroughEntryId <= 0) return live;
-  const history = asArray<Record<string, unknown>>(live.history);
-  if (history.some((item) => item?.kind === 'pi.reset' && numericEntryId(item) >= clearedThroughEntryId)) {
-    return live;
-  }
-  const lastId =
-    typeof live.lastEntryId === 'number' && Number.isFinite(live.lastEntryId)
-      ? live.lastEntryId
-      : null;
-  if (lastId !== null && lastId > clearedThroughEntryId) return live;
-  return history.some((item) => numericEntryId(item) > clearedThroughEntryId) ? live : null;
 }
 
 function mergeMemberPrimaryEntries(
@@ -298,10 +250,12 @@ function scanExecutionBoundaries(
 ) {
   const clearedThroughEntryId = liveResolution
     ? liveResolution.clearedThroughEntryId
-    : computeEffectiveClearedThrough(source);
+    : resolveHistoryCutoff(source.rawEntries, source.live?.history, source.clearedThroughEntryId);
   const effectiveLive = liveResolution
     ? liveResolution.effectiveLive
-    : resolveEffectiveLive(source, clearedThroughEntryId);
+    : source.unavailableReason === 'offline' || source.unavailableReason === 'not_found'
+      ? null
+      : liveAfterHistoryCutoff(source.live, clearedThroughEntryId);
   const mergedItems = mergeMemberPrimaryEntries(source, effectiveLive, clearedThroughEntryId);
   const selfBotId = source.member.botId;
   const byEntryId = new Map<number, MemberBoundaryContext>();

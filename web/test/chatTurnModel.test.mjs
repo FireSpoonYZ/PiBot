@@ -11,9 +11,13 @@ import {
   formatWorkingElapsed,
   isBotDmSendToTool,
   isBotDmTurn,
+  isHiddenLiveChannel,
   latestEntryChannel,
+  liveAfterHistoryCutoff,
+  mergePrimaryHistoryEntries,
   parseHistoryEntries,
   pendingToolPrompts,
+  resolveHistoryCutoff,
   resolveToolPresentationActive,
   summarizeToolArgs,
 } from '../src/chatTurnModel.ts';
@@ -98,6 +102,21 @@ test('projectLiveState projects tool-only assistant entries, empty-text toolResu
     { kind: 'primary', botId: 'bot_1' },
   );
   assert.equal(normalized.state.history.length, 3);
+});
+
+test('primary reset before vs after merging: conflicting ids, stale live, and stable legacy-id ties', () => {
+  const marker = { id: '10.5', kind: 'pi.reset' };
+  const live = { history: [marker, { id: 'legacy' }, { kind: 'live anonymous' }, { id: -1 }], lastEntryId: 10.5 };
+  const raw = [{ id: 2, kind: 'pi.reset' }, { id: 10.5, kind: 'pi.user' }, { kind: 'raw anonymous' }, { id: 0 }];
+  const cutoff = resolveHistoryCutoff(raw, live.history, 1);
+  assert.equal(cutoff, 10.5);
+  assert.equal(liveAfterHistoryCutoff(live, cutoff), live);
+  assert.equal(liveAfterHistoryCutoff({ ...live, history: [raw[1]] }, cutoff), null);
+  assert.deepEqual(mergePrimaryHistoryEntries(raw, live.history, undefined, cutoff), [
+    { id: -1 }, { id: 'legacy' }, { kind: 'raw anonymous' }, { id: 0 },
+  ]);
+  // Without a pre-merge cutoff the raw same-id non-reset wins, and the earlier reset remains visible to the caller.
+  assert.deepEqual(mergePrimaryHistoryEntries(raw, live.history, undefined).slice(-2), raw.slice(0, 2));
 });
 
 test('parseHistoryEntries shows tool calls immediately on initiation and updates status to done/error upon completion', () => {
@@ -497,6 +516,10 @@ test('1v1 DM send_to inbound message, working steps, and outbound send_to render
 
   assert.equal(latestEntryChannel(entries.slice(0, 2), 'bot_worker'), 'dm');
   assert.equal(latestEntryChannel(entries, 'bot_worker'), 'room');
+  const liveDm = { kind: 'bot', channel: 'dm' };
+  assert.equal(isHiddenLiveChannel(entries, 'bot_worker', undefined, false), true);
+  assert.equal(isHiddenLiveChannel(entries, 'bot_worker', liveDm, false), false);
+  assert.equal(isHiddenLiveChannel(entries, 'bot_worker', liveDm, true), true);
 
   const turns = parseHistoryEntries(entries, 0, {
     selfBotId: 'bot_worker',
