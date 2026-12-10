@@ -1,86 +1,8 @@
 import type {
-  Accepted,
-  ActionDescriptor,
-  ActionRequest,
-  ActionResult,
-  ActivationStatus,
-  ApiError,
-  ArtifactUploadReceipt,
-  BatchModelsRequest,
-  BotAvatar,
   BotCapabilityConfig,
-  BotCapabilityEntry,
-  BotCwdConfig,
   BotInstallationCheck,
-  BotLearningCounters,
-  BotLearningJobSummary,
-  BotLearningSettings,
-  BotLearningSettingsPatch,
-  BotLearningStatus,
-  BotModelConfig,
-  BotRef,
-  BotSyncResponse,
-  CapabilityKind,
-  CapabilityTool,
-  CapabilityToolsListResponse,
-  CenterCreateBotRequest,
-  CenterUpdateBotRequest,
-  ClientReleaseArch,
-  ClientReleaseFormat,
-  ClientReleaseListResponse,
-  ClientReleaseMetadata,
-  ClientReleasePlatform,
-  ClientReleasePublishRequest,
-  ClientReleaseRecord,
-  CreatePairingCodeResponse,
-  CredentialInfo,
-  CredentialWrite,
-  DeleteModelResult,
-  DeleteProviderResult,
-  DeploymentPhase,
-  DeploymentReceipt,
-  Device,
-  DevicePlatform,
-  DeviceRuntimeStatus,
-  DiscoveryResult,
-  EnableRequest,
-  HealthState,
-  InstallRequest,
-  InstallSource,
-  Installation,
-  InstallationConfig,
-  InstallationOwnerBot,
-  InstallationSkillFilesResponse,
-  JsonObject,
-  JsonSchema,
-  JsonValue,
-  LoginRequest,
-  Model,
-  ModelCatalogItem,
-  ModelConfig,
-  ModelPickerResponse,
-  ModelSelection,
-  Operation,
-  OperationRequest,
-  PackageVersion,
-  PairingCaState,
-  PairingCodeState,
-  PairingCodeStatus,
-  Provider,
-  ProviderAuthFlow,
-  ProviderAuthStatus,
-  ProviderCheckRequest,
-  ProviderCheckResult,
-  PutBotCapability,
-  PutInstallationConfig,
-  PutInstallationDisplayName,
-  PutInstallationSkillFilesRequest,
-  RevisionWrite,
-  RuntimeApplyStatus,
-  SessionInfo,
-  SkillPackageEntry,
-  SkillVisibilityScope,
-  UpdateRequest,
+  ExternalVaultGrant,
+  ExternalVaultSource as VaultSource,
 } from '../../../center-contract/index.js';
 import type {
   GoogleService,
@@ -89,7 +11,8 @@ import type {
 } from '../../../center-contract/google-workspace.js';
 import type * as React from 'react';
 import type { CenterFileRecord, CenterFilesTransport } from '../center-files/types';
-import type {
+
+export type {
   BotMemoryOverrideMode,
   BotMemoryPolicyView,
   MemoryMode,
@@ -97,13 +20,13 @@ import type {
   PutBotMemoryPolicyInput,
   PutMemoryPolicyInput,
 } from '../memory/types';
-
 export type {
   Accepted,
   ActionDescriptor,
   ActionRequest,
   ActionResult,
   ActivationStatus,
+  ActivePairingCodeInfo,
   ApiError,
   ArtifactUploadReceipt,
   BatchModelsRequest,
@@ -115,12 +38,13 @@ export type {
   BotLearningCounters,
   BotLearningJobSummary,
   BotLearningSettings,
+  BotLearningSettingsPatch as BotLearningPatchConfig,
   BotLearningStatus,
-  BotMemoryOverrideMode,
-  BotMemoryPolicyView,
   BotModelConfig,
   BotRef,
+  BotRef as CenterBotRef,
   BotSyncResponse,
+  BotSyncResponse as CenterBotSyncResponse,
   CapabilityKind,
   CapabilityTool,
   CapabilityToolsListResponse,
@@ -141,10 +65,18 @@ export type {
   DeploymentPhase,
   DeploymentReceipt,
   Device,
+  Device as CenterDevice,
   DevicePlatform,
   DeviceRuntimeStatus,
   DiscoveryResult,
   EnableRequest,
+  ExternalVaultCheckResult,
+  ExternalVaultControlResult,
+  ExternalVaultGrant,
+  ExternalVaultItemMeta,
+  ExternalVaultListResult,
+  ExternalVaultSource as VaultSource,
+  ExternalVaultStatus,
   HealthState,
   InstallRequest,
   InstallSource,
@@ -156,13 +88,13 @@ export type {
   JsonSchema,
   JsonValue,
   LoginRequest,
-  MemoryMode,
-  MemoryPolicyView,
   Model,
   ModelCatalogItem,
   ModelConfig,
   ModelPickerResponse,
   ModelSelection,
+  OAuthFlowState as McpOAuthStatus,
+  OAuthStartResponse as McpOAuthStart,
   Operation,
   OperationRequest,
   PackageVersion,
@@ -175,18 +107,19 @@ export type {
   ProviderCheckRequest,
   ProviderCheckResult,
   PutBotCapability,
-  PutBotMemoryPolicyInput,
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
-  PutMemoryPolicyInput,
+  QrLoginChallengeResponse,
+  QrLoginClaimResponse,
+  ResolvedModelSummary,
   RevisionWrite,
   RuntimeApplyStatus,
   SessionInfo,
   SkillPackageEntry,
   SkillVisibilityScope,
   UpdateRequest,
-};
+} from '../../../center-contract/index.js';
 
 export type BotInstallationProbeResult = BotInstallationCheck & Record<string, unknown>;
 
@@ -219,52 +152,6 @@ export interface CenterAdminPanelProps {
   backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
-export interface ResolvedModelSummary {
-  effectiveModelRef: string | null;
-  effectiveModelName: string | null;
-  effectiveProviderName: string | null;
-  source: 'bot' | 'center_default' | 'local_default' | 'unset';
-  available: boolean;
-}
-
-export type CenterDevice = Device & {
-  oauthAdminEnabled?: boolean;
-  platform?: DevicePlatform;
-};
-
-export type CenterBotRef = BotRef & {
-  resolvedModel?: ResolvedModelSummary;
-};
-
-export interface CenterBotSyncResponse extends Omit<BotSyncResponse, 'devices' | 'bots'> {
-  devices: CenterDevice[];
-  bots?: CenterBotRef[];
-}
-
-export interface QrLoginChallengeResponse {
-  challengeId: string;
-  browserSecret: string;
-  qrCode: string;
-  expiresAt: string;
-  ttlSeconds: number;
-}
-
-export interface QrLoginClaimResponse {
-  status: 'pending' | 'approved' | 'expired';
-  authenticated?: boolean;
-  csrfToken?: string | null;
-}
-
-export interface ActivePairingCodeInfo {
-  id: string;
-  code?: string;
-  status: PairingCodeStatus;
-  createdAt: string;
-  expiresAt: string;
-  includesCa: boolean;
-  target: { deviceId: string; name: string } | null;
-}
-
 export interface SetupStatus {
   required: boolean;
   publicUrl?: string;
@@ -277,18 +164,6 @@ export interface SetupRequest {
   ownerPassword: string;
   publicUrl: string;
 }
-
-export interface McpOAuthStart {
-  flowId: string;
-  authorizationUrl: string;
-}
-
-export interface McpOAuthStatus {
-  status: 'pending' | 'complete' | 'failed';
-  error?: string;
-}
-
-export type BotLearningPatchConfig = BotLearningSettingsPatch;
 
 export interface BotLearningTriggerResult {
   jobId?: string | null;
@@ -351,34 +226,6 @@ export interface WebhookTokenReceipt {
   token: string;
 }
 
-export type VaultSource = 'local' | 'vaultwarden';
-
-export interface ExternalVaultGrant {
-  deviceId: string;
-  botId: string;
-}
-
-export interface ExternalVaultItemMeta {
-  secretRef: string;
-  label: string;
-  username: string;
-  allowedBots: ExternalVaultGrant[];
-}
-
-export interface ExternalVaultStatus {
-  source: VaultSource;
-  revision: number;
-  configured: boolean;
-  authenticated: boolean;
-  locked: boolean;
-  expiresAt: string | null;
-  serverUrl: string | null;
-  email: string | null;
-  accountId: string | null;
-  lastSyncAt: string | null;
-  epoch: string;
-}
-
 export type ExternalVaultControlInput =
   | { action: 'status' }
   | { action: 'configure'; expectedRevision: number; source: VaultSource; serverUrl?: string; email?: string }
@@ -390,24 +237,9 @@ export type ExternalVaultControlInput =
   | { action: 'list' }
   | { action: 'setGrants'; expectedRevision: number; secretRef: string; allowedBots: ExternalVaultGrant[] };
 
-export interface ExternalVaultListResult {
-  revision: number;
-  items: ExternalVaultItemMeta[];
-}
-
-export interface ExternalVaultCheckResult {
-  reachable: boolean;
-  status: ExternalVaultStatus;
-}
-
 export interface InstallationBotBindingsResponse {
   bindings: Record<string, BotCapabilityConfig>;
 }
-
-export type ExternalVaultControlResult =
-  | ExternalVaultStatus
-  | ExternalVaultListResult
-  | ExternalVaultCheckResult;
 
 // Google Workspace Center Control API (/api/google/*)
 export type { GoogleServiceChoice, GoogleServiceReadinessState };

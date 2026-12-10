@@ -21,7 +21,6 @@ import type {
   PendingListPage,
   LiveTarget,
   BrowserLiveFrame,
-  ModelCatalog,
   TaskActionInput,
 } from './index.js';
 import type {
@@ -29,19 +28,26 @@ import type {
   BotAvatar,
   BotAvatarConfig,
   BotCapabilityConfig,
+  BotCapabilityEntry,
   BotCwdConfig,
-  CenterBotPreset,
-  CenterBotPresetSkill,
+  BotModelConfig as CenterBotModelConfig,
   CenterBotPresetsResponse,
-  CenterFilePublishedPresentation,
+  DeviceRuntimeStatus,
   Installation,
+  InstallationActivation,
   JsonObject,
+  ModelPickerResponse as CenterModelPicker,
+  ModelSelection as CenterModelSelection,
+  RuntimeBotReceipt,
+  RuntimeCapabilityError,
 } from '../center-contract/index.js';
 
 /** Re-exported contract shapes so UI files only need this module. */
 export type {
+  ActivationStatus as CenterCapabilityActivationStatus,
   BodyPart,
   BotCapabilityConfig,
+  BotModelConfig as CenterBotModelConfig,
   CenterBotPreset,
   CenterBotPresetSkill,
   CenterBotPresetsResponse,
@@ -50,6 +56,9 @@ export type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  ModelPickerResponse as CenterModelPicker,
+  ModelSelection as CenterModelSelection,
+  RuntimeApplyStatus as CenterRuntimeApplyStatus,
 } from '../center-contract/index.js';
 
 export const DESKTOP_MAX_OBSERVATIONS: 8;
@@ -231,53 +240,28 @@ export interface DesktopCenterStatus {
   savedConnection?: { url: string; deviceId: string; ca: string };
 }
 
-export interface CenterModelSelection { modelRef?: string | null; thinkingLevel?: string | null; codemode?: boolean | null; codemodeOnly?: boolean | null }
-export interface CenterModelPicker extends ModelCatalog {
-  starredModels: string[];
-  sync: { source: string; syncedAt: string | null; error: string | null };
-}
-export interface CenterBotModelConfig { global: CenterModelSelection; overrides: CenterModelSelection; effective: CenterModelSelection; revision: number }
-
-/** Center-reported apply status; `pending` is synthesized by the center and never sent by a Host. */
-export type CenterRuntimeApplyStatus = 'pending' | 'applying' | 'waiting-idle' | 'applied' | 'failed';
+/** Unlike the Center API error, the desktop runtime view does not expose details. */
 export interface CenterRuntimeError { code: string; message: string }
-export interface CenterRuntimeBotReceipt {
-  botId: string;
-  desiredRevision: number;
-  appliedRevision: number | null;
-  status: CenterRuntimeApplyStatus;
+export interface CenterRuntimeBotReceipt extends RuntimeBotReceipt {
   error: CenterRuntimeError | null;
 }
-export interface CenterRuntimeCapabilityError {
-  botId: string;
-  installationId: string;
+export interface CenterRuntimeCapabilityError extends RuntimeCapabilityError {
   error: CenterRuntimeError;
 }
 /** GET /api/devices/:deviceId/runtime-status: center-time fields, offline expressed by `online` alone. */
-export interface CenterDeviceRuntimeStatus {
-  deviceId: string;
-  online: boolean;
+export interface CenterDeviceRuntimeStatus extends Omit<DeviceRuntimeStatus, 'desiredRevision'> {
   desiredRevision: number | null;
-  appliedRevision: number | null;
-  status: CenterRuntimeApplyStatus;
-  updatedAt: string | null;
-  appliedAt: string | null;
   error: CenterRuntimeError | null;
   bots: CenterRuntimeBotReceipt[];
   capabilityErrors: CenterRuntimeCapabilityError[];
 }
-/** One installed capability with this Bot's binding and effective config. */
-export type CenterCapabilityActivationStatus = 'disabled' | 'enabling' | 'enabled' | 'failed';
 /** Global activation of an installation; a Bot may only be switched on when this is `enabled`. */
-export interface CenterCapabilityActivation {
-  status: CenterCapabilityActivationStatus;
+export interface CenterCapabilityActivation extends InstallationActivation {
   error: CenterRuntimeError | null;
-  updatedAt: string | null;
 }
-export interface CenterBotCapabilityEntry {
+/** One installed capability with this Bot's binding and effective config. */
+export interface CenterBotCapabilityEntry extends BotCapabilityEntry {
   installation: Installation & { activation: CenterCapabilityActivation };
-  config: BotCapabilityConfig;
-  uiSchema?: JsonObject;
 }
 
 export interface DesktopOperationMap {

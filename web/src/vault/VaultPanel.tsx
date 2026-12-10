@@ -2,10 +2,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink, Lock, Plus, RefreshCw } from 'lucide-react';
 import type {
-  ExternalVaultControlInput,
+  ExternalVaultCheckResult,
   ExternalVaultGrant,
   ExternalVaultItemMeta,
-  ExternalVaultStatus,
+  ExternalVaultListResult,
+  ExternalVaultSource,
+} from '../../../center-contract/index.js';
+import type {
+  ExternalVaultControlInput,
   VaultControlInput,
   VaultItemMeta,
   VaultStatus,
@@ -69,7 +73,7 @@ function VaultSession({
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [configuring, setConfiguring] = useState(false);
-  const [sourceChoice, setSourceChoice] = useState<'local' | 'vaultwarden'>('local');
+  const [sourceChoice, setSourceChoice] = useState<ExternalVaultSource>('local');
 
   const [busy, setBusy] = useState(false);
   const [togglingRef, setTogglingRef] = useState<string | null>(null);
@@ -140,10 +144,7 @@ function VaultSession({
     }
     const ext = nextStatus.external;
     if (ext?.configured && ext.authenticated && !ext.locked) {
-      const list = await callRef.current({ action: 'external', input: { action: 'list' } }) as {
-        revision: number;
-        items: ExternalVaultItemMeta[];
-      };
+      const list = await callRef.current({ action: 'external', input: { action: 'list' } }) as ExternalVaultListResult;
       if (!active.current) return;
       setExtItems(list.items);
       setExtRevision(list.revision);
@@ -166,7 +167,7 @@ function VaultSession({
       let next: VaultStatus;
       if (input.action === 'external') {
         if (input.input.action === 'check') {
-          const result = await callRef.current(input) as { reachable: boolean; status: ExternalVaultStatus };
+          const result = await callRef.current(input) as ExternalVaultCheckResult;
           if (!active.current) return;
           if (result.reachable) {
             notify({ id: 'vault-check', tone: 'success', title: t('Vaultwarden 服务连接正常', 'Vaultwarden server is reachable') });
@@ -337,16 +338,13 @@ function VaultSession({
           secretRef: item.secretRef,
           allowedBots: nextBots,
         },
-      }) as { revision?: number; items?: ExternalVaultItemMeta[] };
+      }) as Partial<ExternalVaultListResult>;
       if (!active.current) return;
       if (typeof res?.revision === 'number' && Array.isArray(res.items)) {
         setExtRevision(res.revision);
         setExtItems(res.items);
       } else {
-        const refreshed = await callRef.current({ action: 'external', input: { action: 'list' } }) as {
-          revision: number;
-          items: ExternalVaultItemMeta[];
-        };
+        const refreshed = await callRef.current({ action: 'external', input: { action: 'list' } }) as ExternalVaultListResult;
         if (!active.current) return;
         setExtRevision(refreshed.revision);
         setExtItems(refreshed.items);
@@ -505,7 +503,7 @@ function VaultSession({
             event.preventDefault();
             if (!ext) return;
             const form = event.currentTarget;
-            const source = (form.elements.namedItem('source') as HTMLSelectElement).value as 'local' | 'vaultwarden';
+            const source = (form.elements.namedItem('source') as HTMLSelectElement).value as ExternalVaultSource;
             const serverUrl = (form.elements.namedItem('serverUrl') as HTMLInputElement | null)?.value.trim() ?? '';
             const email = (form.elements.namedItem('email') as HTMLInputElement | null)?.value.trim() ?? '';
             void executeExternal({
@@ -523,7 +521,7 @@ function VaultSession({
                 className="bs-select"
                 name="source"
                 value={sourceChoice}
-                onChange={e => setSourceChoice(e.currentTarget.value as 'local' | 'vaultwarden')}
+                onChange={e => setSourceChoice(e.currentTarget.value as ExternalVaultSource)}
               >
                 <option value="local">{t('本地密码库', 'Local vault')}</option>
                 <option value="vaultwarden">Vaultwarden</option>

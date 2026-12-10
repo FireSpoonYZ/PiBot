@@ -37,10 +37,8 @@ import type {
   DeviceRuntimeStatus,
   DiscoveryResult,
   EnableRequest,
-  ExternalVaultCheckResult,
   ExternalVaultControlInput,
-  ExternalVaultListResult,
-  ExternalVaultStatus,
+  ExternalVaultControlResult,
   GoogleAssistantEventsResponse,
   GoogleAssistantRemoveResponse,
   GoogleAssistantResponse,
@@ -561,7 +559,7 @@ export function createCenterApi(transport: CenterTransport) {
       }),
 
     // Vault
-    vaultControl: <T = ExternalVaultStatus | ExternalVaultListResult | ExternalVaultCheckResult>(
+    vaultControl: <T = ExternalVaultControlResult>(
       body: ExternalVaultControlInput,
     ) => req<T>('POST', '/api/vault/control', body),
 

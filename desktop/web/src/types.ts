@@ -18,6 +18,7 @@ import type {
   RemoteControlMethodMap,
   RemoteControlOutcome,
 } from '../../../host-core/index.js';
+import type { ResolvedModelSummary as CenterModelSummary } from '../../../center-contract/index.js';
 
 export type {
   BodyPart,
@@ -98,12 +99,9 @@ export interface ObservationHandle {
   close(): Promise<void>;
 }
 
-export interface ResolvedModelSummary {
-  effectiveModelRef: string | null;
-  effectiveModelName: string | null;
-  effectiveProviderName?: string | null;
-  source: 'bot' | 'center_default' | 'local_default' | 'unset';
-  available: boolean;
+// Legacy desktop replies may omit the provider name.
+export interface ResolvedModelSummary extends Omit<CenterModelSummary, 'effectiveProviderName'> {
+  effectiveProviderName?: CenterModelSummary['effectiveProviderName'];
 }
 
 export type DesktopBotDirectoryEntry = BotDirectoryEntry & {

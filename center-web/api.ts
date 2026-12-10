@@ -2,28 +2,14 @@ import {
   CenterApiError,
   createFetchCenterTransport,
 } from '../web/src/center-admin';
-import type {
-  QrLoginChallengeResponse,
-  QrLoginClaimResponse,
-} from '../web/src/center-admin';
+import type { SetupRequest, SetupStatus } from '../web/src/center-admin';
 import type {
   ApiError,
   LoginRequest,
+  QrLoginChallengeResponse,
+  QrLoginClaimResponse,
   SessionInfo,
 } from '@e-launcher/center-contract';
-
-export interface SetupStatus {
-  required: boolean;
-  publicUrl?: string;
-  linkUrl?: string;
-  tlsMode?: 'direct' | 'proxy';
-}
-
-export interface SetupRequest {
-  setupToken: string;
-  ownerPassword: string;
-  publicUrl: string;
-}
 
 export const webTransport = createFetchCenterTransport();
 export { CenterApiError, createFetchCenterTransport };
@@ -32,6 +18,8 @@ export type {
   QrLoginChallengeResponse,
   QrLoginClaimResponse,
   SessionInfo,
+  SetupRequest,
+  SetupStatus,
 };
 
 const id = encodeURIComponent;

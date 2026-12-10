@@ -21,6 +21,52 @@ export interface ApiError { error: { code: string; message: string; details?: Js
 export interface Accepted { operationId: string }
 export interface RevisionWrite<T> { expectedRevision: number; value: T }
 export interface CredentialInfo { credentialId: string; configured: boolean; revision: number }
+
+/** Center-level Vault backend; 'local' is the target Host's own encrypted vault.json. */
+export type ExternalVaultSource = 'local' | 'vaultwarden';
+
+export interface ExternalVaultStatus {
+  source: ExternalVaultSource;
+  revision: number;
+  configured: boolean;
+  authenticated: boolean;
+  locked: boolean;
+  expiresAt: string | null;
+  serverUrl: string | null;
+  email: string | null;
+  accountId: string | null;
+  lastSyncAt: string | null;
+  epoch: string;
+}
+
+/** A Vaultwarden item grant: one Bot on one device. */
+export interface ExternalVaultGrant {
+  deviceId: string;
+  botId: string;
+}
+
+export interface ExternalVaultItemMeta {
+  secretRef: string;
+  label: string;
+  username: string;
+  allowedBots: ExternalVaultGrant[];
+}
+
+export interface ExternalVaultListResult {
+  revision: number;
+  items: ExternalVaultItemMeta[];
+}
+
+export interface ExternalVaultCheckResult {
+  reachable: boolean;
+  status: ExternalVaultStatus;
+}
+
+export type ExternalVaultControlResult =
+  | ExternalVaultStatus
+  | ExternalVaultListResult
+  | ExternalVaultCheckResult;
+
 export interface Provider {
   id: string;
   name: string;

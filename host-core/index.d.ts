@@ -1,13 +1,35 @@
 import type { Models, ModelCost, ModelInputLimits, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
-import type { CenterConnectionStatus, Provider, Model as CenterModel, ProviderCheckResult, DiscoveryResult, ActionRequest, ActionResult } from '../center-contract/index.js';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import type {
+  ActionRequest,
+  ActionResult,
   BodyPart,
   BotAvatar,
   BotLearningSettingsPatch,
+  CenterConnectionStatus,
   CenterFilePublishedPresentation,
+  DiscoveryResult,
+  ExternalVaultCheckResult,
+  ExternalVaultGrant,
+  ExternalVaultListResult,
+  ExternalVaultSource,
+  ExternalVaultStatus,
+  Model as CenterModel,
+  ModelCatalogItem,
+  Provider,
+  ProviderCheckResult,
+  ResolvedModelSummary,
 } from '../center-contract/index.js';
-export type { BodyPart, CenterFilePublishedPresentation } from '../center-contract/index.js';
+export type {
+  BodyPart,
+  CenterFilePublishedPresentation,
+  ExternalVaultGrant,
+  ExternalVaultItemMeta,
+  ExternalVaultSource,
+  ExternalVaultStatus,
+  ModelCatalogItem as ModelCatalogEntry,
+  ResolvedModelSummary,
+} from '../center-contract/index.js';
 import type {
   ShowerCreateOptions,
   ShowerFrame,
@@ -1651,17 +1673,9 @@ export interface ScopeDirectoryWatch {
 }
 
 /** Chat model catalog projection; ordered by modelRef UTF-8 bytes. */
-export interface ModelCatalogEntry {
-  modelRef: string;
-  name: string;
-  contextWindow: number;
-  maxTokens: number;
-  reasoning: boolean;
-}
-
 export interface ModelCatalog {
   defaultModel: string | null;
-  models: ModelCatalogEntry[];
+  models: ModelCatalogItem[];
 }
 
 export interface ControlHostInfo {
@@ -2638,32 +2652,6 @@ export interface VaultStatus {
   source?: ExternalVaultSource;
   external?: ExternalVaultStatus;
 }
-/** Center-level Vault backend; 'local' is this Host's own encrypted vault.json. */
-export type ExternalVaultSource = 'local' | 'vaultwarden';
-export interface ExternalVaultStatus {
-  source: ExternalVaultSource;
-  revision: number;
-  configured: boolean;
-  authenticated: boolean;
-  locked: boolean;
-  expiresAt: string | null;
-  serverUrl: string | null;
-  email: string | null;
-  accountId: string | null;
-  lastSyncAt: string | null;
-  epoch: string;
-}
-/** A Vaultwarden item grant: one Bot on one device. */
-export interface ExternalVaultGrant {
-  deviceId: string;
-  botId: string;
-}
-export interface ExternalVaultItemMeta {
-  secretRef: string;
-  label: string;
-  username: string;
-  allowedBots: ExternalVaultGrant[];
-}
 export interface ExternalVaultItemRef {
   secretRef: string;
   label: string;
@@ -2674,9 +2662,11 @@ export type ExternalVaultControlInput =
   | { action: 'configure'; expectedRevision: number; source: ExternalVaultSource; serverUrl?: string; email?: string }
   | { action: 'unlock'; masterPassword: string; expectedEpoch: string }
   | { action: 'setGrants'; expectedRevision: number; secretRef: string; allowedBots: ExternalVaultGrant[] };
-export type ExternalVaultControlResult = ExternalVaultStatus
-  | { revision: number; items: ExternalVaultItemMeta[] }
-  | { reachable: boolean; status: ExternalVaultStatus };
+/** Host list/check replies are object literals assignable to Record<string, unknown>, unlike open interfaces. */
+export type ExternalVaultControlResult =
+  | ExternalVaultStatus
+  | Omit<ExternalVaultListResult, never>
+  | Omit<ExternalVaultCheckResult, never>;
 export interface VaultItemMeta {
   secretRef: string;
   label: string;
@@ -3023,14 +3013,6 @@ export interface DevicesDirectoryItem {
   online: boolean;
   controlProtocol: 0 | 1 | 2;
   scopeProtocol: 0 | 1;
-}
-
-export interface ResolvedModelSummary {
-  effectiveModelRef: string | null;
-  effectiveModelName: string | null;
-  effectiveProviderName: string | null;
-  source: 'bot' | 'center_default' | 'local_default' | 'unset';
-  available: boolean;
 }
 
 export interface BotDirectoryEntry extends BotRecord {
