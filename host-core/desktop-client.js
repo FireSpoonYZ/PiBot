@@ -15,7 +15,7 @@ import {
   normalizeTaskChangesResult,
 } from '../center-contract/host-events.js';
 import { createHash } from 'node:crypto';
-import { assertId, assertRevision, messageError } from './message-protocol.js';
+import { assertId } from './message-protocol.js';
 import { assertUuid } from './pending-store.js';
 import { openPendingClient } from './pending-client.js';
 import { BROWSER_SETUP_ERROR_CODES } from './browser-setup-protocol.js';
@@ -41,7 +41,6 @@ import {
   normalizeLiveTarget,
 } from './remote-live-protocol.js';
 import { parseRelayUrl, assertDeviceToken, isCertificateError } from './relay-protocol.js';
-import { normalizeHostSettings } from './host-settings.js';
 import {
   openDesktopUiStore,
   validateLocalControlUrl,
@@ -2474,40 +2473,6 @@ export function openDesktopClient(options) {
     }
   }
 
-  async function opSettingsSet(params, reqSignal) {
-    rejectUnknownFields(params, new Set(['targetDeviceId', 'input']), 'settings_set params');
-    const session = requireLocalSession(params.targetDeviceId);
-    if (!isPlainObject(params.input)) {
-      throw invalid('settings_set input must be a plain object');
-    }
-    rejectUnknownFields(params.input, new Set(['expectedRevision', 'settings']), 'settings_set input');
-    try {
-      assertRevision(params.input.expectedRevision, 'expectedRevision');
-      normalizeHostSettings(params.input.settings);
-    } catch (err) {
-      throw invalid(err.message);
-    }
-    const sessionGen = session.generation;
-    const timeout = withCallTimeout(reqSignal, DESKTOP_CALL_TIMEOUT_MS);
-    try {
-      const res = await session.adapter.setSettings(
-        params.targetDeviceId,
-        { expectedRevision: params.input.expectedRevision, settings: params.input.settings },
-        { signal: timeout.signal },
-      );
-      markObserved(sessionGen);
-      return res;
-    } catch (err) {
-      if (timeout.wasTimedOut() && !(reqSignal && reqSignal.aborted)) {
-        throw brokerError('TIMEOUT', 'unconfirmed', 'settings_set timed out');
-      }
-      const norm = normalizeDesktopError(err, 'unconfirmed');
-      throw brokerError(norm.code, norm.outcome, norm.message);
-    } finally {
-      timeout.cleanup();
-    }
-  }
-
   async function opServiceStatus(params, reqSignal) {
     rejectUnknownFields(params, new Set(['targetDeviceId']), 'service_status params');
     try { assertId(params.targetDeviceId, 'targetDeviceId'); } catch (err) { throw invalid(err.message); }
@@ -2839,7 +2804,7 @@ export function openDesktopClient(options) {
     ['browser_egress_open', opBrowserEgressOpen],
     ['browser_egress_close', opBrowserEgressClose],
     ['settings_get', opSettingsGet],
-    ['settings_set', opSettingsSet],
+    ['settings_set', null], // Known operation; request rejects it before dispatch.
     ['service_status', opServiceStatus],
     ['pending_enqueue', opPendingEnqueue],
     ['pending_get', opPendingGet],

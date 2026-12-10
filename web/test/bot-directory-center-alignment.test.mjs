@@ -255,6 +255,10 @@ test('center-connected bot_directory excludes internal relay client, keeps offli
     await desktop.request('connect', {
       connection: { kind: 'local', url: control.url, token: controlToken },
     });
+    // A ready Center owns settings even when the selected Host is local.
+    await assert.rejects(desktop.request('settings_set', { targetDeviceId: control.deviceId }), {
+      code: 'NOT_CONNECTED', outcome: 'not-sent', message: 'settings are managed by the center',
+    });
     const localDirectory = await desktop.request('bot_directory', {});
     assert.deepEqual(localDirectory.errors, []);
     assert.deepEqual(localDirectory.devices.map((d) => d.deviceId), [control.deviceId]);
