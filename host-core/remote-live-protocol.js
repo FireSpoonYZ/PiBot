@@ -1666,11 +1666,12 @@ function normalizeDevicesResult(frame) {
     if (!Array.isArray(frame.items) || frame.items.length > MAX_DIRECTORY_ITEMS) {
       throw invalid('devices-result items must be an array of at most 200 devices');
     }
+    const items = [];
     for (const item of frame.items) {
-      normalizeDirectoryItem(item);
+      items.push(normalizeDirectoryItem(item));
     }
-    for (let i = 1; i < frame.items.length; i += 1) {
-      if (compareDeviceIdAsc(frame.items[i - 1].deviceId, frame.items[i].deviceId) >= 0) {
+    for (let i = 1; i < items.length; i += 1) {
+      if (compareDeviceIdAsc(items[i - 1].deviceId, items[i].deviceId) >= 0) {
         throw invalid('devices-result items must ascend by deviceId in UTF-8 byte order');
       }
     }
@@ -1684,12 +1685,12 @@ function normalizeDevicesResult(frame) {
       if (!isPlainObject(frame.nextCursor)) throw invalid('nextCursor must be a plain JSON object or null');
       rejectUnknownFields(frame.nextCursor, new Set(['afterDeviceId']), 'devices-result nextCursor');
       assertId(frame.nextCursor.afterDeviceId, 'nextCursor.afterDeviceId');
-      if (frame.items.length === 0 || frame.nextCursor.afterDeviceId !== frame.items[frame.items.length - 1].deviceId) {
+      if (items.length === 0 || frame.nextCursor.afterDeviceId !== items[items.length - 1].deviceId) {
         throw invalid('nextCursor must reflect the last returned item');
       }
       nextCursor = { afterDeviceId: frame.nextCursor.afterDeviceId };
     }
-    return { type: 'devices-result', callId: frame.callId, ok: true, items: frame.items.map(normalizeDirectoryItem), nextCursor };
+    return { type: 'devices-result', callId: frame.callId, ok: true, items, nextCursor };
   }
   if (frame.ok === false) {
     rejectUnknownFields(frame, new Set(['type', 'callId', 'ok', 'code']), 'devices-result frame');
