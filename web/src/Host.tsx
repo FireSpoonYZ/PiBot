@@ -65,12 +65,16 @@ import {
   pickGroupAuthorityDeviceId,
   prepareGroupCreateDraft,
   toggleGroupMember,
+  type FrozenGroupCreateAttempt,
 } from './gbot-ui/groupCreate';
+import { useCreateAttempts } from './gbot-ui/useCreateAttempts';
+import { confirmFoundCreateBot, describeCreateFailure, dispatchCreate, sameCreateSession } from './connection/createOutcome';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
 import type { BodyPart, BotAvatar, CenterFileRecord } from '../../center-contract/index.js';
+import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
 import { GOOGLE_APPROVAL_ACTION } from '../../center-contract/google-workspace.js';
 import type { DesktopIdentity, DesktopPanelApi } from './connection/types.ts';
 import type { DesktopUiProfile, CenterModelPicker } from '../../host-core/desktop-client.js';
@@ -197,7 +201,6 @@ import {
   DEFAULT_PRIMARY_ROLE,
   CREATE_ATTEMPT_KEY,
   SOUL_MAX_BYTES,
-  GroupCreateAttempt,
   RoomDeleteAttempt,
   RoomDeleteModalState,
   BotConfirmModalState,
@@ -709,7 +712,10 @@ export function HostPage({
   const [groupSearchQuery, setGroupSearchQuery] = useState('');
   const [groupCreating, setGroupCreating] = useState(false);
   const [groupCreateError, setGroupCreateError] = useState('');
-  const [groupCreateAttempt, setGroupCreateAttempt] = useState<GroupCreateAttempt | null>(null);
+  const groupAccount = JSON.stringify([activeCenter, remoteIdentity?.profileId, remoteIdentity?.kind,
+    remoteIdentity?.kind === 'relay' ? null : resolvedLocalDeviceId]);
+  const [groupCreateAttempts, setGroupCreateAttempt] = useCreateAttempts<FrozenGroupCreateAttempt>();
+  const groupCreateAttempt = groupCreateAttempts.get(groupAccount) ?? null;
   const groupCreateFlight = useRef(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
@@ -2450,13 +2456,18 @@ export function HostPage({
     scopeAccountRef.current = scopeAccountKey;
     unconfirmedRoomDeletesRef.current.clear();
     setRoomDeleteModal(null);
-    setGroupCreateAttempt(null);
-    setGroupCreateError('');
-    if (screen === 'group-create') {
-      if (!popCurrentScreen()) nav.resetTo({ screen: 'hub' });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeAccountKey]);
+
+  const groupAccountRef = useRef(groupAccount);
+  useLayoutEffect(() => {
+    if (groupAccountRef.current === groupAccount) return;
+    groupAccountRef.current = groupAccount;
+    setGroupCreateError('');
+    setGroupTitle('');
+    setGroupMembers([]);
+    setGroupSearchQuery('');
+    if (nav.stackRef.current.at(-1)?.screen === 'group-create' && !popCurrentScreen()) nav.resetTo({ screen: 'hub' });
+  }, [groupAccount, nav.stackRef, nav.resetTo, popCurrentScreen]);
 
   const scopeForBot = (bot: UnifiedBotItem) => {
     const deviceId = bot.hostKind === 'local'
@@ -3638,6 +3649,15 @@ export function HostPage({
     }
   }, [roomWriteTargetApiMap, remoteDevices]);
 
+  const captureCreateView = useCallback(() => {
+    const scope = localBotsScopeRef.current;
+    const device = localHostRef.current?.deviceId;
+    const entry = nav.stackRef.current.at(-1);
+    return () => localBotsMounted.current && localBotsScopeRef.current === scope &&
+      (!device || device === localHostRef.current?.deviceId) && nav.stackRef.current.at(-1) === entry &&
+      sameCreateSession(remoteIdentity, remoteClientRef.current?.api.identity);
+  }, [nav.stackRef, remoteIdentity]);
+
   const openCreateGroupPage = useCallback(() => {
     setHubAddMenuOpen(false);
     setHubContextMenu(null);
@@ -3664,69 +3684,64 @@ export function HostPage({
 
   const discardGroupCreateAttempt = useCallback(() => {
     if (groupCreating) return;
-    setGroupCreateAttempt(null);
+    setGroupCreateAttempt(groupAccount, null);
     setGroupCreateError('');
-  }, [groupCreating]);
+  }, [groupCreating, groupAccount, setGroupCreateAttempt]);
 
   const handleCreateGroup = useCallback(async () => {
     if (groupCreateFlight.current || groupCreating) return;
-    let attempt = groupCreateAttempt;
-    if (!attempt) {
-      const draft = prepareGroupCreateDraft(groupMembers, groupTitle);
-      if ('error' in draft) {
-        setGroupCreateError(t(draft.error.zh, draft.error.en));
-        return;
-      }
-      if (getOrCreateRemoteClient && !remoteClientRef.current) {
-        await ensureRemoteApi();
-      }
-      const localId = localHostRef.current?.deviceId ?? localHost?.deviceId;
-      const targetDeviceId = pickGroupAuthorityDeviceId(draft.members, localId, deviceId => {
-        if (resolveGroupWriteApi(deviceId)) return true;
-        return deviceId === localId && localHostRef.current?.phase === 'running' &&
-          (!getOrCreateRemoteClient || centerConn.ready);
-      });
-      if (!targetDeviceId) {
-        setGroupCreateError(
-          t('所选成员所在设备当前均离线或未连接中心，请至少包含一位在线设备上的 Bot。',
-            'All selected bots are on offline or disconnected hosts. Include at least one bot on an online host.'),
-        );
-        return;
-      }
-      attempt = {
-        ...freezeGroupCreateAttempt(draft, targetDeviceId, uuid()),
-        profileId: remoteClientRef.current?.api.identity?.profileId,
-      };
-    } else if (getOrCreateRemoteClient && !remoteClientRef.current) {
-      await ensureRemoteApi();
-    }
-
-    const wApi = resolveGroupWriteApi(attempt.targetDeviceId);
-    const wIdentity = wApi?.identity;
-    const canFallbackLocal =
-      attempt.targetDeviceId === localHostRef.current?.deviceId &&
-      localHostRef.current?.phase === 'running' &&
-      (!getOrCreateRemoteClient || centerConn.ready);
-    if (!(wApi && wIdentity && wApi.transportConnected) && !canFallbackLocal) {
-      setGroupCreateError(
-        groupCreateAttempt
-          ? t('目标权威节点当前未连接或离线，请恢复连接后再按原请求重试。',
-              'Authority host is offline or disconnected; reconnect before retrying with the original request.')
-          : t('目标节点当前未连接或离线，请恢复连接后再试。', 'Target host is offline or disconnected; reconnect and retry.'),
-      );
+    const isCurrent = captureCreateView();
+    if (!isCurrent()) return;
+    const draft = groupCreateAttempt ? null : prepareGroupCreateDraft(groupMembers, groupTitle);
+    if (draft && 'error' in draft) {
+      setGroupCreateError(t(draft.error.zh, draft.error.en));
       return;
     }
-
     groupCreateFlight.current = true;
     setGroupCreating(true);
     setGroupCreateError('');
+    let confirmed = false;
     try {
+      if (getOrCreateRemoteClient && !remoteClientRef.current) await ensureRemoteApi();
+      if (!isCurrent()) return;
+      let attempt = groupCreateAttempt;
+      if (draft) {
+        const localId = localHostRef.current?.deviceId ?? localHost?.deviceId;
+        const target = pickGroupAuthorityDeviceId(draft.members, localId, deviceId =>
+          Boolean(resolveGroupWriteApi(deviceId)) || (deviceId === localId && localHostRef.current?.phase === 'running' &&
+            (!getOrCreateRemoteClient || centerConn.ready)));
+        if (!target) {
+          setGroupCreateError(t('所选成员所在设备当前均离线或未连接中心，请至少包含一位在线设备上的 Bot。',
+            'All selected bots are on offline or disconnected hosts. Include at least one bot on an online host.'));
+          return;
+        }
+        attempt = freezeGroupCreateAttempt(draft, target, uuid());
+      }
+      if (!attempt) return;
+      const wApi = resolveGroupWriteApi(attempt.targetDeviceId);
+      const wIdentity = wApi?.identity;
+      const canFallbackLocal = attempt.targetDeviceId === localHostRef.current?.deviceId &&
+        localHostRef.current?.phase === 'running' && (!getOrCreateRemoteClient || centerConn.ready);
+      if (!(wApi && wIdentity && wApi.transportConnected) && !canFallbackLocal) {
+        setGroupCreateError(groupCreateAttempt
+          ? t('目标权威节点当前未连接或离线，请恢复连接后再按原请求重试。', 'Authority host offline. Reconnect and retry the original request.')
+          : t('目标节点当前未连接或离线，请恢复连接后再试。', 'Target host is offline or disconnected; reconnect and retry.'));
+        return;
+      }
       const input = groupCreateInput(attempt);
-      const createdScope: ScopeInfo = wApi && wIdentity && wApi.transportConnected
-        ? await wApi.mutateIntent(wIdentity, 'createScope', { input })
-        : ((await BotHost.call({ method: 'createScope', params: { input } })).result as ScopeInfo);
-
-      setGroupCreateAttempt(null);
+      setGroupCreateAttempt(groupAccount, attempt);
+      const result = await dispatchCreate(async () => wApi && wIdentity && wApi.transportConnected
+        ? wApi.mutateIntent(wIdentity, 'createScope', { input })
+        : (await BotHost.call({ method: 'createScope', params: { input } })).result as ScopeInfo, Boolean(groupCreateAttempt));
+      if (!isCurrent()) return;
+      if (result.status !== 'created') {
+        if (!result.mayExist) setGroupCreateAttempt(groupAccount, null);
+        setGroupCreateError(describeCreateFailure(result.status, errorText(result.error), 'createScope', t, result.mayExist));
+        return;
+      }
+      confirmed = true;
+      const createdScope = result.value;
+      setGroupCreateAttempt(groupAccount, null);
       setGroupCreateError('');
       setGroupTitle('');
       setGroupMembers([]);
@@ -3762,47 +3777,19 @@ export function HostPage({
         nav.resetTo({ screen: 'hub' });
       }
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      const outcome = (err as { outcome?: string })?.outcome;
-      const definite =
-        outcome === 'not-sent' ||
-        (outcome === 'responded' &&
-          [
-            'INVALID_INPUT',
-            'INVALID_ARGUMENT',
-            'SCOPE_FORBIDDEN',
-            'REQUEST_CONFLICT',
-            'CENTER_OFFLINE',
-            'RUNTIME_BUSY',
-            'OFFLINE',
-            'CONTROL_UNAVAILABLE',
-          ].includes(code)) ||
-        (outcome === undefined &&
-          [
-            'INVALID_INPUT',
-            'INVALID_ARGUMENT',
-            'SCOPE_FORBIDDEN',
-            'REQUEST_CONFLICT',
-            'CENTER_OFFLINE',
-            'RUNTIME_BUSY',
-          ].includes(code));
-      if (definite) {
-        setGroupCreateAttempt(null);
-        setGroupCreateError(errorText(err));
-      } else {
-        setGroupCreateAttempt(attempt);
-        setGroupCreateError(
-          t(`${errorText(err)}（结果未确认，已冻结原请求 ID，可按原请求安全重试）`,
-            `${errorText(err)} (Outcome unconfirmed; original request ID frozen for idempotent retry)`),
-        );
-      }
+      if (isCurrent()) setGroupCreateError(confirmed
+        ? t(`群聊已创建，但后续操作失败：${errorText(err)}`, `Group created, but follow-up failed: ${errorText(err)}`)
+        : describeCreateFailure('not-sent', errorText(err), 'createScope', t, Boolean(groupCreateAttempt)));
     } finally {
       groupCreateFlight.current = false;
       if (localBotsMounted.current) setGroupCreating(false);
     }
   }, [
     groupCreating,
+    groupAccount,
+    captureCreateView,
     groupCreateAttempt,
+    setGroupCreateAttempt,
     groupMembers,
     groupTitle,
     getOrCreateRemoteClient,
@@ -4424,6 +4411,54 @@ export function HostPage({
     setAvatarVersion(v => v + 1);
   };
 
+  const leaveCreateBotForm = (localBot?: UnifiedBotItem) => {
+    if (nav.stackRef.current.at(-2)?.screen === 'group-create') {
+      if (!popCurrentScreen()) nav.resetTo({ screen: 'hub' });
+    } else if (localBot) openBotChat(localBot);
+    else nav.resetTo({ screen: 'hub' });
+  };
+
+  const otherCreateProfile = !!createAttempt?.profileId && createAttempt.profileId !== remoteIdentity?.profileId;
+  const reconcileCreateAttempt = () => {
+    if (action.busy || !createAttempt || otherCreateProfile) return;
+    const isCurrent = captureCreateView();
+    if (!isCurrent()) return;
+    const { target, profileId, requestId } = createAttempt;
+    void action.run(async () => {
+      let found = false;
+      try {
+        if (target === 'local') {
+          const snap = await ensureLocalHostRunning();
+          if (!isCurrent()) return;
+          if (snap?.phase !== 'running') throw new Error(t('本机服务未运行', 'Local host not running'));
+          found = Boolean((await BotHost.call({ method: 'findByRequest', params: { requestId } })).result);
+          if (found && isCurrent()) await syncLocalBots(snap);
+        } else {
+          const api = remoteClientRef.current?.api;
+          if (!api?.transportConnected || api.identity?.profileId !== profileId) {
+            throw new Error(t('原连接不可用', 'Original connection unavailable'));
+          }
+          const identity = api.identityForTarget(target);
+          const bot = await api.call(identity, 'findByRequest', { requestId });
+          if (!isCurrent()) return;
+          found = Boolean(bot);
+          if (bot) {
+            await confirmFoundCreateBot(api, identity, requestId, bot);
+            if (isCurrent()) await syncRemoteBots();
+          }
+        }
+        if (!isCurrent()) return;
+        if (!found) throw new Error(t('尚未找到原请求，已保留原 ID', 'Original request not found yet; its ID is retained'));
+        setCreateAttempt(null);
+        leaveCreateBotForm();
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (found) throw new Error(t(`已找到原 Bot，但核对后的操作失败：${errorText(error)}`, `Bot found, but follow-up failed: ${errorText(error)}`));
+        throw error;
+      }
+    });
+  };
+
   // Save in Edit Bot / Create Bot (15847.jpg "完成")
   const handleSaveBotEdit = (scope: 'all' | 'profile' | 'cwd' = 'all') => {
     if (action.busy || editSaveInFlight.current) return;
@@ -4435,233 +4470,115 @@ export function HostPage({
 
       if (editMode === 'create') {
         const targetHost = mustCreatePrimaryBot ? 'local' : editTargetHost;
-        const shouldMakePrimary = editMakePrimary || mustCreatePrimaryBot;
-        const selectedPreset =
-          selectedCreatePresetId && remoteConnected && remoteIdentity && remoteClientRef.current
-            ? centerBotPresets.find(item => item.id === selectedCreatePresetId) ?? null
-            : null;
-        if (targetHost !== 'local' && (!remoteConnected || !remoteIdentity || !remoteClientRef.current || !remoteDevices.some(device => device.deviceId === targetHost && device.online))) throw new Error(t('所选设备不可用，未创建 Bot', 'Selected device unavailable; bot was not created'));
-        if (createAttempt) throw new Error(t('创建回执未确认，请在待发送中按原 ID 对账', 'Creation unconfirmed; reconcile the original ID in Pending'));
-        if (targetHost === 'local') {
-          const snap = await ensureLocalHostRunning();
-          if (!snap || snap.phase !== 'running') throw new Error(t('正在初始化运行环境，请稍后再试', 'Initializing runtime, please try again shortly'));
+        const local = targetHost === 'local';
+        const api = remoteClientRef.current?.api;
+        const isCurrent = captureCreateView();
+        if (!isCurrent()) return;
+        if (createAttempt) throw new Error(t('创建结果未确认，请按原 ID 对账', 'Creation unconfirmed; check the original request'));
+        if (!local && (!remoteConnected || !remoteIdentity || !api || !remoteDevices.some(device => device.deviceId === targetHost && device.online))) {
+          throw new Error(t('所选设备不可用，创建请求未发出', 'Selected device unavailable; create request not sent'));
         }
-        const requestId = uuid();
-        setCreateAttempt({ requestId, target: targetHost, ...(targetHost !== 'local' ? { profileId: remoteIdentity?.profileId } : {}) });
+        const snap = local ? await ensureLocalHostRunning() : undefined;
+        if (!isCurrent()) return;
+        if (local && snap?.phase !== 'running') throw new Error(t('正在初始化运行环境，创建请求未发出', 'Runtime initializing; create request not sent'));
+        const targetIdentity = local ? null : api!.identityForTarget(targetHost);
+        const shouldMakePrimary = editMakePrimary || mustCreatePrimaryBot;
+        const params = {
+          requestId: uuid(), role: roleName, description: editSubtitle.trim(), modelRef: null,
+          ...(editCwd.trim() ? { cwd: editCwd.trim() } : {}),
+          ...(shouldMakePrimary ? { makePrimary: true } : {}),
+        };
+        setCreateAttempt({ requestId: params.requestId, target: targetHost, profileId: remoteIdentity?.profileId });
+        const result = await dispatchCreate(async () => local
+          ? (await BotHost.call({ method: 'createBot', params })).result as HostBot
+          : api!.mutateIntent(targetIdentity!, 'createBot', params));
+        if (!isCurrent()) return;
+        if (result.status !== 'created') {
+          if (!result.mayExist) setCreateAttempt(null);
+          throw new Error(describeCreateFailure(result.status, errorText(result.error), 'createBot', t));
+        }
 
-        if (targetHost === 'local') {
-          const snap = await ensureLocalHostRunning();
-          if (!snap || snap.phase !== 'running') {
-            throw new Error(t('正在初始化运行环境，请稍后再试', 'Initializing runtime, please try again shortly'));
-          }
-          const env = await BotHost.call({
-            method: 'createBot',
-            params: {
-              requestId,
-              role: roleName,
-              description: editSubtitle.trim(),
-              ...(editCwd.trim() ? { cwd: editCwd.trim() } : {}),
-              modelRef: null,
-              ...(shouldMakePrimary ? { makePrimary: true } : {}),
-            },
-          }).catch(error => { if (error?.outcome === 'not-sent') setCreateAttempt(null); throw error; });
-          setCreateAttempt(null);
-          const created = env.result as HostBot;
-          const key = `local:local:${created.botId}`;
-          saveBotAvatarConfig(botAvatarKey(created), editAvatarPreset);
+        const created = result.value;
+        const key = local ? `local:local:${created.botId}` : `remote:${targetIdentity!.profileId}:${targetHost}:${created.botId}`;
+        const deviceId = local ? (created.deviceId || snap?.deviceId) : targetHost;
+        let assignedModelRef = created.modelRef;
+        const warn = (error: unknown) => {
+          if (isCurrent()) notify({ id: `bot-create-setup:${created.botId}`, tone: 'warning',
+            title: t(`Bot 已创建，但后续操作失败：${errorText(error)}`, `Bot created, but follow-up failed: ${errorText(error)}`) });
+        };
+        try {
+          saveBotAvatarConfig(botAvatarKey(local ? created : { deviceId: targetHost, botId: created.botId }), editAvatarPreset);
           setAvatarVersion(v => v + 1);
-          updateBotMeta(key, {
-            customName: roleName,
-            subtitle: editSubtitle.trim(),
-            lastText: '',
-            updatedAt: Date.now(),
-            unread: false,
-          });
+          updateBotMeta(key, { customName: roleName, subtitle: params.description, lastText: '', updatedAt: Date.now(), unread: false });
+          const selectedPreset = remoteConnected && remoteIdentity && api
+            ? centerBotPresets.find(item => item.id === selectedCreatePresetId) : null;
+          const centerTarget = api && remoteConnected && remoteIdentity && deviceId &&
+            (remoteIdentity.kind === 'relay' || remoteIdentity.targetDeviceId === deviceId)
+            ? api.identityForTarget(deviceId) : null;
+          const getSoul = async () => parseBotSoul(local
+            ? (await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } })).result
+            : await api!.call(targetIdentity!, 'getBotSoul', { botId: created.botId }));
+          const setSoul = async (expectedRevision: string, text: string) => {
+            if (!isCurrent()) return;
+            const params = { botId: created.botId, input: { expectedRevision, text } };
+            if (local) await BotHost.call({ method: 'setBotSoul', params });
+            else await api!.call(targetIdentity!, 'setBotSoul', params);
+          };
+          let refreshCenter = false;
           if (selectedPreset) {
-            const presetResult = await applyBotPresetAfterCreate({
-              preset: selectedPreset,
-              getSoul: async () => {
-                const soulEnv = await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } });
-                return parseBotSoul(soulEnv.result);
-              },
-              setSoul: async (expectedRevision, text) => {
-                await BotHost.call({
-                  method: 'setBotSoul',
-                  params: { botId: created.botId, input: { expectedRevision, text } },
+            const presetResult = await applyBotPresetAfterCreate({ preset: selectedPreset, getSoul, setSoul,
+              enableSkill: async installationId => {
+                if (!isCurrent()) return;
+                if (!api || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
+                await api.broker(centerTarget, 'center_bot_capability_set', {
+                  deviceId: centerTarget.targetDeviceId, botId: created.botId, installationId,
+                  expectedRevision: 0, enabled: true, overrides: {},
                 });
-              },
-              enableSkill: async (installationId) => {
-                const api = remoteClientRef.current?.api;
-                const targetDeviceId = created.deviceId || localHost?.deviceId || localHostRef.current?.deviceId;
-                if (!remoteConnected || !remoteIdentity || !api || !targetDeviceId) {
-                  throw new Error(t('中心连接不可用', 'Center connection unavailable'));
-                }
-                await api.broker(api.identityForTarget(targetDeviceId), 'center_bot_capability_set', {
-                  deviceId: targetDeviceId,
-                  botId: created.botId,
-                  installationId,
-                  expectedRevision: 0,
-                  enabled: true,
-                  overrides: {},
-                });
-              },
-              t,
+              }, t,
             });
+            if (!isCurrent()) return;
             setSelectedCreatePresetId(null);
-            if (presetResult.enabledSkillNames.length > 0 && remoteConnected && remoteIdentity && remoteClientRef.current) {
-              void syncRemoteBots();
-            }
-            const presetWarning = formatPresetApplyWarning(presetResult, t);
-            if (presetWarning) {
-              notify({
-                id: `bot-preset-apply:${created.botId}`,
-                tone: 'warning',
-                title: presetWarning,
-                durationMs: 7000,
+            refreshCenter ||= presetResult.enabledSkillNames.length > 0;
+            const warning = formatPresetApplyWarning(presetResult, t);
+            if (warning) notify({ id: `bot-preset-apply:${created.botId}`, tone: 'warning', title: warning, durationMs: 7000 });
+          } else if (local && soulDraft.trim()) {
+            try {
+              const soul = await getSoul();
+              if (soul) await setSoul(soul.revision, soulDraft);
+            } catch (error) { warn(error); }
+          }
+          if (!isCurrent()) return;
+          const modelRef = editModelRef.trim();
+          if (modelRef) {
+            try {
+              if (!api || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
+              const target = { deviceId: centerTarget.targetDeviceId, botId: created.botId };
+              const cfg = await api.broker(centerTarget, 'center_bot_model_get', target);
+              if (!isCurrent()) return;
+              await api.broker(centerTarget, 'center_bot_model_set', { ...target, expectedRevision: cfg.revision,
+                value: applyBotModelOverridePatch(cfg.overrides, { modelRef }),
               });
-            }
-          } else if (soulDraft.trim()) {
-            try {
-              const soulEnv = await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } });
-              const s = parseBotSoul(soulEnv.result);
-              if (s) {
-                await BotHost.call({
-                  method: 'setBotSoul',
-                  params: { botId: created.botId, input: { expectedRevision: s.revision, text: soulDraft } },
-                });
-              }
-            } catch {
-              // Ignore optional soul init failure
-            }
+              assignedModelRef = modelRef;
+              refreshCenter = true;
+            } catch (error) { warn(error); }
           }
-          let assignedModelRef = created.modelRef;
-          if (editModelRef.trim() && remoteConnected && remoteIdentity && remoteClientRef.current) {
-            try {
-              const api = remoteClientRef.current.api;
-              const targetDeviceId = created.deviceId || localHost?.deviceId;
-              if (targetDeviceId) {
-                const targetIdentity = api.identityForTarget(targetDeviceId);
-                const cfg = await api.broker(targetIdentity, 'center_bot_model_get', {
-                  deviceId: targetDeviceId,
-                  botId: created.botId,
-                });
-                await api.broker(targetIdentity, 'center_bot_model_set', {
-                  deviceId: targetDeviceId,
-                  botId: created.botId,
-                  expectedRevision: cfg.revision,
-                  value: { ...cfg.overrides, modelRef: editModelRef.trim() },
-                });
-                assignedModelRef = editModelRef.trim();
-                void syncRemoteBots();
-              }
-            } catch {
-              // Bot creation succeeded; keep going if optional post-create model assignment fails
-            }
-          }
-          await syncLocalBots(snap);
-          const localCreateStack = nav.stackRef.current;
-          const localCreatedFromGroupCreate =
-            localCreateStack[localCreateStack.length - 1]?.screen === 'bot-edit' &&
-            localCreateStack[localCreateStack.length - 2]?.screen === 'group-create';
-          if (localCreatedFromGroupCreate) {
-            if (!popCurrentScreen()) nav.resetTo({ screen: 'hub' });
-          } else {
-            openBotChat({
-              key,
-              deviceId: created.deviceId,
-              botId: created.botId,
-              role: roleName,
-              cwd: created.cwd,
-              modelRef: assignedModelRef,
-              createdAt: created.createdAt,
-              isPrimary: created.isPrimary ?? shouldMakePrimary,
-              hostKind: 'local',
-              hostId: 'local',
-              hostLabel: t('本机', 'Local'),
-            });
-          }
-        } else if (remoteIdentity && remoteClientRef.current) {
-          const api = remoteClientRef.current.api;
-          const targetIdentity = api.identityForTarget(targetHost);
-          const created = (await api.mutateIntent(targetIdentity, 'createBot', {
-            requestId,
-            role: roleName,
-            description: editSubtitle.trim(),
-            ...(editCwd.trim() ? { cwd: editCwd.trim() } : {}),
-            modelRef: null,
-            ...(shouldMakePrimary ? { makePrimary: true } : {}),
-          }).catch(error => { if (error?.outcome === 'not-sent') setCreateAttempt(null); throw error; })) as unknown as HostBot;
+          if (!isCurrent()) return;
+          if (local) {
+            if (refreshCenter) void syncRemoteBots().catch(warn);
+            await syncLocalBots(snap);
+          } else await syncRemoteBots();
+        } catch (error) { warn(error); }
+        if (!isCurrent()) return;
+        try {
           setCreateAttempt(null);
-          const key = `remote:${remoteIdentity.profileId}:${targetHost}:${created.botId}`;
-          saveBotAvatarConfig(botAvatarKey({ deviceId: targetHost, botId: created.botId }), editAvatarPreset);
-          setAvatarVersion(v => v + 1);
-          updateBotMeta(key, {
-            customName: roleName,
-            subtitle: editSubtitle.trim(),
-            lastText: '',
-            updatedAt: Date.now(),
-            unread: false,
-          });
-          if (selectedPreset) {
-            const presetResult = await applyBotPresetAfterCreate({
-              preset: selectedPreset,
-              getSoul: async () =>
-                parseBotSoul(await api.call(targetIdentity, 'getBotSoul', { botId: created.botId })),
-              setSoul: async (expectedRevision, text) => {
-                await api.call(targetIdentity, 'setBotSoul', {
-                  botId: created.botId,
-                  input: { expectedRevision, text },
-                });
-              },
-              enableSkill: async (installationId) => {
-                await api.broker(api.identityForTarget(targetHost), 'center_bot_capability_set', {
-                  deviceId: targetHost,
-                  botId: created.botId,
-                  installationId,
-                  expectedRevision: 0,
-                  enabled: true,
-                  overrides: {},
-                });
-              },
-              t,
-            });
-            setSelectedCreatePresetId(null);
-            const presetWarning = formatPresetApplyWarning(presetResult, t);
-            if (presetWarning) {
-              notify({
-                id: `bot-preset-apply:${created.botId}`,
-                tone: 'warning',
-                title: presetWarning,
-                durationMs: 7000,
-              });
-            }
-          }
-          if (editModelRef.trim()) {
-            try {
-              const cfg = await api.broker(targetIdentity, 'center_bot_model_get', {
-                deviceId: targetHost,
-                botId: created.botId,
-              });
-              await api.broker(targetIdentity, 'center_bot_model_set', {
-                deviceId: targetHost,
-                botId: created.botId,
-                expectedRevision: cfg.revision,
-                value: { ...cfg.overrides, modelRef: editModelRef.trim() },
-              });
-            } catch {
-              // Bot creation succeeded; keep going if optional post-create model assignment fails
-            }
-          }
-          await syncRemoteBots();
-          const remoteCreateStack = nav.stackRef.current;
-          const remoteCreatedFromGroupCreate =
-            remoteCreateStack[remoteCreateStack.length - 1]?.screen === 'bot-edit' &&
-            remoteCreateStack[remoteCreateStack.length - 2]?.screen === 'group-create';
-          if (remoteCreatedFromGroupCreate) {
-            if (!popCurrentScreen()) nav.resetTo({ screen: 'hub' });
-          } else {
-            nav.resetTo({ screen: 'hub' });
-          }
+          leaveCreateBotForm(local ? {
+            key, deviceId: created.deviceId, botId: created.botId, role: roleName,
+            cwd: created.cwd, modelRef: assignedModelRef, createdAt: created.createdAt,
+            isPrimary: created.isPrimary ?? shouldMakePrimary, hostKind: 'local', hostId: 'local', hostLabel: t('本机', 'Local'),
+          } : undefined);
+        } catch (error) {
+          warn(error);
+          nav.resetTo({ screen: 'hub' });
         }
       } else if (activeBot) {
         const trimmedCwd = editCwd.trim();
@@ -8139,52 +8056,9 @@ export function HostPage({
           editModelRef={editModelRef}
           onChangeModelRef={setEditModelRef}
           createAttempt={createAttempt}
-          onReconcileCreateAttempt={() => {
-            if (!createAttempt) return;
-            void action.run(async () => {
-              let found: unknown;
-              if (createAttempt.target === 'local') {
-                const snap = await ensureLocalHostRunning();
-                if (!snap || snap.phase !== 'running') throw new Error('Host unavailable');
-                found = (
-                  await BotHost.call({
-                    method: 'findByRequest',
-                    params: { requestId: createAttempt.requestId },
-                  })
-                ).result;
-                if (found) await syncLocalBots(snap);
-              } else {
-                const api = remoteClientRef.current?.api;
-                if (
-                  !api ||
-                  !api.transportConnected ||
-                  api.identity?.profileId !== createAttempt.profileId
-                ) {
-                  throw new Error('Original connection unavailable');
-                }
-                found = await api.call(
-                  api.identityForTarget(createAttempt.target),
-                  'findByRequest',
-                  { requestId: createAttempt.requestId },
-                );
-                if (found) await syncRemoteBots();
-              }
-              if (!found) {
-                throw new Error(t('尚未找到原请求，保持原 ID，不能重新创建', 'Original request not found; retain its ID and do not recreate'));
-              }
-              setCreateAttempt(null);
-              const reconcileStack = nav.stackRef.current;
-              if (
-                reconcileStack[reconcileStack.length - 1]?.screen === 'bot-edit' &&
-                reconcileStack[reconcileStack.length - 2]?.screen === 'group-create'
-              ) {
-                if (!popScreen()) nav.resetTo({ screen: 'hub' });
-              } else {
-                nav.resetTo({ screen: 'hub' });
-              }
-            });
-          }}
-          onClearCreateAttempt={() => setCreateAttempt(null)}
+          otherCreateProfile={otherCreateProfile}
+          onReconcileCreateAttempt={reconcileCreateAttempt}
+          onClearCreateAttempt={() => { if (!action.busy) setCreateAttempt(null); }}
           hasRemoteConfigured={hasRemoteConfigured}
           localDeviceId={localHost?.deviceId}
           remoteDevices={remoteDevices}

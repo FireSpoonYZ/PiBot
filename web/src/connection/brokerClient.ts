@@ -362,27 +362,30 @@ export class BrokerClient implements DesktopPanelApi {
   ): Promise<RemoteControlMethodMap[M]['result']> {
     this.assertCurrent(identity);
     this.assertTransport();
-    // 冻结复制 params（含调用方 requestId）；后续派发使用冻结副本。
-    const frozenParams = JSON.parse(JSON.stringify(params)) as RemoteControlMethodMap[M]['params'];
-    const intent: DesktopUiIntent = {
-      id: crypto.randomUUID(),
-      profileId: identity.profileId,
-      targetDeviceId: identity.targetDeviceId,
-      method,
-      params: frozenParams,
-      outcome: 'unconfirmed',
-    };
-    // 先持久化 unconfirmed（冻结身份与方法参数）；本地写失败绝不派发远程 mutation。
-    await this.ensureWriteReady();
+    let intent: DesktopUiIntent<M>;
     try {
+      intent = {
+        id: crypto.randomUUID(),
+        profileId: identity.profileId,
+        targetDeviceId: identity.targetDeviceId,
+        method,
+        params: JSON.parse(JSON.stringify(params)) as RemoteControlMethodMap[M]['params'],
+        outcome: 'unconfirmed',
+      };
+      await this.ensureWriteReady();
       await this.writeUi((s) => ({ ...s, intents: [...s.intents, intent] }));
     } catch (e) {
-      throw toError(e);
+      const err = toError(e);
+      // A failure preparing the local intent cannot have dispatched the Host create.
+      if (method === 'createBot' || method === 'createScope') {
+        throw new DesktopRemoteError({ code: err.code, message: err.message, outcome: 'not-sent' });
+      }
+      throw err;
     }
     let result: RemoteControlMethodMap[M]['result'];
     try {
       // 持久化后走重新校验 identity 的 call（防止旧 profile 路由到新连接）。
-      result = await this.call(identity, method, frozenParams);
+      result = await this.call(identity, method, intent.params);
     } catch (e) {
       const err = toError(e);
       try {

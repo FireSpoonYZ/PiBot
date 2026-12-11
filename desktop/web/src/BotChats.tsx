@@ -221,6 +221,8 @@ import {
   toggleGroupMember,
   type FrozenGroupCreateAttempt,
 } from '../../../web/src/gbot-ui/groupCreate';
+import { useCreateAttempts } from '../../../web/src/gbot-ui/useCreateAttempts';
+import { confirmFoundCreateBot, describeCreateFailure, dispatchCreate, sameCreateSession } from '../../../web/src/connection/createOutcome';
 import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
 import {
@@ -742,11 +744,23 @@ function presetCategoryLabel(
   }
 }
 
+function useCurrentCreateForm(api: DesktopPanelApi) {
+  const owner = api.identity;
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return { mounted, isCurrent: () => mounted.current && sameCreateSession(owner, api.identity) };
+}
+
 function CreateBotForm({
   api,
   devices,
   bots,
   initialDeviceId = '',
+  requestIdFor,
+  onRequestId,
   onCreated,
   onCancel,
 }: {
@@ -754,6 +768,8 @@ function CreateBotForm({
   devices: DevicesDirectoryItem[];
   bots: BotDirectoryEntry[];
   initialDeviceId?: string;
+  requestIdFor(deviceId: string): string | null;
+  onRequestId(deviceId: string, requestId: string | null): void;
   onCreated: (deviceId: string, bot: BotRecord) => void;
   onCancel?: () => void;
 }) {
@@ -770,17 +786,12 @@ function CreateBotForm({
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [makePrimary, setMakePrimary] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [locked, setLocked] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const frozenRequestId = requestIdFor(deviceId);
+  const locked = Boolean(frozenRequestId) || completed;
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const { mounted, isCurrent } = useCurrentCreateForm(api);
   const sendingRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     const id = api.identity;
@@ -788,7 +799,7 @@ function CreateBotForm({
     let active = true;
     void api.broker(id, 'center_model_picker_get', {}).then(
       (picker) => {
-        if (active && mountedRef.current) setModelCatalog(picker);
+        if (active && mounted.current) setModelCatalog(picker);
       },
       () => {},
     );
@@ -806,12 +817,12 @@ function CreateBotForm({
     let active = true;
     void api.broker(id, 'center_bot_presets_get', {}).then(
       (res) => {
-        if (active && mountedRef.current) {
+        if (active && mounted.current) {
           setPresets(Array.isArray(res?.presets) ? res.presets : []);
         }
       },
       () => {
-        if (active && mountedRef.current) setPresets([]);
+        if (active && mounted.current) setPresets([]);
       },
     );
     return () => {
@@ -873,11 +884,39 @@ function CreateBotForm({
 
   function handleSelectDevice(nextDeviceId: string) {
     setDeviceId(nextDeviceId);
+    setError(null);
     setMakePrimary(false);
   }
 
+  async function reconcile() {
+    if (!frozenRequestId || sendingRef.current || !isCurrent()) return;
+    sendingRef.current = true;
+    setBusy(true);
+    setError(null);
+    let found = false;
+    try {
+      const identity = api.identityForTarget(deviceId);
+      const bot = await api.call(identity, 'findByRequest', { requestId: frozenRequestId });
+      if (!isCurrent()) return;
+      if (!bot) throw new Error(t('尚未找到原请求', 'Original request not found yet'));
+      found = true;
+      await confirmFoundCreateBot(api, identity, frozenRequestId, bot);
+      if (!isCurrent()) return;
+      setCompleted(true);
+      onRequestId(deviceId, null);
+      onCreated(deviceId, bot);
+    } catch (error) {
+      if (isCurrent()) setError(found
+        ? t(`已找到原 Bot，但后续操作失败：${errText(error)}`, `Bot found, but follow-up failed: ${errText(error)}`)
+        : t(`暂时无法核对原请求：${errText(error)}`, `Cannot confirm the original request yet: ${errText(error)}`));
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function submit() {
-    if (sendingRef.current || busy || locked) return;
+    if (sendingRef.current || busy || locked || !isCurrent()) return;
     if (!deviceId || !devices.some((d) => d.deviceId === deviceId && d.online)) {
       setError('请选择在线目标设备；目标失效时不会改用本机。');
       return;
@@ -886,95 +925,106 @@ function CreateBotForm({
       setError('请输入 Bot 名称。');
       return;
     }
+    let identity: DesktopIdentity;
+    let requestId: string;
+    try {
+      identity = api.identityForTarget(deviceId);
+      requestId = crypto.randomUUID();
+    } catch (error) {
+      setError(describeCreateFailure('not-sent', errText(error), 'createBot', t));
+      return;
+    }
     sendingRef.current = true;
     setBusy(true);
     setError(null);
-    const requestId = crypto.randomUUID();
+    onRequestId(deviceId, requestId);
     const presetToApply = selectedPreset;
     try {
-      const identity = api.identityForTarget(deviceId);
-      const bot = await api.mutateIntent(identity, 'createBot', {
+      const result = await dispatchCreate(() => api.mutateIntent(identity, 'createBot', {
         requestId,
         role: role.trim(),
         description: description.trim(),
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         modelRef: null,
         ...(effectiveMakePrimary ? { makePrimary: true } : {}),
-      });
-      if (!mountedRef.current) return;
-      let createdBot: BotRecord = effectiveMakePrimary ? { ...bot, isPrimary: true } : bot;
-      if (selectedModelRef && api.identity && api.transportConnected) {
-        try {
-          const cfg = await api.broker(api.identity, 'center_bot_model_get', { deviceId, botId: bot.botId });
-          await api.broker(api.identity, 'center_bot_model_set', {
-            deviceId,
-            botId: bot.botId,
-            expectedRevision: cfg.revision,
-            value: applyBotModelOverridePatch(cfg.overrides, { modelRef: selectedModelRef }),
-          });
-          createdBot = { ...createdBot, modelRef: selectedModelRef };
-        } catch {
-          // Bot 本体已创建成功；专属模型写入失败时仍进入对话，后续可在配置中调整。
-        }
+      }));
+      if (!isCurrent()) return;
+      if (result.status !== 'created') {
+        const message = errText(result.error);
+        if (!result.mayExist) onRequestId(deviceId, null);
+        setError(describeCreateFailure(result.status, message, 'createBot', t));
+        reportUnlessTargetOffline(api, result.error);
+        return;
       }
-      if (presetToApply) {
-        const result = await applyBotPresetAfterCreate({
-          preset: presetToApply,
-          getSoul: () => api.call(identity, 'getBotSoul', { botId: createdBot.botId }),
-          setSoul: (expectedRevision, text) =>
-            api.call(identity, 'setBotSoul', {
-              botId: createdBot.botId,
-              input: { expectedRevision, text },
-            }),
-          enableSkill: async (installationId) => {
-            const brokerIdentity = api.identity;
-            if (!brokerIdentity || !api.transportConnected) {
-              throw new Error(t('中心未连接', 'Center is not connected'));
-            }
-            return api.broker(brokerIdentity, 'center_bot_capability_set', {
+      try {
+        const bot = result.value;
+        let createdBot: BotRecord = effectiveMakePrimary ? { ...bot, isPrimary: true } : bot;
+        if (selectedModelRef) {
+          try {
+            const cfg = await api.broker(identity, 'center_bot_model_get', { deviceId, botId: bot.botId });
+            if (!isCurrent()) return;
+            await api.broker(identity, 'center_bot_model_set', {
+              deviceId,
+              botId: bot.botId,
+              expectedRevision: cfg.revision,
+              value: applyBotModelOverridePatch(cfg.overrides, { modelRef: selectedModelRef }),
+            });
+            createdBot = { ...createdBot, modelRef: selectedModelRef };
+          } catch (error) {
+            if (!isCurrent()) return;
+            notice.notify({ id: 'desktop-bot-model-warning', tone: 'warning', title: t(`Bot 已创建，但设置模型时出错：${errText(error)}`, `Bot created, but model setup failed: ${errText(error)}`) });
+          }
+          if (!isCurrent()) return;
+        }
+        if (presetToApply) {
+          const result = await applyBotPresetAfterCreate({
+            preset: presetToApply,
+            getSoul: () => api.call(identity, 'getBotSoul', { botId: createdBot.botId }),
+            setSoul: (expectedRevision, text) =>
+              api.call(identity, 'setBotSoul', {
+                botId: createdBot.botId,
+                input: { expectedRevision, text },
+              }),
+            enableSkill: (installationId) => api.broker(identity, 'center_bot_capability_set', {
               deviceId,
               botId: createdBot.botId,
               installationId,
               expectedRevision: 0,
               enabled: true,
               overrides: {},
-            });
-          },
-          t,
-        });
-        const warning = formatPresetApplyWarning(result, t);
-        if (warning) {
-          notice.notify({
-            id: 'desktop-bot-preset-warning',
-            tone: 'warning',
-            title: warning,
-            durationMs: 7000,
+            }),
+            t,
           });
+          if (!isCurrent()) return;
+          const warning = formatPresetApplyWarning(result, t);
+          if (warning) {
+            notice.notify({
+              id: 'desktop-bot-preset-warning',
+              tone: 'warning',
+              title: warning,
+              durationMs: 7000,
+            });
+          }
         }
+        if (!isCurrent()) return;
+        setRole('');
+        setDescription('');
+        setCwd('');
+        setSelectedModelRef('');
+        setSelectedPresetId(null);
+        setPresetCategory('all');
+        setCompleted(true);
+        onRequestId(deviceId, null);
+        onCreated(deviceId, createdBot);
+      } catch (error) {
+        if (!isCurrent()) return;
+        setCompleted(true);
+        onRequestId(deviceId, null);
+        setError(t(`Bot 已创建，但后续操作失败：${errText(error)}`, `Bot created, but follow-up failed: ${errText(error)}`));
       }
-      if (!mountedRef.current) return;
-      setRole('');
-      setDescription('');
-      setCwd('');
-      setSelectedModelRef('');
-      setSelectedPresetId(null);
-      setPresetCategory('all');
-      onCreated(deviceId, createdBot);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      if (
-        !isNotSent(e) &&
-        !(e && typeof e === 'object' && (e as { outcome?: string }).outcome === 'responded')
-      ) {
-        setLocked(true);
-      }
-      setError(
-        `${errText(e)}（结果尚未确认，可在发送记录里核对结果）`,
-      );
-      reportUnlessTargetOffline(api, e);
     } finally {
       sendingRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -987,6 +1037,18 @@ function CreateBotForm({
         void submit();
       }}
     >
+      {frozenRequestId && !busy && (
+        <InlineBanner compact tone="attention" title={t('此设备上有待核对的 Bot 创建请求', 'A bot creation on this device needs checking')}
+          detail={t('核对不会重新创建。放弃只解除表单冻结，不会撤销创建；应用重启后可在发送记录中核对。', 'Checking will not create another bot. Discarding unlocks the form without cancelling creation. After restarting the app, check Send records.')}
+          actions={<>
+            <button type="button" className="secondary-button" disabled={!api.transportConnected} onClick={() => void reconcile()}>
+              {t('核对原请求', 'Check original request')}
+            </button>
+            <button type="button" className="secondary-button" onClick={() => { onRequestId(deviceId, null); setError(null); }}>
+              {t('放弃本次', 'Discard this attempt')}
+            </button>
+          </>} />
+      )}
       {availablePresets.length > 0 ? (
         <div className="field create-preset-picker">
           <div className="create-preset-head">
@@ -1175,7 +1237,7 @@ function CreateBotForm({
                 })),
               ]}
               ariaLabel={t('选择目标设备', 'Select target device')}
-              disabled={busy || locked}
+              disabled={busy || completed}
             />
           </div>
           <label className="field">
@@ -1236,15 +1298,8 @@ function CreateGroupForm({
   const [memberQuery, setMemberQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const { mounted, isCurrent } = useCurrentCreateForm(api);
   const sendingRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const candidates = useMemo(() => bots.filter((b) => !b.archivedAt), [bots]);
   const devById = useMemo(() => new Map(devices.map((d) => [d.deviceId, d])), [devices]);
@@ -1284,7 +1339,7 @@ function CreateGroupForm({
   }
 
   async function submit() {
-    if (sendingRef.current || busy) return;
+    if (sendingRef.current || busy || !isCurrent()) return;
     let attempt = frozenAttempt;
     if (!attempt) {
       const draft = prepareGroupCreateDraft(members, title);
@@ -1314,31 +1369,30 @@ function CreateGroupForm({
     sendingRef.current = true;
     setBusy(true);
     setError(null);
+    onFreezeAttempt(attempt);
     try {
-      const scope = await wApi.mutateIntent(wIdentity, 'createScope', { input: groupCreateInput(attempt) });
-      if (!mountedRef.current) return;
+      const input = groupCreateInput(attempt);
+      const result = await dispatchCreate(() => wApi.mutateIntent(wIdentity, 'createScope', { input }), Boolean(frozenAttempt));
+      if (!isCurrent()) return;
+      if (result.status !== 'created') {
+        const message = errText(result.error);
+        if (!result.mayExist) onFreezeAttempt(null);
+        setError(describeCreateFailure(result.status, message, 'createScope', t, result.mayExist));
+        reportUnlessTargetOffline(api, result.error);
+        return;
+      }
       onFreezeAttempt(null);
       setTitle('');
       setMembers([]);
       setMemberQuery('');
-      onCreated(attempt.targetDeviceId, scope);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      const responded =
-        Boolean(e && typeof e === 'object' && (e as { outcome?: string }).outcome === 'responded');
-      if (isNotSent(e) || responded) {
-        onFreezeAttempt(null);
-        setError(errText(e));
-      } else {
-        onFreezeAttempt(attempt);
-        setError(
-          `${errText(e)}（结果尚未确认，已保留原建群内容，可按原请求安全重试）`,
-        );
+      try {
+        onCreated(attempt.targetDeviceId, result.value);
+      } catch (error) {
+        if (isCurrent()) setError(t(`群聊已创建，但打开失败：${errText(error)}`, `Group created, but could not open it: ${errText(error)}`));
       }
-      reportUnlessTargetOffline(api, e);
     } finally {
       sendingRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -1351,7 +1405,7 @@ function CreateGroupForm({
         void submit();
       }}
     >
-      {frozenAttempt ? (
+      {frozenAttempt && !busy ? (
         <InlineBanner
           compact
           tone="attention"
@@ -6723,7 +6777,10 @@ export function BotChats({
   const [activeModal, setActiveModal] = useState<ActiveBotChatsModal | null>(null);
   const activeModalRef = useRef<ActiveBotChatsModal | null>(null);
   activeModalRef.current = activeModal;
-  const [frozenGroupAttempt, setFrozenGroupAttempt] = useState<FrozenGroupCreateAttempt | null>(null);
+  const [botCreateRequests, setBotCreateRequest] = useCreateAttempts<string>();
+  const botCreateOwner = (deviceId: string) => JSON.stringify([profileKey, deviceId]);
+  const groupAccount = JSON.stringify([profileKey, identity?.kind === 'local' ? identity.targetDeviceId : null]);
+  const [groupCreateAttempts, setGroupCreateAttempt] = useCreateAttempts<FrozenGroupCreateAttempt>();
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
   const [listCollapsed, setListCollapsed] = useState(false);
@@ -7199,7 +7256,6 @@ export function BotChats({
       activeModalRef.current = null;
       setActiveModal(null);
       setInspectorRequest(null);
-      setFrozenGroupAttempt(null);
       setDeviceFilter('all');
       setQuery('');
       setActiveTaskId(null);
@@ -9111,13 +9167,15 @@ export function BotChats({
             <Dialog.Description className="sr-only">
               {t('填写名称、职责、模型与目标设备，创建新的 Bot。', 'Fill in name, role, model, and target device to create a new bot.')}
             </Dialog.Description>
-            {identity && activeModal?.kind === 'createBot' ? (
+            {identity && profileReady && activeModal?.kind === 'createBot' ? (
               <CreateBotForm
-                key={activeModal.targetDeviceId || 'default'}
+                key={JSON.stringify([groupAccount, activeModal.targetDeviceId])}
                 api={api}
                 devices={devices}
                 bots={bots}
                 initialDeviceId={activeModal.targetDeviceId}
+                requestIdFor={deviceId => botCreateRequests.get(botCreateOwner(deviceId)) ?? null}
+                onRequestId={(deviceId, id) => setBotCreateRequest(botCreateOwner(deviceId), id)}
                 onCancel={() => closeModal()}
                 onCreated={(deviceId, bot) => {
                   closeModal(true);
@@ -9165,15 +9223,16 @@ export function BotChats({
             <Dialog.Description className="sr-only">
               {t('选择至少两位未归档 Bot 组成新的群聊。', 'Select at least two active bots to create a new group.')}
             </Dialog.Description>
-            {identity && activeModal?.kind === 'createGroup' ? (
+            {identity && profileReady && activeModal?.kind === 'createGroup' ? (
               <CreateGroupForm
+                key={groupAccount}
                 api={api}
                 currentDeviceId={currentDeviceId}
                 devices={devices}
                 bots={bots}
                 writeTargetApiMap={roomWriteTargetApiMap}
-                frozenAttempt={frozenGroupAttempt}
-                onFreezeAttempt={setFrozenGroupAttempt}
+                frozenAttempt={groupCreateAttempts.get(groupAccount) ?? null}
+                onFreezeAttempt={attempt => setGroupCreateAttempt(groupAccount, attempt)}
                 onCancel={() => closeModal()}
                 onRequestCreateBot={() => {
                   const preferredDevice = [stage?.deviceId, selectedBot?.deviceId, deviceFilter, currentDeviceId]

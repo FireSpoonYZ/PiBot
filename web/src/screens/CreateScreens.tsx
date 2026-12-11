@@ -36,6 +36,7 @@ export interface CreateBotScreenProps {
   editModelRef: string;
   onChangeModelRef(next: string): void;
   createAttempt: CreateBotAttempt | null;
+  otherCreateProfile: boolean;
   onReconcileCreateAttempt(): void;
   onClearCreateAttempt(): void;
   hasRemoteConfigured: boolean;
@@ -71,6 +72,7 @@ export function CreateBotScreen({
   editModelRef,
   onChangeModelRef,
   createAttempt,
+  otherCreateProfile,
   onReconcileCreateAttempt,
   onClearCreateAttempt,
   hasRemoteConfigured,
@@ -153,7 +155,7 @@ export function CreateBotScreen({
         <button
           type="button"
           className="grok-done-pill-btn"
-          disabled={action.busy || !editName.trim()}
+          disabled={action.busy || Boolean(createAttempt) || !editName.trim()}
           onClick={onSave}
         >
           <LabelStack
@@ -173,22 +175,23 @@ export function CreateBotScreen({
             />
           </div>
         )}
-        {createAttempt && (
+        {createAttempt && !action.busy && (
           <div className="grok-field-section">
             <section className="grok-card-group grok-pending-freeze-card">
               <div className="grok-pending-freeze-head">
                 <span className="grok-pending-freeze-badge">{t('创建回执未确认', 'Creation Unconfirmed')}</span>
-                <code className="grok-pending-freeze-id">{createAttempt.requestId.slice(0, 12)}</code>
+                {!otherCreateProfile && <code className="grok-pending-freeze-id">{createAttempt.requestId.slice(0, 12)}</code>}
               </div>
               <p className="grok-pending-freeze-desc">
-                {t('上次创建请求的回执尚未确认，请先按原请求 ID 对账，避免重复创建。',
+                {otherCreateProfile ? t('请切回原账户核对创建结果。', 'Switch to the original account to check the result.')
+                  : t('上次创建请求的回执尚未确认，请先按原请求 ID 对账，避免重复创建。',
                   'Previous creation receipt is unconfirmed. Reconcile the original request ID first.')}
               </p>
               <div className="grok-pending-freeze-actions">
                 <button
                   type="button"
                   className="grok-done-pill-btn"
-                  disabled={action.busy}
+                  disabled={otherCreateProfile}
                   onClick={onReconcileCreateAttempt}
                 >
                   {t('按原 ID 对账', 'Reconcile Original ID')}
@@ -198,7 +201,7 @@ export function CreateBotScreen({
                   className="hub-outline-btn"
                   onClick={onClearCreateAttempt}
                 >
-                  {t('清除冻结状态', 'Clear Freeze')}
+                  {t('放弃本次（不撤销创建）', 'Discard (does not cancel creation)')}
                 </button>
               </div>
             </section>
@@ -598,7 +601,7 @@ export function CreateGroupScreen({
       </header>
 
       <div className="grok-subpage-scroll">
-        {groupCreateAttempt && (
+        {groupCreateAttempt && !groupCreating && (
           <div className="grok-field-section">
             <InlineBanner
               tone="attention"
