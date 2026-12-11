@@ -3,7 +3,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
-  BodyPart,
   CenterFileKind,
   CenterFileListResponse,
   CenterFilePolicy,
@@ -13,12 +12,13 @@ import type {
   CenterFileUploadProgress,
   CenterFilesTransport,
 } from '../../../web/src/center-files/types.ts';
-import { extractCenterFileRefs, flattenBodyParts } from '../../../web/src/center-files/bodyParts.ts';
 import {
   resolveCenterFileBatches,
   uniqueCenterFileIds,
 } from '../../../web/src/center-files/resolveBatches.ts';
 import { DesktopRemoteError, toError } from './api.ts';
+
+export { decorateBodyPartsForSend, trimBodyPartsForSend } from '../../../web/src/center-files/bodyParts.ts';
 
 export const DESKTOP_FILES_EVENTS = {
   changed: 'pibot:files-changed',
@@ -321,80 +321,4 @@ export function unregisterMainDropZone(ownerId: string): void {
   if (!dropZones.has(ownerId)) return;
   dropZones.delete(ownerId);
   syncMainDropZone();
-}
-
-/* ---------- Send-Time BodyParts Normalization Helpers ---------- */
-
-function compactBodyParts(parts: readonly BodyPart[]): BodyPart[] {
-  const out: BodyPart[] = [];
-  for (const part of parts) {
-    if (part.type === 'text') {
-      if (!part.text) continue;
-      const prev = out[out.length - 1];
-      if (prev && prev.type === 'text') prev.text += part.text;
-      else out.push({ type: 'text', text: part.text });
-    } else if (part.type === 'centerFile') {
-      out.push({
-        type: 'centerFile',
-        libraryId: part.libraryId,
-        fileId: part.fileId,
-        nameAtInsert: part.nameAtInsert,
-      });
-    }
-  }
-  return out;
-}
-
-/**
- * Trim leading/trailing whitespace on outer text parts while keeping
- * `flattenBodyParts(bodyParts) === text` strictly true.
- * Returns `bodyParts: undefined` when there are no `centerFile` refs so
- * plain-text messages remain byte-identical with legacy digests.
- */
-export function trimBodyPartsForSend(parts: readonly BodyPart[]): {
-  text: string;
-  bodyParts?: BodyPart[];
-} {
-  const compacted = compactBodyParts(parts);
-  if (extractCenterFileRefs(compacted).length === 0) {
-    return { text: flattenBodyParts(compacted).trim() };
-  }
-  const next = compacted.map((part) => (part.type === 'text' ? { ...part } : { ...part }));
-  if (next[0]?.type === 'text') {
-    next[0] = { type: 'text', text: next[0].text.trimStart() };
-  }
-  const lastIdx = next.length - 1;
-  if (lastIdx >= 0 && next[lastIdx]?.type === 'text') {
-    next[lastIdx] = { type: 'text', text: next[lastIdx].text.trimEnd() };
-  }
-  const finalParts = compactBodyParts(next);
-  return {
-    text: flattenBodyParts(finalParts),
-    bodyParts: finalParts,
-  };
-}
-
-/**
- * Prepend/append non-chip text (e.g., task context prefix or legacy local path
- * lines) while preserving `flattenBodyParts(bodyParts) === text`.
- */
-export function decorateBodyPartsForSend(
-  base: { text: string; bodyParts?: BodyPart[] },
-  options: { prefix?: string; suffix?: string } = {},
-): { text: string; bodyParts?: BodyPart[] } {
-  const { prefix = '', suffix = '' } = options;
-  if (!base.bodyParts || extractCenterFileRefs(base.bodyParts).length === 0) {
-    const withPrefix = prefix ? (base.text ? `${prefix}${base.text}` : prefix.trimEnd()) : base.text;
-    const composed = suffix ? (withPrefix ? `${withPrefix}${suffix}` : suffix.trimStart()) : withPrefix;
-    return { text: composed };
-  }
-  const combined: BodyPart[] = [];
-  if (prefix) combined.push({ type: 'text', text: prefix });
-  combined.push(...base.bodyParts);
-  if (suffix) combined.push({ type: 'text', text: suffix });
-  const finalParts = compactBodyParts(combined);
-  return {
-    text: flattenBodyParts(finalParts),
-    bodyParts: finalParts,
-  };
 }

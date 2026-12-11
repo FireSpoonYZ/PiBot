@@ -168,6 +168,8 @@ export function matchUnifiedSlashItems(
 export interface UseUnifiedSlashAutocompleteOptions {
   text: string;
   disabled: boolean;
+  /** Primary chat's bare-draft rule for typed Enter; Tab and explicit menu choices stay available. */
+  allowTypedCommands?: boolean;
   onText: (text: string) => void;
   onRun: (command: SlashCommandName) => void;
   onOpenModel?: () => void;
@@ -189,6 +191,7 @@ export interface UseUnifiedSlashAutocompleteOptions {
 export function useUnifiedSlashAutocomplete({
   text,
   disabled,
+  allowTypedCommands,
   onText,
   onRun,
   onOpenModel,
@@ -197,7 +200,7 @@ export function useUnifiedSlashAutocomplete({
   onSelectSkill,
 }: UseUnifiedSlashAutocompleteOptions) {
   const listboxId = useId();
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
 
   const catalog = useMemo(
@@ -212,10 +215,10 @@ export function useUnifiedSlashAutocomplete({
 
   const matches = useMemo(() => matchUnifiedSlashItems(text, catalog), [text, catalog]);
   const open = !disabled && matches.length > 0 && dismissed !== text;
-  const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
+  const activeIndex = Math.min(active ?? 0, Math.max(0, matches.length - 1));
 
   useEffect(() => {
-    setActive(0);
+    setActive(null);
     setDismissed(null);
   }, [text]);
 
@@ -280,7 +283,7 @@ export function useUnifiedSlashAutocomplete({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       setActive(
-        (previous) => (previous + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length,
+        (previous) => ((previous ?? 0) + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length,
       );
       return true;
     }
@@ -296,14 +299,22 @@ export function useUnifiedSlashAutocomplete({
       return true;
     }
     if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
       const lower = text.toLowerCase();
       const exact = matches.find((item) => item.name.toLowerCase() === lower);
+      const highlighted = matches[activeIndex];
+      if (allowTypedCommands !== undefined && (exact ?? highlighted)?.kind !== 'skill' &&
+          (!allowTypedCommands || (exact?.kind === 'command' && !parseSlashCommand(text)))) {
+        if (active === null) return false; // Ordinary Enter: let the editor submit text (or insert a newline).
+        event.preventDefault();
+        choose(activeIndex);
+        setActive(null);
+        return true;
+      }
+      event.preventDefault();
       if (exact) {
         executeItem(exact);
         return true;
       }
-      const highlighted = matches[activeIndex];
       if (!highlighted) return true;
       if (highlighted.kind === 'ui' || highlighted.kind === 'skill') {
         executeItem(highlighted);

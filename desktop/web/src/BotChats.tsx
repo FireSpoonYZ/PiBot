@@ -188,9 +188,6 @@ import {
   TextAttachmentPills,
   createPastedTextAttachment,
   getSteerModifierLabel,
-  parseSlashCommand,
-  parseUiSlashCommand,
-  serializeMessageWithTextAttachments,
   shouldConvertPasteToTextPill,
   useChatDensity,
   useModifierSteerPreview,
@@ -200,6 +197,7 @@ import {
   type SlashCommandName,
   type SlashSkillItem,
 } from '../../../web/src/composer-enhancements';
+import { canDispatchPrimaryChatSlash, preparePrimaryChatSend } from '../../../web/src/composer-enhancements/primaryChatSend';
 import { BotAvatarStudio } from './BotAvatarStudio';
 import { targetApi } from './targetApi';
 import { HistoryEpochChangedError, readHistoryPage } from './history';
@@ -269,7 +267,6 @@ import {
   type FileMentionEditorHandle,
 } from '../../../web/src/center-files';
 import {
-  decorateBodyPartsForSend,
   trimBodyPartsForSend,
   type DesktopMainFileDropEvent,
 } from './centerFilesApi';
@@ -1591,7 +1588,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, onReleaseNotSent, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, onReleaseNotSent, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1640,6 +1637,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onRestoreTurnAdmission?: () => void;
   canRestoreTurnAdmission?: boolean;
   canCancelTurnAdmission?: boolean;
+  allowTypedCommands: boolean;
   /** 斜杠命令或技能回填到输入框。 */
   onInsertSlash: (command: string) => void;
   /** 精确匹配核心斜杠命令后执行控制方法（/clear、/compact）。 */
@@ -1673,6 +1671,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   const slash = useUnifiedSlashAutocomplete({
     text,
     disabled: disabled || isEditingTurn || hasFileChips,
+    allowTypedCommands,
     onText: (nextText) => {
       onInsertSlash(nextText);
       editorRef.current?.focus();
@@ -3879,14 +3878,23 @@ function PrimaryChatPane({
     }
   }
 
+  const primaryDraft = {
+    text: composer.text,
+    bodyParts: composer.bodyParts,
+    attachments: composer.attachments,
+    pastedTexts: pastedTextAttachments,
+    quoteText: quoteReply?.text,
+    filePathLines: composer.files.map(file => `[文件路径引用，未上传] ${file.path}`),
+    taskPrefix: resolvedTaskContext.taskPrefix,
+  };
+  const allowTypedCommands = canDispatchPrimaryChatSlash(primaryDraft);
+
   function handleRunSlashCommand(command: SlashCommandName): boolean {
     if (
       live?.busy ||
       (command === '/clear' && (isBotActivityBusy(resolveBotActivity(live)) || (live?.queuedCount ?? 0) > 0 || stopping)) ||
       composer.attempt ||
-      composer.files.length > 0 ||
-      composer.attachments.length > 0 ||
-      pastedTextAttachments.length > 0
+      !allowTypedCommands
     ) {
       setSendError(t('请等待当前任务结束、处理未确认的发送，并移除附件或路径引用后再执行命令。', 'Wait for the current turn, resolve unconfirmed sends, and clear attachments/paths before running this command.'));
       emitTransientEvent('confused');
@@ -3921,75 +3929,36 @@ function PrimaryChatPane({
         return;
       }
     }
-    const prepared = trimBodyPartsForSend(composer.bodyParts);
-    const msg = prepared.text;
-    const hasFileChips = Boolean(prepared.bodyParts && prepared.bodyParts.length > 0);
-    const attachmentIds = composer.attachments.map((a) => a.id);
+    const send = preparePrimaryChatSend(primaryDraft);
+    if (!send) return;
+    setLastSendRecordId(undefined);
+    setSendNotice(null);
+    if (send.kind === 'shortcut') {
+      composer.editText('');
+      if (send.command === '/model') setModelPopoverOpen(true);
+      else {
+        setContextPopoverOpen(true);
+        void refreshContextStatus();
+      }
+      return;
+    }
+    if (send.kind === 'command') {
+      handleRunSlashCommand(send.command);
+      return;
+    }
+    const { rawText: msg, payload } = send;
     const pastedSnapshot = pastedTextAttachments;
     const hasPastedText = pastedSnapshot.length > 0;
     const quoteSnapshot = quoteReply;
-    const quoteText = quoteSnapshot?.text.trim() ?? '';
-    if (!msg && attachmentIds.length === 0 && !hasFileChips && !hasPastedText) return;
-    setLastSendRecordId(undefined);
-    setSendNotice(null);
-    if (!hasFileChips && attachmentIds.length === 0 && !hasPastedText && !quoteText) {
-      const uiCommand = parseUiSlashCommand(msg);
-      if (uiCommand === '/model') {
-        composer.editText('');
-        setModelPopoverOpen(true);
-        return;
-      }
-      if (uiCommand === '/context') {
-        composer.editText('');
-        setContextPopoverOpen(true);
-        void refreshContextStatus();
-        return;
-      }
-    }
-    const command = hasFileChips || hasPastedText || quoteText ? undefined : parseSlashCommand(msg);
-    if (command && attachmentIds.length === 0) {
-      handleRunSlashCommand(command);
-      return;
-    }
-    const filesNow = composer.files;
     const linkedTaskSnapshot = linkedTask;
     const capturedTaskScopeKey = taskScopeKey;
     const capturedBotSnapshot = { deviceId: bot.deviceId, botId: bot.botId, role: bot.role };
-    const taskPrefix = resolvedTaskContext.taskPrefix;
-    const quotePrefix = quoteText
-      ? `${quoteText.split(/\r?\n/).map((line) => `> ${line}`).join('\n')}\n\n`
-      : '';
-    const combinedPrefix = `${taskPrefix || ''}${quotePrefix}`;
-    const pastedBlocks = hasPastedText
-      ? serializeMessageWithTextAttachments('', pastedSnapshot)
-      : '';
-    const pastedSuffix = pastedBlocks
-      ? (msg || combinedPrefix ? `\n\n${pastedBlocks}` : pastedBlocks)
-      : '';
-    const hasBodyBeforeLocalFiles = Boolean(msg || combinedPrefix || pastedBlocks);
-    const localFilesSuffix = filesNow.length
-      ? (hasBodyBeforeLocalFiles ? '\n' : '') + filesNow.map((f) => `[文件路径引用，未上传] ${f.path}`).join('\n')
-      : '';
-    const decorated: { text: string; bodyParts?: BodyPart[] } = hasFileChips
-      ? decorateBodyPartsForSend(prepared, {
-          prefix: combinedPrefix,
-          suffix: `${pastedSuffix}${localFilesSuffix}`,
-        })
-      : {
-          text:
-            serializeMessageWithTextAttachments(
-              combinedPrefix ? (msg ? `${combinedPrefix}${msg}` : combinedPrefix.trimEnd()) : msg,
-              pastedSnapshot,
-            ) + localFilesSuffix,
-        };
     const started = composer.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId: bot.botId,
       requestId: crypto.randomUUID(),
-      text: decorated.text,
-      ...(decorated.bodyParts ? { bodyParts: decorated.bodyParts } : {}),
-      ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+      ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     });
     if (!started) return;
@@ -6041,6 +6010,7 @@ function PrimaryChatPane({
           onRestoreTurnAdmission={() => void restoreFailedTurnAdmission()}
           canRestoreTurnAdmission={Boolean(!activeEditing && effectiveTurnAdmission?.phase === 'failed' && online && !isArchived && !queueBusy && !stopping && sendState === 'idle')}
           canCancelTurnAdmission={Boolean(!activeEditing && effectiveTurnAdmission?.phase === 'failed' && canStop && !stopDisabled)}
+          allowTypedCommands={allowTypedCommands}
           onInsertSlash={(cmd) => composer.editText(cmd)}
           onRunSlash={(cmd) => {
             handleRunSlashCommand(cmd);

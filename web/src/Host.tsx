@@ -103,7 +103,6 @@ import {
   mergeBodyPartsList,
   normalizeBodyParts,
   plainTextToBodyParts,
-  transformBodyPartsWithPrefix,
   type CenterFilesTransport,
   type FileMentionEditorHandle,
 } from './center-files';
@@ -151,10 +150,10 @@ import {
   stripTrailingHostAttachmentLines,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
+import { canDispatchPrimaryChatSlash, preparePrimaryChatSend } from './composer-enhancements/primaryChatSend';
 import type { QuoteReplyItem } from './ComposerFlowStrips';
 import {
   createPastedTextAttachment,
-  serializeMessageWithTextAttachments,
   type PastedTextAttachment,
 } from './composer-enhancements';
 import type { GoogleApprovalSubmitPayload, QuestionnaireSubmitPayload, VaultUnlockSubmitPayload } from './ToolPresentation';
@@ -237,8 +236,6 @@ import {
   sharedHistoryRead,
   maxHistoryEntryId,
   SlashCommandName,
-  parseSlashCommand,
-  parseUiSlashCommand,
   useSlashAutocomplete,
   soulBytes,
   parseBotSoul,
@@ -4034,29 +4031,26 @@ export function HostPage({
       const capturedSession = chatComposerSessionRef.current;
       const draftSnapshot = chatDraftRef.current;
       const draftBodyPartsSnapshot = chatDraftBodyPartsRef.current;
-      const trimmedParts = trimBodyParts(
-        hasCenterFileRefs(draftBodyPartsSnapshot)
-          ? draftBodyPartsSnapshot
-          : plainTextToBodyParts(draftSnapshot),
-      );
-      const hasFileRefs = hasCenterFileRefs(trimmedParts);
-      const trimmed = hasFileRefs ? flattenBodyParts(trimmedParts) : draftSnapshot.trim();
       const draftAttachmentMetas = [...chatDraftAttachmentsRef.current];
       const pastedTextsSnapshot = [...localPastedTextsRef.current];
       const quoteSnapshot = activeQuoteRef.current;
-      if (!trimmed && !hasFileRefs && draftAttachmentMetas.length === 0 && pastedTextsSnapshot.length === 0) return;
-      const command = parseSlashCommand(trimmed);
-      if (command && !hasFileRefs && draftAttachmentMetas.length === 0 && pastedTextsSnapshot.length === 0) { await runSlashCommand(command); return; }
-      const uiCommand = !hasFileRefs && draftAttachmentMetas.length === 0 && pastedTextsSnapshot.length === 0
-        ? parseUiSlashCommand(trimmed)
-        : undefined;
-      if (uiCommand) {
+      const send = preparePrimaryChatSend({
+        text: draftSnapshot,
+        bodyParts: draftBodyPartsSnapshot,
+        attachments: draftAttachmentMetas,
+        pastedTexts: pastedTextsSnapshot,
+        quoteText: quoteSnapshot?.text,
+        taskPrefix: activeBotTaskPrefix,
+      });
+      if (!send) return;
+      if (send.kind === 'command') { await runSlashCommand(send.command); return; }
+      if (send.kind === 'shortcut') {
         chatDraftRef.current = '';
         chatDraftBodyPartsRef.current = [];
         setChatDraft('');
         setChatDraftBodyParts([]);
-        if (uiCommand === '/model') handleOpenChatModelRef.current();
-        else if (uiCommand === '/context') handleOpenChatContextRef.current();
+        if (send.command === '/model') handleOpenChatModelRef.current();
+        else handleOpenChatContextRef.current();
         return;
       }
       if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
@@ -4067,35 +4061,9 @@ export function HostPage({
       if (!scopeKey) throw new Error(t('目标身份尚未就绪，未发送。', 'Target identity unavailable; not sent.'));
       const capturedTaskScopeKey = taskScopeKey;
       const linkedTaskSnapshot = activeBotLinkedTask;
-      const taskPrefix = activeBotTaskPrefix;
-      const quoteRaw = quoteSnapshot?.text?.trim() ?? '';
-      const quotePrefix = quoteRaw
-        ? `${quoteRaw.split(/\r\n|\r|\n/).slice(0, 6).map(line => `> ${line}`).join('\n')}\n\n`
-        : '';
-      const combinedPrefix = `${taskPrefix}${quotePrefix}`;
-      let composedBodyParts: BodyPart[] | undefined;
-      let composedText: string;
-      if (hasFileRefs) {
-        let parts = combinedPrefix ? transformBodyPartsWithPrefix(combinedPrefix, trimmedParts) : trimmedParts;
-        if (pastedTextsSnapshot.length > 0) {
-          const pastedSerialized = serializeMessageWithTextAttachments('', pastedTextsSnapshot);
-          if (pastedSerialized) {
-            parts = appendTextToBodyParts(parts, pastedSerialized, '\n\n');
-          }
-        }
-        composedBodyParts = normalizeBodyParts(parts);
-        composedText = flattenBodyParts(composedBodyParts);
-      } else {
-        const mergedDraft = serializeMessageWithTextAttachments(trimmed, pastedTextsSnapshot);
-        composedText = combinedPrefix
-          ? (mergedDraft ? `${combinedPrefix}${mergedDraft}` : combinedPrefix.trimEnd())
-          : mergedDraft;
-      }
-      const attachmentIds = draftAttachmentMetas.map((a) => a.id);
+      const { rawText: trimmed, payload } = send;
       const submission: ChatPending = {
-        botKey: bot.key, scopeKey, requestId: uuid(), text: composedText,
-        ...(composedBodyParts ? { bodyParts: composedBodyParts } : {}),
-        ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+        botKey: bot.key, scopeKey, requestId: uuid(), ...payload,
         ...(delivery ? { delivery } : {}),
         phase: 'sending',
         submittedAt: Date.now(),
@@ -4190,9 +4158,7 @@ export function HostPage({
             params: {
               botId: bot.botId,
               requestId: submission.requestId,
-              text: composedText,
-              ...(composedBodyParts ? { bodyParts: composedBodyParts } : {}),
-              ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+              ...payload,
               ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
             },
           });
@@ -6753,6 +6719,10 @@ export function HostPage({
 
   const slash = useSlashAutocomplete({
     text: effectiveLocalDraft,
+    allowTypedCommands: canDispatchPrimaryChatSlash({
+      bodyParts: effectiveLocalBodyParts, attachments: effectiveLocalAttachments,
+      pastedTexts: localPastedTexts, quoteText: activeQuote?.text,
+    }),
     // 未确认/待对账的原请求、历史编辑态或存在中心文件芯片时不得用命令绕过（recovering 不意味着可以清空）。
     disabled: !activeChatScope || Boolean(slashBusy) || Boolean(activeEditing) ||
       hasCenterFileRefs(effectiveLocalBodyParts) ||

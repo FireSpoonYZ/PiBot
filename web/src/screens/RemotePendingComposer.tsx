@@ -28,7 +28,6 @@ import {
   hasCenterFileRefs,
   normalizeBodyParts,
   plainTextToBodyParts,
-  transformBodyPartsWithPrefix,
   type CenterFileUploadProgress,
   type CenterFilesTransport,
   type FileMentionEditorHandle,
@@ -45,12 +44,12 @@ import {
   resolveAttachmentMetasByIds,
   type UnifiedQueuedStripItem,
 } from '../composerFlowControl';
+import { canDispatchPrimaryChatSlash, formatQuoteReplyPrefix, preparePrimaryChatSend } from '../composer-enhancements/primaryChatSend';
 import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
   createPastedTextAttachment,
   getSteerModifierLabel,
-  serializeMessageWithTextAttachments,
   shouldConvertPasteToTextPill,
   useModifierSteerPreview,
   type PastedTextAttachment,
@@ -74,10 +73,7 @@ import { useNotice, type NoticeTone } from '../notice';
 import { SendButtonIcon } from '../SendButtonIcon';
 import {
   appendTextToBodyParts,
-  parseSlashCommand,
-  parseUiSlashCommand,
   stripTrailingHostAttachmentLinesFromBodyParts,
-  trimBodyParts,
   useSlashAutocomplete,
   uuid,
   type SlashCommandName,
@@ -94,17 +90,6 @@ import {
   type ChatPending,
   type RemoteTaskContext,
 } from './types';
-
-function formatQuoteReplyPrefix(quote: QuoteReplyItem | null | undefined): string {
-  const raw = quote?.text?.trim();
-  if (!raw) return '';
-  const quoted = raw
-    .split(/\r\n|\r|\n/)
-    .slice(0, 6)
-    .map(line => `> ${line}`)
-    .join('\n');
-  return `${quoted}\n\n`;
-}
 
 export interface RemotePendingComposerProps {
   api: DesktopPanelApi;
@@ -361,11 +346,7 @@ export function RemotePendingComposer({
     const insertion =
       pendingQuote.mode === 'append'
         ? pendingQuote.text
-        : pendingQuote.text
-            .split('\n')
-            .slice(0, 6)
-            .map(line => `> ${line}`)
-            .join('\n') + '\n\n';
+        : formatQuoteReplyPrefix(pendingQuote.text);
     if (hasCenterFileRefs(composer.bodyParts)) {
       composer.editBodyParts(appendTextToBodyParts(composer.bodyParts, insertion, '\n'));
     } else {
@@ -977,8 +958,18 @@ export function RemotePendingComposer({
     }
   };
 
+  const primaryDraft = {
+    text: composer.text,
+    bodyParts: composer.bodyParts,
+    attachments: composer.attachments,
+    pastedTexts,
+    quoteText: activeQuote?.text,
+    taskPrefix: taskContext?.prefix,
+    filePathLines: composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`),
+  };
   const slash = useSlashAutocomplete({
     text: effectiveText,
+    allowTypedCommands: canDispatchPrimaryChatSlash(primaryDraft),
     disabled: Boolean(editingTurn) || Boolean(composer.attempt) || blocked || commandLocked || hasRemoteFileRefs,
     onText: text => composer.editText(text),
     onRun: command => void runCommand(command),
@@ -1049,75 +1040,35 @@ export function RemotePendingComposer({
       return;
     }
     if (isPreLlmPhase || isStoppingPhase || waitingForReceipt || sending.current || commandLocked || blocked || imageUploading) return;
-    const hasChips = hasCenterFileRefs(composer.bodyParts);
-    const trimmedParts = hasChips ? trimBodyParts(composer.bodyParts) : [];
-    const trimmed = hasChips ? flattenBodyParts(trimmedParts) : composer.text.trim();
-    const attachmentIds = composer.attachments.map((a) => a.id);
-    const capturedPastedTexts = pastedTexts;
-    const capturedQuote = activeQuote;
-    if (!trimmed && !hasChips && attachmentIds.length === 0 && capturedPastedTexts.length === 0) return;
-    const command = !hasChips ? parseSlashCommand(trimmed) : undefined;
-    if (command && attachmentIds.length === 0 && capturedPastedTexts.length === 0) {
-      await runCommand(command);
+    const prepared = preparePrimaryChatSend(primaryDraft, {
+      includeModel: Boolean(onOpenModel), includeContext: Boolean(onOpenContext),
+    });
+    if (!prepared) return;
+    if (prepared.kind === 'command') {
+      await runCommand(prepared.command);
       return;
     }
-    const uiCommand = !hasChips && attachmentIds.length === 0 && capturedPastedTexts.length === 0
-      ? parseUiSlashCommand(trimmed)
-      : undefined;
-    if (uiCommand === '/model' && onOpenModel) {
+    if (prepared.kind === 'shortcut') {
       composer.editText('');
-      onOpenModel();
-      return;
-    }
-    if (uiCommand === '/context' && onOpenContext) {
-      composer.editText('');
-      onOpenContext();
+      if (prepared.command === '/model') onOpenModel?.();
+      else onOpenContext?.();
       return;
     }
     if (!online || !api.transportConnected) {
       onOffline();
       return;
     }
+    const { rawText: trimmed, payload } = prepared;
+    const capturedPastedTexts = pastedTexts;
+    const capturedQuote = activeQuote;
     const frozenTaskContext = taskContext;
-    const quotePrefix = formatQuoteReplyPrefix(capturedQuote);
-    const prefix = `${frozenTaskContext?.prefix ?? ''}${quotePrefix}`;
-    const filesSuffix = composer.files.length
-      ? composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`).join('\n')
-      : '';
-    let finalBodyParts: BodyPart[] | undefined;
-    let text: string;
-    if (hasChips) {
-      let parts = prefix ? transformBodyPartsWithPrefix(prefix, trimmedParts) : trimmedParts;
-      if (capturedPastedTexts.length > 0) {
-        const pastedSerialized = serializeMessageWithTextAttachments('', capturedPastedTexts);
-        if (pastedSerialized) {
-          parts = appendTextToBodyParts(parts, pastedSerialized, '\n\n');
-        }
-      }
-      if (filesSuffix) {
-        parts = normalizeBodyParts([
-          ...parts,
-          { type: 'text', text: `${parts.length > 0 ? '\n' : ''}${filesSuffix}` },
-        ]);
-      } else {
-        parts = normalizeBodyParts(parts);
-      }
-      finalBodyParts = parts;
-      text = flattenBodyParts(parts);
-    } else {
-      const mergedDraft = serializeMessageWithTextAttachments(trimmed, capturedPastedTexts);
-      const bodyText = prefix ? (mergedDraft ? `${prefix}${mergedDraft}` : prefix.trimEnd()) : mergedDraft;
-      text = bodyText + (filesSuffix ? (bodyText ? '\n' : '') + filesSuffix : '');
-    }
     composerSessionRef.current += 1;
     const started = composer.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId,
       requestId: uuid(),
-      text,
-      ...(finalBodyParts ? { bodyParts: finalBodyParts } : {}),
-      ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+      ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     });
     if (!started || started.attempt.input.kind !== 'primary') return;
@@ -1154,7 +1105,7 @@ export function RemotePendingComposer({
       ...(capturedPastedTexts.length > 0 ? { pastedTexts: capturedPastedTexts } : {}),
       ...(capturedQuote ? { quote: capturedQuote } : {}),
     };
-    onStarted(requestId, text, started.attempt.input.attachments, started.attempt.input.delivery, finalBodyParts);
+    onStarted(requestId, payload.text, started.attempt.input.attachments, started.attempt.input.delivery, payload.bodyParts);
     onUserSend?.();
     setNotice('');
     try {

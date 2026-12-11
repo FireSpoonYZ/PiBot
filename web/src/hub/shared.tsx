@@ -349,42 +349,7 @@ export function readChatPending(key: string): ChatPendingEntry | undefined {
   } catch { return undefined; }
 }
 
-/** 去除 BodyPart[] 首尾空白文本（保留 centerFile 芯片与中间文本），保证展平后与 text.trim() 严格一致。 */
-export function trimBodyParts(parts: readonly BodyPart[]): BodyPart[] {
-  const merged: BodyPart[] = [];
-  for (const part of parts) {
-    if (part.type === 'text') {
-      if (!part.text) continue;
-      const prev = merged[merged.length - 1];
-      if (prev && prev.type === 'text') {
-        prev.text += part.text;
-      } else {
-        merged.push({ type: 'text', text: part.text });
-      }
-    } else if (part.type === 'centerFile') {
-      merged.push({ ...part });
-    }
-  }
-  while (merged.length > 0 && merged[0].type === 'text') {
-    const trimmed = merged[0].text.trimStart();
-    if (trimmed) {
-      merged[0] = { type: 'text', text: trimmed };
-      break;
-    }
-    merged.shift();
-  }
-  while (merged.length > 0 && merged[merged.length - 1].type === 'text') {
-    const last = merged[merged.length - 1];
-    if (last.type !== 'text') break;
-    const trimmed = last.text.trimEnd();
-    if (trimmed) {
-      merged[merged.length - 1] = { type: 'text', text: trimmed };
-      break;
-    }
-    merged.pop();
-  }
-  return merged;
-}
+export { trimBodyParts } from '../center-files/bodyParts.ts';
 
 /** 在保留既有 centerFile 芯片的前提下向 BodyPart[] 末尾追加文本（用于引用/语音/快捷回复追加）。 */
 export function appendTextToBodyParts(
