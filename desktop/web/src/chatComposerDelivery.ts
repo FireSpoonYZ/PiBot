@@ -1,5 +1,6 @@
 import type { PendingEnqueueInput, PendingRecord } from '../../../host-core/index.js';
 import { acceptedComposerSubmission, composerReceiptIdentityCurrent as composerConnectionCurrent, composerRecordDisposition, matchesComposerInput, shouldRestoreComposerRejection } from '../../../web/src/connection/composerReceipt.ts';
+import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 import type { HostSubmission } from '../../../web/src/native';
 import type { ChatComposerAttempt, ChatComposerHandle, ChatComposerState } from './chatComposer';
 import type { DesktopIdentity, DesktopViewApi } from './types';
@@ -22,7 +23,7 @@ export async function deliverComposerAttempt(
   composer: Pick<ChatComposerState, 'setPending'> & Partial<Pick<ChatComposerState, 'hasAttempt'>>,
   { handle, attempt }: Started,
   onQueued: (record: PendingRecord) => void,
-  isCurrent?: () => boolean,
+  ownsDispatch?: () => boolean,
 ): Promise<DeliveryResult> {
   const clientId = api.snapshot?.clientId;
   let queued: PendingRecord;
@@ -41,7 +42,7 @@ export async function deliverComposerAttempt(
   onQueued(queued);
   // Idempotent enqueue can return an older row. Never dispatch a retry from the composer.
   if (queued.state !== 'pending') return { kind: 'record', record: queued };
-  if (!api.transportConnected || (isCurrent && !isCurrent()) || !composerConnectionCurrent(api, identity)) {
+  if (!sameBrokerTarget(identity, attempt.owner) || !api.transportConnected || (ownsDispatch && !ownsDispatch()) || !composerConnectionCurrent(api, identity)) {
     return { kind: 'queued-offline' };
   }
   try {
@@ -87,7 +88,7 @@ export async function settleComposerAttempt(
       result = await deliverComposerAttempt(api, identity, composer, started, record => {
         published = record;
         if (ownsAttempt() && composerConnectionCurrent(api, identity)) onQueued(record);
-      }, () => ownsAttempt() && isCurrent());
+      }, ownsAttempt);
     } catch (error) {
       // A view callback stopped dispatch. Its exception is not evidence that enqueue failed.
       result = published ? { kind: 'record', record: published } : { kind: 'enqueue-unknown', error };

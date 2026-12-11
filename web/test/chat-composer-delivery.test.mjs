@@ -133,7 +133,7 @@ async function settle(options = {}) {
     if (options.newGeneration) api.identity = { ...api.identity, generation: 2 };
     if (options.newProfile) api.identity = { ...api.identity, profileId: 'other-account' };
     if (options.onQueuedError) throw options.onQueuedError;
-  }, () => true, options.prepare);
+  }, () => !options.leftPage, options.prepare);
   return { calls, result };
 }
 
@@ -146,6 +146,8 @@ for (const [name, options, kind, expected] of [
   ['foreign enqueue', { queued: { ...row, deviceId: 'another-owner' } }, 'unconfirmed', [...enqueue, 'freeze']],
   ['wrong chips', { queued: { ...row, bodyParts: [{ type: 'text', text: row.text }] } }, 'unconfirmed', [...enqueue, 'freeze']],
   ['missing ID', { queued: { ...row, id: ' ' } }, 'unconfirmed', [...enqueue, 'freeze']],
+  ['left editor after enqueue, same authorized session sends once', { leftPage: true, sent: { ...row, state: 'accepted', receipt } }, 'accepted', [...send, 'finish']],
+  ['left editor and changed profile, never dispatch', { leftPage: true, newProfile: true }, 'queued', [...enqueue, 'publish', 'finish']],
   ['offline', { offline: true }, 'queued', [...enqueue, 'publish', 'finish']],
   ['disconnected generation', { newGeneration: true }, 'queued', [...enqueue, 'publish', 'finish']],
   ['account changed', { newProfile: true }, 'queued', [...enqueue, 'publish', 'finish']],
