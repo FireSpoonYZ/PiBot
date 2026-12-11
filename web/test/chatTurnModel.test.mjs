@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { projectLiveState } from '../../host-core/runtime-live-projection.js';
 import { normalizeLiveSnapshot } from '../../host-core/remote-live-protocol.js';
@@ -15,11 +17,13 @@ import {
   latestEntryChannel,
   liveAfterHistoryCutoff,
   mergePrimaryHistoryEntries,
+  normalizeAttribution,
   parseHistoryEntries,
   pendingToolPrompts,
   resolveHistoryCutoff,
   resolveToolPresentationActive,
   summarizeToolArgs,
+  visibleAssistantTextEntryIds,
 } from '../src/chatTurnModel.ts';
 
 test('projectLiveState projects tool-only assistant entries, empty-text toolResults, and timestamps, and passes normalizeLiveSnapshot', () => {
@@ -1973,4 +1977,619 @@ test('chatTurnsWithoutBotDm and chatTurnsWithoutToolOutput handle mixed codemode
   assert.equal(passSends[0].sendTo?.silentPass, true);
   assert.equal(passSends[0].sendTo?.category, undefined);
   assert.equal(countNonBotDmSendTools(jsonReceiptTurns[1].tools ?? [], jsonReceiptTurns[1]), 0);
+});
+
+const cjsRequire = createRequire(import.meta.url);
+const ts = cjsRequire('typescript');
+
+function parseTsxFile(relPath) {
+  const text = readFileSync(new URL(relPath, import.meta.url), 'utf8');
+  return ts.createSourceFile(relPath, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+}
+
+function findTopLevelFunction(sourceFile, name) {
+  for (const stmt of sourceFile.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) return stmt;
+  }
+  assert.fail(`Missing function ${name} in ${sourceFile.fileName}`);
+}
+
+function collectFunctionVarStatements(fnDecl, sourceFile, names) {
+  assert.ok(fnDecl.body, `Function ${fnDecl.name?.text} has no body`);
+  const wanted = new Set(names);
+  const found = new Map();
+  for (const stmt of fnDecl.body.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && wanted.has(decl.name.text)) {
+        assert.equal(found.has(decl.name.text), false, `Duplicate variable ${decl.name.text}`);
+        found.set(decl.name.text, { stmt, decl });
+      }
+    }
+  }
+  for (const name of names) {
+    assert.ok(found.has(name), `Missing variable ${name} in ${sourceFile.fileName}`);
+  }
+  return found;
+}
+
+function readUseMemoDeps(decl, sourceFile) {
+  const init = decl.initializer;
+  assert.ok(init && ts.isCallExpression(init), `${decl.name.getText(sourceFile)} must initialize from useMemo(...)`);
+  assert.equal(init.expression.getText(sourceFile), 'useMemo');
+  assert.equal(init.arguments.length, 2);
+  const depsArg = init.arguments[1];
+  assert.ok(ts.isArrayLiteralExpression(depsArg), 'useMemo deps must be an array literal');
+  return depsArg.elements.map((el) => el.getText(sourceFile));
+}
+
+function createUseMemoRunner() {
+  const slots = [];
+  let cursor = 0;
+  const useMemo = (factory, deps) => {
+    const idx = cursor++;
+    const prev = slots[idx];
+    if (
+      prev &&
+      Array.isArray(prev.deps) &&
+      Array.isArray(deps) &&
+      prev.deps.length === deps.length &&
+      prev.deps.every((value, i) => Object.is(value, deps[i]))
+    ) {
+      return prev.value;
+    }
+    const value = factory();
+    slots[idx] = { value, deps };
+    return value;
+  };
+  return {
+    run(fn) {
+      cursor = 0;
+      return fn(useMemo);
+    },
+  };
+}
+
+function compileExtractedPipeline(envNames, statements, returnNames, helperFns = []) {
+  const tsSource = [
+    ...helperFns,
+    'function run(env) {',
+    `  const { ${envNames.join(', ')} } = env;`,
+    ...statements,
+    `  return { ${returnNames.join(', ')} };`,
+    '}',
+  ].join('\n');
+  const { outputText } = ts.transpileModule(tsSource, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  return new Function(`'use strict';\n${outputText}\nreturn run;`)();
+}
+
+test('desktop ChatTranscript allTurns and mobile HostPage allChatTurns subscribe only to consumed live fields', () => {
+  const desktopSf = parseTsxFile('../../desktop/web/src/ChatTranscript.tsx');
+  const desktopFn = findTopLevelFunction(desktopSf, 'ChatTranscript');
+  const desktopVars = collectFunctionVarStatements(desktopFn, desktopSf, ['liveAttribution', 'allTurns']);
+
+  assert.deepEqual(readUseMemoDeps(desktopVars.get('liveAttribution').decl, desktopSf), ['rawLiveAttribution']);
+  const desktopDeps = readUseMemoDeps(desktopVars.get('allTurns').decl, desktopSf);
+  assert.equal(desktopDeps.includes('effectiveLive'), false);
+  assert.equal(desktopDeps.includes('live'), false);
+  assert.deepEqual(desktopDeps, [
+    'mergedItems',
+    'effectiveClearedThrough',
+    'liveTools',
+    'isBusy',
+    'displayGeneratingText',
+    'displayGeneratingBlocks',
+    'liveAttribution',
+    'bot.botId',
+    'knownBots',
+    'activeDurableWaits',
+  ]);
+
+  const mobileSf = parseTsxFile('../src/Host.tsx');
+  const mobileFn = findTopLevelFunction(mobileSf, 'HostPage');
+  const mobileVars = collectFunctionVarStatements(mobileFn, mobileSf, ['allChatTurns']);
+  const mobileDeps = readUseMemoDeps(mobileVars.get('allChatTurns').decl, mobileSf);
+  assert.equal(mobileDeps.includes('effectiveChatLive'), false);
+  assert.equal(mobileDeps.includes('chatLive'), false);
+  assert.equal(mobileDeps.includes('activeBot'), false);
+  assert.deepEqual(mobileDeps, [
+    'allChatItems',
+    'activeBotId',
+    'currentClearedAfter',
+    'displayLiveTools',
+    'isBotBusy',
+    'displayGeneratingText',
+    'displayGeneratingBlocks',
+    'liveGenerationAttr',
+    'knownBots',
+    'activeDurableWaits',
+  ]);
+});
+
+test('desktop and mobile turn memo pipelines skip unrelated live updates while preserving tools, text, blocks, attribution, waits, reset, busy, filtering, and read tracking', () => {
+  const desktopNames = [
+    'effectiveClearedThrough',
+    'effectiveLive',
+    'isBusy',
+    'interactionDisabled',
+    'liveGeneratingText',
+    'rawLiveAttribution',
+    'liveAttribution',
+    'activeDurableWaits',
+    'mergedItems',
+    'liveIsCollaborative',
+    'displayGeneratingText',
+    'liveTools',
+    'displayGeneratingBlocks',
+    'allTurns',
+    'turnsAfterDmFilter',
+    'visibleTurns',
+  ];
+  const desktopSf = parseTsxFile('../../desktop/web/src/ChatTranscript.tsx');
+  const desktopVars = collectFunctionVarStatements(
+    findTopLevelFunction(desktopSf, 'ChatTranscript'),
+    desktopSf,
+    desktopNames,
+  );
+  const runDesktopRaw = compileExtractedPipeline(
+    [
+      'useMemo',
+      'asArray',
+      'resolveHistoryCutoff',
+      'liveAfterHistoryCutoff',
+      'normalizeAttribution',
+      'mergePrimaryHistoryEntries',
+      'isHiddenLiveChannel',
+      'parseHistoryEntries',
+      'chatTurnsWithoutBotDm',
+      'chatTurnsWithoutToolOutput',
+      'entries',
+      'live',
+      'clearedThroughEntryId',
+      'disabled',
+      'archived',
+      'livePaused',
+      'bot',
+      'hideBotDm',
+      'hideToolOutput',
+      'knownBots',
+    ],
+    desktopNames.map((name) => desktopVars.get(name).stmt.getText(desktopSf)),
+    ['allTurns', 'visibleTurns'],
+  );
+
+  const mobileNames = [
+    'effectiveChatLive',
+    'liveGenerationAttr',
+    'liveGeneratingText',
+    'activeDurableWaits',
+    'allChatItems',
+    'chatLiveIsCollaborative',
+    'displayGeneratingText',
+    'activeBotId',
+    'displayLiveTools',
+    'displayGeneratingBlocks',
+    'allChatTurns',
+    'chatTurnsAfterDm',
+    'displayedChatTurns',
+    'visibleTurns',
+  ];
+  const mobileSf = parseTsxFile('../src/Host.tsx');
+  const mobileVars = collectFunctionVarStatements(
+    findTopLevelFunction(mobileSf, 'HostPage'),
+    mobileSf,
+    mobileNames,
+  );
+  const sharedSf = parseTsxFile('../src/hub/shared.tsx');
+  const sharedHelpers = ['maxResetEntryId', 'isStaleLiveState', 'filterHistoryAfterCutoff'].map((name) =>
+    findTopLevelFunction(sharedSf, name).getText(sharedSf).replace(/^export\s+/, ''),
+  );
+  const runMobileRaw = compileExtractedPipeline(
+    [
+      'useMemo',
+      'array',
+      'mergePrimaryHistoryEntries',
+      'isHiddenLiveChannel',
+      'parseHistoryEntries',
+      'chatTurnsWithoutBotDm',
+      'chatTurnsWithoutToolOutput',
+      'chatHistory',
+      'chatLive',
+      'currentClearedAfter',
+      'activeBot',
+      'recoveringChat',
+      'chatTargetOnline',
+      'chatObservationError',
+      'isBotBusy',
+      'hideBotDm',
+      'hideToolOutput',
+      'knownBots',
+    ],
+    mobileNames.map((name) => mobileVars.get(name).stmt.getText(mobileSf)),
+    ['allChatTurns', 'visibleTurns'],
+    sharedHelpers,
+  );
+
+  const waitIdentity = { installationId: 'ask-inst', conversationId: 11, requestId: '55' };
+  const questions = [
+    {
+      header: 'Mode',
+      question: 'Choose a mode?',
+      options: [
+        { label: 'Fast', description: 'Quick pass' },
+        { label: 'Full', description: 'Deep pass' },
+      ],
+    },
+  ];
+  const knownBots = [
+    { botId: 'bot_a', deviceId: 'dev_1', role: 'Primary Bot' },
+    { botId: 'bot_b', deviceId: 'dev_1', role: 'Peer Bot' },
+  ];
+  const baseEntries = [
+    { id: 1, kind: 'pi.user', model: [{ role: 'user', content: [{ type: 'text', text: 'Check workspace' }], timestamp: 1000 }] },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-hist-1', name: 'read_file', arguments: { path: 'README.md' } }], timestamp: 1100 }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'tc-hist-1', toolName: 'read_file', content: [{ type: 'text', text: 'ok' }], isError: false }] },
+    { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Checked README.' }], timestamp: 1200 }] },
+    {
+      id: 5,
+      kind: 'host.scope-message',
+      data: {
+        version: 2,
+        scopeKind: 'dm',
+        selfEcho: false,
+        message: {
+          messageId: 'msg_from_b',
+          scopeId: 'scope_dm_ab',
+          sourceDeviceId: 'dev_1',
+          author: { kind: 'bot', botId: 'bot_b' },
+          category: 'reply',
+          text: 'Peer DM reply.',
+          createdAt: '2026-06-01T10:02:00.000Z',
+        },
+      },
+      model: [{ role: 'user', content: 'External conversation event...' }],
+    },
+    { id: 6, kind: 'pi.user', model: [{ role: 'user', content: [{ type: 'text', text: 'Need input' }], timestamp: 1300 }] },
+    { id: 7, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'q1', name: 'ask_user_question', arguments: { questions } }], timestamp: 1400 }] },
+    {
+      id: 8, byTaskId: 55,
+      kind: 'pi.tool-result',
+      model: [
+        {
+          role: 'toolResult',
+          toolCallId: 'q1',
+          toolName: 'ask_user_question',
+          content: [{ type: 'text', text: 'Waiting' }],
+          details: {
+            presentation: {
+              kind: 'questionnaire',
+              version: 1,
+              installationId: waitIdentity.installationId,
+              conversationId: waitIdentity.conversationId,
+              requestId: waitIdentity.requestId,
+              status: 'pending',
+              questions,
+            },
+          },
+        },
+      ],
+    },
+    { id: 9, kind: 'pi.user', model: [{ role: 'user', content: [{ type: 'text', text: 'Run live check' }], timestamp: 1500 }] },
+  ];
+
+  const asArr = (value) => (Array.isArray(value) ? value : []);
+  const roomAttr = { kind: 'bot', channel: 'room', scopeId: 'room-1', botId: 'bot_a' };
+  const botRecord = { botId: 'bot_a', deviceId: 'dev_1', archivedAt: null };
+
+  for (const surface of ['desktop', 'mobile']) {
+    const runner = createUseMemoRunner();
+    let mergeCalls = 0;
+    let parseCalls = 0;
+    const countedMerge = (...args) => {
+      mergeCalls += 1;
+      return mergePrimaryHistoryEntries(...args);
+    };
+    const countedParse = (...args) => {
+      parseCalls += 1;
+      return parseHistoryEntries(...args);
+    };
+
+    const renderSurface = (state) =>
+      runner.run((useMemo) => {
+        if (surface === 'desktop') {
+          return runDesktopRaw({
+            useMemo,
+            asArray: asArr,
+            resolveHistoryCutoff,
+            liveAfterHistoryCutoff,
+            normalizeAttribution,
+            mergePrimaryHistoryEntries: countedMerge,
+            isHiddenLiveChannel,
+            parseHistoryEntries: countedParse,
+            chatTurnsWithoutBotDm,
+            chatTurnsWithoutToolOutput,
+            entries: state.entries,
+            live: state.live,
+            clearedThroughEntryId: state.cutoff,
+            disabled: false,
+            archived: false,
+            livePaused: false,
+            bot: botRecord,
+            hideBotDm: state.hideBotDm,
+            hideToolOutput: state.hideToolOutput,
+            knownBots,
+          });
+        }
+        const out = runMobileRaw({
+          useMemo,
+          array: asArr,
+          mergePrimaryHistoryEntries: countedMerge,
+          isHiddenLiveChannel,
+          parseHistoryEntries: countedParse,
+          chatTurnsWithoutBotDm,
+          chatTurnsWithoutToolOutput,
+          chatHistory: state.entries,
+          chatLive: state.live,
+          currentClearedAfter: state.cutoff,
+          activeBot: botRecord,
+          recoveringChat: state.recoveringChat ?? false,
+          chatTargetOnline: true,
+          chatObservationError: '',
+          isBotBusy: Boolean(state.live?.busy),
+          hideBotDm: state.hideBotDm,
+          hideToolOutput: state.hideToolOutput,
+          knownBots,
+        });
+        return { allTurns: out.allChatTurns, visibleTurns: out.visibleTurns };
+      });
+
+    let live = {
+      busy: true,
+      history: [],
+      historyTruncated: false,
+      lastEntryId: 9,
+      tools: [],
+      toolsTruncated: false,
+      generation: { text: 'Initial stream', truncated: false },
+      queuedCount: 0,
+      durableWaits: [waitIdentity],
+    };
+    let state = { entries: baseEntries, live, cutoff: 0, hideBotDm: false, hideToolOutput: false };
+
+    // 1) Initial render: read-tracking, authorized wait, DM visibility, and streaming text.
+    const first = renderSurface(state);
+    assert.equal(mergeCalls, 1, `${surface}: initial merge`);
+    assert.equal(parseCalls, 1, `${surface}: initial parse`);
+    const firstAssistant = first.allTurns.find((turn) => turn.role === 'assistant' && turn.entryId === 4);
+    assert.ok(firstAssistant, `${surface}: missing initial assistant turn`);
+    assert.ok(visibleAssistantTextEntryIds(first.visibleTurns).includes('4'), `${surface}: read-tracking ID preserved`);
+    if (surface === 'desktop') {
+      assert.equal(firstAssistant.blocks?.find((b) => b.kind === 'text')?.entryId, '4');
+    }
+    const qToolInitial = first.allTurns.flatMap((turn) => turn.tools ?? []).find((tool) => tool.id === 'q1');
+    assert.equal(qToolInitial?.durableWait, true, `${surface}: initial wait authorized`);
+    assert.equal(qToolInitial?.presentationLive, true, `${surface}: initial wait live`);
+    assert.equal(first.allTurns.at(-1)?.text, 'Initial stream');
+
+    // 2) Unrelated live fields (queuedCount, learning, turnAdmission, truncation flags) must not re-merge or re-parse.
+    for (let i = 1; i <= 25; i += 1) {
+      live = {
+        ...live,
+        queuedCount: i,
+        historyTruncated: i % 2 === 1,
+        toolsTruncated: i % 2 === 0,
+        learning: { active: i % 2 === 1, jobId: `job-${i}`, mode: 'review', automatic: true, phase: 'reviewing', toolName: null, startedAt: null },
+        turnAdmission: { requestId: `req-${i}`, phase: 'queued' },
+      };
+      state = { ...state, live };
+      const unchanged = renderSurface(state);
+      assert.equal(unchanged.allTurns, first.allTurns, `${surface}: allTurns reference must stay stable on queuedCount frame ${i}`);
+    }
+    assert.equal(mergeCalls, 1, `${surface}: queuedCount frames must not re-merge`);
+    assert.equal(parseCalls, 1, `${surface}: queuedCount frames must not re-parse`);
+
+    // 3) Streaming text deltas trigger parse each frame without re-merging history.
+    for (let i = 1; i <= 3; i += 1) {
+      live = { ...live, generation: { ...live.generation, text: `Stream ${i}` } };
+      state = { ...state, live };
+      const next = renderSurface(state);
+      assert.equal(next.allTurns.at(-1)?.text, `Stream ${i}`);
+    }
+    assert.equal(mergeCalls, 1, `${surface}: text deltas must not re-merge`);
+    assert.equal(parseCalls, 4, `${surface}: text deltas must re-parse each frame`);
+
+    // 4) Live tools update triggers parse and renders running tool.
+    live = {
+      ...live,
+      tools: [{ callId: 'tc-live-1', name: 'read_file', status: 'running', argsPreview: 'a.txt' }],
+    };
+    state = { ...state, live };
+    const withTool = renderSurface(state);
+    assert.equal(parseCalls, 5, `${surface}: live tool update must re-parse`);
+    assert.ok(
+      withTool.allTurns.at(-1)?.tools?.some((tool) => tool.id === 'tc-live-1' && tool.status === 'running'),
+      `${surface}: running live tool must appear`,
+    );
+
+    // 5) Live generation blocks update triggers parse and preserves ordered blocks.
+    live = {
+      ...live,
+      generation: {
+        ...live.generation,
+        blocks: [
+          { type: 'text', text: 'Part A' },
+          { type: 'toolCall', callId: 'tc-live-1', name: 'read_file' },
+          { type: 'text', text: 'Part B' },
+        ],
+      },
+    };
+    state = { ...state, live };
+    const withBlocks = renderSurface(state);
+    assert.equal(parseCalls, 6, `${surface}: live blocks update must re-parse`);
+    assert.deepEqual(
+      withBlocks.allTurns.at(-1)?.blocks?.map((block) => block.kind),
+      ['text', 'tools', 'text'],
+      `${surface}: ordered generation blocks must be preserved`,
+    );
+
+    // 6) Collaborative room attribution hides stream text/blocks and ignores hidden stream deltas.
+    live = {
+      ...live,
+      generation: {
+        text: 'Room secret',
+        truncated: false,
+        attribution: roomAttr,
+        blocks: [{ type: 'text', text: 'Room secret block' }],
+      },
+    };
+    state = { ...state, live };
+    const hiddenCollab = renderSurface(state);
+    assert.equal(parseCalls, 7, `${surface}: entering collaborative generation must re-parse`);
+    assert.equal(
+      hiddenCollab.visibleTurns.some((turn) => turn.text.includes('Room secret')),
+      false,
+      `${surface}: room streaming text/blocks must stay hidden`,
+    );
+    live = {
+      ...live,
+      generation: {
+        text: 'Room secret 2',
+        truncated: false,
+        attribution: roomAttr,
+        blocks: [{ type: 'text', text: 'Room secret block 2' }],
+      },
+    };
+    state = { ...state, live };
+    renderSurface(state);
+    assert.equal(parseCalls, 7, `${surface}: hidden collaborative text/block deltas with stable attribution skip re-parse`);
+
+    live = { ...live, generation: { text: 'Back in primary', truncated: false } };
+    state = { ...state, live };
+    const backPrimary = renderSurface(state);
+    assert.equal(parseCalls, 8, `${surface}: returning to primary generation must re-parse`);
+    assert.equal(backPrimary.allTurns.at(-1)?.text, 'Back in primary');
+
+    // 7) Revoking durableWaits re-merges and re-parses so pending questionnaire becomes read-only.
+    live = { ...live, durableWaits: [] };
+    state = { ...state, live };
+    const waitRevoked = renderSurface(state);
+    assert.equal(mergeCalls, 2, `${surface}: durableWaits change must re-merge`);
+    assert.equal(parseCalls, 9, `${surface}: durableWaits change must re-parse`);
+    const qToolRevoked = waitRevoked.allTurns.flatMap((turn) => turn.tools ?? []).find((tool) => tool.id === 'q1');
+    assert.equal(qToolRevoked?.durableWait, false, `${surface}: revoked wait must not stay authorized`);
+    assert.equal(qToolRevoked?.presentationLive, false, `${surface}: revoked wait must not stay live`);
+
+    // 8) Busy transition true -> false settles live turn.
+    live = { ...live, busy: false, generation: null };
+    state = { ...state, live };
+    const settled = renderSurface(state);
+    assert.equal(parseCalls, 10, `${surface}: busy transition must re-parse`);
+    assert.notEqual(settled.allTurns.at(-1)?.id, 'live-assistant');
+
+    // 9) hideBotDm and hideToolOutput filter downstream without re-parsing allTurns.
+    const dmHidden = renderSurface({ ...state, hideBotDm: true });
+    assert.equal(parseCalls, 10, `${surface}: hideBotDm toggle while idle must not re-parse`);
+    assert.equal(dmHidden.visibleTurns.some((turn) => isBotDmTurn(turn)), false);
+    assert.equal(dmHidden.allTurns.some((turn) => isBotDmTurn(turn)), true);
+
+    const toolsHidden = renderSurface({ ...state, hideToolOutput: true });
+    assert.equal(parseCalls, 10, `${surface}: hideToolOutput toggle must not re-parse`);
+    const filteredAssistant = toolsHidden.visibleTurns.find((turn) => turn.role === 'assistant' && turn.entryId === 4);
+    assert.equal(filteredAssistant?.tools, undefined);
+    assert.equal(filteredAssistant?.text, 'Checked README.');
+
+    renderSurface(state);
+    assert.equal(parseCalls, 10);
+
+    // 10) Live history append + pi.reset + stale live cutoff.
+    const entry10 = {
+      id: 10,
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: [{ type: 'text', text: 'Fresh answer' }], timestamp: 1600 }],
+    };
+    live = { ...live, history: [entry10], lastEntryId: 10 };
+    state = { ...state, live };
+    const appended = renderSurface(state);
+    assert.equal(mergeCalls, 3, `${surface}: live history append must re-merge`);
+    assert.equal(parseCalls, 11, `${surface}: live history append must re-parse`);
+    assert.equal(appended.visibleTurns.at(-1)?.text, 'Fresh answer');
+    assert.ok(visibleAssistantTextEntryIds(appended.visibleTurns).includes('10'));
+
+    live = { ...live, history: [entry10, { id: 11, kind: 'pi.reset' }], lastEntryId: 11 };
+    state = { ...state, live };
+    const resetOut = renderSurface(state);
+    assert.equal(mergeCalls, 4, `${surface}: pi.reset must re-merge`);
+    assert.equal(parseCalls, 12, `${surface}: pi.reset must re-parse`);
+    assert.equal(resetOut.allTurns.length, 0);
+
+    const staleLive = {
+      ...live,
+      history: [entry10],
+      lastEntryId: 10,
+      busy: true,
+      generation: { text: 'Stale leak', truncated: false },
+    };
+    const afterCutoff = renderSurface({ ...state, live: staleLive, cutoff: 11 });
+    assert.equal(afterCutoff.allTurns.length, 0, `${surface}: stale live after reset cutoff must stay cleared`);
+  }
+
+  // 11) Mobile recoveringChat suppresses live tools and ignores tool churn while recovering.
+  const mobileRunner = createUseMemoRunner();
+  let mobileParseCalls = 0;
+  const renderMobileRecovery = (live, recoveringChat) =>
+    mobileRunner.run((useMemo) =>
+      runMobileRaw({
+        useMemo,
+        array: asArr,
+        mergePrimaryHistoryEntries,
+        isHiddenLiveChannel,
+        parseHistoryEntries: (...args) => {
+          mobileParseCalls += 1;
+          return parseHistoryEntries(...args);
+        },
+        chatTurnsWithoutBotDm,
+        chatTurnsWithoutToolOutput,
+        chatHistory: baseEntries,
+        chatLive: live,
+        currentClearedAfter: 0,
+        activeBot: botRecord,
+        recoveringChat,
+        chatTargetOnline: true,
+        chatObservationError: '',
+        isBotBusy: true,
+        hideBotDm: false,
+        hideToolOutput: false,
+        knownBots,
+      }),
+    );
+
+  let recoveryLive = {
+    busy: true,
+    history: [],
+    lastEntryId: 9,
+    tools: [{ callId: 'tc-live-1', name: 'read_file', status: 'running' }],
+    generation: null,
+    queuedCount: 0,
+    durableWaits: [],
+  };
+  const beforeRecover = renderMobileRecovery(recoveryLive, false);
+  assert.equal(mobileParseCalls, 1);
+  assert.equal(beforeRecover.allChatTurns.at(-1)?.tools?.[0]?.id, 'tc-live-1');
+
+  const whileRecovering = renderMobileRecovery(recoveryLive, true);
+  assert.equal(mobileParseCalls, 2);
+  assert.notEqual(whileRecovering.allChatTurns.at(-1)?.id, 'live-assistant');
+
+  recoveryLive = { ...recoveryLive, tools: [{ callId: 'tc-live-2', name: 'bash', status: 'running' }] };
+  renderMobileRecovery(recoveryLive, true);
+  assert.equal(mobileParseCalls, 2, 'mobile recoveringChat must ignore live.tools churn');
+
+  const afterRecover = renderMobileRecovery(recoveryLive, false);
+  assert.equal(mobileParseCalls, 3);
+  assert.equal(afterRecover.allChatTurns.at(-1)?.tools?.[0]?.id, 'tc-live-2');
 });

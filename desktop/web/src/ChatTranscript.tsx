@@ -451,9 +451,10 @@ export function ChatTranscript({
 
   // LiveGeneration.attribution（同 id 的 raw data.attribution 已由 raw 覆盖）；
   // 仍在生成的活轮用它标记协作来源/方向，不混同普通用户答案。
+  const rawLiveAttribution = (effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution;
   const liveAttribution = useMemo(
-    () => normalizeAttribution((effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution),
-    [effectiveLive?.generation],
+    () => normalizeAttribution(rawLiveAttribution),
+    [rawLiveAttribution],
   );
   const activeDurableWaits = interactionDisabled ? undefined : effectiveLive?.durableWaits;
   const mergedItems = useMemo(
@@ -464,20 +465,22 @@ export function ChatTranscript({
   // 群聊（room）以及用户选择隐藏时的 Bot 间私聊（dm）不向主对话页吐出流式正文与工具名。
   const liveIsCollaborative = isBusy && isHiddenLiveChannel(mergedItems, bot.botId, liveAttribution, hideBotDm);
   const displayGeneratingText = liveIsCollaborative ? '' : liveGeneratingText;
+  const liveTools = effectiveLive?.tools;
+  const displayGeneratingBlocks = liveIsCollaborative ? undefined : effectiveLive?.generation?.blocks;
 
   const allTurns = useMemo<ChatTurn[]>(() =>
     parseHistoryEntries(mergedItems, effectiveClearedThrough, {
-      liveTools: asArray<Record<string, unknown>>(effectiveLive?.tools),
+      liveTools: asArray<Record<string, unknown>>(liveTools),
       isBusy,
       liveGeneratingText: displayGeneratingText,
-      liveGeneratingBlocks: liveIsCollaborative ? undefined : effectiveLive?.generation?.blocks,
+      liveGeneratingBlocks: displayGeneratingBlocks,
       selfBotId: bot.botId,
       liveAttribution,
       trackAssistantTextEntries: true,
       knownBots,
       durableWaits: activeDurableWaits,
     }),
-  [mergedItems, effectiveClearedThrough, effectiveLive, isBusy, displayGeneratingText, liveAttribution, bot.botId, liveIsCollaborative, knownBots, activeDurableWaits]);
+  [mergedItems, effectiveClearedThrough, liveTools, isBusy, displayGeneratingText, displayGeneratingBlocks, liveAttribution, bot.botId, knownBots, activeDurableWaits]);
 
   const activeLiveTool = useMemo(() => {
     if (livePaused || liveIsCollaborative || hideToolOutput) return null;

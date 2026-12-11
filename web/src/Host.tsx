@@ -5684,23 +5684,26 @@ export function HostPage({
   const displayLiveTool = chatLiveIsCollaborative || hideToolOutput ? null : activeLiveTool;
   const displayLiveToolName = displayLiveTool?.name ?? null;
   const displayGeneratingText = chatLiveIsCollaborative ? '' : liveGeneratingText;
+  const activeBotId = activeBot?.botId;
+  const displayLiveTools = recoveringChat ? undefined : effectiveChatLive?.tools;
+  const displayGeneratingBlocks = chatLiveIsCollaborative ? undefined : effectiveChatLive?.generation?.blocks;
 
   const allChatTurns = useMemo(() => {
-    if (!activeBot) return [];
+    if (activeBotId === undefined) return [];
     return parseHistoryEntries(allChatItems, currentClearedAfter, {
-      liveTools: recoveringChat ? undefined : array<Record<string, unknown>>(effectiveChatLive?.tools),
+      liveTools: displayLiveTools === undefined ? undefined : array<Record<string, unknown>>(displayLiveTools),
       isBusy: isBotBusy,
       // 群聊（room）或隐藏态 Bot 私聊（dm）生成的流式文本不进 1v1 聊天。
       liveGeneratingText: displayGeneratingText,
       // 与 displayGeneratingText 同一过滤口径：缺 attribution 的隐藏协作生成块同样不进 1v1 聊天。
-      liveGeneratingBlocks: chatLiveIsCollaborative ? undefined : effectiveChatLive?.generation?.blocks,
+      liveGeneratingBlocks: displayGeneratingBlocks,
       // 当前 Bot 为 self echo（outgoing）判定锚点；live 流式轮的 attribution 由生成帧携带。
-      selfBotId: activeBot.botId,
+      selfBotId: activeBotId,
       liveAttribution: liveGenerationAttr,
       knownBots,
       durableWaits: activeDurableWaits,
     });
-  }, [allChatItems, effectiveChatLive, activeBot, currentClearedAfter, recoveringChat, isBotBusy, displayGeneratingText, liveGenerationAttr, chatLiveIsCollaborative, knownBots, activeDurableWaits]);
+  }, [allChatItems, activeBotId, currentClearedAfter, displayLiveTools, isBotBusy, displayGeneratingText, displayGeneratingBlocks, liveGenerationAttr, knownBots, activeDurableWaits]);
 
 
   const activeTurnStartedAt = useMemo(
