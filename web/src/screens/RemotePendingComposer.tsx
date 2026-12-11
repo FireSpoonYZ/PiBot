@@ -11,13 +11,12 @@ import {
 } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
+import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
 import { deliverComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
 import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
-  PendingCursor,
-  PendingListPage,
   PendingRecord,
 } from '../../../host-core/index.js';
 import {
@@ -88,6 +87,7 @@ import {
   useIsCoarsePointer,
   type ActiveEditingTurn,
   type ChatPending,
+  type ChatPendingEntry,
   type RemoteTaskContext,
 } from './types';
 
@@ -129,6 +129,7 @@ export interface RemotePendingComposerProps {
   onPersist(requestId: string): boolean;
   onQueued(requestId: string, pendingId: string): void;
   pending?: ChatPending;
+  readRecoveryEntry(): ChatPendingEntry | undefined;
   blocked: boolean;
   onUnconfirmed(requestId: string): void;
   onClearPending(requestId: string): void;
@@ -178,6 +179,7 @@ export function RemotePendingComposer({
   onPersist,
   onQueued,
   pending,
+  readRecoveryEntry,
   blocked,
   onUnconfirmed,
   onClearPending,
@@ -863,59 +865,48 @@ export function RemotePendingComposer({
   const unresolved = attempt?.phase === 'unconfirmed' && attempt.input.kind === 'primary' &&
     attempt.input.botId === botId && attempt.input.targetDeviceId === identity.targetDeviceId ? attempt : null;
   const submitted = unresolved?.input.kind === 'primary' ? unresolved.input : null;
-  const requestId = submitted?.requestId ?? (!attempt && blocked ? pending?.requestId : undefined);
-  const requestText = submitted?.text ?? pending?.text;
+  const ownerKey = `remote:${identity.profileId}:${identity.targetDeviceId}:${botId}`;
+  const cold = !attempt && blocked && pending?.botKey === ownerKey ? pending : undefined;
+  const requestId = submitted?.requestId ?? cold?.requestId;
   const recoveredAttempt = useRef('');
   useEffect(() => {
-    if (!unresolved || !submitted || recoveredAttempt.current === unresolved.id) return;
+    if (!unresolved || !submitted || recoveredAttempt.current === unresolved.id ||
+        (pending && (pending.requestId !== submitted.requestId || pending.botKey !== ownerKey || pending.phase === 'accepted'))) return;
     recoveredAttempt.current = unresolved.id;
-    onStarted(submitted.requestId, submitted.text, submitted.attachments, submitted.delivery, submitted.bodyParts);
-    onUnconfirmed(submitted.requestId);
-  }, [unresolved, submitted, onStarted, onUnconfirmed]);
+    if (!pending) onStarted(submitted.requestId, submitted.text, submitted.attachments, submitted.delivery, submitted.bodyParts);
+    if (pending?.phase !== 'recovering') onUnconfirmed(submitted.requestId);
+  }, [unresolved, submitted, pending, ownerKey, onStarted, onUnconfirmed]);
 
-  useReceiptRecovery(JSON.stringify([composer.key, identity.generation, requestId]), Boolean(composer.key && requestId),
-    online && api.transportConnected, async current => {
-      if (!requestId || !composer.key) return;
-      const handle = unresolved && { key: composer.key, attemptId: unresolved.id };
-      const matches = (item: PendingRecord) => item.kind === 'primary' && item.requestId === requestId &&
-        item.botId === botId && item.targetDeviceId === identity.targetDeviceId && item.text === requestText;
-      const id = unresolved?.pendingId ?? (pending?.requestId === requestId ? pending.pendingId : null);
-      let record = id ? await api.pending(identity, 'pending_get', { id }) : null;
-      if (!record) {
-        let cursor: PendingCursor | null = null;
-        for (let n = 0; n < 20 && current(); n++) {
-          const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
-          record = page.items.find(matches) ?? null;
-          if (record || !page.nextCursor) break;
-          cursor = page.nextCursor;
-        }
-      }
-      if (!current() || (record && !matches(record))) return;
-      if (record?.state === 'sending' || record?.state === 'unconfirmed') {
-        record = await api.pending(identity, 'pending_reconcile', { id: record.id });
-        if (!current() || (record && !matches(record))) return;
-      }
-      if (record && (record.state === 'rejected' || record.state === 'pending')) {
-        if (handle) {
-          composer.setPending(handle, record.id);
-          composer.finishSend(handle);
-        }
-        if (record.state === 'rejected') reportRejected(requestId, record.lastError?.code);
-        else {
-          // Release the optimistic UI only. The durable pending record is still available for an explicit send.
-          onClearPending(requestId);
-          setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
-        }
-        void refreshOutboxPending();
+  useReceiptRecovery(JSON.stringify([composer.key, identity.generation, pending?.scopeKey, requestId]), Boolean(composer.key && requestId),
+    online && api.transportConnected, async active => {
+      if (!requestId || !composer.key || !pending || pending.botKey !== ownerKey || pending.requestId !== requestId) return;
+      const entry = readRecoveryEntry();
+      if (!entry || entry.pending !== pending) return;
+      const input = { kind: 'primary' as const, targetDeviceId: identity.targetDeviceId, botId, requestId, text: pending.text,
+        bodyParts: pending.bodyParts, attachments: pending.attachments, delivery: pending.delivery };
+      if (submitted && !sameComposerInput(input, submitted)) return;
+      const sameView = () => mountedRef.current && composerKeyRef.current === composer.key && readRecoveryEntry() === entry &&
+        !sending.current && composerReceiptIdentityCurrent(api, identity);
+      const current = () => active() && sameView();
+      const outcome = unresolved
+        ? await composer.reconcile({ key: composer.key, attemptId: unresolved.id }, { current, silent: true, pendingId: pending.pendingId, knownReceipt: entry.receipt })
+        : await readComposerReceipt(api, identity, input, pending.pendingId ?? null, () => !composerAttemptRef.current && current(), entry.receipt);
+      // Finishing the hot handle can itself stop the poll; the parent entry still fences its UI effects.
+      if (!sameView() || (!unresolved && (!active() || composerAttemptRef.current))) return;
+      if (outcome.action !== 'finished') {
+        if (outcome.recordId && !pending.pendingId) onQueued(requestId, outcome.recordId);
         return;
       }
-      const receipt = record?.state === 'accepted' && record.receipt
-        ? record.receipt as unknown as HostSubmission
-        : await api.call(identity, 'getSubmission', { botId, requestId });
-      if (!current() || !receipt || receipt.requestId !== requestId) return;
-      if (handle) composer.finishSend(handle);
-      localSubmission.current = null;
-      onAccepted(receipt as HostSubmission);
+      if (outcome.disposition === 'rejected') reportRejected(requestId, outcome.errorCode ?? undefined);
+      else if (outcome.receipt) {
+        if (outcome.receipt !== entry.receipt) onAccepted(outcome.receipt);
+      } else {
+        onClearPending(requestId);
+        if (outcome.disposition === 'queued') {
+          setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
+        }
+      }
+      void refreshOutboxPending();
     });
 
   // 命令先等后端成功，成功后才清空当前输入；失败/离线不宣称已保存，仅保留本会话当前输入框内容。

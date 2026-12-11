@@ -149,6 +149,7 @@ import {
   type ActiveEditingTurn,
   type BubbleActionTurnState,
   type ChatPending,
+  type ChatPendingEntry,
   type MobileBotItem,
   type PendingTaskChatAction,
   type RemoteTaskContext,
@@ -364,6 +365,7 @@ export interface ChatScreenProps {
     delivery?: TurnDeliveryMode,
     bodyParts?: BodyPart[],
   ): void;
+  readRemoteRecoveryEntry(): ChatPendingEntry | undefined;
   onRemotePersist(requestId: string): boolean;
   onRemoteQueued(requestId: string, pendingId: string): void;
   onRemoteAccepted(receipt: HostSubmission): void;
@@ -548,6 +550,7 @@ export function ChatScreen({
   onRunSlashCommand,
   onAbortRemote,
   onRemoteStarted,
+  readRemoteRecoveryEntry,
   onRemotePersist,
   onRemoteQueued,
   onRemoteAccepted,
@@ -2596,7 +2599,8 @@ export function ChatScreen({
             stopping={isStoppingBot}
             onAbort={onAbortRemote}
             pending={activeChatScope && chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
-            blocked={Boolean(activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.phase === 'recovering')}
+            readRecoveryEntry={readRemoteRecoveryEntry}
+            blocked={Boolean(activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.phase !== 'accepted')}
             onStarted={onRemoteStarted}
             onPersist={onRemotePersist}
             onQueued={onRemoteQueued}

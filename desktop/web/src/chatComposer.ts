@@ -7,20 +7,20 @@ import type {
 } from './types';
 import type {
   ImageAttachment,
-  PendingCursor,
   PendingEnqueueInput,
-  PendingListPage,
-  PendingRecord,
+  PrimarySubmission,
 } from '../../../host-core/index.js';
+import { composerReceiptIdentityCurrent, keepComposerReceipt, readComposerReceipt, type ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
+export type { ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
 import {
   dedupeAttachmentMetas,
   mergeWithdrawnIntoDraft,
-} from '../../../web/src/composerFlowControl';
+} from '../../../web/src/composerFlowControl.ts';
 import {
   bodyPartsEqual,
   extractCenterFileRefs,
   flattenBodyParts,
-} from '../../../web/src/center-files';
+} from '../../../web/src/center-files/bodyParts.ts';
 
 export interface ChatComposerTarget {
   kind: 'primary' | 'room';
@@ -53,16 +53,7 @@ export interface ChatComposerHandle {
   attemptId: string;
 }
 
-export type ReconcileAction = 'finished' | 'kept' | 'unconfirmed';
-
-export interface ReconcileOutcome {
-  action: ReconcileAction;
-  found: boolean;
-  recordId: string | null;
-  recordState: string | null;
-  /** 非空表示查询未完成/需回到原连接/未遍历完等，可直接展示。 */
-  note: string | null;
-}
+export type ReconcileAction = ReconcileOutcome['action'];
 
 export interface ChatComposerState {
   /** 当前身份/会话键（非持久化键），切换身份或目标时立即更换以隔离迟到异步回调。 */
@@ -100,12 +91,8 @@ export interface ChatComposerState {
   markNotSent(handle: ChatComposerHandle, error: string): void;
   /** 未确认：保留原记录信息与锁，phase -> unconfirmed（忙碌结束）。 */
   markUnconfirmed(handle: ChatComposerHandle): void;
-  /**
-   * 只读对账：有 pending.id 用 pending_get（必要时显式 pending_reconcile）；
-   * 无 id 或未命中用 pending_list 分页按冻结 kind/target/bot 或 scope/业务 ID 及载荷匹配。
-   * 查到确定受理/终态结束本地 attempt；其余保持锁。
-   */
-  reconcile(handle: ChatComposerHandle, options?: { silent?: boolean }): Promise<ReconcileOutcome>;
+  /** 只读对账：已入队、受理或拒绝均可结束未确认 attempt；在途发送仍由发送方结算。 */
+  reconcile(handle: ChatComposerHandle, options?: { silent?: boolean; current?: () => boolean; pendingId?: string; knownReceipt?: PrimarySubmission }): Promise<ReconcileOutcome>;
   /** 仅限当前窗口内确定未入队（not-sent）释放编辑；未知状态绝不放行重发。 */
   releaseIfNotSent(handle: ChatComposerHandle): { ok: boolean; error?: string };
 }
@@ -157,16 +144,6 @@ function safeNormalizeParts(parts?: readonly BodyPart[]): BodyPart[] {
     }
   }
   return out;
-}
-
-function sameStringList(a?: readonly string[], b?: readonly string[]): boolean {
-  const x = a ?? [];
-  const y = b ?? [];
-  if (x.length !== y.length) return false;
-  for (let i = 0; i < x.length; i += 1) {
-    if (x[i] !== y[i]) return false;
-  }
-  return true;
 }
 
 function mergeRecalledParts(
@@ -374,28 +351,6 @@ function currentAttempt(handle: ChatComposerHandle): AttemptLookup | null {
   const record = activeAttempts.get(tk);
   if (!record || record.attempt.id !== handle.attemptId) return null;
   return { targetKey: tk, record };
-}
-
-/** 按冻结输入匹配待发送记录（kind/target/bot 或 scope/业务 ID，并核对文本、bodyParts、附件、投递模式与 room replyTo）。 */
-function matchesInput(item: PendingRecord, input: PendingEnqueueInput): boolean {
-  if (item.targetDeviceId !== input.targetDeviceId) return false;
-  if (item.text !== input.text) return false;
-  if (!bodyPartsEqual(item.bodyParts, input.bodyParts)) return false;
-  if (input.kind === 'primary') {
-    return (
-      item.kind === 'primary' &&
-      item.botId === input.botId &&
-      item.requestId === input.requestId &&
-      sameStringList(item.attachments, input.attachments) &&
-      (item.delivery ?? 'followUp') === (input.delivery ?? 'followUp')
-    );
-  }
-  return (
-    item.kind === 'room' &&
-    item.scopeId === input.scopeId &&
-    item.messageId === input.messageId &&
-    item.replyTo === (input.replyTo ?? null)
-  );
 }
 
 function stashRecalledBuffer(
@@ -768,175 +723,40 @@ export function useChatComposer(opts: {
     notifyAttemptChange(cur.targetKey);
   }, []);
 
-  /**
-   * 只读对账。返回 ReconcileOutcome：
-   * - finished：查到确定受理/终态 → 已结束本地 attempt。
-   * - kept：查到记录但状态未知/未终态，或当前连接与冻结 owner 不匹配 → 保持锁。
-   * - unconfirmed：查不到 → 保持未确认与锁（绝不重新 enqueue/换 ID）。
-   */
-  const reconcile = useCallback(
-    async (handle: ChatComposerHandle, options?: { silent?: boolean }): Promise<ReconcileOutcome> => {
-      const started = currentAttempt(handle);
-      if (!started) {
-        return {
-          action: 'kept',
-          found: false,
-          recordId: null,
-          recordState: null,
-          note: '本地 attempt 已结束或被新发送替换，未查询。',
-        };
+  const reconcile = useCallback<ChatComposerState['reconcile']>(async (handle, options) => {
+    const started = currentAttempt(handle);
+    const attempt = started?.record.attempt;
+    if (!started || !attempt || attempt.phase !== 'unconfirmed') {
+      return keepComposerReceipt('此发送不在未确认阶段，未应用只读对账。');
+    }
+    const identity = identityRef.current;
+    const api = apiRef.current;
+    if (!identity || identity.profileId !== attempt.owner.profileId || identity.kind !== attempt.owner.kind ||
+        identity.targetDeviceId !== attempt.owner.targetDeviceId) {
+      return keepComposerReceipt('请回到原连接和目标后对账，保持锁与冻结 ID。');
+    }
+    if (attempt.pendingId && options?.pendingId && attempt.pendingId !== options.pendingId) {
+      return keepComposerReceipt('本地冻结的队列 ID 不一致，未应用结果。');
+    }
+    const current = () => mountedRef.current && editorRef.current.sessionKey === handle.key &&
+      currentAttempt(handle)?.record.attempt === attempt && identityRef.current?.generation === identity.generation &&
+      apiRef.current === api && composerReceiptIdentityCurrent(api, identity) && options?.current?.() !== false;
+    try {
+      const outcome = await readComposerReceipt(api, identity, attempt.input, attempt.pendingId ?? options?.pendingId ?? null, current, options?.knownReceipt);
+      if (!current()) return keepComposerReceipt('查询期间会话或发送请求已改变，未应用结果。');
+      if (outcome.action === 'finished') {
+        finishSend(handle, outcome.restoreRejected);
+      } else if (outcome.recordId && !attempt.pendingId) {
+        started.record.attempt = { ...attempt, pendingId: outcome.recordId };
+        clearSessionInput(started.targetKey, started.record.sourceSessionKey);
+        notifyAttemptChange(started.targetKey);
       }
-      const curApi = apiRef.current;
-      const owner = started.record.attempt.owner;
-      const input = started.record.attempt.input;
-      const current = curApi.identity;
-      if (
-        !current ||
-        current.profileId !== owner.profileId ||
-        (current.kind === 'local' && current.targetDeviceId !== owner.targetDeviceId) ||
-        current.kind !== owner.kind
-      ) {
-        // 冻结 owner 的 generation 在断开/重连后必然过期；先核对同 profile/target/kind，不匹配保持锁。
-        return {
-          action: 'kept',
-          found: false,
-          recordId: null,
-          recordState: null,
-          note: '当前连接与冻结 attempt 不同（profile/target/kind）；请回到原连接后对账，保持锁与冻结 ID。',
-        };
-      }
-      let queryIdentity: DesktopIdentity;
-      try {
-        // 只读查询用当前 generation，冻结 owner/input 不变。
-        queryIdentity = curApi.identityForTarget(owner.targetDeviceId);
-      } catch {
-        return {
-          action: 'kept',
-          found: false,
-          recordId: null,
-          recordState: null,
-          note: '当前连接与冻结 attempt 不同（profile/target/kind）；请回到原连接后对账，保持锁与冻结 ID。',
-        };
-      }
-
-      const pendingId = started.record.attempt.pendingId;
-      let found: PendingRecord | null = null;
-      let queryError: string | null = null;
-
-      if (pendingId) {
-        let mismatchedRecord = false;
-        try {
-          const rec = await curApi.pending(queryIdentity, 'pending_get', { id: pendingId });
-          if (rec) {
-            if (matchesInput(rec, input)) {
-              found = rec;
-            } else {
-              mismatchedRecord = true;
-            }
-          }
-        } catch (e) {
-          if (!options?.silent) curApi.reportError(e);
-          queryError = errText(e);
-        }
-        // sending/unconfirmed 或本地未命中（排除归属不匹配记录）：显式只读 reconcile（需 transport），绝不 send。
-        if (
-          !mismatchedRecord &&
-          (!found || found.state === 'sending' || found.state === 'unconfirmed') &&
-          curApi.transportConnected
-        ) {
-          try {
-            const rec = await curApi.pending(queryIdentity, 'pending_reconcile', { id: pendingId });
-            if (rec) {
-              if (matchesInput(rec, input)) {
-                found = rec;
-              } else {
-                found = null;
-              }
-            }
-          } catch (e) {
-            if (!options?.silent) curApi.reportError(e);
-            queryError = errText(e);
-          }
-        }
-      }
-
-      let exhausted = true;
-      if (!found) {
-        // 未知 pending.id 或未命中：pending_list 分页按冻结业务 ID + 载荷匹配，不 enqueue/不换 ID。
-        let cursor: PendingCursor | null = null;
-        exhausted = false;
-        for (let pageNo = 0; pageNo < 20; pageNo += 1) {
-          let page: PendingListPage;
-          try {
-            page = await curApi.pending(queryIdentity, 'pending_list', { options: { limit: 50, cursor } });
-          } catch (e) {
-            if (!options?.silent) curApi.reportError(e);
-            queryError = errText(e);
-            break;
-          }
-          const hit: PendingRecord | undefined = page.items.find((item) => matchesInput(item, input));
-          if (hit) {
-            found = hit;
-            break;
-          }
-          cursor = page.nextCursor;
-          if (!cursor) {
-            exhausted = true;
-            break;
-          }
-        }
-      }
-
-      // 应用前重检 handle：对账期间不得覆盖新 attempt。
-      const cur = currentAttempt(handle);
-      if (!cur) {
-        return {
-          action: 'kept',
-          found: found !== null,
-          recordId: found ? found.id : null,
-          recordState: found ? found.state : null,
-          note: '查询结果返回时本地 attempt 已变化，未应用；保持原记录信息。',
-        };
-      }
-
-      if (!found) {
-        return {
-          action: 'unconfirmed',
-          found: false,
-          recordId: null,
-          recordState: null,
-          note: queryError
-            ? `查询失败（${queryError}）；保持未确认与锁，绝不自动补发。`
-            : exhausted
-              ? '队列全部分页中未命中原记录；保持未确认与锁，绝不自动补发。'
-              : '已检索 20 页仍未命中（队列可能更长，未遍历完）；保持未确认与锁，绝不自动补发。',
-        };
-      }
-
-      const state = found.state;
-      const definite = state === 'accepted' || state === 'rejected';
-      const prev = cur.record.attempt;
-      const attemptUpdated = prev.pendingId !== found.id || prev.phase === 'not-sent';
-      if (attemptUpdated) {
-        cur.record.attempt = {
-          ...prev,
-          pendingId: found.id,
-          phase: prev.phase === 'not-sent' ? 'unconfirmed' : prev.phase,
-        };
-      }
-      clearSessionInput(cur.targetKey, cur.record.sourceSessionKey);
-      if (definite) {
-        // 原记录已确定受理/终态：结束本地 attempt，不自动重发。
-        finishSend(handle);
-        return { action: 'finished', found: true, recordId: found.id, recordState: state, note: null };
-      }
-      if (attemptUpdated) {
-        notifyAttemptChange(cur.targetKey);
-      }
-      return { action: 'kept', found: true, recordId: found.id, recordState: state, note: null };
-    },
-    [finishSend],
-  );
+      return outcome;
+    } catch (error) {
+      if (current() && !options?.silent) api.reportError(error);
+      return keepComposerReceipt(`查询失败（${errText(error)}）；保持未确认与锁，不会自动补发。`, 'unconfirmed');
+    }
+  }, [finishSend]);
 
   const releaseIfNotSent = useCallback((handle: ChatComposerHandle): { ok: boolean; error?: string } => {
     const cur = currentAttempt(handle);

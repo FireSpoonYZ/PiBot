@@ -1,0 +1,157 @@
+import type {
+  PendingCursor, PendingEnqueueInput, PendingListPage, PendingRecord, PendingState, PrimarySubmission,
+} from '../../../host-core/index.js';
+import { bodyPartsEqual, readBodyParts } from '../center-files/bodyParts.ts';
+import type { DesktopIdentity, DesktopViewApi } from './types.ts';
+
+type PrimaryInput = Extract<PendingEnqueueInput, { kind: 'primary' }>;
+type SubmissionInput = Omit<PrimaryInput, 'kind' | 'targetDeviceId'> & { targetDeviceId?: string };
+export type ComposerRecordDisposition = 'queued' | 'accepted' | 'rejected' | 'unconfirmed';
+
+export function composerRecordDisposition(state: PendingState): ComposerRecordDisposition {
+  switch (state) {
+    case 'pending': return 'queued'; // Durable locally, not a Host submission.
+    case 'accepted': case 'rejected': return state;
+    default: return 'unconfirmed';
+  }
+}
+
+export function shouldRestoreComposerRejection(record: PendingRecord): boolean {
+  return record.state === 'rejected' && !(record.lastError?.code === 'CANCELLED' && record.lastError.outcome === 'not-sent' && !record.receipt);
+}
+
+function sameIds(a: readonly string[] = [], b: readonly string[] = []): boolean {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+function sameParts(value: unknown, input: Pick<PrimaryInput, 'text' | 'bodyParts'>): boolean {
+  const parts = value == null ? [] : readBodyParts(value);
+  const expected = input.bodyParts == null ? [] : readBodyParts(input.bodyParts, input.text);
+  return !!parts && !!expected && bodyPartsEqual(parts, expected);
+}
+
+function sameBusinessKey(record: PendingEnqueueInput, input: PendingEnqueueInput): boolean {
+  return record.targetDeviceId === input.targetDeviceId && (input.kind === 'primary'
+    ? record.kind === 'primary' && record.botId === input.botId && record.requestId === input.requestId
+    : record.kind === 'room' && record.scopeId === input.scopeId && record.messageId === input.messageId);
+}
+
+/** Old Hosts omit payload echoes; a present echo must agree, even on a terminal receipt. */
+export function matchesComposerSubmission(value: unknown, input: SubmissionInput): value is PrimarySubmission {
+  if (!value || typeof value !== 'object' || !input.botId || !input.requestId || typeof input.text !== 'string') return false;
+  if ((input.bodyParts != null && !readBodyParts(input.bodyParts, input.text)) ||
+      (input.attachments != null && (!Array.isArray(input.attachments) || !input.attachments.every(id => typeof id === 'string' && id))) ||
+      (input.delivery !== undefined && input.delivery !== 'followUp' && input.delivery !== 'steer')) return false;
+  const r = value as PrimarySubmission & { targetDeviceId?: unknown; text?: unknown; delivery?: unknown };
+  if (r.botId !== input.botId || r.requestId !== input.requestId ||
+      (r.targetDeviceId !== undefined && input.targetDeviceId !== undefined && r.targetDeviceId !== input.targetDeviceId) ||
+      !['queued', 'placed', 'done', 'unanswered'].includes(r.status) ||
+      !(r.conversationId === null || typeof r.conversationId === 'string') ||
+      !(r.submissionId === null || Number.isSafeInteger(r.submissionId) && r.submissionId > 0) ||
+      !(r.answerText === null || typeof r.answerText === 'string') || !(r.reason === null || typeof r.reason === 'string') ||
+      (r.admission != null && (r.admission.requestId !== input.requestId || !['queued', 'checking', 'synchronizing', 'failed'].includes(r.admission.phase))) ||
+      (r.text !== undefined && r.text !== input.text) || (r.delivery !== undefined && r.delivery !== (input.delivery ?? 'followUp'))) return false;
+  if (r.bodyParts != null && !sameParts(r.bodyParts, input)) return false;
+  return r.attachments == null || (Array.isArray(r.attachments) && sameIds(r.attachments.map(a => a?.id), input.attachments));
+}
+
+function sameSubmissionIdentity(a: PrimarySubmission, b: PrimarySubmission): boolean {
+  return a.botId === b.botId && a.requestId === b.requestId &&
+    (a.submissionId === null || b.submissionId === null || a.submissionId === b.submissionId) &&
+    (a.conversationId === null || b.conversationId === null || a.conversationId === b.conversationId);
+}
+
+export function canAdvanceComposerSubmission(previous: PrimarySubmission | undefined, next: PrimarySubmission): boolean {
+  if (!previous) return true;
+  if (!sameSubmissionIdentity(previous, next) || previous.status === 'done' || previous.status === 'unanswered') return false;
+  return next.status !== 'queued' || (previous.status === 'queued' && (previous.submissionId === null || next.submissionId !== null));
+}
+
+export function sameComposerInput(candidate: PendingEnqueueInput, input: PendingEnqueueInput): boolean {
+  if (!sameBusinessKey(candidate, input) || candidate.text !== input.text || !sameParts(candidate.bodyParts, input)) return false;
+  return input.kind === 'primary'
+    ? candidate.kind === 'primary' && sameIds(candidate.attachments, input.attachments) && (candidate.delivery ?? 'followUp') === (input.delivery ?? 'followUp')
+    : candidate.kind === 'room' && (candidate.replyTo ?? null) === (input.replyTo ?? null);
+}
+
+export function matchesComposerInput(record: PendingRecord, input: PendingEnqueueInput): boolean {
+  if (typeof record.id !== 'string' || !record.id || !sameComposerInput(record, input)) return false;
+  if (input.kind === 'primary') return record.receipt == null || matchesComposerSubmission(record.receipt, input);
+  const message = record.receipt;
+  return !message || (message.sourceDeviceId === input.targetDeviceId && message.scopeId === input.scopeId && message.messageId === input.messageId &&
+    message.text === input.text && (message.replyTo ?? null) === (input.replyTo ?? null) && sameParts(message.bodyParts, input));
+}
+
+export function composerReceiptIdentityCurrent(api: DesktopViewApi, identity: DesktopIdentity): boolean {
+  const current = api.identity;
+  // A relay's default target is independent of the frozen target routed in each RPC.
+  return !!current && current.profileId === identity.profileId && current.generation === identity.generation &&
+    current.kind === identity.kind && (current.kind === 'relay' || current.targetDeviceId === identity.targetDeviceId);
+}
+
+export interface ReconcileOutcome {
+  action: 'finished' | 'kept' | 'unconfirmed';
+  disposition: ComposerRecordDisposition;
+  found: boolean;
+  recordId: string | null;
+  recordState: PendingState | null;
+  errorCode: string | null;
+  restoreRejected: boolean;
+  receipt: PrimarySubmission | null;
+  note: string | null;
+}
+
+export function keepComposerReceipt(note: string, action: 'kept' | 'unconfirmed' = 'kept'): ReconcileOutcome {
+  return { action, disposition: 'unconfirmed', found: false, recordId: null, recordState: null, errorCode: null, restoreRejected: false, receipt: null, note };
+}
+
+function observed(record: PendingRecord | null, receipt: PrimarySubmission | null): ReconcileOutcome {
+  const disposition = record && !receipt ? composerRecordDisposition(record.state) : 'accepted';
+  return { action: disposition === 'unconfirmed' ? 'kept' : 'finished', disposition, found: true, recordId: record?.id ?? null,
+    recordState: record?.state ?? null, errorCode: record?.lastError?.code ?? null,
+    restoreRejected: disposition === 'rejected' && !!record && shouldRestoreComposerRejection(record), receipt, note: null };
+}
+
+/** Read only. A row is unique by business key; a conflicting row or incomplete search bars the weaker Host fallback. */
+export async function readComposerReceipt(api: DesktopViewApi, identity: DesktopIdentity, input: PendingEnqueueInput,
+  pendingId: string | null, current: () => boolean, knownReceipt?: PrimarySubmission): Promise<ReconcileOutcome> {
+  const valid = () => current() && input.targetDeviceId === identity.targetDeviceId && composerReceiptIdentityCurrent(api, identity);
+  const stale = () => keepComposerReceipt('连接、会话或发送请求已改变，未应用查询结果。');
+  const conflict = () => keepComposerReceipt('找到的记录与冻结请求不符；保持未确认与锁，不会自动补发。');
+  if (!valid()) return stale();
+  if (knownReceipt && (input.kind !== 'primary' || !matchesComposerSubmission(knownReceipt, input))) return conflict();
+  let record = pendingId ? await api.pending(identity, 'pending_get', { id: pendingId }) : null;
+  if (!valid()) return stale();
+  if (!record) {
+    let cursor: PendingCursor | null = null;
+    for (let n = 0; n < 20; n++) {
+      const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
+      if (!valid()) return stale();
+      record = page.items.find(item => item.id === pendingId || sameBusinessKey(item, input)) ?? null;
+      if (record || !page.nextCursor) break;
+      cursor = page.nextCursor;
+      if (n === 19) return keepComposerReceipt('已检索 20 页，未遍历完队列；保持未确认与锁。', 'unconfirmed');
+    }
+  }
+  if (record) {
+    if ((pendingId !== null && record.id !== pendingId) || !matchesComposerInput(record, input)) return conflict();
+    if (!knownReceipt && api.transportConnected && (record.state === 'sending' || record.state === 'unconfirmed')) {
+      const id = record.id;
+      record = await api.pending(identity, 'pending_reconcile', { id });
+      if (!valid()) return stale();
+      if (!record || record.id !== id || !matchesComposerInput(record, input)) return conflict();
+    }
+    // matchesComposerInput checked the nested receipt, including all available payload echoes.
+    const receipt = record.kind === 'primary' && record.state === 'accepted' ? record.receipt as unknown as PrimarySubmission | null : null;
+    if (knownReceipt && receipt && !sameSubmissionIdentity(knownReceipt, receipt)) return conflict();
+    return observed(record, receipt && canAdvanceComposerSubmission(knownReceipt, receipt) ? receipt : knownReceipt ?? null);
+  }
+  if (knownReceipt) return observed(null, knownReceipt);
+  if (input.kind === 'primary' && api.transportConnected) {
+    const receipt = await api.call(identity, 'getSubmission', { botId: input.botId, requestId: input.requestId });
+    if (!valid()) return stale();
+    if (matchesComposerSubmission(receipt, input)) return observed(null, receipt);
+    if (receipt) return conflict();
+  }
+  return keepComposerReceipt('未找到匹配的发送记录；保持未确认与锁，不会自动补发。', 'unconfirmed');
+}

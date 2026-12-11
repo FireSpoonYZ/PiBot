@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DesktopObservationEvent, DesktopViewApi, ObservationHandle } from './types';
 import { isScopeWritableApi } from './scope-api';
+import { composerReceiptIdentityCurrent } from '../../../web/src/connection/composerReceipt.ts';
 import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from './scope-api';
 import type {
   BotRecord,
@@ -646,20 +647,26 @@ function RoomComposer({
     if (!identity || !composer.attempt || !composer.key || lockedRef.current) return;
     const handle = { key: composer.key, attemptId: composer.attempt.id };
     const deviceId = composer.attempt.owner.targetDeviceId;
+    const current = () => mountedRef.current && contextRef.current.composerKey === handle.key && contextRef.current.pageActive && composerReceiptIdentityCurrent(api, identity);
     lockedRef.current = true;
-    const outcome = await composer.reconcile(handle).finally(() => { lockedRef.current = false; });
-    if (!mountedRef.current) return;
+    const outcome = await composer.reconcile(handle, { current }).finally(() => { lockedRef.current = false; });
+    if (!current()) return;
     if (desktop && outcome.recordId) {
-      setLastRecord({ deviceId, id: outcome.recordId, accepted: outcome.recordState === 'accepted' });
+      setLastRecord({ deviceId, id: outcome.recordId, accepted: outcome.disposition === 'accepted' });
     }
-    if (outcome.action === 'finished') {
-      setSendError(desktop && outcome.recordState === 'accepted' ? null : t('发送状态已确定，本地发送尝试已结束。', 'Send status resolved; local send attempt finished.'));
-      // 只读对账也确认受理时刷新消息；读失败只进 histError。
-      if (outcome.recordState === 'accepted') onAccepted();
-    } else if (outcome.action === 'kept') {
-      setSendError(t('已找到原发送记录，仍在等待终态。', 'Found original send record; still awaiting final status.'));
+    if (outcome.disposition === 'accepted') {
+      setSendError(null);
+      onAccepted();
+    } else if (outcome.disposition === 'queued') {
+      const message = t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.');
+      setSendError(desktop ? message : null);
+      if (!desktop) setDropNotice(message);
+    } else if (outcome.disposition === 'rejected') {
+      setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
     } else {
-      setSendError(t('未找到匹配的发送记录；保持未确认状态，不会自动补发。', 'No matching send record found; staying unconfirmed without auto-resending.'));
+      setSendError(outcome.found
+        ? t('已找到原发送记录，仍在等待确认。', 'Found the original send record; still awaiting confirmation.')
+        : t('未能核实匹配的发送记录；保持未确认状态，不会自动补发。', 'Could not verify a matching send record; staying unconfirmed without auto-resending.'));
     }
   }
 
@@ -710,7 +717,7 @@ function RoomComposer({
         />
       );
     } else {
-      const canQuery = attempt.phase === 'enqueued' || attempt.phase === 'unconfirmed';
+      const canQuery = attempt.phase === 'unconfirmed';
       const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
       composerNotice = (
         <InlineBanner

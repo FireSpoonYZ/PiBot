@@ -4122,25 +4122,30 @@ function PrimaryChatPane({
   async function queryPending(silent = false, current = () => true) {
     if (!identity || !composer.attempt || !composer.key || lockedRef.current) return;
     const handle = { key: composer.key, attemptId: composer.attempt.id };
+    const session = composerSessionSeqRef.current;
+    const sameView = () => isCurrentSession() && session === composerSessionSeqRef.current;
     lockedRef.current = true;
-    const outcome = await composer.reconcile(handle, { silent }).finally(() => { lockedRef.current = false; });
-    if (!isCurrentSession() || !current()) return;
+    const outcome = await composer.reconcile(handle, { silent, current: () => current() && sameView() })
+      .finally(() => { lockedRef.current = false; });
+    if (!sameView()) return;
     if (outcome.recordId) setLastSendRecordId(outcome.recordId);
-    if (outcome.action === 'finished' && outcome.recordState === 'accepted') {
+    if (outcome.disposition === 'queued') {
+      setSendError(null);
+      setSendNotice({ text: '消息仍在发送记录中，未自动发送。', showRecordAction: true });
+    } else if (outcome.disposition === 'accepted') {
       setSendError(null);
       setSendNotice(null);
-    } else if (outcome.action === 'finished') {
+      onLiveActivityRef.current?.();
+    } else if (outcome.disposition === 'rejected') {
+      setSendNotice(null);
       setSendError('设备未接收消息。详情见发送记录。');
-    } else if (outcome.found) {
-      setSendError(null);
-    } else {
-      if (!silent) setSendError(null);
+    } else if (!silent) {
+      setSendError(outcome.note);
     }
   }
 
-  useReceiptRecovery(`${sess}|${bot.botId}|${composer.attempt?.id ?? ''}`, Boolean(composer.attempt &&
-    composer.attempt.phase !== 'not-sent' && sendState === 'idle'), online && pageActive,
-    current => queryPending(true, current));
+  useReceiptRecovery(`${sess}|${bot.botId}|${composer.attempt?.id ?? ''}`, Boolean(composer.attempt?.phase === 'unconfirmed' && sendState === 'idle'),
+    online && pageActive, current => queryPending(true, current));
 
   /** 找到本 Bot 最近一条 Host-queued 记录（优先匹配指定 requestId；返回 null 表示无等待项）。 */
   async function findHostAdmissionRecord(preferredRequestId?: string): Promise<PendingRecord | null> {
