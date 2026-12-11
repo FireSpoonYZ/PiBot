@@ -28,6 +28,7 @@ import { openPackageManager } from '../../center-server/packages/index.js';
 import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
 import { createOperationTools } from '../../host-core/operation-tools.js';
+import { formatInitialBotSoul } from '../../host-core/bot-prompt.js';
 import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul } from '../src/botPresets.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -1244,7 +1245,8 @@ test('applyBotPresetAfterCreate never throws on partial SOUL or skill failures a
 test('create setup never borrows a later SOUL or model revision', () => {
   const en = (_, text) => text;
   assert.throws(() => initialBotSoul({ text: 'a later edit', revision: 'edited' }, 'Original', en), /not overwritten/);
-  assert.equal(initialBotSoul({ text: 'Original', revision: 'seed' }, 'Original', en).revision, 'seed');
+  assert.throws(() => initialBotSoul({ text: 'Original', revision: 'role-only-edit' }, 'Original', en), /not overwritten/);
+  assert.equal(initialBotSoul({ text: formatInitialBotSoul('Original'), revision: 'seed' }, 'Original', en).revision, 'seed');
   const cfg = { overrides: { thinkingLevel: 'high' }, revision: 0 };
   assert.deepEqual(initialBotModelPatch(cfg, 'A', en), { expectedRevision: 0, value: { thinkingLevel: 'high', modelRef: 'A' } });
   assert.throws(() => initialBotModelPatch({ ...cfg, revision: 1 }, 'A', en), /not overwritten/);

@@ -150,6 +150,17 @@ test('mobile create ownership survives profile changes on the native device, but
   const owner = createBotOwner('host', 'dev', 'C', id);
   assert.deepEqual(createBotOwner('host', 'dev', 'https://CENTER.example:443/', id),
     createBotOwner('host', 'dev', 'https://center.example', id));
+  const alias = 'bot-hub-create-attempt-v2:' + JSON.stringify(['remote', 'https://CENTER.example:443/', 'relay', id.profileId, 'host']);
+  const route = createBotOwner('host', 'dev', 'https://center.example', id);
+  const enumerable = { ...storage, get length() { return data.size; }, key: i => [...data.keys()][i] ?? null };
+  data.set(alias, JSON.stringify({ target: 'host', requestId: 'spelling' }));
+  assert.equal(readCreateBotAttempt(route, enumerable).requestId, 'spelling');
+  assert.equal(readCreateBotAttempt(createBotOwner('host', 'dev', 'https://different.example', id), enumerable), null);
+  assert.equal(changeCreateBotAttempt(route, null, { target: 'host', requestId: 'duplicate' }, enumerable), false);
+  assert.ok(changeCreateBotAttempt(route, 'spelling', { target: 'host', requestId: 'spelling', createdBotId: 'found' }, enumerable));
+  assert.equal(data.has(alias), false);
+  assert.equal(readCreateBotAttempt(route, enumerable).createdBotId, 'found');
+
   const attempt = { target: 'host', requestId: 'first' };
   assert.ok(changeCreateBotAttempt(owner, null, attempt, storage));
   assert.equal(changeCreateBotAttempt(owner, null, attempt, storage), false);

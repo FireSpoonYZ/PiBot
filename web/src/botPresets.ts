@@ -30,9 +30,9 @@ export interface ApplyBotPresetOptions {
 
 const defaultTranslate: PresetTranslateFn = (_zh, en) => en;
 
-/** Initialization may consume the seed revision, never a later editor's revision. Older Hosts seeded just the role. */
+/** Initialization may consume only this Host version's seed; unknown/older content requires explicit editing. */
 export function initialBotSoul<T extends { text: string; revision: string }>(soul: T | undefined, role: string, t: PresetTranslateFn) {
-  if (!soul || (soul.text !== role && soul.text !== formatInitialBotSoul(role))) {
+  if (!soul || soul.text !== formatInitialBotSoul(role)) {
     throw new Error(t('人设已变更或无法核对，未覆盖。', 'SOUL changed or could not be verified; it was not overwritten.'));
   }
   return soul;

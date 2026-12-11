@@ -223,7 +223,8 @@ import {
   toggleGroupMember,
   type FrozenGroupCreateAttempt,
 } from '../../../web/src/gbot-ui/groupCreate';
-import { useCreateAttempts } from '../../../web/src/gbot-ui/useCreateAttempts';
+import { readCreateBotAttempt, remoteCreateBotOwner } from '../../../web/src/hub/createBotAttempt';
+import { useCreateBotAttempts, useCreateAttempts } from '../../../web/src/gbot-ui/useCreateAttempts';
 import { describeCreateFailure, dispatchCreate } from '../../../web/src/connection/createOutcome';
 import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
@@ -750,8 +751,6 @@ function CreateBotForm({
   devices,
   bots,
   initialDeviceId = '',
-  requestIdFor,
-  onRequestId,
   onCreated,
   onCancel,
 }: {
@@ -759,8 +758,6 @@ function CreateBotForm({
   devices: DevicesDirectoryItem[];
   bots: BotDirectoryEntry[];
   initialDeviceId?: string;
-  requestIdFor(deviceId: string): DesktopBotCreateAttempt | null;
-  onRequestId(deviceId: string, attempt: DesktopBotCreateAttempt | null, expected?: DesktopBotCreateAttempt): void;
   onCreated: (deviceId: string, bot: BotRecord, open: boolean) => void;
   onCancel?: () => void;
 }) {
@@ -778,7 +775,16 @@ function CreateBotForm({
   const [makePrimary, setMakePrimary] = useState(false);
   const [busy, setBusy] = useState(false);
   const [completed, setCompleted] = useState(false);
-  const frozenRequest = requestIdFor(deviceId);
+  const endpoint = api.snapshot?.state.profiles.find(p => p.id === api.identity?.profileId && p.kind === api.identity.kind)?.url ?? '';
+  const owner = useMemo(() => remoteCreateBotOwner(deviceId, endpoint, api.identity), [api.identity, deviceId, endpoint]);
+  const [revision, changeAttempt] = useCreateBotAttempts();
+  const frozenRequest = useMemo(() => {
+    try { return readCreateBotAttempt(owner, localStorage); } catch { return null; }
+  }, [owner, revision]);
+  function onRequestId(next: DesktopBotCreateAttempt | null, expected?: DesktopBotCreateAttempt) {
+    try { return !!owner && changeAttempt(owner, expected?.requestId ?? null, next && { ...next, target: deviceId }); }
+    catch { return false; }
+  }
   const frozenRequestId = frozenRequest?.requestId;
   const locked = Boolean(frozenRequestId) || completed;
   const [error, setError] = useState<string | null>(null);
@@ -894,7 +900,7 @@ function CreateBotForm({
       found = true;
       if (!await confirmFoundCreateBot(api, identity, frozenRequestId, bot, sameSession)) return;
       if (!sameSession()) return;
-      onRequestId(deviceId, frozenRequest.needsSetup ? { ...frozenRequest, createdBotId: bot.botId } : null, frozenRequest);
+      onRequestId(frozenRequest.needsSetup ? { ...frozenRequest, createdBotId: bot.botId } : null, frozenRequest);
       if (isCurrent()) setCompleted(true);
       onCreated(deviceId, bot, isCurrent());
     } catch (error) {
@@ -930,7 +936,12 @@ function CreateBotForm({
     setBusy(true);
     setError(null);
     const attempt: DesktopBotCreateAttempt = { requestId, needsSetup: Boolean(selectedModelRef || selectedPreset) };
-    onRequestId(deviceId, attempt);
+    if (!onRequestId(attempt)) {
+      sendingRef.current = false;
+      setBusy(false);
+      setError(t('无法保存原请求，创建未发出。', 'Could not save the original request; creation was not sent.'));
+      return;
+    }
     const presetToApply = selectedPreset;
     try {
       const result = await dispatchCreate(() => api.mutateIntent(identity, 'createBot', {
@@ -942,7 +953,7 @@ function CreateBotForm({
         ...(effectiveMakePrimary ? { makePrimary: true } : {}),
       }));
       if (result.status !== 'created') {
-        if (!result.mayExist) onRequestId(deviceId, null, attempt);
+        if (!result.mayExist) onRequestId(null, attempt);
         if (!isCurrent()) return;
         const message = errText(result.error);
         setError(describeCreateFailure(result.status, message, 'createBot', t));
@@ -954,7 +965,7 @@ function CreateBotForm({
         return;
       }
       const confirmed = { ...attempt, createdBotId: result.value.botId };
-      onRequestId(deviceId, attempt.needsSetup ? confirmed : null, attempt);
+      onRequestId(attempt.needsSetup ? confirmed : null, attempt);
       if (!sameSession()) return;
       let partial = false;
       try {
@@ -1006,7 +1017,7 @@ function CreateBotForm({
           }
         }
         if (!sameSession()) return;
-        if (!partial && attempt.needsSetup) onRequestId(deviceId, null, confirmed);
+        if (!partial && attempt.needsSetup) onRequestId(null, confirmed);
         if (isCurrent()) setCompleted(true);
         onCreated(deviceId, createdBot, isCurrent());
       } catch (error) {
@@ -1038,7 +1049,7 @@ function CreateBotForm({
             {!frozenRequest?.createdBotId && <button type="button" className="secondary-button" disabled={!api.transportConnected} onClick={() => void reconcile()}>
               {t('核对原请求', 'Check original request')}
             </button>}
-            <button type="button" className="secondary-button" onClick={() => { onRequestId(deviceId, null, frozenRequest!); setError(null); }}>
+            <button type="button" className="secondary-button" onClick={() => { onRequestId(null, frozenRequest!); setError(null); }}>
               {frozenRequest?.createdBotId ? t('知道了', 'Acknowledge') : t('放弃本次', 'Discard this attempt')}
             </button>
           </>} />
@@ -1283,7 +1294,7 @@ function CreateGroupForm({
   writeTargetApiMap: ReadonlyMap<string, DesktopPanelApi>;
   frozenAttempt: FrozenGroupCreateAttempt | null;
   completedAttempt: React.MutableRefObject<FrozenGroupCreateAttempt | null>;
-  onFreezeAttempt: (attempt: FrozenGroupCreateAttempt | null, expected?: FrozenGroupCreateAttempt) => void;
+  onFreezeAttempt: (attempt: FrozenGroupCreateAttempt | null, expected?: FrozenGroupCreateAttempt, confirmed?: boolean) => void;
   onCreated: (targetDeviceId: string, scope: ScopeInfo, open: boolean) => void;
   onRequestCreateBot: () => void;
   onCancel?: () => void;
@@ -1299,7 +1310,8 @@ function CreateGroupForm({
 
   const lastFrozen = useRef(frozenAttempt);
   useLayoutEffect(() => {
-    if (!frozenAttempt && lastFrozen.current && completedAttempt.current === lastFrozen.current) {
+    if (!frozenAttempt && lastFrozen.current && completedAttempt.current?.requestId === lastFrozen.current.requestId &&
+        completedAttempt.current.targetDeviceId === lastFrozen.current.targetDeviceId) {
       setTitle('');
       setMembers([]);
       setMemberQuery('');
@@ -1381,6 +1393,7 @@ function CreateGroupForm({
     try {
       const input = groupCreateInput(attempt);
       const result = await dispatchCreate(() => wApi.mutateIntent(wIdentity, 'createScope', { input }), Boolean(frozenAttempt));
+      if (completedAttempt.current?.requestId === attempt.requestId && completedAttempt.current.targetDeviceId === attempt.targetDeviceId) return;
       if (result.status !== 'created') {
         if (!result.mayExist) onFreezeAttempt(null, attempt);
         if (!isCurrent()) return;
@@ -1390,7 +1403,7 @@ function CreateGroupForm({
         return;
       }
       completedAttempt.current = attempt;
-      onFreezeAttempt(null, attempt);
+      onFreezeAttempt(null, attempt, true);
       if (!sameSession()) return;
       try {
         onCreated(attempt.targetDeviceId, result.value, isCurrent());
@@ -6475,10 +6488,8 @@ export function BotChats({
   const [activeModal, setActiveModal] = useState<ActiveBotChatsModal | null>(null);
   const activeModalRef = useRef<ActiveBotChatsModal | null>(null);
   activeModalRef.current = activeModal;
-  const [botCreateRequests, setBotCreateRequest] = useCreateAttempts<DesktopBotCreateAttempt>();
-  const botCreateOwner = (deviceId: string) => JSON.stringify([profileKey, deviceId]);
   const groupAccount = JSON.stringify([profileKey, identity?.kind === 'local' ? identity.targetDeviceId : null]);
-  const completedGroupAttempt = useRef<FrozenGroupCreateAttempt | null>(null);
+  const completedGroupAttempt = useMemo(() => ({ current: null as FrozenGroupCreateAttempt | null }), [groupAccount]);
   const [groupCreateAttempts, setGroupCreateAttempt] = useCreateAttempts<FrozenGroupCreateAttempt>();
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
@@ -8873,8 +8884,6 @@ export function BotChats({
                 devices={devices}
                 bots={bots}
                 initialDeviceId={activeModal.targetDeviceId}
-                requestIdFor={deviceId => botCreateRequests.get(botCreateOwner(deviceId)) ?? null}
-                onRequestId={(deviceId, id, expected) => setBotCreateRequest(botCreateOwner(deviceId), id, expected)}
                 onCancel={() => closeModal()}
                 onCreated={(deviceId, bot, open) => {
                   if (!open) { triggerLoadBots(); return; }
@@ -8933,7 +8942,8 @@ export function BotChats({
                 writeTargetApiMap={roomWriteTargetApiMap}
                 completedAttempt={completedGroupAttempt}
                 frozenAttempt={groupCreateAttempts.get(groupAccount) ?? null}
-                onFreezeAttempt={(attempt, expected) => setGroupCreateAttempt(groupAccount, attempt, expected)}
+                onFreezeAttempt={(attempt, expected, confirmed) => setGroupCreateAttempt(groupAccount, attempt, expected && (current =>
+                  confirmed ? current?.requestId === expected.requestId && current.targetDeviceId === expected.targetDeviceId : current === expected))}
                 onCancel={() => closeModal()}
                 onRequestCreateBot={() => {
                   const preferredDevice = [stage?.deviceId, selectedBot?.deviceId, deviceFilter, currentDeviceId]

@@ -220,6 +220,16 @@ test('recallQueuedSnapshot follows confirmed SQLite outbox-to-Host handoffs by e
   }), /composer full/);
   assert.deepEqual(withdrawnIds, [textRow.requestId]);
   assert.equal(merges[1][0][0], textRow.text);
+  const mixed = { ...target, outbox: { ...target.outbox, api: { identity,
+    pending: async () => ({ ...image, state: 'sending' }),
+  } } };
+  const dualImageStrip = mergeQueuedStripItems([{ requestId: image.requestId, attachmentCount: 1 }], [image], botId, 'device');
+  let dualImageWrites = 0;
+  await assert.rejects(recallQueuedSnapshot(mixed, dualImageStrip, async () => {
+    dualImageWrites++;
+    return { botId, withdrawn: [] };
+  }), /composer full/);
+  assert.equal(dualImageWrites, 0, 'Host-visible image must fit even while the outbox still reports sending');
   // Explicit discard on a handed-off outbox row withdraws once on Host without writing back to draft.
   const discardStrip = mergeQueuedStripItems([], [forDiscard], botId, 'device');
   await client.send(forDiscard.id);

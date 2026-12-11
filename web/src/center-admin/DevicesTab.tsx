@@ -330,13 +330,15 @@ export function DevicesTab({
 
   const loadAll = useCallback(async () => {
     const read = ++modelReads.current.started;
-    const [sync, pickerRes, activeCodes] = await Promise.all([
+    const [sync, activeCodes] = await Promise.all([
       api.getBotSync(),
-      api.getModelPicker().catch(() => null),
       api.listActivePairingCodes().catch(() => [] as ActivePairingCodeInfo[]),
     ]);
-    // Also fetch listDevices in case oauthAdminEnabled/platform is enriched there
-    const devList = await api.listDevices().catch(() => sync.devices);
+    // Read the default after the directory: two parallel endpoints are not an atomic model snapshot.
+    const [pickerRes, devList] = await Promise.all([
+      api.getModelPicker().catch(() => null),
+      api.listDevices().catch(() => sync.devices),
+    ]);
     const mergedDevices = devList.length > 0 ? devList : sync.devices;
     if (pickerRes && read > modelReads.current.picker) {
       modelReads.current.picker = read;

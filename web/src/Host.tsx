@@ -1,4 +1,4 @@
-import { createBotOwner, readCreateBotAttempt, changeCreateBotAttempt } from './hub/createBotAttempt';
+import { createBotOwner, readCreateBotAttempt } from './hub/createBotAttempt';
 import { sameBrokerSession, sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import {
@@ -77,7 +77,7 @@ import {
   toggleGroupMember,
   type FrozenGroupCreateAttempt,
 } from './gbot-ui/groupCreate';
-import { useCreateAttempts } from './gbot-ui/useCreateAttempts';
+import { useCreateAttempts, useCreateBotAttempts } from './gbot-ui/useCreateAttempts';
 import { describeCreateFailure, dispatchCreate } from './connection/createOutcome';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
 import type { MessageMember } from '../../host-core/index.js';
@@ -274,7 +274,6 @@ import {
   type ChatPending,
   type ChatPendingEntry,
   type ChatScrollAnchor,
-  type CreateBotAttempt,
   type HubSettingsPage,
   type MobileBotItem,
   type MobileHubScreen,
@@ -591,12 +590,7 @@ export function HostPage({
   const profileLoadGeneration = useRef(0);
   const scheduleLoadGeneration = useRef(0);
   const scheduleEditSessionRef = useRef(0);
-  const [createRevision, setCreateRevision] = useState(0);
-  const changeCreate = (owner: NonNullable<ReturnType<typeof createBotOwner>>, expected: string | null, next: CreateBotAttempt | null) => {
-    const changed = changeCreateBotAttempt(owner, expected, next, localStorage);
-    if (changed && localBotsMounted.current) setCreateRevision(n => n + 1);
-    return changed;
-  };
+  const [createRevision, changeCreate] = useCreateBotAttempts();
   const [remoteDirectory, setRemoteDirectory] = useState<{
     devices: DevicesDirectoryItem[];
     identity: DesktopIdentity | null;
@@ -664,7 +658,7 @@ export function HostPage({
   };
   const [chatReceipt, setChatReceipt] = useState<HostSubmission>();
   const [chatPending, setChatPending] = useState<ChatPending>();
-  const pendingByBot = useRef(new Map<string, ChatPendingEntry & { replaces?: string }>());
+  const pendingByBot = useRef(new Map<string, ChatPendingEntry & { replaces?: ChatPendingEntry }>());
   const currentChatScope = useRef('');
   const currentChatPendingSlot = useRef('');
   const selectedChatTarget = useRef<{ hostKind: 'local' | 'remote'; hostId: string; botId: string } | undefined>(undefined);
@@ -2523,10 +2517,10 @@ export function HostPage({
     if (!slotKey || entry.pending.botKey !== ownerKey) return false;
     const previous = pendingByBot.current.get(slotKey);
     const replaces = previous?.replaces ?? (previous?.pending.phase === 'accepted' && previous.pending.requestId !== entry.pending.requestId
-      ? previous.pending.requestId : undefined);
+      ? previous : undefined);
     const { pending, receipt } = entry;
     const saved = persist && writeChatPending({ pending, receipt }, bot);
-    if (saved && replaces) removeChatPending(pending.scopeKey, bot, replaces);
+    if (saved && replaces) removeChatPending(pending.scopeKey, bot, replaces.pending.requestId);
     pendingByBot.current.set(slotKey, { pending, receipt, replaces: saved ? undefined : replaces });
     if (currentChatScope.current === entry.pending.scopeKey && currentChatPendingSlot.current === slotKey) {
       setChatPending(entry.pending);
@@ -2551,9 +2545,16 @@ export function HostPage({
     if (!slotKey || !requestId) return;
     const entry = pendingByBot.current.get(slotKey);
     if (!entry || entry.pending.requestId !== requestId || entry.pending.botKey !== ownerKey) return;
-    pendingByBot.current.delete(slotKey);
+    if (entry.replaces) pendingByBot.current.set(slotKey, entry.replaces);
+    else pendingByBot.current.delete(slotKey);
     removeChatPending(scopeKey, bot, requestId);
     if (currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey) {
+      if (entry.replaces) {
+        chatSubmissionRef.current = entry.replaces.pending;
+        setChatPending(entry.replaces.pending);
+        setChatReceipt(entry.replaces.receipt);
+        return;
+      }
       if (chatSubmissionRef.current?.requestId === requestId && chatSubmissionRef.current.botKey === ownerKey) {
         chatSubmissionRef.current = undefined;
       }
@@ -3782,7 +3783,8 @@ export function HostPage({
     const sameAuth = () => binding?.current === epoch && !centerConnectionRef.current.busy && localBotsMounted.current && localBotsScopeRef.current === scope &&
       (!device || device === localHostRef.current?.deviceId) &&
       (remoteIdentity ? client === remoteClientRef.current && sameBrokerTarget(remoteIdentity, client?.api.identity) : !remoteClientRef.current?.api.identity);
-    return { sameAuth, samePage: () => sameAuth() && nav.stackRef.current.at(-1) === entry && createViewTargetRef.current === target };
+    const sameForm = () => localBotsMounted.current && nav.stackRef.current.at(-1) === entry && createViewTargetRef.current === target;
+    return { sameAuth, sameForm, samePage: () => sameAuth() && sameForm() };
   }, [nav.stackRef, remoteIdentity]);
 
   const openCreateGroupPage = useCallback(() => {
@@ -4538,9 +4540,11 @@ export function HostPage({
   }, [screen, editMode, remoteDevices, localHost?.deviceId, createCenter, remoteIdentity, createRevision]);
   const reconcileCreateAttempt = () => {
     if (action.busy || !createOwner || !createAttempt || createAttempt.createdBotId) return;
-    const { samePage, sameAuth } = captureCreateView();
-    if (!samePage()) return;
     const { target, requestId } = createAttempt;
+    const view = captureCreateView();
+    const samePage = target === 'local' ? view.sameForm : view.samePage;
+    const { sameAuth } = view;
+    if (!samePage()) return;
     void action.run(async () => {
       try {
         let bot: HostBot | null;

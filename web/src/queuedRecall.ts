@@ -265,14 +265,15 @@ export async function recallQueuedSnapshot(
   const snapshot = structuredClone(items);
   const recall = collectRecall(target, restore);
   const hostIds = new Set(snapshot.filter(item => item.source === 'host' && item.requestId?.trim()).map(item => item.requestId));
-  const handedOff = new Map<string, PendingPrimary>();
+  const restoreInputs = new Map<string, PendingPrimary>();
   const checked = new Set<string>();
   for (const { source, requestId, outboxRecord } of snapshot) {
     if (!recall.current()) break;
     if (outboxRecord && requestId && outboxRecord.requestId === requestId) {
+      if (target.outbox && matchesOutboxTarget(outboxRecord, target, target.outbox)) restoreInputs.set(requestId, outboxRecord);
       if (!checked.has(outboxRecord.id)) {
         checked.add(outboxRecord.id);
-        await recall.cancelPending(outboxRecord, id => { hostIds.add(id); handedOff.set(id, outboxRecord); });
+        await recall.cancelPending(outboxRecord, id => hostIds.add(id));
       }
     } else if (source === 'outbox') {
       recall.issues.add(target.t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
@@ -281,7 +282,7 @@ export async function recallQueuedSnapshot(
   for (const id of hostIds) {
     if (!recall.current()) break;
     try {
-      const row = handedOff.get(id);
+      const row = restoreInputs.get(id);
       const images = row ? await recall.prepareImages(row) : [];
       if (!images || !recall.current()) continue;
       const res = await withdraw(id);
