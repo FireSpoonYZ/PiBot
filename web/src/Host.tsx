@@ -7020,6 +7020,8 @@ export function HostPage({
               transport={effectiveFilesTransport}
               compact
               refreshKey={centerFilesVersion}
+              // HostPage 已订阅 effectiveFilesTransport.subscribeInvalidation 并转发到 centerFilesVersion。
+              subscribeInvalidation={false}
               unavailableMessage={
                 inTauriUi
                   ? t('请先在设置中连接中心服务后再使用中心文件库。',

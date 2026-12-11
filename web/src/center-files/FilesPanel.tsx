@@ -40,6 +40,8 @@ export interface FilesPanelProps {
   compact?: boolean;
   unavailableMessage?: string;
   refreshKey?: number;
+  /** 为 false 时把 transport.subscribeInvalidation 委托给外壳（通过 refreshKey 驱动刷新）；默认 true 由面板独立订阅。 */
+  subscribeInvalidation?: boolean;
   className?: string;
 }
 
@@ -215,6 +217,7 @@ export function FilesPanel({
   compact = false,
   unavailableMessage,
   refreshKey,
+  subscribeInvalidation = true,
   className,
 }: FilesPanelProps) {
   const t = useText();
@@ -333,11 +336,11 @@ export function FilesPanel({
   }, [transport, refreshAll, refreshKey]);
 
   useEffect(() => {
-    if (!transport?.subscribeInvalidation) return;
+    if (!subscribeInvalidation || !transport?.subscribeInvalidation) return;
     return transport.subscribeInvalidation(() => {
       refreshAll();
     });
-  }, [transport, refreshAll]);
+  }, [subscribeInvalidation, transport, refreshAll]);
 
   const visibleItems = useMemo(
     () => items.filter(item => matchesUiFilter(item, kindFilter)),
