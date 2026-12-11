@@ -179,29 +179,29 @@ export function CreateBotScreen({
           <div className="grok-field-section">
             <section className="grok-card-group grok-pending-freeze-card">
               <div className="grok-pending-freeze-head">
-                <span className="grok-pending-freeze-badge">{t('创建回执未确认', 'Creation Unconfirmed')}</span>
+                <span className="grok-pending-freeze-badge">{createAttempt.createdBotId ? t('Bot 已创建', 'Bot created') : t('创建回执未确认', 'Creation Unconfirmed')}</span>
                 {!otherCreateProfile && <code className="grok-pending-freeze-id">{createAttempt.requestId.slice(0, 12)}</code>}
               </div>
               <p className="grok-pending-freeze-desc">
-                {otherCreateProfile ? t('请切回原账户核对创建结果。', 'Switch to the original account to check the result.')
+                {createAttempt.createdBotId ? t('部分配置尚未确认，请到 Bot 设置中核对。不会重复创建。', 'Some settings are unconfirmed. Check Bot settings; the bot will not be created again.') : otherCreateProfile ? t('请切回原账户核对创建结果。', 'Switch to the original account to check the result.')
                   : t('上次创建请求的回执尚未确认，请先按原请求 ID 对账，避免重复创建。',
                   'Previous creation receipt is unconfirmed. Reconcile the original request ID first.')}
               </p>
               <div className="grok-pending-freeze-actions">
-                <button
+                {!createAttempt.createdBotId && <button
                   type="button"
                   className="grok-done-pill-btn"
                   disabled={otherCreateProfile}
                   onClick={onReconcileCreateAttempt}
                 >
                   {t('按原 ID 对账', 'Reconcile Original ID')}
-                </button>
+                </button>}
                 <button
                   type="button"
                   className="hub-outline-btn"
                   onClick={onClearCreateAttempt}
                 >
-                  {t('放弃本次（不撤销创建）', 'Discard (does not cancel creation)')}
+                  {createAttempt.createdBotId ? t('知道了', 'Acknowledge') : t('放弃本次（不撤销创建）', 'Discard (does not cancel creation)')}
                 </button>
               </div>
             </section>

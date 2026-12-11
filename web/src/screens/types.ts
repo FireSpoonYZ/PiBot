@@ -104,6 +104,7 @@ export interface HubListEntry {
 }
 
 export interface CreateBotAttempt {
+  createdBotId?: string;
   requestId: string;
   target: string;
   profileId?: string;

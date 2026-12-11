@@ -128,3 +128,36 @@ test('a not-sent or rejected retry cannot supersede a prior committed group; rep
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('mobile create ownership survives profile changes on the native device, but never changes foreign records or later attempts', async () => {
+  const { CREATE_ATTEMPT_KEY, createBotOwner, changeCreateBotAttempt, readCreateBotAttempt } = await import('../src/hub/createBotAttempt.ts');
+  const data = new Map();
+  const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
+  const id = { kind: 'relay', profileId: 'original', targetDeviceId: '', generation: 1 };
+  const local = createBotOwner('local', 'dev', 'C', id);
+  const old = { target: 'local', requestId: 'legacy', profileId: 'logged-out' };
+  data.set(CREATE_ATTEMPT_KEY, JSON.stringify(old));
+  assert.equal(readCreateBotAttempt(local, storage).requestId, old.requestId);
+  assert.deepEqual(createBotOwner('local', 'dev', 'D', null), local);
+  const other = createBotOwner('local', 'different-device', 'C', id);
+  assert.ok(changeCreateBotAttempt(other, old.requestId, null, storage));
+  assert.equal(readCreateBotAttempt(other, storage), null);
+  assert.equal(readCreateBotAttempt(local, storage).requestId, old.requestId);
+  assert.ok(changeCreateBotAttempt(local, old.requestId, { ...old, createdBotId: 'found-on-dev' }, storage));
+  assert.equal(readCreateBotAttempt(local, storage).createdBotId, 'found-on-dev');
+  assert.equal(data.has(CREATE_ATTEMPT_KEY), false);
+
+  const owner = createBotOwner('host', 'dev', 'C', id);
+  const attempt = { target: 'host', requestId: 'first' };
+  assert.ok(changeCreateBotAttempt(owner, null, attempt, storage));
+  assert.equal(changeCreateBotAttempt(owner, null, attempt, storage), false);
+  for (const foreign of [createBotOwner('host', 'dev', 'D', id), createBotOwner('host', 'dev', 'C', { ...id, profileId: 'other' }),
+    createBotOwner('other', 'dev', 'C', id), createBotOwner('host', 'dev', 'C', { ...id, kind: 'local', targetDeviceId: 'host' })]) {
+    assert.equal(readCreateBotAttempt(foreign, storage), null);
+    assert.equal(changeCreateBotAttempt(foreign, attempt.requestId, null, storage), false);
+  }
+  assert.ok(changeCreateBotAttempt(owner, attempt.requestId, null, storage));
+  assert.ok(changeCreateBotAttempt(owner, null, { ...attempt, requestId: 'replacement' }, storage));
+  assert.equal(changeCreateBotAttempt(owner, attempt.requestId, null, storage), false);
+  assert.equal(readCreateBotAttempt(createBotOwner('host', 'dev', 'C', { ...id, generation: 9 }), storage).requestId, 'replacement');
+});

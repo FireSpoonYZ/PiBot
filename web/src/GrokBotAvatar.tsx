@@ -151,13 +151,14 @@ export function getSavedAvatarConfigMap(): Record<string, GrokAvatarPreset> {
   }
 }
 
-export function saveBotAvatarConfig(botKey: string, config: GrokAvatarPreset): void {
+export function saveBotAvatarConfig(botKey: string, config: GrokAvatarPreset): boolean {
   try {
     const map = getSavedAvatarConfigMap();
     map[botKey] = config;
     window.localStorage.setItem(AVATAR_CONFIG_STORE_KEY, JSON.stringify(map));
+    return true;
   } catch {
-    // Ignore storage write errors
+    return false;
   }
 }
 

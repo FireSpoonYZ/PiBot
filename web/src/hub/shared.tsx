@@ -49,7 +49,7 @@ export const REMOTE_BOTS_CACHE_KEY = 'bot-hub-remote-bots-cache-v1';
 export const REMOTE_DEVICES_CACHE_KEY = 'bot-hub-remote-devices-cache-v1';
 export const PRIMARY_ROLE_OVERRIDE_KEY = 'bot-hub-primary-name-v2';
 export const DEFAULT_PRIMARY_ROLE = '主 Bot'; // i18n-ok
-export const CREATE_ATTEMPT_KEY = 'bot-hub-create-attempt-v1';
+export { CREATE_ATTEMPT_KEY } from './createBotAttempt';
 export const ARCHIVE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 try {
@@ -58,7 +58,6 @@ try {
     window.localStorage.removeItem(BOT_CLEAR_MAP_KEY);
     window.localStorage.removeItem(PRIMARY_ROLE_OVERRIDE_KEY);
     window.localStorage.removeItem('bot-hub-primary-role-v1');
-    window.localStorage.removeItem(CREATE_ATTEMPT_KEY);
     window.localStorage.removeItem(REMOTE_BOTS_CACHE_KEY);
     window.localStorage.removeItem(REMOTE_DEVICES_CACHE_KEY);
     window.localStorage.setItem(V5_CLEANUP_KEY, '1');

@@ -1,3 +1,4 @@
+import { createBotOwner, readCreateBotAttempt, changeCreateBotAttempt } from './hub/createBotAttempt';
 import { sameBrokerSession, sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import {
@@ -209,7 +210,6 @@ import {
 import {
   uuid,
   DEFAULT_PRIMARY_ROLE,
-  CREATE_ATTEMPT_KEY,
   SOUL_MAX_BYTES,
   RoomDeleteAttempt,
   RoomDeleteModalState,
@@ -593,13 +593,11 @@ export function HostPage({
   const profileLoadGeneration = useRef(0);
   const scheduleLoadGeneration = useRef(0);
   const scheduleEditSessionRef = useRef(0);
-  const [createAttempt, setCreateAttemptState] = useState<CreateBotAttempt | null>(() => {
-    try { return JSON.parse(localStorage.getItem(CREATE_ATTEMPT_KEY) || 'null'); } catch { return null; }
-  });
-  const setCreateAttempt = (attempt: CreateBotAttempt | null) => {
-    if (attempt) localStorage.setItem(CREATE_ATTEMPT_KEY, JSON.stringify(attempt));
-    else localStorage.removeItem(CREATE_ATTEMPT_KEY);
-    setCreateAttemptState(attempt);
+  const [createRevision, setCreateRevision] = useState(0);
+  const changeCreate = (owner: NonNullable<ReturnType<typeof createBotOwner>>, expected: string | null, next: CreateBotAttempt | null) => {
+    const changed = changeCreateBotAttempt(owner, expected, next, localStorage);
+    if (changed && localBotsMounted.current) setCreateRevision(n => n + 1);
+    return changed;
   };
   const [remoteDirectory, setRemoteDirectory] = useState<{
     devices: DevicesDirectoryItem[];
@@ -3766,13 +3764,19 @@ export function HostPage({
     }
   }, [roomWriteTargetApiMap, remoteDevices]);
 
+  const createViewTarget = useMemo(() => ({ target: editTargetHost }), [editTargetHost]);
+  const createViewTargetRef = useRef(createViewTarget);
+  createViewTargetRef.current = createViewTarget;
   const captureCreateView = useCallback(() => {
     const scope = localBotsScopeRef.current;
     const device = localHostRef.current?.deviceId;
     const entry = nav.stackRef.current.at(-1);
-    return () => localBotsMounted.current && localBotsScopeRef.current === scope &&
-      (!device || device === localHostRef.current?.deviceId) && nav.stackRef.current.at(-1) === entry &&
-      (remoteIdentity == null && remoteClientRef.current?.api.identity == null || sameBrokerTarget(remoteIdentity, remoteClientRef.current?.api.identity));
+    const client = remoteClientRef.current;
+    const target = createViewTargetRef.current;
+    const sameAuth = () => localBotsMounted.current && localBotsScopeRef.current === scope &&
+      (!device || device === localHostRef.current?.deviceId) &&
+      (remoteIdentity ? client === remoteClientRef.current && sameBrokerTarget(remoteIdentity, client?.api.identity) : !remoteClientRef.current?.api.identity);
+    return { sameAuth, samePage: () => sameAuth() && nav.stackRef.current.at(-1) === entry && createViewTargetRef.current === target };
   }, [nav.stackRef, remoteIdentity]);
 
   const openCreateGroupPage = useCallback(() => {
@@ -3807,7 +3811,7 @@ export function HostPage({
 
   const handleCreateGroup = useCallback(async () => {
     if (groupCreateFlight.current || groupCreating) return;
-    const isCurrent = captureCreateView();
+    const isCurrent = captureCreateView().samePage;
     if (!isCurrent()) return;
     const draft = groupCreateAttempt ? null : prepareGroupCreateDraft(groupMembers, groupTitle);
     if (draft && 'error' in draft) {
@@ -4512,43 +4516,40 @@ export function HostPage({
     else nav.resetTo({ screen: 'hub' });
   };
 
-  const otherCreateProfile = !!createAttempt?.profileId && createAttempt.profileId !== remoteIdentity?.profileId;
+  const createTarget = mustCreatePrimaryBot ? 'local' : editTargetHost;
+  const createCenter = centerConn.saved?.url || activeCenter;
+  const createOwner = useMemo(() => createBotOwner(createTarget, localHost?.deviceId, createCenter, remoteIdentity),
+    [createTarget, localHost?.deviceId, createCenter, remoteIdentity]);
+  const createAttempt = useMemo(() => {
+    try { return readCreateBotAttempt(createOwner, localStorage); } catch { return null; }
+  }, [createOwner, createRevision]);
   const reconcileCreateAttempt = () => {
-    if (action.busy || !createAttempt || otherCreateProfile) return;
-    const isCurrent = captureCreateView();
-    if (!isCurrent()) return;
-    const { target, profileId, requestId } = createAttempt;
+    if (action.busy || !createOwner || !createAttempt || createAttempt.createdBotId) return;
+    const { samePage, sameAuth } = captureCreateView();
+    if (!samePage()) return;
+    const { target, requestId } = createAttempt;
     void action.run(async () => {
-      let found = false;
       try {
+        let bot: HostBot | null;
         if (target === 'local') {
           const snap = await ensureLocalHostRunning();
-          if (!isCurrent()) return;
-          if (snap?.phase !== 'running') throw new Error(t('本机服务未运行', 'Local host not running'));
-          found = Boolean((await BotHost.call({ method: 'findByRequest', params: { requestId } })).result);
-          if (found && isCurrent()) await syncLocalBots(snap);
+          if (!localBotsMounted.current || snap?.phase !== 'running' || !snap.deviceId || snap.deviceId !== localHost?.deviceId ||
+              snap.deviceId !== localHostRef.current?.deviceId) throw new Error(t('原本机设备不可用。', 'Original local device unavailable.'));
+          bot = (await BotHost.call({ method: 'findByRequest', params: { requestId } })).result as HostBot | null;
+          if (!localBotsMounted.current || localHostRef.current?.deviceId !== snap.deviceId || (bot && bot.deviceId !== snap.deviceId)) return;
         } else {
           const api = remoteClientRef.current?.api;
-          if (!api?.transportConnected || api.identity?.profileId !== profileId) {
-            throw new Error(t('原连接不可用', 'Original connection unavailable'));
-          }
+          if (!api?.transportConnected || !sameAuth()) throw new Error(t('原连接不可用', 'Original connection unavailable'));
           const identity = api.identityForTarget(target);
-          const bot = await api.call(identity, 'findByRequest', { requestId });
-          if (!isCurrent()) return;
-          found = Boolean(bot);
-          if (bot) {
-            if (!await confirmFoundCreateBot(api, identity, requestId, bot, isCurrent)) return;
-            if (isCurrent()) await syncRemoteBots();
-          }
+          const found = await api.call(identity, 'findByRequest', { requestId });
+          if (!sameAuth() || (found && (!found.botId || !await confirmFoundCreateBot(api, identity, requestId, found, sameAuth)))) return;
+          bot = found;
         }
-        if (!isCurrent()) return;
-        if (!found) throw new Error(t('尚未找到原请求，已保留原 ID', 'Original request not found yet; its ID is retained'));
-        setCreateAttempt(null);
-        leaveCreateBotForm();
+        if (!bot?.botId) throw new Error(t('尚未找到原请求，已保留原 ID', 'Original request not found yet; its ID is retained'));
+        // A read proves creation only. Never replay setup writes or claim that they all completed.
+        changeCreate(createOwner, requestId, { target, requestId, createdBotId: bot.botId });
       } catch (error) {
-        if (!isCurrent()) return;
-        if (found) throw new Error(t(`已找到原 Bot，但核对后的操作失败：${errorText(error)}`, `Bot found, but follow-up failed: ${errorText(error)}`));
-        throw error;
+        if (samePage()) throw error;
       }
     });
   };
@@ -4563,10 +4564,10 @@ export function HostPage({
       if (scope !== 'cwd' && !roleName) return;
 
       if (editMode === 'create') {
-        const targetHost = mustCreatePrimaryBot ? 'local' : editTargetHost;
+        const targetHost = createTarget;
         const local = targetHost === 'local';
         const api = remoteClientRef.current?.api;
-        const isCurrent = captureCreateView();
+        const { sameAuth, samePage: isCurrent } = captureCreateView();
         if (!isCurrent()) return;
         if (createAttempt) throw new Error(t('创建结果未确认，请按原 ID 对账', 'Creation unconfirmed; check the original request'));
         if (!local && (!remoteConnected || !remoteIdentity || !api || !remoteDevices.some(device => device.deviceId === targetHost && device.online))) {
@@ -4582,26 +4583,37 @@ export function HostPage({
           ...(editCwd.trim() ? { cwd: editCwd.trim() } : {}),
           ...(shouldMakePrimary ? { makePrimary: true } : {}),
         };
-        setCreateAttempt({ requestId: params.requestId, target: targetHost, profileId: remoteIdentity?.profileId });
+        const owner = createBotOwner(targetHost, snap?.deviceId, createCenter, remoteIdentity);
+        const attempt = { requestId: params.requestId, target: targetHost };
+        if (!owner || !changeCreate(owner, null, attempt)) throw new Error(t('原请求或设备身份待核对，未发送。', 'Check the original request or device identity before creating.'));
         const result = await dispatchCreate(async () => local
           ? (await BotHost.call({ method: 'createBot', params })).result as HostBot
           : api!.mutateIntent(targetIdentity!, 'createBot', params));
-        if (!isCurrent()) return;
         if (result.status !== 'created') {
-          if (!result.mayExist) setCreateAttempt(null);
-          throw new Error(describeCreateFailure(result.status, errorText(result.error), 'createBot', t));
+          if (!result.mayExist) changeCreate(owner, params.requestId, null);
+          if (isCurrent()) throw new Error(describeCreateFailure(result.status, errorText(result.error), 'createBot', t));
+          return;
         }
 
         const created = result.value;
+        const deviceId = local ? snap!.deviceId : targetHost;
+        if (!created?.botId || created.deviceId !== deviceId) {
+          if (isCurrent()) throw new Error(t('创建回执与原设备不符，请核对原请求。', 'Create receipt did not match the device. Check the original request.'));
+          return;
+        }
+        const authorized = () => sameAuth() && (!local || localHostRef.current?.deviceId === deviceId);
+        // Keep a durable, owner-scoped partial result across interruption; clear it only after setup.
+        if (!changeCreate(owner, params.requestId, { ...attempt, createdBotId: created.botId }) || !authorized()) return;
         const key = local ? `local:local:${created.botId}` : `remote:${targetIdentity!.profileId}:${targetHost}:${created.botId}`;
-        const deviceId = local ? (created.deviceId || snap?.deviceId) : targetHost;
         let assignedModelRef = created.modelRef;
+        let partial = false;
         const warn = (error: unknown) => {
+          partial = true;
           if (isCurrent()) notify({ id: `bot-create-setup:${created.botId}`, tone: 'warning',
             title: t(`Bot 已创建，但后续操作失败：${errorText(error)}`, `Bot created, but follow-up failed: ${errorText(error)}`) });
         };
         try {
-          saveBotAvatarConfig(botAvatarKey(local ? created : { deviceId: targetHost, botId: created.botId }), editAvatarPreset);
+          if (!saveBotAvatarConfig(botAvatarKey(created), editAvatarPreset)) warn(t('头像保存失败', 'Avatar was not saved'));
           setAvatarVersion(v => v + 1);
           updateBotMeta(key, { customName: roleName, subtitle: params.description, lastText: '', updatedAt: Date.now(), unread: false });
           const selectedPreset = remoteConnected && remoteIdentity && api
@@ -4613,7 +4625,7 @@ export function HostPage({
             ? (await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } })).result
             : await api!.call(targetIdentity!, 'getBotSoul', { botId: created.botId }));
           const setSoul = async (expectedRevision: string, text: string) => {
-            if (!isCurrent()) return;
+            if (!authorized()) throw new Error(t('原连接不可用', 'Original connection unavailable'));
             const params = { botId: created.botId, input: { expectedRevision, text } };
             if (local) await BotHost.call({ method: 'setBotSoul', params });
             else await api!.call(targetIdentity!, 'setBotSoul', params);
@@ -4622,33 +4634,34 @@ export function HostPage({
           if (selectedPreset) {
             const presetResult = await applyBotPresetAfterCreate({ preset: selectedPreset, getSoul, setSoul,
               enableSkill: async installationId => {
-                if (!isCurrent()) return;
-                if (!api || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
+                if (!authorized() || !api?.transportConnected || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
                 await api.broker(centerTarget, 'center_bot_capability_set', {
                   deviceId: centerTarget.targetDeviceId, botId: created.botId, installationId,
                   expectedRevision: 0, enabled: true, overrides: {},
                 });
               }, t,
             });
-            if (!isCurrent()) return;
-            setSelectedCreatePresetId(null);
+            if (!authorized()) return;
+            if (isCurrent()) setSelectedCreatePresetId(null);
             refreshCenter ||= presetResult.enabledSkillNames.length > 0;
             const warning = formatPresetApplyWarning(presetResult, t);
-            if (warning) notify({ id: `bot-preset-apply:${created.botId}`, tone: 'warning', title: warning, durationMs: 7000 });
+            if (warning) partial = true;
+            if (warning && isCurrent()) notify({ id: `bot-preset-apply:${created.botId}`, tone: 'warning', title: warning, durationMs: 7000 });
           } else if (local && soulDraft.trim()) {
             try {
               const soul = await getSoul();
-              if (soul) await setSoul(soul.revision, soulDraft);
+              if (soul?.revision) await setSoul(soul.revision, soulDraft);
+              else warn(t('未能读取人设版本', 'Could not read the SOUL revision'));
             } catch (error) { warn(error); }
           }
-          if (!isCurrent()) return;
+          if (!authorized()) return;
           const modelRef = editModelRef.trim();
           if (modelRef) {
             try {
-              if (!api || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
+              if (!api?.transportConnected || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
               const target = { deviceId: centerTarget.targetDeviceId, botId: created.botId };
               const cfg = await api.broker(centerTarget, 'center_bot_model_get', target);
-              if (!isCurrent()) return;
+              if (!authorized() || !api.transportConnected) return;
               await api.broker(centerTarget, 'center_bot_model_set', { ...target, expectedRevision: cfg.revision,
                 value: applyBotModelOverridePatch(cfg.overrides, { modelRef }),
               });
@@ -4656,15 +4669,14 @@ export function HostPage({
               refreshCenter = true;
             } catch (error) { warn(error); }
           }
-          if (!isCurrent()) return;
+          if (!authorized()) return;
           if (local) {
             if (refreshCenter) void syncRemoteBots().catch(warn);
             await syncLocalBots(snap);
           } else await syncRemoteBots();
         } catch (error) { warn(error); }
-        if (!isCurrent()) return;
+        if (partial || !authorized() || !changeCreate(owner, params.requestId, null) || !isCurrent()) return;
         try {
-          setCreateAttempt(null);
           leaveCreateBotForm(local ? {
             key, deviceId: created.deviceId, botId: created.botId, role: roleName,
             cwd: created.cwd, modelRef: assignedModelRef, createdAt: created.createdAt,
@@ -7879,9 +7891,9 @@ export function HostPage({
           editModelRef={editModelRef}
           onChangeModelRef={setEditModelRef}
           createAttempt={createAttempt}
-          otherCreateProfile={otherCreateProfile}
+          otherCreateProfile={false}
           onReconcileCreateAttempt={reconcileCreateAttempt}
-          onClearCreateAttempt={() => { if (!action.busy) setCreateAttempt(null); }}
+          onClearCreateAttempt={() => { if (!action.busy && createOwner && createAttempt) changeCreate(createOwner, createAttempt.requestId, null); }}
           hasRemoteConfigured={hasRemoteConfigured}
           localDeviceId={localHost?.deviceId}
           remoteDevices={remoteDevices}
