@@ -1,5 +1,4 @@
-import type { BotRecord } from '../../../host-core/index.js';
-import type { DesktopIdentity, DesktopPanelApi, DesktopUiIntent } from './types.ts';
+import type { DesktopUiIntent } from './types.ts';
 
 // A Host can answer after committing (e.g. Bot SOUL initialization or encoding the result).
 // Only these create admission/validation errors are evidence that this attempt was rejected.
@@ -45,15 +44,4 @@ export async function dispatchCreate<T>(create: () => Promise<T>, previouslyUnco
 export function isUnresolvedCreateBotIntent(intent: DesktopUiIntent): boolean {
   return intent.method === 'createBot' && (intent.outcome === 'unconfirmed' ||
     (intent.outcome === 'responded' && !intent.result && !!intent.error && createFailureOutcome(intent.error) === 'unconfirmed'));
-}
-
-export async function confirmFoundCreateBot(api: DesktopPanelApi, identity: DesktopIdentity, requestId: string, bot: BotRecord) {
-  const intent = api.snapshot?.state.intents.find(it => it.profileId === identity.profileId && it.targetDeviceId === identity.targetDeviceId &&
-    isUnresolvedCreateBotIntent(it) && 'requestId' in it.params && it.params.requestId === requestId);
-  if (intent) await api.updateIntent(intent.id, { outcome: 'responded', result: bot, error: undefined });
-}
-
-export function sameCreateSession(owner: DesktopIdentity | null | undefined, current: DesktopIdentity | null | undefined): boolean {
-  return owner?.profileId === current?.profileId && owner?.kind === current?.kind &&
-    owner?.generation === current?.generation && owner?.targetDeviceId === current?.targetDeviceId;
 }

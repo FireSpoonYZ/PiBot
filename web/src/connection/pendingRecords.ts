@@ -1,3 +1,5 @@
+import type { BotRecord } from '../../../host-core/index.js';
+import { sameBrokerSession, sameBrokerTarget } from './identity.ts';
 import { isUnresolvedCreateBotIntent } from './createOutcome.ts';
 import type { DesktopIdentity, DesktopPanelApi, DesktopUiIntent, PendingCursor, PendingRecord, PendingState } from './types.ts';
 
@@ -38,21 +40,12 @@ export function pendingActionLabel(action: 'pending_send' | 'pending_reconcile',
   return item.lastError || item.state === 'rejected' ? t('重新发送', 'Resend') : t('发送', 'Send');
 }
 
-export function samePendingSession(a: DesktopIdentity | null, b: DesktopIdentity | null): boolean {
-  return !!a && !!b && a.profileId === b.profileId && a.kind === b.kind && a.generation === b.generation &&
-    (a.kind === 'relay' || a.targetDeviceId === b.targetDeviceId);
-}
-
-export function samePendingIdentity(a: DesktopIdentity | null, b: DesktopIdentity | null): boolean {
-  return samePendingSession(a, b) && a?.targetDeviceId === b?.targetDeviceId;
-}
-
 /** null means the record disappeared; undefined means the action was not applicable to this view. */
 export async function runPendingRecordAction(
   api: Pick<DesktopPanelApi, 'pending' | 'identity' | 'transportConnected'>,
   target: DesktopIdentity, item: PendingRecord, action: PendingRecordAction, isCurrent: () => boolean,
 ): Promise<PendingRecord | null | undefined> {
-  const ready = () => isCurrent() && samePendingSession(api.identity, target) && (action === 'pending_cancel' || api.transportConnected);
+  const ready = () => isCurrent() && sameBrokerSession(api.identity, target) && (action === 'pending_cancel' || api.transportConnected);
   const policy = pendingRecordPolicy(item);
   if (!ready() || target.targetDeviceId !== item.targetDeviceId ||
       !(action === 'pending_cancel' ? policy.canCancel : policy.primary === action)) return;
@@ -97,17 +90,17 @@ export function pendingIntentRequestId({ params }: DesktopUiIntent): string {
 
 export async function runPendingIntentAction(
   api: Pick<DesktopPanelApi, 'identity' | 'transportConnected' | 'snapshot' | 'call' | 'queueWrite'>,
-  target: DesktopIdentity, intent: DesktopUiIntent, action: PendingIntentAction, isVisible: (row: DesktopUiIntent) => boolean,
+  target: DesktopIdentity, intent: DesktopUiIntent, action: PendingIntentAction, isVisible: (row: DesktopUiIntent) => boolean, foundBot?: BotRecord,
 ): Promise<'confirmed' | 'not-found' | 'removed' | undefined> {
   const requestId = pendingIntentRequestId(intent);
   const current = (intents: DesktopUiIntent[] | undefined) => {
-    if (!samePendingSession(api.identity, target) || intent.profileId !== target.profileId || intent.targetDeviceId !== target.targetDeviceId ||
+    if (!sameBrokerSession(api.identity, target) || intent.profileId !== target.profileId || intent.targetDeviceId !== target.targetDeviceId ||
         !isVisible(intent) || pendingIntentPolicy(intent).action !== action || (action === 'confirm' && !api.transportConnected)) return;
     return intents?.find(it => it.id === intent.id && it.profileId === intent.profileId && it.targetDeviceId === intent.targetDeviceId &&
       it.method === intent.method && pendingIntentRequestId(it) === requestId && pendingIntentPolicy(it).action === action && isVisible(it));
   };
   if (!current(api.snapshot?.state.intents)) return;
-  const bot = action === 'confirm' ? await api.call(target, 'findByRequest', { requestId }) : null;
+  const bot = action === 'confirm' ? foundBot ?? await api.call(target, 'findByRequest', { requestId }) : null;
   if (action === 'confirm') {
     if (!current(api.snapshot?.state.intents)) return;
     if (!bot || bot.deviceId !== target.targetDeviceId) return 'not-found';
@@ -130,6 +123,14 @@ export async function runPendingIntentAction(
   return action === 'confirm' ? 'confirmed' : 'removed';
 }
 
+// Forms can recover a legacy request without an intent. If a row exists, use the same guarded write as the record panel.
+export async function confirmFoundCreateBot(api: DesktopPanelApi, target: DesktopIdentity, requestId: string, bot: BotRecord, isCurrent: () => boolean) {
+  if (!isCurrent() || !sameBrokerSession(api.identity, target) || bot.deviceId !== target.targetDeviceId) return false;
+  const row = api.snapshot?.state.intents.find(it => it.profileId === target.profileId && it.targetDeviceId === target.targetDeviceId &&
+    isUnresolvedCreateBotIntent(it) && pendingIntentRequestId(it) === requestId);
+  return !row || await runPendingIntentAction(api, target, row, 'confirm', isCurrent, bot) === 'confirmed';
+}
+
 export interface PendingInboxPage {
   owner: DesktopIdentity;
   items: PendingRecord[];
@@ -142,14 +143,14 @@ export async function readPendingInboxPage(
   api: Pick<DesktopPanelApi, 'identity' | 'identityForTarget' | 'pending'>,
   owner: DesktopIdentity, deviceIds: string[], previous?: PendingInboxPage,
 ): Promise<PendingInboxPage | undefined> {
-  if (previous && !samePendingIdentity(previous.owner, owner)) return;
+  if (previous && !sameBrokerTarget(previous.owner, owner)) return;
   const targets = previous ? [...previous.cursors.keys()] : owner.kind === 'local' ? [owner.targetDeviceId] : deviceIds;
   const results = await Promise.allSettled(targets.map(async deviceId => {
-    if (!samePendingIdentity(api.identity, owner)) return;
+    if (!sameBrokerTarget(api.identity, owner)) return;
     const target = api.identityForTarget(deviceId);
     return api.pending(target, 'pending_list', { options: { limit: 50, cursor: previous?.cursors.get(deviceId) ?? null } });
   }));
-  if (!samePendingIdentity(api.identity, owner)) return;
+  if (!sameBrokerTarget(api.identity, owner)) return;
   const items = new Map(previous?.items.map(it => [it.id, it] as const));
   const cursors = new Map(previous?.cursors);
   const failures = new Map(previous?.failures);

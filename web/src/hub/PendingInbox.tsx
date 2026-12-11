@@ -1,3 +1,4 @@
+import { sameBrokerTarget } from '../connection/identity.ts';
 // 当前档案的发送记录：合并目标设备，保留卡片与折叠历史。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
@@ -8,7 +9,7 @@ import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import {
   pendingActionLabel, pendingIntentInProfile, pendingIntentLabel, pendingIntentPolicy, pendingRecordLabel,
   pendingRecordPolicy, pendingViewStates, readPendingInboxPage, runPendingIntentAction, runPendingRecordAction,
-  samePendingIdentity, type PendingInboxPage, type PendingIntentAction, type PendingRecordAction,
+  type PendingInboxPage, type PendingIntentAction, type PendingRecordAction,
 } from '../connection/pendingRecords.ts';
 import type { DevicesDirectoryItem } from '../../../host-core/index.js';
 import type { ScopeConversation } from '../gbot-ui';
@@ -62,7 +63,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
     () => api?.snapshot?.state.intents ?? null,
   );
   const deviceIds = devices.map(d => d.deviceId);
-  const fetchKey = api && identity && samePendingIdentity(api.identity, identity)
+  const fetchKey = api && identity && sameBrokerTarget(api.identity, identity)
     ? JSON.stringify([identity.profileId, identity.kind, identity.targetDeviceId, identity.generation,
         identity.kind === 'relay' ? deviceIds : [], reloadTick]) : '';
   const page = fetchKey && loaded && loaded.api === api && loaded.key === fetchKey ? loaded.page : null;
@@ -74,7 +75,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
   }, [api, fetchKey, transportConnected, doneOpen, page]);
   const currentView = () => {
     const view = viewRef.current;
-    return !!fetchKey && !!view && view.api === api && view.key === fetchKey && samePendingIdentity(api?.identity ?? null, identity);
+    return !!fetchKey && !!view && view.api === api && view.key === fetchKey && sameBrokerTarget(api?.identity ?? null, identity);
   };
 
   async function loadPage(current: () => boolean, previous?: PendingInboxPage): Promise<void> {

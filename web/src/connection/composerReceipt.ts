@@ -1,3 +1,4 @@
+import { sameBrokerSession } from './identity.ts';
 import type {
   PendingCursor, PendingEnqueueInput, PendingListPage, PendingRecord, PendingState, PrimarySubmission,
 } from '../../../host-core/index.js';
@@ -87,10 +88,7 @@ export function acceptedComposerSubmission(record: PendingRecord): PrimarySubmis
 }
 
 export function composerReceiptIdentityCurrent(api: DesktopViewApi, identity: DesktopIdentity): boolean {
-  const current = api.identity;
-  // A relay's default target is independent of the frozen target routed in each RPC.
-  return !!current && current.profileId === identity.profileId && current.generation === identity.generation &&
-    current.kind === identity.kind && (current.kind === 'relay' || current.targetDeviceId === identity.targetDeviceId);
+  return sameBrokerSession(api.identity, identity);
 }
 
 export interface ReconcileOutcome {

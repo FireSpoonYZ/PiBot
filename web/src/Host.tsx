@@ -1,3 +1,5 @@
+import { sameBrokerTarget } from './connection/identity.ts';
+import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesComposerSubmission } from './connection/composerReceipt.ts';
 import { selectActiveLiveTool } from './liveToolActivity';
@@ -69,7 +71,7 @@ import {
   type FrozenGroupCreateAttempt,
 } from './gbot-ui/groupCreate';
 import { useCreateAttempts } from './gbot-ui/useCreateAttempts';
-import { confirmFoundCreateBot, describeCreateFailure, dispatchCreate, sameCreateSession } from './connection/createOutcome';
+import { describeCreateFailure, dispatchCreate } from './connection/createOutcome';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
@@ -3668,7 +3670,7 @@ export function HostPage({
     const entry = nav.stackRef.current.at(-1);
     return () => localBotsMounted.current && localBotsScopeRef.current === scope &&
       (!device || device === localHostRef.current?.deviceId) && nav.stackRef.current.at(-1) === entry &&
-      sameCreateSession(remoteIdentity, remoteClientRef.current?.api.identity);
+      (remoteIdentity == null && remoteClientRef.current?.api.identity == null || sameBrokerTarget(remoteIdentity, remoteClientRef.current?.api.identity));
   }, [nav.stackRef, remoteIdentity]);
 
   const openCreateGroupPage = useCallback(() => {
@@ -4456,7 +4458,7 @@ export function HostPage({
           if (!isCurrent()) return;
           found = Boolean(bot);
           if (bot) {
-            await confirmFoundCreateBot(api, identity, requestId, bot);
+            if (!await confirmFoundCreateBot(api, identity, requestId, bot, isCurrent)) return;
             if (isCurrent()) await syncRemoteBots();
           }
         }

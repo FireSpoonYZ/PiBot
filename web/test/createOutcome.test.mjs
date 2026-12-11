@@ -1,3 +1,5 @@
+import { sameBrokerTarget } from '../src/connection/identity.ts';
+import { confirmFoundCreateBot } from '../src/connection/pendingRecords.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +9,7 @@ import { openDesktopUiStore } from '../../host-core/desktop-ui-store.js';
 import { openHost } from '../../host-core/host.js';
 import { openMessageLog } from '../../host-core/messages.js';
 import { BrokerClient } from '../src/connection/brokerClient.ts';
-import { confirmFoundCreateBot, createFailureOutcome, describeCreateFailure, dispatchCreate, isUnresolvedCreateBotIntent, sameCreateSession } from '../src/connection/createOutcome.ts';
+import { createFailureOutcome, describeCreateFailure, dispatchCreate, isUnresolvedCreateBotIntent } from '../src/connection/createOutcome.ts';
 import { freezeGroupCreateAttempt, groupCreateInput, prepareGroupCreateDraft } from '../src/gbot-ui/groupCreate.ts';
 
 const storeFailed = { code: 'STORE_FAILED', outcome: 'responded' };
@@ -77,10 +79,10 @@ test('a failed local intent write is not-sent; a committed bot with a failed Hos
       assert.equal(bot.deviceId, host.deviceId);
       fault = '';
       for (const other of [{ ...identity, profileId: 'other' }, { ...identity, targetDeviceId: 'other' }]) {
-        await confirmFoundCreateBot(api, other, requestId, bot);
+        assert.equal(await confirmFoundCreateBot(api, other, requestId, bot, () => true), false);
         assert.equal(isUnresolvedCreateBotIntent(store.get().state.intents.at(-1)), true);
       }
-      await confirmFoundCreateBot(api, identity, requestId, bot);
+      assert.equal(await confirmFoundCreateBot(api, identity, requestId, bot, () => true), true);
       const confirmed = store.get().state.intents.at(-1);
       assert.equal(confirmed.result.botId, bot.botId);
       assert.equal(confirmed.error, undefined);
@@ -89,7 +91,7 @@ test('a failed local intent write is not-sent; a committed bot with a failed Hos
     assert.equal(creates, 2);
     assert.equal(host.listBots().length, 2);
     api.setTransportConnected(false);
-    assert.equal(sameCreateSession(identity, api.identity), false);
+    assert.equal(sameBrokerTarget(identity, api.identity), false);
     api.setTransportConnected(true);
     assert.equal((await create('stale-view')).status, 'not-sent');
     assert.equal(creates, 2);

@@ -1,3 +1,4 @@
+import { sameBrokerSession, sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 // 发送记录从当前档案的本机账本读取。发送、核对与取消仍绑定原记录和设备。
 import { Component, createRef, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Inbox } from 'lucide-react';
@@ -6,8 +7,8 @@ import type { DesktopUiIntent } from '../../../host-core/desktop-client.js';
 import { Button, InlineBanner } from '../../../web/src/components/ui';
 import {
   pendingActionLabel, pendingIntentInProfile, pendingIntentLabel, pendingIntentPolicy, pendingIntentRequestId, pendingRecordLabel,
-  pendingRecordPolicy, pendingViewStates, runPendingIntentAction, runPendingRecordAction, samePendingIdentity,
-  samePendingSession, type PendingIntentAction, type PendingRecordAction, type PendingView,
+  pendingRecordPolicy, pendingViewStates, runPendingIntentAction, runPendingRecordAction,
+  type PendingIntentAction, type PendingRecordAction, type PendingView,
 } from '../../../web/src/connection/pendingRecords.ts';
 import { useText } from '../../../web/src/ui';
 import type { SendRecordsTarget } from './BotChats';
@@ -164,8 +165,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
   private bodyRef = createRef<HTMLDivElement>();
 
   private isCurrent(api: DesktopPanelApi, identity: DesktopIdentity, epoch: number): boolean {
-    return this.mounted && this.props.api === api && this.identityEpoch === epoch && samePendingIdentity(this.props.identity, identity) &&
-      samePendingSession(api.identity, identity);
+    return this.mounted && this.props.api === api && this.identityEpoch === epoch && sameBrokerTarget(this.props.identity, identity) &&
+      sameBrokerSession(api.identity, identity);
   }
 
   componentDidMount(): void {
@@ -499,7 +500,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
   render(): ReactNode {
     const { identity, transportConnected, target, conversationName, onClearTarget, t } = this.props;
     const { view, loading, error, notice, focused, cursors, receiptsOpen } = this.state;
-    if (!identity || !samePendingSession(this.props.api.identity, identity)) {
+    if (!identity || !sameBrokerSession(this.props.api.identity, identity)) {
       return (
         <div className="pending-empty-state">
           <Inbox size={26} aria-hidden="true" />

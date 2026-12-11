@@ -1,9 +1,10 @@
+import { sameBrokerTarget } from '../src/connection/identity.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrokerClient } from '../src/connection/brokerClient.ts';
 import {
   pendingIntentInProfile, pendingIntentPolicy, pendingRecordPolicy, pendingViewStates, readPendingInboxPage,
-  runPendingIntentAction, runPendingRecordAction, samePendingIdentity,
+  runPendingIntentAction, runPendingRecordAction,
 } from '../src/connection/pendingRecords.ts';
 
 const owner = Object.freeze({ profileId: 'original', kind: 'relay', targetDeviceId: 'directory', generation: 1 });
@@ -74,7 +75,7 @@ test('a read error, changed session, closed view or going offline during preflig
     const read = Promise.withResolvers();
     const api = recordApi(() => read.promise);
     let open = true;
-    const result = runPendingRecordAction(api, target, pending, 'pending_send', () => open && samePendingIdentity(owner, api.identity));
+    const result = runPendingRecordAction(api, target, pending, 'pending_send', () => open && sameBrokerTarget(owner, api.identity));
     if (change === 'offline') api.transportConnected = false;
     else if (change === 'closed') open = false;
     else api.identity = { ...owner, ...change };

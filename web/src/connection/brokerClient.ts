@@ -1,3 +1,4 @@
+import { sameBrokerSession } from './identity.ts';
 import { DesktopRemoteError, toError } from './remoteError.ts';
 import type { DesktopTransport, DesktopTransportEvent } from './transport.ts';
 import type {
@@ -206,14 +207,7 @@ export class BrokerClient implements DesktopPanelApi {
   }
 
   private assertCurrent(identity: DesktopIdentity): void {
-    const cur = this.identityValue;
-    if (
-      !cur ||
-      cur.profileId !== identity.profileId ||
-      cur.kind !== identity.kind ||
-      (cur.kind === 'local' && cur.targetDeviceId !== identity.targetDeviceId) ||
-      cur.generation !== identity.generation
-    ) {
+    if (!sameBrokerSession(this.identityValue, identity)) {
       throw new DesktopRemoteError({
         code: 'IDENTITY_CHANGED',
         message: '连接或目标已切换，操作未派发',

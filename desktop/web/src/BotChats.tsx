@@ -1,3 +1,5 @@
+import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
+import { confirmFoundCreateBot } from '../../../web/src/connection/pendingRecords.ts';
 // Bot 私聊 lane（desktop/web）：Hub 列表栏 + 主对话舞台 + 右侧工作台抽屉。
 // 设计依据 desktop-gui-fresh-argon-design §5.2/§5.3/§5.4；
 // 全部请求仍走既有 useChatComposer / pending_enqueue / pending_send / observe 路径，
@@ -223,7 +225,7 @@ import {
   type FrozenGroupCreateAttempt,
 } from '../../../web/src/gbot-ui/groupCreate';
 import { useCreateAttempts } from '../../../web/src/gbot-ui/useCreateAttempts';
-import { confirmFoundCreateBot, describeCreateFailure, dispatchCreate, sameCreateSession } from '../../../web/src/connection/createOutcome';
+import { describeCreateFailure, dispatchCreate } from '../../../web/src/connection/createOutcome';
 import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
 import {
@@ -752,7 +754,7 @@ function useCurrentCreateForm(api: DesktopPanelApi) {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  return { mounted, isCurrent: () => mounted.current && sameCreateSession(owner, api.identity) };
+  return { mounted, isCurrent: () => mounted.current && sameBrokerTarget(owner, api.identity) };
 }
 
 function CreateBotForm({
@@ -901,7 +903,7 @@ function CreateBotForm({
       if (!isCurrent()) return;
       if (!bot) throw new Error(t('尚未找到原请求', 'Original request not found yet'));
       found = true;
-      await confirmFoundCreateBot(api, identity, frozenRequestId, bot);
+      if (!await confirmFoundCreateBot(api, identity, frozenRequestId, bot, isCurrent)) return;
       if (!isCurrent()) return;
       setCompleted(true);
       onRequestId(deviceId, null);
