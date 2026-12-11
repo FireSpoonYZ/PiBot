@@ -5,6 +5,7 @@ import {
   hasScheduleDraftChanges,
   loadScheduleEditDetail,
   scheduleValidationMessage,
+  type ScheduleDeleteTarget,
 } from './scheduleEditing.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
@@ -935,7 +936,7 @@ export function HostPage({
   const [botSchedulesLoadError, setBotSchedulesLoadError] = useState('');
   const [scheduleFilter, setScheduleFilter] = useState<'all' | 'enabled' | 'paused'>('all');
   const [scheduleEditing, setScheduleEditing] = useState<'new' | 'edit' | null>(null);
-  const [scheduleDeleteTarget, setScheduleDeleteTarget] = useState<BotScheduleTask | null>(null);
+  const [scheduleDeleteTarget, setScheduleDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
   const [scheduleCustomWeekdays, setScheduleCustomWeekdays] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState<BotScheduleDraft>({
     title: '',
@@ -949,6 +950,12 @@ export function HostPage({
     deleteAfterRun: false,
   });
   const [scheduleDraftBaseline, setScheduleDraftBaseline] = useState<BotScheduleDraft | null>(null);
+  const [scheduleDetail, setScheduleDetail] = useState<{
+    session: number;
+    current: () => boolean;
+    loadingTaskId?: string;
+    error?: string;
+  } | null>(null);
 
   const [vaultTargetKey, setVaultTargetKey] = useState<string | null>(null);
   const [modelTarget, setModelTarget] = useState<{ botKey: string; botId: string; center: string; identity: DesktopIdentity; api: DesktopPanelApi; tab: 'model' | 'capabilities' } | null>(null);
@@ -2456,6 +2463,7 @@ export function HostPage({
   }, [scheduleOwner]);
   useLayoutEffect(() => {
     scheduleEditSessionRef.current += 1;
+    setScheduleDetail(null);
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
     setScheduleDeleteTarget(null);
@@ -3287,6 +3295,7 @@ export function HostPage({
     setVaultTargetKey(null);
     setDmSelectedScopeId(null);
     scheduleEditSessionRef.current += 1;
+    setScheduleDetail(null);
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
 
@@ -3497,6 +3506,7 @@ export function HostPage({
     setComposerMenuOpen(false);
     setActiveBotKey(bot.key);
     scheduleEditSessionRef.current += 1;
+    setScheduleDetail(null);
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
 
@@ -4780,6 +4790,7 @@ export function HostPage({
         profileLoadGeneration.current += 1;
         scheduleLoadGeneration.current += 1;
         scheduleEditSessionRef.current += 1;
+        setScheduleDetail(null);
         cancelActiveObservation();
       }
       let deleted = false;
@@ -5161,7 +5172,10 @@ export function HostPage({
 
 
   const openScheduleCreate = () => {
+    if (action.busy) return;
     scheduleEditSessionRef.current += 1;
+    setScheduleDetail(null);
+    action.setError('');
     setScheduleCustomWeekdays(false);
     const initialDraft: BotScheduleDraft = {
       title: '',
@@ -5204,6 +5218,7 @@ export function HostPage({
     const owner = scheduleContext(activeBot);
     const session = ++scheduleEditSessionRef.current;
     const current = () => session === scheduleEditSessionRef.current && owner();
+    setScheduleDetail(null);
     return action.run(async () => {
       if (!current()) return;
       try { await work(activeBot, current); }
@@ -5211,16 +5226,45 @@ export function HostPage({
     });
   };
 
-  const openScheduleEdit = (task: BotScheduleTask) => runScheduleAction(async (bot, current) => {
-    const result = await loadScheduleEditDetail(task.id,
-      () => callSchedule(bot, { action: 'get', id: task.id }, current), current);
-    if (result.status === 'stale') return;
-    if (result.status === 'invalid') throw new Error(t('无法读取定时任务详情', 'Failed to load schedule details'));
-    setScheduleCustomWeekdays(result.edit.customWeekdays);
-    setScheduleDraft(result.edit.draft);
-    setScheduleDraftBaseline(result.edit.baseline);
-    setScheduleEditing('edit');
-  });
+  const openScheduleEdit = async (task: BotScheduleTask) => {
+    if (!activeBot || action.busy || nav.stackRef.current.at(-1)?.screen !== 'bot-schedules') return;
+    const bot = activeBot;
+    const owner = scheduleContext(bot);
+    const session = ++scheduleEditSessionRef.current;
+    const current = () => session === scheduleEditSessionRef.current && owner();
+    action.setError('');
+    setScheduleDetail({ session, current, loadingTaskId: task.id });
+    try {
+      const result = await loadScheduleEditDetail(
+        task.id,
+        () => callSchedule(bot, { action: 'get', id: task.id }, current),
+        current,
+      );
+      if (result.status === 'stale') return;
+      if (result.status === 'invalid') {
+        setScheduleDetail({
+          session,
+          current,
+          error: t('无法读取定时任务详情', 'Failed to load schedule details'),
+        });
+        return;
+      }
+      setScheduleCustomWeekdays(result.edit.customWeekdays);
+      setScheduleDraft(result.edit.draft);
+      setScheduleDraftBaseline(result.edit.baseline);
+      setScheduleEditing('edit');
+    } catch (err) {
+      if (current()) {
+        setScheduleDetail({
+          session,
+          current,
+          error: errorText(err) || t('无法读取定时任务详情', 'Failed to load schedule details'),
+        });
+      }
+    } finally {
+      setScheduleDetail(prev => (prev?.session === session && prev.loadingTaskId ? null : prev));
+    }
+  };
 
   const writeSchedule = (input: Record<string, unknown>, done?: () => void) =>
     runScheduleAction(async (bot, current) => {
@@ -5235,11 +5279,13 @@ export function HostPage({
 
   const closeScheduleEditor = () => {
     scheduleEditSessionRef.current += 1;
+    setScheduleDetail(null);
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
+    setScheduleDeleteTarget(null);
   };
 
-  const handleDeleteSchedule = (task: BotScheduleTask) =>
+  const handleDeleteSchedule = (task: ScheduleDeleteTarget) =>
     writeSchedule({ action: 'delete', id: task.id, revision: task.revision }, () => {
       setScheduleDeleteTarget(null);
       closeScheduleEditor();
@@ -5262,6 +5308,9 @@ export function HostPage({
 
   const scheduleTasks = botScheduleState.botKey === activeBot?.key ? botScheduleState.tasks : [];
   const scheduleError = botScheduleState.botKey === activeBot?.key ? botScheduleState.schedulingError : '';
+  const activeScheduleDetail = scheduleDetail?.current() ? scheduleDetail : null;
+  const scheduleOpeningId = activeScheduleDetail?.loadingTaskId ?? null;
+  const scheduleDetailError = activeScheduleDetail?.error ?? '';
   const scheduleOffline = activeBot?.hostKind === 'remote' && (!remoteConnected || activeBot.online === false);
   const scheduleDraftDirty = useMemo(() => {
     return !!scheduleEditing && !!scheduleDraftBaseline && hasScheduleDraftChanges(scheduleDraft, scheduleDraftBaseline);
@@ -7921,11 +7970,15 @@ export function HostPage({
           scheduleDirty={scheduleDraftDirty}
           onCancelEditing={closeScheduleEditor}
           scheduleDraft={scheduleDraft}
+          scheduleDraftBaseline={scheduleDraftBaseline}
           setScheduleDraft={setScheduleDraft}
           scheduleCustomWeekdays={scheduleCustomWeekdays}
           setScheduleCustomWeekdays={setScheduleCustomWeekdays}
           scheduleDeleteTarget={scheduleDeleteTarget}
           setScheduleDeleteTarget={setScheduleDeleteTarget}
+          scheduleOpeningId={scheduleOpeningId}
+          scheduleDetailError={scheduleDetailError}
+          onDismissScheduleDetailError={() => setScheduleDetail(prev => (prev?.error ? null : prev))}
           action={action}
           onBack={() => {
             if (!popScreen()) nav.resetTo({ screen: 'hub' });

@@ -2,6 +2,7 @@ import { ScheduleRule } from '../../host-core/schedule-calendar.js';
 import type { BotScheduleDraft, BotScheduleTask } from './hub/shared.tsx';
 
 type Detail = Omit<BotScheduleTask, 'nextRunAt' | 'prompt'> & { nextRunAt?: number; prompt: string };
+export type ScheduleDeleteTarget = Pick<BotScheduleTask, 'id' | 'revision' | 'title'>;
 export type ScheduleDraftValidationIssue = 'missing_text' | 'invalid_time' | 'missing_weekdays' | 'invalid_date' | 'missing_edit_baseline';
 
 export function scheduleValidationMessage(issue: ScheduleDraftValidationIssue, t: (zh: string, en: string) => string) {
@@ -41,6 +42,17 @@ export function createScheduleEditDraft(task: Detail) {
   return { draft, baseline: draft, customWeekdays: task.repeat === 'weekly' && !['1,2,3,4,5', '6,7'].includes(days.join(',')) };
 }
 
+export function createScheduleDeleteTarget(
+  baseline: BotScheduleDraft | null | undefined,
+  draft?: Pick<BotScheduleDraft, 'id' | 'revision'> | null,
+): ScheduleDeleteTarget | null {
+  if (!baseline?.id || typeof baseline.revision !== 'number' || !Number.isSafeInteger(baseline.revision) || baseline.revision < 1) {
+    return null;
+  }
+  if (draft && (draft.id !== baseline.id || draft.revision !== baseline.revision)) return null;
+  return { id: baseline.id, revision: baseline.revision, title: baseline.title };
+}
+
 export async function loadScheduleEditDetail(id: string, get: () => Promise<unknown>, current: () => boolean) {
   const reply = await get();
   if (!current()) return { status: 'stale' } as const;
@@ -53,7 +65,7 @@ export function scheduleRuleFields(draft: BotScheduleDraft) {
     repeat: draft.repeat, time: draft.time,
     ...(draft.repeat === 'once' && draft.date ? { date: draft.date } : {}),
     ...(draft.repeat === 'weekly' ? { weekdays: [...draft.weekdays].sort((a, b) => a - b) } : {}),
-    ...(draft.repeat === 'monthly' ? { monthDay: draft.monthDay } : {}),
+    ...(draft.repeat === 'monthly' ? { monthDay: Math.min(31, Math.max(1, Math.round(draft.monthDay))) } : {}),
   };
 }
 

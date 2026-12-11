@@ -5,12 +5,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { openHost } from '../../host-core/host.js';
 import { createScheduleManager } from '../../host-core/host-schedules.js';
+import { ScheduleRule } from '../../host-core/schedule-calendar.js';
 import {
   buildScheduleSaveAction,
+  createScheduleDeleteTarget,
   createScheduleEditDraft,
   hasScheduleDraftChanges,
   loadScheduleEditDetail,
   parseScheduleTaskDetail,
+  scheduleRuleFields,
 } from '../src/scheduleEditing.ts';
 
 function createFakeRuntime(host) {
@@ -651,4 +654,130 @@ test('schedule editing: detail validation rejects malformed payloads and loadSch
     () => true,
   );
   assert.deepEqual(mismatched, { status: 'invalid' });
+});
+
+test('schedule editing: edit delete target snapshots get baseline across both revision orders and rounds monthly 12.5', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-31T00:00:00Z') });
+  const dataRoot = mkdtempSync(join(tmpdir(), 'schedule-edit-delete-monthday-'));
+  const host = openHost({ dataRoot });
+  const schedules = createScheduleManager({
+    host,
+    getRuntime: () => createFakeRuntime(host),
+    isOnline: () => true,
+  });
+  schedules.start();
+  try {
+    const botA = host.createBot({
+      requestId: 'req-bot-a-del',
+      role: 'BotA',
+      cwd: dataRoot,
+      makePrimary: true,
+    });
+    const botB = host.createBot({
+      requestId: 'req-bot-b-del',
+      role: 'BotB',
+      cwd: dataRoot,
+      makePrimary: false,
+    });
+
+    // Monthly 12.5 rounds identically in scheduleRuleFields (preview), dirty checks, and save payloads.
+    const fractionalMonthlyDraft = {
+      title: 'Monthly billing',
+      prompt: 'Check invoices',
+      repeat: 'monthly',
+      time: '09:00',
+      weekdays: [1, 2, 3, 4, 5],
+      monthDay: 12.5,
+      alarmMode: 'alarmClock',
+      vibrate: true,
+      deleteAfterRun: false,
+    };
+    const ruleFields = scheduleRuleFields(fractionalMonthlyDraft);
+    assert.deepEqual(ruleFields, { repeat: 'monthly', time: '09:00', monthDay: 13 });
+    assert.equal(ScheduleRule.fromJson(ruleFields).monthDay, 13);
+    assert.equal(scheduleRuleFields({ ...fractionalMonthlyDraft, monthDay: 0.2 }).monthDay, 1);
+    assert.equal(scheduleRuleFields({ ...fractionalMonthlyDraft, monthDay: 31.8 }).monthDay, 31);
+
+    const createBuilt = buildScheduleSaveAction('new', fractionalMonthlyDraft, null);
+    assert.equal(createBuilt.ok, true);
+    assert.equal(createBuilt.input.monthDay, 13);
+    const created = await schedules.execute(botA, createBuilt.input);
+    assert.equal(created.task.monthDay, 13);
+
+    const loadedV1 = await loadScheduleEditDetail(
+      created.task.id,
+      () => schedules.execute(botA, { action: 'get', id: created.task.id }),
+      () => true,
+    );
+    assert.equal(loadedV1.status, 'ok');
+    assert.equal(hasScheduleDraftChanges({ ...loadedV1.edit.draft, monthDay: 12.5 }, loadedV1.edit.baseline), false);
+    assert.deepEqual(
+      buildScheduleSaveAction('edit', { ...loadedV1.edit.draft, monthDay: 12.5 }, loadedV1.edit.baseline),
+      { ok: true, input: null },
+    );
+
+    const staleList = await schedules.execute(botA, { action: 'list', limit: 50 });
+    assert.equal(staleList.tasks[0].revision, 1);
+
+    // Order 1: background list refreshes to revision 2 while edit still holds get baseline revision 1.
+    // Delete target must snapshot baseline id/revision/original title (not refreshed list, not unsaved title).
+    const unsavedV1Draft = { ...loadedV1.edit.draft, title: 'Unsaved local title' };
+    await schedules.execute(botA, {
+      action: 'update',
+      id: created.task.id,
+      revision: 1,
+      title: 'Remote v2 title',
+      prompt: 'Updated prompt remotely',
+    });
+    const refreshedList = await schedules.execute(botA, { action: 'list', limit: 50 });
+    assert.equal(refreshedList.tasks[0].revision, 2);
+
+    const deleteTargetV1 = createScheduleDeleteTarget(loadedV1.edit.baseline, unsavedV1Draft);
+    assert.deepEqual(deleteTargetV1, {
+      id: created.task.id,
+      revision: 1,
+      title: 'Monthly billing',
+    });
+    await assert.rejects(
+      () => schedules.execute(botA, { action: 'delete', id: deleteTargetV1.id, revision: deleteTargetV1.revision }),
+      (err) => err?.code === 'REQUEST_CONFLICT',
+    );
+    assert.equal((await schedules.execute(botA, { action: 'get', id: created.task.id })).task.revision, 2);
+
+    // Order 2: stale list still holds revision 1 while edit get already loaded revision 2.
+    assert.equal(staleList.tasks[0].revision, 1);
+    const loadedV2 = await loadScheduleEditDetail(
+      created.task.id,
+      () => schedules.execute(botA, { action: 'get', id: created.task.id }),
+      () => true,
+    );
+    assert.equal(loadedV2.status, 'ok');
+    const unsavedV2Draft = { ...loadedV2.edit.draft, title: 'Unsaved v2 title' };
+    const deleteTargetV2 = createScheduleDeleteTarget(loadedV2.edit.baseline, unsavedV2Draft);
+    assert.deepEqual(deleteTargetV2, {
+      id: created.task.id,
+      revision: 2,
+      title: 'Remote v2 title',
+    });
+    assert.equal(createScheduleDeleteTarget(null), null);
+    assert.equal(createScheduleDeleteTarget(loadedV2.edit.baseline, { ...unsavedV2Draft, revision: 1 }), null);
+
+    // Ownership boundary: another bot cannot delete botA's schedule.
+    await assert.rejects(
+      () => schedules.execute(botB, { action: 'delete', id: deleteTargetV2.id, revision: deleteTargetV2.revision }),
+      (err) => err?.code === 'REQUEST_CONFLICT',
+    );
+
+    const deleted = await schedules.execute(botA, {
+      action: 'delete',
+      id: deleteTargetV2.id,
+      revision: deleteTargetV2.revision,
+    });
+    assert.equal(deleted.deleted, created.task.id);
+    assert.equal((await schedules.execute(botA, { action: 'list', limit: 50 })).tasks.length, 0);
+  } finally {
+    await schedules.close();
+    host.close();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
