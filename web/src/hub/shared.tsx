@@ -328,17 +328,8 @@ export interface ChatPending extends SubmissionInput {
 }
 export interface ChatPendingEntry { pending: ChatPending; receipt?: HostSubmission & TurnAdmissionCarrier }
 
-export function chatStorageKey(center: string, deviceId: string, botId: string): string {
-  return `bot-chat-v1:${JSON.stringify([center, deviceId, botId])}`;
-}
-export function readChatPending(key: string): ChatPendingEntry | undefined {
-  try {
-    const entry = JSON.parse(localStorage.getItem(`${key}:pending`) || 'null') as ChatPendingEntry | null;
-    if (!entry?.pending?.requestId || entry.pending.scopeKey !== key) return undefined;
-    const { draft: _legacyDraft, ...pending } = entry.pending as ChatPending & { draft?: unknown };
-    return { ...entry, pending: { ...pending, phase: entry.receipt ? 'accepted' : 'recovering' } };
-  } catch { return undefined; }
-}
+export { chatPendingOwnerKey, chatPendingSlotKey, chatStorageKey, readChatPending, writeChatPending, removeChatPending,
+  type ChatPendingBotOwner } from './chatPending';
 
 export { trimBodyParts } from '../center-files/bodyParts.ts';
 

@@ -221,8 +221,13 @@ import {
   BotScheduleDraft,
   TurnAdmissionCarrier,
   appendTextToBodyParts,
+  chatPendingOwnerKey,
+  chatPendingSlotKey,
   chatStorageKey,
   readChatPending,
+  writeChatPending,
+  removeChatPending,
+  type ChatPendingBotOwner,
   trimBodyParts,
   readBotMetaMap,
   writeBotMetaMap,
@@ -665,6 +670,7 @@ export function HostPage({
   const [chatPending, setChatPending] = useState<ChatPending>();
   const pendingByBot = useRef(new Map<string, ChatPendingEntry>());
   const currentChatScope = useRef('');
+  const currentChatPendingSlot = useRef('');
   const selectedChatTarget = useRef<{ hostKind: 'local' | 'remote'; hostId: string; botId: string } | undefined>(undefined);
   const localInFlight = useRef(new Set<string>());
   const deletingBots = useRef(new Set<string>());
@@ -721,10 +727,10 @@ export function HostPage({
   const [offlineNotice, setOfflineNotice] = useState<{ botKey: string; text: string }>();
   const [voiceCapturing, setVoiceCapturing] = useState<{ botId: string; requestId: string }>();
   const voiceCapturingRef = useRef<
-    { botId: string; requestId: string; session: number; scopeKey: string } | undefined
+    { botId: string; botKey: string; requestId: string; session: number; scopeKey: string } | undefined
   >(undefined);
   const updateVoiceCapturing = useCallback(
-    (next: { botId: string; requestId: string; session: number; scopeKey: string } | undefined) => {
+    (next: { botId: string; botKey: string; requestId: string; session: number; scopeKey: string } | undefined) => {
       voiceCapturingRef.current = next;
       setVoiceCapturing(next ? { botId: next.botId, requestId: next.requestId } : undefined);
     },
@@ -2497,50 +2503,59 @@ export function HostPage({
     return center && deviceId ? chatStorageKey(center, deviceId, bot.botId) : '';
   };
   const restoreChatPending = (scopeKey: string, bot: UnifiedBotItem) => {
-    let entry = scopeKey ? pendingByBot.current.get(scopeKey) || readChatPending(scopeKey) : undefined;
+    const ownerKey = chatPendingOwnerKey(bot);
+    const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+    currentChatPendingSlot.current = slotKey;
+    let entry = slotKey ? pendingByBot.current.get(slotKey) || readChatPending(scopeKey, bot) : undefined;
+    if (entry && (entry.pending.scopeKey !== scopeKey || entry.pending.botKey !== ownerKey)) {
+      entry = undefined;
+    }
     if (entry) {
-      // Only the old same-profile key lacked the device (already bound by the storage slot).
-      if (bot.remoteIdentity && entry.pending.botKey === `remote:${bot.remoteIdentity.profileId}:${bot.botId}`) {
-        entry = { ...entry, pending: { ...entry.pending, botKey: bot.key } };
-      }
       if (entry.receipt && !matchesComposerSubmission(entry.receipt, { ...entry.pending, botId: bot.botId, targetDeviceId: bot.deviceId })) {
         entry = { ...entry, pending: { ...entry.pending, phase: 'recovering' } };
       }
-      pendingByBot.current.set(scopeKey, entry);
+      pendingByBot.current.set(slotKey, entry);
     }
     chatSubmissionRef.current = entry?.pending;
     setChatPending(entry?.pending);
-    setChatReceipt(entry?.pending.botKey === bot.key && entry.pending.phase === 'accepted' ? entry.receipt : undefined);
+    setChatReceipt(entry?.pending.botKey === ownerKey && entry.pending.phase === 'accepted' ? entry.receipt : undefined);
   };
-  const updatePending = (entry: ChatPendingEntry, persist = true) => {
-    pendingByBot.current.set(entry.pending.scopeKey, entry);
-    let saved = true;
-    if (persist) { try { localStorage.setItem(`${entry.pending.scopeKey}:pending`, JSON.stringify(entry)); } catch { saved = false; } }
-    if (currentChatScope.current === entry.pending.scopeKey) {
+  const updatePending = (entry: ChatPendingEntry, bot: ChatPendingBotOwner, persist = true) => {
+    const ownerKey = chatPendingOwnerKey(bot);
+    const slotKey = chatPendingSlotKey(entry.pending.scopeKey, ownerKey);
+    if (!slotKey || entry.pending.botKey !== ownerKey) return false;
+    pendingByBot.current.set(slotKey, entry);
+    const saved = persist ? writeChatPending(entry, bot) : true;
+    if (currentChatScope.current === entry.pending.scopeKey && currentChatPendingSlot.current === slotKey) {
       setChatPending(entry.pending);
-      setChatReceipt(entry.receipt);
+      setChatReceipt(entry.pending.phase === 'accepted' ? entry.receipt : undefined);
     }
     return saved;
   };
   const applySubmissionReceipt = (scopeKey: string, bot: UnifiedBotItem, receipt: HostSubmission) => {
-    const entry = pendingByBot.current.get(scopeKey);
-    if (!entry || entry.pending.botKey !== bot.key) return false;
+    const ownerKey = chatPendingOwnerKey(bot);
+    const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+    const entry = slotKey ? pendingByBot.current.get(slotKey) : undefined;
+    if (!entry || entry.pending.scopeKey !== scopeKey || entry.pending.botKey !== ownerKey) return false;
     const input = { ...entry.pending, botId: bot.botId, targetDeviceId: bot.deviceId };
     if ((entry.receipt && !matchesComposerSubmission(entry.receipt, input)) || !matchesComposerSubmission(receipt, input) ||
         !canAdvanceComposerSubmission(entry.receipt, receipt)) return false;
-    updatePending({ pending: { ...entry.pending, phase: 'accepted', admission: receipt.admission ?? null }, receipt });
+    updatePending({ pending: { ...entry.pending, phase: 'accepted', admission: receipt.admission ?? null }, receipt }, bot);
     return true;
   };
-  const removePending = useCallback((scopeKey: string, requestId: string) => {
-    const entry = pendingByBot.current.get(scopeKey);
-    if (!entry || entry.pending.requestId !== requestId) return;
-    pendingByBot.current.delete(scopeKey);
-    try { localStorage.removeItem(`${scopeKey}:pending`); } catch { /* retain safe copy */ }
-    if (currentChatScope.current === scopeKey) {
-      if (chatSubmissionRef.current?.requestId === requestId) {
+  const removePending = useCallback((scopeKey: string, bot: ChatPendingBotOwner, requestId: string) => {
+    const ownerKey = chatPendingOwnerKey(bot);
+    const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+    if (!slotKey || !requestId) return;
+    const entry = pendingByBot.current.get(slotKey);
+    if (!entry || entry.pending.requestId !== requestId || entry.pending.botKey !== ownerKey) return;
+    pendingByBot.current.delete(slotKey);
+    removeChatPending(scopeKey, bot, requestId);
+    if (currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey) {
+      if (chatSubmissionRef.current?.requestId === requestId && chatSubmissionRef.current.botKey === ownerKey) {
         chatSubmissionRef.current = undefined;
       }
-      setChatPending(prev => (prev?.requestId === requestId ? undefined : prev));
+      setChatPending(prev => (prev?.requestId === requestId && prev.botKey === ownerKey ? undefined : prev));
       setChatReceipt(prev => (prev?.requestId === requestId ? undefined : prev));
     }
   }, []);
@@ -2618,6 +2633,17 @@ export function HostPage({
   }, [applyCutoff, getCutoff, updateBotMeta]);
 
   const activeChatScope = activeBot ? scopeForBot(activeBot) : '';
+  function pendingForView(scope: string, bot?: UnifiedBotItem | null) {
+    const owner = chatPendingOwnerKey(bot);
+    const pending = owner && chatPending?.scopeKey === scope && chatPending.botKey === owner ? chatPending : undefined;
+    const submission = chatSubmissionRef.current;
+    const voice = bot && submission?.botKey === owner && submission.voiceBotId === bot.botId ? submission : undefined;
+    const requestId = voice?.requestId ?? (pending?.phase === 'accepted' ? pending.requestId : undefined);
+    const receipt = requestId && chatReceipt?.requestId === requestId ? chatReceipt : undefined;
+    return { owner, slot: chatPendingSlotKey(scope, owner), pending, voice, receipt };
+  }
+  const { owner: activeChatOwnerKey, slot: activeChatPendingSlot, pending: activeChatPending,
+    voice: activeVoiceSubmission, receipt: activeChatReceipt } = pendingForView(activeChatScope, activeBot);
   useLayoutEffect(() => {
     if (screen !== 'chat' || !activeBot) {
       if (chatComposerOwnerRef.current !== null) {
@@ -2643,17 +2669,26 @@ export function HostPage({
     }
   }, [screen, activeBot?.key, activeChatScope, resetChatComposer]);
 
-  useEffect(() => {
-    if (!activeBot || screen !== 'chat' || !activeChatScope) return;
-    if (currentChatScope.current === activeChatScope) {
-      const entry = pendingByBot.current.get(activeChatScope);
-      if (entry) setChatReceipt(entry.pending.botKey === activeBot.key && entry.pending.phase === 'accepted' ? entry.receipt : undefined);
+  useLayoutEffect(() => {
+    if (screen !== 'chat') return;
+    if (!activeBot || !activeChatScope || !activeChatPendingSlot) {
+      currentChatPendingSlot.current = '';
+      chatSubmissionRef.current = undefined;
+      setChatPending(undefined);
+      setChatReceipt(undefined);
+      return;
+    }
+    if (currentChatScope.current === activeChatScope && currentChatPendingSlot.current === activeChatPendingSlot) {
+      const entry = pendingByBot.current.get(activeChatPendingSlot);
+      if (entry && (!chatSubmissionRef.current?.voiceBotId || chatSubmissionRef.current.botKey !== activeChatOwnerKey)) {
+        setChatReceipt(entry.pending.botKey === activeChatOwnerKey && entry.pending.phase === 'accepted' ? entry.receipt : undefined);
+      }
       return;
     }
     currentChatScope.current = activeChatScope;
     setScopedChatLive(prev => (prev && prev.scopeKey === activeChatScope && prev.botKey === activeBot.key ? prev : undefined));
     restoreChatPending(activeChatScope, activeBot);
-  }, [activeChatScope, activeBot?.key, screen]);
+  }, [activeChatScope, activeChatOwnerKey, activeChatPendingSlot, activeBot?.key, screen]);
 
   useEffect(() => {
     const target = selectedChatTarget.current;
@@ -2757,7 +2792,8 @@ export function HostPage({
           ev.requestId === activeCap.requestId &&
           activeCap.session === chatComposerSessionRef.current &&
           screenRef.current === 'chat' &&
-          currentChatScope.current === activeCap.scopeKey,
+          currentChatScope.current === activeCap.scopeKey &&
+          chatComposerOwnerRef.current?.botKey === activeCap.botKey,
         );
         if (ev.type === 'partial') {
           if (matchesActiveCap) {
@@ -2783,7 +2819,12 @@ export function HostPage({
           }
         }
         if (ev.type === 'error' && ev.message) {
-          if (matchesActiveCap || (screenRef.current === 'chat' && chatSubmissionRef.current?.requestId === ev.requestId)) {
+          if (
+            matchesActiveCap ||
+            (screenRef.current === 'chat' &&
+              chatSubmissionRef.current?.requestId === ev.requestId &&
+              chatComposerOwnerRef.current?.botKey === chatSubmissionRef.current.botKey)
+          ) {
             action.setError(ev.message);
           }
         }
@@ -3149,20 +3190,20 @@ export function HostPage({
   }, [chatActionOwner]);
   const chatRemoteApi = chatHostKind === 'remote' ? remoteClientRef.current?.api : undefined;
   const chatRemoteConnected = chatHostKind === 'remote' && remoteConnected;
-  const chatRequestId = chatPending?.requestId ?? chatReceipt?.requestId;
-  const chatReceiptStatus = chatReceipt?.status;
+  const chatRequestId = activeVoiceSubmission ? activeChatReceipt?.requestId : (activeChatPending?.requestId ?? activeChatReceipt?.requestId);
+  const chatReceiptStatus = activeChatReceipt?.status;
 
   useEffect(() => {
     if (chatHostKind !== 'remote' || (chatRemoteConnected && activeBot?.online !== false)) return;
     // 断连/目标暂不可达时提示连接恢复，观察 ready 成功后自然清除。
     setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…'));
-    const pending = chatPending;
-    if (!pending || chatReceipt?.status === 'done' || chatReceipt?.status === 'unanswered') return;
+    const pending = activeChatPending;
+    if (!activeBot || !pending || !activeChatPendingSlot || activeChatReceipt?.status === 'done' || activeChatReceipt?.status === 'unanswered') return;
     // pendingByBot entry 是 updatePending 的共享真源：只有匹配当前 request 且无回执的请求才降级。
-    const entry = pendingByBot.current.get(pending.scopeKey);
-    if (!entry || entry.pending.requestId !== pending.requestId || entry.receipt || entry.pending.phase === 'recovering') return;
-    updatePending({ ...entry, pending: { ...entry.pending, phase: 'recovering' } });
-  }, [chatHostKind, chatRemoteConnected, activeBot?.online, chatPending?.requestId, chatPending?.scopeKey, chatReceipt?.status, t]);
+    const entry = pendingByBot.current.get(activeChatPendingSlot);
+    if (!entry || entry.pending.requestId !== pending.requestId || entry.pending.botKey !== activeChatOwnerKey || entry.receipt || entry.pending.phase === 'recovering') return;
+    updatePending({ ...entry, pending: { ...entry.pending, phase: 'recovering' } }, activeBot);
+  }, [chatHostKind, chatRemoteConnected, activeBot, activeChatOwnerKey, activeChatPending, activeChatPendingSlot, activeChatReceipt?.status, t]);
 
   // 依赖实际目标与回执标识，不随 Bot 展示对象或历史数组重建而重复补读终态。
   useEffect(() => {
@@ -3173,6 +3214,7 @@ export function HostPage({
     ) return;
     const submission = chatSubmissionRef.current;
     const requestId = chatRequestId;
+    const slotKey = activeChatPendingSlot;
     const remoteTarget =
       chatHostKind === 'remote' && chatRemoteConnected && chatRemoteApi && chatProfileId && chatDeviceId &&
       chatGeneration !== undefined && chatConnectionKind
@@ -3185,7 +3227,7 @@ export function HostPage({
           }
         : null;
     // Unaccepted remote sends (including cold recovery) must check the composer ledger before a Host-only lookup.
-    if (chatHostKind === 'remote' && (!remoteTarget || !chatReceiptStatus || chatPending?.phase !== 'accepted')) return;
+    if (chatHostKind === 'remote' && (!remoteTarget || !chatReceiptStatus || activeChatPending?.phase !== 'accepted')) return;
 
     const readSubmission = async (): Promise<HostSubmission | null> => {
       if (chatHostKind === 'local') {
@@ -3198,7 +3240,7 @@ export function HostPage({
         requestId,
       })) as unknown as HostSubmission | null;
     };
-    const scopeKey = chatPending?.scopeKey ?? currentChatScope.current;
+    const scopeKey = activeChatPending?.scopeKey ?? currentChatScope.current;
     // flight 内只判 scope+代际有效（不携带本 effect 的 alive/提交身份）；活过本次轮询的共享读
     // 结果照样可用，但不带 stillOwned 的读绝不因本 effect 失效而返回半截。
     const readHistory = async (): Promise<BotHistoryReadResult | null> => {
@@ -3215,7 +3257,8 @@ export function HostPage({
 
     let alive = true;
     const current = () => alive && !deletingBots.current.has(chatBotKey) && chatSubmissionRef.current === submission &&
-      currentChatScope.current === scopeKey && (!remoteTarget || composerReceiptIdentityCurrent(remoteTarget.api, remoteTarget.identity));
+      currentChatScope.current === scopeKey && slotKey && currentChatPendingSlot.current === slotKey &&
+      (!remoteTarget || composerReceiptIdentityCurrent(remoteTarget.api, remoteTarget.identity));
     // 语音提交也可能直接返回终态，没有 queued/placed 可供轮询。
     if (chatReceiptStatus === 'done' || chatReceiptStatus === 'unanswered') {
       void readHistory().then(result => {
@@ -3232,16 +3275,16 @@ export function HostPage({
       if (!current() || polling || document.hidden || (chatHostKind === 'local' && localInFlight.current.has(requestId))) return;
       polling = true;
       try {
-        const entry = pendingByBot.current.get(scopeKey);
+        const entry = slotKey ? pendingByBot.current.get(slotKey) : undefined;
         const next = await readSubmission();
         if (!current() || !next || next.botId !== chatBotId || next.requestId !== requestId) return;
         const terminal = next.status === 'done' || next.status === 'unanswered';
         // Read history before committing the terminal receipt: that commit stops this poll.
         const result = terminal ? await readHistory().catch(() => null) : null;
-        if (!current() || entry !== pendingByBot.current.get(scopeKey)) return;
+        if (!current() || entry !== (slotKey ? pendingByBot.current.get(slotKey) : undefined)) return;
         if (entry?.pending.requestId === requestId) {
           if (!applySubmissionReceipt(scopeKey, activeBot, next)) return;
-        } else if (!chatPending && submission.voiceBotId === chatBotId && matchesSubmissionOwner(next, chatBotId, requestId)) {
+        } else if (submission.voiceBotId === chatBotId && matchesSubmissionOwner(next, chatBotId, requestId)) {
           setChatReceipt(prev => canAdvanceComposerSubmission(prev, next) ? next : prev);
         } else return;
         if (!terminal) return;
@@ -3270,7 +3313,8 @@ export function HostPage({
   }, [
     screen, chatBotKey, chatBotId, chatHostKind, chatProfileId, chatDeviceId, chatGeneration,
     chatConnectionKind, chatRemoteApi, chatRemoteConnected, connectionEpoch,
-    chatRequestId, chatReceiptStatus, chatResumeEpoch, chatPending?.scopeKey, chatPending?.phase,
+    chatRequestId, chatReceiptStatus, chatResumeEpoch, activeChatOwnerKey, activeChatPendingSlot,
+    activeChatPending?.scopeKey, activeChatPending?.phase,
     applyFetchedHistory, getCutoff, updateBotMeta, syncLocalBots, syncRemoteBots,
   ]);
 
@@ -3330,8 +3374,9 @@ export function HostPage({
       pendingChatAnchorRestoreRef.current = null;
     }
     const scopeCutoff = getCutoff(bot.key, scopeKey);
-    // 同一非空 scope 重进（前台恢复/回主页再进入）保留已加载历史与实时投影；不同 scope 才清空，防跨 Bot/跨 center 串消息。
-    const sameScope = Boolean(scopeKey) && currentChatScope.current === scopeKey;
+    // 同一非空 scope 且同归属重进（前台恢复/回主页再进入）保留已加载历史与实时投影；跨档案/不同 scope 清空，防跨 Bot/跨档案串状态。
+    const nextSlotKey = chatPendingSlotKey(scopeKey, chatPendingOwnerKey(bot));
+    const sameScope = Boolean(scopeKey) && currentChatScope.current === scopeKey && Boolean(nextSlotKey) && currentChatPendingSlot.current === nextSlotKey;
     currentChatScope.current = scopeKey;
     selectedChatTarget.current = { hostKind: bot.hostKind, hostId: bot.hostId, botId: bot.botId };
     restoreChatPending(scopeKey, bot);
@@ -3911,16 +3956,22 @@ export function HostPage({
     const bot = activeBot;
     if (!bot) throw new Error(t('请先选择一个 Bot。', 'Select a bot first.'));
     if (slashBusyRef.current) throw new Error(t('上一个命令仍在执行，请稍候。', 'The previous command is still running.'));
-    if (chatPending?.botKey === bot.key && chatPending.phase !== 'accepted') {
+    if (activeChatPending && activeChatPending.phase !== 'accepted') {
       throw new Error(t('原请求尚未确认，不能清空或压缩。', 'The original request is unconfirmed; clear or compact is blocked.'));
     }
     if (bot.archivedAt) throw new Error(t('该 Bot 已归档，请先恢复后再操作。', 'This bot is archived. Unarchive it first.'));
     const scopeKey = scopeForBot(bot);
-    if (!scopeKey) throw new Error(t('目标身份尚未就绪，未发送。', 'Target identity unavailable; not sent.'));
+    const ownerKey = chatPendingOwnerKey(bot);
+    const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+    if (!scopeKey || !slotKey) throw new Error(t('目标身份尚未就绪，未发送。', 'Target identity unavailable; not sent.'));
+    const preClearEntry = pendingByBot.current.get(slotKey);
+    if (preClearEntry && preClearEntry.pending.phase !== 'accepted') {
+      throw new Error(t('原请求尚未确认，不能清空或压缩。', 'The original request is unconfirmed; clear or compact is blocked.'));
+    }
     const boardKey = botBoardKey(pinStorageScope, bot.deviceId, bot.botId);
     const capturedSession = chatComposerSessionRef.current;
     const draftSnapshot = chatDraftRef.current;
-    const preClearPendingRequestId = pendingByBot.current.get(scopeKey)?.pending.requestId;
+    const preClearPendingRequestId = preClearEntry?.pending.requestId;
     const preClearSubmission = chatSubmissionRef.current?.botKey === bot.key ? chatSubmissionRef.current : undefined;
     slashBusyRef.current = true;
     setSlashBusy(command);
@@ -3962,7 +4013,7 @@ export function HostPage({
         }
         if (kind === 'unknown') {
           // 结果未确认：绝不自动重发、不按读到新边界推断成功或清当前输入/待发，只复用现有单飞刷新核对服务端状态。
-          if (currentChatScope.current === scopeKey) {
+          if (currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey) {
             chatHistoryEpoch.current += 1;
             setChatResumeEpoch(value => value + 1);
           }
@@ -3982,9 +4033,9 @@ export function HostPage({
         applyCutoff(bot.key, scopeKey, cleared?.clearedThroughEntryId ?? 0, { recordZero: true });
         chatHistoryCacheRef.current.delete(scopeKey);
         chatScrollAnchorsRef.current.delete(`${bot.key}|${scopeKey}`);
-        if (preClearPendingRequestId) removePending(scopeKey, preClearPendingRequestId);
+        if (preClearPendingRequestId) removePending(scopeKey, bot, preClearPendingRequestId);
         updateBotMeta(bot.key, { lastText: '', updatedAt: Date.now(), unread: false });
-        if (currentChatScope.current !== scopeKey) return false;
+        if (currentChatScope.current !== scopeKey || currentChatPendingSlot.current !== slotKey) return false;
         if (preClearSubmission && chatSubmissionRef.current === preClearSubmission) {
           chatSubmissionRef.current = undefined;
           setChatReceipt(prev => (prev?.requestId === preClearSubmission.requestId ? undefined : prev));
@@ -4060,7 +4111,7 @@ export function HostPage({
       slashBusyRef.current = false;
       setSlashBusy(undefined);
     }
-  }, [activeBot, applyCutoff, chatPending, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
+  }, [activeBot, activeChatPending, applyCutoff, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
 
   /** 停止在途按 bot.key 去重：切换 Bot 不复用其他 Bot 的 abort Promise。 */
   const stopInFlightRef = useRef(new Map<string, Promise<unknown>>());
@@ -4118,19 +4169,21 @@ export function HostPage({
         return;
       }
       const scopeKey = scopeForBot(bot);
-      if (!scopeKey) throw new Error(t('目标身份尚未就绪，未发送。', 'Target identity unavailable; not sent.'));
+      const ownerKey = chatPendingOwnerKey(bot);
+      const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+      if (!scopeKey || !slotKey) throw new Error(t('目标身份尚未就绪，未发送。', 'Target identity unavailable; not sent.'));
       const capturedTaskScopeKey = taskScopeKey;
       const linkedTaskSnapshot = activeBotLinkedTask;
       const { rawText: trimmed, payload } = send;
       const submission: ChatPending = {
-        botKey: bot.key, scopeKey, requestId: uuid(), ...payload,
+        botKey: ownerKey, scopeKey, requestId: uuid(), ...payload,
         ...(delivery ? { delivery } : {}),
         phase: 'sending',
         submittedAt: Date.now(),
         afterEntryId: Math.max(maxHistoryEntryId(chatHistory), Number(effectiveLive?.lastEntryId) || 0, getCutoff(bot.key, scopeKey)),
       };
       chatSubmissionRef.current = submission;
-      updatePending({ pending: submission }, false);
+      updatePending({ pending: submission }, bot, false);
       forceChatScrollBottom();
       setLocalDraftSessionKey(v => v + 1);
       chatDraftRef.current = '';
@@ -4148,11 +4201,11 @@ export function HostPage({
       setComposerMenuOpen(false);
       setChatTopMenuOpen(false);
       localInFlight.current.add(submission.requestId);
-      const stillOwned = () => pendingByBot.current.get(scopeKey)?.pending.requestId === submission.requestId;
-      const awaitingReceipt = () => stillOwned() && !pendingByBot.current.get(scopeKey)?.receipt;
+      const stillOwned = () => pendingByBot.current.get(slotKey)?.pending.requestId === submission.requestId;
+      const awaitingReceipt = () => stillOwned() && !pendingByBot.current.get(slotKey)?.receipt;
       const restore = () => {
         if (!awaitingReceipt()) return;
-        removePending(scopeKey, submission.requestId);
+        removePending(scopeKey, bot, submission.requestId);
         if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
         const newer = chatDraftRef.current;
         const newerParts = chatDraftBodyPartsRef.current;
@@ -4203,7 +4256,7 @@ export function HostPage({
         // Let React paint the optimistic turn before persistent storage or IPC.
         await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
         if (!awaitingReceipt()) return;
-        if (!updatePending({ pending: submission })) { restore(); if (isSameChatComposerSession(scopeKey, capturedSession)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.')); return; }
+        if (!updatePending({ pending: submission }, bot)) { restore(); if (isSameChatComposerSession(scopeKey, capturedSession)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.')); return; }
         const snap = await ensureLocalHostRunning();
         if (!awaitingReceipt()) return;
         const center = centerConnectionRef.current;
@@ -4228,7 +4281,7 @@ export function HostPage({
         } catch (error) {
           if (!awaitingReceipt()) return;
           if (!isDefiniteSendFailure(error)) {
-            updatePending({ pending: { ...submission, phase: 'recovering' } });
+            updatePending({ pending: { ...submission, phase: 'recovering' } }, bot);
             return;
           }
           restore();
@@ -4237,7 +4290,7 @@ export function HostPage({
         }
         if (!stillOwned()) return;
         if (!applySubmissionReceipt(scopeKey, bot, receipt)) {
-          if (awaitingReceipt()) updatePending({ pending: { ...submission, phase: 'recovering' } });
+          if (awaitingReceipt()) updatePending({ pending: { ...submission, phase: 'recovering' } }, bot);
           return;
         }
         // A haptic or linked-task failure cannot undo an already persisted acceptance.
@@ -4247,10 +4300,10 @@ export function HostPage({
         }
         const result = await sharedHistoryRead(
           chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-          () => currentChatScope.current === scopeKey,
+          () => currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey,
           fresh => readBotHistory(bot.botId, BotHost, fresh),
         ).catch(() => null);
-        if (currentChatScope.current === scopeKey && stillOwned() && result) {
+        if (currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey && stillOwned() && result) {
           applyFetchedHistory(bot.key, scopeKey, result);
         }
       } finally {
@@ -4323,10 +4376,12 @@ export function HostPage({
           if (trimmedCache.length > 0) chatHistoryCacheRef.current.set(scopeKey, trimmedCache);
           else chatHistoryCacheRef.current.delete(scopeKey);
         }
-        if (currentChatScope.current === scopeKey) {
+        const ownerKey = chatPendingOwnerKey(bot);
+        const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+        if (currentChatScope.current === scopeKey && slotKey && currentChatPendingSlot.current === slotKey) {
           setChatHistory(prev => prev.filter(item => Number(item.id) < targetEntryId));
           setScopedChatLive(prev =>
-            prev && prev.scopeKey === scopeKey
+            prev && prev.scopeKey === scopeKey && prev.botKey === bot.key
               ? {
                   ...prev,
                   state: {
@@ -4341,7 +4396,7 @@ export function HostPage({
           );
         }
         const submission: ChatPending = {
-          botKey: bot.key,
+          botKey: ownerKey || bot.key,
           scopeKey,
           requestId,
           text: trimmed,
@@ -4352,8 +4407,10 @@ export function HostPage({
           afterEntryId: Math.max(0, targetEntryId - 1),
           admission: (receipt as TurnAdmissionCarrier).admission ?? null,
         };
-        if (currentChatScope.current === scopeKey) chatSubmissionRef.current = submission;
-        updatePending({ pending: submission, receipt });
+        if (currentChatScope.current === scopeKey && slotKey && currentChatPendingSlot.current === slotKey) {
+          chatSubmissionRef.current = submission;
+        }
+        if (slotKey) updatePending({ pending: submission, receipt }, bot);
         forceChatScrollBottom();
         updateBotMeta(bot.key, { lastText: trimmed, updatedAt: Date.now(), unread: false });
         const refreshCurrent = () => isSameChatComposerSession(scopeKey, capturedSession) && chatSubmissionRef.current === submission;
@@ -4386,14 +4443,18 @@ export function HostPage({
   // 两种传输都显式 submit 原请求；accepted 的 outbox 记录不能再走 pending_send。
   const retryAdmission = (failedRequestId: string) => {
     const bot = activeBot;
-    const entry = pendingByBot.current.get(activeChatScope);
-    if (!bot || !entry || entry.pending.botKey !== bot.key || retryAdmissionInFlightRef.current) return;
+    const scopeKey = activeChatScope;
+    const ownerKey = chatPendingOwnerKey(bot);
+    const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
+    const entry = slotKey ? pendingByBot.current.get(slotKey) : undefined;
+    if (!bot || !slotKey || !entry || entry.pending.botKey !== ownerKey || retryAdmissionInFlightRef.current) return;
     const session = chatComposerSessionRef.current;
     const epoch = chatHistoryEpoch.current;
     const input = { ...entry.pending, botId: bot.botId, targetDeviceId: bot.deviceId };
     const currentAdmission = () => {
-      const current = pendingByBot.current.get(activeChatScope);
-      if (!isSameChatComposerSession(activeChatScope, session) || chatHistoryEpoch.current !== epoch ||
+      const current = pendingByBot.current.get(slotKey);
+      if (!isSameChatComposerSession(scopeKey, session) || currentChatPendingSlot.current !== slotKey ||
+        chatHistoryEpoch.current !== epoch ||
         current?.pending.requestId !== failedRequestId || chatAdmissionRef.current?.requestId !== failedRequestId ||
         (current.receipt && !matchesAwaitingAdmission(current.receipt, input))) return null;
       return chatAdmissionRef.current;
@@ -4413,7 +4474,7 @@ export function HostPage({
           const snap = await ensureLocalHostRunning();
           const center = centerConnectionRef.current;
           if (snap?.phase !== 'running' || !snap.deviceId || !center.ready || center.status?.state === 'disconnected' ||
-            chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== activeChatScope) return;
+            chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== scopeKey) return;
           submit = async params => (await BotHost.call({ method: 'submit', params })).result as HostSubmission;
         } else {
           if (!api || !identity || !remoteConnected || bot.online === false) {
@@ -4423,10 +4484,10 @@ export function HostPage({
           submit = params => api.call(identity, 'submit', params);
         }
         const receipt = await submitAdmissionRetry(bot.botId, entry.pending, currentAdmission, submit);
-        const current = pendingByBot.current.get(activeChatScope);
+        const current = pendingByBot.current.get(slotKey);
         if (receipt && current && currentAdmission()?.requestId === receipt.requestId &&
           (current.receipt === entry.receipt || current.pending.admission?.phase === 'failed' || receipt.status !== 'queued' || receipt.submissionId !== null)) {
-          applySubmissionReceipt(activeChatScope, bot, receipt);
+          applySubmissionReceipt(scopeKey, bot, receipt);
         }
       } catch (error) {
         // Retry failure (including not-sent) says nothing about the original acceptance.
@@ -5327,19 +5388,19 @@ export function HostPage({
   // 用户主动停止的 unanswered 回执（reason aborted/cancelled）是已停止结算，不是配置/模型故障：
   // 既不弹“未获得回答/检查配置”卡，也不让 WorkingSlot 按 error 结算；真实 model_error 等仍显示。
   const receiptUserCancelled =
-    chatReceipt?.status === 'unanswered' &&
-    typeof chatReceipt.reason === 'string' &&
-    /abort|cancel/i.test(chatReceipt.reason);
-  const submissionInCurrentEpoch = Boolean(submission && submission.afterEntryId >= currentClearedAfter);
-  const submissionFailure = submission && submissionInCurrentEpoch && chatReceipt?.status === 'unanswered' && !receiptUserCancelled &&
-    submission.botKey === activeBot?.key && chatReceipt.requestId === submission.requestId &&
+    activeChatReceipt?.status === 'unanswered' &&
+    typeof activeChatReceipt.reason === 'string' &&
+    /abort|cancel/i.test(activeChatReceipt.reason);
+  const submissionInCurrentEpoch = Boolean(submission && submission.botKey === activeBot?.key && submission.afterEntryId >= currentClearedAfter);
+  const submissionFailure = submission && submissionInCurrentEpoch && activeChatReceipt?.status === 'unanswered' && !receiptUserCancelled &&
+    activeChatReceipt.requestId === submission.requestId &&
     !parseHistoryEntries(chatHistory, currentClearedAfter).some(turn => turn.error && turn.entryId > submission.afterEntryId)
-      ? chatReceipt.reason === 'model_error'
+      ? activeChatReceipt.reason === 'model_error'
         ? t('模型生成失败，请重试或检查模型配置。', 'Model generation failed. Retry or check the model configuration.')
         : t('本次请求未获得回答，请重试。', 'No answer was generated for this request. Please retry.')
       : undefined;
 
-  const recoveringChat = chatPending?.botKey === activeBot?.key && chatPending?.phase === 'recovering';
+  const recoveringChat = activeChatPending?.phase === 'recovering';
   const liveGenerationAttr = effectiveChatLive?.generation?.attribution;
   const liveGeneratingText = recoveringChat ? '' : effectiveChatLive?.generation?.text ?? '';
   // generation.blocks 与 displayGeneratingText 同一过滤口径：协作生成/恢复中不传入，
@@ -5348,8 +5409,8 @@ export function HostPage({
   // 当前会话的按轮受理状态：live 已就绪时以 effectiveChatLive.turnAdmission 为权威（null 即已离开准入阶段，不回退过期回执）；
   // 仅在 live 尚未到达前才回退提交回执/持久化 pending 上的 admission。
   const liveTurnAdmission = effectiveChatLive?.turnAdmission ?? null;
-  const pendingAdmission = chatPending && chatPending.botKey === activeBot?.key && chatPending.afterEntryId >= currentClearedAfter
-    ? (chatPending.admission ?? (chatReceipt as TurnAdmissionCarrier | undefined)?.admission ?? null)
+  const pendingAdmission = activeChatPending && activeChatPending.afterEntryId >= currentClearedAfter
+    ? (activeChatPending.admission ?? (activeChatReceipt as TurnAdmissionCarrier | undefined)?.admission ?? null)
     : null;
   const chatTurnAdmission = effectiveChatLive !== undefined
     ? liveTurnAdmission
@@ -5376,18 +5437,17 @@ export function HostPage({
   );
   const isStoppingBot = Boolean(activeBot && stopping.has(activeBot.key));
 
-  const sendingOptimistic = !recoveringChat && chatPending?.botKey === activeBot?.key && chatPending?.phase === 'sending';
-  const sendingReceipt = Boolean(activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.phase !== 'accepted');
+  const sendingOptimistic = !recoveringChat && activeChatPending?.phase === 'sending';
+  const sendingReceipt = Boolean(activeChatPending && activeChatPending.phase !== 'accepted');
   const acceptedPendingPreparing =
     !recoveringChat &&
     !isStoppingBot &&
     !isBotActivityBusy(rawBotActivity) &&
     effectiveChatLive === undefined &&
-    chatPending?.botKey === activeBot?.key &&
-    chatPending?.phase === 'accepted' &&
+    activeChatPending?.phase === 'accepted' &&
     chatTurnAdmission !== null &&
     chatTurnAdmission.phase !== 'failed' &&
-    (chatReceipt?.status === undefined || chatReceipt.status === 'queued');
+    (activeChatReceipt?.status === undefined || activeChatReceipt.status === 'queued');
   // 本地停止在途时无条件显示 stopping（覆盖 Host 尚未更新的 running）；未受理发送中保持 Host 真实态，不误标 queued。
   const botActivity: BotActivity = isStoppingBot
     ? { ...rawBotActivity, phase: 'stopping' }
@@ -5464,7 +5524,7 @@ export function HostPage({
       if (bubbleActionTurn) setBubbleActionTurn(null);
       setVoicePartialText('');
       setVoiceLevel(0);
-    } else if (voiceCapturing && activeBot && voiceCapturing.botId !== activeBot.botId) {
+    } else if (voiceCapturing && activeBot && (activeBot.hostKind !== 'local' || voiceCapturing.botId !== activeBot.botId)) {
       setVoicePartialText('');
       setVoiceLevel(0);
     }
@@ -5509,7 +5569,7 @@ export function HostPage({
     const draftCurrent = () => active && recallOwnerRef.current === recallOwner && !bot.archivedAt && activeBot?.key === bot.key &&
       chatComposerOwnerRef.current?.botKey === bot.key && isSameChatComposerSession(scopeKey, session);
     const current = () => isQueueRecallEditorCurrent(mode, draftCurrent, () => Boolean(editingTurnRef.current));
-    const onConfirmed = (id: string) => removePending(scopeKey, id);
+    const onConfirmed = (id: string) => removePending(scopeKey, bot, id);
     if (bot.hostKind === 'local') {
       const editor: QueueRecallEditor = {
         current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftAttachmentsRef.current,
@@ -5799,6 +5859,9 @@ export function HostPage({
   const latestDisplayedTurnLen = latestDisplayedTurn?.text.length ?? 0;
   const latestDisplayedTurnTools = latestDisplayedTurn?.tools?.length ?? 0;
   const chatScreenScope = chatScreenBot ? scopeForBot(chatScreenBot) : '';
+  const { owner: chatScreenOwnerKey, slot: chatScreenPendingSlot, pending: chatScreenPending,
+    receipt: chatScreenReceipt } = pendingForView(chatScreenScope, chatScreenBot);
+  const chatScreenSendingReceipt = Boolean(chatScreenPending && chatScreenPending.phase !== 'accepted');
   const chatTargetKey = `${chatScreenBot?.key ?? activeBot?.key ?? ''}|${chatScreenScope || activeChatScope}`;
   chatTargetKeyRef.current = chatTargetKey;
   const hasChatInStack = Boolean(topmostChatEntry);
@@ -6616,8 +6679,8 @@ export function HostPage({
   const chatConnIssue = !centerConn.ready && Boolean(centerConn.status?.error);
   const chatLoadIssue = Boolean(chatLoadError) && !(centerConn.status?.state === 'disconnected' && centerConn.status.error);
   const chatAdmissionActive = chatTurnAdmission?.phase === 'failed' &&
-    (effectiveChatLive !== undefined || (chatPending?.botKey === activeBot?.key &&
-      (chatReceipt?.status === undefined || chatReceipt.status === 'queued')));
+    (effectiveChatLive !== undefined || (Boolean(activeChatPending) &&
+      (activeChatReceipt?.status === undefined || activeChatReceipt.status === 'queued')));
   const latestTurn = chatTurnsAfterDm.at(-1);
   const latestTurnHasError = Boolean(latestTurn?.role === 'assistant' && latestTurn.error);
   const submissionHasTurnError = Boolean(
@@ -7306,7 +7369,7 @@ export function HostPage({
           rawBotActivity={rawBotActivity}
           botActivity={botActivity}
           sendingOptimistic={sendingOptimistic}
-          sendingReceipt={sendingReceipt}
+          sendingReceipt={chatScreenSendingReceipt}
           displayGeneratingText={displayGeneratingText}
           displayLiveTool={displayLiveTool}
           displayLiveToolName={displayLiveToolName}
@@ -7315,8 +7378,8 @@ export function HostPage({
           activeTurnStartedAt={activeTurnStartedAt}
           slotFailure={slotFailure}
           effectiveChatLive={effectiveChatLive}
-          chatPending={chatPending}
-          chatReceipt={chatReceipt}
+          chatPending={chatScreenPending}
+          chatReceipt={chatScreenReceipt}
           receiptUserCancelled={receiptUserCancelled}
           submissionInCurrentEpoch={submissionInCurrentEpoch}
           chatTurnAdmission={chatTurnAdmission}
@@ -7462,9 +7525,11 @@ export function HostPage({
             await requestStopBot(chatScreenBot);
           }}
           onRemoteStarted={(requestId, text, attachmentIds, delivery, bodyParts) => {
-            const old = pendingByBot.current.get(chatScreenScope)?.pending;
-            const pending: ChatPending = old?.requestId === requestId ? old : {
-              botKey: chatScreenBot.key, scopeKey: chatScreenScope, requestId, text,
+            if (!chatScreenPendingSlot || !chatScreenOwnerKey) return;
+            const existing = pendingByBot.current.get(chatScreenPendingSlot);
+            const old = existing?.pending;
+            const pending: ChatPending = old?.requestId === requestId && old.botKey === chatScreenOwnerKey ? old : {
+              botKey: chatScreenOwnerKey, scopeKey: chatScreenScope, requestId, text,
               ...(bodyParts?.length ? { bodyParts } : {}),
               ...(attachmentIds?.length ? { attachments: attachmentIds } : {}),
               ...(delivery ? { delivery } : {}),
@@ -7472,26 +7537,46 @@ export function HostPage({
               submittedAt: Date.now(),
               afterEntryId: Math.max(maxHistoryEntryId(chatHistory), Number(effectiveChatLive?.lastEntryId) || 0, getCutoff(chatScreenBot.key, chatScreenScope)),
             };
-            if (currentChatScope.current === chatScreenScope) chatSubmissionRef.current = pending;
-            const entry = pendingByBot.current.get(chatScreenScope);
-            updatePending({ pending, receipt: entry?.pending.requestId === requestId ? entry.receipt : undefined }, false);
+            if (currentChatScope.current === chatScreenScope && currentChatPendingSlot.current === chatScreenPendingSlot) {
+              chatSubmissionRef.current = pending;
+            }
+            updatePending(
+              { pending, receipt: existing?.pending.requestId === requestId ? existing.receipt : undefined },
+              chatScreenBot,
+              false,
+            );
           }}
-          readRemoteRecoveryEntry={() => currentChatScope.current === chatScreenScope && !deletingBots.current.has(chatScreenBot.key)
-            ? pendingByBot.current.get(chatScreenScope) : undefined}
+          readRemoteRecoveryEntry={() =>
+            chatScreenPendingSlot &&
+            currentChatScope.current === chatScreenScope &&
+            currentChatPendingSlot.current === chatScreenPendingSlot &&
+            !deletingBots.current.has(chatScreenBot.key)
+              ? pendingByBot.current.get(chatScreenPendingSlot)
+              : undefined}
           onRemotePersist={requestId => {
-            const entry = pendingByBot.current.get(chatScreenScope);
-            return Boolean(chatScreenScope && entry?.pending.requestId === requestId && updatePending(entry));
+            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
+            return Boolean(
+              chatScreenScope &&
+              chatScreenPendingSlot &&
+              entry?.pending.requestId === requestId &&
+              entry.pending.botKey === chatScreenOwnerKey &&
+              updatePending(entry, chatScreenBot),
+            );
           }}
           onRemoteQueued={(requestId, pendingId) => {
-            const entry = pendingByBot.current.get(chatScreenScope);
-            if (entry?.pending.requestId === requestId) updatePending({ ...entry, pending: { ...entry.pending, pendingId } });
+            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
+            if (entry?.pending.requestId === requestId && entry.pending.botKey === chatScreenOwnerKey) {
+              updatePending({ ...entry, pending: { ...entry.pending, pendingId } }, chatScreenBot);
+            }
           }}
           onRemoteAccepted={receipt => applySubmissionReceipt(chatScreenScope, chatScreenBot, receipt)}
           onRemoteUnconfirmed={requestId => {
-            const entry = pendingByBot.current.get(chatScreenScope);
-            if (entry?.pending.requestId === requestId && !entry.receipt) updatePending({ ...entry, pending: { ...entry.pending, phase: 'recovering' } });
+            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
+            if (entry?.pending.requestId === requestId && entry.pending.botKey === chatScreenOwnerKey && !entry.receipt) {
+              updatePending({ ...entry, pending: { ...entry.pending, phase: 'recovering' } }, chatScreenBot);
+            }
           }}
-          onRemoteClearPending={requestId => removePending(chatScreenScope, requestId)}
+          onRemoteClearPending={requestId => removePending(chatScreenScope, chatScreenBot, requestId)}
           onForceScrollBottom={forceChatScrollBottom}
           pendingRemoteQuote={pendingRemoteQuote}
           onConsumedRemoteQuote={() => setPendingRemoteQuote(null)}
@@ -7570,10 +7655,12 @@ export function HostPage({
                   }
                 }
               } else {
+                if (chatScreenBot.hostKind !== 'local' || chatScreenSendingReceipt) return;
                 const capturedScope = chatScreenScope;
+                const capturedBotKey = chatScreenBot.key;
                 const capturedSession = chatComposerSessionRef.current;
                 const submission = {
-                  botKey: chatScreenBot.key, voiceBotId: chatScreenBot.botId,
+                  botKey: capturedBotKey, voiceBotId: chatScreenBot.botId,
                   requestId: uuid(),
                   afterEntryId: Math.max(
                     maxHistoryEntryId(chatHistory),
@@ -7596,7 +7683,7 @@ export function HostPage({
                 const cap = { botId: targetBotId, requestId: submission.requestId };
                 setVoicePartialText('');
                 setVoiceLevel(0);
-                updateVoiceCapturing({ ...cap, session: capturedSession, scopeKey: capturedScope });
+                updateVoiceCapturing({ ...cap, botKey: capturedBotKey, session: capturedSession, scopeKey: capturedScope });
                 try {
                   await BotHost.startVoice(cap);
                   // A session reset already cancels its own recording. A late start acknowledgement

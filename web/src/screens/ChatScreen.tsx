@@ -2609,9 +2609,9 @@ export function ChatScreen({
             showComposerStop={showComposerStop}
             onRequestStop={onRequestStop}
             onAbort={onAbortRemote}
-            pending={activeChatScope && chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
+            pending={activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.botKey === activeBot.key ? chatPending : undefined}
             readRecoveryEntry={readRemoteRecoveryEntry}
-            blocked={sendingReceipt}
+            blocked={sendingReceipt && (!chatPending || (chatPending.scopeKey === activeChatScope && chatPending.botKey === activeBot.key))}
             onStarted={onRemoteStarted}
             onPersist={onRemotePersist}
             onQueued={onRemoteQueued}
