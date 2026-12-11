@@ -8,6 +8,7 @@ import { LabelStack } from '../layout';
 import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
+import { currentBotModelRefs } from './botModelDisplay';
 import { readTabCache, writeTabCache } from './cache';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
 import { errorMessage } from './transport';
@@ -200,6 +201,8 @@ export function DevicesTab({
   const loadGenRef = useRef(0);
   const runtimeGenRef = useRef(0);
   const botEditorGenRef = useRef(0);
+  // A directory refresh can supersede the model labels, never the editor's CAS revision.
+  const modelReads = useRef({ started: 0, directory: 0, picker: 0, editor: 0 });
 
   const { showNotice, clearNotice } = useCaTabNotices('devices', active);
 
@@ -326,6 +329,7 @@ export function DevicesTab({
   );
 
   const loadAll = useCallback(async () => {
+    const read = ++modelReads.current.started;
     const [sync, pickerRes, activeCodes] = await Promise.all([
       api.getBotSync(),
       api.getModelPicker().catch(() => null),
@@ -334,6 +338,9 @@ export function DevicesTab({
     // Also fetch listDevices in case oauthAdminEnabled/platform is enriched there
     const devList = await api.listDevices().catch(() => sync.devices);
     const mergedDevices = devList.length > 0 ? devList : sync.devices;
+    if (read < modelReads.current.directory) return;
+    modelReads.current.directory = read;
+    if (pickerRes) modelReads.current.picker = read;
     setDevices(mergedDevices);
     setBots(sync.bots ?? []);
     if (pickerRes) setPicker(pickerRes);
@@ -752,6 +759,7 @@ export function DevicesTab({
   // In-page Bot configuration sub-view
   const openBuiltinBotConfig = async (bot: CenterBotRef) => {
     const gen = ++botEditorGenRef.current;
+    const read = modelReads.current.started;
     setActiveModal(null);
     setCfgBot(bot);
     setCfgTab('basic');
@@ -782,7 +790,8 @@ export function DevicesTab({
         api.getBotLearningStatus(bot.deviceId, bot.botId).catch(() => null),
       ]);
       if (gen !== botEditorGenRef.current) return;
-      if (modelCfg) setCfgModel(modelCfg);
+      modelReads.current.editor = read;
+      setCfgModel(modelCfg);
       if (cwdCfg) {
         const nextCwd = cwdCfg.value ?? '';
         setCfgCwd(nextCwd);
@@ -838,6 +847,7 @@ export function DevicesTab({
         config: updated,
       });
       if (botEditorGenRef.current === gen) {
+        modelReads.current.editor = modelReads.current.started;
         setCfgModel(updated);
         setCfgInlineNotice(
           modelRef
@@ -1209,17 +1219,19 @@ export function DevicesTab({
   const renderBotConfigSubView = () => {
     if (!cfgBot) return null;
 
-    const liveBot = bots.find(b => b.deviceId === cfgBot.deviceId && b.botId === cfgBot.botId) ?? cfgBot;
+    const directoryBot = bots.find(b => b.deviceId === cfgBot.deviceId && b.botId === cfgBot.botId);
+    const liveBot = directoryBot ?? cfgBot;
     const ownerDevice = devices.find(d => d.deviceId === liveBot.deviceId);
     const botOnline = Boolean(liveBot.online ?? ownerDevice?.online);
     const followsGlobalModel = cfgModel !== null && cfgModel.overrides.modelRef === undefined;
     const modelName = (ref?: string | null) => ref && (picker?.models.find(m => m.modelRef === ref)?.name || ref);
-    const currentEffectiveModel = cfgModel
-      ? modelName(cfgModel.effective.modelRef) || t('未配置模型', 'Model not set')
+    const read = modelReads.current;
+    const refs = cfgModel && currentBotModelRefs(cfgModel, read.directory > read.editor ? directoryBot : undefined,
+      read.picker > read.editor ? picker?.defaultModel : undefined);
+    const currentEffectiveModel = refs
+      ? modelName(refs.effective) || t('未配置模型', 'Model not set')
       : botModelDisplay(liveBot).label;
-    const cfgDefaultName = cfgModel
-      ? modelName(cfgModel.global.modelRef) || t('未设置', 'Not set')
-      : globalDefaultName;
+    const cfgDefaultName = refs ? modelName(refs.global) || t('未设置', 'Not set') : globalDefaultName;
     const profileDirty =
       cfgName !== savedProfile.name ||
       cfgDesc !== savedProfile.description ||
