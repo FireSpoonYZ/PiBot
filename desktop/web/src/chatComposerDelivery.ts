@@ -1,5 +1,5 @@
 import type { PendingEnqueueInput, PendingRecord } from '../../../host-core/index.js';
-import { composerRecordDisposition, matchesComposerInput } from '../../../web/src/connection/composerReceipt.ts';
+import { acceptedComposerSubmission, composerReceiptIdentityCurrent as composerConnectionCurrent, composerRecordDisposition, matchesComposerInput, shouldRestoreComposerRejection } from '../../../web/src/connection/composerReceipt.ts';
 import type { HostSubmission } from '../../../web/src/native';
 import type { ChatComposerAttempt, ChatComposerHandle, ChatComposerState } from './chatComposer';
 import type { DesktopIdentity, DesktopViewApi } from './types';
@@ -10,12 +10,6 @@ type DeliveryResult =
   | { kind: 'enqueue-empty' }
   | { kind: 'queued-offline' }
   | { kind: 'record'; record: PendingRecord };
-
-export function composerConnectionCurrent(api: DesktopViewApi, identity: DesktopIdentity): boolean {
-  const current = api.identity;
-  return current?.kind === identity.kind && current.profileId === identity.profileId &&
-    current.generation === identity.generation && (current.kind === 'relay' || current.targetDeviceId === identity.targetDeviceId);
-}
 
 function matchesDelivery(record: PendingRecord | null, input: PendingEnqueueInput, clientId?: string, id?: string): record is PendingRecord {
   return !!record && !Array.isArray(record) && typeof record.id === 'string' && !!record.id.trim() &&
@@ -66,22 +60,6 @@ type Settlement =
   | { kind: 'queued' | 'rejected'; record: PendingRecord }
   | { kind: 'accepted'; record: PendingRecord; receipt: HostSubmission | null };
 
-/** A matching durable row settles the lock. Only matching Host details may update the optimistic turn/admission. */
-function acceptedSubmission(record: PendingRecord): HostSubmission | null {
-  const receipt = record.receipt as Partial<HostSubmission> | null;
-  if (record.kind !== 'primary' || !receipt || receipt.botId !== record.botId || receipt.requestId !== record.requestId) return null;
-  if (!['queued', 'placed', 'done', 'unanswered'].includes(receipt.status ?? '')) return null;
-  if (receipt.conversationId !== null && !(typeof receipt.conversationId === 'string' && receipt.conversationId.trim())) return null;
-  if (receipt.submissionId !== null && !(typeof receipt.submissionId === 'number' && Number.isSafeInteger(receipt.submissionId) && receipt.submissionId > 0)) return null;
-  if (receipt.answerText !== null && typeof receipt.answerText !== 'string') return null;
-  if (receipt.reason !== null && typeof receipt.reason !== 'string') return null;
-  const admission = receipt.admission;
-  if (admission != null && (admission.requestId !== record.requestId || !['queued', 'checking', 'synchronizing', 'failed'].includes(admission.phase) ||
-      (admission.source !== undefined && admission.source !== 'primary' && admission.source !== 'background') ||
-      (admission.error !== undefined && (typeof admission.error?.code !== 'string' || typeof admission.error?.message !== 'string')))) return null;
-  return receipt as HostSubmission;
-}
-
 /** Execute one user send. Settle the original handle before returning any result to view callbacks. */
 export async function settleComposerAttempt(
   api: DesktopViewApi,
@@ -124,8 +102,8 @@ export async function settleComposerAttempt(
   if (record) {
     const kind = composerRecordDisposition(record.state);
     if (kind !== 'unconfirmed') {
-      composer.finishSend(handle, kind === 'rejected' && record.lastError?.code !== 'CANCELLED');
-      return kind === 'accepted' ? { kind, record, receipt: acceptedSubmission(record) } : { kind, record };
+      composer.finishSend(handle, shouldRestoreComposerRejection(record));
+      return kind === 'accepted' ? { kind, record, receipt: acceptedComposerSubmission(record) } : { kind, record };
     }
   }
   composer.markUnconfirmed(handle);

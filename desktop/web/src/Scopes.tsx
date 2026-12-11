@@ -25,7 +25,7 @@ import type {
   StoredMessage,
 } from '../../../host-core/index.js';
 import { useChatComposer } from './chatComposer';
-import { composerConnectionCurrent, settleComposerAttempt } from './chatComposerDelivery';
+import { settleComposerAttempt } from './chatComposerDelivery';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -571,7 +571,7 @@ function RoomComposer({
     setSendState('sending');
     setSendError(null);
     setLastRecord(null);
-    const current = () => mountedRef.current && contextRef.current.composerKey === started.key && composerConnectionCurrent(api, identity);
+    const current = () => mountedRef.current && contextRef.current.composerKey === started.key && composerReceiptIdentityCurrent(api, identity);
     try {
       const result = await settleComposerAttempt(api, identity, composer, started, ({ targetDeviceId, id }) => {
         if (desktop && current()) setLastRecord({ deviceId: targetDeviceId, id, accepted: false });

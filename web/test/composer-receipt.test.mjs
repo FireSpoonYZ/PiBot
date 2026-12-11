@@ -101,7 +101,11 @@ test('readComposerReceipt accepts a scoped legacy Host receipt only after an exh
     { ...echo, attachments: [...echo.attachments].reverse() }, { ...echo, bodyParts: [] }, { ...echo, delivery: 'steer' }]) {
     const out = await reads(['pending_list', page()], ['getSubmission', receipt]).recover(primary, null);
     assert.equal(out.disposition, 'unconfirmed');
-    if (receipt) assert.equal(matchesComposerInput({ ...row, state: 'accepted', receipt }, primary), false);
+    if (receipt) {
+      const confirmed = await reads(['pending_get', { ...row, state: 'accepted', receipt }]).recover();
+      assert.equal(confirmed.disposition, 'accepted');  // durable, fully matching row
+      assert.equal(confirmed.receipt, null);            // unusable details cannot update the conversation
+    }
   }
   const pages = Array.from({ length: 20 }, (_, i) => ['pending_list', { items: [], nextCursor: { afterId: String(i) } }]);
   assert.notEqual((await reads(...pages).recover(primary, null)).action, 'finished');

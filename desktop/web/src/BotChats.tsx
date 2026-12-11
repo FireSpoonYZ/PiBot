@@ -101,7 +101,8 @@ import type {
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
-import { composerConnectionCurrent, settleComposerAttempt } from './chatComposerDelivery';
+import { composerReceiptIdentityCurrent } from '../../../web/src/connection/composerReceipt.ts';
+import { settleComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
   readToolPresentation,
@@ -4004,7 +4005,7 @@ function PrimaryChatPane({
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
-    const current = () => mountedRef.current && latestComposerRef.current.key === started.key && composerConnectionCurrent(api, identity);
+    const current = () => mountedRef.current && latestComposerRef.current.key === started.key && composerReceiptIdentityCurrent(api, identity);
     try {
       const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => {
         if (current()) setLastSendRecordId(id);
@@ -4026,7 +4027,7 @@ function PrimaryChatPane({
           try { onLiveActivityRef.current?.(); } catch (error) { api.reportError(error); }
         }
       }
-      if (result.kind !== 'accepted' || !composerConnectionCurrent(api, identity) || !msg || !linkedTaskSnapshot?.pendingPrompt ||
+      if (result.kind !== 'accepted' || !composerReceiptIdentityCurrent(api, identity) || !msg || !linkedTaskSnapshot?.pendingPrompt ||
           !isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)) return;
       const task = {
         scopeKey: capturedTaskScopeKey,

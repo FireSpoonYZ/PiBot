@@ -13,7 +13,7 @@ import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
-import { composerConnectionCurrent, settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
+import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
@@ -1030,7 +1030,7 @@ export function RemotePendingComposer({
       onOffline();
       return;
     }
-    if (!composerConnectionCurrent(api, identity)) return;
+    if (!composerReceiptIdentityCurrent(api, identity)) return;
     const { rawText: trimmed, payload } = prepared;
     const capturedPastedTexts = pastedTexts;
     const capturedQuote = activeQuote;
@@ -1058,7 +1058,7 @@ export function RemotePendingComposer({
     if (!started || started.attempt.input.kind !== 'primary') return;
     const input = started.attempt.input;
     const { requestId } = input;
-    const current = () => mountedRef.current && composerKeyRef.current === started.key && composerConnectionCurrent(api, identity);
+    const current = () => mountedRef.current && composerKeyRef.current === started.key && composerReceiptIdentityCurrent(api, identity);
     sending.current = true;
     setSendingNow(true);
     setNotice('');
@@ -1085,12 +1085,12 @@ export function RemotePendingComposer({
       } else if (result.kind === 'rejected') {
         reportRejected(requestId, result.record.lastError?.code, current());
       } else if (result.kind === 'accepted') {
-        if (result.receipt && composerConnectionCurrent(api, identity)) {
+        if (result.receipt && composerReceiptIdentityCurrent(api, identity)) {
           try { onAccepted(result.receipt); }
           catch (error) { onClearPending(requestId); api.reportError(error); }
         } else onClearPending(requestId);
         if (current()) mobileHaptic('tick');
-        if (trimmed && composerConnectionCurrent(api, identity)) onTaskMessageSent?.(trimmed, frozenTaskContext);
+        if (trimmed && composerReceiptIdentityCurrent(api, identity)) onTaskMessageSent?.(trimmed, frozenTaskContext);
       } else {
         onUnconfirmed(requestId);
       }

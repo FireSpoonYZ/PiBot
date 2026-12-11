@@ -46,10 +46,12 @@ export function matchesComposerSubmission(value: unknown, input: SubmissionInput
   if (r.botId !== input.botId || r.requestId !== input.requestId ||
       (r.targetDeviceId !== undefined && input.targetDeviceId !== undefined && r.targetDeviceId !== input.targetDeviceId) ||
       !['queued', 'placed', 'done', 'unanswered'].includes(r.status) ||
-      !(r.conversationId === null || typeof r.conversationId === 'string') ||
+      !(r.conversationId === null || (typeof r.conversationId === 'string' && !!r.conversationId.trim())) ||
       !(r.submissionId === null || Number.isSafeInteger(r.submissionId) && r.submissionId > 0) ||
       !(r.answerText === null || typeof r.answerText === 'string') || !(r.reason === null || typeof r.reason === 'string') ||
-      (r.admission != null && (r.admission.requestId !== input.requestId || !['queued', 'checking', 'synchronizing', 'failed'].includes(r.admission.phase))) ||
+      (r.admission != null && (r.admission.requestId !== input.requestId || !['queued', 'checking', 'synchronizing', 'failed'].includes(r.admission.phase) ||
+        (r.admission.source !== undefined && r.admission.source !== 'primary' && r.admission.source !== 'background') ||
+        (r.admission.error !== undefined && (typeof r.admission.error?.code !== 'string' || typeof r.admission.error?.message !== 'string')))) ||
       (r.text !== undefined && r.text !== input.text) || (r.delivery !== undefined && r.delivery !== (input.delivery ?? 'followUp'))) return false;
   if (r.bodyParts != null && !sameParts(r.bodyParts, input)) return false;
   return r.attachments == null || (Array.isArray(r.attachments) && sameIds(r.attachments.map(a => a?.id), input.attachments));
@@ -75,11 +77,13 @@ export function sameComposerInput(candidate: PendingEnqueueInput, input: Pending
 }
 
 export function matchesComposerInput(record: PendingRecord, input: PendingEnqueueInput): boolean {
-  if (typeof record.id !== 'string' || !record.id || !sameComposerInput(record, input)) return false;
-  if (input.kind === 'primary') return record.receipt == null || matchesComposerSubmission(record.receipt, input);
-  const message = record.receipt;
-  return !message || (message.sourceDeviceId === input.targetDeviceId && message.scopeId === input.scopeId && message.messageId === input.messageId &&
-    message.text === input.text && (message.replyTo ?? null) === (input.replyTo ?? null) && sameParts(message.bodyParts, input));
+  return typeof record.id === 'string' && !!record.id.trim() && sameComposerInput(record, input);
+}
+
+/** The durable row settles delivery. Only a scoped, valid nested Host receipt can update the conversation. */
+export function acceptedComposerSubmission(record: PendingRecord): PrimarySubmission | null {
+  return record.kind === 'primary' && record.state === 'accepted' && matchesComposerSubmission(record.receipt, record)
+    ? record.receipt : null;
 }
 
 export function composerReceiptIdentityCurrent(api: DesktopViewApi, identity: DesktopIdentity): boolean {
@@ -120,6 +124,8 @@ export async function readComposerReceipt(api: DesktopViewApi, identity: Desktop
   const conflict = () => keepComposerReceipt('找到的记录与冻结请求不符；保持未确认与锁，不会自动补发。');
   if (!valid()) return stale();
   if (knownReceipt && (input.kind !== 'primary' || !matchesComposerSubmission(knownReceipt, input))) return conflict();
+  const clientId = api.snapshot?.clientId;
+  const matches = (row: PendingRecord) => (clientId === undefined || row.deviceId === clientId) && matchesComposerInput(row, input);
   let record = pendingId ? await api.pending(identity, 'pending_get', { id: pendingId }) : null;
   if (!valid()) return stale();
   if (!record) {
@@ -134,15 +140,14 @@ export async function readComposerReceipt(api: DesktopViewApi, identity: Desktop
     }
   }
   if (record) {
-    if ((pendingId !== null && record.id !== pendingId) || !matchesComposerInput(record, input)) return conflict();
+    if ((pendingId !== null && record.id !== pendingId) || !matches(record)) return conflict();
     if (!knownReceipt && api.transportConnected && (record.state === 'sending' || record.state === 'unconfirmed')) {
       const id = record.id;
       record = await api.pending(identity, 'pending_reconcile', { id });
       if (!valid()) return stale();
-      if (!record || record.id !== id || !matchesComposerInput(record, input)) return conflict();
+      if (!record || record.id !== id || !matches(record)) return conflict();
     }
-    // matchesComposerInput checked the nested receipt, including all available payload echoes.
-    const receipt = record.kind === 'primary' && record.state === 'accepted' ? record.receipt as unknown as PrimarySubmission | null : null;
+    const receipt = acceptedComposerSubmission(record);
     if (knownReceipt && receipt && !sameSubmissionIdentity(knownReceipt, receipt)) return conflict();
     return observed(record, receipt && canAdvanceComposerSubmission(knownReceipt, receipt) ? receipt : knownReceipt ?? null);
   }
