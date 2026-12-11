@@ -5574,13 +5574,16 @@ export function HostPage({
     return () => { recallOwnerRef.current = null; };
   }, [recallOwner]);
 
+  const manualRecallEpoch = useRef(0);
+  useLayoutEffect(() => { manualRecallEpoch.current++; }, [activeEditing?.entryId]);
   function captureBotQueue(bot: UnifiedBotItem, mode: QueueRecallMode = 'manual') {
     const botId = bot.botId;
     const scopeKey = scopeForBotRef.current(bot);
     const session = chatComposerSessionRef.current;
     const draftCurrent = () => active && recallOwnerRef.current === recallOwner && !bot.archivedAt && activeBot?.key === bot.key &&
       chatComposerOwnerRef.current?.botKey === bot.key && isSameChatComposerSession(scopeKey, session);
-    const current = () => isQueueRecallEditorCurrent(mode, draftCurrent, () => Boolean(editingTurnRef.current));
+    const edit = manualRecallEpoch.current;
+    const current = () => isQueueRecallEditorCurrent(mode, draftCurrent, () => Boolean(editingTurnRef.current) || manualRecallEpoch.current !== edit);
     const onConfirmed = (id: string) => removePending(scopeKey, bot, id);
     if (bot.hostKind === 'local') {
       const editor: QueueRecallEditor = {

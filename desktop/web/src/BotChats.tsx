@@ -3806,12 +3806,15 @@ function PrimaryChatPane({
   const recallScope = useMemo(() => ({}), [outboxOwner, composer.key, bot.primaryConversationId, pageActive, chatWorkspaceActive, isArchived]);
   const recallScopeRef = useRef(recallScope);
   recallScopeRef.current = recallScope;
+  const manualRecallEpoch = useRef(0);
+  useLayoutEffect(() => { manualRecallEpoch.current++; }, [activeEditing?.entryId]);
   function captureQueueTarget(owner: DesktopIdentity, mode: QueueRecallMode = 'manual') {
     const seq = composerSessionSeqRef.current;
+    const edit = manualRecallEpoch.current;
     const editor = composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
       mode,
       () => isCurrentSession() && activeComposerCtxRef.current.active && recallScopeRef.current === recallScope && composerSessionSeqRef.current === seq,
-      () => activeComposerCtxRef.current.editEntryId !== null,
+      () => activeComposerCtxRef.current.editEntryId !== null || manualRecallEpoch.current !== edit,
     ));
     return { botId: bot.botId, editor, outbox: { api, identity: owner, botId: bot.botId }, fetchAttachment: attachmentFetcher, t };
   }

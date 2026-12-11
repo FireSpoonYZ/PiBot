@@ -207,13 +207,26 @@ test('recallQueuedSnapshot follows confirmed SQLite outbox-to-Host handoffs by e
   // Only the simulated in-test race called send once; recall itself never resends.
   assert.equal(submitCalls, submitsBeforeRecall + 1);
 
+  // Handoff doesn't lift the original outbox restore capacity check. Other frozen IDs still settle.
+  const image = await enqueue('handed-image', '', { attachments: ['c'.repeat(64)] });
+  const textRow = await enqueue('handed-text', 'still fits');
+  await client.send(image.id);
+  await client.send(textRow.id);
+  target.editor.attachments = () => Array.from({ length: IMAGE_MAX_COUNT }, (_, n) => ({ id: String(n), size: 1 }));
+  const withdrawnIds = [];
+  await assert.rejects(recallQueuedSnapshot(target, mergeQueuedStripItems([], [image, textRow], botId, 'device'), async id => {
+    withdrawnIds.push(id);
+    return { botId, withdrawn: [{ requestId: id, text: textRow.text }] };
+  }), /composer full/);
+  assert.deepEqual(withdrawnIds, [textRow.requestId]);
+  assert.equal(merges[1][0][0], textRow.text);
   // Explicit discard on a handed-off outbox row withdraws once on Host without writing back to draft.
   const discardStrip = mergeQueuedStripItems([], [forDiscard], botId, 'device');
   await client.send(forDiscard.id);
   const discarded = await recallQueuedSnapshot(target, discardStrip, withdraw, false);
   assert.deepEqual(discarded, ['handed-discard']);
   assert.deepEqual(requested.at(-1), 'handed-discard');
-  assert.equal(merges.length, 1);
+  assert.equal(merges.length, 2);
 });
 
 test('recallQueuedSnapshot refuses withdraw for missing, mismatched, unconfirmed, or stale-session outbox rows', async t => {

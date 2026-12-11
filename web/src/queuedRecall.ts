@@ -143,6 +143,22 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
     for (const image of await resolveAttachmentMetasByIds(needed, target.fetchAttachment)) known.set(image.id, image);
     return known;
   }
+  async function prepareImages(row: PendingPrimary): Promise<ImageAttachment[] | null> {
+    if (!restore || !row.attachments?.length) return [];
+    if (!editor || !current()) return null;
+    const ids = row.attachments;
+    if (new Set([...editor.attachments().map(a => a.id), ...verified.keys(), ...ids]).size <= IMAGE_MAX_COUNT) {
+      const known = await fetchImages(ids);
+      if (!current()) return null;
+      const images = fittingImages(ids, known, [...editor.attachments(), ...verified.values()]);
+      if (images.length === new Set(ids).size) return images;
+    }
+    issues.add(t('图片不可读取或输入框容量不足，包含这些图片的待发送记录未取消。', 'Images unavailable or composer full; affected pending messages were not cancelled.'));
+    return null;
+  }
+  function reserveImages(images: ImageAttachment[]) {
+    for (const image of images) verified.set(image.id, image);
+  }
   async function cancelPending(row: PendingPrimary, onHandedOff?: (requestId: string) => void) {
     if (!editor || !current()) return;
     if (!outbox || !matchesOutboxTarget(row, target, outbox)) {
@@ -168,19 +184,8 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
         issues.add(t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
         return;
       }
-      let images: ImageAttachment[] = [];
-      if (restore && rec.attachments?.length) {
-        const ids = new Set(rec.attachments);
-        if (new Set([...editor.attachments().map(a => a.id), ...verified.keys(), ...ids]).size <= IMAGE_MAX_COUNT) {
-          const known = await fetchImages(rec.attachments);
-          if (!current()) return;
-          images = fittingImages(rec.attachments, known, [...editor.attachments(), ...verified.values()]);
-        }
-        if (images.length !== ids.size) {
-          issues.add(t('图片不可读取或输入框容量不足，包含这些图片的待发送记录未取消。', 'Images unavailable or composer full; affected pending messages were not cancelled.'));
-          return;
-        }
-      }
+      const images = await prepareImages(rec);
+      if (!images || !current()) return;
       let result: PendingRecord | null = null;
       try {
         result = await api.pending(identity, 'pending_cancel', { id: rec.id });
@@ -200,7 +205,7 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
       }
       if (samePendingRow(result, rec, clientId) && terminalPendingRejection(result) === 'cancelled') {
         local.set(result.requestId, result);
-        for (const image of images) verified.set(image.id, image);
+        reserveImages(images);
         return;
       }
       if (!current()) return;
@@ -249,7 +254,7 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
     if (issues.size) throw new Error([...issues].join('\n'));
     return [...items.keys()];
   }
-  return { cancelPending, addHost, hasHost: (id: string) => host.has(id), current, finish, issues, problem };
+  return { cancelPending, prepareImages, reserveImages, addHost, hasHost: (id: string) => host.has(id), current, finish, issues, problem };
 }
 
 /** Freeze the clicked request IDs; follow confirmed outbox-to-Host handoffs by exact requestId only. */
@@ -260,13 +265,14 @@ export async function recallQueuedSnapshot(
   const snapshot = structuredClone(items);
   const recall = collectRecall(target, restore);
   const hostIds = new Set(snapshot.filter(item => item.source === 'host' && item.requestId?.trim()).map(item => item.requestId));
+  const handedOff = new Map<string, PendingPrimary>();
   const checked = new Set<string>();
   for (const { source, requestId, outboxRecord } of snapshot) {
     if (!recall.current()) break;
     if (outboxRecord && requestId && outboxRecord.requestId === requestId) {
       if (!checked.has(outboxRecord.id)) {
         checked.add(outboxRecord.id);
-        await recall.cancelPending(outboxRecord, id => hostIds.add(id));
+        await recall.cancelPending(outboxRecord, id => { hostIds.add(id); handedOff.set(id, outboxRecord); });
       }
     } else if (source === 'outbox') {
       recall.issues.add(target.t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
@@ -275,9 +281,13 @@ export async function recallQueuedSnapshot(
   for (const id of hostIds) {
     if (!recall.current()) break;
     try {
+      const row = handedOff.get(id);
+      const images = row ? await recall.prepareImages(row) : [];
+      if (!images || !recall.current()) continue;
       const res = await withdraw(id);
       recall.addHost(res, id);
-      if (!recall.hasHost(id)) recall.issues.add(target.t('Host 未确认撤回该消息。', 'Host did not confirm withdrawal of this message.'));
+      if (recall.hasHost(id)) recall.reserveImages(images);
+      else recall.issues.add(target.t('Host 未确认撤回该消息。', 'Host did not confirm withdrawal of this message.'));
     } catch (error) {
       recall.problem(target.t('远端撤回未确认', 'Host withdrawal not confirmed'), error);
     }

@@ -325,10 +325,11 @@ export function RemotePendingComposer({
   ]);
 
   function captureQueueEditor(ownerCurrent = () => true, mode: QueueRecallMode = 'manual') {
-    const seq = draftSessionRef.current;
+    const session = mode === 'manual' ? composerSessionRef : draftSessionRef;
+    const seq = session.current;
     return composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
       mode,
-      () => mountedRef.current && draftSessionRef.current === seq && ownerCurrent(),
+      () => mountedRef.current && session.current === seq && ownerCurrent(),
       () => Boolean(editingTurnRef.current),
     ));
   }
