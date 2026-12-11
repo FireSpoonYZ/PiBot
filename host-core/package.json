@@ -26,7 +26,7 @@
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-codemode": "1.5.2",
     "@earendil-works/pi-durable": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
+    "@earendil-works/pi-mcp": "1.8.0",
     "@earendil-works/pi-telemetry": "1.5.2",
     "ajv": "8.18.0",
     "npm": "11.20.0",
