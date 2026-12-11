@@ -21,7 +21,7 @@ export function pendingRecordPolicy(record: PendingRecord) {
   return {
     status: terminal === 'cancelled' ? 'cancelled' : state,
     primary: state === 'pending' || retryable ? 'pending_send' :
-      state === 'sending' || state === 'unconfirmed' ? 'pending_reconcile' : null,
+      state === 'sending' || state === 'unconfirmed' || (state === 'rejected' && !terminal && lastError?.outcome === 'unconfirmed') ? 'pending_reconcile' : null,
     canCancel: state === 'pending',
   } as const;
 }

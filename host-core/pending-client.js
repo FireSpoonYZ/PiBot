@@ -283,6 +283,8 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
       };
     }
     if (res.action === 'failure') {
+      // rejected 行的 lastError 承担拒绝/终态分类，只读失败不得覆写原证据（防止误开重发或伪造取消/冲突）。
+      if (record.state === 'rejected') return { action: 'failure', record };
       return {
         action: 'failure',
         record: store.transition(record.id, { state: record.state, receipt: null, lastError: res.error }),
@@ -307,8 +309,8 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     // accepted 永不再次 mutation；REQUEST_CONFLICT 与本机已取消 rejected 保持（其余 rejected 可显式重试）。
     if (record.state === 'accepted' || terminalPendingRejection(record) || signal.aborted) return record;
 
-    // sending 与本机 transition 失败后的同进程残留同样先只读对账，匹配/失败保留，
-    // 仅明确 missing 才允许显式重发，避免未重启恢复时直接重复 mutation。
+    // A failed lookup isn't evidence authorizing a retry of an old rejected write.
+    if (record.state === 'rejected' && record.lastError?.outcome === 'unconfirmed') return record;
     if (record.state === 'unconfirmed' || record.state === 'sending') {
       const { action, record: reconciled } = await reconcileOnce(record, signal);
       record = reconciled;
