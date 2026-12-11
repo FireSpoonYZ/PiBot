@@ -1,3 +1,4 @@
+import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
 import { sameBrokerSession } from './identity.ts';
 import type {
   PendingCursor, PendingEnqueueInput, PendingListPage, PendingRecord, PendingState, PrimarySubmission,
@@ -18,7 +19,8 @@ export function composerRecordDisposition(state: PendingState): ComposerRecordDi
 }
 
 export function shouldRestoreComposerRejection(record: PendingRecord): boolean {
-  return record.state === 'rejected' && !(record.lastError?.code === 'CANCELLED' && record.lastError.outcome === 'not-sent' && !record.receipt);
+  const terminal = terminalPendingRejection(record);
+  return record.state === 'rejected' && (!terminal || terminal === 'conflict');
 }
 
 function sameIds(a: readonly string[] = [], b: readonly string[] = []): boolean {

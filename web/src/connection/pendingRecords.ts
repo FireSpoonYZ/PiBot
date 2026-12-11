@@ -1,3 +1,4 @@
+import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
 import type { BotRecord } from '../../../host-core/index.js';
 import { sameBrokerSession, sameBrokerTarget } from './identity.ts';
 import { isUnresolvedCreateBotIntent } from './createOutcome.ts';
@@ -12,12 +13,13 @@ export const pendingViewStates: Record<PendingView, readonly PendingState[]> = {
 type TextFn = (zh: string, en: string) => string;
 export type PendingRecordAction = 'pending_send' | 'pending_reconcile' | 'pending_cancel';
 
-export function pendingRecordPolicy({ state, receipt, lastError }: PendingRecord) {
-  const cancelled = state === 'rejected' && receipt === null && lastError?.code === 'CANCELLED' && lastError.outcome === 'not-sent';
-  const retryable = state === 'rejected' && !cancelled && lastError?.code !== 'REQUEST_CONFLICT' &&
+export function pendingRecordPolicy(record: PendingRecord) {
+  const { state, lastError } = record;
+  const terminal = terminalPendingRejection(record);
+  const retryable = state === 'rejected' && !terminal &&
     (lastError?.outcome === 'not-sent' || lastError?.outcome === 'responded');
   return {
-    status: cancelled ? 'cancelled' : state,
+    status: terminal === 'cancelled' ? 'cancelled' : state,
     primary: state === 'pending' || retryable ? 'pending_send' :
       state === 'sending' || state === 'unconfirmed' ? 'pending_reconcile' : null,
     canCancel: state === 'pending',

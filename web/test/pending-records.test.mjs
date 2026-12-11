@@ -42,6 +42,9 @@ test('a stale Send click returns the current row (or absence) without sending or
   }
   assert.deepEqual(pendingRecordPolicy(cancelled), { status: 'cancelled', primary: null, canCancel: false });
   assert.equal(pendingRecordPolicy(rejected('CANCELLED', 'responded')).status, 'rejected');
+  for (const receipt of [undefined, { status: 'queued' }]) {
+    assert.deepEqual(pendingRecordPolicy({ ...cancelled, receipt }), { status: 'rejected', primary: null, canCancel: false });
+  }
   assert.ok(pendingViewStates.history.includes(cancelled.state));
 });
 

@@ -89,3 +89,15 @@ test('queue recall: SQLite cancellation and Host withdrawals restore only confir
     ({ botId, withdrawn: [{ requestId, text: '', delivery: 'followUp', attachments: [imageId] }] })), /original composer changed/);
   assert.equal(merges.length, 2);
 });
+
+test('stop dispatches at confirmation without waiting for local queue reads', async () => {
+  const page = Promise.withResolvers();
+  let stops = 0;
+  const target = {
+    botId: 'original', t: (_, en) => en, editor: { current: () => true, handled: new Set() },
+    outbox: { identity: { targetDeviceId: 'd' }, botId: 'original', api: { pending: () => page.promise } },
+  };
+  const stopped = stopWithQueueRecall(target, async () => { stops++; return { botId: 'original', withdrawn: [] }; });
+  try { assert.equal(stops, 1); } finally { page.resolve({ items: [], nextCursor: null }); }
+  assert.deepEqual(await stopped, []);
+});

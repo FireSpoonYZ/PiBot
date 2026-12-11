@@ -13,6 +13,7 @@
 // code 非 CONTROL_ERROR_CODES∪REPLACED 白名单一律按 INTERNAL 过滤；本机
 // ControlApiError status 4xx 且 code 属明确拒绝/missing 集合时视为 responded。
 import { isDeepStrictEqual } from 'node:util';
+import { terminalPendingRejection } from './pending-record-state.js';
 import { openPendingStore, assertUuid } from './pending-store.js';
 import { messageError, normalizeEnvelope, assertId } from './message-protocol.js';
 import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
@@ -28,22 +29,6 @@ const TURN_ADMISSION_PHASES = new Set(['queued', 'checking', 'synchronizing', 'f
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isLocallyCancelled(record) {
-  return (
-    record.state === 'rejected' &&
-    record.receipt === null &&
-    record.lastError?.code === 'CANCELLED' &&
-    record.lastError?.outcome === 'not-sent'
-  );
-}
-
-function isTerminalRejected(record) {
-  return (
-    (record.state === 'rejected' && record.lastError?.code === 'REQUEST_CONFLICT') ||
-    isLocallyCancelled(record)
-  );
 }
 
 function classifyTransportError(err, kind) {
@@ -310,7 +295,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     assertOpen();
     const record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
-    if (record.state === 'accepted' || isTerminalRejected(record) || signal.aborted) return record;
+    if (record.state === 'accepted' || terminalPendingRejection(record) || signal.aborted) return record;
     const { record: updated } = await reconcileOnce(record, signal);
     return updated;
   }
@@ -320,7 +305,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     let record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
     // accepted 永不再次 mutation；REQUEST_CONFLICT 与本机已取消 rejected 保持（其余 rejected 可显式重试）。
-    if (record.state === 'accepted' || isTerminalRejected(record) || signal.aborted) return record;
+    if (record.state === 'accepted' || terminalPendingRejection(record) || signal.aborted) return record;
 
     // sending 与本机 transition 失败后的同进程残留同样先只读对账，匹配/失败保留，
     // 仅明确 missing 才允许显式重发，避免未重启恢复时直接重复 mutation。
@@ -398,7 +383,7 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     assertOpen();
     const record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
-    if (isLocallyCancelled(record)) return record;
+    if (terminalPendingRejection(record) === 'cancelled') return record;
     if (record.state !== 'pending') {
       throw messageError('REQUEST_CONFLICT', `cannot cancel pending record in state ${record.state}`);
     }

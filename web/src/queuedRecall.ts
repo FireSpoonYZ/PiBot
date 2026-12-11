@@ -1,3 +1,4 @@
+import { terminalPendingRejection } from '../../host-core/pending-record-state.js';
 import type { BodyPart } from '../../center-contract/index.js';
 import type {
   AbortBotResult, ImageAttachment, PendingCursor, PendingListPage, PendingRecord,
@@ -11,11 +12,6 @@ import {
 type PendingPrimary = Extract<PendingRecord, { kind: 'primary' }>;
 export type QueueRecallItem = Pick<UnifiedQueuedStripItem, 'source' | 'requestId' | 'outboxRecord'>;
 type RecalledInput = Pick<WithdrawnTurnItem, 'requestId' | 'text' | 'attachments' | 'bodyParts'>;
-
-export function isLocallyCancelled(row: PendingRecord): boolean {
-  return row.state === 'rejected' && row.receipt === null &&
-    row.lastError?.code === 'CANCELLED' && row.lastError.outcome === 'not-sent';
-}
 
 function samePendingRow(rec: PendingRecord | null, row: PendingPrimary): rec is PendingPrimary {
   return rec?.kind === 'primary' && rec.id === row.id && rec.requestId === row.requestId &&
@@ -117,7 +113,7 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
         }
       }
       const result = await api.pending(identity, 'pending_cancel', { id: rec.id });
-      if (!samePendingRow(result, rec) || !isLocallyCancelled(result)) {
+      if (!samePendingRow(result, rec) || terminalPendingRejection(result) !== 'cancelled') {
         issues.add(t('未确认待发送记录已在本机取消。', 'Local pending cancellation not confirmed.'));
         return;
       }
@@ -190,6 +186,11 @@ export async function recallQueuedSnapshot(
 /** Abort targets the whole Bot, even when outbox enumeration, preflight or cancellation fails. */
 export async function stopWithQueueRecall(target: QueueRecallTarget, abort: () => Promise<AbortBotResult>) {
   const recall = collectRecall(target, true);
+  // Dispatch against the just-confirmed task, before any outbox or attachment I/O.
+  const stopped = (async () => {
+    try { recall.addHost(await abort()); }
+    catch (error) { recall.problem(target.t('停止未确认', 'Stop not confirmed'), error); }
+  })();
   if (target.outbox && recall.current()) {
     try {
       const { records, truncated } = await listPendingForRecall(target.outbox);
@@ -202,7 +203,6 @@ export async function stopWithQueueRecall(target: QueueRecallTarget, abort: () =
   } else if (target.outbox) {
     recall.issues.add(target.t('原输入框不可用，未取消本机待发送消息。', 'Original composer unavailable; local pending messages were not cancelled.'));
   }
-  try { recall.addHost(await abort()); }
-  catch (error) { recall.problem(target.t('停止未确认', 'Stop not confirmed'), error); }
+  await stopped;
   return recall.finish();
 }
