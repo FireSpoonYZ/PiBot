@@ -1,5 +1,5 @@
 import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
-import type { BotRecord } from '../../../host-core/index.js';
+import type { BotRecord, MessageMember } from '../../../host-core/index.js';
 import { sameBrokerSession, sameBrokerTarget } from './identity.ts';
 import { isUnresolvedCreateBotIntent } from './createOutcome.ts';
 import type { DesktopIdentity, DesktopPanelApi, DesktopUiIntent, PendingCursor, PendingRecord, PendingState } from './types.ts';
@@ -61,7 +61,43 @@ export async function runPendingRecordAction(
   return api.pending(target, action, { id });
 }
 
-export function pendingIntentPolicy(intent: DesktopUiIntent) {
+function memberKey(members: readonly MessageMember[]) {
+  return JSON.stringify(members.map(m => [m?.deviceId, m?.botId]).sort(([ad, ab], [bd, bb]) =>
+    ad < bd ? -1 : ad > bd ? 1 : ab < bb ? -1 : ab > bb ? 1 : 0));
+}
+
+/** The Host records a create by its complete frozen input. A second RPC can time out after that business request succeeded. */
+function confirmedGroupRetry(intent: DesktopUiIntent, rows: readonly DesktopUiIntent[]) {
+  if (intent.method !== 'createScope' || !rows.some(other => other !== intent && other.method === 'createScope' &&
+      other.profileId === intent.profileId && other.targetDeviceId === intent.targetDeviceId &&
+      pendingIntentRequestId(other) === pendingIntentRequestId(intent))) return null;
+  const input = (intent as DesktopUiIntent<'createScope'>).params.input;
+  if (input?.kind !== 'room' || !Array.isArray(input.members)) return null;
+  const members = memberKey(input.members);
+  const proofs = new Map<string, NonNullable<DesktopUiIntent<'createScope'>['result']>>();
+  let awaiting = false, witness = false;
+  for (const row of rows) {
+    if (row.method !== intent.method || row.profileId !== intent.profileId || row.targetDeviceId !== intent.targetDeviceId) continue;
+    const { params, result } = row as DesktopUiIntent<'createScope'>;
+    const other = params.input;
+    if (other?.requestId !== input.requestId || other.kind !== input.kind || other.title !== input.title ||
+        !Array.isArray(other.members) || memberKey(other.members) !== members) continue;
+    if (row.outcome === 'unconfirmed') awaiting = true;
+    const scope = result?.scope;
+    if (row.outcome !== 'responded' || row.error || result?.isAuthority !== true || result.authorityDeviceId !== row.targetDeviceId ||
+        typeof scope?.scopeId !== 'string' || !scope.scopeId.trim() || scope.deletedAt || scope.revision !== 1 || scope.kind !== input.kind || scope.title !== input.title ||
+        !Array.isArray(scope.members) || memberKey(scope.members) !== members) continue;
+    proofs.set(scope.scopeId, result);
+    if (row.id === intent.id) witness = true;
+  }
+  if (!awaiting || proofs.size !== 1) return null;
+  if (intent.outcome === 'unconfirmed') return { status: 'verified-retry', result: [...proofs.values()][0] } as const;
+  return witness ? { status: 'retry-proof' } as const : null;
+}
+
+export function pendingIntentPolicy(intent: DesktopUiIntent, rows: readonly DesktopUiIntent[] = []) {
+  const resolved = confirmedGroupRetry(intent, rows);
+  if (resolved) return { view: 'history', status: resolved.status, action: resolved.status === 'verified-retry' ? 'confirm-group' : null } as const;
   const check = isUnresolvedCreateBotIntent(intent);
   const waiting = check || intent.outcome === 'unconfirmed';
   return {
@@ -75,6 +111,8 @@ export function pendingIntentLabel(status: ReturnType<typeof pendingIntentPolicy
   switch (status) {
     case 'unconfirmed': return t('可能已完成，待确认', 'Maybe done');
     case 'not-sent': return t('没有发出', 'Not sent');
+    case 'verified-retry': return t('同一建群请求已由另一条回执确认', 'Group confirmed by another receipt');
+    case 'retry-proof': return t('建群已确认（先核对重试记录）', 'Group confirmed; confirm the retry record first');
     case 'failed': return t('操作失败', 'Action failed');
     case 'responded': return t('已完成', 'Done');
   }
@@ -97,9 +135,9 @@ export async function runPendingIntentAction(
   const requestId = pendingIntentRequestId(intent);
   const current = (intents: DesktopUiIntent[] | undefined) => {
     if (!sameBrokerSession(api.identity, target) || intent.profileId !== target.profileId || intent.targetDeviceId !== target.targetDeviceId ||
-        !isVisible(intent) || pendingIntentPolicy(intent).action !== action || (action === 'confirm' && !api.transportConnected)) return;
+        !isVisible(intent) || pendingIntentPolicy(intent, intents).action !== action || (action === 'confirm' && !api.transportConnected)) return;
     return intents?.find(it => it.id === intent.id && it.profileId === intent.profileId && it.targetDeviceId === intent.targetDeviceId &&
-      it.method === intent.method && pendingIntentRequestId(it) === requestId && pendingIntentPolicy(it).action === action && isVisible(it));
+      it.method === intent.method && pendingIntentRequestId(it) === requestId && pendingIntentPolicy(it, intents).action === action && isVisible(it));
   };
   if (!current(api.snapshot?.state.intents)) return;
   const bot = action === 'confirm' ? foundBot ?? await api.call(target, 'findByRequest', { requestId }) : null;
@@ -114,7 +152,9 @@ export async function runPendingIntentAction(
       const row = current(state.intents);
       if (!row) throw stale;
       if (action === 'remove') return { ...state, intents: state.intents.filter(it => it !== row) };
-      const confirmed: DesktopUiIntent = { ...row, outcome: 'responded', result: bot! };
+      const result = action === 'confirm-group' ? confirmedGroupRetry(row, state.intents)?.result : bot;
+      if (!result) throw stale;
+      const confirmed: DesktopUiIntent = { ...row, outcome: 'responded', result };
       delete confirmed.error;
       return { ...state, intents: state.intents.map(it => it === row ? confirmed : it) };
     });
@@ -122,7 +162,7 @@ export async function runPendingIntentAction(
     if (error === stale) return;
     throw error;
   }
-  return action === 'confirm' ? 'confirmed' : 'removed';
+  return action === 'remove' ? 'removed' : 'confirmed';
 }
 
 // Forms can recover a legacy request without an intent. If a row exists, use the same guarded write as the record panel.

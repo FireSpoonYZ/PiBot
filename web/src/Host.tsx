@@ -979,9 +979,8 @@ export function HostPage({
   const remoteObserveRef = useRef<{ close(): Promise<void> } | null>(null);
   const composerEditorRef = useRef<FileMentionEditorHandle | null>(null);
 
-  const updateBotMeta = useCallback((botKey: string, patch: Partial<BotPreviewMeta>, initialize = false) => {
+  const updateBotMeta = useCallback((botKey: string, patch: Partial<BotPreviewMeta>) => {
     setBotMetaMap(prev => {
-      if (initialize && prev[botKey]) return prev;
       const current = prev[botKey] ?? {
         lastText: '',
         updatedAt: Date.now(),
@@ -4632,7 +4631,6 @@ export function HostPage({
         try {
           if (!initializeBotAvatar(created, editAvatarPreset)) warn(t('头像已变更或无法保存。', 'Avatar changed or could not be saved.'));
           setAvatarVersion(v => v + 1);
-          updateBotMeta(key, { customName: roleName, subtitle: params.description, lastText: '', updatedAt: Date.now(), unread: false }, true);
           const selectedPreset = remoteConnected && remoteIdentity && api
             ? centerBotPresets.find(item => item.id === selectedCreatePresetId) : null;
           const centerTarget = api && remoteConnected && remoteIdentity && deviceId &&

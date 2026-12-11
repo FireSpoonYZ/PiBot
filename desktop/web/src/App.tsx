@@ -1,3 +1,4 @@
+import { pendingIntentInProfile, pendingIntentPolicy } from '../../../web/src/connection/pendingRecords';
 // Module 17 desktop 应用装配（core-owned）：连接管理、设备目录、
 // 导航与全画布工作区渲染。token/CA 仅输入态存在，连接尝试结束后立即清空。
 import { Component, createRef, useCallback, useEffect, useRef, useState } from 'react';
@@ -870,10 +871,8 @@ class App extends Component<AppProps, AppState> {
     if (!identity) return undefined;
     const message = this.state.pendingAttention;
     if (message?.identity === identity) return message.deviceId;
-    return api.snapshot?.state.intents.find((intent) =>
-      intent.profileId === identity.profileId && intent.outcome === 'unconfirmed' &&
-      (identity.kind === 'relay' || intent.targetDeviceId === identity.targetDeviceId),
-    )?.targetDeviceId;
+    const intents = api.snapshot?.state.intents;
+    return intents?.find(intent => pendingIntentInProfile(intent, identity) && pendingIntentPolicy(intent, intents).view === 'attention')?.targetDeviceId;
   }
 
   private schedulePendingRefresh = (): void => {

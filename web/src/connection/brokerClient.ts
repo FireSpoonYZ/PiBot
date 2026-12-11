@@ -417,7 +417,12 @@ export class BrokerClient implements DesktopPanelApi {
     await this.ensureWriteReady();
     await this.writeUi((s) => ({
       ...s,
-      intents: s.intents.map((it) => (it.id === id ? { ...it, ...patch } : it)),
+      intents: s.intents.map(it => {
+        if (it.id !== id) return it;
+        // A matching creation receipt can explicitly settle a retry before its RPC returns.
+        if (it.method === 'createScope' && it.outcome === 'responded' && it.result && patch.error) return it;
+        return { ...it, ...patch };
+      }),
     }));
   }
 

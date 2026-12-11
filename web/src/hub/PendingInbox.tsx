@@ -132,7 +132,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
       const target = api.identityForTarget(intent.targetDeviceId);
       const result = await runPendingIntentAction(api, target, intent, action, row => current() && pendingIntentInProfile(row, identity) &&
         (action !== 'confirm' || viewRef.current?.online === true) &&
-        (pendingIntentPolicy(row).view === 'attention' || viewRef.current?.historyOpen === true));
+        (pendingIntentPolicy(row, api.snapshot?.state.intents).view === 'attention' || viewRef.current?.historyOpen === true));
       if (result === 'not-found' && current()) {
         setErrors(prev => new Map(prev).set(intent.id, t('暂时无法确认创建结果。', 'Could not confirm creation result yet.')));
       }
@@ -144,8 +144,8 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
   const retry = () => setReloadTick(v => v + 1);
   const offline = !transportConnected;
   const profileIntents = fetchKey && identity ? intents?.filter(it => pendingIntentInProfile(it, identity)) ?? [] : [];
-  const needIntents = profileIntents.filter(it => pendingIntentPolicy(it).view === 'attention');
-  const doneIntents = profileIntents.filter(it => pendingIntentPolicy(it).view === 'history');
+  const needIntents = profileIntents.filter(it => pendingIntentPolicy(it, profileIntents).view === 'attention');
+  const doneIntents = profileIntents.filter(it => pendingIntentPolicy(it, profileIntents).view === 'history');
   const needItems = page?.items.filter(it => pendingViewStates.attention.includes(it.state)) ?? [];
   const doneItems = page?.items.filter(it => pendingViewStates.history.includes(it.state)) ?? [];
   const doneCount = doneItems.length + doneIntents.length;
@@ -244,15 +244,15 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
       : intent.method === 'updateScope' ? t('更新群聊「' + name + '」', 'Update group "' + name + '"')
       : t('解散群聊', 'Dissolve group');
 
-    const { status, action } = pendingIntentPolicy(intent);
-    const tone = status === 'responded' ? 'ok' : status === 'unconfirmed' ? 'warn' : 'error';
+    const { status, action } = pendingIntentPolicy(intent, profileIntents);
+    const tone = status === 'responded' || status === 'verified-retry' || status === 'retry-proof' ? 'ok' : status === 'unconfirmed' ? 'warn' : 'error';
     const hint = status === 'unconfirmed' && !action && (
       <span className="pending-card-hint">{t('稍后到群聊里看看', 'Check the group later')}</span>
     );
     const primaryBtn = action && (
       <button type="button" className={action === 'confirm' ? 'grok-done-pill-btn' : 'hub-outline-btn'}
         disabled={busy || (action === 'confirm' && offline)} onClick={() => void runIntent(intent, action)}>
-        {action === 'confirm' ? t('检查是否完成', 'Check if done') : t('移除', 'Remove')}
+        {action === 'confirm-group' ? t('用建群回执确认', 'Confirm from group receipt') : action === 'confirm' ? t('检查是否完成', 'Check if done') : t('移除', 'Remove')}
       </button>
     );
     return (

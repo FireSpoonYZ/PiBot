@@ -785,6 +785,13 @@ function CreateBotForm({
     try { return !!owner && changeAttempt(owner, expected?.requestId ?? null, next && { ...next, target: deviceId }); }
     catch { return false; }
   }
+  const targetOnline = devices.some(device => device.deviceId === deviceId && device.online);
+  const offlineRecords = useMemo(() => {
+    try {
+      return devices.filter(d => !d.online && readCreateBotAttempt(remoteCreateBotOwner(d.deviceId, endpoint, api.identity), localStorage))
+        .map(d => d.deviceId);
+    } catch { return []; }
+  }, [api.identity, devices, endpoint, revision]);
   const frozenRequestId = frozenRequest?.requestId;
   const locked = Boolean(frozenRequestId) || completed;
   const [error, setError] = useState<string | null>(null);
@@ -887,7 +894,7 @@ function CreateBotForm({
   }
 
   async function reconcile() {
-    if (!frozenRequestId || frozenRequest.createdBotId || sendingRef.current || !isCurrent()) return;
+    if (!frozenRequestId || frozenRequest.createdBotId || !targetOnline || sendingRef.current || !isCurrent()) return;
     sendingRef.current = true;
     setBusy(true);
     setError(null);
@@ -915,7 +922,7 @@ function CreateBotForm({
 
   async function submit() {
     if (sendingRef.current || busy || locked || !isCurrent()) return;
-    if (!deviceId || !devices.some((d) => d.deviceId === deviceId && d.online)) {
+    if (!deviceId || !targetOnline) {
       setError('请选择在线目标设备；目标失效时不会改用本机。');
       return;
     }
@@ -1046,7 +1053,7 @@ function CreateBotForm({
         <InlineBanner compact tone="attention" title={frozenRequest?.createdBotId ? t('Bot 已创建，部分配置待核对', 'Bot created; check its settings') : t('此设备上有待核对的 Bot 创建请求', 'A bot creation on this device needs checking')}
           detail={frozenRequest?.createdBotId ? t(`请到 Bot ${frozenRequest.createdBotId} 的设置中核对模型与模板。`, `Check the model and preset for bot ${frozenRequest.createdBotId}.`) : t('核对不会重新创建。放弃只解除表单冻结，不会撤销创建；应用重启后可在发送记录中核对。', 'Checking will not create another bot. Discarding unlocks the form without cancelling creation. After restarting the app, check Send records.')}
           actions={<>
-            {!frozenRequest?.createdBotId && <button type="button" className="secondary-button" disabled={!api.transportConnected} onClick={() => void reconcile()}>
+            {!frozenRequest?.createdBotId && <button type="button" className="secondary-button" disabled={!api.transportConnected || !targetOnline} onClick={() => void reconcile()}>
               {t('核对原请求', 'Check original request')}
             </button>}
             <button type="button" className="secondary-button" onClick={() => { onRequestId(null, frozenRequest!); setError(null); }}>
@@ -1238,7 +1245,7 @@ function CreateBotForm({
                 ...devices.map(device => ({
                   value: device.deviceId,
                   label: `${device.displayName || t('未命名设备', 'Unnamed device')}${device.online ? '' : t(' · 离线', ' · Offline')}`,
-                  disabled: !device.online,
+                  disabled: !device.online && !offlineRecords.includes(device.deviceId),
                 })),
               ]}
               ariaLabel={t('选择目标设备', 'Select target device')}
@@ -1266,7 +1273,7 @@ function CreateBotForm({
             {t('取消', 'Cancel')}
           </button>
         ) : null}
-        <button type="submit" className="primary-button" disabled={busy || locked || !api.transportConnected}>
+        <button type="submit" className="primary-button" disabled={busy || locked || !targetOnline || !api.transportConnected}>
           {busy ? t('正在创建…', 'Creating…') : t('创建 Bot', 'Create bot')}
         </button>
       </ActionBar>

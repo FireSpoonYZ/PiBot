@@ -1,5 +1,5 @@
 import { sameBrokerTarget } from '../src/connection/identity.ts';
-import { confirmFoundCreateBot } from '../src/connection/pendingRecords.ts';
+import { confirmFoundCreateBot, pendingIntentPolicy, runPendingIntentAction } from '../src/connection/pendingRecords.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -173,4 +173,52 @@ test('mobile create ownership survives profile changes on the native device, but
   assert.ok(changeCreateBotAttempt(owner, null, { ...attempt, requestId: 'replacement' }, storage));
   assert.equal(changeCreateBotAttempt(owner, attempt.requestId, null, storage), false);
   assert.equal(readCreateBotAttempt(createBotOwner('host', 'dev', 'C', { ...id, generation: 9 }), storage).requestId, 'replacement');
+});
+
+test('a late group retry timeout remains an attempt receipt, not a second unresolved business request', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-group-receipts-'));
+  const host = openHost({ dataRoot: root }), groups = openMessageLog({ dataRoot: root });
+  let store = openDesktopUiStore({ dataRoot: root });
+  t.after(() => { store.close(); groups.close(); host.close(); rmSync(root, { recursive: true, force: true }); });
+  const base = store.get();
+  store.replace({ expectedRevision: base.revision, state: { ...base.state, profiles: [{ id: 'p', title: 'test', kind: 'local', url: 'http://127.0.0.1:61000' }] } });
+  const members = ['first', 'second'].map(role => host.createBot({ role, requestId: role }));
+  const input = groupCreateInput(freezeGroupCreateAttempt(prepareGroupCreateDraft(members, 'team'), host.deviceId, 'group-id'));
+  let calls = 0;
+  const api = new BrokerClient({ async request(op, params) {
+    if (op === 'ui_get') return store.get();
+    if (op === 'ui_set') return store.replace(params);
+    assert.equal(op, 'call');
+    assert.equal(params.method, 'createScope');
+    const result = groups.createScope(params.params.input);
+    if (++calls === 2) throw { code: 'TIMEOUT', outcome: 'unconfirmed' };
+    return result;
+  } });
+  const original = api.setIdentity({ kind: 'local', profileId: 'p', targetDeviceId: host.deviceId });
+  api.setTransportConnected(true);
+  await api.mutateIntent(original, 'createScope', { input });
+  await assert.rejects(api.mutateIntent(original, 'createScope', { input }));
+  store.close(); store = openDesktopUiStore({ dataRoot: root });
+  await api.init();
+  api.setTransportConnected(false);
+  const target = api.identity;
+  const rows = api.snapshot.state.intents, [ok, unknown] = rows;
+  assert.equal(unknown.outcome, 'unconfirmed');
+  for (const foreign of [
+    { ...ok, profileId: 'other' }, { ...ok, targetDeviceId: 'other' },
+    { ...ok, params: { input: { ...input, title: 'other' } } },
+    { ...ok, result: { ...ok.result, scope: { ...ok.result.scope, members: [] } } },
+    { ...ok, result: { ...ok.result, authorityDeviceId: 'other' } },
+  ]) assert.equal(pendingIntentPolicy(unknown, [foreign, unknown]).view, 'attention');
+  assert.equal(pendingIntentPolicy(ok, rows).action, null, 'keep the only proof while another row needs it');
+  assert.deepEqual(pendingIntentPolicy(unknown, rows), { view: 'history', status: 'verified-retry', action: 'confirm-group' });
+  assert.equal(await runPendingIntentAction(api, target, unknown, 'confirm-group', () => true), 'confirmed');
+  const settled = store.get().state.intents;
+  assert.equal(settled.length, 2);
+  assert.deepEqual(settled[1].result, settled[0].result);
+  assert.equal(settled[1].error, undefined);
+  assert.equal(pendingIntentPolicy(settled[0], settled).action, 'remove');
+  assert.equal(await runPendingIntentAction(api, target, settled[1], 'remove', () => true), 'removed');
+  assert.equal(calls, 2, 'local confirmation and cleanup never send createScope');
+  assert.equal(groups.listScopeStates({}).items.length, 1);
 });

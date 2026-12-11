@@ -332,7 +332,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
   private matchesIntent(intent: DesktopUiIntent, identity: DesktopIdentity): boolean {
     const { target } = this.props;
     return pendingIntentInProfile(intent, identity) && intent.targetDeviceId === identity.targetDeviceId &&
-      pendingIntentPolicy(intent).view === this.state.view && (!target || target.deviceId === intent.targetDeviceId) &&
+      pendingIntentPolicy(intent, this.state.intents).view === this.state.view && (!target || target.deviceId === intent.targetDeviceId) &&
       !target?.botId && (!target?.scopeId || ('scopeId' in intent.params && intent.params.scopeId === target.scopeId));
   }
 
@@ -433,7 +433,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
     const params = intent.params as { role?: string; scopeId?: string };
     const target = params.scopeId ? { deviceId: intent.targetDeviceId, scopeId: params.scopeId } : undefined;
     const name = target && conversationName?.(target);
-    const { status, action } = pendingIntentPolicy(intent);
+    const { status, action } = pendingIntentPolicy(intent, this.state.intents);
     const canOpen = Boolean(target && name && onOpenConversation);
     const subject = params.role || name;
     return (
@@ -443,14 +443,14 @@ class PendingPanelInner extends Component<InnerProps, State> {
         status={pendingIntentLabel(status, t)}
         statusClass={status === 'failed' ? 'pending-state-rejected' : 'pending-outcome-' + status}
         statusRole={status === 'failed' || status === 'not-sent' ? 'alert' : 'status'}
-        action={action === 'confirm' && (
+        action={(action === 'confirm' || action === 'confirm-group') && (
           <button
             type="button"
             className="primary-button pending-primary-action"
-            onClick={() => void this.runIntent(identity, intent, 'confirm')}
-            disabled={!!this.state.busyId || !transportConnected}
+            onClick={() => void this.runIntent(identity, intent, action)}
+            disabled={!!this.state.busyId || (action === 'confirm' && !transportConnected)}
           >
-            {t('检查是否完成', 'Check if done')}
+            {action === 'confirm-group' ? t('用建群回执确认', 'Confirm from group receipt') : t('检查是否完成', 'Check if done')}
           </button>
         )}
         extraActions={(canOpen || action === 'remove') ? (
