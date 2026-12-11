@@ -1,13 +1,15 @@
-// 移动端「待发送」收件箱：合并所有目标设备的 pending 队列与创建/群聊变更 intents，
-// 一个列表、无状态筛选、无设备选择。数据面与 desktop PendingPanel 相同
-//（pending_list/send/reconcile/cancel + snapshot.state.intents 订阅），呈现层重写为
-// 用户语言（不写 requestId/messageId/回执/对账 等术语）。
-import { useCallback, useEffect, useRef, useState } from 'react';
+// 当前档案的发送记录：合并目标设备，保留卡片与折叠历史。
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Inbox, MessageSquare, Users, Bot } from 'lucide-react';
 import type { PendingRecord } from '../../../host-core/index.js';
 import type { DesktopUiIntent } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
+import {
+  pendingActionLabel, pendingIntentInProfile, pendingIntentLabel, pendingIntentPolicy, pendingRecordLabel,
+  pendingRecordPolicy, pendingViewStates, readPendingInboxPage, runPendingIntentAction, runPendingRecordAction,
+  samePendingIdentity, type PendingInboxPage, type PendingIntentAction, type PendingRecordAction,
+} from '../connection/pendingRecords.ts';
 import type { DevicesDirectoryItem } from '../../../host-core/index.js';
 import type { ScopeConversation } from '../gbot-ui';
 import type { UnifiedBotItem } from './shared';
@@ -26,10 +28,6 @@ interface Props {
   rooms: ScopeConversation[];
   onOpenSettings(): void;
 }
-
-type PendingOp = 'pending_send' | 'pending_reconcile' | 'pending_cancel';
-
-const NEED_STATES = new Set(['pending', 'unconfirmed', 'rejected', 'sending']);
 
 /** 卡片副标题时间：当天时:分、昨天、7 天内星期、其余月/日（沿用 ConversationRow 约定）。 */
 function formatWhen(iso: string, yesterday: string): string {
@@ -50,190 +48,128 @@ function formatWhen(iso: string, yesterday: string): string {
 }
 
 export function PendingInbox({ api, identity, transportConnected, devices, bots, rooms, onOpenSettings }: Props): ReactNode {
-  const text = useText();
-  const textRef = useRef(text);
-  textRef.current = text;
-  const t = useCallback((zh: string, en: string) => textRef.current(zh, en), []);
-  const [items, setItems] = useState<PendingRecord[]>([]);
-  const [intents, setIntents] = useState<DesktopUiIntent[]>([]);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [loadError, setLoadError] = useState('');
+  const t = useText();
+  const [errors, setErrors] = useState(() => new Map<string | null, string>());
   const [reloadTick, setReloadTick] = useState(0);
-  const [settled, setSettled] = useState<{ api: DesktopPanelApi | null; key: string }>({ api: null, key: '' });
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ api: DesktopPanelApi; key: string; page: PendingInboxPage } | null>(null);
+  const [busy, setBusy] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<PendingRecord | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<PendingRecord | null>(null);
   const epochRef = useRef(0);
   const inFlightRef = useRef(false);
+  const intents = useSyncExternalStore(
+    useCallback((listener: () => void) => api?.subscribe(listener) ?? (() => {}), [api]),
+    () => api?.snapshot?.state.intents ?? null,
+  );
+  const deviceIds = devices.map(d => d.deviceId);
+  const fetchKey = api && identity && samePendingIdentity(api.identity, identity)
+    ? JSON.stringify([identity.profileId, identity.kind, identity.targetDeviceId, identity.generation,
+        identity.kind === 'relay' ? deviceIds : [], reloadTick]) : '';
+  const page = fetchKey && loaded && loaded.api === api && loaded.key === fetchKey ? loaded.page : null;
+  const loading = !!fetchKey && !page;
+  const viewRef = useRef<{ api: Props['api']; key: string; online: boolean; historyOpen: boolean; page: PendingInboxPage | null } | null>(null);
+  useLayoutEffect(() => {
+    viewRef.current = { api, key: fetchKey, online: transportConnected, historyOpen: doneOpen, page };
+    return () => { viewRef.current = null; };
+  }, [api, fetchKey, transportConnected, doneOpen, page]);
+  const currentView = () => {
+    const view = viewRef.current;
+    return !!fetchKey && !!view && view.api === api && view.key === fetchKey && samePendingIdentity(api?.identity ?? null, identity);
+  };
 
-  // 订阅 snapshot.state.intents（同 PendingPanel.componentDidMount）。
-  useEffect(() => {
-    if (!api) { setIntents([]); return; }
-    setIntents(api.snapshot ? api.snapshot.state.intents : []);
-    return api.subscribe(() => {
-      const snap = api.snapshot;
-      setIntents(snap ? snap.state.intents : []);
-    });
-  }, [api]);
-
-  // 身份变化（profile/kind/device/generation）时清空并按全部目标设备重载。
-  const identityKey = identity
-    ? [identity.profileId, identity.kind, identity.targetDeviceId, identity.generation].join('|')
-    : '';
-  const devicesKey = identity?.kind === 'relay' ? devices.map(d => d.deviceId).join(',') : '';
-  const fetchKey = api && identity && (identity.kind !== 'relay' || devices.length > 0)
-    ? `${identityKey}|${devicesKey}|${reloadTick}`
-    : '';
-  const loading = Boolean(fetchKey) && (settled.api !== api || settled.key !== fetchKey);
-  const retry = useCallback(() => {
-    setLoadError('');
-    setReloadTick(v => v + 1);
-  }, []);
-
+  async function loadPage(current: () => boolean, previous?: PendingInboxPage): Promise<void> {
+    if (!api || !identity || !current()) return;
+    const next = await readPendingInboxPage(api, identity, deviceIds, previous);
+    if (next && current()) setLoaded({ api, key: fetchKey, page: next });
+  }
   useEffect(() => {
     const epoch = ++epochRef.current;
-    setItems([]);
-    setErrors({});
-    setLoadError('');
-    setDeleteTarget(null);
-    if (!api || !identity || !fetchKey) {
-      setSettled({ api, key: fetchKey });
-      return;
-    }
-    // relay 覆盖目录全部设备；local 只有本机目标。
-    const targets: DesktopIdentity[] = identity.kind === 'relay'
-      ? devices.map(d => api.identityForTarget(d.deviceId))
-      : [identity];
-    if (targets.length === 0) {
-      setSettled({ api, key: fetchKey });
-      return;
-    }
-    let cancelled = false;
-    // shortcut: 每台设备只取前 50 条，队列很长时再加分页
-    void Promise.allSettled(targets.map(target =>
-      Promise.resolve().then(() => api.pending(target, 'pending_list', { options: { limit: 50, cursor: null } })),
-    )).then(results => {
-      // 旧身份（epoch 已推进）或已卸载的结果直接丢弃，同 PendingPanel.isCurrent。
-      if (cancelled || epochRef.current !== epoch) return;
-      const merged: PendingRecord[] = [];
-      const failures: string[] = [];
-      for (const result of results) {
-        if (result.status === 'fulfilled') {
-          merged.push(...(result.value?.items ?? []));
-        } else {
-          const reason = result.reason;
-          let msg = '';
-          if (reason instanceof Error && reason.message) {
-            msg = reason.message;
-          } else if (typeof reason === 'string' && reason.trim()) {
-            msg = reason.trim();
-          } else if (typeof reason === 'object' && reason !== null) {
-            const parsed = splitErrorCode(reason);
-            msg = parsed.code && parsed.message ? `${parsed.code}: ${parsed.message}` : (parsed.message || parsed.code || '');
-          }
-          failures.push(msg || t('加载待发送消息失败', 'Failed to load pending messages'));
-        }
-      }
-      merged.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
-      setItems(merged);
-      setLoadError(failures.length > 0 ? failures[0] : '');
-      setSettled({ api, key: fetchKey });
-    });
-    return () => { cancelled = true; };
+    setLoaded(null);
+    setErrors(new Map());
+    setCancelTarget(null);
+    void loadPage(() => epochRef.current === epoch && currentView());
+    return () => { epochRef.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, fetchKey]);
 
-  /** 每条记录用它自己的 targetDeviceId 对应 identity 执行操作。 */
-  const identityForRecord = useCallback((record: { targetDeviceId: string }): DesktopIdentity | null => {
-    if (!api || !identity) return null;
-    return identity.kind === 'relay' ? api.identityForTarget(record.targetDeviceId) : identity;
-  }, [api, identity]);
-
-  const run = useCallback(async (record: PendingRecord, op: PendingOp): Promise<void> => {
-    const target = identityForRecord(record);
-    if (!api || !target || inFlightRef.current) return;
+  async function runExclusive(id: string | null, action: (current: () => boolean) => Promise<void>): Promise<void> {
+    if (!viewRef.current?.page || !currentView() || inFlightRef.current) return;
     const epoch = epochRef.current;
+    const current = () => epochRef.current === epoch && currentView();
     inFlightRef.current = true;
-    setBusyId(record.id);
-    setErrors(prev => { const next = { ...prev }; delete next[record.id]; return next; });
+    setBusy(true);
+    setErrors(prev => { const next = new Map(prev); next.delete(id); return next; });
     try {
-      const updated = await api.pending(target, op, { id: record.id });
-      if (epochRef.current !== epoch) return;
-      setItems(prev => prev.map(it => (it.id === record.id ? updated : it)));
+      await action(current);
     } catch (e) {
-      if (epochRef.current !== epoch) return;
-      setErrors(prev => ({ ...prev, [record.id]: errorText(e) }));
+      if (current()) setErrors(prev => new Map(prev).set(id, errorText(e)));
     } finally {
       inFlightRef.current = false;
-      setBusyId(null);
+      if (viewRef.current) setBusy(false);
     }
-  }, [api, identityForRecord]);
+  }
 
-  // 照搬 PendingPanel.reconcileBotIntent：findByRequest 只读查询，查到才写 responded。
-  const reconcileBotIntent = useCallback(async (intent: DesktopUiIntent): Promise<void> => {
-    const target = identityForRecord(intent);
-    if (!api || !target || inFlightRef.current || !transportConnected) return;
-    const epoch = epochRef.current;
-    inFlightRef.current = true;
-    setBusyId(intent.id);
-    setErrors(prev => { const next = { ...prev }; delete next[intent.id]; return next; });
-    try {
-      const params = intent.params as { requestId: string };
-      const bot = await api.call(target, 'findByRequest', { requestId: params.requestId });
-      if (epochRef.current !== epoch) return;
-      if (bot) await api.updateIntent(intent.id, { outcome: 'responded', result: bot });
-    } catch (e) {
-      if (epochRef.current !== epoch) return;
-      setErrors(prev => ({ ...prev, [intent.id]: errorText(e) }));
-    } finally {
-      inFlightRef.current = false;
-      setBusyId(null);
-    }
-  }, [api, identityForRecord, transportConnected]);
+  function run(item: PendingRecord, op: PendingRecordAction): Promise<void> {
+    return runExclusive(item.id, async current => {
+      if (!api || !viewRef.current?.page?.items.includes(item)) return;
+      const target = api.identityForTarget(item.targetDeviceId);
+      const updated = await runPendingRecordAction(api, target, item, op,
+        () => current() && (op === 'pending_cancel' || viewRef.current?.online === true));
+      if (updated === undefined || !current()) return;
+      setLoaded(prev => {
+        if (!prev || prev.api !== api || prev.key !== fetchKey) return prev;
+        const items = updated === null ? prev.page.items.filter(it => it.id !== item.id)
+          : prev.page.items.map(it => it.id === item.id ? updated : it);
+        return { ...prev, page: { ...prev.page, items } };
+      });
+    });
+  }
 
-  const removeIntent = useCallback(async (intent: DesktopUiIntent): Promise<void> => {
-    if (!api || inFlightRef.current) return;
-    const epoch = epochRef.current;
-    inFlightRef.current = true;
-    setBusyId(intent.id);
-    setErrors(prev => { const next = { ...prev }; delete next[intent.id]; return next; });
-    try {
-      await api.deleteIntent(intent.id);
-    } catch (e) {
-      if (epochRef.current !== epoch) return;
-      setErrors(prev => ({ ...prev, [intent.id]: errorText(e) }));
-    } finally {
-      inFlightRef.current = false;
-      setBusyId(null);
-    }
-  }, [api]);
+  function runIntent(intent: DesktopUiIntent, action: PendingIntentAction): Promise<void> {
+    return runExclusive(intent.id, async current => {
+      if (!api || !identity || !pendingIntentInProfile(intent, identity)) return;
+      const target = api.identityForTarget(intent.targetDeviceId);
+      const result = await runPendingIntentAction(api, target, intent, action, row => current() && pendingIntentInProfile(row, identity) &&
+        (action !== 'confirm' || viewRef.current?.online === true) &&
+        (pendingIntentPolicy(row).view === 'attention' || viewRef.current?.historyOpen === true));
+      if (result === 'not-found' && current()) {
+        setErrors(prev => new Map(prev).set(intent.id, t('暂时无法确认创建结果。', 'Could not confirm creation result yet.')));
+      }
+    });
+  }
 
-  const deviceName = useCallback((deviceId: string): string => {
-    return devices.find(d => d.deviceId === deviceId)?.displayName || t('本机', 'Local');
-  }, [devices, t]);
-
+  const deviceName = (deviceId: string): string => devices.find(d => d.deviceId === deviceId)?.displayName ||
+    (identity?.kind === 'local' ? t('本机', 'Local') : deviceId);
+  const retry = () => setReloadTick(v => v + 1);
   const offline = !transportConnected;
-  const needIntents = intents.filter(i => i.outcome !== 'responded');
-  const doneIntents = intents.filter(i => i.outcome === 'responded');
-  const needItems = items.filter(i => NEED_STATES.has(i.state));
-  const doneItems = items.filter(i => i.state === 'accepted');
+  const profileIntents = fetchKey && identity ? intents?.filter(it => pendingIntentInProfile(it, identity)) ?? [] : [];
+  const needIntents = profileIntents.filter(it => pendingIntentPolicy(it).view === 'attention');
+  const doneIntents = profileIntents.filter(it => pendingIntentPolicy(it).view === 'history');
+  const needItems = page?.items.filter(it => pendingViewStates.attention.includes(it.state)) ?? [];
+  const doneItems = page?.items.filter(it => pendingViewStates.history.includes(it.state)) ?? [];
   const doneCount = doneItems.length + doneIntents.length;
-  const isEmpty = needItems.length === 0 && needIntents.length === 0 && doneCount === 0;
+  const hasMore = !!page?.cursors.size;
+  const isEmpty = !hasMore && needItems.length === 0 && needIntents.length === 0 && doneCount === 0;
+  let loadError = page ? errors.get(null) ?? '' : '';
+  if (page?.failures.size) {
+    const parsed = splitErrorCode(page.failures.values().next().value);
+    loadError = [parsed.code, parsed.message].filter(Boolean).join(': ') || t('加载待发送消息失败', 'Failed to load pending messages');
+  }
 
   const renderError = (id: string): ReactNode => {
-    const raw = errors[id];
+    const raw = errors.get(id);
     if (!raw) return null;
     const parsed = humanizeError(raw, t);
     return <p className="pending-card-error" role="alert">{parsed?.title ?? raw}</p>;
   };
 
   const renderRecord = (item: PendingRecord): ReactNode => {
-    const anyBusy = busyId !== null;
     const bot = item.kind === 'primary'
-      ? bots.find(b => b.deviceId === item.targetDeviceId && b.botId === item.botId)
+      ? bots.find(b => b.deviceId === item.targetDeviceId && b.botId === item.botId && (b.hostKind === 'local' ||
+          (b.remoteIdentity?.profileId === identity?.profileId && b.remoteIdentity?.kind === identity?.kind)))
       : undefined;
     const room = item.kind === 'room'
-      ? rooms.find(r => r.scope.scope.scopeId === item.scopeId)
+      ? rooms.find(r => r.scope.scope.scopeId === item.scopeId && r.identity.profileId === identity?.profileId && r.identity.kind === identity?.kind)
       : undefined;
     const title = item.kind === 'primary'
       ? (bot?.role || t('已删除的 Bot', 'Deleted Bot'))
@@ -241,50 +177,25 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
     const time = formatWhen(item.updatedAt || item.createdAt, t('昨天', 'Yesterday'));
     const subtitle = deviceName(item.targetDeviceId) + (time ? ' · ' + time : '');
 
-    let statusLine = '';
-    let primaryBtn: ReactNode = null;
-    let secondaryBtn: ReactNode = null;
-    let tone: 'todo' | 'warn' | 'error' | 'ok' = 'todo';
-    if (item.state === 'pending') {
-      statusLine = t('还没发出', 'Not sent yet');
-      primaryBtn = (
-        <button type="button" className="grok-done-pill-btn" disabled={anyBusy || offline}
-          onClick={() => void run(item, 'pending_send')}>
-          {t('发送', 'Send')}
-        </button>
-      );
-      secondaryBtn = (
-        <button type="button" className="hub-outline-btn" disabled={anyBusy}
-          onClick={() => setDeleteTarget(item)}>
-          {t('删除', 'Delete')}
-        </button>
-      );
-    } else if (item.state === 'sending') {
-      statusLine = t('正在发送…', 'Sending…');
-      tone = 'warn';
-    } else if (item.state === 'unconfirmed') {
-      statusLine = t('可能已送达，待确认', 'Maybe delivered');
-      tone = 'warn';
-      primaryBtn = (
-        <button type="button" className="grok-done-pill-btn" disabled={anyBusy || offline}
-          onClick={() => void run(item, 'pending_reconcile')}>
-          {t('检查是否送达', 'Check delivery')}
-        </button>
-      );
-    } else if (item.state === 'rejected') {
-      tone = 'error';
-      const parsed = item.lastError ? humanizeError(item.lastError.code + ': ' + item.lastError.outcome, t) : null;
-      statusLine = parsed?.title ? t('发送失败：', 'Failed: ') + parsed.title : t('发送失败', 'Send failed');
-      primaryBtn = (
-        <button type="button" className="grok-done-pill-btn" disabled={anyBusy || offline}
-          onClick={() => void run(item, 'pending_reconcile')}>
-          {t('再检查一次', 'Check again')}
-        </button>
-      );
-    } else {
-      statusLine = t('已送达', 'Delivered');
-      tone = 'ok';
+    const { status, primary, canCancel } = pendingRecordPolicy(item);
+    let statusLine = pendingRecordLabel(item, t);
+    if (status === 'rejected' && item.lastError) {
+      const parsed = humanizeError(item.lastError.code + ': ' + item.lastError.outcome, t);
+      if (parsed?.title) statusLine += t('：', ': ') + parsed.title;
     }
+    const tone = status === 'rejected' ? 'error' : status === 'accepted' ? 'ok' : status === 'pending' ? 'todo'
+      : status === 'cancelled' ? 'cancelled' : 'warn';
+    const primaryBtn = primary && (
+      <button type="button" className="grok-done-pill-btn" disabled={busy || offline}
+        onClick={() => void run(item, primary)}>
+        {pendingActionLabel(primary, item, t)}
+      </button>
+    );
+    const secondaryBtn = canCancel && (
+      <button type="button" className="hub-outline-btn" disabled={busy} onClick={() => setCancelTarget(item)}>
+        {t('取消发送', 'Cancel send')}
+      </button>
+    );
 
     return (
       <div key={item.id} className="pending-card">
@@ -321,7 +232,6 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
   };
 
   const renderIntent = (intent: DesktopUiIntent): ReactNode => {
-    const anyBusy = busyId !== null;
     const params = intent.params as { role?: string; title?: string; input?: { title?: string } };
     const name =
       intent.method === 'createBot' ? (params.role || t('Bot', 'Bot'))
@@ -333,38 +243,17 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
       : intent.method === 'updateScope' ? t('更新群聊「' + name + '」', 'Update group "' + name + '"')
       : t('解散群聊', 'Dissolve group');
 
-    let statusLine = '';
-    let primaryBtn: ReactNode = null;
-    let hint: ReactNode = null;
-    if (intent.outcome === 'unconfirmed') {
-      statusLine = t('可能已完成，待确认', 'Maybe done');
-      if (intent.method === 'createBot') {
-        primaryBtn = (
-          <button type="button" className="grok-done-pill-btn" disabled={anyBusy || offline}
-            onClick={() => void reconcileBotIntent(intent)}>
-            {t('检查是否完成', 'Check if done')}
-          </button>
-        );
-      } else {
-        hint = <span className="pending-card-hint">{t('稍后到群聊里看看', 'Check the group later')}</span>;
-      }
-    } else if (intent.outcome === 'not-sent') {
-      statusLine = t('没有发出', 'Not sent');
-      primaryBtn = (
-        <button type="button" className="hub-outline-btn" disabled={anyBusy}
-          onClick={() => void removeIntent(intent)}>
-          {t('移除', 'Remove')}
-        </button>
-      );
-    } else {
-      statusLine = t('已完成', 'Done');
-      primaryBtn = (
-        <button type="button" className="hub-outline-btn" disabled={anyBusy}
-          onClick={() => void removeIntent(intent)}>
-          {t('移除', 'Remove')}
-        </button>
-      );
-    }
+    const { status, action } = pendingIntentPolicy(intent);
+    const tone = status === 'responded' ? 'ok' : status === 'unconfirmed' ? 'warn' : 'error';
+    const hint = status === 'unconfirmed' && !action && (
+      <span className="pending-card-hint">{t('稍后到群聊里看看', 'Check the group later')}</span>
+    );
+    const primaryBtn = action && (
+      <button type="button" className={action === 'confirm' ? 'grok-done-pill-btn' : 'hub-outline-btn'}
+        disabled={busy || (action === 'confirm' && offline)} onClick={() => void runIntent(intent, action)}>
+        {action === 'confirm' ? t('检查是否完成', 'Check if done') : t('移除', 'Remove')}
+      </button>
+    );
     return (
       <div key={intent.id} className="pending-card">
         <div className="pending-card-avatar">
@@ -377,10 +266,10 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
           </div>
           <div className="pending-card-foot">
             <span
-              className={'pending-card-status is-' + (intent.outcome === 'responded' ? 'ok' : intent.outcome === 'unconfirmed' ? 'warn' : 'error')}
-              role={intent.outcome === 'not-sent' ? 'alert' : 'status'}
+              className={'pending-card-status is-' + tone}
+              role={tone === 'error' ? 'alert' : 'status'}
             >
-              {statusLine}
+              {pendingIntentLabel(status, t)}
             </span>
             {hint}
             {primaryBtn && <div className="pending-card-actions">{primaryBtn}</div>}
@@ -452,11 +341,9 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
   }
 
   const parsedLoadError = loadError ? humanizeError(loadError, t) : null;
-  const activeDeleteTarget = deleteTarget
-    ? needItems.find(it => it.id === deleteTarget.id && it.state === 'pending') ?? null
-    : null;
-  const deletePreview = (() => {
-    const raw = activeDeleteTarget?.text?.trim().replace(/\s+/g, ' ') ?? '';
+  const activeCancelTarget = cancelTarget && needItems.includes(cancelTarget) ? cancelTarget : null;
+  const cancelPreview = (() => {
+    const raw = activeCancelTarget?.text?.trim().replace(/\s+/g, ' ') ?? '';
     if (!raw) return '';
     const chars = Array.from(raw);
     return chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : raw;
@@ -484,7 +371,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
           role="status"
           compact
           title={t('当前未联网', 'Offline')}
-          detail={t('可以删除消息，联网后才能发送。', 'Messages can be deleted now and sent once you are back online.')}
+          detail={t('可以取消待发消息，联网后才能发送或核对。', 'You can cancel queued messages now, and send or check delivery once back online.')}
         />
       )}
       {needItems.map(renderRecord)}
@@ -494,7 +381,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
           <button type="button" className="pending-done-toggle" onClick={() => setDoneOpen(o => !o)}
             aria-expanded={doneOpen}>
             {doneOpen ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
-            <span>{t(`已完成（${doneCount}）`, `Done (${doneCount})`)}</span>
+            <span>{t(`历史记录（${doneCount}）`, `History (${doneCount})`)}</span>
           </button>
           {doneOpen && (
             <>
@@ -504,25 +391,31 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
           )}
         </section>
       )}
+      {page && hasMore && (
+        <button type="button" className="hub-outline-btn" disabled={busy}
+          onClick={() => void runExclusive(null, current => loadPage(current, page))}>
+          {t('加载更多', 'Load more')}
+        </button>
+      )}
       <ConfirmDialog
-        open={activeDeleteTarget !== null}
-        title={t('删除待发送消息？', 'Delete pending message?')}
+        open={activeCancelTarget !== null}
+        title={t('取消发送这条消息？', 'Cancel this message?')}
         description={
-          deletePreview
-            ? t(`确定要删除「${deletePreview}」吗？删除后不会发送且无法恢复。`, `Delete "${deletePreview}"? It will not be sent and cannot be undone.`)
-            : t('确定要删除这条未发出的消息吗？删除后不会发送且无法恢复。', 'Delete this unsent message? It will not be sent and cannot be undone.')
+          cancelPreview
+            ? t(`「${cancelPreview}」将不会发送。此操作无法撤销。`, `"${cancelPreview}" will not be sent. This cannot be undone.`)
+            : t('这条消息将不会发送。此操作无法撤销。', 'This message will not be sent. This cannot be undone.')
         }
         danger
-        busy={busyId !== null}
-        confirmLabel={t('删除', 'Delete')}
-        cancelLabel={t('取消', 'Cancel')}
+        busy={busy}
+        confirmLabel={t('取消发送', 'Cancel send')}
+        cancelLabel={t('保留消息', 'Keep message')}
         onCancel={() => {
-          if (busyId === null) setDeleteTarget(null);
+          if (!busy) setCancelTarget(null);
         }}
         onConfirm={() => {
-          if (!activeDeleteTarget || busyId !== null) return;
-          const target = activeDeleteTarget;
-          setDeleteTarget(null);
+          if (!activeCancelTarget || busy) return;
+          const target = activeCancelTarget;
+          setCancelTarget(null);
           void run(target, 'pending_cancel');
         }}
       />
