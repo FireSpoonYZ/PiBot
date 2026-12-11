@@ -10,6 +10,7 @@ import {
 } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
+import { sameBrokerTarget } from '../connection/identity.ts';
 import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
 import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
@@ -315,9 +316,7 @@ export function RemotePendingComposer({
     return composer.captureQueueRecall(() => mountedRef.current && !editingTurnRef.current && composerSessionRef.current === seq && ownerCurrent());
   }
   useLayoutEffect(() => {
-    queueEditorRef.current = (owner, current) => owner.api === api && owner.botId === botId && owner.identity.kind === identity.kind &&
-      owner.identity.profileId === identity.profileId && owner.identity.targetDeviceId === identity.targetDeviceId &&
-      owner.identity.generation === identity.generation ? captureQueueEditor(current) : null;
+    queueEditorRef.current = (owner, current) => owner.api === api && owner.botId === botId && sameBrokerTarget(owner.identity, identity) ? captureQueueEditor(current) : null;
     return () => { queueEditorRef.current = null; };
   });
 

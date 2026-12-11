@@ -12,14 +12,15 @@ import type {
 } from '../../../host-core/index.js';
 import { composerReceiptIdentityCurrent, keepComposerReceipt, readComposerReceipt, type ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
 export type { ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
-import type { QueueRecallEditor } from '../../../web/src/queuedRecall';
+import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
+import { mergeRecalledParts, type QueueRecallEditor } from '../../../web/src/queuedRecall.ts';
 import {
   IMAGE_MAX_COUNT,
   dedupeAttachmentMetas,
-  mergeWithdrawnIntoDraft,
 } from '../../../web/src/composerFlowControl.ts';
 import {
   bodyPartsEqual,
+  compactComposerParts,
   extractCenterFileRefs,
   flattenBodyParts,
 } from '../../../web/src/center-files/bodyParts.ts';
@@ -102,8 +103,6 @@ export interface ChatComposerState {
   releaseIfNotSent(handle: ChatComposerHandle, confirmedBeforeEnqueue?: boolean): { ok: boolean; error?: string };
 }
 
-const MAX_COMPOSER_CENTER_FILE_REFS = 16;
-
 const EMPTY_BODY_PARTS: BodyPart[] = [];
 const EMPTY_FILES: DesktopDraftFileRef[] = [];
 const EMPTY_ATTACHMENTS: ImageAttachment[] = [];
@@ -117,88 +116,6 @@ function errText(e: unknown): string {
     if (message) return message;
   }
   return String(e);
-}
-
-/** 轻量安全规范化：合并相邻文本、去除空文本、超 16 个芯片时将多余项降级为纯文本，绝不抛异常。 */
-function safeNormalizeParts(parts?: readonly BodyPart[]): BodyPart[] {
-  if (!parts || parts.length === 0) return [];
-  const out: BodyPart[] = [];
-  let refCount = 0;
-  const pushText = (text: string) => {
-    if (!text) return;
-    const prev = out[out.length - 1];
-    if (prev && prev.type === 'text') prev.text += text;
-    else out.push({ type: 'text', text });
-  };
-  for (const part of parts) {
-    if (part.type === 'text') {
-      pushText(part.text);
-    } else if (part.type === 'centerFile') {
-      if (refCount < MAX_COMPOSER_CENTER_FILE_REFS) {
-        refCount += 1;
-        out.push({
-          type: 'centerFile',
-          libraryId: part.libraryId,
-          fileId: part.fileId,
-          nameAtInsert: part.nameAtInsert,
-        });
-      } else {
-        pushText(`@${part.nameAtInsert}`);
-      }
-    }
-  }
-  return out;
-}
-
-export function mergeRecalledParts(
-  existingText: string,
-  existingParts: readonly BodyPart[],
-  recalledTexts: readonly string[],
-  recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-): { text: string; bodyParts: BodyPart[] } {
-  const count = Math.max(recalledTexts.length, recalledBodyParts?.length ?? 0);
-  const chunks: BodyPart[][] = [];
-  let anyCenterFile = extractCenterFileRefs(existingParts).length > 0;
-  for (let i = 0; i < count; i += 1) {
-    const text = recalledTexts[i];
-    const bp = recalledBodyParts?.[i];
-    if (bp?.length) {
-      const norm = safeNormalizeParts(bp);
-      const flat = flattenBodyParts(norm);
-      const hasRefs = extractCenterFileRefs(norm).length > 0;
-      if ((!text || flat === text) && (hasRefs || flat.trim())) {
-        if (hasRefs) anyCenterFile = true;
-        chunks.push(norm);
-        continue;
-      }
-    }
-    if (typeof text === 'string' && text.trim()) chunks.push([{ type: 'text', text }]);
-  }
-  if (!anyCenterFile) {
-    const nextText = mergeWithdrawnIntoDraft(existingText, chunks.map(flattenBodyParts));
-    return { text: nextText, bodyParts: nextText ? [{ type: 'text', text: nextText }] : EMPTY_BODY_PARTS };
-  }
-  if (chunks.length === 0) {
-    const normExisting = safeNormalizeParts(existingParts);
-    return {
-      text: flattenBodyParts(normExisting),
-      bodyParts: normExisting.length > 0 ? normExisting : EMPTY_BODY_PARTS,
-    };
-  }
-  const existingNorm = safeNormalizeParts(existingParts);
-  const hasExisting =
-    extractCenterFileRefs(existingNorm).length > 0 || flattenBodyParts(existingNorm).trim().length > 0;
-  const ordered = hasExisting ? [...chunks, existingNorm] : chunks;
-  const combined: BodyPart[] = [];
-  ordered.forEach((chunk, idx) => {
-    if (idx > 0) combined.push({ type: 'text', text: '\n' });
-    combined.push(...chunk);
-  });
-  const merged = safeNormalizeParts(combined);
-  return {
-    text: flattenBodyParts(merged),
-    bodyParts: merged.length > 0 ? merged : EMPTY_BODY_PARTS,
-  };
 }
 
 function isMidFlightPhase(phase: ChatComposerAttemptPhase): boolean {
@@ -539,7 +456,7 @@ export function useChatComposer(opts: {
   const editBodyParts = useCallback((parts: readonly BodyPart[]) => {
     const cur = editable();
     if (!cur) return;
-    const bodyParts = safeNormalizeParts(parts);
+    const bodyParts = compactComposerParts(parts);
     if (!bodyPartsEqual(cur.bodyParts, bodyParts)) updateEditor({ ...cur, text: flattenBodyParts(bodyParts), bodyParts });
   }, [editable, updateEditor]);
   const editText = useCallback((text: string) => editBodyParts(text ? [{ type: 'text', text }] : []), [editBodyParts]);
@@ -587,11 +504,9 @@ export function useChatComposer(opts: {
   const handled = useMemo(() => new Set<string>(), [activeSessionKey, identity?.generation]);
   function captureQueueRecall(isCurrent: () => boolean): QueueRecallEditor {
     const current = () => {
-      const broker = apiRef.current.identity;
-      const owner = identityRef.current;
-      return Boolean(identity && owner && broker && mountedRef.current && activeSessionKey &&
-        editorRef.current.sessionKey === activeSessionKey && owner.targetDeviceId === identity.targetDeviceId && owner.generation === identity.generation &&
-        broker.profileId === identity.profileId && broker.kind === identity.kind && broker.generation === identity.generation && isCurrent());
+      return Boolean(identity && apiRef.current === api && mountedRef.current && activeSessionKey &&
+        editorRef.current.sessionKey === activeSessionKey && sameBrokerTarget(identityRef.current, identity) &&
+        composerReceiptIdentityCurrent(api, identity) && isCurrent());
     };
     return {
       current, handled,

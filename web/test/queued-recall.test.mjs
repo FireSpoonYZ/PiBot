@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { openPendingClient } from '../../host-core/pending-client.js';
 import { HOST_ATTACHED_IMAGE_LINE_PREFIX, mergeQueuedStripItems } from '../src/composerFlowControl.ts';
-import { recallQueuedSnapshot, stopWithQueueRecall } from '../src/queuedRecall.ts';
+import { mergeRecalledParts, recallQueuedSnapshot, stopWithQueueRecall } from '../src/queuedRecall.ts';
 
 test('queue recall: SQLite cancellation and Host withdrawals restore only confirmed input to the originating editor', async t => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'queue-recall-'));
@@ -18,6 +18,9 @@ test('queue recall: SQLite cancellation and Host withdrawals restore only confir
   const tail = `\nMy own line:\n${HOST_ATTACHED_IMAGE_LINE_PREFIX}/my/path`;
   const text = `@notes${tail}`;
   const parts = [chip, { type: 'text', text: tail }];
+  assert.deepEqual(mergeRecalledParts('legacy draft', [], [text], [parts]), {
+    text: text + '\nlegacy draft', bodyParts: [chip, { type: 'text', text: tail + '\nlegacy draft' }],
+  });
   const a = await enqueue('local', text, { bodyParts: parts });
   const b = await enqueue('both', 'queued twice');
   const photo = { id: 'b'.repeat(64), name: 'b.png', mimeType: 'image/png', size: 68, width: 1, height: 1 };

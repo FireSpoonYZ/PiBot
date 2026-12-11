@@ -1,4 +1,5 @@
 import { terminalPendingRejection } from '../../host-core/pending-record-state.js';
+import { compactComposerParts, flattenBodyParts, hasCenterFileRefs, mergeBodyPartsList, plainTextToBodyParts } from './center-files/bodyParts.ts';
 import type { BodyPart } from '../../center-contract/index.js';
 import type {
   AbortBotResult, ImageAttachment, PendingCursor, PendingListPage, PendingRecord,
@@ -6,7 +7,7 @@ import type {
 } from '../../host-core/index.js';
 import type { DesktopIdentity, DesktopViewApi } from './connection/types.ts';
 import {
-  IMAGE_MAX_COUNT, IMAGE_MAX_TOTAL_BYTES, resolveAttachmentMetasByIds, type UnifiedQueuedStripItem,
+  IMAGE_MAX_COUNT, IMAGE_MAX_TOTAL_BYTES, mergeWithdrawnIntoDraft, resolveAttachmentMetasByIds, type UnifiedQueuedStripItem,
 } from './composerFlowControl.ts';
 
 type PendingPrimary = Extract<PendingRecord, { kind: 'primary' }>;
@@ -16,6 +17,28 @@ type RecalledInput = Pick<WithdrawnTurnItem, 'requestId' | 'text' | 'attachments
 function samePendingRow(rec: PendingRecord | null, row: PendingPrimary): rec is PendingPrimary {
   return rec?.kind === 'primary' && rec.id === row.id && rec.requestId === row.requestId &&
     rec.botId === row.botId && rec.targetDeviceId === row.targetDeviceId;
+}
+
+export function mergeRecalledParts(
+  existingText: string, existingParts: readonly BodyPart[], recalledTexts: readonly string[],
+  recalledParts: readonly (readonly BodyPart[] | undefined)[] = [],
+): { text: string; bodyParts: BodyPart[] } {
+  const chunks: BodyPart[][] = [];
+  for (let i = 0; i < Math.max(recalledTexts.length, recalledParts.length); i++) {
+    const text = recalledTexts[i];
+    const parts = compactComposerParts(recalledParts[i] ?? []);
+    const flat = flattenBodyParts(parts);
+    if ((!text || flat === text) && (hasCenterFileRefs(parts) || flat.trim())) chunks.push(parts);
+    else if (text?.trim()) chunks.push(plainTextToBodyParts(text));
+  }
+  if (!hasCenterFileRefs(existingParts) && !chunks.some(hasCenterFileRefs)) {
+    const text = mergeWithdrawnIntoDraft(existingText, chunks.map(flattenBodyParts));
+    return { text, bodyParts: plainTextToBodyParts(text) };
+  }
+  const existing = existingParts.length ? existingParts : plainTextToBodyParts(existingText);
+  if (!chunks.length || hasCenterFileRefs(existing) || flattenBodyParts(existing).trim()) chunks.push([...existing]);
+  const bodyParts = compactComposerParts(mergeBodyPartsList(chunks, '\n'));
+  return { text: flattenBodyParts(bodyParts), bodyParts };
 }
 
 export interface QueueRecallEditor {
