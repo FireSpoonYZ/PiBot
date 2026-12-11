@@ -2,8 +2,8 @@ import {
   CenterApiError,
   createCenterApi,
   createFetchCenterTransport,
-} from '../web/src/center-admin';
-import type { SetupRequest, SetupStatus } from '../web/src/center-admin';
+} from '../web/src/center-admin/transport.ts';
+import type { SetupRequest, SetupStatus } from '../web/src/center-admin/transport.ts';
 import type {
   ApiError,
   LoginRequest,
@@ -73,6 +73,9 @@ export const api = {
     return result;
   },
   async login(body: LoginRequest) {
+    if (!webTransport.getCsrfToken()) {
+      await api.session();
+    }
     const result = await centerApi.login(body);
     webTransport.setCsrfToken(result.csrfToken);
     return result;

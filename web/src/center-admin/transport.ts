@@ -254,7 +254,6 @@ export function createFetchCenterTransport(options: FetchCenterTransportOptions 
     ): Promise<T> {
       const headers = new Headers();
       const isPublicQrAuth =
-        path === '/api/session' ||
         path === '/api/session/qr' ||
         (path.startsWith('/api/session/qr/') && path.endsWith('/claim'));
       if (method !== 'GET' && !isPublicQrAuth) {
