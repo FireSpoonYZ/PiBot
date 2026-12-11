@@ -148,6 +148,8 @@ test('mobile create ownership survives profile changes on the native device, but
   assert.equal(data.has(CREATE_ATTEMPT_KEY), false);
 
   const owner = createBotOwner('host', 'dev', 'C', id);
+  assert.deepEqual(createBotOwner('host', 'dev', 'https://CENTER.example:443/', id),
+    createBotOwner('host', 'dev', 'https://center.example', id));
   const attempt = { target: 'host', requestId: 'first' };
   assert.ok(changeCreateBotAttempt(owner, null, attempt, storage));
   assert.equal(changeCreateBotAttempt(owner, null, attempt, storage), false);

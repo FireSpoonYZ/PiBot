@@ -84,7 +84,6 @@ import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
 import type { BodyPart, BotAvatar, CenterFileRecord } from '../../center-contract/index.js';
-import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
 import { GOOGLE_APPROVAL_ACTION } from '../../center-contract/google-workspace.js';
 import type { DesktopIdentity, DesktopPanelApi } from './connection/types.ts';
 import type { DesktopUiProfile, CenterModelPicker } from '../../host-core/desktop-client.js';
@@ -130,7 +129,7 @@ import {
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
 import { botAvatarKey, saveCentralBotAvatar, syncBotAvatarConfigs } from './botAvatarSync';
-import { applyBotPresetAfterCreate, formatPresetApplyWarning, type BotPresetItem } from './botPresets';
+import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul, type BotPresetItem } from './botPresets';
 import {
   canSteerBotActivity,
   canStopBotActivity,
@@ -3778,7 +3777,9 @@ export function HostPage({
     const entry = nav.stackRef.current.at(-1);
     const client = remoteClientRef.current;
     const target = createViewTargetRef.current;
-    const sameAuth = () => localBotsMounted.current && localBotsScopeRef.current === scope &&
+    const binding = centerConnectionRef.current.bindingEpoch;
+    const epoch = binding?.current;
+    const sameAuth = () => binding?.current === epoch && !centerConnectionRef.current.busy && localBotsMounted.current && localBotsScopeRef.current === scope &&
       (!device || device === localHostRef.current?.deviceId) &&
       (remoteIdentity ? client === remoteClientRef.current && sameBrokerTarget(remoteIdentity, client?.api.identity) : !remoteClientRef.current?.api.identity);
     return { sameAuth, samePage: () => sameAuth() && nav.stackRef.current.at(-1) === entry && createViewTargetRef.current === target };
@@ -4528,6 +4529,13 @@ export function HostPage({
   const createAttempt = useMemo(() => {
     try { return readCreateBotAttempt(createOwner, localStorage); } catch { return null; }
   }, [createOwner, createRevision]);
+  const offlineCreateTargets = useMemo(() => {
+    if (screen !== 'bot-edit' || editMode !== 'create' || !remoteIdentity) return [];
+    try {
+      return remoteDevices.filter(d => !d.online && readCreateBotAttempt(
+        createBotOwner(d.deviceId, localHost?.deviceId, createCenter, remoteIdentity), localStorage)).map(d => d.deviceId);
+    } catch { return []; }
+  }, [screen, editMode, remoteDevices, localHost?.deviceId, createCenter, remoteIdentity, createRevision]);
   const reconcileCreateAttempt = () => {
     if (action.busy || !createOwner || !createAttempt || createAttempt.createdBotId) return;
     const { samePage, sameAuth } = captureCreateView();
@@ -4537,14 +4545,14 @@ export function HostPage({
       try {
         let bot: HostBot | null;
         if (target === 'local') {
-          const snap = await ensureLocalHostRunning();
+          const snap = await BotHost.snapshot();
           if (!localBotsMounted.current || snap?.phase !== 'running' || !snap.deviceId || snap.deviceId !== localHost?.deviceId ||
               snap.deviceId !== localHostRef.current?.deviceId) throw new Error(t('原本机设备不可用。', 'Original local device unavailable.'));
           bot = (await BotHost.call({ method: 'findByRequest', params: { requestId } })).result as HostBot | null;
           if (!localBotsMounted.current || localHostRef.current?.deviceId !== snap.deviceId || (bot && bot.deviceId !== snap.deviceId)) return;
         } else {
           const api = remoteClientRef.current?.api;
-          if (!api?.transportConnected || !sameAuth()) throw new Error(t('原连接不可用', 'Original connection unavailable'));
+          if (!api?.transportConnected || !sameAuth() || !remoteDevices.some(d => d.deviceId === target && d.online)) throw new Error(t('原连接不可用', 'Original connection unavailable'));
           const identity = api.identityForTarget(target);
           const found = await api.call(identity, 'findByRequest', { requestId });
           if (!sameAuth() || (found && (!found.botId || !await confirmFoundCreateBot(api, identity, requestId, found, sameAuth)))) return;
@@ -4626,9 +4634,9 @@ export function HostPage({
           const centerTarget = api && remoteConnected && remoteIdentity && deviceId &&
             (remoteIdentity.kind === 'relay' || remoteIdentity.targetDeviceId === deviceId)
             ? api.identityForTarget(deviceId) : null;
-          const getSoul = async () => parseBotSoul(local
+          const getSoul = async () => initialBotSoul(parseBotSoul(local
             ? (await BotHost.call({ method: 'getBotSoul', params: { botId: created.botId } })).result
-            : await api!.call(targetIdentity!, 'getBotSoul', { botId: created.botId }));
+            : await api!.call(targetIdentity!, 'getBotSoul', { botId: created.botId })), created.role, t);
           const setSoul = async (expectedRevision: string, text: string) => {
             if (!authorized()) throw new Error(t('原连接不可用', 'Original connection unavailable'));
             const params = { botId: created.botId, input: { expectedRevision, text } };
@@ -4650,7 +4658,7 @@ export function HostPage({
             if (isCurrent()) setSelectedCreatePresetId(null);
             refreshCenter ||= presetResult.enabledSkillNames.length > 0;
             const warning = formatPresetApplyWarning(presetResult, t);
-            if (warning) partial = true;
+            if (presetResult.incomplete) partial = true;
             if (warning && isCurrent()) notify({ id: `bot-preset-apply:${created.botId}`, tone: 'warning', title: warning, durationMs: 7000 });
           } else if (local && soulDraft.trim()) {
             try {
@@ -4667,9 +4675,8 @@ export function HostPage({
               const target = { deviceId: centerTarget.targetDeviceId, botId: created.botId };
               const cfg = await api.broker(centerTarget, 'center_bot_model_get', target);
               if (!authorized() || !api.transportConnected) return;
-              await api.broker(centerTarget, 'center_bot_model_set', { ...target, expectedRevision: cfg.revision,
-                value: applyBotModelOverridePatch(cfg.overrides, { modelRef }),
-              });
+              const patch = initialBotModelPatch(cfg, modelRef, t);
+              if (patch) await api.broker(centerTarget, 'center_bot_model_set', { ...target, ...patch });
               assignedModelRef = modelRef;
               refreshCenter = true;
             } catch (error) { warn(error); }
@@ -7900,6 +7907,7 @@ export function HostPage({
           onChangeModelRef={setEditModelRef}
           createAttempt={createAttempt}
           otherCreateProfile={false}
+          offlineCreateTargets={offlineCreateTargets}
           onReconcileCreateAttempt={reconcileCreateAttempt}
           onClearCreateAttempt={() => { if (!action.busy && createOwner && createAttempt) changeCreate(createOwner, createAttempt.requestId, null); }}
           hasRemoteConfigured={hasRemoteConfigured}

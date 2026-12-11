@@ -28,7 +28,7 @@ import { openPackageManager } from '../../center-server/packages/index.js';
 import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
 import { createOperationTools } from '../../host-core/operation-tools.js';
-import { applyBotPresetAfterCreate, formatPresetApplyWarning } from '../src/botPresets.ts';
+import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul } from '../src/botPresets.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const centerRequire = createRequire(new URL('../../center-server/package.json', import.meta.url));
@@ -1150,6 +1150,7 @@ test('applyBotPresetAfterCreate skips disabled/uninstalled skills with non-fatal
     t: zh,
   });
 
+  assert.equal(result.incomplete, undefined);
   assert.equal(soulCalled, false, 'whitespace-only soul should not call getSoul/setSoul');
   assert.equal(result.soulApplied, false);
   assert.deepEqual(result.enabledSkillNames, ['PR 审查清单']);
@@ -1210,6 +1211,7 @@ test('applyBotPresetAfterCreate never throws on partial SOUL or skill failures a
     },
   });
 
+  assert.equal(res1.incomplete, true);
   assert.equal(res1.soulApplied, false);
   assert.deepEqual(res1.enabledSkillNames, ['故障时间线整理', '方案规格模板']);
   assert.equal(res1.warnings.length, 2);
@@ -1237,4 +1239,14 @@ test('applyBotPresetAfterCreate never throws on partial SOUL or skill failures a
   assert.equal(res2.warnings.length, 1);
   assert.match(res2.warnings[0], /missing current revision/);
   assert.ok(formatPresetApplyWarning(res2));
+});
+
+test('create setup never borrows a later SOUL or model revision', () => {
+  const en = (_, text) => text;
+  assert.throws(() => initialBotSoul({ text: 'a later edit', revision: 'edited' }, 'Original', en), /not overwritten/);
+  assert.equal(initialBotSoul({ text: 'Original', revision: 'seed' }, 'Original', en).revision, 'seed');
+  const cfg = { overrides: { thinkingLevel: 'high' }, revision: 0 };
+  assert.deepEqual(initialBotModelPatch(cfg, 'A', en), { expectedRevision: 0, value: { thinkingLevel: 'high', modelRef: 'A' } });
+  assert.throws(() => initialBotModelPatch({ ...cfg, revision: 1 }, 'A', en), /not overwritten/);
+  assert.equal(initialBotModelPatch({ revision: 2, overrides: { modelRef: 'A' } }, 'A', en), null);
 });

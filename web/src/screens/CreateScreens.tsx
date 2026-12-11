@@ -37,6 +37,7 @@ export interface CreateBotScreenProps {
   onChangeModelRef(next: string): void;
   createAttempt: CreateBotAttempt | null;
   otherCreateProfile: boolean;
+  offlineCreateTargets?: readonly string[];
   onReconcileCreateAttempt(): void;
   onClearCreateAttempt(): void;
   hasRemoteConfigured: boolean;
@@ -73,6 +74,7 @@ export function CreateBotScreen({
   onChangeModelRef,
   createAttempt,
   otherCreateProfile,
+  offlineCreateTargets = [],
   onReconcileCreateAttempt,
   onClearCreateAttempt,
   hasRemoteConfigured,
@@ -155,7 +157,8 @@ export function CreateBotScreen({
         <button
           type="button"
           className="grok-done-pill-btn"
-          disabled={action.busy || Boolean(createAttempt) || !editName.trim()}
+          disabled={action.busy || Boolean(createAttempt) || !editName.trim() ||
+            (editTargetHost !== 'local' && !mustCreatePrimaryBot && (!remoteConnected || !remoteDevices.some(d => d.deviceId === editTargetHost && d.online)))}
           onClick={onSave}
         >
           <LabelStack
@@ -191,7 +194,7 @@ export function CreateBotScreen({
                 {!createAttempt.createdBotId && <button
                   type="button"
                   className="grok-done-pill-btn"
-                  disabled={otherCreateProfile}
+                  disabled={otherCreateProfile || (createAttempt.target !== 'local' && (!remoteConnected || !remoteDevices.some(d => d.deviceId === createAttempt.target && d.online)))}
                   onClick={onReconcileCreateAttempt}
                 >
                   {t('按原 ID 对账', 'Reconcile Original ID')}
@@ -431,7 +434,7 @@ export function CreateBotScreen({
                 >
                   <option value="local">{t('本机', 'Local')}</option>
                   {remoteDevices.filter(device => device.deviceId !== localDeviceId).map(device => (
-                    <option key={device.deviceId} value={device.deviceId} disabled={!device.online}>
+                    <option key={device.deviceId} value={device.deviceId} disabled={!device.online && !offlineCreateTargets.includes(device.deviceId)}>
                       {device.displayName || device.deviceId}{device.platform ? ` · ${device.platform}` : ''}{device.online ? '' : t(' · 离线', ' · Offline')}
                     </option>
                   ))}

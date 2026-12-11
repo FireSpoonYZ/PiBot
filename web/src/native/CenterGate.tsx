@@ -40,6 +40,8 @@ const isDocumentHidden = (): boolean => typeof document !== 'undefined' && docum
 export const ActiveCenter = createContext('');
 
 export interface CenterConnectionContextValue {
+  /** Invalidated synchronously when a binding operation starts, before native IPC settles. */
+  bindingEpoch?: Readonly<{ current: number }>;
   url: string;
   setUrl: (v: string) => void;
   deviceId: string;
@@ -683,6 +685,7 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
   const hasSavedCenter = Boolean(saved?.url || (!statusLoadedOnce && initialCachedCenterUrl));
 
   const contextValue: CenterConnectionContextValue = {
+    bindingEpoch: epoch,
     url,
     setUrl,
     deviceId,

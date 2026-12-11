@@ -1,3 +1,6 @@
+import { formatInitialBotSoul } from '../../host-core/bot-prompt.js';
+import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
+import type { BotModelConfig } from '../../center-contract/index.js';
 import type {
   BotPresetCategory,
   CenterBotPreset,
@@ -11,6 +14,7 @@ export type BotPresetItem = CenterBotPreset;
 export type PresetTranslateFn = (zh: string, en: string) => string;
 
 export interface ApplyPresetResult {
+  incomplete?: true;
   soulApplied: boolean;
   enabledSkillNames: string[];
   warnings: string[];
@@ -25,6 +29,20 @@ export interface ApplyBotPresetOptions {
 }
 
 const defaultTranslate: PresetTranslateFn = (_zh, en) => en;
+
+/** Initialization may consume the seed revision, never a later editor's revision. Older Hosts seeded just the role. */
+export function initialBotSoul<T extends { text: string; revision: string }>(soul: T | undefined, role: string, t: PresetTranslateFn) {
+  if (!soul || (soul.text !== role && soul.text !== formatInitialBotSoul(role))) {
+    throw new Error(t('人设已变更或无法核对，未覆盖。', 'SOUL changed or could not be verified; it was not overwritten.'));
+  }
+  return soul;
+}
+
+export function initialBotModelPatch(cfg: BotModelConfig, modelRef: string, t: PresetTranslateFn) {
+  if (cfg.overrides.modelRef === modelRef) return null;
+  if (cfg.revision !== 0) throw new Error(t('模型配置已变更，未覆盖。', 'Model settings changed; they were not overwritten.'));
+  return { expectedRevision: cfg.revision, value: applyBotModelOverridePatch(cfg.overrides, { modelRef }) };
+}
 
 function errorSummary(err: unknown): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
@@ -48,6 +66,7 @@ export async function applyBotPresetAfterCreate({
   enableSkill,
   t = defaultTranslate,
 }: ApplyBotPresetOptions): Promise<ApplyPresetResult> {
+  let incomplete = false;
   let soulApplied = false;
   const enabledSkillNames: string[] = [];
   const warnings: string[] = [];
@@ -57,12 +76,14 @@ export async function applyBotPresetAfterCreate({
       const current = await getSoul();
       const revision = typeof current?.revision === 'string' ? current.revision.trim() : '';
       if (!revision) {
+        incomplete = true;
         warnings.push(t('人设写入失败：未能读取当前人设版本', 'Failed to apply SOUL: missing current revision'));
       } else {
         await setSoul(revision, preset.soul);
         soulApplied = true;
       }
     } catch (err) {
+      incomplete = true;
       const detail = errorSummary(err);
       warnings.push(t(`人设写入失败：${detail}`, `Failed to apply SOUL: ${detail}`));
     }
@@ -78,12 +99,13 @@ export async function applyBotPresetAfterCreate({
       await enableSkill(skill.installationId);
       enabledSkillNames.push(label);
     } catch (err) {
+      incomplete = true;
       const detail = errorSummary(err);
       warnings.push(t(`启用技能「${label}」失败：${detail}`, `Failed to enable skill "${label}": ${detail}`));
     }
   }
 
-  return { soulApplied, enabledSkillNames, warnings };
+  return { soulApplied, enabledSkillNames, warnings, ...(incomplete && { incomplete: true as const }) };
 }
 
 /** Format non-fatal preset initialization warnings into one user-facing notice, or null if all succeeded. */

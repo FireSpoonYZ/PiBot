@@ -1,3 +1,4 @@
+import { normalizeCenterUrlOrigin } from '../gbot-ui/scopeCache.ts';
 import type { DesktopIdentity } from '../connection/types';
 import type { CreateBotAttempt } from '../screens/types';
 
@@ -7,7 +8,7 @@ export function createBotOwner(target: string, deviceId: string | null | undefin
   const prefix = 'bot-hub-create-attempt-v2:';
   if (target === 'local') return deviceId ? { key: prefix + JSON.stringify(['local', deviceId]), target, profileId: undefined } : null;
   if (!target || !id?.profileId || (id.kind === 'local' ? id.targetDeviceId !== target : !center)) return null;
-  return { key: prefix + JSON.stringify(['remote', center, id.kind, id.profileId, target]), target, profileId: id.profileId };
+  return { key: prefix + JSON.stringify(['remote', normalizeCenterUrlOrigin(center), id.kind, id.profileId, target]), target, profileId: id.profileId };
 }
 type Owner = NonNullable<ReturnType<typeof createBotOwner>>;
 type StorageApi = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
