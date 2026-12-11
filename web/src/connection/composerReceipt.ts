@@ -60,6 +60,11 @@ export function matchesComposerSubmission(value: unknown, input: SubmissionInput
   return r.attachments == null || (Array.isArray(r.attachments) && sameIds(r.attachments.map(a => a?.id), input.attachments));
 }
 
+/** A native submission ID or a terminal status supersedes an old admission failure. */
+export function matchesAwaitingAdmission(value: unknown, input: SubmissionInput): value is PrimarySubmission {
+  return matchesComposerSubmission(value, input) && value.status === 'queued' && value.submissionId === null;
+}
+
 function sameSubmissionIdentity(a: PrimarySubmission, b: PrimarySubmission): boolean {
   return a.botId === b.botId && a.requestId === b.requestId &&
     (a.submissionId === null || b.submissionId === null || a.submissionId === b.submissionId) &&

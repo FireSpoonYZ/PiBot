@@ -1,3 +1,4 @@
+import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
 import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 import { confirmFoundCreateBot } from '../../../web/src/connection/pendingRecords.ts';
 // Bot 私聊 lane（desktop/web）：Hub 列表栏 + 主对话舞台 + 右侧工作台抽屉。
@@ -100,7 +101,7 @@ import type {
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
-import { composerReceiptIdentityCurrent } from '../../../web/src/connection/composerReceipt.ts';
+import { composerReceiptIdentityCurrent, matchesAwaitingAdmission } from '../../../web/src/connection/composerReceipt.ts';
 import { settleComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
@@ -590,13 +591,6 @@ interface TurnAdmissionView {
 
 const TURN_ADMISSION_PHASES = new Set(['queued', 'checking', 'synchronizing', 'failed']);
 
-/** Host-queued 回执：status queued 且 submissionId null，本地持久化后等待准入与原生提交。 */
-interface HostQueuedReceipt {
-  status: 'queued';
-  submissionId: null;
-  admission: TurnAdmissionView | null;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -619,15 +613,6 @@ function readTurnAdmission(value: unknown): TurnAdmissionView | null {
     ...(value.source === 'primary' || value.source === 'background' ? { source: value.source } : {}),
     error,
   };
-}
-
-/** 从 PendingRecord.receipt 读取 queued/null-submission 与可选 admission；二者皆缺返回 null。 */
-function readHostQueuedReceipt(record: PendingRecord | null): HostQueuedReceipt | null {
-  if (!record || !isRecord(record.receipt)) return null;
-  const r = record.receipt;
-  const admission = readTurnAdmission(r.admission);
-  if (r.status === 'queued' && r.submissionId === null) return { status: 'queued', submissionId: null, admission };
-  return admission ? { status: 'queued', submissionId: null, admission } : null;
 }
 
 function formatTime(iso: string | null | undefined): string {
@@ -4071,32 +4056,22 @@ function PrimaryChatPane({
     const current = api.identity;
     if (!current) return null;
     let cursor: PendingCursor | null = null;
-    let fallback: PendingRecord | null = null;
     for (let pageNo = 0; pageNo < 20; pageNo += 1) {
       const page: PendingListPage = await api.pending(current, 'pending_list', { options: { limit: 50, cursor } });
-      if (preferredRequestId) {
-        const exact = page.items.find(
-          (item: PendingRecord) => item.kind === 'primary' && item.botId === bot.botId && item.requestId === preferredRequestId,
-        );
-        if (exact) return exact;
-      }
-      if (!fallback) {
-        fallback = page.items.find(
-          (item: PendingRecord) => item.kind === 'primary' && item.botId === bot.botId && readHostQueuedReceipt(item) !== null,
-        ) ?? null;
-        if (fallback && !preferredRequestId) return fallback;
-      }
+      const row = page.items.find(item => item.kind === 'primary' && item.targetDeviceId === current.targetDeviceId && item.botId === bot.botId &&
+        (preferredRequestId ? item.requestId === preferredRequestId : matchesAwaitingAdmission(item.receipt, item)));
+      if (row) return row;
       cursor = page.nextCursor;
       if (!cursor) break;
     }
-    return fallback;
+    return null;
   }
 
   /** 显式刷新 Host 准入状态；找不到等待记录即清空显示。 */
   async function refreshTurnAdmission() {
     try {
       const rec = await findHostAdmissionRecord(turnAdmission?.requestId);
-      if (isCurrentSession()) setTurnAdmission(rec ? readHostQueuedReceipt(rec)?.admission ?? null : null);
+      if (isCurrentSession()) setTurnAdmission(rec?.kind === 'primary' && matchesAwaitingAdmission(rec.receipt, rec) ? readTurnAdmission(rec.receipt.admission) : null);
     } catch (e) {
       if (isCurrentSession()) reportUnlessTargetOffline(api, e);
     }
@@ -4118,8 +4093,8 @@ function PrimaryChatPane({
     setSendError(null);
     try {
       const found = await findHostAdmissionRecord(failedRequestId);
-      const rec = found?.kind === 'primary' && found.targetDeviceId === current.targetDeviceId && found.requestId === failedRequestId
-        ? found : null;
+      const rec = found?.kind === 'primary' ? found : null;
+      if (rec && (terminalPendingRejection(rec) || (rec.receipt && !matchesAwaitingAdmission(rec.receipt, rec)))) return;
       const edited = lastEditedAdmissionRef.current;
       const original = rec ?? (edited?.sess === sess && edited.botId === bot.botId ? edited : null);
       if (!original) return;

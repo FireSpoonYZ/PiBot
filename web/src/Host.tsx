@@ -1,7 +1,7 @@
 import { sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesComposerSubmission } from './connection/composerReceipt.ts';
+import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission } from './connection/composerReceipt.ts';
 import { selectActiveLiveTool } from './liveToolActivity';
 import {
   Archive,
@@ -4334,11 +4334,12 @@ export function HostPage({
     if (!bot || !entry || entry.pending.botKey !== bot.key || retryAdmissionInFlightRef.current) return;
     const session = chatComposerSessionRef.current;
     const epoch = chatHistoryEpoch.current;
+    const input = { ...entry.pending, botId: bot.botId, targetDeviceId: bot.deviceId };
     const currentAdmission = () => {
       const current = pendingByBot.current.get(activeChatScope);
       if (!isSameChatComposerSession(activeChatScope, session) || chatHistoryEpoch.current !== epoch ||
         current?.pending.requestId !== failedRequestId || chatAdmissionRef.current?.requestId !== failedRequestId ||
-        (current.receipt && (current.receipt.status !== 'queued' || current.receipt.submissionId !== null))) return null;
+        (current.receipt && !matchesAwaitingAdmission(current.receipt, input))) return null;
       return chatAdmissionRef.current;
     };
     if (currentAdmission()?.phase !== 'failed') return;
@@ -4368,8 +4369,8 @@ export function HostPage({
         const receipt = await submitAdmissionRetry(bot.botId, entry.pending, currentAdmission, submit);
         const current = pendingByBot.current.get(activeChatScope);
         if (receipt && current && currentAdmission()?.requestId === receipt.requestId &&
-          (current.receipt === entry.receipt || current.pending.admission?.phase === 'failed')) {
-          updatePending({ pending: { ...current.pending, phase: 'accepted', admission: receipt.admission ?? null }, receipt });
+          (current.receipt === entry.receipt || current.pending.admission?.phase === 'failed' || receipt.status !== 'queued' || receipt.submissionId !== null)) {
+          applySubmissionReceipt(activeChatScope, bot, receipt);
         }
       } catch (error) {
         // Retry failure (including not-sent) says nothing about the original acceptance.

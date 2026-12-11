@@ -1,3 +1,4 @@
+import { matchesComposerSubmission } from './connection/composerReceipt.ts';
 import type {
   ImageAttachment,
   PendingRecord,
@@ -20,10 +21,11 @@ type Submit = RemoteControlMethodMap['submit'];
 /** An explicit retry replays the frozen submit fields, never an outbox transition or a new message. */
 export async function submitAdmissionRetry(
   botId: string,
-  { requestId, text, bodyParts, attachments, delivery }: SubmissionInput,
+  original: SubmissionInput,
   currentAdmission: () => { requestId: string; phase: string } | null,
   submit: (params: Submit['params']) => Promise<Submit['result']>,
 ): Promise<Submit['result'] | null> {
+  const { requestId, text, bodyParts, attachments, delivery } = original;
   const failed = currentAdmission();
   if (!requestId || failed?.requestId !== requestId || failed.phase !== 'failed') return null;
   try {
@@ -34,7 +36,7 @@ export async function submitAdmissionRetry(
       ...(delivery ? { delivery } : {}),
     });
     // The Host may publish queued/checking for this request before submit returns.
-    return currentAdmission()?.requestId === requestId && receipt.botId === botId && receipt.requestId === requestId ? receipt : null;
+    return currentAdmission()?.requestId === requestId && matchesComposerSubmission(receipt, { ...original, botId }) ? receipt : null;
   } catch (error) {
     const current = currentAdmission();
     if (current?.requestId === requestId && current.phase === 'failed') throw error;

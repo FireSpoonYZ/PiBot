@@ -6,7 +6,7 @@ const original = {
   botId: 'bot-A', requestId: 'failed-A', text: ' quoted draft ', attachments: ['first', 'second'],
   bodyParts: [{ type: 'text', text: ' quoted draft ' }], delivery: 'steer',
 };
-const accepted = { botId: original.botId, requestId: original.requestId, status: 'queued', submissionId: null };
+const accepted = { botId: original.botId, requestId: original.requestId, status: 'queued', submissionId: null, conversationId: null, answerText: null, reason: null };
 const failed = { phase: 'failed', requestId: original.requestId };
 const record = Object.freeze({ ...original, pendingId: 'outbox', phase: 'accepted', receipt: accepted });
 
@@ -38,7 +38,7 @@ test('not-sent and unknown retry outcomes leave the original acceptance intact',
 });
 
 test('admission retry ignores a mismatched receipt and late success or failure after replacement', async () => {
-  for (const wrong of [{ requestId: 'other' }, { botId: 'other' }]) {
+  for (const wrong of [{ requestId: 'other' }, { botId: 'other' }, { status: 'invalid' }, { text: 'different' }, { attachments: [{ id: 'second' }, { id: 'first' }] }]) {
     assert.equal(await submitAdmissionRetry(original.botId, record, () => failed, async () => ({ ...accepted, ...wrong })), null);
   }
   for (const settle of [d => d.resolve(accepted), d => d.reject(new Error('old retry'))]) {
