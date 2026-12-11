@@ -1,5 +1,11 @@
-import { sameBrokerTarget } from './connection/identity.ts';
+import { sameBrokerSession, sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
+import {
+  buildScheduleSaveAction,
+  hasScheduleDraftChanges,
+  loadScheduleEditDetail,
+  scheduleValidationMessage,
+} from './scheduleEditing.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
 import { selectActiveLiveTool } from './liveToolActivity';
@@ -406,23 +412,6 @@ function isLocalAndroidBot(
   return Boolean(bot && (bot.hostKind === 'local' || bot.platform?.toLowerCase() === 'android'));
 }
 
-function areScheduleDraftsEqual(a: BotScheduleDraft, b: BotScheduleDraft): boolean {
-  const aWeekdays = a.repeat === 'weekly' ? a.weekdays.slice().sort((x, y) => x - y).join(',') : '';
-  const bWeekdays = b.repeat === 'weekly' ? b.weekdays.slice().sort((x, y) => x - y).join(',') : '';
-  return (
-    a.title === b.title &&
-    a.prompt === b.prompt &&
-    a.repeat === b.repeat &&
-    a.time === b.time &&
-    (a.repeat === 'once' ? (a.date ?? '') : '') === (b.repeat === 'once' ? (b.date ?? '') : '') &&
-    aWeekdays === bWeekdays &&
-    (a.repeat === 'monthly' ? a.monthDay : 0) === (b.repeat === 'monthly' ? b.monthDay : 0) &&
-    a.alarmMode === b.alarmMode &&
-    (a.alarmMode === 'alarmClock' ? a.vibrate : false) === (b.alarmMode === 'alarmClock' ? b.vibrate : false) &&
-    (a.repeat === 'once' ? a.deleteAfterRun : false) === (b.repeat === 'once' ? b.deleteAfterRun : false)
-  );
-}
-
 export interface HostPageProps {
   /** Called when hardware/gesture Back reaches a root screen (e.g. mobileHide() on Android). */
   onBack?(): void;
@@ -597,6 +586,7 @@ export function HostPage({
   const chatLoadGeneration = useRef(0);
   const profileLoadGeneration = useRef(0);
   const scheduleLoadGeneration = useRef(0);
+  const scheduleEditSessionRef = useRef(0);
   const [createAttempt, setCreateAttemptState] = useState<CreateBotAttempt | null>(() => {
     try { return JSON.parse(localStorage.getItem(CREATE_ATTEMPT_KEY) || 'null'); } catch { return null; }
   });
@@ -664,6 +654,8 @@ export function HostPage({
   const [scopedChatLive, setScopedChatLive] = useState<ScopedLiveState<BotLiveState> | undefined>();
   const connectionEpochRef = useRef(connectionEpoch);
   connectionEpochRef.current = connectionEpoch;
+  const activeCenterRef = useRef(activeCenter);
+  activeCenterRef.current = activeCenter;
   const chatLiveForBot = (bot: UnifiedBotItem | null | undefined, scopeKey: string): BotLiveState | undefined => {
     const binding = buildScopedLiveBinding(bot, scopeKey, localHost?.deviceId || '', connectionEpoch);
     return matchesScopedLiveBinding(scopedChatLive, binding) ? scopedChatLive?.state : undefined;
@@ -2455,6 +2447,20 @@ export function HostPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeSessionKey]);
 
+  // Keep a local draft through unrelated Center reconnects. A different owner cannot inherit it.
+  const scheduleOwner = activeBot && JSON.stringify([activeBot.key, activeBot.deviceId, activeBot.primaryConversationId,
+    ...(activeBot.hostKind === 'remote' ? [activeCenter, activeBot.remoteIdentity?.profileId, activeBot.remoteIdentity?.kind] : [])]);
+  useLayoutEffect(() => {
+    setBotScheduleState(prev => prev.botKey ? { ...prev, botKey: undefined, tasks: [] } : prev);
+    setBotSchedulesLoadError('');
+  }, [scheduleOwner]);
+  useLayoutEffect(() => {
+    scheduleEditSessionRef.current += 1;
+    setScheduleEditing(null);
+    setScheduleDraftBaseline(null);
+    setScheduleDeleteTarget(null);
+  }, [scheduleOwner, screen === 'bot-schedules']);
+
   const scopeAccountKey = `${localHost?.deviceId ?? 'nodev'}|${remoteIdentity?.profileId ?? '-'}|${remoteIdentity?.kind ?? '-'}`;
   const scopeAccountRef = useRef(scopeAccountKey);
   useEffect(() => {
@@ -2834,13 +2840,26 @@ export function HostPage({
     };
   }, []);
 
+  const scheduleContext = useCallback((bot: UnifiedBotItem) => {
+    const page = nav.stackRef.current.at(-1);
+    const center = activeCenterRef.current;
+    const epoch = connectionEpochRef.current;
+    return () => {
+      if (page !== nav.stackRef.current.at(-1) || page?.botKey !== bot.key || deletingBots.current.has(bot.key)) return false;
+      if (bot.hostKind === 'local') return !bot.deviceId || !localHostRef.current?.deviceId || bot.deviceId === localHostRef.current.deviceId;
+      return activeCenterRef.current === center && connectionEpochRef.current === epoch &&
+        sameBrokerSession(remoteClientRef.current?.api.identity, bot.remoteIdentity);
+    };
+  }, [nav.stackRef]);
+
   // Load per-Bot Scheduled Tasks
   const loadBotSchedules = useCallback(
     async (bot: UnifiedBotItem) => {
       if (deletingBots.current.has(bot.key)) return;
       const t = tRef.current;
+      const current = scheduleContext(bot);
       const generation = ++scheduleLoadGeneration.current;
-      const isCurrent = () => generation === scheduleLoadGeneration.current;
+      const isCurrent = () => generation === scheduleLoadGeneration.current && current();
       setBotSchedulesLoading(true);
       setBotSchedulesLoadError('');
       try {
@@ -2902,11 +2921,24 @@ export function HostPage({
           setBotSchedulesLoadError(errorText(err) || t('定时任务加载失败，请重试。', 'Failed to load schedules. Please retry.'));
         }
       } finally {
-        if (isCurrent()) setBotSchedulesLoading(false);
+        if (generation === scheduleLoadGeneration.current) setBotSchedulesLoading(false);
       }
     },
-    [ensureLocalHostRunning, syncLocalBots, updateBotMeta],
+    [ensureLocalHostRunning, syncLocalBots, updateBotMeta, scheduleContext],
   );
+
+  const schedulePageBot = screen === 'bot-schedules' || screen === 'bot-profile' ? activeBot : null;
+  const schedulePageBotRef = useRef(schedulePageBot);
+  schedulePageBotRef.current = schedulePageBot;
+  const scheduleRemoteGeneration = schedulePageBot?.remoteIdentity?.generation;
+  const scheduleReachable = !!schedulePageBot && (schedulePageBot.hostKind === 'local' ||
+    (remoteConnected && !!schedulePageBot.remoteIdentity && schedulePageBot.online !== false));
+  useEffect(() => {
+    const bot = schedulePageBotRef.current;
+    if (bot && scheduleReachable) void loadBotSchedules(bot);
+    else setBotSchedulesLoading(false);
+    return () => { scheduleLoadGeneration.current += 1; };
+  }, [screen, scheduleOwner, scheduleRemoteGeneration, scheduleReachable, connectionEpoch, loadBotSchedules]);
 
   // Load SOUL for the active Bot when entering profile or edit
   const loadBotSoul = useCallback(
@@ -3254,8 +3286,10 @@ export function HostPage({
     setModelTarget(null);
     setVaultTargetKey(null);
     setDmSelectedScopeId(null);
+    scheduleEditSessionRef.current += 1;
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
+
     setScheduleDeleteTarget(null);
     if (!action.busy) {
       action.setError('');
@@ -3455,7 +3489,6 @@ export function HostPage({
     setActiveBotKey(bot.key);
     nav.push({ screen: 'bot-profile', botKey: bot.key });
     void loadBotSoul(bot);
-    void loadBotSchedules(bot);
   };
 
   const openBotSchedules = (bot: UnifiedBotItem) => {
@@ -3463,12 +3496,13 @@ export function HostPage({
     setChatTopMenuOpen(false);
     setComposerMenuOpen(false);
     setActiveBotKey(bot.key);
+    scheduleEditSessionRef.current += 1;
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
+
     setScheduleDeleteTarget(null);
     setScheduleFilter('all');
     nav.push({ screen: 'bot-schedules', botKey: bot.key });
-    void loadBotSchedules(bot);
   };
 
   // 经中心权威通道重新读取 cwd 与 CAS revision；未连中心且为本机 Bot 时直接读取本机 cwd，不报死锁错误。
@@ -4744,6 +4778,8 @@ export function HostPage({
         chatLoadGeneration.current += 1;
         chatHistoryEpoch.current += 1;
         profileLoadGeneration.current += 1;
+        scheduleLoadGeneration.current += 1;
+        scheduleEditSessionRef.current += 1;
         cancelActiveObservation();
       }
       let deleted = false;
@@ -5124,29 +5160,8 @@ export function HostPage({
     });
 
 
-  // Resolve targetBotId and primaryConversationId for Local Bot Schedule operations
-  const resolveLocalBotScheduleOwner = async (): Promise<{
-    botId: string;
-    conversationId: string;
-    botKey: string;
-  } | null> => {
-    if (!activeBot || activeBot.hostKind !== 'local') return null;
-    const snap = await ensureLocalHostRunning();
-    if (!snap || snap.phase !== 'running') {
-      throw new Error(t('正在启动本机运行环境，请稍后重试', 'Starting local runtime, please try again'));
-    }
-    const targetBotId = activeBot.botId;
-    const targetKey = activeBot.key;
-    const latestBots = await syncLocalBots(snap);
-    const matched = latestBots.find(b => b.botId === targetBotId);
-    const convId = activeBot.primaryConversationId || matched?.primaryConversationId || '';
-    if (!convId) {
-      throw new Error(t('未找到该 Bot 的主会话标识', 'Primary conversation ID not found for this Bot'));
-    }
-    return { botId: targetBotId, conversationId: convId, botKey: targetKey };
-  };
-
   const openScheduleCreate = () => {
+    scheduleEditSessionRef.current += 1;
     setScheduleCustomWeekdays(false);
     const initialDraft: BotScheduleDraft = {
       title: '',
@@ -5164,198 +5179,92 @@ export function HostPage({
     setScheduleEditing('new');
   };
 
-  const populateScheduleDraft = (task: BotScheduleTask) => {
-    const days =
-      task.weekdays && task.weekdays.length > 0
-        ? task.weekdays.slice().sort((a, b) => a - b)
-        : [task.weekday ?? 1];
-    const isCustomWeekly =
-      task.repeat === 'weekly' && days.join(',') !== '1,2,3,4,5' && days.join(',') !== '6,7';
-    setScheduleCustomWeekdays(isCustomWeekly);
-    const initialDraft: BotScheduleDraft = {
-      id: task.id,
-      revision: task.revision,
-      title: task.title || '',
-      prompt: task.prompt ?? '',
-      repeat: task.repeat,
-      time: task.time || '08:00',
-      date: task.date,
-      weekdays: days,
-      monthDay: task.monthDay ?? 1,
-      alarmMode: task.alarmMode === 'exact' ? 'exact' : 'alarmClock',
-      vibrate: Boolean(task.vibrate),
-      deleteAfterRun: Boolean(task.deleteAfterRun),
-    };
-    setScheduleDraft(initialDraft);
-    setScheduleDraftBaseline(initialDraft);
+  const callSchedule = async (bot: UnifiedBotItem, input: Record<string, unknown>, current: () => boolean) => {
+    if (bot.hostKind === 'local') {
+      const snap = await ensureLocalHostRunning();
+      if (!current()) return;
+      if (snap?.phase !== 'running' || (bot.deviceId && snap.deviceId !== bot.deviceId)) {
+        throw new Error(t('本机运行环境尚未就绪，请重试。', 'Local host runtime is not ready; retry.'));
+      }
+      const conversationId = bot.primaryConversationId || (await syncLocalBots(snap)).find(b => b.botId === bot.botId)?.primaryConversationId;
+      if (!current()) return;
+      if (!conversationId) throw new Error(t('未找到主会话标识', 'Primary conversation ID is unavailable'));
+      return (await BotHost.call({ method: 'uiScheduleTask', params: { botId: bot.botId, conversationId, input } })).result;
+    }
+    const api = remoteClientRef.current?.api;
+    if (!bot.remoteIdentity || !api?.transportConnected || !remoteConnected || bot.online === false ||
+        !sameBrokerSession(api.identity, bot.remoteIdentity)) {
+      throw new Error(t('目标设备离线，请在重连后重试', 'Target device is offline; reconnect and retry'));
+    }
+    return api.call(bot.remoteIdentity, 'scheduleTask', { botId: bot.botId, input });
+  };
+
+  const runScheduleAction = (work: (bot: UnifiedBotItem, current: () => boolean) => Promise<void>) => {
+    if (!activeBot || nav.stackRef.current.at(-1)?.screen !== 'bot-schedules') return;
+    const owner = scheduleContext(activeBot);
+    const session = ++scheduleEditSessionRef.current;
+    const current = () => session === scheduleEditSessionRef.current && owner();
+    return action.run(async () => {
+      if (!current()) return;
+      try { await work(activeBot, current); }
+      catch (err) { if (current()) throw err; }
+    });
+  };
+
+  const openScheduleEdit = (task: BotScheduleTask) => runScheduleAction(async (bot, current) => {
+    const result = await loadScheduleEditDetail(task.id,
+      () => callSchedule(bot, { action: 'get', id: task.id }, current), current);
+    if (result.status === 'stale') return;
+    if (result.status === 'invalid') throw new Error(t('无法读取定时任务详情', 'Failed to load schedule details'));
+    setScheduleCustomWeekdays(result.edit.customWeekdays);
+    setScheduleDraft(result.edit.draft);
+    setScheduleDraftBaseline(result.edit.baseline);
     setScheduleEditing('edit');
-  };
+  });
 
-  const openScheduleEdit = (task: BotScheduleTask) => {
-    if (typeof task.prompt === 'string') {
-      populateScheduleDraft(task);
-      return;
-    }
-    void action.run(async () => {
-      if (!activeBot) return;
-      let rawResult: unknown;
-      if (activeBot.hostKind === 'local') {
-        const owner = await resolveLocalBotScheduleOwner();
-        if (!owner) return;
-        const env = await BotHost.call({
-          method: 'uiScheduleTask',
-          params: {
-            botId: owner.botId,
-            conversationId: owner.conversationId,
-            input: { action: 'get', id: task.id },
-          },
-        });
-        rawResult = env.result;
-      } else if (activeBot.hostKind === 'remote') {
-        if (!activeBot.remoteIdentity || !remoteClientRef.current || !remoteConnected || activeBot.online === false) {
-          throw new Error(t('目标设备离线，无法读取完整指令', 'Target device is offline; unable to load full schedule details'));
-        }
-        rawResult = await remoteClientRef.current.api.call(activeBot.remoteIdentity, 'scheduleTask', {
-          botId: activeBot.botId,
-          input: { action: 'get', id: task.id },
-        });
-      } else {
-        return;
-      }
-      const raw = record(rawResult);
-      const detailed = (record(raw.task) as unknown as BotScheduleTask);
-      if (!detailed || typeof detailed.id !== 'string') {
-        throw new Error(t('无法读取定时任务详情', 'Failed to load schedule details'));
-      }
-      setBotScheduleState(prev => ({
-        ...prev,
-        tasks: prev.tasks.map(item => (item.id === detailed.id ? { ...item, ...detailed } : item)),
-      }));
-      populateScheduleDraft(detailed);
+  const writeSchedule = (input: Record<string, unknown>, done?: () => void) =>
+    runScheduleAction(async (bot, current) => {
+      await callSchedule(bot, input, current);
+      if (!current()) return;
+      done?.();
+      await loadBotSchedules(bot);
     });
-  };
 
-  const executeActiveBotSchedule = async (input: Record<string, unknown>) => {
-    if (!activeBot) return;
-    if (activeBot.hostKind === 'local') {
-      const owner = await resolveLocalBotScheduleOwner();
-      if (!owner) return;
-      await BotHost.call({
-        method: 'uiScheduleTask',
-        params: {
-          botId: owner.botId,
-          conversationId: owner.conversationId,
-          input,
-        },
-      });
-      await loadBotSchedules({
-        ...activeBot,
-        botId: owner.botId,
-        key: owner.botKey,
-        primaryConversationId: owner.conversationId,
-      });
-    } else if (activeBot.hostKind === 'remote') {
-      if (!activeBot.remoteIdentity || !remoteClientRef.current || !remoteConnected || activeBot.online === false) {
-        throw new Error(t('目标设备离线，已拒绝修改', 'Target device is offline; operation rejected'));
-      }
-      await remoteClientRef.current.api.call(activeBot.remoteIdentity, 'scheduleTask', {
-        botId: activeBot.botId,
-        input,
-      });
-      await loadBotSchedules(activeBot);
-    }
-  };
+  const handleToggleSchedule = (task: BotScheduleTask, enabled: boolean) =>
+    writeSchedule({ action: 'setEnabled', id: task.id, revision: task.revision, enabled });
 
-  const handleToggleSchedule = (task: BotScheduleTask, nextEnabled: boolean) =>
-    action.run(async () => {
-      await executeActiveBotSchedule({
-        action: 'setEnabled',
-        id: task.id,
-        revision: task.revision,
-        enabled: nextEnabled,
-      });
-    });
+  const closeScheduleEditor = () => {
+    scheduleEditSessionRef.current += 1;
+    setScheduleEditing(null);
+    setScheduleDraftBaseline(null);
+  };
 
   const handleDeleteSchedule = (task: BotScheduleTask) =>
-    action.run(async () => {
-      await executeActiveBotSchedule({
-        action: 'delete',
-        id: task.id,
-        revision: task.revision,
-      });
+    writeSchedule({ action: 'delete', id: task.id, revision: task.revision }, () => {
       setScheduleDeleteTarget(null);
-      setScheduleEditing(null);
-      setScheduleDraftBaseline(null);
+      closeScheduleEditor();
     });
 
-  const handleSaveSchedule = () =>
-    action.run(async () => {
-      const title = scheduleDraft.title.trim();
-      const prompt = scheduleDraft.prompt.trim();
-      if (!title || !prompt) {
-        throw new Error(t('请填写任务名称与执行指令', 'Please enter task title and prompt instructions'));
-      }
-      if (!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(scheduleDraft.time)) {
-        throw new Error(t('时间格式无效，请使用 HH:mm', 'Invalid time format (HH:mm)'));
-      }
-      if (scheduleDraft.repeat === 'weekly' && scheduleDraft.weekdays.length === 0) {
-        throw new Error(t('请至少选择一个执行星期', 'Please select at least one weekday'));
-      }
+  const handleSaveSchedule = () => {
+    if (!scheduleEditing) return;
+    const saved = buildScheduleSaveAction(scheduleEditing, scheduleDraft, scheduleDraftBaseline);
+    if (!saved.ok) { action.setError(scheduleValidationMessage(saved.issue, t)); return; }
+    if (saved.input) return writeSchedule(saved.input, closeScheduleEditor);
+    closeScheduleEditor();
+  };
 
-      const basePayload: Record<string, unknown> = {
-        title,
-        prompt,
-        repeat: scheduleDraft.repeat,
-        time: scheduleDraft.time,
-        alarmMode: scheduleDraft.alarmMode,
-        vibrate: scheduleDraft.vibrate,
-        deleteAfterRun: scheduleDraft.deleteAfterRun,
-      };
-      if (scheduleDraft.repeat === 'weekly') {
-        basePayload.weekdays = scheduleDraft.weekdays.slice().sort((a, b) => a - b);
-      } else if (scheduleDraft.repeat === 'monthly') {
-        basePayload.monthDay = Math.min(31, Math.max(1, Math.round(scheduleDraft.monthDay)));
-      } else if (scheduleDraft.repeat === 'once' && scheduleDraft.date) {
-        basePayload.date = scheduleDraft.date;
-      }
-
-      if (scheduleEditing === 'edit' && scheduleDraft.id && scheduleDraft.revision) {
-        await executeActiveBotSchedule({
-          action: 'update',
-          id: scheduleDraft.id,
-          revision: scheduleDraft.revision,
-          ...basePayload,
-          ...(scheduleDraft.repeat === 'once' && scheduleDraft.date === '' ? { date: null } : {}),
-        });
-      } else {
-        await executeActiveBotSchedule({
-          action: 'create',
-          ...basePayload,
-        });
-      }
-      setScheduleEditing(null);
-      setScheduleDraftBaseline(null);
-    });
-
-  const handleRequestExactAlarm = () =>
-    action.run(async () => {
-      await BotHost.call({
-        method: 'uiScheduleTask',
-        params: {
-          botId: activeBot?.botId ?? '',
-          conversationId: activeBot?.primaryConversationId ?? '',
-          input: { action: 'requestExactAlarm' },
-        },
-      });
-      if (activeBot) await loadBotSchedules(activeBot);
-    });
+  const handleRequestExactAlarm = () => runScheduleAction(async (bot, current) => {
+    if (bot.hostKind !== 'local') return;
+    await BotHost.call({ method: 'uiScheduleTask', params: { botId: bot.botId,
+      conversationId: bot.primaryConversationId ?? '', input: { action: 'requestExactAlarm' } } });
+    if (current()) await loadBotSchedules(bot);
+  });
 
   const scheduleTasks = botScheduleState.botKey === activeBot?.key ? botScheduleState.tasks : [];
   const scheduleError = botScheduleState.botKey === activeBot?.key ? botScheduleState.schedulingError : '';
   const scheduleOffline = activeBot?.hostKind === 'remote' && (!remoteConnected || activeBot.online === false);
   const scheduleDraftDirty = useMemo(() => {
-    if (!scheduleEditing || !scheduleDraftBaseline) return false;
-    return !areScheduleDraftsEqual(scheduleDraft, scheduleDraftBaseline);
+    return !!scheduleEditing && !!scheduleDraftBaseline && hasScheduleDraftChanges(scheduleDraft, scheduleDraftBaseline);
   }, [scheduleEditing, scheduleDraft, scheduleDraftBaseline]);
 
   const currentClearedAfter = !activeBot
@@ -8005,10 +7914,7 @@ export function HostPage({
           onChangeScheduleFilter={setScheduleFilter}
           scheduleEditing={scheduleEditing}
           scheduleDirty={scheduleDraftDirty}
-          onCancelEditing={() => {
-            setScheduleEditing(null);
-            setScheduleDraftBaseline(null);
-          }}
+          onCancelEditing={closeScheduleEditor}
           scheduleDraft={scheduleDraft}
           setScheduleDraft={setScheduleDraft}
           scheduleCustomWeekdays={scheduleCustomWeekdays}
