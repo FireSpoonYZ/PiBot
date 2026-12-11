@@ -1593,6 +1593,11 @@ export function ChatScreen({
 
   const handleSendLocalMessage = useCallback(
     (delivery: TurnDeliveryMode) => {
+      if (!activeChatScope || isPreLlmChat || isStoppingChat) return;
+      if (scopedEditing) {
+        if (canEditHistoryTurn && !localFileUploading) onSubmitEditedTurn();
+        return;
+      }
       const trimmed = effectiveLocalDraft.trim();
       const hasOnlyText =
         !hasCenterFileRefs(effectiveLocalBodyParts) &&
@@ -1610,6 +1615,7 @@ export function ChatScreen({
       onSendMessage(delivery);
     },
     [
+      activeChatScope, isPreLlmChat, isStoppingChat, scopedEditing, canEditHistoryTurn, localFileUploading, onSubmitEditedTurn,
       effectiveLocalDraft,
       effectiveLocalBodyParts,
       effectiveLocalAttachments.length,
@@ -2583,6 +2589,7 @@ export function ChatScreen({
             turnAdmission={chatTurnAdmission}
             liveQueuedItems={effectiveChatLive?.queuedItems}
             editingTurn={scopedEditing}
+            canSubmitEdit={canEditHistoryTurn}
             editSubmitting={editSubmitting}
             onChangeEditTurn={handleChangeRemoteEditTurn}
             onCancelEditTurn={onCancelEditTurn}
@@ -2774,11 +2781,7 @@ export function ChatScreen({
                     ariaLabel={t('消息', 'Message')}
                     slashActive={slash.open}
                     submitOnEnter={!coarsePointer}
-                    onSubmit={() => {
-                      if (!activeChatScope) return;
-                      if (scopedEditing) onSubmitEditedTurn();
-                      else if (!isPreLlmChat && !isStoppingChat) handleSendLocalMessage('followUp');
-                    }}
+                    onSubmit={() => handleSendLocalMessage('followUp')}
                     onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickLocalCenterFiles() : undefined}
                     onClickFile={openFilePreviewFromRef}
                     onPasteImages={files => onPickLocalImages('photos', files)}
@@ -2811,9 +2814,7 @@ export function ChatScreen({
                       }
                       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                         e.preventDefault();
-                        if (!activeChatScope) return;
-                        if (scopedEditing) onSubmitEditedTurn();
-                        else if (!isPreLlmChat && !isStoppingChat) handleSendLocalMessage(canSteerLocal ? 'steer' : 'followUp');
+                        handleSendLocalMessage(canSteerLocal ? 'steer' : 'followUp');
                       }
                     }}
                   />
@@ -2887,11 +2888,8 @@ export function ChatScreen({
                             type="button"
                             className="grok-composer-action-pill send"
                             aria-label={scopedEditing ? t('保存并重发', 'Save & resend') : isLlmRunningChat ? t('排队发送', 'Queue message') : t('发送', 'Send')}
-                            disabled={!activeChatScope || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
-                            onClick={() => {
-                              if (scopedEditing) onSubmitEditedTurn();
-                              else handleSendLocalMessage('followUp');
-                            }}
+                            disabled={!activeChatScope || (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading)) || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
+                            onClick={() => handleSendLocalMessage('followUp')}
                           >
                             <SendButtonIcon busy={false} />
                           </button>

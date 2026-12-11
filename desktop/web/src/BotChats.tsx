@@ -148,6 +148,7 @@ import {
   canSteerBotActivity,
   canStopBotActivity,
   isBotActivityBusy,
+  historyEditAvailability,
   isBotLlmRunningPhase,
   isBotPreLlmPhase,
   resolveBotActivity,
@@ -166,6 +167,7 @@ import { ShowerPreview } from './ShowerPreview';
 import { ChatTranscript } from './ChatTranscript';
 import type { ChatTurn, KnownBotSummary } from '../../../web/src/chatTurnModel';
 import {
+  isEditablePrimaryUserTurn,
   mergeQueuedStripItems,
   submitAdmissionRetry,
   type UnifiedQueuedStripItem,
@@ -1941,7 +1943,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         collapsible: false,
         render: () => (
           <ComposerEditBanner
-            disabled={disabled || receiptBusy}
+            disabled={disabled}
             onCancel={onCancelEditTurn}
           />
         ),
@@ -2173,8 +2175,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
                   className="composer-send primary-button"
                   onClick={() => onSend('followUp')}
                   disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
-                  aria-label={t('排队发送', 'Queue message')}
-                  title={canSteer ? t(`Enter 排队发送 · ${steerModLabel}+Enter 立即插入`, `Enter queue · ${steerModLabel}+Enter steer`) : t('Enter 排队发送', 'Enter to queue')}
+                  aria-label={isEditingTurn ? t('重新发送', 'Resend') : t('排队发送', 'Queue message')}
+                  title={isEditingTurn ? t('等待当前任务结束后重新发送', 'Resend after the current task finishes') : canSteer ? t(`Enter 排队发送 · ${steerModLabel}+Enter 立即插入`, `Enter queue · ${steerModLabel}+Enter steer`) : t('Enter 排队发送', 'Enter to queue')}
                 >
                   <SendButtonIcon busy={false} size={16} />
                 </button>
@@ -3246,6 +3248,7 @@ function PrimaryChatPane({
     }
     if (!mountedRef.current || sessionKey(api.identity) !== sess) return false;
     applyCutoff(clearedId);
+    setEditingTurn(null);
     setTurnAdmission(null);
     setConfirmClear(false);
     setSendError(null);
@@ -3287,6 +3290,7 @@ function PrimaryChatPane({
 
   const [editingTurn, setEditingTurn] = useState<{
     sess: string;
+    readRevision: number;
     botId: string;
     entryId: number;
     text: string;
@@ -3295,7 +3299,7 @@ function PrimaryChatPane({
   } | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const activeEditing =
-    editingTurn && editingTurn.sess === sess && editingTurn.botId === bot.botId
+    editingTurn && editingTurn.sess === sess && editingTurn.readRevision === readRevision && editingTurn.botId === bot.botId
       ? editingTurn
       : null;
   const [editorPreviewFile, setEditorPreviewFile] = useState<CenterFileRecord | null>(null);
@@ -3824,24 +3828,10 @@ function PrimaryChatPane({
   }
 
   async function submitEditedTurn() {
-    if (!identity || !online || !activeEditing || editSubmitting || lockedRef.current || isArchived) return;
-    if (imageUploading) return;
-    const curActivity = resolveBotActivity(live);
-    const curTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : turnAdmission;
-    if (livePaused) {
-      setSendError('实时状态未同步时暂无法编辑历史消息，当前编辑内容已保留，请等待同步恢复或按 Esc 取消。');
-      return;
-    }
-    if (
-      stopping ||
-      Boolean(live?.busy) ||
-      (live?.queuedCount ?? 0) > 0 ||
-      isBotActivityBusy(curActivity) ||
-      (curTurnAdmission !== null && curTurnAdmission.phase !== 'failed')
-    ) {
-      setSendError('Bot 忙碌时无法编辑历史消息，当前编辑内容已保留，请稍后重试或按 Esc 取消。');
-      return;
-    }
+    if (!identity || !activeEditing || !canEditTurns || imageUploading || lockedRef.current) return;
+    const stillEditing = () => isCurrentSession() && currentEditRef.current === activeEditing &&
+      activeEditing.entryId > cutoffRef.current;
+    if (!stillEditing()) return;
     const prepared = trimBodyPartsForSend(activeEditing.bodyParts);
     const msg = prepared.text;
     const attachmentIds = activeEditing.attachments.map((a) => a.id);
@@ -3863,8 +3853,8 @@ function PrimaryChatPane({
         ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
         ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
       })) as PrimarySubmission;
-      if (!isCurrentSession()) return;
-      setEditingTurn(null);
+      if (!stillEditing() || receipt.botId !== bot.botId || receipt.requestId !== requestId) return;
+      setEditingTurn(prev => prev === activeEditing ? null : prev);
       const nextAdmission = readTurnAdmission((receipt as { admission?: unknown }).admission);
       if (nextAdmission) {
         lastEditedAdmissionRef.current = {
@@ -3880,7 +3870,7 @@ function PrimaryChatPane({
       void loadRawLatest('full');
       onLiveActivityRef.current?.();
     } catch (e) {
-      if (!isCurrentSession()) return;
+      if (!stillEditing()) return;
       if (toError(e).code === 'RUNTIME_BUSY') {
         setSendError('Bot 忙碌时无法编辑历史消息，当前编辑内容已保留，请稍后重试或按 Esc 取消。');
       } else {
@@ -4921,32 +4911,21 @@ function PrimaryChatPane({
     Boolean(composer.attempt && composer.attempt.phase !== 'not-sent');
   const isSendingMessage = receiptBusy && slashBusy === null;
   // 智能体忙碌时禁止发起或提交历史消息编辑；已打开的编辑内容保留，待空闲后可重试或按 Esc 取消。
-  const isBusyForEdit =
-    livePaused ||
-    liveBusy ||
-    Boolean(live?.busy) ||
-    (live?.queuedCount ?? 0) > 0 ||
-    stopping ||
-    isSendingMessage ||
-    slashBusy !== null ||
-    (effectiveTurnAdmission !== null && effectiveTurnAdmission.phase !== 'failed');
   const nativeHistoryLocked = hasAntigravityHistory(bot.modelRef, [...rawItems, ...(live?.history ?? [])], clearedThroughEntryId);
-  const canEditTurns = Boolean(online && !nativeHistoryLocked && !isArchived && !isBusyForEdit && !editSubmitting && !disabled);
-  useEffect(() => {
-    if (!editingTurn || editSubmitting) return;
-    if (
-      editingTurn.sess !== sess ||
-      editingTurn.botId !== bot.botId ||
-      nativeHistoryLocked ||
-      !online ||
-      isArchived
-    ) {
-      setEditingTurn(null);
-    }
-  }, [editingTurn, editSubmitting, sess, bot.botId, nativeHistoryLocked, online, isArchived]);
+  const editAvailability = historyEditAvailability({
+    writableHistory: pageActive && readsActive && !isArchived && !nativeHistoryLocked,
+    waiting: !online || livePaused || stopping || receiptBusy || disabled,
+    activity, live, admission: effectiveTurnAdmission,
+  });
+  const canEditTurns = editAvailability === 'ready' && !editSubmitting;
+  const currentEditRef = useRef<typeof editingTurn>(null);
+  currentEditRef.current = editAvailability !== 'unavailable' && activeEditing && activeEditing.entryId > clearedThroughEntryId ? activeEditing : null;
+  useLayoutEffect(() => {
+    if (editingTurn && !currentEditRef.current) setEditingTurn(null);
+  }, [editingTurn, activeEditing, editAvailability, clearedThroughEntryId]);
   const startEditTurn = useCallback(
     (turn: ChatTurn) => {
-      if (!canEditTurns) return;
+      if (!canEditTurns || !isEditablePrimaryUserTurn(turn) || turn.entryId <= cutoffRef.current) return;
       setSendError(null);
       setSendNotice(null);
       const nextText = turn.text ?? '';
@@ -4957,7 +4936,7 @@ function PrimaryChatPane({
             ? [{ type: 'text', text: nextText }]
             : [];
       setEditingTurn({
-        sess,
+        sess, readRevision,
         botId: bot.botId,
         entryId: turn.entryId,
         text: nextText,
@@ -4968,7 +4947,7 @@ function PrimaryChatPane({
         composerRef.current?.focus();
       }, 0);
     },
-    [canEditTurns, sess, bot.botId],
+    [canEditTurns, sess, readRevision, bot.botId],
   );
   const queuedStripItems = useMemo(() => {
     const items = mergeQueuedStripItems(live?.queuedItems, outboxPendingItems, bot.botId, identity?.targetDeviceId);
@@ -5756,10 +5735,7 @@ function PrimaryChatPane({
           onSend={(delivery) => void handleSend(delivery)}
           canSend={
             activeEditing
-              ? online &&
-                !isArchived &&
-                !isBusyForEdit &&
-                !editSubmitting &&
+              ? canEditTurns &&
                 !imageUploading &&
                 (activeEditing.text.trim().length > 0 ||
                   activeEditing.attachments.length > 0 ||
@@ -5776,7 +5752,7 @@ function PrimaryChatPane({
                 !composer.attempt &&
                 !imageUploading
           }
-          disabled={disabled}
+          disabled={activeEditing ? editSubmitting : disabled}
           isPreLlm={isPreLlmPhase}
           isLlmRunning={isLlmRunningPhase}
           canSteer={canSteer}
@@ -5811,6 +5787,7 @@ function PrimaryChatPane({
           onSteerQueued={canSteer ? ((item) => void steerQueuedItem(item)) : undefined}
           isEditingTurn={Boolean(activeEditing)}
           onCancelEditTurn={() => {
+            if (editSubmitting) return;
             setEditingTurn(null);
             setSendError(null);
             window.setTimeout(() => composerRef.current?.focus(), 0);

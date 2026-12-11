@@ -128,6 +128,7 @@ import {
   canSteerBotActivity,
   canStopBotActivity,
   isBotActivityBusy,
+  historyEditAvailability,
   isBotPreLlmPhase,
   resolveBotActivity,
   resolveComposerActionKind,
@@ -145,11 +146,13 @@ import {
   visibleAssistantTextEntryIds,
   resolveActiveTurnStartedAt,
   resolveAssistantCopyText,
+  type ChatTurn,
   type ScopedLiveBinding,
   type ScopedLiveState,
 } from './chatTurnModel';
 import {
   dedupeAttachmentMetas,
+  isEditablePrimaryUserTurn,
   mergeQueuedStripItems,
   submitAdmissionRetry,
   type UnifiedQueuedStripItem,
@@ -737,7 +740,9 @@ export function HostPage({
   const [voicePartialText, setVoicePartialText] = useState('');
   const [voiceLevel, setVoiceLevel] = useState(0);
   const [editingTurn, setEditingTurn] = useState<ActiveEditingTurn | null>(null);
-  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [submittingEdit, setSubmittingEdit] = useState<ActiveEditingTurn | null>(null);
+  const editFlightRef = useRef<ActiveEditingTurn | null>(null);
+  const editSubmitting = submittingEdit !== null && submittingEdit === editingTurn;
   const [bubbleActionTurn, setBubbleActionTurn] = useState<BubbleActionTurnState | null>(null);
   const [pendingRemoteQuote, setPendingRemoteQuote] = useState<{ seq: number; text: string; mode?: 'quote' | 'append' } | null>(null);
   const [activeQuote, setActiveQuote] = useState<QuoteReplyItem | null>(null);
@@ -787,6 +792,8 @@ export function HostPage({
   const resetChatComposer = useCallback((nextOwner: { botKey: string; scopeKey: string } | null) => {
     chatComposerSessionRef.current += 1;
     chatComposerOwnerRef.current = nextOwner;
+    setEditingTurn(null);
+    setBubbleActionTurn(null);
     activeImageUploadIdRef.current += 1;
     setImageUploading(false);
     chatDraftRef.current = '';
@@ -3090,6 +3097,10 @@ export function HostPage({
     profileId: chatProfileId, targetDeviceId: chatDeviceId,
     generation: chatGeneration, kind: chatConnectionKind,
   } = activeBot?.remoteIdentity ?? {};
+  useLayoutEffect(() => {
+    setEditingTurn(null);
+    setBubbleActionTurn(null);
+  }, [connectionEpoch, activeBot?.primaryConversationId, chatGeneration, chatConnectionKind, chatProfileId]);
   const chatRemoteApi = chatHostKind === 'remote' ? remoteClientRef.current?.api : undefined;
   const chatRemoteConnected = chatHostKind === 'remote' && remoteConnected;
   const chatRequestId = chatPending?.requestId ?? chatReceipt?.requestId;
@@ -3949,6 +3960,7 @@ export function HostPage({
         setChatObservationError('');
         setChatHistoryError('');
         if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
+        setEditingTurn(null);
         setLocalDraftSessionKey(v => v + 1);
         // 仅当当前输入仍是 "/clear" 命令文本且无文件芯片时清掉；保留无关输入、图片附件与文件引用。
         if (
@@ -4188,33 +4200,36 @@ export function HostPage({
       }
     });
 
-  const submitEditedTurn = () =>
-    action.run(async () => {
-      const bot = activeBot;
-      const currentEdit = editingTurn;
-      if (!bot || !currentEdit || currentEdit.botKey !== bot.key || editSubmitting || imageUploading) return;
-      if (bot.archivedAt) throw new Error(t('该 Bot 已归档，请先恢复后再编辑消息', 'This bot is archived. Unarchive it first.'));
-      const scopeKey = scopeForBot(bot);
-      if (!scopeKey) throw new Error(t('目标身份尚未就绪。', 'Target identity unavailable.'));
-      const botLive = chatLiveForBot(bot, scopeKey);
-      const effectiveLive = isStaleLiveState(botLive, getCutoff(bot.key, scopeKey)) ? undefined : botLive;
-      const currentActivity = resolveBotActivity(effectiveLive);
-      if (isBotActivityBusy(currentActivity) || stopping.has(bot.key) || (chatPending?.botKey === bot.key && chatPending.phase !== 'accepted')) {
-        throw new Error(t('Bot 正忙，无法编辑历史消息', 'Bot is busy; cannot edit historical messages.'));
-      }
-      const rawEditParts = currentEdit.bodyParts && hasCenterFileRefs(currentEdit.bodyParts)
-        ? currentEdit.bodyParts
-        : plainTextToBodyParts(currentEdit.text);
-      const trimmedEditParts = trimBodyParts(rawEditParts);
-      const editHasFileRefs = hasCenterFileRefs(trimmedEditParts);
-      const trimmed = editHasFileRefs ? flattenBodyParts(trimmedEditParts) : currentEdit.text.trim();
-      const editBodyParts = editHasFileRefs ? trimmedEditParts : undefined;
-      const attachmentIds = currentEdit.attachments.map(a => a.id);
-      if (!trimmed && !editHasFileRefs && attachmentIds.length === 0) return;
-      const capturedSession = chatComposerSessionRef.current;
-      const requestId = uuid();
-      const targetEntryId = currentEdit.entryId;
-      setEditSubmitting(true);
+  const submitEditedTurn = () => {
+    const bot = activeBot;
+    const currentEdit = activeEditing;
+    if (!bot || !currentEdit || !canEditHistoryTurn || imageUploading || action.busy ||
+      deletingBots.current.has(bot.key) || editFlightRef.current === currentEdit) return;
+    const scopeKey = currentEdit.scopeKey;
+    const capturedSession = chatComposerSessionRef.current;
+    const previousSubmission = chatSubmissionRef.current;
+    const stillEditing = () => isSameChatComposerSession(scopeKey, capturedSession) &&
+      editingTurnRef.current === currentEdit && chatSubmissionRef.current === previousSubmission && getCutoff(bot.key, scopeKey) < currentEdit.entryId;
+    if (!stillEditing() || !editReadyRef.current) return;
+    const rawEditParts = currentEdit.bodyParts && hasCenterFileRefs(currentEdit.bodyParts)
+      ? currentEdit.bodyParts
+      : plainTextToBodyParts(currentEdit.text);
+    const trimmedEditParts = trimBodyParts(rawEditParts);
+    const editHasFileRefs = hasCenterFileRefs(trimmedEditParts);
+    const trimmed = editHasFileRefs ? flattenBodyParts(trimmedEditParts) : currentEdit.text.trim();
+    const editBodyParts = editHasFileRefs ? trimmedEditParts : undefined;
+    const attachmentIds = currentEdit.attachments.map(a => a.id);
+    if (!trimmed && !editHasFileRefs && attachmentIds.length === 0) return;
+    const requestId = uuid();
+    const targetEntryId = currentEdit.entryId;
+    const params = {
+      botId: bot.botId, requestId, entryId: targetEntryId, text: trimmed,
+      ...(editBodyParts ? { bodyParts: editBodyParts } : {}),
+      ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+    };
+    editFlightRef.current = currentEdit;
+    setSubmittingEdit(currentEdit);
+    return action.run(async () => {
       try {
         let receipt: HostSubmission;
         if (bot.hostKind === 'local') {
@@ -4223,41 +4238,25 @@ export function HostPage({
             return;
           }
           const snap = await ensureLocalHostRunning();
-          if (!snap || snap.phase !== 'running') {
-            if (isSameChatComposerSession(scopeKey, capturedSession)) {
-              setOfflineNotice({ botKey: bot.key, text: t('目标离线，编辑内容已保留。', 'Target offline; edit retained.') });
-            }
+          if (!stillEditing()) return;
+          const center = centerConnectionRef.current;
+          if (snap?.phase !== 'running' || !snap.deviceId || !center.ready || center.status?.state === 'disconnected' ||
+            chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== scopeKey) {
+            setOfflineNotice({ botKey: bot.key, text: t('目标离线，编辑内容已保留。', 'Target offline; edit retained.') });
             return;
           }
-          const env = await BotHost.call({
-            method: 'editMessage',
-            params: {
-              botId: bot.botId,
-              requestId,
-              entryId: targetEntryId,
-              text: trimmed,
-              ...(editBodyParts ? { bodyParts: editBodyParts } : {}),
-              ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
-            },
-          });
-          receipt = env.result as HostSubmission;
+          if (!editReadyRef.current) return;
+          receipt = (await BotHost.call({ method: 'editMessage', params })).result as HostSubmission;
         } else {
           if (!bot.remoteIdentity || !remoteClientRef.current || !remoteConnected || bot.online === false) {
             setOfflineNotice({ botKey: bot.key, text: t('目标离线，编辑内容已保留。', 'Target offline; edit retained.') });
             return;
           }
-          const res = await remoteClientRef.current.api.call(bot.remoteIdentity, 'editMessage', {
-            botId: bot.botId,
-            requestId,
-            entryId: targetEntryId,
-            text: trimmed,
-            ...(editBodyParts ? { bodyParts: editBodyParts } : {}),
-            ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
-          });
-          receipt = res as unknown as HostSubmission;
+          receipt = await remoteClientRef.current.api.call(bot.remoteIdentity, 'editMessage', params);
         }
+        if (!stillEditing() || receipt.botId !== bot.botId || receipt.requestId !== requestId) return;
         mobileHaptic('tick');
-        setEditingTurn(prev => (prev?.entryId === targetEntryId && prev.botKey === bot.key ? null : prev));
+        setEditingTurn(prev => prev === currentEdit ? null : prev);
         chatHistoryEpoch.current += 1;
         const cachedBeforeEdit = chatHistoryCacheRef.current.get(scopeKey);
         if (cachedBeforeEdit) {
@@ -4298,11 +4297,12 @@ export function HostPage({
         updatePending({ pending: submission, receipt });
         forceChatScrollBottom();
         updateBotMeta(bot.key, { lastText: trimmed, updatedAt: Date.now(), unread: false });
+        const refreshCurrent = () => isSameChatComposerSession(scopeKey, capturedSession) && chatSubmissionRef.current === submission;
         const freshResult = await sharedHistoryRead(
           chatHistoryFlights.current,
           scopeKey,
           chatHistoryEpoch,
-          () => currentChatScope.current === scopeKey,
+          refreshCurrent,
           async () => {
             if (bot.hostKind === 'local') return readBotHistory(bot.botId, BotHost);
             const api = remoteClientRef.current?.api;
@@ -4310,13 +4310,19 @@ export function HostPage({
             return api && identity ? readBotHistory(bot.botId, { api, identity }) : null;
           },
         ).catch(() => null);
-        if (freshResult) {
+        if (freshResult && refreshCurrent()) {
           applyFetchedHistory(bot.key, scopeKey, freshResult);
         }
+      } catch (error) {
+        if (stillEditing()) throw error;
       } finally {
-        setEditSubmitting(false);
+        if (editFlightRef.current === currentEdit) {
+          editFlightRef.current = null;
+          setSubmittingEdit(null);
+        }
       }
     });
+  };
 
   // 两种传输都显式 submit 原请求；accepted 的 outbox 记录不能再走 pending_send。
   const retryAdmission = (failedRequestId: string) => {
@@ -5437,7 +5443,30 @@ export function HostPage({
   );
   const nativeHistoryLocked = hasAntigravityHistory(activeBot?.modelRef,
     [...chatHistory, ...array<Record<string, unknown>>(effectiveChatLive?.history)], currentClearedAfter);
-  const activeEditing = editingTurn && activeBot && editingTurn.botKey === activeBot.key ? editingTurn : null;
+  const editAvailability = historyEditAvailability({
+    writableHistory: Boolean(screen === 'chat' && activeChatScope && activeBot && !activeBot.archivedAt && !nativeHistoryLocked),
+    waiting: !isChatTargetOnline || (activeBot?.hostKind === 'local' && localHost?.phase !== 'running') || Boolean(slashBusy) || sendingReceipt,
+    activity: botActivity, live: effectiveChatLive, admission: chatTurnAdmission,
+  });
+  const activeEditing = editAvailability !== 'unavailable' && editingTurn && editingTurn.botKey === activeBot?.key &&
+    editingTurn.scopeKey === activeChatScope && editingTurn.entryId > currentClearedAfter ? editingTurn : null;
+  const editingTurnRef = useRef(activeEditing);
+  editingTurnRef.current = activeEditing;
+  const editReadyRef = useRef(false);
+  editReadyRef.current = editAvailability === 'ready';
+  const canEditHistoryTurn = editAvailability === 'ready' && !editSubmitting;
+
+  function startEditingTurn(turn: ChatTurn) {
+    if (!activeBot || !canEditHistoryTurn || !isEditablePrimaryUserTurn(turn) || turn.entryId <= currentClearedAfter) return;
+    setBubbleActionTurn(null);
+    setComposerImageError('');
+    setEditingTurn({
+      botKey: activeBot.key, scopeKey: activeChatScope, entryId: turn.entryId, text: turn.text,
+      ...(turn.bodyParts && hasCenterFileRefs(turn.bodyParts) ? { bodyParts: normalizeBodyParts(turn.bodyParts) } : {}),
+      attachments: turn.attachments?.map(a => ({ ...a })) ?? [],
+    });
+    requestAnimationFrame(() => composerEditorRef.current?.focus());
+  }
   const effectiveLocalDraft = activeEditing ? activeEditing.text : chatDraft;
   const effectiveLocalBodyParts = useMemo<BodyPart[]>(() => {
     if (activeEditing) {
@@ -5449,7 +5478,7 @@ export function HostPage({
   }, [activeEditing, chatDraftBodyParts]);
   const effectiveLocalAttachments = activeEditing ? activeEditing.attachments : chatDraftAttachments;
 
-  // 严格遵守：Bot 忙碌时不允许编辑历史消息。一旦进入忙碌/停止/切走会话立即退出编辑态、收起气泡菜单并清理录音 UI。
+  // 只有编辑不再属于当前可写历史时才放弃；等待中的草稿保留，自身不触发提交。
   useEffect(() => {
     if (screen !== 'chat') {
       if (bubbleActionTurn) setBubbleActionTurn(null);
@@ -5459,51 +5488,8 @@ export function HostPage({
       setVoicePartialText('');
       setVoiceLevel(0);
     }
-    if (bubbleActionTurn) {
-      const nextEditable =
-        bubbleActionTurn.editable && !nativeHistoryLocked && !isBotBusy && !isStoppingBot && !sendingReceipt;
-      const retryRequestId = bubbleActionTurn.retryRequestId === failedAdmissionId ? failedAdmissionId : null;
-      const hasActions = Boolean(
-        activeBot && (bubbleActionTurn.turn.text.trim() || nextEditable || retryRequestId),
-      );
-      if (!hasActions) {
-        setBubbleActionTurn(null);
-      } else if (nextEditable !== bubbleActionTurn.editable || retryRequestId !== bubbleActionTurn.retryRequestId) {
-        setBubbleActionTurn(prev => {
-          if (!prev) return null;
-          const editable = prev.editable && !nativeHistoryLocked && !isBotBusy && !isStoppingBot && !sendingReceipt;
-          const retryRequestId = prev.retryRequestId === failedAdmissionId ? failedAdmissionId : null;
-          if (!prev.turn.text.trim() && !editable && !retryRequestId) return null;
-          return { ...prev, editable, retryRequestId };
-        });
-      }
-    }
-    if (!editingTurn || editSubmitting) return;
-    if (
-      screen !== 'chat' ||
-      !activeBot ||
-      editingTurn.botKey !== activeBot.key ||
-      editingTurn.scopeKey !== activeChatScope ||
-      nativeHistoryLocked ||
-      isBotBusy ||
-      isStoppingBot ||
-      sendingReceipt
-    ) {
-      setEditingTurn(null);
-    }
-  }, [bubbleActionTurn, voiceCapturing, editingTurn, editSubmitting, screen, activeBot, activeChatScope, nativeHistoryLocked, isBotBusy, isStoppingBot, sendingReceipt, failedAdmissionId]);
-
-  const canEditHistoryTurn = Boolean(
-    !nativeHistoryLocked && activeBot &&
-      !activeBot.archivedAt &&
-      isChatTargetOnline &&
-      (activeBot.hostKind === 'local' ? localHost?.phase === 'running' : remoteConnected) &&
-      !isBotBusy &&
-      !isStoppingBot &&
-      !sendingReceipt &&
-      !slashBusy &&
-      !editSubmitting,
-  );
+    if (editingTurn && !activeEditing) setEditingTurn(null);
+  }, [bubbleActionTurn, voiceCapturing, editingTurn, activeEditing, screen, activeBot]);
 
   const localComposerAction = resolveComposerActionKind({
     phase: botActivity.phase,
@@ -6287,9 +6273,6 @@ export function HostPage({
       return api.call(identity, 'getAttachment', { botId, attachmentId }) as Promise<ImageAttachmentData>;
     };
   }, []);
-
-  const editingTurnRef = useRef(editingTurn);
-  editingTurnRef.current = editingTurn;
 
   /** 本机：上传走 BotHost.call uploadAttachment；归属冻结在发起时的聊天输入会话——
    *  切换、退出或 A→B→A 重进后完成的上传不再写入任何输入态。
@@ -7370,21 +7353,7 @@ export function HostPage({
               ? remoteAttachmentFetcher(remoteClientRef.current.api, chatScreenBot.remoteIdentity, chatScreenBot.botId)
               : localAttachmentFetcher
           }
-          onStartEditTurn={turn => {
-            setBubbleActionTurn(null);
-            setComposerImageError('');
-            setEditingTurn({
-              botKey: chatScreenBot.key,
-              scopeKey: chatScreenScope,
-              entryId: turn.entryId,
-              text: turn.text,
-              ...(turn.bodyParts && hasCenterFileRefs(turn.bodyParts)
-                ? { bodyParts: normalizeBodyParts(turn.bodyParts) }
-                : {}),
-              attachments: turn.attachments ? turn.attachments.map(a => ({ ...a })) : [],
-            });
-            requestAnimationFrame(() => composerEditorRef.current?.focus());
-          }}
+          onStartEditTurn={startEditingTurn}
           onOpenBubbleActions={setBubbleActionTurn}
           onSubmitQuestionnaire={submitQuestionnaire}
           onSubmitVaultUnlock={submitVaultUnlock}
@@ -8402,25 +8371,14 @@ export function HostPage({
               });
             }
           }
-          if (editable) {
+          if (editable && canEditHistoryTurn) {
             bubbleActionItems.push({
               key: 'edit',
               label: t('编辑', 'Edit'),
               icon: <Pencil size={18} />,
               onSelect: () => {
                 bubbleSheetSkipAutoFocusRef.current = true;
-                setComposerImageError('');
-                setEditingTurn({
-                  botKey: activeBot.key,
-                  scopeKey: activeChatScope,
-                  entryId: turn.entryId,
-                  text: turn.text,
-                  ...(turn.bodyParts && hasCenterFileRefs(turn.bodyParts)
-                    ? { bodyParts: normalizeBodyParts(turn.bodyParts) }
-                    : {}),
-                  attachments: turn.attachments ? turn.attachments.map(a => ({ ...a })) : [],
-                });
-                requestAnimationFrame(() => composerEditorRef.current?.focus());
+                startEditingTurn(turn);
               },
             });
           }

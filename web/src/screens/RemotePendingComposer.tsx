@@ -99,6 +99,7 @@ export interface RemotePendingComposerProps {
   turnAdmission?: { requestId: string; phase: string } | null;
   liveQueuedItems?: readonly QueuedTurnItem[];
   editingTurn?: ActiveEditingTurn | null;
+  canSubmitEdit: boolean;
   editSubmitting?: boolean;
   onChangeEditTurn?: (patch: Partial<Pick<ActiveEditingTurn, 'text' | 'bodyParts' | 'attachments'>>) => void;
   onCancelEditTurn?: () => void;
@@ -162,6 +163,7 @@ export function RemotePendingComposer({
   turnAdmission = null,
   liveQueuedItems,
   editingTurn = null,
+  canSubmitEdit,
   editSubmitting = false,
   onChangeEditTurn,
   onCancelEditTurn,
@@ -918,9 +920,11 @@ export function RemotePendingComposer({
       canStop,
     });
 
+  const editReady = canSubmitEdit && online && api.transportConnected && !editSubmitting && !waitingForReceipt &&
+    !composer.attempt && !commandLocked && !imageUploading && !fileUploading;
   const send = async (delivery: TurnDeliveryMode = 'followUp') => {
     if (editingTurn) {
-      onSubmitEditTurn?.();
+      if (editReady && !sending.current) onSubmitEditTurn?.();
       return;
     }
     if (isPreLlmPhase || isStoppingPhase || waitingForReceipt || sending.current || commandLocked || blocked || imageUploading) return;
@@ -1245,7 +1249,7 @@ export function RemotePendingComposer({
                 }
               }}
               transport={filesTransport}
-              disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+              disabled={Boolean(editSubmitting) || commandLocked || (!editingTurn && (Boolean(composer.attempt) || blocked))}
               placeholder={
                 editingTurn
                   ? t('修改消息内容…', 'Edit message…')
@@ -1255,10 +1259,7 @@ export function RemotePendingComposer({
               }
               slashActive={slash.open}
               submitOnEnter={!coarsePointer}
-              onSubmit={() => {
-                if (editingTurn) onSubmitEditTurn?.();
-                else if (!isPreLlmPhase && !isStoppingPhase) void send('followUp');
-              }}
+              onSubmit={() => void send('followUp')}
               onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickCenterFiles() : undefined}
               onClickFile={onPreviewFile}
               onPasteImages={files => pickRemoteImages('photos', files)}
@@ -1293,8 +1294,7 @@ export function RemotePendingComposer({
                 }
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  if (editingTurn) onSubmitEditTurn?.();
-                  else if (!isPreLlmPhase && !isStoppingPhase) void send(canSteerRemote ? 'steer' : 'followUp');
+                  void send(canSteerRemote ? 'steer' : 'followUp');
                 }
               }}
             />
@@ -1375,7 +1375,7 @@ export function RemotePendingComposer({
                     <button
                       type="button"
                       className="grok-composer-action-pill send"
-                      disabled={waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
+                      disabled={(Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
                       onClick={() => void send('followUp')}
                       aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
                     >

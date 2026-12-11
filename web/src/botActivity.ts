@@ -79,6 +79,20 @@ export function isBotActivityBusy(activity: BotActivity): boolean {
   );
 }
 
+/** Only read-only/lost history invalidates an edit. Waiting gates submit, never the draft or Stop. */
+export function historyEditAvailability({ writableHistory, waiting, activity, live, admission }: {
+  writableHistory: boolean;
+  waiting: boolean;
+  activity: BotActivity;
+  live?: { busy?: boolean; queuedCount?: number } | null;
+  admission: { phase: string } | null;
+}): 'unavailable' | 'waiting' | 'ready' {
+  if (!writableHistory) return 'unavailable';
+  if (waiting || isBotActivityBusy(activity) || live?.busy || (live?.queuedCount ?? 0) > 0 ||
+    (admission !== null && admission.phase !== 'failed')) return 'waiting';
+  return 'ready';
+}
+
 export function canStopBotActivity(activity: BotActivity): boolean {
   return (
     activity.phase === 'queued' ||

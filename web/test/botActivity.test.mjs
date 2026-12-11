@@ -4,6 +4,7 @@ import { projectBotBoardItem } from '../../host-core/runtime-bot-board.js';
 import { projectLiveState } from '../../host-core/runtime-live-projection.js';
 import {
   canStopBotActivity,
+  historyEditAvailability,
   isBotLlmRunningPhase,
   isBotPreLlmPhase,
   resolveBotActivity,
@@ -17,6 +18,20 @@ import {
   invalidateBotBoardTarget,
   readBotBoardBatch,
 } from '../src/useBotBoard.ts';
+
+test('historyEditAvailability retains an open edit through temporary locks; loss of writable history invalidates it', () => {
+  const ready = { writableHistory: true, waiting: false, activity: resolveBotActivity(null), admission: null };
+  for (const lock of [
+    { waiting: true }, // receipt or transport
+    ...['running', 'queued', 'preparing', 'compacting', 'stopping', 'interrupting'].map(phase => ({ activity: { ...ready.activity, phase } })),
+    { live: { busy: true } }, { live: { queuedCount: 1 } }, { admission: { phase: 'synchronizing' } },
+  ]) {
+    assert.equal(historyEditAvailability({ ...ready, ...lock }), 'waiting');
+    assert.equal(historyEditAvailability({ ...ready, ...lock, writableHistory: false }), 'unavailable');
+  }
+  assert.equal(historyEditAvailability({ ...ready, admission: { phase: 'failed' } }), 'ready');
+  assert.equal(historyEditAvailability(ready), 'ready');
+});
 
 test('isBotPreLlmPhase and isBotLlmRunningPhase partition pre-LLM vs active LLM phases', () => {
   for (const phase of ['queued', 'preparing', 'interrupting']) {
