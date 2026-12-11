@@ -995,10 +995,10 @@ export function RemotePendingComposer({
       } else if (result.kind === 'accepted') {
         if (result.receipt && composerReceiptIdentityCurrent(api, identity)) {
           try { onAccepted(result.receipt); }
-          catch (error) { onClearPending(requestId); api.reportError(error); }
+          catch (error) { api.reportError(error); }
         } else onClearPending(requestId);
         if (current()) mobileHaptic('tick');
-        if (trimmed && composerReceiptIdentityCurrent(api, identity)) onTaskMessageSent?.(trimmed, frozenTaskContext);
+        if (result.receipt && current() && trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
       } else {
         onUnconfirmed(requestId);
       }

@@ -94,14 +94,13 @@ import type {
   PendingCursor,
   PendingListPage,
   PendingRecord,
-  PrimarySubmission,
   RemoteControlMethodMap,
   ScopeInfo,
   TurnDeliveryMode,
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
-import { composerReceiptIdentityCurrent, matchesAwaitingAdmission } from '../../../web/src/connection/composerReceipt.ts';
+import { composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission } from '../../../web/src/connection/composerReceipt.ts';
 import { settleComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
@@ -3830,15 +3829,17 @@ function PrimaryChatPane({
     setSendError(null);
     setSendNotice(null);
     try {
-      const receipt = (await api.call(identity, 'editMessage', {
+      const params = {
         botId: bot.botId,
         requestId,
         entryId: targetEntryId,
         text: msg,
         ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
         ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
-      })) as PrimarySubmission;
-      if (!stillEditing() || receipt.botId !== bot.botId || receipt.requestId !== requestId) return;
+      };
+      const receipt = await api.call(identity, 'editMessage', params);
+      if (!stillEditing()) return;
+      if (!matchesComposerSubmission(receipt, params)) throw new Error(t('未收到匹配的编辑回执，请核对历史。', 'Edit receipt did not match; check history.'));
       setEditingTurn(prev => prev === activeEditing ? null : prev);
       const nextAdmission = readTurnAdmission((receipt as { admission?: unknown }).admission);
       if (nextAdmission) {
@@ -3992,7 +3993,7 @@ function PrimaryChatPane({
           try { onLiveActivityRef.current?.(); } catch (error) { api.reportError(error); }
         }
       }
-      if (result.kind !== 'accepted' || !composerReceiptIdentityCurrent(api, identity) || !msg || !linkedTaskSnapshot?.pendingPrompt ||
+      if (result.kind !== 'accepted' || !result.receipt || !current() || !msg || !linkedTaskSnapshot?.pendingPrompt ||
           !isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)) return;
       const task = {
         scopeKey: capturedTaskScopeKey,

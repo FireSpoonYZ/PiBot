@@ -5,7 +5,7 @@ import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission }
 import { readHistoryPage } from '../../../desktop/web/src/history';
 import type { ScopeConversation } from '../gbot-ui';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
-import type { BotLiveState, DevicesDirectoryItem } from '../../../host-core/index.js';
+import type { BotLiveState, DevicesDirectoryItem, SubmissionInput } from '../../../host-core/index.js';
 import { pendingToolPrompts, type ChatToolCallItem } from '../chatTurnModel';
 import { readToolPresentation } from '../ToolPresentation';
 import { ToolCallCard, type ToolCallCardProps } from '../ToolCallCard';
@@ -317,15 +317,9 @@ export interface TurnAdmissionStatus {
 }
 export type TurnAdmissionCarrier = { admission?: TurnAdmissionStatus | null };
 
-export interface ChatPending {
+export interface ChatPending extends SubmissionInput {
   botKey: string;
   scopeKey: string;
-  requestId: string;
-  text: string;
-  /** 可选结构化内联文件引用（存在 centerFile 芯片时持久化）。 */
-  bodyParts?: BodyPart[];
-  /** 已上传图片附件 ID（有序）；图片-only 提交时 text 可为空。 */
-  attachments?: string[];
   afterEntryId: number;
   submittedAt?: number;
   pendingId?: string;

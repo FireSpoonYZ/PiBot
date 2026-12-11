@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useChatComposer } from '../../desktop/web/src/chatComposer.ts';
 import {
-  canAdvanceComposerSubmission, composerRecordDisposition, matchesComposerInput, readComposerReceipt,
+  canAdvanceComposerSubmission, composerRecordDisposition, matchesComposerInput, matchesComposerSubmission, matchesSubmissionOwner, readComposerReceipt,
 } from '../src/connection/composerReceipt.ts';
 
 const identity = { profileId: 'original-profile', targetDeviceId: 'original-host', kind: 'relay', generation: 4 };
@@ -16,6 +16,17 @@ const room = { kind: 'room', targetDeviceId: identity.targetDeviceId, scopeId: '
 const row = { ...primary, id: 'durable', state: 'pending', receipt: null, lastError: null };
 const queued = { botId: primary.botId, requestId: primary.requestId, status: 'queued', submissionId: null, conversationId: null, answerText: null, reason: null };
 const done = { ...queued, status: 'done', submissionId: 7, conversationId: 'conversation', answerText: 'answer' };
+
+test('voice and typed direct submits require a complete receipt for the original Bot and request', () => {
+  for (const receipt of [null, {}, { ...queued, botId: 'other' }, { ...done, requestId: 'other' },
+    { ...queued, admission: { requestId: 'other', phase: 'failed' } }, { ...done, answerText: 123 }]) {
+    assert.equal(matchesSubmissionOwner(receipt, primary.botId, primary.requestId), false);
+    assert.equal(matchesComposerSubmission(receipt, primary), false);
+  }
+  assert.ok(matchesSubmissionOwner(done, primary.botId, primary.requestId));
+  assert.ok(matchesComposerSubmission(done, primary));
+  assert.equal(matchesComposerSubmission({ ...queued, text: 'another draft' }, primary), false);
+});
 
 // Only the ordered reads in the script exist. Any mutation, extra fallback, or retargeting fails the test.
 function reads(...steps) {

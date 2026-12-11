@@ -39,22 +39,28 @@ function sameBusinessKey(record: PendingEnqueueInput, input: PendingEnqueueInput
     : record.kind === 'room' && record.scopeId === input.scopeId && record.messageId === input.messageId);
 }
 
+/** Voice is transcribed on the Host. Its client can verify the request and receipt, but not compare an invented transcript. */
+export function matchesSubmissionOwner(value: unknown, botId: string, requestId: string): value is PrimarySubmission {
+  if (!value || typeof value !== 'object' || !botId || !requestId) return false;
+  const r = value as PrimarySubmission;
+  return r.botId === botId && r.requestId === requestId &&
+    ['queued', 'placed', 'done', 'unanswered'].includes(r.status) &&
+    (r.conversationId === null || (typeof r.conversationId === 'string' && !!r.conversationId.trim())) &&
+    (r.submissionId === null || Number.isSafeInteger(r.submissionId) && r.submissionId > 0) &&
+    (r.answerText === null || typeof r.answerText === 'string') && (r.reason === null || typeof r.reason === 'string') &&
+    (r.admission == null || (r.admission.requestId === requestId && ['queued', 'checking', 'synchronizing', 'failed'].includes(r.admission.phase) &&
+      (r.admission.source === undefined || r.admission.source === 'primary' || r.admission.source === 'background') &&
+      (r.admission.error === undefined || (typeof r.admission.error?.code === 'string' && typeof r.admission.error?.message === 'string'))));
+}
+
 /** Old Hosts omit payload echoes; a present echo must agree, even on a terminal receipt. */
 export function matchesComposerSubmission(value: unknown, input: SubmissionInput): value is PrimarySubmission {
-  if (!value || typeof value !== 'object' || !input.botId || !input.requestId || typeof input.text !== 'string') return false;
+  if (!matchesSubmissionOwner(value, input.botId, input.requestId) || typeof input.text !== 'string') return false;
   if ((input.bodyParts != null && !readBodyParts(input.bodyParts, input.text)) ||
       (input.attachments != null && (!Array.isArray(input.attachments) || !input.attachments.every(id => typeof id === 'string' && id))) ||
       (input.delivery !== undefined && input.delivery !== 'followUp' && input.delivery !== 'steer')) return false;
   const r = value as PrimarySubmission & { targetDeviceId?: unknown; text?: unknown; delivery?: unknown };
-  if (r.botId !== input.botId || r.requestId !== input.requestId ||
-      (r.targetDeviceId !== undefined && input.targetDeviceId !== undefined && r.targetDeviceId !== input.targetDeviceId) ||
-      !['queued', 'placed', 'done', 'unanswered'].includes(r.status) ||
-      !(r.conversationId === null || (typeof r.conversationId === 'string' && !!r.conversationId.trim())) ||
-      !(r.submissionId === null || Number.isSafeInteger(r.submissionId) && r.submissionId > 0) ||
-      !(r.answerText === null || typeof r.answerText === 'string') || !(r.reason === null || typeof r.reason === 'string') ||
-      (r.admission != null && (r.admission.requestId !== input.requestId || !['queued', 'checking', 'synchronizing', 'failed'].includes(r.admission.phase) ||
-        (r.admission.source !== undefined && r.admission.source !== 'primary' && r.admission.source !== 'background') ||
-        (r.admission.error !== undefined && (typeof r.admission.error?.code !== 'string' || typeof r.admission.error?.message !== 'string')))) ||
+  if ((r.targetDeviceId !== undefined && input.targetDeviceId !== undefined && r.targetDeviceId !== input.targetDeviceId) ||
       (r.text !== undefined && r.text !== input.text) || (r.delivery !== undefined && r.delivery !== (input.delivery ?? 'followUp'))) return false;
   if (r.bodyParts != null && !sameParts(r.bodyParts, input)) return false;
   return r.attachments == null || (Array.isArray(r.attachments) && sameIds(r.attachments.map(a => a?.id), input.attachments));

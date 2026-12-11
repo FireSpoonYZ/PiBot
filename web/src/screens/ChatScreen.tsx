@@ -928,6 +928,7 @@ export function ChatScreen({
     (!activeChatScope || activeEditing.scopeKey === activeChatScope)
       ? activeEditing
       : null;
+  const localDraftLocked = !activeChatScope || Boolean(slashBusy) || editSubmitting || (!scopedEditing && sendingReceipt);
   const hasLocalPastedTexts = !scopedEditing && localPastedTexts.length > 0;
   const hasLocalDraft =
     Boolean(effectiveLocalDraft.trim()) ||
@@ -1220,7 +1221,7 @@ export function ChatScreen({
   );
 
   const handlePickLocalCenterFiles = useCallback(async () => {
-    if (!filesTransport?.pickAndUpload || localFileUploading) return;
+    if (localDraftLocked || !filesTransport?.pickAndUpload || localFileUploading) return;
     const capturedBotKey = activeBot.key;
     const capturedScope = activeChatScope;
     const capturedSession = localDraftSessionRef.current;
@@ -1301,14 +1302,14 @@ export function ChatScreen({
         setLocalFileUploadBotKey(prev => (prev === capturedBotKey ? null : prev));
       }
     }
-  }, [filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, activeChatScope, t, triggerTransientMascot]);
+  }, [localDraftLocked, filesTransport, localFileUploading, composerEditorRef, onChangeLocalBodyParts, notify, activeBot.key, activeChatScope, t, triggerTransientMascot]);
 
   useEffect(() => {
     if (
       !visible ||
       isRemoteComposer ||
       activeBot.archivedAt ||
-      !activeChatScope ||
+      localDraftLocked ||
       !pendingFileQuote ||
       pendingFileQuote.botKey !== activeBot.key ||
       pendingFileQuote.files.length === 0
@@ -1330,7 +1331,7 @@ export function ChatScreen({
     }
     onConsumedFileQuote?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, isRemoteComposer, activeBot.key, activeBot.archivedAt, activeChatScope, pendingFileQuote?.seq]);
+  }, [visible, isRemoteComposer, activeBot.key, activeBot.archivedAt, activeChatScope, localDraftLocked, pendingFileQuote?.seq]);
 
   useEffect(() => {
     if (!isLocalVoiceActive) return;
@@ -1596,7 +1597,7 @@ export function ChatScreen({
 
   const handleSendLocalMessage = useCallback(
     (delivery: TurnDeliveryMode) => {
-      if (!activeChatScope || isPreLlmChat || isStoppingChat) return;
+      if (localDraftLocked || isPreLlmChat || isStoppingChat) return;
       if (scopedEditing) {
         if (canEditHistoryTurn && !localFileUploading) onSubmitEditedTurn();
         return;
@@ -1618,7 +1619,7 @@ export function ChatScreen({
       onSendMessage(delivery);
     },
     [
-      activeChatScope, isPreLlmChat, isStoppingChat, scopedEditing, canEditHistoryTurn, localFileUploading, onSubmitEditedTurn,
+      localDraftLocked, isPreLlmChat, isStoppingChat, scopedEditing, canEditHistoryTurn, localFileUploading, onSubmitEditedTurn,
       effectiveLocalDraft,
       effectiveLocalBodyParts,
       effectiveLocalAttachments.length,
@@ -2610,7 +2611,7 @@ export function ChatScreen({
             onAbort={onAbortRemote}
             pending={activeChatScope && chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
             readRecoveryEntry={readRemoteRecoveryEntry}
-            blocked={Boolean(activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.phase !== 'accepted')}
+            blocked={sendingReceipt}
             onStarted={onRemoteStarted}
             onPersist={onRemotePersist}
             onQueued={onRemoteQueued}
@@ -2686,7 +2687,7 @@ export function ChatScreen({
               {hasLocalPastedTexts ? (
                 <TextAttachmentPills
                   attachments={localPastedTexts}
-                  disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
+                  disabled={localDraftLocked}
                   onRemove={id => onRemoveLocalPastedText?.(id)}
                 />
               ) : null}
@@ -2700,7 +2701,7 @@ export function ChatScreen({
                       key={`${activeBot.key}:${att.id}`}
                       attachment={att}
                       fetcher={localAttachmentFetcher}
-                      disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
+                      disabled={localDraftLocked}
                       onRemove={() => onRemoveLocalAttachment(index)}
                       t={t}
                     />
@@ -2755,13 +2756,13 @@ export function ChatScreen({
                 }}
                 inTauriUi={inTauriUi}
                 imageDisabled={
-                  !activeChatScope ||
+                  localDraftLocked ||
                   effectiveLocalAttachments.length >= IMAGE_MAX_COUNT ||
                   imageUploading
                 }
                 onPickPhotos={() => onPickLocalImages('photos')}
                 onPickCamera={() => onPickLocalImages('camera')}
-                clearDisabled={Boolean(scopedEditing)}
+                clearDisabled={localDraftLocked || Boolean(scopedEditing)}
                 onRequestClear={onOpenClearConfirm}
               />
 
@@ -2773,7 +2774,7 @@ export function ChatScreen({
                     valueParts={effectiveLocalBodyParts}
                     onChange={onChangeLocalBodyParts}
                     transport={filesTransport}
-                    disabled={!activeChatScope || Boolean(slashBusy) || editSubmitting}
+                    disabled={localDraftLocked}
                     placeholder={
                       !activeChatScope
                         ? t('正在读取目标身份…', 'Loading target identity…')
@@ -2791,7 +2792,7 @@ export function ChatScreen({
                     onClickFile={openFilePreviewFromRef}
                     onPasteImages={files => onPickLocalImages('photos', files)}
                     onPaste={e => {
-                      if (scopedEditing || !activeChatScope || Boolean(slashBusy) || editSubmitting || !onAddLocalPastedText) return;
+                      if (scopedEditing || localDraftLocked || !onAddLocalPastedText) return;
                       const items = e.clipboardData?.items;
                       if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
                       const plain = e.clipboardData?.getData('text/plain') ?? '';
@@ -2800,7 +2801,7 @@ export function ChatScreen({
                       onAddLocalPastedText(plain);
                     }}
                     onKeyDown={e => {
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (localDraftLocked || e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Escape' && scopedEditing && !editSubmitting) {
                         e.preventDefault();
                         onCancelEditTurn();
@@ -2831,7 +2832,7 @@ export function ChatScreen({
                     className="grok-composer-mic-inline"
                     aria-label={t('上传中心文件', 'Upload file to Center')}
                     title={coarsePointer ? undefined : t('上传中心文件', 'Upload file to Center')}
-                    disabled={localFileUploading || !activeChatScope || Boolean(slashBusy) || editSubmitting}
+                    disabled={localDraftLocked || localFileUploading}
                     onClick={() => void handlePickLocalCenterFiles()}
                   >
                     <Paperclip size={18} aria-hidden="true" />
@@ -2843,7 +2844,7 @@ export function ChatScreen({
                     type="button"
                     className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
                     aria-label={isVoiceActive ? t('完成语音', 'Finish voice') : t('语音输入', 'Voice input')}
-                    disabled={!isVoiceActive && (!activeChatScope || isPreLlmChat || isStoppingChat)}
+                    disabled={!isVoiceActive && (localDraftLocked || isPreLlmChat || isStoppingChat)}
                     onClick={onToggleVoiceCapture}
                   >
                     <Mic size={19} aria-hidden="true" />

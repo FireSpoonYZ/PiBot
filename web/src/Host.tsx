@@ -1,7 +1,7 @@
 import { sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission } from './connection/composerReceipt.ts';
+import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
 import { selectActiveLiveTool } from './liveToolActivity';
 import {
   Archive,
@@ -685,7 +685,7 @@ export function HostPage({
   chatLoadErrorRef.current = chatLoadError;
   const chatNeedsResumeSyncRef = useRef(false);
   const [chatResumeEpoch, setChatResumeEpoch] = useState(0);
-  const chatSubmissionRef = useRef<{ botKey: string; requestId: string; afterEntryId: number } | undefined>(undefined);
+  const chatSubmissionRef = useRef<{ botKey: string; voiceBotId?: string; requestId: string; afterEntryId: number } | undefined>(undefined);
   const [chatDraft, setChatDraft] = useState('');
   const chatDraftRef = useRef(chatDraft);
   chatDraftRef.current = chatDraft;
@@ -2773,8 +2773,12 @@ export function HostPage({
             action.setError(ev.message);
           }
         }
-        if (ev.type === 'submitted' && ev.receipt && ev.requestId === chatSubmissionRef.current?.requestId) {
-          setChatReceipt(ev.receipt as unknown as HostSubmission);
+        const submission = chatSubmissionRef.current;
+        if (ev.type === 'submitted' && submission?.voiceBotId && submission.voiceBotId === ev.botId && submission.requestId === ev.requestId &&
+            screenRef.current === 'chat' && chatComposerOwnerRef.current?.botKey === submission.botKey &&
+            matchesSubmissionOwner(ev.receipt, ev.botId, ev.requestId)) {
+          const receipt = ev.receipt;
+          setChatReceipt(prev => canAdvanceComposerSubmission(prev, receipt) ? receipt : prev);
         }
       }),
     ]).then(list => {
@@ -3197,7 +3201,7 @@ export function HostPage({
         if (!current() || entry !== pendingByBot.current.get(scopeKey)) return;
         if (entry?.pending.requestId === requestId) {
           if (!applySubmissionReceipt(scopeKey, activeBot, next)) return;
-        } else if (!chatPending) {
+        } else if (!chatPending && submission.voiceBotId === chatBotId && matchesSubmissionOwner(next, chatBotId, requestId)) {
           setChatReceipt(prev => canAdvanceComposerSubmission(prev, next) ? next : prev);
         } else return;
         if (!terminal) return;
@@ -4026,7 +4030,7 @@ export function HostPage({
         setOfflineNotice({ botKey: bot.key, text: t('目标离线，未发送。', 'Target offline; not sent.') });
         return;
       }
-      if (deletingBots.current.has(bot.key) || (chatPending?.botKey === bot.key && chatPending.phase !== 'accepted')) return;
+      if (deletingBots.current.has(bot.key) || sendingReceipt) return;
       if (bot.archivedAt) throw new Error(t('该 Bot 已归档，请先恢复后再发送消息', 'This bot is archived. Unarchive it first.'));
       if (imageUploading || editSubmitting) return;
       const botScopeKey = scopeForBot(bot);
@@ -4101,8 +4105,9 @@ export function HostPage({
       setChatTopMenuOpen(false);
       localInFlight.current.add(submission.requestId);
       const stillOwned = () => pendingByBot.current.get(scopeKey)?.pending.requestId === submission.requestId;
+      const awaitingReceipt = () => stillOwned() && !pendingByBot.current.get(scopeKey)?.receipt;
       const restore = () => {
-        if (!stillOwned()) return;
+        if (!awaitingReceipt()) return;
         removePending(scopeKey, submission.requestId);
         if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
         const newer = chatDraftRef.current;
@@ -4153,9 +4158,10 @@ export function HostPage({
       try {
         // Let React paint the optimistic turn before persistent storage or IPC.
         await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        if (!stillOwned()) return;
+        if (!awaitingReceipt()) return;
         if (!updatePending({ pending: submission })) { restore(); if (isSameChatComposerSession(scopeKey, capturedSession)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.')); return; }
         const snap = await ensureLocalHostRunning();
+        if (!awaitingReceipt()) return;
         const center = centerConnectionRef.current;
         if (!snap || snap.phase !== 'running' || !snap.deviceId || !center.ready || center.status?.state === 'disconnected' || chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== scopeKey) {
           restore();
@@ -4175,20 +4181,26 @@ export function HostPage({
             },
           });
           receipt = result.result as HostSubmission;
-          mobileHaptic('tick');
-          if (linkedTaskSnapshot && trimmed) {
-            handleTaskMessageAccepted(linkedTaskSnapshot, trimmed, bot, capturedTaskScopeKey);
-          }
         } catch (error) {
-          if (stillOwned()) {
-            if (isDefiniteSendFailure(error)) restore();
-            else updatePending({ pending: { ...submission, phase: 'recovering' } });
+          if (!awaitingReceipt()) return;
+          if (!isDefiniteSendFailure(error)) {
+            updatePending({ pending: { ...submission, phase: 'recovering' } });
+            return;
           }
-          if (isSameChatComposerSession(scopeKey, capturedSession) && isDefiniteSendFailure(error)) throw error;
+          restore();
+          if (isSameChatComposerSession(scopeKey, capturedSession)) throw error;
           return;
         }
         if (!stillOwned()) return;
-        updatePending({ pending: { ...submission, phase: 'accepted', admission: (receipt as TurnAdmissionCarrier).admission ?? null }, receipt });
+        if (!applySubmissionReceipt(scopeKey, bot, receipt)) {
+          if (awaitingReceipt()) updatePending({ pending: { ...submission, phase: 'recovering' } });
+          return;
+        }
+        // A haptic or linked-task failure cannot undo an already persisted acceptance.
+        if (isSameChatComposerSession(scopeKey, capturedSession)) {
+          mobileHaptic('tick');
+          if (linkedTaskSnapshot && trimmed) handleTaskMessageAccepted(linkedTaskSnapshot, trimmed, bot, capturedTaskScopeKey);
+        }
         const result = await sharedHistoryRead(
           chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
           () => currentChatScope.current === scopeKey,
@@ -4256,7 +4268,8 @@ export function HostPage({
           }
           receipt = await remoteClientRef.current.api.call(bot.remoteIdentity, 'editMessage', params);
         }
-        if (!stillEditing() || receipt.botId !== bot.botId || receipt.requestId !== requestId) return;
+        if (!stillEditing()) return;
+        if (!matchesComposerSubmission(receipt, params)) throw new Error(t('未收到匹配的编辑回执，请核对历史。', 'Edit receipt did not match; check history.'));
         mobileHaptic('tick');
         setEditingTurn(prev => prev === currentEdit ? null : prev);
         chatHistoryEpoch.current += 1;
@@ -5406,7 +5419,7 @@ export function HostPage({
   const isStoppingBot = Boolean(activeBot && stopping.has(activeBot.key));
 
   const sendingOptimistic = !recoveringChat && chatPending?.botKey === activeBot?.key && chatPending?.phase === 'sending';
-  const sendingReceipt = Boolean(chatPending?.botKey === activeBot?.key && chatPending?.phase !== 'accepted');
+  const sendingReceipt = Boolean(activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.phase !== 'accepted');
   const acceptedPendingPreparing =
     !recoveringChat &&
     !isStoppingBot &&
@@ -5594,7 +5607,7 @@ export function HostPage({
 
   async function recallBotQueued(items: readonly QueueRecallItem[], restore = true) {
     const bot = activeBot;
-    if (!bot || queueActionBusy) return;
+    if (!bot || queueActionBusy || (restore && sendingReceipt)) return;
     const scopeKey = scopeForBotRef.current(bot);
     const session = chatComposerSessionRef.current;
     setQueueActionBusy(true);
@@ -6356,7 +6369,7 @@ export function HostPage({
 
   const pickLocalImages = useCallback((source: 'photos' | 'camera', pastedFiles?: File[]) => {
     if (pastedFiles && pastedFiles.length === 0) return;
-    if (imageUploading || Boolean(slashBusy) || editSubmitting) return;
+    if (imageUploading || Boolean(slashBusy) || editSubmitting || (!activeEditing && sendingReceipt)) return;
     setComposerImageError('');
     const bot = activeBot;
     if (!bot || bot.hostKind !== 'local') return;
@@ -6404,7 +6417,7 @@ export function HostPage({
       },
       onSettled: release,
     });
-  }, [activeBot, imageUploading, inTauriUi, isSameChatComposerSession, uploadLocalImages, slashBusy, editSubmitting, t]);
+  }, [activeBot, imageUploading, inTauriUi, isSameChatComposerSession, uploadLocalImages, slashBusy, editSubmitting, activeEditing, sendingReceipt, t]);
 
   const slash = useSlashAutocomplete({
     text: effectiveLocalDraft,
@@ -6415,7 +6428,7 @@ export function HostPage({
     // 未确认/待对账的原请求、历史编辑态或存在中心文件芯片时不得用命令绕过（recovering 不意味着可以清空）。
     disabled: !activeChatScope || Boolean(slashBusy) || Boolean(activeEditing) ||
       hasCenterFileRefs(effectiveLocalBodyParts) ||
-      Boolean(activeBot && chatPending?.botKey === activeBot.key && chatPending.phase !== 'accepted'),
+      sendingReceipt,
     onText: text => {
       const nextParts = plainTextToBodyParts(text);
       chatDraftRef.current = text;
@@ -7556,6 +7569,7 @@ export function HostPage({
             }
           }}
           onChangeLocalBodyParts={(nextParts, plainText) => {
+            if (!activeEditing && sendingReceipt) return;
             if (activeEditing) {
               setEditingTurn(prev =>
                 prev
@@ -7595,7 +7609,7 @@ export function HostPage({
                 const capturedScope = chatScreenScope;
                 const capturedSession = chatComposerSessionRef.current;
                 const submission = {
-                  botKey: chatScreenBot.key,
+                  botKey: chatScreenBot.key, voiceBotId: chatScreenBot.botId,
                   requestId: uuid(),
                   afterEntryId: Math.max(
                     maxHistoryEntryId(chatHistory),
