@@ -185,7 +185,7 @@ test('a late group retry timeout remains an attempt receipt, not a second unreso
   const members = ['first', 'second'].map(role => host.createBot({ role, requestId: role }));
   const input = groupCreateInput(freezeGroupCreateAttempt(prepareGroupCreateDraft(members, 'team'), host.deviceId, 'group-id'));
   let calls = 0;
-  const api = new BrokerClient({ async request(op, params) {
+  const transport = { async request(op, params) {
     if (op === 'ui_get') return store.get();
     if (op === 'ui_set') return store.replace(params);
     assert.equal(op, 'call');
@@ -193,17 +193,23 @@ test('a late group retry timeout remains an attempt receipt, not a second unreso
     const result = groups.createScope(params.params.input);
     if (++calls === 2) throw { code: 'TIMEOUT', outcome: 'unconfirmed' };
     return result;
-  } });
-  const original = api.setIdentity({ kind: 'local', profileId: 'p', targetDeviceId: host.deviceId });
-  api.setTransportConnected(true);
-  await api.mutateIntent(original, 'createScope', { input });
-  await assert.rejects(api.mutateIntent(original, 'createScope', { input }));
+  } };
+  const sender = new BrokerClient(transport);
+  const owner = { kind: 'local', profileId: 'p', targetDeviceId: host.deviceId };
+  const original = sender.setIdentity(owner);
+  sender.setTransportConnected(true);
+  await sender.mutateIntent(original, 'createScope', { input });
+  await assert.rejects(sender.mutateIntent(original, 'createScope', { input }));
+  sender.setTransportConnected(false);
   store.close(); store = openDesktopUiStore({ dataRoot: root });
-  await api.init();
-  api.setTransportConnected(false);
-  const target = api.identity;
-  const rows = api.snapshot.state.intents, [ok, unknown] = rows;
+  const api = new BrokerClient(transport);
+  const target = api.setIdentity(owner);
+  const rows = (await api.init()).state.intents, [ok, unknown] = rows;
+  assert.equal(rows.length, 2);
+  assert.notEqual(ok.id, unknown.id);
+  assert.equal(ok.outcome, 'responded');
   assert.equal(unknown.outcome, 'unconfirmed');
+  assert.equal(unknown.error.code, 'TIMEOUT');
   for (const foreign of [
     { ...ok, profileId: 'other' }, { ...ok, targetDeviceId: 'other' },
     { ...ok, params: { input: { ...input, title: 'other' } } },

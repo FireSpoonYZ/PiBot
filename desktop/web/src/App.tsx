@@ -865,14 +865,20 @@ class App extends Component<AppProps, AppState> {
     }
   };
 
-  private pendingAttentionDevice(): string | undefined {
-    const { api } = this.props;
-    const identity = api.identity;
-    if (!identity) return undefined;
+  private sendRecordsNavigation(): { deviceId?: string; needsAttention: boolean } {
+    const { identity, snapshot } = this.props.api;
     const message = this.state.pendingAttention;
-    if (message?.identity === identity) return message.deviceId;
-    const intents = api.snapshot?.state.intents;
-    return intents?.find(intent => pendingIntentInProfile(intent, identity) && pendingIntentPolicy(intent, intents).view === 'attention')?.targetDeviceId;
+    if (identity && message?.identity === identity) return { deviceId: message.deviceId, needsAttention: true };
+    let receiptDeviceId: string | undefined;
+    if (identity && snapshot) {
+      for (const intent of snapshot.state.intents) {
+        if (!pendingIntentInProfile(intent, identity)) continue;
+        const policy = pendingIntentPolicy(intent, snapshot.state.intents);
+        if (policy.view === 'attention') return { deviceId: intent.targetDeviceId, needsAttention: true };
+        if (policy.action === 'confirm-group') receiptDeviceId ??= intent.targetDeviceId;
+      }
+    }
+    return { deviceId: receiptDeviceId, needsAttention: false };
   }
 
   private schedulePendingRefresh = (): void => {
@@ -905,12 +911,12 @@ class App extends Component<AppProps, AppState> {
     if (!target && this.state.view === 'pending') return;
     const identity = this.props.api.identity;
     if (!identity || (target && identity.kind === 'local' && target.deviceId !== identity.targetDeviceId)) return;
-    const attentionDevice = this.pendingAttentionDevice();
+    const { deviceId } = this.sendRecordsNavigation();
     this.setState((state) => ({
       view: 'pending',
       pendingTarget: target,
       returnView: isReturnableView(state.view) ? state.view : state.returnView,
-      selectedDeviceId: target?.deviceId || attentionDevice || state.selectedDeviceId || identity.targetDeviceId,
+      selectedDeviceId: target?.deviceId || deviceId || state.selectedDeviceId || identity.targetDeviceId,
       globalError: null,
     }));
   };
@@ -1402,7 +1408,7 @@ class App extends Component<AppProps, AppState> {
     const centerInterrupted = center?.state !== 'ready' && !this.suppressRecovery;
     const selectedProfile = this.state.profiles.find((p) => p.id === this.state.selectedProfileId) ?? null;
     const showDeviceSelector = this.state.view === 'pending' && !!identity;
-    const attentionDevice = this.pendingAttentionDevice();
+    const records = this.sendRecordsNavigation();
     const railConn = this.deriveRailConnectionPhase(centerInterrupted);
     const endpointLabel = center?.centerUrl || selectedProfile?.url || null;
     return (
@@ -1436,17 +1442,17 @@ class App extends Component<AppProps, AppState> {
                 <span className="rail-label">{label}</span>
               </button>
             ))}
-            {(attentionDevice || this.state.view === 'pending') && (
+            {(records.deviceId || this.state.view === 'pending') && (
               <button
                 type="button"
                 className={'rail-item' + (this.state.view === 'pending' ? ' active' : '')}
                 onClick={() => this.openSendRecords()}
                 aria-pressed={this.state.view === 'pending'}
-                title={attentionDevice ? t('有待处理的发送记录', 'Pending deliveries require attention') : t('发送记录', 'Pending')}
+                title={records.needsAttention ? t('有待处理的发送记录', 'Pending deliveries require attention') : t('发送记录', 'Pending')}
               >
                 <span className="rail-icon-wrap">
                   <FolderInput size={18} aria-hidden="true" />
-                  {attentionDevice && <span className="conn-dot needs-attention" aria-hidden="true" />}
+                  {records.needsAttention && <span className="conn-dot needs-attention" aria-hidden="true" />}
                 </span>
                 <span className="rail-label">{t('发送记录', 'Pending')}</span>
               </button>
