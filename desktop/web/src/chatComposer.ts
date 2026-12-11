@@ -82,19 +82,21 @@ export interface ChatComposerState {
   /** 同步取得唯一发送锁并冻结完整输入（首 await 前调用），返回实际冻结副本。 */
   beginSend(
     input: PendingEnqueueInput,
+    updateDraftExtras?: (action: 'consume' | 'restore') => void,
   ): { key: string; handle: ChatComposerHandle; attempt: ChatComposerAttempt } | null;
+  hasAttempt(handle: ChatComposerHandle): boolean;
   /** enqueue 成功后同步标记 enqueued、记录 pending.id，并仅清空该次发送对应的当前输入。 */
   setPending(handle: ChatComposerHandle, pendingId: string): void;
   /** 确定回执后结束 attempt（清锁并回收模块态）。 */
-  finishSend(handle: ChatComposerHandle): void;
+  finishSend(handle: ChatComposerHandle, restoreRejected?: boolean): void;
   /** enqueue 确定未产生记录（not-sent）：当前窗口保留原输入并可显式释放；已有 pendingId 则降级 unconfirmed。 */
   markNotSent(handle: ChatComposerHandle, error: string): void;
   /** 未确认：保留原记录信息与锁，phase -> unconfirmed（忙碌结束）。 */
   markUnconfirmed(handle: ChatComposerHandle): void;
   /** 只读对账：已入队、受理或拒绝均可结束未确认 attempt；在途发送仍由发送方结算。 */
   reconcile(handle: ChatComposerHandle, options?: { silent?: boolean; current?: () => boolean; pendingId?: string; knownReceipt?: PrimarySubmission }): Promise<ReconcileOutcome>;
-  /** 仅限当前窗口内确定未入队（not-sent）释放编辑；未知状态绝不放行重发。 */
-  releaseIfNotSent(handle: ChatComposerHandle): { ok: boolean; error?: string };
+  /** 仅凭调用方的明确未入队回执或既有 not-sent 阶段释放原输入；已有队列 ID 时总是拒绝。 */
+  releaseIfNotSent(handle: ChatComposerHandle, confirmedBeforeEnqueue?: boolean): { ok: boolean; error?: string };
 }
 
 const MAX_COMPOSER_ATTACHMENTS = 16;
@@ -245,6 +247,7 @@ interface ActiveAttemptRecord {
 interface MountedComposerHandle {
   getSessionKey(): string | null;
   clearInputForSession(expectedSessionKey: string): void;
+  finishDraft(restoreRejected: boolean): void;
   flushRecalled(): void;
   applyRecalled(
     recalledTexts: readonly string[],
@@ -333,9 +336,13 @@ function clearSessionInput(targetKey: string, expectedSessionKey: string): void 
   }
 }
 
-function endAttempt(targetKey: string): void {
+function endAttempt(targetKey: string, restoreRejected = false): void {
+  const source = activeAttempts.get(targetKey)?.sourceSessionKey;
   activeAttempts.delete(targetKey);
-  for (const composer of mountedComposers.get(targetKey) ?? []) composer.flushRecalled();
+  for (const composer of mountedComposers.get(targetKey) ?? []) {
+    if (composer.getSessionKey() === source) composer.finishDraft(restoreRejected);
+    composer.flushRecalled();
+  }
   notifyAttemptChange(targetKey);
 }
 
@@ -478,10 +485,22 @@ export function useChatComposer(opts: {
   const attempt = useSyncExternalStore(subscribeAttempt, getAttemptSnapshot, getAttemptSnapshot);
   const busy = Boolean(attempt && isMidFlightPhase(attempt.phase));
 
+  // Only the originating mounted editor retains a draft (including view-only quote/paste), never the global ledger.
+  const submittedDraft = useRef<{
+    editor: ComposerEditorState;
+    consumed: boolean;
+    updateExtras?: (action: 'consume' | 'restore') => void;
+  } | null>(null);
+
   const clearInputForSession = useCallback((expectedSessionKey: string) => {
     if (!mountedRef.current) return;
     const cur = editorRef.current;
     if (cur.sessionKey !== expectedSessionKey) return;
+    const draft = submittedDraft.current;
+    if (draft && !draft.consumed) {
+      draft.consumed = true;
+      draft.updateExtras?.('consume');
+    }
     if (
       cur.text === '' &&
       cur.bodyParts.length === 0 &&
@@ -534,6 +553,14 @@ export function useChatComposer(opts: {
     const mountedHandle: MountedComposerHandle = {
       getSessionKey: () => (mountedRef.current ? editorRef.current.sessionKey : null),
       clearInputForSession,
+      finishDraft(restoreRejected) {
+        const draft = submittedDraft.current;
+        submittedDraft.current = null;
+        if (!restoreRejected || !draft?.consumed || draft.editor.sessionKey !== activeSessionKey) return;
+        editorRef.current = draft.editor;
+        setEditor(draft.editor);
+        draft.updateExtras?.('restore');
+      },
       flushRecalled() {
         const buffer = recalled.current;
         recalled.current = null;
@@ -554,6 +581,7 @@ export function useChatComposer(opts: {
     const unregister = registerMountedComposer(targetKey, mountedHandle);
     return () => {
       unregister();
+      submittedDraft.current = null;
       recalled.current = null;
       const record = activeAttempts.get(targetKey);
       if (
@@ -628,6 +656,7 @@ export function useChatComposer(opts: {
   const beginSend = useCallback(
     (
       input: PendingEnqueueInput,
+      updateDraftExtras?: (action: 'consume' | 'restore') => void,
     ): { key: string; handle: ChatComposerHandle; attempt: ChatComposerAttempt } | null => {
       if (!mountedRef.current) return null;
       const cur = editorRef.current;
@@ -654,6 +683,16 @@ export function useChatComposer(opts: {
         input: structuredClone(input),
         pendingId: null,
         error: null,
+      };
+      submittedDraft.current = {
+        editor: cur,
+        consumed: false,
+        updateExtras: updateDraftExtras && (action => {
+          try { updateDraftExtras(action); }
+          catch (error) {
+            try { apiRef.current.reportError(error); } catch { /* Still finish the draft and publish the lock change. */ }
+          }
+        }),
       };
       activeAttempts.set(tk, {
         attempt: attemptRecord,
@@ -685,11 +724,11 @@ export function useChatComposer(opts: {
     [],
   );
 
-  const finishSend = useCallback((handle: ChatComposerHandle) => {
+  const finishSend = useCallback((handle: ChatComposerHandle, restoreRejected = false) => {
     const cur = currentAttempt(handle);
     if (!cur) return;
-    if (!cur.record.attempt.pendingId) clearSessionInput(cur.targetKey, cur.record.sourceSessionKey);
-    endAttempt(cur.targetKey);
+    if (!restoreRejected && !cur.record.attempt.pendingId) clearSessionInput(cur.targetKey, cur.record.sourceSessionKey);
+    endAttempt(cur.targetKey, restoreRejected);
   }, []);
 
   const markNotSent = useCallback((handle: ChatComposerHandle, errorText: string) => {
@@ -758,12 +797,12 @@ export function useChatComposer(opts: {
     }
   }, [finishSend]);
 
-  const releaseIfNotSent = useCallback((handle: ChatComposerHandle): { ok: boolean; error?: string } => {
+  const releaseIfNotSent = useCallback((handle: ChatComposerHandle, confirmedBeforeEnqueue = false): { ok: boolean; error?: string } => {
     const cur = currentAttempt(handle);
     if (!cur) return { ok: false, error: 'attempt 不存在或已结束' };
     // 已有队列记录 / 已入队成功后任何阶段都不得释放，避免误解锁后换 ID 重发。
     if (cur.record.attempt.pendingId) return { ok: false, error: '已有队列记录，不允许释放编辑' };
-    if (cur.record.attempt.phase !== 'not-sent') {
+    if (cur.record.attempt.phase !== 'not-sent' && !(confirmedBeforeEnqueue && cur.record.attempt.phase === 'locked')) {
       return { ok: false, error: '仅确定未入队（not-sent）可释放编辑' };
     }
     endAttempt(cur.targetKey);
@@ -786,6 +825,7 @@ export function useChatComposer(opts: {
     removeAttachment,
     mergeRecalled,
     beginSend,
+    hasAttempt: handle => currentAttempt(handle) !== null,
     setPending,
     finishSend,
     markNotSent,

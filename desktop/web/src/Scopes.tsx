@@ -21,12 +21,11 @@ import type {
   MessageHistoryCursor,
   MessageMember,
   MessageHistoryPage,
-  PendingRecord,
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
 import { useChatComposer } from './chatComposer';
-import { deliverComposerAttempt } from './chatComposerDelivery';
+import { composerConnectionCurrent, settleComposerAttempt } from './chatComposerDelivery';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -313,7 +312,7 @@ function RoomComposer({
   api: DesktopViewApi;
   scopeId: string;
   replyTo: string | null;
-  onReplyTo: (id: string | null) => void;
+  onReplyTo: React.Dispatch<React.SetStateAction<string | null>>;
   /** 仅在“确定受理”后触发只读历史刷新；刷新失败不得改变发送结果。 */
   onAccepted: () => void;
   deviceName?: string;
@@ -563,6 +562,8 @@ function RoomComposer({
       text: prepared.text,
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
       replyTo,
+    }, action => {
+      if (replyTo) onReplyTo(cur => action === 'restore' ? cur ?? replyTo : cur === replyTo ? null : cur);
     });
     if (!started) return;
     composerSessionSeqRef.current += 1;
@@ -570,76 +571,30 @@ function RoomComposer({
     setSendState('sending');
     setSendError(null);
     setLastRecord(null);
-    const { handle } = started;
-    const reportReceiptError = (error: unknown) => {
-      api.reportError(error);
-      composer.markUnconfirmed(handle);
-      setSendError(t(
-        '发送回执未确认。消息已入队，不会自动补发；请查询发送状态确认。',
-        'Send receipt unconfirmed. The message is queued and will not auto-resend; check send status to verify.',
-      ));
-    };
+    const current = () => mountedRef.current && contextRef.current.composerKey === started.key && composerConnectionCurrent(api, identity);
     try {
-      const result = await deliverComposerAttempt(api, identity, composer, started, ({ targetDeviceId, id }) => {
-        if (desktop && mountedRef.current) setLastRecord({ deviceId: targetDeviceId, id, accepted: false });
-        if (mountedRef.current) onReplyTo(null);
-      }, () => !desktop || sessionKey(api.identity) === sessionKey(identity));
-      if (result.kind === 'enqueue-empty') return;
-      if (result.kind === 'record') {
-        try { reportSendRecord(handle, result.record); }
-        catch (error) { reportReceiptError(error); }
-      } else if (result.kind === 'send-unknown') {
-        reportReceiptError(result.error);
-      } else if (result.kind === 'queued-offline') {
-        composer.finishSend(handle);
-        setSendError(desktop
-          ? t(
-              `消息已入队。${deviceName}可用后，请从发送记录继续发送。`,
-              `Message queued. Continue sending from Send records once ${deviceName} is available.`,
-            )
-          : t(
-              '离线：消息已入队，连接后请在待发送面板显式发送。',
-              'Offline: message queued. Send it explicitly from Pending queue once connected.',
-            ));
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ targetDeviceId, id }) => {
+        if (desktop && current()) setLastRecord({ deviceId: targetDeviceId, id, accepted: false });
+      }, current);
+      if (result.kind === 'superseded' || !current()) return;
+      if (result.kind === 'not-sent') {
+        setSendError(t('消息未入队，原输入已保留，可直接编辑。', 'Message was not queued. Your draft is ready to edit.'));
+      } else if (result.kind === 'queued') {
+        setSendError(t(`消息仍待发送，请从${recordsLabel}显式发送。`, `Message is still queued; send it explicitly from ${recordsLabel}.`));
+      } else if (result.kind === 'accepted') {
+        if (desktop) setLastRecord({ deviceId: result.record.targetDeviceId, id: result.record.id, accepted: true });
+        onAccepted();
+      } else if (result.kind === 'rejected') {
+        setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
       } else {
-        api.reportError(result.error);
-        const message = result.kind === 'not-sent'
-          ? t('发送未入队。原消息未产生队列记录，可恢复编辑后重试。', 'Message was not queued. You can resume editing and try again.')
-          : t(
-              '发送结果未确认。已冻结原发送记录，不会自动补发；请查询发送状态确认。',
-              'Send result is unconfirmed. The original record is frozen and will not auto-resend; check send status to verify.',
-            );
-        if (result.kind === 'not-sent') composer.markNotSent(handle, message);
-        else composer.markUnconfirmed(handle);
-        setSendError(message);
+        setSendError(t('发送结果未确认，已冻结原消息。请查询发送状态，不会自动补发。', 'Send result unconfirmed. Check the original record; it will not be resent automatically.'));
       }
+      if ('error' in result && result.error) api.reportError(result.error);
+    } catch (error) {
+      if (current()) api.reportError(error);
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');
-    }
-  }
-
-  function reportSendRecord(handle: { key: string; attemptId: string }, rec: PendingRecord) {
-    if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: rec.id, accepted: rec.state === 'accepted' });
-    if (rec.state === 'accepted') {
-      composer.finishSend(handle);
-      // 受理只说明已受理；完成与否以 live/原回执为准，界面不断言。
-      // 已受理是成功路径：清错误条并刷新只读历史，不用 error-banner 展示。
-      setSendError(null);
-      if (mountedRef.current) onAccepted();
-    } else if (rec.state === 'rejected') {
-      // 确定终态：本地 attempt 结束，原记录保留在待发送面板
-      composer.finishSend(handle);
-      setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
-    } else if (rec.state === 'unconfirmed') {
-      const errMsg = desktop
-        ? t('发送结果未确认，可在发送记录核对。', 'Send result unconfirmed; verify in Send records.')
-        : t('发送结果未确认，请等待待发送面板对账。', 'Send result unconfirmed; reconcile in Pending queue.');
-      composer.markUnconfirmed(handle);
-      setSendError(errMsg);
-    } else {
-      composer.finishSend(handle);
-      setSendError(t('消息已入队，等待发送结果。', 'Message queued; awaiting send result.'));
     }
   }
 
@@ -670,17 +625,6 @@ function RoomComposer({
     }
   }
 
-  function releaseNotSent() {
-    if (!composer.attempt || !composer.key) return;
-    const handle = { key: composer.key, attemptId: composer.attempt.id };
-    const r = composer.releaseIfNotSent(handle);
-    if (r.ok) {
-      setSendError(t('已恢复编辑（确认未入队）。', 'Editing restored (confirmed not queued).'));
-    } else {
-      setSendError(r.error ?? t('无法恢复编辑', 'Unable to restore editing'));
-    }
-  }
-
   const canSend =
     !disabled &&
     !!identity &&
@@ -701,44 +645,27 @@ function RoomComposer({
   // 单一优先级状态栏：attempt 冻结/未确认 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
   let composerNotice: ReactNode = null;
   if (attempt) {
-    if (attempt.phase === 'not-sent') {
-      composerNotice = (
-        <InlineBanner
-          tone="attention"
-          role="alert"
-          compact
-          title={t('发送未入队。', 'Message was not queued.')}
-          detail={sendError ?? t('原消息未产生队列记录，可恢复编辑后重试。', 'No queue record was created; resume editing to retry.')}
-          actions={
-            <Button variant="secondary" size="sm" onClick={() => releaseNotSent()}>
-              {t('恢复编辑', 'Resume editing')}
-            </Button>
-          }
-        />
-      );
-    } else {
-      const canQuery = attempt.phase === 'unconfirmed';
-      const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
-      composerNotice = (
-        <InlineBanner
-          tone="attention"
-          role="alert"
-          compact
-          title={t('正在确认发送状态，消息不会自动补发。', 'Confirming send status; message will not auto-resend.')}
-          detail={sendError ?? undefined}
-          actions={hasNoticeActions ? (
-            <>
-              {canQuery ? (
-                <Button variant="secondary" size="sm" onClick={() => void queryPending()}>
-                  {t('查询发送状态', 'Check status')}
-                </Button>
-              ) : null}
-              {recordLinkAction}
-            </>
-          ) : undefined}
-        />
-      );
-    }
+    const canQuery = attempt.phase === 'unconfirmed';
+    const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
+    composerNotice = (
+      <InlineBanner
+        tone="attention"
+        role="alert"
+        compact
+        title={t('正在确认发送状态，消息不会自动补发。', 'Confirming send status; message will not auto-resend.')}
+        detail={sendError ?? undefined}
+        actions={hasNoticeActions ? (
+          <>
+            {canQuery ? (
+              <Button variant="secondary" size="sm" onClick={() => void queryPending()}>
+                {t('查询发送状态', 'Check status')}
+              </Button>
+            ) : null}
+            {recordLinkAction}
+          </>
+        ) : undefined}
+      />
+    );
   } else if (!desktop && sendError) {
     composerNotice = <InlineBanner tone="danger" role="alert" compact title={sendError} />;
   } else if (dropNotice) {

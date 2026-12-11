@@ -13,8 +13,8 @@ import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
-import { deliverComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
-import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
+import { composerConnectionCurrent, settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
   PendingRecord,
@@ -272,6 +272,8 @@ export function RemotePendingComposer({
   const [fileUploading, setFileUploading] = useState(false);
   const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
   const pastedTextCounterRef = useRef(1);
+  const activeQuoteRef = useRef(activeQuote);
+  activeQuoteRef.current = activeQuote;
 
   useEffect(() => {
     setPastedTexts([]);
@@ -832,30 +834,9 @@ export function RemotePendingComposer({
     }
   };
 
-  // The editor can restore a rejected send only while this exact input is still mounted.
-  const localSubmission = useRef<{
-    requestId: string;
-    key: string;
-    content: DesktopDraftEntry;
-    pastedTexts?: PastedTextAttachment[];
-    quote?: QuoteReplyItem | null;
-  } | null>(null);
-  const reportRejected = (requestId: string, errorCode?: string) => {
+  const reportRejected = (requestId: string, errorCode?: string, showNotice = true) => {
     onClearPending(requestId);
-    if (!mountedRef.current) return;
-    const original = localSubmission.current;
-    if (original?.requestId === requestId && original.key === composerKeyRef.current) {
-      localSubmission.current = null;
-      const { text, files, attachments, bodyParts } = original.content;
-      for (const file of files) composer.addFile(file);
-      composer.mergeRecalled([text], attachments, original.key, bodyParts ? [bodyParts] : undefined);
-      if (original.pastedTexts && original.pastedTexts.length > 0) {
-        setPastedTexts(prev => [...original.pastedTexts!, ...prev]);
-      }
-      if (original.quote) {
-        onRestoreQuote?.(original.quote);
-      }
-    }
+    if (!showNotice || !mountedRef.current) return;
     setNotice(errorCode === 'AGY_HISTORY_CHANGED'
       ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
       : t('请求未被接收，详情见发送记录。', 'The request was not accepted. See Send Records for details.'), 'warning');
@@ -1049,6 +1030,7 @@ export function RemotePendingComposer({
       onOffline();
       return;
     }
+    if (!composerConnectionCurrent(api, identity)) return;
     const { rawText: trimmed, payload } = prepared;
     const capturedPastedTexts = pastedTexts;
     const capturedQuote = activeQuote;
@@ -1061,90 +1043,63 @@ export function RemotePendingComposer({
       requestId: uuid(),
       ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
+    }, action => {
+      if (capturedPastedTexts.length) {
+        setPastedTexts(prev => {
+          const rest = prev.filter(item => !capturedPastedTexts.includes(item));
+          return action === 'restore' ? [...capturedPastedTexts, ...rest] : rest;
+        });
+      }
+      if (capturedQuote) {
+        if (action === 'consume' && activeQuoteRef.current === capturedQuote) onClearQuote?.();
+        if (action === 'restore' && (!activeQuoteRef.current || activeQuoteRef.current === capturedQuote)) onRestoreQuote?.(capturedQuote);
+      }
     });
     if (!started || started.attempt.input.kind !== 'primary') return;
-    if (capturedPastedTexts.length > 0) {
-      setPastedTexts([]);
-      pastedTextCounterRef.current = 1;
-    }
-    if (capturedQuote) {
-      onClearQuote?.();
-    }
-    const { handle } = started;
-    const requestId = started.attempt.input.requestId;
-    const rollbackNotSent = (reason: string) => {
-      composer.markNotSent(handle, reason);
-      composer.releaseIfNotSent(handle);
-      localSubmission.current = null;
-      if (mountedRef.current && capturedPastedTexts.length > 0) {
-        setPastedTexts(prev => [...capturedPastedTexts, ...prev]);
-      }
-      if (capturedQuote) onRestoreQuote?.(capturedQuote);
-      onClearPending(requestId);
-    };
-    const markUnconfirmed = () => {
-      composer.markUnconfirmed(handle);
-      onUnconfirmed(requestId);
-      if (mountedRef.current) setNotice('');
-    };
+    const input = started.attempt.input;
+    const { requestId } = input;
+    const current = () => mountedRef.current && composerKeyRef.current === started.key && composerConnectionCurrent(api, identity);
     sending.current = true;
     setSendingNow(true);
-    localSubmission.current = {
-      requestId,
-      key: handle.key,
-      content: { text: composer.text, files: composer.files, attachments: composer.attachments, bodyParts: composer.bodyParts },
-      ...(capturedPastedTexts.length > 0 ? { pastedTexts: capturedPastedTexts } : {}),
-      ...(capturedQuote ? { quote: capturedQuote } : {}),
-    };
-    onStarted(requestId, payload.text, started.attempt.input.attachments, started.attempt.input.delivery, payload.bodyParts);
-    onUserSend?.();
     setNotice('');
     try {
-      await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-      if (!onPersist(requestId)) {
-        rollbackNotSent(t('无法保存请求', 'Cannot save request'));
-        if (mountedRef.current) setNotice(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
-        return;
-      }
-      if (!api.transportConnected) {
-        rollbackNotSent(t('目标离线', 'Target offline'));
-        onOffline();
-        return;
-      }
-      const result = await deliverComposerAttempt(api, identity, composer, started, ({ id }) => onQueued(requestId, id));
-      if (result.kind === 'enqueue-empty') throw new TypeError('pending_enqueue returned no record');
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => onQueued(requestId, id), current, async () => {
+        onStarted(requestId, input.text, input.attachments, input.delivery, input.bodyParts);
+        onUserSend?.();
+        await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        if (!current() || !composer.hasAttempt(started.handle)) throw new Error(t('连接或输入框已切换，未发送。', 'Connection or editor changed; not sent.'));
+        if (!onPersist(requestId)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
+        if (!api.transportConnected) {
+          onOffline();
+          throw new Error(t('目标离线，未发送。', 'Target offline; not sent.'));
+        }
+      });
+      // Ledger callbacks are scoped by the original requestId; transient UI belongs only to its source editor.
+      if (result.kind === 'superseded') return;
       if (result.kind === 'not-sent') {
-        const message = errorText(result.error);
-        rollbackNotSent(message);
-        if (mountedRef.current) setNotice(message);
-        return;
-      }
-      if (result.kind === 'record') {
-        const sent = result.record;
-        try {
-          if (sent.state === 'accepted') {
-            localSubmission.current = null;
-            composer.finishSend(handle);
-            if (mountedRef.current) {
-              mobileHaptic('tick');
-              setNotice('');
-            }
-            if (sent.receipt) onAccepted(sent.receipt as unknown as HostSubmission);
-            if (trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
-          } else if (sent.state === 'rejected') {
-            composer.finishSend(handle);
-            reportRejected(requestId, sent.lastError?.code);
-          } else {
-            markUnconfirmed();
-          }
-        } catch { markUnconfirmed(); }
+        onClearPending(requestId);
+        if (current()) setNotice(errorText(result.error));
+      } else if (result.kind === 'queued') {
+        onClearPending(requestId);
+        if (current()) setNotice(t('消息仍在待发送列表中，请显式发送。', 'Message remains in the pending queue. Send it explicitly.'), 'info');
+      } else if (result.kind === 'rejected') {
+        reportRejected(requestId, result.record.lastError?.code, current());
+      } else if (result.kind === 'accepted') {
+        if (result.receipt && composerConnectionCurrent(api, identity)) {
+          try { onAccepted(result.receipt); }
+          catch (error) { onClearPending(requestId); api.reportError(error); }
+        } else onClearPending(requestId);
+        if (current()) mobileHaptic('tick');
+        if (trimmed && composerConnectionCurrent(api, identity)) onTaskMessageSent?.(trimmed, frozenTaskContext);
       } else {
-        markUnconfirmed();
+        onUnconfirmed(requestId);
       }
-      if (result.kind !== 'enqueue-unknown') void refreshOutboxPending();
+    } catch (error) {
+      if (current()) setNotice(errorText(error));
     } finally {
       sending.current = false;
       if (mountedRef.current) setSendingNow(false);
+      if (current()) void refreshOutboxPending();
     }
   };
 

@@ -101,7 +101,7 @@ import type {
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
-import { deliverComposerAttempt } from './chatComposerDelivery';
+import { composerConnectionCurrent, settleComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
   readToolPresentation,
@@ -1642,7 +1642,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, onReleaseNotSent, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1683,7 +1683,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onStop: () => void;
   stopButtonRef: RefObject<HTMLButtonElement | null>;
   attempt: { phase: string; error: string | null } | null;
-  onReleaseNotSent: () => void;
   /** 最新可见的 Host 准入状态（来自原 pending 记录 receipt.admission）；null 表示无等待项。 */
   turnAdmission: TurnAdmissionView | null;
   /** Host 准入失败后的显式重试：沿用冻结的同一 requestId/文本重新入队，不自动重发。 */
@@ -1804,7 +1803,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     }
   }
 
-  const notSentAttempt = attempt?.phase === 'not-sent' ? attempt : null;
   const footerStatus = receiptBusy ? '' : (sendNotice?.text ?? '');
   const footerHint =
     isEditingTurn
@@ -1817,7 +1815,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             ? t('Enter 发送 · @ 引用文件 · / 呼出命令', 'Enter send · @ files · / commands')
             : t('Enter 发送 · Shift+Enter 换行 · / 呼出命令', 'Enter send · Shift+Enter newline · / commands');
   const footerRecordAction = sendState === 'idle' && sendNotice?.showRecordAction &&
-    !notSentAttempt && !sendError
+    !sendError
     ? onOpenSendRecord
     : undefined;
   const hasInputContent =
@@ -1879,29 +1877,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
 
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     const items: ConditionDockItem[] = [...(extraDockItems ?? [])];
-
-    if (notSentAttempt) {
-      items.push({
-        id: 'send-not-queued',
-        priority: 100,
-        tone: 'danger',
-        label: '消息未入队',
-        collapsible: false,
-        render: () => (
-          <InlineBanner
-            compact
-            tone="danger"
-            role="alert"
-            title={sendError ?? notSentAttempt.error ?? '消息尚未入队。'}
-            actions={
-              <button type="button" className="secondary-button" onClick={onReleaseNotSent}>
-                恢复编辑
-              </button>
-            }
-          />
-        ),
-      });
-    }
 
     if (turnAdmission?.phase === 'failed') {
       const isNoVision = turnAdmission.error?.code === 'MODEL_NO_VISION';
@@ -1996,9 +1971,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     return items;
   }, [
     extraDockItems,
-    notSentAttempt,
     sendError,
-    onReleaseNotSent,
     onOpenSendRecord,
     turnAdmission,
     onRetryTurnAdmission,
@@ -2703,7 +2676,7 @@ function PrimaryChatPane({
   const { density, toggleDensity } = useChatDensity();
   const [activeQuestionnaire, setActiveQuestionnaire] = useState<ActiveDockableQuestionnaire | null>(null);
   const [quoteReply, setQuoteReply] = useState<QuoteReplyItem | null>(null);
-  const pastedDraftKey = `${bot.deviceId}:${bot.botId}`;
+  const pastedDraftKey = JSON.stringify([identity?.profileId, identity?.kind, bot.deviceId, bot.botId]);
   const [pastedTextAttachments, setPastedTextAttachments] = useState<PastedTextAttachment[]>(
     () => readPastedTextDraft(pastedDraftKey).items,
   );
@@ -2987,10 +2960,10 @@ function PrimaryChatPane({
     setContextStatus(null);
     setContextPopoverOpen(false);
     setModelPopoverOpen(false);
-    const stored = readPastedTextDraft(`${bot.deviceId}:${bot.botId}`);
+    const stored = readPastedTextDraft(pastedDraftKey);
     setPastedTextAttachments(stored.items);
     pastedTextSeqRef.current = stored.nextSeq;
-  }, [bot.deviceId, bot.botId]);
+  }, [pastedDraftKey]);
 
   const lastInspectorSeqRef = useRef(0);
   useEffect(() => {
@@ -4014,108 +3987,73 @@ function PrimaryChatPane({
       requestId: crypto.randomUUID(),
       ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
+    }, action => {
+      if (hasPastedText) {
+        const ids = new Set(pastedSnapshot.map(item => item.id));
+        setPastedTextAttachments(prev => {
+          const rest = prev.filter(item => !ids.has(item.id));
+          const next = action === 'restore' ? [...pastedSnapshot, ...rest] : rest;
+          writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
+          return next;
+        });
+      }
+      if (quoteSnapshot) setQuoteReply(cur => action === 'restore' ? cur ?? quoteSnapshot : cur === quoteSnapshot ? null : cur);
     });
     if (!started) return;
     composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
-    const { handle } = started;
-    const markUnconfirmed = () => {
-      composer.markUnconfirmed(handle);
-      setSendError(null);
-    };
+    const current = () => mountedRef.current && latestComposerRef.current.key === started.key && composerConnectionCurrent(api, identity);
     try {
-      const result = await deliverComposerAttempt(api, identity, composer, started, ({ id }) => {
-        if (hasPastedText) {
-          const sentIds = new Set(pastedSnapshot.map((item) => item.id));
-          setPastedTextAttachments((prev) => {
-            const next = prev.filter((item) => !sentIds.has(item.id));
-            writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
-            return next;
-          });
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => {
+        if (current()) setLastSendRecordId(id);
+      }, current);
+      if (result.kind === 'superseded') return;
+      if (current()) {
+        if (result.kind === 'not-sent') {
+          setSendError('消息未入队，原输入已保留，可直接编辑。');
+        } else if (result.kind === 'queued') {
+          setSendNotice({ text: '消息仍待发送，请从发送记录显式发送。', showRecordAction: true });
+        } else if (result.kind === 'rejected') {
+          emitTransientEvent('confused');
+          setSendError(result.record.lastError?.code === 'MODEL_NO_VISION'
+            ? 'MODEL_NO_VISION: model does not accept image input'
+            : '设备未接收消息。详情见发送记录。');
+        } else if (result.kind === 'accepted') {
+          if (result.receipt) setTurnAdmission(readTurnAdmission(result.receipt.admission));
+          setSendNotice(null);
+          try { onLiveActivityRef.current?.(); } catch (error) { api.reportError(error); }
         }
-        if (quoteSnapshot) setQuoteReply((cur) => (cur === quoteSnapshot ? null : cur));
-        setLastSendRecordId(id);
-      }, () => sessionKey(api.identity) === sess);
-      if (result.kind === 'enqueue-empty') return;
-      if (result.kind === 'not-sent') {
-        const errMsg = '消息尚未发出。恢复编辑后可以重新发送。';
-        composer.markNotSent(handle, errMsg);
-        setSendError(errMsg);
-        return;
       }
-      if (result.kind === 'queued-offline') {
-        composer.finishSend(handle);
-        setSendNotice({
-          text: '消息已加入发送记录。连接恢复后，可以从记录里发送。',
-          showRecordAction: true,
+      if (result.kind !== 'accepted' || !composerConnectionCurrent(api, identity) || !msg || !linkedTaskSnapshot?.pendingPrompt ||
+          !isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)) return;
+      const task = {
+        scopeKey: capturedTaskScopeKey,
+        botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
+        taskId: linkedTaskSnapshot.id,
+        taskTitle: linkedTaskSnapshot.title,
+      };
+      if (linkedTaskSnapshot.pendingPrompt.kind === 'question') {
+        void onRunTaskAction?.({ ...task, kind: 'answer_prompt', answer: msg });
+      } else if (linkedTaskSnapshot.pendingPrompt.kind === 'plan') {
+        void onRunTaskAction?.({
+          ...task,
+          kind: 'update_task',
+          payload: {
+            taskId: task.taskId,
+            fromChatBotId: capturedBotSnapshot.botId,
+            fromChatDeviceId: capturedBotSnapshot.deviceId,
+            logText: `${capturedBotSnapshot.role} 对话补充：${msg.slice(0, 120)}`,
+          },
         });
-        return;
       }
-      if (result.kind !== 'record') {
-        markUnconfirmed();
-        return;
-      }
-      try {
-        reportSendRecord(handle, result.record);
-        if (result.record.state !== 'accepted' || !msg || !linkedTaskSnapshot?.pendingPrompt ||
-            !isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)) return;
-        const task = {
-          scopeKey: capturedTaskScopeKey,
-          botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
-          taskId: linkedTaskSnapshot.id,
-          taskTitle: linkedTaskSnapshot.title,
-        };
-        if (linkedTaskSnapshot.pendingPrompt.kind === 'question') {
-          void onRunTaskAction?.({ ...task, kind: 'answer_prompt', answer: msg });
-        } else if (linkedTaskSnapshot.pendingPrompt.kind === 'plan') {
-          void onRunTaskAction?.({
-            ...task,
-            kind: 'update_task',
-            payload: {
-              taskId: task.taskId,
-              fromChatBotId: capturedBotSnapshot.botId,
-              fromChatDeviceId: capturedBotSnapshot.deviceId,
-              logText: `${capturedBotSnapshot.role} 对话补充：${msg.slice(0, 120)}`,
-            },
-          });
-        }
-      } catch { markUnconfirmed(); }
+    } catch (error) {
+      if (current()) api.reportError(error);
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');
-      void refreshOutboxPending();
-    }
-  }
-
-  function reportSendRecord(handle: { key: string; attemptId: string }, rec: PendingRecord) {
-    const hostQueued = readHostQueuedReceipt(rec);
-    // Host-queued：本地已持久化并等待中心准入，submissionId 为 null 属正常，不视为缺失。
-    setTurnAdmission(hostQueued ? hostQueued.admission : null);
-    if (rec.state === 'accepted') {
-      composer.finishSend(handle);
-      // 受理只说明已受理；前置准入与运行阶段统一由右下角按钮与 live 状态呈现，不在输入框下方写状态字。
-      setSendNotice(null);
-      onLiveActivityRef.current?.();
-    } else if (rec.state === 'rejected') {
-      // 确定终态：本地 attempt 结束，原记录保留在待发送面板
-      composer.finishSend(handle);
-      emitTransientEvent('confused');
-      setSendError(
-        rec.lastError?.code === 'MODEL_NO_VISION'
-          ? 'MODEL_NO_VISION: model does not accept image input'
-          : '设备未接收消息。详情见发送记录。',
-      );
-    } else if (rec.state === 'unconfirmed' || rec.state === 'sending') {
-      composer.markUnconfirmed(handle);
-      setSendError(null);
-    } else {
-      composer.finishSend(handle);
-      setSendNotice({
-        text: '消息待发送，可在记录里继续发送。',
-        showRecordAction: true,
-      });
+      if (current()) void refreshOutboxPending();
     }
   }
 
@@ -4294,17 +4232,6 @@ function PrimaryChatPane({
       reportUnlessTargetOffline(api, e);
     } finally {
       if (mountedRef.current) setQueueBusy(false);
-    }
-  }
-
-  function releaseNotSent() {
-    if (!composer.attempt || !composer.key) return;
-    const handle = { key: composer.key, attemptId: composer.attempt.id };
-    const r = composer.releaseIfNotSent(handle);
-    if (r.ok) {
-      setSendError('已恢复编辑（确认未入队）。');
-    } else {
-      setSendError(r.error ?? '无法释放');
     }
   }
 
@@ -6063,7 +5990,6 @@ function PrimaryChatPane({
           onStop={requestStop}
           stopButtonRef={stopButtonRef}
           attempt={activeEditing ? null : composer.attempt}
-          onReleaseNotSent={releaseNotSent}
           turnAdmission={activeEditing ? null : effectiveTurnAdmission}
           onRetryTurnAdmission={() => void retryTurnAdmission()}
           onRestoreTurnAdmission={() => void restoreFailedTurnAdmission()}
