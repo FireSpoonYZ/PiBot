@@ -36,11 +36,11 @@ import {
   type HostVoiceEvent,
   type TurnDeliveryMode,
   type WithdrawQueuedResult,
-  type WithdrawnTurnItem,
 } from './native';
 import { mobileClientRequest, mobileHaptic, mobileLocalRequest, onMobileStreamFailure } from './native/tauri-host';
 import { ActiveCenter, useCenterConnection } from './native/CenterGate';
-import { mergeRecalledByTarget } from '../../desktop/web/src/chatComposer';
+import { mergeRecalledParts } from '../../desktop/web/src/chatComposer';
+import { recallQueuedSnapshot, stopWithQueueRecall, type CaptureRemoteQueueEditor, type QueueRecallEditor, type QueueRecallItem } from './queuedRecall';
 import { createDesktopBotDirectoryChangeFeed } from '../../desktop/web/src/botDirectoryFeed';
 import {
   createBotDirectorySyncScheduler,
@@ -150,11 +150,7 @@ import {
 } from './chatTurnModel';
 import {
   dedupeAttachmentMetas,
-  extractEditableUserText,
   mergeQueuedStripItems,
-  mergeWithdrawnIntoDraft,
-  resolveAttachmentMetasByIds,
-  stripTrailingHostAttachmentLines,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
 import { canDispatchPrimaryChatSlash, preparePrimaryChatSend } from './composer-enhancements/primaryChatSend';
@@ -216,7 +212,6 @@ import {
   appendTextToBodyParts,
   chatStorageKey,
   readChatPending,
-  stripTrailingHostAttachmentLinesFromBodyParts,
   trimBodyParts,
   readBotMetaMap,
   writeBotMetaMap,
@@ -5579,149 +5574,61 @@ export function HostPage({
       canStop: canStopBot,
     });
 
-  const mergeWithdrawnToLocalScope = useCallback(async (
-    bot: UnifiedBotItem,
-    scopeKey: string,
-    withdrawn: readonly WithdrawnTurnItem[],
-    mergeIntoDraft: boolean,
-    expectedSession: number,
-  ): Promise<boolean> => {
-    if (!withdrawn.length) return false;
-    for (const w of withdrawn) {
-      if (scopeKey) removePending(scopeKey, w.requestId);
-    }
-    if (!mergeIntoDraft || !scopeKey || !isSameChatComposerSession(scopeKey, expectedSession)) {
-      return false;
-    }
-    const texts = withdrawn.map(w => extractEditableUserText(w.text));
-    const attachmentIds = withdrawn.flatMap(w => w.attachments ?? []);
-    const fetcher = attachmentIds.length > 0
-      ? async (attachmentId: string) => {
-          const env = await BotHost.call({
-            method: 'getAttachment',
-            params: { botId: bot.botId, attachmentId },
-          });
-          return env.result as ImageAttachmentData;
-        }
-      : null;
-    const resolvedAtts = await resolveAttachmentMetasByIds(attachmentIds, fetcher);
-    if (!isSameChatComposerSession(scopeKey, expectedSession)) return false;
-    const baseDraft = chatDraftRef.current;
-    const baseParts = chatDraftBodyPartsRef.current;
-    const baseAtts = chatDraftAttachmentsRef.current;
-    const recalledPartsList: BodyPart[][] = withdrawn.map(w =>
-      w.bodyParts && hasCenterFileRefs(w.bodyParts)
-        ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
-        : plainTextToBodyParts(extractEditableUserText(w.text)),
-    );
-    const anyChips = hasCenterFileRefs(baseParts) || recalledPartsList.some(hasCenterFileRefs);
-    let nextDraft: string;
-    let nextParts: BodyPart[];
-    if (anyChips) {
-      const groups: BodyPart[][] = [];
-      for (const parts of recalledPartsList) {
-        const trimmedParts = trimBodyParts(parts);
-        if (trimmedParts.length > 0) groups.push(trimmedParts);
-      }
-      const trimmedBase = trimBodyParts(
-        baseParts.length > 0 ? baseParts : plainTextToBodyParts(baseDraft),
-      );
-      if (trimmedBase.length > 0) groups.push(trimmedBase);
-      nextParts = groups.length > 0 ? mergeBodyPartsList(groups, '\n\n') : [];
-      nextDraft = flattenBodyParts(nextParts);
-    } else {
-      nextDraft = mergeWithdrawnIntoDraft(baseDraft, texts);
-      nextParts = plainTextToBodyParts(nextDraft);
-    }
-    const nextAtts = dedupeAttachmentMetas(baseAtts, resolvedAtts, IMAGE_MAX_COUNT);
-    chatDraftRef.current = nextDraft;
-    chatDraftBodyPartsRef.current = nextParts;
-    chatDraftAttachmentsRef.current = nextAtts;
-    setChatDraft(nextDraft);
-    setChatDraftBodyParts(nextParts);
-    setChatDraftAttachments(nextAtts);
-    return true;
-  }, [isSameChatComposerSession, removePending]);
-
   const scopeForBotRef = useRef(scopeForBot);
   scopeForBotRef.current = scopeForBot;
-  const mergeWithdrawnToLocalScopeRef = useRef(mergeWithdrawnToLocalScope);
-  mergeWithdrawnToLocalScopeRef.current = mergeWithdrawnToLocalScope;
-  const removePendingRef = useRef(removePending);
-  removePendingRef.current = removePending;
+  const remoteQueueEditorRef = useRef<CaptureRemoteQueueEditor | null>(null);
+  const recallOwner = useMemo(() => new Set<string>(), [active, screen, activeBot?.key, activeBot?.primaryConversationId, activeBot?.archivedAt, connectionEpoch, activeChatScope, scopeSessionKey, localDraftSessionKey, activeEditing?.entryId]);
+  const recallOwnerRef = useRef<Set<string> | null>(recallOwner);
+  useLayoutEffect(() => {
+    recallOwnerRef.current = recallOwner;
+    return () => { recallOwnerRef.current = null; };
+  }, [recallOwner]);
 
-  const requestStopBot = useCallback((bot: UnifiedBotItem): Promise<unknown> => {
+  function captureBotQueue(bot: UnifiedBotItem) {
+    const botId = bot.botId;
+    const scopeKey = scopeForBotRef.current(bot);
+    const session = chatComposerSessionRef.current;
+    const current = () => active && recallOwnerRef.current === recallOwner && !bot.archivedAt && !activeEditing && activeBot?.key === bot.key &&
+      chatComposerOwnerRef.current?.botKey === bot.key && isSameChatComposerSession(scopeKey, session);
+    const onConfirmed = (id: string) => removePending(scopeKey, id);
+    if (bot.hostKind === 'local') {
+      const editor: QueueRecallEditor = {
+        current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftAttachmentsRef.current,
+        merge(texts, images, parts) {
+          const next = mergeRecalledParts(chatDraftRef.current, chatDraftBodyPartsRef.current, texts, parts);
+          const nextImages = dedupeAttachmentMetas(chatDraftAttachmentsRef.current, images, IMAGE_MAX_COUNT);
+          chatDraftRef.current = next.text;
+          chatDraftBodyPartsRef.current = next.bodyParts;
+          chatDraftAttachmentsRef.current = nextImages;
+          setChatDraft(next.text);
+          setChatDraftBodyParts(next.bodyParts);
+          setChatDraftAttachments(nextImages);
+        },
+      };
+      return {
+        target: { botId, editor, fetchAttachment: localAttachmentFetcher, onConfirmed, t },
+        abort: async () => (await BotHost.call({ method: 'abort', params: { botId } })).result as AbortBotResult,
+        withdraw: async (requestId: string) => (await BotHost.call({ method: 'withdrawQueued', params: { botId, requestId } })).result as WithdrawQueuedResult,
+      };
+    }
+    const api = remoteClientRef.current?.api;
+    const identity = bot.remoteIdentity;
+    if (!api || !identity || !remoteConnected || bot.online === false) throw new Error(t('目标设备离线。', 'Target offline.'));
+    const outbox = { api, identity, botId };
+    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api) ?? null;
+    return {
+      target: { botId, outbox, editor, fetchAttachment: remoteAttachmentFetcher(api, identity, botId), onConfirmed, t },
+      abort: () => api.call(identity, 'abort', { botId }),
+      withdraw: (requestId: string) => api.call(identity, 'withdrawQueued', { botId, requestId }),
+    };
+  }
+
+  function requestStopBot(bot: UnifiedBotItem): Promise<unknown> {
     const inflight = stopInFlightRef.current.get(bot.key);
     if (inflight) return inflight;
-    const capturedSession = chatComposerSessionRef.current;
     const task = (async () => {
-      const scopeKey = scopeForBotRef.current(bot);
-      if (bot.hostKind === 'local') {
-        const env = await BotHost.call({ method: 'abort', params: { botId: bot.botId } });
-        const res = env.result as AbortBotResult | undefined;
-        if (res?.withdrawn?.length) {
-          await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, true, capturedSession);
-        }
-      } else {
-        if (!bot.remoteIdentity || !remoteClientRef.current) {
-          throw new Error(t('目标离线，未停止。', 'Target offline; not stopped.'));
-        }
-        const api = remoteClientRef.current.api;
-        const identity = bot.remoteIdentity;
-        const outboxWithdrawn: WithdrawnTurnItem[] = [];
-        try {
-          const page = await api.pending(identity, 'pending_list', { options: { state: 'pending', limit: 50 } });
-          for (const rec of page.items) {
-            if (rec.kind === 'primary' && rec.botId === bot.botId && rec.targetDeviceId === identity.targetDeviceId) {
-              const cancelled = await api.pending(identity, 'pending_cancel', { id: rec.id }).catch(() => null);
-              if (cancelled?.state === 'rejected') {
-                outboxWithdrawn.push({
-                  requestId: rec.requestId,
-                  text: rec.text,
-                  ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
-                  ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
-                  delivery: rec.delivery ?? 'followUp',
-                });
-              }
-            }
-          }
-        } catch {
-          // Ignore local outbox scan error; remote abort still proceeds.
-        }
-        const res = await api.call(identity, 'abort', { botId: bot.botId });
-        const combined: WithdrawnTurnItem[] = [];
-        const seen = new Set<string>();
-        for (const item of [...(res?.withdrawn ?? []), ...outboxWithdrawn]) {
-          if (!item?.requestId || seen.has(item.requestId)) continue;
-          seen.add(item.requestId);
-          combined.push(item);
-        }
-        if (combined.length > 0) {
-          for (const w of combined) {
-            if (scopeKey) removePendingRef.current(scopeKey, w.requestId);
-          }
-          if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
-          const attachmentIds = combined.flatMap(w => w.attachments ?? []);
-          const resolvedAtts = await resolveAttachmentMetasByIds(
-            attachmentIds,
-            attachmentIds.length > 0
-              ? (attachmentId: string) => api.call(identity, 'getAttachment', { botId: bot.botId, attachmentId }) as Promise<ImageAttachmentData>
-              : null,
-          );
-          if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
-          mergeRecalledByTarget(
-            identity,
-            { kind: 'primary', id: bot.botId },
-            combined.map(w => extractEditableUserText(w.text)),
-            resolvedAtts,
-            combined.map(w =>
-              w.bodyParts && hasCenterFileRefs(w.bodyParts)
-                ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
-                : undefined,
-            ),
-          );
-        }
-      }
+      const { target, abort } = captureBotQueue(bot);
+      await stopWithQueueRecall(target, abort);
     })();
     stopInFlightRef.current.set(bot.key, task);
     setStopping(prev => (prev.has(bot.key) ? prev : new Set(prev).add(bot.key)));
@@ -5736,71 +5643,25 @@ export function HostPage({
     };
     task.then(cleanup, cleanup);
     return task;
-  }, [isSameChatComposerSession, t]);
+  }
 
-  const restoreFailedAdmission = useCallback(async (requestId: string) => {
+  async function recallBotQueued(items: readonly QueueRecallItem[], restore = true) {
     const bot = activeBot;
-    if (!bot || !requestId || queueActionBusy) return;
+    if (!bot || queueActionBusy) return;
     const scopeKey = scopeForBotRef.current(bot);
-    const capturedSession = chatComposerSessionRef.current;
+    const session = chatComposerSessionRef.current;
     setQueueActionBusy(true);
     try {
-      if (bot.hostKind === 'local') {
-        const env = await BotHost.call({
-          method: 'withdrawQueued',
-          params: { botId: bot.botId, requestId },
-        });
-        const res = env.result as WithdrawQueuedResult | undefined;
-        if (res?.withdrawn?.length) {
-          const merged = await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, true, capturedSession);
-          if (merged) requestAnimationFrame(() => composerEditorRef.current?.focus());
-        }
-      } else {
-        if (!bot.remoteIdentity || !remoteClientRef.current || !remoteConnected || bot.online === false) {
-          setOfflineNotice({ botKey: bot.key, text: t('目标离线，无法恢复编辑。', 'Target offline; cannot restore to edit.') });
-          return;
-        }
-        const api = remoteClientRef.current.api;
-        const identity = bot.remoteIdentity;
-        const res = await api.call(identity, 'withdrawQueued', { botId: bot.botId, requestId });
-        const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-        if (withdrawn.length > 0) {
-          for (const w of withdrawn) {
-            if (scopeKey) removePendingRef.current(scopeKey, w.requestId);
-          }
-          if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
-          const attachmentIds = withdrawn.flatMap(w => w.attachments ?? []);
-          const resolvedAtts = await resolveAttachmentMetasByIds(
-            attachmentIds,
-            attachmentIds.length > 0
-              ? (attachmentId: string) => api.call(identity, 'getAttachment', { botId: bot.botId, attachmentId }) as Promise<ImageAttachmentData>
-              : null,
-          );
-          if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
-          mergeRecalledByTarget(
-            identity,
-            { kind: 'primary', id: bot.botId },
-            withdrawn.map(w => (w.attachments?.length ? stripTrailingHostAttachmentLines(w.text, w.attachments.length) : w.text)),
-            resolvedAtts,
-            withdrawn.map(w =>
-              w.bodyParts && hasCenterFileRefs(w.bodyParts)
-                ? (w.attachments?.length
-                    ? stripTrailingHostAttachmentLinesFromBodyParts(
-                        w.bodyParts,
-                        text => stripTrailingHostAttachmentLines(text, w.attachments!.length),
-                      )
-                    : w.bodyParts)
-                : undefined,
-            ),
-          );
-        }
-      }
+      const { target, withdraw } = captureBotQueue(bot);
+      if (!target.editor?.current()) return;
+      const confirmed = await recallQueuedSnapshot(target, items, withdraw, restore);
+      if (bot.hostKind === 'local' && restore && confirmed.length && target.editor.current()) composerEditorRef.current?.focus();
     } catch (error) {
-      if (isSameChatComposerSession(scopeKey, capturedSession)) action.setError(errorText(error));
+      if (isSameChatComposerSession(scopeKey, session)) action.setError(errorText(error));
     } finally {
       setQueueActionBusy(false);
     }
-  }, [activeBot, isSameChatComposerSession, queueActionBusy, remoteConnected, action, t]);
+  }
 
   const canSteerLocal = canSteerBotActivity({
     activity: rawBotActivity,
@@ -5821,54 +5682,6 @@ export function HostPage({
     }
     return hiddenIds.size > 0 ? items.filter(item => !hiddenIds.has(item.requestId)) : items;
   }, [activeBot?.hostKind, effectiveChatLive?.queuedItems, chatTurnAdmission, rawBotActivity.phase, rawBotActivity.requestId]);
-
-  const recallLocalQueuedItem = useCallback(async (item: UnifiedQueuedStripItem, mergeIntoDraft = true) => {
-    const bot = activeBot;
-    if (!bot || bot.hostKind !== 'local' || queueActionBusy) return;
-    const scopeKey = scopeForBotRef.current(bot);
-    const capturedSession = chatComposerSessionRef.current;
-    setQueueActionBusy(true);
-    try {
-      const env = await BotHost.call({
-        method: 'withdrawQueued',
-        params: { botId: bot.botId, requestId: item.requestId },
-      });
-      const res = env.result as WithdrawQueuedResult | undefined;
-      if (res?.withdrawn?.length) {
-        const merged = await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, mergeIntoDraft, capturedSession);
-        if (merged) {
-          requestAnimationFrame(() => composerEditorRef.current?.focus());
-        }
-      }
-    } catch (error) {
-      if (isSameChatComposerSession(scopeKey, capturedSession)) action.setError(errorText(error));
-    } finally {
-      setQueueActionBusy(false);
-    }
-  }, [activeBot, isSameChatComposerSession, queueActionBusy, action]);
-
-  const recallAllLocalQueued = useCallback(async () => {
-    const bot = activeBot;
-    if (!bot || bot.hostKind !== 'local' || queueActionBusy) return;
-    const scopeKey = scopeForBotRef.current(bot);
-    const capturedSession = chatComposerSessionRef.current;
-    setQueueActionBusy(true);
-    try {
-      const env = await BotHost.call({
-        method: 'withdrawQueued',
-        params: { botId: bot.botId },
-      });
-      const res = env.result as WithdrawQueuedResult | undefined;
-      if (res?.withdrawn?.length) {
-        const merged = await mergeWithdrawnToLocalScopeRef.current(bot, scopeKey, res.withdrawn, true, capturedSession);
-        if (merged) requestAnimationFrame(() => composerEditorRef.current?.focus());
-      }
-    } catch (error) {
-      if (isSameChatComposerSession(scopeKey, capturedSession)) action.setError(errorText(error));
-    } finally {
-      setQueueActionBusy(false);
-    }
-  }, [activeBot, isSameChatComposerSession, queueActionBusy, action]);
 
   const steerLocalQueuedItem = useCallback(async (item: UnifiedQueuedStripItem) => {
     const bot = activeBot;
@@ -7631,7 +7444,7 @@ export function HostPage({
           onClearStopError={() => setStopError('')}
           onRetryAdmission={() => void retryAdmission()}
           onRetryRemoteAdmission={() => void retryRemoteAdmission()}
-          onRestoreFailedAdmission={requestId => void restoreFailedAdmission(requestId)}
+          onRestoreFailedAdmission={requestId => void recallBotQueued([{ source: 'host', requestId }])}
           onStopBot={bot => {
             const scopeKey = scopeForBotRef.current(bot);
             const capturedSession = chatComposerSessionRef.current;
@@ -7737,6 +7550,7 @@ export function HostPage({
           onCancelEditTurn={() => setEditingTurn(null)}
           onSubmitEditedTurn={() => void submitEditedTurn()}
           onRunSlashCommand={runSlashCommand}
+          remoteQueueEditorRef={remoteQueueEditorRef}
           onAbortRemote={async () => {
             await requestStopBot(chatScreenBot);
           }}
@@ -7794,8 +7608,8 @@ export function HostPage({
           onPickLocalImages={pickLocalImages}
           localQueuedStripItems={localQueuedStripItems}
           canSteerLocal={canSteerLocal}
-          onRecallLocalQueuedItem={(item, mergeIntoDraft) => void recallLocalQueuedItem(item, mergeIntoDraft)}
-          onRecallAllLocalQueued={() => void recallAllLocalQueued()}
+          onRecallLocalQueuedItem={(item, mergeIntoDraft) => void recallBotQueued([item], mergeIntoDraft)}
+          onRecallAllLocalQueued={snapshot => void recallBotQueued(snapshot)}
           onSteerLocalQueuedItem={item => void steerLocalQueuedItem(item)}
           editSubmitting={editSubmitting}
           effectiveLocalDraft={effectiveLocalDraft}

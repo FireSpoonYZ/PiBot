@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
@@ -7,7 +7,6 @@ import {
   type HostSubmission,
   type QueuedTurnItem,
   type TurnDeliveryMode,
-  type WithdrawnTurnItem,
 } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
@@ -38,12 +37,11 @@ import {
   type BotActivity,
 } from '../botActivity';
 import {
-  extractEditableUserText,
   mergeQueuedStripItems,
-  resolveAttachmentMetasByIds,
   type UnifiedQueuedStripItem,
 } from '../composerFlowControl';
 import { canDispatchPrimaryChatSlash, formatQuoteReplyPrefix, preparePrimaryChatSend } from '../composer-enhancements/primaryChatSend';
+import { listPendingForRecall, recallQueuedSnapshot, type CaptureRemoteQueueEditor } from '../queuedRecall';
 import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
@@ -72,7 +70,6 @@ import { useNotice, type NoticeTone } from '../notice';
 import { SendButtonIcon } from '../SendButtonIcon';
 import {
   appendTextToBodyParts,
-  stripTrailingHostAttachmentLinesFromBodyParts,
   useSlashAutocomplete,
   uuid,
   type SlashCommandName,
@@ -96,6 +93,8 @@ export interface RemotePendingComposerProps {
   identity: DesktopIdentity;
   botId: string;
   botRole: string;
+  editorSession: number;
+  queueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   activity: BotActivity;
   turnAdmission?: { requestId: string; phase: string } | null;
   liveQueuedItems?: readonly QueuedTurnItem[];
@@ -157,6 +156,8 @@ export function RemotePendingComposer({
   identity,
   botId,
   botRole,
+  editorSession,
+  queueEditorRef,
   activity,
   turnAdmission = null,
   liveQueuedItems,
@@ -239,7 +240,9 @@ export function RemotePendingComposer({
     setStopErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
   }, []);
   const [queueBusy, setQueueBusy] = useState(false);
-  const [outboxPendingItems, setOutboxPendingItems] = useState<PendingRecord[]>([]);
+  const outboxOwner = useMemo(() => ({}), [api, botId, identity.profileId, identity.kind, identity.generation, identity.targetDeviceId]);
+  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
+  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   /** 选图/上传在途：禁重复选择与发送（state 驱动 UI disabled）；归属冻结到发起时的 identity/botId/composerKey。 */
   const [imageUploading, setImageUploading] = useState(false);
   const remoteFetcher = useMemo<AttachmentFetcher>(() => {
@@ -287,9 +290,11 @@ export function RemotePendingComposer({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     composerSessionRef.current += 1;
   }, [
+    editorSession,
+    api,
     botId,
     identity.profileId,
     identity.targetDeviceId,
@@ -299,6 +304,17 @@ export function RemotePendingComposer({
     editingTurn?.scopeKey,
     editingTurn?.entryId,
   ]);
+
+  function captureQueueEditor(ownerCurrent = () => true) {
+    const seq = composerSessionRef.current;
+    return composer.captureQueueRecall(() => mountedRef.current && !editingTurnRef.current && composerSessionRef.current === seq && ownerCurrent());
+  }
+  useLayoutEffect(() => {
+    queueEditorRef.current = (owner, current) => owner.api === api && owner.botId === botId && owner.identity.kind === identity.kind &&
+      owner.identity.profileId === identity.profileId && owner.identity.targetDeviceId === identity.targetDeviceId &&
+      owner.identity.generation === identity.generation ? captureQueueEditor(current) : null;
+    return () => { queueEditorRef.current = null; };
+  });
 
   useEffect(() => {
     if (editingTurn) {
@@ -411,17 +427,13 @@ export function RemotePendingComposer({
   const refreshOutboxPending = useCallback(async () => {
     const seq = ++outboxFetchSeqRef.current;
     try {
-      const page = await api.pending(identity, 'pending_list', { options: { state: 'pending', limit: 50 } });
+      const { records } = await listPendingForRecall({ api, identity, botId });
       if (!mountedRef.current || outboxFetchSeqRef.current !== seq) return;
-      setOutboxPendingItems(
-        page.items.filter(
-          item => item.kind === 'primary' && item.botId === botId && item.targetDeviceId === identity.targetDeviceId,
-        ),
-      );
+      setOutboxPage({ owner: outboxOwner, records });
     } catch {
       // Ignore local outbox read errors
     }
-  }, [api, identity, botId]);
+  }, [api, identity, botId, outboxOwner]);
 
   useEffect(() => {
     void refreshOutboxPending();
@@ -680,139 +692,39 @@ export function RemotePendingComposer({
   const stopBusy = Boolean(stopping);
   const runAbort = async () => {
     if (stopBusy) return;
+    const session = composerSessionRef.current;
+    setNotice('');
     setStopError('');
     try {
       await onAbort();
-      void refreshOutboxPending();
     } catch (error) {
-      setStopError(errorText(error));
+      if (mountedRef.current && composerSessionRef.current === session) setStopError(errorText(error));
+    } finally {
+      if (mountedRef.current && composerSessionRef.current === session) void refreshOutboxPending();
     }
   };
 
-  const recallRemoteQueuedItem = async (item: UnifiedQueuedStripItem, mergeIntoDraft = true) => {
-    if (queueBusy) return;
-    if (mergeIntoDraft && (composer.attempt || blocked)) {
-      setNotice(
-        t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'),
-        'warning',
-      );
+  const recallRemoteQueuedItems = async (items: readonly UnifiedQueuedStripItem[], restore = true) => {
+    if (queueBusy || stopBusy) return;
+    if (restore && (composer.attempt || blocked)) {
+      setNotice(t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'), 'warning');
       return;
     }
-    const frozenKey = composerKeyRef.current ?? undefined;
+    const editor = captureQueueEditor();
+    if (!editor.current()) return;
     setQueueBusy(true);
     setNotice('');
     try {
-      let withdrawn: WithdrawnTurnItem[] = [];
-      if (item.source === 'outbox' && item.outboxRecord) {
-        const cancelled = await api.pending(identity, 'pending_cancel', { id: item.outboxRecord.id });
-        if (cancelled.state === 'rejected') {
-          withdrawn = [{
-            requestId: item.outboxRecord.requestId,
-            text: item.outboxRecord.text,
-            ...(item.outboxRecord.bodyParts?.length ? { bodyParts: item.outboxRecord.bodyParts } : {}),
-            ...(item.outboxRecord.attachments?.length ? { attachments: item.outboxRecord.attachments } : {}),
-            delivery: item.outboxRecord.delivery ?? 'followUp',
-          }];
-        }
-      } else {
-        if (!online || !api.transportConnected) {
-          onOffline();
-          return;
-        }
-        const res = await api.call(identity, 'withdrawQueued', { botId, requestId: item.requestId });
-        withdrawn = res.withdrawn ?? [];
-      }
-      for (const w of withdrawn) {
-        onClearPending(w.requestId);
-      }
-      if (mergeIntoDraft && withdrawn.length > 0) {
-        const attachmentIds = withdrawn.flatMap(w => w.attachments ?? []);
-        const resolvedAtts = await resolveAttachmentMetasByIds(
-          attachmentIds,
-          attachmentIds.length > 0 ? remoteFetcher : null,
-        );
-        composer.mergeRecalled(
-          withdrawn.map(w => extractEditableUserText(w.text)),
-          resolvedAtts,
-          frozenKey,
-          withdrawn.map(w =>
-            w.bodyParts && hasCenterFileRefs(w.bodyParts)
-              ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
-              : undefined,
-          ),
-        );
-        if (mountedRef.current) requestAnimationFrame(() => editorRef.current?.focus());
-      }
-      void refreshOutboxPending();
+      const target = { editor, botId, outbox: { api, identity, botId }, fetchAttachment: remoteFetcher, onConfirmed: onClearPending, t };
+      const confirmed = await recallQueuedSnapshot(target, items, requestId => {
+        if (!online || !api.transportConnected) throw new Error(t('目标设备离线。', 'Target offline.'));
+        return api.call(identity, 'withdrawQueued', { botId, requestId });
+      }, restore);
+      if (restore && confirmed.length && editor.current()) editorRef.current?.focus();
     } catch (error) {
-      if (mountedRef.current) setNotice(errorText(error));
+      if (editor.current()) setNotice(errorText(error));
     } finally {
-      if (mountedRef.current) setQueueBusy(false);
-    }
-  };
-
-  const recallAllRemoteQueued = async () => {
-    if (queueBusy) return;
-    if (composer.attempt || blocked) {
-      setNotice(
-        t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'),
-        'warning',
-      );
-      return;
-    }
-    const frozenKey = composerKeyRef.current ?? undefined;
-    setQueueBusy(true);
-    setNotice('');
-    try {
-      const outboxWithdrawn: WithdrawnTurnItem[] = [];
-      for (const rec of outboxPendingItems) {
-        if (rec.kind !== 'primary') continue;
-        const cancelled = await api.pending(identity, 'pending_cancel', { id: rec.id }).catch(() => null);
-        if (cancelled?.state === 'rejected') {
-          outboxWithdrawn.push({
-            requestId: rec.requestId,
-            text: rec.text,
-            ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
-            ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
-            delivery: rec.delivery ?? 'followUp',
-          });
-        }
-      }
-      let hostWithdrawn: WithdrawnTurnItem[] = [];
-      if (online && api.transportConnected) {
-        const res = await api.call(identity, 'withdrawQueued', { botId });
-        hostWithdrawn = res.withdrawn ?? [];
-      }
-      const combined: WithdrawnTurnItem[] = [];
-      const seen = new Set<string>();
-      for (const w of [...hostWithdrawn, ...outboxWithdrawn]) {
-        if (!w?.requestId || seen.has(w.requestId)) continue;
-        seen.add(w.requestId);
-        combined.push(w);
-        onClearPending(w.requestId);
-      }
-      if (combined.length > 0) {
-        const attachmentIds = combined.flatMap(w => w.attachments ?? []);
-        const resolvedAtts = await resolveAttachmentMetasByIds(
-          attachmentIds,
-          attachmentIds.length > 0 ? remoteFetcher : null,
-        );
-        composer.mergeRecalled(
-          combined.map(w => extractEditableUserText(w.text)),
-          resolvedAtts,
-          frozenKey,
-          combined.map(w =>
-            w.bodyParts && hasCenterFileRefs(w.bodyParts)
-              ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
-              : undefined,
-          ),
-        );
-        if (mountedRef.current) requestAnimationFrame(() => editorRef.current?.focus());
-      }
-      void refreshOutboxPending();
-    } catch (error) {
-      if (mountedRef.current) setNotice(errorText(error));
-    } finally {
+      if (editor.current()) void refreshOutboxPending();
       if (mountedRef.current) setQueueBusy(false);
     }
   };
@@ -1105,14 +1017,16 @@ export function RemotePendingComposer({
 
   const dockActionsRef = useRef({
     composer,
-    recallRemoteQueuedItem,
-    recallAllRemoteQueued,
+    outboxOwner,
+    editorSession,
+    recallRemoteQueuedItems,
     steerRemoteQueuedItem,
   });
   dockActionsRef.current = {
     composer,
-    recallRemoteQueuedItem,
-    recallAllRemoteQueued,
+    outboxOwner,
+    editorSession,
+    recallRemoteQueuedItems,
     steerRemoteQueuedItem,
   };
 
@@ -1123,6 +1037,10 @@ export function RemotePendingComposer({
     const items: ConditionDockItem[] = [];
 
     if (!isEditing && queuedStripItems.length > 0) {
+      const recall = (snapshot: readonly UnifiedQueuedStripItem[], restore = true) => {
+        const actions = dockActionsRef.current;
+        if (actions.outboxOwner === outboxOwner && actions.editorSession === editorSession) void actions.recallRemoteQueuedItems(snapshot, restore);
+      };
       items.push({
         id: 'remote-queue',
         priority: 30,
@@ -1135,9 +1053,9 @@ export function RemotePendingComposer({
             items={queuedStripItems}
             disabled={queueBusy || stopBusy}
             canSteer={canSteerRemote}
-            onRecall={item => void dockActionsRef.current.recallRemoteQueuedItem(item, true)}
-            onRecallAll={() => void dockActionsRef.current.recallAllRemoteQueued()}
-            onDiscard={item => void dockActionsRef.current.recallRemoteQueuedItem(item, false)}
+            onRecall={item => recall([item])}
+            onRecallAll={snapshot => recall(snapshot)}
+            onDiscard={item => recall([item], false)}
             onSteer={canSteerRemote ? (item => void dockActionsRef.current.steerRemoteQueuedItem(item)) : undefined}
             tr={t}
           />
@@ -1178,6 +1096,8 @@ export function RemotePendingComposer({
   }, [
     hasComposerAttempt,
     isEditing,
+    outboxOwner,
+    editorSession,
     queuedStripItems,
     queueBusy,
     stopBusy,
@@ -1362,7 +1282,7 @@ export function RemotePendingComposer({
                 }
                 if (e.altKey && e.key === 'ArrowUp' && !editingTurn && queuedStripItems.length > 0 && !queueBusy) {
                   e.preventDefault();
-                  void recallRemoteQueuedItem(queuedStripItems[queuedStripItems.length - 1], true);
+                  void recallRemoteQueuedItems([queuedStripItems[queuedStripItems.length - 1]]);
                   return;
                 }
                 if (slash.onKeyDown(e)) return;

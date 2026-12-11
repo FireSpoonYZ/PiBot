@@ -1,0 +1,208 @@
+import type { BodyPart } from '../../center-contract/index.js';
+import type {
+  AbortBotResult, ImageAttachment, PendingCursor, PendingListPage, PendingRecord,
+  WithdrawnTurnItem, WithdrawQueuedResult,
+} from '../../host-core/index.js';
+import type { DesktopIdentity, DesktopViewApi } from './connection/types.ts';
+import {
+  IMAGE_MAX_COUNT, IMAGE_MAX_TOTAL_BYTES, resolveAttachmentMetasByIds, type UnifiedQueuedStripItem,
+} from './composerFlowControl.ts';
+
+type PendingPrimary = Extract<PendingRecord, { kind: 'primary' }>;
+export type QueueRecallItem = Pick<UnifiedQueuedStripItem, 'source' | 'requestId' | 'outboxRecord'>;
+type RecalledInput = Pick<WithdrawnTurnItem, 'requestId' | 'text' | 'attachments' | 'bodyParts'>;
+
+export function isLocallyCancelled(row: PendingRecord): boolean {
+  return row.state === 'rejected' && row.receipt === null &&
+    row.lastError?.code === 'CANCELLED' && row.lastError.outcome === 'not-sent';
+}
+
+function samePendingRow(rec: PendingRecord | null, row: PendingPrimary): rec is PendingPrimary {
+  return rec?.kind === 'primary' && rec.id === row.id && rec.requestId === row.requestId &&
+    rec.botId === row.botId && rec.targetDeviceId === row.targetDeviceId;
+}
+
+export interface QueueRecallEditor {
+  current(): boolean;
+  attachments(): readonly ImageAttachment[];
+  merge(texts: string[], images: ImageAttachment[], parts: (BodyPart[] | undefined)[]): void;
+  /** pending_cancel is idempotent; overlapping stop/recall replies may confirm the same original input. */
+  handled: Set<string>;
+}
+
+interface OutboxTarget {
+  api: DesktopViewApi;
+  identity: DesktopIdentity;
+  botId: string;
+}
+export type CaptureRemoteQueueEditor = (target: OutboxTarget, current: () => boolean) => QueueRecallEditor | null;
+
+interface QueueRecallTarget {
+  botId: string;
+  editor: QueueRecallEditor | null;
+  outbox?: OutboxTarget;
+  fetchAttachment: Parameters<typeof resolveAttachmentMetasByIds>[1];
+  onConfirmed?(requestId: string): void;
+  t(zh: string, en: string): string;
+}
+
+export async function listPendingForRecall({ api, identity, botId }: OutboxTarget) {
+  const records: PendingPrimary[] = [];
+  let cursor: PendingCursor | null = null;
+  for (let i = 0; i < 10; i++) {
+    const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { state: 'pending', limit: 50, cursor } });
+    for (const rec of page.items) {
+      if (rec.kind === 'primary' && rec.state === 'pending' && rec.targetDeviceId === identity.targetDeviceId && rec.botId === botId) records.push(rec);
+    }
+    cursor = page.nextCursor;
+    if (!cursor) break;
+  }
+  return { records, truncated: Boolean(cursor) };
+}
+
+function fittingImages(ids: readonly string[], fetched: Map<string, ImageAttachment>, existing: readonly ImageAttachment[]) {
+  const occupied = new Map(existing.map(image => [image.id, image]));
+  let bytes = [...occupied.values()].reduce((sum, image) => sum + image.size, 0);
+  const images: ImageAttachment[] = [];
+  for (const id of new Set(ids)) {
+    const image = fetched.get(id);
+    if (!image) continue;
+    if (!occupied.has(id)) {
+      if (occupied.size >= IMAGE_MAX_COUNT || bytes + image.size > IMAGE_MAX_TOTAL_BYTES) continue;
+      occupied.set(id, image);
+      bytes += image.size;
+    }
+    images.push(image);
+  }
+  return images;
+}
+
+/** One user action. Keep confirmed local input even if a later Host request fails. */
+function collectRecall(target: QueueRecallTarget, restore: boolean) {
+  const { editor, outbox, t } = target;
+  const local = new Map<string, PendingPrimary>();
+  const host = new Map<string, WithdrawnTurnItem>();
+  const verified = new Map<string, ImageAttachment>();
+  const issues = new Set<string>();
+  const current = () => editor?.current() === true;
+  const problem = (label: string, error: unknown) => issues.add(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+  async function fetchImages(ids: readonly string[]) {
+    const known = new Map(verified);
+    const needed = [...new Set(ids)].filter(id => !known.has(id)).slice(0, IMAGE_MAX_COUNT);
+    for (const image of await resolveAttachmentMetasByIds(needed, target.fetchAttachment)) known.set(image.id, image);
+    return known;
+  }
+  async function cancelPending(row: PendingPrimary) {
+    if (!outbox || !editor?.current() || row.botId !== target.botId || row.targetDeviceId !== outbox.identity.targetDeviceId) return;
+    const { api, identity } = outbox;
+    try {
+      // A stale strip row is not a new successful cancellation (cancel alone also returns old terminal rows).
+      const rec = await api.pending(identity, 'pending_get', { id: row.id });
+      if (!current()) return;
+      if (!samePendingRow(rec, row) || rec.state !== 'pending') {
+        issues.add(t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
+        return;
+      }
+      let images: ImageAttachment[] = [];
+      if (restore && rec.attachments?.length) {
+        const ids = new Set(rec.attachments);
+        if (new Set([...editor.attachments().map(a => a.id), ...verified.keys(), ...ids]).size <= IMAGE_MAX_COUNT) {
+          const known = await fetchImages(rec.attachments);
+          if (!current()) return;
+          images = fittingImages(rec.attachments, known, [...editor.attachments(), ...verified.values()]);
+        }
+        if (images.length !== ids.size) {
+          issues.add(t('图片不可读取或输入框容量不足，包含这些图片的待发送记录未取消。', 'Images unavailable or composer full; affected pending messages were not cancelled.'));
+          return;
+        }
+      }
+      const result = await api.pending(identity, 'pending_cancel', { id: rec.id });
+      if (!samePendingRow(result, rec) || !isLocallyCancelled(result)) {
+        issues.add(t('未确认待发送记录已在本机取消。', 'Local pending cancellation not confirmed.'));
+        return;
+      }
+      local.set(result.requestId, result);
+      for (const image of images) verified.set(image.id, image);
+    } catch (error) {
+      problem(t('本机取消未确认', 'Local cancellation not confirmed'), error);
+    }
+  }
+  function addHost(result: AbortBotResult, requestId?: string) {
+    if (result.botId !== target.botId) throw new Error(t('Host 回复目标不匹配。', 'Host reply target mismatch.'));
+    for (const item of result.withdrawn ?? []) {
+      if (item.requestId && (requestId === undefined || item.requestId === requestId)) host.set(item.requestId, item);
+    }
+  }
+  async function finish() {
+    const items = new Map<string, RecalledInput>(host);
+    for (const [id, row] of local) if (!items.has(id)) items.set(id, row);
+    if (editor && current()) {
+      for (const id of items.keys()) target.onConfirmed?.(id);
+      const rows = [...items.values()].filter(row => !editor.handled.has(row.requestId));
+      if (restore && rows.length) {
+        const ids = [...new Set(rows.flatMap(row => row.attachments ?? []))];
+        // Reserve verified local images first; a stop can return more Host images than the editor can accept.
+        const ordered = [...ids.filter(id => verified.has(id)), ...ids.filter(id => !verified.has(id))];
+        const known = await fetchImages(ordered);
+        if (current()) {
+          const fresh = rows.filter(row => !editor.handled.has(row.requestId));
+          const freshIds = new Set(fresh.flatMap(row => row.attachments ?? []));
+          const images = fittingImages(ordered.filter(id => freshIds.has(id)), known, editor.attachments());
+          if (images.length !== freshIds.size) issues.add(t('消息已撤回，部分图片不可读取或输入框容量不足，未能回填。', 'Messages withdrawn; some images were unavailable or did not fit in the composer.'));
+          if (fresh.length) {
+            editor.merge(fresh.map(row => row.text), images, fresh.map(row => row.bodyParts));
+            for (const row of fresh) editor.handled.add(row.requestId);
+          }
+        }
+      } else if (!restore) {
+        for (const row of rows) editor.handled.add(row.requestId);
+      }
+    }
+    if (restore && items.size && !current()) issues.add(t('消息已撤回，原输入框已切换，未回填。', 'Messages withdrawn; the original composer changed and was not updated.'));
+    if (issues.size) throw new Error([...issues].join('\n'));
+    return [...items.keys()];
+  }
+  return { cancelPending, addHost, current, finish, issues, problem };
+}
+
+/** Only the IDs and sources displayed when the user clicked. Never issue an unqualified withdrawQueued. */
+export async function recallQueuedSnapshot(
+  target: QueueRecallTarget, items: readonly QueueRecallItem[],
+  withdraw: (requestId: string) => Promise<WithdrawQueuedResult>, restore = true,
+) {
+  const recall = collectRecall(target, restore);
+  for (const item of items) {
+    if (item.outboxRecord?.requestId === item.requestId) await recall.cancelPending(item.outboxRecord);
+  }
+  for (const item of items) {
+    if (!recall.current()) break;
+    if (item.source !== 'host') continue;
+    try {
+      const res = await withdraw(item.requestId);
+      recall.addHost(res, item.requestId);
+    } catch (error) {
+      recall.problem(target.t('远端撤回未确认', 'Host withdrawal not confirmed'), error);
+    }
+  }
+  return recall.finish();
+}
+
+/** Abort targets the whole Bot, even when outbox enumeration, preflight or cancellation fails. */
+export async function stopWithQueueRecall(target: QueueRecallTarget, abort: () => Promise<AbortBotResult>) {
+  const recall = collectRecall(target, true);
+  if (target.outbox && recall.current()) {
+    try {
+      const { records, truncated } = await listPendingForRecall(target.outbox);
+      for (const row of records) {
+        if (!recall.current()) break;
+        await recall.cancelPending(row);
+      }
+      if (truncated) recall.issues.add(target.t('待发送记录超出本次扫描范围，其余记录未取消。', 'Pending scan limit reached; remaining records were not cancelled.'));
+    } catch (error) { recall.problem(target.t('读取待发送记录失败', 'Pending scan failed'), error); }
+  } else if (target.outbox) {
+    recall.issues.add(target.t('原输入框不可用，未取消本机待发送消息。', 'Original composer unavailable; local pending messages were not cancelled.'));
+  }
+  try { recall.addHost(await abort()); }
+  catch (error) { recall.problem(target.t('停止未确认', 'Stop not confirmed'), error); }
+  return recall.finish();
+}

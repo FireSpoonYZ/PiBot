@@ -13,7 +13,7 @@ export interface PendingQueueStripProps {
   disabled?: boolean;
   canSteer?: boolean;
   onRecall: (item: UnifiedQueuedStripItem) => void;
-  onRecallAll: () => void;
+  onRecallAll: (snapshot: readonly UnifiedQueuedStripItem[]) => void;
   onDiscard: (item: UnifiedQueuedStripItem) => void;
   onSteer?: (item: UnifiedQueuedStripItem) => void;
   onMoveUp?: (index: number) => void;
@@ -190,9 +190,7 @@ export function PendingQueueStrip({
   const outboxCount = items.length - hostCount;
   const onlyOutbox = outboxCount === items.length;
   const canReorder = Boolean(onMoveUp || onMoveDown);
-  const recallAllTitle = onlyOutbox
-    ? t('将全部待发送消息撤回到输入框', 'Recall all pending messages into composer')
-    : t('将全部排队消息撤回到输入框', 'Recall all queued messages into composer');
+  const recallAllTitle = t(`全部撤回：仅撤回列表中的 ${items.length} 条消息，不停止 Bot`, `Recall all: recall these ${items.length} listed messages without stopping the Bot`);
   return (
     <div
       className={`cf-queue-strip is-multi ${expanded ? 'is-expanded' : ''}`}
@@ -287,7 +285,8 @@ export function PendingQueueStrip({
               variant="ghost"
               className="cf-queue-text-btn"
               disabled={disabled}
-              onClick={onRecallAll}
+              aria-label={recallAllTitle}
+              onClick={() => onRecallAll(items)}
             >
               {t('全部撤回', 'Recall all')}
             </Button>
@@ -296,7 +295,8 @@ export function PendingQueueStrip({
               type="button"
               className="cf-queue-text-btn"
               disabled={disabled}
-              onClick={onRecallAll}
+              aria-label={recallAllTitle}
+              onClick={() => onRecallAll(items)}
               title={recallAllTitle}
             >
               {t('全部撤回', 'Recall all')}

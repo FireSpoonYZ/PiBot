@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   BodyPart,
   DesktopDraftFileRef,
@@ -12,7 +12,9 @@ import type {
 } from '../../../host-core/index.js';
 import { composerReceiptIdentityCurrent, keepComposerReceipt, readComposerReceipt, type ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
 export type { ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
+import type { QueueRecallEditor } from '../../../web/src/queuedRecall';
 import {
+  IMAGE_MAX_COUNT,
   dedupeAttachmentMetas,
   mergeWithdrawnIntoDraft,
 } from '../../../web/src/composerFlowControl.ts';
@@ -79,6 +81,7 @@ export interface ChatComposerState {
     expectedKey?: string,
     recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
   ): boolean;
+  captureQueueRecall(isCurrent: () => boolean): QueueRecallEditor;
   /** 同步取得唯一发送锁并冻结完整输入（首 await 前调用），返回实际冻结副本。 */
   beginSend(
     input: PendingEnqueueInput,
@@ -99,7 +102,6 @@ export interface ChatComposerState {
   releaseIfNotSent(handle: ChatComposerHandle, confirmedBeforeEnqueue?: boolean): { ok: boolean; error?: string };
 }
 
-const MAX_COMPOSER_ATTACHMENTS = 16;
 const MAX_COMPOSER_CENTER_FILE_REFS = 16;
 
 const EMPTY_BODY_PARTS: BodyPart[] = [];
@@ -148,7 +150,7 @@ function safeNormalizeParts(parts?: readonly BodyPart[]): BodyPart[] {
   return out;
 }
 
-function mergeRecalledParts(
+export function mergeRecalledParts(
   existingText: string,
   existingParts: readonly BodyPart[],
   recalledTexts: readonly string[],
@@ -158,23 +160,22 @@ function mergeRecalledParts(
   const chunks: BodyPart[][] = [];
   let anyCenterFile = extractCenterFileRefs(existingParts).length > 0;
   for (let i = 0; i < count; i += 1) {
+    const text = recalledTexts[i];
     const bp = recalledBodyParts?.[i];
-    if (bp && bp.length > 0) {
+    if (bp?.length) {
       const norm = safeNormalizeParts(bp);
+      const flat = flattenBodyParts(norm);
       const hasRefs = extractCenterFileRefs(norm).length > 0;
-      if (hasRefs || flattenBodyParts(norm).trim().length > 0) {
+      if ((!text || flat === text) && (hasRefs || flat.trim())) {
         if (hasRefs) anyCenterFile = true;
         chunks.push(norm);
         continue;
       }
     }
-    const t = recalledTexts[i];
-    if (typeof t === 'string' && t.trim().length > 0) {
-      chunks.push([{ type: 'text', text: t }]);
-    }
+    if (typeof text === 'string' && text.trim()) chunks.push([{ type: 'text', text }]);
   }
   if (!anyCenterFile) {
-    const nextText = mergeWithdrawnIntoDraft(existingText, recalledTexts);
+    const nextText = mergeWithdrawnIntoDraft(existingText, chunks.map(flattenBodyParts));
     return { text: nextText, bodyParts: nextText ? [{ type: 'text', text: nextText }] : EMPTY_BODY_PARTS };
   }
   if (chunks.length === 0) {
@@ -233,9 +234,10 @@ function targetKeyFromSessionKey(sessionKey: string): string | null {
 }
 
 interface RecalledBuffer {
-  texts: string[];
-  bodyPartsList: (BodyPart[] | undefined)[];
-  attachments: ImageAttachment[];
+  texts: readonly string[];
+  bodyPartsList?: readonly (readonly BodyPart[] | undefined)[];
+  attachments: readonly ImageAttachment[];
+  current?: () => boolean;
 }
 
 interface ActiveAttemptRecord {
@@ -249,11 +251,6 @@ interface MountedComposerHandle {
   clearInputForSession(expectedSessionKey: string): void;
   finishDraft(restoreRejected: boolean): void;
   flushRecalled(): void;
-  applyRecalled(
-    recalledTexts: readonly string[],
-    recalledAttachments: readonly ImageAttachment[],
-    recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-  ): boolean;
 }
 
 interface ComposerEditorState {
@@ -360,38 +357,6 @@ function currentAttempt(handle: ChatComposerHandle): AttemptLookup | null {
   return { targetKey: tk, record };
 }
 
-function stashRecalledBuffer(
-  prev: RecalledBuffer | null,
-  recalledTexts: readonly string[],
-  recalledAttachments: readonly ImageAttachment[],
-  recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-): RecalledBuffer | null {
-  const count = Math.max(recalledTexts.length, recalledBodyParts?.length ?? 0);
-  const validTexts: string[] = [];
-  const validParts: (BodyPart[] | undefined)[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const bp = recalledBodyParts?.[i];
-    const normBp = bp && bp.length > 0 ? safeNormalizeParts(bp) : undefined;
-    const rawText = typeof recalledTexts[i] === 'string' ? recalledTexts[i] : '';
-    const effectiveText = normBp ? flattenBodyParts(normBp) : rawText;
-    if ((normBp && extractCenterFileRefs(normBp).length > 0) || effectiveText.trim().length > 0) {
-      validTexts.push(effectiveText);
-      validParts.push(normBp && extractCenterFileRefs(normBp).length > 0 ? normBp : undefined);
-    }
-  }
-  const validAtts = dedupeAttachmentMetas(
-    [],
-    recalledAttachments.map((a) => ({ ...a })),
-    MAX_COMPOSER_ATTACHMENTS,
-  );
-  if (validTexts.length === 0 && validAtts.length === 0) return prev;
-  return {
-    texts: prev ? [...validTexts, ...prev.texts] : validTexts,
-    bodyPartsList: prev ? [...validParts, ...prev.bodyPartsList] : validParts,
-    attachments: dedupeAttachmentMetas(prev ? prev.attachments : [], validAtts, MAX_COMPOSER_ATTACHMENTS),
-  };
-}
-
 function mergeRecalledIntoEditor(
   cur: ComposerEditorState,
   recalledTexts: readonly string[],
@@ -400,7 +365,7 @@ function mergeRecalledIntoEditor(
 ): ComposerEditorState | null {
   const incomingAtts = recalledAttachments.map((a) => ({ ...a }));
   const merged = mergeRecalledParts(cur.text, cur.bodyParts, recalledTexts, recalledBodyParts);
-  const nextAtts = dedupeAttachmentMetas(cur.attachments, incomingAtts, MAX_COMPOSER_ATTACHMENTS);
+  const nextAtts = dedupeAttachmentMetas(cur.attachments, incomingAtts, IMAGE_MAX_COUNT);
   const textChanged = merged.text !== cur.text;
   const partsChanged = !bodyPartsEqual(merged.bodyParts, cur.bodyParts);
   const attsChanged =
@@ -413,29 +378,6 @@ function mergeRecalledIntoEditor(
     bodyParts: partsChanged ? merged.bodyParts : cur.bodyParts,
     attachments: attsChanged ? (nextAtts.length > 0 ? nextAtts : EMPTY_ATTACHMENTS) : cur.attachments,
   };
-}
-
-/**
- * 将显式撤回的消息合并回对应目标：仅合入仍挂载的匹配输入框或对应在途 attempt，绝不创建离线草稿。
- */
-export function mergeRecalledByTarget(
-  identity: DesktopIdentity,
-  target: ChatComposerTarget,
-  recalledTexts: readonly string[],
-  recalledAttachments: readonly ImageAttachment[] = [],
-  recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-): boolean {
-  if (!identity || !target?.id) return false;
-  const tk = targetKeyOf(identity, target);
-  const mounted = mountedComposers.get(tk);
-  if (!mounted || mounted.size === 0) return false;
-  let mergedAny = false;
-  for (const handle of [...mounted]) {
-    if (handle.applyRecalled(recalledTexts, recalledAttachments, recalledBodyParts)) {
-      mergedAny = true;
-    }
-  }
-  return mergedAny;
 }
 
 /**
@@ -547,7 +489,7 @@ export function useChatComposer(opts: {
 
   const activeSessionKey = activeEditor.sessionKey;
   // Withdrawn messages belong to this mounted editor, not to a future visit to the same bot.
-  const recalled = useRef<RecalledBuffer | null>(null);
+  const recalled = useRef<RecalledBuffer[]>([]);
   useLayoutEffect(() => {
     if (!targetKey || !activeSessionKey) return;
     const mountedHandle: MountedComposerHandle = {
@@ -562,27 +504,18 @@ export function useChatComposer(opts: {
         draft.updateExtras?.('restore');
       },
       flushRecalled() {
-        const buffer = recalled.current;
-        recalled.current = null;
-        if (buffer && editorRef.current.sessionKey === activeSessionKey) {
-          applyRecalledLocal(buffer.texts, buffer.attachments, buffer.bodyPartsList);
+        for (const buffer of recalled.current.splice(0)) {
+          if (editorRef.current.sessionKey === activeSessionKey && (!buffer.current || buffer.current())) {
+            applyRecalledLocal(buffer.texts, buffer.attachments, buffer.bodyPartsList);
+          }
         }
-      },
-      applyRecalled: (recalledTexts, recalledAttachments, recalledBodyParts) => {
-        if (!mountedRef.current || editorRef.current.sessionKey !== activeSessionKey) return false;
-        if (activeAttempts.has(targetKey)) {
-          const prev = recalled.current;
-          recalled.current = stashRecalledBuffer(prev, recalledTexts, recalledAttachments, recalledBodyParts);
-          return recalled.current !== prev;
-        }
-        return applyRecalledLocal(recalledTexts, recalledAttachments, recalledBodyParts);
       },
     };
     const unregister = registerMountedComposer(targetKey, mountedHandle);
     return () => {
       unregister();
       submittedDraft.current = null;
-      recalled.current = null;
+      recalled.current = [];
       const record = activeAttempts.get(targetKey);
       if (
         record &&
@@ -621,7 +554,7 @@ export function useChatComposer(opts: {
   const addAttachment = useCallback((att: ImageAttachment, expectedKey?: string) => {
     const cur = editable();
     if (!cur || (expectedKey !== undefined && expectedKey !== cur.sessionKey)) return false;
-    if (cur.attachments.length >= MAX_COMPOSER_ATTACHMENTS || cur.attachments.some(a => a.id === att.id)) return false;
+    if (cur.attachments.length >= IMAGE_MAX_COUNT || cur.attachments.some(a => a.id === att.id)) return false;
     updateEditor({ ...cur, attachments: [...cur.attachments, { ...att }] });
     return true;
   }, [editable, updateEditor]);
@@ -636,21 +569,36 @@ export function useChatComposer(opts: {
       recalledAttachments: readonly ImageAttachment[] = [],
       expectedKey?: string,
       recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
+      current?: () => boolean,
     ): boolean => {
       if (!mountedRef.current) return false;
       const cur = editorRef.current;
       if (!cur.sessionKey || !cur.targetKey || cur.sessionKey !== activeSessionKey) return false;
       if (expectedKey !== undefined && cur.sessionKey !== expectedKey) return false;
-      const active = activeAttempts.get(cur.targetKey);
-      if (active) {
-        const prev = recalled.current;
-        recalled.current = stashRecalledBuffer(prev, recalledTexts, recalledAttachments, recalledBodyParts);
-        return recalled.current !== prev;
+      if (activeAttempts.has(cur.targetKey)) {
+        recalled.current.push({ texts: recalledTexts, attachments: recalledAttachments, bodyPartsList: recalledBodyParts, current });
+        return true;
       }
       return applyRecalledLocal(recalledTexts, recalledAttachments, recalledBodyParts);
     },
     [activeSessionKey, applyRecalledLocal],
   );
+
+  const handled = useMemo(() => new Set<string>(), [activeSessionKey, identity?.generation]);
+  function captureQueueRecall(isCurrent: () => boolean): QueueRecallEditor {
+    const current = () => {
+      const broker = apiRef.current.identity;
+      const owner = identityRef.current;
+      return Boolean(identity && owner && broker && mountedRef.current && activeSessionKey &&
+        editorRef.current.sessionKey === activeSessionKey && owner.targetDeviceId === identity.targetDeviceId && owner.generation === identity.generation &&
+        broker.profileId === identity.profileId && broker.kind === identity.kind && broker.generation === identity.generation && isCurrent());
+    };
+    return {
+      current, handled,
+      attachments: () => [...editorRef.current.attachments, ...recalled.current.flatMap(b => !b.current || b.current() ? b.attachments : [])],
+      merge: (texts, images, parts) => mergeRecalled(texts, images, activeSessionKey ?? undefined, parts, current),
+    };
+  }
 
   /** 同步加锁 + 冻结完整输入与提交快照（首 await 前）。 */
   const beginSend = useCallback(
@@ -824,6 +772,7 @@ export function useChatComposer(opts: {
     addAttachment,
     removeAttachment,
     mergeRecalled,
+    captureQueueRecall,
     beginSend,
     hasAttempt: handle => currentAttempt(handle) !== null,
     setPending,

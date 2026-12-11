@@ -82,7 +82,6 @@ import { deleteBotAndVerify, hasAntigravityHistory } from '../../../web/src/botO
 import { SendButtonIcon } from '../../../web/src/SendButtonIcon';
 import { useReceiptRecovery } from '../../../web/src/useReceiptRecovery';
 import type {
-  AbortBotResult,
   BotLiveState,
   BotDirectoryEntry,
   BotRecord,
@@ -98,8 +97,6 @@ import type {
   RemoteControlMethodMap,
   ScopeInfo,
   TurnDeliveryMode,
-  WithdrawQueuedResult,
-  WithdrawnTurnItem,
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
@@ -170,10 +167,9 @@ import { ChatTranscript } from './ChatTranscript';
 import type { ChatTurn, KnownBotSummary } from '../../../web/src/chatTurnModel';
 import {
   mergeQueuedStripItems,
-  resolveAttachmentMetasByIds,
-  stripTrailingHostAttachmentLines,
   type UnifiedQueuedStripItem,
 } from '../../../web/src/composerFlowControl';
+import { listPendingForRecall, recallQueuedSnapshot, stopWithQueueRecall } from '../../../web/src/queuedRecall';
 import {
   ComposerEditBanner,
   PendingQueueStrip,
@@ -1708,7 +1704,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   queuedItems?: readonly UnifiedQueuedStripItem[];
   queueBusy?: boolean;
   onRecallQueued?: (item: UnifiedQueuedStripItem) => void;
-  onRecallAllQueued?: () => void;
+  onRecallAllQueued?: (snapshot: readonly UnifiedQueuedStripItem[]) => void;
   onDiscardQueued?: (item: UnifiedQueuedStripItem) => void;
   onSteerQueued?: (item: UnifiedQueuedStripItem) => void;
   isEditingTurn?: boolean;
@@ -3790,50 +3786,41 @@ function PrimaryChatPane({
     }
   }
 
-  const [outboxPendingItems, setOutboxPendingItems] = useState<PendingRecord[]>([]);
+  const outboxOwner = useMemo(() => ({}), [sess, bot.botId]);
+  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
+  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   const [queueBusy, setQueueBusy] = useState(false);
-
+  const outboxFetchSeqRef = useRef(0);
   const refreshOutboxPending = useCallback(async () => {
     const current = api.identity;
-    if (!current) {
-      if (mountedRef.current) setOutboxPendingItems([]);
-      return;
-    }
+    if (!current) return;
+    const seq = ++outboxFetchSeqRef.current;
     try {
-      const matched: PendingRecord[] = [];
-      let cursor: PendingCursor | null = null;
-      for (let pageNo = 0; pageNo < 10; pageNo += 1) {
-        const page: PendingListPage = await api.pending(current, 'pending_list', { options: { limit: 50, cursor } });
-        for (const item of page.items) {
-          if (
-            item.kind === 'primary' &&
-            item.botId === bot.botId &&
-            item.targetDeviceId === current.targetDeviceId &&
-            item.state === 'pending'
-          ) {
-            matched.push(item);
-          }
-        }
-        cursor = page.nextCursor;
-        if (!cursor) break;
+      const { records } = await listPendingForRecall({ api, identity: current, botId: bot.botId });
+      if (mountedRef.current && seq === outboxFetchSeqRef.current && sessionKey(api.identity) === sessionKey(current)) {
+        setOutboxPage({ owner: outboxOwner, records });
       }
-      if (mountedRef.current && sessionKey(api.identity) === sessionKey(current)) {
-        setOutboxPendingItems(matched);
-      }
-    } catch {
-      // 本地 outbox 读取失败不阻塞主视图
-    }
-  }, [api, bot.botId]);
+    } catch { /* 本地 outbox 读取失败不阻塞主视图 */ }
+  }, [api, bot.botId, outboxOwner]);
 
+  const hasOutboxPending = Boolean(outboxPendingItems?.length);
   useEffect(() => {
     if (!pageActive) return;
     void refreshOutboxPending();
-    if (outboxPendingItems.length === 0) return;
-    const timer = window.setInterval(() => {
-      void refreshOutboxPending();
-    }, 2000);
+    if (!hasOutboxPending) return;
+    const timer = window.setInterval(() => void refreshOutboxPending(), 2000);
     return () => window.clearInterval(timer);
-  }, [pageActive, sess, bot.botId, outboxPendingItems.length, refreshOutboxPending]);
+  }, [pageActive, hasOutboxPending, refreshOutboxPending]);
+
+  const recallScope = useMemo(() => ({}), [outboxOwner, composer.key, bot.primaryConversationId, activeEditing?.entryId, pageActive, chatWorkspaceActive, isArchived]);
+  const recallScopeRef = useRef(recallScope);
+  recallScopeRef.current = recallScope;
+  function captureQueueTarget(owner: DesktopIdentity) {
+    const seq = composerSessionSeqRef.current;
+    const editor = composer.captureQueueRecall(() => isCurrentSession() && activeComposerCtxRef.current.active &&
+      !activeEditing && recallScopeRef.current === recallScope && composerSessionSeqRef.current === seq);
+    return { botId: bot.botId, editor, outbox: { api, identity: owner, botId: bot.botId }, fetchAttachment: attachmentFetcher, t };
+  }
 
   async function submitEditedTurn() {
     if (!identity || !online || !activeEditing || editSubmitting || lockedRef.current || isArchived) return;
@@ -4202,29 +4189,17 @@ function PrimaryChatPane({
       setSendError('当前存在未确认的发送，请先处理后再恢复失败消息。');
       return;
     }
-    const frozenComposerKey = composer.key ?? undefined;
+    const target = captureQueueTarget(current);
     setQueueBusy(true);
     setSendError(null);
     try {
-      const res = (await api.call(current, 'withdrawQueued', {
-        botId: bot.botId,
-        requestId: targetRequestId,
-      })) as WithdrawQueuedResult;
-      if (!isCurrentSession()) return;
-      const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-      if (withdrawn.length > 0) {
-        const texts = withdrawn
-          .map((w) => (w.attachments?.length ? stripTrailingHostAttachmentLines(w.text, w.attachments.length) : w.text));
-        const recalledParts = withdrawn.map((w) => w.bodyParts);
-        const attIds = withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
-        const resolvedAtts = await resolveAttachmentMetasByIds(attIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        composer.mergeRecalled(texts, resolvedAtts, frozenComposerKey, recalledParts);
+      const confirmed = await recallQueuedSnapshot(target, [{ source: 'host', requestId: targetRequestId }],
+        requestId => api.call(current, 'withdrawQueued', { botId: bot.botId, requestId }));
+      if (!target.editor.current()) return;
+      if (confirmed.includes(targetRequestId)) {
         setTurnAdmission((cur) => (cur?.requestId === targetRequestId ? null : cur));
-        if (lastEditedAdmissionRef.current?.requestId === targetRequestId) {
-          lastEditedAdmissionRef.current = null;
-        }
-        window.setTimeout(() => composerRef.current?.focus(), 0);
+        if (lastEditedAdmissionRef.current?.requestId === targetRequestId) lastEditedAdmissionRef.current = null;
+        composerRef.current?.focus();
       } else {
         await refreshTurnAdmission();
       }
@@ -4746,198 +4721,41 @@ function PrimaryChatPane({
 
   async function stopTask() {
     if (!identity || stopping || !api.transportConnected) return;
-    const frozenComposerKey = composer.key ?? undefined;
+    const target = captureQueueTarget(identity);
+    setSendError(null);
     setStoppingSession(sess);
     try {
-      const localTexts: string[] = [];
-      const localParts: (BodyPart[] | undefined)[] = [];
-      const localAttIds: string[] = [];
-      try {
-        let cursor: PendingCursor | null = null;
-        const localPending: Extract<PendingRecord, { kind: 'primary' }>[] = [];
-        for (let pageNo = 0; pageNo < 10; pageNo += 1) {
-          const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
-          for (const item of page.items) {
-            if (
-              item.kind === 'primary' &&
-              item.botId === bot.botId &&
-              item.targetDeviceId === identity.targetDeviceId &&
-              item.state === 'pending'
-            ) {
-              localPending.push(item);
-            }
-          }
-          cursor = page.nextCursor;
-          if (!cursor) break;
-        }
-        for (const item of localPending) {
-          try {
-            await api.pending(identity, 'pending_cancel', { id: item.id });
-            if (item.text.trim() || item.bodyParts?.length) {
-              localTexts.push(item.text);
-              localParts.push(item.bodyParts);
-            }
-            if (item.attachments?.length) localAttIds.push(...item.attachments);
-          } catch {
-            // 若刚进入 sending/accepted 则交由下方 Host abort 撤回
-          }
-        }
-      } catch {
-        // 本地列表异常不阻断远端 abort
-      }
-      const res = (await api.call(identity, 'abort', { botId: bot.botId })) as AbortBotResult;
-      if (!isCurrentSession()) return;
-      const hostWithdrawn: WithdrawnTurnItem[] = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-      const hostTexts: string[] = [];
-      const hostParts: (BodyPart[] | undefined)[] = [];
-      for (const w of hostWithdrawn) {
-        if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
-          hostTexts.push(typeof w.text === 'string' ? w.text : '');
-          hostParts.push(w.bodyParts);
-        }
-      }
-      const hostAttIds = hostWithdrawn.flatMap((w) =>
-        Array.isArray(w.attachments) ? w.attachments : [],
-      );
-      const allTexts = [...hostTexts, ...localTexts];
-      const allParts = [...hostParts, ...localParts];
-      const allAttIds = [...hostAttIds, ...localAttIds];
-      if (allTexts.length > 0 || allAttIds.length > 0) {
-        const resolvedAtts = await resolveAttachmentMetasByIds(allAttIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        if (composer.mergeRecalled(allTexts, resolvedAtts, frozenComposerKey, allParts)) {
-          window.setTimeout(() => composerRef.current?.focus(), 0);
-        }
-      }
-      void refreshOutboxPending();
+      const confirmed = await stopWithQueueRecall(target, () => api.call(identity, 'abort', { botId: bot.botId }));
+      if (confirmed.length && target.editor.current()) composerRef.current?.focus();
     } catch (e) {
-      if (!isCurrentSession()) return;
-      setSendError('停止失败：' + tErr(e));
-      reportUnlessTargetOffline(api, e);
+      if (isCurrentSession()) setSendError(tErr(e));
     } finally {
+      if (isCurrentSession()) void refreshOutboxPending();
       if (mountedRef.current) setStoppingSession(current => current === sess ? null : current);
     }
   }
 
-  async function recallQueuedItem(item: UnifiedQueuedStripItem, mergeIntoInput: boolean) {
+  async function recallQueuedItems(items: readonly UnifiedQueuedStripItem[], restore = true) {
     if (!identity || queueBusy || !readsActive || isArchived) return;
-    if (mergeIntoInput && composer.attempt) {
+    if (restore && composer.attempt) {
       setSendError('当前存在未确认的发送，请先处理后再撤回排队消息。');
       return;
     }
     if (disabled) return;
-    if (item.source === 'host' && !online) {
-      setSendError('目标离线，无法操作远端排队消息。');
-      return;
-    }
-    const frozenComposerKey = composer.key ?? undefined;
+    const target = captureQueueTarget(identity);
+    if (!target.editor.current()) return;
     setQueueBusy(true);
+    setSendError(null);
     try {
-      if (item.source === 'outbox' && item.outboxRecord) {
-        await api.pending(identity, 'pending_cancel', { id: item.outboxRecord.id });
-        if (!isCurrentSession()) return;
-        if (mergeIntoInput) {
-          const hasTextOrParts = item.outboxRecord.text.trim().length > 0 || Boolean(item.outboxRecord.bodyParts?.length);
-          const texts = hasTextOrParts ? [item.outboxRecord.text] : [];
-          const parts = hasTextOrParts ? [item.outboxRecord.bodyParts] : [];
-          const resolvedAtts = await resolveAttachmentMetasByIds(item.outboxRecord.attachments, attachmentFetcher);
-          if (!isCurrentSession()) return;
-          if (composer.mergeRecalled(texts, resolvedAtts, frozenComposerKey, parts)) {
-            window.setTimeout(() => composerRef.current?.focus(), 0);
-          }
-        }
-        void refreshOutboxPending();
-        return;
-      }
-      const res = (await api.call(identity, 'withdrawQueued', {
-        botId: bot.botId,
-        requestId: item.requestId,
-      })) as WithdrawQueuedResult;
-      if (!isCurrentSession()) return;
-      if (mergeIntoInput && Array.isArray(res?.withdrawn) && res.withdrawn.length > 0) {
-        const texts: string[] = [];
-        const parts: (BodyPart[] | undefined)[] = [];
-        for (const w of res.withdrawn) {
-          if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
-            texts.push(typeof w.text === 'string' ? w.text : '');
-            parts.push(w.bodyParts);
-          }
-        }
-        const attIds = res.withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
-        const resolvedAtts = await resolveAttachmentMetasByIds(attIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        if (composer.mergeRecalled(texts, resolvedAtts, frozenComposerKey, parts)) {
-          window.setTimeout(() => composerRef.current?.focus(), 0);
-        }
-      }
+      const confirmed = await recallQueuedSnapshot(target, items, requestId => {
+        if (!online) throw new Error(t('目标设备离线。', 'Target offline.'));
+        return api.call(identity, 'withdrawQueued', { botId: bot.botId, requestId });
+      }, restore);
+      if (restore && confirmed.length && target.editor.current()) composerRef.current?.focus();
     } catch (e) {
-      if (!isCurrentSession()) return;
-      setSendError((mergeIntoInput ? '撤回排队消息失败：' : '移除排队消息失败：') + tErr(e));
-      reportUnlessTargetOffline(api, e);
+      if (target.editor.current()) setSendError(tErr(e));
     } finally {
-      if (mountedRef.current) setQueueBusy(false);
-    }
-  }
-
-  async function recallAllQueued() {
-    if (!identity || queueBusy || !readsActive || isArchived) return;
-    if (composer.attempt) {
-      setSendError('当前存在未确认的发送，请先处理后再撤回排队消息。');
-      return;
-    }
-    if (disabled) return;
-    const frozenComposerKey = composer.key ?? undefined;
-    setQueueBusy(true);
-    try {
-      const localTexts: string[] = [];
-      const localParts: (BodyPart[] | undefined)[] = [];
-      const localAttIds: string[] = [];
-      for (const rec of outboxPendingItems) {
-        if (rec.kind !== 'primary' || rec.state !== 'pending') continue;
-        try {
-          await api.pending(identity, 'pending_cancel', { id: rec.id });
-          if (rec.text.trim() || rec.bodyParts?.length) {
-            localTexts.push(rec.text);
-            localParts.push(rec.bodyParts);
-          }
-          if (rec.attachments?.length) localAttIds.push(...rec.attachments);
-        } catch {
-          // 已发送则交由 Host withdrawQueued 处理
-        }
-      }
-      const hostTexts: string[] = [];
-      const hostParts: (BodyPart[] | undefined)[] = [];
-      let hostAttIds: string[] = [];
-      if (online && (live?.queuedItems?.length ?? 0) > 0) {
-        const res = (await api.call(identity, 'withdrawQueued', {
-          botId: bot.botId,
-        })) as WithdrawQueuedResult;
-        if (!isCurrentSession()) return;
-        const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-        for (const w of withdrawn) {
-          if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
-            hostTexts.push(typeof w.text === 'string' ? w.text : '');
-            hostParts.push(w.bodyParts);
-          }
-        }
-        hostAttIds = withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
-      }
-      const allTexts = [...hostTexts, ...localTexts];
-      const allParts = [...hostParts, ...localParts];
-      const allAttIds = [...hostAttIds, ...localAttIds];
-      if (allTexts.length > 0 || allAttIds.length > 0) {
-        const resolvedAtts = await resolveAttachmentMetasByIds(allAttIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        if (composer.mergeRecalled(allTexts, resolvedAtts, frozenComposerKey, allParts)) {
-          window.setTimeout(() => composerRef.current?.focus(), 0);
-        }
-      }
-      void refreshOutboxPending();
-    } catch (e) {
-      if (!isCurrentSession()) return;
-      setSendError('撤回排队消息失败：' + tErr(e));
-      reportUnlessTargetOffline(api, e);
-    } finally {
+      if (isCurrentSession()) void refreshOutboxPending();
       if (mountedRef.current) setQueueBusy(false);
     }
   }
@@ -6012,9 +5830,9 @@ function PrimaryChatPane({
           onOpenSendRecord={activeEditing ? undefined : openSendRecord}
           queuedItems={queuedStripItems}
           queueBusy={queueBusy}
-          onRecallQueued={(item) => void recallQueuedItem(item, true)}
-          onRecallAllQueued={() => void recallAllQueued()}
-          onDiscardQueued={(item) => void recallQueuedItem(item, false)}
+          onRecallQueued={(item) => void recallQueuedItems([item])}
+          onRecallAllQueued={snapshot => void recallQueuedItems(snapshot)}
+          onDiscardQueued={(item) => void recallQueuedItems([item], false)}
           onSteerQueued={canSteer ? ((item) => void steerQueuedItem(item)) : undefined}
           isEditingTurn={Boolean(activeEditing)}
           onCancelEditTurn={() => {

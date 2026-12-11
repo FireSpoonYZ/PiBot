@@ -9,7 +9,8 @@ import type { ChatTurn } from './chatTurnModel.ts';
 export const HOST_ATTACHED_IMAGE_LINE_PREFIX =
   'Attached image on this Host (use this path to read or send the file): ';
 
-const DEFAULT_MAX_ATTACHMENTS = 16;
+export const IMAGE_MAX_COUNT = 16;
+export const IMAGE_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_PREVIEW_CODEPOINTS = 80;
 
 export interface UnifiedQueuedStripItem {
@@ -138,7 +139,7 @@ export function mergeWithdrawnIntoDraft(
 export function dedupeAttachmentMetas(
   existing: readonly ImageAttachment[],
   incoming: readonly ImageAttachment[],
-  maxCount = DEFAULT_MAX_ATTACHMENTS,
+  maxCount = IMAGE_MAX_COUNT,
 ): ImageAttachment[] {
   const seen = new Set<string>();
   const out: ImageAttachment[] = [];
@@ -170,7 +171,9 @@ export async function resolveAttachmentMetasByIds(
       const res = await fetchAttachment(id);
       const raw: ImageAttachment | undefined =
         res && 'attachment' in res && res.attachment ? res.attachment : (res as ImageAttachment);
-      if (!raw || typeof raw.id !== 'string' || !raw.id) return null;
+      if (!raw || raw.id !== id || typeof raw.name !== 'string' || !raw.name.trim() ||
+          (raw.mimeType !== 'image/png' && raw.mimeType !== 'image/jpeg') ||
+          ![raw.size, raw.width, raw.height].every(n => Number.isSafeInteger(n) && n > 0)) return null;
       return {
         id: raw.id,
         name: raw.name,
@@ -191,7 +194,7 @@ export async function resolveAttachmentMetasByIds(
 }
 
 function summarizeSingleLinePreview(rawText: string, attachmentCount: number): string {
-  const normalized = extractEditableUserText(rawText).replace(/\s+/g, ' ').trim();
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
   if (!normalized) {
     return attachmentCount > 0 ? `[图片 ×${attachmentCount}]` : '';
   }
@@ -210,19 +213,17 @@ export function mergeQueuedStripItems(
   botId?: string | null,
   targetDeviceId?: string | null,
 ): UnifiedQueuedStripItem[] {
-  const result: UnifiedQueuedStripItem[] = [];
-  const seen = new Set<string>();
+  const items = new Map<string, UnifiedQueuedStripItem>();
   if (Array.isArray(hostItems)) {
     for (const item of hostItems) {
-      if (!item || typeof item.requestId !== 'string' || !item.requestId || seen.has(item.requestId)) {
+      if (!item || typeof item.requestId !== 'string' || !item.requestId || items.has(item.requestId)) {
         continue;
       }
-      seen.add(item.requestId);
       const attachmentCount =
         typeof item.attachmentCount === 'number' && item.attachmentCount > 0
           ? item.attachmentCount
           : 0;
-      result.push({
+      items.set(item.requestId, {
         requestId: item.requestId,
         preview: item.preview || (attachmentCount > 0 ? `[图片 ×${attachmentCount}]` : ''),
         delivery: item.delivery === 'steer' ? 'steer' : 'followUp',
@@ -236,10 +237,13 @@ export function mergeQueuedStripItems(
       if (rec.kind !== 'primary' || rec.state !== 'pending') continue;
       if (botId && rec.botId !== botId) continue;
       if (targetDeviceId && rec.targetDeviceId !== targetDeviceId) continue;
-      if (seen.has(rec.requestId)) continue;
-      seen.add(rec.requestId);
+      const existing = items.get(rec.requestId);
+      if (existing) {
+        existing.outboxRecord ??= rec;
+        continue;
+      }
       const attachmentCount = Array.isArray(rec.attachments) ? rec.attachments.length : 0;
-      result.push({
+      items.set(rec.requestId, {
         requestId: rec.requestId,
         preview: summarizeSingleLinePreview(rec.text, attachmentCount),
         delivery: rec.delivery === 'steer' ? 'steer' : 'followUp',
@@ -249,5 +253,5 @@ export function mergeQueuedStripItems(
       });
     }
   }
-  return result;
+  return [...items.values()];
 }

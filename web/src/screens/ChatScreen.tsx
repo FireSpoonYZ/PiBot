@@ -144,6 +144,7 @@ import {
   type useSlashAutocomplete,
 } from '../hub/shared';
 import { RemotePendingComposer } from './RemotePendingComposer';
+import type { CaptureRemoteQueueEditor } from '../queuedRecall';
 import {
   type ActionController,
   type ActiveEditingTurn,
@@ -358,6 +359,7 @@ export interface ChatScreenProps {
   onSubmitEditedTurn(): void;
   onRunSlashCommand(command: SlashCommandName): Promise<boolean>;
   onAbortRemote(): Promise<unknown>;
+  remoteQueueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   onRemoteStarted(
     requestId: string,
     text: string,
@@ -385,7 +387,7 @@ export interface ChatScreenProps {
   localQueuedStripItems: UnifiedQueuedStripItem[];
   canSteerLocal: boolean;
   onRecallLocalQueuedItem(item: UnifiedQueuedStripItem, mergeIntoDraft: boolean): void;
-  onRecallAllLocalQueued(): void;
+  onRecallAllLocalQueued(snapshot: readonly UnifiedQueuedStripItem[]): void;
   onSteerLocalQueuedItem(item: UnifiedQueuedStripItem): void;
   editSubmitting: boolean;
   effectiveLocalDraft: string;
@@ -549,6 +551,7 @@ export function ChatScreen({
   onSubmitEditedTurn,
   onRunSlashCommand,
   onAbortRemote,
+  remoteQueueEditorRef,
   onRemoteStarted,
   readRemoteRecoveryEntry,
   onRemotePersist,
@@ -2577,6 +2580,8 @@ export function ChatScreen({
         ) : isRemoteComposer && activeBot.remoteIdentity && remoteApi ? (
           <RemotePendingComposer
             key={activeBot.key}
+            editorSession={localDraftSessionKey}
+            queueEditorRef={remoteQueueEditorRef}
             api={remoteApi}
             identity={activeBot.remoteIdentity}
             botId={activeBot.botId}
