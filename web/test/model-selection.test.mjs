@@ -26,6 +26,7 @@ test('model labels use refreshed observations without changing the editable over
       });
     }
     const bot = { resolvedModel: { source: 'center_default', effectiveModelRef: 'B' } };
+    assert.deepEqual(currentBotModelRefs(config, bot, 'A'), { effective: 'A', global: 'A' });
     assert.deepEqual(currentBotModelRefs(config, bot), { effective: 'B', global: 'B' });
   }
 });

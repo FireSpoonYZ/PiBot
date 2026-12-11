@@ -338,12 +338,14 @@ export function DevicesTab({
     // Also fetch listDevices in case oauthAdminEnabled/platform is enriched there
     const devList = await api.listDevices().catch(() => sync.devices);
     const mergedDevices = devList.length > 0 ? devList : sync.devices;
+    if (pickerRes && read > modelReads.current.picker) {
+      modelReads.current.picker = read;
+      setPicker(pickerRes);
+    }
     if (read < modelReads.current.directory) return;
     modelReads.current.directory = read;
-    if (pickerRes) modelReads.current.picker = read;
     setDevices(mergedDevices);
     setBots(sync.bots ?? []);
-    if (pickerRes) setPicker(pickerRes);
     void refreshRuntimeStatuses(mergedDevices);
 
     // Sync first non-expired active pairing code if we do not already have a newer one with full code text
@@ -1227,7 +1229,8 @@ export function DevicesTab({
     const modelName = (ref?: string | null) => ref && (picker?.models.find(m => m.modelRef === ref)?.name || ref);
     const read = modelReads.current;
     const refs = cfgModel && currentBotModelRefs(cfgModel, read.directory > read.editor ? directoryBot : undefined,
-      read.picker > read.editor ? picker?.defaultModel : undefined);
+      read.picker > read.editor && (read.picker === read.directory || directoryBot?.resolvedModel?.source !== 'center_default')
+        ? picker?.defaultModel : undefined);
     const currentEffectiveModel = refs
       ? modelName(refs.effective) || t('未配置模型', 'Model not set')
       : botModelDisplay(liveBot).label;
