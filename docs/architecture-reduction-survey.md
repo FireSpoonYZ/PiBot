@@ -185,6 +185,48 @@ Android ARM64 Debug APK、169 项 JVM 单测、App/Shower lint 通过；签名�
 
 **边界：** 没有放宽 HTTP、IPC、Host 或 OAuth 校验、SQLite CAS、账户隔离、幂等业务 ID。按目标给以后任意挂载回填的内部接口已由原编辑器句柄替代；查询旧队列有 20 页上限，停止前后的本机清理最多扫描 10 页共 500 项。已被 Host 撤回的图片若过期或超出编辑器容量，不能保证完整回填；切换后不会塞进新输入框。停止确认绑定客户端最后观察到的任务，不是服务端任务级 CAS。此次未安装或发布，也未覆盖 Android 真机触摸、OEM 输入法和 Linux/macOS 原生运行。
 
+## 第六批后勘查：下一批先做什么
+
+勘查基线 `78195808`。**建议先统一定时任务的编辑规则**：这里已经测到用户只改标题却改掉提醒设置，不只是两段代码长得像。其次是两项可以独立验收的重复工作：聊天历史重算、文件库重复刷新。以下是候选与实验，不是已修复或已兑现的减量；维护源码仍为 **385,679 非空行**。
+
+### 1. 定时任务：先把摘要、编辑详情和更新请求分开
+
+桌面从 Bot 检查器进入 [BotSchedules](../desktop/web/src/BotSchedules.tsx#L308)，手机从资料页进入 [HostPage 的编辑回调](../web/src/Host.tsx#L5167)。两端都以“有 `prompt`”判断是否需要读取详情。但 Android 本机的 [`uiScheduleTask(list)`](../app/src/main/java/com/example/launcherprobe/BotHostSchedules.java#L421) **只给列表摘要补了 `prompt`**，没有补 [`get` 才返回的三个提醒字段](../app/src/main/java/com/example/launcherprobe/BotHostSchedules.java#L1828)。手机跳过 `get` 后用默认值填充这三个字段，[保存](../web/src/Host.tsx#L5291)时又把它们全写回。CAS 能挡住旧 revision，挡不住当前 revision 上的错误字段。
+
+**复现：** 用 Robolectric API 35 的实际 `BotHostSchedules.applyUi` 创建单次任务，枚举 `exact/alarmClock × 振动开关 × 完成后删除开关`。把 `list` 返回值送入手机生产编辑/保存回调，只改标题，将其 `update` 送回原调度器并重开 SQLite。8 组里 **7 组误改了至少一项**；三项均变成 `alarmClock / false / false`。第 8 组原本就是这个组合。对照组把同一任务的 `get` 详情送入相同回调，8 组更新请求都保留了原设置。这是表单回调与真实存储的联测，不是 Android 真机操作。
+
+**第一笔改动的边界：** 两端复用“详情 → 草稿 → 更新字段”，而不是合并整个页面。列表仍可显示指令预览，也不扩大给 Bot 工具返回的摘要；开始编辑时取得对应 Bot 和任务的详情，只提交用户实际改动的字段及原 `id/revision`。区分清除单次日期的 `date: null` 与未改日期；保留目标设备决定的新建提醒默认值。验收时，8 组只改标题后都应只改变标题及正常的 revision/更新时间，另外覆盖切 Bot 后迟到的详情、旧 revision 和无权访问的目标。
+
+**较大的后续方向是调度引擎，不宜直接用 Node 替换 Android。** [Node 引擎](../host-core/host-schedules.js#L218)与 [Android 引擎](../app/src/main/java/com/example/launcherprobe/BotHostSchedules.java#L37)分别有 1,257 和 1,827 个非空源码行；这是职责所在的范围，不是可删预算。两项对照划出了边界：
+
+- **存储有共用基础。** Android 建立一条停用的单次任务并关闭库；Node 读取该临时 SQLite 副本，在 revision 2 上只改标题；Android 重开后读到 revision 3，原提醒位与停用状态都保留。双方都拒绝了错误归属的读取和过期 revision 的更新。这只证明一条任务且无在途执行时的顺序读写，不证明可以让两端同时写库或直接迁移旧运行记录。
+- **计算结果还不等价。** 用相同的 6 个时区、8 个日期、6 个本地时间，分别执行仓内 [JS](../host-core/schedule-calendar.js#L177) 和 [Java](../app/src/main/java/com/example/launcherprobe/ScheduleRule.java#L94) 的单次规则，288 组里 6 组 UTC 结果不同。例如 `America/Los_Angeles` 的 `2026-03-08 03:30`，Java 返回 `10:30Z`，Node 返回 `11:30Z`；用同一个 Node `Intl` 显示分别是当地 **03:30 / 04:30**。Lord Howe 的重叠时段还有半小时差异。桌面预览也调用这个 JS 函数。先固定缺失/重复本地时间的语义，再谈共用日历或状态转移；Android 的系统闹钟、精确闹钟权限、时钟广播、原连接代际及冻结的 `stopEpoch/requestId` 不因共用业务规则而消失。
+
+### 2. 聊天历史：先省不该运行的解析，再考虑增量解析
+
+第三批已共享原始条目合并；现在[桌面](../desktop/web/src/ChatTranscript.tsx#L468)和[手机](../web/src/Host.tsx#L5779)也已经调用同一个 `parseHistoryEntries`。问题是两处 memo 都依赖整个 live 对象。将两端生产 memo 取入 Chromium 156 的 React 夹具，固定 400 条历史、Bot、忙态和工具；对照仅把整对象依赖换成实际消费的工具与生成块等字段，不改解析器：
+
+| 连续更新 100 帧，每端分别计数 | 条目合并（现状） | 轮次解析（现状 → 夹具对照） |
+|---|---:|---:|
+| 只有 `queuedCount` 变化 | 0 | **100 → 0**，轮次内容逐帧相同 |
+| 只有正在生成的正文变化 | 0 | **100 → 100**，两端正文逐帧更新 |
+
+工具、生成块、问卷等待集合、补入历史和 reset 五个对照也都触发了应有的重算。建议先收紧调用点的依赖；这个收益是调用次数，不是已测的耗时倍数。若要再省正文帧的全量解析，需要分离稳定历史与活跃轮，并和旧解析器逐帧对照。不能简单缓存除最后一条以外的所有轮次：[后续的 scope 提示](../web/src/chatTurnModel.ts#L1678)能解释早先的 DM 工具，后到的工具结果和静默回答也会改变较早的显示。桌面正文块 ID、reset、归属和问卷授权都属于验收结果。
+
+### 3. 文件库：退掉重复刷新，不统一不同的选区
+
+手机文件主页、桌面文件库和独立 Center 已经用同一个 [FilesPanel](../web/src/center-files/FilesPanel.tsx#L319)。手机主页将 [HostPage 的失效订阅](../web/src/Host.tsx#L1537) 转成 `refreshKey`，面板同时又订阅同一 transport。实际挂载面板及外壳订阅，给测试 transport 发一次失效通知，记录到 **2 次 `list` + 2 次 `getPolicy`**；对照仅由外壳转发后是 **1 + 1**。单独推进外壳版本仍触发 1 + 1，卸载后监听均释放。计数的是适配器调用，不是线上流量。
+
+建议同一挂载只让一处订阅同一事件。独立挂载的面板仍须自己刷新；手机回前台、换 Center、桌面拖放成功也应继续刷新。聊天的 [文件候选](../web/src/center-files/FileMentionEditor.tsx#L673) 只读最多 20 项并保存光标选区，文件库要翻页、选行和管理配额；共用列表协议不等于共用这两份状态。
+
+### 4. 类型减量：收回共同方法的声明，保留两个公开视图
+
+TypeScript 编译探针对照了 [包根 `ControlClient`](../host-core/index.d.ts#L1724)、[子路径同名接口](../host-core/control-client.d.ts#L142)和[实际工厂](../host-core/control-client.js#L86)：两个声明分别有 **73 / 71** 个不同方法名，交集 **68**；实际客户端有 **77** 个方法。根接口独有 5 个（含 `scheduleTask`），子路径独有 3 个（含 `validateCenterProvider`），`discoverProviderModels` 两处都没声明。共同方法的函数类型逐项可双向赋值，但 `live`、`workLive`、`workHistory` 的内联选项字段仍有差别，例如子路径当前不接受 `live('b', {googleApproval: true})`。
+
+这是低运行风险的独立改动：把相同签名交给一个定义，两处仍导出各自原有接口、命名选项和重载。不能直接把两个接口换成并集：会让实现旧接口的测试替身或调用方多背必选方法。验收需同时保留原先能编译和原先应拒绝的调用；不从这些类型生成通用 RPC 分派，也不删除协议校验。
+
+本次另在 Node 26.13.0 运行日程、日程气泡、聊天轮次、Center 文件和对话流五个现有测试文件，**41 通过、0 失败**。本次仅提交勘查记录；两项浏览器对照只存在于夹具。未安装应用或发布版本。
+
 ## 复算说明
 
 在仓库根目录用 Git Bash 运行；将 `ref` 换为试点提交可复算宽口径。
