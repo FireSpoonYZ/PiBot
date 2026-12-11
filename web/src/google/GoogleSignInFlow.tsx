@@ -5,7 +5,7 @@
 // - Completion is verified strictly from Center /api/google/flow + /api/google/status, never chat text.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Check, ExternalLink, Lock, RefreshCw } from 'lucide-react';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import {
   DEFAULT_ASSISTANT_CALENDAR_LEAD_MINUTES,
   buildGoogleAssistantSetupPayload,

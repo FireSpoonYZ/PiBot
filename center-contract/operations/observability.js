@@ -1,4 +1,4 @@
-import { defineOperation } from './schema.js';
+import { readOperation, writeOperation } from './schema.js';
 
 const DEVICE_ID_SCHEMA = {
   type: 'string',
@@ -29,7 +29,7 @@ const BOT_ID_SCHEMA = {
  *   never exporting primary conversation history.
  */
 export const operations = Object.freeze([
-  defineOperation({
+  writeOperation({
     name: 'center_set_client_release_published',
     description: 'Publish or unpublish an already-signed, already-uploaded client release stored in Center by toggling only its published boolean. Never uploads artifacts, modifies signatures/metadata, or reads signing keys.',
     properties: {
@@ -40,33 +40,27 @@ export const operations = Object.freeze([
       },
     },
     required: ['releaseId', 'published'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'center_get_host_info',
     description: 'Read sanitized Host identity and platform metadata for an online paired device over the fixed Host Bridge. Omits local filesystem paths, credentials, and internal environment details.',
     properties: {
       deviceId: DEVICE_ID_SCHEMA,
     },
     required: ['deviceId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'center_get_host_service_status',
     description: 'Read sanitized Host service, relay link, settings revision, and Center connection health for an online paired device over the fixed Host Bridge. Omits local control URLs, Center URLs, credentials, and internal environment details.',
     properties: {
       deviceId: DEVICE_ID_SCHEMA,
     },
     required: ['deviceId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'center_get_bot_board',
     description: 'Read bounded live status board snapshots (activity phase, queue count, pending attention summary, progress, task status, and last committed result summary) for explicitly specified Bots on an online paired Host over the fixed Host Bridge. Requires explicit management read authorization and never exports primary conversation history.',
     properties: {
@@ -80,7 +74,5 @@ export const operations = Object.freeze([
       },
     },
     required: ['deviceId', 'botIds'],
-    readOnly: true,
-    destructive: false,
   }),
 ]);

@@ -13,25 +13,16 @@
 // code 非 CONTROL_ERROR_CODES∪REPLACED 白名单一律按 INTERNAL 过滤；本机
 // ControlApiError status 4xx 且 code 属明确拒绝/missing 集合时视为 responded。
 import { isDeepStrictEqual } from 'node:util';
+import { terminalPendingRejection } from './pending-record-state.js';
 import { openPendingStore, assertUuid } from './pending-store.js';
 import { messageError, normalizeEnvelope, assertId } from './message-protocol.js';
 import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
+import { isMessageWriteRejection, isMessageWriteRejectionCode } from './message-write-rejection.js';
 import { normalizeBodyParts } from '../center-contract/files.js';
 
 // 固定本机连接码（relay 4409 REPLACED 替换关闭）并入白名单；其余非白名单码一律 INTERNAL。
 const STABLE_CODES = new Set([...CONTROL_ERROR_CODES, 'REPLACED']);
 
-const DEFINITIVE_CODES = new Set([
-  'INVALID_ARGUMENT',
-  'INVALID_CWD',
-  'REQUEST_CONFLICT',
-  'BOT_NOT_FOUND',
-  'SCOPE_NOT_FOUND',
-  'SCOPE_FORBIDDEN',
-  'MODEL_REQUIRED',
-  'MODEL_NOT_FOUND',
-  'AGY_HISTORY_CHANGED',
-]);
 const MISSING_CODES = new Set(['SUBMISSION_NOT_FOUND', 'MESSAGE_NOT_FOUND']);
 const PRIMARY_STATUSES = new Set(['queued', 'placed', 'done', 'unanswered']);
 const TURN_ADMISSION_PHASES = new Set(['queued', 'checking', 'synchronizing', 'failed']);
@@ -40,36 +31,16 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isLocallyCancelled(record) {
-  return (
-    record.state === 'rejected' &&
-    record.receipt === null &&
-    record.lastError?.code === 'CANCELLED' &&
-    record.lastError?.outcome === 'not-sent'
-  );
-}
-
-function isTerminalRejected(record) {
-  return (
-    (record.state === 'rejected' && record.lastError?.code === 'REQUEST_CONFLICT') ||
-    isLocallyCancelled(record)
-  );
-}
-
-function classifyTransportError(err) {
-  let rawCode = null;
-  if (isPlainObject(err) && typeof err.code === 'string' && err.code !== '') {
-    rawCode = err.code;
+function classifyTransportError(err, kind) {
+  const { code: rawCode, outcome, status } = isPlainObject(err) ? err : {};
+  const code = STABLE_CODES.has(rawCode) ? rawCode : 'INTERNAL';
+  if (outcome === 'not-sent' || outcome === 'responded') return { code, outcome };
+  // 仅本机 HTTP 可用 4xx 补缺失的 outcome；显式 unconfirmed 或畸形 outcome 不升级。
+  const local4xx = outcome === undefined && Number.isInteger(status) && status >= 400 && status <= 499;
+  if (local4xx && (isMessageWriteRejectionCode(kind, code) || MISSING_CODES.has(code))) {
+    return { code, outcome: 'responded' };
   }
-  const code = rawCode !== null && STABLE_CODES.has(rawCode) ? rawCode : 'INTERNAL';
-  let outcome = 'unconfirmed';
-  if (isPlainObject(err) && typeof err.outcome === 'string' &&
-      (err.outcome === 'not-sent' || err.outcome === 'responded')) {
-    outcome = err.outcome;
-  } else if (isPlainObject(err) && Number.isInteger(err.status) && err.status >= 400 && err.status <= 499) {
-    if (DEFINITIVE_CODES.has(rawCode) || MISSING_CODES.has(rawCode)) outcome = 'responded';
-  }
-  return { rawCode, code, outcome };
+  return { code, outcome: 'unconfirmed' };
 }
 
 // primary 回执：先完整验证公开必需字段/类型，全部合法才比较业务 ID 判矛盾；
@@ -202,14 +173,12 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     throw new TypeError('openPendingClient: call must be a function');
   }
   const store = openPendingStore(dataRoot, deviceId);
-  let closed = false;
   let closePromise = null;
   const locks = new Map();
   const controllers = new Set();
-  const active = new Set();
 
   function assertOpen() {
-    if (closed) throw new Error('pending client is closed');
+    if (closePromise) throw new Error('pending client is closed');
   }
 
   // 每行串行，并发 send/reconcile 排队执行，杜绝首个受理前重复派发。
@@ -218,11 +187,9 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
     const run = prev.then(() => task());
     const guarded = run.catch(() => {});
     locks.set(id, guarded);
-    const tracked = guarded.finally(() => {
+    guarded.then(() => {
       if (locks.get(id) === guarded) locks.delete(id);
-      active.delete(tracked);
     });
-    active.add(tracked);
     return run;
   }
 
@@ -257,10 +224,10 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
           { signal }
         );
       } catch (err) {
-        const t = classifyTransportError(err);
+        const t = classifyTransportError(err, record.kind);
         // primary 仅接受 SUBMISSION_NOT_FOUND 且 responded/local404 判定 missing。
-        if (t.rawCode === 'SUBMISSION_NOT_FOUND' && t.outcome === 'responded') return { action: 'missing' };
-        return { action: 'failure', error: { code: t.code, outcome: t.outcome } };
+        if (t.code === 'SUBMISSION_NOT_FOUND' && t.outcome === 'responded') return { action: 'missing' };
+        return { action: 'failure', error: t };
       }
       if (result === null) return { action: 'missing' };
       if (result === undefined) {
@@ -281,10 +248,10 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
         { signal }
       );
     } catch (err) {
-      const t = classifyTransportError(err);
+      const t = classifyTransportError(err, record.kind);
       // room 仅接受 MESSAGE_NOT_FOUND 且 responded/local404 判定 missing。
-      if (t.rawCode === 'MESSAGE_NOT_FOUND' && t.outcome === 'responded') return { action: 'missing' };
-      return { action: 'failure', error: { code: t.code, outcome: t.outcome } };
+      if (t.code === 'MESSAGE_NOT_FOUND' && t.outcome === 'responded') return { action: 'missing' };
+      return { action: 'failure', error: t };
     }
     if (result === null) return { action: 'missing' };
     if (result === undefined) {
@@ -316,6 +283,8 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
       };
     }
     if (res.action === 'failure') {
+      // rejected 行的 lastError 承担拒绝/终态分类，只读失败不得覆写原证据（防止误开重发或伪造取消/冲突）。
+      if (record.state === 'rejected') return { action: 'failure', record };
       return {
         action: 'failure',
         record: store.transition(record.id, { state: record.state, receipt: null, lastError: res.error }),
@@ -325,29 +294,29 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   async function doReconcile(id, signal) {
-    if (closed) throw new Error('pending client is closed');
+    assertOpen();
     const record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
-    if (record.state === 'accepted' || isTerminalRejected(record) || signal.aborted) return record;
+    if (record.state === 'accepted' || terminalPendingRejection(record) || signal.aborted) return record;
     const { record: updated } = await reconcileOnce(record, signal);
     return updated;
   }
 
   async function doSend(id, signal) {
-    if (closed) throw new Error('pending client is closed');
+    assertOpen();
     let record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
     // accepted 永不再次 mutation；REQUEST_CONFLICT 与本机已取消 rejected 保持（其余 rejected 可显式重试）。
-    if (record.state === 'accepted' || isTerminalRejected(record) || signal.aborted) return record;
+    if (record.state === 'accepted' || terminalPendingRejection(record) || signal.aborted) return record;
 
-    // sending 与本机 transition 失败后的同进程残留同样先只读对账，匹配/失败保留，
-    // 仅明确 missing 才允许显式重发，避免未重启恢复时直接重复 mutation。
+    // A failed lookup isn't evidence authorizing a retry of an old rejected write.
+    if (record.state === 'rejected' && record.lastError?.outcome === 'unconfirmed') return record;
     if (record.state === 'unconfirmed' || record.state === 'sending') {
       const { action, record: reconciled } = await reconcileOnce(record, signal);
       record = reconciled;
       if (action !== 'missing') return record;
     }
-    if (closed || signal.aborted) return record;
+    if (closePromise || signal.aborted) return record;
 
     // 先持久化 sending 再派发；崩溃后重开将 sending 归为 unconfirmed。
     record = store.markSending(record.id);
@@ -386,14 +355,10 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
       }
     } catch (err) {
       // 本机 store 失败不在 try 内，不会被误判为远端错误。
-      const t = classifyTransportError(err);
-      if (t.outcome === 'not-sent') {
-        return store.transition(record.id, { state: 'pending', receipt: null, lastError: { code: t.code, outcome: t.outcome } });
-      }
-      if (t.outcome === 'responded' && DEFINITIVE_CODES.has(t.code)) {
-        return store.transition(record.id, { state: 'rejected', receipt: null, lastError: { code: t.code, outcome: t.outcome } });
-      }
-      return store.transition(record.id, { state: 'unconfirmed', receipt: null, lastError: { code: t.code, outcome: t.outcome } });
+      const lastError = classifyTransportError(err, record.kind);
+      const state = lastError.outcome === 'not-sent' ? 'pending'
+        : isMessageWriteRejection(record.kind, lastError) ? 'rejected' : 'unconfirmed';
+      return store.transition(record.id, { state, receipt: null, lastError });
     }
 
     const v = record.kind === 'primary'
@@ -417,10 +382,10 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   async function doCancel(id) {
-    if (closed) throw new Error('pending client is closed');
+    assertOpen();
     const record = store.get(id);
     if (!record) throw messageError('INVALID_ARGUMENT', 'pending record not found');
-    if (isLocallyCancelled(record)) return record;
+    if (terminalPendingRejection(record) === 'cancelled') return record;
     if (record.state !== 'pending') {
       throw messageError('REQUEST_CONFLICT', `cannot cancel pending record in state ${record.state}`);
     }
@@ -432,16 +397,14 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
   }
 
   function close() {
-    // 缓存同一 promise：重复 close 等同一次 join。
     if (!closePromise) {
-      closePromise = (async () => {
-        closed = true;
-        for (const controller of controllers) controller.abort();
-        await Promise.allSettled([...active]);
+      // 每行尾部包含其全部前序操作；先登记关闭，abort 监听器同步重入时复用同一 promise。
+      closePromise = Promise.all(locks.values()).then(() => {
         controllers.clear();
         locks.clear();
         store.close();
-      })();
+      });
+      for (const controller of controllers) controller.abort();
     }
     return closePromise;
   }

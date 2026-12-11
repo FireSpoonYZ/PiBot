@@ -139,11 +139,8 @@ final class ShowerToolBridge {
         activeRefs.merge(key, 1, Integer::sum);
         try {
             synchronized (controller) {
-            boolean userOperated = controller.awaitAutomation();
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("虚拟屏操作已取消");
             String action = arguments.optString("action", "");
-            if (userOperated && !"screenshot".equals(action)) {
-                throw new IllegalStateException("用户刚结束手动接管，画面可能已改变；本次操作未执行，请先 screenshot 重新定位再继续");
-            }
             if (controller.isUserDirty() && !USER_DIRTY_ALLOWED.contains(action)) {
                 throw new IllegalStateException("用户已接管过本屏幕并可能仍在操作，画面可能已改变；本次操作未执行，请先 screenshot 重新定位再继续");
             }

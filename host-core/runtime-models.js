@@ -8,7 +8,7 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { piMessagesApi } from '@earendil-works/pi-ai/api/pi-messages.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy';
-import { normalizeHindsightConfig, parseHindsightOptions } from './hindsight-client.js';
+import { normalizeHindsightConfig, parseHindsightOptions } from './hindsight-config.js';
 import { normalizeRuntimeExtensions, resolveRuntimeExtensions } from './extension-manager.js';
 import { readInputObject } from './cli-input.js';
 import { withBillionContextOutputRepair } from './request-context.js';

@@ -1,5 +1,6 @@
 import {
   CENTER_FILE_KINDS,
+  CENTER_FILE_MAX_BODY_PARTS_REFS,
   CENTER_FILE_PRESENTATION_KIND,
   CENTER_FILE_PREVIEW_KINDS,
   extractCenterFileRefs,
@@ -69,16 +70,18 @@ export function createCenterFileRefPart(
   };
 }
 
-function compactPartsUnchecked(parts: readonly BodyPart[]): BodyPart[] {
+function compactPartsUnchecked(parts: readonly BodyPart[], maxRefs = Infinity): BodyPart[] {
   const out: BodyPart[] = [];
+  let refs = 0;
   for (const part of parts) {
-    if (part.type === 'text') {
-      if (!part.text) continue;
+    if (part.type === 'text' || (part.type === 'centerFile' && ++refs > maxRefs)) {
+      const text = part.type === 'text' ? part.text : `@${part.nameAtInsert}`;
+      if (!text) continue;
       const prev = out[out.length - 1];
       if (prev && prev.type === 'text') {
-        prev.text += part.text;
+        prev.text += text;
       } else {
-        out.push({ type: 'text', text: part.text });
+        out.push({ type: 'text', text });
       }
     } else if (part.type === 'centerFile') {
       out.push({
@@ -90,6 +93,43 @@ function compactPartsUnchecked(parts: readonly BodyPart[]): BodyPart[] {
     }
   }
   return out;
+}
+
+/** An editable draft demotes excess file chips to text; it never silently drops their names. */
+export function compactComposerParts(parts: readonly BodyPart[]): BodyPart[] {
+  return compactPartsUnchecked(parts, CENTER_FILE_MAX_BODY_PARTS_REFS);
+}
+
+export function trimBodyParts(parts: readonly BodyPart[]): BodyPart[] {
+  const compacted = compactPartsUnchecked(parts);
+  const first = compacted[0];
+  const last = compacted[compacted.length - 1];
+  if (first?.type === 'text') first.text = first.text.trimStart();
+  if (last?.type === 'text') last.text = last.text.trimEnd();
+  return compacted.filter(part => part.type !== 'text' || part.text.length > 0);
+}
+
+type SendBody = { text: string; bodyParts?: BodyPart[] };
+
+/** Plain-text sends omit bodyParts so legacy message digests stay byte-identical. */
+export function trimBodyPartsForSend(parts: readonly BodyPart[]): SendBody {
+  const trimmed = trimBodyParts(parts);
+  const text = flattenBodyParts(trimmed);
+  return extractCenterFileRefs(trimmed).length ? { text, bodyParts: trimmed } : { text };
+}
+
+export function decorateBodyPartsForSend(
+  base: SendBody,
+  { prefix = '', suffix = '' }: { prefix?: string; suffix?: string } = {},
+): SendBody {
+  if (!base.bodyParts || extractCenterFileRefs(base.bodyParts).length === 0) {
+    const withPrefix = base.text ? prefix + base.text : prefix.trimEnd();
+    return { text: withPrefix ? withPrefix + suffix : suffix.trimStart() };
+  }
+  const bodyParts = normalizeBodyParts([
+    ...plainTextToBodyParts(prefix), ...base.bodyParts, ...plainTextToBodyParts(suffix),
+  ]);
+  return { text: flattenBodyParts(bodyParts), bodyParts };
 }
 
 export function transformBodyPartsWithPrefix(

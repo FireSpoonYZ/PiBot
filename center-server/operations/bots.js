@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BOT_PRESETS, BOT_PRESET_SKILLS } from '../../center-contract/bot-presets.js';
+import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
 import {
   AVATAR_SHAPES,
   BOT_AVATAR_EYE_STYLES,
@@ -998,14 +999,7 @@ export function createHandlers(deps) {
         fail('REVISION_CONFLICT', 'Revision does not match');
       }
 
-      const mergedOverrides = sanitizeModelSelection(current?.overrides);
-      for (const [key, value] of Object.entries(patch)) {
-        if (value === null) {
-          delete mergedOverrides[key];
-        } else {
-          mergedOverrides[key] = value;
-        }
-      }
+      const mergedOverrides = applyBotModelOverridePatch(sanitizeModelSelection(current?.overrides), patch);
 
       const updated = await owner('PUT', '/api/devices/:deviceId/bots/:botId/model-config', {
         params: { deviceId, botId },

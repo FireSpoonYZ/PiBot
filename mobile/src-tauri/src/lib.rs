@@ -12,13 +12,14 @@
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 #[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,7 @@ use tauri::plugin::mobile::PluginInvokeError;
 use tauri::plugin::{Builder as PluginBuilder, PluginHandle, TauriPlugin};
 #[cfg(target_os = "android")]
 use tauri::{Manager, State, Webview, Wry};
+use tokio::time::{sleep_until, Sleep};
 
 /// Rust 插件名，同时是 Kotlin `PluginManager` 的 key（`runCommand` 的 pluginId）。
 #[cfg(target_os = "android")]
@@ -299,101 +301,6 @@ async fn call_native(
     .map_err(MobileHostError::from_transport)
 }
 
-/// 进程内共享的轻量级截止时间调度器：单后台线程按最早截止时间休眠并唤醒超时等待者。
-struct TimerQueue {
-  next_seq: u64,
-  entries: BTreeMap<(Instant, u64), Weak<PoolInner>>,
-}
-
-struct DeadlineScheduler {
-  queue: Arc<(Mutex<TimerQueue>, Condvar)>,
-}
-
-impl DeadlineScheduler {
-  fn global() -> &'static Self {
-    static SCHEDULER: OnceLock<DeadlineScheduler> = OnceLock::new();
-    SCHEDULER.get_or_init(|| {
-      let queue = Arc::new((
-        Mutex::new(TimerQueue {
-          next_seq: 0,
-          entries: BTreeMap::new(),
-        }),
-        Condvar::new(),
-      ));
-      let bg = queue.clone();
-      let _ = std::thread::Builder::new()
-        .name("pibot-slot-timer".to_string())
-        .spawn(move || Self::run_loop(bg));
-      Self { queue }
-    })
-  }
-
-  fn schedule(&self, deadline: Instant, pool: Weak<PoolInner>) -> (Instant, u64) {
-    let (lock, cvar) = &*self.queue;
-    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let seq = q.next_seq;
-    q.next_seq = q.next_seq.wrapping_add(1);
-    let key = (deadline, seq);
-    let should_notify = q
-      .entries
-      .first_key_value()
-      .map(|((first_deadline, _), _)| deadline < *first_deadline)
-      .unwrap_or(true);
-    q.entries.insert(key, pool);
-    if should_notify {
-      cvar.notify_one();
-    }
-    key
-  }
-
-  fn cancel(&self, key: (Instant, u64)) {
-    let (lock, _) = &*self.queue;
-    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
-    q.entries.remove(&key);
-  }
-
-  fn run_loop(queue: Arc<(Mutex<TimerQueue>, Condvar)>) {
-    let (lock, cvar) = &*queue;
-    loop {
-      let mut due_pools: Vec<Arc<PoolInner>> = Vec::new();
-      {
-        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-          let Some((&(next_deadline, _), _)) = q.entries.first_key_value() else {
-            q = cvar.wait(q).unwrap_or_else(|e| e.into_inner());
-            continue;
-          };
-          let now = Instant::now();
-          if next_deadline <= now {
-            while let Some((&(deadline, _), _)) = q.entries.first_key_value() {
-              if deadline > now {
-                break;
-              }
-              if let Some((_, weak_pool)) = q.entries.pop_first() {
-                if let Some(pool) = weak_pool.upgrade() {
-                  if !due_pools.iter().any(|existing| Arc::ptr_eq(existing, &pool)) {
-                    due_pools.push(pool);
-                  }
-                }
-              }
-            }
-            break;
-          }
-          let wait_dur = next_deadline.saturating_duration_since(now);
-          let (guard, _) = cvar
-            .wait_timeout(q, wait_dur)
-            .unwrap_or_else(|e| e.into_inner());
-          q = guard;
-        }
-      }
-      let now = Instant::now();
-      for pool in due_pools {
-        pool.expire_due(now);
-      }
-    }
-  }
-}
-
 struct WaiterRecord {
   id: u64,
   deadline: Instant,
@@ -410,7 +317,6 @@ struct PoolState {
 struct PoolInner {
   max_in_flight: usize,
   max_waiters: usize,
-  queued_waiters: AtomicUsize,
   state: Mutex<PoolState>,
 }
 
@@ -450,27 +356,10 @@ impl PoolInner {
         handed_off = true;
         break;
       }
-      self
-        .queued_waiters
-        .store(state.waiters.len(), Ordering::Release);
       if !handed_off {
         debug_assert!(state.in_flight > 0);
         state.in_flight = state.in_flight.saturating_sub(1);
       }
-    }
-    for waker in wakers_to_wake {
-      waker.wake();
-    }
-  }
-
-  fn expire_due(&self, now: Instant) {
-    let mut wakers_to_wake = Vec::new();
-    {
-      let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-      Self::purge_expired_locked(&mut state, now, &mut wakers_to_wake);
-      self
-        .queued_waiters
-        .store(state.waiters.len(), Ordering::Release);
     }
     for waker in wakers_to_wake {
       waker.wake();
@@ -491,14 +380,11 @@ impl Drop for SlotPermit {
 
 enum AcquireState {
   Ready(Option<SlotPermit>),
-  Rejected,
   Waiting {
     pool: Arc<PoolInner>,
     id: u64,
-    deadline: Instant,
-    timer_key: Option<(Instant, u64)>,
+    timer: Option<Pin<Box<Sleep>>>,
   },
-  Done,
 }
 
 struct AcquireFuture {
@@ -510,108 +396,44 @@ impl Future for AcquireFuture {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
-    let mut transition_done = false;
-    let result = match &mut this.state {
-      AcquireState::Ready(permit) => {
-        transition_done = true;
-        Poll::Ready(permit.take())
-      }
-      AcquireState::Rejected => {
-        transition_done = true;
-        Poll::Ready(None)
-      }
-      AcquireState::Done => Poll::Ready(None),
-      AcquireState::Waiting {
-        pool,
-        id,
-        deadline,
-        timer_key,
-      } => {
-        let waiter_id = *id;
-        let waiter_deadline = *deadline;
-        let pool_ref = pool.clone();
-
-        enum PollOutcome {
-          Granted,
-          Expired,
-          StillWaiting,
-        }
-
-        let outcome = {
-          let mut state = pool_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-          if state.granted.remove(&waiter_id) {
-            PollOutcome::Granted
-          } else if let Some(pos) = state.waiters.iter().position(|w| w.id == waiter_id) {
-            if Instant::now() >= waiter_deadline {
-              state.waiters.remove(pos);
-              pool_ref
-                .queued_waiters
-                .store(state.waiters.len(), Ordering::Release);
-              PollOutcome::Expired
-            } else {
-              state.waiters[pos].waker = Some(cx.waker().clone());
-              PollOutcome::StillWaiting
+    let permit = match &mut this.state {
+      AcquireState::Ready(permit) => return Poll::Ready(permit.take()),
+      AcquireState::Waiting { pool, id, timer } => {
+        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        // 截止时间限制的是移交时刻，不是获准后的下一次 poll。
+        if state.granted.remove(id) {
+          Some(SlotPermit { pool: pool.clone() })
+        } else if let Some(pos) = state.waiters.iter().position(|w| w.id == *id) {
+          let waiter = &mut state.waiters[pos];
+          if Instant::now() < waiter.deadline {
+            let sleep = timer.get_or_insert_with(|| Box::pin(sleep_until(waiter.deadline.into())));
+            if sleep.as_mut().poll(cx).is_pending() {
+              waiter.waker = Some(cx.waker().clone());
+              return Poll::Pending;
             }
-          } else {
-            PollOutcome::Expired
           }
-        };
-
-        match outcome {
-          PollOutcome::Granted => {
-            if let Some(key) = timer_key.take() {
-              DeadlineScheduler::global().cancel(key);
-            }
-            transition_done = true;
-            Poll::Ready(Some(SlotPermit { pool: pool_ref }))
-          }
-          PollOutcome::Expired => {
-            if let Some(key) = timer_key.take() {
-              DeadlineScheduler::global().cancel(key);
-            }
-            transition_done = true;
-            Poll::Ready(None)
-          }
-          PollOutcome::StillWaiting => {
-            if timer_key.is_none() {
-              *timer_key = Some(
-                DeadlineScheduler::global().schedule(waiter_deadline, Arc::downgrade(&pool_ref)),
-              );
-            }
-            Poll::Pending
-          }
+          state.waiters.remove(pos);
+          None
+        } else {
+          None
         }
       }
     };
-    if transition_done {
-      this.state = AcquireState::Done;
-    }
-    result
+    this.state = AcquireState::Ready(None);
+    Poll::Ready(permit)
   }
 }
 
 impl Drop for AcquireFuture {
   fn drop(&mut self) {
-    if let AcquireState::Waiting {
-      pool,
-      id,
-      timer_key,
-      ..
-    } = std::mem::replace(&mut self.state, AcquireState::Done)
-    {
-      if let Some(key) = timer_key {
-        DeadlineScheduler::global().cancel(key);
-      }
+    if let AcquireState::Waiting { pool, id, .. } = &self.state {
       let should_release = {
         let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.granted.remove(&id) {
+        if state.granted.remove(id) {
           true
         } else {
-          if let Some(pos) = state.waiters.iter().position(|w| w.id == id) {
+          if let Some(pos) = state.waiters.iter().position(|w| w.id == *id) {
             state.waiters.remove(pos);
-            pool
-              .queued_waiters
-              .store(state.waiters.len(), Ordering::Release);
           }
           false
         }
@@ -636,7 +458,6 @@ impl BoundedAsyncPool {
       inner: Arc::new(PoolInner {
         max_in_flight,
         max_waiters,
-        queued_waiters: AtomicUsize::new(0),
         state: Mutex::new(PoolState {
           in_flight: 0,
           next_waiter_id: 1,
@@ -658,10 +479,6 @@ impl BoundedAsyncPool {
       let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
       let now = Instant::now();
       PoolInner::purge_expired_locked(&mut state, now, &mut expired_wakers);
-      self
-        .inner
-        .queued_waiters
-        .store(state.waiters.len(), Ordering::Release);
 
       if state.in_flight < self.inner.max_in_flight && state.waiters.is_empty() {
         state.in_flight += 1;
@@ -669,7 +486,7 @@ impl BoundedAsyncPool {
           pool: self.inner.clone(),
         }))
       } else if state.waiters.len() >= self.inner.max_waiters {
-        AcquireState::Rejected
+        AcquireState::Ready(None)
       } else {
         let id = state.next_waiter_id;
         state.next_waiter_id = state.next_waiter_id.wrapping_add(1);
@@ -679,15 +496,10 @@ impl BoundedAsyncPool {
           deadline,
           waker: None,
         });
-        self
-          .inner
-          .queued_waiters
-          .store(state.waiters.len(), Ordering::Release);
         AcquireState::Waiting {
           pool: self.inner.clone(),
           id,
-          deadline,
-          timer_key: None,
+          timer: None,
         }
       }
     };
@@ -711,7 +523,13 @@ impl BoundedAsyncPool {
 
   #[cfg(test)]
   fn queued_waiters(&self) -> usize {
-    self.inner.queued_waiters.load(Ordering::Acquire)
+    self
+      .inner
+      .state
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .waiters
+      .len()
   }
 }
 
@@ -1187,6 +1005,27 @@ mod tests {
 
       let p2 = pool.acquire().await.expect("slot available after release");
       drop(p2);
+      assert_eq!(pool.in_flight(), 0);
+    });
+  }
+
+  #[test]
+  fn bounded_pool_replaces_unpolled_expired_waiter_and_keeps_timely_grant() {
+    tauri::async_runtime::block_on(async {
+      let timeout = Duration::from_millis(250);
+      let pool = BoundedAsyncPool::new(1, 1, timeout);
+      let held = pool.acquire().await.expect("occupied slot");
+      let expired = pool.acquire_with_timeout(Duration::ZERO);
+      let mut granted = pool.acquire();
+      assert!(Pin::new(&mut granted)
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+      drop(held);
+
+      tokio::time::sleep(timeout).await;
+      assert!(expired.await.is_none());
+      let permit = granted.await.expect("timely grant survives a late poll");
+      drop(permit);
       assert_eq!(pool.in_flight(), 0);
     });
   }

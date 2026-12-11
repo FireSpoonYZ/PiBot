@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { useText } from '../../ui';
+import { menuIndexForKey } from './menuNavigation';
 import { Overlay } from './Overlay';
 
 export interface ActionSheetItem {
@@ -41,60 +42,17 @@ export function ActionSheet({
     setActiveIndex(next >= 0 ? next : 0);
   }, [open, items]);
 
-  const focusStep = useCallback(
-    (startIndex: number, step: 1 | -1) => {
-      const count = items.length;
-      if (count === 0) return;
-      for (let offset = 1; offset <= count; offset += 1) {
-        const next = (startIndex + step * offset + count) % count;
-        if (!items[next].disabled) {
-          setActiveIndex(next);
-          itemRefs.current[next]?.focus();
-          return;
-        }
-      }
-    },
-    [items],
-  );
-
-  const focusBoundary = useCallback(
-    (fromEnd: boolean) => {
-      if (fromEnd) {
-        for (let i = items.length - 1; i >= 0; i -= 1) {
-          if (!items[i].disabled) {
-            setActiveIndex(i);
-            itemRefs.current[i]?.focus();
-            return;
-          }
-        }
-      } else {
-        const first = items.findIndex(item => !item.disabled);
-        if (first >= 0) {
-          setActiveIndex(first);
-          itemRefs.current[first]?.focus();
-        }
-      }
-    },
-    [items],
-  );
-
   const handleMenuKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        focusStep(index, 1);
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        focusStep(index, -1);
-      } else if (event.key === 'Home') {
-        event.preventDefault();
-        focusBoundary(false);
-      } else if (event.key === 'End') {
-        event.preventDefault();
-        focusBoundary(true);
+      const next = menuIndexForKey(items, event.key, index);
+      if (next === undefined) return;
+      event.preventDefault();
+      if (next >= 0) {
+        setActiveIndex(next);
+        itemRefs.current[next]?.focus();
       }
     },
-    [focusStep, focusBoundary],
+    [items],
   );
 
   const cls = ['ui-action-sheet', className].filter(Boolean).join(' ');

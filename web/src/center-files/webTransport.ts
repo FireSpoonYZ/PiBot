@@ -1,15 +1,15 @@
-import { safeDownloadFileName } from './bodyParts';
+import { safeDownloadFileName } from './bodyParts.ts';
+import { resolveCenterFileBatches, uniqueCenterFileIds } from './resolveBatches.ts';
 import {
   CENTER_FILES_SSE_EVENT,
   type CenterFileListResponse,
   type CenterFilePolicy,
   type CenterFilePreviewResult,
   type CenterFileRecord,
-  type CenterFileResolveItem,
   type CenterFileResolveResponse,
   type CenterFilesTransport,
   type CenterFileUploadProgress,
-} from './types';
+} from './types.ts';
 
 export interface WebFilesTransportOptions {
   baseUrl?: string;
@@ -31,7 +31,6 @@ export class CenterFilesHttpError extends Error {
 }
 
 const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
-const RESOLVE_BATCH_LIMIT = 32;
 
 function translate(zh: string, en: string): string {
   return typeof navigator !== 'undefined' && navigator.language.startsWith('en') ? en : zh;
@@ -253,20 +252,11 @@ export function createWebFilesTransport(options: WebFilesTransportOptions): Cent
     },
 
     async resolve(ids: string[]): Promise<CenterFileResolveResponse> {
-      const unique = Array.from(new Set(ids.filter(Boolean)));
-      if (unique.length === 0) {
-        return { libraryId: '', items: [] };
-      }
-      let libraryId = '';
-      const items: CenterFileResolveItem[] = [];
-      for (let i = 0; i < unique.length; i += RESOLVE_BATCH_LIMIT) {
-        const chunk = unique.slice(i, i + RESOLVE_BATCH_LIMIT);
+      const uniqueIds = uniqueCenterFileIds(ids.filter(Boolean));
+      return resolveCenterFileBatches(uniqueIds, chunk => {
         const qs = new URLSearchParams({ ids: chunk.join(',') });
-        const res = await requestJson<CenterFileResolveResponse>('GET', `/api/files/resolve?${qs.toString()}`);
-        if (!libraryId && res.libraryId) libraryId = res.libraryId;
-        if (Array.isArray(res.items)) items.push(...res.items);
-      }
-      return { libraryId, items };
+        return requestJson<CenterFileResolveResponse>('GET', `/api/files/resolve?${qs.toString()}`);
+      });
     },
 
     getPolicy(): Promise<CenterFilePolicy> {

@@ -1,3 +1,6 @@
+import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
+import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
+import { confirmFoundCreateBot } from '../../../web/src/connection/pendingRecords.ts';
 // Bot 私聊 lane（desktop/web）：Hub 列表栏 + 主对话舞台 + 右侧工作台抽屉。
 // 设计依据 desktop-gui-fresh-argon-design §5.2/§5.3/§5.4；
 // 全部请求仍走既有 useChatComposer / pending_enqueue / pending_send / observe 路径，
@@ -80,7 +83,6 @@ import { deleteBotAndVerify, hasAntigravityHistory } from '../../../web/src/botO
 import { SendButtonIcon } from '../../../web/src/SendButtonIcon';
 import { useReceiptRecovery } from '../../../web/src/useReceiptRecovery';
 import type {
-  AbortBotResult,
   BotLiveState,
   BotDirectoryEntry,
   BotRecord,
@@ -90,18 +92,16 @@ import type {
   CompactResult,
   DevicesDirectoryItem,
   PendingCursor,
-  PendingEnqueueInput,
   PendingListPage,
   PendingRecord,
-  PrimarySubmission,
   RemoteControlMethodMap,
   ScopeInfo,
   TurnDeliveryMode,
-  WithdrawQueuedResult,
-  WithdrawnTurnItem,
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
+import { composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission } from '../../../web/src/connection/composerReceipt.ts';
+import { settleComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
   readToolPresentation,
@@ -148,6 +148,7 @@ import {
   canSteerBotActivity,
   canStopBotActivity,
   isBotActivityBusy,
+  historyEditAvailability,
   isBotLlmRunningPhase,
   isBotPreLlmPhase,
   resolveBotActivity,
@@ -155,6 +156,7 @@ import {
   shouldShowComposerStop,
   type BotActivity,
 } from '../../../web/src/botActivity';
+import { useBotStopConfirmation } from '../../../web/src/useBotStopConfirmation';
 import { botAvatarKey, syncBotAvatarConfigs } from '../../../web/src/botAvatarSync';
 import { formatBotModelSummary } from '../../../web/src/bot-settings/modelDisplay';
 import { BotSettings, type BotSettingsTab } from './BotSettings';
@@ -165,11 +167,12 @@ import { ShowerPreview } from './ShowerPreview';
 import { ChatTranscript } from './ChatTranscript';
 import type { ChatTurn, KnownBotSummary } from '../../../web/src/chatTurnModel';
 import {
+  isEditablePrimaryUserTurn,
   mergeQueuedStripItems,
-  resolveAttachmentMetasByIds,
-  stripTrailingHostAttachmentLines,
+  submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from '../../../web/src/composerFlowControl';
+import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, stopWithQueueRecall, type QueueRecallMode } from '../../../web/src/queuedRecall';
 import {
   ComposerEditBanner,
   PendingQueueStrip,
@@ -187,9 +190,6 @@ import {
   TextAttachmentPills,
   createPastedTextAttachment,
   getSteerModifierLabel,
-  parseSlashCommand,
-  parseUiSlashCommand,
-  serializeMessageWithTextAttachments,
   shouldConvertPasteToTextPill,
   useChatDensity,
   useModifierSteerPreview,
@@ -199,6 +199,7 @@ import {
   type SlashCommandName,
   type SlashSkillItem,
 } from '../../../web/src/composer-enhancements';
+import { canDispatchPrimaryChatSlash, preparePrimaryChatSend } from '../../../web/src/composer-enhancements/primaryChatSend';
 import { BotAvatarStudio } from './BotAvatarStudio';
 import { targetApi } from './targetApi';
 import { HistoryEpochChangedError, readHistoryPage } from './history';
@@ -214,6 +215,17 @@ import {
 } from '../../../web/src/gbot-ui/index';
 import type { ConversationMenuItem } from '../../../web/src/gbot-ui/ConversationContextMenu';
 import { useChatPins } from '../../../web/src/gbot-ui/chatPins';
+import {
+  freezeGroupCreateAttempt,
+  groupCreateInput,
+  pickGroupAuthorityDeviceId,
+  prepareGroupCreateDraft,
+  toggleGroupMember,
+  type FrozenGroupCreateAttempt,
+} from '../../../web/src/gbot-ui/groupCreate';
+import { readCreateBotAttempt, remoteCreateBotOwner } from '../../../web/src/hub/createBotAttempt';
+import { useCreateBotAttempts, useCreateAttempts } from '../../../web/src/gbot-ui/useCreateAttempts';
+import { describeCreateFailure, dispatchCreate } from '../../../web/src/connection/createOutcome';
 import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
 import {
@@ -244,6 +256,8 @@ import {
 import {
   applyBotPresetAfterCreate,
   formatPresetApplyWarning,
+  initialBotModelPatch,
+  initialBotSoul,
   type BotPresetItem,
 } from '../../../web/src/botPresets';
 import { useNotice } from '../../../web/src/notice';
@@ -260,7 +274,6 @@ import {
   type FileMentionEditorHandle,
 } from '../../../web/src/center-files';
 import {
-  decorateBodyPartsForSend,
   trimBodyPartsForSend,
   type DesktopMainFileDropEvent,
 } from './centerFilesApi';
@@ -579,13 +592,6 @@ interface TurnAdmissionView {
 
 const TURN_ADMISSION_PHASES = new Set(['queued', 'checking', 'synchronizing', 'failed']);
 
-/** Host-queued 回执：status queued 且 submissionId null，本地持久化后等待准入与原生提交。 */
-interface HostQueuedReceipt {
-  status: 'queued';
-  submissionId: null;
-  admission: TurnAdmissionView | null;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -608,15 +614,6 @@ function readTurnAdmission(value: unknown): TurnAdmissionView | null {
     ...(value.source === 'primary' || value.source === 'background' ? { source: value.source } : {}),
     error,
   };
-}
-
-/** 从 PendingRecord.receipt 读取 queued/null-submission 与可选 admission；二者皆缺返回 null。 */
-function readHostQueuedReceipt(record: PendingRecord | null): HostQueuedReceipt | null {
-  if (!record || !isRecord(record.receipt)) return null;
-  const r = record.receipt;
-  const admission = readTurnAdmission(r.admission);
-  if (r.status === 'queued' && r.submissionId === null) return { status: 'queued', submissionId: null, admission };
-  return admission ? { status: 'queued', submissionId: null, admission } : null;
 }
 
 function formatTime(iso: string | null | undefined): string {
@@ -684,12 +681,10 @@ function RawEntryRow({ entry }: { entry: AnyRawEntry }) {
 }
 
 /** 原始历史工作台页签内容（非折叠容器，外层是 inspector 页签）。 */
-function RawHistoryPane({ items, loading, error, onLoadMore, hasMore, onRetry, offline }: {
+function RawHistoryPane({ items, loading, error, onRetry, offline }: {
   items: AnyRawEntry[];
   loading: boolean;
   error: string | null;
-  onLoadMore: () => void;
-  hasMore: boolean;
   onRetry: () => void;
   offline: boolean;
 }) {
@@ -707,11 +702,6 @@ function RawHistoryPane({ items, loading, error, onLoadMore, hasMore, onRetry, o
       ) : null}
       {items.map((it) => <RawEntryRow key={String(it.id)} entry={it} />)}
       {loading ? <div className="status">加载中…</div> : null}
-      {hasMore && !loading ? (
-        <button type="button" className="secondary-button" onClick={onLoadMore} disabled={offline}>
-          加载更多消息
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -743,6 +733,19 @@ function presetCategoryLabel(
   }
 }
 
+function useCurrentCreateForm(api: DesktopPanelApi) {
+  const owner = api.identity;
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const sameSession = () => sameBrokerTarget(owner, api.identity);
+  return { mounted, sameSession, isCurrent: () => mounted.current && sameSession() };
+}
+
+type DesktopBotCreateAttempt = { requestId: string; needsSetup?: boolean; createdBotId?: string };
+
 function CreateBotForm({
   api,
   devices,
@@ -755,7 +758,7 @@ function CreateBotForm({
   devices: DevicesDirectoryItem[];
   bots: BotDirectoryEntry[];
   initialDeviceId?: string;
-  onCreated: (deviceId: string, bot: BotRecord) => void;
+  onCreated: (deviceId: string, bot: BotRecord, open: boolean) => void;
   onCancel?: () => void;
 }) {
   const t = useText();
@@ -771,17 +774,29 @@ function CreateBotForm({
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [makePrimary, setMakePrimary] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [locked, setLocked] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const endpoint = api.snapshot?.state.profiles.find(p => p.id === api.identity?.profileId && p.kind === api.identity.kind)?.url ?? '';
+  const owner = useMemo(() => remoteCreateBotOwner(deviceId, endpoint, api.identity), [api.identity, deviceId, endpoint]);
+  const [revision, changeAttempt] = useCreateBotAttempts();
+  const frozenRequest = useMemo(() => {
+    try { return readCreateBotAttempt(owner, localStorage); } catch { return null; }
+  }, [owner, revision]);
+  function onRequestId(next: DesktopBotCreateAttempt | null, expected?: DesktopBotCreateAttempt) {
+    try { return !!owner && changeAttempt(owner, expected?.requestId ?? null, next && { ...next, target: deviceId }); }
+    catch { return false; }
+  }
+  const targetOnline = devices.some(device => device.deviceId === deviceId && device.online);
+  const offlineRecords = useMemo(() => {
+    try {
+      return devices.filter(d => !d.online && readCreateBotAttempt(remoteCreateBotOwner(d.deviceId, endpoint, api.identity), localStorage))
+        .map(d => d.deviceId);
+    } catch { return []; }
+  }, [api.identity, devices, endpoint, revision]);
+  const frozenRequestId = frozenRequest?.requestId;
+  const locked = Boolean(frozenRequestId) || completed;
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const { mounted, isCurrent, sameSession } = useCurrentCreateForm(api);
   const sendingRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     const id = api.identity;
@@ -789,7 +804,7 @@ function CreateBotForm({
     let active = true;
     void api.broker(id, 'center_model_picker_get', {}).then(
       (picker) => {
-        if (active && mountedRef.current) setModelCatalog(picker);
+        if (active && mounted.current) setModelCatalog(picker);
       },
       () => {},
     );
@@ -807,12 +822,12 @@ function CreateBotForm({
     let active = true;
     void api.broker(id, 'center_bot_presets_get', {}).then(
       (res) => {
-        if (active && mountedRef.current) {
+        if (active && mounted.current) {
           setPresets(Array.isArray(res?.presets) ? res.presets : []);
         }
       },
       () => {
-        if (active && mountedRef.current) setPresets([]);
+        if (active && mounted.current) setPresets([]);
       },
     );
     return () => {
@@ -874,12 +889,40 @@ function CreateBotForm({
 
   function handleSelectDevice(nextDeviceId: string) {
     setDeviceId(nextDeviceId);
+    setError(null);
     setMakePrimary(false);
   }
 
+  async function reconcile() {
+    if (!frozenRequestId || frozenRequest.createdBotId || !targetOnline || sendingRef.current || !isCurrent()) return;
+    sendingRef.current = true;
+    setBusy(true);
+    setError(null);
+    let found = false;
+    try {
+      const identity = api.identityForTarget(deviceId);
+      const bot = await api.call(identity, 'findByRequest', { requestId: frozenRequestId });
+      if (!sameSession()) return;
+      if (!bot || bot.deviceId !== deviceId) throw new Error(t('尚未找到原请求', 'Original request not found yet'));
+      found = true;
+      if (!await confirmFoundCreateBot(api, identity, frozenRequestId, bot, sameSession)) return;
+      if (!sameSession()) return;
+      onRequestId(frozenRequest.needsSetup ? { ...frozenRequest, createdBotId: bot.botId } : null, frozenRequest);
+      if (isCurrent()) setCompleted(true);
+      onCreated(deviceId, bot, isCurrent());
+    } catch (error) {
+      if (isCurrent()) setError(found
+        ? t(`已找到原 Bot，但后续操作失败：${errText(error)}`, `Bot found, but follow-up failed: ${errText(error)}`)
+        : t(`暂时无法核对原请求：${errText(error)}`, `Cannot confirm the original request yet: ${errText(error)}`));
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function submit() {
-    if (sendingRef.current || busy || locked) return;
-    if (!deviceId || !devices.some((d) => d.deviceId === deviceId && d.online)) {
+    if (sendingRef.current || busy || locked || !isCurrent()) return;
+    if (!deviceId || !targetOnline) {
       setError('请选择在线目标设备；目标失效时不会改用本机。');
       return;
     }
@@ -887,95 +930,113 @@ function CreateBotForm({
       setError('请输入 Bot 名称。');
       return;
     }
+    let identity: DesktopIdentity;
+    let requestId: string;
+    try {
+      identity = api.identityForTarget(deviceId);
+      requestId = crypto.randomUUID();
+    } catch (error) {
+      setError(describeCreateFailure('not-sent', errText(error), 'createBot', t));
+      return;
+    }
     sendingRef.current = true;
     setBusy(true);
     setError(null);
-    const requestId = crypto.randomUUID();
+    const attempt: DesktopBotCreateAttempt = { requestId, needsSetup: Boolean(selectedModelRef || selectedPreset) };
+    if (!onRequestId(attempt)) {
+      sendingRef.current = false;
+      setBusy(false);
+      setError(t('无法保存原请求，创建未发出。', 'Could not save the original request; creation was not sent.'));
+      return;
+    }
     const presetToApply = selectedPreset;
     try {
-      const identity = api.identityForTarget(deviceId);
-      const bot = await api.mutateIntent(identity, 'createBot', {
+      const result = await dispatchCreate(() => api.mutateIntent(identity, 'createBot', {
         requestId,
         role: role.trim(),
         description: description.trim(),
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         modelRef: null,
         ...(effectiveMakePrimary ? { makePrimary: true } : {}),
-      });
-      if (!mountedRef.current) return;
-      let createdBot: BotRecord = effectiveMakePrimary ? { ...bot, isPrimary: true } : bot;
-      if (selectedModelRef && api.identity && api.transportConnected) {
-        try {
-          const cfg = await api.broker(api.identity, 'center_bot_model_get', { deviceId, botId: bot.botId });
-          await api.broker(api.identity, 'center_bot_model_set', {
-            deviceId,
-            botId: bot.botId,
-            expectedRevision: cfg.revision,
-            value: { modelRef: selectedModelRef },
-          });
-          createdBot = { ...createdBot, modelRef: selectedModelRef };
-        } catch {
-          // Bot 本体已创建成功；专属模型写入失败时仍进入对话，后续可在配置中调整。
-        }
+      }));
+      if (result.status !== 'created') {
+        if (!result.mayExist) onRequestId(null, attempt);
+        if (!isCurrent()) return;
+        const message = errText(result.error);
+        setError(describeCreateFailure(result.status, message, 'createBot', t));
+        reportUnlessTargetOffline(api, result.error);
+        return;
       }
-      if (presetToApply) {
-        const result = await applyBotPresetAfterCreate({
-          preset: presetToApply,
-          getSoul: () => api.call(identity, 'getBotSoul', { botId: createdBot.botId }),
-          setSoul: (expectedRevision, text) =>
-            api.call(identity, 'setBotSoul', {
-              botId: createdBot.botId,
-              input: { expectedRevision, text },
-            }),
-          enableSkill: async (installationId) => {
-            const brokerIdentity = api.identity;
-            if (!brokerIdentity || !api.transportConnected) {
-              throw new Error(t('中心未连接', 'Center is not connected'));
-            }
-            return api.broker(brokerIdentity, 'center_bot_capability_set', {
+      if (!result.value?.botId || result.value.deviceId !== deviceId) {
+        if (isCurrent()) setError(t('创建回执与原设备不符，请核对原请求。', 'Create receipt did not match the device. Check the original request.'));
+        return;
+      }
+      const confirmed = { ...attempt, createdBotId: result.value.botId };
+      onRequestId(attempt.needsSetup ? confirmed : null, attempt);
+      if (!sameSession()) return;
+      let partial = false;
+      try {
+        const bot = result.value;
+        let createdBot: BotRecord = effectiveMakePrimary ? { ...bot, isPrimary: true } : bot;
+        if (selectedModelRef) {
+          try {
+            const cfg = await api.broker(identity, 'center_bot_model_get', { deviceId, botId: bot.botId });
+            if (!sameSession()) return;
+            const patch = initialBotModelPatch(cfg, selectedModelRef, t);
+            if (patch) await api.broker(identity, 'center_bot_model_set', { deviceId, botId: bot.botId, ...patch });
+            createdBot = { ...createdBot, modelRef: selectedModelRef };
+          } catch (error) {
+            if (!sameSession()) return;
+            partial = true;
+            if (isCurrent()) notice.notify({ id: 'desktop-bot-model-warning', tone: 'warning', title: t(`Bot 已创建，但设置模型时出错：${errText(error)}`, `Bot created, but model setup failed: ${errText(error)}`) });
+          }
+          if (!sameSession()) return;
+        }
+        if (presetToApply) {
+          const result = await applyBotPresetAfterCreate({
+            preset: presetToApply,
+            getSoul: async () => initialBotSoul(await api.call(identity, 'getBotSoul', { botId: createdBot.botId }), bot.role, t),
+            setSoul: (expectedRevision, text) =>
+              api.call(identity, 'setBotSoul', {
+                botId: createdBot.botId,
+                input: { expectedRevision, text },
+              }),
+            enableSkill: (installationId) => api.broker(identity, 'center_bot_capability_set', {
               deviceId,
               botId: createdBot.botId,
               installationId,
               expectedRevision: 0,
               enabled: true,
               overrides: {},
-            });
-          },
-          t,
-        });
-        const warning = formatPresetApplyWarning(result, t);
-        if (warning) {
-          notice.notify({
-            id: 'desktop-bot-preset-warning',
-            tone: 'warning',
-            title: warning,
-            durationMs: 7000,
+            }),
+            t,
           });
+          if (!sameSession()) return;
+          partial ||= Boolean(result.incomplete);
+          const warning = formatPresetApplyWarning(result, t);
+          if (warning && isCurrent()) {
+            notice.notify({
+              id: 'desktop-bot-preset-warning',
+              tone: 'warning',
+              title: warning,
+              durationMs: 7000,
+            });
+          }
+        }
+        if (!sameSession()) return;
+        if (!partial && attempt.needsSetup) onRequestId(null, confirmed);
+        if (isCurrent()) setCompleted(true);
+        onCreated(deviceId, createdBot, isCurrent());
+      } catch (error) {
+        if (!sameSession()) return;
+        if (isCurrent()) {
+          setCompleted(true);
+          setError(t(`Bot 已创建，但后续操作失败：${errText(error)}`, `Bot created, but follow-up failed: ${errText(error)}`));
         }
       }
-      if (!mountedRef.current) return;
-      setRole('');
-      setDescription('');
-      setCwd('');
-      setSelectedModelRef('');
-      setSelectedPresetId(null);
-      setPresetCategory('all');
-      onCreated(deviceId, createdBot);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      if (
-        !isNotSent(e) &&
-        !(e && typeof e === 'object' && (e as { outcome?: string }).outcome === 'responded')
-      ) {
-        setLocked(true);
-      }
-      setError(
-        `${errText(e)}（结果尚未确认，可在发送记录里核对结果）`,
-      );
-      reportUnlessTargetOffline(api, e);
     } finally {
       sendingRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -988,6 +1049,18 @@ function CreateBotForm({
         void submit();
       }}
     >
+      {frozenRequestId && !busy && (
+        <InlineBanner compact tone="attention" title={frozenRequest?.createdBotId ? t('Bot 已创建，部分配置待核对', 'Bot created; check its settings') : t('此设备上有待核对的 Bot 创建请求', 'A bot creation on this device needs checking')}
+          detail={frozenRequest?.createdBotId ? t(`请到 Bot ${frozenRequest.createdBotId} 的设置中核对模型与模板。`, `Check the model and preset for bot ${frozenRequest.createdBotId}.`) : t('核对不会重新创建。放弃只解除表单冻结，不会撤销创建；应用重启后可在发送记录中核对。', 'Checking will not create another bot. Discarding unlocks the form without cancelling creation. After restarting the app, check Send records.')}
+          actions={<>
+            {!frozenRequest?.createdBotId && <button type="button" className="secondary-button" disabled={!api.transportConnected || !targetOnline} onClick={() => void reconcile()}>
+              {t('核对原请求', 'Check original request')}
+            </button>}
+            <button type="button" className="secondary-button" onClick={() => { onRequestId(null, frozenRequest!); setError(null); }}>
+              {frozenRequest?.createdBotId ? t('知道了', 'Acknowledge') : t('放弃本次', 'Discard this attempt')}
+            </button>
+          </>} />
+      )}
       {availablePresets.length > 0 ? (
         <div className="field create-preset-picker">
           <div className="create-preset-head">
@@ -1172,11 +1245,11 @@ function CreateBotForm({
                 ...devices.map(device => ({
                   value: device.deviceId,
                   label: `${device.displayName || t('未命名设备', 'Unnamed device')}${device.online ? '' : t(' · 离线', ' · Offline')}`,
-                  disabled: !device.online,
+                  disabled: !device.online && !offlineRecords.includes(device.deviceId),
                 })),
               ]}
               ariaLabel={t('选择目标设备', 'Select target device')}
-              disabled={busy || locked}
+              disabled={busy || completed}
             />
           </div>
           <label className="field">
@@ -1200,19 +1273,12 @@ function CreateBotForm({
             {t('取消', 'Cancel')}
           </button>
         ) : null}
-        <button type="submit" className="primary-button" disabled={busy || locked || !api.transportConnected}>
+        <button type="submit" className="primary-button" disabled={busy || locked || !targetOnline || !api.transportConnected}>
           {busy ? t('正在创建…', 'Creating…') : t('创建 Bot', 'Create bot')}
         </button>
       </ActionBar>
     </form>
   );
-}
-
-interface FrozenGroupCreateAttempt {
-  requestId: string;
-  targetDeviceId: string;
-  title?: string;
-  members: MessageMember[];
 }
 
 function CreateGroupForm({
@@ -1222,6 +1288,7 @@ function CreateGroupForm({
   bots,
   writeTargetApiMap,
   frozenAttempt,
+  completedAttempt,
   onFreezeAttempt,
   onCreated,
   onRequestCreateBot,
@@ -1233,8 +1300,9 @@ function CreateGroupForm({
   bots: readonly BotDirectoryEntry[];
   writeTargetApiMap: ReadonlyMap<string, DesktopPanelApi>;
   frozenAttempt: FrozenGroupCreateAttempt | null;
-  onFreezeAttempt: (attempt: FrozenGroupCreateAttempt | null) => void;
-  onCreated: (targetDeviceId: string, scope: ScopeInfo) => void;
+  completedAttempt: React.MutableRefObject<FrozenGroupCreateAttempt | null>;
+  onFreezeAttempt: (attempt: FrozenGroupCreateAttempt | null, expected?: FrozenGroupCreateAttempt, confirmed?: boolean) => void;
+  onCreated: (targetDeviceId: string, scope: ScopeInfo, open: boolean) => void;
   onRequestCreateBot: () => void;
   onCancel?: () => void;
 }) {
@@ -1244,15 +1312,19 @@ function CreateGroupForm({
   const [memberQuery, setMemberQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const { mounted, isCurrent, sameSession } = useCurrentCreateForm(api);
   const sendingRef = useRef(false);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const lastFrozen = useRef(frozenAttempt);
+  useLayoutEffect(() => {
+    if (!frozenAttempt && lastFrozen.current && completedAttempt.current?.requestId === lastFrozen.current.requestId &&
+        completedAttempt.current.targetDeviceId === lastFrozen.current.targetDeviceId) {
+      setTitle('');
+      setMembers([]);
+      setMemberQuery('');
+    }
+    lastFrozen.current = frozenAttempt;
+  }, [frozenAttempt, completedAttempt]);
 
   const candidates = useMemo(() => bots.filter((b) => !b.archivedAt), [bots]);
   const devById = useMemo(() => new Map(devices.map((d) => [d.deviceId, d])), [devices]);
@@ -1285,59 +1357,27 @@ function CreateGroupForm({
     }
   }
 
-  function pickAuthorityDeviceId(selectedMembers: readonly MessageMember[]): string {
-    if (
-      currentDeviceId &&
-      selectedMembers.some((m) => m.deviceId === currentDeviceId) &&
-      resolveWriteApi(currentDeviceId)
-    ) {
-      return currentDeviceId;
-    }
-    for (const member of selectedMembers) {
-      if (resolveWriteApi(member.deviceId)) return member.deviceId;
-    }
-    return '';
-  }
-
-  function toggleMember(bot: { deviceId: string; botId: string }) {
+  function toggleMember(bot: MessageMember) {
     if (busy || frozenAttempt) return;
     setError(null);
-    setMembers((prev) => {
-      const exists = prev.some((m) => m.botId === bot.botId);
-      if (exists) return prev.filter((m) => m.botId !== bot.botId);
-      if (prev.length >= 64) return prev;
-      return [...prev, { deviceId: bot.deviceId, botId: bot.botId }];
-    });
+    setMembers(prev => toggleGroupMember(prev, bot));
   }
 
   async function submit() {
-    if (sendingRef.current || busy) return;
+    if (sendingRef.current || busy || !isCurrent()) return;
     let attempt = frozenAttempt;
     if (!attempt) {
-      if (members.length < 2) {
-        setError('群聊至少需要选择 2 个 Bot。');
+      const draft = prepareGroupCreateDraft(members, title);
+      if ('error' in draft) {
+        setError(draft.error.zh);
         return;
       }
-      if (members.length > 64) {
-        setError('群聊最多支持 64 个成员。');
-        return;
-      }
-      const trimmedTitle = title.trim();
-      if ([...trimmedTitle].length > 120) {
-        setError('群名称最多 120 个字符。');
-        return;
-      }
-      const targetDeviceId = pickAuthorityDeviceId(members);
+      const targetDeviceId = pickGroupAuthorityDeviceId(draft.members, currentDeviceId, id => Boolean(resolveWriteApi(id)));
       if (!targetDeviceId) {
         setError('所选成员所在设备当前均离线或未连接，请至少包含一位在线设备上的 Bot。');
         return;
       }
-      attempt = {
-        requestId: crypto.randomUUID(),
-        targetDeviceId,
-        ...(trimmedTitle ? { title: trimmedTitle } : {}),
-        members: members.map((m) => ({ deviceId: m.deviceId, botId: m.botId })),
-      };
+      attempt = freezeGroupCreateAttempt(draft, targetDeviceId, crypto.randomUUID());
     }
 
     const wApi = resolveWriteApi(attempt.targetDeviceId);
@@ -1354,38 +1394,32 @@ function CreateGroupForm({
     sendingRef.current = true;
     setBusy(true);
     setError(null);
+    // A retry shares its business ID, not ownership of a newer in-flight form settlement.
+    if (frozenAttempt) attempt = { ...attempt };
+    onFreezeAttempt(attempt);
     try {
-      const scope = await wApi.mutateIntent(wIdentity, 'createScope', {
-        input: {
-          requestId: attempt.requestId,
-          kind: 'room',
-          members: attempt.members,
-          ...(attempt.title ? { title: attempt.title } : {}),
-        },
-      });
-      if (!mountedRef.current) return;
-      onFreezeAttempt(null);
-      setTitle('');
-      setMembers([]);
-      setMemberQuery('');
-      onCreated(attempt.targetDeviceId, scope);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      const responded =
-        Boolean(e && typeof e === 'object' && (e as { outcome?: string }).outcome === 'responded');
-      if (isNotSent(e) || responded) {
-        onFreezeAttempt(null);
-        setError(errText(e));
-      } else {
-        onFreezeAttempt(attempt);
-        setError(
-          `${errText(e)}（结果尚未确认，已保留原建群内容，可按原请求安全重试）`,
-        );
+      const input = groupCreateInput(attempt);
+      const result = await dispatchCreate(() => wApi.mutateIntent(wIdentity, 'createScope', { input }), Boolean(frozenAttempt));
+      if (completedAttempt.current?.requestId === attempt.requestId && completedAttempt.current.targetDeviceId === attempt.targetDeviceId) return;
+      if (result.status !== 'created') {
+        if (!result.mayExist) onFreezeAttempt(null, attempt);
+        if (!isCurrent()) return;
+        const message = errText(result.error);
+        setError(describeCreateFailure(result.status, message, 'createScope', t, result.mayExist));
+        reportUnlessTargetOffline(api, result.error);
+        return;
       }
-      reportUnlessTargetOffline(api, e);
+      completedAttempt.current = attempt;
+      onFreezeAttempt(null, attempt, true);
+      if (!sameSession()) return;
+      try {
+        onCreated(attempt.targetDeviceId, result.value, isCurrent());
+      } catch (error) {
+        if (isCurrent()) setError(t(`群聊已创建，但打开失败：${errText(error)}`, `Group created, but could not open it: ${errText(error)}`));
+      }
     } finally {
       sendingRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -1398,7 +1432,7 @@ function CreateGroupForm({
         void submit();
       }}
     >
-      {frozenAttempt ? (
+      {frozenAttempt && !busy ? (
         <InlineBanner
           compact
           tone="attention"
@@ -1412,7 +1446,7 @@ function CreateGroupForm({
               className="secondary-button"
               disabled={busy}
               onClick={() => {
-                onFreezeAttempt(null);
+                onFreezeAttempt(null, frozenAttempt);
                 setError(null);
               }}
             >
@@ -1635,7 +1669,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, onReleaseNotSent, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1676,7 +1710,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onStop: () => void;
   stopButtonRef: RefObject<HTMLButtonElement | null>;
   attempt: { phase: string; error: string | null } | null;
-  onReleaseNotSent: () => void;
   /** 最新可见的 Host 准入状态（来自原 pending 记录 receipt.admission）；null 表示无等待项。 */
   turnAdmission: TurnAdmissionView | null;
   /** Host 准入失败后的显式重试：沿用冻结的同一 requestId/文本重新入队，不自动重发。 */
@@ -1684,6 +1717,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onRestoreTurnAdmission?: () => void;
   canRestoreTurnAdmission?: boolean;
   canCancelTurnAdmission?: boolean;
+  allowTypedCommands: boolean;
   /** 斜杠命令或技能回填到输入框。 */
   onInsertSlash: (command: string) => void;
   /** 精确匹配核心斜杠命令后执行控制方法（/clear、/compact）。 */
@@ -1698,7 +1732,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   queuedItems?: readonly UnifiedQueuedStripItem[];
   queueBusy?: boolean;
   onRecallQueued?: (item: UnifiedQueuedStripItem) => void;
-  onRecallAllQueued?: () => void;
+  onRecallAllQueued?: (snapshot: readonly UnifiedQueuedStripItem[]) => void;
   onDiscardQueued?: (item: UnifiedQueuedStripItem) => void;
   onSteerQueued?: (item: UnifiedQueuedStripItem) => void;
   isEditingTurn?: boolean;
@@ -1717,6 +1751,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   const slash = useUnifiedSlashAutocomplete({
     text,
     disabled: disabled || isEditingTurn || hasFileChips,
+    allowTypedCommands,
     onText: (nextText) => {
       onInsertSlash(nextText);
       editorRef.current?.focus();
@@ -1795,7 +1830,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     }
   }
 
-  const notSentAttempt = attempt?.phase === 'not-sent' ? attempt : null;
   const footerStatus = receiptBusy ? '' : (sendNotice?.text ?? '');
   const footerHint =
     isEditingTurn
@@ -1808,7 +1842,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             ? t('Enter 发送 · @ 引用文件 · / 呼出命令', 'Enter send · @ files · / commands')
             : t('Enter 发送 · Shift+Enter 换行 · / 呼出命令', 'Enter send · Shift+Enter newline · / commands');
   const footerRecordAction = sendState === 'idle' && sendNotice?.showRecordAction &&
-    !notSentAttempt && !sendError
+    !sendError
     ? onOpenSendRecord
     : undefined;
   const hasInputContent =
@@ -1870,29 +1904,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
 
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     const items: ConditionDockItem[] = [...(extraDockItems ?? [])];
-
-    if (notSentAttempt) {
-      items.push({
-        id: 'send-not-queued',
-        priority: 100,
-        tone: 'danger',
-        label: '消息未入队',
-        collapsible: false,
-        render: () => (
-          <InlineBanner
-            compact
-            tone="danger"
-            role="alert"
-            title={sendError ?? notSentAttempt.error ?? '消息尚未入队。'}
-            actions={
-              <button type="button" className="secondary-button" onClick={onReleaseNotSent}>
-                恢复编辑
-              </button>
-            }
-          />
-        ),
-      });
-    }
 
     if (turnAdmission?.phase === 'failed') {
       const isNoVision = turnAdmission.error?.code === 'MODEL_NO_VISION';
@@ -1957,7 +1968,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         collapsible: false,
         render: () => (
           <ComposerEditBanner
-            disabled={disabled || receiptBusy}
+            disabled={disabled}
             onCancel={onCancelEditTurn}
           />
         ),
@@ -1987,9 +1998,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     return items;
   }, [
     extraDockItems,
-    notSentAttempt,
     sendError,
-    onReleaseNotSent,
     onOpenSendRecord,
     turnAdmission,
     onRetryTurnAdmission,
@@ -2191,8 +2200,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
                   className="composer-send primary-button"
                   onClick={() => onSend('followUp')}
                   disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
-                  aria-label={t('排队发送', 'Queue message')}
-                  title={canSteer ? t(`Enter 排队发送 · ${steerModLabel}+Enter 立即插入`, `Enter queue · ${steerModLabel}+Enter steer`) : t('Enter 排队发送', 'Enter to queue')}
+                  aria-label={isEditingTurn ? t('重新发送', 'Resend') : t('排队发送', 'Queue message')}
+                  title={isEditingTurn ? t('等待当前任务结束后重新发送', 'Resend after the current task finishes') : canSteer ? t(`Enter 排队发送 · ${steerModLabel}+Enter 立即插入`, `Enter queue · ${steerModLabel}+Enter steer`) : t('Enter 排队发送', 'Enter to queue')}
                 >
                   <SendButtonIcon busy={false} size={16} />
                 </button>
@@ -2210,7 +2219,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               <SendButtonIcon busy={false} size={16} />
             </button>
           )}
-          {!isStopping && !receiptBusy && canStop ? (
+          {!isStopping && canStop ? (
             <button
               ref={stopButtonRef}
               type="button"
@@ -2694,7 +2703,7 @@ function PrimaryChatPane({
   const { density, toggleDensity } = useChatDensity();
   const [activeQuestionnaire, setActiveQuestionnaire] = useState<ActiveDockableQuestionnaire | null>(null);
   const [quoteReply, setQuoteReply] = useState<QuoteReplyItem | null>(null);
-  const pastedDraftKey = `${bot.deviceId}:${bot.botId}`;
+  const pastedDraftKey = JSON.stringify([identity?.profileId, identity?.kind, bot.deviceId, bot.botId]);
   const [pastedTextAttachments, setPastedTextAttachments] = useState<PastedTextAttachment[]>(
     () => readPastedTextDraft(pastedDraftKey).items,
   );
@@ -2978,10 +2987,10 @@ function PrimaryChatPane({
     setContextStatus(null);
     setContextPopoverOpen(false);
     setModelPopoverOpen(false);
-    const stored = readPastedTextDraft(`${bot.deviceId}:${bot.botId}`);
+    const stored = readPastedTextDraft(pastedDraftKey);
     setPastedTextAttachments(stored.items);
     pastedTextSeqRef.current = stored.nextSeq;
-  }, [bot.deviceId, bot.botId]);
+  }, [pastedDraftKey]);
 
   const lastInspectorSeqRef = useRef(0);
   useEffect(() => {
@@ -3264,6 +3273,7 @@ function PrimaryChatPane({
     }
     if (!mountedRef.current || sessionKey(api.identity) !== sess) return false;
     applyCutoff(clearedId);
+    setEditingTurn(null);
     setTurnAdmission(null);
     setConfirmClear(false);
     setSendError(null);
@@ -3305,6 +3315,7 @@ function PrimaryChatPane({
 
   const [editingTurn, setEditingTurn] = useState<{
     sess: string;
+    readRevision: number;
     botId: string;
     entryId: number;
     text: string;
@@ -3313,7 +3324,7 @@ function PrimaryChatPane({
   } | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const activeEditing =
-    editingTurn && editingTurn.sess === sess && editingTurn.botId === bot.botId
+    editingTurn && editingTurn.sess === sess && editingTurn.readRevision === readRevision && editingTurn.botId === bot.botId
       ? editingTurn
       : null;
   const [editorPreviewFile, setEditorPreviewFile] = useState<CenterFileRecord | null>(null);
@@ -3712,7 +3723,6 @@ function PrimaryChatPane({
   }, []);
   useEffect(() => () => clearRetryTimer(), [clearRetryTimer]);
   const [stoppingSession, setStoppingSession] = useState<string | null>(null);
-  const [confirmedStopTarget, setConfirmedStopTarget] = useState<string | null>(null);
   const stopButtonRef = useRef<HTMLButtonElement>(null);
   const stopping = stoppingSession === sess;
   const [avatarVersion, setAvatarVersion] = useState(0);
@@ -3805,70 +3815,53 @@ function PrimaryChatPane({
     }
   }
 
-  const [outboxPendingItems, setOutboxPendingItems] = useState<PendingRecord[]>([]);
+  const outboxOwner = useMemo(() => ({}), [sess, bot.botId]);
+  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
+  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   const [queueBusy, setQueueBusy] = useState(false);
-
+  const outboxFetchSeqRef = useRef(0);
   const refreshOutboxPending = useCallback(async () => {
     const current = api.identity;
-    if (!current) {
-      if (mountedRef.current) setOutboxPendingItems([]);
-      return;
-    }
+    if (!current) return;
+    const seq = ++outboxFetchSeqRef.current;
     try {
-      const matched: PendingRecord[] = [];
-      let cursor: PendingCursor | null = null;
-      for (let pageNo = 0; pageNo < 10; pageNo += 1) {
-        const page: PendingListPage = await api.pending(current, 'pending_list', { options: { limit: 50, cursor } });
-        for (const item of page.items) {
-          if (
-            item.kind === 'primary' &&
-            item.botId === bot.botId &&
-            item.targetDeviceId === current.targetDeviceId &&
-            item.state === 'pending'
-          ) {
-            matched.push(item);
-          }
-        }
-        cursor = page.nextCursor;
-        if (!cursor) break;
+      const { records } = await listPendingForRecall({ api, identity: current, botId: bot.botId });
+      if (mountedRef.current && seq === outboxFetchSeqRef.current && sessionKey(api.identity) === sessionKey(current)) {
+        setOutboxPage({ owner: outboxOwner, records });
       }
-      if (mountedRef.current && sessionKey(api.identity) === sessionKey(current)) {
-        setOutboxPendingItems(matched);
-      }
-    } catch {
-      // 本地 outbox 读取失败不阻塞主视图
-    }
-  }, [api, bot.botId]);
+    } catch { /* 本地 outbox 读取失败不阻塞主视图 */ }
+  }, [api, bot.botId, outboxOwner]);
 
+  const hasOutboxPending = Boolean(outboxPendingItems?.length);
   useEffect(() => {
     if (!pageActive) return;
     void refreshOutboxPending();
-    if (outboxPendingItems.length === 0) return;
-    const timer = window.setInterval(() => {
-      void refreshOutboxPending();
-    }, 2000);
+    if (!hasOutboxPending) return;
+    const timer = window.setInterval(() => void refreshOutboxPending(), 2000);
     return () => window.clearInterval(timer);
-  }, [pageActive, sess, bot.botId, outboxPendingItems.length, refreshOutboxPending]);
+  }, [pageActive, hasOutboxPending, refreshOutboxPending]);
+
+  const recallScope = useMemo(() => ({}), [outboxOwner, composer.key, bot.primaryConversationId, pageActive, chatWorkspaceActive, isArchived]);
+  const recallScopeRef = useRef(recallScope);
+  recallScopeRef.current = recallScope;
+  const manualRecallEpoch = useRef(0);
+  useLayoutEffect(() => { manualRecallEpoch.current++; }, [activeEditing?.entryId]);
+  function captureQueueTarget(owner: DesktopIdentity, mode: QueueRecallMode = 'manual') {
+    const seq = composerSessionSeqRef.current;
+    const edit = manualRecallEpoch.current;
+    const editor = composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
+      mode,
+      () => isCurrentSession() && activeComposerCtxRef.current.active && recallScopeRef.current === recallScope && composerSessionSeqRef.current === seq,
+      () => activeComposerCtxRef.current.editEntryId !== null || manualRecallEpoch.current !== edit,
+    ));
+    return { botId: bot.botId, editor, outbox: { api, identity: owner, botId: bot.botId }, fetchAttachment: attachmentFetcher, t };
+  }
 
   async function submitEditedTurn() {
-    if (!identity || !online || !activeEditing || editSubmitting || lockedRef.current || isArchived) return;
-    if (imageUploading) return;
-    const curActivity = resolveBotActivity(live);
-    const curTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : turnAdmission;
-    if (livePaused) {
-      setSendError('实时状态未同步时暂无法编辑历史消息，当前编辑内容已保留，请等待同步恢复或按 Esc 取消。');
-      return;
-    }
-    if (
-      stopping ||
-      Boolean(live?.busy) ||
-      (live?.queuedCount ?? 0) > 0 ||
-      isBotActivityBusy(curActivity) ||
-      (curTurnAdmission !== null && curTurnAdmission.phase !== 'failed')
-    ) {
-      setSendError('Bot 忙碌时无法编辑历史消息，当前编辑内容已保留，请稍后重试或按 Esc 取消。');
-      return;
-    }
+    if (!identity || !activeEditing || !canEditTurns || imageUploading || lockedRef.current) return;
+    const stillEditing = () => isCurrentSession() && currentEditRef.current === activeEditing &&
+      activeEditing.entryId > cutoffRef.current;
+    if (!stillEditing()) return;
     const prepared = trimBodyPartsForSend(activeEditing.bodyParts);
     const msg = prepared.text;
     const attachmentIds = activeEditing.attachments.map((a) => a.id);
@@ -3882,16 +3875,18 @@ function PrimaryChatPane({
     setSendError(null);
     setSendNotice(null);
     try {
-      const receipt = (await api.call(identity, 'editMessage', {
+      const params = {
         botId: bot.botId,
         requestId,
         entryId: targetEntryId,
         text: msg,
         ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
         ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
-      })) as PrimarySubmission;
-      if (!isCurrentSession()) return;
-      setEditingTurn(null);
+      };
+      const receipt = await api.call(identity, 'editMessage', params);
+      if (!stillEditing()) return;
+      if (!matchesComposerSubmission(receipt, params)) throw new Error(t('未收到匹配的编辑回执，请核对历史。', 'Edit receipt did not match; check history.'));
+      setEditingTurn(prev => prev === activeEditing ? null : prev);
       const nextAdmission = readTurnAdmission((receipt as { admission?: unknown }).admission);
       if (nextAdmission) {
         lastEditedAdmissionRef.current = {
@@ -3907,7 +3902,7 @@ function PrimaryChatPane({
       void loadRawLatest('full');
       onLiveActivityRef.current?.();
     } catch (e) {
-      if (!isCurrentSession()) return;
+      if (!stillEditing()) return;
       if (toError(e).code === 'RUNTIME_BUSY') {
         setSendError('Bot 忙碌时无法编辑历史消息，当前编辑内容已保留，请稍后重试或按 Esc 取消。');
       } else {
@@ -3923,14 +3918,23 @@ function PrimaryChatPane({
     }
   }
 
+  const primaryDraft = {
+    text: composer.text,
+    bodyParts: composer.bodyParts,
+    attachments: composer.attachments,
+    pastedTexts: pastedTextAttachments,
+    quoteText: quoteReply?.text,
+    filePathLines: composer.files.map(file => `[文件路径引用，未上传] ${file.path}`),
+    taskPrefix: resolvedTaskContext.taskPrefix,
+  };
+  const allowTypedCommands = canDispatchPrimaryChatSlash(primaryDraft);
+
   function handleRunSlashCommand(command: SlashCommandName): boolean {
     if (
       live?.busy ||
       (command === '/clear' && (isBotActivityBusy(resolveBotActivity(live)) || (live?.queuedCount ?? 0) > 0 || stopping)) ||
       composer.attempt ||
-      composer.files.length > 0 ||
-      composer.attachments.length > 0 ||
-      pastedTextAttachments.length > 0
+      !allowTypedCommands
     ) {
       setSendError(t('请等待当前任务结束、处理未确认的发送，并移除附件或路径引用后再执行命令。', 'Wait for the current turn, resolve unconfirmed sends, and clear attachments/paths before running this command.'));
       emitTransientEvent('confused');
@@ -3965,256 +3969,156 @@ function PrimaryChatPane({
         return;
       }
     }
-    const prepared = trimBodyPartsForSend(composer.bodyParts);
-    const msg = prepared.text;
-    const hasFileChips = Boolean(prepared.bodyParts && prepared.bodyParts.length > 0);
-    const attachmentIds = composer.attachments.map((a) => a.id);
+    const send = preparePrimaryChatSend(primaryDraft);
+    if (!send) return;
+    setLastSendRecordId(undefined);
+    setSendNotice(null);
+    if (send.kind === 'shortcut') {
+      composer.editText('');
+      if (send.command === '/model') setModelPopoverOpen(true);
+      else {
+        setContextPopoverOpen(true);
+        void refreshContextStatus();
+      }
+      return;
+    }
+    if (send.kind === 'command') {
+      handleRunSlashCommand(send.command);
+      return;
+    }
+    const { rawText: msg, payload } = send;
     const pastedSnapshot = pastedTextAttachments;
     const hasPastedText = pastedSnapshot.length > 0;
     const quoteSnapshot = quoteReply;
-    const quoteText = quoteSnapshot?.text.trim() ?? '';
-    if (!msg && attachmentIds.length === 0 && !hasFileChips && !hasPastedText) return;
-    setLastSendRecordId(undefined);
-    setSendNotice(null);
-    if (!hasFileChips && attachmentIds.length === 0 && !hasPastedText && !quoteText) {
-      const uiCommand = parseUiSlashCommand(msg);
-      if (uiCommand === '/model') {
-        composer.editText('');
-        setModelPopoverOpen(true);
-        return;
-      }
-      if (uiCommand === '/context') {
-        composer.editText('');
-        setContextPopoverOpen(true);
-        void refreshContextStatus();
-        return;
-      }
-    }
-    const command = hasFileChips || hasPastedText || quoteText ? undefined : parseSlashCommand(msg);
-    if (command && attachmentIds.length === 0) {
-      handleRunSlashCommand(command);
-      return;
-    }
-    const filesNow = composer.files;
     const linkedTaskSnapshot = linkedTask;
     const capturedTaskScopeKey = taskScopeKey;
     const capturedBotSnapshot = { deviceId: bot.deviceId, botId: bot.botId, role: bot.role };
-    const taskPrefix = resolvedTaskContext.taskPrefix;
-    const quotePrefix = quoteText
-      ? `${quoteText.split(/\r?\n/).map((line) => `> ${line}`).join('\n')}\n\n`
-      : '';
-    const combinedPrefix = `${taskPrefix || ''}${quotePrefix}`;
-    const pastedBlocks = hasPastedText
-      ? serializeMessageWithTextAttachments('', pastedSnapshot)
-      : '';
-    const pastedSuffix = pastedBlocks
-      ? (msg || combinedPrefix ? `\n\n${pastedBlocks}` : pastedBlocks)
-      : '';
-    const hasBodyBeforeLocalFiles = Boolean(msg || combinedPrefix || pastedBlocks);
-    const localFilesSuffix = filesNow.length
-      ? (hasBodyBeforeLocalFiles ? '\n' : '') + filesNow.map((f) => `[文件路径引用，未上传] ${f.path}`).join('\n')
-      : '';
-    const decorated: { text: string; bodyParts?: BodyPart[] } = hasFileChips
-      ? decorateBodyPartsForSend(prepared, {
-          prefix: combinedPrefix,
-          suffix: `${pastedSuffix}${localFilesSuffix}`,
-        })
-      : {
-          text:
-            serializeMessageWithTextAttachments(
-              combinedPrefix ? (msg ? `${combinedPrefix}${msg}` : combinedPrefix.trimEnd()) : msg,
-              pastedSnapshot,
-            ) + localFilesSuffix,
-        };
-    const requestId = crypto.randomUUID();
-    const input: PendingEnqueueInput = {
+    const started = composer.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId: bot.botId,
-      requestId,
-      text: decorated.text,
-      ...(decorated.bodyParts ? { bodyParts: decorated.bodyParts } : {}),
-      ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+      requestId: crypto.randomUUID(),
+      ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
-    };
-    const started = composer.beginSend(input);
+    }, action => {
+      if (hasPastedText) {
+        const ids = new Set(pastedSnapshot.map(item => item.id));
+        setPastedTextAttachments(prev => {
+          const rest = prev.filter(item => !ids.has(item.id));
+          const next = action === 'restore' ? [...pastedSnapshot, ...rest] : rest;
+          writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
+          return next;
+        });
+      }
+      if (quoteSnapshot) setQuoteReply(cur => action === 'restore' ? cur ?? quoteSnapshot : cur === quoteSnapshot ? null : cur);
+    });
     if (!started) return;
     composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
-    // 只发送冻结副本：await 后不重组身份/业务 ID。
-    const frozen = started.attempt.input;
+    const current = () => mountedRef.current && latestComposerRef.current.key === started.key && composerReceiptIdentityCurrent(api, identity);
     try {
-      let rec: PendingRecord | null = null;
-      try {
-        rec = await api.pending(identity, 'pending_enqueue', { input: frozen });
-      } catch (e) {
-        // 只有本阶段明确 not-sent（无队列记录）才可声称未入队。
-        if (isNotSent(e)) {
-          const errMsg = '消息尚未发出。恢复编辑后可以重新发送。';
-          composer.markNotSent(started.handle, errMsg);
-          setSendError(errMsg);
-        } else {
-          composer.markUnconfirmed(started.handle);
-          setSendError(null);
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => {
+        if (current()) setLastSendRecordId(id);
+      }, current);
+      if (result.kind === 'superseded') return;
+      if (current()) {
+        if (result.kind === 'not-sent') {
+          setSendError('消息未入队，原输入已保留，可直接编辑。');
+        } else if (result.kind === 'queued') {
+          setSendNotice({ text: '消息仍待发送，请从发送记录显式发送。', showRecordAction: true });
+        } else if (result.kind === 'rejected') {
+          emitTransientEvent('confused');
+          setSendError(result.record.lastError?.code === 'MODEL_NO_VISION'
+            ? 'MODEL_NO_VISION: model does not accept image input'
+            : '设备未接收消息。详情见发送记录。');
+        } else if (result.kind === 'accepted') {
+          if (result.receipt) setTurnAdmission(readTurnAdmission(result.receipt.admission));
+          setSendNotice(null);
+          try { onLiveActivityRef.current?.(); } catch (error) { api.reportError(error); }
         }
-        return;
       }
-      if (!rec) return;
-      composer.setPending(started.handle, rec.id);
-      if (hasPastedText) {
-        const sentIds = new Set(pastedSnapshot.map((item) => item.id));
-        setPastedTextAttachments((prev) => {
-          const next = prev.filter((item) => !sentIds.has(item.id));
-          writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
-          return next;
+      if (result.kind !== 'accepted' || !result.receipt || !current() || !msg || !linkedTaskSnapshot?.pendingPrompt ||
+          !isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)) return;
+      const task = {
+        scopeKey: capturedTaskScopeKey,
+        botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
+        taskId: linkedTaskSnapshot.id,
+        taskTitle: linkedTaskSnapshot.title,
+      };
+      if (linkedTaskSnapshot.pendingPrompt.kind === 'question') {
+        void onRunTaskAction?.({ ...task, kind: 'answer_prompt', answer: msg });
+      } else if (linkedTaskSnapshot.pendingPrompt.kind === 'plan') {
+        void onRunTaskAction?.({
+          ...task,
+          kind: 'update_task',
+          payload: {
+            taskId: task.taskId,
+            fromChatBotId: capturedBotSnapshot.botId,
+            fromChatDeviceId: capturedBotSnapshot.deviceId,
+            logText: `${capturedBotSnapshot.role} 对话补充：${msg.slice(0, 120)}`,
+          },
         });
       }
-      if (quoteSnapshot) {
-        setQuoteReply((cur) => (cur === quoteSnapshot ? null : cur));
-      }
-      const pendingId = rec.id;
-      setLastSendRecordId(pendingId);
-      if (!api.transportConnected || sessionKey(api.identity) !== sess) {
-        composer.finishSend(started.handle);
-        setSendNotice({
-          text: '消息已加入发送记录。连接恢复后，可以从记录里发送。',
-          showRecordAction: true,
-        });
-        return;
-      }
-      try {
-        const sent = await api.pending(identity, 'pending_send', { id: pendingId });
-        reportSendRecord(started.handle, sent);
-        if (sent.state === 'accepted' && linkedTaskSnapshot && msg) {
-          if (
-            linkedTaskSnapshot.pendingPrompt?.kind === 'question' &&
-            isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)
-          ) {
-            void onRunTaskAction?.({
-              kind: 'answer_prompt',
-              scopeKey: capturedTaskScopeKey,
-              botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
-              taskId: linkedTaskSnapshot.id,
-              taskTitle: linkedTaskSnapshot.title,
-              answer: msg,
-            });
-          } else if (
-            linkedTaskSnapshot.pendingPrompt?.kind === 'plan' &&
-            isTaskWaitingForBot(linkedTaskSnapshot, capturedBotSnapshot.deviceId, capturedBotSnapshot.botId)
-          ) {
-            void onRunTaskAction?.({
-              kind: 'update_task',
-              scopeKey: capturedTaskScopeKey,
-              botKey: `${capturedBotSnapshot.deviceId}:${capturedBotSnapshot.botId}`,
-              taskId: linkedTaskSnapshot.id,
-              taskTitle: linkedTaskSnapshot.title,
-              payload: {
-                taskId: linkedTaskSnapshot.id,
-                fromChatBotId: capturedBotSnapshot.botId,
-                fromChatDeviceId: capturedBotSnapshot.deviceId,
-                logText: `${capturedBotSnapshot.role} 对话补充：${msg.slice(0, 120)}`,
-              },
-            });
-          }
-        }
-      } catch (e) {
-        // 回执丢失/超时/未知：已入队，保留原 ID 锁，绝不标未入队。
-        composer.markUnconfirmed(started.handle);
-        setSendError(null);
-      }
+    } catch (error) {
+      if (current()) api.reportError(error);
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');
-      void refreshOutboxPending();
-    }
-  }
-
-  function reportSendRecord(handle: { key: string; attemptId: string }, rec: PendingRecord) {
-    const hostQueued = readHostQueuedReceipt(rec);
-    // Host-queued：本地已持久化并等待中心准入，submissionId 为 null 属正常，不视为缺失。
-    setTurnAdmission(hostQueued ? hostQueued.admission : null);
-    if (rec.state === 'accepted') {
-      composer.finishSend(handle);
-      // 受理只说明已受理；前置准入与运行阶段统一由右下角按钮与 live 状态呈现，不在输入框下方写状态字。
-      setSendNotice(null);
-      onLiveActivityRef.current?.();
-    } else if (rec.state === 'rejected') {
-      // 确定终态：本地 attempt 结束，原记录保留在待发送面板
-      composer.finishSend(handle);
-      emitTransientEvent('confused');
-      setSendError(
-        rec.lastError?.code === 'MODEL_NO_VISION'
-          ? 'MODEL_NO_VISION: model does not accept image input'
-          : '设备未接收消息。详情见发送记录。',
-      );
-    } else if (rec.state === 'unconfirmed' || rec.state === 'sending') {
-      composer.markUnconfirmed(handle);
-      setSendError(null);
-    } else {
-      composer.finishSend(handle);
-      setSendNotice({
-        text: '消息待发送，可在记录里继续发送。',
-        showRecordAction: true,
-      });
+      if (current()) void refreshOutboxPending();
     }
   }
 
   async function queryPending(silent = false, current = () => true) {
     if (!identity || !composer.attempt || !composer.key || lockedRef.current) return;
     const handle = { key: composer.key, attemptId: composer.attempt.id };
+    const session = composerSessionSeqRef.current;
+    const sameView = () => isCurrentSession() && session === composerSessionSeqRef.current;
     lockedRef.current = true;
-    const outcome = await composer.reconcile(handle, { silent }).finally(() => { lockedRef.current = false; });
-    if (!isCurrentSession() || !current()) return;
+    const outcome = await composer.reconcile(handle, { silent, current: () => current() && sameView() })
+      .finally(() => { lockedRef.current = false; });
+    if (!sameView()) return;
     if (outcome.recordId) setLastSendRecordId(outcome.recordId);
-    if (outcome.action === 'finished' && outcome.recordState === 'accepted') {
+    if (outcome.disposition === 'queued') {
+      setSendError(null);
+      setSendNotice({ text: '消息仍在发送记录中，未自动发送。', showRecordAction: true });
+    } else if (outcome.disposition === 'accepted') {
       setSendError(null);
       setSendNotice(null);
-    } else if (outcome.action === 'finished') {
+      onLiveActivityRef.current?.();
+    } else if (outcome.disposition === 'rejected') {
+      setSendNotice(null);
       setSendError('设备未接收消息。详情见发送记录。');
-    } else if (outcome.found) {
-      setSendError(null);
-    } else {
-      if (!silent) setSendError(null);
+    } else if (!silent) {
+      setSendError(outcome.note);
     }
   }
 
-  useReceiptRecovery(`${sess}|${bot.botId}|${composer.attempt?.id ?? ''}`, Boolean(composer.attempt &&
-    composer.attempt.phase !== 'not-sent' && sendState === 'idle'), online && pageActive,
-    current => queryPending(true, current));
+  useReceiptRecovery(`${sess}|${bot.botId}|${composer.attempt?.id ?? ''}`, Boolean(composer.attempt?.phase === 'unconfirmed' && sendState === 'idle'),
+    online && pageActive, current => queryPending(true, current));
 
   /** 找到本 Bot 最近一条 Host-queued 记录（优先匹配指定 requestId；返回 null 表示无等待项）。 */
   async function findHostAdmissionRecord(preferredRequestId?: string): Promise<PendingRecord | null> {
     const current = api.identity;
     if (!current) return null;
     let cursor: PendingCursor | null = null;
-    let fallback: PendingRecord | null = null;
     for (let pageNo = 0; pageNo < 20; pageNo += 1) {
       const page: PendingListPage = await api.pending(current, 'pending_list', { options: { limit: 50, cursor } });
-      if (preferredRequestId) {
-        const exact = page.items.find(
-          (item: PendingRecord) => item.kind === 'primary' && item.botId === bot.botId && item.requestId === preferredRequestId,
-        );
-        if (exact) return exact;
-      }
-      if (!fallback) {
-        fallback = page.items.find(
-          (item: PendingRecord) => item.kind === 'primary' && item.botId === bot.botId && readHostQueuedReceipt(item) !== null,
-        ) ?? null;
-        if (fallback && !preferredRequestId) return fallback;
-      }
+      const row = page.items.find(item => item.kind === 'primary' && item.targetDeviceId === current.targetDeviceId && item.botId === bot.botId &&
+        (preferredRequestId ? item.requestId === preferredRequestId : matchesAwaitingAdmission(item.receipt, item)));
+      if (row) return row;
       cursor = page.nextCursor;
       if (!cursor) break;
     }
-    return fallback;
+    return null;
   }
 
   /** 显式刷新 Host 准入状态；找不到等待记录即清空显示。 */
   async function refreshTurnAdmission() {
     try {
       const rec = await findHostAdmissionRecord(turnAdmission?.requestId);
-      if (isCurrentSession()) setTurnAdmission(rec ? readHostQueuedReceipt(rec)?.admission ?? null : null);
+      if (isCurrentSession()) setTurnAdmission(rec?.kind === 'primary' && matchesAwaitingAdmission(rec.receipt, rec) ? readTurnAdmission(rec.receipt.admission) : null);
     } catch (e) {
       if (isCurrentSession()) reportUnlessTargetOffline(api, e);
     }
@@ -4227,58 +4131,30 @@ function PrimaryChatPane({
    */
   async function retryTurnAdmission() {
     const current = api.identity;
-    if (!current || !api.transportConnected || sendState !== 'idle' || lockedRef.current || isArchived) return;
+    if (!current || !failedRequestId || !api.transportConnected || sendState !== 'idle' || lockedRef.current || isArchived) return;
+    const currentAdmission = () => isCurrentSession() && chatAdmissionRef.current?.requestId === failedRequestId
+      ? chatAdmissionRef.current : null;
+    if (currentAdmission()?.phase !== 'failed') return;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
     try {
-      const failedRequestId = effectiveTurnAdmission?.phase === 'failed' ? effectiveTurnAdmission.requestId : undefined;
-      const rec = await findHostAdmissionRecord(failedRequestId);
-      if (!isCurrentSession()) return;
-      const recAdmission = rec ? readHostQueuedReceipt(rec)?.admission ?? null : null;
-      const editedFallback =
-        !rec &&
-        failedRequestId &&
-        lastEditedAdmissionRef.current?.sess === sess &&
-        lastEditedAdmissionRef.current.botId === bot.botId &&
-        lastEditedAdmissionRef.current.requestId === failedRequestId
-          ? lastEditedAdmissionRef.current
-          : null;
-      const isFailed =
-        Boolean(
-          effectiveTurnAdmission?.phase === 'failed' &&
-            (!failedRequestId || (rec?.kind === 'primary' ? rec.requestId : editedFallback?.requestId) === failedRequestId),
-        ) || recAdmission?.phase === 'failed';
-      if ((!rec && !editedFallback) || !isFailed) {
-        if (mountedRef.current && rec) setTurnAdmission(recAdmission);
-        return;
-      }
-      const submitParams = rec && rec.kind === 'primary'
-        ? {
-            botId: rec.botId,
-            requestId: rec.requestId,
-            text: rec.text,
-            ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
-            ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
-            ...(rec.delivery ? { delivery: rec.delivery } : {}),
-          }
-        : {
-            botId: editedFallback!.botId,
-            requestId: editedFallback!.requestId,
-            text: editedFallback!.text,
-            ...(editedFallback!.bodyParts?.length ? { bodyParts: editedFallback!.bodyParts } : {}),
-            ...(editedFallback!.attachments.length ? { attachments: editedFallback!.attachments } : {}),
-          };
-      const receipt = await api.call(current, 'submit', submitParams);
-      if (!isCurrentSession()) return;
-      const nextAdmission = readTurnAdmission((receipt as { admission?: unknown }).admission);
-      setTurnAdmission(nextAdmission);
-      if (rec) {
-        // 本地 outbox 记录 receipt 仍带旧 admission：显式对账刷新一次（只读，不改远端状态）。
+      const found = await findHostAdmissionRecord(failedRequestId);
+      const rec = found?.kind === 'primary' ? found : null;
+      if (rec && (terminalPendingRejection(rec) || (rec.receipt && !matchesAwaitingAdmission(rec.receipt, rec)))) return;
+      const edited = lastEditedAdmissionRef.current;
+      const original = rec ?? (edited?.sess === sess && edited.botId === bot.botId ? edited : null);
+      if (!original) return;
+      const receipt = await submitAdmissionRetry(bot.botId, original, currentAdmission, params => api.call(current, 'submit', params));
+      const admission = currentAdmission();
+      if (!receipt || admission?.requestId !== receipt.requestId) return;
+      if (admission.phase === 'failed') setTurnAdmission(readTurnAdmission(receipt.admission));
+      if (rec && rec.state !== 'accepted') {
+        // 已受理的 outbox 回执不可改写；只有未确认记录需要只读对账。
         try { await api.pending(current, 'pending_reconcile', { id: rec.id }); } catch { /* 对账失败不掩盖重试结果 */ }
       }
     } catch (e) {
-      if (!isCurrentSession()) return;
+      if (currentAdmission()?.phase !== 'failed') return;
       reportUnlessTargetOffline(api, e);
       setSendError('重试结果尚未确认：' + tErr(e) + '。原消息记录已保留，可稍后再次重试，不会重复发送。');
     } finally {
@@ -4298,29 +4174,18 @@ function PrimaryChatPane({
       setSendError('当前存在未确认的发送，请先处理后再恢复失败消息。');
       return;
     }
-    const frozenComposerKey = composer.key ?? undefined;
+    const target = captureQueueTarget(current, 'manual');
+    if (!target.editor.current()) return;
     setQueueBusy(true);
     setSendError(null);
     try {
-      const res = (await api.call(current, 'withdrawQueued', {
-        botId: bot.botId,
-        requestId: targetRequestId,
-      })) as WithdrawQueuedResult;
-      if (!isCurrentSession()) return;
-      const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-      if (withdrawn.length > 0) {
-        const texts = withdrawn
-          .map((w) => (w.attachments?.length ? stripTrailingHostAttachmentLines(w.text, w.attachments.length) : w.text));
-        const recalledParts = withdrawn.map((w) => w.bodyParts);
-        const attIds = withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
-        const resolvedAtts = await resolveAttachmentMetasByIds(attIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        composer.mergeRecalled(texts, resolvedAtts, frozenComposerKey, recalledParts);
+      const confirmed = await recallQueuedSnapshot(target, [{ source: 'host', requestId: targetRequestId }],
+        requestId => api.call(current, 'withdrawQueued', { botId: bot.botId, requestId }));
+      if (!target.editor.current()) return;
+      if (confirmed.includes(targetRequestId)) {
         setTurnAdmission((cur) => (cur?.requestId === targetRequestId ? null : cur));
-        if (lastEditedAdmissionRef.current?.requestId === targetRequestId) {
-          lastEditedAdmissionRef.current = null;
-        }
-        window.setTimeout(() => composerRef.current?.focus(), 0);
+        if (lastEditedAdmissionRef.current?.requestId === targetRequestId) lastEditedAdmissionRef.current = null;
+        composerRef.current?.focus();
       } else {
         await refreshTurnAdmission();
       }
@@ -4331,17 +4196,6 @@ function PrimaryChatPane({
       reportUnlessTargetOffline(api, e);
     } finally {
       if (mountedRef.current) setQueueBusy(false);
-    }
-  }
-
-  function releaseNotSent() {
-    if (!composer.attempt || !composer.key) return;
-    const handle = { key: composer.key, attemptId: composer.attempt.id };
-    const r = composer.releaseIfNotSent(handle);
-    if (r.ok) {
-      setSendError('已恢复编辑（确认未入队）。');
-    } else {
-      setSendError(r.error ?? '无法释放');
     }
   }
 
@@ -4388,7 +4242,6 @@ function PrimaryChatPane({
   }, [api, sess, markViewedBoardResult]);
   const [rawLoading, setRawLoading] = useState(false);
   const [rawError, setRawError] = useState<string | null>(null);
-  const rawCursorRef = useRef<Record<string, unknown> | null>(null);
   // 上次已核对读取的尾游标（新 Host 用 primary-history-tail 只补新增，旧 Host 回退末页锚点续读）。
   const rawTailRef = useRef<PrimaryHistoryTail | null>(null);
   const rawItemsRef = useRef<AnyRawEntry[]>(rawItems);
@@ -4584,7 +4437,6 @@ function PrimaryChatPane({
       } else {
         rawTailRef.current = null;
       }
-      rawCursorRef.current = null;
       setRawError(null);
     } catch (e) {
       // 失败保留旧数据：重试按钮在聊天流顶部可见，下一次完结/重连也会再补跑。
@@ -4855,198 +4707,41 @@ function PrimaryChatPane({
 
   async function stopTask() {
     if (!identity || stopping || !api.transportConnected) return;
-    const frozenComposerKey = composer.key ?? undefined;
+    const target = captureQueueTarget(identity, 'stop');
+    setSendError(null);
     setStoppingSession(sess);
     try {
-      const localTexts: string[] = [];
-      const localParts: (BodyPart[] | undefined)[] = [];
-      const localAttIds: string[] = [];
-      try {
-        let cursor: PendingCursor | null = null;
-        const localPending: Extract<PendingRecord, { kind: 'primary' }>[] = [];
-        for (let pageNo = 0; pageNo < 10; pageNo += 1) {
-          const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
-          for (const item of page.items) {
-            if (
-              item.kind === 'primary' &&
-              item.botId === bot.botId &&
-              item.targetDeviceId === identity.targetDeviceId &&
-              item.state === 'pending'
-            ) {
-              localPending.push(item);
-            }
-          }
-          cursor = page.nextCursor;
-          if (!cursor) break;
-        }
-        for (const item of localPending) {
-          try {
-            await api.pending(identity, 'pending_cancel', { id: item.id });
-            if (item.text.trim() || item.bodyParts?.length) {
-              localTexts.push(item.text);
-              localParts.push(item.bodyParts);
-            }
-            if (item.attachments?.length) localAttIds.push(...item.attachments);
-          } catch {
-            // 若刚进入 sending/accepted 则交由下方 Host abort 撤回
-          }
-        }
-      } catch {
-        // 本地列表异常不阻断远端 abort
-      }
-      const res = (await api.call(identity, 'abort', { botId: bot.botId })) as AbortBotResult;
-      if (!isCurrentSession()) return;
-      const hostWithdrawn: WithdrawnTurnItem[] = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-      const hostTexts: string[] = [];
-      const hostParts: (BodyPart[] | undefined)[] = [];
-      for (const w of hostWithdrawn) {
-        if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
-          hostTexts.push(typeof w.text === 'string' ? w.text : '');
-          hostParts.push(w.bodyParts);
-        }
-      }
-      const hostAttIds = hostWithdrawn.flatMap((w) =>
-        Array.isArray(w.attachments) ? w.attachments : [],
-      );
-      const allTexts = [...hostTexts, ...localTexts];
-      const allParts = [...hostParts, ...localParts];
-      const allAttIds = [...hostAttIds, ...localAttIds];
-      if (allTexts.length > 0 || allAttIds.length > 0) {
-        const resolvedAtts = await resolveAttachmentMetasByIds(allAttIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        if (composer.mergeRecalled(allTexts, resolvedAtts, frozenComposerKey, allParts)) {
-          window.setTimeout(() => composerRef.current?.focus(), 0);
-        }
-      }
-      void refreshOutboxPending();
+      const confirmed = await stopWithQueueRecall(target, () => api.call(identity, 'abort', { botId: bot.botId }));
+      if (confirmed.length && target.editor.current() && activeComposerCtxRef.current.editEntryId === null) composerRef.current?.focus();
     } catch (e) {
-      if (!isCurrentSession()) return;
-      setSendError('停止失败：' + tErr(e));
-      reportUnlessTargetOffline(api, e);
+      if (isCurrentSession()) setSendError(tErr(e));
     } finally {
+      if (isCurrentSession()) void refreshOutboxPending();
       if (mountedRef.current) setStoppingSession(current => current === sess ? null : current);
     }
   }
 
-  async function recallQueuedItem(item: UnifiedQueuedStripItem, mergeIntoInput: boolean) {
+  async function recallQueuedItems(items: readonly UnifiedQueuedStripItem[], restore = true) {
     if (!identity || queueBusy || !readsActive || isArchived) return;
-    if (mergeIntoInput && composer.attempt) {
+    if (restore && composer.attempt) {
       setSendError('当前存在未确认的发送，请先处理后再撤回排队消息。');
       return;
     }
     if (disabled) return;
-    if (item.source === 'host' && !online) {
-      setSendError('目标离线，无法操作远端排队消息。');
-      return;
-    }
-    const frozenComposerKey = composer.key ?? undefined;
+    const target = captureQueueTarget(identity, 'manual');
+    if (!target.editor.current()) return;
     setQueueBusy(true);
+    setSendError(null);
     try {
-      if (item.source === 'outbox' && item.outboxRecord) {
-        await api.pending(identity, 'pending_cancel', { id: item.outboxRecord.id });
-        if (!isCurrentSession()) return;
-        if (mergeIntoInput) {
-          const hasTextOrParts = item.outboxRecord.text.trim().length > 0 || Boolean(item.outboxRecord.bodyParts?.length);
-          const texts = hasTextOrParts ? [item.outboxRecord.text] : [];
-          const parts = hasTextOrParts ? [item.outboxRecord.bodyParts] : [];
-          const resolvedAtts = await resolveAttachmentMetasByIds(item.outboxRecord.attachments, attachmentFetcher);
-          if (!isCurrentSession()) return;
-          if (composer.mergeRecalled(texts, resolvedAtts, frozenComposerKey, parts)) {
-            window.setTimeout(() => composerRef.current?.focus(), 0);
-          }
-        }
-        void refreshOutboxPending();
-        return;
-      }
-      const res = (await api.call(identity, 'withdrawQueued', {
-        botId: bot.botId,
-        requestId: item.requestId,
-      })) as WithdrawQueuedResult;
-      if (!isCurrentSession()) return;
-      if (mergeIntoInput && Array.isArray(res?.withdrawn) && res.withdrawn.length > 0) {
-        const texts: string[] = [];
-        const parts: (BodyPart[] | undefined)[] = [];
-        for (const w of res.withdrawn) {
-          if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
-            texts.push(typeof w.text === 'string' ? w.text : '');
-            parts.push(w.bodyParts);
-          }
-        }
-        const attIds = res.withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
-        const resolvedAtts = await resolveAttachmentMetasByIds(attIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        if (composer.mergeRecalled(texts, resolvedAtts, frozenComposerKey, parts)) {
-          window.setTimeout(() => composerRef.current?.focus(), 0);
-        }
-      }
+      const confirmed = await recallQueuedSnapshot(target, items, requestId => {
+        if (!online) throw new Error(t('目标设备离线。', 'Target offline.'));
+        return api.call(identity, 'withdrawQueued', { botId: bot.botId, requestId });
+      }, restore);
+      if (restore && confirmed.length && target.editor.current()) composerRef.current?.focus();
     } catch (e) {
-      if (!isCurrentSession()) return;
-      setSendError((mergeIntoInput ? '撤回排队消息失败：' : '移除排队消息失败：') + tErr(e));
-      reportUnlessTargetOffline(api, e);
+      if (target.editor.current()) setSendError(tErr(e));
     } finally {
-      if (mountedRef.current) setQueueBusy(false);
-    }
-  }
-
-  async function recallAllQueued() {
-    if (!identity || queueBusy || !readsActive || isArchived) return;
-    if (composer.attempt) {
-      setSendError('当前存在未确认的发送，请先处理后再撤回排队消息。');
-      return;
-    }
-    if (disabled) return;
-    const frozenComposerKey = composer.key ?? undefined;
-    setQueueBusy(true);
-    try {
-      const localTexts: string[] = [];
-      const localParts: (BodyPart[] | undefined)[] = [];
-      const localAttIds: string[] = [];
-      for (const rec of outboxPendingItems) {
-        if (rec.kind !== 'primary' || rec.state !== 'pending') continue;
-        try {
-          await api.pending(identity, 'pending_cancel', { id: rec.id });
-          if (rec.text.trim() || rec.bodyParts?.length) {
-            localTexts.push(rec.text);
-            localParts.push(rec.bodyParts);
-          }
-          if (rec.attachments?.length) localAttIds.push(...rec.attachments);
-        } catch {
-          // 已发送则交由 Host withdrawQueued 处理
-        }
-      }
-      const hostTexts: string[] = [];
-      const hostParts: (BodyPart[] | undefined)[] = [];
-      let hostAttIds: string[] = [];
-      if (online && (live?.queuedItems?.length ?? 0) > 0) {
-        const res = (await api.call(identity, 'withdrawQueued', {
-          botId: bot.botId,
-        })) as WithdrawQueuedResult;
-        if (!isCurrentSession()) return;
-        const withdrawn = Array.isArray(res?.withdrawn) ? res.withdrawn : [];
-        for (const w of withdrawn) {
-          if ((typeof w.text === 'string' && w.text.trim().length > 0) || w.bodyParts?.length) {
-            hostTexts.push(typeof w.text === 'string' ? w.text : '');
-            hostParts.push(w.bodyParts);
-          }
-        }
-        hostAttIds = withdrawn.flatMap((w) => (Array.isArray(w.attachments) ? w.attachments : []));
-      }
-      const allTexts = [...hostTexts, ...localTexts];
-      const allParts = [...hostParts, ...localParts];
-      const allAttIds = [...hostAttIds, ...localAttIds];
-      if (allTexts.length > 0 || allAttIds.length > 0) {
-        const resolvedAtts = await resolveAttachmentMetasByIds(allAttIds, attachmentFetcher);
-        if (!isCurrentSession()) return;
-        if (composer.mergeRecalled(allTexts, resolvedAtts, frozenComposerKey, allParts)) {
-          window.setTimeout(() => composerRef.current?.focus(), 0);
-        }
-      }
-      void refreshOutboxPending();
-    } catch (e) {
-      if (!isCurrentSession()) return;
-      setSendError('撤回排队消息失败：' + tErr(e));
-      reportUnlessTargetOffline(api, e);
-    } finally {
+      if (isCurrentSession()) void refreshOutboxPending();
       if (mountedRef.current) setQueueBusy(false);
     }
   }
@@ -5080,7 +4775,6 @@ function PrimaryChatPane({
 
   // 只换 Bot 才清旧显示；断开保留最后读取的数据。
   useEffect(() => {
-    rawCursorRef.current = null;
     rawTailRef.current = null;
     rawItemsRef.current = [];
     setRawItems([]);
@@ -5154,6 +4848,10 @@ function PrimaryChatPane({
 
   // 正文从 Host 受理起显示任务活动；live 就绪后以 live.turnAdmission 为权威，未受理发送中不伪装成 queued。
   const effectiveTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : (rawLive !== null ? null : turnAdmission);
+  const failedRequestId = effectiveTurnAdmission?.phase === 'failed' ? effectiveTurnAdmission.requestId : null;
+  const chatAdmissionRef = useRef<TurnAdmissionView | null>(null);
+  chatAdmissionRef.current = pageActive && !isArchived && !stopping && (!observedLive || observedLive.session === sess)
+    ? effectiveTurnAdmission : null;
   const failedAdmissionKey =
     effectiveTurnAdmission?.phase === 'failed'
       ? `${sess}:${bot.botId}:${effectiveTurnAdmission.requestId}:${effectiveTurnAdmission.error?.code ?? ''}`
@@ -5224,46 +4922,31 @@ function PrimaryChatPane({
   // 停止独立门禁：只关联在线/归档/停止进行中，不被发送、发送锁或附件上传禁用。
   const stopDisabled = !online || isArchived || stopping;
   // 主聊天任务直接停止并撤回排队消息到输入框；仅打断群聊/私信/后台任务时弹二次确认。
-  const requiresStopConfirmation =
-    liveActivity.source === 'room' ||
-    liveActivity.source === 'dm' ||
-    liveActivity.source === 'background';
-  const stopTarget = JSON.stringify([sess, liveActivity.source, liveActivity.scopeId, liveActivity.requestId, liveActivity.startedAt]);
-  const stopConfirmOpen = pageActive && canStop && !stopDisabled && confirmedStopTarget === stopTarget;
-  useEffect(() => {
-    if (!stopConfirmOpen) setConfirmedStopTarget(null);
-  }, [stopConfirmOpen]);
+  const stop = useBotStopConfirmation(
+    pageActive && !stopDisabled ? JSON.stringify([sess, bot.botId, bot.primaryConversationId, readRevision, clearedThroughEntryId]) : null,
+    activity,
+  );
+  const stopConfirmOpen = stop.open;
   const receiptBusy =
     sendState === 'sending' ||
     Boolean(composer.attempt && composer.attempt.phase !== 'not-sent');
   const isSendingMessage = receiptBusy && slashBusy === null;
   // 智能体忙碌时禁止发起或提交历史消息编辑；已打开的编辑内容保留，待空闲后可重试或按 Esc 取消。
-  const isBusyForEdit =
-    livePaused ||
-    liveBusy ||
-    Boolean(live?.busy) ||
-    (live?.queuedCount ?? 0) > 0 ||
-    stopping ||
-    isSendingMessage ||
-    slashBusy !== null ||
-    (effectiveTurnAdmission !== null && effectiveTurnAdmission.phase !== 'failed');
   const nativeHistoryLocked = hasAntigravityHistory(bot.modelRef, [...rawItems, ...(live?.history ?? [])], clearedThroughEntryId);
-  const canEditTurns = Boolean(online && !nativeHistoryLocked && !isArchived && !isBusyForEdit && !editSubmitting && !disabled);
-  useEffect(() => {
-    if (!editingTurn || editSubmitting) return;
-    if (
-      editingTurn.sess !== sess ||
-      editingTurn.botId !== bot.botId ||
-      nativeHistoryLocked ||
-      !online ||
-      isArchived
-    ) {
-      setEditingTurn(null);
-    }
-  }, [editingTurn, editSubmitting, sess, bot.botId, nativeHistoryLocked, online, isArchived]);
+  const editAvailability = historyEditAvailability({
+    writableHistory: pageActive && readsActive && !isArchived && !nativeHistoryLocked,
+    waiting: !online || livePaused || stopping || receiptBusy || disabled,
+    activity, live, admission: effectiveTurnAdmission,
+  });
+  const canEditTurns = editAvailability === 'ready' && !editSubmitting;
+  const currentEditRef = useRef<typeof editingTurn>(null);
+  currentEditRef.current = editAvailability !== 'unavailable' && activeEditing && activeEditing.entryId > clearedThroughEntryId ? activeEditing : null;
+  useLayoutEffect(() => {
+    if (editingTurn && !currentEditRef.current) setEditingTurn(null);
+  }, [editingTurn, activeEditing, editAvailability, clearedThroughEntryId]);
   const startEditTurn = useCallback(
     (turn: ChatTurn) => {
-      if (!canEditTurns) return;
+      if (!canEditTurns || !isEditablePrimaryUserTurn(turn) || turn.entryId <= cutoffRef.current) return;
       setSendError(null);
       setSendNotice(null);
       const nextText = turn.text ?? '';
@@ -5274,7 +4957,7 @@ function PrimaryChatPane({
             ? [{ type: 'text', text: nextText }]
             : [];
       setEditingTurn({
-        sess,
+        sess, readRevision,
         botId: bot.botId,
         entryId: turn.entryId,
         text: nextText,
@@ -5285,7 +4968,7 @@ function PrimaryChatPane({
         composerRef.current?.focus();
       }, 0);
     },
-    [canEditTurns, sess, bot.botId],
+    [canEditTurns, sess, readRevision, bot.botId],
   );
   const queuedStripItems = useMemo(() => {
     const items = mergeQueuedStripItems(live?.queuedItems, outboxPendingItems, bot.botId, identity?.targetDeviceId);
@@ -5333,10 +5016,7 @@ function PrimaryChatPane({
     isStopping: stopping,
     canStop,
   });
-  const requestStop = () => {
-    if (requiresStopConfirmation) setConfirmedStopTarget(stopTarget);
-    else void stopTask();
-  };
+  const requestStop = () => stop.request(stopTask);
   void avatarVersion; // 头像保存后 bump：重新计算 key 下各 GrokBotAvatar preset
 
   const statusText = !online
@@ -5509,6 +5189,30 @@ function PrimaryChatPane({
     bannerTask.pendingPrompt,
   );
   const hasTaskQuote = !isArchived && !hasTaskPrompt && Boolean(resolvedTaskContext.showQuoteStrip && bannerTask);
+  const respondToTaskPrompt = useCallback(async (
+    taskId: string,
+    action: { kind: 'confirm_plan' } | { kind: 'answer_prompt'; answer: string },
+    banner?: { expectedRevision: number | undefined },
+  ) => {
+    if (!onRunTaskAction) return;
+    const originScope = transientScopeRef.current;
+    if (banner) setTaskBannerBusy(true);
+    try {
+      const target = tasks.find((item) => item.id === taskId);
+      await onRunTaskAction({
+        ...action,
+        scopeKey: taskScopeKey,
+        botKey: `${bot.deviceId}:${bot.botId}`,
+        taskId,
+        taskTitle: target?.title ?? taskId,
+        // Only transcript actions look up the revision; a banner passes its rendered value, even if absent.
+        expectedRevision: banner ? banner.expectedRevision : target?.revision,
+      }, { rethrow: true });
+      emitTransientEvent(action.kind === 'confirm_plan' ? 'celebrate' : 'approving', originScope);
+    } finally {
+      if (banner) setTaskBannerBusy(false);
+    }
+  }, [onRunTaskAction, tasks, taskScopeKey, bot.deviceId, bot.botId, emitTransientEvent]);
   const primaryDockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
@@ -5610,6 +5314,28 @@ function PrimaryChatPane({
       });
     }
 
+    const renderTaskBanner = () => (
+      <TaskChatPromptBanner
+        variant="desktop"
+        embeddedInDock
+        botDeviceId={bot.deviceId}
+        botId={bot.botId}
+        task={bannerTask}
+        focusedStep={focusedStep}
+        showQuoteStrip={resolvedTaskContext.showQuoteStrip}
+        waitingTasksCount={resolvedTaskContext.waitingTasks.length}
+        waitingTaskIndex={resolvedTaskContext.waitingIndex}
+        bots={taskBots}
+        busy={taskBannerBusy}
+        onClearQuote={onClearTaskQuote}
+        onCycleWaitingTask={onCycleWaitingTask}
+        onConfirmPlan={(taskId, expectedRevision) =>
+          respondToTaskPrompt(taskId, { kind: 'confirm_plan' }, { expectedRevision })}
+        onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
+        onAnswerPrompt={(taskId, answer, expectedRevision) =>
+          respondToTaskPrompt(taskId, { kind: 'answer_prompt', answer }, { expectedRevision })}
+      />
+    );
     if (hasTaskPrompt && bannerTask?.pendingPrompt) {
       const promptKind = bannerTask.pendingPrompt.kind;
       items.push({
@@ -5622,69 +5348,7 @@ function PrimaryChatPane({
             ? `${resolvedTaskContext.waitingIndex + 1}/${resolvedTaskContext.waitingTasks.length}`
             : undefined,
         defaultExpanded: true,
-        render: () => (
-          <TaskChatPromptBanner
-            variant="desktop"
-            embeddedInDock
-            botDeviceId={bot.deviceId}
-            botId={bot.botId}
-            task={bannerTask}
-            focusedStep={focusedStep}
-            showQuoteStrip={resolvedTaskContext.showQuoteStrip}
-            waitingTasksCount={resolvedTaskContext.waitingTasks.length}
-            waitingTaskIndex={resolvedTaskContext.waitingIndex}
-            bots={taskBots}
-            busy={taskBannerBusy}
-            onClearQuote={onClearTaskQuote}
-            onCycleWaitingTask={onCycleWaitingTask}
-            onConfirmPlan={async (taskId, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'confirm_plan',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('celebrate', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-            onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
-            onAnswerPrompt={async (taskId, answer, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'answer_prompt',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    answer,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('approving', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-          />
-        ),
+        render: renderTaskBanner,
       });
     }
 
@@ -5716,69 +5380,7 @@ function PrimaryChatPane({
         tone: 'neutral',
         label: '关联任务',
         defaultExpanded: true,
-        render: () => (
-          <TaskChatPromptBanner
-            variant="desktop"
-            embeddedInDock
-            botDeviceId={bot.deviceId}
-            botId={bot.botId}
-            task={bannerTask}
-            focusedStep={focusedStep}
-            showQuoteStrip={resolvedTaskContext.showQuoteStrip}
-            waitingTasksCount={resolvedTaskContext.waitingTasks.length}
-            waitingTaskIndex={resolvedTaskContext.waitingIndex}
-            bots={taskBots}
-            busy={taskBannerBusy}
-            onClearQuote={onClearTaskQuote}
-            onCycleWaitingTask={onCycleWaitingTask}
-            onConfirmPlan={async (taskId, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'confirm_plan',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('celebrate', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-            onOpenTaskDetail={(taskId, openEdit) => onOpenTask?.(taskId, openEdit)}
-            onAnswerPrompt={async (taskId, answer, expectedRevision) => {
-              if (!onRunTaskAction) return;
-              const originScope = transientScopeRef.current;
-              setTaskBannerBusy(true);
-              try {
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'answer_prompt',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    answer,
-                    expectedRevision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('approving', originScope);
-              } finally {
-                setTaskBannerBusy(false);
-              }
-            }}
-          />
-        ),
+        render: renderTaskBanner,
       });
     }
 
@@ -5812,12 +5414,9 @@ function PrimaryChatPane({
     taskBannerBusy,
     onClearTaskQuote,
     onCycleWaitingTask,
-    onRunTaskAction,
-    tasks,
-    taskScopeKey,
+    respondToTaskPrompt,
     onOpenTask,
     inspectorTab,
-    emitTransientEvent,
   ]);
   const example = '帮我梳理今天的待办事项。';
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter });
@@ -6044,8 +5643,6 @@ function PrimaryChatPane({
         attachmentFetcher={attachmentFetcher}
         loading={online && rawLoading}
         error={online ? (rawError || (!liveRecovering ? liveError : null)) : null}
-        hasMore={false}
-        onLoadMore={() => void loadRaw()}
         onRetry={handleManualResync}
         onOpenLearnedSkills={() => openInspector('skills')}
         canEditTurns={canEditTurns}
@@ -6063,43 +5660,12 @@ function PrimaryChatPane({
         onOpenTask={onOpenTask}
         onConfirmTaskPlan={
           !isArchived && onRunTaskAction
-            ? async (taskId) => {
-                const originScope = transientScopeRef.current;
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'confirm_plan',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    expectedRevision: target?.revision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('celebrate', originScope);
-              }
+            ? (taskId) => respondToTaskPrompt(taskId, { kind: 'confirm_plan' })
             : undefined
         }
         onAnswerTaskPrompt={
           !isArchived && onRunTaskAction
-            ? async (taskId, answer) => {
-                const originScope = transientScopeRef.current;
-                const target = tasks.find((item) => item.id === taskId);
-                await onRunTaskAction(
-                  {
-                    kind: 'answer_prompt',
-                    scopeKey: taskScopeKey,
-                    botKey: `${bot.deviceId}:${bot.botId}`,
-                    taskId,
-                    taskTitle: target?.title ?? taskId,
-                    answer,
-                    expectedRevision: target?.revision,
-                  },
-                  { rethrow: true },
-                );
-                emitTransientEvent('approving', originScope);
-              }
+            ? (taskId, answer) => respondToTaskPrompt(taskId, { kind: 'answer_prompt', answer })
             : undefined
         }
         emptyActions={
@@ -6187,10 +5753,7 @@ function PrimaryChatPane({
           onSend={(delivery) => void handleSend(delivery)}
           canSend={
             activeEditing
-              ? online &&
-                !isArchived &&
-                !isBusyForEdit &&
-                !editSubmitting &&
+              ? canEditTurns &&
                 !imageUploading &&
                 (activeEditing.text.trim().length > 0 ||
                   activeEditing.attachments.length > 0 ||
@@ -6207,7 +5770,7 @@ function PrimaryChatPane({
                 !composer.attempt &&
                 !imageUploading
           }
-          disabled={disabled}
+          disabled={activeEditing ? editSubmitting : disabled}
           isPreLlm={isPreLlmPhase}
           isLlmRunning={isLlmRunningPhase}
           canSteer={canSteer}
@@ -6217,12 +5780,12 @@ function PrimaryChatPane({
           onStop={requestStop}
           stopButtonRef={stopButtonRef}
           attempt={activeEditing ? null : composer.attempt}
-          onReleaseNotSent={releaseNotSent}
           turnAdmission={activeEditing ? null : effectiveTurnAdmission}
           onRetryTurnAdmission={() => void retryTurnAdmission()}
           onRestoreTurnAdmission={() => void restoreFailedTurnAdmission()}
           canRestoreTurnAdmission={Boolean(!activeEditing && effectiveTurnAdmission?.phase === 'failed' && online && !isArchived && !queueBusy && !stopping && sendState === 'idle')}
           canCancelTurnAdmission={Boolean(!activeEditing && effectiveTurnAdmission?.phase === 'failed' && canStop && !stopDisabled)}
+          allowTypedCommands={allowTypedCommands}
           onInsertSlash={(cmd) => composer.editText(cmd)}
           onRunSlash={(cmd) => {
             handleRunSlashCommand(cmd);
@@ -6236,12 +5799,13 @@ function PrimaryChatPane({
           onOpenSendRecord={activeEditing ? undefined : openSendRecord}
           queuedItems={queuedStripItems}
           queueBusy={queueBusy}
-          onRecallQueued={(item) => void recallQueuedItem(item, true)}
-          onRecallAllQueued={() => void recallAllQueued()}
-          onDiscardQueued={(item) => void recallQueuedItem(item, false)}
+          onRecallQueued={(item) => void recallQueuedItems([item])}
+          onRecallAllQueued={snapshot => void recallQueuedItems(snapshot)}
+          onDiscardQueued={(item) => void recallQueuedItems([item], false)}
           onSteerQueued={canSteer ? ((item) => void steerQueuedItem(item)) : undefined}
           isEditingTurn={Boolean(activeEditing)}
           onCancelEditTurn={() => {
+            if (editSubmitting) return;
             setEditingTurn(null);
             setSendError(null);
             window.setTimeout(() => composerRef.current?.focus(), 0);
@@ -6342,7 +5906,7 @@ function PrimaryChatPane({
       </div>
 
       <Dialog.Root open={stopConfirmOpen} onOpenChange={open => {
-        if (!open) setConfirmedStopTarget(null);
+        if (!open) stop.cancel();
       }}>
         <Dialog.Portal>
           <Dialog.Overlay className="desktop-dialog-overlay" />
@@ -6364,11 +5928,7 @@ function PrimaryChatPane({
               <Dialog.Description>{t(`停止「${bot.role}」的所有进行中和排队任务，包括其他会话和后台任务。`, `Stop all active and queued tasks for "${bot.role}", including other chats and background tasks.`)}</Dialog.Description>
               <ActionBar align="end" className="form-actions">
                 <Dialog.Close asChild><button type="button" className="secondary-button">{t('取消', 'Cancel')}</button></Dialog.Close>
-                <button type="button" className="primary-button danger-button" onClick={() => {
-                  if (!stopConfirmOpen) return;
-                  setConfirmedStopTarget(null);
-                  void stopTask();
-                }}>{t('停止 Bot 任务', 'Stop bot tasks')}</button>
+                <button type="button" className="primary-button danger-button" onClick={stop.confirm}>{t('停止 Bot 任务', 'Stop bot tasks')}</button>
               </ActionBar>
             </div>
           </Dialog.Content>
@@ -6620,8 +6180,6 @@ function PrimaryChatPane({
                   items={rawItems}
                   loading={online && rawLoading}
                   error={rawError}
-                  onLoadMore={() => void loadRaw()}
-                  hasMore={false}
                   onRetry={() => void loadRaw()}
                   offline={!online}
                 />
@@ -6937,7 +6495,9 @@ export function BotChats({
   const [activeModal, setActiveModal] = useState<ActiveBotChatsModal | null>(null);
   const activeModalRef = useRef<ActiveBotChatsModal | null>(null);
   activeModalRef.current = activeModal;
-  const [frozenGroupAttempt, setFrozenGroupAttempt] = useState<FrozenGroupCreateAttempt | null>(null);
+  const groupAccount = JSON.stringify([profileKey, identity?.kind === 'local' ? identity.targetDeviceId : null]);
+  const completedGroupAttempt = useMemo(() => ({ current: null as FrozenGroupCreateAttempt | null }), [groupAccount]);
+  const [groupCreateAttempts, setGroupCreateAttempt] = useCreateAttempts<FrozenGroupCreateAttempt>();
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
   const [listCollapsed, setListCollapsed] = useState(false);
@@ -7413,7 +6973,6 @@ export function BotChats({
       activeModalRef.current = null;
       setActiveModal(null);
       setInspectorRequest(null);
-      setFrozenGroupAttempt(null);
       setDeviceFilter('all');
       setQuery('');
       setActiveTaskId(null);
@@ -9325,15 +8884,16 @@ export function BotChats({
             <Dialog.Description className="sr-only">
               {t('填写名称、职责、模型与目标设备，创建新的 Bot。', 'Fill in name, role, model, and target device to create a new bot.')}
             </Dialog.Description>
-            {identity && activeModal?.kind === 'createBot' ? (
+            {identity && profileReady && activeModal?.kind === 'createBot' ? (
               <CreateBotForm
-                key={activeModal.targetDeviceId || 'default'}
+                key={JSON.stringify([groupAccount, activeModal.targetDeviceId])}
                 api={api}
                 devices={devices}
                 bots={bots}
                 initialDeviceId={activeModal.targetDeviceId}
                 onCancel={() => closeModal()}
-                onCreated={(deviceId, bot) => {
+                onCreated={(deviceId, bot, open) => {
+                  if (!open) { triggerLoadBots(); return; }
                   closeModal(true);
                   setSelected({ deviceId, botId: bot.botId });
                   const dev = devices.find((d) => d.deviceId === deviceId);
@@ -9379,22 +8939,30 @@ export function BotChats({
             <Dialog.Description className="sr-only">
               {t('选择至少两位未归档 Bot 组成新的群聊。', 'Select at least two active bots to create a new group.')}
             </Dialog.Description>
-            {identity && activeModal?.kind === 'createGroup' ? (
+            {identity && profileReady && activeModal?.kind === 'createGroup' ? (
               <CreateGroupForm
+                key={groupAccount}
                 api={api}
                 currentDeviceId={currentDeviceId}
                 devices={devices}
                 bots={bots}
                 writeTargetApiMap={roomWriteTargetApiMap}
-                frozenAttempt={frozenGroupAttempt}
-                onFreezeAttempt={setFrozenGroupAttempt}
+                completedAttempt={completedGroupAttempt}
+                frozenAttempt={groupCreateAttempts.get(groupAccount) ?? null}
+                onFreezeAttempt={(attempt, expected, confirmed) => setGroupCreateAttempt(groupAccount, attempt, expected && (current =>
+                  confirmed ? current?.requestId === expected.requestId && current.targetDeviceId === expected.targetDeviceId : current === expected))}
                 onCancel={() => closeModal()}
                 onRequestCreateBot={() => {
                   const preferredDevice = [stage?.deviceId, selectedBot?.deviceId, deviceFilter, currentDeviceId]
                     .find(id => onlineDevices.some(device => device.deviceId === id));
                   openModal({ kind: 'createBot', targetDeviceId: preferredDevice ?? onlineDevices[0]?.deviceId ?? '' });
                 }}
-                onCreated={(targetDeviceId, scope) => {
+                onCreated={(targetDeviceId, scope, open) => {
+                  void refreshGroups();
+                  if (!open) {
+                    notice.notify({ id: `group-created:${scope.scope.scopeId}`, tone: 'success', title: t('群聊已创建', 'Group created') });
+                    return;
+                  }
                   closeModal(true);
                   setRoomSettingsOpen(false);
                   setStage({
@@ -9403,7 +8971,6 @@ export function BotChats({
                     deviceId: targetDeviceId,
                     initialScope: scope,
                   });
-                  void refreshGroups();
                 }}
               />
             ) : null}

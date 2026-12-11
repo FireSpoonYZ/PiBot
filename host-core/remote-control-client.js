@@ -316,18 +316,14 @@ export async function openRemoteControl(options) {
       return;
     }
     // 帧结构/字段由 readServerFrame 校验；这里只保请求绑定的 limit 与 after 检查。
-    if (!Array.isArray(frame.items) || frame.items.length > record.limit) {
+    if (frame.items.length > record.limit) {
       protocolViolation();
       return;
     }
     if (record.afterDeviceId !== null && frame.items.length > 0) {
       const firstDeviceId = frame.items[0].deviceId;
       // 首页必须严格大于请求 afterDeviceId（UTF-8 BINARY），不能接受回退页。
-      if (
-        typeof firstDeviceId !== 'string' ||
-        !firstDeviceId.isWellFormed() ||
-        Buffer.from(firstDeviceId, 'utf8').compare(Buffer.from(record.afterDeviceId, 'utf8')) <= 0
-      ) {
+      if (Buffer.from(firstDeviceId, 'utf8').compare(Buffer.from(record.afterDeviceId, 'utf8')) <= 0) {
         protocolViolation();
         return;
       }

@@ -279,7 +279,6 @@ export function createBotLearning({
   const deferredBotChecks = new Set();
   const preemptEpochByBot = new Map();
   const preemptedRetryBots = new Set();
-  const pendingWorkDeltas = new Map();
   const outcomeSeqByBot = new Map();
   const lastOutcomeByBot = new Map();
   // botId -> {jobId, controller, done}：一个 Bot 同时只驱动一个学习作业（Center
@@ -396,8 +395,7 @@ export function createBotLearning({
       : { cleanEntries: entries, isolatedCount: 0, tainted: false, taintStartEntryId: null };
     const cleanEntries = filtered.cleanEntries;
     const throughEntryId = cleanEntries[cleanEntries.length - 1]?.id ?? 0;
-    const workDelta = pendingWorkDeltas.get(bot.botId) ?? null;
-    if (incremental && !allowUnchangedCursor && throughEntryId <= cursor && !workDelta) {
+    if (incremental && !allowUnchangedCursor && throughEntryId <= cursor) {
       return null;
     }
     const messages = [];
@@ -423,10 +421,6 @@ export function createBotLearning({
         const projected = toOpenAiMessage(message);
         if (projected) messages.push(projected);
       }
-    }
-    if (incremental && workDelta) {
-      turns += workDelta.turns ?? 0;
-      iterations += workDelta.iterations ?? 0;
     }
     // 字节预算内保留最新尾部：丢弃最旧消息并在 span.truncated 如实标记。
     let truncated = 0;
@@ -1086,19 +1080,14 @@ export function createBotLearning({
     });
   }
 
-  /**
-   * Scope 委派工作轮（群聊/DM/Bot 间协作）完结通知：同样计入该 Bot 的空闲自学习窗口。
-   * 统一会话下条目已在主会话内；非统一旧模式下额外累计该提交的 assistant 迭代数。
-   */
+  /** Scope 委派工作轮完结后安排空闲检查；轮次与迭代数由主会话历史统计。 */
   function noteCompletedWorkTurn(botId, info = {}) {
     if (closing || !botId) return;
     enqueueReport(botId, async () => {
-      let rec = null;
       if (typeof info.submissionId === 'number' || typeof info.submissionId === 'string') {
         try {
-          const harness = getHarness();
-          const sub = await harness.submission(info.submissionId, context);
-          rec = sub ? await sub.status(context) : null;
+          const sub = await getHarness().submission(info.submissionId, context);
+          const rec = sub ? await sub.status(context) : null;
           if (typeof rec?.conversationId === 'number') {
             const throughEntryId = typeof rec.answer === 'number' ? rec.answer : undefined;
             if (await privacy.isConversationTainted(rec.conversationId, { throughEntryId, callContext: context })) {
@@ -1106,23 +1095,7 @@ export function createBotLearning({
             }
           }
         } catch {
-          // 读取失败时下方按既有逻辑回退；主会话路径仍由 buildSnapshot 复核隔离。
-        }
-      }
-      if (info.unified === false && (typeof info.submissionId === 'number' || typeof info.submissionId === 'string')) {
-        try {
-          const harness = getHarness();
-          let addedIters = 1;
-          if (typeof rec?.answer === 'number') {
-            const answerEntry = await harness.commit((tx) => tx.entry(rec.answer), context);
-            const count = (answerEntry?.model ?? []).filter((m) => m?.role === 'assistant').length;
-            if (count > 0) addedIters = count;
-          }
-          const prev = pendingWorkDeltas.get(botId) ?? { turns: 0, iterations: 0 };
-          pendingWorkDeltas.set(botId, { turns: prev.turns + 1, iterations: prev.iterations + addedIters });
-        } catch {
-          const prev = pendingWorkDeltas.get(botId) ?? { turns: 0, iterations: 0 };
-          pendingWorkDeltas.set(botId, { turns: prev.turns + 1, iterations: prev.iterations + 1 });
+          // 查询失败仍安排空闲检查；buildSnapshot 会独立过滤主会话历史。
         }
       }
       scheduleIdleSettle(botId);
@@ -1142,7 +1115,6 @@ export function createBotLearning({
     if (!bot || bot.archivedAt) {
       pendingBotChecks.delete(botId);
       preemptedRetryBots.delete(botId);
-      pendingWorkDeltas.delete(botId);
       return;
     }
     if (isBotIdle && !(await isBotIdle(bot))) {
@@ -1157,7 +1129,6 @@ export function createBotLearning({
     if (status?.settings?.review?.enabled === false) {
       pendingBotChecks.delete(botId);
       preemptedRetryBots.delete(botId);
-      pendingWorkDeltas.delete(botId);
       return;
     }
     if (isBotIdle && !(await isBotIdle(bot))) {
@@ -1195,7 +1166,6 @@ export function createBotLearning({
     });
     pendingBotChecks.delete(botId);
     preemptedRetryBots.delete(botId);
-    pendingWorkDeltas.delete(botId);
     if (receipt?.reason === 'disabled') return;
     // Center 已受理本次增量（无论是否成 job）：推进游标，未受理的下次完结补报。
     reportCursors.set(botId, Math.max(reportCursors.get(botId) ?? 0, snapshot.span.throughEntryId));
@@ -1340,7 +1310,6 @@ export function createBotLearning({
     pendingBotChecks.delete(botId);
     deferredBotChecks.delete(botId);
     preemptedRetryBots.delete(botId);
-    pendingWorkDeltas.delete(botId);
     reportCursors.delete(botId);
     lastOutcomeByBot.delete(botId);
     const job = jobs.get(botId);
@@ -1374,7 +1343,6 @@ export function createBotLearning({
     pendingBotChecks.clear();
     deferredBotChecks.clear();
     preemptedRetryBots.clear();
-    pendingWorkDeltas.clear();
   }
 
   function resume() {

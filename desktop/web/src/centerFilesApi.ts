@@ -3,18 +3,22 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
-  BodyPart,
   CenterFileKind,
   CenterFileListResponse,
   CenterFilePolicy,
+  CenterFilePreviewResult,
   CenterFileRecord,
-  CenterFileResolveItem,
   CenterFileResolveResponse,
   CenterFileUploadProgress,
   CenterFilesTransport,
-} from '../../../web/src/center-files';
-import { extractCenterFileRefs, flattenBodyParts } from '../../../web/src/center-files';
-import { DesktopRemoteError, toError } from './api';
+} from '../../../web/src/center-files/types.ts';
+import {
+  resolveCenterFileBatches,
+  uniqueCenterFileIds,
+} from '../../../web/src/center-files/resolveBatches.ts';
+import { DesktopRemoteError, toError } from './api.ts';
+
+export { decorateBodyPartsForSend, trimBodyPartsForSend } from '../../../web/src/center-files/bodyParts.ts';
 
 export const DESKTOP_FILES_EVENTS = {
   changed: 'pibot:files-changed',
@@ -108,21 +112,23 @@ export function subscribeDesktopMainFileDrop(
   );
 }
 
+async function withDesktopFileError<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (e) {
+    throw toError(e);
+  }
+}
+
 export async function desktopFilesDownload(
   fileId: string,
   name: string,
   saveAs = false,
 ): Promise<DesktopDownloadResult> {
   if (!isTauri()) throw unavailableError();
-  try {
-    return await invoke<DesktopDownloadResult>('desktop_files_download', {
-      fileId,
-      name,
-      saveAs,
-    });
-  } catch (e) {
-    throw toError(e);
-  }
+  return withDesktopFileError(() =>
+    invoke<DesktopDownloadResult>('desktop_files_download', { fileId, name, saveAs }),
+  );
 }
 
 /**
@@ -146,59 +152,36 @@ export function createDesktopFilesTransport(
       limit?: number;
     }): Promise<CenterFileListResponse> {
       ensureAvailable();
-      try {
-        return await invoke<CenterFileListResponse>('desktop_files_list', {
+      return withDesktopFileError(() =>
+        invoke<CenterFileListResponse>('desktop_files_list', {
           ...(params?.q !== undefined ? { q: params.q } : {}),
           ...(params?.kind && params.kind !== 'all' ? { kind: params.kind } : {}),
           ...(params?.cursor ? { cursor: params.cursor } : {}),
           ...(params?.limit !== undefined ? { limit: params.limit } : {}),
-        });
-      } catch (e) {
-        throw toError(e);
-      }
+        }),
+      );
     },
 
     async resolve(ids: string[]): Promise<CenterFileResolveResponse> {
       ensureAvailable();
-      const uniqueIds = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.length > 0)));
-      if (uniqueIds.length === 0) {
-        return { libraryId: '', items: [] };
-      }
-      try {
-        let libraryId = '';
-        const items: CenterFileResolveItem[] = [];
-        for (let offset = 0; offset < uniqueIds.length; offset += 32) {
-          const chunk = uniqueIds.slice(offset, offset + 32);
-          const res = await invoke<CenterFileResolveResponse>('desktop_files_resolve', {
-            ids: chunk,
-          });
-          if (!libraryId && res.libraryId) libraryId = res.libraryId;
-          if (Array.isArray(res.items)) items.push(...res.items);
-        }
-        return { libraryId, items };
-      } catch (e) {
-        throw toError(e);
-      }
+      const uniqueIds = uniqueCenterFileIds(
+        ids.filter(id => typeof id === 'string' && id.length > 0),
+      );
+      return withDesktopFileError(() =>
+        resolveCenterFileBatches(uniqueIds, chunk =>
+          invoke<CenterFileResolveResponse>('desktop_files_resolve', { ids: chunk }),
+        ),
+      );
     },
 
     async getPolicy(): Promise<CenterFilePolicy> {
       ensureAvailable();
-      try {
-        return await invoke<CenterFilePolicy>('desktop_files_policy');
-      } catch (e) {
-        throw toError(e);
-      }
+      return withDesktopFileError(() => invoke<CenterFilePolicy>('desktop_files_policy'));
     },
 
-    async preview(
-      fileId: string,
-    ): Promise<
-      | { kind: 'text'; text: string; truncated: boolean }
-      | { kind: 'image'; dataUrl: string }
-      | { kind: 'none' }
-    > {
+    async preview(fileId: string) {
       ensureAvailable();
-      try {
+      return withDesktopFileError<CenterFilePreviewResult>(async () => {
         const res = await invoke<DesktopPreviewWireResult>('desktop_files_preview', { fileId });
         if (res.kind === 'image') {
           const mime = typeof res.mime === 'string' ? res.mime.trim().toLowerCase() : '';
@@ -211,9 +194,7 @@ export function createDesktopFilesTransport(
           };
         }
         return res;
-      } catch (e) {
-        throw toError(e);
-      }
+      });
     },
 
     async pickAndUpload(
@@ -249,11 +230,7 @@ export function createDesktopFilesTransport(
 
     async cancelUpload(taskId: string): Promise<void> {
       if (!isTauri()) return;
-      try {
-        await invoke('desktop_files_cancel', { taskId });
-      } catch (e) {
-        throw toError(e);
-      }
+      await withDesktopFileError(() => invoke('desktop_files_cancel', { taskId }));
     },
 
     async download(
@@ -271,20 +248,14 @@ export function createDesktopFilesTransport(
 
     async rename(fileId: string, name: string): Promise<CenterFileRecord> {
       ensureAvailable();
-      try {
-        return await invoke<CenterFileRecord>('desktop_files_rename', { fileId, name });
-      } catch (e) {
-        throw toError(e);
-      }
+      return withDesktopFileError(() =>
+        invoke<CenterFileRecord>('desktop_files_rename', { fileId, name }),
+      );
     },
 
     async remove(fileId: string): Promise<void> {
       ensureAvailable();
-      try {
-        await invoke('desktop_files_delete', { fileId });
-      } catch (e) {
-        throw toError(e);
-      }
+      await withDesktopFileError(() => invoke('desktop_files_delete', { fileId }));
     },
 
     subscribeInvalidation(cb: () => void): () => void {
@@ -350,80 +321,4 @@ export function unregisterMainDropZone(ownerId: string): void {
   if (!dropZones.has(ownerId)) return;
   dropZones.delete(ownerId);
   syncMainDropZone();
-}
-
-/* ---------- Send-Time BodyParts Normalization Helpers ---------- */
-
-function compactBodyParts(parts: readonly BodyPart[]): BodyPart[] {
-  const out: BodyPart[] = [];
-  for (const part of parts) {
-    if (part.type === 'text') {
-      if (!part.text) continue;
-      const prev = out[out.length - 1];
-      if (prev && prev.type === 'text') prev.text += part.text;
-      else out.push({ type: 'text', text: part.text });
-    } else if (part.type === 'centerFile') {
-      out.push({
-        type: 'centerFile',
-        libraryId: part.libraryId,
-        fileId: part.fileId,
-        nameAtInsert: part.nameAtInsert,
-      });
-    }
-  }
-  return out;
-}
-
-/**
- * Trim leading/trailing whitespace on outer text parts while keeping
- * `flattenBodyParts(bodyParts) === text` strictly true.
- * Returns `bodyParts: undefined` when there are no `centerFile` refs so
- * plain-text messages remain byte-identical with legacy digests.
- */
-export function trimBodyPartsForSend(parts: readonly BodyPart[]): {
-  text: string;
-  bodyParts?: BodyPart[];
-} {
-  const compacted = compactBodyParts(parts);
-  if (extractCenterFileRefs(compacted).length === 0) {
-    return { text: flattenBodyParts(compacted).trim() };
-  }
-  const next = compacted.map((part) => (part.type === 'text' ? { ...part } : { ...part }));
-  if (next[0]?.type === 'text') {
-    next[0] = { type: 'text', text: next[0].text.trimStart() };
-  }
-  const lastIdx = next.length - 1;
-  if (lastIdx >= 0 && next[lastIdx]?.type === 'text') {
-    next[lastIdx] = { type: 'text', text: next[lastIdx].text.trimEnd() };
-  }
-  const finalParts = compactBodyParts(next);
-  return {
-    text: flattenBodyParts(finalParts),
-    bodyParts: finalParts,
-  };
-}
-
-/**
- * Prepend/append non-chip text (e.g., task context prefix or legacy local path
- * lines) while preserving `flattenBodyParts(bodyParts) === text`.
- */
-export function decorateBodyPartsForSend(
-  base: { text: string; bodyParts?: BodyPart[] },
-  options: { prefix?: string; suffix?: string } = {},
-): { text: string; bodyParts?: BodyPart[] } {
-  const { prefix = '', suffix = '' } = options;
-  if (!base.bodyParts || extractCenterFileRefs(base.bodyParts).length === 0) {
-    const withPrefix = prefix ? (base.text ? `${prefix}${base.text}` : prefix.trimEnd()) : base.text;
-    const composed = suffix ? (withPrefix ? `${withPrefix}${suffix}` : suffix.trimStart()) : withPrefix;
-    return { text: composed };
-  }
-  const combined: BodyPart[] = [];
-  if (prefix) combined.push({ type: 'text', text: prefix });
-  combined.push(...base.bodyParts);
-  if (suffix) combined.push({ type: 'text', text: suffix });
-  const finalParts = compactBodyParts(combined);
-  return {
-    text: flattenBodyParts(finalParts),
-    bodyParts: finalParts,
-  };
 }

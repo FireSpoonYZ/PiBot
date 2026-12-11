@@ -18,14 +18,14 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import {
+  buildGoogleRuleFormSaveBody,
   calendarMinutesBeforeInputValue,
   DEFAULT_CALENDAR_MINUTES_BEFORE,
   formatCalendarMinutesBefore,
   formatLegacyFrom,
   isLegacyFromPaused,
-  parseCalendarMinutesBefore,
 } from '../center-admin/googleHelpers';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
 import { ActionBar, ConfirmDialog, InlineBanner } from '../components/ui';
@@ -332,31 +332,24 @@ export function GoogleCapabilitySection({
       setRulesError(t('保存规则失败：尚未选择 Google 账号。请先选择一个已连接账号后重试。', 'Cannot save rule: no Google account selected. Select a connected account and try again.'));
       return;
     }
-    const instruction = ruleInstruction.trim();
-    if (!instruction) {
+    if (!ruleInstruction.trim()) {
       setRulesError(t('保存规则失败：未填写触发指令。请输入触发后希望本 Bot 执行的操作后重试。', 'Cannot save rule: trigger instruction is empty. Describe what this Bot should do and try again.'));
       return;
     }
-    const clearLegacyFrom = Boolean(editingRule && isLegacyFromPaused(editingRule));
     setRuleSaving(true);
     setRulesError('');
     try {
-      const payload: GoogleRuleDto = {
-        ...(editingRule?.id ? { id: editingRule.id } : {}),
+      const payload = buildGoogleRuleFormSaveBody(editingRule, {
         deviceId,
         botId,
         account: ruleAccount,
         source: ruleSource,
-        enabled: !clearLegacyFrom && (editingRule?.enabled ?? true),
-        instruction,
-        ...(clearLegacyFrom ? { from: null } : {}),
-        ...(ruleSource === 'gmail'
-          ? { subjectContains: ruleSubject.trim() || null }
-          : {
-              calendar: ruleCalendar.trim() || 'primary',
-              minutesBefore: parseCalendarMinutesBefore(ruleMinutesBefore),
-            }),
-      };
+        enabled: editingRule?.enabled ?? true,
+        instruction: ruleInstruction,
+        subjectContains: ruleSubject,
+        calendar: ruleCalendar,
+        minutesBefore: ruleMinutesBefore,
+      });
       await saveGoogleRule(api, identity, payload);
       if (!mountedRef.current) return;
       setRuleFormOpen(false);

@@ -35,7 +35,7 @@ import { mobileHaptic } from '../native/tauri-host';
 import { useCenterConnection } from '../native/CenterGate';
 import { OnboardingPanel, OnboardingPermissions, QuickQrScanButton } from '../native/OnboardingPanel';
 import type { CenterFileRecord } from '../../../center-contract/index.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { DesktopConnectionInput, DesktopUiProfile } from '../../../host-core/desktop-client.js';
 import type { DevicesDirectoryItem } from '../../../host-core/index.js';
 import { CenterAdminPanel, type CenterTransport } from '../center-admin';

@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertId, messageError } from './message-protocol.js';
+import { readBoundedJsonLines } from './bounded-json-lines.js';
 import {
   openDesktopClient,
   normalizeDesktopError,
@@ -57,89 +58,15 @@ function safeOff(stream, event, fn) {
   }
 }
 
-/**
- * Read strict UTF-8 JSONL lines from a byte stream with a hard 40 MiB line cap.
- * Trailing partial line at EOF, invalid UTF-8, or invalid JSON are fatal
- * protocol errors.
- */
-async function* readWireLines(input) {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let chunks = [];
-  let headPos = 0;
-  let size = 0;
+export const desktopWireLinePolicy = Object.freeze({
+  oversize: () => messageError('REQUEST_TOO_LARGE', 'input line exceeds 40 MiB limit'),
+  invalidUtf8: () => messageError('INVALID_UTF8', 'input line is not valid UTF-8'),
+  invalidJson: () => messageError('INVALID_JSON', 'input line is not valid JSON'),
+  incomplete: () => messageError('BAD_FRAME', 'stream ended with an incomplete line'),
+});
 
-  function recalcSize() {
-    size = 0;
-    for (const c of chunks) size += c.length;
-    size -= headPos;
-  }
-
-  function takeLine() {
-    if (chunks.length === 0) return null;
-    const idx = chunks[0].indexOf(0x0a, headPos);
-    if (idx !== -1) {
-      let line = chunks[0].subarray(headPos, idx);
-      if (line.length > 0 && line[line.length - 1] === 0x0d) line = line.subarray(0, -1);
-      headPos = idx + 1;
-      if (headPos >= chunks[0].length) {
-        chunks.shift();
-        headPos = 0;
-      }
-      recalcSize();
-      return { line, bytes: line.length };
-    }
-    const parts = [chunks[0].subarray(headPos)];
-    let total = chunks[0].length - headPos;
-    for (let i = 1; i < chunks.length; i += 1) {
-      const b = chunks[i];
-      const j = b.indexOf(0x0a);
-      if (j !== -1) {
-        let tail = b.subarray(0, j);
-        if (tail.length > 0 && tail[tail.length - 1] === 0x0d) tail = tail.subarray(0, -1);
-        parts.push(tail);
-        const rest = b.subarray(j + 1);
-        chunks = rest.length > 0 ? [rest, ...chunks.slice(i + 1)] : chunks.slice(i + 1);
-        headPos = 0;
-        recalcSize();
-        return { line: Buffer.concat(parts), bytes: total + j };
-      }
-      parts.push(b);
-      total += b.length;
-    }
-    return null;
-  }
-
-  for await (const chunk of input) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    chunks.push(buf);
-    size += buf.length;
-    for (;;) {
-      const found = takeLine();
-      if (!found) break;
-      if (found.bytes > DESKTOP_WIRE_MAX_LINE_BYTES) {
-        throw messageError('REQUEST_TOO_LARGE', 'input line exceeds 40 MiB limit');
-      }
-      let text;
-      try {
-        text = decoder.decode(found.line);
-      } catch {
-        throw messageError('INVALID_UTF8', 'input line is not valid UTF-8');
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw messageError('INVALID_JSON', 'input line is not valid JSON');
-      }
-      yield parsed;
-    }
-    if (size > DESKTOP_WIRE_MAX_LINE_BYTES) {
-      throw messageError('REQUEST_TOO_LARGE', 'input line exceeds 40 MiB limit');
-    }
-  }
-  if (size > 0) {
-    throw messageError('BAD_FRAME', 'stream ended with an incomplete line');
-  }
+function readWireLines(input) {
+  return readBoundedJsonLines(input, DESKTOP_WIRE_MAX_LINE_BYTES, desktopWireLinePolicy);
 }
 
 function normalizeRequestEnvelope(parsed) {

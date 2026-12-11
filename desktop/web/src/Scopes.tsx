@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import {
   ArrowDown,
   MessageSquare,
-  Plus,
   Quote,
   RefreshCw,
   Reply,
@@ -14,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DesktopObservationEvent, DesktopViewApi, ObservationHandle } from './types';
 import { isScopeWritableApi } from './scope-api';
+import { composerReceiptIdentityCurrent } from '../../../web/src/connection/composerReceipt.ts';
 import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from './scope-api';
 import type {
   BotRecord,
@@ -21,12 +21,11 @@ import type {
   MessageHistoryCursor,
   MessageMember,
   MessageHistoryPage,
-  PendingEnqueueInput,
-  PendingRecord,
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
 import { useChatComposer } from './chatComposer';
+import { settleComposerAttempt } from './chatComposerDelivery';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -65,7 +64,6 @@ import type {
 } from '../../../web/src/gbot-ui';
 import {
   GroupSettings,
-  isNotSent,
   isScopeDeleted,
   memberAvatar,
   scopeDeviceName,
@@ -314,7 +312,7 @@ function RoomComposer({
   api: DesktopViewApi;
   scopeId: string;
   replyTo: string | null;
-  onReplyTo: (id: string | null) => void;
+  onReplyTo: React.Dispatch<React.SetStateAction<string | null>>;
   /** 仅在“确定受理”后触发只读历史刷新；刷新失败不得改变发送结果。 */
   onAccepted: () => void;
   deviceName?: string;
@@ -556,106 +554,47 @@ function RoomComposer({
     if (!identity || sendState !== 'idle' || lockedRef.current) return;
     const prepared = trimBodyPartsForSend(composer.bodyParts);
     if (!prepared.text && !hasCenterFileRefs(prepared.bodyParts)) return;
-    const messageId = crypto.randomUUID();
-    const input: PendingEnqueueInput = {
+    const started = composer.beginSend({
       kind: 'room',
       targetDeviceId: identity.targetDeviceId,
       scopeId,
-      messageId,
+      messageId: crypto.randomUUID(),
       text: prepared.text,
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
-      replyTo: replyTo,
-    };
-    const started = composer.beginSend(input);
+      replyTo,
+    }, action => {
+      if (replyTo) onReplyTo(cur => action === 'restore' ? cur ?? replyTo : cur === replyTo ? null : cur);
+    });
     if (!started) return;
     composerSessionSeqRef.current += 1;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
     setLastRecord(null);
-    // 只发送冻结副本：await 后不重组 replyTo/业务 ID。
-    const frozen = started.attempt.input;
+    const current = () => mountedRef.current && contextRef.current.composerKey === started.key && composerReceiptIdentityCurrent(api, identity);
     try {
-      let rec: PendingRecord | null = null;
-      try {
-        rec = await api.pending(identity, 'pending_enqueue', { input: frozen });
-      } catch (e) {
-        api.reportError(e);
-        // 只有本阶段明确 not-sent（无队列记录）才可声称未入队。
-        if (isNotSent(e)) {
-          const errMsg = t(
-            '发送未入队。原消息未产生队列记录，可恢复编辑后重试。',
-            'Message was not queued. You can resume editing and try again.',
-          );
-          composer.markNotSent(started.handle, errMsg);
-          setSendError(errMsg);
-        } else {
-          const errMsg = t(
-            '发送结果未确认。已冻结原发送记录，不会自动补发；请查询发送状态确认。',
-            'Send result is unconfirmed. The original record is frozen and will not auto-resend; check send status to verify.',
-          );
-          composer.markUnconfirmed(started.handle);
-          setSendError(errMsg);
-        }
-        return;
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ targetDeviceId, id }) => {
+        if (desktop && current()) setLastRecord({ deviceId: targetDeviceId, id, accepted: false });
+      }, current);
+      if (result.kind === 'superseded' || !current()) return;
+      if (result.kind === 'not-sent') {
+        setSendError(t('消息未入队，原输入已保留，可直接编辑。', 'Message was not queued. Your draft is ready to edit.'));
+      } else if (result.kind === 'queued') {
+        setSendError(t(`消息仍待发送，请从${recordsLabel}显式发送。`, `Message is still queued; send it explicitly from ${recordsLabel}.`));
+      } else if (result.kind === 'accepted') {
+        if (desktop) setLastRecord({ deviceId: result.record.targetDeviceId, id: result.record.id, accepted: true });
+        onAccepted();
+      } else if (result.kind === 'rejected') {
+        setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
+      } else {
+        setSendError(t('发送结果未确认，已冻结原消息。请查询发送状态，不会自动补发。', 'Send result unconfirmed. Check the original record; it will not be resent automatically.'));
       }
-      if (!rec) return;
-      composer.setPending(started.handle, rec.id);
-      const pendingId = rec.id;
-      if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: pendingId, accepted: false });
-      if (mountedRef.current) onReplyTo(null);
-      if (!api.transportConnected || (desktop && sessionKey(api.identity) !== sessionKey(identity))) {
-        composer.finishSend(started.handle);
-        setSendError(desktop
-          ? t(
-              `消息已入队。${deviceName}可用后，请从发送记录继续发送。`,
-              `Message queued. Continue sending from Send records once ${deviceName} is available.`,
-            )
-          : t(
-              '离线：消息已入队，连接后请在待发送面板显式发送。',
-              'Offline: message queued. Send it explicitly from Pending queue once connected.',
-            ));
-        return;
-      }
-      try {
-        const sent = await api.pending(identity, 'pending_send', { id: pendingId });
-        reportSendRecord(started.handle, sent);
-      } catch (e) {
-        // 回执丢失/超时/未知：已入队，保留原 ID 锁，绝不标未入队。
-        api.reportError(e);
-        composer.markUnconfirmed(started.handle);
-        setSendError(t(
-          '发送回执未确认。消息已入队，不会自动补发；请查询发送状态确认。',
-          'Send receipt unconfirmed. The message is queued and will not auto-resend; check send status to verify.',
-        ));
-      }
+      if ('error' in result && result.error) api.reportError(result.error);
+    } catch (error) {
+      if (current()) api.reportError(error);
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');
-    }
-  }
-
-  function reportSendRecord(handle: { key: string; attemptId: string }, rec: PendingRecord) {
-    if (desktop && mountedRef.current) setLastRecord({ deviceId: rec.targetDeviceId, id: rec.id, accepted: rec.state === 'accepted' });
-    if (rec.state === 'accepted') {
-      composer.finishSend(handle);
-      // 受理只说明已受理；完成与否以 live/原回执为准，界面不断言。
-      // 已受理是成功路径：清错误条并刷新只读历史，不用 error-banner 展示。
-      setSendError(null);
-      if (mountedRef.current) onAccepted();
-    } else if (rec.state === 'rejected') {
-      // 确定终态：本地 attempt 结束，原记录保留在待发送面板
-      composer.finishSend(handle);
-      setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
-    } else if (rec.state === 'unconfirmed') {
-      const errMsg = desktop
-        ? t('发送结果未确认，可在发送记录核对。', 'Send result unconfirmed; verify in Send records.')
-        : t('发送结果未确认，请等待待发送面板对账。', 'Send result unconfirmed; reconcile in Pending queue.');
-      composer.markUnconfirmed(handle);
-      setSendError(errMsg);
-    } else {
-      composer.finishSend(handle);
-      setSendError(t('消息已入队，等待发送结果。', 'Message queued; awaiting send result.'));
     }
   }
 
@@ -663,31 +602,26 @@ function RoomComposer({
     if (!identity || !composer.attempt || !composer.key || lockedRef.current) return;
     const handle = { key: composer.key, attemptId: composer.attempt.id };
     const deviceId = composer.attempt.owner.targetDeviceId;
+    const current = () => mountedRef.current && contextRef.current.composerKey === handle.key && contextRef.current.pageActive && composerReceiptIdentityCurrent(api, identity);
     lockedRef.current = true;
-    const outcome = await composer.reconcile(handle).finally(() => { lockedRef.current = false; });
-    if (!mountedRef.current) return;
+    const outcome = await composer.reconcile(handle, { current }).finally(() => { lockedRef.current = false; });
+    if (!current()) return;
     if (desktop && outcome.recordId) {
-      setLastRecord({ deviceId, id: outcome.recordId, accepted: outcome.recordState === 'accepted' });
+      setLastRecord({ deviceId, id: outcome.recordId, accepted: outcome.disposition === 'accepted' });
     }
-    if (outcome.action === 'finished') {
-      setSendError(desktop && outcome.recordState === 'accepted' ? null : t('发送状态已确定，本地发送尝试已结束。', 'Send status resolved; local send attempt finished.'));
-      // 只读对账也确认受理时刷新消息；读失败只进 histError。
-      if (outcome.recordState === 'accepted') onAccepted();
-    } else if (outcome.action === 'kept') {
-      setSendError(t('已找到原发送记录，仍在等待终态。', 'Found original send record; still awaiting final status.'));
+    if (outcome.disposition === 'accepted') {
+      setSendError(null);
+      onAccepted();
+    } else if (outcome.disposition === 'queued') {
+      const message = t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.');
+      setSendError(desktop ? message : null);
+      if (!desktop) setDropNotice(message);
+    } else if (outcome.disposition === 'rejected') {
+      setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
     } else {
-      setSendError(t('未找到匹配的发送记录；保持未确认状态，不会自动补发。', 'No matching send record found; staying unconfirmed without auto-resending.'));
-    }
-  }
-
-  function releaseNotSent() {
-    if (!composer.attempt || !composer.key) return;
-    const handle = { key: composer.key, attemptId: composer.attempt.id };
-    const r = composer.releaseIfNotSent(handle);
-    if (r.ok) {
-      setSendError(t('已恢复编辑（确认未入队）。', 'Editing restored (confirmed not queued).'));
-    } else {
-      setSendError(r.error ?? t('无法恢复编辑', 'Unable to restore editing'));
+      setSendError(outcome.found
+        ? t('已找到原发送记录，仍在等待确认。', 'Found the original send record; still awaiting confirmation.')
+        : t('未能核实匹配的发送记录；保持未确认状态，不会自动补发。', 'Could not verify a matching send record; staying unconfirmed without auto-resending.'));
     }
   }
 
@@ -711,44 +645,27 @@ function RoomComposer({
   // 单一优先级状态栏：attempt 冻结/未确认 > 移动端发送错误 > 文件拖放/上传提示；绝不堆叠多条横幅。
   let composerNotice: ReactNode = null;
   if (attempt) {
-    if (attempt.phase === 'not-sent') {
-      composerNotice = (
-        <InlineBanner
-          tone="attention"
-          role="alert"
-          compact
-          title={t('发送未入队。', 'Message was not queued.')}
-          detail={sendError ?? t('原消息未产生队列记录，可恢复编辑后重试。', 'No queue record was created; resume editing to retry.')}
-          actions={
-            <Button variant="secondary" size="sm" onClick={() => releaseNotSent()}>
-              {t('恢复编辑', 'Resume editing')}
-            </Button>
-          }
-        />
-      );
-    } else {
-      const canQuery = attempt.phase === 'enqueued' || attempt.phase === 'unconfirmed';
-      const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
-      composerNotice = (
-        <InlineBanner
-          tone="attention"
-          role="alert"
-          compact
-          title={t('正在确认发送状态，消息不会自动补发。', 'Confirming send status; message will not auto-resend.')}
-          detail={sendError ?? undefined}
-          actions={hasNoticeActions ? (
-            <>
-              {canQuery ? (
-                <Button variant="secondary" size="sm" onClick={() => void queryPending()}>
-                  {t('查询发送状态', 'Check status')}
-                </Button>
-              ) : null}
-              {recordLinkAction}
-            </>
-          ) : undefined}
-        />
-      );
-    }
+    const canQuery = attempt.phase === 'unconfirmed';
+    const hasNoticeActions = Boolean(canQuery || (onOpenSendRecords && recordTarget));
+    composerNotice = (
+      <InlineBanner
+        tone="attention"
+        role="alert"
+        compact
+        title={t('正在确认发送状态，消息不会自动补发。', 'Confirming send status; message will not auto-resend.')}
+        detail={sendError ?? undefined}
+        actions={hasNoticeActions ? (
+          <>
+            {canQuery ? (
+              <Button variant="secondary" size="sm" onClick={() => void queryPending()}>
+                {t('查询发送状态', 'Check status')}
+              </Button>
+            ) : null}
+            {recordLinkAction}
+          </>
+        ) : undefined}
+      />
+    );
   } else if (!desktop && sendError) {
     composerNotice = <InlineBanner tone="danger" role="alert" compact title={sendError} />;
   } else if (dropNotice) {
@@ -883,69 +800,6 @@ function RoomComposer({
           ) : null}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-/**
- * 成员编辑：只能从已知 Bot 候选（本目标 Host listBots + 宿主目录）选择，
- * 列表显示姓名头像；不再手输 deviceId/botId。
- */
-function MemberEditor({ current, candidates, names, onChange }: {
-  current: MessageMember[];
-  /** 可新增候选（宿主可传未归档子集）；归档过滤只影响新增，不隐藏现有成员。 */
-  candidates: readonly ConversationBot[];
-  /** 成员名字/头像目录：始终用 knownBots 合并全集（含已归档的现有成员）。 */
-  names: readonly ConversationBot[];
-  onChange: (members: MessageMember[]) => void;
-}) {
-  const t = useText();
-  const choices = candidates.filter(
-    (b) => !current.some((m) => m.deviceId === b.deviceId && m.botId === b.botId),
-  );
-  return (
-    <div className="form-grid">
-      {choices.length > 0 ? (
-        <div className="field">
-          <label>{t('添加成员', 'Add members')}</label>
-          <div className="member-quick-row">
-            {choices.map((b) => (
-              <button
-                key={`${b.deviceId}:${b.botId}`}
-                type="button"
-                className="member-chip"
-                onClick={() => onChange([...current, { deviceId: b.deviceId, botId: b.botId }])}
-                title={t(`添加成员 ${b.role}`, `Add member ${b.role}`)}
-              >
-                {memberAvatar(b, names, 22)}
-                <span className="member-chip-name">{b.role}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      <ul className="member-list">
-        {current.map((m) => {
-          const memberLabel = conversationMemberName(m, names, t);
-          return (
-            <li key={`${m.deviceId}:${m.botId}`} className="member-row">
-              <span className="member-row-avatar">{memberAvatar(m, names, 26)}</span>
-              <span className="member-row-text">
-                <span className="entity-title">{memberLabel}</span>
-              </span>
-              <button
-                type="button"
-                className="icon-button"
-                title={t(`移除成员 ${memberLabel}`, `Remove member ${memberLabel}`)}
-                aria-label={t(`移除成员 ${memberLabel}`, `Remove member ${memberLabel}`)}
-                onClick={() => onChange(current.filter((x) => !(x.deviceId === m.deviceId && x.botId === m.botId)))}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }
@@ -2338,92 +2192,6 @@ function ScopeDetail({
   );
 }
 
-function ScopeCreateForm({ api, bots, onCreated }: {
-  api: DesktopViewApi;
-  bots: readonly ConversationBot[];
-  onCreated: (s: ScopeInfo) => void;
-}) {
-  const t = useText();
-  const identity = api.identity;
-  const [kind, setKind] = useState<'room' | 'dm'>('room');
-  const [members, setMembers] = useState<MessageMember[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  async function submit() {
-    if (!identity || busy) return;
-    // room 最少 2 个成员（后端已拒绝单成员房间）；DM 固定 2 个。
-    if (kind === 'room' && members.length < 2) {
-      setError(t('群聊至少需要 2 个成员 Bot', 'A group chat needs at least 2 Bots'));
-      return;
-    }
-    if (kind === 'dm' && members.length !== 2) {
-      setError(t('智能体私聊固定两个 Bot', 'An agent DM requires exactly 2 Bots'));
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    const requestId = crypto.randomUUID();
-    try {
-      const scope = await api.mutateIntent(identity, 'createScope', {
-        input: { requestId, kind, members },
-      });
-      if (!mountedRef.current) return;
-      setKind('room');
-      setMembers([]);
-      onCreated(scope);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      setError(t('创建会话失败，请重试；未确认完成不会自动重发。', 'Failed to create conversation. Please retry; unconfirmed attempts will not auto-resend.'));
-      api.reportError(e);
-    } finally {
-      if (mountedRef.current) setBusy(false);
-    }
-  }
-
-  return (
-    <form className="form-grid scope-create-form" onSubmit={(ev) => { ev.preventDefault(); void submit(); }}>
-      <div className="field">
-        <label>{t('类型', 'Type')}</label>
-        <div className="kind-row pill-tabs scope-kind-tabs" role="radiogroup" aria-label={t('会话类型', 'Conversation type')}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={kind === 'room'}
-            className={kind === 'room' ? 'active' : ''}
-            onClick={() => setKind('room')}
-            disabled={busy}
-          >
-            <Users size={13} aria-hidden="true" /> {t('群聊房间', 'Group chat')}
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={kind === 'dm'}
-            className={kind === 'dm' ? 'active' : ''}
-            onClick={() => setKind('dm')}
-            disabled={busy}
-          >
-            <MessageSquare size={13} aria-hidden="true" /> {t('智能体私聊', 'Agent DM')}
-          </button>
-        </div>
-      </div>
-      <MemberEditor current={members} candidates={bots} names={bots} onChange={setMembers} />
-      {error ? <InlineBanner tone="danger" role="alert" compact title={error} /> : null}
-      <ActionBar align="end" className="form-actions">
-        <button type="submit" className="primary-button" disabled={busy || !identity || !api.transportConnected}>
-          {busy ? t('正在创建会话…', 'Creating conversation…') : t('创建会话', 'Create conversation')}
-        </button>
-      </ActionBar>
-    </form>
-  );
-}
-
 /** DM 行标题：另一成员名字（participant 是自身则取对方）；多会话靠预览/时间区分，不追加 scope ID。 */
 function dmRowTitle(
   scope: ScopeInfo,
@@ -2528,8 +2296,6 @@ export function Scopes({
   void onStopBot;
   void onOpenBot;
   const t = useText();
-  /** 写控件统一门槛：真实写方法全部存在 + 未声明只读。 */
-  const canWrite = !readOnly && isScopeWritableApi(api);
   const identity = api.identity;
   const sess = sessionKey(identity);
   const online = api.transportConnected;
@@ -2549,7 +2315,6 @@ export function Scopes({
   );
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRetryTick, setDetailRetryTick] = useState(0);
-  const [showCreate, setShowCreate] = useState(false);
   const [bots, setBots] = useState<BotRecord[]>([]);
   /** 目录 + 实时 listBots 合并后的命名/头像表（已知优先 listBots，目录提供归档/远端名与设备名）。 */
   const mergedBots = useMemo(() => mergeKnownBots(bots, knownBots), [bots, knownBots]);
@@ -2562,8 +2327,6 @@ export function Scopes({
       : scopeKind === 'room'
         ? t('群聊', 'Group chats')
         : t('群聊 / 智能体私聊', 'Groups / Agent DMs');
-  /** participant/scopeKind=dm 路径为只读 DM 浏览：隐藏创建等写入口。 */
-  const showCreateEntry = canWrite && !participant && scopeKind !== 'dm' && !detailOnly;
   /**
    * 会话行列表（两种类型同用 ConversationRow + 真实预览/时间）：
    * DM participant/scopeKind 过滤由 useScopeConversations + 下方 rowConversations 负责；
@@ -2764,12 +2527,6 @@ export function Scopes({
           >
             <RefreshCw size={14} aria-hidden="true" className={convList.loading ? 'scope-spin' : undefined} />
           </button>
-          {showCreateEntry ? (
-            <button type="button" className="toolbar-btn" onClick={() => setShowCreate((v) => !v)} disabled={!identity}>
-              <Plus size={13} aria-hidden="true" />
-              {showCreate ? t('取消新建', 'Cancel creation') : t('新建会话', 'New conversation')}
-            </button>
-          ) : null}
         </ActionBar>
         {convList.error ? (
           <InlineBanner
@@ -2799,24 +2556,12 @@ export function Scopes({
             title={t('离线：显示最后读取的会话列表，不自动请求。', 'Offline: showing cached conversations without auto-refresh.')}
           />
         ) : null}
-        {showCreate && showCreateEntry && identity && isScopeWritableApi(api) ? (
-          <ScopeCreateForm
-            api={api}
-            bots={mergedBots}
-            onCreated={(s) => {
-              setShowCreate(false);
-              selectScope(s.scope.scopeId);
-            }}
-          />
-        ) : null}
         {rowConversations.length === 0 && (!identity || !online || convList.loaded) && !convList.loading && !convList.error ? (
           <div className="empty-state">
             {participant
               ? (variant === 'desktop' ? t('暂无智能体间通信。', 'No agent communications yet.') : t('该 Bot 暂无私聊。', 'No direct chats for this Bot.'))
               : t('暂无会话。', 'No conversations yet.')}
-            {!participant && identity
-              ? t('点击“新建会话”创建。', ' Click “New conversation” to create one.')
-              : (!identity ? t('请先连接。', ' Connect first.') : '')}
+            {!identity ? t('请先连接。', ' Connect first.') : null}
           </div>
         ) : (
           <ul className="entity-list-items">

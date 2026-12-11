@@ -60,6 +60,7 @@ import {
 } from '../hub/shared';
 import { Button, ConfirmDialog, InlineBanner, Skeleton as UiSkeleton, Switch } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
+import { createScheduleDeleteTarget, type ScheduleDeleteTarget } from '../scheduleEditing.ts';
 import type { ActionController, MobileBotItem } from './types';
 
 export interface BotProfileScreenProps {
@@ -1375,18 +1376,22 @@ export interface BotSchedulesScreenProps {
   scheduleDirty?: boolean;
   onCancelEditing(): void;
   scheduleDraft: BotScheduleDraft;
+  scheduleDraftBaseline?: BotScheduleDraft | null;
   setScheduleDraft: Dispatch<SetStateAction<BotScheduleDraft>>;
   scheduleCustomWeekdays: boolean;
   setScheduleCustomWeekdays(v: boolean): void;
-  scheduleDeleteTarget: BotScheduleTask | null;
-  setScheduleDeleteTarget(task: BotScheduleTask | null): void;
+  scheduleDeleteTarget: ScheduleDeleteTarget | null;
+  setScheduleDeleteTarget(task: ScheduleDeleteTarget | null): void;
+  scheduleOpeningId?: string | null;
+  scheduleDetailError?: string;
+  onDismissScheduleDetailError?: () => void;
   action: ActionController;
   onBack(): void;
   onOpenCreate(): void;
   onOpenEdit(task: BotScheduleTask): void;
   onSaveSchedule(): void;
   onToggleSchedule(task: BotScheduleTask, next: boolean): void;
-  onDeleteSchedule(task: BotScheduleTask): void;
+  onDeleteSchedule(task: ScheduleDeleteTarget): void;
   onRequestExactAlarm(): void;
 }
 
@@ -1406,11 +1411,15 @@ export function BotSchedulesScreen({
   scheduleDirty = false,
   onCancelEditing,
   scheduleDraft,
+  scheduleDraftBaseline = null,
   setScheduleDraft,
   scheduleCustomWeekdays,
   setScheduleCustomWeekdays,
   scheduleDeleteTarget,
   setScheduleDeleteTarget,
+  scheduleOpeningId = null,
+  scheduleDetailError = '',
+  onDismissScheduleDetailError,
   action,
   onBack,
   onOpenCreate,
@@ -1427,6 +1436,8 @@ export function BotSchedulesScreen({
   const hasLoadedBotSchedules = botScheduleState.botKey === activeBot.key;
   const initialSchedulesLoading = schedulesLoading && !hasLoadedBotSchedules;
   const initialSchedulesFailed = Boolean(schedulesLoadError) && !hasLoadedBotSchedules && !schedulesLoading;
+  const editDeleteTarget =
+    scheduleEditing === 'edit' ? createScheduleDeleteTarget(scheduleDraftBaseline, scheduleDraft) : null;
 
   useEffect(() => {
     if (!scheduleEditing || !scheduleDirty) setDiscardConfirmOpen(false);
@@ -1620,14 +1631,17 @@ export function BotSchedulesScreen({
                         type="button"
                         className="grok-schedule-entry"
                         disabled={action.busy}
+                        aria-busy={scheduleOpeningId === task.id || undefined}
                         onClick={() => onOpenEdit(task)}
                       >
                         <span className="grok-schedule-title">{title}</span>
                         <span className="grok-schedule-next">
-                          {isEnabled
-                            ? t('下次执行 · ', 'Next run · ') + formatScheduleNextRun(task.nextRunAt, botScheduleState.timeZone, t, Boolean(task.date))
-                            : t('已暂停', 'Paused')}
-                          {runNotice && <span className="grok-schedule-run-notice">{` · ${runNotice}`}</span>}
+                          {scheduleOpeningId === task.id
+                            ? t('正在读取详情…', 'Loading details…')
+                            : isEnabled
+                              ? t('下次执行 · ', 'Next run · ') + formatScheduleNextRun(task.nextRunAt, botScheduleState.timeZone, t, Boolean(task.date))
+                              : t('已暂停', 'Paused')}
+                          {scheduleOpeningId !== task.id && runNotice && <span className="grok-schedule-run-notice">{` · ${runNotice}`}</span>}
                         </span>
                       </button>
                       <div className="grok-schedule-toggle">
@@ -1647,9 +1661,16 @@ export function BotSchedulesScreen({
 
           <ReservedSlot minHeight={52} align="start">
             <ErrorNotice
-              error={action.error || scheduleError}
+              error={action.error || scheduleDetailError || scheduleError}
               stale={Boolean(action.error && action.errorStale)}
-              onDismiss={action.error ? () => action.setError('') : undefined}
+              onDismiss={
+                action.error || (scheduleDetailError && onDismissScheduleDetailError)
+                  ? () => {
+                      if (action.error) action.setError('');
+                      if (scheduleDetailError) onDismissScheduleDetailError?.();
+                    }
+                  : undefined
+              }
             />
           </ReservedSlot>
         </div>
@@ -1890,18 +1911,15 @@ export function BotSchedulesScreen({
             </section>
           </div>
 
-          {scheduleDraft.id && (
+          {editDeleteTarget && (
             <section className="grok-card-group">
               <button
                 type="button"
                 className="grok-card-row danger-text"
                 disabled={action.busy || scheduleOffline}
                 onClick={() => {
-                  const existing = scheduleTasks.find(task => task.id === scheduleDraft.id);
-                  if (existing) {
-                    action.setError('');
-                    setScheduleDeleteTarget(existing);
-                  }
+                  action.setError('');
+                  setScheduleDeleteTarget(editDeleteTarget);
                 }}
               >
                 <Trash2 size={18} />

@@ -3,7 +3,7 @@
 import { ExternalLink } from 'lucide-react';
 import type { ModelCatalogEntry } from '../../../host-core/index.js';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../center-contract/antigravity.js';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { ActionBar } from '../components/ui';
 import { openCenterManagement } from '../native';
 import { ErrorNotice, errorText, useText } from '../ui';

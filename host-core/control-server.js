@@ -7,7 +7,7 @@ import { normalizeBotBoardParams } from './bot-board-protocol.js';
 import { openHost } from './host.js';
 import { openRuntime } from './runtime.js';
 import { validateCenterProvider, discoverCenterProviderModels } from './runtime-models.js';
-import { parseHindsightOptions } from './hindsight-client.js';
+import { parseHindsightOptions } from './hindsight-config.js';
 import {
   ControlHttpError,
   createControlAuthorizer,

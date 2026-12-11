@@ -1,16 +1,21 @@
+import { sameBrokerSession, sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 // 发送记录从当前档案的本机账本读取。发送、核对与取消仍绑定原记录和设备。
 import { Component, createRef, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Inbox } from 'lucide-react';
 import type { PendingCursor, PendingListPage, PendingRecord, PendingState } from '../../../host-core/index.js';
 import type { DesktopUiIntent } from '../../../host-core/desktop-client.js';
 import { Button, InlineBanner } from '../../../web/src/components/ui';
+import {
+  pendingActionLabel, pendingIntentInProfile, pendingIntentLabel, pendingIntentPolicy, pendingIntentRequestId, pendingRecordLabel,
+  pendingRecordPolicy, pendingViewStates, runPendingIntentAction, runPendingRecordAction,
+  type PendingIntentAction, type PendingRecordAction, type PendingView,
+} from '../../../web/src/connection/pendingRecords.ts';
 import { useText } from '../../../web/src/ui';
 import type { SendRecordsTarget } from './BotChats';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { toError } from './api';
 import './PendingPanel.css';
 
-type RecordsView = 'attention' | 'history';
 type Cursors = Partial<Record<PendingState, PendingCursor | null>>;
 type TextFn = (zh: string, en: string) => string;
 
@@ -29,7 +34,7 @@ interface InnerProps extends PendingPanelProps {
 }
 
 interface State {
-  view: RecordsView;
+  view: PendingView;
   items: PendingRecord[];
   cursors: Cursors;
   focused: PendingRecord | null | undefined;
@@ -41,39 +46,12 @@ interface State {
   receiptsOpen: boolean;
 }
 
-const VIEW_STATES: Record<RecordsView, readonly PendingState[]> = {
-  attention: ['pending', 'sending', 'unconfirmed'],
-  history: ['accepted', 'rejected'],
-};
-
 function intentLabel(method: DesktopUiIntent['method'], t: TextFn): string {
   switch (method) {
     case 'createBot': return t('创建智能体', 'Create Bot');
     case 'createScope': return t('创建群聊', 'Create group');
     case 'updateScope': return t('更新群聊', 'Update group');
     case 'deleteScope': return t('解散群聊', 'Dissolve group');
-  }
-}
-
-function isCancelled(item: PendingRecord): boolean {
-  return item.state === 'rejected' && item.receipt === null &&
-    item.lastError?.code === 'CANCELLED' && item.lastError.outcome === 'not-sent';
-}
-
-function canSendRecord(item: PendingRecord): boolean {
-  return item.state === 'pending' || (
-    item.state === 'rejected' && !isCancelled(item) && item.lastError?.code !== 'REQUEST_CONFLICT' &&
-    (item.lastError?.outcome === 'not-sent' || item.lastError?.outcome === 'responded')
-  );
-}
-
-function recordStatus(item: PendingRecord, t: TextFn): string {
-  switch (item.state) {
-    case 'pending': return item.lastError?.outcome === 'not-sent' ? t('还没发出', 'Not sent yet') : t('等待发送', 'Waiting to send');
-    case 'sending': return t('正在发送…', 'Sending…');
-    case 'unconfirmed': return t('可能已送达，待确认', 'Maybe delivered');
-    case 'accepted': return t('已送达', 'Delivered');
-    case 'rejected': return isCancelled(item) ? t('已取消', 'Cancelled') : t('发送失败', 'Send failed');
   }
 }
 
@@ -186,11 +164,9 @@ class PendingPanelInner extends Component<InnerProps, State> {
   private loadedPages = 1;
   private bodyRef = createRef<HTMLDivElement>();
 
-  private isCurrent(identity: DesktopIdentity, epoch: number): boolean {
-    const current = this.props.identity;
-    return this.mounted && this.identityEpoch === epoch && !!current &&
-      current.profileId === identity.profileId && current.targetDeviceId === identity.targetDeviceId &&
-      current.kind === identity.kind && current.generation === identity.generation;
+  private isCurrent(api: DesktopPanelApi, identity: DesktopIdentity, epoch: number): boolean {
+    return this.mounted && this.props.api === api && this.identityEpoch === epoch && sameBrokerTarget(this.props.identity, identity) &&
+      sameBrokerSession(api.identity, identity);
   }
 
   componentDidMount(): void {
@@ -223,7 +199,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
       this.identityEpoch += 1;
       this.loadedPages = 1;
       this.setState(
-        { view: 'attention', items: [], cursors: {}, focused: undefined, busyId: null, notice: null, receiptsOpen: false },
+        { view: 'attention', items: [], cursors: {}, focused: undefined, error: null, notice: null, receiptsOpen: false },
         () => {
           void this.load();
           void this.loadFocused();
@@ -233,7 +209,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
       // 同一账本换代时保留已加载页和视口，旧代回执仍作废。
       if (a?.generation !== b?.generation) {
         this.identityEpoch += 1;
-        this.setState({ busyId: null });
+        this.setState({ notice: null, error: null });
       }
       void this.load(false, this.loadedPages);
       void this.loadFocused();
@@ -246,10 +222,10 @@ class PendingPanelInner extends Component<InnerProps, State> {
     const epoch = this.identityEpoch;
     const loadEpoch = ++this.loadEpoch;
     const { view, cursors } = this.state;
-    const current = () => this.isCurrent(identity, epoch) && loadEpoch === this.loadEpoch && this.state.view === view;
+    const current = () => this.isCurrent(api, identity, epoch) && loadEpoch === this.loadEpoch && this.state.view === view;
     this.setState({ loading: true, error: null });
     try {
-      const batches = await Promise.all(VIEW_STATES[view].map(async (state) => {
+      const batches = await Promise.all(pendingViewStates[view].map(async (state) => {
         const items: PendingRecord[] = [];
         let cursor = more ? cursors[state] ?? null : null;
         for (let i = 0; i < pages; i += 1) {
@@ -289,9 +265,13 @@ class PendingPanelInner extends Component<InnerProps, State> {
   private async loadFocused(): Promise<void> {
     const { api, identity, target } = this.props;
     if (!identity || !target?.recordId) return;
+    if (target.deviceId !== identity.targetDeviceId) {
+      this.setState({ focused: null });
+      return;
+    }
     const epoch = this.identityEpoch;
     const read = ++this.focusEpoch;
-    const current = () => this.isCurrent(identity, epoch) && read === this.focusEpoch && this.props.target === target;
+    const current = () => this.isCurrent(api, identity, epoch) && read === this.focusEpoch && this.props.target === target;
     try {
       const item = await api.pending(identity, 'pending_get', { id: target.recordId });
       if (current()) this.setState({ focused: item && this.matchesConversation(item) ? item : null });
@@ -302,6 +282,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
 
   private matchesConversation(item: PendingRecord): boolean {
     const target = this.props.target;
+    if (item.targetDeviceId !== this.props.identity?.targetDeviceId || (target && target.deviceId !== item.targetDeviceId)) return false;
     if (target?.botId) return item.kind === 'primary' && item.botId === target.botId;
     if (target?.scopeId) return item.kind === 'room' && item.scopeId === target.scopeId;
     return true;
@@ -312,99 +293,88 @@ class PendingPanelInner extends Component<InnerProps, State> {
     this.setState((state) => ({
       items: state.items.map((old) => old.id === item.id ? item : old),
       focused: this.props.target?.recordId === item.id ? item : state.focused,
-      notice: recordStatus(item, this.props.t),
+      notice: pendingRecordLabel(item, this.props.t),
     }));
   }
 
-  private async run(item: PendingRecord, op: 'pending_send' | 'pending_reconcile' | 'pending_cancel'): Promise<void> {
-    const { identity, api, transportConnected, t } = this.props;
-    if (!identity || this.inFlight || (op !== 'pending_cancel' && !transportConnected)) return;
+  private async run(identity: DesktopIdentity, item: PendingRecord, op: PendingRecordAction): Promise<void> {
+    const { api, t } = this.props;
     const epoch = this.identityEpoch;
+    const current = () => this.isCurrent(api, identity, epoch);
+    const ready = () => current() && (op === 'pending_cancel' || this.props.transportConnected);
+    if (this.inFlight || !ready()) return;
     this.inFlight = true;
     let refresh = true;
     this.setState({ busyId: item.id, error: null, notice: null });
     try {
-      if (op === 'pending_send') {
-        const latest = await api.pending(identity, 'pending_get', { id: item.id });
-        if (!this.isCurrent(identity, epoch) || !this.props.transportConnected) return;
-        if (!latest) {
-          this.setState({ notice: t('该记录已不可用。', 'This record is no longer available.') });
-          return;
-        }
-        if (!canSendRecord(latest)) {
-          this.applyRecord(latest);
-          return;
+      const updated = await runPendingRecordAction(api, identity, item, op, ready);
+      if (!current()) return;
+      if (updated) this.applyRecord(updated);
+      else if (updated === null) {
+        this.setState({ notice: t('该记录已不可用。', 'This record is no longer available.') });
+        if (this.props.target?.recordId === item.id) {
+          this.focusEpoch += 1;
+          this.setState({ focused: null });
         }
       }
-      const updated = await api.pending(identity, op, { id: item.id });
-      if (this.isCurrent(identity, epoch)) this.applyRecord(updated);
     } catch (error) {
-      if (this.isCurrent(identity, epoch)) {
+      if (current()) {
         refresh = false;
         this.setState({ error: toError(error).message });
       }
     } finally {
       this.inFlight = false;
-      if (this.isCurrent(identity, epoch)) this.setState({ busyId: null });
-      if (this.mounted && refresh) void this.load(false, this.loadedPages);
+      if (this.mounted) this.setState({ busyId: null });
+      if (current() && refresh) void this.load(false, this.loadedPages);
     }
   }
 
-  private async reconcileBotIntent(intent: DesktopUiIntent): Promise<void> {
-    const { identity, api, transportConnected, t } = this.props;
-    if (!identity || this.inFlight || !transportConnected || intent.method !== 'createBot' ||
-        intent.outcome !== 'unconfirmed' || intent.profileId !== identity.profileId ||
-        intent.targetDeviceId !== identity.targetDeviceId) return;
+  private matchesIntent(intent: DesktopUiIntent, identity: DesktopIdentity): boolean {
+    const { target } = this.props;
+    return pendingIntentInProfile(intent, identity) && intent.targetDeviceId === identity.targetDeviceId &&
+      pendingIntentPolicy(intent, this.state.intents).view === this.state.view && (!target || target.deviceId === intent.targetDeviceId) &&
+      !target?.botId && (!target?.scopeId || ('scopeId' in intent.params && intent.params.scopeId === target.scopeId));
+  }
+
+  private async runIntent(identity: DesktopIdentity, intent: DesktopUiIntent, action: PendingIntentAction): Promise<void> {
+    const { api, t } = this.props;
     const epoch = this.identityEpoch;
+    const current = () => this.isCurrent(api, identity, epoch);
+    const visible = (row: DesktopUiIntent) => current() && this.matchesIntent(row, identity) &&
+      (this.state.view !== 'history' || this.state.receiptsOpen) && (action !== 'confirm' || this.props.transportConnected);
+    if (this.inFlight || !visible(intent)) return;
     this.inFlight = true;
     this.setState({ busyId: intent.id, error: null, notice: null });
     try {
-      const { requestId } = intent.params as { requestId: string };
-      const bot = await api.call(identity, 'findByRequest', { requestId });
-      if (!this.isCurrent(identity, epoch)) return;
-      if (bot) await api.updateIntent(intent.id, { outcome: 'responded', result: bot, error: undefined });
-      if (this.isCurrent(identity, epoch)) {
-        this.setState({
-          notice: bot
-            ? t('已找到创建结果。', 'Creation result confirmed.')
-            : t('暂时无法确认创建结果。', 'Could not confirm creation result yet.'),
-        });
+      const result = await runPendingIntentAction(api, identity, intent, action, visible);
+      if (current() && (result === 'confirmed' || result === 'not-found')) {
+        this.setState({ notice: result === 'confirmed'
+          ? t('已找到创建结果。', 'Creation result confirmed.')
+          : t('暂时无法确认创建结果。', 'Could not confirm creation result yet.') });
       }
     } catch (error) {
-      if (this.isCurrent(identity, epoch)) this.setState({ error: toError(error).message });
+      if (current()) this.setState({ error: toError(error).message });
     } finally {
       this.inFlight = false;
-      if (this.isCurrent(identity, epoch)) this.setState({ busyId: null });
+      if (this.mounted) this.setState({ busyId: null });
     }
   }
 
-  private renderItem(item: PendingRecord): ReactNode {
+  private renderItem(item: PendingRecord, identity: DesktopIdentity): ReactNode {
     const { conversationName, onOpenConversation, transportConnected, t } = this.props;
     const target = recordTarget(item);
     const name = conversationName?.(target);
     const busy = this.state.busyId !== null;
-    const cancelled = isCancelled(item);
-    const canCheck = item.state === 'unconfirmed' || item.state === 'sending';
-    const canSend = canSendRecord(item);
-    const canCancel = item.state === 'pending';
+    const { status, primary, canCancel } = pendingRecordPolicy(item);
     const canOpen = Boolean(name && onOpenConversation);
-    const action = canCheck ? (
+    const action = primary ? (
       <button
         type="button"
         className="primary-button pending-primary-action"
-        onClick={() => void this.run(item, 'pending_reconcile')}
+        onClick={() => void this.run(identity, item, primary)}
         disabled={busy || !transportConnected}
       >
-        {t('核对结果', 'Check delivery')}
-      </button>
-    ) : canSend ? (
-      <button
-        type="button"
-        className="primary-button pending-primary-action"
-        onClick={() => void this.run(item, 'pending_send')}
-        disabled={busy || !transportConnected}
-      >
-        {item.lastError || item.state === 'rejected' ? t('重新发送', 'Resend') : t('发送', 'Send')}
+        {pendingActionLabel(primary, item, t)}
       </button>
     ) : undefined;
     const attachmentCount = item.kind === 'primary' ? (item.attachments?.length ?? 0) : 0;
@@ -412,9 +382,9 @@ class PendingPanelInner extends Component<InnerProps, State> {
       <RecordRow
         key={'message:' + item.id}
         title={name ?? (item.kind === 'primary' ? t('智能体对话', 'Agent chat') : t('群聊', 'Group chat'))}
-        status={recordStatus(item, t)}
-        statusClass={'pending-state-' + (cancelled ? 'cancelled' : item.state)}
-        statusRole={item.state === 'rejected' && !cancelled ? 'alert' : 'status'}
+        status={pendingRecordLabel(item, t)}
+        statusClass={'pending-state-' + status}
+        statusRole={status === 'rejected' ? 'alert' : 'status'}
         createdAt={item.createdAt}
         preview={
           item.text ||
@@ -429,7 +399,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
               <button
                 type="button"
                 className="secondary-button pending-secondary-action"
-                onClick={() => void this.run(item, 'pending_cancel')}
+                onClick={() => void this.run(identity, item, 'pending_cancel')}
                 disabled={busy}
               >
                 {t('取消发送', 'Cancel')}
@@ -458,41 +428,32 @@ class PendingPanelInner extends Component<InnerProps, State> {
     );
   }
 
-  private renderIntent(intent: DesktopUiIntent): ReactNode {
-    const { conversationName, onOpenConversation, transportConnected, api, t } = this.props;
-    const params = intent.params as { requestId?: string; role?: string; scopeId?: string };
+  private renderIntent(intent: DesktopUiIntent, identity: DesktopIdentity): ReactNode {
+    const { conversationName, onOpenConversation, transportConnected, t } = this.props;
+    const params = intent.params as { role?: string; scopeId?: string };
     const target = params.scopeId ? { deviceId: intent.targetDeviceId, scopeId: params.scopeId } : undefined;
     const name = target && conversationName?.(target);
-    const waiting = intent.outcome === 'unconfirmed';
-    const canCheck = waiting && intent.method === 'createBot';
+    const { status, action } = pendingIntentPolicy(intent, this.state.intents);
     const canOpen = Boolean(target && name && onOpenConversation);
     const subject = params.role || name;
-    const failed = intent.outcome === 'responded' && !!intent.error && !intent.result;
-    const status = waiting
-      ? t('可能已完成，待确认', 'Maybe done')
-      : intent.outcome === 'not-sent'
-        ? t('没有发出', 'Not sent')
-        : failed
-          ? t('操作失败', 'Action failed')
-          : t('已完成', 'Done');
     return (
       <RecordRow
         key={'intent:' + intent.id}
         title={intentLabel(intent.method, t) + (subject ? ' · ' + subject : '')}
-        status={status}
-        statusClass={failed ? 'pending-state-rejected' : 'pending-outcome-' + intent.outcome}
-        statusRole={failed || intent.outcome === 'not-sent' ? 'alert' : 'status'}
-        action={canCheck && (
+        status={pendingIntentLabel(status, t)}
+        statusClass={status === 'failed' ? 'pending-state-rejected' : 'pending-outcome-' + status}
+        statusRole={status === 'failed' || status === 'not-sent' ? 'alert' : 'status'}
+        action={(action === 'confirm' || action === 'confirm-group') && (
           <button
             type="button"
             className="primary-button pending-primary-action"
-            onClick={() => void this.reconcileBotIntent(intent)}
-            disabled={!!this.state.busyId || !transportConnected}
+            onClick={() => void this.runIntent(identity, intent, action)}
+            disabled={!!this.state.busyId || (action === 'confirm' && !transportConnected)}
           >
-            {t('检查是否完成', 'Check if done')}
+            {action === 'confirm-group' ? t('用建群回执确认', 'Confirm from group receipt') : t('检查是否完成', 'Check if done')}
           </button>
         )}
-        extraActions={(canOpen || !waiting) ? (
+        extraActions={(canOpen || action === 'remove') ? (
           <>
             {target && canOpen && (
               <button
@@ -503,11 +464,11 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 {t('打开群聊', 'Open group')}
               </button>
             )}
-            {!waiting && (
+            {action === 'remove' && (
               <button
                 type="button"
                 className="secondary-button pending-secondary-action"
-                onClick={() => void api.deleteIntent(intent.id).catch((error) => this.setState({ error: toError(error).message }))}
+                onClick={() => void this.runIntent(identity, intent, 'remove')}
                 disabled={!!this.state.busyId}
               >
                 {t('删除记录', 'Remove')}
@@ -517,7 +478,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
         ) : undefined}
         details={[
           t('目标设备 ', 'Target device ') + intent.targetDeviceId,
-          'requestId ' + (params.requestId ?? '—'),
+          'requestId ' + pendingIntentRequestId(intent),
           ...(intent.error ? [intent.error.code + ' · ' + intent.error.outcome] : []),
         ]}
         raw={intent.result}
@@ -539,7 +500,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
   render(): ReactNode {
     const { identity, transportConnected, target, conversationName, onClearTarget, t } = this.props;
     const { view, loading, error, notice, focused, cursors, receiptsOpen } = this.state;
-    if (!identity) {
+    if (!identity || !sameBrokerSession(this.props.api.identity, identity)) {
       return (
         <div className="pending-empty-state">
           <Inbox size={26} aria-hidden="true" />
@@ -548,13 +509,9 @@ class PendingPanelInner extends Component<InnerProps, State> {
       );
     }
     const items = this.state.items.filter((item) =>
-      item.id !== focused?.id && VIEW_STATES[view].includes(item.state) && this.matchesConversation(item),
+      item.id !== focused?.id && pendingViewStates[view].includes(item.state) && this.matchesConversation(item),
     );
-    const intents = this.state.intents.filter((intent) =>
-      intent.profileId === identity.profileId && intent.targetDeviceId === identity.targetDeviceId &&
-      (view === 'attention' ? intent.outcome === 'unconfirmed' : intent.outcome !== 'unconfirmed') &&
-      !target?.botId && (!target?.scopeId || (intent.params as { scopeId?: string }).scopeId === target.scopeId),
-    );
+    const intents = this.state.intents.filter(intent => this.matchesIntent(intent, identity));
     const hasMore = Object.values(cursors).some(Boolean);
     const showingHistory = view === 'history';
     const noRecords = !items.length && !intents.length && !target?.recordId;
@@ -622,8 +579,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
           {target?.recordId && (
             <section className="pending-focused" aria-label={t('指定记录', 'Focused record')}>
               <h4>{t('指定记录', 'Focused record')}</h4>
-              {focused ? (
-                this.renderItem(focused)
+              {focused && focused.id === target.recordId && this.matchesConversation(focused) ? (
+                this.renderItem(focused, identity)
               ) : (
                 <p className="pending-focused-empty">
                   {focused === null ? t('找不到这条记录。', 'This record could not be found.') : t('正在读取记录…', 'Loading record…')}
@@ -636,8 +593,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
             aria-label={showingHistory ? t('历史记录', 'History') : t('待处理记录', 'Pending records')}
             aria-busy={loading}
           >
-            {items.map((item) => this.renderItem(item))}
-            {!showingHistory && intents.map((intent) => this.renderIntent(intent))}
+            {items.map((item) => this.renderItem(item, identity))}
+            {!showingHistory && intents.map((intent) => this.renderIntent(intent, identity))}
           </section>
           {noRecords && !error && (
             <div className="pending-empty-state" role="status">
@@ -681,7 +638,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
               </button>
               {receiptsOpen && (
                 <div className="pending-records">
-                  {intents.map((intent) => this.renderIntent(intent))}
+                  {intents.map((intent) => this.renderIntent(intent, identity))}
                 </div>
               )}
             </section>

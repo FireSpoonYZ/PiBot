@@ -1,4 +1,3 @@
-import type { TurnDeliveryMode } from '../native';
 import type { ImageAttachment } from '../../../host-core/index.js';
 import type { BodyPart } from '../../../center-contract/index.js';
 import type { ScopeConversation } from '../gbot-ui';
@@ -7,8 +6,6 @@ import type { ChatTurn } from '../chatTurnModel';
 import type { useAction } from '../ui';
 import type { GlobalTask } from '../tasks';
 import type {
-  ChatPending as SharedChatPending,
-  ChatPendingEntry as SharedChatPendingEntry,
   HubScreen,
   UnifiedBotItem,
 } from '../hub/shared';
@@ -35,14 +32,7 @@ export type MobileBotItem = UnifiedBotItem & {
   resolvedModel?: BotModelDisplayInput['resolvedModel'];
 };
 
-export interface ChatPending extends SharedChatPending {
-  attachments?: string[];
-  delivery?: TurnDeliveryMode;
-}
-
-export interface ChatPendingEntry extends Omit<SharedChatPendingEntry, 'pending'> {
-  pending: ChatPending;
-}
+export type { ChatPending, ChatPendingEntry } from '../hub/shared';
 
 export interface ActiveEditingTurn {
   botKey: string;
@@ -114,6 +104,8 @@ export interface HubListEntry {
 }
 
 export interface CreateBotAttempt {
+  needsSetup?: boolean;
+  createdBotId?: string;
   requestId: string;
   target: string;
   profileId?: string;
@@ -124,7 +116,7 @@ export type ActionController = ReturnType<typeof useAction>;
 export interface BubbleActionTurnState {
   turn: ChatTurn;
   editable: boolean;
-  canRetry: boolean;
+  retryRequestId: string | null;
 }
 
 export type ChatScrollAnchor =

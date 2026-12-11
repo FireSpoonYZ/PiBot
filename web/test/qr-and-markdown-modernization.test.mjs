@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { encodeQrMatrix } from '../src/center-admin/qrMatrix.ts';
 
 const read = (relPath) => readFileSync(new URL(relPath, import.meta.url), 'utf8');
 
@@ -17,7 +18,19 @@ test('QrSvg memoizes QR encoding and SVG path locally via useMemo without a modu
   );
 
   // Security guard: never retain pairing codes or invite secrets in module-level caches.
-  assert.doesNotMatch(src, /\bnew\s+(?:Map|WeakMap|Set)\s*\(/);
+  assert.doesNotMatch(src + read('../src/center-admin/qrMatrix.ts'), /\bnew\s+(?:Map|WeakMap|Set)\s*\(/);
+});
+
+test('encodeQrMatrix uses byte mode and caps version 25-L at 1,273 UTF-8 bytes', () => {
+  // 18 digits fit version 1 in numeric mode, but need version 2 in byte mode.
+  const digits = encodeQrMatrix('1'.repeat(18));
+  assert.equal(digits.size, 25);
+  assert.ok(digits.modules instanceof Uint8Array);
+  assert.equal(digits.modules.length, 25 * 25);
+
+  const full = '界'.repeat(424) + 'a';
+  assert.equal(encodeQrMatrix(full).size, 117);
+  assert.equal(encodeQrMatrix(full + 'a'), null);
 });
 
 test('Markdown.css owns shared Markdown/KaTeX baseline without duplicates in styles.css or app.css', () => {

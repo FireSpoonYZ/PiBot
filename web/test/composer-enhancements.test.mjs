@@ -702,8 +702,8 @@ test('desktop BotChats.tsx and ChatTranscript.tsx wire composer & transcript enh
   assert.match(botChats, /\buseInChatFindShortcut\s*\(/);
   assert.match(botChats, /\bshouldConvertPasteToTextPill\s*\(/);
   assert.match(botChats, /\bcreatePastedTextAttachment\s*\(/);
-  assert.match(botChats, /\bserializeMessageWithTextAttachments\s*\(/);
-  assert.match(botChats, /\bparseUiSlashCommand\s*\(/);
+  assert.match(botChats, /\bpreparePrimaryChatSend\s*\(/);
+  assert.match(botChats, /\bcanDispatchPrimaryChatSlash\s*\(/);
   assert.match(botChats, /density=\{density\}/);
 
   const transcript = readRepoFile('desktop/web/src/ChatTranscript.tsx');
@@ -730,17 +730,17 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   assert.match(remoteComposer, /<TextAttachmentPills\b/);
   assert.match(remoteComposer, /\bshouldConvertPasteToTextPill\s*\(/);
   assert.match(remoteComposer, /\bcreatePastedTextAttachment\s*\(/);
-  assert.match(remoteComposer, /\bserializeMessageWithTextAttachments\s*\(/);
+  assert.match(remoteComposer, /\bpreparePrimaryChatSend\s*\(/);
   assert.match(remoteComposer, /\buseModifierSteerPreview\s*\(/);
   assert.match(remoteComposer, /\buseSlashAutocomplete\s*\(/);
-  assert.match(remoteComposer, /\bparseUiSlashCommand\s*\(/);
+  assert.match(remoteComposer, /\bcanDispatchPrimaryChatSlash\s*\(/);
 
   const host = readRepoFile('web/src/Host.tsx');
   assert.match(host, /\buseStickToBottom\s*\(/);
   assert.match(host, /\bcreatePastedTextAttachment\s*\(/);
-  assert.match(host, /\bserializeMessageWithTextAttachments\s*\(/);
+  assert.match(host, /\bpreparePrimaryChatSend\s*\(/);
   assert.match(host, /\buseSlashAutocomplete\s*\(/);
-  assert.match(host, /\bparseUiSlashCommand\s*\(/);
+  assert.match(host, /\bcanDispatchPrimaryChatSlash\s*\(/);
   assert.match(host, /contextStatus=\{contextStatus\}/);
   assert.match(host, /contextPopoverOpen=\{chatContextPopoverOpen\}/);
   assert.match(host, /modelPopoverOpen=\{chatModelPopoverOpen\}/);

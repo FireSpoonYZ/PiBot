@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
@@ -7,16 +7,16 @@ import {
   type HostSubmission,
   type QueuedTurnItem,
   type TurnDeliveryMode,
-  type WithdrawnTurnItem,
 } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
+import { sameBrokerTarget } from '../connection/identity.ts';
+import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
 import { useChatComposer } from '../../../desktop/web/src/chatComposer';
-import type { DesktopDraftEntry, DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
-  PendingCursor,
-  PendingListPage,
   PendingRecord,
 } from '../../../host-core/index.js';
 import {
@@ -27,7 +27,6 @@ import {
   hasCenterFileRefs,
   normalizeBodyParts,
   plainTextToBodyParts,
-  transformBodyPartsWithPrefix,
   type CenterFileUploadProgress,
   type CenterFilesTransport,
   type FileMentionEditorHandle,
@@ -35,21 +34,19 @@ import {
 import {
   canSteerBotActivity,
   resolveComposerActionKind,
-  shouldShowComposerStop,
   type BotActivity,
 } from '../botActivity';
 import {
-  extractEditableUserText,
   mergeQueuedStripItems,
-  resolveAttachmentMetasByIds,
   type UnifiedQueuedStripItem,
 } from '../composerFlowControl';
+import { canDispatchPrimaryChatSlash, formatQuoteReplyPrefix, preparePrimaryChatSend } from '../composer-enhancements/primaryChatSend';
+import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, type CaptureRemoteQueueEditor, type QueueRecallMode } from '../queuedRecall';
 import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
   createPastedTextAttachment,
   getSteerModifierLabel,
-  serializeMessageWithTextAttachments,
   shouldConvertPasteToTextPill,
   useModifierSteerPreview,
   type PastedTextAttachment,
@@ -73,10 +70,6 @@ import { useNotice, type NoticeTone } from '../notice';
 import { SendButtonIcon } from '../SendButtonIcon';
 import {
   appendTextToBodyParts,
-  parseSlashCommand,
-  parseUiSlashCommand,
-  stripTrailingHostAttachmentLinesFromBodyParts,
-  trimBodyParts,
   useSlashAutocomplete,
   uuid,
   type SlashCommandName,
@@ -91,35 +84,29 @@ import {
   useIsCoarsePointer,
   type ActiveEditingTurn,
   type ChatPending,
+  type ChatPendingEntry,
   type RemoteTaskContext,
 } from './types';
-
-function formatQuoteReplyPrefix(quote: QuoteReplyItem | null | undefined): string {
-  const raw = quote?.text?.trim();
-  if (!raw) return '';
-  const quoted = raw
-    .split(/\r\n|\r|\n/)
-    .slice(0, 6)
-    .map(line => `> ${line}`)
-    .join('\n');
-  return `${quoted}\n\n`;
-}
 
 export interface RemotePendingComposerProps {
   api: DesktopPanelApi;
   identity: DesktopIdentity;
   botId: string;
   botRole: string;
+  editorSession: number;
+  queueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   activity: BotActivity;
   turnAdmission?: { requestId: string; phase: string } | null;
   liveQueuedItems?: readonly QueuedTurnItem[];
   editingTurn?: ActiveEditingTurn | null;
+  canSubmitEdit: boolean;
   editSubmitting?: boolean;
   onChangeEditTurn?: (patch: Partial<Pick<ActiveEditingTurn, 'text' | 'bodyParts' | 'attachments'>>) => void;
   onCancelEditTurn?: () => void;
   onSubmitEditTurn?: () => void;
   /** 统一活动状态允许停止（排队/准备/运行/让位/失败受理）。 */
   canStop?: boolean;
+  showComposerStop: boolean;
   /** 停止已受理、正在确认；发送/草稿/上传都不解除它。 */
   stopping?: boolean;
   online: boolean;
@@ -132,6 +119,7 @@ export interface RemotePendingComposerProps {
   commandBusy?: boolean;
   /** 停止此 Bot：调用方等待 Promise；失败由调用方统一提示，此处不吞错。 */
   onAbort(): Promise<unknown>;
+  onRequestStop(stop: () => void): void;
   onAccepted(receipt: HostSubmission): void;
   onStarted(
     requestId: string,
@@ -143,6 +131,7 @@ export interface RemotePendingComposerProps {
   onPersist(requestId: string): boolean;
   onQueued(requestId: string, pendingId: string): void;
   pending?: ChatPending;
+  readRecoveryEntry(): ChatPendingEntry | undefined;
   blocked: boolean;
   onUnconfirmed(requestId: string): void;
   onClearPending(requestId: string): void;
@@ -170,15 +159,19 @@ export function RemotePendingComposer({
   identity,
   botId,
   botRole,
+  editorSession,
+  queueEditorRef,
   activity,
   turnAdmission = null,
   liveQueuedItems,
   editingTurn = null,
+  canSubmitEdit,
   editSubmitting = false,
   onChangeEditTurn,
   onCancelEditTurn,
   onSubmitEditTurn,
   canStop = false,
+  showComposerStop,
   stopping = false,
   online,
   onOffline,
@@ -187,11 +180,13 @@ export function RemotePendingComposer({
   onRunCommand,
   commandBusy,
   onAbort,
+  onRequestStop,
   onAccepted,
   onStarted,
   onPersist,
   onQueued,
   pending,
+  readRecoveryEntry,
   blocked,
   onUnconfirmed,
   onClearPending,
@@ -251,7 +246,9 @@ export function RemotePendingComposer({
     setStopErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
   }, []);
   const [queueBusy, setQueueBusy] = useState(false);
-  const [outboxPendingItems, setOutboxPendingItems] = useState<PendingRecord[]>([]);
+  const outboxOwner = useMemo(() => ({}), [api, botId, identity.profileId, identity.kind, identity.generation, identity.targetDeviceId]);
+  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
+  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   /** 选图/上传在途：禁重复选择与发送（state 驱动 UI disabled）；归属冻结到发起时的 identity/botId/composerKey。 */
   const [imageUploading, setImageUploading] = useState(false);
   const remoteFetcher = useMemo<AttachmentFetcher>(() => {
@@ -279,11 +276,14 @@ export function RemotePendingComposer({
   const [editBannerMounted, setEditBannerMounted] = useState(Boolean(editingTurn));
   const mountedRef = useRef(true);
   const composerSessionRef = useRef(0);
+  const draftSessionRef = useRef(0);
   const outboxFetchSeqRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
   const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
   const pastedTextCounterRef = useRef(1);
+  const activeQuoteRef = useRef(activeQuote);
+  activeQuoteRef.current = activeQuote;
 
   useEffect(() => {
     setPastedTexts([]);
@@ -297,9 +297,23 @@ export function RemotePendingComposer({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    draftSessionRef.current += 1;
+  }, [
+    editorSession,
+    api,
+    botId,
+    identity.profileId,
+    identity.targetDeviceId,
+    identity.generation,
+    composer.key,
+  ]);
+
+  useLayoutEffect(() => {
     composerSessionRef.current += 1;
   }, [
+    editorSession,
+    api,
     botId,
     identity.profileId,
     identity.targetDeviceId,
@@ -309,6 +323,21 @@ export function RemotePendingComposer({
     editingTurn?.scopeKey,
     editingTurn?.entryId,
   ]);
+
+  function captureQueueEditor(ownerCurrent = () => true, mode: QueueRecallMode = 'manual') {
+    const session = mode === 'manual' ? composerSessionRef : draftSessionRef;
+    const seq = session.current;
+    return composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
+      mode,
+      () => mountedRef.current && session.current === seq && ownerCurrent(),
+      () => Boolean(editingTurnRef.current),
+    ));
+  }
+  useLayoutEffect(() => {
+    queueEditorRef.current = (owner, current, mode = 'manual') => owner.api === api && owner.botId === botId && sameBrokerTarget(owner.identity, identity)
+      ? captureQueueEditor(current, mode) : null;
+    return () => { queueEditorRef.current = null; };
+  });
 
   useEffect(() => {
     if (editingTurn) {
@@ -360,11 +389,7 @@ export function RemotePendingComposer({
     const insertion =
       pendingQuote.mode === 'append'
         ? pendingQuote.text
-        : pendingQuote.text
-            .split('\n')
-            .slice(0, 6)
-            .map(line => `> ${line}`)
-            .join('\n') + '\n\n';
+        : formatQuoteReplyPrefix(pendingQuote.text);
     if (hasCenterFileRefs(composer.bodyParts)) {
       composer.editBodyParts(appendTextToBodyParts(composer.bodyParts, insertion, '\n'));
     } else {
@@ -425,17 +450,13 @@ export function RemotePendingComposer({
   const refreshOutboxPending = useCallback(async () => {
     const seq = ++outboxFetchSeqRef.current;
     try {
-      const page = await api.pending(identity, 'pending_list', { options: { state: 'pending', limit: 50 } });
+      const { records } = await listPendingForRecall({ api, identity, botId });
       if (!mountedRef.current || outboxFetchSeqRef.current !== seq) return;
-      setOutboxPendingItems(
-        page.items.filter(
-          item => item.kind === 'primary' && item.botId === botId && item.targetDeviceId === identity.targetDeviceId,
-        ),
-      );
+      setOutboxPage({ owner: outboxOwner, records });
     } catch {
       // Ignore local outbox read errors
     }
-  }, [api, identity, botId]);
+  }, [api, identity, botId, outboxOwner]);
 
   useEffect(() => {
     void refreshOutboxPending();
@@ -694,139 +715,39 @@ export function RemotePendingComposer({
   const stopBusy = Boolean(stopping);
   const runAbort = async () => {
     if (stopBusy) return;
+    const session = draftSessionRef.current;
+    setNotice('');
     setStopError('');
     try {
       await onAbort();
-      void refreshOutboxPending();
     } catch (error) {
-      setStopError(errorText(error));
+      if (mountedRef.current && draftSessionRef.current === session) setStopError(errorText(error));
+    } finally {
+      if (mountedRef.current && draftSessionRef.current === session) void refreshOutboxPending();
     }
   };
 
-  const recallRemoteQueuedItem = async (item: UnifiedQueuedStripItem, mergeIntoDraft = true) => {
-    if (queueBusy) return;
-    if (mergeIntoDraft && (composer.attempt || blocked)) {
-      setNotice(
-        t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'),
-        'warning',
-      );
+  const recallRemoteQueuedItems = async (items: readonly UnifiedQueuedStripItem[], restore = true) => {
+    if (queueBusy || stopBusy) return;
+    if (restore && (composer.attempt || blocked)) {
+      setNotice(t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'), 'warning');
       return;
     }
-    const frozenKey = composerKeyRef.current ?? undefined;
+    const editor = captureQueueEditor();
+    if (!editor.current()) return;
     setQueueBusy(true);
     setNotice('');
     try {
-      let withdrawn: WithdrawnTurnItem[] = [];
-      if (item.source === 'outbox' && item.outboxRecord) {
-        const cancelled = await api.pending(identity, 'pending_cancel', { id: item.outboxRecord.id });
-        if (cancelled.state === 'rejected') {
-          withdrawn = [{
-            requestId: item.outboxRecord.requestId,
-            text: item.outboxRecord.text,
-            ...(item.outboxRecord.bodyParts?.length ? { bodyParts: item.outboxRecord.bodyParts } : {}),
-            ...(item.outboxRecord.attachments?.length ? { attachments: item.outboxRecord.attachments } : {}),
-            delivery: item.outboxRecord.delivery ?? 'followUp',
-          }];
-        }
-      } else {
-        if (!online || !api.transportConnected) {
-          onOffline();
-          return;
-        }
-        const res = await api.call(identity, 'withdrawQueued', { botId, requestId: item.requestId });
-        withdrawn = res.withdrawn ?? [];
-      }
-      for (const w of withdrawn) {
-        onClearPending(w.requestId);
-      }
-      if (mergeIntoDraft && withdrawn.length > 0) {
-        const attachmentIds = withdrawn.flatMap(w => w.attachments ?? []);
-        const resolvedAtts = await resolveAttachmentMetasByIds(
-          attachmentIds,
-          attachmentIds.length > 0 ? remoteFetcher : null,
-        );
-        composer.mergeRecalled(
-          withdrawn.map(w => extractEditableUserText(w.text)),
-          resolvedAtts,
-          frozenKey,
-          withdrawn.map(w =>
-            w.bodyParts && hasCenterFileRefs(w.bodyParts)
-              ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
-              : undefined,
-          ),
-        );
-        if (mountedRef.current) requestAnimationFrame(() => editorRef.current?.focus());
-      }
-      void refreshOutboxPending();
+      const target = { editor, botId, outbox: { api, identity, botId }, fetchAttachment: remoteFetcher, onConfirmed: onClearPending, t };
+      const confirmed = await recallQueuedSnapshot(target, items, requestId => {
+        if (!online || !api.transportConnected) throw new Error(t('目标设备离线。', 'Target offline.'));
+        return api.call(identity, 'withdrawQueued', { botId, requestId });
+      }, restore);
+      if (restore && confirmed.length && editor.current()) editorRef.current?.focus();
     } catch (error) {
-      if (mountedRef.current) setNotice(errorText(error));
+      if (editor.current()) setNotice(errorText(error));
     } finally {
-      if (mountedRef.current) setQueueBusy(false);
-    }
-  };
-
-  const recallAllRemoteQueued = async () => {
-    if (queueBusy) return;
-    if (composer.attempt || blocked) {
-      setNotice(
-        t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'),
-        'warning',
-      );
-      return;
-    }
-    const frozenKey = composerKeyRef.current ?? undefined;
-    setQueueBusy(true);
-    setNotice('');
-    try {
-      const outboxWithdrawn: WithdrawnTurnItem[] = [];
-      for (const rec of outboxPendingItems) {
-        if (rec.kind !== 'primary') continue;
-        const cancelled = await api.pending(identity, 'pending_cancel', { id: rec.id }).catch(() => null);
-        if (cancelled?.state === 'rejected') {
-          outboxWithdrawn.push({
-            requestId: rec.requestId,
-            text: rec.text,
-            ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
-            ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
-            delivery: rec.delivery ?? 'followUp',
-          });
-        }
-      }
-      let hostWithdrawn: WithdrawnTurnItem[] = [];
-      if (online && api.transportConnected) {
-        const res = await api.call(identity, 'withdrawQueued', { botId });
-        hostWithdrawn = res.withdrawn ?? [];
-      }
-      const combined: WithdrawnTurnItem[] = [];
-      const seen = new Set<string>();
-      for (const w of [...hostWithdrawn, ...outboxWithdrawn]) {
-        if (!w?.requestId || seen.has(w.requestId)) continue;
-        seen.add(w.requestId);
-        combined.push(w);
-        onClearPending(w.requestId);
-      }
-      if (combined.length > 0) {
-        const attachmentIds = combined.flatMap(w => w.attachments ?? []);
-        const resolvedAtts = await resolveAttachmentMetasByIds(
-          attachmentIds,
-          attachmentIds.length > 0 ? remoteFetcher : null,
-        );
-        composer.mergeRecalled(
-          combined.map(w => extractEditableUserText(w.text)),
-          resolvedAtts,
-          frozenKey,
-          combined.map(w =>
-            w.bodyParts && hasCenterFileRefs(w.bodyParts)
-              ? stripTrailingHostAttachmentLinesFromBodyParts(w.bodyParts, extractEditableUserText)
-              : undefined,
-          ),
-        );
-        if (mountedRef.current) requestAnimationFrame(() => editorRef.current?.focus());
-      }
-      void refreshOutboxPending();
-    } catch (error) {
-      if (mountedRef.current) setNotice(errorText(error));
-    } finally {
+      if (editor.current()) void refreshOutboxPending();
       if (mountedRef.current) setQueueBusy(false);
     }
   };
@@ -848,30 +769,9 @@ export function RemotePendingComposer({
     }
   };
 
-  // The editor can restore a rejected send only while this exact input is still mounted.
-  const localSubmission = useRef<{
-    requestId: string;
-    key: string;
-    content: DesktopDraftEntry;
-    pastedTexts?: PastedTextAttachment[];
-    quote?: QuoteReplyItem | null;
-  } | null>(null);
-  const reportRejected = (requestId: string, errorCode?: string) => {
+  const reportRejected = (requestId: string, errorCode?: string, showNotice = true) => {
     onClearPending(requestId);
-    if (!mountedRef.current) return;
-    const original = localSubmission.current;
-    if (original?.requestId === requestId && original.key === composerKeyRef.current) {
-      localSubmission.current = null;
-      const { text, files, attachments, bodyParts } = original.content;
-      for (const file of files) composer.addFile(file);
-      composer.mergeRecalled([text], attachments, original.key, bodyParts ? [bodyParts] : undefined);
-      if (original.pastedTexts && original.pastedTexts.length > 0) {
-        setPastedTexts(prev => [...original.pastedTexts!, ...prev]);
-      }
-      if (original.quote) {
-        onRestoreQuote?.(original.quote);
-      }
-    }
+    if (!showNotice || !mountedRef.current) return;
     setNotice(errorCode === 'AGY_HISTORY_CHANGED'
       ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
       : t('请求未被接收，详情见发送记录。', 'The request was not accepted. See Send Records for details.'), 'warning');
@@ -881,59 +781,48 @@ export function RemotePendingComposer({
   const unresolved = attempt?.phase === 'unconfirmed' && attempt.input.kind === 'primary' &&
     attempt.input.botId === botId && attempt.input.targetDeviceId === identity.targetDeviceId ? attempt : null;
   const submitted = unresolved?.input.kind === 'primary' ? unresolved.input : null;
-  const requestId = submitted?.requestId ?? (!attempt && blocked ? pending?.requestId : undefined);
-  const requestText = submitted?.text ?? pending?.text;
+  const ownerKey = `remote:${identity.profileId}:${identity.targetDeviceId}:${botId}`;
+  const cold = !attempt && blocked && pending?.botKey === ownerKey ? pending : undefined;
+  const requestId = submitted?.requestId ?? cold?.requestId;
   const recoveredAttempt = useRef('');
   useEffect(() => {
-    if (!unresolved || !submitted || recoveredAttempt.current === unresolved.id) return;
+    if (!unresolved || !submitted || recoveredAttempt.current === unresolved.id ||
+        (pending && (pending.requestId !== submitted.requestId || pending.botKey !== ownerKey || pending.phase === 'accepted'))) return;
     recoveredAttempt.current = unresolved.id;
-    onStarted(submitted.requestId, submitted.text, submitted.attachments, submitted.delivery, submitted.bodyParts);
-    onUnconfirmed(submitted.requestId);
-  }, [unresolved, submitted, onStarted, onUnconfirmed]);
+    if (!pending) onStarted(submitted.requestId, submitted.text, submitted.attachments, submitted.delivery, submitted.bodyParts);
+    if (pending?.phase !== 'recovering') onUnconfirmed(submitted.requestId);
+  }, [unresolved, submitted, pending, ownerKey, onStarted, onUnconfirmed]);
 
-  useReceiptRecovery(JSON.stringify([composer.key, identity.generation, requestId]), Boolean(composer.key && requestId),
-    online && api.transportConnected, async current => {
-      if (!requestId || !composer.key) return;
-      const handle = unresolved && { key: composer.key, attemptId: unresolved.id };
-      const matches = (item: PendingRecord) => item.kind === 'primary' && item.requestId === requestId &&
-        item.botId === botId && item.targetDeviceId === identity.targetDeviceId && item.text === requestText;
-      const id = unresolved?.pendingId ?? (pending?.requestId === requestId ? pending.pendingId : null);
-      let record = id ? await api.pending(identity, 'pending_get', { id }) : null;
-      if (!record) {
-        let cursor: PendingCursor | null = null;
-        for (let n = 0; n < 20 && current(); n++) {
-          const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
-          record = page.items.find(matches) ?? null;
-          if (record || !page.nextCursor) break;
-          cursor = page.nextCursor;
-        }
-      }
-      if (!current() || (record && !matches(record))) return;
-      if (record?.state === 'sending' || record?.state === 'unconfirmed') {
-        record = await api.pending(identity, 'pending_reconcile', { id: record.id });
-        if (!current() || (record && !matches(record))) return;
-      }
-      if (record && (record.state === 'rejected' || record.state === 'pending')) {
-        if (handle) {
-          composer.setPending(handle, record.id);
-          composer.finishSend(handle);
-        }
-        if (record.state === 'rejected') reportRejected(requestId, record.lastError?.code);
-        else {
-          // Release the optimistic UI only. The durable pending record is still available for an explicit send.
-          onClearPending(requestId);
-          setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
-        }
-        void refreshOutboxPending();
+  useReceiptRecovery(JSON.stringify([composer.key, identity.generation, pending?.scopeKey, requestId]), Boolean(composer.key && requestId),
+    online && api.transportConnected, async active => {
+      if (!requestId || !composer.key || !pending || pending.botKey !== ownerKey || pending.requestId !== requestId) return;
+      const entry = readRecoveryEntry();
+      if (!entry || entry.pending !== pending) return;
+      const input = { kind: 'primary' as const, targetDeviceId: identity.targetDeviceId, botId, requestId, text: pending.text,
+        bodyParts: pending.bodyParts, attachments: pending.attachments, delivery: pending.delivery };
+      if (submitted && !sameComposerInput(input, submitted)) return;
+      const sameView = () => mountedRef.current && composerKeyRef.current === composer.key && readRecoveryEntry() === entry &&
+        !sending.current && composerReceiptIdentityCurrent(api, identity);
+      const current = () => active() && sameView();
+      const outcome = unresolved
+        ? await composer.reconcile({ key: composer.key, attemptId: unresolved.id }, { current, silent: true, pendingId: pending.pendingId, knownReceipt: entry.receipt })
+        : await readComposerReceipt(api, identity, input, pending.pendingId ?? null, () => !composerAttemptRef.current && current(), entry.receipt);
+      // Finishing the hot handle can itself stop the poll; the parent entry still fences its UI effects.
+      if (!sameView() || (!unresolved && (!active() || composerAttemptRef.current))) return;
+      if (outcome.action !== 'finished') {
+        if (outcome.recordId && !pending.pendingId) onQueued(requestId, outcome.recordId);
         return;
       }
-      const receipt = record?.state === 'accepted' && record.receipt
-        ? record.receipt as unknown as HostSubmission
-        : await api.call(identity, 'getSubmission', { botId, requestId });
-      if (!current() || !receipt || receipt.requestId !== requestId) return;
-      if (handle) composer.finishSend(handle);
-      localSubmission.current = null;
-      onAccepted(receipt as HostSubmission);
+      if (outcome.disposition === 'rejected') reportRejected(requestId, outcome.errorCode ?? undefined);
+      else if (outcome.receipt) {
+        if (outcome.receipt !== entry.receipt) onAccepted(outcome.receipt);
+      } else {
+        onClearPending(requestId);
+        if (outcome.disposition === 'queued') {
+          setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
+        }
+      }
+      void refreshOutboxPending();
     });
 
   // 命令先等后端成功，成功后才清空当前输入；失败/离线不宣称已保存，仅保留本会话当前输入框内容。
@@ -961,6 +850,7 @@ export function RemotePendingComposer({
           composerTextRef.current.trim() === command
         ) {
           composerSessionRef.current += 1;
+          draftSessionRef.current += 1;
           composer.editText('');
         }
         if (mountedRef.current) {
@@ -976,8 +866,18 @@ export function RemotePendingComposer({
     }
   };
 
+  const primaryDraft = {
+    text: composer.text,
+    bodyParts: composer.bodyParts,
+    attachments: composer.attachments,
+    pastedTexts,
+    quoteText: activeQuote?.text,
+    taskPrefix: taskContext?.prefix,
+    filePathLines: composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`),
+  };
   const slash = useSlashAutocomplete({
     text: effectiveText,
+    allowTypedCommands: canDispatchPrimaryChatSlash(primaryDraft),
     disabled: Boolean(editingTurn) || Boolean(composer.attempt) || blocked || commandLocked || hasRemoteFileRefs,
     onText: text => composer.editText(text),
     onRun: command => void runCommand(command),
@@ -1032,211 +932,118 @@ export function RemotePendingComposer({
     !composer.attempt;
   const steerModifierHeld = useModifierSteerPreview(steerPreviewActive);
   const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
-  const showRemoteComposerStop =
-    !editSubmitting &&
-    shouldShowComposerStop({
-      phase: activity.phase,
-      online,
-      archived: false,
-      isStopping: isStoppingPhase,
-      canStop,
-    });
-
+  const editReady = canSubmitEdit && online && api.transportConnected && !editSubmitting && !waitingForReceipt &&
+    !composer.attempt && !commandLocked && !imageUploading && !fileUploading;
   const send = async (delivery: TurnDeliveryMode = 'followUp') => {
     if (editingTurn) {
-      onSubmitEditTurn?.();
+      if (editReady && !sending.current) onSubmitEditTurn?.();
       return;
     }
     if (isPreLlmPhase || isStoppingPhase || waitingForReceipt || sending.current || commandLocked || blocked || imageUploading) return;
-    const hasChips = hasCenterFileRefs(composer.bodyParts);
-    const trimmedParts = hasChips ? trimBodyParts(composer.bodyParts) : [];
-    const trimmed = hasChips ? flattenBodyParts(trimmedParts) : composer.text.trim();
-    const attachmentIds = composer.attachments.map((a) => a.id);
-    const capturedPastedTexts = pastedTexts;
-    const capturedQuote = activeQuote;
-    if (!trimmed && !hasChips && attachmentIds.length === 0 && capturedPastedTexts.length === 0) return;
-    const command = !hasChips ? parseSlashCommand(trimmed) : undefined;
-    if (command && attachmentIds.length === 0 && capturedPastedTexts.length === 0) {
-      await runCommand(command);
+    const prepared = preparePrimaryChatSend(primaryDraft, {
+      includeModel: Boolean(onOpenModel), includeContext: Boolean(onOpenContext),
+    });
+    if (!prepared) return;
+    if (prepared.kind === 'command') {
+      await runCommand(prepared.command);
       return;
     }
-    const uiCommand = !hasChips && attachmentIds.length === 0 && capturedPastedTexts.length === 0
-      ? parseUiSlashCommand(trimmed)
-      : undefined;
-    if (uiCommand === '/model' && onOpenModel) {
+    if (prepared.kind === 'shortcut') {
       composer.editText('');
-      onOpenModel();
-      return;
-    }
-    if (uiCommand === '/context' && onOpenContext) {
-      composer.editText('');
-      onOpenContext();
+      if (prepared.command === '/model') onOpenModel?.();
+      else onOpenContext?.();
       return;
     }
     if (!online || !api.transportConnected) {
       onOffline();
       return;
     }
+    if (!composerReceiptIdentityCurrent(api, identity)) return;
+    const { rawText: trimmed, payload } = prepared;
+    const capturedPastedTexts = pastedTexts;
+    const capturedQuote = activeQuote;
     const frozenTaskContext = taskContext;
-    const quotePrefix = formatQuoteReplyPrefix(capturedQuote);
-    const prefix = `${frozenTaskContext?.prefix ?? ''}${quotePrefix}`;
-    const filesSuffix = composer.files.length
-      ? composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`).join('\n')
-      : '';
-    let finalBodyParts: BodyPart[] | undefined;
-    let text: string;
-    if (hasChips) {
-      let parts = prefix ? transformBodyPartsWithPrefix(prefix, trimmedParts) : trimmedParts;
-      if (capturedPastedTexts.length > 0) {
-        const pastedSerialized = serializeMessageWithTextAttachments('', capturedPastedTexts);
-        if (pastedSerialized) {
-          parts = appendTextToBodyParts(parts, pastedSerialized, '\n\n');
-        }
-      }
-      if (filesSuffix) {
-        parts = normalizeBodyParts([
-          ...parts,
-          { type: 'text', text: `${parts.length > 0 ? '\n' : ''}${filesSuffix}` },
-        ]);
-      } else {
-        parts = normalizeBodyParts(parts);
-      }
-      finalBodyParts = parts;
-      text = flattenBodyParts(parts);
-    } else {
-      const mergedDraft = serializeMessageWithTextAttachments(trimmed, capturedPastedTexts);
-      const bodyText = prefix ? (mergedDraft ? `${prefix}${mergedDraft}` : prefix.trimEnd()) : mergedDraft;
-      text = bodyText + (filesSuffix ? (bodyText ? '\n' : '') + filesSuffix : '');
-    }
     composerSessionRef.current += 1;
+    draftSessionRef.current += 1;
     const started = composer.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
       botId,
       requestId: uuid(),
-      text,
-      ...(finalBodyParts ? { bodyParts: finalBodyParts } : {}),
-      ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+      ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
-    });
-    if (!started || started.attempt.input.kind !== 'primary') return;
-    if (capturedPastedTexts.length > 0) {
-      setPastedTexts([]);
-      pastedTextCounterRef.current = 1;
-    }
-    if (capturedQuote) {
-      onClearQuote?.();
-    }
-    const restoreExtraDraft = () => {
-      if (mountedRef.current && capturedPastedTexts.length > 0) {
-        setPastedTexts(prev => [...capturedPastedTexts, ...prev]);
+    }, action => {
+      if (capturedPastedTexts.length) {
+        setPastedTexts(prev => {
+          const rest = prev.filter(item => !capturedPastedTexts.includes(item));
+          return action === 'restore' ? [...capturedPastedTexts, ...rest] : rest;
+        });
       }
       if (capturedQuote) {
-        onRestoreQuote?.(capturedQuote);
+        if (action === 'consume' && activeQuoteRef.current === capturedQuote) onClearQuote?.();
+        if (action === 'restore' && (!activeQuoteRef.current || activeQuoteRef.current === capturedQuote)) onRestoreQuote?.(capturedQuote);
       }
-    };
+    });
+    if (!started || started.attempt.input.kind !== 'primary') return;
+    const input = started.attempt.input;
+    const { requestId } = input;
+    const current = () => mountedRef.current && composerKeyRef.current === started.key && composerReceiptIdentityCurrent(api, identity);
     sending.current = true;
     setSendingNow(true);
-    const requestId = started.attempt.input.requestId;
-    localSubmission.current = {
-      requestId,
-      key: started.handle.key,
-      content: { text: composer.text, files: composer.files, attachments: composer.attachments, bodyParts: composer.bodyParts },
-      ...(capturedPastedTexts.length > 0 ? { pastedTexts: capturedPastedTexts } : {}),
-      ...(capturedQuote ? { quote: capturedQuote } : {}),
-    };
-    onStarted(requestId, text, started.attempt.input.attachments, started.attempt.input.delivery, finalBodyParts);
-    onUserSend?.();
     setNotice('');
     try {
-      await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-      if (!onPersist(requestId)) {
-        composer.markNotSent(started.handle, t('无法保存请求', 'Cannot save request'));
-        composer.releaseIfNotSent(started.handle);
-        localSubmission.current = null;
-        restoreExtraDraft();
-        onClearPending(requestId);
-        if (mountedRef.current) setNotice(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
-        return;
-      }
-      if (!api.transportConnected) {
-        composer.markNotSent(started.handle, t('目标离线', 'Target offline'));
-        composer.releaseIfNotSent(started.handle);
-        localSubmission.current = null;
-        restoreExtraDraft();
-        onClearPending(requestId);
-        onOffline();
-        return;
-      }
-      let enqueuedPending;
-      try {
-        enqueuedPending = await api.pending(identity, 'pending_enqueue', { input: started.attempt.input });
-      } catch (error) {
-        const message = errorText(error);
-        if ((error as { outcome?: string })?.outcome === 'not-sent') {
-          composer.markNotSent(started.handle, message);
-          composer.releaseIfNotSent(started.handle);
-          localSubmission.current = null;
-          restoreExtraDraft();
-          onClearPending(requestId);
-          if (mountedRef.current) setNotice(message);
-        } else {
-          composer.markUnconfirmed(started.handle);
-          onUnconfirmed(requestId);
-          if (mountedRef.current) setNotice('');
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => onQueued(requestId, id), current, async () => {
+        onStarted(requestId, input.text, input.attachments, input.delivery, input.bodyParts);
+        onUserSend?.();
+        await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        if (!current() || !composer.hasAttempt(started.handle)) throw new Error(t('连接或输入框已切换，未发送。', 'Connection or editor changed; not sent.'));
+        if (!onPersist(requestId)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
+        if (!api.transportConnected) {
+          onOffline();
+          throw new Error(t('目标离线，未发送。', 'Target offline; not sent.'));
         }
-        return;
-      }
-      composer.setPending(started.handle, enqueuedPending.id);
-      onQueued(requestId, enqueuedPending.id);
-      if (!api.transportConnected) {
-        composer.markUnconfirmed(started.handle);
+      });
+      // Ledger callbacks are scoped by the original requestId; transient UI belongs only to its source editor.
+      if (result.kind === 'superseded') return;
+      if (result.kind === 'not-sent') {
+        onClearPending(requestId);
+        if (current()) setNotice(errorText(result.error));
+      } else if (result.kind === 'queued') {
+        onClearPending(requestId);
+        if (current()) setNotice(t('消息仍在待发送列表中，请显式发送。', 'Message remains in the pending queue. Send it explicitly.'), 'info');
+      } else if (result.kind === 'rejected') {
+        reportRejected(requestId, result.record.lastError?.code, current());
+      } else if (result.kind === 'accepted') {
+        if (result.receipt && composerReceiptIdentityCurrent(api, identity)) {
+          try { onAccepted(result.receipt); }
+          catch (error) { api.reportError(error); }
+        } else onClearPending(requestId);
+        if (current()) mobileHaptic('tick');
+        if (result.receipt && current() && trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
+      } else {
         onUnconfirmed(requestId);
-        if (mountedRef.current) setNotice('');
-        void refreshOutboxPending();
-        return;
       }
-      try {
-        const sent = await api.pending(identity, 'pending_send', { id: enqueuedPending.id });
-        if (sent.state === 'accepted') {
-          localSubmission.current = null;
-          composer.finishSend(started.handle);
-          if (mountedRef.current) {
-            mobileHaptic('tick');
-            setNotice('');
-          }
-          if (sent.receipt) onAccepted(sent.receipt as unknown as HostSubmission);
-          if (trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
-        } else if (sent.state === 'rejected') {
-          composer.finishSend(started.handle);
-          reportRejected(requestId, sent.lastError?.code);
-        } else {
-          composer.markUnconfirmed(started.handle);
-          onUnconfirmed(requestId);
-          if (mountedRef.current) setNotice('');
-        }
-      } catch {
-        composer.markUnconfirmed(started.handle);
-        onUnconfirmed(requestId);
-        if (mountedRef.current) setNotice('');
-      }
-      void refreshOutboxPending();
+    } catch (error) {
+      if (current()) setNotice(errorText(error));
     } finally {
       sending.current = false;
       if (mountedRef.current) setSendingNow(false);
+      if (current()) void refreshOutboxPending();
     }
   };
 
   const dockActionsRef = useRef({
     composer,
-    recallRemoteQueuedItem,
-    recallAllRemoteQueued,
+    outboxOwner,
+    editorSession,
+    recallRemoteQueuedItems,
     steerRemoteQueuedItem,
   });
   dockActionsRef.current = {
     composer,
-    recallRemoteQueuedItem,
-    recallAllRemoteQueued,
+    outboxOwner,
+    editorSession,
+    recallRemoteQueuedItems,
     steerRemoteQueuedItem,
   };
 
@@ -1247,6 +1054,10 @@ export function RemotePendingComposer({
     const items: ConditionDockItem[] = [];
 
     if (!isEditing && queuedStripItems.length > 0) {
+      const recall = (snapshot: readonly UnifiedQueuedStripItem[], restore = true) => {
+        const actions = dockActionsRef.current;
+        if (actions.outboxOwner === outboxOwner && actions.editorSession === editorSession) void actions.recallRemoteQueuedItems(snapshot, restore);
+      };
       items.push({
         id: 'remote-queue',
         priority: 30,
@@ -1259,9 +1070,9 @@ export function RemotePendingComposer({
             items={queuedStripItems}
             disabled={queueBusy || stopBusy}
             canSteer={canSteerRemote}
-            onRecall={item => void dockActionsRef.current.recallRemoteQueuedItem(item, true)}
-            onRecallAll={() => void dockActionsRef.current.recallAllRemoteQueued()}
-            onDiscard={item => void dockActionsRef.current.recallRemoteQueuedItem(item, false)}
+            onRecall={item => recall([item])}
+            onRecallAll={snapshot => recall(snapshot)}
+            onDiscard={item => recall([item], false)}
             onSteer={canSteerRemote ? (item => void dockActionsRef.current.steerRemoteQueuedItem(item)) : undefined}
             tr={t}
           />
@@ -1302,6 +1113,8 @@ export function RemotePendingComposer({
   }, [
     hasComposerAttempt,
     isEditing,
+    outboxOwner,
+    editorSession,
     queuedStripItems,
     queueBusy,
     stopBusy,
@@ -1449,7 +1262,7 @@ export function RemotePendingComposer({
                 }
               }}
               transport={filesTransport}
-              disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+              disabled={Boolean(editSubmitting) || commandLocked || (!editingTurn && (Boolean(composer.attempt) || blocked))}
               placeholder={
                 editingTurn
                   ? t('修改消息内容…', 'Edit message…')
@@ -1459,10 +1272,7 @@ export function RemotePendingComposer({
               }
               slashActive={slash.open}
               submitOnEnter={!coarsePointer}
-              onSubmit={() => {
-                if (editingTurn) onSubmitEditTurn?.();
-                else if (!isPreLlmPhase && !isStoppingPhase) void send('followUp');
-              }}
+              onSubmit={() => void send('followUp')}
               onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickCenterFiles() : undefined}
               onClickFile={onPreviewFile}
               onPasteImages={files => pickRemoteImages('photos', files)}
@@ -1486,7 +1296,7 @@ export function RemotePendingComposer({
                 }
                 if (e.altKey && e.key === 'ArrowUp' && !editingTurn && queuedStripItems.length > 0 && !queueBusy) {
                   e.preventDefault();
-                  void recallRemoteQueuedItem(queuedStripItems[queuedStripItems.length - 1], true);
+                  void recallRemoteQueuedItems([queuedStripItems[queuedStripItems.length - 1]]);
                   return;
                 }
                 if (slash.onKeyDown(e)) return;
@@ -1497,8 +1307,7 @@ export function RemotePendingComposer({
                 }
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  if (editingTurn) onSubmitEditTurn?.();
-                  else if (!isPreLlmPhase && !isStoppingPhase) void send(canSteerRemote ? 'steer' : 'followUp');
+                  void send(canSteerRemote ? 'steer' : 'followUp');
                 }
               }}
             />
@@ -1517,7 +1326,7 @@ export function RemotePendingComposer({
             </button>
           ) : null}
 
-          {!editingTurn && !hasRemoteDraft && !showRemoteComposerStop && !isStoppingPhase && (
+          {!editingTurn && !hasRemoteDraft && !showComposerStop && !isStoppingPhase && (
             <button
               type="button"
               className="grok-composer-mic-inline is-unsupported"
@@ -1579,7 +1388,7 @@ export function RemotePendingComposer({
                     <button
                       type="button"
                       className="grok-composer-action-pill send"
-                      disabled={waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
+                      disabled={(Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
                       onClick={() => void send('followUp')}
                       aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
                     >
@@ -1587,12 +1396,12 @@ export function RemotePendingComposer({
                     </button>
                   </>
                 ) : null}
-                {showRemoteComposerStop ? (
+                {showComposerStop ? (
                   <button
                     type="button"
                     className="grok-composer-action-pill stop"
                     aria-label={t('停止此 Bot', 'Stop this bot')}
-                    onClick={() => void runAbort()}
+                    onClick={() => onRequestStop(runAbort)}
                   >
                     <Square size={15} />
                   </button>

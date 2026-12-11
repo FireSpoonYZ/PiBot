@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { openCenterStore } from '../../center-server/data/index.js';
 import { GoogleMcpError } from '../../center-server/google-workspace/google-mcp-http.js';
 import { openGoogleRules } from '../../center-server/google-workspace/rules.js';
+import { createCenterApi } from '../src/center-admin/transport.ts';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -220,6 +221,22 @@ test('a partial Calendar read with HTTP 429 keeps the existing reminder and hono
   await rules.tick();
   assert.equal(calls.length, 5);
   assert.equal((await rules.manage('list')).items[0].runtime.rateLimited, false);
+});
+
+test('the Center admin client removes a rule by id without discarding unsupported target constraints', async (t) => {
+  const env = fixture(t);
+  const { id } = await env.save();
+  const api = createCenterApi({
+    request(method, path, body) {
+      assert.equal(method, 'POST');
+      assert.equal(path, '/api/google/rules/remove');
+      return env.rules.manage('remove', body);
+    },
+  });
+  await assert.rejects(api.removeGoogleRule({ id, deviceId: 'another-device' }), { code: 'INVALID_ARGUMENT' });
+  assert.deepEqual(env.store.listGoogleRules().map(rule => rule.id), [id]);
+  await api.removeGoogleRule({ id });
+  assert.deepEqual(env.store.listGoogleRules(), []);
 });
 
 test('legacy Gmail from is migrated to a paused rule; only an explicit clear can resume it', async (t) => {

@@ -233,8 +233,6 @@ const DYNAMIC_ASSET_RE = /(?:require\s*\.\s*resolve|createRequire\s*\([^)]*\)\s*
 
 // npm archives for the pinned @earendil-works packages omit LICENSE files;
 // use the verified in-repo upstream MIT copies if any are ever bundled.
-// @vectorize-io/hindsight-client 0.9.2 publishes dist/src/generated only, so its
-// MIT text must also be kept in-repo (licenses/hindsight-client-0.9.2-MIT.txt).
 // standardwebhooks 1.1.1 (arrives with the anthropic-messages API through
 // @anthropic-ai/sdk) ships no license file either. Its npm manifest declares MIT,
 // but the repository at the npm gitHead commit only carries the Apache-2.0 LICENSE
@@ -252,7 +250,6 @@ const UPSTREAM_LICENSE_ALLOWLIST = new Map([
   ['@earendil-works/pi-durable', { version: PI_MAIN_VERSION, declared: 'MIT', license: 'pi-1.5.2-MIT.txt' }],
   ['@earendil-works/pi-mcp', { version: PI_MAIN_VERSION, declared: 'MIT', license: 'pi-1.5.2-MIT.txt' }],
   ['@earendil-works/pi-telemetry', { version: PI_MAIN_VERSION, declared: 'MIT', license: 'pi-1.5.2-MIT.txt' }],
-  ['@vectorize-io/hindsight-client', { version: '0.9.2', declared: 'MIT', license: 'hindsight-client-0.9.2-MIT.txt' }],
   ['standardwebhooks', { version: '1.1.1', declared: 'MIT', license: 'standardwebhooks-1.1.1-LICENSE.txt' }],
   // Desktop UI packages (consumed through UI_NPM_PACKAGES, not the broker
   // bundle): remark-math 6.0.0 and rehype-katex 7.0.1 publish no license file

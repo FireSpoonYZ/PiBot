@@ -15,6 +15,7 @@ import {
   resolveAttachmentMetasByIds,
 } from '../src/composerFlowControl.ts';
 
+import { recallQueuedSnapshot } from '../src/queuedRecall.ts';
 import { createControlClient } from '../../host-core/control-client.js';
 import { openControlServer } from '../../host-core/control-server.js';
 import { createLocalControlAdapter } from '../../host-core/local-control-adapter.js';
@@ -575,12 +576,71 @@ test('pending-store & pending-client: legacy v1 migration, delivery: steer persi
   }
 });
 
+test('pending-client close joins in-flight rows and a queued send before reopen', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-pending-close-'));
+  const replies = { first: createDeferred(), second: createDeferred() };
+  const calls = [];
+  const options = {
+    dataRoot, deviceId: 'dev-client',
+    call(_device, method, { requestId }, { signal }) {
+      calls.push({ method, requestId, signal });
+      return replies[requestId].promise;
+    },
+  };
+  let client;
+  try {
+    client = openPendingClient(options);
+    const enqueue = (requestId) => client.enqueue({ kind: 'primary', targetDeviceId: 'host', botId: 'bot', requestId, text: 'test' });
+    const first = await enqueue('first');
+    const second = await enqueue('second');
+    const firstSend = client.send(first.id);
+    const secondSend = client.send(second.id);
+    let queuedError;
+    client.send(second.id).catch((err) => { queuedError = err; });
+    await waitUntil(() => calls.length >= 2, { label: 'both submits dispatched' });
+
+    let reentrantClose;
+    calls[0].signal.addEventListener('abort', () => { reentrantClose = client.close(); });
+    const closing = client.close();
+    assert.equal(reentrantClose, closing);
+    assert.equal(client.close(), closing);
+    assert.ok(calls.every(({ signal }) => signal.aborted));
+    await assert.rejects(client.send(first.id), /pending client is closed/);
+
+    const receipt = { botId: 'bot', requestId: 'first', conversationId: null, submissionId: null, status: 'queued', answerText: null, reason: null };
+    replies.first.resolve(receipt);
+    const accepted = await firstSend;
+    assert.equal(accepted.state, 'accepted');
+    assert.deepEqual(accepted.receipt, receipt);
+    await new Promise(setImmediate);
+    assert.throws(() => openPendingStore(dataRoot, options.deviceId).close(), { code: 'PENDING_BUSY' });
+
+    const notSent = { code: 'NOT_CONNECTED', outcome: 'not-sent' };
+    replies.second.reject(notSent);
+    await closing;
+    assert.equal(queuedError?.message, 'pending client is closed');
+    const retryable = await secondSend;
+    assert.equal(retryable.state, 'pending');
+    assert.deepEqual(retryable.lastError, notSent);
+    client = openPendingClient(options);
+    assert.deepEqual(await client.get(first.id), accepted);
+    assert.deepEqual(await client.get(second.id), retryable);
+    assert.deepEqual(calls.map(({ method, requestId }) => [method, requestId]), [['submit', 'first'], ['submit', 'second']]);
+  } finally {
+    replies.first.resolve();
+    replies.second.resolve();
+    await client?.close();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('end-to-end full stack: followUp queue, withdrawQueued without stopping, steerQueued + delivery:steer postTools injection, abort recall, and editMessage (strict RUNTIME_BUSY + rewind + reset boundary + live rebind)', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'pibot-flow-e2e-'));
   const botCwd = mkdtempSync(join(tmpdir(), 'pibot-flow-cwd-'));
   const liveAbort = new AbortController();
   let liveLoopPromise = Promise.resolve();
   let server = null;
+  let outbox;
   try {
 
   const apiName = `mock-flow-api-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -865,12 +925,13 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
     requestId: 'req-follow-keep',
     text: '排队保留到下一轮',
   });
-  await localAdapter(server.deviceId, 'submit', {
-    botId: bot.botId,
-    requestId: 'req-follow-withdraw',
-    text: '这条准备不停止直接撤回修改',
-    attachments: [uploadedAtt.id],
+  outbox = openPendingClient({ dataRoot: join(rootDir, 'client'), deviceId: 'client', call: localAdapter });
+  const queued = await outbox.enqueue({
+    kind: 'primary', targetDeviceId: server.deviceId, botId: bot.botId,
+    requestId: 'req-follow-withdraw', text: '这条准备不停止直接撤回修改', attachments: [uploadedAtt.id],
   });
+  const clicked = mergeQueuedStripItems([], [queued], bot.botId, server.deviceId);
+  assert.equal((await outbox.send(queued.id)).state, 'accepted');
 
   const liveUserReqIds = () =>
     (liveState?.history ?? [])
@@ -900,10 +961,22 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
   assert.deepEqual(await histUserReqIds(), ['req-turn-1']);
 
   // Withdraw ONLY req-follow-withdraw WITHOUT stopping Turn 1!
-  const singleWithdraw = await localAdapter(server.deviceId, 'withdrawQueued', {
-    botId: bot.botId,
-    requestId: 'req-follow-withdraw',
-  });
+  let singleWithdraw;
+  const identity = { targetDeviceId: server.deviceId, profileId: 'test', generation: 1, kind: 'local' };
+  const ids = await recallQueuedSnapshot({
+    botId: bot.botId, t: (_, en) => en, editor: { handled: new Set(), current: () => true },
+    outbox: { identity, botId: bot.botId, api: { identity, transportConnected: true, async pending(owner, op, { id }) {
+      assert.equal(owner, identity);
+      assert.equal(op, 'pending_get');
+      return outbox.get(id);
+    } } },
+  }, clicked, async requestId => {
+    assert.equal(requestId, queued.requestId);
+    assert.equal(singleWithdraw, undefined, 'only one targeted Host withdrawal');
+    singleWithdraw = await localAdapter(server.deviceId, 'withdrawQueued', { botId: bot.botId, requestId });
+    return singleWithdraw;
+  }, false);
+  assert.deepEqual(ids, [queued.requestId]);
   assert.deepEqual(singleWithdraw, {
     botId: bot.botId,
     withdrawn: [
@@ -1539,6 +1612,7 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
   } finally {
     liveAbort.abort();
     await liveLoopPromise.catch(() => {});
+    await outbox?.close();
     if (server) await server.close();
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(botCwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

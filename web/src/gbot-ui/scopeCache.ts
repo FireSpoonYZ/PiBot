@@ -1,6 +1,6 @@
 // gbot-ui lane：首帧同步分区判定与群聊/scope 会话 localStorage 缓存辅助（纯函数、无 DOM/React 依赖）。
 // 供 useChatPins / HostPage / useScopeConversations 与 Node 单元测试共用，消除冷启动首帧分区切换（H4）与群聊延迟插入（H3）跳动。
-import type { DesktopIdentity } from '../../../desktop/web/src/scope-api';
+import type { DesktopIdentity } from '../connection/types.ts';
 import type { MessageMember, MessageScope, ScopeInfo } from '../../../host-core/index.js';
 
 /** 与 CenterGate / native 桥共用的既有 active center URL localStorage 键名。 */

@@ -3,10 +3,12 @@ import type * as React from 'react';
 import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
+import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import { LabelStack } from '../layout';
 import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
+import { currentBotModelRefs } from './botModelDisplay';
 import { readTabCache, writeTabCache } from './cache';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
 import { errorMessage } from './transport';
@@ -199,6 +201,8 @@ export function DevicesTab({
   const loadGenRef = useRef(0);
   const runtimeGenRef = useRef(0);
   const botEditorGenRef = useRef(0);
+  // A directory refresh can supersede the model labels, never the editor's CAS revision.
+  const modelReads = useRef({ started: 0, directory: 0, picker: 0, editor: 0 });
 
   const { showNotice, clearNotice } = useCaTabNotices('devices', active);
 
@@ -325,17 +329,25 @@ export function DevicesTab({
   );
 
   const loadAll = useCallback(async () => {
-    const [sync, pickerRes, activeCodes] = await Promise.all([
+    const read = ++modelReads.current.started;
+    const [sync, activeCodes] = await Promise.all([
       api.getBotSync(),
-      api.getModelPicker().catch(() => null),
       api.listActivePairingCodes().catch(() => [] as ActivePairingCodeInfo[]),
     ]);
-    // Also fetch listDevices in case oauthAdminEnabled/platform is enriched there
-    const devList = await api.listDevices().catch(() => sync.devices);
+    // Read the default after the directory: two parallel endpoints are not an atomic model snapshot.
+    const [pickerRes, devList] = await Promise.all([
+      api.getModelPicker().catch(() => null),
+      api.listDevices().catch(() => sync.devices),
+    ]);
     const mergedDevices = devList.length > 0 ? devList : sync.devices;
+    if (pickerRes && read > modelReads.current.picker) {
+      modelReads.current.picker = read;
+      setPicker(pickerRes);
+    }
+    if (read < modelReads.current.directory) return;
+    modelReads.current.directory = read;
     setDevices(mergedDevices);
     setBots(sync.bots ?? []);
-    if (pickerRes) setPicker(pickerRes);
     void refreshRuntimeStatuses(mergedDevices);
 
     // Sync first non-expired active pairing code if we do not already have a newer one with full code text
@@ -685,7 +697,7 @@ export function DevicesTab({
         const currentCfg = await api.getBotModelConfig(targetDevice.deviceId, created.botId);
         await api.putBotModelConfig(targetDevice.deviceId, created.botId, {
           expectedRevision: currentCfg.revision,
-          value: { modelRef: newBotModelRef },
+          value: applyBotModelOverridePatch(currentCfg.overrides, { modelRef: newBotModelRef }),
         });
       }
       setActiveModal(null);
@@ -751,6 +763,7 @@ export function DevicesTab({
   // In-page Bot configuration sub-view
   const openBuiltinBotConfig = async (bot: CenterBotRef) => {
     const gen = ++botEditorGenRef.current;
+    const read = modelReads.current.started;
     setActiveModal(null);
     setCfgBot(bot);
     setCfgTab('basic');
@@ -781,7 +794,8 @@ export function DevicesTab({
         api.getBotLearningStatus(bot.deviceId, bot.botId).catch(() => null),
       ]);
       if (gen !== botEditorGenRef.current) return;
-      if (modelCfg) setCfgModel(modelCfg);
+      modelReads.current.editor = read;
+      setCfgModel(modelCfg);
       if (cwdCfg) {
         const nextCwd = cwdCfg.value ?? '';
         setCfgCwd(nextCwd);
@@ -826,12 +840,9 @@ export function DevicesTab({
     setCfgInlineError('');
     setCfgInlineNotice('');
     try {
-      const nextOverrides = { ...cfgModel.overrides };
-      if (modelRef) nextOverrides.modelRef = modelRef;
-      else delete nextOverrides.modelRef;
       const updated = await api.putBotModelConfig(targetDeviceId, targetBotId, {
         expectedRevision: cfgModel.revision,
-        value: nextOverrides,
+        value: applyBotModelOverridePatch(cfgModel.overrides, { modelRef }),
       });
       publishBotModelConfigChange({
         kind: 'bot',
@@ -840,6 +851,7 @@ export function DevicesTab({
         config: updated,
       });
       if (botEditorGenRef.current === gen) {
+        modelReads.current.editor = modelReads.current.started;
         setCfgModel(updated);
         setCfgInlineNotice(
           modelRef
@@ -1211,12 +1223,20 @@ export function DevicesTab({
   const renderBotConfigSubView = () => {
     if (!cfgBot) return null;
 
-    const liveBot = bots.find(b => b.deviceId === cfgBot.deviceId && b.botId === cfgBot.botId) ?? cfgBot;
+    const directoryBot = bots.find(b => b.deviceId === cfgBot.deviceId && b.botId === cfgBot.botId);
+    const liveBot = directoryBot ?? cfgBot;
     const ownerDevice = devices.find(d => d.deviceId === liveBot.deviceId);
     const botOnline = Boolean(liveBot.online ?? ownerDevice?.online);
-    const currentEffectiveModel = cfgModel?.overrides.modelRef
-      ? picker?.models.find(m => m.modelRef === cfgModel.overrides.modelRef)?.name || cfgModel.overrides.modelRef
+    const followsGlobalModel = cfgModel !== null && cfgModel.overrides.modelRef === undefined;
+    const modelName = (ref?: string | null) => ref && (picker?.models.find(m => m.modelRef === ref)?.name || ref);
+    const read = modelReads.current;
+    const refs = cfgModel && currentBotModelRefs(cfgModel, read.directory > read.editor ? directoryBot : undefined,
+      read.picker > read.editor && (read.picker === read.directory || directoryBot?.resolvedModel?.source !== 'center_default')
+        ? picker?.defaultModel : undefined);
+    const currentEffectiveModel = refs
+      ? modelName(refs.effective) || t('未配置模型', 'Model not set')
       : botModelDisplay(liveBot).label;
+    const cfgDefaultName = refs ? modelName(refs.global) || t('未设置', 'Not set') : globalDefaultName;
     const profileDirty =
       cfgName !== savedProfile.name ||
       cfgDesc !== savedProfile.description ||
@@ -1283,19 +1303,20 @@ export function DevicesTab({
                   <div className="ca-section-head">
                     <h3 className="ca-section-title">{t('模型配置', 'Model selection')}</h3>
                     <span className="ca-muted">
-                      {cfgModelBusy ? t('保存中…', 'Saving…') : t('点击即保存', 'Saves immediately')}
+                      {!cfgModel ? t('模型配置未加载', 'Model settings unavailable')
+                        : cfgModelBusy ? t('保存中…', 'Saving…') : t('点击即保存', 'Saves immediately')}
                     </span>
                   </div>
                   <div className="ca-section-body">
                     <div className="ca-model-list ca-model-list-sm">
                       <button
                         type="button"
-                        className={`ca-model-option ${!cfgModel?.overrides.modelRef ? 'is-selected' : ''}`}
+                        className={`ca-model-option ${followsGlobalModel ? 'is-selected' : ''}`}
                         disabled={cfgModelBusy || !cfgModel}
                         onClick={() => void handleSetBotModel(null)}
                       >
-                        <span>{t(`跟随全局默认（${globalDefaultName}）`, `Follow global default (${globalDefaultName})`)}</span>
-                        {!cfgModel?.overrides.modelRef && <Check size={14} aria-hidden="true" />}
+                        <span>{t(`跟随全局默认（${cfgDefaultName}）`, `Follow global default (${cfgDefaultName})`)}</span>
+                        {followsGlobalModel && <Check size={14} aria-hidden="true" />}
                       </button>
                       {sortedPickerModels.map(m => {
                         const selected = cfgModel?.overrides.modelRef === m.modelRef;

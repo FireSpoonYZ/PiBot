@@ -1,7 +1,7 @@
-import { defineOperation } from './schema.js';
+import { readOperation, writeOperation } from './schema.js';
 
 export const operations = [
-  defineOperation({
+  writeOperation({
     name: 'dispatch_send_bot_message',
     description:
       'Durably dispatch a message to an authorized target Bot via Center Webhook delivery. ' +
@@ -47,10 +47,8 @@ export const operations = [
       },
     },
     required: ['deviceId', 'botId', 'requestId', 'message'],
-    readOnly: false,
-    destructive: false,
   }),
-  defineOperation({
+  readOperation({
     name: 'dispatch_get_bot_message',
     description:
       'Read the durable delivery status and, once status is "succeeded", the single corresponding answerText for a previously dispatched Bot message. ' +
@@ -77,18 +75,12 @@ export const operations = [
       },
     },
     required: ['deviceId', 'botId', 'requestId'],
-    readOnly: true,
-    destructive: false,
   }),
-  defineOperation({
+  readOperation({
     name: 'dispatch_list_targets',
     description:
       'List active, non-archived Bot targets authorized for the authenticated caller so messages can be dispatched without manually copying deviceId/botId or granting pibot:bots:read. ' +
       'Reads targets exclusively from the trusted OAuth actor grant and returns only { targets: [{ deviceId, botId, name }] }, without exposing SOUL documents, cwd, descriptions, or tokens.',
-    properties: {},
-    required: [],
-    readOnly: true,
-    destructive: false,
     audiences: ['oauth'],
   }),
 ];

@@ -14,7 +14,7 @@ import { GoogleCapabilitySection } from '../../../web/src/google/GoogleCapabilit
 import { isSharedGoogleCapabilityEntry } from '../../../web/src/google/googleCopy';
 import { BotMemorySection } from '../../../web/src/memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../../../web/src/memory/types';
-import { flatFields, globallyReady, initialOverride, isObject, useBotCapabilities } from './useBotCapabilities';
+import { flatFields, globallyReady, initialOverride, isObject, useBotCapabilities } from '../../../web/src/bot-settings/useBotCapabilities.ts';
 import './BotCapabilities.css';
 
 type Props = {

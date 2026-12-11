@@ -807,6 +807,30 @@ export function pickDefaultExistingAssistantBot<
   return anyOnline ?? active[0];
 }
 
+interface GoogleRuleFormValues extends Pick<GoogleRule, 'deviceId' | 'botId' | 'account' | 'source' | 'enabled' | 'instruction'> {
+  subjectContains: string;
+  calendar: string;
+  minutesBefore: string;
+}
+
+/** A form edit must leave filters it doesn't expose untouched, except for a paused sender migration. */
+export function buildGoogleRuleFormSaveBody(editingRule: GoogleRule | null, form: GoogleRuleFormValues): GoogleRule {
+  const clearLegacyFrom = editingRule && isLegacyFromPaused(editingRule);
+  return buildGoogleRuleSaveBody({
+    id: editingRule?.id,
+    deviceId: form.deviceId,
+    botId: form.botId,
+    account: form.account,
+    source: form.source,
+    enabled: !clearLegacyFrom && form.enabled,
+    from: clearLegacyFrom ? null : undefined,
+    instruction: form.instruction.trim(),
+    subjectContains: form.subjectContains,
+    calendar: form.calendar,
+    minutesBefore: parseCalendarMinutesBefore(form.minutesBefore),
+  });
+}
+
 /** Build a strictly whitelisted payload matching center-server/google-workspace/rules.js SAVE_ALLOWED_FIELDS. */
 export function buildGoogleRuleSaveBody(rule: GoogleRule): GoogleRule {
   const body: GoogleRule = {

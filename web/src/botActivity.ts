@@ -62,7 +62,7 @@ export function resolveBotActivity(
     return { ...fallbackActivity('failed', admissionSource), requestId };
   }
   if (admissionPhase === 'queued' || admissionPhase === 'checking' || admissionPhase === 'synchronizing') {
-    return fallbackActivity('preparing', admissionSource);
+    return { ...fallbackActivity('preparing', admissionSource), requestId: live.turnAdmission?.requestId ?? null };
   }
   if ((live.queuedCount ?? 0) > 0) return fallbackActivity('queued', admissionSource);
   return IDLE_ACTIVITY;
@@ -79,6 +79,20 @@ export function isBotActivityBusy(activity: BotActivity): boolean {
   );
 }
 
+/** Only read-only/lost history invalidates an edit. Waiting gates submit, never the draft or Stop. */
+export function historyEditAvailability({ writableHistory, waiting, activity, live, admission }: {
+  writableHistory: boolean;
+  waiting: boolean;
+  activity: BotActivity;
+  live?: { busy?: boolean; queuedCount?: number } | null;
+  admission: { phase: string } | null;
+}): 'unavailable' | 'waiting' | 'ready' {
+  if (!writableHistory) return 'unavailable';
+  if (waiting || isBotActivityBusy(activity) || live?.busy || (live?.queuedCount ?? 0) > 0 ||
+    (admission !== null && admission.phase !== 'failed')) return 'waiting';
+  return 'ready';
+}
+
 export function canStopBotActivity(activity: BotActivity): boolean {
   return (
     activity.phase === 'queued' ||
@@ -88,6 +102,19 @@ export function canStopBotActivity(activity: BotActivity): boolean {
     activity.phase === 'interrupting' ||
     (activity.phase === 'failed' && activity.requestId !== null)
   );
+}
+
+export type BotStopTarget = { key: string; requiresConfirmation: boolean };
+
+/** Retain identity across progress frames of one task, never across A → B → A. */
+export function nextBotStopTarget(previous: BotStopTarget | null, owner: string | null, activity: BotActivity): BotStopTarget | null {
+  if (owner === null || !canStopBotActivity(activity)) return null;
+  const { source, scopeId, requestId, startedAt } = activity;
+  const key = JSON.stringify([owner, source, scopeId, requestId, startedAt]);
+  return previous?.key === key ? previous : {
+    key,
+    requiresConfirmation: source === 'room' || source === 'dm' || source === 'background',
+  };
 }
 
 export function botActivityText(

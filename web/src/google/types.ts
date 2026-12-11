@@ -1,23 +1,31 @@
 // Shared Google Workspace & Bot Browser UI contracts for PiBot chat cards and capability views.
 // Aligned with center-server/google-workspace/* and the Host presentation protocol.
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
+  GoogleService as GoogleServiceKey,
+  GoogleServiceChoice,
+  GoogleServiceReadinessState,
+} from '../../../center-contract/google-workspace.js';
+
+export type { GoogleServiceChoice, GoogleServiceKey, GoogleServiceReadinessState };
+export type {
+  GoogleAssistantBaseOptions,
+  GoogleAssistantConfig,
+  GoogleAssistantCreateBotInput,
+  GoogleAssistantCreatedBot,
+  GoogleAssistantEventItem,
+  GoogleAssistantEventsResponse,
+  GoogleAssistantLastDelivery,
+  GoogleAssistantMode,
+  GoogleAssistantRemoveResponse,
+  GoogleAssistantResponse,
+  GoogleAssistantRuntime,
+  GoogleAssistantSaveRequest,
+  GoogleAssistantSetupRequest,
+  GoogleAssistantSetupResponse,
   GoogleRule as GoogleRuleDto,
   GoogleRuleSource,
-  GoogleServiceChoice,
 } from '../center-admin/types';
-export type { GoogleRuleDto, GoogleRuleSource, GoogleServiceChoice };
-
-
-export type GoogleServiceKey = 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets' | 'contacts';
-
-export type GoogleServiceReadinessState =
-  | 'ready'
-  | 'needs-permission'
-  | 'api-disabled'
-  | 'blocked-by-admin'
-  | 'invalid-client'
-  | 'error';
 
 export interface GoogleServiceReadiness {
   service: GoogleServiceKey;
@@ -243,119 +251,6 @@ export interface GoogleChatCardContext {
     conversationId?: number;
     cancelled?: boolean;
   }) => Promise<unknown>;
-}
-
-export type GoogleAssistantMode = 'dedicated' | 'existing';
-
-export interface GoogleAssistantConfig {
-  enabled: boolean;
-  deviceId: string;
-  botId: string;
-  mode: GoogleAssistantMode;
-  accounts: string[];
-  calendarEnabled: boolean;
-  calendarLeadMinutes: number;
-  revision: number;
-  listeningSince: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface GoogleAssistantLastDelivery {
-  eventId?: string;
-  eventKey?: string;
-  kind?: string;
-  status?: string;
-  deliveredAt?: string | null;
-  updatedAt?: string | null;
-  error?: { code?: string; message?: string } | null;
-}
-
-export interface GoogleAssistantRuntime {
-  status: string;
-  reason?: string | null;
-  detail?: string | null;
-  lastCheckedAt?: string | null;
-  lastEventAt?: string | null;
-  pendingDeliveryCount: number;
-  missedCount: number;
-  targetOnline?: boolean | null;
-  lastDelivery?: GoogleAssistantLastDelivery | null;
-}
-
-export interface GoogleAssistantResponse {
-  assistant: GoogleAssistantConfig | null;
-  runtime: GoogleAssistantRuntime | null;
-}
-
-export interface GoogleAssistantCreateBotInput {
-  role?: string;
-  description?: string;
-  modelRef?: string;
-  thinkingLevel?: string;
-  cwd?: string;
-}
-
-export interface GoogleAssistantBaseOptions {
-  accounts?: string[];
-  calendarEnabled?: boolean;
-  calendarLeadMinutes?: number;
-}
-
-export type GoogleAssistantSetupRequest =
-  | (GoogleAssistantBaseOptions & {
-      mode: 'dedicated';
-      deviceId: string;
-      botId?: string;
-      createBot?: GoogleAssistantCreateBotInput;
-    })
-  | (GoogleAssistantBaseOptions & {
-      mode: 'existing';
-      deviceId: string;
-      botId: string;
-    });
-
-export interface GoogleAssistantCreatedBot {
-  deviceId: string;
-  botId: string;
-  role: string;
-  soulApplied?: boolean;
-  modelApplied?: boolean;
-}
-
-export interface GoogleAssistantSetupResponse extends GoogleAssistantResponse {
-  createdBot?: GoogleAssistantCreatedBot | null;
-}
-
-export interface GoogleAssistantSaveRequest extends GoogleAssistantBaseOptions {
-  enabled: boolean;
-  deviceId: string;
-  botId: string;
-  mode: GoogleAssistantMode;
-  expectedRevision?: number;
-}
-
-export interface GoogleAssistantRemoveResponse {
-  removed: boolean;
-}
-
-export interface GoogleAssistantEventItem {
-  id: string;
-  eventKey?: string;
-  deviceId?: string;
-  botId?: string;
-  account?: string | null;
-  kind?: string;
-  status: string;
-  requestId?: string;
-  createdAt?: string;
-  updatedAt?: string;
-  expiresAt?: string | null;
-  error?: { code?: string; message?: string } | null;
-}
-
-export interface GoogleAssistantEventsResponse {
-  items: GoogleAssistantEventItem[];
 }
 
 export interface GoogleBotSyncDevice {

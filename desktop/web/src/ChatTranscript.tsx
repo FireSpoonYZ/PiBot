@@ -1,6 +1,6 @@
 // 桌面端合并对话流（设计 5.3）：raw 历史分页 + live 实时窗口 → 统一 ChatTurn 渲染。
-// 合并语义与手机端 Host.tsx 一致：同 entry id 以 raw 历史为准（工具/思考细节更全），
-// live.history 只补齐尚未分页到的新窗口，不作为全量历史覆盖；历史问卷只读。
+// 同 id 保留 raw 的工具/思考细节；live 窗口补缺及投影问卷状态，不替代分页历史。
+// 断流后仍保留窗口独有的条目，但已持久化条目不再接受旧状态。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   CSSProperties,
@@ -22,12 +22,14 @@ import {
   chatTurnsWithoutToolOutput,
   hasAssistantVisibleContent,
   isBotDmTurn,
-  latestEntryChannel,
-  mergeHistoryWaitProjection,
-  parseHistoryEntries,
+  isHiddenLiveChannel,
+  liveAfterHistoryCutoff,
+  mergePrimaryHistoryEntries,
   normalizeAttribution,
+  parseHistoryEntries,
   resolveAssistantCopyText,
   resolveAssistantFailureDetail,
+  resolveHistoryCutoff,
   type ChatTurn,
   type KnownBotSummary,
 } from '../../../web/src/chatTurnModel';
@@ -360,11 +362,6 @@ function TurnContextMenu({
   );
 }
 
-function numericId(item: Record<string, unknown>): number {
-  const id = Number(item.id);
-  return Number.isFinite(id) ? id : 0;
-}
-
 export function ChatTranscript({
   entries,
   live,
@@ -429,36 +426,14 @@ export function ChatTranscript({
   const [hasUnseenBelow, setHasUnseenBelow] = useState(false);
   const botKey = avatarKey ?? `${bot.deviceId}:${bot.botId}`;
   const viewMemoryKey = `${botKey}:${bot.primaryConversationId}`;
-  const effectiveClearedThrough = useMemo(() => {
-    let cutoff =
-      typeof clearedThroughEntryId === 'number' &&
-      Number.isSafeInteger(clearedThroughEntryId) &&
-      clearedThroughEntryId > 0
-        ? clearedThroughEntryId
-        : 0;
-    for (const item of asArray<Record<string, unknown>>(live?.history)) {
-      if (item?.kind === 'pi.reset') {
-        const id = numericId(item);
-        if (id > cutoff) cutoff = id;
-      }
-    }
-    for (const item of entries) {
-      if (item?.kind === 'pi.reset') {
-        const id = numericId(item as unknown as Record<string, unknown>);
-        if (id > cutoff) cutoff = id;
-      }
-    }
-    return cutoff;
-  }, [clearedThroughEntryId, live?.history, entries]);
-  const effectiveLive = useMemo(() => {
-    if (!live || effectiveClearedThrough <= 0) return live;
-    const history = asArray<Record<string, unknown>>(live.history);
-    const hasMarker = history.some((item) => item?.kind === 'pi.reset' && numericId(item) >= effectiveClearedThrough);
-    if (hasMarker) return live;
-    const lastId = typeof live.lastEntryId === 'number' && Number.isFinite(live.lastEntryId) ? live.lastEntryId : null;
-    if (lastId !== null && lastId > effectiveClearedThrough) return live;
-    return history.some((item) => numericId(item) > effectiveClearedThrough) ? live : null;
-  }, [live, effectiveClearedThrough]);
+  const effectiveClearedThrough = useMemo(
+    () => resolveHistoryCutoff(entries, live?.history, clearedThroughEntryId),
+    [clearedThroughEntryId, live?.history, entries],
+  );
+  const effectiveLive = useMemo(
+    () => liveAfterHistoryCutoff(live, effectiveClearedThrough),
+    [live, effectiveClearedThrough],
+  );
   const isBusy = effectiveLive?.busy === true;
   const liveActive = isBusy && !livePaused;
   const interactionDisabled = disabled || archived || livePaused;
@@ -476,52 +451,36 @@ export function ChatTranscript({
 
   // LiveGeneration.attribution（同 id 的 raw data.attribution 已由 raw 覆盖）；
   // 仍在生成的活轮用它标记协作来源/方向，不混同普通用户答案。
+  const rawLiveAttribution = (effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution;
   const liveAttribution = useMemo(
-    () => normalizeAttribution((effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution),
-    [effectiveLive?.generation],
+    () => normalizeAttribution(rawLiveAttribution),
+    [rawLiveAttribution],
   );
   const activeDurableWaits = interactionDisabled ? undefined : effectiveLive?.durableWaits;
-  const mergedItems = useMemo(() => {
-    // 与手机端 Host.tsx 相同：live 投影窗口先放，raw 分页后放（同 id 覆盖，细节更全），
-    // 同时合入 Host 投影的 durable wait 状态（缺省 = 不支持/离线 -> 只读；[] = 已知无活跃）。
-    // 断流暂停态（livePaused）下保留 live.history 补缺防闪烁，但同 id 条目完全以最新持久 raw 为准，
-    // 绝不用断流前的旧 live 覆盖交互卡片状态。
-    const byId = new Map<string, Record<string, unknown>>();
-    for (const item of asArray<Record<string, unknown>>(effectiveLive?.history)) {
-      const id = numericId(item);
-      if (effectiveClearedThrough > 0 && id > 0 && id <= effectiveClearedThrough) continue;
-      byId.set(String(item.id), mergeHistoryWaitProjection(item, undefined, activeDurableWaits));
-    }
-    for (const item of entries) {
-      const rec = item as unknown as Record<string, unknown>;
-      const id = numericId(rec);
-      if (effectiveClearedThrough > 0 && id > 0 && id <= effectiveClearedThrough) continue;
-      byId.set(
-        String(item.id),
-        mergeHistoryWaitProjection(rec, livePaused ? undefined : byId.get(String(item.id)), activeDurableWaits),
-      );
-    }
-    return [...byId.values()].sort((a, b) => numericId(a) - numericId(b));
-  }, [entries, effectiveLive?.history, effectiveClearedThrough, activeDurableWaits, livePaused]);
+  const mergedItems = useMemo(
+    () => mergePrimaryHistoryEntries(entries, effectiveLive?.history, activeDurableWaits, effectiveClearedThrough, livePaused),
+    [entries, effectiveLive?.history, effectiveClearedThrough, activeDurableWaits, livePaused],
+  );
 
   // 群聊（room）以及用户选择隐藏时的 Bot 间私聊（dm）不向主对话页吐出流式正文与工具名。
-  const liveChannel = liveAttribution?.channel ?? latestEntryChannel(mergedItems, bot.botId);
-  const liveIsCollaborative = isBusy && (liveChannel === 'room' || (hideBotDm && liveChannel === 'dm'));
+  const liveIsCollaborative = isBusy && isHiddenLiveChannel(mergedItems, bot.botId, liveAttribution, hideBotDm);
   const displayGeneratingText = liveIsCollaborative ? '' : liveGeneratingText;
+  const liveTools = effectiveLive?.tools;
+  const displayGeneratingBlocks = liveIsCollaborative ? undefined : effectiveLive?.generation?.blocks;
 
   const allTurns = useMemo<ChatTurn[]>(() =>
     parseHistoryEntries(mergedItems, effectiveClearedThrough, {
-      liveTools: asArray<Record<string, unknown>>(effectiveLive?.tools),
+      liveTools: asArray<Record<string, unknown>>(liveTools),
       isBusy,
       liveGeneratingText: displayGeneratingText,
-      liveGeneratingBlocks: liveIsCollaborative ? undefined : effectiveLive?.generation?.blocks,
+      liveGeneratingBlocks: displayGeneratingBlocks,
       selfBotId: bot.botId,
       liveAttribution,
       trackAssistantTextEntries: true,
       knownBots,
       durableWaits: activeDurableWaits,
     }),
-  [mergedItems, effectiveClearedThrough, effectiveLive, isBusy, displayGeneratingText, liveAttribution, bot.botId, liveIsCollaborative, knownBots, activeDurableWaits]);
+  [mergedItems, effectiveClearedThrough, liveTools, isBusy, displayGeneratingText, displayGeneratingBlocks, liveAttribution, bot.botId, knownBots, activeDurableWaits]);
 
   const activeLiveTool = useMemo(() => {
     if (livePaused || liveIsCollaborative || hideToolOutput) return null;

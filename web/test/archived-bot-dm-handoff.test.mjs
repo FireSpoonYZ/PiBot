@@ -205,8 +205,6 @@ async function openTestWorkEnv(t, { modelHandler, turnGateFn = null } = {}) {
     host,
     getHarness: () => harness,
     getWorkContexts: () => workContexts,
-    models,
-    defaultModel: 'mock/mock-chat',
     context,
     admitBot,
     getProfile: (botId) => makeProfile(host.getBot(botId) ?? { role: 'Assistant' }),

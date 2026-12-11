@@ -664,8 +664,11 @@ test('BotBoardResult preserves positive proactive alert across silent (pass) swe
   const entries = new Map();
 
   const initialBoardDoc = () => ({ taskId: null, lastResult: null });
+  const bot = { botId: 'bot-1', deviceId: 'dev-1', primaryConversationId: 'pub-1' };
   const harness = {
+    async getTask(taskId) { return { id: taskId, conversationId: 7 }; },
     async snapshot(docDef, convId) {
+      if (docDef === PrimaryIndex) return { byPrimary: { [bot.primaryConversationId]: 7 } };
       if (docDef === BotBoardResult) return boardDocs.get(convId) ?? initialBoardDoc();
       if (docDef === BotSessionState) return sessionDocs.get(convId) ?? null;
       if (docDef === LiveDoc) return liveDocs.get(convId) ?? null;
@@ -691,8 +694,13 @@ test('BotBoardResult preserves positive proactive alert across silent (pass) swe
     },
   };
 
+  const sessions = createBotSessionRuntime({
+    host: { deviceId: bot.deviceId, listBots: () => [bot] },
+    getHarness: () => harness,
+  });
   let dedicatedFlag = false;
   const hooks = botBoardResultHooks(() => harness, {
+    isProactiveAssistantTurn: sessions.isProactiveAssistantTurn,
     isDedicatedAssistantBot: () => dedicatedFlag,
   });
 
@@ -713,8 +721,9 @@ test('BotBoardResult preserves positive proactive alert across silent (pass) swe
       attribution: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE, channel: 'primary' },
     },
   });
-  submissions.set(100, { id: 100, type: 'input', entry: 10 });
-  liveDocs.set(7, { run: { taskId: 1, inputs: [100] } });
+  submissions.set(100, { id: 100, type: 'input', conversationId: 7, entry: 10 });
+  liveDocs.set(7, { run: { taskId: 1, first: 10, inputs: [100] } });
+  assert.equal(await sessions.isProactiveAssistantTurn(7, 1, {}), true);
   await hooks.beforeRequest({}, makeApi(1), {});
 
   sessionDocs.set(7, {
@@ -756,8 +765,8 @@ test('BotBoardResult preserves positive proactive alert across silent (pass) swe
       turn: { sender: { kind: 'host', sourceType: GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } },
     },
   });
-  submissions.set(101, { id: 101, type: 'input', entry: 12 });
-  liveDocs.set(7, { run: { taskId: 2, inputs: [101] } });
+  submissions.set(101, { id: 101, type: 'input', conversationId: 7, entry: 12 });
+  liveDocs.set(7, { run: { taskId: 2, first: 12, inputs: [101] } });
   await hooks.beforeRequest({}, makeApi(2), {});
   // Prior positive alert MUST still be intact during and after the silent sweep!
   assert.deepEqual(boardDocs.get(7).lastResult, afterPositive);
@@ -782,8 +791,8 @@ test('BotBoardResult preserves positive proactive alert across silent (pass) swe
     kind: USER_MESSAGE_KIND,
     data: { requestId: 'req-u1', attribution: { kind: 'user', channel: 'primary' } },
   });
-  submissions.set(102, { id: 102, type: 'input', entry: 14 });
-  liveDocs.set(7, { run: { taskId: 3, inputs: [102] } });
+  submissions.set(102, { id: 102, type: 'input', conversationId: 7, entry: 14 });
+  liveDocs.set(7, { run: { taskId: 3, first: 14, inputs: [102] } });
   await hooks.beforeRequest({}, makeApi(3), {});
   assert.equal(boardDocs.get(7).lastResult, null);
 
@@ -799,6 +808,13 @@ test('BotBoardResult preserves positive proactive alert across silent (pass) swe
   assert.equal(boardDocs.get(7).lastResult.summary, GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW);
   assert.equal(boardDocs.get(7).lastResult.kind, undefined);
   assert.equal(boardDocs.get(7).lastResult.summary.includes('salary'), false);
+
+  // A proactive submission belonging to another conversation must not preserve this result.
+  entries.set(16, { ...entries.get(12), id: 16 });
+  submissions.set(103, { id: 103, type: 'input', conversationId: 8, entry: 16 });
+  liveDocs.set(7, { run: { taskId: 4, first: 16, inputs: [103] } });
+  await hooks.beforeRequest({}, makeApi(4), {});
+  assert.equal(boardDocs.get(7).lastResult, null);
 
   // computeCompletedLastPreview matrix.
   assert.deepEqual(

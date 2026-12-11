@@ -55,6 +55,7 @@ import {
   GOOGLE_SERVICE_CHOICES,
   assistantRuntimeBadgeMeta,
   buildGoogleAssistantSetupPayload,
+  buildGoogleRuleFormSaveBody,
   buildGoogleRuleSaveBody,
   buildReadinessRows,
   calendarMinutesBeforeInputValue,
@@ -1256,28 +1257,18 @@ export function GoogleTab({
       setRuleFormError(t('请填写触发后交给 Bot 的指令', 'Enter the instruction for the Bot.'));
       return;
     }
-    const minutes = parseCalendarMinutesBefore(ruleMinutesBefore);
     const editingRule = modal.editing;
-    const clearLegacyFrom = Boolean(editingRule && isLegacyFromPaused(editingRule));
-
-    const payload: GoogleRule = {
-      ...(editingRule?.id ? { id: editingRule.id } : {}),
+    const payload = buildGoogleRuleFormSaveBody(editingRule, {
       deviceId,
       botId,
       account: ruleAccount.trim(),
       source: ruleSource,
-      enabled: !clearLegacyFrom && ruleEnabled,
-      instruction: ruleInstruction.trim(),
-      ...(clearLegacyFrom ? { from: null } : {}),
-      ...(ruleSource === 'gmail'
-        ? {
-            subjectContains: ruleSubject.trim() || null,
-          }
-        : {
-            calendar: ruleCalendar.trim() || 'primary',
-            minutesBefore: minutes,
-          }),
-    };
+      enabled: ruleEnabled,
+      instruction: ruleInstruction,
+      subjectContains: ruleSubject,
+      calendar: ruleCalendar,
+      minutesBefore: ruleMinutesBefore,
+    });
 
     setRuleBusy(true);
     try {
@@ -1331,11 +1322,7 @@ export function GoogleTab({
     setDeletingRule(true);
     setRulesError('');
     try {
-      await api.removeGoogleRule({
-        id: rule.id,
-        deviceId: rule.deviceId,
-        botId: rule.botId,
-      });
+      await api.removeGoogleRule({ id: rule.id });
       setModal(null);
       await loadRules(activeBots);
       setBanner({

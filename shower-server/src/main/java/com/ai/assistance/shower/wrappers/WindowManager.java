@@ -19,11 +19,8 @@ import java.util.function.ObjIntConsumer;
 
 public final class WindowManager {
 
-    public static final int DISPLAY_IME_POLICY_LOCAL = 0;
-    public static final int DISPLAY_IME_POLICY_FALLBACK_DISPLAY = 1;
-    public static final int DISPLAY_IME_POLICY_HIDE = 2;
-
     private static final String TAG = "ShowerWindowManager";
+    private static final int DISPLAY_IME_POLICY_LOCAL = 0;
     private static final int CAPTURE_TIMEOUT_MS = 4000;
 
     private final IInterface manager;
@@ -135,32 +132,15 @@ public final class WindowManager {
         }
     }
 
-    private Method getSetDisplayImePolicyMethod() throws NoSuchMethodException {
-        if (setDisplayImePolicyMethod == null) {
-            Class<?> cls = manager.getClass();
-            if (Build.VERSION.SDK_INT >= 31) {
-                setDisplayImePolicyMethod = cls.getMethod("setDisplayImePolicy", int.class, int.class);
-            } else {
-                setDisplayImePolicyMethod = cls.getMethod("setShouldShowIme", int.class, boolean.class);
-            }
-        }
-        return setDisplayImePolicyMethod;
-    }
-
-    public void setDisplayImePolicy(int displayId, int displayImePolicy) {
+    public void setLocalImePolicy(int displayId) {
         if (displayId < 0) {
             return;
         }
         try {
-            Method method = getSetDisplayImePolicyMethod();
-            if (Build.VERSION.SDK_INT >= 31) {
-                method.invoke(manager, displayId, displayImePolicy);
-            } else if (displayImePolicy != DISPLAY_IME_POLICY_HIDE) {
-                boolean shouldShowIme = displayImePolicy == DISPLAY_IME_POLICY_LOCAL;
-                method.invoke(manager, displayId, shouldShowIme);
-            } else {
-                Log.w(TAG, "DISPLAY_IME_POLICY_HIDE is not supported before Android 12");
+            if (setDisplayImePolicyMethod == null) {
+                setDisplayImePolicyMethod = manager.getClass().getMethod("setDisplayImePolicy", int.class, int.class);
             }
+            setDisplayImePolicyMethod.invoke(manager, displayId, DISPLAY_IME_POLICY_LOCAL);
         } catch (NoSuchMethodException e) {
             Log.e(TAG, "setDisplayImePolicy method not found", e);
         } catch (Exception e) {

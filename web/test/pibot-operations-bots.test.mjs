@@ -651,6 +651,7 @@ test('create, update_profile, set_primary, set_model, set_cwd, set_avatar enforc
   assert.equal(modelUpdated.overrides.modelRef, 'openai/gpt-5');
   assert.equal(modelUpdated.overrides.thinkingLevel, 'high');
   assert.equal('codemode' in modelUpdated.overrides, false);
+  assert.deepEqual(ownerCalls.at(-1).body.value, { modelRef: 'openai/gpt-5', thinkingLevel: 'high' });
 
   await assert.rejects(
     () =>
@@ -965,6 +966,24 @@ test('production invokeOwnerAction and openCenterStore: bots_list uses reusable 
     assert.equal(listedAfter.bots[0].resolvedModel.source, 'center_default');
     assert.equal(listedAfter.bots[0].avatar.eyeStyle, 'sleepy');
     assert.equal(listedAfter.bots[0].avatar.mouthStyle, 'grin');
+
+    const target = { deviceId: 'dev-1', botId: 'bot-1' };
+    const legacy = store.putBotModelConfig(target.deviceId, target.botId, cleared.revision, { modelRef: null });
+    const patched = await handlers.pibot_bot_set_model(
+      { ...target, expectedRevision: legacy.revision, codemode: false }, oauthActor,
+    );
+    assert.deepEqual(patched.overrides, { modelRef: null, codemode: false });
+    assert.equal(patched.effective.modelRef, null);
+    assert.equal(patched.revision, legacy.revision + 1);
+
+    const followGlobal = { ...target, modelRef: null };
+    await assert.rejects(
+      () => handlers.pibot_bot_set_model({ ...followGlobal, expectedRevision: legacy.revision }, oauthActor),
+      { code: 'REVISION_CONFLICT' },
+    );
+    const inherited = await handlers.pibot_bot_set_model({ ...followGlobal, expectedRevision: patched.revision }, oauthActor);
+    assert.deepEqual(inherited.overrides, { codemode: false });
+    assert.equal(inherited.effective.modelRef, 'openai/gpt-5');
   } finally {
     store.close();
     fs.rmSync(dataRoot, { recursive: true, force: true });

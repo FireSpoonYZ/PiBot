@@ -1,9 +1,8 @@
-import { defineDoc, LiveDoc, ResetEntry } from '@earendil-works/pi-durable';
-import { BotSessionState, GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } from './bot-session-context.js';
+import { defineDoc, ResetEntry } from '@earendil-works/pi-durable';
 import { projectToolPresentation } from './tool-presentation.js';
 import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 
-export { GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE };
+export { GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } from './bot-session-context.js';
 export const GOOGLE_ASSISTANT_BOARD_RESULT_KIND = 'proactive-google';
 export const GOOGLE_ASSISTANT_DESENSITIZED_BOARD_SUMMARY = '有新的邮件或日程待查看';
 export const GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW = '邮件与日程更新';
@@ -38,61 +37,6 @@ function bounded(text, max) {
   return text.slice(0, max).toWellFormed();
 }
 
-function isGoogleAssistantEntryData(data) {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-  if (data.turn?.sender?.kind === 'host' && data.turn?.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE) {
-    return true;
-  }
-  if (data.attribution?.kind === 'host' && data.attribution?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE) {
-    return true;
-  }
-  return false;
-}
-
-async function detectProactiveTurnFromHarness(harness, conversationId, taskId, context) {
-  if (!harness || conversationId === undefined || conversationId === null) return false;
-  const taskKey = taskId !== undefined && taskId !== null ? String(taskId) : null;
-  if (typeof harness.snapshot === 'function' && taskKey !== null) {
-    try {
-      const sessionState = await harness.snapshot(BotSessionState, conversationId, context);
-      const reqId = sessionState?.turnByTask?.[taskKey];
-      const turn = typeof reqId === 'string' && reqId !== ''
-        ? (sessionState?.completedTurns?.[reqId] ??
-           (sessionState?.activeTurn?.requestId === reqId ? sessionState.activeTurn : null))
-        : (sessionState?.activeTurn?.taskId !== undefined && String(sessionState.activeTurn.taskId) === taskKey
-          ? sessionState.activeTurn
-          : null);
-      if (turn) {
-        return turn.sender?.kind === 'host' && turn.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
-      }
-    } catch {
-      // Fall through to LiveDoc inspection.
-    }
-    // Note: host.bot-board beforeRequest runs before host.request-context populates BotSessionState.turnByTask.
-    // Inspect LiveDoc.run.inputs -> submission.entry to identify the incoming turn reliably before beforeRequest clears.
-    try {
-      const live = await harness.snapshot(LiveDoc, conversationId, context);
-      const run = live?.run;
-      if (run && String(run.taskId) === taskKey && Array.isArray(run.inputs) && run.inputs.length > 0 && typeof harness.commit === 'function') {
-        for (const subId of run.inputs) {
-          const entry = await harness.commit(async (tx) => {
-            if (typeof tx.submission !== 'function' || typeof tx.entry !== 'function') return null;
-            const rec = await tx.submission(subId);
-            if (!rec || rec.type !== 'input' || rec.entry === undefined) return null;
-            return await tx.entry(rec.entry);
-          }, context);
-          if (entry && isGoogleAssistantEntryData(entry.data)) {
-            return true;
-          }
-        }
-      }
-    } catch {
-      // Ignore if mock harness lacks LiveDoc/submission lookup.
-    }
-  }
-  return false;
-}
-
 async function needsGoogleRedaction(dataPrivacy, conversationId, throughEntryId, callContext) {
   if (!dataPrivacy) return false;
   if (!Number.isSafeInteger(throughEntryId)) return true;
@@ -103,29 +47,22 @@ async function needsGoogleRedaction(dataPrivacy, conversationId, throughEntryId,
   }
 }
 
-export function botBoardResultHooks(getHarness, options = {}) {
+export function botBoardResultHooks(getHarness, { isProactiveAssistantTurn, isDedicatedAssistantBot, dataPrivacy }) {
+  if (typeof isProactiveAssistantTurn !== 'function') {
+    throw new TypeError('botBoardResultHooks requires isProactiveAssistantTurn');
+  }
   async function resolveIsProactiveTurn(conversationId, taskId, context) {
-    if (typeof options?.isProactiveAssistantTurn === 'function') {
-      try {
-        return Boolean(await options.isProactiveAssistantTurn(conversationId, taskId, context));
-      } catch {
-        return false;
-      }
+    try {
+      return Boolean(await isProactiveAssistantTurn(conversationId, taskId, context));
+    } catch {
+      return false;
     }
-    if (typeof options?.getTurnSourceType === 'function') {
-      try {
-        return (await options.getTurnSourceType(conversationId, taskId, context)) === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
-      } catch {
-        return false;
-      }
-    }
-    return detectProactiveTurnFromHarness(getHarness?.(), conversationId, taskId, context);
   }
 
   async function resolveIsDedicatedBot(conversationId, context) {
-    if (typeof options?.isDedicatedAssistantBot !== 'function') return false;
+    if (typeof isDedicatedAssistantBot !== 'function') return false;
     try {
-      return Boolean(await options.isDedicatedAssistantBot(conversationId, context));
+      return Boolean(await isDedicatedAssistantBot(conversationId, context));
     } catch {
       return false;
     }
@@ -168,7 +105,7 @@ export function botBoardResultHooks(getHarness, options = {}) {
           kind: GOOGLE_ASSISTANT_BOARD_RESULT_KIND,
         };
       } else {
-        const tainted = await needsGoogleRedaction(options.dataPrivacy, api.conversationId, run.answer, context);
+        const tainted = await needsGoogleRedaction(dataPrivacy, api.conversationId, run.answer, context);
         const isDedicated = await resolveIsDedicatedBot(api.conversationId, context);
         nextResult = {
           id: String(run.answer),

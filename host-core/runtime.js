@@ -827,8 +827,6 @@ export async function openRuntime(options) {
     host,
     getHarness: () => harness,
     getWorkContexts: () => workContexts,
-    models,
-    defaultModel,
     context: CTX,
     collaboration,
     // 工作决策的 stop/resume/advance 在同一 Bot 队列内执行；scope lane 在前，Bot lane 在后。
@@ -864,31 +862,7 @@ export async function openRuntime(options) {
     name: 'host.bot-board',
     hooks: [hook(GenerationTask, botBoardResultHooks(() => harness, {
       dataPrivacy,
-      isProactiveAssistantTurn: async (conversationId, taskId, context) => {
-        if (!harness || conversationId === undefined || conversationId === null) return false;
-        const taskKey = taskId !== undefined && taskId !== null ? String(taskId) : null;
-        if (taskKey !== null) {
-          const sessionState = await harness.snapshot(BotSessionState, conversationId, context);
-          const reqId = sessionState?.turnByTask?.[taskKey];
-          const turn = typeof reqId === 'string' && reqId !== ''
-            ? (sessionState?.completedTurns?.[reqId] ??
-               (sessionState?.activeTurn?.requestId === reqId ? sessionState.activeTurn : null))
-            : (sessionState?.activeTurn?.taskId !== undefined && String(sessionState.activeTurn.taskId) === taskKey
-              ? sessionState.activeTurn
-              : null);
-          if (turn) {
-            return turn.sender?.kind === 'host' && turn.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
-          }
-        }
-        const runContext = await sessions.getRunContext({ conversationId, taskId }, context);
-        return Boolean(
-          runContext?.events?.some(
-            (ev) =>
-              ev?.source === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE ||
-              ev?.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
-          ),
-        );
-      },
+      isProactiveAssistantTurn: sessions.isProactiveAssistantTurn,
       isDedicatedAssistantBot: async (conversationId, context) => {
         if (!harness || conversationId === undefined || conversationId === null) return false;
         try {

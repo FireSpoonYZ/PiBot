@@ -1,5 +1,12 @@
 # Third-party source notices
 
+## uqr (QR code generation)
+
+The embedded and standalone Center interfaces use [uqr 0.1.3](https://github.com/unjs/uqr),
+by Anthony Fu, based on the [QR Code generator by Project Nayuki](https://github.com/nayuki/QR-Code-generator).
+Its [MIT license and copyright notices](assets/licenses/uqr-0.1.3-MIT.txt) ship as
+`licenses/uqr-0.1.3-MIT.txt` in the Android, desktop and standalone Center web assets.
+
 ## Bitwarden Password Manager CLI
 
 The center image bundles the unmodified official npm OSS build of
@@ -215,13 +222,29 @@ The full verbatim license is retained at [`licenses/ws-MIT.txt`](licenses/ws-MIT
 
 ## Hindsight client SDK
 
-The host-core depends on **@vectorize-io/hindsight-client 0.9.2**, the generated client for the Hindsight memory service, under the MIT License:
+The separately distributed [Hindsight plugin](plugins/hindsight/package.json) pins **@vectorize-io/hindsight-client 0.9.2** (npm `gitHead` `ebad478240d3171bb88201ececda5e8d9883d22d`) and uses its [vendored SDK](plugins/hindsight/client/hindsight-sdk.js). The SDK is not an Android or desktop Host dependency. The Hindsight service itself is not part of this repository or the APK.
 
-- Copyright (c) 2025 Vectorize AI, Inc.
-- Exact npm version and registry integrity are pinned in [`host-core/package-lock.json`](host-core/package-lock.json); the npm registry records the package `gitHead` `ebad478240d3171bb88201ececda5e8d9883d22d` for 0.9.2.
-- The full verbatim license is retained at [`licenses/hindsight-client-0.9.2-MIT.txt`](licenses/hindsight-client-0.9.2-MIT.txt).
+The SDK's [upstream MIT license](licenses/hindsight-client-0.9.2-MIT.txt) is reproduced here for distributions that include the plugin:
 
-The published 0.9.2 archive contains only generated `dist` sources and no LICENSE file, so `host-core/build-android.js` and `host-core/build-desktop.js` use the pinned in-repo MIT copy above when packaging this exact version, and fail the build for any other version without a license file. This notice describes the bundled SDK only; the Hindsight service itself is not part of this repository or the APK.
+```text
+MIT License
+Copyright (c) 2025 Vectorize AI, Inc.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Tauri Android UI (`:tauri_ui`, module 18)
 

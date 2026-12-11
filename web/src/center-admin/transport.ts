@@ -37,10 +37,8 @@ import type {
   DeviceRuntimeStatus,
   DiscoveryResult,
   EnableRequest,
-  ExternalVaultCheckResult,
   ExternalVaultControlInput,
-  ExternalVaultListResult,
-  ExternalVaultStatus,
+  ExternalVaultControlResult,
   GoogleAssistantEventsResponse,
   GoogleAssistantRemoveResponse,
   GoogleAssistantResponse,
@@ -256,7 +254,6 @@ export function createFetchCenterTransport(options: FetchCenterTransportOptions 
     ): Promise<T> {
       const headers = new Headers();
       const isPublicQrAuth =
-        path === '/api/session' ||
         path === '/api/session/qr' ||
         (path.startsWith('/api/session/qr/') && path.endsWith('/claim'));
       if (method !== 'GET' && !isPublicQrAuth) {
@@ -561,7 +558,7 @@ export function createCenterApi(transport: CenterTransport) {
       }),
 
     // Vault
-    vaultControl: <T = ExternalVaultStatus | ExternalVaultListResult | ExternalVaultCheckResult>(
+    vaultControl: <T = ExternalVaultControlResult>(
       body: ExternalVaultControlInput,
     ) => req<T>('POST', '/api/vault/control', body),
 

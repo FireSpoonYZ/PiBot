@@ -1,13 +1,35 @@
 import type { Models, ModelCost, ModelInputLimits, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
-import type { CenterConnectionStatus, Provider, Model as CenterModel, ProviderCheckResult, DiscoveryResult, ActionRequest, ActionResult } from '../center-contract/index.js';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import type {
+  ActionRequest,
+  ActionResult,
   BodyPart,
   BotAvatar,
   BotLearningSettingsPatch,
+  CenterConnectionStatus,
   CenterFilePublishedPresentation,
+  DiscoveryResult,
+  ExternalVaultCheckResult,
+  ExternalVaultGrant,
+  ExternalVaultListResult,
+  ExternalVaultSource,
+  ExternalVaultStatus,
+  Model as CenterModel,
+  ModelCatalogItem,
+  Provider,
+  ProviderCheckResult,
+  ResolvedModelSummary,
 } from '../center-contract/index.js';
-export type { BodyPart, CenterFilePublishedPresentation } from '../center-contract/index.js';
+export type {
+  BodyPart,
+  CenterFilePublishedPresentation,
+  ExternalVaultGrant,
+  ExternalVaultItemMeta,
+  ExternalVaultSource,
+  ExternalVaultStatus,
+  ModelCatalogItem as ModelCatalogEntry,
+  ResolvedModelSummary,
+} from '../center-contract/index.js';
 import type {
   ShowerCreateOptions,
   ShowerFrame,
@@ -1651,17 +1673,9 @@ export interface ScopeDirectoryWatch {
 }
 
 /** Chat model catalog projection; ordered by modelRef UTF-8 bytes. */
-export interface ModelCatalogEntry {
-  modelRef: string;
-  name: string;
-  contextWindow: number;
-  maxTokens: number;
-  reasoning: boolean;
-}
-
 export interface ModelCatalog {
   defaultModel: string | null;
-  models: ModelCatalogEntry[];
+  models: ModelCatalogItem[];
 }
 
 export interface ControlHostInfo {
@@ -1704,85 +1718,118 @@ export interface ControlServer {
 export function openControlServer(options: OpenControlServerOptions): Promise<ControlServer>;
 
 export interface ControlClientCallOptions {
+  /** Cancels only HTTP; does not abort inference or roll back accepted imports/stop/resume operations. */
   signal?: AbortSignal;
 }
 
-export interface ControlClient {
-  getHostInfo(options?: ControlClientCallOptions): Promise<ControlHostInfo>;
-  listBots(options?: ControlClientCallOptions): Promise<BotRecord[]>;
-  createBot(input: CreateBotInput, options?: ControlClientCallOptions): Promise<BotRecord>;
-  updateBotProfile(input: UpdateBotProfileInput, options?: ControlClientCallOptions): Promise<BotRecord>;
+/**
+ * Method signatures identically shared by both `@e-launcher/host-core` and
+ * `@e-launcher/host-core/control-client` (`ControlClient`).
+ * Root-only methods and methods with entrypoint-specific option types belong on
+ * the respective `ControlClient` interface, not here.
+ */
+export interface ControlClientCommonMethods<
+  TCallOptions extends { signal?: AbortSignal } = ControlClientCallOptions,
+> {
+  getHostInfo(options?: TCallOptions): Promise<ControlHostInfo>;
+  listBots(options?: TCallOptions): Promise<BotRecord[]>;
+  createBot(input: CreateBotInput, options?: TCallOptions): Promise<BotRecord>;
+  updateBotProfile(input: UpdateBotProfileInput, options?: TCallOptions): Promise<BotRecord>;
+  getBot(botId: string, options?: TCallOptions): Promise<BotRecord>;
+  findByRequest(requestId: string, options?: TCallOptions): Promise<BotRecord>;
+  submit(botId: string, input: SubmissionInput, options?: TCallOptions): Promise<PrimarySubmission>;
+  getSubmission(botId: string, requestId: string, options?: TCallOptions): Promise<PrimarySubmission>;
+  uploadAttachment(botId: string, input: AttachmentUploadInput, options?: TCallOptions): Promise<ImageAttachment>;
+  getAttachment(botId: string, attachmentId: string, options?: TCallOptions): Promise<ImageAttachmentData>;
+  putBotFileChunk(botId: string, input: BotFileChunkInput, options?: TCallOptions): Promise<BotFileReceipt>;
+  getBotBoard(params: BotBoardParams, options?: TCallOptions): Promise<BotBoardSnapshot>;
+  clearHistory(botId: string, options?: TCallOptions): Promise<ClearHistoryResult>;
+  compact(botId: string, options?: TCallOptions): Promise<CompactResult>;
+  assertModelSelectionAllowed(botId: string, modelRef: string | null, options?: TCallOptions): Promise<{ botId: string; allowed: true }>;
+  abort(botId: string, options?: TCallOptions): Promise<AbortBotResult>;
+  withdrawQueued(botId: string, input?: WithdrawQueuedInput, options?: TCallOptions): Promise<WithdrawQueuedResult>;
+  steerQueued(botId: string, input: SteerQueuedInput, options?: TCallOptions): Promise<SteerQueuedResult>;
+  editMessage(botId: string, input: EditMessageInput, options?: TCallOptions): Promise<PrimarySubmission>;
+  contextStatus(botId: string, options?: TCallOptions): Promise<ContextStatus>;
+  getWorkContext(botId: string, scopeId: string, options?: TCallOptions): Promise<WorkContextRecord>;
+  syncWorkContext(botId: string, scopeId: string, input?: WorkSyncOptions, options?: TCallOptions): Promise<WorkSyncResult>;
+  workContextStatus(botId: string, scopeId: string, options?: TCallOptions): Promise<WorkContextStatus>;
+  /** Passive query; an authorized unbound scope returns status:'unbound'. */
+  getWorkActivity(botId: string, scopeId: string, options?: TCallOptions): Promise<WorkActivity>;
+  /** Persistent stop for this work context; does not affect primary/other scopes. */
+  stopWork(botId: string, scopeId: string, options?: TCallOptions): Promise<WorkActivity>;
+  /** Explicit resume for a current member; posts {}, not a global Runtime.resume(). */
+  resumeWork(botId: string, scopeId: string, options?: TCallOptions): Promise<WorkActivity>;
+  /* Module 12: managed-scope methods; also exposed via the module 14 remote v2 table. */
+  createScope(input: ScopeCreateInput, options?: TCallOptions): Promise<ScopeInfo>;
+  /** Latest state; a missing scope rejects with ControlApiError (404 SCOPE_NOT_FOUND), never null success. */
+  getScopeState(scopeId: string, options?: TCallOptions): Promise<ScopeInfo>;
+  updateScope(scopeId: string, input: ScopeUpdateInput, options?: TCallOptions): Promise<ScopeInfo>;
+  /** Authority-only room dissolve; resolves with the deletedAt tombstone ScopeInfo. */
+  deleteScope(scopeId: string, input: ScopeDeleteInput, options?: TCallOptions): Promise<ScopeInfo>;
+  /** Room-public user message ledger receipt; not delivery/inference completion. */
+  publishUserMessage(scopeId: string, input: UserMessageInput, options?: TCallOptions): Promise<StoredMessage>;
+  /* Module 13: eight Hindsight memory methods; also exposed via the module 14 remote v2 table. */
+  memoryStatus(botId: string, input?: MemoryStatusInput, options?: TCallOptions): Promise<MemoryStatus>;
+  recallMemory(botId: string, input: MemoryQueryInput, options?: TCallOptions): Promise<MemoryRecallResult>;
+  reflectMemory(botId: string, input: MemoryQueryInput, options?: TCallOptions): Promise<MemoryReflectResult>;
+  retainMemory(botId: string, input: MemoryRetainInput, options?: TCallOptions): Promise<MemoryRetainReceipt>;
+  getMemory(botId: string, input: MemoryLookupInput, options?: TCallOptions): Promise<MemoryGetResult>;
+  getMemorySource(botId: string, input: MemorySourceInput, options?: TCallOptions): Promise<MemorySourceResult>;
+  correctMemory(botId: string, input: MemoryCorrectionInput, options?: TCallOptions): Promise<MemoryCorrectionReceipt>;
+  retryMemory(botId: string, input: MemoryRetryInput, options?: TCallOptions): Promise<MemoryReceipt>;
+  /* Module 14: model catalog, scope message queries, settings and service status. */
+  getModelCatalog(options?: TCallOptions): Promise<ModelCatalog>;
+  getScopeMessage(scopeId: string, messageId: string, options?: TCallOptions): Promise<StoredMessage>;
+  getScopeMessageDelivery(scopeId: string, messageId: string, options?: TCallOptions): Promise<MessageDeliveryStatus>;
+  getLocalSettings(options?: TCallOptions): Promise<LocalSettingsSnapshot>;
+  replaceLocalSettings(input: SettingsUpdate, options?: TCallOptions): Promise<LocalSettingsSnapshot>;
+  getServiceStatus(options?: TCallOptions): Promise<HostServiceStatus>;
+  /* Per-Bot SOUL; set methods are CAS and never replayed. */
+  getBotSoul(botId: string, options?: TCallOptions): Promise<BotSoul>;
+  setBotSoul(botId: string, input: BotSoulUpdate, options?: TCallOptions): Promise<BotSoul>;
+  manageBotLearning(botId: string, input: BotLearningInput, options?: TCallOptions): Promise<Record<string, unknown>>;
+  reviewBotSkills(botId: string, input: BotSkillReviewInput, options?: TCallOptions): Promise<Record<string, unknown>>;
+  vaultControl(input: VaultControlInput, options?: TCallOptions): Promise<VaultControlResult>;
+  browserControl(input: BrowserControlInput, options?: TCallOptions): Promise<BrowserControlResult>;
+  googleSetupControl(botId: string, input: GoogleSetupControlPayload, options?: TCallOptions): Promise<GoogleSetupControlResult>;
+  googleSetupControl(input: GoogleSetupControlInput, options?: TCallOptions): Promise<GoogleSetupControlResult>;
+  respondGoogleApproval(input: GoogleApprovalResponseInput, options?: TCallOptions): Promise<GoogleApprovalResponseReceipt>;
+  /*
+   * Unified Shower (Android/Windows/Linux): same argument order as the Runtime
+   * methods, with this client's trailing {signal} options. The body stays the
+   * remote v2 params {botId, scopeId?, ...}; Actor/targetDeviceId are never
+   * client supplied. takeover/release are not replayed.
+   */
+  getShowerStatus(target: ShowerTarget, options?: TCallOptions): Promise<ShowerSession>;
+  createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions, options?: TCallOptions): Promise<ShowerSession>;
+  getShowerFrame(target: ShowerTarget, sessionId: string, limits?: ShowerFrameLimits, options?: TCallOptions): Promise<ShowerFrame>;
+  sendShowerInput(target: ShowerTarget, sessionId: string, input: ShowerInput, options?: TCallOptions): Promise<Record<string, unknown>>;
+  /** Aborts the matching conversation; resolves with the current status. */
+  takeoverShower(target: ShowerTarget, sessionId: string, options?: TCallOptions): Promise<ShowerSession>;
+  releaseShowerSession(target: ShowerTarget, sessionId: string, options?: TCallOptions): Promise<Record<string, unknown>>;
+  manageTasks(input: TaskActionInput, options?: TCallOptions): Promise<Record<string, unknown>>;
+}
+
+/**
+ * Root `@e-launcher/host-core` ControlClient view (73 methods).
+ * Add future root-only methods here (not on `ControlClientCommonMethods`) so they
+ * do not silently become part of `@e-launcher/host-core/control-client`.
+ */
+export interface ControlClient extends ControlClientCommonMethods {
   setPrimaryBot(botId: string, options?: ControlClientCallOptions): Promise<BotRecord>;
   archiveBot(botId: string, options?: ControlClientCallOptions): Promise<BotRecord>;
   unarchiveBot(botId: string, options?: ControlClientCallOptions): Promise<BotRecord>;
   deleteBot(botId: string, options?: ControlClientCallOptions): Promise<DeleteBotResult>;
-  getBot(botId: string, options?: ControlClientCallOptions): Promise<BotRecord>;
-  findByRequest(requestId: string, options?: ControlClientCallOptions): Promise<BotRecord>;
-  submit(botId: string, input: SubmissionInput, options?: ControlClientCallOptions): Promise<PrimarySubmission>;
-  getSubmission(botId: string, requestId: string, options?: ControlClientCallOptions): Promise<PrimarySubmission>;
-  uploadAttachment(botId: string, input: AttachmentUploadInput, options?: ControlClientCallOptions): Promise<ImageAttachment>;
-  getAttachment(botId: string, attachmentId: string, options?: ControlClientCallOptions): Promise<ImageAttachmentData>;
-  putBotFileChunk(botId: string, input: BotFileChunkInput, options?: ControlClientCallOptions): Promise<BotFileReceipt>;
   history(botId: string, options?: HistoryOptions & ControlClientCallOptions): Promise<HistoryPage>;
-  getBotBoard(params: BotBoardParams, options?: ControlClientCallOptions): Promise<BotBoardSnapshot>;
-  clearHistory(botId: string, options?: ControlClientCallOptions): Promise<ClearHistoryResult>;
-  compact(botId: string, options?: ControlClientCallOptions): Promise<CompactResult>;
-  assertModelSelectionAllowed(botId: string, modelRef: string | null, options?: ControlClientCallOptions): Promise<{ botId: string; allowed: true }>;
-  abort(botId: string, options?: ControlClientCallOptions): Promise<AbortBotResult>;
-  withdrawQueued(botId: string, input?: WithdrawQueuedInput, options?: ControlClientCallOptions): Promise<WithdrawQueuedResult>;
-  steerQueued(botId: string, input: SteerQueuedInput, options?: ControlClientCallOptions): Promise<SteerQueuedResult>;
-  editMessage(botId: string, input: EditMessageInput, options?: ControlClientCallOptions): Promise<PrimarySubmission>;
-  contextStatus(botId: string, options?: ControlClientCallOptions): Promise<ContextStatus>;
-  memoryStatus(botId: string, input?: MemoryStatusInput, options?: ControlClientCallOptions): Promise<MemoryStatus>;
-  recallMemory(botId: string, input: MemoryQueryInput, options?: ControlClientCallOptions): Promise<MemoryRecallResult>;
-  reflectMemory(botId: string, input: MemoryQueryInput, options?: ControlClientCallOptions): Promise<MemoryReflectResult>;
-  retainMemory(botId: string, input: MemoryRetainInput, options?: ControlClientCallOptions): Promise<MemoryRetainReceipt>;
-  getMemory(botId: string, input: MemoryLookupInput, options?: ControlClientCallOptions): Promise<MemoryGetResult>;
-  getMemorySource(botId: string, input: MemorySourceInput, options?: ControlClientCallOptions): Promise<MemorySourceResult>;
-  correctMemory(botId: string, input: MemoryCorrectionInput, options?: ControlClientCallOptions): Promise<MemoryCorrectionReceipt>;
-  retryMemory(botId: string, input: MemoryRetryInput, options?: ControlClientCallOptions): Promise<MemoryReceipt>;
-  getWorkContext(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkContextRecord>;
-  syncWorkContext(botId: string, scopeId: string, input?: WorkSyncOptions, options?: ControlClientCallOptions): Promise<WorkSyncResult>;
   workHistory(botId: string, scopeId: string, options?: { limit?: number; cursor?: WorkHistoryCursor | null; googleApproval?: boolean } & ControlClientCallOptions): Promise<WorkHistoryPage>;
-  workContextStatus(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkContextStatus>;
-  getWorkActivity(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkActivity>;
-  stopWork(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkActivity>;
-  resumeWork(botId: string, scopeId: string, options?: ControlClientCallOptions): Promise<WorkActivity>;
   listScopeStates(options?: ScopeListOptions & ControlClientCallOptions): Promise<ScopeListPage>;
-  createScope(input: ScopeCreateInput, options?: ControlClientCallOptions): Promise<ScopeInfo>;
-  getScopeState(scopeId: string, options?: ControlClientCallOptions): Promise<ScopeInfo>;
-  updateScope(scopeId: string, input: ScopeUpdateInput, options?: ControlClientCallOptions): Promise<ScopeInfo>;
-  /** Authority-only dissolve; resolves the deletedAt tombstone ScopeInfo. */
-  deleteScope(scopeId: string, input: ScopeDeleteInput, options?: ControlClientCallOptions): Promise<ScopeInfo>;
-  publishUserMessage(scopeId: string, input: UserMessageInput, options?: ControlClientCallOptions): Promise<StoredMessage>;
   listScopeReplicas(scopeId: string, options?: ReplicaListOptions & ControlClientCallOptions): Promise<ReplicaListPage>;
   live(botId: string, options?: ControlClientCallOptions & { googleApproval?: boolean }): AsyncIterable<BotLiveFrame>;
   workLive(botId: string, scopeId: string, options?: ControlClientCallOptions & { googleApproval?: boolean }): AsyncIterable<WorkLiveFrame>;
   scopesLive(options?: { scopeKind?: ScopeKind; scopeId?: string } & ControlClientCallOptions): AsyncIterable<ScopeDirectoryLiveFrame>;
-  getModelCatalog(options?: ControlClientCallOptions): Promise<ModelCatalog>;
   scopeHistory(scopeId: string, options?: ScopeHistoryOptions & ControlClientCallOptions): Promise<MessageHistoryPage>;
-  getScopeMessage(scopeId: string, messageId: string, options?: ControlClientCallOptions): Promise<StoredMessage>;
-  getScopeMessageDelivery(scopeId: string, messageId: string, options?: ControlClientCallOptions): Promise<MessageDeliveryStatus>;
-  getLocalSettings(options?: ControlClientCallOptions): Promise<LocalSettingsSnapshot>;
-  replaceLocalSettings(input: SettingsUpdate, options?: ControlClientCallOptions): Promise<LocalSettingsSnapshot>;
-  getServiceStatus(options?: ControlClientCallOptions): Promise<HostServiceStatus>;
-  getBotSoul(botId: string, options?: ControlClientCallOptions): Promise<BotSoul>;
-  setBotSoul(botId: string, input: BotSoulUpdate, options?: ControlClientCallOptions): Promise<BotSoul>;
-  manageBotLearning(botId: string, input: BotLearningInput, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
-  reviewBotSkills(botId: string, input: BotSkillReviewInput, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
   scheduleTask(botId: string, input: Record<string, unknown>, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
-  vaultControl(input: VaultControlInput, options?: ControlClientCallOptions): Promise<VaultControlResult>;
-  browserControl(input: BrowserControlInput, options?: ControlClientCallOptions): Promise<BrowserControlResult>;
-  googleSetupControl(botId: string, input: GoogleSetupControlPayload, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
-  googleSetupControl(input: GoogleSetupControlInput, options?: ControlClientCallOptions): Promise<GoogleSetupControlResult>;
-  respondGoogleApproval(input: GoogleApprovalResponseInput, options?: ControlClientCallOptions): Promise<GoogleApprovalResponseReceipt>;
-  getShowerStatus(target: ShowerTarget, options?: ControlClientCallOptions): Promise<ShowerSession>;
-  createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions, options?: ControlClientCallOptions): Promise<ShowerSession>;
-  getShowerFrame(target: ShowerTarget, sessionId: string, limits?: ShowerFrameLimits, options?: ControlClientCallOptions): Promise<ShowerFrame>;
-  sendShowerInput(target: ShowerTarget, sessionId: string, input: ShowerInput, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
-  takeoverShower(target: ShowerTarget, sessionId: string, options?: ControlClientCallOptions): Promise<ShowerSession>;
-  releaseShowerSession(target: ShowerTarget, sessionId: string, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
-  manageTasks(input: TaskActionInput, options?: ControlClientCallOptions): Promise<Record<string, unknown>>;
 }
 
 /**
@@ -2638,32 +2685,6 @@ export interface VaultStatus {
   source?: ExternalVaultSource;
   external?: ExternalVaultStatus;
 }
-/** Center-level Vault backend; 'local' is this Host's own encrypted vault.json. */
-export type ExternalVaultSource = 'local' | 'vaultwarden';
-export interface ExternalVaultStatus {
-  source: ExternalVaultSource;
-  revision: number;
-  configured: boolean;
-  authenticated: boolean;
-  locked: boolean;
-  expiresAt: string | null;
-  serverUrl: string | null;
-  email: string | null;
-  accountId: string | null;
-  lastSyncAt: string | null;
-  epoch: string;
-}
-/** A Vaultwarden item grant: one Bot on one device. */
-export interface ExternalVaultGrant {
-  deviceId: string;
-  botId: string;
-}
-export interface ExternalVaultItemMeta {
-  secretRef: string;
-  label: string;
-  username: string;
-  allowedBots: ExternalVaultGrant[];
-}
 export interface ExternalVaultItemRef {
   secretRef: string;
   label: string;
@@ -2674,9 +2695,11 @@ export type ExternalVaultControlInput =
   | { action: 'configure'; expectedRevision: number; source: ExternalVaultSource; serverUrl?: string; email?: string }
   | { action: 'unlock'; masterPassword: string; expectedEpoch: string }
   | { action: 'setGrants'; expectedRevision: number; secretRef: string; allowedBots: ExternalVaultGrant[] };
-export type ExternalVaultControlResult = ExternalVaultStatus
-  | { revision: number; items: ExternalVaultItemMeta[] }
-  | { reachable: boolean; status: ExternalVaultStatus };
+/** Host list/check replies are object literals assignable to Record<string, unknown>, unlike open interfaces. */
+export type ExternalVaultControlResult =
+  | ExternalVaultStatus
+  | Omit<ExternalVaultListResult, never>
+  | Omit<ExternalVaultCheckResult, never>;
 export interface VaultItemMeta {
   secretRef: string;
   label: string;
@@ -3023,14 +3046,6 @@ export interface DevicesDirectoryItem {
   online: boolean;
   controlProtocol: 0 | 1 | 2;
   scopeProtocol: 0 | 1;
-}
-
-export interface ResolvedModelSummary {
-  effectiveModelRef: string | null;
-  effectiveModelName: string | null;
-  effectiveProviderName: string | null;
-  source: 'bot' | 'center_default' | 'local_default' | 'unset';
-  available: boolean;
 }
 
 export interface BotDirectoryEntry extends BotRecord {

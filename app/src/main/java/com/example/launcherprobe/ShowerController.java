@@ -29,13 +29,11 @@ final class ShowerController {
     private IBinder displayService;
     private IShowerClient clientToken;
     private volatile Preview preview;
-    private boolean manualControl;
     /** 新 Host Bot 屏幕面板的接管：用户输入与 Agent 工具并行，不阻塞工具。 */
     private volatile boolean userControl;
     /** 用户接管过且 Agent 尚未重新截图：非截图动作拒绝执行，避免按旧画面坐标操作。 */
     private volatile boolean userDirty;
     private String surfaceSessionId;
-    private final java.util.LinkedHashSet<String> launchedPackages = new java.util.LinkedHashSet<>();
 
     static final class Preview {
         final int displayId, width, height;
@@ -127,9 +125,7 @@ final class ShowerController {
             throw new IllegalStateException("无法连接虚拟桌面画面");
         }
         preview = next;
-        manualControl = false;
         userControl = false;
-        notifyAll();
         return next;
     }
 
@@ -146,11 +142,8 @@ final class ShowerController {
 
     synchronized void closePreview(Preview current) throws Exception {
         if (preview != current) return;
-        // Unblock waiting tools even if the service has died.
         preview = null;
-        manualControl = false;
         userControl = false;
-        notifyAll();
         current.service.setPreviewSurface(current.displayId, null, current.token);
     }
 
@@ -176,57 +169,10 @@ final class ShowerController {
         }
     }
 
-    synchronized void setManualControl(Preview current, boolean enabled) throws Exception {
-        requirePreview(current);
-        manualControl = enabled;
-        notifyAll();
-    }
-
-    synchronized boolean awaitAutomation() throws InterruptedException {
-        boolean waited = manualControl;
-        while (manualControl) wait();
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("虚拟屏操作已取消");
-        return waited;
-    }
-
-    synchronized void touch(Preview current, android.view.MotionEvent event) throws Exception {
-        requireManual(current);
-        if (!current.service.injectTouch(current.displayId, event)) {
-            throw new IllegalStateException("虚拟桌面触摸注入失败");
-        }
-    }
-
-    synchronized void previewKey(Preview current, int code) throws Exception {
-        requireManual(current);
-        key(code, 0, android.view.KeyEvent.keyCodeToString(code));
-    }
-
-    synchronized java.util.List<String> recentPackages(Preview current) {
-        requireManual(current);
-        java.util.List<String> recent = new java.util.ArrayList<>(launchedPackages);
-        java.util.Collections.reverse(recent);
-        return recent;
-    }
-
-    synchronized void previewLaunch(Preview current, String packageName) throws Exception {
-        requireManual(current);
-        launch(packageName);
-    }
-
-    synchronized void previewText(Preview current, String value) throws Exception {
-        requireManual(current);
-        text(value);
-    }
-
     private void requirePreview(Preview current) {
         if (preview != current || displayId == null || displayId != current.displayId) {
             throw new IllegalStateException("虚拟桌面已结束或画面已在其他页面打开");
         }
-    }
-
-    private void requireManual(Preview current) {
-        requirePreview(current);
-        if (!manualControl) throw new IllegalStateException("请先接管操作");
     }
 
     synchronized JSONObject launch(String packageName) throws Exception {
@@ -238,8 +184,6 @@ final class ShowerController {
         if (!service.launchApp(packageName, displayId)) {
             throw new IllegalStateException("应用不存在、不可启动或系统拒绝在虚拟屏启动");
         }
-        launchedPackages.remove(packageName);
-        launchedPackages.add(packageName);
         return state("launch").put("packageName", packageName);
     }
 
@@ -470,12 +414,9 @@ final class ShowerController {
 
     private void clearDisplay() {
         preview = null;
-        manualControl = false;
         userControl = false;
         userDirty = false;
         surfaceSessionId = null;
-        launchedPackages.clear();
-        notifyAll();
         displayId = null;
         width = 0;
         height = 0;

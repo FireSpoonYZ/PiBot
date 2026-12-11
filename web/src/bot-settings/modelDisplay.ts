@@ -1,12 +1,12 @@
+import type { ResolvedModelSummary } from '../../../center-contract/index.js';
+
+type DisplayModelSummary = Omit<ResolvedModelSummary, 'effectiveProviderName'> & {
+  effectiveProviderName?: string | null;
+};
+
 export interface BotModelDisplayInput {
   modelRef?: string | null;
-  resolvedModel?: {
-    effectiveModelRef: string | null;
-    effectiveModelName: string | null;
-    effectiveProviderName?: string | null;
-    source: 'bot' | 'center_default' | 'local_default' | 'unset';
-    available: boolean;
-  } | null;
+  resolvedModel?: DisplayModelSummary | null;
 }
 
 export interface BotModelDisplayContext {

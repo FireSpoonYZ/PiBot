@@ -8,50 +8,21 @@ import {
   type ScheduleRepeat,
 } from '../../../host-core/schedule-calendar.js';
 import { ConfirmDialog, InlineBanner } from '../../../web/src/components/ui';
+import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
+import {
+  buildScheduleSaveAction,
+  loadScheduleEditDetail,
+  parseScheduleTaskDetail,
+  scheduleRuleFields, scheduleValidationMessage,
+} from '../../../web/src/scheduleEditing.ts';
 import { useText } from '../../../web/src/ui';
 import { toError } from './api';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
+import type { BotScheduleDraft, BotScheduleTask } from '../../../web/src/hub/shared';
 import './BotSchedules.css';
 
-interface ScheduleTaskItem {
-  id: string;
-  revision: number;
-  enabled: boolean;
-  title: string;
-  prompt?: string;
-  repeat: ScheduleRepeat;
-  time: string;
-  date?: string;
-  weekday?: number;
-  weekdays?: number[];
-  monthDay?: number;
-  alarmMode?: 'exact' | 'alarmClock';
-  vibrate?: boolean;
-  deleteAfterRun?: boolean;
-  nextRunAt?: number;
-  latestRun?: {
-    status: string;
-    occurrence: number;
-    submissionStatus?: string;
-    finishedAt?: number;
-  } | null;
-}
-
-interface ScheduleDraft {
-  id?: string;
-  revision?: number;
-  enabled: boolean;
-  title: string;
-  prompt: string;
-  repeat: ScheduleRepeat;
-  time: string;
-  date?: string;
-  weekdays: number[];
-  monthDay: number;
-  alarmMode: 'exact' | 'alarmClock';
-  vibrate: boolean;
-  deleteAfterRun: boolean;
-}
+type ScheduleTaskItem = Omit<BotScheduleTask, 'nextRunAt'> & { nextRunAt?: number };
+type ScheduleDraft = BotScheduleDraft & { enabled: boolean };
 
 type TextFn = (zh: string, en: string) => string;
 
@@ -134,16 +105,6 @@ function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeY
   }
 }
 
-function scheduleRuleFields(draft: ScheduleDraft) {
-  return {
-    repeat: draft.repeat,
-    time: draft.time,
-    ...(draft.repeat === 'once' && draft.date ? { date: draft.date } : {}),
-    ...(draft.repeat === 'weekly' ? { weekdays: draft.weekdays.slice().sort((a, b) => a - b) } : {}),
-    ...(draft.repeat === 'monthly' ? { monthDay: Math.min(31, Math.max(1, Math.round(draft.monthDay))) } : {}),
-  };
-}
-
 function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: string) {
   if (!draft.enabled || now === null || !timeZone) return null;
   try {
@@ -183,6 +144,7 @@ export function BotSchedules({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<'new' | 'edit' | null>(null);
+  const [editBaseline, setEditBaseline] = useState<BotScheduleDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ScheduleTaskItem | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -201,8 +163,13 @@ export function BotSchedules({
     deleteAfterRun: false,
   });
 
+  // BotSettingsSession is already keyed by profile, transport, target device and bot.
+  const currentIdentity = useRef(identity);
+  currentIdentity.current = identity;
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const editSessionRef = useRef(0);
+  const opSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -210,6 +177,15 @@ export function BotSchedules({
       mountedRef.current = false;
     };
   }, []);
+
+  const isCurrentTarget = useCallback(() =>
+    mountedRef.current && sameBrokerTarget(currentIdentity.current, identity) && sameBrokerTarget(api.identity, identity),
+  [api, identity]);
+
+  useEffect(() => {
+    opSeqRef.current += 1;
+    setBusy(false);
+  }, [identity.generation]);
 
   const loadSchedules = useCallback(async () => {
     if (!online) return;
@@ -220,7 +196,7 @@ export function BotSchedules({
         botId,
         input: { action: 'list', limit: 50 },
       })) as Record<string, unknown>;
-      if (!mountedRef.current || seq !== seqRef.current) return;
+      if (!isCurrentTarget() || seq !== seqRef.current) return;
       const list = Array.isArray(res.tasks) ? (res.tasks as ScheduleTaskItem[]) : [];
       setTasks(list);
       setTimeZone(typeof res.timeZone === 'string' ? res.timeZone : '');
@@ -231,12 +207,12 @@ export function BotSchedules({
       setSchedulingError(typeof res.schedulingError === 'string' ? res.schedulingError : '');
       setError(null);
     } catch (e) {
-      if (!mountedRef.current || seq !== seqRef.current) return;
+      if (!isCurrentTarget() || seq !== seqRef.current) return;
       setError(t(`读取定时任务失败：${toError(e).message}`, `Failed to load schedules: ${toError(e).message}`));
     } finally {
       if (mountedRef.current && seq === seqRef.current) setLoading(false);
     }
-  }, [api, identity, botId, online, t]);
+  }, [api, identity, botId, online, isCurrentTarget, t]);
 
   useEffect(() => {
     void loadSchedules();
@@ -286,7 +262,14 @@ export function BotSchedules({
     }
   }
 
+  function closeEditor() {
+    editSessionRef.current += 1;
+    setEditing(null);
+    setEditBaseline(null);
+  }
+
   function openCreate() {
+    editSessionRef.current += 1;
     setDraft({
       enabled: true,
       title: '',
@@ -299,85 +282,72 @@ export function BotSchedules({
       vibrate: showReminders,
       deleteAfterRun: false,
     });
+    setEditBaseline(null);
     setCustomWeekdays(false);
     setEditing('new');
     setError(null);
     setNotice(null);
   }
 
-  const loadTaskDetail = useCallback(
-    async (task: ScheduleTaskItem): Promise<ScheduleTaskItem | null> => {
-      if (typeof task.prompt === 'string') return task;
-      if (!online) return null;
-      const res = (await api.call(identity, 'scheduleTask', {
+  const loadTaskPreview = useCallback(
+    async (task: ScheduleTaskItem): Promise<void> => {
+      if (typeof task.prompt === 'string' || !online) return;
+
+      const res = await api.call(identity, 'scheduleTask', {
         botId,
         input: { action: 'get', id: task.id },
-      })) as Record<string, unknown>;
-      const detailed = res?.task as ScheduleTaskItem | undefined;
-      if (!detailed || typeof detailed.id !== 'string') return null;
-      if (mountedRef.current) {
-        setTasks((prev) => prev.map((item) => (item.id === detailed.id ? { ...item, ...detailed } : item)));
-      }
-      return detailed;
+      });
+      if (!isCurrentTarget()) return;
+      const detailed = parseScheduleTaskDetail(res, task.id);
+      if (!detailed) return;
+      setTasks((prev) => prev.map((item) => (item.id === detailed.id && item.revision === detailed.revision ? { ...item, prompt: detailed.prompt } : item)));
     },
-    [api, identity, botId, online],
+    [api, identity, botId, online, isCurrentTarget],
   );
 
-  function applyEditDraft(task: ScheduleTaskItem) {
-    const days =
-      Array.isArray(task.weekdays) && task.weekdays.length > 0
-        ? task.weekdays.slice().sort((a, b) => a - b)
-        : [task.weekday ?? 1];
-    const key = days.join(',');
-    setDraft({
-      id: task.id,
-      revision: task.revision,
-      enabled: task.enabled !== false,
-      title: task.title,
-      prompt: task.prompt ?? '',
-      repeat: task.repeat,
-      time: task.time || '08:00',
-      date: task.date,
-      weekdays: days,
-      monthDay: task.monthDay ?? 1,
-      alarmMode: task.alarmMode === 'exact' ? 'exact' : 'alarmClock',
-      vibrate: Boolean(task.vibrate),
-      deleteAfterRun: Boolean(task.deleteAfterRun),
-    });
-    setCustomWeekdays(task.repeat === 'weekly' && key !== '1,2,3,4,5' && key !== '6,7');
-    setEditing('edit');
-    setError(null);
-    setNotice(null);
-  }
-
   async function openEdit(task: ScheduleTaskItem) {
-    if (typeof task.prompt === 'string') {
-      applyEditDraft(task);
-      return;
-    }
     if (!online || busy) return;
+
+    const session = ++editSessionRef.current;
+    const opSeq = ++opSeqRef.current;
+    const isCurrentEdit = () =>
+      isCurrentTarget() && session === editSessionRef.current;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const detailed = await loadTaskDetail(task);
-      if (!mountedRef.current) return;
-      if (!detailed) {
+      const result = await loadScheduleEditDetail(
+        task.id,
+        () => api.call(identity, 'scheduleTask', {
+          botId,
+          input: { action: 'get', id: task.id },
+        }),
+        isCurrentEdit,
+      );
+      if (result.status === 'stale') return;
+      if (result.status === 'invalid') {
         setError(t('无法读取定时任务详情', 'Failed to load schedule details'));
         return;
       }
-      applyEditDraft(detailed);
+      setDraft(result.edit.draft);
+      setEditBaseline(result.edit.baseline);
+      setCustomWeekdays(result.edit.customWeekdays);
+      setEditing('edit');
+      setError(null);
+      setNotice(null);
     } catch (e) {
-      if (mountedRef.current) {
+      if (isCurrentEdit()) {
         setError(t(`读取定时任务详情失败：${toError(e).message}`, `Failed to load schedule details: ${toError(e).message}`));
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && opSeq === opSeqRef.current) setBusy(false);
     }
   }
 
   async function toggleEnabled(task: ScheduleTaskItem) {
     if (!online || busy) return;
+
+    const opSeq = ++opSeqRef.current;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -391,18 +361,21 @@ export function BotSchedules({
           enabled: task.enabled === false,
         },
       });
+      if (!isCurrentTarget()) return;
       await loadSchedules();
     } catch (e) {
-      if (mountedRef.current) {
+      if (isCurrentTarget()) {
         setError(t(`切换任务状态失败：${toError(e).message}`, `Failed to toggle schedule: ${toError(e).message}`));
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && opSeq === opSeqRef.current) setBusy(false);
     }
   }
 
   async function deleteTask(task: ScheduleTaskItem) {
     if (!online || busy) return;
+
+    const opSeq = ++opSeqRef.current;
     setBusy(true);
     setError(null);
     setDeleteError(null);
@@ -416,83 +389,73 @@ export function BotSchedules({
           revision: task.revision,
         },
       });
-      if (!mountedRef.current) return;
+      if (!isCurrentTarget()) return;
+      editSessionRef.current += 1;
       setDeleteTarget(null);
       setDeleteError(null);
       setEditing(null);
+      setEditBaseline(null);
       setNotice(t(`已删除定时任务「${task.title}」。`, `Deleted schedule "${task.title}".`));
       await loadSchedules();
     } catch (e) {
-      if (mountedRef.current) {
+      if (isCurrentTarget()) {
         const msg = t(`删除定时任务失败：${toError(e).message}`, `Failed to delete schedule: ${toError(e).message}`);
         setDeleteError(msg);
         setError(msg);
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && opSeq === opSeqRef.current) setBusy(false);
     }
   }
 
   async function saveDraft() {
-    if (!online || busy) return;
-    const title = draft.title.trim();
-    const prompt = draft.prompt.trim();
-    if (!title || !prompt) {
-      setError(t('请填写任务标题与执行指令（Prompt）。', 'Please fill in both the task name and instructions (Prompt).'));
+    if (!online || busy || !editing) return;
+    const built = buildScheduleSaveAction(editing, draft, editing === 'edit' ? editBaseline : null);
+    if (!built.ok) {
+      setError(scheduleValidationMessage(built.issue, t));
       return;
     }
-    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(draft.time)) {
-      setError(t('触发时间格式须为 HH:mm（例如 08:30）。', 'Trigger time must be in HH:mm format (e.g. 08:30).'));
-      return;
-    }
-    if (draft.repeat === 'weekly' && draft.weekdays.length === 0) {
-      setError(t('每周重复请至少选择一个星期。', 'Select at least one weekday for weekly schedules.'));
+    if (built.input === null) {
+      editSessionRef.current += 1;
+      setEditing(null);
+      setEditBaseline(null);
+      setError(null);
+      setNotice(null);
       return;
     }
 
-    const basePayload = {
-      title,
-      prompt,
-      ...scheduleRuleFields(draft),
-      alarmMode: draft.alarmMode,
-      vibrate: draft.vibrate,
-      deleteAfterRun: draft.deleteAfterRun,
-    };
+    const payload = built.input;
+    const title = draft.title.trim();
+
+    const capturedSession = editSessionRef.current;
+    const opSeq = ++opSeqRef.current;
 
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      if (editing === 'edit' && draft.id && draft.revision) {
-        await api.call(identity, 'scheduleTask', {
-          botId,
-          input: {
-            action: 'update',
-            id: draft.id,
-            revision: draft.revision,
-            ...basePayload,
-            ...(draft.repeat === 'once' && draft.date === '' ? { date: null } : {}),
-          },
-        });
-        setNotice(t(`已更新定时任务「${title}」。`, `Updated schedule "${title}".`));
-      } else {
-        await api.call(identity, 'scheduleTask', {
-          botId,
-          input: {
-            action: 'create',
-            ...basePayload,
-          },
-        });
-        setNotice(t(`已创建定时任务「${title}」。`, `Created schedule "${title}".`));
+      await api.call(identity, 'scheduleTask', {
+        botId,
+        input: payload,
+      });
+      if (!isCurrentTarget()) return;
+      if (capturedSession === editSessionRef.current) {
+        editSessionRef.current += 1;
+        setEditing(null);
+        setEditBaseline(null);
       }
-      setEditing(null);
+      setNotice(
+        payload.action === 'update'
+          ? t(`已更新定时任务「${title}」。`, `Updated schedule "${title}".`)
+          : t(`已创建定时任务「${title}」。`, `Created schedule "${title}".`),
+      );
       await loadSchedules();
     } catch (e) {
-      if (mountedRef.current) {
+      if (isCurrentTarget()) {
         setError(t(`保存定时任务失败：${toError(e).message}`, `Failed to save schedule: ${toError(e).message}`));
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && opSeq === opSeqRef.current) setBusy(false);
     }
   }
 
@@ -525,7 +488,7 @@ export function BotSchedules({
               {t('新建定时任务', 'New schedule')}
             </button>
           ) : (
-            <button type="button" className="bot-sched-ghost-btn" onClick={() => setEditing(null)} disabled={busy}>
+            <button type="button" className="bot-sched-ghost-btn" onClick={closeEditor} disabled={busy}>
               <ChevronLeft size={14} aria-hidden="true" />
               {t('返回列表', 'Back')}
             </button>
@@ -788,7 +751,7 @@ export function BotSchedules({
             <button type="button" className="bot-sched-primary-btn" onClick={() => void saveDraft()} disabled={busy || !online}>
               {busy ? t('保存中…', 'Saving…') : t('保存定时任务', 'Save schedule')}
             </button>
-            <button type="button" className="bot-sched-ghost-btn" onClick={() => setEditing(null)} disabled={busy}>
+            <button type="button" className="bot-sched-ghost-btn" onClick={closeEditor} disabled={busy}>
               {t('取消', 'Cancel')}
             </button>
           </div>
@@ -845,7 +808,7 @@ export function BotSchedules({
                   className="bot-sched-disclosure"
                   onToggle={(event) => {
                     if (event.currentTarget.open && typeof task.prompt !== 'string' && online) {
-                      void loadTaskDetail(task).catch(() => {});
+                      void loadTaskPreview(task).catch(() => {});
                     }
                   }}
                 >

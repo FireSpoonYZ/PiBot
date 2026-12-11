@@ -35,13 +35,11 @@ import {
 import './image-attachments.css';
 
 export type { ImageAttachment, ImageAttachmentData };
+export { IMAGE_MAX_COUNT, IMAGE_MAX_TOTAL_BYTES } from './composerFlowControl';
 
 /** 与合同一致的本地归一化上限；上传前再按服务端校验。 */
 export const IMAGE_MAX_EDGE = 16384;
 export const IMAGE_MAX_BYTES = 16 * 1024 * 1024;
-export const IMAGE_MAX_COUNT = 16;
-/** 一次选图/每条消息的图片总字节上限（解码后）。 */
-export const IMAGE_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 /** 上传文件名上限（UTF-8 字节），与 native 统一。 */
 export const IMAGE_NAME_MAX_BYTES = 256;
 const JPEG_QUALITY_STEPS = [0.85, 0.72, 0.58, 0.45, 0.34];

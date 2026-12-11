@@ -2,7 +2,6 @@ import { Camera, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,7 +9,6 @@ import {
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -21,6 +19,7 @@ import {
   useTopLayerClose,
   useViewportInsetEffect,
 } from './ui/Overlay';
+import { usePopoverMenu } from './ui/usePopoverMenu';
 
 const VIEWPORT_MARGIN = 8;
 const POPOVER_GAP = 6;
@@ -316,12 +315,6 @@ export function ComposerPlusMenu({
   ariaLabel,
 }: ComposerPlusMenuProps) {
   const t = useText();
-  const menuId = useId();
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const pendingFocusRef = useRef<'first' | 'last' | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
   const [positioned, setPositioned] = useState<{ style: CSSProperties; side: 'top' | 'bottom' }>({
     style: { visibility: 'hidden' },
     side: 'top',
@@ -382,166 +375,10 @@ export function ComposerPlusMenu({
     onRequestClear,
   ]);
 
-  const closeMenu = useCallback(
-    (restoreFocus: boolean) => {
-      onOpenChange(false);
-      if (restoreFocus) {
-        requestAnimationFrame(() => {
-          triggerRef.current?.focus();
-        });
-      }
-    },
-    [onOpenChange],
-  );
-
-  const updatePosition = useCallback(() => {
-    const triggerEl = triggerRef.current;
-    const menuEl = menuRef.current;
-    if (!triggerEl || !menuEl || typeof window === 'undefined') return;
+  const positionMenu = useCallback((triggerEl: HTMLElement, menuEl: HTMLElement) => {
     setPositioned(computeAnchoredStyle(triggerEl, menuEl, { matchWidth: false, preferredSide: 'top' }));
   }, []);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    updatePosition();
-    const firstEnabled = items.findIndex(item => !item.disabled);
-    let initialIndex = firstEnabled >= 0 ? firstEnabled : 0;
-    if (pendingFocusRef.current === 'last') {
-      for (let i = items.length - 1; i >= 0; i -= 1) {
-        if (!items[i].disabled) {
-          initialIndex = i;
-          break;
-        }
-      }
-    }
-    pendingFocusRef.current = null;
-    setActiveIndex(initialIndex);
-
-    const rafId = requestAnimationFrame(() => {
-      updatePosition();
-      if (firstEnabled >= 0) {
-        itemRefs.current[initialIndex]?.focus();
-      } else {
-        menuRef.current?.focus();
-      }
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [open, items, updatePosition]);
-
-  useTopLayerClose(open, {
-    kind: 'floating',
-    getElement: () => menuRef.current,
-    onClose: () => closeMenu(true),
-  });
-
-  useViewportInsetEffect(updatePosition, open);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) {
-        return;
-      }
-      closeMenu(false);
-    };
-
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown, true);
-    };
-  }, [open, closeMenu]);
-
-  const focusStep = useCallback(
-    (startIndex: number, step: 1 | -1) => {
-      const count = items.length;
-      if (count === 0) return;
-      for (let offset = 1; offset <= count; offset += 1) {
-        const next = (startIndex + step * offset + count) % count;
-        if (!items[next].disabled) {
-          setActiveIndex(next);
-          itemRefs.current[next]?.focus();
-          return;
-        }
-      }
-    },
-    [items],
-  );
-
-  const focusBoundary = useCallback(
-    (fromEnd: boolean) => {
-      if (fromEnd) {
-        for (let i = items.length - 1; i >= 0; i -= 1) {
-          if (!items[i].disabled) {
-            setActiveIndex(i);
-            itemRefs.current[i]?.focus();
-            return;
-          }
-        }
-      } else {
-        const first = items.findIndex(item => !item.disabled);
-        if (first >= 0) {
-          setActiveIndex(first);
-          itemRefs.current[first]?.focus();
-        }
-      }
-    },
-    [items],
-  );
-
-  const handleTriggerKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        pendingFocusRef.current = 'last';
-        onOpenChange(true);
-      } else if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        pendingFocusRef.current = 'first';
-        onOpenChange(true);
-      } else if (event.key === 'Escape' && open) {
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu(true);
-      }
-    },
-    [open, onOpenChange, closeMenu],
-  );
-
-  const handleTriggerClick = useCallback(
-    (event: ReactMouseEvent<HTMLButtonElement>) => {
-      event.stopPropagation();
-      onOpenChange(!open);
-    },
-    [open, onOpenChange],
-  );
-
-  const handleMenuKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu(true);
-      } else if (event.key === 'Tab') {
-        closeMenu(false);
-      } else if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        focusStep(activeIndex, 1);
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        focusStep(activeIndex, -1);
-      } else if (event.key === 'Home') {
-        event.preventDefault();
-        focusBoundary(false);
-      } else if (event.key === 'End') {
-        event.preventDefault();
-        focusBoundary(true);
-      }
-    },
-    [activeIndex, closeMenu, focusBoundary, focusStep],
-  );
+  const { triggerProps, menuProps, getItemProps } = usePopoverMenu({ open, onOpenChange, items, positionMenu });
 
   const portalTarget = typeof document !== 'undefined' ? document.body : null;
   const triggerLabel = ariaLabel ?? t('更多操作', 'More actions');
@@ -549,15 +386,10 @@ export function ComposerPlusMenu({
   return (
     <>
       <button
-        ref={triggerRef}
+        {...triggerProps}
         type="button"
         className={`grok-composer-plus-circle${open ? ' active' : ''}`}
         aria-label={triggerLabel}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        onClick={handleTriggerClick}
-        onKeyDown={handleTriggerKeyDown}
       >
         <Plus size={22} aria-hidden="true" />
       </button>
@@ -565,8 +397,7 @@ export function ComposerPlusMenu({
       {open && portalTarget
         ? createPortal(
             <div
-              ref={menuRef}
-              id={menuId}
+              {...menuProps}
               className="bot-plus-popover composer-popover is-portaled"
               role="menu"
               aria-label={triggerLabel}
@@ -575,7 +406,6 @@ export function ComposerPlusMenu({
               data-floating-ui="true"
               data-side={positioned.side}
               style={positioned.style}
-              onKeyDown={handleMenuKeyDown}
             >
               {items.map((item, index) => (
                 <div key={item.key} role="none" className="composer-menu-entry">
@@ -583,35 +413,14 @@ export function ComposerPlusMenu({
                     <div className="composer-menu-separator" role="separator" aria-hidden="true" />
                   ) : null}
                   <button
-                    ref={el => { itemRefs.current[index] = el; }}
+                    {...getItemProps(index)}
                     type="button"
                     role="menuitem"
-                    tabIndex={!item.disabled && index === activeIndex ? 0 : -1}
-                    disabled={item.disabled}
                     aria-disabled={item.unsupported ? 'true' : undefined}
                     className={[
                       item.danger ? 'danger' : '',
                       item.unsupported ? 'is-unsupported' : '',
                     ].filter(Boolean).join(' ') || undefined}
-                    onFocus={() => {
-                      if (!item.disabled) setActiveIndex(index);
-                    }}
-                    onClick={() => {
-                      if (item.disabled) return;
-                      const triggerEl = triggerRef.current;
-                      if (triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
-                        triggerEl.focus({ preventScroll: true });
-                      }
-                      closeMenu(false);
-                      item.onSelect();
-                      requestAnimationFrame(() => {
-                        const active = document.activeElement;
-                        const lost = !active || active === document.body || !active.isConnected;
-                        if (lost && triggerRef.current?.isConnected && !triggerRef.current.disabled) {
-                          triggerRef.current.focus({ preventScroll: true });
-                        }
-                      });
-                    }}
                   >
                     {item.icon}
                     <span>{item.label}</span>

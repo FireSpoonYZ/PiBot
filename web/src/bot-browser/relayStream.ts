@@ -1,5 +1,5 @@
 import type { BrowserLiveTarget } from '../../../host-core/index';
-import type { DesktopIdentity, DesktopPanelApi } from '../../../desktop/web/src/types';
+import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 
 export type SubscribeBrowserFrames = (
   target: Pick<BrowserLiveTarget, 'pageId' | 'sessionId' | 'lease'>,

@@ -1,4 +1,4 @@
-import { defineOperation } from './schema.js';
+import { readOperation, writeOperation, destructiveOperation } from './schema.js';
 
 const GOOGLE_RULE_ID_PATTERN = '^[A-Za-z0-9_-]{1,128}$';
 const MAX_FILTER_LENGTH = 200;
@@ -37,7 +37,7 @@ const NULLABLE_ADDRESS_LIST_SCHEMA = {
  *   restricted to their authorized `botTargets`).
  */
 export const googleRuleOperations = Object.freeze([
-  defineOperation({
+  readOperation({
     name: 'automation_google_rule_list',
     description: 'List configured Google Workspace trigger rules (Gmail/Calendar) for already-authorized accounts with safe summary metadata (without full instruction text) and runtime delivery status. Use automation_google_rule_get for a single rule\'s full instruction. Never exposes OAuth tokens or email/calendar bodies.',
     properties: {
@@ -64,12 +64,9 @@ export const googleRuleOperations = Object.freeze([
         description: 'Optional filter by rule enabled state.',
       },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'automation_google_rule_get',
     description: 'Get full details (including full instruction text, filters, and runtime delivery status) of a single configured Google Workspace trigger rule by ID. Never exposes OAuth tokens or email/calendar bodies.',
     properties: {
@@ -80,11 +77,9 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: ['id'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'automation_google_rule_events_list',
     description: 'List recent delivery receipt metadata (up to 200) for an existing Google Workspace trigger rule. Returns delivery status and timestamps only; never returns email/calendar bodies, raw payloads, or tokens.',
     properties: {
@@ -101,11 +96,9 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: ['id'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_google_rule_create',
     description: 'Create a Google Workspace trigger rule (Gmail new_email or Calendar starting_soon) on an already-authorized Google account for a target Bot. Gmail rules support the to, subjectContains, and label filters. For Bot callers, deviceId defaults to the caller device and botId defaults to the caller Bot on the same device; OAuth callers and cross-device calls must specify deviceId and botId. Account may be omitted when exactly one connected Google account exists. Never initiates Google OAuth sign-in, changes Google permissions, or accepts OAuth tokens.',
     properties: {
@@ -177,11 +170,9 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: ['source', 'instruction'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_google_rule_set_enabled',
     description: 'Pause or resume an existing Google Workspace trigger rule while preserving its configured account, source, filters, instruction, and target Bot. Pausing cancels pending undelivered events; resuming verifies the target Bot and authorized Google account are still available.',
     properties: {
@@ -196,11 +187,9 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: ['id', 'enabled'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_google_rule_update',
     description: 'Update an existing Google Workspace trigger rule (name, instruction, enabled, target deviceId/botId, authorized account, source/event, and source-matched Gmail/Calendar filters). Never initiates Google OAuth sign-in, changes Google permissions, or accepts OAuth tokens.',
     properties: {
@@ -281,11 +270,9 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: ['id'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'automation_google_rule_remove',
     description: 'Remove an existing Google Workspace trigger rule and cancel its pending undelivered events. Does not disconnect or alter the underlying Google account.',
     properties: {
@@ -296,20 +283,14 @@ export const googleRuleOperations = Object.freeze([
       },
     },
     required: ['id'],
-    readOnly: false,
-    destructive: true,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'automation_google_assistant_get',
     description: 'Get the current proactive Google Workspace assistant binding configuration and safe runtime status for already-authorized accounts. Never exposes OAuth tokens or email/calendar bodies.',
-    properties: {},
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'automation_google_assistant_configure',
     description: 'Configure or update the proactive Google Workspace assistant binding (enabled state, target Bot, mode, watched authorized accounts, and Calendar alert settings). Never initiates Google OAuth sign-in or accepts credentials/tokens.',
     properties: {
@@ -352,17 +333,10 @@ export const googleRuleOperations = Object.freeze([
         description: 'Minutes before meeting start to deliver timely pre-meeting alerts (0..1440, default 15).',
       },
     },
-    required: [],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'automation_google_assistant_remove',
     description: 'Remove the proactive Google Workspace assistant binding and cancel its pending undelivered events. Does not disconnect Google accounts or delete any Bot.',
-    properties: {},
-    required: [],
-    readOnly: false,
-    destructive: true,
   }),
 ]);

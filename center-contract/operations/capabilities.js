@@ -1,7 +1,7 @@
 // Capabilities domain operation descriptors: Bot skills, Bot learning,
 // Bot capability bindings, unified memory policy, installation catalog/lifecycle,
 // safe non-secret configuration, sharing, and allowlisted read-only diagnostics.
-import { defineOperation } from './schema.js';
+import { readOperation, writeOperation, destructiveOperation } from './schema.js';
 
 export const SAFE_CAPABILITY_ACTIONS = Object.freeze(['listTools', 'validate', 'probe']);
 
@@ -86,7 +86,7 @@ const learningConfigSchema = {
 
 export const operations = Object.freeze([
   // --- Bot Skills ---
-  defineOperation({
+  readOperation({
     name: 'capability_skill_list',
     description:
       'List Center-managed skills and bound installed skills for a Bot, including visibility scope, curation flags, usage summary, enabled vs effectively active status, and Host deployment state.',
@@ -97,12 +97,9 @@ export const operations = Object.freeze([
         description: 'Include archived managed skills in the result (default true).',
       },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_skill_read',
     description:
       'Read a Bot-managed skill or bound installed skill by skillId, name, or installationId. Returns all skill files or a single skill-relative path.',
@@ -114,12 +111,9 @@ export const operations = Object.freeze([
       skillName: { type: 'string', minLength: 1, maxLength: 128, description: 'Skill name/dir when reading a multi-skill installation.' },
       path: { ...relativePathSchema, description: 'Optional relative file path inside the skill (e.g. SKILL.md or references/guide.md).' },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_skill_create',
     description:
       'Create a new Center-managed skill for a Bot and publish it immediately in one step. Provide either content (full SKILL.md) or files (map including SKILL.md).',
@@ -133,11 +127,9 @@ export const operations = Object.freeze([
       requestId: { ...idSchema, description: 'Optional idempotency key for safe retries.' },
     },
     required: ['name'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_skill_edit',
     description:
       'Edit an existing Bot-managed skill and publish the new revision automatically (unless archived). Use mode="update" for files/path+content/description changes, or mode="patch" for targeted oldText/newText replacement.',
@@ -156,11 +148,9 @@ export const operations = Object.freeze([
       requestId: { ...idSchema, description: 'Optional idempotency key for safe retries.' },
     },
     required: ['mode'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_skill_adopt',
     description:
       'Copy a read-only installed or shared skill bound to a Bot into a Bot-owned editable managed skill and publish it.',
@@ -171,12 +161,9 @@ export const operations = Object.freeze([
       newName: { ...skillNameSchema, description: 'Optional new managed skill name.' },
       requestId: { ...idSchema, description: 'Optional idempotency key for safe retries.' },
     },
-    required: [],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_skill_lifecycle',
     description:
       'Change non-destructive curation or lifecycle state of a Bot skill: pin, lock, archive (disables publication; pass forceUnshare=true to unshare first), or restore. To toggle an installed/shared skill per Bot without archiving, use capability_bot_binding_set.',
@@ -191,11 +178,9 @@ export const operations = Object.freeze([
       requestId: { ...idSchema, description: 'Optional idempotency key for safe retries.' },
     },
     required: ['action'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'capability_skill_delete',
     description:
       'Permanently delete a Bot-managed skill and queue uninstallation of its published skill installation if present.',
@@ -205,12 +190,9 @@ export const operations = Object.freeze([
       name: { type: 'string', minLength: 1, maxLength: 128, description: 'Managed skill name (provide skillId or name).' },
       requestId: { ...idSchema, description: 'Optional idempotency key for safe retries.' },
     },
-    required: [],
-    readOnly: false,
-    destructive: true,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_installation_skill_files_read',
     description:
       'Read the skill files and editability status of an already-installed skill package by installationId.',
@@ -218,11 +200,9 @@ export const operations = Object.freeze([
       installationId: { ...idSchema, description: 'Target skill installationId.' },
     },
     required: ['installationId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_installation_skill_files_write',
     description:
       'Replace and publish all files of an editable skill installation (must include valid SKILL.md). Multi-skill or subdirectory packages are read-only.',
@@ -232,24 +212,19 @@ export const operations = Object.freeze([
       requestId: { ...idSchema, description: 'Optional idempotency key for safe retries.' },
     },
     required: ['installationId', 'files'],
-    readOnly: false,
-    destructive: false,
   }),
 
   // --- Bot Learning ---
-  defineOperation({
+  readOperation({
     name: 'capability_learning_status',
     description:
       'Read a Bot learning service status: settings (with CAS revision), automatic trigger counters, activeJob, lastJob, and nextCuratorEligibleAt.',
     properties: {
       ...botTargetProps,
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_learning_configure',
     description:
       'Update a Bot learning configuration using CAS expectedRevision. Auxiliary model refs must already be enabled and granted to the target Host.',
@@ -259,11 +234,9 @@ export const operations = Object.freeze([
       config: learningConfigSchema,
     },
     required: ['expectedRevision', 'config'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_learning_run',
     description:
       'Trigger a Host-driven background review or curate learning job for a Bot and return the accepted job receipt (poll capability_learning_status for completion). Explicit local-source learn runs remain exclusive to the Host local tool.',
@@ -273,11 +246,9 @@ export const operations = Object.freeze([
       focus: { type: 'string', minLength: 1, maxLength: 4000, description: 'Optional focus topic or guidance.' },
     },
     required: ['mode'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_learning_cancel',
     description:
       'Cancel a queued or running Bot learning job by jobId. Returns terminal status or cancelling=true when graceful cancellation was accepted.',
@@ -286,12 +257,10 @@ export const operations = Object.freeze([
       jobId: { ...idSchema, description: 'Learning job ID to cancel.' },
     },
     required: ['jobId'],
-    readOnly: false,
-    destructive: false,
   }),
 
   // --- Bot Capability Availability & Safe Overrides ---
-  defineOperation({
+  readOperation({
     name: 'capability_bot_list',
     description:
       'List all capabilities visible to a Bot with sanitized non-secret configuration only and explicit distinction between globalEnabled, globallyEffective, botEnabled, effectivelyEnabled, deploymentStatus, and runtimeApplied.',
@@ -299,12 +268,9 @@ export const operations = Object.freeze([
       ...botTargetProps,
       kind: { type: 'string', enum: ['plugin', 'mcp', 'skill'], description: 'Optional filter by capability kind.' },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_bot_get',
     description:
       'Inspect one capability for a Bot: sanitized safe global/override/effective config, editable vs restricted fields, credential slot readiness (no secret values or raw refs), enabled vs effectively active state, and Host deployment/runtime receipt convergence.',
@@ -313,11 +279,9 @@ export const operations = Object.freeze([
       installationId: { ...idSchema, description: 'Target capability installationId.' },
     },
     required: ['installationId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_bot_binding_set',
     description:
       'Enable or disable an already-installed capability for a Bot and/or patch validated safe non-secret per-Bot override fields using CAS expectedRevision. Restricted fields (credentials, URLs, env, headers, commands, providers) are rejected and existing UI-configured restricted overrides are preserved. Saving queues Host deployment; poll capability_bot_get to verify runtimeApplied.',
@@ -329,12 +293,10 @@ export const operations = Object.freeze([
       safeOverridesPatch: safeConfigPatchSchema,
     },
     required: ['installationId', 'expectedRevision', 'enabled'],
-    readOnly: false,
-    destructive: false,
   }),
 
   // --- Installation Catalog, Details, Global Safe Config, Sharing, Diagnostics & Lifecycle ---
-  defineOperation({
+  readOperation({
     name: 'capability_installation_list',
     description:
       'List installed capabilities with sanitized metadata (no raw URLs or secrets) and explicit globalEnabled vs activationStatus vs globallyEffective states.',
@@ -342,12 +304,9 @@ export const operations = Object.freeze([
       kind: { type: 'string', enum: ['plugin', 'mcp', 'skill'], description: 'Optional filter by capability kind.' },
       target: { type: 'string', enum: ['host', 'center'], description: 'Optional filter by execution target.' },
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_installation_get',
     description:
       'Get sanitized details for an installed capability: globalEnabled vs globallyEffective status, safe global config and safe schema, editable vs restricted fields, credential slot status (configured booleans only), allowlisted diagnostic actions, and optional Bot bindings or deployment receipts.',
@@ -357,11 +316,9 @@ export const operations = Object.freeze([
       includeDeployments: { type: 'boolean', description: 'Include deployment receipts across devices (default false).' },
     },
     required: ['installationId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_installation_deployments',
     description:
       'Read Host/Center deployment receipts for an installation, and optionally current deployment plans for a specific target device/Bot.',
@@ -371,11 +328,9 @@ export const operations = Object.freeze([
       botId: { ...idSchema, description: 'Optional target botId (provide together with deviceId to include device deployment plans).' },
     },
     required: ['installationId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_operation_get',
     description:
       'Poll the status of an async installation lifecycle operation (enable, disable, uninstall) by operationId.',
@@ -383,11 +338,9 @@ export const operations = Object.freeze([
       operationId: { ...idSchema, description: 'Operation ID returned by an async lifecycle mutation.' },
     },
     required: ['operationId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_installation_diagnose',
     description:
       'Run one explicitly allowlisted read-only diagnostic action on an already-installed capability: "listTools" (MCP/builtin tools), "validate" (connection validation), or "probe" (Webfox/Hindsight read-only probe; may incur provider charges). Arbitrary plugin actions are not allowed.',
@@ -397,11 +350,9 @@ export const operations = Object.freeze([
       action: { type: 'string', enum: [...SAFE_CAPABILITY_ACTIONS], description: 'Allowlisted read-only diagnostic action.' },
     },
     required: ['installationId', 'action'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_installation_updates_check',
     description:
       'Check whether a newer registry version is available for an already-installed npm capability without modifying it.',
@@ -409,11 +360,9 @@ export const operations = Object.freeze([
       installationId: { ...idSchema, description: 'Target installationId.' },
     },
     required: ['installationId'],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_installation_config_set',
     description:
       'Patch validated safe non-secret global configuration fields on an already-installed capability using CAS expectedRevision. Restricted fields (credentials, URLs, env, headers, commands, providers) are rejected while existing Center UI restricted fields are preserved. If globally enabled, Center revalidates activation.',
@@ -423,11 +372,9 @@ export const operations = Object.freeze([
       safeConfigPatch: safeConfigPatchSchema,
     },
     required: ['installationId', 'expectedRevision', 'safeConfigPatch'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_installation_sharing_set',
     description:
       'Rename an installation and/or change a Bot-owned skill visibilityScope ("private", "assigned", or "global") using CAS expectedRevision. Changing visibilityScope reconciles affected devices and revokes or seeds Bot bindings per Center policy.',
@@ -442,11 +389,9 @@ export const operations = Object.freeze([
       },
     },
     required: ['installationId', 'expectedRevision'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_installation_toggle',
     description:
       'Request async global disable of an already-installed capability (returns an accepted operationId; poll capability_operation_get). Globally enabling an installed capability requires explicit owner approval in Center UI; use capability_bot_binding_set to toggle an already globally active capability per Bot.',
@@ -456,11 +401,9 @@ export const operations = Object.freeze([
       requestId: { ...idSchema, description: 'Required idempotency key for safe retries.' },
     },
     required: ['installationId', 'action', 'requestId'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  destructiveOperation({
     name: 'capability_installation_uninstall',
     description:
       'Permanently uninstall an already-installed capability across Center and Hosts (async operation; poll capability_operation_get until removed).',
@@ -469,22 +412,16 @@ export const operations = Object.freeze([
       requestId: { ...idSchema, description: 'Required idempotency key for safe retries.' },
     },
     required: ['installationId', 'requestId'],
-    readOnly: false,
-    destructive: true,
   }),
 
   // --- Unified Memory Policy ---
-  defineOperation({
+  readOperation({
     name: 'capability_memory_policy_get',
     description:
       'Read the Center global 3-tier memory policy ("off", "file", or "hindsight"), CAS revision, sanitized Hindsight safe global config and credential slot readiness (no raw URLs or secrets), and per-Bot memory policy distribution.',
-    properties: {},
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_memory_policy_set',
     description:
       'Update the Center global 3-tier memory policy ("off", "file", or "hindsight") and/or patch validated safe non-secret Hindsight global config fields using CAS expectedRevision. Restricted fields (such as baseUrl and apiKeyRef) are rejected and must be configured in Center UI; existing UI-configured restricted fields are preserved.',
@@ -498,23 +435,18 @@ export const operations = Object.freeze([
       safeHindsightConfigPatch: safeConfigPatchSchema,
     },
     required: ['expectedRevision', 'mode'],
-    readOnly: false,
-    destructive: false,
   }),
 
-  defineOperation({
+  readOperation({
     name: 'capability_bot_memory_get',
     description:
       'Read a Bot memory policy: Center global mode, per-Bot overrideMode (null when inheriting Center default), effectiveMode, CAS revision, sanitized Hindsight safe global/override/effective config, and deployment/runtime convergence for file and Hindsight backends.',
     properties: {
       ...botTargetProps,
     },
-    required: [],
-    readOnly: true,
-    destructive: false,
   }),
 
-  defineOperation({
+  writeOperation({
     name: 'capability_bot_memory_set',
     description:
       'Update a Bot memory policy override ("off", "file", "hindsight", or null to restore following Center global default) and/or patch validated safe non-secret per-Bot Hindsight override fields using CAS expectedRevision. Restricted fields (such as baseUrl and apiKeyRef) must be configured in Center UI. Switching between "file" and "hindsight" keeps each backend\'s data independent without migration.',
@@ -528,7 +460,5 @@ export const operations = Object.freeze([
       safeHindsightOverridesPatch: safeConfigPatchSchema,
     },
     required: ['expectedRevision', 'overrideMode'],
-    readOnly: false,
-    destructive: false,
   }),
 ]);

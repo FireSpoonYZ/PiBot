@@ -115,6 +115,26 @@ test('dated one-shot rules keep the requested local date and reject invalid or e
   assert.equal(legacy.nextAfter(due, shanghai), Date.parse('2028-03-01T12:00:00Z'));
 });
 
+test('zonedWallTimeToEpochMs brackets transitions across UTC/local date offsets', () => {
+  assert.equal(
+    zonedWallTimeToEpochMs(2026, 3, 8, 3, 30, 'America/Los_Angeles'),
+    Date.parse('2026-03-08T10:30:00Z'),
+  );
+  assert.equal(
+    zonedWallTimeToEpochMs(2026, 11, 1, 2, 30, 'America/Los_Angeles'),
+    Date.parse('2026-11-01T10:30:00Z'),
+  );
+  assert.equal(
+    zonedWallTimeToEpochMs(2026, 4, 5, 1, 45, 'Australia/Lord_Howe'),
+    Date.parse('2026-04-04T14:45:00Z'),
+  );
+  // Half-hour spring-forward gap (02:00 LHST -> 02:30 LHDT) shifts 02:15 forward to 02:45 LHDT.
+  assert.equal(
+    zonedWallTimeToEpochMs(2026, 10, 4, 2, 15, 'Australia/Lord_Howe'),
+    Date.parse('2026-10-03T15:45:00Z'),
+  );
+});
+
 test('schedule-protocol and remote-control-protocol validate scheduleTask calls strictly', () => {
   const validCreate = normalizeControlCall('scheduleTask', {
     botId: 'bot-alpha',

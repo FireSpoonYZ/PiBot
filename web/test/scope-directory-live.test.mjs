@@ -1824,6 +1824,37 @@ test('real openRuntime isolates per-runtime scopeLive producers, emits snapshot 
   }
 });
 
+test('serveScopesLive sends the truncated snapshot before end when the watch closes before its first frame', async () => {
+  const token = makeToken();
+  const snapshot = {
+    type: 'scope-snapshot', deviceId: 'host-a', sequence: 7, scopeKind: 'room',
+    items: [], deletedScopeIds: ['old-room'], truncated: true,
+  };
+  const control = await startScopeControlServer({
+    token,
+    scopeLive: {
+      watchScopes: () => ({
+        value: { deviceId: 'host-a', sequence: 7, scopeKind: 'room', scopeId: null },
+        snapshotFrame: () => snapshot,
+        closed: Promise.resolve({ reason: 'session_closed' }),
+        start() {}, // An already closed watch delivers no callback.
+        async stop() {},
+      }),
+    },
+  });
+  try {
+    const response = await fetch(new URL('/v1/scopes/live?scopeKind=room', control.url), {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(await response.text(),
+      `event: scope-live\ndata: ${JSON.stringify(snapshot)}\n\n` +
+      'event: scope-live\ndata: {"type":"end","deviceId":"host-a","sequence":7,"scopeKind":"room","reason":"session_closed"}\n\n');
+  } finally {
+    await control.close();
+  }
+});
+
 test('real openControlServer + createControlClient streams scopesLive snapshot, write updates, and closes cleanly', async () => {
   const root = mkdtempSync(join(tmpdir(), 'pibot-real-control-scope-live-'));
   const token = makeToken();

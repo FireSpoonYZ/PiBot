@@ -15,3 +15,15 @@ export function defineOperation({
     inputSchema: { type: 'object', properties, required, additionalProperties: false },
   });
 }
+
+export function readOperation(operation) {
+  return defineOperation({ ...operation, readOnly: true, destructive: false });
+}
+
+export function writeOperation(operation) {
+  return defineOperation({ ...operation, readOnly: false, destructive: false });
+}
+
+export function destructiveOperation(operation) {
+  return defineOperation({ ...operation, readOnly: false, destructive: true });
+}

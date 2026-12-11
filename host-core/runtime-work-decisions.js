@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import timers from 'node:timers/promises';
-import { AgentDoc, configure, ConversationBusy, LiveDoc, SessionFailed } from '@earendil-works/pi-durable';
+import { AgentDoc, ConversationBusy, LiveDoc, SessionFailed } from '@earendil-works/pi-durable';
 import { GenerationFailureState } from './generation-failure.js';
 import { assertId, messageError } from './message-protocol.js';
 import { inboxQueryKey } from './message-queries.js';
@@ -21,7 +21,6 @@ import {
 } from './group-chat.js';
 import { GroupChatOrchestrator, RoomTurnScheduler } from './group-chat-orchestrator.js';
 import { RequestContext } from './request-context.js';
-import { parseModelRef } from './runtime-models.js';
 import { extractCenterFileRefs } from '../center-contract/files.js';
 
 const CONTROL_ERRORS = new Set(['INVALID_ARGUMENT', 'BOT_NOT_FOUND', 'SCOPE_NOT_FOUND', 'SCOPE_FORBIDDEN', 'SCOPE_DELETED', 'WORK_CONTEXT_INACTIVE', 'NOT_CONNECTED']);
@@ -161,9 +160,8 @@ function triggerSender(message) {
 }
 
 /** Inert until resume(); ledger import, policy consumption and the frozen model view have separate watermarks. */
-export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, models, defaultModel, context, getProfile, admitBot, admitTurn, sessions, collaboration = null }) {
-  // 无 sessions（旧线/独立测试装配）保持原行为：协调会话即执行会话，无统一轮归属。
-  const unified = sessions != null;
+export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, context, getProfile, admitBot, admitTurn, sessions, collaboration = null }) {
+  if (!sessions) throw new TypeError('work decisions require sessions');
   // 共用准入门、空闲回调与工作闸由 runtime 装配后注入（turn gate 需要在 harness/live 就位后创建）。
   // canRunWork 只读检查（排队用户优先 + 本 Bot 全部原生活动含遗留 work），不取第二条 Bot 准入通道。
   const turnGate = { fn: admitTurn ?? null, idle: null, canRunWork: null };
@@ -464,8 +462,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     return conversation;
   }
 
-  // 执行会话 ID：统一 pending 记 executionNativeId（主会话）；旧 pending（无 executionNativeId）
-  // 与 legacy 路径回退协调 nativeId——旧执行目标保留到结算/取消，绝不转换、绝不双执行。
+  // 缺 executionNativeId 的旧 pending 按原协调会话对账和取消，不改变已有提交的目标。
   function executionTargetOf(state, binding) {
     if (typeof state?.pending?.executionNativeId === 'number') return state.pending.executionNativeId;
     return binding.nativeId;
@@ -526,29 +523,14 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
   async function abortPending(binding, quiesce = true, strict = false) {
     const harness = getHarness();
     const state = await harness.snapshot(WorkDecisionState, binding.nativeId, context);
-    if (unified) {
-      // 统一执行：只中止本请求的任务族/submission，绝不 Conversation.abort 整主会话。
-      // 同时覆盖协调会话：带 turn 但无 executionNativeId 的 pending（含轮 0 迁移期
-      // 记录在案的错误提交）原执行目标是协调会话，按同一 requestId 精准中止。
-      if (state?.pending) {
-        const pending = state.pending;
-        const executionId = executionTargetOf(state, binding);
-        for (const id of new Set([executionId, binding.nativeId])) {
-          // submissionId 只传给其登记目标（pending.executionNativeId 归属的
-          // 会话，缺省即 binding 自身）；另一目标按 requestId 查询命中。
-          const submissionId = id === executionId ? pending.submissionId : null;
-          await abortRequestFamily(id, pending.requestId, pending.prepared?.taskId, submissionId, quiesce, strict);
-        }
-      }
-    } else {
+    // 迁移期的提交可能落在协调会话，两处都按本请求精准中止，不影响其它轮。
+    const pending = state?.pending;
+    if (pending) {
       const executionId = executionTargetOf(state, binding);
-      const conversation = await conversationFor({ nativeId: executionId });
-      // abort() marks cancellation and waits for ordinary work quiescence, never for a natural model answer.
-      // quiesce=false 时不能用该路径：它会隐式 resume 调度器、唤醒未知旧任务（与 runtime.abort 同约束）。
-      if (!quiesce) {
-        await abortRequestFamily(executionId, state?.pending?.requestId ?? null, state?.pending?.prepared?.taskId, state?.pending?.submissionId ?? null, false, strict);
-      } else {
-        await conversation.abort(context);
+      for (const id of new Set([executionId, binding.nativeId])) {
+        // submissionId 只传给其登记目标；另一目标按 requestId 查询命中。
+        const submissionId = id === executionId ? pending.submissionId : null;
+        await abortRequestFamily(id, pending.requestId, pending.prepared?.taskId, submissionId, quiesce, strict);
       }
     }
     await harness.commit(async (tx) => {
@@ -854,8 +836,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     // 持久标记完成后精准取消已捕获 requestId 的任务族：取消确认前不允许
     // 另一轮争用 Bot 资源；失败抛错可见（不得把取消失败伪装成功）。
     for (const captured of marked) {
-      const ids = unified ? new Set([captured.executionId, captured.nativeId]) : new Set([captured.executionId]);
-      for (const id of ids) {
+      for (const id of new Set([captured.executionId, captured.nativeId])) {
         // submissionId 只传给其登记目标；另一目标按 requestId 查询命中。
         // strict：主动 stop/preempt 的真实取消错误上抛——取消确认前不得把
         // 失败伪装成功放另一轮争用 Bot 资源；标记已持久，调用方可见重试。
@@ -882,50 +863,12 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     publishActivity(botId);
   }
 
-  // 执行目标会话选择模型。统一执行时模型/人格/工具由准入管线（Center prepare→
-  // applyPreparation）在提交前原子切换，本处不预检——新创建主会话此刻可能还没有
-  // 模型，那是准入要解决的临时状态，不是决策失败。legacy 协调会话保持原有
-  // 首次选择语义（ensureWorkBinding 写人格/工具，此处仅配置模型）。
-  async function selectModel(tx, nativeId, meta, state, bot) {
-    if (unified) return true;
-    const agent = await tx.doc(AgentDoc, nativeId);
-    let ref = agent.model;
-    let error = null;
-    if (!ref) {
-      const configured = bot.modelRef ?? defaultModel;
-      if (!configured) error = { code: 'MODEL_REQUIRED', message: 'work model is required' };
-      else {
-        try { ref = parseModelRef(configured); }
-        catch (failure) {
-          if (failure?.code !== 'INVALID_ARGUMENT') throw failure;
-          error = { code: 'MODEL_NOT_FOUND', message: 'work model reference is invalid' };
-        }
-      }
-    }
-    if (!error && !models.getModel(ref.provider, ref.modelId)) {
-      error = { code: 'MODEL_NOT_FOUND', message: 'work model is not available' };
-    }
-    if (error) {
-      // 配置/模型缺失是可见失败但非 scope 闸门：记 lastError，绝不再写
-      // state.error——否则旧 setup 失败会永久拦截之后到的新消息。有 pending
-      // 时按请求级失败结算；无 pending（startDecision 预检）只留可见诊断。
-      state.lastError = { code: error.code, message: error.message };
-      if (state.pending) settleFailedDecision(state, meta, error);
-      return false;
-    }
-    if (!agent.model) {
-      await configure(tx, nativeId, { model: ref });
-    }
-    return true;
-  }
-
   /**
-   * 统一模式的安全边界导入：sessions.sync 把该 Bot 全部收件 scope 增量导入主会话。
+   * sessions.sync 把该 Bot 全部收件 scope 增量导入主会话。
    * 返回真实主会话 {nativeId,conversationId}；null 表示暂不可达（离线/忙碌），下轮重试；
    * {configFailure:{code,message}} 表示确定的模型配置失败，可立即请求级结算。
    */
   async function syncPrimaryImport(bot, binding) {
-    if (!unified) return null;
     let result = null;
     try {
       result = await sessions.sync(bot.botId);
@@ -966,21 +909,19 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     // 已有 pending 缺执行目标的回填/结算：统一 turn 无 executionNativeId 时先尝试
     // syncPrimaryImport；确定的模型配置失败按同一 settleFailedDecision 结算（含
     // notices 回执），暂不可达仍保留下轮重试，SessionFailed 继续上抛。
-    if (unified) {
-      const snap = await harness.snapshot(WorkDecisionState, binding.nativeId, context);
-      if (snap?.pending?.turn && typeof snap.pending.executionNativeId !== 'number') {
-        const imported = await syncPrimaryImport(bot, binding);
-        if (imported?.configFailure) {
-          await harness.commit(async (tx) => {
-            const meta = await tx.doc(WorkContextState, binding.nativeId);
-            const state = await tx.doc(WorkDecisionState, binding.nativeId);
-            if (state.pending?.requestId === snap.pending.requestId) {
-              settleFailedDecision(state, meta, imported.configFailure);
-            }
-          }, context);
-          await drainFailureNotices(bot.botId, binding);
-          return;
-        }
+    const snap = await harness.snapshot(WorkDecisionState, binding.nativeId, context);
+    if (snap?.pending?.turn && typeof snap.pending.executionNativeId !== 'number') {
+      const imported = await syncPrimaryImport(bot, binding);
+      if (imported?.configFailure) {
+        await harness.commit(async (tx) => {
+          const meta = await tx.doc(WorkContextState, binding.nativeId);
+          const state = await tx.doc(WorkDecisionState, binding.nativeId);
+          if (state.pending?.requestId === snap.pending.requestId) {
+            settleFailedDecision(state, meta, imported.configFailure);
+          }
+        }, context);
+        await drainFailureNotices(bot.botId, binding);
+        return;
       }
     }
     const prepared = await harness.commit(async (tx) => {
@@ -989,9 +930,8 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       if (closing || fatalError || state.stopped || state.error || !state.pending || state.pending.replan || state.pending.takeover || state.pending.interruption || !currentMember(meta)) return null;
       // 统一 turn 而缺执行目标：等待下轮 syncPrimaryImport 回填，绝不在主会话/协调会话
       // 之间漂移执行目标。旧 pending（无 turn）用原协调会话到结算/取消。
-      if (unified && state.pending.turn && typeof state.pending.executionNativeId !== 'number') return null;
+      if (state.pending.turn && typeof state.pending.executionNativeId !== 'number') return null;
       const executionId = state.pending.executionNativeId ?? binding.nativeId;
-      if (!await selectModel(tx, executionId, meta, state, bot)) return null;
       const wakeContext = state.pending.wakeContext
         ? JSON.parse(JSON.stringify(state.pending.wakeContext))
         : null;
@@ -1141,7 +1081,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
         }
         state.handledLocalId = Math.max(state.handledLocalId, pending.prepared.throughLocalId);
         finishDecision(state, pending.published ? 'published' : 'silent');
-        completedWorkInfo = { botId: bot.botId, unified, submissionId: record.id };
+        completedWorkInfo = { botId: bot.botId, unified: true, submissionId: record.id };
       } else {
         // 请求级失败（contract C）：优先 contract A 的具体诊断；缺失时回落
         // record/LiveDoc 安全原因，绝不读模型正文猜失败。
@@ -1389,7 +1329,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     if (bot.archivedAt) {
       if (metaSnap.kind !== 'dm') return { started: false, deferred: false };
       configFailure = { code: 'BOT_ARCHIVED', message: determinateFailureMessage('BOT_ARCHIVED') };
-    } else if (unified) {
+    } else {
       if (turnGate.canRunWork && !(await turnGate.canRunWork(bot.botId))) {
         return { started: false, deferred: true };
       }
@@ -1415,7 +1355,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
         await warmBotDirectoryIfNeeded(getLog().getScope(scopeId));
       };
       await warmScope(metaSnap.scopeId);
-      if (unified && metaSnap.kind === 'dm') {
+      if (metaSnap.kind === 'dm') {
         replyOrigins = new Map();
         const items = inboxAfter(metaSnap.botId, metaSnap.scopeId, stateSnap?.handledLocalId ?? 0).items
           .filter((item) => item.localId <= metaSnap.lastImportedLocalId);
@@ -1571,31 +1511,25 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
         }
       }
 
-      const replyRequired = Boolean(
-        unified &&
-        trigger.replyTarget?.kind === 'dm' &&
-        typeof trigger.responseMessageId === 'string',
-      );
+      const replyRequired = trigger.replyTarget?.kind === 'dm' && typeof trigger.responseMessageId === 'string';
       const requestId = randomUUID();
-      const turn = unified
-        ? toFrozenTurn({
-            requestId,
-            taskId: null,
-            kind: trigger.kind,
-            scopeId: trigger.scopeId,
-            workNativeId: binding.nativeId,
-            triggerMessageId: trigger.triggerMessageId,
-            triggerMessageIds: trigger.triggerMessageIds,
-            replyTo: trigger.replyTo,
-            rootId: trigger.rootId,
-            responseMessageId: trigger.responseMessageId,
-            sender: trigger.sender,
-            replyTarget: trigger.replyTarget,
-            botId: bot.botId,
-            deviceId: host.deviceId,
-            originRequestId: trigger.originRequestId,
-          })
-        : null;
+      const turn = toFrozenTurn({
+        requestId,
+        taskId: null,
+        kind: trigger.kind,
+        scopeId: trigger.scopeId,
+        workNativeId: binding.nativeId,
+        triggerMessageId: trigger.triggerMessageId,
+        triggerMessageIds: trigger.triggerMessageIds,
+        replyTo: trigger.replyTo,
+        rootId: trigger.rootId,
+        responseMessageId: trigger.responseMessageId,
+        sender: trigger.sender,
+        replyTarget: trigger.replyTarget,
+        botId: bot.botId,
+        deviceId: host.deviceId,
+        originRequestId: trigger.originRequestId,
+      });
       // 新一轮开始即清掉上一轮的请求级失败诊断：旧 lastError 不覆盖新成功。
       state.lastError = null;
       state.pending = {
@@ -1621,12 +1555,11 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       };
       // 确定的模型配置失败：pending 已冻结，立即请求级结算（settleFailedDecision
       // 推进 handled 到本批边界、落 lastError、按冻结 replyTarget 写 notices 回执），
-      // 不投 native、不阻塞后续新请求。legacy selectModel 同样移到冻结后判定。
+      // 不投 native、不阻塞后续新请求。
       if (configFailure !== null) {
         settleFailedDecision(state, meta, configFailure);
         return { created: false, failed: true };
       }
-      if (!await selectModel(tx, binding.nativeId, meta, state, bot)) return { created: false, failed: true };
       return { created: true, requestId };
     }, context);
     if (commitOutcome?.failed && !closing && !fatalError) {
@@ -2062,7 +1995,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
         return;
       }
 
-      if (unified && turnGate.canRunWork) {
+      if (turnGate.canRunWork) {
         let anyCanRun = false;
         for (const cand of eligibleCandidates) {
           if (await turnGate.canRunWork(cand.botId)) {
@@ -2462,10 +2395,8 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
     return typeof workNativeId === 'number' ? workNativeId : null;
   }
 
-  async function workCoordinationId(api, toolContext) {
-    if (unified) return coordinationIdFor(await sessions.getTurn(api, toolContext));
-    const meta = await getHarness().snapshot(WorkContextState, api.conversationId, toolContext);
-    return meta?.scopeId ? api.conversationId : null;
+  async function coordinationSelector(api, toolContext) {
+    return coordinationIdFor(await sessions.getTurn(api, toolContext));
   }
 
   async function beforeRequest(_request, api, toolContext) {
@@ -2473,7 +2404,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       const harness = getHarness();
       // 统一执行先取 sessions.getTurn：primary/host 非工作轮立即放行，
       // 绝不因主会话历史里残留的旧 work 触发条目拒绝新用户轮。
-      const coordNativeId = await workCoordinationId(api, toolContext);
+      const coordNativeId = await coordinationSelector(api, toolContext);
       if (coordNativeId === null) return;
       assertHealthy();
       toolContext.abortSignal?.throwIfAborted();
@@ -2549,7 +2480,7 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
   async function checkPreparedRequest(api, toolContext) {
     return guarded(async () => {
       const harness = getHarness();
-      const coordNativeId = await workCoordinationId(api, toolContext);
+      const coordNativeId = await coordinationSelector(api, toolContext);
       if (coordNativeId === null) return;
       const error = await harness.commit(async (tx) => {
         const current = await tx.doc(WorkContextState, coordNativeId);
@@ -2691,13 +2622,6 @@ export function createWorkDecisionRuntime({ host, getHarness, getWorkContexts, m
       })();
     }
     return closePromise;
-  }
-
-  // sessions.getTurn 由 runtime wiring 装配；本 lane 暴露选择器让 wiring 不必
-  // 重复会话->协调映射，也不把协调 ID 猜成会话 ID。
-  async function coordinationSelector(api, toolContext) {
-    if (!unified) return null;
-    return coordinationIdFor(await sessions.getTurn(api, toolContext));
   }
 
   return { resume, close, nudge, beforeRequest, checkPreparedRequest, publishWork, passWork, getWorkActivity, stopWork, resumeWork, stopScopeWork, takeoverShower,
