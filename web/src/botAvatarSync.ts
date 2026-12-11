@@ -14,6 +14,16 @@ export function botAvatarKey(bot: { deviceId: string; botId: string }): string {
 
 const cached = new Map<string, BotAvatarConfig>();
 
+/** Seed only an untouched avatar; a newer Center revision (including a reset) belongs to its editor. */
+export function initializeBotAvatar(bot: { deviceId: string; botId: string }, value: GrokAvatarPreset): boolean {
+  const key = botAvatarKey(bot);
+  const known = cached.get(key);
+  const existing = known?.revision ? known.value : getSavedAvatarConfigMap()[key];
+  if (existing === undefined) return saveBotAvatarConfig(key, value);
+  return !!existing && Object.keys({ ...existing, ...value }).every(k =>
+    existing[k as keyof GrokAvatarPreset] === value[k as keyof GrokAvatarPreset]);
+}
+
 function cacheAvatar(key: string, config: BotAvatarConfig): BotAvatarConfig {
   const previous = cached.get(key);
   if (previous && previous.revision >= config.revision) return previous;
