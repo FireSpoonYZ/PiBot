@@ -1,4 +1,5 @@
 import { ANTIGRAVITY_API, ANTIGRAVITY_PROVIDER_ID } from '../../center-contract/antigravity.js';
+import { isMessageWriteRejection } from '../../host-core/message-write-rejection.js';
 
 /** UI hint only; the Host enforces the same restriction against authoritative history. */
 export function hasAntigravityHistory(modelRef: string | null | undefined, entries: readonly unknown[], cutoff = 0): boolean {
@@ -24,15 +25,10 @@ export async function deleteBotAndVerify(remove: () => Promise<unknown>, read: (
   }
 }
 
-/** Ambiguous server/storage failures keep the original request locked for receipt recovery. */
+/** Direct mobile submit has no durable outbox. Only non-dispatch or a rejected submit releases the draft. */
 export function isDefiniteSendFailure(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const { code, outcome } = error as { code?: string; outcome?: string };
-  if (outcome === 'not-sent') return true;
-  return outcome === 'responded' && new Set([
-    'INVALID_ARGUMENT', 'INVALID_CWD', 'BOT_NOT_FOUND', 'BOT_ARCHIVED',
-    'SCOPE_NOT_FOUND', 'SCOPE_FORBIDDEN', 'MODEL_REQUIRED', 'MODEL_NOT_FOUND', 'MODEL_NO_VISION', 'AGY_HISTORY_CHANGED', 'REQUEST_CONFLICT',
-  ]).has(code ?? '');
+  if (!error || typeof error !== 'object' || !('outcome' in error)) return false;
+  return error.outcome === 'not-sent' || isMessageWriteRejection('primary', error);
 }
 
 export interface DirectoryPeerError {

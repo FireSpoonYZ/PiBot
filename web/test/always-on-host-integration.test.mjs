@@ -8,6 +8,9 @@ import test from 'node:test';
 import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW, GOOGLE_WORKSPACE_INSTALLATION_ID } from '../../center-contract/google-workspace.js';
 import { createControlClient } from '../../host-core/control-client.js';
 import { openControlServer } from '../../host-core/control-server.js';
+import { createLocalControlAdapter } from '../../host-core/local-control-adapter.js';
+import { openPendingClient } from '../../host-core/pending-client.js';
+import { isDefiniteSendFailure } from '../src/botOperations.ts';
 import { normalizeControlCall } from '../../host-core/remote-control-protocol.js';
 import { openRuntime } from '../../host-core/runtime.js';
 import { openHost } from '../../host-core/host.js';
@@ -191,6 +194,7 @@ async function hostFixture(t, { questionnaire = false, codemode = false, codemod
     bot, peerBots, state,
     get server() { return server; },
     get client() { return client; },
+    get localControl() { return createLocalControlAdapter({ url: server.url, token }); },
     async restart() { await server.close(); server = null; await start(); },
     watchLive(targetBotId = bot.botId, options = {}) {
       const controller = new AbortController();
@@ -253,6 +257,54 @@ function waitId(bot, presentation) {
 function resumeRequestId(bot, presentation) {
   return `wait-${waitId(bot, presentation).slice(0, 40)}`;
 }
+
+test('real Host rejects archived, missing-image, no-vision submits and missing room reply targets before acceptance', async t => {
+  const f = await hostFixture(t, { extraBots: 1 });
+  const targetDeviceId = f.server.deviceId;
+  const call = f.localControl;
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-rejection-outbox-'));
+  const outbox = openPendingClient({ dataRoot, deviceId: 'client', call });
+  try {
+    const botId = f.bot.botId;
+    const archived = f.peerBots[0].botId;
+    const { scope } = await f.client.createScope({ requestId: 'create-room', kind: 'room',
+      members: [botId, archived].map(id => ({ deviceId: targetDeviceId, botId: id })) });
+    await f.client.archiveBot(archived);
+    const image = await f.client.uploadAttachment(botId, { name: 'image.png', mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' });
+    for (const [code, params] of [
+      ['BOT_ARCHIVED', { botId: archived }],
+      ['ATTACHMENT_NOT_FOUND', { botId, attachments: ['0'.repeat(64)] }],
+      ['MODEL_NO_VISION', { botId, attachments: [image.id] }],
+    ]) {
+      const input = { ...params, requestId: `submit-${code}`, text: 'message' };
+      // Direct mobile submit uses this authenticated local adapter (no outbox row).
+      await assert.rejects(call(targetDeviceId, 'submit', input), error =>
+        error.code === code && error.outcome === 'responded' && isDefiniteSendFailure(error));
+      const row = await outbox.enqueue({ kind: 'primary', targetDeviceId, ...input });
+      const sent = await outbox.send(row.id);
+      assert.equal(sent.state, 'rejected');
+      assert.deepEqual(sent.lastError, { code, outcome: 'responded' });
+      await assert.rejects(f.client.getSubmission(input.botId, input.requestId), { status: 404, code: 'SUBMISSION_NOT_FOUND' });
+    }
+    const reply = await outbox.enqueue({ kind: 'room', targetDeviceId, scopeId: scope.scopeId,
+      messageId: 'reply', text: 'reply text', replyTo: 'absent-parent' });
+    const sent = await outbox.send(reply.id);
+    assert.equal(sent.state, 'rejected');
+    assert.deepEqual(sent.lastError, { code: 'MESSAGE_NOT_FOUND', outcome: 'responded' });
+    await assert.rejects(f.client.getScopeMessage(reply.scopeId, reply.messageId), { status: 404, code: 'MESSAGE_NOT_FOUND' });
+
+    // SCOPE_DELETED exists in the ledger but is not forwarded by the authenticated adapter.
+    await f.client.deleteScope(scope.scopeId, { requestId: 'delete-room', expectedRevision: scope.revision });
+    const late = await outbox.enqueue({ kind: 'room', targetDeviceId, scopeId: scope.scopeId, messageId: 'late', text: 'late' });
+    const uncertain = await outbox.send(late.id);
+    assert.equal(uncertain.state, 'unconfirmed');
+    assert.deepEqual(uncertain.lastError, { code: 'INTERNAL', outcome: 'unconfirmed' });
+  } finally {
+    await outbox.close();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
 
 test('managed MCP tools are declared and callable after tool_search, not upfront', async t => {
   const remoteName = 'catalog_probe';
