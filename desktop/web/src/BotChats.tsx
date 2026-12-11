@@ -4110,9 +4110,9 @@ function PrimaryChatPane({
   async function retryTurnAdmission() {
     const current = api.identity;
     if (!current || !failedRequestId || !api.transportConnected || sendState !== 'idle' || lockedRef.current || isArchived) return;
-    const isCurrentFailure = (requestId: string) => isCurrentSession() &&
-      requestId === failedRequestId && failedAdmissionIdRef.current === requestId;
-    if (!isCurrentFailure(failedRequestId)) return;
+    const currentAdmission = () => isCurrentSession() && chatAdmissionRef.current?.requestId === failedRequestId
+      ? chatAdmissionRef.current : null;
+    if (currentAdmission()?.phase !== 'failed') return;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
@@ -4123,15 +4123,16 @@ function PrimaryChatPane({
       const edited = lastEditedAdmissionRef.current;
       const original = rec ?? (edited?.sess === sess && edited.botId === bot.botId ? edited : null);
       if (!original) return;
-      const receipt = await submitAdmissionRetry(bot.botId, original, isCurrentFailure, params => api.call(current, 'submit', params));
-      if (!receipt || !isCurrentFailure(receipt.requestId)) return;
-      setTurnAdmission(readTurnAdmission(receipt.admission));
-      if (rec) {
-        // 本地 outbox 记录 receipt 仍带旧 admission：显式对账刷新一次（只读，不改远端状态）。
+      const receipt = await submitAdmissionRetry(bot.botId, original, currentAdmission, params => api.call(current, 'submit', params));
+      const admission = currentAdmission();
+      if (!receipt || admission?.requestId !== receipt.requestId) return;
+      if (admission.phase === 'failed') setTurnAdmission(readTurnAdmission(receipt.admission));
+      if (rec && rec.state !== 'accepted') {
+        // 已受理的 outbox 回执不可改写；只有未确认记录需要只读对账。
         try { await api.pending(current, 'pending_reconcile', { id: rec.id }); } catch { /* 对账失败不掩盖重试结果 */ }
       }
     } catch (e) {
-      if (!isCurrentFailure(failedRequestId)) return;
+      if (currentAdmission()?.phase !== 'failed') return;
       reportUnlessTargetOffline(api, e);
       setSendError('重试结果尚未确认：' + tErr(e) + '。原消息记录已保留，可稍后再次重试，不会重复发送。');
     } finally {
@@ -4825,8 +4826,9 @@ function PrimaryChatPane({
   // 正文从 Host 受理起显示任务活动；live 就绪后以 live.turnAdmission 为权威，未受理发送中不伪装成 queued。
   const effectiveTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : (rawLive !== null ? null : turnAdmission);
   const failedRequestId = effectiveTurnAdmission?.phase === 'failed' ? effectiveTurnAdmission.requestId : null;
-  const failedAdmissionIdRef = useRef<string | null>(null);
-  failedAdmissionIdRef.current = pageActive && !isArchived && !stopping ? failedRequestId : null;
+  const chatAdmissionRef = useRef<TurnAdmissionView | null>(null);
+  chatAdmissionRef.current = pageActive && !isArchived && !stopping && (!observedLive || observedLive.session === sess)
+    ? effectiveTurnAdmission : null;
   const failedAdmissionKey =
     effectiveTurnAdmission?.phase === 'failed'
       ? `${sess}:${bot.botId}:${effectiveTurnAdmission.requestId}:${effectiveTurnAdmission.error?.code ?? ''}`

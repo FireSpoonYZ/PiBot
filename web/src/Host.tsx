@@ -825,7 +825,7 @@ export function HostPage({
   }, [updateVoiceCapturing]);
   const [queueActionBusy, setQueueActionBusy] = useState(false);
   const retryAdmissionInFlightRef = useRef(false);
-  const failedAdmissionIdRef = useRef<string | null>(null);
+  const chatAdmissionRef = useRef<NonNullable<TurnAdmissionCarrier['admission']> | null>(null);
   const taskFailureRevisionRef = useRef<Map<string, number>>(new Map());
   const fullscreenReturnFocusRef = useRef<{ screen: 'bot-browser' | 'bot-screen'; element: HTMLElement | null } | null>(null);
   const prevScreenForFocusRef = useRef(screen);
@@ -4334,13 +4334,14 @@ export function HostPage({
     if (!bot || !entry || entry.pending.botKey !== bot.key || retryAdmissionInFlightRef.current) return;
     const session = chatComposerSessionRef.current;
     const epoch = chatHistoryEpoch.current;
-    const isCurrentFailure = (requestId: string) => {
+    const currentAdmission = () => {
       const current = pendingByBot.current.get(activeChatScope);
-      return isSameChatComposerSession(activeChatScope, session) && chatHistoryEpoch.current === epoch &&
-        requestId === failedRequestId && failedAdmissionIdRef.current === requestId &&
-        current?.pending.requestId === requestId && (!current.receipt || current.receipt.status === 'queued');
+      if (!isSameChatComposerSession(activeChatScope, session) || chatHistoryEpoch.current !== epoch ||
+        current?.pending.requestId !== failedRequestId || chatAdmissionRef.current?.requestId !== failedRequestId ||
+        (current.receipt && (current.receipt.status !== 'queued' || current.receipt.submissionId !== null))) return null;
+      return chatAdmissionRef.current;
     };
-    if (!isCurrentFailure(entry.pending.requestId)) return;
+    if (currentAdmission()?.phase !== 'failed') return;
     retryAdmissionInFlightRef.current = true;
     return action.run(async () => {
       try {
@@ -4364,14 +4365,15 @@ export function HostPage({
           }
           submit = params => api.call(identity, 'submit', params);
         }
-        const receipt = await submitAdmissionRetry(bot.botId, entry.pending, isCurrentFailure, submit);
+        const receipt = await submitAdmissionRetry(bot.botId, entry.pending, currentAdmission, submit);
         const current = pendingByBot.current.get(activeChatScope);
-        if (receipt && current && isCurrentFailure(receipt.requestId)) {
+        if (receipt && current && currentAdmission()?.requestId === receipt.requestId &&
+          (current.receipt === entry.receipt || current.pending.admission?.phase === 'failed')) {
           updatePending({ pending: { ...current.pending, phase: 'accepted', admission: receipt.admission ?? null }, receipt });
         }
       } catch (error) {
         // Retry failure (including not-sent) says nothing about the original acceptance.
-        if (isCurrentFailure(failedRequestId)) throw error;
+        if (currentAdmission()?.phase === 'failed') throw error;
       } finally {
         retryAdmissionInFlightRef.current = false;
       }
@@ -5382,7 +5384,7 @@ export function HostPage({
     ? liveTurnAdmission
     : pendingAdmission;
   const failedAdmissionId = chatTurnAdmission?.phase === 'failed' ? chatTurnAdmission.requestId : null;
-  failedAdmissionIdRef.current = !activeBot?.archivedAt && screen === 'chat' ? failedAdmissionId : null;
+  chatAdmissionRef.current = !activeBot?.archivedAt && screen === 'chat' && !stopping.has(activeBot?.key ?? '') ? chatTurnAdmission : null;
   const admissionStatusText = chatTurnAdmission?.phase === 'failed'
     ? chatTurnAdmission.error?.code === 'MODEL_NO_VISION'
       ? t('当前模型不支持图片输入：请切换支持视觉的模型后重试，或恢复到输入框修改/移除图片后再发。',

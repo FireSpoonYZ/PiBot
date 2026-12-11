@@ -21,10 +21,11 @@ type Submit = RemoteControlMethodMap['submit'];
 export async function submitAdmissionRetry(
   botId: string,
   { requestId, text, bodyParts, attachments, delivery }: SubmissionInput,
-  isCurrentFailure: (requestId: string) => boolean,
+  currentAdmission: () => { requestId: string; phase: string } | null,
   submit: (params: Submit['params']) => Promise<Submit['result']>,
 ): Promise<Submit['result'] | null> {
-  if (!requestId || !isCurrentFailure(requestId)) return null;
+  const failed = currentAdmission();
+  if (!requestId || failed?.requestId !== requestId || failed.phase !== 'failed') return null;
   try {
     const receipt = await submit({
       botId, requestId, text,
@@ -32,9 +33,11 @@ export async function submitAdmissionRetry(
       ...(attachments?.length ? { attachments } : {}),
       ...(delivery ? { delivery } : {}),
     });
-    return isCurrentFailure(requestId) && receipt.botId === botId && receipt.requestId === requestId ? receipt : null;
+    // The Host may publish queued/checking for this request before submit returns.
+    return currentAdmission()?.requestId === requestId && receipt.botId === botId && receipt.requestId === requestId ? receipt : null;
   } catch (error) {
-    if (isCurrentFailure(requestId)) throw error;
+    const current = currentAdmission();
+    if (current?.requestId === requestId && current.phase === 'failed') throw error;
     return null;
   }
 }
