@@ -311,6 +311,7 @@ export interface ChatScreenProps {
   browserTakeoverHint?: string | null;
 
   // Admission & stop actions
+  onRequestStop(stop: () => void): void;
   canStopBot: boolean;
   isStoppingBot: boolean;
   queueActionBusy: boolean;
@@ -404,7 +405,7 @@ export interface ChatScreenProps {
   isPreLlmChat: boolean;
   isStoppingChat: boolean;
   isLlmRunningChat: boolean;
-  showLocalComposerStop: boolean;
+  showComposerStop: boolean;
   isDeletingActiveBot: boolean;
   onSendMessage(delivery: TurnDeliveryMode): void;
 
@@ -511,6 +512,7 @@ export function ChatScreen({
   googleContext,
   onOpenBrowser,
   browserTakeoverHint,
+  onRequestStop,
   canStopBot,
   isStoppingBot,
   queueActionBusy,
@@ -586,7 +588,7 @@ export function ChatScreen({
   isPreLlmChat,
   isStoppingChat,
   isLlmRunningChat,
-  showLocalComposerStop,
+  showComposerStop,
   isDeletingActiveBot,
   onSendMessage,
   contextStatus = null,
@@ -1337,6 +1339,7 @@ export function ChatScreen({
     el.scrollLeft = el.scrollWidth;
   }, [isLocalVoiceActive, voicePartialText]);
 
+  const requestBotStop = useCallback(() => onRequestStop(() => onStopBot(activeBot)), [onRequestStop, onStopBot, activeBot]);
   const retryableAdmissionId = chatTurnAdmission?.phase === 'failed' && chatPending?.botKey === activeBot.key &&
     chatPending.scopeKey === activeChatScope && chatPending.requestId === chatTurnAdmission.requestId
     ? chatTurnAdmission.requestId : null;
@@ -1371,7 +1374,7 @@ export function ChatScreen({
             label: t('取消', 'Cancel'),
             tone: 'danger',
             disabled: isStoppingBot,
-            onClick: () => onStopBot(activeBot),
+            onClick: requestBotStop,
           });
         }
       }
@@ -1404,7 +1407,7 @@ export function ChatScreen({
     canStopBot,
     isStoppingBot,
     queueActionBusy,
-    onStopBot,
+    requestBotStop,
     t,
   ]);
 
@@ -2602,6 +2605,8 @@ export function ChatScreen({
             commandBusy={Boolean(slashBusy)}
             canStop={canStopBot}
             stopping={isStoppingBot}
+            showComposerStop={showComposerStop}
+            onRequestStop={onRequestStop}
             onAbort={onAbortRemote}
             pending={activeChatScope && chatPending?.scopeKey === activeChatScope ? chatPending : undefined}
             readRecoveryEntry={readRemoteRecoveryEntry}
@@ -2833,7 +2838,7 @@ export function ChatScreen({
                   </button>
                 ) : null}
 
-                {!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showLocalComposerStop && !isStoppingChat)) && (
+                {!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showComposerStop && !isStoppingChat)) && (
                   <button
                     type="button"
                     className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
@@ -2895,15 +2900,12 @@ export function ChatScreen({
                           </button>
                         </>
                       ) : null}
-                      {showLocalComposerStop ? (
+                      {showComposerStop ? (
                         <button
                           type="button"
                           className="grok-composer-action-pill stop"
                           aria-label={t('停止此 Bot', 'Stop this bot')}
-                          onClick={() => {
-                            if (isStoppingBot) return;
-                            onStopBot(activeBot);
-                          }}
+                          onClick={requestBotStop}
                         >
                           <Square size={15} />
                         </button>

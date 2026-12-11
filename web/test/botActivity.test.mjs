@@ -7,6 +7,7 @@ import {
   historyEditAvailability,
   isBotLlmRunningPhase,
   isBotPreLlmPhase,
+  nextBotStopTarget,
   resolveBotActivity,
   resolveComposerActionKind,
   shouldShowComposerStop,
@@ -120,6 +121,31 @@ test('resolveComposerActionKind enforces pre-LLM spinner & queue lock, then stop
       'send',
     );
   }
+});
+
+test('nextBotStopTarget confirms only cross-scope stops and invalidates a request across A → B → A', () => {
+  const activity = { phase: 'running', source: 'room', scopeId: 'room-A', requestId: 'r1', startedAt: '2026-01-01T10:00:00Z' };
+  const target = nextBotStopTarget(null, 'session-A', activity);
+  assert.equal(target.requiresConfirmation, true);
+  assert.equal(nextBotStopTarget(target, 'session-A', { ...activity, phase: 'compacting' }), target);
+  for (const [owner, change] of [
+    ['session-B', {}], [null, {}], ['session-A', { phase: 'stopping' }],
+    ['session-A', { scopeId: 'room-B' }], ['session-A', { requestId: 'r2' }],
+    ['session-A', { startedAt: '2026-01-01T10:01:00Z' }], ['session-A', { source: 'primary' }],
+  ]) {
+    const changed = nextBotStopTarget(target, owner, { ...activity, ...change });
+    assert.notEqual(changed, target);
+    assert.notEqual(nextBotStopTarget(changed, 'session-A', activity), target);
+  }
+  for (const source of ['room', 'dm', 'background', 'primary', null]) {
+    assert.equal(nextBotStopTarget(null, 'A', { ...activity, source }).requiresConfirmation, ['room', 'dm', 'background'].includes(source));
+  }
+  const preparing = requestId => resolveBotActivity({ turnAdmission: { phase: 'checking', source: 'background', requestId } });
+  const first = nextBotStopTarget(null, 'A', preparing('r1'));
+  assert.equal(first.requiresConfirmation, true);
+  assert.notEqual(nextBotStopTarget(first, 'A', preparing('r2')), first);
+  assert.equal(nextBotStopTarget(target, null, activity), null);
+  assert.equal(nextBotStopTarget(target, 'A', { ...activity, phase: 'stopped' }), null);
 });
 
 test('shouldShowComposerStop covers active stoppable phases and settles cleanly on failed/stopped/idle', () => {

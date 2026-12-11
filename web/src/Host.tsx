@@ -135,6 +135,7 @@ import {
   shouldShowComposerStop,
   type BotActivity,
 } from './botActivity';
+import { useBotStopConfirmation } from './useBotStopConfirmation';
 import {
   chatTurnsWithoutBotDm,
   chatTurnsWithoutToolOutput,
@@ -3097,10 +3098,12 @@ export function HostPage({
     profileId: chatProfileId, targetDeviceId: chatDeviceId,
     generation: chatGeneration, kind: chatConnectionKind,
   } = activeBot?.remoteIdentity ?? {};
+  const chatActionOwner = JSON.stringify([activeChatScope, chatBotKey, activeBot?.primaryConversationId,
+    connectionEpoch, chatProfileId, chatConnectionKind, chatGeneration, chatComposerSessionRef.current]);
   useLayoutEffect(() => {
     setEditingTurn(null);
     setBubbleActionTurn(null);
-  }, [connectionEpoch, activeBot?.primaryConversationId, chatGeneration, chatConnectionKind, chatProfileId]);
+  }, [chatActionOwner]);
   const chatRemoteApi = chatHostKind === 'remote' ? remoteClientRef.current?.api : undefined;
   const chatRemoteConnected = chatHostKind === 'remote' && remoteConnected;
   const chatRequestId = chatPending?.requestId ?? chatReceipt?.requestId;
@@ -5438,9 +5441,13 @@ export function HostPage({
   const isChatTargetOnline = Boolean(
     activeBot && (activeBot.hostKind !== 'remote' || (remoteConnected && activeBot.online !== false)),
   );
+  // Receipt recovery can mask the transcript activity; it does not cancel an observed Host task.
+  const stopActivity = recoveringChat && !isStoppingBot ? resolveBotActivity(effectiveChatLive) : botActivity;
   const canStopBot = Boolean(
-    activeBot && !activeBot.archivedAt && canStopBotActivity(botActivity) && isChatTargetOnline,
+    activeBot && !activeBot.archivedAt && canStopBotActivity(stopActivity) && isChatTargetOnline &&
+      (activeBot.hostKind !== 'local' || localHost?.phase === 'running'),
   );
+  const stop = useBotStopConfirmation(active && screen === 'chat' && canStopBot ? chatActionOwner : null, stopActivity);
   const nativeHistoryLocked = hasAntigravityHistory(activeBot?.modelRef,
     [...chatHistory, ...array<Record<string, unknown>>(effectiveChatLive?.history)], currentClearedAfter);
   const editAvailability = historyEditAvailability({
@@ -5504,16 +5511,13 @@ export function HostPage({
   const isStoppingChat = localComposerAction === 'stopping';
   const isPreLlmChat = localComposerAction === 'loading';
   const isLlmRunningChat = localComposerAction === 'queue' || localComposerAction === 'stop';
-  const showLocalComposerStop =
-    !(sendingReceipt && !canStopBotActivity(rawBotActivity)) &&
-    !editSubmitting &&
-    shouldShowComposerStop({
-      phase: botActivity.phase,
-      online: isChatTargetOnline,
-      archived: Boolean(!activeBot || activeBot.archivedAt),
-      isStopping: isStoppingChat,
-      canStop: canStopBot,
-    });
+  const showComposerStop = shouldShowComposerStop({
+    phase: stopActivity.phase,
+    online: isChatTargetOnline,
+    archived: Boolean(!activeBot || activeBot.archivedAt),
+    isStopping: isStoppingChat,
+    canStop: canStopBot,
+  });
 
   const scopeForBotRef = useRef(scopeForBot);
   scopeForBotRef.current = scopeForBot;
@@ -7361,6 +7365,7 @@ export function HostPage({
           googleContext={mobileGoogleContext}
           onOpenBrowser={openBotBrowser}
           browserTakeoverHint={browserTakeoverHint}
+          onRequestStop={stop.request}
           canStopBot={canStopBot}
           isStoppingBot={isStoppingBot}
           queueActionBusy={queueActionBusy}
@@ -7630,7 +7635,7 @@ export function HostPage({
           isPreLlmChat={isPreLlmChat}
           isStoppingChat={isStoppingChat}
           isLlmRunningChat={isLlmRunningChat}
-          showLocalComposerStop={showLocalComposerStop}
+          showComposerStop={showComposerStop}
           isDeletingActiveBot={deletingBots.current.has(chatScreenBot.key)}
           onSendMessage={delivery => void sendMessage(delivery)}
           contextStatus={contextStatus}
@@ -8411,6 +8416,16 @@ export function HostPage({
           />
         );
       })()}
+
+      <ConfirmDialog
+        open={stop.open}
+        danger
+        title={t('停止 Bot 任务', 'Stop bot tasks')}
+        description={activeBot && t(`停止「${activeBot.role}」的所有进行中和排队任务，包括其他会话和后台任务。`, `Stop all active and queued tasks for "${activeBot.role}", including other chats and background tasks.`)}
+        confirmLabel={t('停止 Bot 任务', 'Stop bot tasks')}
+        onCancel={stop.cancel}
+        onConfirm={stop.confirm}
+      />
 
       {/* 清空当前对话历史确认弹窗 */}
       <ConfirmDialog

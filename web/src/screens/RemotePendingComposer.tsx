@@ -33,7 +33,6 @@ import {
 import {
   canSteerBotActivity,
   resolveComposerActionKind,
-  shouldShowComposerStop,
   type BotActivity,
 } from '../botActivity';
 import {
@@ -106,6 +105,7 @@ export interface RemotePendingComposerProps {
   onSubmitEditTurn?: () => void;
   /** 统一活动状态允许停止（排队/准备/运行/让位/失败受理）。 */
   canStop?: boolean;
+  showComposerStop: boolean;
   /** 停止已受理、正在确认；发送/草稿/上传都不解除它。 */
   stopping?: boolean;
   online: boolean;
@@ -118,6 +118,7 @@ export interface RemotePendingComposerProps {
   commandBusy?: boolean;
   /** 停止此 Bot：调用方等待 Promise；失败由调用方统一提示，此处不吞错。 */
   onAbort(): Promise<unknown>;
+  onRequestStop(stop: () => void): void;
   onAccepted(receipt: HostSubmission): void;
   onStarted(
     requestId: string,
@@ -169,6 +170,7 @@ export function RemotePendingComposer({
   onCancelEditTurn,
   onSubmitEditTurn,
   canStop = false,
+  showComposerStop,
   stopping = false,
   online,
   onOffline,
@@ -177,6 +179,7 @@ export function RemotePendingComposer({
   onRunCommand,
   commandBusy,
   onAbort,
+  onRequestStop,
   onAccepted,
   onStarted,
   onPersist,
@@ -910,16 +913,6 @@ export function RemotePendingComposer({
     !composer.attempt;
   const steerModifierHeld = useModifierSteerPreview(steerPreviewActive);
   const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
-  const showRemoteComposerStop =
-    !editSubmitting &&
-    shouldShowComposerStop({
-      phase: activity.phase,
-      online,
-      archived: false,
-      isStopping: isStoppingPhase,
-      canStop,
-    });
-
   const editReady = canSubmitEdit && online && api.transportConnected && !editSubmitting && !waitingForReceipt &&
     !composer.attempt && !commandLocked && !imageUploading && !fileUploading;
   const send = async (delivery: TurnDeliveryMode = 'followUp') => {
@@ -1313,7 +1306,7 @@ export function RemotePendingComposer({
             </button>
           ) : null}
 
-          {!editingTurn && !hasRemoteDraft && !showRemoteComposerStop && !isStoppingPhase && (
+          {!editingTurn && !hasRemoteDraft && !showComposerStop && !isStoppingPhase && (
             <button
               type="button"
               className="grok-composer-mic-inline is-unsupported"
@@ -1383,12 +1376,12 @@ export function RemotePendingComposer({
                     </button>
                   </>
                 ) : null}
-                {showRemoteComposerStop ? (
+                {showComposerStop ? (
                   <button
                     type="button"
                     className="grok-composer-action-pill stop"
                     aria-label={t('停止此 Bot', 'Stop this bot')}
-                    onClick={() => void runAbort()}
+                    onClick={() => onRequestStop(runAbort)}
                   >
                     <Square size={15} />
                   </button>

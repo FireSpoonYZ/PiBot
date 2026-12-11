@@ -156,6 +156,7 @@ import {
   shouldShowComposerStop,
   type BotActivity,
 } from '../../../web/src/botActivity';
+import { useBotStopConfirmation } from '../../../web/src/useBotStopConfirmation';
 import { botAvatarKey, syncBotAvatarConfigs } from '../../../web/src/botAvatarSync';
 import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import { formatBotModelSummary } from '../../../web/src/bot-settings/modelDisplay';
@@ -2194,7 +2195,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               <SendButtonIcon busy={false} size={16} />
             </button>
           )}
-          {!isStopping && !receiptBusy && canStop ? (
+          {!isStopping && canStop ? (
             <button
               ref={stopButtonRef}
               type="button"
@@ -3698,7 +3699,6 @@ function PrimaryChatPane({
   }, []);
   useEffect(() => () => clearRetryTimer(), [clearRetryTimer]);
   const [stoppingSession, setStoppingSession] = useState<string | null>(null);
-  const [confirmedStopTarget, setConfirmedStopTarget] = useState<string | null>(null);
   const stopButtonRef = useRef<HTMLButtonElement>(null);
   const stopping = stoppingSession === sess;
   const [avatarVersion, setAvatarVersion] = useState(0);
@@ -4897,15 +4897,11 @@ function PrimaryChatPane({
   // 停止独立门禁：只关联在线/归档/停止进行中，不被发送、发送锁或附件上传禁用。
   const stopDisabled = !online || isArchived || stopping;
   // 主聊天任务直接停止并撤回排队消息到输入框；仅打断群聊/私信/后台任务时弹二次确认。
-  const requiresStopConfirmation =
-    liveActivity.source === 'room' ||
-    liveActivity.source === 'dm' ||
-    liveActivity.source === 'background';
-  const stopTarget = JSON.stringify([sess, liveActivity.source, liveActivity.scopeId, liveActivity.requestId, liveActivity.startedAt]);
-  const stopConfirmOpen = pageActive && canStop && !stopDisabled && confirmedStopTarget === stopTarget;
-  useEffect(() => {
-    if (!stopConfirmOpen) setConfirmedStopTarget(null);
-  }, [stopConfirmOpen]);
+  const stop = useBotStopConfirmation(
+    pageActive && !stopDisabled ? JSON.stringify([sess, bot.botId, bot.primaryConversationId, readRevision, clearedThroughEntryId]) : null,
+    activity,
+  );
+  const stopConfirmOpen = stop.open;
   const receiptBusy =
     sendState === 'sending' ||
     Boolean(composer.attempt && composer.attempt.phase !== 'not-sent');
@@ -4995,10 +4991,7 @@ function PrimaryChatPane({
     isStopping: stopping,
     canStop,
   });
-  const requestStop = () => {
-    if (requiresStopConfirmation) setConfirmedStopTarget(stopTarget);
-    else void stopTask();
-  };
+  const requestStop = () => stop.request(stopTask);
   void avatarVersion; // 头像保存后 bump：重新计算 key 下各 GrokBotAvatar preset
 
   const statusText = !online
@@ -5888,7 +5881,7 @@ function PrimaryChatPane({
       </div>
 
       <Dialog.Root open={stopConfirmOpen} onOpenChange={open => {
-        if (!open) setConfirmedStopTarget(null);
+        if (!open) stop.cancel();
       }}>
         <Dialog.Portal>
           <Dialog.Overlay className="desktop-dialog-overlay" />
@@ -5910,11 +5903,7 @@ function PrimaryChatPane({
               <Dialog.Description>{t(`停止「${bot.role}」的所有进行中和排队任务，包括其他会话和后台任务。`, `Stop all active and queued tasks for "${bot.role}", including other chats and background tasks.`)}</Dialog.Description>
               <ActionBar align="end" className="form-actions">
                 <Dialog.Close asChild><button type="button" className="secondary-button">{t('取消', 'Cancel')}</button></Dialog.Close>
-                <button type="button" className="primary-button danger-button" onClick={() => {
-                  if (!stopConfirmOpen) return;
-                  setConfirmedStopTarget(null);
-                  void stopTask();
-                }}>{t('停止 Bot 任务', 'Stop bot tasks')}</button>
+                <button type="button" className="primary-button danger-button" onClick={stop.confirm}>{t('停止 Bot 任务', 'Stop bot tasks')}</button>
               </ActionBar>
             </div>
           </Dialog.Content>
