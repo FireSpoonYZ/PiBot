@@ -10,6 +10,7 @@ def npmCommand = System.getProperty('os.name').toLowerCase().contains('windows')
 def sharedWebInputs = rootProject.files(
         rootProject.fileTree('assets'),
         rootProject.fileTree('desktop/web/src'),
+        rootProject.fileTree('center-contract') { include '**/*.js', '**/*.d.ts'; exclude '**/node_modules/**' },
         rootProject.fileTree('host-core') { include '*.js', '*.d.ts' })
 
 // Pi uses exact official npm releases recorded in the Host lockfile.
