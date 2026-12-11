@@ -57,6 +57,9 @@ test('a failed local intent write is not-sent; a committed bot with a failed Hos
         return bot;
       },
     });
+    const snap = store.get();
+    store.replace({ expectedRevision: snap.revision, state: { ...snap.state,
+      profiles: [{ id: 'original', title: 'Local', kind: 'local', url: 'http://127.0.0.1:61000' }] } });
     const identity = api.setIdentity({ kind: 'local', profileId: 'original', targetDeviceId: host.deviceId });
     api.setTransportConnected(true);
     const create = requestId => dispatchCreate(() => api.mutateIntent(identity, 'createBot', { requestId, role: 'Test' }));
