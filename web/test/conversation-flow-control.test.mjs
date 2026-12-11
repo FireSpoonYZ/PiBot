@@ -15,6 +15,7 @@ import {
   resolveAttachmentMetasByIds,
 } from '../src/composerFlowControl.ts';
 
+import { recallQueuedSnapshot } from '../src/queuedRecall.ts';
 import { createControlClient } from '../../host-core/control-client.js';
 import { openControlServer } from '../../host-core/control-server.js';
 import { createLocalControlAdapter } from '../../host-core/local-control-adapter.js';
@@ -639,6 +640,7 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
   const liveAbort = new AbortController();
   let liveLoopPromise = Promise.resolve();
   let server = null;
+  let outbox;
   try {
 
   const apiName = `mock-flow-api-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -923,12 +925,13 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
     requestId: 'req-follow-keep',
     text: '排队保留到下一轮',
   });
-  await localAdapter(server.deviceId, 'submit', {
-    botId: bot.botId,
-    requestId: 'req-follow-withdraw',
-    text: '这条准备不停止直接撤回修改',
-    attachments: [uploadedAtt.id],
+  outbox = openPendingClient({ dataRoot: join(rootDir, 'client'), deviceId: 'client', call: localAdapter });
+  const queued = await outbox.enqueue({
+    kind: 'primary', targetDeviceId: server.deviceId, botId: bot.botId,
+    requestId: 'req-follow-withdraw', text: '这条准备不停止直接撤回修改', attachments: [uploadedAtt.id],
   });
+  const clicked = mergeQueuedStripItems([], [queued], bot.botId, server.deviceId);
+  assert.equal((await outbox.send(queued.id)).state, 'accepted');
 
   const liveUserReqIds = () =>
     (liveState?.history ?? [])
@@ -958,10 +961,22 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
   assert.deepEqual(await histUserReqIds(), ['req-turn-1']);
 
   // Withdraw ONLY req-follow-withdraw WITHOUT stopping Turn 1!
-  const singleWithdraw = await localAdapter(server.deviceId, 'withdrawQueued', {
-    botId: bot.botId,
-    requestId: 'req-follow-withdraw',
-  });
+  let singleWithdraw;
+  const identity = { targetDeviceId: server.deviceId, profileId: 'test', generation: 1, kind: 'local' };
+  const ids = await recallQueuedSnapshot({
+    botId: bot.botId, t: (_, en) => en, editor: { handled: new Set(), current: () => true },
+    outbox: { identity, botId: bot.botId, api: { identity, transportConnected: true, async pending(owner, op, { id }) {
+      assert.equal(owner, identity);
+      assert.equal(op, 'pending_get');
+      return outbox.get(id);
+    } } },
+  }, clicked, async requestId => {
+    assert.equal(requestId, queued.requestId);
+    assert.equal(singleWithdraw, undefined, 'only one targeted Host withdrawal');
+    singleWithdraw = await localAdapter(server.deviceId, 'withdrawQueued', { botId: bot.botId, requestId });
+    return singleWithdraw;
+  }, false);
+  assert.deepEqual(ids, [queued.requestId]);
   assert.deepEqual(singleWithdraw, {
     botId: bot.botId,
     withdrawn: [
@@ -1597,6 +1612,7 @@ test('end-to-end full stack: followUp queue, withdrawQueued without stopping, st
   } finally {
     liveAbort.abort();
     await liveLoopPromise.catch(() => {});
+    await outbox?.close();
     if (server) await server.close();
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(botCwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

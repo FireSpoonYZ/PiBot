@@ -46,7 +46,7 @@ import {
 } from './native';
 import { mobileClientRequest, mobileHaptic, mobileLocalRequest, onMobileStreamFailure } from './native/tauri-host';
 import { ActiveCenter, useCenterConnection } from './native/CenterGate';
-import { mergeRecalledParts, recallQueuedSnapshot, stopWithQueueRecall, type CaptureRemoteQueueEditor, type QueueRecallEditor, type QueueRecallItem } from './queuedRecall';
+import { isQueueRecallEditorCurrent, mergeRecalledParts, recallQueuedSnapshot, stopWithQueueRecall, type CaptureRemoteQueueEditor, type QueueRecallEditor, type QueueRecallItem, type QueueRecallMode } from './queuedRecall';
 import { createDesktopBotDirectoryChangeFeed } from '../../desktop/web/src/botDirectoryFeed';
 import {
   createBotDirectorySyncScheduler,
@@ -5495,19 +5495,20 @@ export function HostPage({
   const scopeForBotRef = useRef(scopeForBot);
   scopeForBotRef.current = scopeForBot;
   const remoteQueueEditorRef = useRef<CaptureRemoteQueueEditor | null>(null);
-  const recallOwner = useMemo(() => new Set<string>(), [active, screen, activeBot?.key, activeBot?.primaryConversationId, activeBot?.archivedAt, connectionEpoch, activeChatScope, scopeSessionKey, localDraftSessionKey, activeEditing?.entryId]);
+  const recallOwner = useMemo(() => new Set<string>(), [active, screen, activeBot?.key, activeBot?.primaryConversationId, activeBot?.archivedAt, connectionEpoch, activeChatScope, scopeSessionKey, localDraftSessionKey]);
   const recallOwnerRef = useRef<Set<string> | null>(recallOwner);
   useLayoutEffect(() => {
     recallOwnerRef.current = recallOwner;
     return () => { recallOwnerRef.current = null; };
   }, [recallOwner]);
 
-  function captureBotQueue(bot: UnifiedBotItem) {
+  function captureBotQueue(bot: UnifiedBotItem, mode: QueueRecallMode = 'manual') {
     const botId = bot.botId;
     const scopeKey = scopeForBotRef.current(bot);
     const session = chatComposerSessionRef.current;
-    const current = () => active && recallOwnerRef.current === recallOwner && !bot.archivedAt && !activeEditing && activeBot?.key === bot.key &&
+    const draftCurrent = () => active && recallOwnerRef.current === recallOwner && !bot.archivedAt && activeBot?.key === bot.key &&
       chatComposerOwnerRef.current?.botKey === bot.key && isSameChatComposerSession(scopeKey, session);
+    const current = () => isQueueRecallEditorCurrent(mode, draftCurrent, () => Boolean(editingTurnRef.current));
     const onConfirmed = (id: string) => removePending(scopeKey, id);
     if (bot.hostKind === 'local') {
       const editor: QueueRecallEditor = {
@@ -5533,7 +5534,7 @@ export function HostPage({
     const identity = bot.remoteIdentity;
     if (!api || !identity || !remoteConnected || bot.online === false) throw new Error(t('目标设备离线。', 'Target offline.'));
     const outbox = { api, identity, botId };
-    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api) ?? null;
+    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api, mode) ?? null;
     return {
       target: { botId, outbox, editor, fetchAttachment: remoteAttachmentFetcher(api, identity, botId), onConfirmed, t },
       abort: () => api.call(identity, 'abort', { botId }),
@@ -5545,7 +5546,7 @@ export function HostPage({
     const inflight = stopInFlightRef.current.get(bot.key);
     if (inflight) return inflight;
     const task = (async () => {
-      const { target, abort } = captureBotQueue(bot);
+      const { target, abort } = captureBotQueue(bot, 'stop');
       await stopWithQueueRecall(target, abort);
     })();
     stopInFlightRef.current.set(bot.key, task);
@@ -5570,7 +5571,7 @@ export function HostPage({
     const session = chatComposerSessionRef.current;
     setQueueActionBusy(true);
     try {
-      const { target, withdraw } = captureBotQueue(bot);
+      const { target, withdraw } = captureBotQueue(bot, 'manual');
       if (!target.editor?.current()) return;
       const confirmed = await recallQueuedSnapshot(target, items, withdraw, restore);
       if (bot.hostKind === 'local' && restore && confirmed.length && target.editor.current()) composerEditorRef.current?.focus();

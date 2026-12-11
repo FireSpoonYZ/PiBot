@@ -5,6 +5,9 @@ import type {
   AbortBotResult, ImageAttachment, PendingCursor, PendingListPage, PendingRecord,
   WithdrawnTurnItem, WithdrawQueuedResult,
 } from '../../host-core/index.js';
+import {
+  composerReceiptIdentityCurrent, matchesComposerInput, matchesComposerSubmission,
+} from './connection/composerReceipt.ts';
 import type { DesktopIdentity, DesktopViewApi } from './connection/types.ts';
 import {
   IMAGE_MAX_COUNT, IMAGE_MAX_TOTAL_BYTES, mergeWithdrawnIntoDraft, resolveAttachmentMetasByIds, type UnifiedQueuedStripItem,
@@ -14,9 +17,13 @@ type PendingPrimary = Extract<PendingRecord, { kind: 'primary' }>;
 export type QueueRecallItem = Pick<UnifiedQueuedStripItem, 'source' | 'requestId' | 'outboxRecord'>;
 type RecalledInput = Pick<WithdrawnTurnItem, 'requestId' | 'text' | 'attachments' | 'bodyParts'>;
 
-function samePendingRow(rec: PendingRecord | null, row: PendingPrimary): rec is PendingPrimary {
-  return rec?.kind === 'primary' && rec.id === row.id && rec.requestId === row.requestId &&
-    rec.botId === row.botId && rec.targetDeviceId === row.targetDeviceId;
+function samePendingRow(rec: PendingRecord | null | undefined, row: PendingPrimary, clientId?: string): rec is PendingPrimary {
+  return !!rec && rec.kind === 'primary' && rec.id === row.id && rec.deviceId === row.deviceId &&
+    (clientId === undefined || rec.deviceId === clientId) && matchesComposerInput(rec, row);
+}
+
+function isConfirmedHostHandoff(rec: PendingPrimary): boolean {
+  return rec.state === 'accepted' && matchesComposerSubmission(rec.receipt, rec);
 }
 
 export function mergeRecalledParts(
@@ -49,12 +56,27 @@ export interface QueueRecallEditor {
   handled: Set<string>;
 }
 
+export type QueueRecallMode = 'manual' | 'stop';
+
+/** Stop restores withdrawn queued input to the owning normal draft even while a history edit is open. */
+export function isQueueRecallEditorCurrent(
+  mode: QueueRecallMode,
+  draftCurrent: () => boolean,
+  isEditingHistory: () => boolean,
+): boolean {
+  return draftCurrent() && (mode === 'stop' || !isEditingHistory());
+}
+
 interface OutboxTarget {
   api: DesktopViewApi;
   identity: DesktopIdentity;
   botId: string;
 }
-export type CaptureRemoteQueueEditor = (target: OutboxTarget, current: () => boolean) => QueueRecallEditor | null;
+export type CaptureRemoteQueueEditor = (
+  target: OutboxTarget,
+  current: () => boolean,
+  mode?: QueueRecallMode,
+) => QueueRecallEditor | null;
 
 interface QueueRecallTarget {
   botId: string;
@@ -96,6 +118,15 @@ function fittingImages(ids: readonly string[], fetched: Map<string, ImageAttachm
   return images;
 }
 
+function matchesOutboxTarget(row: PendingPrimary, target: QueueRecallTarget, outbox: OutboxTarget): boolean {
+  const clientId = outbox.api.snapshot?.clientId;
+  return row.kind === 'primary' && typeof row.id === 'string' && Boolean(row.id.trim()) &&
+    typeof row.requestId === 'string' && Boolean(row.requestId.trim()) &&
+    outbox.botId === target.botId && row.botId === target.botId &&
+    row.targetDeviceId === outbox.identity.targetDeviceId &&
+    (clientId === undefined || row.deviceId === clientId);
+}
+
 /** One user action. Keep confirmed local input even if a later Host request fails. */
 function collectRecall(target: QueueRecallTarget, restore: boolean) {
   const { editor, outbox, t } = target;
@@ -103,7 +134,8 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
   const host = new Map<string, WithdrawnTurnItem>();
   const verified = new Map<string, ImageAttachment>();
   const issues = new Set<string>();
-  const current = () => editor?.current() === true;
+  const outboxSessionCurrent = () => !outbox || composerReceiptIdentityCurrent(outbox.api, outbox.identity);
+  const current = () => editor?.current() === true && outboxSessionCurrent();
   const problem = (label: string, error: unknown) => issues.add(`${label}: ${error instanceof Error ? error.message : String(error)}`);
   async function fetchImages(ids: readonly string[]) {
     const known = new Map(verified);
@@ -111,14 +143,28 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
     for (const image of await resolveAttachmentMetasByIds(needed, target.fetchAttachment)) known.set(image.id, image);
     return known;
   }
-  async function cancelPending(row: PendingPrimary) {
-    if (!outbox || !editor?.current() || row.botId !== target.botId || row.targetDeviceId !== outbox.identity.targetDeviceId) return;
+  async function cancelPending(row: PendingPrimary, onHandedOff?: (requestId: string) => void) {
+    if (!editor || !current()) return;
+    if (!outbox || !matchesOutboxTarget(row, target, outbox)) {
+      issues.add(t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
+      return;
+    }
     const { api, identity } = outbox;
+    const clientId = api.snapshot?.clientId;
     try {
       // A stale strip row is not a new successful cancellation (cancel alone also returns old terminal rows).
       const rec = await api.pending(identity, 'pending_get', { id: row.id });
       if (!current()) return;
-      if (!samePendingRow(rec, row) || rec.state !== 'pending') {
+      if (!samePendingRow(rec, row, clientId)) {
+        issues.add(t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
+        return;
+      }
+      if (isConfirmedHostHandoff(rec)) {
+        if (onHandedOff) onHandedOff(row.requestId);
+        else issues.add(t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
+        return;
+      }
+      if (rec.state !== 'pending') {
         issues.add(t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
         return;
       }
@@ -135,19 +181,41 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
           return;
         }
       }
-      const result = await api.pending(identity, 'pending_cancel', { id: rec.id });
-      if (!samePendingRow(result, rec) || terminalPendingRejection(result) !== 'cancelled') {
-        issues.add(t('未确认待发送记录已在本机取消。', 'Local pending cancellation not confirmed.'));
+      let result: PendingRecord | null = null;
+      try {
+        result = await api.pending(identity, 'pending_cancel', { id: rec.id });
+      } catch (cancelError) {
+        if (!current()) return;
+        if (onHandedOff) {
+          const latest = await api.pending(identity, 'pending_get', { id: rec.id }).catch(() => null);
+          if (!current()) return;
+          if (samePendingRow(latest, row, clientId) && isConfirmedHostHandoff(latest)) {
+            onHandedOff(row.requestId);
+            return;
+          }
+        }
+        if (!current()) return;
+        problem(t('本机取消未确认', 'Local cancellation not confirmed'), cancelError);
         return;
       }
-      local.set(result.requestId, result);
-      for (const image of images) verified.set(image.id, image);
+      if (samePendingRow(result, rec, clientId) && terminalPendingRejection(result) === 'cancelled') {
+        local.set(result.requestId, result);
+        for (const image of images) verified.set(image.id, image);
+        return;
+      }
+      if (!current()) return;
+      if (onHandedOff && samePendingRow(result, row, clientId) && isConfirmedHostHandoff(result)) {
+        onHandedOff(row.requestId);
+        return;
+      }
+      issues.add(t('未确认待发送记录已在本机取消。', 'Local pending cancellation not confirmed.'));
     } catch (error) {
+      if (!current()) return;
       problem(t('本机取消未确认', 'Local cancellation not confirmed'), error);
     }
   }
   function addHost(result: AbortBotResult, requestId?: string) {
-    if (result.botId !== target.botId) throw new Error(t('Host 回复目标不匹配。', 'Host reply target mismatch.'));
+    if (!result || result.botId !== target.botId) throw new Error(t('Host 回复目标不匹配。', 'Host reply target mismatch.'));
     for (const item of result.withdrawn ?? []) {
       if (item.requestId && (requestId === undefined || item.requestId === requestId)) host.set(item.requestId, item);
     }
@@ -181,24 +249,35 @@ function collectRecall(target: QueueRecallTarget, restore: boolean) {
     if (issues.size) throw new Error([...issues].join('\n'));
     return [...items.keys()];
   }
-  return { cancelPending, addHost, current, finish, issues, problem };
+  return { cancelPending, addHost, hasHost: (id: string) => host.has(id), current, finish, issues, problem };
 }
 
-/** Only the IDs and sources displayed when the user clicked. Never issue an unqualified withdrawQueued. */
+/** Freeze the clicked request IDs; follow confirmed outbox-to-Host handoffs by exact requestId only. */
 export async function recallQueuedSnapshot(
   target: QueueRecallTarget, items: readonly QueueRecallItem[],
   withdraw: (requestId: string) => Promise<WithdrawQueuedResult>, restore = true,
 ) {
+  const snapshot = structuredClone(items);
   const recall = collectRecall(target, restore);
-  for (const item of items) {
-    if (item.outboxRecord?.requestId === item.requestId) await recall.cancelPending(item.outboxRecord);
-  }
-  for (const item of items) {
+  const hostIds = new Set(snapshot.filter(item => item.source === 'host' && item.requestId?.trim()).map(item => item.requestId));
+  const checked = new Set<string>();
+  for (const { source, requestId, outboxRecord } of snapshot) {
     if (!recall.current()) break;
-    if (item.source !== 'host') continue;
+    if (outboxRecord && requestId && outboxRecord.requestId === requestId) {
+      if (!checked.has(outboxRecord.id)) {
+        checked.add(outboxRecord.id);
+        await recall.cancelPending(outboxRecord, id => hostIds.add(id));
+      }
+    } else if (source === 'outbox') {
+      recall.issues.add(target.t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
+    }
+  }
+  for (const id of hostIds) {
+    if (!recall.current()) break;
     try {
-      const res = await withdraw(item.requestId);
-      recall.addHost(res, item.requestId);
+      const res = await withdraw(id);
+      recall.addHost(res, id);
+      if (!recall.hasHost(id)) recall.issues.add(target.t('Host 未确认撤回该消息。', 'Host did not confirm withdrawal of this message.'));
     } catch (error) {
       recall.problem(target.t('远端撤回未确认', 'Host withdrawal not confirmed'), error);
     }
@@ -209,6 +288,7 @@ export async function recallQueuedSnapshot(
 /** Abort targets the whole Bot, even when outbox enumeration, preflight or cancellation fails. */
 export async function stopWithQueueRecall(target: QueueRecallTarget, abort: () => Promise<AbortBotResult>) {
   const recall = collectRecall(target, true);
+  const handedOff = new Set<string>();
   // Dispatch against the just-confirmed task, before any outbox or attachment I/O.
   const stopped = (async () => {
     try { recall.addHost(await abort()); }
@@ -219,7 +299,7 @@ export async function stopWithQueueRecall(target: QueueRecallTarget, abort: () =
       const { records, truncated } = await listPendingForRecall(target.outbox);
       for (const row of records) {
         if (!recall.current()) break;
-        await recall.cancelPending(row);
+        await recall.cancelPending(row, id => handedOff.add(id));
       }
       if (truncated) recall.issues.add(target.t('待发送记录超出本次扫描范围，其余记录未取消。', 'Pending scan limit reached; remaining records were not cancelled.'));
     } catch (error) { recall.problem(target.t('读取待发送记录失败', 'Pending scan failed'), error); }
@@ -227,5 +307,10 @@ export async function stopWithQueueRecall(target: QueueRecallTarget, abort: () =
     recall.issues.add(target.t('原输入框不可用，未取消本机待发送消息。', 'Original composer unavailable; local pending messages were not cancelled.'));
   }
   await stopped;
+  for (const id of handedOff) {
+    if (!recall.hasHost(id)) {
+      recall.issues.add(target.t('待发送记录已变化，未再次取消。', 'Pending record changed; not cancelled again.'));
+    }
+  }
   return recall.finish();
 }

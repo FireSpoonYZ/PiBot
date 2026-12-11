@@ -173,7 +173,7 @@ import {
   submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from '../../../web/src/composerFlowControl';
-import { listPendingForRecall, recallQueuedSnapshot, stopWithQueueRecall } from '../../../web/src/queuedRecall';
+import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, stopWithQueueRecall, type QueueRecallMode } from '../../../web/src/queuedRecall';
 import {
   ComposerEditBanner,
   PendingQueueStrip,
@@ -3803,13 +3803,16 @@ function PrimaryChatPane({
     return () => window.clearInterval(timer);
   }, [pageActive, hasOutboxPending, refreshOutboxPending]);
 
-  const recallScope = useMemo(() => ({}), [outboxOwner, composer.key, bot.primaryConversationId, activeEditing?.entryId, pageActive, chatWorkspaceActive, isArchived]);
+  const recallScope = useMemo(() => ({}), [outboxOwner, composer.key, bot.primaryConversationId, pageActive, chatWorkspaceActive, isArchived]);
   const recallScopeRef = useRef(recallScope);
   recallScopeRef.current = recallScope;
-  function captureQueueTarget(owner: DesktopIdentity) {
+  function captureQueueTarget(owner: DesktopIdentity, mode: QueueRecallMode = 'manual') {
     const seq = composerSessionSeqRef.current;
-    const editor = composer.captureQueueRecall(() => isCurrentSession() && activeComposerCtxRef.current.active &&
-      !activeEditing && recallScopeRef.current === recallScope && composerSessionSeqRef.current === seq);
+    const editor = composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
+      mode,
+      () => isCurrentSession() && activeComposerCtxRef.current.active && recallScopeRef.current === recallScope && composerSessionSeqRef.current === seq,
+      () => activeComposerCtxRef.current.editEntryId !== null,
+    ));
     return { botId: bot.botId, editor, outbox: { api, identity: owner, botId: bot.botId }, fetchAttachment: attachmentFetcher, t };
   }
 
@@ -4130,7 +4133,8 @@ function PrimaryChatPane({
       setSendError('当前存在未确认的发送，请先处理后再恢复失败消息。');
       return;
     }
-    const target = captureQueueTarget(current);
+    const target = captureQueueTarget(current, 'manual');
+    if (!target.editor.current()) return;
     setQueueBusy(true);
     setSendError(null);
     try {
@@ -4662,12 +4666,12 @@ function PrimaryChatPane({
 
   async function stopTask() {
     if (!identity || stopping || !api.transportConnected) return;
-    const target = captureQueueTarget(identity);
+    const target = captureQueueTarget(identity, 'stop');
     setSendError(null);
     setStoppingSession(sess);
     try {
       const confirmed = await stopWithQueueRecall(target, () => api.call(identity, 'abort', { botId: bot.botId }));
-      if (confirmed.length && target.editor.current()) composerRef.current?.focus();
+      if (confirmed.length && target.editor.current() && activeComposerCtxRef.current.editEntryId === null) composerRef.current?.focus();
     } catch (e) {
       if (isCurrentSession()) setSendError(tErr(e));
     } finally {
@@ -4683,7 +4687,7 @@ function PrimaryChatPane({
       return;
     }
     if (disabled) return;
-    const target = captureQueueTarget(identity);
+    const target = captureQueueTarget(identity, 'manual');
     if (!target.editor.current()) return;
     setQueueBusy(true);
     setSendError(null);

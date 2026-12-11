@@ -41,7 +41,7 @@ import {
   type UnifiedQueuedStripItem,
 } from '../composerFlowControl';
 import { canDispatchPrimaryChatSlash, formatQuoteReplyPrefix, preparePrimaryChatSend } from '../composer-enhancements/primaryChatSend';
-import { listPendingForRecall, recallQueuedSnapshot, type CaptureRemoteQueueEditor } from '../queuedRecall';
+import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, type CaptureRemoteQueueEditor, type QueueRecallMode } from '../queuedRecall';
 import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
@@ -276,6 +276,7 @@ export function RemotePendingComposer({
   const [editBannerMounted, setEditBannerMounted] = useState(Boolean(editingTurn));
   const mountedRef = useRef(true);
   const composerSessionRef = useRef(0);
+  const draftSessionRef = useRef(0);
   const outboxFetchSeqRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
@@ -297,6 +298,18 @@ export function RemotePendingComposer({
   }, []);
 
   useLayoutEffect(() => {
+    draftSessionRef.current += 1;
+  }, [
+    editorSession,
+    api,
+    botId,
+    identity.profileId,
+    identity.targetDeviceId,
+    identity.generation,
+    composer.key,
+  ]);
+
+  useLayoutEffect(() => {
     composerSessionRef.current += 1;
   }, [
     editorSession,
@@ -311,12 +324,17 @@ export function RemotePendingComposer({
     editingTurn?.entryId,
   ]);
 
-  function captureQueueEditor(ownerCurrent = () => true) {
-    const seq = composerSessionRef.current;
-    return composer.captureQueueRecall(() => mountedRef.current && !editingTurnRef.current && composerSessionRef.current === seq && ownerCurrent());
+  function captureQueueEditor(ownerCurrent = () => true, mode: QueueRecallMode = 'manual') {
+    const seq = draftSessionRef.current;
+    return composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
+      mode,
+      () => mountedRef.current && draftSessionRef.current === seq && ownerCurrent(),
+      () => Boolean(editingTurnRef.current),
+    ));
   }
   useLayoutEffect(() => {
-    queueEditorRef.current = (owner, current) => owner.api === api && owner.botId === botId && sameBrokerTarget(owner.identity, identity) ? captureQueueEditor(current) : null;
+    queueEditorRef.current = (owner, current, mode = 'manual') => owner.api === api && owner.botId === botId && sameBrokerTarget(owner.identity, identity)
+      ? captureQueueEditor(current, mode) : null;
     return () => { queueEditorRef.current = null; };
   });
 
@@ -696,15 +714,15 @@ export function RemotePendingComposer({
   const stopBusy = Boolean(stopping);
   const runAbort = async () => {
     if (stopBusy) return;
-    const session = composerSessionRef.current;
+    const session = draftSessionRef.current;
     setNotice('');
     setStopError('');
     try {
       await onAbort();
     } catch (error) {
-      if (mountedRef.current && composerSessionRef.current === session) setStopError(errorText(error));
+      if (mountedRef.current && draftSessionRef.current === session) setStopError(errorText(error));
     } finally {
-      if (mountedRef.current && composerSessionRef.current === session) void refreshOutboxPending();
+      if (mountedRef.current && draftSessionRef.current === session) void refreshOutboxPending();
     }
   };
 
@@ -831,6 +849,7 @@ export function RemotePendingComposer({
           composerTextRef.current.trim() === command
         ) {
           composerSessionRef.current += 1;
+          draftSessionRef.current += 1;
           composer.editText('');
         }
         if (mountedRef.current) {
@@ -944,6 +963,7 @@ export function RemotePendingComposer({
     const capturedQuote = activeQuote;
     const frozenTaskContext = taskContext;
     composerSessionRef.current += 1;
+    draftSessionRef.current += 1;
     const started = composer.beginSend({
       kind: 'primary',
       targetDeviceId: identity.targetDeviceId,
