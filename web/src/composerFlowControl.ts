@@ -2,6 +2,8 @@ import type {
   ImageAttachment,
   PendingRecord,
   QueuedTurnItem,
+  RemoteControlMethodMap,
+  SubmissionInput,
   TurnDeliveryMode,
 } from '../../host-core/index.js';
 import type { ChatTurn } from './chatTurnModel.ts';
@@ -12,6 +14,30 @@ export const HOST_ATTACHED_IMAGE_LINE_PREFIX =
 export const IMAGE_MAX_COUNT = 16;
 export const IMAGE_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_PREVIEW_CODEPOINTS = 80;
+
+type Submit = RemoteControlMethodMap['submit'];
+
+/** An explicit retry replays the frozen submit fields, never an outbox transition or a new message. */
+export async function submitAdmissionRetry(
+  botId: string,
+  { requestId, text, bodyParts, attachments, delivery }: SubmissionInput,
+  isCurrentFailure: (requestId: string) => boolean,
+  submit: (params: Submit['params']) => Promise<Submit['result']>,
+): Promise<Submit['result'] | null> {
+  if (!requestId || !isCurrentFailure(requestId)) return null;
+  try {
+    const receipt = await submit({
+      botId, requestId, text,
+      ...(bodyParts?.length ? { bodyParts } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+      ...(delivery ? { delivery } : {}),
+    });
+    return isCurrentFailure(requestId) && receipt.botId === botId && receipt.requestId === requestId ? receipt : null;
+  } catch (error) {
+    if (isCurrentFailure(requestId)) throw error;
+    return null;
+  }
+}
 
 export interface UnifiedQueuedStripItem {
   requestId: string;

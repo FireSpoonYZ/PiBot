@@ -316,8 +316,7 @@ export interface ChatScreenProps {
   queueActionBusy: boolean;
   stopError: string;
   onClearStopError(): void;
-  onRetryAdmission(): void;
-  onRetryRemoteAdmission(): void;
+  onRetryAdmission(requestId: string): void;
   onRestoreFailedAdmission(requestId: string): void;
   onStopBot(bot: MobileBotItem): void;
 
@@ -517,7 +516,6 @@ export function ChatScreen({
   queueActionBusy,
   stopError,
   onRetryAdmission,
-  onRetryRemoteAdmission,
   onRestoreFailedAdmission,
   onStopBot,
   taskScopeKey,
@@ -1339,6 +1337,10 @@ export function ChatScreen({
     el.scrollLeft = el.scrollWidth;
   }, [isLocalVoiceActive, voicePartialText]);
 
+  const retryableAdmissionId = chatTurnAdmission?.phase === 'failed' && chatPending?.botKey === activeBot.key &&
+    chatPending.scopeKey === activeChatScope && chatPending.requestId === chatTurnAdmission.requestId
+    ? chatTurnAdmission.requestId : null;
+
   // D2 + C7: admission 失败与 clear 提示放进常驻 44px GrokBotWorkingSlot 槽内就地淡入淡出。
   const workingSlotNotice = useMemo<GrokWorkingSlotNotice | null>(() => {
     if (chatStatusKind === 'admission') {
@@ -1346,18 +1348,11 @@ export function ChatScreen({
       if (!text.trim()) return null;
       const actions: GrokWorkingSlotNoticeAction[] = [];
       if (chatTurnAdmission?.phase === 'failed') {
-        const canRetryAdmission = Boolean(
-          chatPending &&
-            chatPending.botKey === activeBot.key &&
-            (!activeChatScope || chatPending.scopeKey === activeChatScope) &&
-            chatPending.requestId &&
-            (!chatTurnAdmission.requestId || chatPending.requestId === chatTurnAdmission.requestId),
-        );
-        if (canRetryAdmission) {
+        if (retryableAdmissionId) {
           actions.push({
             label: action.busy ? t('重试中…', 'Retrying…') : t('重试发送', 'Retry sending'),
             disabled: action.busy || isStoppingBot || queueActionBusy,
-            onClick: activeBot.hostKind === 'local' ? onRetryAdmission : onRetryRemoteAdmission,
+            onClick: () => onRetryAdmission(retryableAdmissionId),
           });
         }
         if (chatTurnAdmission.error?.code === 'MODEL_NO_VISION') {
@@ -1399,13 +1394,11 @@ export function ChatScreen({
     chatStatusKind,
     chatAdmissionText,
     chatTurnAdmission,
-    chatPending,
-    activeChatScope,
+    retryableAdmissionId,
     action.busy,
     clearNotice,
     activeBot,
     onRetryAdmission,
-    onRetryRemoteAdmission,
     onOpenBotProfile,
     onRestoreFailedAdmission,
     canStopBot,
@@ -2203,7 +2196,7 @@ export function ChatScreen({
                 const turnEditable = canEditHistoryTurn && isEditablePrimaryUserTurn(turn);
                 const copyText = resolveAssistantCopyText(turn);
                 const isAssistantFailure = turn.role === 'assistant' && Boolean(turn.error);
-                const canRetryTurn = isLastTurn && chatTurnAdmission?.phase === 'failed';
+                const retryRequestId = isLastTurn ? retryableAdmissionId : null;
                 const showArticle =
                   !isAssistantFailure ||
                   hasAssistantVisibleContent(turn) ||
@@ -2213,7 +2206,7 @@ export function ChatScreen({
                     ? activityFailure : turn.error,
                   t,
                 ) : '';
-                const hasBubbleActions = Boolean(copyText.trim() || turnEditable || canRetryTurn);
+                const hasBubbleActions = Boolean(copyText.trim() || turnEditable || retryRequestId);
                 const canQuoteTurn = Boolean(!activeBot.archivedAt && !scopedEditing && onSetActiveQuote && copyText.trim());
                 const handleQuoteTurn = (textToQuote: string) => {
                   if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote || !textToQuote.trim()) return;
@@ -2364,7 +2357,7 @@ export function ChatScreen({
                             mobileHaptic('longPress');
                             if (composerMenuOpen) onCloseComposerMenu();
                             if (chatTopMenuOpen) onCloseChatTopMenu();
-                            onOpenBubbleActions({ turn, editable: turnEditable, canRetry: canRetryTurn });
+                            onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
                           }, 450);
                         } : undefined}
                         onPointerMove={coarsePointer && hasBubbleActions ? e => {

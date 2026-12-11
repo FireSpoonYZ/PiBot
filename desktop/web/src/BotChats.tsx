@@ -167,6 +167,7 @@ import { ChatTranscript } from './ChatTranscript';
 import type { ChatTurn, KnownBotSummary } from '../../../web/src/chatTurnModel';
 import {
   mergeQueuedStripItems,
+  submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from '../../../web/src/composerFlowControl';
 import { listPendingForRecall, recallQueuedSnapshot, stopWithQueueRecall } from '../../../web/src/queuedRecall';
@@ -4118,58 +4119,29 @@ function PrimaryChatPane({
    */
   async function retryTurnAdmission() {
     const current = api.identity;
-    if (!current || !api.transportConnected || sendState !== 'idle' || lockedRef.current || isArchived) return;
+    if (!current || !failedRequestId || !api.transportConnected || sendState !== 'idle' || lockedRef.current || isArchived) return;
+    const isCurrentFailure = (requestId: string) => isCurrentSession() &&
+      requestId === failedRequestId && failedAdmissionIdRef.current === requestId;
+    if (!isCurrentFailure(failedRequestId)) return;
     lockedRef.current = true;
     setSendState('sending');
     setSendError(null);
     try {
-      const failedRequestId = effectiveTurnAdmission?.phase === 'failed' ? effectiveTurnAdmission.requestId : undefined;
-      const rec = await findHostAdmissionRecord(failedRequestId);
-      if (!isCurrentSession()) return;
-      const recAdmission = rec ? readHostQueuedReceipt(rec)?.admission ?? null : null;
-      const editedFallback =
-        !rec &&
-        failedRequestId &&
-        lastEditedAdmissionRef.current?.sess === sess &&
-        lastEditedAdmissionRef.current.botId === bot.botId &&
-        lastEditedAdmissionRef.current.requestId === failedRequestId
-          ? lastEditedAdmissionRef.current
-          : null;
-      const isFailed =
-        Boolean(
-          effectiveTurnAdmission?.phase === 'failed' &&
-            (!failedRequestId || (rec?.kind === 'primary' ? rec.requestId : editedFallback?.requestId) === failedRequestId),
-        ) || recAdmission?.phase === 'failed';
-      if ((!rec && !editedFallback) || !isFailed) {
-        if (mountedRef.current && rec) setTurnAdmission(recAdmission);
-        return;
-      }
-      const submitParams = rec && rec.kind === 'primary'
-        ? {
-            botId: rec.botId,
-            requestId: rec.requestId,
-            text: rec.text,
-            ...(rec.bodyParts?.length ? { bodyParts: rec.bodyParts } : {}),
-            ...(rec.attachments?.length ? { attachments: rec.attachments } : {}),
-            ...(rec.delivery ? { delivery: rec.delivery } : {}),
-          }
-        : {
-            botId: editedFallback!.botId,
-            requestId: editedFallback!.requestId,
-            text: editedFallback!.text,
-            ...(editedFallback!.bodyParts?.length ? { bodyParts: editedFallback!.bodyParts } : {}),
-            ...(editedFallback!.attachments.length ? { attachments: editedFallback!.attachments } : {}),
-          };
-      const receipt = await api.call(current, 'submit', submitParams);
-      if (!isCurrentSession()) return;
-      const nextAdmission = readTurnAdmission((receipt as { admission?: unknown }).admission);
-      setTurnAdmission(nextAdmission);
+      const found = await findHostAdmissionRecord(failedRequestId);
+      const rec = found?.kind === 'primary' && found.targetDeviceId === current.targetDeviceId && found.requestId === failedRequestId
+        ? found : null;
+      const edited = lastEditedAdmissionRef.current;
+      const original = rec ?? (edited?.sess === sess && edited.botId === bot.botId ? edited : null);
+      if (!original) return;
+      const receipt = await submitAdmissionRetry(bot.botId, original, isCurrentFailure, params => api.call(current, 'submit', params));
+      if (!receipt || !isCurrentFailure(receipt.requestId)) return;
+      setTurnAdmission(readTurnAdmission(receipt.admission));
       if (rec) {
         // 本地 outbox 记录 receipt 仍带旧 admission：显式对账刷新一次（只读，不改远端状态）。
         try { await api.pending(current, 'pending_reconcile', { id: rec.id }); } catch { /* 对账失败不掩盖重试结果 */ }
       }
     } catch (e) {
-      if (!isCurrentSession()) return;
+      if (!isCurrentFailure(failedRequestId)) return;
       reportUnlessTargetOffline(api, e);
       setSendError('重试结果尚未确认：' + tErr(e) + '。原消息记录已保留，可稍后再次重试，不会重复发送。');
     } finally {
@@ -4862,6 +4834,9 @@ function PrimaryChatPane({
 
   // 正文从 Host 受理起显示任务活动；live 就绪后以 live.turnAdmission 为权威，未受理发送中不伪装成 queued。
   const effectiveTurnAdmission = live !== null ? readTurnAdmission(live.turnAdmission) : (rawLive !== null ? null : turnAdmission);
+  const failedRequestId = effectiveTurnAdmission?.phase === 'failed' ? effectiveTurnAdmission.requestId : null;
+  const failedAdmissionIdRef = useRef<string | null>(null);
+  failedAdmissionIdRef.current = pageActive && !isArchived && !stopping ? failedRequestId : null;
   const failedAdmissionKey =
     effectiveTurnAdmission?.phase === 'failed'
       ? `${sess}:${bot.botId}:${effectiveTurnAdmission.requestId}:${effectiveTurnAdmission.error?.code ?? ''}`

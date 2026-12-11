@@ -151,6 +151,7 @@ import {
 import {
   dedupeAttachmentMetas,
   mergeQueuedStripItems,
+  submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
 import { canDispatchPrimaryChatSlash, preparePrimaryChatSend } from './composer-enhancements/primaryChatSend';
@@ -816,7 +817,7 @@ export function HostPage({
   }, [updateVoiceCapturing]);
   const [queueActionBusy, setQueueActionBusy] = useState(false);
   const retryAdmissionInFlightRef = useRef(false);
-  const chatTurnAdmissionRef = useRef<{ requestId: string; phase: string } | null>(null);
+  const failedAdmissionIdRef = useRef<string | null>(null);
   const taskFailureRevisionRef = useRef<Map<string, number>>(new Map());
   const fullscreenReturnFocusRef = useRef<{ screen: 'bot-browser' | 'bot-screen'; element: HTMLElement | null } | null>(null);
   const prevScreenForFocusRef = useRef(screen);
@@ -4317,97 +4318,51 @@ export function HostPage({
       }
     });
 
-  // 受理失败的 Host 队列请求按同一 requestId/原文显式重试；submit 端按请求标识幂等，不新建消息。
-  const retryAdmission = () => {
-    if (retryAdmissionInFlightRef.current) return Promise.resolve();
+  // 两种传输都显式 submit 原请求；accepted 的 outbox 记录不能再走 pending_send。
+  const retryAdmission = (failedRequestId: string) => {
     const bot = activeBot;
-    const entry = activeChatScope ? pendingByBot.current.get(activeChatScope) : undefined;
-    if (!bot || bot.hostKind !== 'local' || !entry?.pending.requestId || entry.pending.botKey !== bot.key) {
-      return Promise.resolve();
-    }
-    const failedAdmission = chatTurnAdmissionRef.current;
-    if (failedAdmission?.phase === 'failed' && failedAdmission.requestId && entry.pending.requestId !== failedAdmission.requestId) {
-      return Promise.resolve();
-    }
+    const entry = pendingByBot.current.get(activeChatScope);
+    if (!bot || !entry || entry.pending.botKey !== bot.key || retryAdmissionInFlightRef.current) return;
+    const session = chatComposerSessionRef.current;
+    const epoch = chatHistoryEpoch.current;
+    const isCurrentFailure = (requestId: string) => {
+      const current = pendingByBot.current.get(activeChatScope);
+      return isSameChatComposerSession(activeChatScope, session) && chatHistoryEpoch.current === epoch &&
+        requestId === failedRequestId && failedAdmissionIdRef.current === requestId &&
+        current?.pending.requestId === requestId && (!current.receipt || current.receipt.status === 'queued');
+    };
+    if (!isCurrentFailure(entry.pending.requestId)) return;
     retryAdmissionInFlightRef.current = true;
     return action.run(async () => {
       try {
-        const { requestId, text, bodyParts, scopeKey, attachments, delivery } = entry.pending;
-        const stillOwned = () => pendingByBot.current.get(scopeKey)?.pending.requestId === requestId;
-        if (!stillOwned()) return;
-        if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
-          setOfflineNotice({ botKey: bot.key, text: t('中心离线，未发送。', 'Center offline; not sent.') });
-          return;
+        const api = remoteClientRef.current?.api;
+        const identity = bot.remoteIdentity;
+        let submit: (params: RemoteControlMethodMap['submit']['params']) => Promise<HostSubmission>;
+        if (bot.hostKind === 'local') {
+          if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
+            setOfflineNotice({ botKey: bot.key, text: t('中心离线，未发送。', 'Center offline; not sent.') });
+            return;
+          }
+          const snap = await ensureLocalHostRunning();
+          const center = centerConnectionRef.current;
+          if (snap?.phase !== 'running' || !snap.deviceId || !center.ready || center.status?.state === 'disconnected' ||
+            chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== activeChatScope) return;
+          submit = async params => (await BotHost.call({ method: 'submit', params })).result as HostSubmission;
+        } else {
+          if (!api || !identity || !remoteConnected || bot.online === false) {
+            setOfflineNotice({ botKey: bot.key, text: t('目标离线，未发送。', 'Target offline; not sent.') });
+            return;
+          }
+          submit = params => api.call(identity, 'submit', params);
         }
-        const snap = await ensureLocalHostRunning();
-        if (!snap || snap.phase !== 'running' || !stillOwned()) return;
-        try {
-          const result = await BotHost.call({
-            method: 'submit',
-            params: {
-              botId: bot.botId,
-              requestId,
-              text,
-              ...(bodyParts?.length ? { bodyParts } : {}),
-              ...(attachments?.length ? { attachments } : {}),
-              ...(delivery ? { delivery } : {}),
-            },
-          });
-          const receipt = result.result as HostSubmission & TurnAdmissionCarrier;
-          if (!stillOwned()) return;
-          updatePending({ pending: { ...entry.pending, phase: 'accepted', admission: receipt.admission ?? null }, receipt });
-        } catch (error) {
-          if (!stillOwned()) return;
-          if ((error as { outcome?: string })?.outcome === 'not-sent') removePending(scopeKey, requestId);
-          else updatePending({ pending: { ...entry.pending, phase: 'recovering' } });
-          if (currentChatScope.current === scopeKey) throw error;
+        const receipt = await submitAdmissionRetry(bot.botId, entry.pending, isCurrentFailure, submit);
+        const current = pendingByBot.current.get(activeChatScope);
+        if (receipt && current && isCurrentFailure(receipt.requestId)) {
+          updatePending({ pending: { ...current.pending, phase: 'accepted', admission: receipt.admission ?? null }, receipt });
         }
-      } finally {
-        retryAdmissionInFlightRef.current = false;
-      }
-    });
-  };
-
-  // remote Bot 的同 ID 准入重试：直接 remote submit（同 requestId/原文），Host 端幂等受理，
-  // 不走本地 pending_send——accepted 的 outbox 记录会被 store 短路而达不到 Host。
-  const retryRemoteAdmission = () => {
-    if (retryAdmissionInFlightRef.current) return Promise.resolve();
-    const bot = activeBot;
-    const entry = activeChatScope ? pendingByBot.current.get(activeChatScope) : undefined;
-    if (!bot || bot.hostKind !== 'remote' || !bot.remoteIdentity || !remoteClientRef.current || !entry?.pending.requestId || entry.pending.botKey !== bot.key) {
-      return Promise.resolve();
-    }
-    const failedAdmission = chatTurnAdmissionRef.current;
-    if (failedAdmission?.phase === 'failed' && failedAdmission.requestId && entry.pending.requestId !== failedAdmission.requestId) {
-      return Promise.resolve();
-    }
-    retryAdmissionInFlightRef.current = true;
-    return action.run(async () => {
-      try {
-        const { requestId, text, bodyParts, scopeKey, attachments, delivery } = entry.pending;
-        const stillOwned = () => pendingByBot.current.get(scopeKey)?.pending.requestId === requestId;
-        if (!stillOwned()) return;
-        if (!remoteConnected || bot.online === false) {
-          setOfflineNotice({ botKey: bot.key, text: t('目标离线，未发送。', 'Target offline; not sent.') });
-          return;
-        }
-        try {
-          const result = await remoteClientRef.current!.api.call(bot.remoteIdentity!, 'submit', {
-            botId: bot.botId,
-            requestId,
-            text,
-            ...(bodyParts?.length ? { bodyParts } : {}),
-            ...(attachments?.length ? { attachments } : {}),
-            ...(delivery ? { delivery } : {}),
-          });
-          const receipt = result as HostSubmission & TurnAdmissionCarrier;
-          if (!stillOwned()) return;
-          updatePending({ pending: { ...entry.pending, phase: 'accepted', admission: receipt?.admission ?? null }, receipt });
-        } catch (error) {
-          if (!stillOwned()) return;
-          updatePending({ pending: { ...entry.pending, phase: 'recovering' } });
-          if (currentChatScope.current === scopeKey) throw error;
-        }
+      } catch (error) {
+        // Retry failure (including not-sent) says nothing about the original acceptance.
+        if (isCurrentFailure(failedRequestId)) throw error;
       } finally {
         retryAdmissionInFlightRef.current = false;
       }
@@ -5417,7 +5372,8 @@ export function HostPage({
   const chatTurnAdmission = effectiveChatLive !== undefined
     ? liveTurnAdmission
     : pendingAdmission;
-  chatTurnAdmissionRef.current = chatTurnAdmission;
+  const failedAdmissionId = chatTurnAdmission?.phase === 'failed' ? chatTurnAdmission.requestId : null;
+  failedAdmissionIdRef.current = !activeBot?.archivedAt && screen === 'chat' ? failedAdmissionId : null;
   const admissionStatusText = chatTurnAdmission?.phase === 'failed'
     ? chatTurnAdmission.error?.code === 'MODEL_NO_VISION'
       ? t('当前模型不支持图片输入：请切换支持视觉的模型后重试，或恢复到输入框修改/移除图片后再发。',
@@ -5506,20 +5462,19 @@ export function HostPage({
     if (bubbleActionTurn) {
       const nextEditable =
         bubbleActionTurn.editable && !nativeHistoryLocked && !isBotBusy && !isStoppingBot && !sendingReceipt;
-      const nextCanRetry =
-        bubbleActionTurn.canRetry && chatTurnAdmission?.phase === 'failed';
+      const retryRequestId = bubbleActionTurn.retryRequestId === failedAdmissionId ? failedAdmissionId : null;
       const hasActions = Boolean(
-        activeBot && (bubbleActionTurn.turn.text.trim() || nextEditable || nextCanRetry),
+        activeBot && (bubbleActionTurn.turn.text.trim() || nextEditable || retryRequestId),
       );
       if (!hasActions) {
         setBubbleActionTurn(null);
-      } else if (nextEditable !== bubbleActionTurn.editable || nextCanRetry !== bubbleActionTurn.canRetry) {
+      } else if (nextEditable !== bubbleActionTurn.editable || retryRequestId !== bubbleActionTurn.retryRequestId) {
         setBubbleActionTurn(prev => {
           if (!prev) return null;
           const editable = prev.editable && !nativeHistoryLocked && !isBotBusy && !isStoppingBot && !sendingReceipt;
-          const canRetry = prev.canRetry && chatTurnAdmission?.phase === 'failed';
-          if (!prev.turn.text.trim() && !editable && !canRetry) return null;
-          return { ...prev, editable, canRetry };
+          const retryRequestId = prev.retryRequestId === failedAdmissionId ? failedAdmissionId : null;
+          if (!prev.turn.text.trim() && !editable && !retryRequestId) return null;
+          return { ...prev, editable, retryRequestId };
         });
       }
     }
@@ -5536,7 +5491,7 @@ export function HostPage({
     ) {
       setEditingTurn(null);
     }
-  }, [bubbleActionTurn, voiceCapturing, editingTurn, editSubmitting, screen, activeBot, activeChatScope, nativeHistoryLocked, isBotBusy, isStoppingBot, sendingReceipt, chatTurnAdmission?.phase]);
+  }, [bubbleActionTurn, voiceCapturing, editingTurn, editSubmitting, screen, activeBot, activeChatScope, nativeHistoryLocked, isBotBusy, isStoppingBot, sendingReceipt, failedAdmissionId]);
 
   const canEditHistoryTurn = Boolean(
     !nativeHistoryLocked && activeBot &&
@@ -7442,8 +7397,7 @@ export function HostPage({
           queueActionBusy={queueActionBusy}
           stopError={stopError}
           onClearStopError={() => setStopError('')}
-          onRetryAdmission={() => void retryAdmission()}
-          onRetryRemoteAdmission={() => void retryRemoteAdmission()}
+          onRetryAdmission={requestId => void retryAdmission(requestId)}
           onRestoreFailedAdmission={requestId => void recallBotQueued([{ source: 'host', requestId }])}
           onStopBot={bot => {
             const scopeKey = scopeForBotRef.current(bot);
@@ -8411,7 +8365,7 @@ export function HostPage({
       {(() => {
         const bubbleActionItems: ActionSheetItem[] = [];
         if (bubbleActionTurn && activeBot) {
-          const { turn, editable, canRetry } = bubbleActionTurn;
+          const { turn, editable, retryRequestId } = bubbleActionTurn;
           const copyText = resolveAssistantCopyText(turn);
           const textToUse = copyText.trim();
           if (textToUse) {
@@ -8470,15 +8424,12 @@ export function HostPage({
               },
             });
           }
-          if (canRetry) {
+          if (retryRequestId && retryRequestId === failedAdmissionId) {
             bubbleActionItems.push({
               key: 'retry',
               label: t('重试发送', 'Retry sending'),
               icon: <RotateCcw size={18} />,
-              onSelect: () => {
-                if (activeBot.hostKind === 'local') void retryAdmission();
-                else void retryRemoteAdmission();
-              },
+              onSelect: () => void retryAdmission(retryRequestId),
             });
           }
         }

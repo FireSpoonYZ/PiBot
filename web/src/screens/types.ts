@@ -124,7 +124,7 @@ export type ActionController = ReturnType<typeof useAction>;
 export interface BubbleActionTurnState {
   turn: ChatTurn;
   editable: boolean;
-  canRetry: boolean;
+  retryRequestId: string | null;
 }
 
 export type ChatScrollAnchor =
