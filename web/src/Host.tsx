@@ -666,7 +666,7 @@ export function HostPage({
   };
   const [chatReceipt, setChatReceipt] = useState<HostSubmission>();
   const [chatPending, setChatPending] = useState<ChatPending>();
-  const pendingByBot = useRef(new Map<string, ChatPendingEntry>());
+  const pendingByBot = useRef(new Map<string, ChatPendingEntry & { replaces?: string }>());
   const currentChatScope = useRef('');
   const currentChatPendingSlot = useRef('');
   const selectedChatTarget = useRef<{ hostKind: 'local' | 'remote'; hostId: string; botId: string } | undefined>(undefined);
@@ -2522,13 +2522,18 @@ export function HostPage({
     const ownerKey = chatPendingOwnerKey(bot);
     const slotKey = chatPendingSlotKey(entry.pending.scopeKey, ownerKey);
     if (!slotKey || entry.pending.botKey !== ownerKey) return false;
-    pendingByBot.current.set(slotKey, entry);
-    const saved = persist ? writeChatPending(entry, bot) : true;
+    const previous = pendingByBot.current.get(slotKey);
+    const replaces = previous?.replaces ?? (previous?.pending.phase === 'accepted' && previous.pending.requestId !== entry.pending.requestId
+      ? previous.pending.requestId : undefined);
+    const { pending, receipt } = entry;
+    const saved = persist && writeChatPending({ pending, receipt }, bot);
+    if (saved && replaces) removeChatPending(pending.scopeKey, bot, replaces);
+    pendingByBot.current.set(slotKey, { pending, receipt, replaces: saved ? undefined : replaces });
     if (currentChatScope.current === entry.pending.scopeKey && currentChatPendingSlot.current === slotKey) {
       setChatPending(entry.pending);
       setChatReceipt(entry.pending.phase === 'accepted' ? entry.receipt : undefined);
     }
-    return saved;
+    return !persist || saved;
   };
   const applySubmissionReceipt = (scopeKey: string, bot: UnifiedBotItem, receipt: HostSubmission) => {
     const ownerKey = chatPendingOwnerKey(bot);
