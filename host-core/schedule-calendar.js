@@ -176,8 +176,9 @@ function offsetAt(epochMs, timeZone) {
  */
 export function zonedWallTimeToEpochMs(year, month, day, hour, minute, timeZone) {
   const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  const offBefore = offsetAt(utcGuess - 6 * 3600_000, timeZone);
-  const offAfter = offsetAt(utcGuess + 6 * 3600_000, timeZone);
+  // Span ±24h so UTC/local date differences still bracket any transition on the local day.
+  const offBefore = offsetAt(utcGuess - 24 * 3600_000, timeZone);
+  const offAfter = offsetAt(utcGuess + 24 * 3600_000, timeZone);
   const candidateEarlier = utcGuess - offBefore;
   if (offBefore === offAfter) return candidateEarlier;
   if (offsetAt(candidateEarlier, timeZone) === offBefore) {
