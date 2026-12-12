@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Button } from '../../../../web/src/components/ui/Button';
 import { useText } from '../../../../web/src/ui';
 import {
   getPetVoiceSettings, savePetVoiceSettings, voiceError,
@@ -94,10 +95,10 @@ export function VoiceSettings({ onClose, onSaved }: {
     <form className="pet-voice-settings" onSubmit={(event) => void save(event)}>
       <header className="pet-voice-heading">
         <strong>{t('语音设置', 'Voice settings')}</strong>
-        {onClose && <button type="button" className="pet-voice-back" onClick={onClose}>{t('返回', 'Back')}</button>}
+        {onClose && <Button size="sm" variant="ghost" onClick={onClose}>{t('返回', 'Back')}</Button>}
       </header>
+      {error && <p className="pet-voice-error" role="alert">{error}</p>}
       <div className="pet-voice-body">
-        {error && <p className="pet-voice-error" role="alert">{error}</p>}
         {!form ? (
           <p className="pet-voice-hint">
             {error ? t('重新打开此面板可重试。', 'Reopen this panel to retry.') : t('正在读取…', 'Loading…')}
@@ -107,7 +108,7 @@ export function VoiceSettings({ onClose, onSaved }: {
             <fieldset disabled={busy} aria-labelledby="pet-voice-stt-legend">
               <h3 id="pet-voice-stt-legend" className="pet-voice-legend">{t('语音识别', 'Transcription')}</h3>
               <p className="pet-voice-hint">
-                {t('按住麦克风说话，松开后转成文字。支持 OpenAI 兼容语音接口和本机服务。', 'Hold the microphone to talk; release to transcribe. Use an OpenAI-compatible speech API or a local service.')}
+                {t('按住麦克风说话，松开后转写并发送。支持 OpenAI 兼容接口和本机服务。', 'Hold to talk, release to transcribe and send. Use an OpenAI-compatible API or a local service.')}
               </p>
               <EndpointFields value={form.stt} onChange={(stt) => { setForm({ ...form, stt }); setSaved(false); }} />
             </fieldset>
@@ -137,29 +138,36 @@ export function VoiceSettings({ onClose, onSaved }: {
                   {t('使用系统已安装的声音；没有可用声音时可选择远程接口。', 'Uses installed system voices; choose a remote API if none are available.')}
                 </p>
               )}
-              <label>
-                {t('语速', 'Speech rate')}
-                <select value={form.speechRate} onChange={(event) => {
-                  setForm({ ...form, speechRate: Number(event.target.value) }); setSaved(false);
-                }}>
-                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-                </select>
-              </label>
-              <label>
-                {t('语言', 'Language')}
-                <input value={form.language} placeholder={t('zh-CN，留空跟随系统', 'e.g. en-US; blank follows system')}
-                  onChange={(event) => { setForm({ ...form, language: event.target.value }); setSaved(false); }} />
-              </label>
+              <details>
+                <summary>
+                  {t('语速与语言', 'Rate and language')} · {form.speechRate}× · {form.language || t('跟随系统', 'System default')}
+                </summary>
+                <div className="pet-voice-fields">
+                  <label>
+                    {t('语速', 'Speech rate')}
+                    <select value={form.speechRate} onChange={(event) => {
+                      setForm({ ...form, speechRate: Number(event.target.value) }); setSaved(false);
+                    }}>
+                      {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    {t('语言', 'Language')}
+                    <input value={form.language} placeholder={t('zh-CN，留空跟随系统', 'e.g. en-US; blank follows system')}
+                      onChange={(event) => { setForm({ ...form, language: event.target.value }); setSaved(false); }} />
+                  </label>
+                </div>
+              </details>
             </fieldset>
           </>
         )}
       </div>
       {form && (
         <footer className="pet-voice-save">
-          <button type="submit" className="pet-voice-submit" disabled={busy}>
-            {busy ? t('保存中…', 'Saving…') : t('保存', 'Save')}
-          </button>
           {saved && <span className="pet-voice-saved" role="status">{t('已保存', 'Saved')}</span>}
+          <Button type="submit" size="sm" disabled={busy}>
+            {busy ? t('保存中…', 'Saving…') : t('保存', 'Save')}
+          </Button>
         </footer>
       )}
     </form>

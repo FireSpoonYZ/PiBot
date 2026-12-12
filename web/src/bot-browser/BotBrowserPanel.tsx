@@ -1399,7 +1399,7 @@ export function BotBrowserPanel({
   const canRetry = connected && !nativeReady &&
     (view ? !view.available || !view.canStreamInteract || streamDegraded : !loadingStatus);
 
-  // Concise, honest status pill label & semantic tone.
+  // Keep pending actions in the status line instead of a second disabled button.
   const statusInfo = (() => {
     if (!connected) {
       return { tone: 'muted', text: t('连接已断开', 'Disconnected'), spinning: false };
@@ -1423,7 +1423,7 @@ export function BotBrowserPanel({
       return { tone: 'muted', text: t('正在连接页面…', 'Connecting to page…'), spinning: true };
     }
     if (isTaking) {
-      return { tone: 'warn', text: t('正在接管…', 'Taking over…'), spinning: true };
+      return { tone: 'warn', text: t('等待 Bot 停手…', 'Pausing Bot for takeover…'), spinning: true };
     }
     if (isHeld || (view.phase === 'bot' && isSensitive)) {
       return { tone: 'warn', text: t('Bot 已暂停', 'Bot paused'), spinning: false };
@@ -1492,25 +1492,7 @@ export function BotBrowserPanel({
   ];
 
   const primaryActionButton = (() => {
-    if (!isAvailableInteractive || isHeld || isConnectingSharedInput) return null;
-
-    if (isTaking) {
-      return (
-        <button type="button" className="bb-btn bb-btn--warn" disabled>
-          <Loader2 size={14} className="bb-spin" aria-hidden="true" />
-          <span>{t('等待停手…', 'Pausing…')}</span>
-        </button>
-      );
-    }
-
-    if (isHandingBack) {
-      return (
-        <button type="button" className="bb-btn bb-btn--secondary" disabled>
-          <Loader2 size={14} className="bb-spin" aria-hidden="true" />
-          <span>{t('正在交还…', 'Handing back…')}</span>
-        </button>
-      );
-    }
+    if (!isAvailableInteractive || isHeld || isConnectingSharedInput || isTaking || isHandingBack) return null;
 
     if (view?.phase === 'human' && isHolder) {
       if (view.sharedInput) return null;
@@ -1546,6 +1528,7 @@ export function BotBrowserPanel({
           type="button"
           className="bb-btn bb-btn--secondary"
           disabled={pendingAction !== null}
+          aria-expanded={preemptConfirmOpen}
           onClick={() => setPreemptConfirmOpen(true)}
         >
           <Unlock size={14} aria-hidden="true" />
@@ -1556,6 +1539,7 @@ export function BotBrowserPanel({
       );
     }
 
+    if (signInTakeover && !nativeReady) return null;
     if (view?.supportsSharedInput && !view.pageId && !view.attentionRequested) return null;
 
     return (
@@ -1591,10 +1575,32 @@ export function BotBrowserPanel({
   const showReleaseMenuItem = (isHolder && view?.phase === 'human') || !connected || canRetry;
   const effectivePlacement = hasOpenBrowserPage ? view?.renderPlacement ?? 'server' : browserPlacement?.value ?? 'server';
   const moreMenuItems: PopoverMenuItem[] = [
+    ...(liveFrame ? [
+      {
+        key: 'zoom-in',
+        icon: <Plus size={18} aria-hidden="true" />,
+        label: t('放大画面', 'Zoom in'),
+        disabled: zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.01,
+        onSelect: () => stepZoom(1),
+      },
+      {
+        key: 'zoom-out',
+        icon: <Minus size={18} aria-hidden="true" />,
+        label: t('缩小画面', 'Zoom out'),
+        disabled: zoom <= ZOOM_STEPS[0] + 0.01,
+        onSelect: () => stepZoom(-1),
+      },
+      {
+        key: 'zoom-fit',
+        label: t(`适应窗口（当前 ${Math.round(zoom * 100)}%）`, `Fit to window (now ${Math.round(zoom * 100)}%)`),
+        onSelect: () => setPreferredZoom(1),
+      },
+    ] : []),
     ...(browserPlacement
       ? [
           {
             key: 'placement-client',
+            separatorBefore: Boolean(liveFrame),
             label:
               hasOpenBrowserPage && view?.renderPlacement === 'client' && !view.rendererId
                 ? t('网页运行位置：其他客户端', 'Run webpages on: Another client')
@@ -1630,7 +1636,7 @@ export function BotBrowserPanel({
       ? [
           {
             key: 'release',
-            separatorBefore: Boolean(browserPlacement),
+            separatorBefore: Boolean(liveFrame || browserPlacement),
             icon: <Square size={15} aria-hidden="true" />,
             label: view?.sharedInput ? t('关闭浏览器会话', 'Close browser session') : t('释放控制权', 'Release control'),
             disabled: pendingAction !== null,
@@ -1642,7 +1648,7 @@ export function BotBrowserPanel({
       : []),
     {
       key: 'external-guide',
-      separatorBefore: !showReleaseMenuItem && Boolean(browserPlacement),
+      separatorBefore: !showReleaseMenuItem && Boolean(liveFrame || browserPlacement),
       icon: <ExternalLink size={15} aria-hidden="true" />,
       label: t('切换外置引导', 'Use external browser'),
       disabled: externalGuideOpening,
@@ -1670,47 +1676,17 @@ export function BotBrowserPanel({
       {/* Top status & primary action header */}
       <header className="bb-header">
         <div className="bb-header-left">
-          <div className="bb-heading">
-            <h2 className="bb-title">{t('浏览器', 'Browser')}</h2>
-            {botName ? <span className="bb-bot-name" title={botName}>{botName}</span> : null}
-          </div>
-          <div className="bb-header-context">
-            <span className={`bb-status bb-status--${statusInfo.tone}`} role="status" title={statusInfo.text}>
-              {statusInfo.spinning ? (
-                <Loader2 size={13} className="bb-spin" aria-hidden="true" />
-              ) : (
-                <span className="bb-status-dot" aria-hidden="true" />
-              )}
-              <span className="bb-status-text">{statusInfo.text}</span>
-            </span>
-          </div>
+          <h2 className="bb-title" title={botName}>
+            {botName ? t(`${botName} 的浏览器`, `${botName}’s browser`) : t('浏览器', 'Browser')}
+          </h2>
+          <span className={`bb-status bb-status--${statusInfo.tone}`} role="status" title={statusInfo.text}>
+            {statusInfo.spinning ? <Loader2 size={16} className="bb-spin" aria-hidden="true" /> : null}
+            <span className="bb-status-text">{statusInfo.text}</span>
+          </span>
         </div>
 
         <div className="bb-header-right">
           {primaryActionButton}
-          {failedDestination ? (
-            <button
-              type="button"
-              className="bb-btn bb-btn--secondary"
-              disabled={!connected || !pageVisible || !view?.available || pendingAction !== null || (view?.phase !== 'bot' && !isHolder)}
-              onClick={() => {
-                setFailedDestination({ ...failedDestination });
-              }}
-            >
-              {t('重试打开步骤页面', 'Retry opening step page')}
-            </button>
-          ) : null}
-          {canRetry ? (
-            <button
-              type="button"
-              className="bb-icon-btn"
-              aria-label={t('重新检查浏览器', 'Retry browser connection')}
-              title={t('重新检查浏览器', 'Retry browser connection')}
-              onClick={handleRetry}
-            >
-              <RefreshCw size={16} aria-hidden="true" />
-            </button>
-          ) : null}
           <PopoverMenu
             open={moreOpen}
             onOpenChange={setMoreOpen}
@@ -1742,7 +1718,7 @@ export function BotBrowserPanel({
               }
               title={desktopExpanded ? t('恢复旁栏', 'Sidebar') : t('全屏查看', 'Fullscreen')}
             >
-              {desktopExpanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+              {desktopExpanded ? <Minimize2 size={18} aria-hidden="true" /> : <Maximize2 size={18} aria-hidden="true" />}
             </button>
           ) : null}
           {onClose ? (
@@ -1754,16 +1730,16 @@ export function BotBrowserPanel({
               aria-label={t('关闭浏览器面板', 'Close browser panel')}
               title={t('关闭', 'Close')}
             >
-              <X size={16} aria-hidden="true" />
+              <X size={20} aria-hidden="true" />
             </button>
           ) : null}
         </div>
       </header>
 
       {/* Tabs + address bar (only when browser is available) */}
-      {view?.available ? (
+      {view?.available && (hasOpenBrowserPage || urlEditing) ? (
         <div className="bb-chrome">
-          {view.tabs.length > 0 || isHolder || (isAvailableInteractive && !view.pageId && !isOtherHolder) ? (
+          {view.tabs.length > 0 || isHolder ? (
             <div className="bb-tabs-row">
               <div className="bb-tabs" role="tablist" aria-label={t('浏览器标签页', 'Browser tabs')}>
                 {view.tabs.map((tab) => {
@@ -1787,7 +1763,6 @@ export function BotBrowserPanel({
                         }}
                         title={tab.url || label}
                       >
-                        <Globe size={16} aria-hidden="true" className="bb-tab-icon" />
                         <span className="bb-tab-title">{label}</span>
                       </button>
                       {!isOtherHolder ? (
@@ -1814,29 +1789,30 @@ export function BotBrowserPanel({
                   title={t('新建标签页', 'New tab')}
                   onClick={() => void runPageAction('tab', 'open', { pageId: null })}
                 >
-                  <Plus size={18} aria-hidden="true" />
-                  <span>{t('新建', 'New tab')}</span>
+                  <Plus size={20} aria-hidden="true" />
                 </button>
               ) : null}
             </div>
           ) : null}
 
           <div className="bb-nav-row">
-            <div className="bb-nav-buttons">
-              {navigationButtons.map(({ action, label, Icon, available }) => (
-                <button
-                  key={action}
-                  type="button"
-                  className="bb-nav-btn"
-                  disabled={!canNavigate || !available}
-                  title={label}
-                  onClick={() => void runPageAction('navigating', action)}
-                >
-                  <Icon size={18} aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
+            {canNavigateBase ? (
+              <div className="bb-nav-buttons">
+                {navigationButtons.map(({ action, label, Icon, available }) => (
+                  <button
+                    key={action}
+                    type="button"
+                    className="bb-nav-btn"
+                    disabled={!canNavigate || !available}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => void runPageAction('navigating', action)}
+                  >
+                    <Icon size={18} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
 
             <form className={`bb-address-form${urlError ? ' is-invalid' : ''}`} onSubmit={handleUrlSubmit} noValidate>
               <span className="bb-address-lock" aria-hidden="true">
@@ -1875,47 +1851,23 @@ export function BotBrowserPanel({
                 </button>
               ) : null}
             </form>
-
-            {liveFrame ? (
-              <div className="bb-zoom-group" role="group" aria-label={t('画面缩放', 'Viewport zoom')}>
-                <button
-                  type="button"
-                  className="bb-zoom-btn"
-                  disabled={zoom <= ZOOM_STEPS[0] + 0.01}
-                  aria-label={t('缩小画面', 'Zoom out')}
-                  title={t('缩小画面', 'Zoom out')}
-                  onClick={() => stepZoom(-1)}
-                >
-                  <Minus size={18} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="bb-zoom-label"
-                  onClick={() => setPreferredZoom(1)}
-                  aria-label={t('适应窗口', 'Fit to window')}
-                  title={t('适应窗口', 'Fit to window')}
-                >
-                  {zoom === 1 ? t('适应', 'Fit') : `${Math.round(zoom * 100)}%`}
-                </button>
-                <button
-                  type="button"
-                  className="bb-zoom-btn"
-                  disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.01}
-                  aria-label={t('放大画面', 'Zoom in')}
-                  title={t('放大画面', 'Zoom in')}
-                  onClick={() => stepZoom(1)}
-                >
-                  <Plus size={18} aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
           </div>
         </div>
       ) : null}
 
       {/* Contextual banners — unified on InlineBanner */}
       <div className="bb-banners">
-        {connected && clientUnavailableKind !== null ? (
+        {failedDestination ? (
+          <button
+            type="button"
+            className="bb-btn bb-btn--secondary"
+            disabled={!connected || !pageVisible || !view?.available || pendingAction !== null || (view?.phase !== 'bot' && !isHolder)}
+            onClick={() => setFailedDestination({ ...failedDestination })}
+          >
+            {t('重试打开步骤页面', 'Retry opening step page')}
+          </button>
+        ) : null}
+        {connected && clientUnavailableKind !== null && (liveFrame || nativeReady) ? (
           <InlineBanner
             tone="attention"
             role="status"
@@ -2139,9 +2091,9 @@ export function BotBrowserPanel({
                 : !view && loadingStatus
                   ? t('正在读取目标设备浏览器状态，请稍候。', 'Reading browser status from the target device.')
                   : clientUnavailableKind === 'window-closed'
-                    ? t('重新打开 Pi Bot 桌面窗口后，可点击重试恢复查看。', 'Reopen the Pi Bot desktop window, then retry to restore live view.')
+                    ? t('共享已停止。重新打开 Pi Bot 桌面窗口后，重试以开始新的共享会话。', 'Sharing stopped. Reopen the Pi Bot desktop window and retry to start a new sharing session.')
                     : clientUnavailableKind === 'disconnected'
-                      ? t('正在等待桌面端恢复连接，或手动重试检查状态。', 'Waiting for the desktop window to reconnect, or retry now.')
+                      ? t('如果桌面窗口仍开着，恢复连接后会回到原页面。也可以手动重试。', 'If the desktop window is still open, reconnecting restores the same page. You can also retry now.')
                       : frameRestricted
                         ? (signInTakeover ? t('接管此页后可在本机查看画面并完成登录。', 'Take over this page to view it privately and finish signing in.') : t('为保护账号与凭据隐私，只读视图已隐藏画面。', 'Live preview is hidden in read-only view to protect sensitive content.'))
                         : !view || !view.available || !view.canStreamInteract || streamDegraded
@@ -2184,7 +2136,6 @@ export function BotBrowserPanel({
                   <span>{t('新建标签页', 'New tab')}</span>
                 </button>
               ) : null}
-              {!signInTakeover && showExternalRecovery ? externalRecoveryButton : null}
             </div>
           </div>
         ) : null}
@@ -2192,7 +2143,7 @@ export function BotBrowserPanel({
 
       {/* Remote keyboard & touch input dock (visible only when actively holding confirmed lease) */}
       {canSendInput ? (
-        <div className="bb-input-dock" aria-label={t('远程页面键盘与滚轮输入', 'Remote page keyboard and scroll controls')}>
+        <div className="bb-input-dock" role="group" aria-label={t('远程页面键盘与滚轮输入', 'Remote page keyboard and scroll controls')}>
           <input
             ref={remoteInputRef}
             type="text"
@@ -2229,18 +2180,20 @@ export function BotBrowserPanel({
                   className="bb-key-btn"
                   onClick={() => handleInput({ kind: 'wheel', x: 0.5, y: 0.5, deltaX: 0, deltaY: -280 })}
                   aria-label={t('向上滚动页面', 'Scroll page up')}
+                  title={t('向上滚动页面', 'Scroll page up')}
                 >
                   <ChevronUp size={18} aria-hidden="true" />
-                  {t('上滚', 'Up')}
+                  <span className="bb-key-label">{t('上滚', 'Up')}</span>
                 </button>
                 <button
                   type="button"
                   className="bb-key-btn"
                   onClick={() => handleInput({ kind: 'wheel', x: 0.5, y: 0.5, deltaX: 0, deltaY: 280 })}
                   aria-label={t('向下滚动页面', 'Scroll page down')}
+                  title={t('向下滚动页面', 'Scroll page down')}
                 >
                   <ChevronDown size={18} aria-hidden="true" />
-                  {t('下滚', 'Down')}
+                  <span className="bb-key-label">{t('下滚', 'Down')}</span>
                 </button>
               </>
             ) : null}

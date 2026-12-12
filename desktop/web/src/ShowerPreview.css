@@ -1,764 +1,230 @@
-/* Shower 虚拟桌面工作台（设计 5.5）：右侧分屏伴随 + 全窗口剧场双模式。
- * 暗色舞台复用 tokens.css 的 --stage-dark-* 与语义状态令牌（零硬编码颜色）；
- * 桌面新增样式一律落在 .desktop-shell（或剧场覆盖层 .shower-theater）作用域内。
- * .remote-client 下无 .desktop-shell 祖先（Android Capacitor / 手机远程容器），
- * 因此另给回退选择器，保证 Android 挂载时同一组件零回归。 */
-
-.desktop-shell .shower-preview,
-.remote-client .shower-preview {
-  --shower-bg: var(--stage-dark-ground);
-  --shower-surface: var(--stage-dark-surface);
-  --shower-surface-2: var(--stage-dark-raised);
-  --shower-line: var(--stage-dark-border);
-  --shower-text: var(--stage-dark-ink);
-  --shower-muted: var(--stage-dark-ink-muted);
-  --shower-live: var(--state-live);
-  --shower-warn: var(--state-attention);
-  --shower-danger: var(--state-danger);
-  --shower-accent: var(--signal-primary);
-  --shower-accent-hover: var(--signal-primary-hover);
-  --shower-on-accent: var(--signal-primary-ink);
-  --shower-scrim: var(--scrim);
-
-  flex: none;
+/* Split view lives inside the inspector. The theater is portaled to body. */
+.shower-preview,
+.shower-theater {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2, 8px);
-  margin: var(--space-2, 8px) var(--space-4, 16px);
-  padding: var(--space-3, 12px);
-  border: 1px solid var(--shower-line);
-  border-radius: var(--radius-lg, 16px);
-  background: var(--shower-bg);
-  color: var(--shower-text);
-  font-size: var(--text-xs, 0.75rem);
-  max-height: 78vh;
+  min-width: 0;
   min-height: 0;
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.shower-preview {
+  flex: none;
+  gap: var(--space-2);
+}
+
+.shower-preview:not(.shower-desktop) {
+  margin: var(--space-2) var(--space-4);
+  max-height: 78vh;
   overflow: auto;
   overscroll-behavior: contain;
 }
 
-/* 子项按内容自然高度排列：任何子项不得被压缩（否则会被裁切的画幅反向溢出覆盖上下控件）。 */
-.desktop-shell .shower-preview > *,
-.remote-client .shower-preview > * {
-  flex: 0 0 auto;
-}
+.shower-preview > *,
+.shower-theater-alerts > * { flex: none; }
 
-/* ————— 头部：标题 + 模式切换 + 关闭 ————— */
-
-.desktop-shell .shower-head,
-.remote-client .shower-head {
+.shower-head,
+.shower-theater-top,
+.shower-head-text,
+.shower-status,
+.shower-controls,
+.shower-footer,
+.shower-input {
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.desktop-shell .shower-head-text,
-.remote-client .shower-head-text {
-  flex: 1 1 auto;
   min-width: 0;
+  gap: var(--space-2);
 }
 
-.desktop-shell .shower-title,
-.remote-client .shower-title {
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-base, 0.875rem);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.desktop-shell .shower-title svg,
-.remote-client .shower-title svg {
-  flex: none;
-}
-
-.desktop-shell .shower-sub,
-.remote-client .shower-sub {
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  overflow-wrap: anywhere;
-}
-
-.desktop-shell .shower-head-actions,
-.remote-client .shower-head-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* 面板内图标按钮 */
-.desktop-shell .shower-preview .icon-button,
-.desktop-shell .shower-theater .icon-button,
-.remote-client .shower-preview .icon-button,
-.shower-theater .icon-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1, 4px);
-  min-height: 28px;
-  min-width: 28px;
-  padding: 3px var(--space-2, 8px);
-  border: 1px solid var(--shower-line);
-  border-radius: var(--radius-full, 999px);
-  background: var(--shower-surface-2);
-  color: var(--shower-text);
-  font-size: var(--text-2xs, 0.6875rem);
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.desktop-shell .shower-preview .icon-button:active:not(:disabled),
-.desktop-shell .shower-theater .icon-button:active:not(:disabled),
-.remote-client .shower-preview .icon-button:active:not(:disabled),
-.shower-theater .icon-button:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.desktop-shell .shower-preview .icon-button:disabled,
-.desktop-shell .shower-theater .icon-button:disabled,
-.remote-client .shower-preview .icon-button:disabled,
-.shower-theater .icon-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* ————— 状态行 / 能力 / InlineBanner 暗色舞台适配 ————— */
-
-.desktop-shell .shower-status,
-.remote-client .shower-status {
-  display: flex;
-  align-items: center;
+.shower-head-text,
+.shower-controls,
+.shower-footer,
+.shower-input {
   flex-wrap: wrap;
-  gap: var(--space-1, 4px) var(--space-2, 8px);
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  overflow-wrap: anywhere;
+  row-gap: var(--space-1);
 }
 
-.desktop-shell .shower-dot,
-.remote-client .shower-dot {
+.shower-head-text { flex: 1; }
+.shower-head-text strong { font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.shower-head .ui-btn,
+.shower-theater-top .ui-btn { flex: none; }
+
+.shower-status,
+.shower-footer .hint,
+.shower-input-label,
+.shower-diagnostics {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.shower-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--shower-muted);
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--ink-muted);
 }
+.shower-dot.live { background: var(--state-live); }
+.shower-dot.busy { background: var(--state-attention); }
 
-.desktop-shell .shower-dot.live,
-.remote-client .shower-dot.live {
-  background: var(--shower-live);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--shower-live) 55%, transparent);
-}
-
-.desktop-shell .shower-dot.busy,
-.remote-client .shower-dot.busy {
-  background: var(--shower-warn);
-}
-
-.desktop-shell .shower-offline,
-.remote-client .shower-offline {
-  color: color-mix(in srgb, var(--shower-warn) 68%, var(--shower-text));
-}
-
-.desktop-shell .shower-caps,
-.remote-client .shower-caps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2, 8px);
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  overflow-wrap: anywhere;
-}
-
-.desktop-shell .shower-unsupported,
-.remote-client .shower-unsupported {
-  color: color-mix(in srgb, var(--shower-danger) 72%, var(--shower-text));
-}
-
-.desktop-shell .shower-preview .ui-inline-banner,
-.remote-client .shower-preview .ui-inline-banner,
-.shower-theater .ui-inline-banner {
-  --banner-bg: var(--shower-surface);
-  --banner-border: var(--shower-line);
-  --banner-ink: var(--shower-text);
-  --banner-icon: var(--shower-muted);
-  --ink-secondary: var(--shower-muted);
-  --border-subtle: var(--shower-line);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.desktop-shell .shower-preview .ui-inline-banner.is-attention,
-.remote-client .shower-preview .ui-inline-banner.is-attention,
-.shower-theater .ui-inline-banner.is-attention {
-  --banner-bg: color-mix(in srgb, var(--shower-warn) 16%, var(--shower-surface));
-  --banner-border: color-mix(in srgb, var(--shower-warn) 42%, var(--shower-line));
-  --banner-ink: var(--shower-text);
-  --banner-icon: var(--shower-warn);
-}
-
-.desktop-shell .shower-preview .ui-inline-banner.is-danger,
-.remote-client .shower-preview .ui-inline-banner.is-danger,
-.shower-theater .ui-inline-banner.is-danger {
-  --banner-bg: color-mix(in srgb, var(--shower-danger) 16%, var(--shower-surface));
-  --banner-border: color-mix(in srgb, var(--shower-danger) 45%, var(--shower-line));
-  --banner-ink: var(--shower-text);
-  --banner-icon: var(--shower-danger);
-}
-
-.desktop-shell .shower-preview .ui-inline-banner.is-live,
-.remote-client .shower-preview .ui-inline-banner.is-live,
-.shower-theater .ui-inline-banner.is-live {
-  --banner-bg: color-mix(in srgb, var(--shower-live) 16%, var(--shower-surface));
-  --banner-border: color-mix(in srgb, var(--shower-live) 42%, var(--shower-line));
-  --banner-ink: var(--shower-text);
-  --banner-icon: var(--shower-live);
-}
-
-.desktop-shell .shower-preview .ui-inline-banner.is-info,
-.remote-client .shower-preview .ui-inline-banner.is-info,
-.shower-theater .ui-inline-banner.is-info {
-  --banner-bg: color-mix(in srgb, var(--shower-accent) 18%, var(--shower-surface));
-  --banner-border: color-mix(in srgb, var(--shower-accent) 45%, var(--shower-line));
-  --banner-ink: var(--shower-text);
-  --banner-icon: var(--shower-accent);
-}
-
-/* ————— 画面舞台 ————— */
-
-.desktop-shell .shower-surface,
-.remote-client .shower-surface {
-  border: 1px solid var(--shower-line);
-  border-radius: var(--radius-md, 12px);
-  background: color-mix(in srgb, var(--shower-bg) 82%, var(--shower-scrim));
-  min-height: 140px;
+.shower-surface,
+.shower-theater-stage {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 占真实画面高度（不压缩），并保证图像绝不越出自身盒子覆盖上下控件。 */
-  flex: 0 0 auto;
   overflow: hidden;
+  background: var(--stage-dark-ground);
 }
 
-.desktop-shell .shower-frame,
-.remote-client .shower-frame {
+.shower-surface {
+  min-height: 140px;
+  border-radius: var(--radius-md);
+}
+
+/* sourcePoint maps the image element itself. No padding, border or letterboxing on it. */
+.shower-frame {
   display: block;
   width: 100%;
   height: auto;
   user-select: none;
-  /* 未接管：允许在画面上纵向滑动面板；接管后由 .interactive 关掉手势给远程拖拽。 */
   touch-action: pan-y;
 }
 
-.desktop-shell .shower-frame.interactive,
-.remote-client .shower-frame.interactive {
+.shower-frame.interactive {
   cursor: crosshair;
   touch-action: none;
 }
 
-.desktop-shell .shower-empty,
-.remote-client .shower-empty {
-  padding: 30px 14px;
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
+.shower-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 42ch;
+  max-height: 100%;
+  overflow: auto;
+  padding: var(--space-5) var(--space-4);
   text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  overflow-wrap: anywhere;
+  color: var(--stage-dark-ink-muted);
 }
 
-.desktop-shell .shower-empty svg,
-.remote-client .shower-empty svg {
-  opacity: 0.7;
+.shower-empty svg { flex: none; }
+.shower-preview > .shower-empty { color: var(--ink-secondary); }
+
+.shower-controls { flex: 1 1 18rem; }
+.shower-controls .hint { flex: 1 1 12rem; }
+.shower-input { flex: 1 1 18rem; }
+.shower-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+  min-height: var(--tap-compact);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-size: var(--text-md);
 }
 
-.desktop-shell .shower-meta,
-.remote-client .shower-meta {
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  font-family: var(--font-mono, var(--mono));
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+.shower-text:focus,
+.shower-diagnostics > summary:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
 }
 
-/* ————— 操作行 ————— */
-
-.desktop-shell .shower-controls,
-.remote-client .shower-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.shower-footer > .hint { flex: 1 1 14rem; }
+.shower-diagnostics {
+  min-width: 0;
+  margin-left: auto;
 }
 
-.desktop-shell .shower-controls button,
-.desktop-shell .shower-footer button,
-.desktop-shell .shower-theater-bar button,
-.remote-client .shower-controls button,
-.remote-client .shower-footer button,
-.shower-theater-bar button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: var(--space-1, 4px) var(--space-3, 12px);
-  border: 1px solid var(--shower-line);
-  border-radius: var(--radius-full, 999px);
-  background: var(--shower-surface-2);
-  color: var(--shower-text);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-semibold, 600);
+.shower-diagnostics > summary {
+  width: fit-content;
+  min-height: var(--tap-compact);
+  padding: calc((var(--tap-compact) - 20px) / 2) var(--space-2);
+  border-radius: var(--radius-control);
+  line-height: 20px;
   cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
-.desktop-shell .shower-controls button:active:not(:disabled),
-.desktop-shell .shower-footer button:active:not(:disabled),
-.desktop-shell .shower-theater-bar button:active:not(:disabled),
-.remote-client .shower-controls button:active:not(:disabled),
-.remote-client .shower-footer button:active:not(:disabled),
-.shower-theater-bar button:active:not(:disabled) {
-  transform: scale(0.97);
+.shower-diagnostics[open] { flex-basis: 100%; }
+.shower-diagnostics-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
 }
 
-.desktop-shell .shower-controls button:disabled,
-.desktop-shell .shower-footer button:disabled,
-.desktop-shell .shower-theater-bar button:disabled,
-.remote-client .shower-controls button:disabled,
-.remote-client .shower-footer button:disabled,
-.shower-theater-bar button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+.shower-diagnostics .shower-release { color: var(--state-danger); }
+.shower-caps { display: grid; gap: var(--space-1); }
+.shower-unsupported { color: var(--state-attention); }
 
-.desktop-shell .shower-controls button.primary,
-.desktop-shell .shower-theater-bar button.primary,
-.remote-client .shower-controls button.primary,
-.shower-theater-bar button.primary {
-  background: var(--shower-accent);
-  border-color: var(--shower-accent);
-  color: var(--shower-on-accent);
-}
-
-.desktop-shell .shower-controls button.taken-over,
-.desktop-shell .shower-theater-bar button.taken-over,
-.remote-client .shower-controls button.taken-over,
-.shower-theater-bar button.taken-over {
-  background: color-mix(in srgb, var(--shower-live) 22%, var(--shower-surface-2));
-  border-color: color-mix(in srgb, var(--shower-live) 55%, var(--shower-line));
-  color: color-mix(in srgb, var(--shower-live) 55%, var(--shower-text));
-}
-
-.desktop-shell .shower-preview button:focus-visible,
-.remote-client .shower-preview button:focus-visible,
-.shower-theater button:focus-visible,
-.desktop-shell .shower-diagnostics > summary:focus-visible,
-.shower-theater .shower-diagnostics > summary:focus-visible {
-  outline: 2px solid var(--shower-accent);
-  outline-offset: 2px;
-}
-
-/* ————— 人工输入槽 ————— */
-
-.desktop-shell .shower-input,
-.remote-client .shower-input {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1, 4px);
-}
-
-.desktop-shell .shower-input-label,
-.remote-client .shower-input-label {
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-}
-
-.desktop-shell .shower-text,
-.remote-client .shower-text,
-.desktop-shell .shower-theater .shower-text,
-.shower-theater .shower-text {
-  width: 100%;
-  min-height: 32px;
-  padding: 6px var(--space-3, 12px);
-  border: 1px solid var(--shower-line);
-  border-radius: var(--radius-full, 999px);
-  background: var(--shower-surface-2);
-  color: var(--shower-text);
-  font-size: var(--text-xs, 0.75rem);
-  transition: border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.desktop-shell .shower-text:focus,
-.remote-client .shower-text:focus,
-.shower-theater .shower-text:focus {
-  border-color: var(--shower-accent);
-  outline: none;
-}
-
-.desktop-shell .shower-preview .hint,
-.remote-client .shower-preview .hint,
-.shower-theater .hint {
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  overflow-wrap: anywhere;
-}
-
-/* ————— 底部：显式释放 ————— */
-
-.desktop-shell .shower-footer,
-.remote-client .shower-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2, 8px);
-}
-
-.desktop-shell .shower-release,
-.remote-client .shower-release,
-.shower-theater .shower-release {
-  color: color-mix(in srgb, var(--shower-danger) 70%, var(--shower-text));
-  border-color: color-mix(in srgb, var(--shower-danger) 50%, var(--shower-line));
-  background: color-mix(in srgb, var(--shower-danger) 18%, var(--shower-surface-2));
-}
-
-/* 全屏舞台经 portal 挂到 body，返回和关闭按钮始终可达；
- * 层级使用 --z-fullscreen (400)，保证全局 NoticeLayer (--z-toast: 500) 始终浮于上方。 */
-
-.desktop-shell .shower-theater,
-.remote-client .shower-theater,
 .shower-theater {
-  --shower-bg: var(--stage-dark-ground);
-  --shower-surface: var(--stage-dark-surface);
-  --shower-surface-2: var(--stage-dark-raised);
-  --shower-line: var(--stage-dark-border);
-  --shower-text: var(--stage-dark-ink);
-  --shower-muted: var(--stage-dark-ink-muted);
-  --shower-live: var(--state-live);
-  --shower-warn: var(--state-attention);
-  --shower-danger: var(--state-danger);
-  --shower-accent: var(--signal-primary);
-  --shower-accent-hover: var(--signal-primary-hover);
-  --shower-on-accent: var(--signal-primary-ink);
-  --shower-scrim: var(--scrim);
-
   position: fixed;
-  inset: 0;
-  z-index: var(--z-fullscreen, 400);
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  background: var(--shower-bg);
-  color: var(--shower-text);
-  font-size: var(--text-xs, 0.75rem);
+  inset: 0 0 var(--ime-bottom, 0px);
+  z-index: var(--z-fullscreen);
+  background: var(--ground);
   overscroll-behavior: contain;
 }
 
-/* 剧场全屏内打开 ConfirmDialog 时浮于剧场之上（418/419），同时低于浮层菜单（425）与 NoticeLayer（500）。 */
-body:has(.shower-theater) .bs-confirm-overlay {
-  z-index: 418;
-}
+/* Confirmation stays above theater and below floating menus and notices. */
+body:has(.shower-theater) .bs-confirm-overlay { z-index: 418; }
+body:has(.shower-theater) .bs-confirm-dialog { z-index: 419; }
 
-body:has(.shower-theater) .bs-confirm-dialog {
-  z-index: 419;
-}
-
-.desktop-shell .shower-theater-top,
-.remote-client .shower-theater-top,
-.shower-theater-top {
+.shower-theater-top,
+.shower-theater-alerts,
+.shower-theater .shower-footer {
   flex: none;
+  padding-inline: calc(var(--space-4) + var(--safe-left)) calc(var(--space-4) + var(--safe-right));
+}
+
+.shower-theater-top {
+  padding-block: calc(var(--space-1) + var(--top)) var(--space-1);
+}
+
+.shower-theater-top .shower-head-text { justify-content: center; }
+
+.shower-theater-alerts {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: calc(10px + var(--top, 0px)) calc(var(--space-4, 16px) + var(--safe-right, 0px)) 10px calc(var(--space-4, 16px) + var(--safe-left, 0px));
-  background: color-mix(in srgb, var(--shower-surface) 84%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--shower-line);
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-bottom: var(--space-2);
+  max-height: 30%;
+  overflow: auto;
 }
+.shower-theater-alerts:empty { display: none; }
 
-.desktop-shell .shower-theater-title,
-.remote-client .shower-theater-title,
-.shower-theater-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-semibold, 600);
-  overflow: hidden;
-}
-
-.desktop-shell .shower-theater-title .shower-sub,
-.remote-client .shower-theater-title .shower-sub,
-.shower-theater-title .shower-sub {
-  font-weight: var(--weight-regular, 400);
-}
-
-.desktop-shell .shower-theater-stage,
-.remote-client .shower-theater-stage,
 .shower-theater-stage {
   flex: 1 1 auto;
   min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  padding: var(--space-3, 12px) calc(var(--space-3, 12px) + var(--safe-right, 0px)) var(--space-3, 12px) calc(var(--space-3, 12px) + var(--safe-left, 0px));
+  padding-inline: var(--safe-left) var(--safe-right);
 }
-
-.desktop-shell .shower-theater-stage .shower-frame,
-.remote-client .shower-theater-stage .shower-frame,
+.shower-theater-stage:focus { outline: none; }
 .shower-theater-stage .shower-frame {
   width: auto;
-  height: auto;
   max-width: 100%;
   max-height: 100%;
-  border-radius: var(--radius-sm, 8px);
 }
 
-.desktop-shell .shower-theater-alerts,
-.remote-client .shower-theater-alerts,
-.shower-theater-alerts {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 0 calc(var(--space-4, 16px) + var(--safe-right, 0px)) var(--space-2, 8px) calc(var(--space-4, 16px) + var(--safe-left, 0px));
-}
-
-.desktop-shell .shower-theater-alerts:empty,
-.remote-client .shower-theater-alerts:empty,
-.shower-theater-alerts:empty {
-  display: none;
-}
-
-.desktop-shell .shower-theater-bar,
-.remote-client .shower-theater-bar,
-.shower-theater-bar {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  padding: var(--space-3, 12px) calc(var(--space-4, 16px) + var(--safe-right, 0px)) calc(var(--space-3, 12px) + max(var(--bottom, env(safe-area-inset-bottom, 0px)), var(--ime-bottom, 0px))) calc(var(--space-4, 16px) + var(--safe-left, 0px));
-  background: color-mix(in srgb, var(--shower-surface) 84%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-top: 1px solid var(--shower-line);
-}
-
-.desktop-shell .shower-theater-bar .shower-text,
-.remote-client .shower-theater-bar .shower-text,
-.shower-theater-bar .shower-text {
-  flex: 1 1 220px;
-  min-width: 140px;
-  width: auto;
-}
-
-/* ————— 剧场内部子块兜底 —————
- * 剧场通过 portal 挂到 <body>，.desktop-shell/.remote-client 都不是其祖先，
- * 因此剧场内复用的面板子块一律需要裸 .shower-theater 作用域的样式。 */
-
-.shower-theater .shower-status {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1, 4px) var(--space-2, 8px);
-  padding: var(--space-2, 8px) calc(var(--space-4, 16px) + var(--safe-right, 0px)) var(--space-2, 8px) calc(var(--space-4, 16px) + var(--safe-left, 0px));
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  overflow-wrap: anywhere;
-}
-
-.shower-theater .shower-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--shower-muted);
-}
-
-.shower-theater .shower-dot.live {
-  background: var(--shower-live);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--shower-live) 55%, transparent);
-}
-
-.shower-theater .shower-dot.busy {
-  background: var(--shower-warn);
-}
-
-.shower-theater .shower-offline {
-  color: color-mix(in srgb, var(--shower-warn) 68%, var(--shower-text));
-}
-
-.shower-theater .shower-empty {
-  padding: 30px 14px;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--shower-muted);
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  overflow-wrap: anywhere;
-}
-
-.shower-theater .shower-empty svg {
-  opacity: 0.7;
-}
-
-.shower-theater .shower-meta {
-  flex: none;
-  padding: 0 var(--space-4, 16px) 6px;
-  font-size: var(--text-2xs, 0.6875rem);
-  color: var(--shower-muted);
-  font-family: var(--font-mono, var(--mono));
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.shower-theater .shower-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-/* 剧场舞台内的画面：portal 中无 .desktop-shell 祖先，交互样式用裸作用域补齐。 */
-.shower-theater .shower-frame {
-  user-select: none;
-  touch-action: pan-y;
-}
-
-.shower-theater .shower-frame.interactive {
-  cursor: crosshair;
-  touch-action: none;
-}
-
-/* 舞台作为初始聚焦点（tabIndex=-1），不显示焦点环。 */
-.shower-theater-stage:focus {
-  outline: none;
-}
-
-.shower-desktop .shower-controls {
-  align-items: center;
-}
-
-.shower-desktop .shower-controls .hint {
-  margin: 0;
-}
-
-.shower-desktop .shower-controls:empty {
-  display: none;
-}
-
-.shower-desktop .shower-diagnostics > summary {
-  width: fit-content;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--shower-muted);
-  cursor: pointer;
-}
-
-.shower-desktop .shower-diagnostics[open] {
-  flex-basis: 100%;
-}
-
-.shower-desktop .shower-diagnostics-body {
-  display: grid;
-  justify-items: start;
-  gap: 5px;
-  padding: var(--space-2, 8px) 0 0;
-  color: var(--shower-muted);
-  font-size: var(--text-xs, 0.75rem);
-  overflow-wrap: anywhere;
-}
-
-.shower-theater.shower-desktop .shower-diagnostics-body {
-  max-height: min(160px, 25vh);
+.shower-theater .shower-footer {
+  max-height: 40%;
   overflow: auto;
   overscroll-behavior: contain;
+  padding-block: var(--space-2) calc(var(--space-2) + var(--bottom));
 }
 
-.shower-theater.shower-desktop .shower-input {
-  flex: 1 1 220px;
-}
-
-.shower-theater.shower-desktop .shower-input-label {
-  color: var(--shower-muted);
-  font-size: var(--text-2xs, 0.6875rem);
-}
-
-/* Pointer hover rules gated strictly to hover-capable fine pointers */
 @media (hover: hover) and (pointer: fine) {
-  .desktop-shell .shower-preview .icon-button:hover:not(:disabled),
-  .desktop-shell .shower-theater .icon-button:hover:not(:disabled),
-  .remote-client .shower-preview .icon-button:hover:not(:disabled),
-  .shower-theater .icon-button:hover:not(:disabled),
-  .desktop-shell .shower-controls button:hover:not(:disabled),
-  .desktop-shell .shower-footer button:hover:not(:disabled),
-  .desktop-shell .shower-theater-bar button:hover:not(:disabled),
-  .remote-client .shower-controls button:hover:not(:disabled),
-  .remote-client .shower-footer button:hover:not(:disabled),
-  .shower-theater-bar button:hover:not(:disabled) {
-    border-color: var(--shower-muted);
-  }
-
-  .desktop-shell .shower-controls button.primary:hover:not(:disabled),
-  .desktop-shell .shower-theater-bar button.primary:hover:not(:disabled),
-  .remote-client .shower-controls button.primary:hover:not(:disabled),
-  .shower-theater-bar button.primary:hover:not(:disabled) {
-    background: var(--shower-accent-hover);
-    border-color: var(--shower-accent-hover);
-  }
-
-  .desktop-shell .shower-release:hover:not(:disabled),
-  .remote-client .shower-release:hover:not(:disabled),
-  .shower-theater .shower-release:hover:not(:disabled) {
-    border-color: var(--shower-danger);
-    background: color-mix(in srgb, var(--shower-danger) 24%, var(--shower-surface-2));
-  }
+  .shower-diagnostics > summary:hover { background: var(--surface-hover); color: var(--ink-primary); }
+  .shower-diagnostics .shower-release:hover:not(:disabled) { background: var(--state-danger-soft); color: var(--state-danger-ink); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .desktop-shell .shower-preview .icon-button,
-  .desktop-shell .shower-theater .icon-button,
-  .remote-client .shower-preview .icon-button,
-  .shower-theater .icon-button,
-  .desktop-shell .shower-controls button,
-  .desktop-shell .shower-footer button,
-  .desktop-shell .shower-theater-bar button,
-  .remote-client .shower-controls button,
-  .remote-client .shower-footer button,
-  .shower-theater-bar button,
-  .desktop-shell .shower-text,
-  .remote-client .shower-text,
-  .shower-theater .shower-text {
-    transition: none;
-  }
-
-  .desktop-shell .shower-preview .icon-button:active:not(:disabled),
-  .desktop-shell .shower-theater .icon-button:active:not(:disabled),
-  .remote-client .shower-preview .icon-button:active:not(:disabled),
-  .shower-theater .icon-button:active:not(:disabled),
-  .desktop-shell .shower-controls button:active:not(:disabled),
-  .desktop-shell .shower-footer button:active:not(:disabled),
-  .desktop-shell .shower-theater-bar button:active:not(:disabled),
-  .remote-client .shower-controls button:active:not(:disabled),
-  .remote-client .shower-footer button:active:not(:disabled),
-  .shower-theater-bar button:active:not(:disabled) {
-    transform: none;
-  }
+@media (max-width: 540px) {
+  .shower-theater-top .shower-head-text { flex-direction: column; line-height: 1.3; }
+  .shower-theater-top strong { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .shower-text { font-size: var(--text-base); }
 }
