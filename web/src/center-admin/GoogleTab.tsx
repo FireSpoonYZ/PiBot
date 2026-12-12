@@ -1629,7 +1629,7 @@ export function GoogleTab({
     <>
       <div className="ca-toolbar">
         <h1 className="ca-page-title">Google Workspace</h1>
-        <div className="ca-toolbar-group">
+        <div className="ca-inline-row">
           {section === 'accounts' && clientConfigured && (
             <button
               type="button"

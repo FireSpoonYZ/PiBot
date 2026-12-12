@@ -61,6 +61,10 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
   const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<BoardBucket | 'all'>('all');
   const desktop = variant === 'desktop';
+  const firstTarget = targets[0];
+  const sharedDevice = firstTarget && targets.every(target => target.hostKey === firstTarget.hostKey)
+    ? firstTarget.deviceName
+    : '';
   const nowMs = Date.now();
 
   const hasActiveSearchOrFilter = !desktop && (query.trim().length > 0 || filter !== 'all');
@@ -230,7 +234,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
           <span className="bot-board-content">
             <span className="bot-board-identity">
               <strong>{target.name}</strong>
-              <small>{target.deviceName}</small>
+              {!sharedDevice && <small>{target.deviceName}</small>}
               {badge && <span className={`bot-board-badge is-${badge.tone}`}>{badge.label}</span>}
               {compactTime && <span className="bot-board-time">{compactTime}</span>}
             </span>
@@ -357,6 +361,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
               </IconButton>
             ) : null}
             <h1>{t('Bot 看板', 'Bot Board')}</h1>
+            {sharedDevice && <small title={sharedDevice}>{sharedDevice}</small>}
           </div>
         </header>
 

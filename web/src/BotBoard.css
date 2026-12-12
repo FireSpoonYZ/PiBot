@@ -36,6 +36,16 @@
 
 .bot-board-header .ui-icon-btn { margin-left: calc(-1 * var(--space-2)); }
 
+.bot-board-header-left small {
+  margin-inline-start: auto;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
 .bot-board-header h1 {
   margin: 0;
   font-size: var(--text-xl);
