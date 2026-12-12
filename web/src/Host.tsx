@@ -264,7 +264,7 @@ import './hub/schedules.css';
 import { ActionSheet, Button, ConfirmDialog, Dialog, type ActionSheetItem } from './components/ui';
 import { hasOpenOverlay } from './components/ui/overlayStack';
 import { isExitRootScreen, parseHashToRootEntry, useScreenStack, type RootScreen } from './hub/useScreenStack';
-import { decideChatAutoScroll, hasIncomingChatContent, type ChatScrollMetrics } from './hub/chatScrollLogic';
+import { decideChatAutoScroll, type ChatScrollMetrics } from './hub/chatScrollLogic';
 import { useConnectionPhase, useConnectionPhaseContext, type ConnectionPhase } from './connection';
 import { useNotice } from './notice';
 import { isScrollNearBottom, useStickToBottom } from './layout';
@@ -1634,19 +1634,19 @@ export function HostPage({
       chatScrollAnchorsRef.current.set(key, anchor);
     }
   }, [nav.stackRef, chatStick.isStuckRef]);
-  const forceChatScrollBottom = useCallback(() => {
+  const deleteChatAnchor = useCallback((key: string) => {
+    chatScrollAnchorsRef.current.delete(key);
+    if (pendingChatAnchorRestoreRef.current?.targetKey === key) {
+      pendingChatAnchorRestoreRef.current = null;
+    }
+  }, []);
+  const forceChatScrollBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    pendingChatAnchorRestoreRef.current = null;
     setChatHasNewContent(false);
     if (chatTargetKeyRef.current) {
       chatScrollAnchorsRef.current.set(chatTargetKeyRef.current, { atBottom: true });
     }
-    chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-  }, [chatStick.scrollToBottom]);
-  const jumpToLatestMessages = useCallback(() => {
-    setChatHasNewContent(false);
-    if (chatTargetKeyRef.current) {
-      chatScrollAnchorsRef.current.set(chatTargetKeyRef.current, { atBottom: true });
-    }
-    chatStick.scrollToBottom({ behavior: 'smooth', forceStick: true });
+    chatStick.scrollToBottom(behavior);
   }, [chatStick.scrollToBottom]);
 
   /** 群聊/私聊读取来源：本机走只读适配器，远端按 host 分组固定其真实 identity，不污染全局 identity。
@@ -4008,7 +4008,7 @@ export function HostPage({
         invalidateBoard(boardKey);
         applyCutoff(bot.key, scopeKey, cleared?.clearedThroughEntryId ?? 0, { recordZero: true });
         chatHistoryCacheRef.current.delete(botHistoryKey(scopeKey, bot.key));
-        chatScrollAnchorsRef.current.delete(`${bot.key}|${scopeKey}`);
+        deleteChatAnchor(`${bot.key}|${scopeKey}`);
         if (preClearPendingRequestId) removePending(scopeKey, bot, preClearPendingRequestId);
         updateBotMeta(bot.key, { lastText: '', updatedAt: Date.now(), unread: false });
         if (currentChatScope.current !== scopeKey || currentChatPendingSlot.current !== slotKey) return false;
@@ -4809,7 +4809,7 @@ export function HostPage({
         const deletedScopeKey = scopeForBot(bot);
         if (deletedScopeKey) {
           chatHistoryCacheRef.current.delete(botHistoryKey(deletedScopeKey, bot.key));
-          chatScrollAnchorsRef.current.delete(`${bot.key}|${deletedScopeKey}`);
+          deleteChatAnchor(`${bot.key}|${deletedScopeKey}`);
         }
         chatPins.removePin(botPinKey(bot));
         setBotConfirmModal(null);
@@ -5743,19 +5743,7 @@ export function HostPage({
     markViewedBoardResult(visibleAssistantTextEntryIds(visibleTurns));
   }, [visibleTurns, markViewedBoardResult]);
 
-  // F6 + C4: 尺寸变化贴底完全交由 useStickToBottom(ResizeObserver)；
-  // 本 effect 仅负责：返回/重挂时的锚点恢复、首次进入/切换目标贴底、未贴底且有新消息时显示「↓ 新消息」胶囊。
-  const prevChatEnteredRef = useRef(false);
-  const prevChatTargetKeyRef = useRef('');
-  const prevChatMetricsRef = useRef<ChatScrollMetrics>({
-    turnsCount: 0,
-    latestTurnId: '',
-    latestTurnLen: 0,
-    latestTurnTools: 0,
-    generatingLen: 0,
-    liveToolName: '',
-    failureNotice: '',
-  });
+  const prevChatMetricsRef = useRef<ChatScrollMetrics | null>(null);
   const latestDisplayedTurn = displayedChatTurns.at(-1);
   const latestDisplayedTurnId = latestDisplayedTurn?.id ?? '';
   const latestDisplayedTurnLen = latestDisplayedTurn?.text.length ?? 0;
@@ -5777,14 +5765,14 @@ export function HostPage({
       chatScrollAnchorsRef.current.clear();
       pendingChatAnchorRestoreRef.current = null;
     }
-    if (screen !== 'chat') {
-      prevChatEnteredRef.current = false;
+    const el = chatScrollRef.current;
+    if (screen !== 'chat' || !el) {
+      prevChatMetricsRef.current = null;
       return;
     }
-    const el = chatScrollRef.current;
-    if (!el) return;
 
     const currentMetrics: ChatScrollMetrics = {
+      targetKey: chatTargetKey,
       turnsCount: displayedChatTurns.length,
       latestTurnId: latestDisplayedTurnId,
       latestTurnLen: latestDisplayedTurnLen,
@@ -5793,78 +5781,42 @@ export function HostPage({
       liveToolName: displayLiveToolName ?? '',
       failureNotice: failureNotice ?? '',
     };
-    const prev = prevChatMetricsRef.current;
-    const entering = !prevChatEnteredRef.current;
-    const targetChanged = prevChatTargetKeyRef.current !== chatTargetKey;
-    prevChatEnteredRef.current = true;
-    prevChatTargetKeyRef.current = chatTargetKey;
-    prevChatMetricsRef.current = currentMetrics;
-
-    let restorePending = false;
-    if (entering || targetChanged) {
-      const savedAnchor = chatScrollAnchorsRef.current.get(chatTargetKey);
-      if (savedAnchor) {
-        if (!savedAnchor.atBottom && savedAnchor.turnId && displayedChatTurns.length === 0) {
-          pendingChatAnchorRestoreRef.current = { targetKey: chatTargetKey, anchor: savedAnchor };
-          chatStick.setStuck(false);
-          restorePending = true;
-        } else {
-          pendingChatAnchorRestoreRef.current = null;
-          const atBottom = restoreChatScrollAnchor(el, savedAnchor);
-          if (atBottom) {
-            chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-          } else {
-            chatStick.setStuck(false);
-          }
-          restorePending = true;
-        }
-      } else {
-        pendingChatAnchorRestoreRef.current = null;
-      }
-    } else if (
-      pendingChatAnchorRestoreRef.current &&
-      pendingChatAnchorRestoreRef.current.targetKey === chatTargetKey &&
-      displayedChatTurns.length > 0
-    ) {
-      const pendingAnchor = pendingChatAnchorRestoreRef.current.anchor;
-      pendingChatAnchorRestoreRef.current = null;
-      const atBottom = restoreChatScrollAnchor(el, pendingAnchor);
-      if (atBottom) {
-        chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-      } else {
-        chatStick.setStuck(false);
-      }
-      restorePending = true;
-    }
-
-    const incoming = hasIncomingChatContent(prev, currentMetrics);
-    const decision = decideChatAutoScroll({
-      restorePending,
-      entering,
-      targetChanged,
+    const action = decideChatAutoScroll({
+      prev: prevChatMetricsRef.current,
+      current: currentMetrics,
+      savedAnchor: chatScrollAnchorsRef.current.get(chatTargetKey),
+      pendingRestore: pendingChatAnchorRestoreRef.current,
       stickToBottom: chatStick.isStuckRef.current,
       searchOpen: chatSearchOpen,
-      hasIncomingContent: incoming,
-      currentMetrics,
     });
+    prevChatMetricsRef.current = currentMetrics;
+    pendingChatAnchorRestoreRef.current = null;
 
-    switch (decision.action) {
-      case 'skip-restore':
+    switch (action.type) {
+      case 'restore-anchor': {
+        const { anchor } = action;
+        if (!anchor.atBottom && anchor.turnId && !currentMetrics.turnsCount) {
+          pendingChatAnchorRestoreRef.current = { targetKey: chatTargetKey, anchor };
+          chatStick.setStuck(false);
+        } else if (restoreChatScrollAnchor(el, anchor)) {
+          chatStick.scrollToBottom();
+        } else {
+          chatStick.setStuck(false);
+        }
         break;
+      }
       case 'force-bottom':
         setChatHasNewContent(false);
-        chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
+        chatStick.scrollToBottom();
+        break;
+      case 'reset-empty':
+        chatStick.setStuck(true);
+        setChatHasNewContent(false);
         break;
       case 'show-jump-pill':
         setChatHasNewContent(true);
         break;
       case 'noop':
-        if (decision.nextStickToBottom !== chatStick.isStuckRef.current) {
-          chatStick.setStuck(decision.nextStickToBottom);
-        }
-        if (displayedChatTurns.length === 0 && !displayGeneratingText) {
-          setChatHasNewContent(false);
-        }
         break;
     }
   }, [
@@ -5875,7 +5827,10 @@ export function HostPage({
     displayedChatTurns.length,
     latestDisplayedTurnId,
     latestDisplayedTurnLen,
+    latestDisplayedTurnTools,
     displayGeneratingText.length,
+    displayLiveToolName,
+    failureNotice,
     chatSearchOpen,
     chatStick.scrollToBottom,
     chatStick.setStuck,
@@ -5927,10 +5882,7 @@ export function HostPage({
         leaving.botKey && remainingStack.some(entry => entry.screen === 'chat' && entry.botKey === leaving.botKey),
       );
       if (!sameChatStillInStack && chatTargetKeyRef.current) {
-        chatScrollAnchorsRef.current.delete(chatTargetKeyRef.current);
-        if (pendingChatAnchorRestoreRef.current?.targetKey === chatTargetKeyRef.current) {
-          pendingChatAnchorRestoreRef.current = null;
-        }
+        deleteChatAnchor(chatTargetKeyRef.current);
       }
       chatLoadGeneration.current += 1;
       profileLoadGeneration.current += 1;
@@ -5961,7 +5913,7 @@ export function HostPage({
       refreshDirectoryAfterConfig();
     }
     return true;
-  }, [nav.pop, nav.stackRef, cancelActiveObservation, resetChatComposer, refreshDirectoryAfterConfig]);
+  }, [nav.pop, nav.stackRef, deleteChatAnchor, cancelActiveObservation, resetChatComposer, refreshDirectoryAfterConfig]);
   popScreenRef.current = popScreen;
 
   const closeActiveTaskDetail = useCallback(() => {
@@ -7257,7 +7209,7 @@ export function HostPage({
           chatLoadError={chatLoadError}
           clearNotice={clearNotice}
           chatHasNewContent={chatHasNewContent}
-          onJumpToLatest={jumpToLatestMessages}
+          onJumpToLatest={() => forceChatScrollBottom('smooth')}
           onOpenLearnedSkills={() => {
             saveCurrentChatAnchor();
             nav.push({ screen: 'bot-skills', botKey: chatScreenBot.key });
