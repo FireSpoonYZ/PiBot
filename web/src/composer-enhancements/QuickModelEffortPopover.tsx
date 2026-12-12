@@ -15,11 +15,9 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type Ref,
 } from 'react';
@@ -28,21 +26,13 @@ import type { ModelCatalogEntry } from '../../../host-core/index.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { formatBotModelSummary, type BotModelDisplayInput } from '../bot-settings/modelDisplay';
 import { useBotModelConfig, type BotModelConfigState } from '../bot-settings/useBotModelConfig';
-import {
-  getViewportSafeBounds,
-  useTopLayerClose,
-  useViewportInsetEffect,
-} from '../components/ui/Overlay';
+import { useAnchoredPopover } from '../layout/useAnchoredPopover';
 import { errorText, useText } from '../ui';
 import { useCoarsePointer } from '../useCoarsePointer';
 import './composer-enhancements.css';
 
 const INHERIT_VALUE = '__inherit';
 const STANDARD_THINKING_LEVELS = ['off', 'low', 'medium', 'high', 'max'] as const;
-const VIEWPORT_MARGIN = 10;
-const POPOVER_GAP = 8;
-
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 type ModelWithOptionalMeta = ModelCatalogEntry & {
   providerName?: string;
@@ -199,7 +189,6 @@ function QuickModelEffortPopoverInner({
   const [activeIndex, setActiveIndex] = useState(0);
   const [pendingStar, setPendingStar] = useState<string | null>(null);
   const [starError, setStarError] = useState('');
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({ visibility: 'hidden' });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -418,96 +407,23 @@ function QuickModelEffortPopoverInner({
     setActiveIndex(0);
   }, [query, open]);
 
-  const computePosition = useCallback(() => {
-    const triggerEl = triggerRef.current;
-    const popoverEl = popoverRef.current;
-    if (!triggerEl || !popoverEl || typeof window === 'undefined') return;
-
-    const triggerRect = triggerEl.getBoundingClientRect();
-    const popoverRect = popoverEl.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const bounds = getViewportSafeBounds(VIEWPORT_MARGIN);
-
-    const spaceBelow = vh - bounds.bottom - triggerRect.bottom;
-    const spaceAbove = triggerRect.top - bounds.top;
-
-    let resolvedSide: 'top' | 'bottom' = side;
-    if (side === 'top' && popoverRect.height + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove) {
-      resolvedSide = 'bottom';
-    } else if (side === 'bottom' && popoverRect.height + POPOVER_GAP > spaceBelow && spaceAbove > spaceBelow) {
-      resolvedSide = 'top';
+  const closePopover = useCallback((restoreFocus: boolean) => {
+    setOpenState(false, restoreFocus);
+  }, [setOpenState]);
+  const focusPopover = useCallback(() => {
+    if (!isCoarse) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    } else {
+      popoverRef.current?.focus({ preventScroll: true });
     }
-
-    const availableVertical = Math.max(
-      200,
-      Math.min(bounds.height - POPOVER_GAP, Math.max(spaceAbove, spaceBelow) - POPOVER_GAP),
-    );
-    const maxHeight = Math.min(480, availableVertical);
-    const renderedHeight = Math.min(popoverRect.height, maxHeight);
-
-    const rawTop =
-      resolvedSide === 'bottom'
-        ? triggerRect.bottom + POPOVER_GAP
-        : triggerRect.top - POPOVER_GAP - renderedHeight;
-    const maxTop = Math.max(bounds.top, vh - bounds.bottom - renderedHeight);
-    const clampedTop = Math.min(Math.max(bounds.top, rawTop), maxTop);
-
-    const rawLeft =
-      align === 'end'
-        ? triggerRect.right - popoverRect.width
-        : triggerRect.left;
-    const maxLeft = Math.max(bounds.left, vw - bounds.right - popoverRect.width);
-    const clampedLeft = Math.min(Math.max(bounds.left, rawLeft), maxLeft);
-
-    const originY = resolvedSide === 'bottom' ? 'top' : 'bottom';
-    const originX = align === 'end' ? 'right' : 'left';
-
-    setPopoverStyle({
-      position: 'fixed',
-      top: `${Math.round(clampedTop)}px`,
-      left: `${Math.round(clampedLeft)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
-      transformOrigin: `${originY} ${originX}`,
-      visibility: 'visible',
-    });
-  }, [align, side]);
-
-  useIsomorphicLayoutEffect(() => {
-    if (!open) return;
-    computePosition();
-    const rafId = requestAnimationFrame(() => {
-      computePosition();
-      if (!isCoarse) {
-        searchInputRef.current?.focus({ preventScroll: true });
-      } else {
-        popoverRef.current?.focus({ preventScroll: true });
-      }
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [open, computePosition, isCoarse]);
-
-  useTopLayerClose(open, {
-    kind: 'floating',
-    getElement: () => popoverRef.current,
-    onClose: () => setOpenState(false, true),
+  }, [isCoarse]);
+  const popoverStyle = useAnchoredPopover({
+    open, triggerRef, popoverRef, align, side,
+    minHeight: 200,
+    sideHeightLimit: 480,
+    onOpenFocus: focusPopover,
+    onClose: closePopover,
   });
-
-  useViewportInsetEffect(computePosition, open);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) {
-        return;
-      }
-      setOpenState(false, false);
-    };
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    return () => window.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [open, setOpenState]);
 
   const handleSelectRow = useCallback(
     (row: SelectableRow) => {
