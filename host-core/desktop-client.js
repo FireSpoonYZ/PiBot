@@ -16,7 +16,7 @@ import {
 } from '../center-contract/host-events.js';
 import { createHash } from 'node:crypto';
 import { assertId } from './message-protocol.js';
-import { assertUuid } from './pending-store.js';
+import { assertPendingBusinessKey, assertUuid } from './pending-store.js';
 import { openPendingClient } from './pending-client.js';
 import { BROWSER_SETUP_ERROR_CODES } from './browser-setup-protocol.js';
 import { browserEgressIdentityDigest, createBrowserEgressClient } from './bot-browser/egress-client.js';
@@ -2517,15 +2517,18 @@ export function openDesktopClient(options) {
   }
 
   async function opPendingGet(params) {
-    rejectUnknownFields(params, new Set(['id']), 'pending_get params');
+    rejectUnknownFields(params, new Set(['id', 'key']), 'pending_get params');
+    const byKey = Object.hasOwn(params, 'key');
+    if (byKey === Object.hasOwn(params, 'id')) throw invalid('pending_get requires exactly one of id or key');
     try {
-      assertUuid(params.id, 'id');
+      if (byKey) assertPendingBusinessKey(params.key);
+      else assertUuid(params.id, 'id');
     } catch (err) {
       throw invalid(err.message);
     }
     const pending = requirePendingClient();
     try {
-      return await pending.get(params.id);
+      return await (byKey ? pending.getByKey(params.key) : pending.get(params.id));
     } catch (err) {
       const norm = normalizeDesktopError(err, 'not-sent');
       throw brokerError(norm.code, norm.outcome, norm.message);

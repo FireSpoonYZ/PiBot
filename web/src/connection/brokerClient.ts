@@ -1,4 +1,4 @@
-import { sameBrokerSession } from './identity.ts';
+import { sameBrokerSession, sameBusinessKey } from './identity.ts';
 import { DesktopRemoteError, toError } from './remoteError.ts';
 import type { DesktopTransport, DesktopTransportEvent } from './transport.ts';
 import type {
@@ -305,17 +305,25 @@ export class BrokerClient implements DesktopPanelApi {
         throw new DesktopRemoteError({ code: 'IDENTITY_CHANGED', message: '待发送目标不匹配', outcome: 'not-sent' });
       }
     } else if (op === 'pending_get' || op === 'pending_send' || op === 'pending_reconcile' || op === 'pending_cancel') {
-      const id = (params as DesktopOperationMap['pending_get']['params']).id;
-      const record = await this.transport.request('pending_get', { id });
-      this.assertCurrent(identity);
-      if (record && record.targetDeviceId !== identity.targetDeviceId) {
+      const lookup = op === 'pending_get'
+        ? params as DesktopOperationMap['pending_get']['params']
+        : { id: (params as DesktopOperationMap['pending_send']['params']).id };
+      if (lookup.key && lookup.key.targetDeviceId !== identity.targetDeviceId) {
         throw new DesktopRemoteError({ code: 'IDENTITY_CHANGED', message: '待发送目标不匹配', outcome: 'not-sent' });
+      }
+      const record = await this.transport.request('pending_get', lookup);
+      this.assertCurrent(identity);
+      if (record && (record.targetDeviceId !== identity.targetDeviceId ||
+          (this.snapshot?.clientId !== undefined && record.deviceId !== this.snapshot.clientId) ||
+          (lookup.key ? !sameBusinessKey(record, lookup.key) : record.id !== lookup.id))) {
+        throw new DesktopRemoteError({ code: 'IDENTITY_CHANGED', message: '待发送记录与原请求不匹配', outcome: 'not-sent' });
       }
       if (op === 'pending_get') return record as DesktopOperationMap[K]['result'];
     }
     try {
       const result = await this.transport.request(op, params);
       if (op === 'pending_list') {
+        this.assertCurrent(identity);
         const page = result as DesktopOperationMap['pending_list']['result'];
         return { ...page, items: page.items.filter((item) => item.targetDeviceId === identity.targetDeviceId) } as DesktopOperationMap[K]['result'];
       }
@@ -334,6 +342,7 @@ export class BrokerClient implements DesktopPanelApi {
     op: K,
     params: BrokerOpParams<K>,
   ): Promise<BrokerOpResult<K>> {
+    if (op === 'pending_get') return this.pending(identity, 'pending_get', params as BrokerOpParams<'pending_get'>) as Promise<BrokerOpResult<K>>;
     // 每次新连接都废止旧代身份，不能复用旧会话的目标或观察。
     if (op === 'connect') {
       this.setTransportConnected(false);

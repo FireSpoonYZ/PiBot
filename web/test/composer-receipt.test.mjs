@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openPendingClient } from '../../host-core/pending-client.js';
+import { BrokerClient } from '../src/connection/brokerClient.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useChatComposer } from '../../desktop/web/src/chatComposer.ts';
@@ -76,18 +81,18 @@ test('readComposerReceipt fences known IDs, logical keys, payload and reply targ
   }
   assert.ok(matchesComposerInput({ ...room, id: 'row', replyTo: null }, { ...room, replyTo: undefined }));
   const wrongImages = { ...row, state: 'unconfirmed', attachments: [...images].reverse() };
-  assert.notEqual((await reads(['pending_list', page(wrongImages)]).recover(primary, null)).action, 'finished');
-  assert.notEqual((await reads(['pending_get', null], ['pending_list', page({ ...row, id: 'replacement' })]).recover()).action, 'finished');
+  assert.notEqual((await reads(['pending_get', wrongImages]).recover(primary, null)).action, 'finished');
+  assert.notEqual((await reads(['pending_get', null], ['pending_get', { ...row, id: 'replacement' }]).recover()).action, 'finished');
 });
 
-test('readComposerReceipt paginates by business key and rechecks the ID and payload returned by reconcile', async () => {
-  const cursor = { deviceId: 'client', afterId: 'cursor', state: null };
+test('readComposerReceipt uses only the business key and rechecks the ID and payload returned by reconcile', async () => {
   const original = { ...row, state: 'sending' };
   for (const [response, expected] of [[{ ...row, state: 'accepted', receipt: done }, 'accepted'],
     [row, 'queued'], [{ ...row, state: 'rejected' }, 'rejected'], [original, 'unconfirmed'],
     [{ ...row, id: 'wrong-row' }, 'unconfirmed'], [{ ...row, text: 'wrong' }, 'unconfirmed'], [null, 'unconfirmed']]) {
-    const out = await reads(['pending_list', { items: [{ ...row, botId: 'unrelated' }], nextCursor: cursor }],
-      ['pending_list', page(original), args => assert.deepEqual(args.options.cursor, cursor)],
+    const out = await reads(['pending_get', original, args => assert.deepEqual(args.key, {
+      kind: 'primary', targetDeviceId: primary.targetDeviceId, botId: primary.botId, requestId: primary.requestId,
+    })],
       ['pending_reconcile', response, args => assert.deepEqual(args, { id: row.id })]).recover(primary, null);
     assert.equal(out.disposition, expected);
     assert.equal(out.restoreRejected, expected === 'rejected');
@@ -101,7 +106,7 @@ test('readComposerReceipt paginates by business key and rechecks the ID and payl
 test('readComposerReceipt accepts a scoped legacy Host receipt only after an exhaustive, non-conflicting search', async () => {
   const echo = { ...done, bodyParts: [file], attachments: images.map(id => ({ id, name: 'image.png', mimeType: 'image/png', size: 20, width: 1, height: 1 })), delivery: 'followUp', text: primary.text };
   for (const receipt of [queued, done, echo]) {
-    const out = await reads(['pending_get', null], ['pending_list', page()], ['getSubmission', receipt]).recover();
+    const out = await reads(['pending_get', null], ['pending_get', null], ['getSubmission', receipt]).recover();
     assert.equal(out.action, 'finished');
     assert.equal(out.disposition, 'accepted');
     assert.equal(out.recordId, null);
@@ -110,7 +115,7 @@ test('readComposerReceipt accepts a scoped legacy Host receipt only after an exh
   for (const receipt of [null, { requestId: primary.requestId }, { ...done, requestId: 'other' }, { ...done, botId: 'other' },
     { ...done, status: 'unknown' }, { ...done, targetDeviceId: 'other' }, { ...done, admission: { requestId: 'other', phase: 'queued' } }, { ...echo, text: 'other' },
     { ...echo, attachments: [...echo.attachments].reverse() }, { ...echo, bodyParts: [] }, { ...echo, delivery: 'steer' }]) {
-    const out = await reads(['pending_list', page()], ['getSubmission', receipt]).recover(primary, null);
+    const out = await reads(['pending_get', null], ['getSubmission', receipt]).recover(primary, null);
     assert.equal(out.disposition, 'unconfirmed');
     if (receipt) {
       const confirmed = await reads(['pending_get', { ...row, state: 'accepted', receipt }]).recover();
@@ -118,8 +123,57 @@ test('readComposerReceipt accepts a scoped legacy Host receipt only after an exh
       assert.equal(confirmed.receipt, null);            // unusable details cannot update the conversation
     }
   }
+});
+
+test('exact receipt lookup crosses 1,000 SQLite rows without scanning or sending', async t => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-receipt-'));
+  const client = openPendingClient({ dataRoot, deviceId: 'client', call: () => assert.fail('unexpected Host call') });
+  t.after(async () => { await client.close(); rmSync(dataRoot, { recursive: true, force: true }); });
+  const rows = [];
+  for (let i = 0; i < 1001; i++) {
+    rows.push(await client.enqueue({ ...primary, requestId: 'req-' + i }));
+  }
+  rows.sort((a, b) => a.id < b.id ? -1 : 1);
+  const messages = await client.enqueue(room);
+  const calls = [];
+  const broker = new BrokerClient({
+    async request(op, params) {
+      assert.equal(op, 'pending_get');
+      calls.push(params);
+      return params.key ? client.getByKey(params.key) : client.get(params.id);
+    },
+  });
+  const owner = broker.setIdentity(identity);
+  let notifications = 0;
+  broker.subscribePending(() => notifications++);
+  for (const record of [rows[0], rows[999], rows[1000], messages]) {
+    const result = await readComposerReceipt(broker, owner, record, null, () => true);
+    assert.equal(result.recordId, record.id);
+    assert.equal(result.disposition, 'queued');
+  }
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls.at(-1), { key: { kind: 'room', targetDeviceId: room.targetDeviceId, scopeId: room.scopeId, messageId: room.messageId } });
+  await assert.rejects(broker.pending(owner, 'pending_get', { key: { ...calls[0].key, targetDeviceId: 'wrong' } }), { code: 'IDENTITY_CHANGED' });
+  assert.equal(calls.length, 4);
+  const known = await readComposerReceipt(broker, owner, rows[1000], rows[1000].id, () => true);
+  assert.equal(known.recordId, rows[1000].id);
+  assert.deepEqual(calls[4], { id: rows[1000].id });
+  assert.equal(notifications, 0);
+});
+
+test('legacy broker falls back only on unsupported key; a partial scan cannot unlock the editor', async () => {
+  const unsupported = ['pending_get', null, () => {
+    throw Object.assign(new Error('pending_get params has unknown field: key'), { code: 'INVALID_ARGUMENT', outcome: 'not-sent' });
+  }];
+  const cursor = { deviceId: 'client', afterId: 'cursor', state: null };
+  const result = await reads(unsupported, ['pending_list', { items: [], nextCursor: cursor }],
+    ['pending_list', page(row), args => assert.deepEqual(args.options.cursor, cursor)]).recover(primary, null);
+  assert.equal(result.disposition, 'queued');
   const pages = Array.from({ length: 20 }, (_, i) => ['pending_list', { items: [], nextCursor: { afterId: String(i) } }]);
-  assert.notEqual((await reads(...pages).recover(primary, null)).action, 'finished');
+  assert.equal((await reads(unsupported, ...pages).recover(primary, null)).action, 'unconfirmed');
+  await assert.rejects(reads(['pending_get', null, () => { throw Error('read failed'); }]).recover(primary, null), /read failed/);
+  const stale = reads(['pending_get', null, () => { stale.api.identity = null; }]);
+  assert.equal((await stale.recover(primary, null)).found, false);
 });
 
 test('readComposerReceipt never discards a matching known Host receipt for a stale ledger state or regressive Host status', async () => {
@@ -146,7 +200,7 @@ test('readComposerReceipt fences a stale editor/owner before and after each awai
     assert.notEqual((await env.recover()).action, 'finished');
   }
   let originalSession = true;
-  const out = await reads(['pending_list', page()], ['getSubmission', done, () => { originalSession = false; }]).recover(primary, null, () => originalSession);
+  const out = await reads(['pending_get', null], ['getSubmission', done, () => { originalSession = false; }]).recover(primary, null, () => originalSession);
   assert.equal(out.found, false);
   await assert.rejects(reads(['pending_get', null, () => { throw Error('read failed'); }]).recover(), /read failed/);
 });

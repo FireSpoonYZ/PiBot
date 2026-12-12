@@ -14,6 +14,7 @@ import type {
   LocalSettingsSnapshot,
   SettingsUpdate,
   HostServiceStatus,
+  PendingBusinessKey,
   PendingEnqueueInput,
   PendingRecord,
   ImageAttachment,
@@ -358,7 +359,7 @@ export interface DesktopOperationMap {
     result: PendingRecord;
   };
   pending_get: {
-    params: { id: string };
+    params: { id: string; key?: never } | { id?: never; key: PendingBusinessKey };
     result: PendingRecord | null;
   };
   pending_list: {

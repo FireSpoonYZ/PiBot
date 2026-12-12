@@ -90,8 +90,6 @@ import type {
   MessageMember,
   CompactResult,
   DevicesDirectoryItem,
-  PendingCursor,
-  PendingListPage,
   PendingRecord,
   RemoteControlMethodMap,
   ScopeInfo,
@@ -99,7 +97,7 @@ import type {
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
 import { useChatComposer } from './chatComposer';
-import { composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission } from '../../../web/src/connection/composerReceipt.ts';
+import { composerReceiptIdentityCurrent, findPendingRecord, matchesAwaitingAdmission, matchesComposerSubmission } from '../../../web/src/connection/composerReceipt.ts';
 import { settleComposerAttempt } from './chatComposerDelivery';
 import {
   QuestionnaireCard,
@@ -3879,27 +3877,24 @@ function PrimaryChatPane({
   useReceiptRecovery(`${sess}|${bot.botId}|${composer.attempt?.id ?? ''}`, Boolean(composer.attempt?.phase === 'unconfirmed' && sendState === 'idle'),
     online && pageActive, current => queryPending(true, current));
 
-  /** 找到本 Bot 最近一条 Host-queued 记录（优先匹配指定 requestId；返回 null 表示无等待项）。 */
-  async function findHostAdmissionRecord(preferredRequestId?: string): Promise<PendingRecord | null> {
+  // A known request is an exact lookup. Only initial discovery needs a bounded scan.
+  async function findHostAdmissionRecord(requestId?: string) {
     const current = api.identity;
-    if (!current) return null;
-    let cursor: PendingCursor | null = null;
-    for (let pageNo = 0; pageNo < 20; pageNo += 1) {
-      const page: PendingListPage = await api.pending(current, 'pending_list', { options: { limit: 50, cursor } });
-      const row = page.items.find(item => item.kind === 'primary' && item.targetDeviceId === current.targetDeviceId && item.botId === bot.botId &&
-        (preferredRequestId ? item.requestId === preferredRequestId : matchesAwaitingAdmission(item.receipt, item)));
-      if (row) return row;
-      cursor = page.nextCursor;
-      if (!cursor) break;
-    }
-    return null;
+    if (!current) return;
+    const { targetDeviceId } = current;
+    const key = requestId ? { kind: 'primary' as const, targetDeviceId, botId: bot.botId, requestId } : undefined;
+    return findPendingRecord(api, current, isCurrentSession, item =>
+      item.kind === 'primary' && item.targetDeviceId === targetDeviceId && item.botId === bot.botId &&
+      (requestId ? item.requestId === requestId : matchesAwaitingAdmission(item.receipt, item)), key);
   }
 
   /** 显式刷新 Host 准入状态；找不到等待记录即清空显示。 */
   async function refreshTurnAdmission() {
     try {
       const rec = await findHostAdmissionRecord(turnAdmission?.requestId);
-      if (isCurrentSession()) setTurnAdmission(rec?.kind === 'primary' && matchesAwaitingAdmission(rec.receipt, rec) ? readTurnAdmission(rec.receipt.admission) : null);
+      if (rec === undefined || !isCurrentSession()) return;
+      const next = rec?.kind === 'primary' && matchesAwaitingAdmission(rec.receipt, rec) ? readTurnAdmission(rec.receipt.admission) : null;
+      setTurnAdmission(prev => prev === turnAdmission ? next : prev);
     } catch (e) {
       if (isCurrentSession()) reportUnlessTargetOffline(api, e);
     }
@@ -3921,6 +3916,7 @@ function PrimaryChatPane({
     setSendError(null);
     try {
       const found = await findHostAdmissionRecord(failedRequestId);
+      if (found === undefined) return;
       const rec = found?.kind === 'primary' ? found : null;
       if (rec && (terminalPendingRejection(rec) || (rec.receipt && !matchesAwaitingAdmission(rec.receipt, rec)))) return;
       const edited = lastEditedAdmissionRef.current;

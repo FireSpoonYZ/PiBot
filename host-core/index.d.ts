@@ -3202,6 +3202,10 @@ export interface LocalControlAdapter {
 
 export type PendingState = 'pending' | 'sending' | 'unconfirmed' | 'accepted' | 'rejected';
 
+export type PendingBusinessKey =
+  | { kind: 'primary'; targetDeviceId: string; botId: string; requestId: string }
+  | { kind: 'room'; targetDeviceId: string; scopeId: string; messageId: string };
+
 export type PendingEnqueueInput =
   | {
       kind: 'primary';
@@ -3270,6 +3274,7 @@ export interface PendingCall {
 export interface PendingClient {
   enqueue(input: PendingEnqueueInput): Promise<PendingRecord>;
   get(id: string): Promise<PendingRecord | null>;
+  getByKey(key: PendingBusinessKey): Promise<PendingRecord | null>;
   list(options?: PendingListOptions): Promise<PendingListPage>;
   send(id: string, options?: { signal?: AbortSignal }): Promise<PendingRecord>;
   reconcile(id: string, options?: { signal?: AbortSignal }): Promise<PendingRecord>;

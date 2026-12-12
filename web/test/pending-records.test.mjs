@@ -85,6 +85,39 @@ test('only explicit send/retry sends the same durable ID; checks never send, and
   assert.deepEqual(api.calls, ['pending_cancel']);
 });
 
+test('getByKey reads the exact local primary or room row, isolated by target and conversation', async t => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-pending-key-'));
+  const client = openPendingClient({ dataRoot, deviceId: 'client', call: () => assert.fail('unexpected transport') });
+  t.after(async () => {
+    await client.close();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const primary = { kind: 'primary', targetDeviceId: 'host', botId: 'chat', requestId: 'shared' };
+  const room = { kind: 'room', targetDeviceId: 'host', scopeId: 'chat', messageId: 'shared' };
+  const direct = await client.enqueue({ ...primary, text: 'direct', delivery: 'steer' });
+  const group = await client.enqueue({ ...room, text: 'group', replyTo: 'previous' });
+  assert.deepEqual(await client.getByKey(primary), direct);
+  assert.deepEqual(await client.getByKey(room), group);
+  for (const key of [
+    { ...primary, targetDeviceId: 'other' }, { ...primary, botId: 'other' }, { ...primary, requestId: 'other' },
+    { ...room, targetDeviceId: 'other' }, { ...room, scopeId: 'other' }, { ...room, messageId: 'other' },
+  ]) {
+    assert.equal(await client.getByKey(key), null);
+  }
+  assert.deepEqual(await client.get(direct.id), direct);
+  const withdrawn = await client.cancel(group.id);
+  assert.deepEqual(await client.getByKey(room), withdrawn);
+
+  for (const key of [
+    null, [], {}, { ...room, kind: 'dm' }, { ...primary, scopeId: 'chat' }, { ...room, requestId: 'shared' },
+    { ...primary, text: 'direct' }, { ...primary, targetDeviceId: ' ' }, { ...primary, botId: 1 },
+    { ...primary, requestId: '\ud800' }, { ...room, scopeId: '界'.repeat(86) }, { ...room, messageId: undefined },
+  ]) {
+    await assert.rejects(client.getByKey(key), { code: 'INVALID_ARGUMENT' });
+  }
+});
+
 test('reconcile failures preserve rejected row evidence across SQLite reopens without enabling resend or forging terminal state', async t => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'pibot-pending-reconcile-'));
   let client = null;
