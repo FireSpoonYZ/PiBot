@@ -58,16 +58,16 @@
 .bs-grabber { position: absolute; top: var(--space-2); left: 50%; width: 36px; height: var(--space-1); margin-left: -18px; border-radius: var(--radius-full); background: var(--border-default); }
 .bs-header {
   flex: none;
-  display: grid;
-  grid-template-columns: var(--tap-min) minmax(0, 1fr) var(--tap-min);
+  display: flex;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-4) var(--space-3) var(--space-2);
 }
-.bs-header-side { display: flex; align-items: center; }
-.bs-header-side.is-end { justify-content: flex-end; }
-.bs-header-title { min-width: 0; text-align: center; }
-.bs-header-title h2 { margin: 0; font-size: var(--text-lg); line-height: 1.35; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.bs-header-side { display: flex; flex: none; }
+.bs-header-side:empty { display: none; }
+.bs-header-title { min-width: 0; flex: 1; text-align: center; }
+.bs-header-side:empty + .bs-header-title { padding-inline-start: var(--space-1); text-align: start; }
+.bs-header-title h2 { margin: 0; font-size: var(--text-lg); line-height: 1.35; font-weight: var(--weight-semibold); white-space: normal; overflow-wrap: anywhere; }
 .bs-header-title p { margin: 2px 0 0; font-size: var(--text-xs); color: var(--ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bs-icon-btn svg { width: 20px; height: 20px; }
 .bs-body {

@@ -267,7 +267,7 @@ export function BotAvatarStudio({
     (item) => item.hex.toLowerCase() === draft.color.toLowerCase(),
   );
   const colorLabel = activeColor ? t(activeColor.labelZh, activeColor.labelEn) : draft.color;
-  const summaryText = `${shapeLabel} · ${eyeLabel} · ${mouthLabel}`;
+  const summaryText = `${shapeLabel} · ${colorLabel} · ${eyeLabel} · ${mouthLabel}`;
 
   const handleEyeChange = (nextEyeStyle: BotAvatarEyeStyle) => {
     if (action.busy) return;
@@ -298,9 +298,7 @@ export function BotAvatarStudio({
             <span>{editing ? t('收起头像编辑', 'Hide avatar editor') : t('编辑头像', 'Edit avatar')}</span>
             {dirty ? <small className="bot-avatar-studio-dirty">{t('未保存', 'Unsaved')}</small> : null}
           </span>
-          <span className="bot-avatar-studio-summary" title={summaryText}>
-            {summaryText}
-          </span>
+          {!editing ? <span className="bot-avatar-studio-summary" title={summaryText}>{summaryText}</span> : null}
         </span>
         <ChevronDown
           size={15}
@@ -317,11 +315,12 @@ export function BotAvatarStudio({
             className="bot-avatar-studio-stage"
           />
 
-          <div className="avatar-studio-section">
-            <div className="avatar-studio-section-head">
-              <span className="avatar-studio-section-title">{t('形状', 'Shape')}</span>
-              <span className="avatar-studio-section-value">{shapeLabel}</span>
-            </div>
+          <details className="avatar-studio-options" open>
+            <summary>
+              <span>{t('形状', 'Shape')}</span>
+              <span>{shapeLabel}</span>
+              <ChevronDown size={18} aria-hidden="true" />
+            </summary>
             <div className="avatar-shape-grid" role="group" aria-label={t('形状', 'Shape')}>
               {GROK_SHAPE_ORDER.map((item) => {
                 const selected = draft.shape === item.shape;
@@ -358,49 +357,44 @@ export function BotAvatarStudio({
                 );
               })}
             </div>
-          </div>
+          </details>
 
-          <div className="avatar-studio-section">
-            <div className="avatar-studio-section-head">
-              <span className="avatar-studio-section-title">{t('眼睛', 'Eyes')}</span>
-              <span className="avatar-studio-section-value">{eyeLabel}</span>
-            </div>
-            <div
-              className={action.busy ? 'avatar-studio-picker-busy' : undefined}
-              aria-disabled={action.busy || undefined}
-            >
-              <AvatarEyePicker
-                value={activeEyeStyle}
-                onChange={handleEyeChange}
-                compact
-                className="bot-avatar-studio-picker"
-              />
-            </div>
-          </div>
+          <details className="avatar-studio-options">
+            <summary>
+              <span>{t('眼睛', 'Eyes')}</span>
+              <span>{eyeLabel}</span>
+              <ChevronDown size={18} aria-hidden="true" />
+            </summary>
+            <AvatarEyePicker
+              value={activeEyeStyle}
+              disabled={action.busy}
+              onChange={handleEyeChange}
+              compact
+              className="bot-avatar-studio-picker"
+            />
+          </details>
 
-          <div className="avatar-studio-section">
-            <div className="avatar-studio-section-head">
-              <span className="avatar-studio-section-title">{t('嘴巴', 'Mouth')}</span>
-              <span className="avatar-studio-section-value">{mouthLabel}</span>
-            </div>
-            <div
-              className={action.busy ? 'avatar-studio-picker-busy' : undefined}
-              aria-disabled={action.busy || undefined}
-            >
-              <AvatarMouthPicker
-                value={activeMouthStyle}
-                onChange={handleMouthChange}
-                compact
-                className="bot-avatar-studio-picker"
-              />
-            </div>
-          </div>
+          <details className="avatar-studio-options">
+            <summary>
+              <span>{t('嘴巴', 'Mouth')}</span>
+              <span>{mouthLabel}</span>
+              <ChevronDown size={18} aria-hidden="true" />
+            </summary>
+            <AvatarMouthPicker
+              value={activeMouthStyle}
+              disabled={action.busy}
+              onChange={handleMouthChange}
+              compact
+              className="bot-avatar-studio-picker"
+            />
+          </details>
 
-          <div className="avatar-studio-section">
-            <div className="avatar-studio-section-head">
-              <span className="avatar-studio-section-title">{t('颜色', 'Color')}</span>
-              <span className="avatar-studio-section-value">{colorLabel}</span>
-            </div>
+          <details className="avatar-studio-options">
+            <summary>
+              <span>{t('颜色', 'Color')}</span>
+              <span>{colorLabel}</span>
+              <ChevronDown size={18} aria-hidden="true" />
+            </summary>
             <div className="avatar-color-grid" role="group" aria-label={t('颜色', 'Color')}>
               {GROK_COLOR_PALETTE.map((c) => {
                 const selected = draft.color.toLowerCase() === c.hex.toLowerCase();
@@ -430,7 +424,7 @@ export function BotAvatarStudio({
                 );
               })}
             </div>
-          </div>
+          </details>
 
           <div className="avatar-studio-actions">
             <button
@@ -456,9 +450,7 @@ export function BotAvatarStudio({
                   : t('已保存', 'Saved')}
             </button>
           </div>
-          <p className="avatar-studio-hint">
-            {t('保存后会同步到其他客户端。', 'Changes sync to your other clients once saved.')}
-          </p>
+          {dirty ? <p className="avatar-studio-hint">{t('保存后会同步到其他客户端。', 'Changes sync to your other clients once saved.')}</p> : null}
         </div>
       ) : null}
       <ErrorNotice error={action.error} onDismiss={() => action.setError('')} />

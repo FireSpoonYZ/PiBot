@@ -157,13 +157,12 @@ export function ModelSettingsPage({
           <span className="model-choice-current" aria-live="polite">
             <strong>{effectiveModelName || t('选择模型', 'Choose a model')}</strong>
             <span>
-              {effectiveProvider ? `${effectiveProvider} · ` : ''}
-              {isCustomModel ? t('本 Bot 指定', 'Custom') : t('全局默认', 'Global default')}
+              <span>{effectiveProvider ? `${effectiveProvider} · ` : ''}{isCustomModel ? t('本 Bot 指定', 'Custom') : t('全局默认', 'Global default')}</span>
+              {effectiveUnavailable ? <Badge tone="warning">{t('不可用', 'Unavailable')}</Badge> : null}
+              {!effectiveModelRef ? <Badge tone="warning">{t('未配置', 'Not set')}</Badge> : null}
+              <span className="bs-save-status" role="status">{state.saving ? t('保存中…', 'Saving…') : state.notice}</span>
             </span>
           </span>
-          {effectiveUnavailable ? <Badge tone="warning">{t('不可用', 'Unavailable')}</Badge> : null}
-          {!effectiveModelRef ? <Badge tone="warning">{t('未配置', 'Not set')}</Badge> : null}
-          <span className="bs-save-status" role="status">{state.saving ? t('保存中…', 'Saving…') : state.notice}</span>
           <ChevronDown aria-hidden="true" />
         </summary>
         {catalog && api && identity ? (

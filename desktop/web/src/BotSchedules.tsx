@@ -7,7 +7,7 @@ import {
   type ScheduleCalendarDescription,
   type ScheduleRepeat,
 } from '../../../host-core/schedule-calendar.js';
-import { ConfirmDialog, InlineBanner } from '../../../web/src/components/ui';
+import { ConfirmDialog, IconButton, InlineBanner, Switch } from '../../../web/src/components/ui';
 import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 import {
   buildScheduleSaveAction,
@@ -469,26 +469,25 @@ export function BotSchedules({
       {/* Top bar: timezone caption + refresh / create actions */}
       <div className="bot-sched-topbar">
         <span className="bot-sched-count">
-          <CalendarClock size={14} aria-hidden="true" />
-          <span>{t('定时任务', 'Schedules')}{timeZone ? ` · ${timeZone}` : ''}</span>
+          <CalendarClock size={18} aria-hidden="true" />
+          <span>{timeZone || t('定时任务', 'Schedules')}</span>
         </span>
         <div className="bot-sched-topbar-actions">
-          <button
-            type="button"
-            className="bot-sched-ghost-btn"
+          <IconButton
+            label={loading ? t('刷新中…', 'Refreshing…') : t('刷新定时任务', 'Refresh schedules')}
             onClick={() => void loadSchedules()}
             disabled={!online || loading || busy}
+            loading={loading}
           >
-            <RefreshCw size={13} aria-hidden="true" className={loading ? 'spinning' : undefined} />
-            {loading ? t('刷新中…', 'Refreshing…') : t('刷新', 'Refresh')}
-          </button>
+            <RefreshCw aria-hidden="true" />
+          </IconButton>
           {!editing ? (
-            <button type="button" className="bot-sched-primary-btn" onClick={openCreate} disabled={!online || busy}>
+            <button type="button" className="ui-btn is-sm is-primary" onClick={openCreate} disabled={!online || busy}>
               <Plus size={14} aria-hidden="true" />
               {t('新建定时任务', 'New schedule')}
             </button>
           ) : (
-            <button type="button" className="bot-sched-ghost-btn" onClick={closeEditor} disabled={busy}>
+            <button type="button" className="ui-btn is-sm is-ghost" onClick={closeEditor} disabled={busy}>
               <ChevronLeft size={14} aria-hidden="true" />
               {t('返回列表', 'Back')}
             </button>
@@ -531,7 +530,6 @@ export function BotSchedules({
           </h5>
 
           <div className="bot-sched-section">
-            <span className="bot-sched-section-label">{t('做什么', 'What to run')}</span>
             <div className="bot-sched-group">
               <div className="bot-sched-textarea-wrap">
                 <label className="bot-sched-field-label" htmlFor="bot-sched-prompt">{t('执行内容', 'Instructions')}</label>
@@ -560,7 +558,6 @@ export function BotSchedules({
           </div>
 
           <div className="bot-sched-section">
-            <span className="bot-sched-section-label">{t('何时做', 'When to run')}</span>
             <div className="bot-sched-group">
               <label className="bot-sched-row">
                 <span className="bot-sched-row-label">{t('触发时间', 'Time')}</span>
@@ -661,49 +658,38 @@ export function BotSchedules({
             <details className="bot-sched-disclosure">
               <summary>
                 <ChevronRight size={13} className="bot-sched-disclosure-chevron" aria-hidden="true" />
-                <span>{t('更多安排', 'More options')}</span>
+                <span>
+                  {t('更多安排', 'More options')}
+                  {showReminders && draft.alarmMode === 'alarmClock' ? t(' · 系统闹钟', ' · Android alarm') : null}
+                  {draft.repeat === 'once' && draft.deleteAfterRun ? t(' · 执行后删除', ' · Delete after running') : null}
+                </span>
               </summary>
               <div className="bot-sched-group bot-sched-disclosure-body">
                 {showReminders ? (
                   <>
                     <div className="bot-sched-row">
                       <span className="bot-sched-row-label">{t('使用 Android 系统闹钟', 'Use Android alarm clock')}</span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={draft.alarmMode === 'alarmClock'}
+                      <Switch
+                        checked={draft.alarmMode === 'alarmClock'}
                         aria-label={t('使用 Android 系统闹钟', 'Use Android alarm clock')}
-                        className={`bot-sched-toggle${draft.alarmMode === 'alarmClock' ? ' checked' : ''}`}
                         disabled={busy}
-                        onClick={() =>
+                        onCheckedChange={() =>
                           setDraft((prev) => ({
                             ...prev,
                             alarmMode: prev.alarmMode === 'alarmClock' ? 'exact' : 'alarmClock',
                           }))
                         }
-                      >
-                        <span className="bot-sched-toggle-knob" />
-                      </button>
+                      />
                     </div>
-                    {draft.alarmMode === 'exact' && exactAlarmGranted === false ? (
-                      <p className="bot-sched-hint bot-sched-preview">
-                        {t('设备需要精确闹钟权限才能使用普通定时模式。', 'Exact alarm permission is required on this device for standard scheduling.')}
-                      </p>
-                    ) : null}
                     {draft.alarmMode === 'alarmClock' ? (
                       <div className="bot-sched-row">
                         <span className="bot-sched-row-label">{t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}</span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={draft.vibrate}
+                        <Switch
+                          checked={draft.vibrate}
                           aria-label={t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}
-                          className={`bot-sched-toggle${draft.vibrate ? ' checked' : ''}`}
                           disabled={busy}
-                          onClick={() => setDraft((prev) => ({ ...prev, vibrate: !prev.vibrate }))}
-                        >
-                          <span className="bot-sched-toggle-knob" />
-                        </button>
+                          onCheckedChange={() => setDraft((prev) => ({ ...prev, vibrate: !prev.vibrate }))}
+                        />
                       </div>
                     ) : null}
                   </>
@@ -711,30 +697,28 @@ export function BotSchedules({
                 {draft.repeat === 'once' ? (
                   <div className="bot-sched-row">
                     <span className="bot-sched-row-label">{t('触发后自动删除任务', 'Delete automatically after running')}</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={draft.deleteAfterRun}
+                    <Switch
+                      checked={draft.deleteAfterRun}
                       aria-label={t('触发后自动删除任务', 'Delete automatically after running')}
-                      className={`bot-sched-toggle${draft.deleteAfterRun ? ' checked' : ''}`}
                       disabled={busy}
-                      onClick={() => setDraft((prev) => ({ ...prev, deleteAfterRun: !prev.deleteAfterRun }))}
-                    >
-                      <span className="bot-sched-toggle-knob" />
-                    </button>
+                      onCheckedChange={() => setDraft((prev) => ({ ...prev, deleteAfterRun: !prev.deleteAfterRun }))}
+                    />
                   </div>
                 ) : null}
               </div>
             </details>
           ) : null}
 
+          {showReminders && draft.alarmMode === 'exact' && exactAlarmGranted === false ? (
+            <InlineBanner tone="attention" compact title={t('设备需要精确闹钟权限才能使用普通定时模式。', 'Exact alarm permission is required on this device for standard scheduling.')} />
+          ) : null}
           <div className="bot-sched-preview" role="status">
             {!draft.enabled
               ? t('任务已暂停，恢复后会重新安排执行。', 'Schedule is paused and will be rescheduled once enabled.')
               : preview
                 ? (
                   <>
-                    {t('按目标时区预计执行 · ', 'Next run in target timezone · ')}
+                    {t('预计执行 · ', 'Next run · ')}
                     <strong className="tabular-nums">{preview.time}</strong> · {timeZone}
                   </>
                 )
@@ -748,10 +732,10 @@ export function BotSchedules({
             ) : null}
           </div>
           <div className="bot-sched-form-actions">
-            <button type="button" className="bot-sched-primary-btn" onClick={() => void saveDraft()} disabled={busy || !online}>
+            <button type="button" className="ui-btn is-primary" onClick={() => void saveDraft()} disabled={busy || !online}>
               {busy ? t('保存中…', 'Saving…') : t('保存定时任务', 'Save schedule')}
             </button>
-            <button type="button" className="bot-sched-ghost-btn" onClick={closeEditor} disabled={busy}>
+            <button type="button" className="ui-btn is-ghost" onClick={closeEditor} disabled={busy}>
               {t('取消', 'Cancel')}
             </button>
           </div>
@@ -771,6 +755,15 @@ export function BotSchedules({
           {tasks.map((task) => {
             const isEnabled = task.enabled !== false;
             const nextRun = formatNextRun(task.nextRunAt, timeZone, Boolean(task.date));
+            const title = task.title || t('未命名定时任务', 'Untitled schedule');
+            const latestStatus = task.latestRun?.status;
+            const runNotice = latestStatus === 'unconfirmed'
+              ? t('上次结果待确认', 'Last run unconfirmed')
+              : latestStatus === 'unanswered'
+                ? t('上次未完成', 'Last run incomplete')
+                : latestStatus === 'not_sent' || latestStatus === 'skipped_offline' || latestStatus === 'skipped_capacity'
+                  ? t('上次未执行', 'Last run skipped')
+                  : '';
             return (
               <section key={task.id} className={`bot-sched-card${isEnabled ? '' : ' paused'}`}>
                 <div className="bot-sched-card-top">
@@ -780,29 +773,25 @@ export function BotSchedules({
                     disabled={!online || busy}
                     onClick={() => void openEdit(task)}
                   >
-                    <strong className="bot-sched-title">{task.title || t('未命名定时任务', 'Untitled schedule')}</strong>
+                    <strong className="bot-sched-title">{title}</strong>
                     <span className="bot-sched-next">
                       {isEnabled
                         ? (
                           <>
                             {t('下次执行 · ', 'Next run · ')}
-                            {nextRun ? `${nextRun} · ${timeZone}` : t('等待设备安排', 'Pending device schedule')}
+                            {nextRun || t('等待设备安排', 'Pending device schedule')}
                           </>
                         )
                         : t('已暂停', 'Paused')}
                     </span>
+                    {runNotice ? <span className="bot-sched-warning">{runNotice}</span> : null}
                   </button>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isEnabled}
-                    aria-label={isEnabled ? t('暂停该任务', 'Pause schedule') : t('启用该任务', 'Enable schedule')}
-                    className={`bot-sched-toggle${isEnabled ? ' checked' : ''}`}
+                  <Switch
+                    checked={isEnabled}
+                    aria-label={isEnabled ? t(`暂停任务「${title}」`, `Pause schedule “${title}”`) : t(`启用任务「${title}」`, `Enable schedule “${title}”`)}
                     disabled={!online || busy}
-                    onClick={() => void toggleEnabled(task)}
-                  >
-                    <span className="bot-sched-toggle-knob" />
-                  </button>
+                    onCheckedChange={() => void toggleEnabled(task)}
+                  />
                 </div>
                 <details
                   className="bot-sched-disclosure"
@@ -814,10 +803,9 @@ export function BotSchedules({
                 >
                   <summary>
                     <ChevronRight size={13} className="bot-sched-disclosure-chevron" aria-hidden="true" />
-                    <span>{t('任务详情', 'Details')}</span>
+                    <span className="tabular-nums">{formatRepeatLabel(task, t)} · {task.time}</span>
                   </summary>
                   <div className="bot-sched-detail">
-                    <p className="bot-sched-meta tabular-nums">{formatRepeatLabel(task, t)} · {task.time}</p>
                     {task.prompt ? <p className="bot-sched-prompt">{task.prompt}</p> : null}
                     {task.latestRun ? (
                       <p className="bot-sched-meta">
@@ -826,7 +814,7 @@ export function BotSchedules({
                     ) : null}
                     <button
                       type="button"
-                      className="bot-sched-ghost-btn bot-sched-danger-btn"
+                      className="ui-btn is-sm is-ghost bot-sched-danger-btn"
                       disabled={!online || busy}
                       onClick={(event) => {
                         deleteTriggerRef.current = event.currentTarget;

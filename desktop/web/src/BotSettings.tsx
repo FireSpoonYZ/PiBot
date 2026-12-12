@@ -34,25 +34,7 @@ import './BotSettings.css';
 /** 与 Host 的公开上限一致（UTF-8 字节）。 */
 const SOUL_MAX_BYTES = 64 * 1024;
 
-const THINKING_CHOICES: Array<{ value: string | undefined; label: string }> = [
-  { value: undefined, label: '跟随默认' },
-  { value: 'off', label: '关闭' },
-  { value: 'minimal', label: '极简' },
-  { value: 'low', label: '轻度' },
-  { value: 'medium', label: '均衡' },
-  { value: 'high', label: '深度' },
-  { value: 'xhigh', label: '极致' },
-  { value: 'max', label: '最大' },
-];
-
 type CodeModeChoice = 'inherit' | 'standard' | 'hybrid' | 'only';
-
-const CODEMODE_CHOICES: Array<{ id: CodeModeChoice; label: string; desc: string }> = [
-  { id: 'inherit', label: '跟随全局设置', desc: '使用中心全局默认的工具调用方式' },
-  { id: 'standard', label: '标准工具调用', desc: '直接向模型暴露全部已启用工具定义' },
-  { id: 'hybrid', label: '混合模式（支持 Code Mode）', desc: '保留标准工具并允许在受控沙箱编排调用' },
-  { id: 'only', label: '仅 Code Mode（按需加载）', desc: '减少上下文占用，按需发现并执行工具' },
-];
 
 type SoulPresetCategoryFilter = 'all' | BotPresetCategory;
 
@@ -82,15 +64,6 @@ function soulPresetCategoryLabel(
 }
 
 export type BotSettingsTab = 'model' | 'soul' | 'skills' | 'capabilities' | 'schedules' | 'vault';
-
-const STUDIO_TABS: { id: BotSettingsTab; label: string }[] = [
-  { id: 'model', label: '模型' },
-  { id: 'soul', label: '人设' },
-  { id: 'skills', label: '技能' },
-  { id: 'capabilities', label: '工具扩展' },
-  { id: 'schedules', label: '定时任务' },
-  { id: 'vault', label: '密码凭据' },
-];
 
 type DraftProblem = 'conflict' | 'unconfirmed';
 
@@ -304,6 +277,7 @@ function BotModelSection({
   onOpenCenterAdmin?: (tab?: CenterAdminTab) => void;
   onModelSaved?: (config: CenterBotModelConfig) => void;
 }) {
+  const t = useText();
   const [config, setConfig] = useState<CenterBotModelConfig | null>(null);
   const [catalog, setCatalog] = useState<CenterModelPicker | null>(null);
   const [loading, setLoading] = useState(false);
@@ -423,7 +397,7 @@ function BotModelSection({
   };
 
   if (loading && !config) {
-    return <div className="metadata">正在读取模型配置…</div>;
+    return <div className="metadata">{t('正在读取模型配置…', 'Loading model settings…')}</div>;
   }
 
   if (!config) {
@@ -431,11 +405,11 @@ function BotModelSection({
       <div className="studio-empty-state">
         {error ? (
           <div className="error-banner" role="alert">
-            <span>读取模型配置失败：{error}，请确认连接正常后重试。</span>
-            <button type="button" onClick={() => void loadAll()}>重试读取</button>
+            <span>{t(`读取模型配置失败：${error}，请确认连接正常后重试。`, `Could not load model settings: ${error}. Check your connection and retry.`)}</span>
+            <button type="button" onClick={() => void loadAll()}>{t('重试读取', 'Retry')}</button>
           </div>
         ) : (
-          <p className="metadata">暂未获取到模型配置。</p>
+          <p className="metadata">{t('暂未获取到模型配置。', 'No model settings available.')}</p>
         )}
       </div>
     );
@@ -445,7 +419,7 @@ function BotModelSection({
   const globalRef = config.global.modelRef ?? null;
   const globalEntry = globalRef ? models.find((m) => m.modelRef === globalRef) : undefined;
   const globalProvider = providerOfModel(globalEntry, globalRef);
-  const globalDisplay = globalEntry?.name || globalRef || '未设置全局默认';
+  const globalDisplay = globalEntry?.name || globalRef || t('未设置全局默认', 'No default set');
 
   const hasBotOverride = typeof config.overrides.modelRef === 'string' && config.overrides.modelRef.length > 0;
   const isCustom = customMode || hasBotOverride;
@@ -453,9 +427,8 @@ function BotModelSection({
   const effectiveRef = config.effective.modelRef ?? globalRef;
   const effectiveEntry = effectiveRef ? models.find((m) => m.modelRef === effectiveRef) : undefined;
   const effectiveProvider = providerOfModel(effectiveEntry, effectiveRef);
-  const effectiveDisplay = effectiveEntry?.name || effectiveRef || '暂未配置可用模型';
+  const effectiveDisplay = effectiveEntry?.name || effectiveRef || t('暂未配置可用模型', 'No model configured');
   const effectiveUnavailable = effectiveEntry?.available === false;
-  const effectiveDotClass = !effectiveRef ? 'is-idle' : effectiveUnavailable ? 'is-warn' : 'is-ok';
   const supportsReasoning = effectiveEntry ? effectiveEntry.reasoning === true : false;
   const codemodeChoice = resolveCodemodeChoice(config.overrides);
 
@@ -485,67 +458,58 @@ function BotModelSection({
       : { codemode: choice !== 'standard', codemodeOnly: choice === 'only' });
   };
 
-  const botOverrideEntry = hasBotOverride
-    ? models.find((m) => m.modelRef === config.overrides.modelRef)
-    : undefined;
-  const botOverrideDisplay = hasBotOverride
-    ? (botOverrideEntry?.name || config.overrides.modelRef || '')
-    : '从已配置服务商中任选';
+  const thinkingChoices = [
+    { value: undefined, label: t('跟随默认', 'Default') },
+    { value: 'off', label: t('关闭', 'Off') },
+    { value: 'minimal', label: t('极简', 'Minimal') },
+    { value: 'low', label: t('轻度', 'Low') },
+    { value: 'medium', label: t('均衡', 'Medium') },
+    { value: 'high', label: t('深度', 'High') },
+    { value: 'xhigh', label: t('极致', 'X-High') },
+    { value: 'max', label: t('最大', 'Max') },
+  ];
+  const toolChoices: Array<{ id: CodeModeChoice; label: string; desc: string }> = [
+    { id: 'inherit', label: t('跟随全局设置', 'Global default'), desc: t('使用中心默认的工具调用方式', 'Use the Center tool calling mode') },
+    { id: 'standard', label: t('标准工具调用', 'Standard'), desc: t('直接向模型提供全部已启用工具定义', 'Expose all enabled tool definitions to the model') },
+    { id: 'hybrid', label: t('混合模式', 'Hybrid'), desc: t('保留标准工具，并允许在沙箱中使用 Code Mode', 'Allow sandboxed Code Mode alongside standard tools') },
+    { id: 'only', label: t('仅 Code Mode', 'Code Mode only'), desc: t('按需发现并执行工具，减少上下文占用', 'Discover and run tools on demand to save context') },
+  ];
 
   return (
     <div className="bot-model-panel">
-      <div className="bot-model-status-bar" role="status" aria-label="当前生效模型">
+      <div className="bot-model-status-bar" role="status" aria-label={t('当前生效模型', 'Current model')}>
         <div className="bot-studio-model-summary">
-          <span className="metadata" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`ui-status-dot ${effectiveDotClass}`} aria-hidden="true" />
-            <span>当前生效模型</span>
-            {effectiveProvider ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{effectiveProvider}</span>
-              </>
-            ) : null}
+          <strong>{effectiveDisplay}</strong>
+          <span className="metadata">
+            {effectiveProvider ? `${effectiveProvider} · ` : ''}
+            {hasBotOverride ? t('本 Bot 指定', 'Custom') : t('全局默认', 'Global default')}
           </span>
-          <strong style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-            <span>{effectiveDisplay}</span>
-            {!hasBotOverride && effectiveRef ? <span className="bot-model-default-badge" style={{ marginLeft: 0 }}>默认</span> : null}
-            {effectiveUnavailable ? (
-              <span
-                className="bot-model-default-badge"
-                style={{ marginLeft: 0, color: 'var(--warn)', borderColor: 'var(--warn-line)' }}
-              >
-                不可用
-              </span>
-            ) : null}
-          </strong>
         </div>
-        <div className="bot-model-save-indicator" aria-live="polite">
-          {saving && <span className="metadata">保存中…</span>}
-          {!saving && savedOk && <span className="status online">✓ 已保存</span>}
-        </div>
+        {effectiveUnavailable ? <span className="bot-model-warning">{t('不可用', 'Unavailable')}</span> : null}
+        {saving ? <span className="metadata">{t('保存中…', 'Saving…')}</span> : savedOk ? <span className="metadata">{t('已保存', 'Saved')}</span> : null}
       </div>
 
       {error && (
         <div className="error-banner" role="alert">
-          <span>保存模型设置失败：{error}，请重试或重新选择模型。</span>
-          <button type="button" onClick={() => setError(null)}>关闭提示</button>
+          <span>{t(`保存模型设置失败：${error}，请重试或重新选择模型。`, `Could not save: ${error}. Retry or choose another model.`)}</span>
+          <button type="button" onClick={() => setError(null)}>{t('关闭提示', 'Dismiss')}</button>
         </div>
       )}
 
       {catalog && models.length === 0 ? (
         <div className="bot-model-empty-card">
-          <p className="metadata">中心尚未添加可用模型服务商，请先配置服务商后再选择模型。</p>
+          <p className="metadata">{t('请先在中心配置模型服务商。', 'Configure a model provider in Center first.')}</p>
           {onOpenCenterAdmin && (
             <button type="button" className="primary-button" onClick={() => onOpenCenterAdmin('providers')}>
-              去中心管理配置服务商 →
+              {t('配置服务商', 'Configure providers')}
             </button>
           )}
         </div>
       ) : (
         <>
-          <div className="bot-studio-field">
-            <span className="bot-studio-field-label">模型来源</span>
-            <div className="bot-model-mode-cards" role="radiogroup" aria-label="模型来源">
+          <details className="bot-studio-disclosure" open={!effectiveRef || effectiveUnavailable}>
+            <summary>{t('更换模型', 'Change model')}</summary>
+            <div className="bot-model-mode-cards" role="radiogroup" aria-label={t('模型来源', 'Model source')}>
               <button
                 type="button"
                 role="radio"
@@ -554,7 +518,7 @@ function BotModelSection({
                 disabled={!online}
                 onClick={selectFollowGlobal}
               >
-                <strong>跟随全局默认</strong>
+                <strong>{t('跟随全局默认', 'Global default')}</strong>
                 <span className="metadata">
                   {globalProvider && globalEntry ? `${globalDisplay} · ${globalProvider}` : globalDisplay}
                 </span>
@@ -567,38 +531,33 @@ function BotModelSection({
                 disabled={!online}
                 onClick={selectCustomMode}
               >
-                <strong>为此智能体指定模型</strong>
-                <span className="metadata">{botOverrideDisplay}</span>
+                <strong>{t('为本 Bot 指定模型', 'Choose for this Bot')}</strong>
               </button>
             </div>
-          </div>
-
-          {isCustom && catalog && identity && (
-            <div className="bot-model-picker-wrap bs-inline-panel">
-              <ModelPicker
-                catalog={catalog}
-                api={api}
-                identity={identity}
-                value={config.overrides.modelRef ?? null}
-                onChange={selectModelRef}
-                onStarsChange={(starredModels) => {
-                  setCatalog((prev) => (prev ? { ...prev, starredModels } : prev));
-                  publishBotModelConfigChange({ kind: 'stars', starredModels, source: sourceRef.current ?? undefined });
-                }}
-                disabled={!online}
-                onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('providers') : undefined}
-              />
-            </div>
-          )}
+            {isCustom && catalog && identity && (
+              <div className="bot-model-picker-wrap bs-inline-panel">
+                <ModelPicker
+                  catalog={catalog}
+                  api={api}
+                  identity={identity}
+                  value={config.overrides.modelRef ?? null}
+                  onChange={selectModelRef}
+                  onStarsChange={(starredModels) => {
+                    setCatalog((prev) => (prev ? { ...prev, starredModels } : prev));
+                    publishBotModelConfigChange({ kind: 'stars', starredModels, source: sourceRef.current ?? undefined });
+                  }}
+                  disabled={!online}
+                  onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('providers') : undefined}
+                />
+              </div>
+            )}
+          </details>
 
           {supportsReasoning && (
-            <div
-              className="bot-studio-field"
-              style={{ borderTop: '1px solid var(--line-subtle)', paddingTop: 'var(--space-3)' }}
-            >
-              <span className="bot-studio-field-label">思考强度</span>
-              <div className="bot-studio-choices" role="radiogroup" aria-label="思考强度">
-                {THINKING_CHOICES.map((choice) => {
+            <div className="bot-studio-field">
+              <span className="bot-studio-field-label">{t('思考强度', 'Thinking level')}</span>
+              <div className="bot-studio-choices" role="radiogroup" aria-label={t('思考强度', 'Thinking level')}>
+                {thinkingChoices.map((choice) => {
                   const active = choice.value === undefined
                     ? config.overrides.thinkingLevel === undefined
                     : config.overrides.thinkingLevel === choice.value;
@@ -617,15 +576,15 @@ function BotModelSection({
                   );
                 })}
               </div>
-              <span className="hint">档位越高思考越深入，响应耗时也会相应增加。</span>
+              <span className="hint">{t('强度越高，响应越慢。', 'Higher levels take longer.')}</span>
             </div>
           )}
 
-          <div style={{ borderTop: '1px solid var(--line-subtle)', paddingTop: 'var(--space-3)' }}>
+          <div>
             <details className="bot-studio-disclosure">
-              <summary>高级工具调用方式</summary>
-              <div className="bot-model-advanced-radios" role="radiogroup" aria-label="高级工具调用方式">
-                {CODEMODE_CHOICES.map((choice) => (
+              <summary>{t('工具调用方式', 'Tool calling')} · {toolChoices.find(choice => choice.id === codemodeChoice)?.label}</summary>
+              <div className="bot-model-advanced-radios" role="radiogroup" aria-label={t('工具调用方式', 'Tool calling')}>
+                {toolChoices.map((choice) => (
                   <label key={choice.id} className={'bot-model-radio-row' + (codemodeChoice === choice.id ? ' active' : '')}>
                     <input
                       type="radio"
@@ -775,19 +734,29 @@ function BotSettingsSession({
     applyPresetToSoulDraft(activePreset);
   }
 
+  const studioTabs: { id: BotSettingsTab; label: string }[] = [
+    { id: 'model', label: t('模型', 'Model') },
+    { id: 'soul', label: t('人设', 'Persona') },
+    { id: 'skills', label: t('技能', 'Skills') },
+    { id: 'capabilities', label: t('工具扩展', 'Tools & Plugins') },
+    { id: 'schedules', label: t('定时任务', 'Schedules') },
+    { id: 'vault', label: t('密码凭据', 'Password Vault') },
+  ];
+  const soulLabel = (
+    <div className="bot-studio-actions">
+      <label htmlFor={soulInputId}>{t('人设 (SOUL.md)', 'Persona (SOUL.md)')}</label>
+      {soulDirty ? <span className="bot-model-warning" role="status">{t('未保存', 'Unsaved')}</span> : null}
+    </div>
+  );
+
   return (
-    <section className="bot-studio" aria-label="智能体配置">
+    <section className="bot-studio" aria-label={t('智能体配置', 'Bot settings')}>
       {tab === undefined || studioTab === 'soul' ? (
-        <div
-          className="bot-studio-head"
-          style={studioTab === 'soul' && tab !== undefined
-            ? { paddingBottom: 'var(--space-2)', borderBottom: '1px solid var(--line-subtle)' }
-            : undefined}
-        >
+        <div className="bot-studio-head">
           {tab === undefined ? (
-            <div className="pill-tabs bot-studio-tabs" role="tablist" aria-label="智能体设置页签">
-              {STUDIO_TABS.map((item) => {
-                const dirty = item.id === 'soul' && soulDirty;
+            <div className="pill-tabs bot-studio-tabs" role="tablist" aria-label={t('智能体设置页签', 'Bot settings tabs')}>
+              {studioTabs.map((item) => {
+                const dirty = item.id === 'soul' && studioTab !== 'soul' && soulDirty;
                 return (
                   <button
                     key={item.id}
@@ -797,61 +766,35 @@ function BotSettingsSession({
                     className={studioTab === item.id ? 'active' : undefined}
                     onClick={() => setLocalTab(item.id)}
                   >
-                    {item.label}{dirty ? <span aria-hidden="true" title="有未保存修改"> ●</span> : null}
+                    {item.label}{dirty ? <span className="bot-model-warning"> · {t('未保存', 'Unsaved')}</span> : null}
                   </button>
                 );
               })}
             </div>
-          ) : (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-              <label htmlFor={soulInputId} style={{ fontSize: 14, fontWeight: 650, color: 'var(--text)' }}>
-                人设 (SOUL.md)
-              </label>
-              {soulDirty ? (
-                <span
-                  role="status"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    padding: '1px 8px',
-                    borderRadius: 'var(--radius-full)',
-                    fontSize: 'var(--text-xs)',
-                    fontWeight: 600,
-                    color: 'var(--warn)',
-                    background: 'var(--warn-soft)',
-                    border: '1px solid var(--warn-line)',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  有未保存修改
-                </span>
-              ) : null}
-            </div>
-          )}
+          ) : soulLabel}
 
           {studioTab === 'soul' ? (
-            <div className="bot-studio-actions" style={{ flexWrap: 'nowrap' }}>
+            <div className="bot-studio-actions">
               <button
                 type="button"
-                className="pill-button"
+                className="ui-btn is-sm is-ghost"
                 onClick={() => void soulEditor.load(false)}
                 disabled={!online || soulEditor.busy}
               >
                 <RefreshCw size={13} aria-hidden="true" />
-                {soulEditor.loading ? '读取中…' : '重新读取'}
+                {soulEditor.loading ? t('读取中…', 'Loading…') : t('重新读取', 'Reload')}
               </button>
               {soulEditor.draft !== null || soulEditor.problem ? (
                 <button
                   type="button"
-                  className={`pill-button ${soulEditor.problem ? 'warn' : ''}`}
+                  className="ui-btn is-sm is-secondary"
                   style={soulEditor.problem
                     ? { color: 'var(--warn)', borderColor: 'var(--warn-line)', background: 'var(--warn-soft)' }
                     : undefined}
                   onClick={() => void soulEditor.load(true)}
                   disabled={!online || soulEditor.busy}
                 >
-                  采用远端设置
+                  {soulDirty ? t('用远端设置替换草稿', 'Replace draft with remote settings') : t('采用远端设置', 'Use remote settings')}
                 </button>
               ) : null}
             </div>
@@ -860,25 +803,25 @@ function BotSettingsSession({
       ) : null}
 
       {!online && studioTab !== 'skills' ? (
-        <div className="status">当前连接已断开：仅显示已读取的内容，重新连接后可保存修改。</div>
+        <div className="bot-studio-lock" role="status">{t('已断开连接，重新连接后可保存修改。', 'Disconnected. Reconnect to save changes.')}</div>
       ) : null}
 
       {studioTab === 'soul' && soulEditor.error ? (
         <div className="error-banner" role="alert">
           <span>{soulEditor.error}</span>
-          <button type="button" onClick={() => soulEditor.setError(null)}>关闭提示</button>
+          <button type="button" onClick={() => soulEditor.setError(null)}>{t('关闭提示', 'Dismiss')}</button>
         </div>
       ) : null}
       {studioTab === 'soul' && soulEditor.notice ? <div className="status online">{soulEditor.notice}</div> : null}
       {studioTab === 'soul' && soulEditor.problem ? (
         <div className="bot-studio-lock" role="status">
-          {soulEditor.problem === 'conflict' ? '远端人设已在其他位置更新。' : '上次人设保存回执待核对。'}
-          本地草稿已保留；如需同步远端最新版本请点击「采用远端设置」。
+          {soulEditor.problem === 'conflict' ? t('远端人设已更新。', 'The remote persona changed. ') : t('上次保存尚未确认。', 'The last save is unconfirmed. ')}
+          {t('本地草稿已保留，采用远端设置会替换草稿。', 'Your local draft is preserved. Using remote settings will replace it.')}
         </div>
       ) : null}
 
       {studioTab === 'model' ? (
-        <div role="tabpanel" aria-label="模型设置" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', minWidth: 0 }}>
+        <div role="tabpanel" aria-label={t('模型设置', 'Model settings')}>
           <BotModelSection
             api={api}
             identity={identity}
@@ -891,38 +834,14 @@ function BotSettingsSession({
       ) : null}
 
       {studioTab === 'soul' ? (
-        <div role="tabpanel" aria-label="人设 (SOUL.md)" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', minWidth: 0 }}>
+        <div role="tabpanel" aria-label={t('人设 (SOUL.md)', 'Persona (SOUL.md)')} className="bot-studio-field">
           <div className="studio-card-header">
-            {tab === undefined ? (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-                <label htmlFor={soulInputId}>人设 (SOUL.md)</label>
-                {soulDirty ? (
-                  <span
-                    role="status"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      padding: '1px 8px',
-                      borderRadius: 'var(--radius-full)',
-                      fontSize: 'var(--text-xs)',
-                      fontWeight: 600,
-                      color: 'var(--warn)',
-                      background: 'var(--warn-soft)',
-                      border: '1px solid var(--warn-line)',
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                    }}
-                  >
-                    有未保存修改
-                  </span>
-                ) : null}
-              </div>
-            ) : (
+            {tab === undefined ? soulLabel : (
               <span className="metadata">
-                {soul ? `${currentBytes.toLocaleString()} / ${SOUL_MAX_BYTES.toLocaleString()} 字节` : 'SOUL.md'}
+                {soul ? `${currentBytes.toLocaleString()} / ${SOUL_MAX_BYTES.toLocaleString()} ${t('字节', 'bytes')}` : 'SOUL.md'}
               </span>
             )}
-            <div className="bot-studio-choices" role="tablist" aria-label="人设模式">
+            <div className="bot-studio-choices" role="tablist" aria-label={t('人设模式', 'Persona mode')}>
               <button
                 type="button"
                 role="tab"
@@ -930,7 +849,7 @@ function BotSettingsSession({
                 className={`bot-studio-choice${soulMode === 'edit' ? ' active' : ''}`}
                 onClick={() => setSoulMode('edit')}
               >
-                编辑
+                {t('编辑', 'Edit')}
               </button>
               <button
                 type="button"
@@ -939,7 +858,7 @@ function BotSettingsSession({
                 className={`bot-studio-choice${soulMode === 'preview' ? ' active' : ''}`}
                 onClick={() => setSoulMode('preview')}
               >
-                Markdown 预览
+                {t('Markdown 预览', 'Markdown preview')}
               </button>
             </div>
           </div>
@@ -952,14 +871,14 @@ function BotSettingsSession({
                   value={soulValue}
                   rows={11}
                   spellCheck={false}
-                  placeholder="写下这个智能体的职责、沟通风格与边界准则（支持 Markdown）。"
+                  placeholder={t('描述职责、沟通风格与边界（支持 Markdown）。', 'Describe duties, communication style and limits in Markdown.')}
                   disabled={soulEditor.busy}
                   onChange={(event) => soulEditor.update(() => event.target.value)}
                 />
               ) : (
                 <div className="soul-preview-box">
                   <Markdown
-                    text={soulValue.trim() ? soulValue : '_尚未编写人设内容，可切回「编辑」添加。_'}
+                    text={soulValue.trim() ? soulValue : t('_尚未编写人设内容，可切回「编辑」添加。_', '_No persona yet. Switch to Edit to write one._')}
                     onOpenLink={(href) => void openCenterManagement(href)}
                   />
                 </div>
@@ -967,22 +886,22 @@ function BotSettingsSession({
 
               {byteOverLimit ? (
                 <p className="error-banner" role="alert">
-                  人设内容已超过 64 KiB 上限（当前 {currentBytes.toLocaleString()} / {SOUL_MAX_BYTES.toLocaleString()} 字节），请精简后再保存。
+                  {t(`人设已超过 64 KiB 上限（${currentBytes.toLocaleString()} / ${SOUL_MAX_BYTES.toLocaleString()} 字节），请精简后再保存。`, `Persona exceeds 64 KiB (${currentBytes.toLocaleString()} / ${SOUL_MAX_BYTES.toLocaleString()} bytes). Shorten it before saving.`)}
                 </p>
               ) : byteWarn ? (
                 <p className="hint" role="status">
-                  人设内容接近 64 KiB 上限（当前 {currentBytes.toLocaleString()} / {SOUL_MAX_BYTES.toLocaleString()} 字节）。
+                  {t(`人设接近 64 KiB 上限（${currentBytes.toLocaleString()} / ${SOUL_MAX_BYTES.toLocaleString()} 字节）。`, `Persona is nearing 64 KiB (${currentBytes.toLocaleString()} / ${SOUL_MAX_BYTES.toLocaleString()} bytes).`)}
                 </p>
               ) : null}
 
-              <ActionBar align="end" style={{ flexWrap: 'nowrap' }}>
+              <ActionBar align="end">
                 <button
                   type="button"
                   className="secondary-button"
                   onClick={() => soulEditor.update(() => null)}
                   disabled={!soulDirty || soulEditor.busy || !!soulEditor.problem}
                 >
-                  放弃修改
+                  {t('放弃修改', 'Discard changes')}
                 </button>
                 <button
                   type="button"
@@ -992,14 +911,14 @@ function BotSettingsSession({
                   }}
                   disabled={!online || !soulDirty || soulEditor.busy || !!soulEditor.problem || byteOverLimit}
                 >
-                  {soulEditor.saving ? '保存中…' : '保存人设'}
+                  {soulEditor.saving ? t('保存中…', 'Saving…') : t('保存人设', 'Save persona')}
                 </button>
               </ActionBar>
 
               {soulMode === 'edit' && (
                 <div style={{ borderTop: '1px solid var(--line-subtle)', paddingTop: 'var(--space-3)' }}>
                   <details className="bot-studio-disclosure">
-                    <summary>插入常用人设片段</summary>
+                    <summary>{t('插入常用人设片段', 'Insert snippet')}</summary>
                     <div className="soul-snippet-bar">
                       {SOUL_SNIPPETS.map((snippet) => (
                         <button
@@ -1112,10 +1031,10 @@ function BotSettingsSession({
                   </details>
                 </div>
               )}
-              <p className="hint">人设保存在设备本地 SOUL.md，将在下一次对话请求时生效。</p>
+              <p className="hint">{t('保存在设备本地 SOUL.md，下一次请求时生效。', 'Saved to SOUL.md on the device. Applies on the next request.')}</p>
             </>
           ) : (
-            <div className="metadata">{soulEditor.loading ? '正在读取人设…' : '尚未加载人设'}</div>
+            <div className="metadata">{soulEditor.loading ? t('正在读取人设…', 'Loading persona…') : t('尚未加载人设', 'Persona not loaded')}</div>
           )}
           <ConfirmDialog
             open={confirmApplyPreset !== null && availablePresets.length > 0}
@@ -1139,7 +1058,7 @@ function BotSettingsSession({
       ) : null}
 
       {studioTab === 'skills' && identity ? (
-        <div role="tabpanel" aria-label="技能 (Skills)" style={{ minWidth: 0 }}>
+        <div role="tabpanel" aria-label={t('技能', 'Skills')} style={{ minWidth: 0 }}>
           <BotSkillsPage
             key={`${identity.targetDeviceId}\u0000${botId}`}
             api={api}
@@ -1152,7 +1071,7 @@ function BotSettingsSession({
       ) : null}
 
       {studioTab === 'capabilities' && identity ? (
-        <div role="tabpanel" aria-label="工具扩展 (MCP & 插件)" style={{ minWidth: 0 }}>
+        <div role="tabpanel" aria-label={t('工具扩展 (MCP & 插件)', 'Tools & Plugins')} style={{ minWidth: 0 }}>
           <BotCapabilities
             key={`${identity.targetDeviceId}\u0000${botId}`}
             api={api}
@@ -1161,6 +1080,7 @@ function BotSettingsSession({
             botId={botId}
             botName={botName}
             onOpenBrowser={onOpenBrowser}
+            t={t}
             showTitle={false}
             onOpenCenterAdmin={() => onOpenCenterAdmin?.('capabilities')}
             onOpenCenterGoogle={onOpenCenterAdmin ? () => onOpenCenterAdmin('google') : undefined}
@@ -1169,7 +1089,7 @@ function BotSettingsSession({
       ) : null}
 
       {studioTab === 'schedules' && identity ? (
-        <div role="tabpanel" aria-label="定时任务" style={{ minWidth: 0 }}>
+        <div role="tabpanel" aria-label={t('定时任务', 'Schedules')} style={{ minWidth: 0 }}>
           <BotSchedules
             key={`${identity.targetDeviceId}\u0000${botId}`}
             api={api}
@@ -1181,7 +1101,7 @@ function BotSettingsSession({
       ) : null}
 
       {studioTab === 'vault' ? (
-        <div role="tabpanel" aria-label="密码凭据" style={{ minWidth: 0 }}>
+        <div role="tabpanel" aria-label={t('密码凭据', 'Password Vault')} style={{ minWidth: 0 }}>
           <VaultPanel
             identityKey={botPanelIdentityKey}
             botId={botId}
