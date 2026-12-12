@@ -121,7 +121,6 @@ import { BotBoard } from '../../../web/src/BotBoard';
 import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget } from '../../../web/src/useBotBoard';
 import {
   advanceChatBoardRefresh,
-  advancePrimaryHistoryCatchUp,
   appendPrimaryHistoryTail,
   createPrimaryLiveRecoveryState,
   durableWaitsSignature,
@@ -130,12 +129,10 @@ import {
   onPrimaryLiveDisconnected,
   onPrimaryLiveSnapshot,
   primaryHistoryTailKey,
-  readHistoryLineage,
   readPrimaryHistoryTailCursor,
   trackLiveEntryForDirectory,
   type ChatBoardSyncState,
   type LiveEntryBaseline,
-  type PrimaryHistoryCatchUpState,
   type PrimaryHistoryTail,
   type PrimaryLiveRecoveryState,
 } from './primaryChatSync';
@@ -200,7 +197,17 @@ import {
 import { canDispatchPrimaryChatSlash, preparePrimaryChatSend } from '../../../web/src/composer-enhancements/primaryChatSend';
 import { BotAvatarStudio } from './BotAvatarStudio';
 import { targetApi } from './targetApi';
-import { HistoryEpochChangedError, readHistoryPage } from './history';
+import {
+  HistoryEpochChangedError,
+  advancePrimaryHistoryCatchUp,
+  type PrimaryHistoryCatchUpState,
+  fetchBotHistoryPages,
+  filterHistoryAfterCutoff,
+  isStaleLiveState,
+  maxResetEntryId,
+  numericRawEntryId,
+  readHistoryEntryId,
+} from '../../../web/src/history';
 import { Scopes } from './Scopes';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { MemberApiResolver, RoomApiResolver, ScopeReadApi } from './scope-api';
@@ -346,38 +353,6 @@ const FLOATING_OUTSIDE_GUARD_PROPS = {
 };
 
 type AnyRawEntry = { id: unknown; kind: string; model?: unknown; data?: unknown };
-
-function readClearedThroughEntryId(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : undefined;
-}
-
-function numericRawEntryId(item: unknown): number {
-  const id = Number((item as { id?: unknown } | null)?.id);
-  return Number.isFinite(id) ? id : 0;
-}
-
-function latestResetEntryIdFromItems(items: unknown): number {
-  if (!Array.isArray(items)) return 0;
-  let max = 0;
-  for (const item of items) {
-    if (item && typeof item === 'object' && (item as { kind?: unknown }).kind === 'pi.reset') {
-      const id = Number((item as { id?: unknown }).id);
-      if (Number.isSafeInteger(id) && id > max) max = id;
-    }
-  }
-  return max;
-}
-
-function isStaleLiveState(state: BotLiveState | null, cutoff: number): boolean {
-  if (!state || cutoff <= 0) return false;
-  const history = Array.isArray(state.history) ? state.history : [];
-  if (history.some((item) => item?.kind === 'pi.reset' && numericRawEntryId(item) >= cutoff)) return false;
-  const lastId = typeof state.lastEntryId === 'number' && Number.isFinite(state.lastEntryId) ? state.lastEntryId : null;
-  if (lastId !== null && lastId > cutoff) return false;
-  return !history.some((item) => numericRawEntryId(item) > cutoff);
-}
 
 function describeClearError(
   action: '清空对话' | '/clear',
@@ -2561,7 +2536,7 @@ function PrimaryChatPane({
   const [manageAction, setManageAction] = useState<'setPrimary' | 'archive' | 'unarchive' | 'delete' | null>(null);
   const [manageError, setManageError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<'archive' | 'delete' | 'clear' | null>(null);
-  const initialCutoff = readClearedThroughEntryId(initialClearedThroughEntryId) ?? 0;
+  const initialCutoff = readHistoryEntryId(initialClearedThroughEntryId) ?? 0;
   const [clearedThroughEntryId, setClearedThroughEntryId] = useState<number>(initialCutoff);
   const cutoffRef = useRef<number>(initialCutoff);
   const onClearedThroughEntryIdRef = useRef(onClearedThroughEntryId);
@@ -3529,7 +3504,7 @@ function PrimaryChatPane({
     try {
       const result = await api.call(current, command === '/clear' ? 'clearHistory' : 'compact', { botId: bot.botId });
       if (command === '/clear') {
-        const clearedId = readClearedThroughEntryId(
+        const clearedId = readHistoryEntryId(
           (result as ClearHistoryResult | undefined)?.clearedThroughEntryId,
         ) ?? 0;
         if (!applyConfirmedClear(clearBoardKey!, clearedId)) return;
@@ -4008,11 +3983,11 @@ function PrimaryChatPane({
    * 单飞：busy 期间 token 级 update 不触发；飞行中标记+补跑标志合并（full 请求优先）。
    * 失败保留旧数据并置可见错误（聊天流顶部重试条），不静默丢弃。
    */
-  // 重连后的读取属于新代次，旧请求既不能覆盖它，也不能吞掉这次刷新。
-  const latestFlightRef = useRef<{ session: string; dirty: boolean; full: boolean } | null>(null);
+  // 重连或删除失败恢复都会作废旧读取，不能把新刷新合并到已失效的请求。
+  const latestFlightRef = useRef<{ session: string; revision: number; dirty: boolean; full: boolean } | null>(null);
 
   const applyCutoff = useCallback((candidate: number, invalidateFlight = true): boolean => {
-    const normalized = readClearedThroughEntryId(candidate) ?? 0;
+    const normalized = readHistoryEntryId(candidate) ?? 0;
     if (normalized <= cutoffRef.current) return false;
     cutoffRef.current = normalized;
     // 清空边界前移：尾游标不再可信，下一次读取必须从头。
@@ -4020,7 +3995,7 @@ function PrimaryChatPane({
     setClearedThroughEntryId(normalized);
     onClearedThroughEntryIdRef.current?.(normalized);
     setRawItems((prev) => {
-      const filtered = prev.filter((item) => numericRawEntryId(item) > normalized);
+      const filtered = filterHistoryAfterCutoff(prev, normalized);
       return filtered.length === prev.length ? prev : filtered;
     });
     setEditingTurn((cur) => (cur && cur.entryId <= normalized ? null : cur));
@@ -4034,12 +4009,12 @@ function PrimaryChatPane({
 
   const loadRawLatest = useCallback(async (mode: 'tail' | 'full' = 'tail') => {
     if (!identity || !api.transportConnected || !isCurrentSession()) return;
-    if (latestFlightRef.current?.session === sess) {
+    if (latestFlightRef.current?.session === sess && latestFlightRef.current.revision === readRevision) {
       latestFlightRef.current.dirty = true;
       if (mode === 'full') latestFlightRef.current.full = true;
       return;
     }
-    const flight = { session: sess, dirty: false, full: false };
+    const flight = { session: sess, revision: readRevision, dirty: false, full: false };
     latestFlightRef.current = flight;
     const candidateTail = mode === 'tail' && rawTailRef.current?.key === rawTailKey ? rawTailRef.current : null;
     // 缓存中仍有未决问卷等待覆盖时走 full，避免旧中继/旧 Host 下较早页的等待状态滞后。
@@ -4051,100 +4026,47 @@ function PrimaryChatPane({
       rawTailRef.current = null;
       flight.dirty = true;
       flight.full = true;
+      return false;
     };
+    const startCutoff = cutoffRef.current;
+    let passCutoff: number | undefined;
+    const cutoffAdvanced = () => passCutoff !== undefined && cutoffRef.current > passCutoff;
+    const nextTail: {
+      server?: ReturnType<typeof readPrimaryHistoryTailCursor>;
+      legacy?: { cursor: Record<string, unknown>; anchorId: number };
+    } = {};
     try {
-      const all: AnyRawEntry[] = [];
-      let cursor: Record<string, unknown> | null = tail ? tail.cursor : null;
-      let lastPageCursor: Record<string, unknown> | null = tail?.mode === 'page' ? tail.cursor : null;
-      let lastPageAnchor: number | null = null;
-      let serverTail: { cursor: Record<string, unknown>; afterEntryId: number } | null = null;
-      const startCutoff = cutoffRef.current;
-      let hasEpoch = false;
-      let passEpoch: number | undefined;
-      let hasLineage = false;
-      let passLineage: string | undefined;
-      try {
-        for (;;) {
-          const page: Awaited<ReturnType<typeof readHistoryPage<AnyRawEntry>>> = await readHistoryPage<AnyRawEntry>(async (c, limit, chunked) => {
-            if (!isCurrentSession()) return null;
-            return api.call(identity, 'history', { botId: bot.botId, limit, cursor: c, googleApproval: true, ...(chunked ? { chunked: true } : {}) });
-          }, cursor, 200);
-          if (!page || !isCurrentSession()) return;
+      const result = await fetchBotHistoryPages<AnyRawEntry>(async (cursor, limit, chunked) => {
+        if (!isCurrentSession()) return null;
+        return api.call(identity, 'history', { botId: bot.botId, limit, cursor, googleApproval: true, ...(chunked ? { chunked: true } : {}) });
+      }, {
+        cursor: tail?.cursor,
+        cutoff: startCutoff,
+        maxAttempts: 1,
+        onPage({ items, cursor, first, clearedThroughEntryId, resetEntryId, tailCursor }) {
+          if (!isCurrentSession()) return false;
+          passCutoff = Math.max(startCutoff, clearedThroughEntryId ?? 0);
+          if (clearedThroughEntryId !== undefined) applyCutoff(clearedThroughEntryId, false);
+          if (resetEntryId > cutoffRef.current) applyCutoff(resetEntryId, false);
+          if (cutoffAdvanced()) return fallBackToFull();
 
-          const pageCleared = readClearedThroughEntryId(
-            (page as { clearedThroughEntryId?: unknown }).clearedThroughEntryId,
-          );
-          if (!hasEpoch) {
-            hasEpoch = true;
-            passEpoch = pageCleared;
-          } else if (pageCleared !== passEpoch) {
-            if (pageCleared !== undefined) applyCutoff(pageCleared, false);
-            fallBackToFull();
-            return;
+          const server = readPrimaryHistoryTailCursor(tailCursor);
+          if (server) nextTail.server = server;
+          if (items.length) {
+            const anchorId = numericRawEntryId(items[0]);
+            // 旧 Host 末页续读必须从记录的锚点开始，否则锚点之前的历史已变。
+            if (first && tail?.mode === 'page' && anchorId !== tail.anchorId) return fallBackToFull();
+            if (cursor && cursor.kind !== 'primary-history-tail') nextTail.legacy = { cursor, anchorId };
           }
-          if (pageCleared !== undefined) applyCutoff(pageCleared, false);
-
-          const pageLineage = readHistoryLineage(page.historyLineage);
-          if (!hasLineage) {
-            hasLineage = true;
-            passLineage = pageLineage;
-          } else if (pageLineage !== passLineage) {
-            fallBackToFull();
-            return;
-          }
-
-          const items = page.items;
-          const resetInItems = latestResetEntryIdFromItems(items);
-          if (resetInItems > cutoffRef.current) {
-            applyCutoff(resetInItems, false);
-            fallBackToFull();
-            return;
-          }
-          if (cutoffRef.current > Math.max(startCutoff, passEpoch ?? 0)) {
-            fallBackToFull();
-            return;
-          }
-
-          const pageTail = readPrimaryHistoryTailCursor(page.tailCursor);
-          if (pageTail) serverTail = pageTail;
-
-          if (items.length === 0) break;
-          // 旧 Host 末页续读必须从记录的锚点开始；否则锚点之前的历史已变（编辑分叉等）。
-          if (tail?.mode === 'page' && all.length === 0 && numericRawEntryId(items[0]) !== tail.anchorId) {
-            fallBackToFull();
-            return;
-          }
-          if (cursor === null || cursor.kind !== 'primary-history-tail') {
-            lastPageCursor = cursor;
-            lastPageAnchor = numericRawEntryId(items[0]);
-          }
-          all.push(...items);
-          if (!page.nextCursor || typeof page.nextCursor !== 'object' || Array.isArray(page.nextCursor)) break;
-          cursor = page.nextCursor;
-        }
-      } catch (pageErr) {
-        if (
-          pageErr instanceof HistoryEpochChangedError ||
-          (cursor !== null && toError(pageErr).code === 'INVALID_ARGUMENT' && cutoffRef.current > Math.max(startCutoff, passEpoch ?? 0))
-        ) {
-          fallBackToFull();
-          return;
-        }
-        // 尾游标失效（清空/编辑分叉/等待变更/Host 重启）：改为从头完整读取。
-        if (tail && toError(pageErr).code === 'INVALID_ARGUMENT') {
-          fallBackToFull();
-          return;
-        }
-        throw pageErr;
-      }
-
-      if (!isCurrentSession()) return;
-      const effectiveCutoff = cutoffRef.current;
-      if (effectiveCutoff > Math.max(startCutoff, passEpoch ?? 0)) {
+          return true;
+        },
+      });
+      if (!result || !isCurrentSession()) return;
+      if (cutoffAdvanced()) {
         fallBackToFull();
         return;
       }
-      const visible = effectiveCutoff > 0 ? all.filter((item) => numericRawEntryId(item) > effectiveCutoff) : all;
+      const visible = result.items;
       if (tail?.mode === 'tail') {
         const appended = appendPrimaryHistoryTail(rawItemsRef.current, visible, tail.afterEntryId, numericRawEntryId);
         if (appended === null) {
@@ -4170,41 +4092,42 @@ function PrimaryChatPane({
         rawItemsRef.current = visible;
         setRawItems(visible);
       }
-      if (serverTail && serverTail.afterEntryId >= effectiveCutoff) {
-        rawTailRef.current = {
-          key: rawTailKey,
-          mode: 'tail',
-          cursor: serverTail.cursor,
-          afterEntryId: serverTail.afterEntryId,
-        };
-      } else if (lastPageCursor !== null && lastPageAnchor !== null && lastPageAnchor > effectiveCutoff) {
-        rawTailRef.current = {
-          key: rawTailKey,
-          mode: 'page',
-          cursor: lastPageCursor,
-          anchorId: lastPageAnchor,
-        };
+      const { server, legacy } = nextTail;
+      if (server && server.afterEntryId >= cutoffRef.current) {
+        rawTailRef.current = { key: rawTailKey, mode: 'tail', ...server };
+      } else if (legacy && legacy.anchorId > cutoffRef.current) {
+        rawTailRef.current = { key: rawTailKey, mode: 'page', ...legacy };
       } else {
         rawTailRef.current = null;
       }
       setRawError(null);
     } catch (e) {
-      // 失败保留旧数据：重试按钮在聊天流顶部可见，下一次完结/重连也会再补跑。
-      if (isCurrentSession()) {
-        if (toError(e).code === 'BOT_NOT_FOUND') {
-          readScope.suspend();
-          onBotDeletedRef.current(bot.botId);
-          return;
-        }
-        setRawError(tErr(e));
+      if (!isCurrentSession()) return;
+      if (e instanceof HistoryEpochChangedError) {
+        if (e.clearedThroughEntryId !== undefined) applyCutoff(e.clearedThroughEntryId, false);
+        fallBackToFull();
+        return;
       }
+      // 尾游标失效（清空/编辑分叉/等待变更/Host 重启）或翻页时清空：从头完整读取。
+      const { code } = toError(e);
+      if (code === 'INVALID_ARGUMENT' && (tail || cutoffAdvanced())) {
+        fallBackToFull();
+        return;
+      }
+      if (code === 'BOT_NOT_FOUND') {
+        readScope.suspend();
+        onBotDeletedRef.current(bot.botId);
+        return;
+      }
+      // 失败保留旧数据：重试按钮在聊天流顶部可见，下一次完结/重连也会再补跑。
+      setRawError(tErr(e));
     } finally {
       if (latestFlightRef.current === flight) {
         latestFlightRef.current = null;
         if (flight.dirty && isCurrentSession()) void loadRawLatest(flight.full ? 'full' : 'tail');
       }
     }
-  }, [api, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, sess]);
+  }, [api, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, readRevision, readScope, sess]);
 
   /**
    * 首次进入、重连与手动重试走完整读取；这里只保留 loading 标记，失败错误由 loadRawLatest
@@ -4385,7 +4308,7 @@ function PrimaryChatPane({
             setLiveEnded(false);
             setLiveError(null);
             setLiveRecovering(false);
-            const resetFromLive = latestResetEntryIdFromItems(f.state.history);
+            const resetFromLive = maxResetEntryId(f.state.history);
             const advanced = resetFromLive > cutoffRef.current ? applyCutoff(resetFromLive) : false;
             setObservedLive({ session: localSess, state: f.state });
             // 快照帧可能带整字段 turnAdmission；缺省/形状非法一律清空显示。
@@ -4406,7 +4329,7 @@ function PrimaryChatPane({
           } else if (f.type === 'update') {
             const changes = (f as { changes?: Partial<BotLiveState> }).changes;
             if (changes) {
-              const resetFromChanges = 'history' in changes ? latestResetEntryIdFromItems(changes.history) : 0;
+              const resetFromChanges = 'history' in changes ? maxResetEntryId(changes.history) : 0;
               const advanced = resetFromChanges > cutoffRef.current ? applyCutoff(resetFromChanges) : false;
               if ('turnAdmission' in changes) {
                 setTurnAdmission(readTurnAdmission((changes as { turnAdmission?: unknown }).turnAdmission));

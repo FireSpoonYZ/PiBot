@@ -1,6 +1,4 @@
-// Pure helpers for the desktop primary chat: history continuation after a
-// completed turn, on-demand read-mark refresh and directory-refresh gating.
-// No React, no transport; BotChats owns the side effects.
+import { advancePrimaryHistoryCatchUp, readHistoryEntryId, type PrimaryHistoryCatchUpState } from '../../../web/src/history.ts';
 
 /**
  * Where the last verified history read ended:
@@ -29,10 +27,6 @@ export type PrimaryHistoryTail =
 
 export function primaryHistoryTailKey(session: string, botId: string): string {
   return JSON.stringify([session, botId]);
-}
-
-export function readHistoryLineage(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 export function readPrimaryHistoryTailCursor(
@@ -138,10 +132,6 @@ export interface LiveEntryBaseline {
   lastEntryId: number | null;
 }
 
-function readLastEntryId(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
 /**
  * The Bot directory only carries history-derived fields (lastActivityAt /
  * lastPreview). Token streaming, busy/activity flips, queue or tool updates and
@@ -154,17 +144,13 @@ export function trackLiveEntryForDirectory(
   session: string,
   lastEntryId: unknown,
 ): { baseline: LiveEntryBaseline; changed: boolean } {
-  const next = readLastEntryId(lastEntryId);
+  const next = readHistoryEntryId(lastEntryId) ?? null;
   const changed = previous !== null && previous.session === session && previous.lastEntryId !== next;
   return { baseline: { session, lastEntryId: next }, changed };
 }
 
-export interface ChatBoardSyncState {
-  key: string;
+export interface ChatBoardSyncState extends PrimaryHistoryCatchUpState {
   seq: number;
-  seenLive: boolean;
-  wasBusy: boolean;
-  lastEntryId: number | null;
 }
 
 /**
@@ -182,20 +168,9 @@ export function advanceChatBoardRefresh(
   key: string,
   live: { busy?: unknown; lastEntryId?: unknown } | null | undefined,
 ): ChatBoardSyncState {
-  const sameScope = previous !== null && previous.key === key;
-  const base: ChatBoardSyncState = sameScope
-    ? previous
-    : { key, seq: 0, seenLive: false, wasBusy: false, lastEntryId: null };
-  if (!live) return base;
-  const busy = live.busy === true;
-  const lastEntryId = readLastEntryId(live.lastEntryId);
-  if (!base.seenLive) {
-    return { key, seq: base.seq, seenLive: true, wasBusy: busy, lastEntryId };
-  }
-  const settled = base.wasBusy && !busy;
-  const entryMovedWhileIdle = !busy && lastEntryId !== base.lastEntryId;
-  const seq = settled || entryMovedWhileIdle ? base.seq + 1 : base.seq;
-  return { key, seq, seenLive: true, wasBusy: busy, lastEntryId };
+  const { state, shouldCatchUp } = advancePrimaryHistoryCatchUp(previous, key, live);
+  const seq = previous?.key === key ? previous.seq : 0;
+  return { ...state, seq: shouldCatchUp ? seq + 1 : seq };
 }
 
 /** Stable identity of the active questionnaire set; null when the Host omits it. */
@@ -212,57 +187,6 @@ export function durableWaitsSignature(value: unknown): string | null {
 export const PRIMARY_LIVE_MAX_AUTO_RETRIES = 3;
 export const PRIMARY_LIVE_RETRY_BASE_MS = 1_000;
 export const PRIMARY_LIVE_STABLE_RESET_MS = 10_000;
-
-export interface PrimaryHistoryCatchUpState {
-  key: string;
-  seenLive: boolean;
-  wasBusy: boolean;
-  lastEntryId: number | null;
-}
-
-/**
- * Determines when persistent primary chat history should be caught up from live
- * snapshots/updates:
- * - First live frame for a scope only seeds the baseline (mount already triggers
- *   `loadRaw()`), unless `options.reconnected === true` in which case we always
- *   catch up once in case entries committed and left the live window while
- *   disconnected (even if the bot is currently busy or already settled to idle).
- * - While `busy === true` on a steady connection, no catch-up is triggered.
- * - On `busy: true -> false` or when `lastEntryId` moves while idle (e.g. fast
- *   turns coalesced across `busy: true`, clears, or background replies), triggers
- *   a catch-up read.
- */
-export function advancePrimaryHistoryCatchUp(
-  previous: PrimaryHistoryCatchUpState | null,
-  key: string,
-  live: { busy?: unknown; lastEntryId?: unknown } | null | undefined,
-  options?: { reconnected?: boolean },
-): { state: PrimaryHistoryCatchUpState; shouldCatchUp: boolean } {
-  const sameScope = previous !== null && previous.key === key;
-  const base: PrimaryHistoryCatchUpState = sameScope
-    ? previous
-    : { key, seenLive: false, wasBusy: false, lastEntryId: null };
-  if (!live) {
-    return { state: base, shouldCatchUp: false };
-  }
-  const busy = live.busy === true;
-  const lastEntryId = readLastEntryId(live.lastEntryId);
-  const next: PrimaryHistoryCatchUpState = {
-    key,
-    seenLive: true,
-    wasBusy: busy,
-    lastEntryId,
-  };
-  if (options?.reconnected === true) {
-    return { state: next, shouldCatchUp: true };
-  }
-  if (!base.seenLive) {
-    return { state: next, shouldCatchUp: false };
-  }
-  const settled = base.wasBusy && !busy;
-  const entryMovedWhileIdle = !busy && lastEntryId !== base.lastEntryId;
-  return { state: next, shouldCatchUp: settled || entryMovedWhileIdle };
-}
 
 const PERMANENT_PRIMARY_LIVE_ERROR_CODES = new Set<string>([
   'BOT_NOT_FOUND',

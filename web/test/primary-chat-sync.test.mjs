@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { advancePrimaryHistoryCatchUp, readHistoryLineage } from '../src/history.ts';
 import {
   PRIMARY_LIVE_MAX_AUTO_RETRIES,
   PRIMARY_LIVE_RETRY_BASE_MS,
   PRIMARY_LIVE_STABLE_RESET_MS,
   advanceChatBoardRefresh,
-  advancePrimaryHistoryCatchUp,
   appendPrimaryHistoryTail,
   createPrimaryLiveRecoveryState,
   durableWaitsSignature,
@@ -15,7 +15,6 @@ import {
   onPrimaryLiveDisconnected,
   onPrimaryLiveSnapshot,
   primaryHistoryTailKey,
-  readHistoryLineage,
   readPrimaryHistoryTailCursor,
   trackLiveEntryForDirectory,
 } from '../../desktop/web/src/primaryChatSync.ts';

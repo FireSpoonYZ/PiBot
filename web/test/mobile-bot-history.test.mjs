@@ -49,6 +49,32 @@ test('mobile bot history keeps the same wire options and drops stale partial rea
   }
 });
 
+test('mobile history discards ordinary pages across an edit fork even when the reset id is unchanged', async () => {
+  const cursor = { after: 6 };
+  const sent = [];
+  const result = await readBotHistory('a', { async call({ params }) {
+    sent.push(params.cursor);
+    const historyLineage = sent.length === 1 ? 'before' : 'after';
+    return { result: {
+      historyLineage, clearedThroughEntryId: 5, nextCursor: params.cursor ? null : cursor,
+      items: [{ id: params.cursor ? 7 : 6, text: historyLineage }],
+    } };
+  } });
+  assert.deepEqual(sent, [undefined, cursor, undefined, cursor]);
+  assert.deepEqual(result, { items: [{ id: 6, text: 'after' }, { id: 7, text: 'after' }], clearedThroughEntryId: 5 });
+});
+
+test('mobile history rejects after four unstable passes, including a missing lineage on the last page', async () => {
+  let calls = 0;
+  await assert.rejects(readBotHistory('a', { async call({ params }) {
+    assert.ok(++calls <= 8);
+    return { result: params.cursor
+      ? { items: [], nextCursor: null, clearedThroughEntryId: 0 }
+      : { items: [{ id: 1 }], nextCursor: { after: 1 }, clearedThroughEntryId: 0, historyLineage: 'current' } };
+  } }), { code: 'HISTORY_EPOCH_CHANGED' });
+  assert.equal(calls, 8);
+});
+
 test('mobile live history scopes its baseline and defers hidden changes to the foreground full read', () => {
   const target = { scopeKey: 's', botKey: 'a', epoch: 1, observation: 1 };
   const advance = (previous, busy, lastEntryId, hidden = false, change = {}) =>

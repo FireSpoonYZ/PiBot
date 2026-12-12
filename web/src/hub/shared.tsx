@@ -2,8 +2,7 @@
 import { useState } from 'react';
 import { ChevronDown, Server } from 'lucide-react';
 import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
-import { readHistoryPage } from '../../../desktop/web/src/history';
-import { advancePrimaryHistoryCatchUp, type PrimaryHistoryCatchUpState } from '../../../desktop/web/src/primaryChatSync';
+import { advancePrimaryHistoryCatchUp, fetchBotHistoryPages, type BotHistoryReadResult, type PrimaryHistoryCatchUpState } from '../history';
 import type { ScopeConversation } from '../gbot-ui';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotLiveState, DevicesDirectoryItem, SubmissionInput } from '../../../host-core/index.js';
@@ -27,7 +26,9 @@ import {
   type UseUnifiedSlashAutocompleteOptions,
 } from '../composer-enhancements/unifiedSlash';
 import type { BodyPart } from '../../../center-contract/index.js';
-import { array, record } from '../ui';
+import { record } from '../ui';
+
+export { fetchBotHistoryPages, filterHistoryAfterCutoff, isStaleLiveState, maxResetEntryId, type BotHistoryReadResult } from '../history';
 
 export {
   BOT_PRESET_CATEGORIES,
@@ -465,46 +466,6 @@ export function formatArchivedRemainingDays(archivedAt: string | null | undefine
   return Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
 }
 
-export interface BotHistoryReadResult {
-  items: Array<Record<string, unknown>>;
-  clearedThroughEntryId?: number;
-}
-
-export function readClearedThroughEntryId(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-export function maxResetEntryId(items: readonly Record<string, unknown>[]): number {
-  let max = 0;
-  for (const item of items) {
-    if (!item || typeof item !== 'object' || item.kind !== 'pi.reset') continue;
-    const id = typeof item.id === 'number' ? item.id : Number(item.id);
-    if (Number.isSafeInteger(id) && id > max) max = id;
-  }
-  return max;
-}
-
-export function isStaleLiveState(state: BotLiveState | null | undefined, cutoff: number): boolean {
-  if (!state || cutoff <= 0) return false;
-  const history = Array.isArray(state.history) ? state.history : [];
-  if (history.some(item => item?.kind === 'pi.reset' && Number(item.id) >= cutoff)) return false;
-  const lastId = typeof state.lastEntryId === 'number' && Number.isFinite(state.lastEntryId) ? state.lastEntryId : null;
-  if (lastId !== null && lastId > cutoff) return false;
-  return !history.some(item => Number(item.id) > cutoff);
-}
-
-export function filterHistoryAfterCutoff(
-  items: readonly Record<string, unknown>[],
-  cutoff: number,
-): Array<Record<string, unknown>> {
-  return items.filter(item => {
-    if (item.kind === 'pi.reset') return false;
-    if (cutoff <= 0) return true;
-    const id = typeof item.id === 'number' ? item.id : Number(item.id);
-    return Number.isFinite(id) && id > cutoff;
-  });
-}
-
 export type ClearErrorKind = 'busy' | 'unknown' | 'definite';
 
 export function classifyClearError(error: unknown): ClearErrorKind {
@@ -536,72 +497,9 @@ export function readBotHistory(botId: string, source: BotHistorySource, fresh?: 
     const page = 'api' in source
       ? await source.api.call(source.identity, 'history', params)
       : (await source.call({ method: 'history', params })).result;
+    if (fresh && !fresh()) return null;
     return (page as HostHistoryPage) ?? null;
   });
-}
-
-export async function fetchBotHistoryPages(
-  fetchPage: (cursor: Record<string, unknown> | null, limit: number, chunked: boolean) => Promise<HostHistoryPage | null>,
-): Promise<BotHistoryReadResult | null> {
-  // 跨页或分片期间服务端 reset 边界变化时丢弃半截结果并从头重读。
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const all: Array<Record<string, unknown>> = [];
-    let cursor: Record<string, unknown> | null = null;
-    let hasEpoch = false;
-    let passEpoch: number | undefined;
-    let restart = false;
-    const trackedFetchPage: typeof fetchPage = async (pageCursor, limit, chunked) => {
-      const rawPage = await fetchPage(pageCursor, limit, chunked);
-      if (!rawPage) return null;
-      const pageCleared = readClearedThroughEntryId(
-        (rawPage as { clearedThroughEntryId?: unknown }).clearedThroughEntryId,
-      );
-      if (!hasEpoch) {
-        hasEpoch = true;
-        passEpoch = pageCleared;
-      } else if (pageCleared !== passEpoch) {
-        restart = true;
-        return null;
-      }
-      return rawPage;
-    };
-    try {
-      for (;;) {
-        const page = await readHistoryPage(trackedFetchPage, cursor, 200);
-        if (restart) break;
-        // fetchPage 返回 null 表示本次读取已失效（scope 切换/请求作废）：丢弃已读部分页。
-        if (!page) return null;
-        const pageCleared = readClearedThroughEntryId(
-          (page as { clearedThroughEntryId?: unknown }).clearedThroughEntryId,
-        );
-        if (pageCleared !== undefined && pageCleared !== passEpoch) {
-          restart = true;
-          break;
-        }
-        const items = array<Record<string, unknown>>(page.items);
-        if (items.length > 0) all.push(...items);
-        const next = page.nextCursor;
-        if (!next || typeof next !== 'object' || Array.isArray(next) || items.length === 0) break;
-        cursor = next as Record<string, unknown>;
-      }
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (attempt < 3 && (code === 'HISTORY_EPOCH_CHANGED' || (cursor !== null && code === 'INVALID_ARGUMENT'))) {
-        continue;
-      }
-      throw error;
-    }
-    if (restart) continue;
-    const observedReset = maxResetEntryId(all);
-    const effectiveCutoff = observedReset > 0
-      ? Math.max(passEpoch ?? 0, observedReset)
-      : passEpoch;
-    return {
-      items: filterHistoryAfterCutoff(all, effectiveCutoff ?? 0),
-      ...(effectiveCutoff !== undefined ? { clearedThroughEntryId: effectiveCutoff } : {}),
-    };
-  }
-  throw new Error('History reset epoch kept changing during read');
 }
 
 export interface MobileHistoryCatchUpState extends PrimaryHistoryCatchUpState {
