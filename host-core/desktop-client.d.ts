@@ -264,7 +264,22 @@ export interface CenterBotCapabilityEntry extends BotCapabilityEntry {
   installation: Installation & { activation: CenterCapabilityActivation };
 }
 
+export interface ReadingPins { revision: number; keys: string[] }
+export interface ReadingSyncRequest {
+  groupId?: string;
+  keys: string[];
+  updates?: { key: string; position: number }[];
+  pins?: ReadingPins;
+}
+export type ReadingSyncResponse = { enabled: false } | {
+  enabled: true;
+  groupId: string;
+  positions: Record<string, number>;
+  pins: ReadingPins;
+};
+
 export interface DesktopOperationMap {
+  center_reading_sync: { params: ReadingSyncRequest; result: ReadingSyncResponse };
   center_connect: {
     params: { url: string; deviceId: string; deviceToken: string; ca?: string };
     result: DesktopCenterStatus;
