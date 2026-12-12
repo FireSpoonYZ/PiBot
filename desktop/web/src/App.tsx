@@ -1538,7 +1538,7 @@ class App extends Component<AppProps, AppState> {
               <ConnectionStatusPopover
                 phase={railConn.phase}
                 reason={railConn.reason}
-                label={centerInterrupted ? t('暂时只读', 'Read only') : undefined}
+                label={centerInterrupted ? t('连接中断', 'Disconnected') : undefined}
                 endpointLabel={endpointLabel}
                 onRetry={() => this.checkConnection()}
                 retrying={this.state.checkingConnection}

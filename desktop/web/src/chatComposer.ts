@@ -65,6 +65,8 @@ export type ReconcileAction = ReconcileOutcome['action'];
 export interface ChatComposerState {
   /** 当前身份/会话键（非持久化键），切换身份或目标时立即更换以隔离迟到异步回调。 */
   key: string | null;
+  /** Same trusted owner: retain the DOM selection and IME, never reuse this key for async work. */
+  editorKey: string | null;
   text: string;
   bodyParts: BodyPart[];
   files: DesktopDraftFileRef[];
@@ -747,6 +749,7 @@ export function useChatComposer(opts: {
 
   return {
     key: activeEditor.sessionKey,
+    editorKey: activeEditor.cacheable ? activeEditor.targetKey : activeEditor.sessionKey,
     text: activeEditor.text,
     bodyParts: activeEditor.bodyParts,
     files: activeEditor.files,

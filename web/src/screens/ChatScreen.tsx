@@ -1369,7 +1369,8 @@ export function ChatScreen({
     t,
   ]);
 
-  const offlineLabel = hasRemoteConfigured && activeBot.online === false ? t('离线', 'Offline') : '';
+  const targetOffline = activeBot.online === false && (activeBot.hostKind === 'local' || remoteConnected);
+  const offlineLabel = hasRemoteConfigured && targetOffline ? t('离线', 'Offline') : '';
   const deviceLabel = activeBot.hostKind === 'remote' && activeBot.hostLabel === activeBot.deviceId.slice(0, 10)
     ? t('远程设备', 'Remote device')
     : activeBot.hostLabel;
@@ -2050,7 +2051,7 @@ export function ChatScreen({
             platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
             busy={isBotBusy}
             reflecting={Boolean(effectiveChatLive?.learning?.active)}
-            offline={activeBot.online === false}
+            offline={targetOffline}
             size={36}
           />
           <span className="grok-chat-pill-meta">
@@ -2161,7 +2162,7 @@ export function ChatScreen({
                 isPrimary={activeBot.isPrimary}
                 starBadge={activeBot.isPrimary}
                 platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
-                offline={activeBot.online === false}
+                offline={targetOffline}
                 size={76}
                 isActive={visible && showBotEmptyState}
                 tabIndex={visible && showBotEmptyState ? 0 : -1}
@@ -2850,7 +2851,7 @@ export function ChatScreen({
                               data-steer-preview={localSteerModifierHeld ? 'true' : undefined}
                               aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
                               title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
-                              disabled={!activeChatScope || sendingReceipt || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
+                              disabled={!centerConn.ready || !activeChatScope || sendingReceipt || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
                               onClick={() => handleSendLocalMessage('steer')}
                             >
                               <Zap size={16} />
@@ -2862,7 +2863,7 @@ export function ChatScreen({
                             aria-label={sendLabel}
                             title={coarsePointer ? undefined : `${sendLabel} (Enter)`}
                             aria-busy={imageUploading || undefined}
-                            disabled={!activeChatScope || (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading)) || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
+                            disabled={!centerConn.ready || !activeChatScope || (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading)) || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
                             onClick={() => handleSendLocalMessage('followUp')}
                           >
                             {!scopedEditing && isLlmRunningChat && !imageUploading

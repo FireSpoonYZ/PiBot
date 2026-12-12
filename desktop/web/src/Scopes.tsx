@@ -742,7 +742,7 @@ function RoomComposer({
           </>
         ) : null}
         <FileMentionEditor
-          key={composer.key}
+          key={composer.editorKey}
           editorRef={editorRef}
           className="composer-input scope-composer-input"
           valueParts={composer.bodyParts}

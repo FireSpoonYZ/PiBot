@@ -1667,7 +1667,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, queueOnly, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1692,6 +1692,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   canPick: boolean;
   onPick: () => void;
   sendState: 'idle' | 'sending';
+  queueOnly: boolean;
   receiptBusy: boolean;
   sendError: string | null;
   /** 发送受理与斜杠命令的提示。 */
@@ -1829,8 +1830,9 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   }
 
   const footerStatus = receiptBusy ? '' : (sendNotice?.text ?? '');
-  const footerHint =
-    isEditingTurn
+  const footerHint = queueOnly && !isEditingTurn
+    ? t('消息将存入待发列表', 'Messages will be queued locally')
+    : isEditingTurn
       ? t('Enter 重新发送 · Shift+Enter 换行 · Esc 取消编辑', 'Enter resend · Shift+Enter newline · Esc cancel')
       : canSteer
         ? t(`Enter 排队 · ${steerModLabel}+Enter 立即插入 · Shift+Enter 换行`, `Enter queue · ${steerModLabel}+Enter steer · Shift+Enter newline`)
@@ -2210,8 +2212,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               className="composer-send primary-button"
               onClick={() => onSend('followUp')}
               disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
-              aria-label={isEditingTurn ? t('重新发送', 'Resend') : t('发送', 'Send')}
-              title={isEditingTurn ? t('Enter 重新发送 · Esc 取消编辑', 'Enter resend · Esc cancel') : t('Enter 发送 · Shift+Enter 换行', 'Enter send · Shift+Enter newline')}
+              aria-label={isEditingTurn ? t('重新发送', 'Resend') : queueOnly ? t('存入待发列表', 'Queue locally') : t('发送', 'Send')}
+              title={isEditingTurn ? t('Enter 重新发送 · Esc 取消编辑', 'Enter resend · Esc cancel') : queueOnly ? footerHint : t('Enter 发送 · Shift+Enter 换行', 'Enter send · Shift+Enter newline')}
             >
               <SendButtonIcon busy={false} size={16} />
             </button>
@@ -5017,7 +5019,7 @@ function PrimaryChatPane({
   void avatarVersion; // 头像保存后 bump：重新计算 key 下各 GrokBotAvatar preset
 
   const statusText = !online
-    ? (directoryUnknown ? t('设备状态待确认', 'Device status unknown') : t('离线', 'Offline'))
+    ? (directoryUnknown || centerInterrupted ? t('设备状态待确认', 'Device status unknown') : t('离线', 'Offline'))
     : livePaused
       ? (liveRecovering
           ? t('实时进度已暂停，正在自动同步…', 'Live updates paused, syncing…')
@@ -5468,7 +5470,7 @@ function PrimaryChatPane({
             platformBadge={devicePlatform}
             busy={!livePaused && liveBusy}
             reflecting={Boolean(!livePaused && live?.learning?.active)}
-            offline={!online && !directoryUnknown}
+            offline={!online && !directoryUnknown && !centerInterrupted}
             size={40}
           />
           <span className="chat-header-pill-text">
@@ -5712,7 +5714,7 @@ function PrimaryChatPane({
         </>
       ) : (
         <Composer
-          key={composer.key}
+          key={composer.editorKey}
           editorRef={composerRef}
           text={composerText}
           bodyParts={composerBodyParts}
@@ -5737,6 +5739,7 @@ function PrimaryChatPane({
           canPick={!isArchived && !activeEditing && identity?.kind === 'local'}
           onPick={pickFile}
           sendState={sendState}
+          queueOnly={!online && !directoryUnknown}
           receiptBusy={receiptBusy}
           sendError={sendError}
           sendNotice={sendNotice}
@@ -6156,7 +6159,7 @@ function PrimaryChatPane({
                   loading={historyOnline && rawLoading}
                   error={rawError}
                   onRetry={() => void loadRaw()}
-                  offline={!historyOnline && !directoryUnknown}
+                  offline={!historyOnline && !directoryUnknown && !centerInterrupted}
                 />
               ) : null}
               {inspectorTab === 'shower' ? (
@@ -8099,7 +8102,7 @@ export function BotChats({
     const chatKey = botPinKey(b.deviceId, b.botId);
     const isSelected =
       !stage && selected?.deviceId === b.deviceId && selected.botId === b.botId;
-    const unknown = statusUnknown(b.deviceId);
+    const unknown = centerInterrupted || statusUnknown(b.deviceId);
     const offline = !unknown && !(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);

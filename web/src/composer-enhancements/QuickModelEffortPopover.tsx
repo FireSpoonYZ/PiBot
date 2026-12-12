@@ -972,7 +972,7 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
   }
 
   const summary = fallbackBot ? formatBotModelSummary(fallbackBot, { connectedToCenter: connectedToCenter ?? false, t }) : null;
-  const label = summary?.headerText ?? t('未配置模型', 'No model');
+  const label = summary?.needsCenterBind ? t('模型', 'Model') : summary?.headerText ?? t('未配置模型', 'No model');
   const isWarn = !summary || summary.tone === 'warn';
 
   return (
@@ -983,7 +983,7 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
         disabled={disabled || !onOpenFullSettings}
         className={`ce-model-trigger${isWarn ? ' is-warn' : ''}`}
         aria-label={t(`模型：${label}`, `Model: ${label}`)}
-        title={summary?.primaryText ?? label}
+        title={summary?.needsCenterBind ? t('连接中心后查看模型', 'Connect to Center to view the model') : summary?.primaryText ?? label}
         onClick={() => onOpenFullSettings?.()}
       >
         <span className="ce-model-trigger-icon" aria-hidden="true">

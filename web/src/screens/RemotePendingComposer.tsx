@@ -1224,7 +1224,7 @@ export function RemotePendingComposer({
         <div className="grok-composer-pill">
           <div className="grok-composer-editor">
             <FileMentionEditor
-              key={composer.key}
+              key={composer.editorKey}
               editorRef={editorRef}
               valueParts={effectiveBodyParts}
               onChange={(nextParts, plainText) => {
@@ -1373,7 +1373,7 @@ export function RemotePendingComposer({
                     <button
                       type="button"
                       className="grok-composer-action-pill send"
-                      disabled={(Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
+                      disabled={!online || !api.transportConnected || (Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
                       onClick={() => void send('followUp')}
                       aria-label={sendLabel}
                       title={coarsePointer ? undefined : `${sendLabel} (Enter)`}
