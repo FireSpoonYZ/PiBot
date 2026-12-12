@@ -15,6 +15,7 @@ import { ArrowDown, Code2, Copy, Pencil, Quote } from 'lucide-react';
 import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
+import { useReplyHandoff } from '../../../web/src/useReplyHandoff';
 import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
 import { countAssistantToolCalls } from '../../../web/src/liveToolActivity';
@@ -468,11 +469,6 @@ export function ChatTranscript({
   const activeLiveToolName = activeLiveTool?.name ?? null;
 
   const searchQuery = search.trim();
-  const displayGroups = useMemo(
-    () => groupScheduleTurnsForDisplay(visibleTurns, { forceExpand: Boolean(searchQuery) }),
-    [visibleTurns, searchQuery],
-  );
-
   const userRailItems = useMemo<UserMessageRailItem[]>(() => {
     const items: UserMessageRailItem[] = [];
     for (const turn of visibleTurns) {
@@ -711,6 +707,16 @@ export function ChatTranscript({
   const slotFailure = useMemo(
     () => (showFusedFailure ? { detail: fusedFailureDetail || undefined } : undefined),
     [showFusedFailure, fusedFailureDetail],
+  );
+
+  const renderTurns = useReplyHandoff(
+    visibleTurns, JSON.stringify([viewMemoryKey, scopeKey, effectiveClearedThrough, hideToolOutput, hideBotDm]), effectiveLive,
+    !interactionDisabled && !liveRecovering && !error && !submissionPending && !admissionError && !slotFailure &&
+      !editingEntryId && !awaitingAnswer && !effectiveAwaitingSecurityApproval,
+  );
+  const displayGroups = useMemo(
+    () => groupScheduleTurnsForDisplay(renderTurns, { forceExpand: Boolean(searchQuery) }),
+    [renderTurns, searchQuery],
   );
 
   // 共享 stick-to-bottom 滚动物理（同时监听容器与内容高度）+ 每 Bot 有界阅读位置记忆。
@@ -979,7 +985,7 @@ export function ChatTranscript({
       : -1;
 
   const renderSingleTurn = (turn: ChatTurn, turnIdx: number) => {
-    const isLastAssistantTurn = turn.role === 'assistant' && turnIdx === visibleTurns.length - 1;
+    const isLastAssistantTurn = turn.role === 'assistant' && turnIdx === renderTurns.length - 1;
     const showTurnDuration =
       turn.role === 'assistant' &&
       typeof turn.durationMs === 'number' &&
@@ -1081,7 +1087,7 @@ export function ChatTranscript({
       const dmSummary = resolveBotDmTurnSummary(turn, visibleTurns, turnIdx, t);
       return (
         <div
-          key={turn.id}
+          key={turn.renderKey ?? turn.id}
           data-turn-id={turn.id}
           className={`bot-chat-turn is-bot-dm${turn.isStreaming ? ' is-streaming' : ''}`}
           onContextMenu={(event) => handleTurnContextMenu(event, turn, dmSummary.copyText, false)}
@@ -1144,7 +1150,7 @@ export function ChatTranscript({
 
     return (
       <div
-        key={turn.id}
+        key={turn.renderKey ?? turn.id}
         data-turn-id={turn.id}
         className={`bot-chat-turn${turn.isStreaming ? ' is-streaming' : ''}`}
         onContextMenu={(event) => handleTurnContextMenu(event, turn, copyText, canEditThisTurn)}
@@ -1217,7 +1223,7 @@ export function ChatTranscript({
           data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
           aria-label={t('对话消息', 'Conversation')}
         >
-          <div ref={contentRef} className="desktop-transcript-content">
+          <div key={viewMemoryKey} ref={contentRef} className="desktop-transcript-content">
             {hasMore || error ? (
               <div className="desktop-transcript-pager">
                 {hasMore ? (

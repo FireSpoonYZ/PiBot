@@ -63,6 +63,7 @@ import {
 } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
 import { isBotActivityBusy, type BotActivity } from '../botActivity';
+import { useReplyHandoff } from '../useReplyHandoff';
 import { ChatHistoryStart } from '../ChatHistoryStart';
 import { ChatTurnMeta } from '../ChatTurnMeta';
 import {
@@ -1506,9 +1507,15 @@ export function ChatScreen({
       triggerTransientMascot,
     ],
   );
+  const transcriptKey = JSON.stringify([activeChatScope, activeBot.key, activeBot.primaryConversationId]);
+  const renderTurns = useReplyHandoff(
+    visibleTurns, JSON.stringify([transcriptKey, toolScopeKey, hideToolOutput]), effectiveChatLive,
+    visible && !isArchived && botPanelConnected && !chatLoadError && !slotFailure && !workingSlotNotice &&
+      !sendingReceipt && !activeEditing && !awaitingResponse && !awaitingSecurityApproval,
+  );
   const displayGroups = useMemo(
-    () => groupScheduleTurnsForDisplay(visibleTurns, { forceExpand: chatSearchActive }),
-    [visibleTurns, chatSearchActive],
+    () => groupScheduleTurnsForDisplay(renderTurns, { forceExpand: chatSearchActive }),
+    [renderTurns, chatSearchActive],
   );
   const lastVisibleTurn = visibleTurns[visibleTurns.length - 1];
   const findContentVersion = `${activeBot.key}:${visibleTurns.length}:${lastVisibleTurn?.id ?? ''}:${lastVisibleTurn?.text.length ?? 0}:${displayGeneratingText.length}`;
@@ -1963,7 +1970,7 @@ export function ChatScreen({
         ) : null}
 
         <div ref={chatMessagesContentRef} className="bot-chat-messages-content">
-          <div className="bot-chat-turns-list">
+          <div key={transcriptKey} className="bot-chat-turns-list">
             {(() => {
               const editingTargetIdx = scopedEditing
                 ? visibleTurns.findIndex(item => item.role === 'user' && item.entryId === scopedEditing.entryId)
@@ -1973,7 +1980,7 @@ export function ChatScreen({
                   <SentAttachments attachments={triggerTurn.attachments} fetcher={turnAttachmentFetcher} />
                 ) : null;
               const renderTurn = (turn: ChatTurn, turnIdx: number) => {
-                const isLastTurn = turnIdx === visibleTurns.length - 1;
+                const isLastTurn = turnIdx === renderTurns.length - 1;
                 const isLastAssistantTurn = turn.role === 'assistant' && isLastTurn;
                 const isStreamingTurn =
                   Boolean(turn.isStreaming) || (isLastTurn && (isBotBusy || Boolean(displayGeneratingText)));
@@ -2070,7 +2077,7 @@ export function ChatScreen({
                   const canQuoteDm = Boolean(!activeBot.archivedAt && !scopedEditing && onSetActiveQuote && dmSummary.copyText.trim());
                   return (
                     <div
-                      key={turn.id}
+                      key={turn.renderKey ?? turn.id}
                       data-turn-id={turn.id}
                       className={`bot-chat-turn is-bot-dm${isStreamingTurn ? ' is-streaming' : ''}`}
                     >
@@ -2131,7 +2138,7 @@ export function ChatScreen({
 
                 return (
                   <div
-                    key={turn.id}
+                    key={turn.renderKey ?? turn.id}
                     data-turn-id={turn.id}
                     className={`bot-chat-turn${isStreamingTurn ? ' is-streaming' : ''}`}
                   >
