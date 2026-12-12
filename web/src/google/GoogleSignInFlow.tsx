@@ -14,7 +14,7 @@ import {
   shouldPromptGoogleAssistantSetup,
 } from '../center-admin/googleHelpers';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
-import { InlineBanner } from '../components/ui';
+import { ActionBar, Button, InlineBanner } from '../components/ui';
 import { useText } from '../ui';
 import {
   cancelGoogleAuthFlow,
@@ -431,35 +431,29 @@ export function GoogleSignInFlow({
   if (phase === 'pending' && flow) {
     const remaining = formatCountdown(flow.expiresAt, nowMs);
     return (
-      <div className="gws-private-box is-pending" role="status">
-        <div className="gws-private-head">
-          <RefreshCw size={15} className="gws-spin" aria-hidden="true" />
-          <span>{t('等待系统浏览器完成 Google 授权', 'Waiting for Google sign-in in system browser')}</span>
+      <div className="gws-private-box is-pending">
+        <div className="gws-row-between">
+          <div className="gws-private-head" role="status">
+            <RefreshCw size={18} className="gws-spin" aria-hidden="true" />
+            <span>{t('等待 Google 授权', 'Waiting for Google authorization')}</span>
+          </div>
+          {remaining ? <span className="gws-pill tabular-nums" role="timer">{t(`剩余 ${remaining}`, `${remaining} left`)}</span> : null}
         </div>
         <p className="gws-muted">
-          {t(`请在刚打开的系统浏览器中完成 Google 登录、MFA 与授权同意${remaining ? `（剩余 ${remaining}）` : ''}。完成后会自动回流核验，无需复制回调地址到聊天。`, `Complete Google sign-in, MFA, and consent in your system browser${remaining ? ` (${remaining} left)` : ''}. Center verifies the callback automatically — never paste callbacks into chat.`)}
+          {t('请在系统浏览器中完成登录、MFA 与授权。Center 会自动核验，请勿将回调地址粘贴到聊天中。', 'Finish sign-in, MFA, and consent in your system browser. Center verifies the callback automatically. Never paste it into chat.')}
         </p>
-        <div className="gws-actions">
-          <button
-            type="button"
-            className="gws-btn is-primary is-sm"
-            onClick={() => void openExternalUrl(flow.authorizationUrl)}
-          >
-            <ExternalLink size={14} aria-hidden="true" />
-            <span>{t('重新打开浏览器', 'Re-open browser')}</span>
-          </button>
-          <button
-            type="button"
-            className="gws-btn is-ghost is-sm"
-            onClick={() => pollingRef.current?.check()}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>{t('重新检查', 'Check again')}</span>
-          </button>
-          <button type="button" className="gws-btn is-ghost is-sm" onClick={() => void handleCancelFlow()}>
+        {error ? <InlineBanner tone="danger" compact title={error} /> : null}
+        <ActionBar align="start">
+          <Button leadingIcon={<ExternalLink />} onClick={() => void openExternalUrl(flow.authorizationUrl)}>
+            {t('重新打开浏览器', 'Reopen browser')}
+          </Button>
+          <Button variant="ghost" leadingIcon={<RefreshCw />} onClick={() => pollingRef.current?.check()}>
+            {t('重新检查', 'Check again')}
+          </Button>
+          <Button variant="ghost" onClick={() => void handleCancelFlow()}>
             {t('取消', 'Cancel')}
-          </button>
-        </div>
+          </Button>
+        </ActionBar>
       </div>
     );
   }
@@ -469,21 +463,16 @@ export function GoogleSignInFlow({
     const missingChoices = rows
       .filter(r => r.readiness.state === 'needs-permission' && r.choice)
       .map(r => r.choice as GoogleServiceChoice);
-    const readyNames = rows.filter(r => r.readiness.state === 'ready').map(r => r.label);
 
     return (
-      <div className="gws-private-box is-success" role="status">
-        <div className="gws-private-head">
-          <Check size={15} aria-hidden="true" />
+      <div className="gws-private-box is-success">
+        <div className="gws-private-head" role="status">
+          <Check size={18} aria-hidden="true" />
           <span>
             {t(`已连接 ${connectedAccount.email} · 所有 Bot 可用`, `Connected ${connectedAccount.email} · Available to all Bots`)}
           </span>
         </div>
-        {readyNames.length > 0 ? (
-          <p className="gws-muted">
-            {t(`已就绪服务：${readyNames.join('、')}`, `Ready: ${readyNames.join(', ')}`)}
-          </p>
-        ) : null}
+        {error ? <InlineBanner tone="danger" compact title={error} /> : null}
         <div className="gws-readiness-list">
           {rows.map(row => {
             const face = googleReadinessFace(row.readiness, t);
@@ -492,13 +481,14 @@ export function GoogleSignInFlow({
                 <span className="gws-readiness-name">{row.label}</span>
                 <span className={`gws-pill is-${face.tone}`}>{face.label}</span>
                 {face.fix === 'allow-again' && row.choice ? (
-                  <button
-                    type="button"
-                    className="gws-btn is-ghost is-xs"
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-label={`${googleFixLabel('allow-again', t)}: ${row.label}`}
                     onClick={() => void beginSignIn([...selected, row.choice!])}
                   >
                     {googleFixLabel('allow-again', t)}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             );
@@ -513,48 +503,42 @@ export function GoogleSignInFlow({
         {assistantEnabledSummary ? (
           <InlineBanner tone="live" role="status" compact title={assistantEnabledSummary} />
         ) : assistantProbe === 'prompt' && !assistantDismissed ? (
-          <div className="gws-card" aria-busy={assistantBusy}>
+          <div className="gws-assistant" aria-busy={assistantBusy}>
             <div className="gws-private-head">
-              <Bot size={15} aria-hidden="true" />
-              <span>{t('开启主动邮箱与日程管家？', 'Enable Proactive Mail & Calendar Assistant?')}</span>
+              <Bot size={18} aria-hidden="true" />
+              <span>{t('开启主动邮箱与日程管家？', 'Enable the mail and calendar assistant?')}</span>
             </div>
             <p className="gws-muted">
-              {t('Gmail 每 30 分钟按批检查，Calendar 每 15 分钟检查。后台可在原邮件线程拟回复草稿，不会自动发送。', 'Gmail is checked in batches every 30 minutes and Calendar every 15 minutes. The assistant can draft replies in the original thread but never sends them automatically.')}
+              {t('管家会检查已连接的账号：每 30 分钟批量检查 Gmail，每 15 分钟检查日历。可在原邮件线程中起草回复，不会自动发送。', 'For connected accounts, the assistant checks Gmail in batches every 30 minutes and Calendar every 15 minutes. It can draft replies in the original thread but never sends them automatically.')}
             </p>
 
-            <div className="gws-mode-list" role="radiogroup" aria-label={t('选择主动管家模式', 'Choose proactive assistant mode')}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={assistantMode === 'dedicated'}
-                disabled={assistantBusy}
-                className={`gws-mode-option${assistantMode === 'dedicated' ? ' is-selected' : ''}`}
-                onClick={() => handleSelectQuickAssistantMode('dedicated')}
-              >
-                <span className="gws-mode-title">
-                  <span>{t('选项 1：创建独立专职管家 Bot', 'Option 1: Create Dedicated Assistant Bot')}</span>
-                  <span className="gws-pill is-accent">{t('推荐', 'Recommended')}</span>
+            <div className="gws-choice-grid" role="radiogroup" aria-label={t('选择主动管家模式', 'Choose proactive assistant mode')}>
+              <label className={`gws-choice-card${assistantMode === 'dedicated' ? ' is-selected' : ''}`}>
+                <input
+                  type="radio"
+                  name={`${assistantIdPrefix}-mode`}
+                  checked={assistantMode === 'dedicated'}
+                  disabled={assistantBusy}
+                  onChange={() => handleSelectQuickAssistantMode('dedicated')}
+                />
+                <span className="gws-choice-body">
+                  <span className="gws-choice-title">{t('创建专职管家 Bot（推荐）', 'Create a dedicated Bot (recommended)')}</span>
+                  <span className="gws-choice-desc">{t('独立整理邮件和日程，不打扰主 Bot。', 'Keep mail and calendar work separate from your main Bot.')}</span>
                 </span>
-                <span className="gws-mode-desc">
-                  {t('用独立 Bot 整理邮件和日程，不打扰主 Bot。', 'Keep mail and calendar work separate from your main Bot.')}
+              </label>
+              <label className={`gws-choice-card${assistantMode === 'existing' ? ' is-selected' : ''}`}>
+                <input
+                  type="radio"
+                  name={`${assistantIdPrefix}-mode`}
+                  checked={assistantMode === 'existing'}
+                  disabled={assistantBusy}
+                  onChange={() => handleSelectQuickAssistantMode('existing')}
+                />
+                <span className="gws-choice-body">
+                  <span className="gws-choice-title">{t('交给已有 Bot', 'Use an existing Bot')}</span>
+                  <span className="gws-choice-desc">{t('可选主 Bot，无需切换聊天。', 'Use your main Bot or another Bot without switching chats.')}</span>
                 </span>
-              </button>
-
-              <button
-                type="button"
-                role="radio"
-                aria-checked={assistantMode === 'existing'}
-                disabled={assistantBusy}
-                className={`gws-mode-option${assistantMode === 'existing' ? ' is-selected' : ''}`}
-                onClick={() => handleSelectQuickAssistantMode('existing')}
-              >
-                <span className="gws-mode-title">
-                  <span>{t('选项 2：交给已有 Bot（如主 Bot）', 'Option 2: Assign to Existing Bot (e.g. Main Bot)')}</span>
-                </span>
-                <span className="gws-mode-desc">
-                  {t('让已有 Bot 在后台检查邮件和日程，无需切换聊天。', 'Let a Bot you already use check mail and calendar in the background.')}
-                </span>
-              </button>
+              </label>
             </div>
 
             {assistantMode === 'dedicated' ? (
@@ -590,8 +574,9 @@ export function GoogleSignInFlow({
                       ))}
                     </select>
                   </label>
+                ) : assistantDeviceNameById.has(assistantDeviceId) ? (
+                  <p className="gws-muted">{t('托管设备：', 'Host device: ')}{assistantDeviceNameById.get(assistantDeviceId)}</p>
                 ) : null}
-
               </div>
             ) : (
               <div className="gws-form">
@@ -618,10 +603,9 @@ export function GoogleSignInFlow({
                   </label>
                 ) : (
                   <p className="gws-muted">
-                    {t('未读取到已有 Bot 列表，建议选择「选项 1」创建独立管家，或稍后在中心管理页配置。', 'No existing Bots loaded. Use Option 1 to create a dedicated assistant, or configure later in Center Admin.')}
+                    {t('未读取到已有 Bot 列表。可创建专职管家，或稍后在中心管理页配置。', 'No existing Bots loaded. Create a dedicated assistant or configure it later in Center Admin.')}
                   </p>
                 )}
-
               </div>
             )}
 
@@ -629,35 +613,21 @@ export function GoogleSignInFlow({
               <InlineBanner tone="danger" role="alert" compact title={assistantError} />
             ) : null}
 
-            <div className="gws-actions">
-              <button
-                type="button"
-                className="gws-btn is-primary is-sm"
-                disabled={assistantBusy}
-                onClick={() => void handleEnableQuickAssistant()}
-              >
-                {assistantBusy
-                  ? t('正在启用…', 'Enabling…')
-                  : t('启用主动感知', 'Enable proactive assistant')}
-              </button>
-              <button
-                type="button"
-                className="gws-btn is-ghost is-sm"
-                disabled={assistantBusy}
-                onClick={() => setAssistantDismissed(true)}
-              >
+            <ActionBar align="start">
+              <Button loading={assistantBusy} onClick={() => void handleEnableQuickAssistant()}>
+                {assistantBusy ? t('正在启用…', 'Enabling…') : t('启用主动管家', 'Enable proactive assistant')}
+              </Button>
+              <Button variant="ghost" disabled={assistantBusy} onClick={() => setAssistantDismissed(true)}>
                 {t('暂不开启', 'Not now')}
-              </button>
-            </div>
+              </Button>
+            </ActionBar>
           </div>
         ) : null}
 
         {onCancel ? (
-          <div className="gws-actions">
-            <button type="button" className="gws-btn is-ghost is-sm" onClick={onCancel}>
-              {t('完成', 'Done')}
-            </button>
-          </div>
+          <ActionBar>
+            <Button variant="secondary" onClick={onCancel}>{t('完成', 'Done')}</Button>
+          </ActionBar>
         ) : null}
       </div>
     );
@@ -667,7 +637,7 @@ export function GoogleSignInFlow({
     mode === 'reconnect'
       ? t(`重新连接 ${targetAccount ?? 'Google 账号'}`, `Reconnect ${targetAccount ?? 'Google account'}`)
       : mode === 'expand'
-        ? t('管理服务 / 添加服务', 'Add or grant Google services')
+        ? t('管理 Google 服务授权', 'Manage Google permissions')
         : hasConfirmedChoices
           ? t('连接 Google 账号', 'Connect Google account')
           : t('选择要连接的服务', 'Choose services to connect');
@@ -676,15 +646,16 @@ export function GoogleSignInFlow({
     mode === 'reconnect'
       ? t('在系统浏览器重新登录 Google', 'Reconnect in system browser')
       : mode === 'expand'
-        ? t('前往 Google 补充授权', 'Grant additional permissions')
-        : t('前往 Google 登录', 'Sign in to Google');
+        ? t('在系统浏览器补充授权', 'Grant permissions in system browser')
+        : t('在系统浏览器登录 Google', 'Sign in to Google in system browser');
 
   return (
     <div className="gws-private-box">
       <div className="gws-private-head">
-        <Lock size={15} aria-hidden="true" />
+        <Lock size={18} aria-hidden="true" />
         <span>{title}</span>
       </div>
+      {targetAccount && mode !== 'reconnect' ? <strong className="gws-account-email">{targetAccount}</strong> : null}
 
       {hasConfirmedChoices ? (
         <p className="gws-muted">
@@ -720,12 +691,12 @@ export function GoogleSignInFlow({
         </div>
       )}
 
-      <p className="gws-base-scope-note">
+      <p className="gws-muted">
         {t('账号识别始终需要授权；联系人联查仅在选中「联系人」时请求权限。', 'Account identification is always requested. Contacts access is requested only when selected.')}
       </p>
 
       <p className="gws-share-disclosure">
-        {t('连接后，本中心现在和以后创建的所有 Bot 都能以你的身份使用你同意的 Google 服务；能向这些 Bot 发起任务的人也可能通过它们访问数据。', 'Once connected, all current and future Bots in this Center can use the services you approve; anyone allowed to message those Bots may access that data through them.')}
+        {t('连接后，本中心现在和以后创建的所有 Bot 都能以你的身份使用你同意的 Google 服务；能向这些 Bot 发起任务的人也可能通过它们访问数据。', 'All current and future Bots in this Center can use approved services as you. Anyone allowed to message those Bots may access that data through them.')}
       </p>
 
       {phase === 'cancelled' ? (
@@ -741,22 +712,22 @@ export function GoogleSignInFlow({
         <InlineBanner tone="danger" role="alert" compact title={error} />
       ) : null}
 
-      <div className="gws-actions">
-        <button
-          type="button"
-          className="gws-btn is-primary"
-          disabled={starting || selected.length === 0}
+      {!selected.length ? <p role="alert" className="gws-error">{t('请至少选择一项服务。', 'Choose at least one service.')}</p> : null}
+      <ActionBar align="start">
+        <Button
+          leadingIcon={<ExternalLink />}
+          loading={starting}
+          disabled={selected.length === 0}
           onClick={() => void beginSignIn()}
         >
-          <ExternalLink size={15} aria-hidden="true" />
-          <span>{starting ? t('正在拉起系统浏览器…', 'Opening system browser…') : ctaLabel}</span>
-        </button>
+          {starting ? t('正在打开系统浏览器…', 'Opening system browser…') : ctaLabel}
+        </Button>
         {onCancel ? (
-          <button type="button" className="gws-btn is-ghost" disabled={starting} onClick={onCancel}>
+          <Button variant="ghost" disabled={starting} onClick={onCancel}>
             {t('取消', 'Cancel')}
-          </button>
+          </Button>
         ) : null}
-      </div>
+      </ActionBar>
     </div>
   );
 }

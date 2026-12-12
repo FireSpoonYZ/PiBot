@@ -58,6 +58,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
 }) {
   const t = useText();
   const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<BoardBucket | 'all'>('all');
   const desktop = variant === 'desktop';
   const nowMs = Date.now();
@@ -365,13 +366,17 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
               <Search size={18} aria-hidden="true" />
               <input
                 type="search"
+                ref={searchRef}
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 placeholder={t('搜索 Bot、设备或摘要', 'Search bots, devices, or text')}
                 aria-label={t('搜索 Bot、设备或摘要', 'Search bots, devices, or text')}
               />
               {query && (
-                <IconButton onClick={() => setQuery('')} label={t('清空搜索', 'Clear search')}>
+                <IconButton onClick={() => {
+                  setQuery('');
+                  searchRef.current?.focus();
+                }} label={t('清空搜索', 'Clear search')}>
                   <X aria-hidden="true" />
                 </IconButton>
               )}

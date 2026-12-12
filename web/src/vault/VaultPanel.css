@@ -1,182 +1,120 @@
-/* VaultPanel styles unified on Wave 1 tokens & --radius-md (zero color literals). */
-
 .vault-panel {
-  --bs-accent: var(--signal-primary, var(--color-primary, var(--brand, var(--accent))));
-  --bs-card: var(--surface-1, var(--color-surface-1, var(--surface)));
-  --bs-hairline: var(--border-subtle, color-mix(in srgb, var(--color-line, var(--line)) 80%, transparent));
-  --bs-radius: var(--radius-md, 12px);
   display: grid;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
   min-width: 0;
-  color: var(--ink-primary, var(--color-text, var(--text)));
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .vault-panel h3,
 .vault-panel p {
   margin: 0;
-  overflow-wrap: anywhere;
 }
 
-.vault-panel header {
-  display: grid;
-  gap: 6px;
+.vault-panel h3 {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
 }
 
-.vault-hint {
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.vault-actions {
+.vault-header-bar,
+.vault-status-row,
+.vault-ext-bar,
+.vault-permission,
+.vault-switch-wrap {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2, 8px);
-}
-
-.vault-actions button,
-.vault-panel .bs-btn,
-.vault-panel .bs-link {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.vault-ext-bar {
-  justify-content: space-between;
-  align-items: center;
-}
-
-.vault-panel fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
+  gap: var(--space-2) var(--space-3);
   min-width: 0;
-  display: grid;
-  gap: 14px;
 }
 
-.vault-panel legend {
-  margin-bottom: 14px;
-  font-weight: var(--weight-semibold, 600);
+.vault-header-bar,
+.vault-ext-bar,
+.vault-permission {
+  justify-content: space-between;
 }
 
+.vault-header-titles,
 .vault-panel label {
   display: grid;
-  gap: 6px;
-  font-size: var(--text-base, 0.875rem);
-}
-
-.vault-panel .bs-input {
-  border-color: var(--border-default, var(--color-line, var(--line)));
-}
-
-.vault-panel .bs-input[aria-invalid="true"] {
-  border-color: var(--state-danger, var(--color-danger, var(--danger)));
-}
-
-.vault-permission {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-3, 12px);
-}
-
-.vault-permission > :first-child {
-  min-width: 0;
-}
-
-.vault-items {
-  display: grid;
-  gap: var(--space-3, 12px);
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.vault-items li {
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-}
-
-.vault-items li p {
-  margin-top: var(--space-1, 4px);
-}
-
-.vault-panel [role="alert"] {
-  color: var(--state-danger-ink, var(--state-danger, var(--color-danger, var(--danger))));
-}
-
-.vault-panel-desktop h4 {
-  margin: 0;
-}
-
-.vault-panel-desktop .vault-desktop-tools {
-  display: grid;
-  gap: var(--space-2, 8px);
-  padding-top: var(--space-3, 12px);
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-}
-
-.vault-panel .vault-header-bar,
-.vault-header-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.vault-header-titles {
-  display: grid;
-  gap: var(--space-1, 4px);
+  gap: var(--space-1);
   min-width: 0;
 }
 
 .vault-status-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2, 8px);
+  row-gap: var(--space-1);
 }
 
-.vault-switch-wrap {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  flex-shrink: 0;
+.vault-hint,
+.vault-scope {
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  max-width: 72ch;
 }
+
+.vault-scope { color: var(--state-attention-ink); }
+.vault-ext-bar .vault-hint { flex: 1 1 16rem; }
+.vault-actions .vault-danger { color: var(--state-danger); }
+.vault-form-card .vault-danger { margin-inline-end: auto; }
 
 .vault-form-card {
-  padding: 14px;
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  display: grid;
-  gap: var(--space-3, 12px);
+  width: min(100%, 34rem);
+  padding-block: var(--space-2);
 }
 
+.vault-panel fieldset,
 .vault-global-section {
   display: grid;
-  gap: var(--space-3, 12px);
-  padding: var(--space-3, 12px) 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.vault-delete-confirm {
-  display: grid;
-  gap: var(--space-2, 8px);
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+.vault-panel legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  color: var(--ink-primary);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
 }
 
-.vault-footer-link {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  padding-top: 2px;
+.vault-panel label {
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
+
+.vault-panel :is(.bs-input, .bs-select) {
+  border-color: var(--border-strong);
+  font-weight: var(--weight-regular);
+}
+
+.vault-panel .bs-input[aria-invalid="true"] { border-color: var(--state-danger); }
+.vault-panel fieldset:disabled .ui-btn { cursor: not-allowed; }
+
+.vault-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vault-items li { padding-block: var(--space-2); }
+.vault-items li + li { border-top: 1px solid var(--border-subtle); }
+.vault-items strong { font-weight: var(--weight-semibold); }
+.vault-items .vault-permission > :first-child { flex: 1 1 10rem; min-width: 0; }
+.vault-switch-wrap { margin-inline-start: auto; gap: var(--space-2); }
+.vault-switch-wrap .vault-hint { flex: 1 1 auto; }
+
+.vault-footer-link,
+.vault-panel > .bs-disclosure {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.vault-footer-link .ui-btn { color: var(--ink-secondary); }

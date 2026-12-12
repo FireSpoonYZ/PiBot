@@ -2,20 +2,23 @@
 // Security boundaries:
 // - Client secrets live only in uncontrolled DOM inputs or transient File reads, never React state or chat.
 // - Depends only on center-admin contracts so standalone center-web builds without desktop/.
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { MAX_CLIENT_JSON_BYTES, validateWebClientJson } from '../center-admin/googleHelpers';
 import type { CenterApi } from '../center-admin/transport';
 import type { GoogleConfigureRequest, GoogleStatusResponse } from '../center-admin/types';
+import { Button, InlineBanner } from '../components/ui';
 import { useText } from '../ui';
 
 export interface GoogleClientConfigFormProps {
   configure: CenterApi['configureGoogle'];
   redirectUri: string;
+  replacing?: boolean;
   onSaved: (status: GoogleStatusResponse) => void;
 }
 
-export function GoogleClientConfigForm({ configure, redirectUri, onSaved }: GoogleClientConfigFormProps) {
+export function GoogleClientConfigForm({ configure, redirectUri, replacing, onSaved }: GoogleClientConfigFormProps) {
   const t = useText();
+  const helpId = useId();
   const [mode, setMode] = useState<'file' | 'manual'>('file');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -73,7 +76,7 @@ export function GoogleClientConfigForm({ configure, redirectUri, onSaved }: Goog
   }
 
   return (
-    <form key={mode} className="ca-form-stack" onSubmit={event => void save(event)}>
+    <form key={mode} className="ca-form-stack" aria-describedby={helpId} aria-busy={saving} onSubmit={event => void save(event)}>
       <label className="ca-field">
         <span className="ca-field-label">{t('导入方式', 'Import method')}</span>
         <select className="ca-select" value={mode} disabled={saving} onChange={event => {
@@ -86,8 +89,8 @@ export function GoogleClientConfigForm({ configure, redirectUri, onSaved }: Goog
       </label>
       {mode === 'file' ? (
         <label className="ca-field">
-          <span className="ca-field-label">Web OAuth JSON</span>
-          <input type="file" name="clientFile" accept=".json,application/json" disabled={saving} required />
+          <span className="ca-field-label">{t('Web OAuth JSON（不超过 64 KB）', 'Web OAuth JSON (up to 64 KB)')}</span>
+          <input className="ca-input" type="file" name="clientFile" accept=".json,application/json" disabled={saving} required />
         </label>
       ) : (
         <div className="ca-grid-2">
@@ -101,12 +104,12 @@ export function GoogleClientConfigForm({ configure, redirectUri, onSaved }: Goog
           </label>
         </div>
       )}
-      <p className="ca-field-help">{t('凭据仅提交到 Center 加密保存，不进入聊天。', 'Credentials are sent only to Center for encrypted storage, never to chat.')}</p>
-      {error ? <p className="ca-error-text" role="alert">{error}</p> : null}
+      <p className="ca-field-help" id={helpId}>{t('凭据仅提交到 Center 加密保存，不进入聊天。', 'Credentials are sent only to Center for encrypted storage, never to chat.')}</p>
+      {error ? <InlineBanner tone="danger" compact title={error} /> : null}
       <div>
-        <button type="submit" className="ca-btn ca-btn-sm" disabled={saving} aria-busy={saving}>
-          {saving ? t('保存中…', 'Saving…') : t('加密保存凭据', 'Save credentials')}
-        </button>
+        <Button type="submit" variant={replacing ? 'secondary' : 'primary'} loading={saving}>
+          {saving ? t('保存中…', 'Saving…') : replacing ? t('替换并加密保存凭据', 'Replace and encrypt credentials') : t('加密保存凭据', 'Save credentials securely')}
+        </Button>
       </div>
     </form>
   );

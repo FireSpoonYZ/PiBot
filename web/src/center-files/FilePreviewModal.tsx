@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent as ReactFormEvent } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent as ReactFormEvent } from 'react';
 import {
   AtSign,
   Check,
@@ -16,9 +15,8 @@ import {
   Pencil,
   Trash2,
   WrapText,
-  X,
 } from 'lucide-react';
-import { registerOverlayBackHandler } from '../components/ui/overlayStack';
+import { Button, IconButton, InlineBanner, Overlay } from '../components/ui';
 import { useText } from '../ui';
 import { formatFileSize, getFileBadgeLabel, validateCenterFileName } from './bodyParts';
 import type {
@@ -112,6 +110,9 @@ export function FileDetailContent({
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const previewGenRef = useRef(0);
+  const fieldId = useId();
+  const renameButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setRenameDraft(file.name);
@@ -205,6 +206,7 @@ export function FileDetailContent({
       }
       if (validated === file.name) {
         setRenaming(false);
+        renameButton.current?.focus();
         return;
       }
       setRenameBusy(true);
@@ -212,6 +214,7 @@ export function FileDetailContent({
       try {
         const updated = await transport.rename(file.fileId, validated);
         setRenaming(false);
+        renameButton.current?.focus();
         setActionNotice(t('已重命名', 'File renamed'));
         onRenamed?.(updated);
       } catch (err) {
@@ -255,9 +258,26 @@ export function FileDetailContent({
   return (
     <>
       <div className="cf-preview-stage">
+        <div className="cf-preview-text-head">
+          <span>{badge} · {formatFileSize(file.sizeBytes)}</span>
+          {preview?.kind === 'text' && (
+            <div className="cf-text-tools">
+              <IconButton
+                label={t('自动换行', 'Wrap text')}
+                aria-pressed={wrapText}
+                onClick={() => setWrapText(prev => !prev)}
+              >
+                <WrapText aria-hidden="true" />
+              </IconButton>
+              <Button size="sm" variant="ghost" onClick={() => void handleCopyPreviewText()} leadingIcon={copiedText ? <Check /> : <Copy />}>
+                {copiedText ? t('已复制', 'Copied') : t('复制', 'Copy')}
+              </Button>
+            </div>
+          )}
+        </div>
         {previewLoading ? (
           <div className="cf-preview-loading" role="status">
-            <Loader2 size={15} className="cf-spin" aria-hidden="true" />
+            <Loader2 size={18} className="cf-spin" aria-hidden="true" />
             <span>{t('正在加载预览…', 'Loading preview…')}</span>
           </div>
         ) : previewError ? (
@@ -266,33 +286,20 @@ export function FileDetailContent({
           </div>
         ) : preview?.kind === 'text' ? (
           <>
-            <div className="cf-preview-text-head">
-              <span>
-                {preview.truncated
-                  ? t('已截断预览（仅展示前 64 KiB，下载查看完整内容）', 'Truncated preview (first 64 KiB; download for full content)')
-                  : t('纯文本安全预览', 'Safe plain-text preview')}
-              </span>
-              <div style={{ display: 'inline-flex', gap: 4 }}>
-                <button
-                  type="button"
-                  className="cf-btn is-ghost is-sm"
-                  onClick={() => setWrapText(prev => !prev)}
-                >
-                  <WrapText size={12} aria-hidden="true" />
-                  <span>{wrapText ? t('不换行', 'No wrap') : t('自动换行', 'Wrap')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="cf-btn is-ghost is-sm"
-                  onClick={() => void handleCopyPreviewText()}
-                >
-                  {copiedText ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-                  <span>{copiedText ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
-                </button>
-              </div>
-            </div>
+            {preview.truncated && (
+              <InlineBanner
+                compact
+                tone="attention"
+                title={t('仅预览前 64 KiB，请下载查看完整内容。', 'Showing the first 64 KiB. Download for the full file.')}
+              />
+            )}
             {/* Rendered strictly as a React text node — never innerHTML. */}
-            <pre className={`cf-preview-text${wrapText ? ' is-wrap' : ''}`}>{preview.text}</pre>
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label={t('纯文本安全预览', 'Safe plain-text preview')}
+              className={`cf-preview-text${wrapText ? ' is-wrap' : ''}`}
+            >{preview.text}</pre>
           </>
         ) : preview?.kind === 'image' && isSafePreviewImageUrl(preview.dataUrl) ? (
           <div className="cf-preview-image-wrap">
@@ -308,89 +315,80 @@ export function FileDetailContent({
         )}
       </div>
 
-      {actionError ? (
-        <div className="cf-banner is-danger" role="alert">
-          <span>{actionError}</span>
-        </div>
-      ) : null}
-
-      {actionNotice ? (
-        <div className="cf-banner is-success" role="status">
-          <span>{actionNotice}</span>
-          {lastSavedPath && transport?.openDownloaded ? (
-            <button type="button" className="cf-btn is-sm" onClick={() => void handleOpenDownloaded()}>
-              <ExternalLink size={12} aria-hidden="true" />
-              <span>{t('用其他应用打开', 'Open with another app')}</span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
       <div className="cf-detail-actions">
-        <button
-          type="button"
-          className="cf-btn is-primary"
-          disabled={!transport || downloading}
+        <Button
+          leadingIcon={<Download />}
+          loading={downloading}
+          disabled={!transport}
           onClick={() => void handleDownload(false)}
         >
-          {downloading ? (
-            <Loader2 size={13} className="cf-spin" aria-hidden="true" />
-          ) : (
-            <Download size={13} aria-hidden="true" />
-          )}
-          <span>{downloading ? t('下载中…', 'Downloading…') : t('下载', 'Download')}</span>
-        </button>
-
-        {onQuoteInChat ? (
-          <button
-            type="button"
-            className="cf-btn"
+          {downloading ? t('下载中…', 'Downloading…') : t('下载', 'Download')}
+        </Button>
+        {onQuoteInChat && (
+          <Button
+            variant="secondary"
+            leadingIcon={<AtSign />}
             onClick={() => {
               onQuoteInChat(file);
               onAfterActionClose?.();
             }}
           >
-            <AtSign size={13} aria-hidden="true" />
-            <span>{t('去对话 @引用', 'Quote in chat')}</span>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          className="cf-btn"
-          disabled={!transport || deleteBusy}
-          onClick={() => {
-            setConfirmDelete(false);
-            setRenameDraft(file.name);
-            setRenameError('');
-            setRenaming(prev => !prev);
-          }}
-        >
-          <Pencil size={13} aria-hidden="true" />
-          <span>{t('重命名', 'Rename')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="cf-btn is-danger"
-          disabled={!transport || renameBusy}
-          onClick={() => {
-            setRenaming(false);
-            setConfirmDelete(prev => !prev);
-          }}
-        >
-          <Trash2 size={13} aria-hidden="true" />
-          <span>{t('删除', 'Delete')}</span>
-        </button>
+            {t('在对话中引用', 'Quote in chat')}
+          </Button>
+        )}
+        <div className="cf-file-actions">
+          <IconButton
+            ref={renameButton}
+            label={t('重命名', 'Rename')}
+            aria-expanded={renaming}
+            disabled={!transport || deleteBusy}
+            onClick={() => {
+              setConfirmDelete(false);
+              setRenameDraft(file.name);
+              setRenameError('');
+              setRenaming(prev => !prev);
+            }}
+          >
+            <Pencil aria-hidden="true" />
+          </IconButton>
+          <IconButton
+            ref={deleteButton}
+            label={t('删除', 'Delete')}
+            aria-expanded={confirmDelete}
+            disabled={!transport || renameBusy}
+            onClick={() => {
+              setRenaming(false);
+              setConfirmDelete(prev => !prev);
+            }}
+          >
+            <Trash2 aria-hidden="true" />
+          </IconButton>
+        </div>
       </div>
+
+      {actionError && <InlineBanner tone="danger" compact title={actionError} />}
+      {actionNotice && (
+        <InlineBanner
+          tone="live"
+          compact
+          title={actionNotice}
+          actions={lastSavedPath && transport?.openDownloaded && (
+            <Button size="sm" variant="secondary" leadingIcon={<ExternalLink />} onClick={() => void handleOpenDownloaded()}>
+              {t('用其他应用打开', 'Open with another app')}
+            </Button>
+          )}
+        />
+      )}
 
       {renaming ? (
         <form className="cf-inline-form" onSubmit={e => void handleRenameSubmit(e)}>
-          <label className="cf-inline-form-title" htmlFor={`cf-rename-${file.fileId}`}>
+          <label className="cf-inline-form-title" htmlFor={fieldId}>
             {t('重命名文件（不影响既有对话引用）', 'Rename file (existing chat references stay valid)')}
           </label>
           <input
-            id={`cf-rename-${file.fileId}`}
+            id={fieldId}
+            aria-invalid={Boolean(renameError)}
+            aria-describedby={renameError ? `${fieldId}-error` : undefined}
             type="text"
             className="cf-input"
             value={renameDraft}
@@ -402,72 +400,72 @@ export function FileDetailContent({
             }}
           />
           {renameError ? (
-            <span className="cf-inline-form-desc" style={{ color: 'var(--state-danger, var(--color-danger))' }}>
+            <span className="cf-rename-error" id={`${fieldId}-error`} role="alert">
               {renameError}
             </span>
           ) : null}
           <div className="cf-inline-form-row">
-            <button
-              type="button"
-              className="cf-btn is-sm"
-              disabled={renameBusy}
-              onClick={() => setRenaming(false)}
-            >
+            <Button variant="ghost" disabled={renameBusy} onClick={() => {
+              setRenaming(false);
+              renameButton.current?.focus();
+            }}>
               {t('取消', 'Cancel')}
-            </button>
-            <button type="submit" className="cf-btn is-primary is-sm" disabled={renameBusy}>
+            </Button>
+            <Button type="submit" disabled={renameBusy}>
               {renameBusy ? t('保存中…', 'Saving…') : t('保存', 'Save')}
-            </button>
+            </Button>
           </div>
         </form>
       ) : null}
 
       {confirmDelete ? (
-        <div className="cf-inline-form is-danger" role="alertdialog" aria-label={t('确认删除文件', 'Confirm delete file')}>
-          <p className="cf-inline-form-title">{t(`确认删除「${file.name}」？`, `Delete "${file.name}"?`)}</p>
-          <p className="cf-inline-form-desc">
+        <div className="cf-inline-form is-danger" role="group" aria-labelledby={`${fieldId}-confirm`}>
+          <p id={`${fieldId}-confirm`} className="cf-inline-form-title">{t(`确认删除「${file.name}」？`, `Delete "${file.name}"?`)}</p>
+          <p id={`${fieldId}-warning`} className="cf-inline-form-desc">
             {t('删除后将立即释放中心存储额度且无法恢复。历史对话中的文字仍会保留，但该文件引用将变为不可下载。', 'This frees Center storage immediately and cannot be undone. Chat text remains, but references to this file will become unavailable.')}
           </p>
           <div className="cf-inline-form-row">
-            <button
-              type="button"
-              className="cf-btn is-sm"
+            <Button
+              autoFocus
+              variant="ghost"
+              aria-describedby={`${fieldId}-warning`}
               disabled={deleteBusy}
-              onClick={() => setConfirmDelete(false)}
+              onClick={() => {
+                setConfirmDelete(false);
+                deleteButton.current?.focus();
+              }}
             >
               {t('取消', 'Cancel')}
-            </button>
-            <button
-              type="button"
-              className="cf-btn is-danger-solid is-sm"
+            </Button>
+            <Button
+              variant="danger"
+              aria-describedby={`${fieldId}-warning`}
               disabled={deleteBusy}
               onClick={() => void handleDeleteConfirm()}
             >
               {deleteBusy ? t('删除中…', 'Deleting…') : t('确认删除', 'Delete permanently')}
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
 
-      <dl className="cf-meta-list">
-        <dt>{t('类型', 'Type')}</dt>
-        <dd>
-          <span className="cf-file-badge">{badge}</span>{' '}
-          <span className="cf-meta-mono">{file.mime}</span>
-        </dd>
-        <dt>{t('大小', 'Size')}</dt>
-        <dd>{formatFileSize(file.sizeBytes)}</dd>
-        {file.createdAt ? (
-          <>
-            <dt>{t('上传时间', 'Uploaded')}</dt>
-            <dd>{formatCreatedAt(file.createdAt)}</dd>
-          </>
-        ) : null}
-        <dt>SHA-256</dt>
-        <dd className="cf-meta-mono" title={file.sha256}>
-          {file.sha256 ? `${file.sha256.slice(0, 16)}…${file.sha256.slice(-8)}` : '—'}
-        </dd>
-      </dl>
+      <details className="cf-meta">
+        <summary>{t('文件信息', 'File info')}</summary>
+        <dl className="cf-meta-list">
+          <dt>{t('文件名', 'Name')}</dt>
+          <dd>{file.name}</dd>
+          <dt>{t('类型', 'Type')}</dt>
+          <dd className="cf-meta-mono">{file.mime}</dd>
+          {file.createdAt && (
+            <>
+              <dt>{t('上传时间', 'Uploaded')}</dt>
+              <dd>{formatCreatedAt(file.createdAt)}</dd>
+            </>
+          )}
+          <dt>SHA-256</dt>
+          <dd className="cf-meta-mono">{file.sha256 || '—'}</dd>
+        </dl>
+      </details>
     </>
   );
 }
@@ -495,8 +493,7 @@ export function FilePreviewModal({
 }: FilePreviewModalProps) {
   const t = useText();
   const [displayFile, setDisplayFile] = useState<CenterFileRecord | null>(file);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setDisplayFile(file);
@@ -505,64 +502,43 @@ export function FilePreviewModal({
   const activeFile = displayFile ?? file;
   const isVisible = open && activeFile !== null;
 
-  useEffect(() => {
-    if (!isVisible) return;
-    return registerOverlayBackHandler(() => onCloseRef.current());
+  useLayoutEffect(() => {
+    if (isVisible && document.activeElement instanceof HTMLElement) {
+      openerRef.current = document.activeElement;
+    }
   }, [isVisible]);
 
   if (!activeFile) return null;
 
   return (
-    <Dialog.Root
+    <Overlay
       open={isVisible}
+      title={activeFile.name}
+      description={t('文件详情与预览', 'File details and preview')}
+      className="cf-modal-content"
       onOpenChange={nextOpen => {
         if (!nextOpen) onClose();
       }}
+      onCloseAutoFocus={event => {
+        const opener = openerRef.current;
+        if (opener?.isConnected && opener !== document.body) {
+          event.preventDefault();
+          opener.focus({ preventScroll: true });
+        }
+      }}
     >
-      <Dialog.Portal>
-        <div className="cf-modal-portal">
-          <Dialog.Overlay className="cf-modal-overlay" />
-          <Dialog.Content
-            className="cf-modal-content"
-            data-ui-dialog={isVisible ? 'open' : undefined}
-          >
-            <header className="cf-modal-header">
-              <div className="cf-modal-title-group">
-                <Dialog.Title className="cf-modal-title" title={activeFile.name}>
-                  {activeFile.name}
-                </Dialog.Title>
-                <Dialog.Description className="cf-modal-sub">
-                  {getFileBadgeLabel(activeFile)} · {formatFileSize(activeFile.sizeBytes)}
-                </Dialog.Description>
-              </div>
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  className="cf-btn is-ghost is-icon"
-                  aria-label={t('关闭', 'Close')}
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              </Dialog.Close>
-            </header>
-
-            <div className="cf-modal-body">
-              <FileDetailContent
-                file={activeFile}
-                transport={transport}
-                onQuoteInChat={onQuoteInChat}
-                onDeleted={onDeleted}
-                onRenamed={updated => {
-                  setDisplayFile(updated);
-                  onRenamed?.(updated);
-                }}
-                onDownloaded={onDownloaded}
-                onAfterActionClose={onClose}
-              />
-            </div>
-          </Dialog.Content>
-        </div>
-      </Dialog.Portal>
-    </Dialog.Root>
+      <FileDetailContent
+        file={activeFile}
+        transport={transport}
+        onQuoteInChat={onQuoteInChat}
+        onDeleted={onDeleted}
+        onRenamed={updated => {
+          setDisplayFile(updated);
+          onRenamed?.(updated);
+        }}
+        onDownloaded={onDownloaded}
+        onAfterActionClose={onClose}
+      />
+    </Overlay>
   );
 }

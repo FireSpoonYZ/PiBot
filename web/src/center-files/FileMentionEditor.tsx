@@ -15,8 +15,8 @@ import {
   type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2, Upload } from 'lucide-react';
-import { registerTopLayer, type TopLayerCloseOptions } from '../components/ui/overlayStack';
+import { Loader2, Upload, X } from 'lucide-react';
+import { getViewportSafeBounds, useTopLayerClose, useViewportInsetEffect } from '../components/ui/Overlay';
 import { useText } from '../ui';
 import {
   bodyPartsEqual,
@@ -124,6 +124,10 @@ function buildChipElement(ref: CenterFileRefPart, removeLabel: string): HTMLSpan
   chip.dataset.nameAtInsert = ref.nameAtInsert;
   chip.title = `@${ref.nameAtInsert}`;
 
+  const previewBtn = document.createElement('button');
+  previewBtn.type = 'button';
+  previewBtn.className = 'cf-inline-chip-preview';
+
   const atSpan = document.createElement('span');
   atSpan.className = 'cf-inline-chip-at';
   atSpan.setAttribute('aria-hidden', 'true');
@@ -137,14 +141,12 @@ function buildChipElement(ref: CenterFileRefPart, removeLabel: string): HTMLSpan
   removeBtn.type = 'button';
   removeBtn.className = 'cf-inline-chip-remove';
   removeBtn.dataset.cfRemove = '1';
-  removeBtn.tabIndex = -1;
-  removeBtn.setAttribute('aria-label', removeLabel);
+  removeBtn.setAttribute('aria-label', `${removeLabel}: ${ref.nameAtInsert}`);
   removeBtn.title = removeLabel;
   removeBtn.textContent = '×';
 
-  chip.appendChild(atSpan);
-  chip.appendChild(nameSpan);
-  chip.appendChild(removeBtn);
+  previewBtn.append(atSpan, nameSpan);
+  chip.append(previewBtn, removeBtn);
   return chip;
 }
 
@@ -459,70 +461,33 @@ function detectMentionTrigger(root: HTMLElement): MentionTrigger | null {
   };
 }
 
-function readCssPxVar(style: CSSStyleDeclaration, ...names: string[]): number {
-  for (const name of names) {
-    const raw = style.getPropertyValue(name).trim();
-    if (!raw) continue;
-    if (/^-?\d+(?:\.\d+)?(?:px)?$/.test(raw)) {
-      const parsed = Number.parseFloat(raw);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    }
-  }
-  return 0;
-}
-
 function computeMentionPopoverStyle(
   anchorRect: DOMRect,
   editorEl: HTMLElement,
   popoverEl: HTMLElement,
 ): CSSProperties {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const rootStyle = window.getComputedStyle(document.documentElement);
-  const safeTop = readCssPxVar(rootStyle, '--top', '--safe-area-inset-top');
-  const safeBottom = readCssPxVar(rootStyle, '--safe-area-inset-bottom', '--bottom');
-  const imeBottom = readCssPxVar(rootStyle, '--ime-bottom');
+  const bounds = getViewportSafeBounds(POPOVER_MARGIN);
   const vv = window.visualViewport;
-  const vvBottomInset = vv ? Math.max(0, vh - (vv.offsetTop + vv.height)) : 0;
-  const bottomInset = Math.max(safeBottom, imeBottom, vvBottomInset) + POPOVER_MARGIN;
-  const topInset = safeTop + POPOVER_MARGIN;
-
+  const top = Math.max(bounds.top, (vv?.offsetTop ?? 0) + POPOVER_MARGIN);
+  const bottom = window.innerHeight - bounds.bottom;
+  const left = Math.max(bounds.left, (vv?.offsetLeft ?? 0) + POPOVER_MARGIN);
+  const right = Math.min(window.innerWidth - bounds.right, vv ? vv.offsetLeft + vv.width - POPOVER_MARGIN : window.innerWidth);
+  const width = Math.min(360, right - left);
   const editorRect = editorEl.getBoundingClientRect();
-  const popoverRect = popoverEl.getBoundingClientRect();
-  const popoverWidth = popoverRect.width || Math.min(360, vw - POPOVER_MARGIN * 2);
-  const popoverHeight = popoverRect.height || 220;
-
-  const spaceAbove = Math.max(0, editorRect.top - topInset);
-  const spaceBelow = Math.max(0, vh - bottomInset - editorRect.bottom);
-  const side: 'top' | 'bottom' =
-    popoverHeight + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove ? 'bottom' : 'top';
-
-  const maxHeight = Math.max(
-    130,
-    Math.min(300, (side === 'top' ? spaceAbove : spaceBelow) - POPOVER_GAP),
-  );
-  const effectiveHeight = Math.min(popoverHeight, maxHeight);
-  const rawTop =
-    side === 'top'
-      ? editorRect.top - POPOVER_GAP - effectiveHeight
-      : editorRect.bottom + POPOVER_GAP;
-  const clampedTop = Math.min(
-    Math.max(topInset, rawTop),
-    Math.max(topInset, vh - bottomInset - effectiveHeight),
-  );
-
-  const preferredLeft = anchorRect.left || editorRect.left;
-  const clampedLeft = Math.min(
-    Math.max(POPOVER_MARGIN, preferredLeft),
-    Math.max(POPOVER_MARGIN, vw - POPOVER_MARGIN - popoverWidth),
-  );
+  const above = editorRect.top - top - POPOVER_GAP;
+  const below = bottom - editorRect.bottom - POPOVER_GAP;
+  const maxHeight = Math.min(320, bottom - top, Math.max(144, above, below));
+  const height = Math.min(popoverEl.getBoundingClientRect().height, maxHeight);
+  const preferredTop = height > above && below > above
+    ? editorRect.bottom + POPOVER_GAP
+    : editorRect.top - POPOVER_GAP - height;
 
   return {
     position: 'fixed',
-    top: `${Math.round(clampedTop)}px`,
-    left: `${Math.round(clampedLeft)}px`,
-    maxHeight: `${Math.round(maxHeight)}px`,
-    zIndex: 430,
+    top: Math.round(Math.max(top, Math.min(preferredTop, bottom - height))),
+    left: Math.round(Math.max(left, Math.min(anchorRect.left, right - width))),
+    width,
+    maxHeight,
     visibility: 'visible',
   };
 }
@@ -575,7 +540,6 @@ export function FileMentionEditor({
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({
     position: 'fixed',
     visibility: 'hidden',
-    zIndex: 430,
   });
 
   // Built-in preview modal fallback when caller does not supply `onClickFile`.
@@ -748,41 +712,21 @@ export function FileMentionEditor({
     return () => cancelAnimationFrame(raf);
   }, [popoverOpen, items.length, loading, updatePopoverPosition]);
 
-  useEffect(() => {
-    if (!popoverOpen || typeof window === 'undefined') return;
-    const handle = () => updatePopoverPosition();
-    window.addEventListener('resize', handle);
-    window.addEventListener('scroll', handle, true);
-    window.visualViewport?.addEventListener('resize', handle);
-    window.visualViewport?.addEventListener('scroll', handle);
-    return () => {
-      window.removeEventListener('resize', handle);
-      window.removeEventListener('scroll', handle, true);
-      window.visualViewport?.removeEventListener('resize', handle);
-      window.visualViewport?.removeEventListener('scroll', handle);
-    };
-  }, [popoverOpen, updatePopoverPosition]);
+  useViewportInsetEffect(updatePopoverPosition, popoverOpen);
 
-  // Register floating popover in top-layer LIFO Escape / Android back stack.
-  const topLayerOptsRef = useRef<TopLayerCloseOptions>({
+  const dismissMention = useCallback(() => {
+    if (mention) dismissedTriggerKeyRef.current = mention.key;
+    setMention(null);
+  }, [mention]);
+
+  useTopLayerClose(popoverOpen, {
     kind: 'floating',
     getElement: () => popoverRef.current,
     onClose: () => {
-      if (mention) dismissedTriggerKeyRef.current = mention.key;
-      setMention(null);
+      dismissMention();
       requestAnimationFrame(() => editorDomRef.current?.focus());
     },
   });
-  topLayerOptsRef.current.onClose = () => {
-    if (mention) dismissedTriggerKeyRef.current = mention.key;
-    setMention(null);
-    requestAnimationFrame(() => editorDomRef.current?.focus());
-  };
-
-  useEffect(() => {
-    if (!popoverOpen) return;
-    return registerTopLayer(topLayerOptsRef);
-  }, [popoverOpen]);
 
   // Outside pointer click closes `@` popover cleanly.
   useEffect(() => {
@@ -793,17 +737,16 @@ export function FileMentionEditor({
       if (popoverRef.current?.contains(target) || editorDomRef.current?.contains(target)) {
         return;
       }
-      if (mention) dismissedTriggerKeyRef.current = mention.key;
-      setMention(null);
+      dismissMention();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [popoverOpen, mention]);
+  }, [popoverOpen, dismissMention]);
 
   useEffect(() => {
     if (!popoverOpen) return;
     optionRefs.current[clampedActiveIndex]?.scrollIntoView({ block: 'nearest' });
-  }, [popoverOpen, clampedActiveIndex]);
+  }, [popoverOpen, clampedActiveIndex, items]);
 
   const insertPlainTextAtSelection = useCallback(
     (rawText: string) => {
@@ -1163,6 +1106,9 @@ export function FileMentionEditor({
         return;
       }
 
+      // Chip buttons handle their own Enter/Space without submitting the message.
+      if (event.target !== event.currentTarget) return;
+
       if (popoverOpen) {
         if (event.key === 'ArrowDown') {
           event.preventDefault();
@@ -1180,6 +1126,10 @@ export function FileMentionEditor({
           }
           return;
         }
+        if (event.key === 'Tab' && (event.shiftKey || !totalOptions || atRefLimit || loading)) {
+          dismissMention();
+          return;
+        }
         if (event.key === 'Enter' || event.key === 'Tab') {
           event.preventDefault();
           event.stopPropagation();
@@ -1193,8 +1143,7 @@ export function FileMentionEditor({
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
-          if (mention) dismissedTriggerKeyRef.current = mention.key;
-          setMention(null);
+          dismissMention();
           return;
         }
       }
@@ -1244,9 +1193,10 @@ export function FileMentionEditor({
       canUpload,
       clampedActiveIndex,
       deleteChipIfAdjacent,
+      dismissMention,
       insertPlainTextAtSelection,
       items,
-      mention,
+      loading,
       onKeyDown,
       onSubmit,
       popoverOpen,
@@ -1304,6 +1254,7 @@ export function FileMentionEditor({
       const target = event.target as HTMLElement | null;
       if (!root || !target) return;
 
+      if (target.closest('[data-cf-chip="1"]')) dismissMention();
       const removeBtn = target.closest<HTMLElement>('[data-cf-remove="1"]');
       if (removeBtn && root.contains(removeBtn)) {
         event.preventDefault();
@@ -1385,11 +1336,11 @@ export function FileMentionEditor({
       saveCurrentRange();
       refreshMention();
     },
-    [onClickFile, refreshMention, saveCurrentRange, syncFromDom, transport],
+    [dismissMention, onClickFile, refreshMention, saveCurrentRange, syncFromDom, transport],
   );
 
-  const handleKeyUp = useCallback(() => {
-    if (composingRef.current) return;
+  const handleKeyUp = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (composingRef.current || event.target !== event.currentTarget) return;
     saveCurrentRange();
     refreshMention();
   }, [refreshMention, saveCurrentRange]);
@@ -1406,8 +1357,10 @@ export function FileMentionEditor({
         aria-multiline="true"
         aria-label={ariaLabel ?? placeholder ?? t('输入消息，输入 @ 引用中心文件', 'Type a message, or @ to reference a Center file')}
         aria-disabled={disabled || undefined}
-        aria-expanded={popoverOpen || undefined}
-        aria-controls={popoverOpen ? listboxId : undefined}
+        inert={disabled}
+        aria-haspopup={transport ? 'listbox' : undefined}
+        aria-controls={popoverOpen && totalOptions > 0 ? listboxId : undefined}
+        aria-activedescendant={popoverOpen && totalOptions > 0 ? `${listboxId}-${clampedActiveIndex}` : undefined}
         aria-autocomplete={popoverOpen ? 'list' : undefined}
         contentEditable={!disabled}
         suppressContentEditableWarning
@@ -1448,10 +1401,7 @@ export function FileMentionEditor({
         ? createPortal(
             <div
               ref={popoverRef}
-              id={listboxId}
               className="cf-mention-popover composer-popover"
-              role="listbox"
-              aria-label={t('选择中心文件', 'Choose Center file')}
               data-ui-dialog="open"
               data-floating-ui="true"
               style={popoverStyle}
@@ -1461,87 +1411,98 @@ export function FileMentionEditor({
               }}
             >
               <div className="cf-mention-head">
-                <span>{t('中心文件', 'Center files')}</span>
-                {mention?.query ? (
-                  <span className="cf-mention-head-query">@{mention.query}</span>
-                ) : (
-                  <span>{t('最近上传', 'Recent')}</span>
-                )}
+                <span>{mention?.query ? t('中心文件', 'Center files') : t('最近上传', 'Recent uploads')}</span>
+                {mention?.query && <span className="cf-mention-head-query">@{mention.query}</span>}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="ui-icon-btn is-ghost"
+                  aria-label={t('关闭文件建议', 'Dismiss file suggestions')}
+                  onClick={dismissMention}
+                >
+                  <X aria-hidden="true" />
+                </button>
               </div>
 
               {atRefLimit ? (
-                <div className="cf-mention-limit-note">
+                <div className="cf-mention-limit-note" role="status">
                   {t(`每条消息最多引用 ${CENTER_FILE_MAX_BODY_PARTS_REFS} 个中心文件`, `Up to ${CENTER_FILE_MAX_BODY_PARTS_REFS} file references per message`)}
                 </div>
               ) : null}
 
-              <div className="cf-mention-list">
-                {loading && items.length === 0 ? (
-                  <div className="cf-mention-status">
-                    <Loader2 size={14} className="cf-spin" aria-hidden="true" />
-                    <span>{t('正在加载文件…', 'Loading files…')}</span>
-                  </div>
-                ) : searchError ? (
-                  <div className="cf-mention-status is-error">{searchError}</div>
-                ) : items.length === 0 ? (
-                  <div className="cf-mention-status">
-                    {mention?.query
-                      ? t(`未找到匹配「${mention.query}」的文件`, `No files matching "${mention.query}"`)
-                      : t('文件库为空，点击下方上传首个文件', 'No files yet. Upload one below.')}
-                  </div>
-                ) : (
-                  items.map((file, idx) => {
-                    const isActive = idx === clampedActiveIndex;
-                    return (
-                      <button
-                        key={file.fileId}
-                        ref={el => {
-                          optionRefs.current[idx] = el;
-                        }}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        disabled={atRefLimit}
-                        className={`cf-mention-item${isActive ? ' is-active' : ''}`}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        onClick={() => {
-                          if (!atRefLimit) selectMentionFile(file);
-                        }}
-                      >
-                        <span className="cf-mention-item-icon" aria-hidden="true">
-                          <FileKindIcon kind={file.kind} size={15} />
-                        </span>
-                        <span className="cf-mention-item-main">
-                          <span className="cf-mention-item-name">{file.name}</span>
-                          <span className="cf-mention-item-meta">
-                            {formatFileSize(file.sizeBytes)}
-                          </span>
-                        </span>
-                        <span className="cf-mention-badge">{getFileBadgeLabel(file)}</span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-
-              {canUpload ? (
-                <div className="cf-mention-footer">
-                  <button
-                    ref={el => {
-                      optionRefs.current[items.length] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={clampedActiveIndex === items.length}
-                    className={`cf-mention-upload-btn${clampedActiveIndex === items.length ? ' is-active' : ''}`}
-                    onMouseEnter={() => setActiveIndex(items.length)}
-                    onClick={triggerMentionUpload}
-                  >
-                    <Upload size={14} aria-hidden="true" />
-                    <span>{t('+ 上传新文件…', '+ Upload new file…')}</span>
-                  </button>
+              {loading && items.length === 0 ? (
+                <div className="cf-mention-status" role="status">
+                  <Loader2 size={18} className="cf-spin" aria-hidden="true" />
+                  <span>{t('正在加载文件…', 'Loading files…')}</span>
+                </div>
+              ) : searchError ? (
+                <div className="cf-mention-status is-error" role="alert">{searchError}</div>
+              ) : items.length === 0 ? (
+                <div className="cf-mention-status" role="status">
+                  {mention?.query
+                    ? t(`未找到匹配「${mention.query}」的文件`, `No files matching "${mention.query}"`)
+                    : t('文件库为空', 'No files yet.')}
                 </div>
               ) : null}
+              <div
+                className="cf-mention-list"
+                id={listboxId}
+                role="listbox"
+                hidden={totalOptions === 0}
+                aria-busy={loading}
+                aria-label={t('选择中心文件', 'Choose Center file')}
+              >
+                {items.map((file, idx) => {
+                  const isActive = idx === clampedActiveIndex;
+                  return (
+                    <button
+                      key={file.fileId}
+                      ref={el => { optionRefs.current[idx] = el; }}
+                      type="button"
+                      id={`${listboxId}-${idx}`}
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={isActive}
+                      disabled={atRefLimit}
+                      className={`cf-mention-item${isActive ? ' is-active' : ''}`}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => {
+                        if (!atRefLimit) selectMentionFile(file);
+                      }}
+                    >
+                      <span className="cf-mention-item-icon" aria-hidden="true">
+                        <FileKindIcon kind={file.kind} size={20} />
+                      </span>
+                      <span className="cf-mention-item-main">
+                        <span className="cf-mention-item-name">{file.name}</span>
+                        <span className="cf-mention-item-meta">
+                          {getFileBadgeLabel(file)} · {formatFileSize(file.sizeBytes)}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+                {canUpload && (
+                  <div className="cf-mention-footer">
+                    <button
+                      ref={el => {
+                        optionRefs.current[items.length] = el;
+                      }}
+                      id={`${listboxId}-${items.length}`}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={clampedActiveIndex === items.length}
+                      className={`cf-mention-upload-btn${clampedActiveIndex === items.length ? ' is-active' : ''}`}
+                      onMouseEnter={() => setActiveIndex(items.length)}
+                      onClick={triggerMentionUpload}
+                    >
+                      <Upload size={18} aria-hidden="true" />
+                      <span>{t('上传新文件', 'Upload a file')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>,
             portalTarget,
           )

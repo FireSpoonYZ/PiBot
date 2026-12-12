@@ -209,6 +209,7 @@ export function TaskDetailView({
   const reqInputId = useId();
   const stepErrorBaseId = useId();
   const logsBoxId = useId();
+  const logsToggleRef = useRef<HTMLButtonElement>(null);
   const isCoarsePointer = useCoarsePointer();
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -622,7 +623,13 @@ export function TaskDetailView({
           <span>{text}</span>
         </span>
         <div className="adoption-short-actions">
-          <Button size="sm" variant="ghost" onClick={() => setLogsOpen(true)}>
+          <Button size="sm" variant="ghost" onClick={() => {
+            setLogsOpen(true);
+            requestAnimationFrame(() => {
+              logsToggleRef.current?.focus({ preventScroll: true });
+              logsToggleRef.current?.scrollIntoView({ block: 'start' });
+            });
+          }}>
             {t('查看记录', 'View log')}
           </Button>
           <IconButton
@@ -1082,6 +1089,7 @@ export function TaskDetailView({
           <div>
             <button
               type="button"
+              ref={logsToggleRef}
               className={`disclosure-btn${logsOpen ? ' is-open' : ''}`}
               aria-expanded={logsOpen}
               aria-controls={logsOpen ? logsBoxId : undefined}
