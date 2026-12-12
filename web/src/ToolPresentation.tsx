@@ -682,21 +682,7 @@ function TodoCard({ presentation, t }: { presentation: TodoPresentation; t: (zh:
   const done = presentation.tasks.filter(task => task.status === 'completed').length;
   const total = presentation.tasks.length;
   const allDone = total > 0 && done === total;
-  return (
-    <ActionSlip
-      className="tp-slip tp-todo"
-      tone={allDone ? 'live' : 'neutral'}
-      compact
-      role="group"
-      ariaLabel={t('任务列表', 'Task list')}
-      icon={<ListTodo size={16} aria-hidden="true" />}
-      title={t('任务列表', 'Tasks')}
-      status={
-        <span className="tabular-nums" role="status">
-          {done}/{total}
-        </span>
-      }
-    >
+  const list = (
       <ul className="tp-todo-list">
         {presentation.tasks.map(task => (
           <li key={task.id} className={`tp-todo-item is-${task.status}`}>
@@ -716,6 +702,29 @@ function TodoCard({ presentation, t }: { presentation: TodoPresentation; t: (zh:
           <li className="tp-todo-empty">{t('暂无任务', 'No tasks')}</li>
         ) : null}
       </ul>
+  );
+  if (allDone) {
+    return (
+      <details className="tp-completed-tasks">
+        <summary className="tabular-nums">
+          {t(`已完成 ${total} 项任务`, `${total} ${total === 1 ? 'task' : 'tasks'} completed`)}
+        </summary>
+        {list}
+      </details>
+    );
+  }
+  return (
+    <ActionSlip
+      className="tp-slip tp-todo"
+      tone="neutral"
+      compact
+      role="group"
+      ariaLabel={t('任务列表', 'Task list')}
+      icon={<ListTodo size={16} aria-hidden="true" />}
+      title={t('任务列表', 'Tasks')}
+      status={<span className="tabular-nums" role="status">{done}/{total}</span>}
+    >
+      {list}
     </ActionSlip>
   );
 }
@@ -1200,9 +1209,15 @@ export function QuestionnaireCard({
               type="button"
               className="qa-head-main qa-head-toggle"
               aria-expanded={!isCollapsed}
-              aria-controls={bodyRegionId}
+              aria-controls={isCollapsed ? undefined : bodyRegionId}
+              title={isCollapsed ? t('展开问题', 'Expand question') : t('收起问题', 'Collapse question')}
               onClick={() => setCollapsed(!isCollapsed)}
             >
+              <ChevronDown
+                size={18}
+                aria-hidden="true"
+                className={`qa-collapse-chevron${isCollapsed ? ' is-collapsed' : ''}`}
+              />
               {headMainContent}
             </button>
           ) : (
@@ -1251,24 +1266,6 @@ export function QuestionnaireCard({
                   <ChevronRight size={14} aria-hidden="true" />
                 </button>
               </div>
-            ) : null}
-
-            {collapsible ? (
-              <button
-                type="button"
-                className="qa-icon-btn"
-                aria-expanded={!isCollapsed}
-                aria-controls={bodyRegionId}
-                title={isCollapsed ? t('展开', 'Expand') : t('收起', 'Collapse')}
-                aria-label={isCollapsed ? t('展开问题', 'Expand question') : t('收起问题', 'Collapse question')}
-                onClick={() => setCollapsed(!isCollapsed)}
-              >
-                <ChevronDown
-                  size={14}
-                  aria-hidden="true"
-                  className={`qa-collapse-chevron${isCollapsed ? ' is-collapsed' : ''}`}
-                />
-              </button>
             ) : null}
 
             {isBubbleDismissible ? (

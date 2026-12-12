@@ -1,17 +1,9 @@
-import {
-  Download,
-  Eye,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileText,
-  Film,
-} from 'lucide-react';
+import { Download, Eye } from 'lucide-react';
+import { Button } from '../components/ui';
+import { FileKindIcon } from './FilePreviewModal';
 import { useText } from '../ui';
 import { formatFileSize, getFileBadgeLabel, publishedPresentationToRecord } from './bodyParts';
 import type {
-  CenterFileKind,
   CenterFilePublishedPresentation,
   CenterFileRecord,
   CenterFileResolveItem,
@@ -24,23 +16,6 @@ export interface PublishedFileCardProps {
   onPreview: (file: CenterFileRecord, presentation: CenterFilePublishedPresentation) => void;
   onDownload: (file: CenterFileRecord, presentation: CenterFilePublishedPresentation) => void;
   className?: string;
-}
-
-function FileKindIcon({ kind }: { kind: CenterFileKind }) {
-  switch (kind) {
-    case 'image':
-      return <FileImage size={17} aria-hidden="true" />;
-    case 'pdf':
-      return <FileText size={17} aria-hidden="true" />;
-    case 'text':
-      return <FileCode2 size={17} aria-hidden="true" />;
-    case 'archive':
-      return <FileArchive size={17} aria-hidden="true" />;
-    case 'media':
-      return <Film size={17} aria-hidden="true" />;
-    default:
-      return <File size={17} aria-hidden="true" />;
-  }
 }
 
 export function PublishedFileCard({
@@ -65,7 +40,7 @@ export function PublishedFileCard({
     >
       <div className="cf-published-card-left">
         <span className="cf-published-card-icon" aria-hidden="true">
-          <FileKindIcon kind={record.kind} />
+          <FileKindIcon kind={record.kind} size={22} />
         </span>
         <div className="cf-published-card-info">
           <div className="cf-published-card-name" title={record.name}>
@@ -84,24 +59,24 @@ export function PublishedFileCard({
       </div>
 
       <div className="cf-published-card-actions">
-        <button
-          type="button"
-          className="cf-published-card-btn"
+        <Button
+          size="sm"
+          variant="ghost"
+          leadingIcon={<Eye />}
           disabled={isRemoved}
           onClick={() => onPreview(record, presentation)}
         >
-          <Eye size={13} aria-hidden="true" />
-          <span>{record.previewKind === 'none' ? t('详情', 'Details') : t('预览', 'Preview')}</span>
-        </button>
-        <button
-          type="button"
-          className="cf-published-card-btn is-primary"
+          {record.previewKind === 'none' ? t('详情', 'Details') : t('预览', 'Preview')}
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          leadingIcon={<Download />}
           disabled={isRemoved}
           onClick={() => onDownload(record, presentation)}
         >
-          <Download size={13} aria-hidden="true" />
-          <span>{t('下载', 'Download')}</span>
-        </button>
+          {t('下载', 'Download')}
+        </Button>
       </div>
     </div>
   );

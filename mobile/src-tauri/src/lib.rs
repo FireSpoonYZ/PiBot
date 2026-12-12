@@ -128,6 +128,7 @@ const ALLOWED_METHODS: &[&str] = &[
   "clientObserve",
   "clientUnobserve",
   "clientChatVisibility",
+  "clientChatRead",
   // 客户端自更新：固定方法名直达默认进程 ClientUpdater。
   "updateStatus",
   "updateCheck",

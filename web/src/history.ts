@@ -128,9 +128,8 @@ export function filterHistoryAfterCutoff<T extends Record<string, unknown>>(item
   return items.filter(item => item.kind !== 'pi.reset' && (cutoff <= 0 || numericRawEntryId(item) > cutoff));
 }
 
-export interface BotHistoryReadResult<T = Record<string, unknown>> {
+export interface BotHistoryReadResult<T = Record<string, unknown>> extends HistoryBoundary {
   items: T[];
-  clearedThroughEntryId?: number;
 }
 
 /** 手机从头重读；桌面自行调度全量回退，逐页处理清空和续读锚点。只交付完整的一轮。 */
@@ -173,6 +172,7 @@ export async function fetchBotHistoryPages<T extends Record<string, unknown>>(
     return {
       items: filterHistoryAfterCutoff(all, Math.max(cutoff, effectiveCutoff ?? 0)),
       ...(effectiveCutoff !== undefined ? { clearedThroughEntryId: effectiveCutoff } : {}),
+      ...(boundary.historyLineage !== undefined ? { historyLineage: boundary.historyLineage } : {}),
     };
   }
 }

@@ -24,6 +24,7 @@ import { collectBotDirectory } from './bot-directory.js';
 import {
   botDirectoryKey,
   compareBotDirectoryEntries,
+  copyDirectoryBot,
   createBotSyncState,
 } from './bot-directory-sync.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
@@ -914,6 +915,42 @@ export function openDesktopClient(options) {
     }
   }
 
+  function isBoundCenterRelay() {
+    return Boolean(
+      centerState === 'ready' &&
+      centerClient &&
+      activeSession?.kind === 'relay' &&
+      centerRelayConnection &&
+      redactedConn?.kind === 'relay' &&
+      redactedConn.url === centerRelayConnection.url &&
+      redactedConn.deviceId === centerRelayConnection.deviceId,
+    );
+  }
+
+  function syncReading(params, signal) {
+    if (!isBoundCenterRelay()) throw brokerError('NOT_CONNECTED', 'not-sent', 'reading sync requires the active Center relay');
+    rejectUnknownFields(params, new Set(['groupId', 'keys', 'updates', 'pins']), 'reading sync');
+    const validKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key);
+    const validKeys = (keys, limit) => Array.isArray(keys) && keys.length <= limit && keys.every(validKey);
+    const { keys, groupId, updates, pins } = params;
+    if (!validKeys(keys, 256) || (groupId !== undefined &&
+        (typeof groupId !== 'string' || !groupId || groupId.length > 128))) throw invalid('invalid reading query');
+    if (updates !== undefined) {
+      if (!Array.isArray(updates) || updates.length > 256) throw invalid('invalid reading updates');
+      for (const update of updates) {
+        if (!isPlainObject(update) || !validKey(update.key) || !Number.isSafeInteger(update.position) ||
+            update.position <= 0) throw invalid('invalid reading position');
+        rejectUnknownFields(update, new Set(['key', 'position']), 'reading update');
+      }
+    }
+    if (pins !== undefined) {
+      if (!isPlainObject(pins) || !Number.isSafeInteger(pins.revision) || pins.revision < 0 ||
+          !validKeys(pins.keys, 128) || new Set(pins.keys).size !== pins.keys.length) throw invalid('invalid pin order');
+      rejectUnknownFields(pins, new Set(['revision', 'keys']), 'reading pins');
+    }
+    return runCenterAction(client => client.syncReading(params, signal));
+  }
+
   async function modelPickerOperation(params, signal, write) {
     rejectUnknownFields(params, new Set(write ? ['modelRef', 'starred'] : []), 'model picker params');
     if (write && (typeof params.modelRef !== 'string' || params.modelRef.length > 512 ||
@@ -1641,6 +1678,8 @@ export function openDesktopClient(options) {
         b.isPrimary ? 1 : 0,
         b.archivedAt ?? '',
         b.lastActivityAt ?? '',
+        b.lastPreview ?? null,
+        b.lastReply ?? null,
         b.primaryConversationId ?? '',
       ])
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -1683,7 +1722,7 @@ export function openDesktopClient(options) {
   function mergeLiveBotsWithCenter(liveBots, device, knownByKey) {
     return liveBots.map((rawBot) => {
       const bot = {
-        ...rawBot,
+        ...copyDirectoryBot(rawBot),
         description: rawBot.description ?? '',
         isPrimary: Boolean(rawBot.isPrimary),
         lastActivityAt: rawBot.lastActivityAt ?? null,
@@ -2017,15 +2056,7 @@ export function openDesktopClient(options) {
 
   async function opBotDirectory(params, reqSignal) {
     rejectUnknownFields(params, new Set(), 'bot_directory params');
-    const isCenterRelaySession = Boolean(
-      centerState === 'ready' &&
-      centerClient &&
-      activeSession?.kind === 'relay' &&
-      centerRelayConnection &&
-      redactedConn?.kind === 'relay' &&
-      redactedConn.url === centerRelayConnection.url &&
-      redactedConn.deviceId === centerRelayConnection.deviceId,
-    );
+    const isCenterRelaySession = isBoundCenterRelay();
     const supportsDirectoryPush = Boolean(
       isCenterRelaySession &&
       typeof centerClient.getBotSync === 'function' &&
@@ -2099,7 +2130,7 @@ export function openDesktopClient(options) {
       if (!unavailable.has(bot.deviceId)) continue;
       const device = deviceById.get(bot.deviceId);
       directory.bots.push({
-        ...bot, role: bot.name, description: bot.description ?? '', cwd: bot.cwd ?? '',
+        ...copyDirectoryBot(bot), role: bot.name, description: bot.description ?? '', cwd: bot.cwd ?? '',
         modelRef: bot.resolvedModel?.effectiveModelRef ?? bot.modelRef ?? null,
         ...(bot.resolvedModel ? { resolvedModel: bot.resolvedModel } : {}),
         primaryConversationId: bot.primaryConversationId ?? '',
@@ -2778,6 +2809,7 @@ export function openDesktopClient(options) {
     ['center_store', opCenterStore],
     ['center_owner_session', (params, signal) => ownerOperation(params, signal, 'session')],
     ['center_owner_login', (params, signal) => ownerOperation(params, signal, 'login')],
+    ['center_reading_sync', syncReading],
     ['center_model_picker_get', (params, signal) => modelPickerOperation(params, signal, false)],
     ['center_model_star_set', (params, signal) => modelPickerOperation(params, signal, true)],
     ['center_bot_model_get', (params, signal) => ownerOperation(params, signal, 'get')],

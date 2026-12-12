@@ -5,6 +5,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { Check, Copy, TextWrap } from 'lucide-react';
 import { copyToClipboard } from './center-admin/primitives';
+import { CollapsibleUserBubble } from './chat-enhancements/CollapsibleUserBubble';
 import { splitMarkdownBlocks } from './markdownBlocks.ts';
 import { HighlightedCode, parseCodeLanguage } from './markdownHighlight';
 import { classifyMarkdownLink } from './markdownLink';
@@ -16,6 +17,8 @@ export { splitMarkdownBlocks, type MarkdownBlock } from './markdownBlocks.ts';
 
 export interface MarkdownProps {
   text: string;
+  /** Only opt in for chat output, never for approval or permission details. */
+  foldLongCode?: boolean;
   /** 覆盖 HTTPS 网页打开方式（桌面端 Tauri 没有 mobile 桥时传入）。 */
   onOpenLink?: (href: string) => void | Promise<unknown>;
 }
@@ -54,6 +57,7 @@ function extractCodeFromPreChildren(children: ReactNode): { code: string; langua
 
 interface MarkdownCodeBlockProps {
   code: string;
+  foldLongCode: boolean;
   language: string;
   onCopyError: (message: string) => void;
   onCopySuccess: () => void;
@@ -61,6 +65,7 @@ interface MarkdownCodeBlockProps {
 
 const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   code,
+  foldLongCode,
   language,
   onCopyError,
   onCopySuccess,
@@ -97,9 +102,17 @@ const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
     }, 2400);
   }, [code, onCopyError, onCopySuccess, t]);
 
+  const body = (
+    <pre className={`md-code-pre${wrapped ? ' is-wrapped' : ''}`} tabIndex={0}>
+      <code className={language !== 'code' ? `language-${language}` : undefined}>
+        <HighlightedCode code={code} language={language} />
+      </code>
+    </pre>
+  );
+
   return (
     <div className={`md-code-card${wrapped ? ' is-wrapped' : ''}`} data-language={language}>
-      <div className="md-code-header">
+      <div className="md-code-header" data-find-skip="true" data-no-quote="true">
         <span className="md-code-lang">{language}</span>
         <div className="md-code-actions">
           <button
@@ -109,8 +122,8 @@ const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
             onClick={() => setWrapped((prev) => !prev)}
             title={wrapped ? t('取消自动换行', 'Disable word wrap') : t('自动换行', 'Wrap lines')}
           >
-            <TextWrap size={13} aria-hidden="true" />
-            <span>{t('换行', 'Wrap')}</span>
+            <TextWrap size={18} aria-hidden="true" />
+            <span className="sr-only">{t('自动换行', 'Wrap lines')}</span>
           </button>
           <button
             type="button"
@@ -118,8 +131,8 @@ const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
             onClick={() => { void handleCopy(); }}
             title={copyState === 'copied' ? t('已复制', 'Copied') : t('复制代码', 'Copy code')}
           >
-            {copyState === 'copied' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            <span>
+            {copyState === 'copied' ? <Check size={18} aria-hidden="true" /> : <Copy size={18} aria-hidden="true" />}
+            <span aria-live="polite">
               {copyState === 'copied'
                 ? t('已复制', 'Copied')
                 : copyState === 'error'
@@ -129,11 +142,11 @@ const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
           </button>
         </div>
       </div>
-      <pre className={`md-code-pre${wrapped ? ' is-wrapped' : ''}`} tabIndex={0}>
-        <code className={language !== 'code' ? `language-${language}` : undefined}>
-          <HighlightedCode code={code} language={language} />
-        </code>
-      </pre>
+      {foldLongCode ? (
+        <CollapsibleUserBubble text={code} maxLines={18} maxChars={Infinity} collapsedMaxHeight={288}>
+          {body}
+        </CollapsibleUserBubble>
+      ) : body}
     </div>
   );
 });
@@ -159,7 +172,7 @@ const MarkdownProseBlock = memo(function MarkdownProseBlock({
   );
 });
 
-export const Markdown = memo(function Markdown({ text, onOpenLink }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, onOpenLink, foldLongCode = false }: MarkdownProps) {
   const action = useAction();
   const t = useText();
   const [pathNotice, setPathNotice] = useState<{ path: string; copied?: boolean } | null>(null);
@@ -235,6 +248,7 @@ export const Markdown = memo(function Markdown({ text, onOpenLink }: MarkdownPro
         return (
           <MarkdownCodeBlock
             code={extracted.code}
+            foldLongCode={foldLongCode}
             language={extracted.language}
             onCopyError={handleCopyError}
             onCopySuccess={handleCopySuccess}
@@ -248,7 +262,7 @@ export const Markdown = memo(function Markdown({ text, onOpenLink }: MarkdownPro
         <table>{children}</table>
       </div>
     ),
-  }), [handleCopyError, handleCopySuccess, handleOpenWebLink, handleShowHostPath, t]);
+  }), [foldLongCode, handleCopyError, handleCopySuccess, handleOpenWebLink, handleShowHostPath, t]);
 
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
 
@@ -259,6 +273,7 @@ export const Markdown = memo(function Markdown({ text, onOpenLink }: MarkdownPro
           <MarkdownCodeBlock
             key={`code-${index}`}
             code={block.code}
+            foldLongCode={foldLongCode}
             language={block.language}
             onCopyError={handleCopyError}
             onCopySuccess={handleCopySuccess}

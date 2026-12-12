@@ -571,6 +571,7 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
     },
     botAvatarGet: (targetDeviceId, botId, signal) => request('/api/host/devices/' + encodeURIComponent(targetDeviceId) + '/bots/' + encodeURIComponent(botId) + '/avatar', { signal }),
     botAvatarSet: (targetDeviceId, botId, input, signal) => request('/api/host/devices/' + encodeURIComponent(targetDeviceId) + '/bots/' + encodeURIComponent(botId) + '/avatar', { method: 'PUT', body: input, signal }),
+    syncReading: (input, signal) => request('/api/host/reading-sync', { method: 'POST', body: input, signal }),
     modelPickerGet: signal => request('/api/host/model-picker', { signal }),
     botPresetsGet: signal => request('/api/host/bot-presets', { signal }).catch(err => err?.code === 'CENTER_REQUEST_FAILED' ? ownerRequest('/api/bot-presets', { signal }) : Promise.reject(err)),
     providerAuth: (providerId, signal) => request('/api/host/providers/' + encodeURIComponent(providerId) + '/auth', { signal }),

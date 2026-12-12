@@ -1,7 +1,66 @@
 /* Shared Image Attachments & Multi-Image Gallery Lightbox Styles (Android + Desktop).
- * Uses PiBot design tokens exclusively (Warm Mineral Stone / Obsidian Moss + Always-Dark Stage);
+ * Uses PiBot design tokens and the always-dark stage;
  * zero raw hex/rgb/hsl color literals and full reduced-motion + coarse-pointer support.
  */
+
+/* Keep one image at reading size and tile sets without cropping their contents. */
+.attachments.sent[data-gallery] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.attachments.sent[data-gallery] .image-attachment {
+  --sent-image-max-h: 172px;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--tap-min);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+}
+
+.attachments.sent .image-attachment .image-attachment-open {
+  min-height: var(--tap-min);
+}
+
+.attachments .image-attachment button:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
+}
+
+/* A separate remove target keeps a tap on a thumbnail from deleting it. */
+.attachments:not(.sent) .image-attachment[data-attachment-id] {
+  display: inline-flex;
+  width: auto;
+  height: 56px;
+  align-items: center;
+  background: var(--surface-1);
+  border-radius: 10px;
+}
+
+.attachments:not(.sent) .image-attachment[data-attachment-id] .image-attachment-open {
+  width: 56px;
+  height: 56px;
+}
+
+.attachments:not(.sent) .image-attachment .remove-attachment {
+  position: relative;
+  inset: auto;
+  width: var(--tap-min);
+  height: var(--tap-min);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-secondary);
+}
+
+.attachments:not(.sent) .image-attachment .remove-attachment svg {
+  width: 18px;
+  height: 18px;
+}
 
 /* Error state with inline retry button inside sent/composer attachment boxes */
 .image-attachment .pb-image-error-box {
@@ -10,7 +69,8 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-2, 8px);
-  padding: var(--space-3, 12px);
+  padding: var(--space-2);
+  overflow-wrap: anywhere;
   border: 1px solid var(--state-danger-border, var(--border-default));
   background: var(--state-danger-soft, var(--surface-1));
   color: var(--state-danger-ink, var(--state-danger));
@@ -166,12 +226,8 @@
 .pb-lightbox-group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--stage-dark-border);
-  border-radius: var(--radius-full, 999px);
-  background: var(--media-badge-bg);
-  box-shadow: var(--shadow-popover);
+  gap: 0;
+  min-width: 0;
 }
 
 .pb-lightbox-btn {
@@ -179,9 +235,8 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-width: 34px;
-  min-height: auto;
-  height: 32px;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
   padding: 0 8px;
   border: 0;
   border-radius: var(--radius-full, 999px);
@@ -201,8 +256,8 @@
 }
 
 .pb-lightbox-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   flex: none;
 }
 
@@ -236,8 +291,8 @@
   position: static;
   top: auto;
   right: auto;
-  width: 38px;
-  height: 38px;
+  width: var(--tap-min);
+  height: var(--tap-min);
   min-height: auto;
   padding: 0;
   border: 1px solid var(--stage-dark-border);
@@ -451,8 +506,25 @@
       calc(var(--safe-left, 0px) + var(--space-3, 12px));
   }
 
-  .pb-lightbox-name {
-    display: none;
+  .pb-lightbox-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding-bottom: 0;
+  }
+
+  .pb-lightbox-meta { flex: none; }
+  .pb-lightbox-controls {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0;
+  }
+  .pb-lightbox-group { flex: none; }
+  .pb-lightbox-counter {
+    padding: 0;
+    height: auto;
+    border: 0;
+    background: transparent;
   }
 
   .pb-lightbox-btn-label {
@@ -467,11 +539,6 @@
       calc(var(--safe-left, 0px) + var(--space-3, 12px));
   }
 
-  .pb-lightbox-nav {
-    width: 40px;
-    height: 40px;
-  }
-
   .pb-lightbox-nav.is-prev {
     left: calc(var(--safe-left, 0px) + var(--space-2, 8px));
   }
@@ -482,18 +549,9 @@
 }
 
 @media (pointer: coarse) {
-  .pb-lightbox-btn {
-    min-width: 38px;
-    height: 36px;
-  }
-
-  .image-attachment-viewer-content.pb-lightbox-content .pb-lightbox-topbar .image-attachment-viewer-close.pb-lightbox-close {
-    width: 42px;
-    height: 42px;
-  }
-
+  .pb-lightbox-retry-btn,
   .image-attachment .pb-image-retry-btn {
-    height: 34px;
+    height: var(--tap-min);
     padding: 0 12px;
   }
 }

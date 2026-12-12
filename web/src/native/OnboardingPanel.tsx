@@ -2,7 +2,7 @@
 // 密码只在本组件内存，提交即清；token 不离开原生。沿用 .hst-/.bs- 既有原语，少量 .ob- 补充样式。
 // 配对结果只表示“已登记/已请求连接”，就绪与否始终由 CenterGate 的 center_status/broker 轮询判定。
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
-import { BatteryCharging, Bell, CheckCircle2, Loader2, ScanLine, Server, ShieldCheck } from 'lucide-react';
+import { BatteryCharging, Bell, Loader2, ScanLine, Server, ShieldCheck } from 'lucide-react';
 import { useCenterConnection } from './CenterGate';
 import { mobileClientRequest, mobileHaptic, onboardingAction, onboardingStatus, scanPairingCode } from './tauri-host';
 import { BotHost, type HostSnapshot, type OnboardingActionName, type OnboardingStatus, type PairCenterResult } from './index';
@@ -108,8 +108,7 @@ function WebLoginConfirmView({
       <>
         <div className="hst-row-static">
           <StatusLine tone="success">
-            <CheckCircle2 size={16} aria-hidden="true" />
-            <span>{t('✓ 已确认网页端登录', '✓ Web login confirmed')}</span>
+            {t('已确认网页端登录', 'Web login confirmed')}
           </StatusLine>
         </div>
         <div className="hst-row-static">
@@ -128,11 +127,9 @@ function WebLoginConfirmView({
 
   return (
     <>
-      <div className="hst-row-static">
+      <div className="ob-target">
         <span className="bs-row-title">{t('确认在电脑浏览器登录中心管理？', 'Confirm login to Center Admin in your browser?')}</span>
-      </div>
-      <div className="hst-row-static">
-        <span className="ob-note">{t(`目标中心：${login.centerHost}`, `Target center: ${login.centerHost}`)}</span>
+        <strong>{t(`目标中心：${login.centerHost}`, `Target center: ${login.centerHost}`)}</strong>
       </div>
       {!boundOrigin && (
         <div className="hst-row-static">
@@ -212,7 +209,7 @@ function CenterStatusNotice() {
     >
       {isReconnecting ? (
         <span className="ob-status-text">
-          <Loader2 size={13} className="ob-spin" aria-hidden="true" />
+          <Loader2 size={18} className="ob-spin" aria-hidden="true" />
           <span>{t('正在重连…', 'Reconnecting…')}</span>
         </span>
       ) : null}
@@ -303,11 +300,11 @@ function ManualCenterConnect({ onDone }: { onDone?: () => void }) {
         {centerConn.saved?.url && (
           <button
             type="button"
-            className="hst-btn"
+            className="hst-btn is-danger"
             disabled={centerConn.busy}
             onClick={() => void centerConn.disconnect()}
           >
-            {t('断开并清除凭据', 'Clear Saved')}
+            {t('断开并清除凭据', 'Disconnect and clear credentials')}
           </button>
         )}
         {centerConn.matchesSaved && !centerConn.token.trim() && (
@@ -398,7 +395,7 @@ function PairResultView({ result, onChange, onEdit }: {
         {!result.hostConfigured && !centerConn.ready && (
           <button
             type="button"
-            className="hst-btn"
+            className="hst-btn is-primary"
             disabled={centerConn.busy}
             onClick={() =>
               // repair 不注册新设备也不需密码；结果回填为新的 PairCenterResult，warnings 随其更新。
@@ -414,7 +411,7 @@ function PairResultView({ result, onChange, onEdit }: {
         {!centerConn.ready && (
           <button
             type="button"
-            className="hst-btn"
+            className={result.hostConfigured ? 'hst-btn is-primary' : 'hst-btn'}
             disabled={centerConn.busy || !centerConn.matchesSaved}
             onClick={() => void centerConn.connect()}
           >
@@ -469,7 +466,7 @@ function PairCenterForm({ onDone }: { onDone?: () => void }) {
   // force 只在本机已有保存绑定、或原生明确 ALREADY_CONFIGURED 时出现；它替换的是本机所存绑定。
   const showForce = Boolean(centerConn.saved?.url) || suggestForce;
   return (
-    <form onSubmit={submit}>
+    <form className="ob-flow" onSubmit={submit}>
       <label className="hst-input-row">
         <span className="hst-input-label">{t('中心地址', 'Center URL')}</span>
         <input
@@ -507,7 +504,7 @@ function PairCenterForm({ onDone }: { onDone?: () => void }) {
           placeholder={t('选填，例如：我的手机', 'Optional, e.g. My phone')}
         />
       </label>
-      <label className="hst-input-row ob-textarea-row">
+      <label className="hst-input-row">
         <span className="hst-input-label">{t('CA 证书', 'CA PEM')}</span>
         <textarea
           className="ob-pem"
@@ -706,7 +703,7 @@ function PairCodeForm({
   const hint = paste.kind === 'code'
     ? (mayAutoSubmit
       ? t(`将连接到 ${paste.centerHost}`, `Will connect to ${paste.centerHost}`)
-      : t('本机已有绑定：勾选“替换本机已保存的绑定”后点击配对', 'This device is already bound: tick “Replace the binding saved on this device”, then pair'))
+      : t(`将连接到 ${paste.centerHost}。本机已有绑定：勾选“替换本机已保存的绑定”后点击配对`, `Will connect to ${paste.centerHost}. This device is already bound: tick “Replace the binding saved on this device”, then pair`))
     : paste.kind === 'not-code'
       ? t('这不是配对码或网页登录码。请在中心管理页获取配对码或登录二维码。', 'That is not a pairing or web-login code. Get one from Center Admin.')
       : paste.kind === 'damaged'
@@ -728,34 +725,36 @@ function PairCodeForm({
 
   return (
     <>
-      <div className="hst-row-static">
-        <span className="ob-note">
-          {t('在中心管理的「设备 → 配对设备」扫码或复制配对码。也可扫描网页登录二维码。',
-            'Scan or copy a code from Center Admin → Devices → Pair Device. You can also scan a web login QR code.')}
-        </span>
-      </div>
+      <p className="ob-note">
+        {t('在「中心管理 → 设备 → 配对设备」获取二维码或配对码。也可扫描网页登录二维码，确认浏览器登录。', 'Get a QR or pairing code in Center Admin → Devices → Pair Device. You can also scan a web login QR to approve browser sign-in.')}
+      </p>
       <div className="hst-actions">
-        <button type="button" className="hst-btn is-primary" disabled={working} onClick={scan}>
-          <ScanLine size={16} aria-hidden="true" />
+        <button type="button" className={paste.kind === 'code' ? 'hst-btn' : 'hst-btn is-primary'} disabled={working} onClick={scan}>
+          <ScanLine size={18} aria-hidden="true" />
           <LabelStack
             active={scanning ? t('正在扫码…', 'Scanning…') : t('扫码配对 / 登录', 'Scan QR')}
             labels={[t('正在扫码…', 'Scanning…'), t('扫码配对 / 登录', 'Scan QR')]}
           />
         </button>
       </div>
-      <div className="hst-row-static ob-code-row">
-        <textarea
-          className="ob-code"
-          rows={3}
-          value={text}
-          disabled={centerConn.busy}
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="off"
-          autoCorrect="off"
-          placeholder={t('或在这里粘贴配对码', 'Or paste the pairing code here')}
-          onChange={event => onPaste(event.target.value)}
-        />
+      <div className="ob-code-row">
+        <label className="hst-input-row">
+          <span className="hst-input-label">
+            {mayAutoSubmit ? t('或粘贴配对码，自动配对', 'Or paste a code to pair automatically') : t('或在这里粘贴配对码', 'Or paste the pairing code here')}
+          </span>
+          <textarea
+            className="ob-code"
+            rows={3}
+            value={text}
+            disabled={centerConn.busy}
+            spellCheck={false}
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            placeholder="pibot1.…"
+            onChange={event => onPaste(event.target.value)}
+          />
+        </label>
         <ReservedSlot
           minHeight={20}
           align="center"
@@ -785,19 +784,21 @@ function PairCodeForm({
           <span>{t('替换本机已保存的绑定', 'Replace the binding saved on this device')}</span>
         </label>
       )}
-      <div className="hst-actions">
-        <button
-          type="button"
-          className="hst-btn"
-          disabled={working || paste.kind !== 'code' || !mayAutoSubmit}
-          onClick={() => submit(text)}
-        >
-          <LabelStack
-            active={centerConn.busy ? t('配对中…', 'Pairing…') : t('配对并连接', 'Pair & Connect')}
-            labels={[t('配对中…', 'Pairing…'), t('配对并连接', 'Pair & Connect')]}
-          />
-        </button>
-      </div>
+      {paste.kind !== 'empty' && (
+        <div className="hst-actions">
+          <button
+            type="button"
+            className={paste.kind === 'code' ? 'hst-btn is-primary' : 'hst-btn'}
+            disabled={working || paste.kind !== 'code' || !mayAutoSubmit}
+            onClick={() => submit(text)}
+          >
+            <LabelStack
+              active={centerConn.busy ? t('配对中…', 'Pairing…') : t('配对并连接', 'Pair & Connect')}
+              labels={[t('配对中…', 'Pairing…'), t('配对并连接', 'Pair & Connect')]}
+            />
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -844,22 +845,24 @@ function failureText(failure: { code: string; message: string }, t: Translate): 
 
 /**
  * 中心连接卡：无论是否曾保存过连接，始终以扫码/粘贴配对码为主视图；
- * 所有者密码配对与手动令牌连接统一收进折叠的高级连接方式。
+ * 所有者密码配对与手动令牌连接分别按需展开。
  */
 export function OnboardingPanel({ onDone }: { onDone?: () => void }) {
   const t = useText();
   return (
-    <>
-      <PairCodeForm onDone={onDone} />
-      <Disclosure title={t('高级连接方式', 'Advanced connection options')}>
-        <Section title={t('所有者密码配对', 'Owner password pairing')} bare>
-          <PairCenterForm onDone={onDone} />
-        </Section>
-        <Section title={t('手动令牌连接', 'Manual token connection')} bare>
-          <ManualCenterConnect onDone={onDone} />
-        </Section>
+    <div className="ob-panel">
+      <div className="ob-flow">
+        <PairCodeForm onDone={onDone} />
+      </div>
+      <Disclosure title={t('所有者密码配对', 'Owner password pairing')}>
+        <PairCenterForm onDone={onDone} />
       </Disclosure>
-    </>
+      <Disclosure title={t('手动令牌连接', 'Manual token connection')}>
+        <div className="ob-flow">
+          <ManualCenterConnect onDone={onDone} />
+        </div>
+      </Disclosure>
+    </div>
   );
 }
 
@@ -906,7 +909,7 @@ export function QuickQrScanButton({
   return (
     <>
       <button type="button" className={className} disabled={disabled || scanning} onClick={startScan}>
-        <ScanLine size={15} aria-hidden="true" />
+        <ScanLine size={18} aria-hidden="true" />
         <LabelStack
           active={scanning ? t('扫码中…', 'Scanning…') : t('扫一扫', 'Scan QR')}
           labels={[t('扫码中…', 'Scanning…'), t('扫一扫', 'Scan QR')]}
@@ -917,7 +920,7 @@ export function QuickQrScanButton({
           title={modalState.kind === 'web-login' ? t('网页端登录确认', 'Web Login Confirmation') : t('扫码连接', 'Scan QR Code')}
           onClose={() => setModalState(null)}
         >
-          <Section>
+          <div className="ob-panel ob-flow">
             {modalState.kind === 'web-login' ? (
               <WebLoginConfirmView
                 login={modalState.login}
@@ -934,7 +937,7 @@ export function QuickQrScanButton({
                 }}
               />
             )}
-          </Section>
+          </div>
         </SettingsSheet>
       )}
     </>
@@ -1173,10 +1176,13 @@ export function OnboardingPermissions() {
           {t('刷新状态', 'Refresh status')}
         </button>
       }
-      hint={t('各项权限只影响对应功能，未开启不影响普通对话；从系统设置返回后状态会自动更新。',
-        'Permissions only affect their own features — chat still works without them. Status updates when you return from system settings.')}
+      bare
     >
-      {statusFailed && !status ? (
+      <p className="ob-note">
+        {t('各项权限只影响对应功能，未开启不影响普通对话；从系统设置返回后状态会自动更新。',
+          'Permissions only affect their own features — chat still works without them. Status updates when you return from system settings.')}
+      </p>
+      <div className="ob-permissions">{statusFailed && !status ? (
         <Row
           icon={<ShieldCheck />}
           title={t('无法读取本机权限状态', 'Could not read device permissions')}
@@ -1372,7 +1378,7 @@ export function OnboardingPermissions() {
           )}
           <PairWarnings warnings={repairResult?.warnings} />
         </>
-      )}
+      )}</div>
     </Section>
   );
 }

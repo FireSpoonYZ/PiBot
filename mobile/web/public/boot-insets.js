@@ -29,7 +29,7 @@
   style.colorScheme = resolvedTheme;
   try {
     var themeMeta = document.querySelector('meta[name="theme-color"]');
-    var themeColor = isDark ? '#141614' : '#F7F6F2';
+    var themeColor = isDark ? '#12151B' : '#FBFCFE';
     if (themeMeta) {
       themeMeta.setAttribute('content', themeColor);
     } else if (document.head) {

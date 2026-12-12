@@ -1,10 +1,10 @@
 // 设置页“客户端更新”分区：桌面 SettingsPanel 与 Android HubSettingsView 共用。
 // 只渲染原生状态与用户明确操作；用户点击“下载并安装”后自动衔接安装，不后台静默更新。
 // 可选区块（新版本、进度条、状态说明、更新说明）使用 SmoothExpand 按需平滑展开，避免空闲大段留白。
-import { CheckCircle2, ChevronDown, Download, Loader2, RefreshCw, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Download, Loader2, RefreshCw, TriangleAlert, XCircle } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useText } from './ui';
-import { Section } from './bot-settings/primitives';
+import { ActionBar, Button, Dialog } from './components/ui';
 import {
   CLIENT_UPDATE_CANCEL_DELAY_MS,
   CLIENT_UPDATE_OPEN_EVENT,
@@ -22,7 +22,6 @@ import {
   type ClientUpdatePhase,
   type ClientUpdateRelease,
 } from './ClientUpdate';
-import { Dialog } from './components/ui/dialog';
 import { useClientUpdate, type ClientUpdateContextValue } from './ClientUpdateProvider';
 import { LabelStack, ReservedSlot, SmoothExpand } from './layout';
 import { useNotice } from './notice';
@@ -107,14 +106,14 @@ export function MobileClientUpdatePrompt({ active, onOpenUpdates }: { active: bo
       <p className="secondary">
         {t(`PiBot ${release?.version ?? ''} 已发布。现在下载并安装更新吗？`, `PiBot ${release?.version ?? ''} is available. Download and install the update now?`)}
       </p>
-      <div className="dialog-actions">
-        <button type="button" className="quiet-button" onClick={dismiss}>{t('稍后', 'Later')}</button>
-        <button type="button" className="button" onClick={() => {
+      <ActionBar className="ui-confirm-actions">
+        <Button variant="ghost" onClick={dismiss}>{t('稍后', 'Later')}</Button>
+        <Button onClick={() => {
           dismiss();
           update?.download();
           onOpenUpdates();
-        }}>{t('下载并安装', 'Download and install')}</button>
-      </div>
+        }}>{t('下载并安装', 'Download and install')}</Button>
+      </ActionBar>
     </Dialog>
   );
 }
@@ -187,6 +186,7 @@ function UpdateSectionBody({
 }) {
   const t = useText();
   const notesPanelId = useId();
+  const stopConfirmId = useId();
   const {
     status,
     pending,
@@ -215,9 +215,6 @@ function UpdateSectionBody({
   }, [ready, centerKey]);
 
   const isDesktop = variant === 'desktop';
-  const primaryBtn = isDesktop ? 'primary-button cu-action-btn' : 'hst-btn is-primary cu-action-btn';
-  const secondaryBtn = isDesktop ? 'secondary-button cu-action-btn' : 'hst-btn cu-action-btn';
-  const dangerBtn = isDesktop ? 'primary-button danger-button cu-action-btn' : 'hst-btn is-danger cu-action-btn';
 
   const rawPhase: ClientUpdatePhase = status?.phase ?? (pending === 'check' ? 'checking' : 'idle');
   const checking = pending === 'check' || rawPhase === 'checking';
@@ -325,7 +322,7 @@ function UpdateSectionBody({
   const statusSummary = installing
     ? t('正在安装', 'Installing')
     : downloading
-      ? t('正在下载', 'Downloading') + (progress === null ? '' : ' · ' + progress + '%')
+      ? t('正在下载', 'Downloading')
       : phaseLabel(effectivePhase, t);
 
   const releaseSummary = showRelease && release
@@ -344,8 +341,7 @@ function UpdateSectionBody({
       ? 100
       : 0;
 
-  // 常驻固定高度的单行副说明槽：原地收敛“正在查询中心…”与“上次检查：刚刚 / X 分钟前”，
-  // 确保检查更新全程（idle/up-to-date/available <-> checking）操作区 0px 纵向位移。
+  // 查询与上次检查共用一行预留空间；长消息在窄屏换行。
   const lastCheckedText = formatLastChecked(lastCheckedAt, now, t);
   let captionText = '';
   let captionKey = 'empty';
@@ -413,65 +409,38 @@ function UpdateSectionBody({
     statusMessageKey = `message:${effectivePhase}:${status.message}`;
   }
 
-  // 主操作按钮状态（所有常规阶段共用同一按钮与 LabelStack，宽度与高度零变化；
-  // 处理中态使用 aria-busy + .is-busy 保持清晰对比度，仅不可用/取消中才使用 HTML disabled）。
+  // 处理中保持按钮焦点和对比度，仅不可用或正在取消时使用 HTML disabled。
   const isWaitingSystemInstall = !isDesktop && !installing && (effectivePhase === 'waiting-permission' || effectivePhase === 'waiting-install');
   const primaryLabels = isWaitingSystemInstall
     ? [labelContinueInstall, labelReopenInstaller, labelInstalling]
     : [labelCheck, labelChecking, labelDownload, labelDownloading, labelInstall, labelInstalling, labelRetry];
 
   let primaryActive = labelCheck;
-  let primaryClass = secondaryBtn;
   let primaryDisabled = busy;
   let primaryBusy = false;
   let primaryAction: (() => void) | undefined = check;
-  let primaryIcon: ReactNode = <RefreshCw size={13} aria-hidden="true" />;
+  let primaryIcon: ReactNode = <RefreshCw />;
 
   if (isWaitingSystemInstall) {
     primaryActive = effectivePhase === 'waiting-permission' ? labelContinueInstall : labelReopenInstaller;
-    primaryClass = primaryBtn;
-    primaryDisabled = busy;
     primaryAction = () => install(false);
-    primaryIcon = <CheckCircle2 size={13} aria-hidden="true" />;
-  } else if (installing) {
-    primaryActive = labelInstalling;
-    primaryClass = primaryBtn;
+    primaryIcon = <CheckCircle2 />;
+  } else if (installing || downloading || checking) {
+    primaryActive = installing ? labelInstalling : downloading ? labelDownloading : labelChecking;
     primaryBusy = ready && !cancelling;
     primaryDisabled = !ready || cancelling;
     primaryAction = undefined;
-    primaryIcon = <Loader2 size={13} className="cu-spin" aria-hidden="true" />;
-  } else if (downloading) {
-    primaryActive = labelDownloading;
-    primaryClass = primaryBtn;
-    primaryBusy = ready && !cancelling;
-    primaryDisabled = !ready || cancelling;
-    primaryAction = undefined;
-    primaryIcon = <Loader2 size={13} className="cu-spin" aria-hidden="true" />;
-  } else if (checking) {
-    primaryActive = labelChecking;
-    primaryClass = secondaryBtn;
-    primaryBusy = ready && !cancelling;
-    primaryDisabled = !ready || cancelling;
-    primaryAction = undefined;
-    primaryIcon = <RefreshCw size={13} className="cu-spin" aria-hidden="true" />;
+    primaryIcon = <Loader2 className="ui-btn-spinner" />;
   } else if (effectivePhase === 'available') {
     primaryActive = labelDownload;
-    primaryClass = primaryBtn;
-    primaryDisabled = busy;
     primaryAction = download;
-    primaryIcon = <Download size={13} aria-hidden="true" />;
+    primaryIcon = <Download />;
   } else if (effectivePhase === 'downloaded') {
     primaryActive = labelInstall;
-    primaryClass = primaryBtn;
-    primaryDisabled = busy;
     primaryAction = () => install(false);
-    primaryIcon = <CheckCircle2 size={13} aria-hidden="true" />;
+    primaryIcon = <CheckCircle2 />;
   } else if (effectivePhase === 'error') {
     primaryActive = labelRetry;
-    primaryClass = secondaryBtn;
-    primaryDisabled = busy;
-    primaryAction = check;
-    primaryIcon = <RefreshCw size={13} aria-hidden="true" />;
   }
 
   // 次操作按钮（可用时重新检查；下载与移动端等待立即取消；检查仅超过 2.5s 后才出现取消）
@@ -493,11 +462,7 @@ function UpdateSectionBody({
         : (effectivePhase === 'waiting-install' ? labelCancelWaiting : labelCancel);
   const secondaryDisabled = canRecheck ? busy : !canCancelAction;
   const secondaryAction = canRecheck ? check : cancel;
-  const secondaryIcon = canRecheck
-    ? <RefreshCw size={13} aria-hidden="true" />
-    : cancelling
-      ? <Loader2 size={13} className="cu-spin" aria-hidden="true" />
-      : <XCircle size={13} aria-hidden="true" />;
+  const secondaryIcon = canRecheck ? <RefreshCw /> : cancelling ? <Loader2 className="ui-btn-spinner" /> : <XCircle />;
 
   const confirmStopOpen = waiting && confirmStop && !installing;
 
@@ -506,69 +471,33 @@ function UpdateSectionBody({
 
   return (
     <div className="cu-panel">
-      <div className="cu-row">
-        <div className="cu-meta-lines">
-          <div className="cu-line">
-            <span className="cu-label">{t('当前版本', 'Current version')}</span>
-            <span className="cu-value">{status?.currentVersion || '—'}</span>
-          </div>
+      <div role="status" aria-label={t('状态', 'Status')}>
+        <ReservedSlot minHeight={28} className={`cu-phase${effectivePhase === 'error' ? ' is-error' : ''}`} contentKey={effectivePhase}>
+          {statusSummary}
+        </ReservedSlot>
+        <ReservedSlot minHeight={22} className="cu-caption" contentKey={captionKey}>
+          {captionText}
+        </ReservedSlot>
+      </div>
 
-          <div className="cu-status-group">
-            <div className="cu-line">
-              <span className="cu-label">{t('状态', 'Status')}</span>
-              <ReservedSlot inline minHeight={22} align="center" className="cu-value-slot" contentKey={effectivePhase}>
-                <span className={'cu-value' + (effectivePhase === 'error' ? ' is-error' : '')} title={statusSummary}>
-                  {statusSummary}
-                </span>
-              </ReservedSlot>
-            </div>
-            <ReservedSlot
-              minHeight={18}
-              align="center"
-              className="cu-caption-slot"
-              contentKey={captionKey}
-              role="status"
-              aria-live="polite"
-            >
-              {captionText ? (
-                <span className="cu-caption-text" title={captionText}>
-                  {captionText}
-                </span>
-              ) : null}
-            </ReservedSlot>
-          </div>
+      <div className="cu-versions">
+        <div className="cu-line">
+          <span>{t('当前版本', 'Current version')}</span>
+          <span className="cu-value">{status?.currentVersion || '—'}</span>
         </div>
-
-        <SmoothExpand open={hasReleaseRow} className="cu-expand-region">
-          <div className="cu-expand-inner">
-            <div className="cu-line">
-              <span className="cu-label">{t('新版本', 'New version')}</span>
-              <ReservedSlot
-                inline
-                minHeight={22}
-                align="center"
-                className="cu-value-slot"
-                contentKey={hasReleaseRow && release ? release.id : 'none'}
-              >
-                <span
-                  className={'cu-value' + (hasReleaseRow ? '' : ' is-muted')}
-                  title={hasReleaseRow ? releaseSummary : undefined}
-                >
-                  {releaseSummary}
-                </span>
-              </ReservedSlot>
-            </div>
+        <SmoothExpand open={hasReleaseRow}>
+          <div className="cu-line">
+            <span>{t('新版本', 'New version')}</span>
+            <ReservedSlot inline minHeight={22} className="cu-value" contentKey={hasReleaseRow && release ? release.id : 'none'}>
+              {releaseSummary}
+            </ReservedSlot>
           </div>
         </SmoothExpand>
 
-        <SmoothExpand open={progressActive} className="cu-expand-region">
+        <SmoothExpand open={progressActive}>
           <div className="cu-expand-inner">
             <div
-              className={
-                'cu-progress' +
-                (progressActive ? ' is-active' : ' is-idle') +
-                (progressIndeterminate ? ' is-indeterminate' : '')
-              }
+              className={`cu-progress${progressIndeterminate ? ' is-indeterminate' : ''}`}
               role={progressActive ? 'progressbar' : undefined}
               aria-hidden={!progressActive || undefined}
               aria-label={progressActive ? (installing ? t('安装进度', 'Installation progress') : t('下载进度', 'Download progress')) : undefined}
@@ -584,9 +513,9 @@ function UpdateSectionBody({
           </div>
         </SmoothExpand>
 
-        <SmoothExpand open={hasStatusMessage} className="cu-expand-region">
+        <SmoothExpand open={hasStatusMessage}>
           <div
-            className="cu-expand-inner cu-status-wrap"
+            className="cu-expand-inner"
             role={statusMessageTone === 'error' ? 'alert' : 'status'}
             aria-live={statusMessageTone === 'error' ? 'assertive' : 'polite'}
           >
@@ -606,126 +535,93 @@ function UpdateSectionBody({
           </div>
         </SmoothExpand>
 
-        <div className="cu-actions">
-          {waiting && !installing ? (
-            isDesktop ? (
-              <>
-                <button type="button" className={primaryBtn} disabled={busy} onClick={() => { setConfirmStop(false); install(false); }}>
-                  {t('检查任务并继续安装', 'Check tasks and continue installation')}
-                </button>
-                <button type="button" className={secondaryBtn} disabled={busy} onClick={() => { setConfirmStop(false); cancel(); }}>
-                  <span className="cu-btn-icon" aria-hidden="true">
-                    {cancelling ? <Loader2 size={13} className="cu-spin" aria-hidden="true" /> : <XCircle size={13} aria-hidden="true" />}
-                  </span>
-                  <LabelStack active={cancelling ? labelCancelling : labelCancelInstall} labels={[labelCancelInstall, labelCancelling]} />
-                </button>
-                <button type="button" className={secondaryBtn} disabled={busy} aria-expanded={confirmStop} onClick={() => setConfirmStop(prev => !prev)}>
-                  {t('立即安装…', 'Install now…')}
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" className={secondaryBtn} disabled={busy} onClick={() => { setConfirmStop(false); install(false); }}>
-                  {t('等待任务结束后重试', 'Retry after tasks finish')}
-                </button>
-                <button type="button" className={primaryBtn} disabled={busy} aria-expanded={confirmStop} onClick={() => setConfirmStop(prev => !prev)}>
-                  {t('停止活动任务并继续…', 'Stop running tasks and continue…')}
-                </button>
-                <button type="button" className={secondaryBtn} disabled={busy} onClick={() => { setConfirmStop(false); cancel(); }}>
-                  <span className="cu-btn-icon" aria-hidden="true">
-                    {cancelling ? <Loader2 size={13} className="cu-spin" aria-hidden="true" /> : <XCircle size={13} aria-hidden="true" />}
-                  </span>
-                  <LabelStack active={cancelling ? labelCancelling : labelCancel} labels={[labelCancel, labelCancelling]} />
-                </button>
-              </>
-            )
-          ) : (
-            <>
-              <button
-                type="button"
-                className={primaryClass + (primaryBusy ? ' is-busy' : '')}
-                disabled={primaryDisabled}
-                aria-busy={primaryBusy || undefined}
-                onClick={() => {
-                  if (primaryBusy || primaryDisabled) return;
-                  primaryAction?.();
-                }}
-              >
-                <span className="cu-btn-icon" aria-hidden="true">{primaryIcon}</span>
-                <LabelStack active={primaryActive} labels={primaryLabels} />
-              </button>
-              {(canRecheck || canShowCancel) && (
-                <button
-                  type="button"
-                  className={`${secondaryBtn} cu-secondary-action`}
-                  disabled={secondaryDisabled}
-                  onClick={secondaryAction}
-                >
-                  <span className="cu-btn-icon" aria-hidden="true">{secondaryIcon}</span>
-                  <LabelStack active={secondaryActive} labels={secondaryLabels} />
-                </button>
-              )}
-            </>
-          )}
-        </div>
-
-        <SmoothExpand open={hasNotes} className="cu-expand-region">
-          <div className="cu-expand-inner">
-            {hasNotes ? (
-              <button
-                type="button"
-                className={`cu-notes-toggle${notesOpen ? ' is-open' : ''}`}
-                aria-expanded={notesOpen}
-                aria-controls={notesPanelId}
-                onClick={() => setNotesOpen(prev => !prev)}
-              >
-                <ChevronDown size={14} className="cu-notes-chevron" aria-hidden="true" />
-                <LabelStack
-                  align="start"
-                  active={notesOpen ? labelHideNotes : labelShowNotes}
-                  labels={[labelShowNotes, labelHideNotes]}
-                />
-              </button>
-            ) : null}
-          </div>
-        </SmoothExpand>
       </div>
 
-      <SmoothExpand open={hasNotes && notesOpen} className="cu-expand-region">
-        <div id={notesPanelId} className="cu-notes-panel">
-          <pre className="cu-notes">{release?.notes ?? ''}</pre>
-        </div>
-      </SmoothExpand>
+      <ActionBar align="start" className="cu-actions">
+        {waiting && !installing ? (
+          <>
+            <Button disabled={busy} onClick={() => { setConfirmStop(false); install(false); }}>
+              {isDesktop ? t('检查任务并继续安装', 'Check tasks and continue installation') : t('等待任务结束后重试', 'Retry after tasks finish')}
+            </Button>
+            <Button variant="ghost" disabled={busy} leadingIcon={secondaryIcon} onClick={() => { setConfirmStop(false); cancel(); }}>
+              <LabelStack active={cancelling ? labelCancelling : isDesktop ? labelCancelInstall : labelCancel} labels={[isDesktop ? labelCancelInstall : labelCancel, labelCancelling]} />
+            </Button>
+            <Button
+              variant="ghost"
+              className="cu-stop-trigger"
+              leadingIcon={<TriangleAlert />}
+              disabled={busy}
+              aria-expanded={confirmStop}
+              aria-controls={stopConfirmId}
+              onClick={() => setConfirmStop(prev => !prev)}
+            >
+              {t('停止活动任务并继续…', 'Stop running tasks and continue…')}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              disabled={primaryDisabled}
+              aria-busy={primaryBusy || undefined}
+              aria-disabled={primaryBusy || undefined}
+              leadingIcon={primaryIcon}
+              onClick={() => {
+                if (primaryBusy || primaryDisabled) return;
+                primaryAction?.();
+              }}
+            >
+              <LabelStack active={primaryActive} labels={primaryLabels} />
+            </Button>
+            {(canRecheck || canShowCancel) && (
+              <Button variant="ghost" disabled={secondaryDisabled} leadingIcon={secondaryIcon} onClick={secondaryAction}>
+                <LabelStack active={secondaryActive} labels={secondaryLabels} />
+              </Button>
+            )}
+          </>
+        )}
+      </ActionBar>
 
-      <SmoothExpand open={confirmStopOpen} className="cu-expand-region">
-        <div className="cu-stop-confirm-wrap">
+      <SmoothExpand open={confirmStopOpen}>
+        <div id={stopConfirmId} className="cu-expand-inner">
           <div className="cu-stop-confirm" role="group" aria-label={t('确认停止活动任务', 'Confirm stopping running tasks')}>
             <p className="cu-message">
               {taskCount === null
                 ? t('继续会停止当前活动任务。任务数量暂未上报。', 'Continuing stops active tasks. The task count is unavailable.')
                 : t(`继续会停止本机活动任务（上次检查为 ${taskCount} 个）并开始安装。`, `Continuing stops local tasks (${taskCount} at the last check) and starts installation.`)}
             </p>
-            <div className="cu-actions">
-              <button
-                type="button"
-                className={secondaryBtn}
-                tabIndex={confirmStopOpen ? undefined : -1}
-                onClick={() => setConfirmStop(false)}
-              >
+            <ActionBar className="cu-actions">
+              <Button variant="ghost" tabIndex={confirmStopOpen ? undefined : -1} onClick={() => setConfirmStop(false)}>
                 {t('返回', 'Back')}
-              </button>
-              <button
-                type="button"
-                className={dangerBtn}
+              </Button>
+              <Button
+                variant="danger"
                 disabled={busy || !confirmStopOpen}
                 tabIndex={confirmStopOpen ? undefined : -1}
                 onClick={() => { setConfirmStop(false); install(true); }}
               >
                 {t('停止任务并安装', 'Stop tasks and install')}
-              </button>
-            </div>
+              </Button>
+            </ActionBar>
           </div>
         </div>
+      </SmoothExpand>
+
+      <SmoothExpand open={hasNotes}>
+        {hasNotes && (
+          <Button
+            variant="ghost"
+            className="cu-notes-toggle"
+            aria-expanded={notesOpen}
+            aria-controls={notesPanelId}
+            leadingIcon={<ChevronDown />}
+            onClick={() => setNotesOpen(prev => !prev)}
+          >
+            <LabelStack align="start" active={notesOpen ? labelHideNotes : labelShowNotes} labels={[labelShowNotes, labelHideNotes]} />
+          </Button>
+        )}
+      </SmoothExpand>
+      <SmoothExpand open={hasNotes && notesOpen}>
+        <pre id={notesPanelId} className="cu-notes">{release?.notes ?? ''}</pre>
       </SmoothExpand>
     </div>
   );
@@ -734,18 +630,5 @@ function UpdateSectionBody({
 export function ClientUpdateSection(props: { variant: 'desktop' | 'mobile' }) {
   const update = useClientUpdate();
   if (!update) return null;
-  if (props.variant === 'desktop') {
-    return (
-      <section className="settings-section cu-desktop">
-        <UpdateSectionBody update={update} variant="desktop" />
-      </section>
-    );
-  }
-  return (
-    <Section>
-      <div className="cu-mobile">
-        <UpdateSectionBody update={update} variant="mobile" />
-      </div>
-    </Section>
-  );
+  return <UpdateSectionBody update={update} variant={props.variant} />;
 }

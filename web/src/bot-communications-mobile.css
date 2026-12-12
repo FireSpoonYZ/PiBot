@@ -3,13 +3,15 @@
 
 .bot-chat-bubble.is-peer,
 .bot-chat-bubble.user.is-peer {
-  --table-edge-bg: var(--surface);
-  background: color-mix(in srgb, var(--surface) 82%, var(--bg));
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
-  border-radius: 14px 14px 14px 4px;
+  --table-edge-bg: var(--ground);
+  background: transparent;
+  color: var(--ink-primary);
+  border: 0;
+  border-left: 2px solid var(--border-default);
+  border-radius: 0;
+  padding: 4px 0 4px 12px;
   align-self: flex-start;
-  max-width: 82%;
+  max-width: 100%;
 }
 
 .bot-chat-bubble.is-peer .bot-chat-attribution {
@@ -17,9 +19,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  font-size: .72rem;
-  line-height: 1.3;
-  color: color-mix(in srgb, currentColor 62%, transparent);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  color: var(--ink-secondary);
   margin-bottom: 4px;
 }
 
@@ -29,24 +31,22 @@
   align-items: center;
   gap: 8px;
   align-self: flex-start;
-  max-width: 82%;
-  padding: 8px 12px;
-  margin-bottom: 6px;
-  border-radius: 14px 14px 14px 4px;
-  border: 1px dashed color-mix(in srgb, var(--line) 85%, transparent);
-  background: color-mix(in srgb, var(--surface) 78%, var(--bg));
+  max-width: 100%;
+  padding: 4px 0 4px 12px;
+  margin-bottom: 4px;
+  border-left: 2px solid var(--border-default);
 }
 .bot-chat-peer-working .bot-chat-attribution {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  font-size: .72rem;
-  color: color-mix(in srgb, currentColor 62%, transparent);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
 .bot-chat-peer-working .bot-chat-peer-working-text {
-  font-size: .78rem;
-  color: color-mix(in srgb, currentColor 55%, transparent);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
 
 /* 署名行的来源胶囊（dm=私聊 / room=群聊 / 设备）。字段名跟共享 Attribution schema 一致。 */

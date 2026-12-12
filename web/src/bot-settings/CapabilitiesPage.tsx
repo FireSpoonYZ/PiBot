@@ -1,7 +1,7 @@
 // 单 Bot 工具与插件配置页（默认 mode="tools" 过滤掉 skill，由 BotSkillsPage 专属承接）：
 // 无密码墙、无内部版本/底层状态术语、无裸 JSON 框；开启开关时自动先触发全局启用。
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { ChevronRight, ExternalLink, Plug } from 'lucide-react';
+import { ExternalLink, Plug } from 'lucide-react';
 import type { JsonValue } from '../../../center-contract/index.js';
 import type { CenterBotCapabilityEntry } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
@@ -219,7 +219,6 @@ export function CapabilitiesPage({
         <div className="bs-card">
           <Row
             title={t('为本 Bot 启用', 'Enable for this Bot')}
-            subtitle={state.editor?.enabled ? t('当前已启用', 'Enabled') : t('当前未启用', 'Disabled')}
             trailing={(
               <Switch
                 checked={Boolean(state.editor?.enabled)}
@@ -319,10 +318,9 @@ export function CapabilitiesPage({
         <EmptyState
           icon={<Plug aria-hidden="true" />}
           title={mode === 'tools' ? t('尚未安装可用工具或插件', 'No tools or plugins installed yet') : t('暂无可用能力', 'No capabilities installed yet')}
-          hint={t('前往中心管理安装插件或 MCP 工具服务后，可在这里为当前 Bot 按需开启。', 'Install plugins or MCP tools in Center Management, then enable them here.')}
           action={(
             <button type="button" className="bs-btn is-primary is-small" onClick={openCenterProviders}>
-              {t('去中心添加插件或 MCP 工具 →', 'Add plugins or MCP tools in Center →')}
+              {t('在中心添加插件或 MCP 工具', 'Add plugins or MCP tools in Center')}
             </button>
           )}
         />
@@ -354,7 +352,9 @@ export function CapabilitiesPage({
       ? t('正在同步工具设置...', 'Saving tool settings...')
       : modeErrorCount > 0
         ? t(`已启用 ${enabledCount}/${modeEntries.length} 项 · ${modeErrorCount} 项需检查`, `${enabledCount}/${modeEntries.length} enabled · ${modeErrorCount} need attention`)
-        : t(`已为本 Bot 启用 ${enabledCount}/${modeEntries.length} 项工具与插件`, `${enabledCount}/${modeEntries.length} tools & plugins enabled for this Bot`);
+        : mode === 'tools'
+          ? t(`已启用 ${enabledCount}/${modeEntries.length} 项工具与插件`, `${enabledCount}/${modeEntries.length} tools & plugins enabled`)
+          : t(`已启用 ${enabledCount}/${modeEntries.length} 项能力`, `${enabledCount}/${modeEntries.length} capabilities enabled`);
 
     return (
       <>
@@ -362,6 +362,7 @@ export function CapabilitiesPage({
           {readinessText}
         </StatusLine>
         <div className="bs-cap-toolbar">
+          <StatusLine tone={readinessTone}>{readinessText}</StatusLine>
           <SearchField
             value={query}
             onChange={setQuery}
@@ -375,7 +376,8 @@ export function CapabilitiesPage({
           />
         </div>
 
-        <div className="bs-card">
+        <div className="bs-cap-list">
+          {filteredEntries.length === 0 ? <EmptyState title={t('没有匹配项', 'No matches')} /> : null}
           {filteredEntries.map(entry => {
             const inst = entry.installation;
             const botEnabled = Boolean(entry.config?.enabled) && globallyReady(entry);
@@ -387,43 +389,35 @@ export function CapabilitiesPage({
             return (
               <Row
                 key={inst.installationId}
-                title={inst.displayName}
-                subtitle={
-                  working
-                    ? !globallyReady(entry)
-                      ? t('正在全局启用并授权...', 'Activating and enabling...')
-                      : t('正在保存状态...', 'Saving status...')
-                    : capError
-                      ? t('当前配置或连接需要检查', 'Configuration needs attention')
-                      : !globallyReady(entry)
-                        ? t('开启后将自动启用该工具并授权给当前 Bot', 'Will auto-activate and enable for this Bot')
-                        : botEnabled
-                          ? t('已为本 Bot 启用', 'Enabled for this Bot')
-                          : t('未启用', 'Disabled')
-                }
+                title={(
+                  <span className="bs-cap-name">
+                    {hasParams ? <span className="sr-only">{t('配置', 'Configure')} </span> : null}
+                    {inst.displayName}
+                    {kindFilter === 'all' ? <small>{kindLabel(inst.kind, t)}</small> : null}
+                  </span>
+                )}
+                subtitle={working ? (
+                  !globallyReady(entry)
+                    ? t('正在全局启用并授权…', 'Activating and enabling…')
+                    : t('正在保存状态…', 'Saving status…')
+                ) : (
+                  <>
+                    {capError ? <span className="bs-cap-warning">{t('当前配置或连接需要检查', 'Configuration needs attention')}</span> : null}
+                    {!globallyReady(entry)
+                      ? t('开启后将全局启用并授权给本 Bot', 'Activates globally and grants this Bot access')
+                      : null}
+                  </>
+                )}
                 disabled={savingAny || state.needLogin}
+                chevron={hasParams}
                 onClick={hasParams ? () => state.openEditor(entry) : undefined}
                 trailing={(
-                  <div className="bs-cap-row-meta" onClick={e => e.stopPropagation()}>
-                    <Badge>{kindLabel(inst.kind, t)}</Badge>
-                    <Switch
-                      checked={botEnabled}
-                      label={t(`为本 Bot 启用 ${inst.displayName}`, `Enable ${inst.displayName} for this Bot`)}
-                      disabled={savingAny || state.needLogin}
-                      onChange={next => void state.toggle(entry, next)}
-                    />
-                    {hasParams ? (
-                      <button
-                        type="button"
-                        className="bs-btn is-ghost is-small"
-                        disabled={savingAny || state.needLogin}
-                        aria-label={t(`配置 ${inst.displayName}`, `Configure ${inst.displayName}`)}
-                        onClick={() => state.openEditor(entry)}
-                      >
-                        <ChevronRight aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </div>
+                  <Switch
+                    checked={botEnabled}
+                    label={t(`为本 Bot 启用 ${inst.displayName}`, `Enable ${inst.displayName} for this Bot`)}
+                    disabled={savingAny || state.needLogin}
+                    onChange={next => void state.toggle(entry, next)}
+                  />
                 )}
               />
             );
@@ -451,8 +445,8 @@ export function CapabilitiesPage({
       {editingEntry ? renderEditor(editingEntry) : (
         <>
           {memorySection}
+          <section className="bs-cap-tools">{renderList()}</section>
           {googleSection}
-          {renderList()}
         </>
       )}
     </>
@@ -462,6 +456,7 @@ export function CapabilitiesPage({
     return (
       <SettingsSheet
         title={mode === 'tools' ? t('工具与插件', 'Tools & Plugins') : t('能力与配置', 'Capabilities')}
+        subtitle={botName}
         onClose={onClose}
         onBack={editingEntry ? handleBackFromEditor : undefined}
       >

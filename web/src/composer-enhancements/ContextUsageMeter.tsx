@@ -301,12 +301,9 @@ export function ContextUsageMeter({
   const visualRatio = metrics.used && metrics.used > 0 ? Math.max(0.03, clampedRatio) : clampedRatio;
   const dashOffset = RING_CIRCUMFERENCE * (1 - visualRatio);
 
-  const usageHeadline =
-    metrics.used !== null && metrics.limit !== null
-      ? `${formatCompactTokens(metrics.used)} / ${formatCompactTokens(metrics.limit)}${metrics.percent !== null ? ` (${metrics.percent}%)` : ''}`
-      : metrics.percent !== null
-        ? `${metrics.percent}%`
-        : '—';
+  const usageCounts = metrics.used !== null && metrics.limit !== null
+    ? `${formatCompactTokens(metrics.used)} / ${formatCompactTokens(metrics.limit)}` : '';
+  const usageHeadline = [usageCounts, metrics.percent !== null ? `${metrics.percent}%` : ''].filter(Boolean).join(' · ') || '—';
 
   const triggerAriaLabel = metrics.available
     ? t(`上下文用量 ${usageHeadline}`, `Context usage ${usageHeadline}`)
@@ -416,14 +413,17 @@ export function ContextUsageMeter({
               {metrics.available ? (
                 <>
                   <div className="ce-ctx-summary">
-                    <div className="ce-ctx-summary-row">
-                      <span className="ce-ctx-summary-label">{t('已用 / 上限', 'Used / limit')}</span>
-                      <span className="ce-ctx-summary-value tabular-nums">{usageHeadline}</span>
-                    </div>
+                    {usageCounts ? (
+                      <div className="ce-ctx-summary-row">
+                        <span className="ce-ctx-summary-label">{t('已用 / 上限', 'Used / limit')}</span>
+                        <span className="ce-ctx-summary-value tabular-nums">{usageCounts}</span>
+                      </div>
+                    ) : null}
                     <div
                       className="ce-ctx-bar"
                       role="progressbar"
-                      aria-valuenow={metrics.percent ?? 0}
+                      aria-valuenow={Math.round(clampedRatio * 100)}
+                      aria-valuetext={usageHeadline}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-label={t('上下文占用比例', 'Context usage ratio')}

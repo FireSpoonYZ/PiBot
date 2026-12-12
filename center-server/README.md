@@ -20,6 +20,15 @@ Star 按完整 `provider/modelId` 保存在中心，供该中心的三个客户�
 
 `POST /api/devices` 需要所有者会话与 `x-csrf-token`（与其他管理端写路由相同）。请求 `{displayName, platform, deviceId?, deviceToken?, replaceExisting?}`：`displayName` 去除首尾空白后为 1–64 个字符，`platform` 为 `windows`、`linux`、`macos` 或 `android`；其他字段或取值返回 `400 INVALID_ARGUMENT`。省略设备身份时生成 UUID 和令牌。首次登记返回 `201 {deviceId, deviceToken, displayName, platform}`。客户端先在原生私有存储保存固定 ID/令牌；同 ID、同令牌重试返回 `200` 并复用身份，异令牌返回 `409`。`replaceExisting: true` 为显式重新配对，轮换令牌并保留 Bot/历史；旧令牌随后失效。新 ID 限 1–200 个可见 ASCII 字符，保留 `center-` 前缀。中心中继注册表（`relay.sqlite`）只保存令牌 SHA-256，不写日志。新设备立即出现在 `GET /api/devices`（未连接前 `online: false`），Host 连接时 hello 上报的平台会覆盖登记时的值。
 
+## 个人已读同步
+
+每个中心只有一个个人同步组，所有设备默认关闭。请在浏览器中**用所有者密码登录**，进入「设备」→ 目标设备的更多操作 →「开启个人已读同步」，核对名称和设备 ID 后确认。仅为本人使用的设备开启：组内设备可以共同读取和更新已读进度与置顶顺序，此功能不传输消息正文。升级前的登录会话和扫码登录的会话需要退出后用密码重新登录。旧服务端不显示此入口。
+
+- 管理页用 `GET /api/devices?readingSync=1` 读取 `readingSyncEnabled` 和不透明的 `readingSyncCredentialVersion`，用 `PUT /api/devices/:deviceId/reading-sync` 提交 `{enabled, credentialVersion}`。仅密码登录的所有者会话可以操作，写入还需 `x-csrf-token`；设备管理权限、OAuth、Bot 和 MCP 均不授予此权限。重绑或中心重启后旧版本标签失效（409，需重新核对设备）。
+- 同一菜单可关闭同步。设备撤销或换绑不会继承授权；最后一台退出后，中心清空组内记录，下次启用时生成新的随机组 ID。组、成员、进度和置顶顺序保存在 `center.sqlite`，不写入 Bot 目录或配置快照。
+- Host 使用现有设备认证轮询 `POST /api/host/reading-sync`，请求 `{groupId?, keys, updates?: [{key, position}], pins?: {revision, keys}}`。仅接受列出的字段，所有 key 均为客户端计算的 64 位小写十六进制 SHA-256；`keys`、`updates` 各最多 256 项，`position` 为正安全整数，置顶最多 128 个不重复的 key。每次请求上限 64 KiB，每台设备每分钟最多 120 次；组内进度最多 65,536 个 key，超限整批回滚（413），不淘汰旧进度。
+- 设备认证失败返回 401，已认证但未入组只返回 `{enabled:false}`。入组后返回 `{enabled:true, groupId, positions, pins:{revision, keys}}`。首次省略 `groupId` 或 ID 不匹配时只读，返回当前组 ID、置顶列表以及 `keys` 中已有的进度。ID 匹配时同一 key 的进度只取最大值，响应还包含本次更新涉及的进度。置顶版本从 0 开始，提交版本与当前值相等时替换整个顺序并递增；版本冲突返回当前置顶，不覆盖、不影响进度合并。
+
 ## 配对码
 
 所有者在管理页为新设备签发一次性配对码，设备无需输入所有者密码。线格式 `pibot1.` + base64url(JSON `{u, c, a?}`)：`u` 为 `publicUrl` 的 origin，`c` 为 24 字节随机密钥（32 个 base64url 字符），`a` 为已保存的私有 CA（PEM，可选）。中心只保存 `c` 的 SHA-256；10 分钟有效，单次使用。

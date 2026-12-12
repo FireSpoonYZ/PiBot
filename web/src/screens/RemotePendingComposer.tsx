@@ -33,9 +33,7 @@ import { isQueueRecallEditorCurrent, type CaptureRemoteQueueEditor } from '../qu
 import type { QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
-  createPastedTextAttachment,
   shouldConvertPasteToTextPill,
-  type PastedTextAttachment,
 } from '../composer-enhancements';
 import {
   IMAGE_MAX_COUNT,
@@ -74,6 +72,7 @@ export interface RemotePendingComposerProps {
   api: DesktopPanelApi;
   identity: DesktopIdentity;
   botId: string;
+  conversationId?: string | null;
   botRole: string;
   editorSession: number;
   queueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
@@ -120,20 +119,13 @@ export interface RemotePendingComposerProps {
   onOpenContext?: () => void;
 }
 
-function useRemoteDraft({ api, identity, botId, activeQuote }: RemotePendingComposerProps) {
-  const composer = useChatComposer({ api, identity, target: { kind: 'primary', id: botId } });
-  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
-  const pastedTextCounterRef = useRef(1);
+function useRemoteDraft({ api, identity, botId, conversationId, activeQuote }: RemotePendingComposerProps) {
+  const composer = useChatComposer({ api, identity, target: { kind: 'primary', id: botId, conversationId } });
   // 旧编辑器发起的发送结算时，不能覆盖返回后选中的新引用。
   const activeQuoteRef = useRef(activeQuote);
   activeQuoteRef.current = activeQuote;
 
-  useEffect(() => {
-    setPastedTexts([]);
-    pastedTextCounterRef.current = 1;
-  }, [botId, identity.profileId, identity.targetDeviceId, identity.generation, composer.key]);
-
-  return { composer, pastedTexts, setPastedTexts, pastedTextCounterRef, activeQuoteRef };
+  return { composer, pastedTexts: composer.pastedTexts, activeQuoteRef };
 }
 
 /** 聊天被资料页覆盖时保留原草稿和在途发送的结算注册，但卸载编辑器及其副作用。 */
@@ -145,8 +137,6 @@ export function RemotePendingComposer(props: RemotePendingComposerProps) {
 function RemotePendingEditor({
   composer,
   pastedTexts,
-  setPastedTexts,
-  pastedTextCounterRef,
   activeQuoteRef,
   api,
   identity,
@@ -700,6 +690,7 @@ function RemotePendingEditor({
     }
     const textBefore = composerTextRef.current;
     const keyBefore = composerKeyRef.current;
+    const resumeDraft = composer.suspendCommandDraft(command);
     slashBusyRef.current = true;
     setSlashBusy(command);
     // 进度提示由 Host 的 clearNotice（status）统一展示；此处不重复写错误卡片。
@@ -723,6 +714,7 @@ function RemotePendingEditor({
     } catch (error) {
       if (mountedRef.current) setNotice(errorText(error));
     } finally {
+      resumeDraft?.();
       slashBusyRef.current = false;
       if (mountedRef.current) setSlashBusy(undefined);
     }
@@ -793,7 +785,6 @@ function RemotePendingEditor({
     }
     if (!composerReceiptIdentityCurrent(api, identity)) return;
     const { rawText: trimmed, payload } = prepared;
-    const capturedPastedTexts = pastedTexts;
     const capturedQuote = activeQuote;
     const frozenTaskContext = taskContext;
     composerSessionRef.current += 1;
@@ -806,12 +797,6 @@ function RemotePendingEditor({
       ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     }, action => {
-      if (capturedPastedTexts.length) {
-        setPastedTexts(prev => {
-          const rest = prev.filter(item => !capturedPastedTexts.includes(item));
-          return action === 'restore' ? [...capturedPastedTexts, ...rest] : rest;
-        });
-      }
       if (capturedQuote) {
         if (action === 'consume' && activeQuoteRef.current === capturedQuote) onClearQuote?.();
         if (action === 'restore' && (!activeQuoteRef.current || activeQuoteRef.current === capturedQuote)) onRestoreQuote?.(capturedQuote);
@@ -877,54 +862,56 @@ function RemotePendingEditor({
         anchorRef={composerRowRef}
       />
 
-      <SmoothExpand open={uploadItems.length > 0}>
-        {uploadItems.length > 0 ? (
-          <div style={{ marginBottom: 6 }}>
-            <UploadProgressStrip
-              items={uploadItems}
-              onCancel={
-                filesTransport?.cancelUpload
-                  ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
-                  : undefined
-              }
-              onDismiss={taskId => setUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
-            />
-          </div>
-        ) : null}
-      </SmoothExpand>
-
-      <SmoothExpand open={hasRemotePastedTexts}>
-        {hasRemotePastedTexts ? (
-          <TextAttachmentPills
-            attachments={pastedTexts}
-            disabled={attachmentLocked}
-            onRemove={id => setPastedTexts(prev => prev.filter(item => item.id !== id))}
-          />
-        ) : null}
-      </SmoothExpand>
-
-      <SmoothExpand open={effectiveAttachments.length > 0}>
-        {effectiveAttachments.length > 0 ? (
-          <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
-            {effectiveAttachments.map((att, index) => (
-              <ImageAttachmentThumb
-                key={att.id}
-                attachment={att}
-                fetcher={remoteFetcher}
-                disabled={attachmentLocked}
-                onRemove={() => {
-                  if (editingTurn) {
-                    onChangeEditTurn?.({ attachments: editingTurn.attachments.filter((_, i) => i !== index) });
-                  } else {
-                    composer.removeAttachment(index);
-                  }
-                }}
-                t={t}
+      <div className="grok-composer-previews">
+        <SmoothExpand open={uploadItems.length > 0}>
+          {uploadItems.length > 0 ? (
+            <div style={{ marginBottom: 6 }}>
+              <UploadProgressStrip
+                items={uploadItems}
+                onCancel={
+                  filesTransport?.cancelUpload
+                    ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
+                    : undefined
+                }
+                onDismiss={taskId => setUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
               />
-            ))}
-          </div>
-        ) : null}
-      </SmoothExpand>
+            </div>
+          ) : null}
+        </SmoothExpand>
+
+        <SmoothExpand open={hasRemotePastedTexts}>
+          {hasRemotePastedTexts ? (
+            <TextAttachmentPills
+              attachments={pastedTexts}
+              disabled={attachmentLocked}
+              onRemove={composer.removePastedText}
+            />
+          ) : null}
+        </SmoothExpand>
+
+        <SmoothExpand open={effectiveAttachments.length > 0}>
+          {effectiveAttachments.length > 0 ? (
+            <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
+              {effectiveAttachments.map((att, index) => (
+                <ImageAttachmentThumb
+                  key={att.id}
+                  attachment={att}
+                  fetcher={remoteFetcher}
+                  disabled={attachmentLocked}
+                  onRemove={() => {
+                    if (editingTurn) {
+                      onChangeEditTurn?.({ attachments: editingTurn.attachments.filter((_, i) => i !== index) });
+                    } else {
+                      composer.removeAttachment(index);
+                    }
+                  }}
+                  t={t}
+                />
+              ))}
+            </div>
+          ) : null}
+        </SmoothExpand>
+      </div>
 
       <ComposerShell
         rowRef={composerRowRef}
@@ -947,7 +934,7 @@ function RemotePendingEditor({
             editing={Boolean(editingTurn)}
             editSubmitting={editSubmitting}
             waiting={isPreLlmPhase || waitingForReceipt}
-            sendDisabled={editingTurn ? !editReady : imageUploading || commandLocked}
+            sendDisabled={!online || !api.transportConnected || (editingTurn ? !editReady : imageUploading || commandLocked)}
             queue={isLlmRunningPhase}
             canSteer={canSteerRemote}
             coarsePointer={coarsePointer}
@@ -960,6 +947,7 @@ function RemotePendingEditor({
         }
       >
         <FileMentionEditor
+          key={composer.editorKey}
           editorRef={editorRef}
           valueParts={effectiveBodyParts}
           onChange={(nextParts, plainText) => {
@@ -994,8 +982,7 @@ function RemotePendingEditor({
             const plain = e.clipboardData?.getData('text/plain') ?? '';
             if (!plain || !shouldConvertPasteToTextPill(plain)) return;
             e.preventDefault();
-            const nextIdx = pastedTextCounterRef.current++;
-            setPastedTexts(prev => [...prev, createPastedTextAttachment(plain, nextIdx)]);
+            composer.addPastedText(plain);
           }}
           ariaLabel={t('消息', 'Message')}
           onKeyDown={e => {

@@ -1,3 +1,5 @@
+import { copyDirectoryBot } from './bot-directory-sync.js';
+
 export async function collectBotDirectory({ listDevices, listBots }) {
   const devices = [];
   let cursor = null;
@@ -18,7 +20,7 @@ export async function collectBotDirectory({ listDevices, listBots }) {
       try {
         const bots = await listBots(device.deviceId);
         botsByDevice[index] = bots.map((bot) => ({
-          ...bot,
+          ...copyDirectoryBot(bot),
           description: bot.description ?? '',
           isPrimary: Boolean(bot.isPrimary),
           lastActivityAt: bot.lastActivityAt ?? null,

@@ -176,7 +176,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
       ? (bot?.role || t('已删除的 Bot', 'Deleted Bot'))
       : (room?.title || t('群聊', 'Group chat'));
     const time = formatWhen(item.updatedAt || item.createdAt, t('昨天', 'Yesterday'));
-    const subtitle = deviceName(item.targetDeviceId) + (time ? ' · ' + time : '');
+    const message = Array.from(item.text ?? '');
 
     const { status, primary, canCancel } = pendingRecordPolicy(item);
     let statusLine = pendingRecordLabel(item, t);
@@ -219,9 +219,19 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
         <div className="pending-card-main">
           <div className="pending-card-head">
             <span className="pending-card-title">{title}</span>
-            <span className="pending-card-subtitle tabular-nums">{subtitle}</span>
+            {time && <span className="pending-card-time tabular-nums">{time}</span>}
           </div>
-          {item.text && <p className="pending-card-text">{item.text}</p>}
+          <span className="pending-card-subtitle">{deviceName(item.targetDeviceId)}</span>
+          {message.length > 80 ? (
+            <details className="pending-message">
+              <summary>
+                <span className="pending-preview">{message.slice(0, 80).join('')}…</span>
+                <span className="pending-expand">{t('查看全文', 'Show more')}</span>
+                <span className="pending-collapse">{t('收起', 'Show less')}</span>
+              </summary>
+              <p className="pending-card-text">{item.text}</p>
+            </details>
+          ) : item.text && <p className="pending-card-text">{item.text}</p>}
           <div className="pending-card-foot">
             <span className={'pending-card-status is-' + tone} role={tone === 'error' ? 'alert' : 'status'}>{statusLine}</span>
             {(primaryBtn || secondaryBtn) && <div className="pending-card-actions">{secondaryBtn}{primaryBtn}</div>}
@@ -263,8 +273,8 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
         <div className="pending-card-main">
           <div className="pending-card-head">
             <span className="pending-card-title">{title}</span>
-            <span className="pending-card-subtitle">{deviceName(intent.targetDeviceId)}</span>
           </div>
+          <span className="pending-card-subtitle">{deviceName(intent.targetDeviceId)}</span>
           <div className="pending-card-foot">
             <span
               className={'pending-card-status is-' + tone}
@@ -328,10 +338,7 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
     return (
       <section className="pending-inbox-empty grok-card-group grok-schedule-empty" role="status">
         <Inbox size={36} className="grok-row-icon" aria-hidden="true" />
-        <h4>{t('没有待发送的消息', 'Nothing waiting to send')}</h4>
-        <p>{api
-          ? t('离线时发出的消息会暂存在这里，联网后可以继续发送。', 'Messages written while offline stay here and can be sent once you are back online.')
-          : t('连接中心后，这里会显示没有发出的消息。', 'Connect to Center and unsent messages will show up here.')}</p>
+        <h4>{api ? t('暂无待发消息', 'No pending messages') : t('连接中心后查看待发消息', 'Connect to Center to view pending messages')}</h4>
         {!api && (
           <button type="button" className="grok-done-pill-btn" onClick={onOpenSettings}>
             {t('去设置', 'Open Settings')}
@@ -374,6 +381,9 @@ export function PendingInbox({ api, identity, transportConnected, devices, bots,
           title={t('当前未联网', 'Offline')}
           detail={t('可以取消待发消息，联网后才能发送或核对。', 'You can cancel queued messages now, and send or check delivery once back online.')}
         />
+      )}
+      {(needItems.length > 0 || needIntents.length > 0) && (
+        <h3 className="grok-section-label">{t(`待处理 · ${needItems.length + needIntents.length}`, `Needs attention · ${needItems.length + needIntents.length}`)}</h3>
       )}
       {needItems.map(renderRecord)}
       {needIntents.map(renderIntent)}

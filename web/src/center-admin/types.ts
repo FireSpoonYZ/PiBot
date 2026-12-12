@@ -1,6 +1,7 @@
 import type {
   BotCapabilityConfig,
   BotInstallationCheck,
+  Device,
   ExternalVaultGrant,
   ExternalVaultSource as VaultSource,
 } from '../../../center-contract/index.js';
@@ -65,7 +66,6 @@ export type {
   DeploymentPhase,
   DeploymentReceipt,
   Device,
-  Device as CenterDevice,
   DevicePlatform,
   DeviceRuntimeStatus,
   DiscoveryResult,
@@ -120,6 +120,11 @@ export type {
   SkillVisibilityScope,
   UpdateRequest,
 } from '../../../center-contract/index.js';
+
+export type CenterDevice = Device & {
+  readingSyncEnabled?: boolean;
+  readingSyncCredentialVersion?: string;
+};
 
 export type BotInstallationProbeResult = BotInstallationCheck & Record<string, unknown>;
 

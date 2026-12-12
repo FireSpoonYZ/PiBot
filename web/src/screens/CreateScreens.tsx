@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { ArrowLeft, Check, ChevronDown, Pencil, Search, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, Search, X } from 'lucide-react';
 import type { CenterModelPicker } from '../../../host-core/desktop-client.js';
 import type { DevicesDirectoryItem, MessageMember } from '../../../host-core/index.js';
 import type { BotPresetItem } from '../botPresets';
@@ -7,12 +7,13 @@ import { GrokBotAvatar, resolveBotAvatarPreset, type GrokAvatarPreset } from '..
 import { botAvatarKey } from '../botAvatarSync';
 import { ErrorNotice, useText } from '../ui';
 import { BotPresetPicker } from '../bot-settings/BotPresetPicker';
-import { LabelStack, ReservedSlot } from '../layout';
+import { LabelStack } from '../layout';
 import {
   PlatformLogoIcon,
   type GroupCreateAttempt,
   type UnifiedBotItem,
 } from '../hub/shared';
+import { BotIdentityFields } from './HubParts';
 import { Button, InlineBanner, Switch } from '../components/ui';
 import type { ActionController, CreateBotAttempt } from './types';
 
@@ -84,7 +85,6 @@ export function CreateBotScreen({
   onOpenAvatarPicker,
 }: CreateBotScreenProps) {
   const t = useText();
-  const createNameId = useId();
   const createHostId = useId();
   const primaryLabel = t('设为这台设备的主 Bot', 'Make primary on this device');
   function modelSummary(selectedRef = '') {
@@ -134,6 +134,7 @@ export function CreateBotScreen({
         </button>
       </header>
 
+      <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
       <div className="grok-subpage-scroll">
         {createAttempt && !action.busy && (
           <div className="grok-field-section">
@@ -166,38 +167,20 @@ export function CreateBotScreen({
             </section>
           </div>
         )}
-        <section className="grok-profile-hero compact">
-          <button
-            type="button"
-            className="grok-edit-avatar-wrap"
-            onClick={() => onOpenAvatarPicker(editAvatarPreset)}
-            aria-label={t('选择头像', 'Choose avatar')}
-          >
-            <GrokBotAvatar preset={editAvatarPreset} size={104} />
-            <span className="grok-avatar-pencil-badge">
-              <Pencil size={16} />
-            </span>
-          </button>
-        </section>
+        <BotIdentityFields
+          avatar={<GrokBotAvatar preset={editAvatarPreset} size={68} />}
+          onChooseAvatar={() => onOpenAvatarPicker(editAvatarPreset)}
+          name={editName}
+          onChangeName={onChangeName}
+          purpose={editSubtitle}
+          onChangePurpose={onChangeSubtitle}
+        />
 
         {mustCreatePrimaryBot && !createAttempt && (
           <p className="grok-card-footnote create-primary-note">
             {t('本机需要一个主 Bot，名称以后可以改。', 'This device needs a primary bot. You can rename it later.')}
           </p>
         )}
-        <div className="grok-field-section">
-          <label className="grok-section-label" htmlFor={createNameId}>{t('名称', 'Name')}</label>
-          <div className="grok-card-group">
-            <input
-              id={createNameId}
-              className="grok-card-input"
-              value={editName}
-              onChange={e => onChangeName(e.target.value)}
-              placeholder={t('输入 Bot 名称', 'Enter Bot name')}
-            />
-          </div>
-        </div>
-
         {!mustCreatePrimaryBot && (
           <div className="grok-card-group">
             {hasRemoteConfigured && (
@@ -241,26 +224,17 @@ export function CreateBotScreen({
 
         <details className="bot-create-options">
           <summary>
-            {t('标题、工作目录与模型', 'Subtitle, workspace & model')}
+            {t('工作目录与模型', 'Workspace & model')}
             <ChevronDown size={16} aria-hidden="true" />
           </summary>
           <div className="grok-card-group">
-            <label className="grok-card-row no-active">
-              <span className="grok-row-label">{t('标题', 'Subtitle')}</span>
-              <input
-                className="grok-card-input"
-                value={editSubtitle}
-                onChange={e => onChangeSubtitle(e.target.value)}
-                placeholder={t('描述 Bot 的用途', 'Describe this bot')}
-              />
-            </label>
             <label className="grok-card-row no-active">
               <span className="grok-row-label">{t('工作目录', 'Workspace')}</span>
               <input
                 className="grok-card-input"
                 value={editCwd}
                 onChange={e => onChangeCwd(e.target.value)}
-                placeholder={t('目标设备上的绝对路径', 'Absolute path on device')}
+                placeholder={t('留空使用默认工作区', 'Blank for default workspace')}
               />
             </label>
             {remoteConnected && createModelPicker ? (
@@ -283,9 +257,6 @@ export function CreateBotScreen({
           {[modelSummary(editModelRef), editCwd.trim() || t('默认工作区', 'Default workspace'), editSubtitle.trim()].filter(Boolean).join(' · ')}
         </p>
 
-        <ReservedSlot minHeight={52} align="start">
-          <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
-        </ReservedSlot>
       </div>
     </main>
   );
@@ -345,11 +316,7 @@ export function CreateGroupScreen({
     ? !groupCreating
     : !groupCreating && activeMembers.length >= 2 && activeMembers.length <= 64 && [...groupTitle.trim()].length <= 120;
 
-  const createGroupIdleLabel = groupCreateAttempt
-    ? t('按原请求重试', 'Retry')
-    : activeMembers.length >= 2
-      ? t(`创建 (${activeMembers.length})`, `Create (${activeMembers.length})`)
-      : t('创建', 'Create');
+  const createGroupIdleLabel = groupCreateAttempt ? t('重试', 'Retry') : t('创建', 'Create');
   const createGroupBusyLabel = t('创建中…', 'Creating…');
   const createGroupActiveLabel = groupCreating ? createGroupBusyLabel : createGroupIdleLabel;
 
@@ -374,18 +341,19 @@ export function CreateGroupScreen({
         >
           <LabelStack
             active={createGroupActiveLabel}
-            labels={[createGroupBusyLabel, createGroupIdleLabel, t('创建', 'Create'), t('按原请求重试', 'Retry')]}
+            labels={[createGroupBusyLabel, createGroupIdleLabel]}
           />
         </button>
       </header>
 
+      <ErrorNotice error={groupCreateError} stale={groupCreating} onDismiss={onDismissGroupCreateError} />
       <div className="grok-subpage-scroll">
         {groupCreateAttempt && !groupCreating && (
           <div className="grok-field-section">
             <InlineBanner
               tone="attention"
               title={t('上次创建请求待确认', 'Previous create request unconfirmed')}
-              detail={t('已冻结原请求 ID 与成员列表，点击右上角「按原请求重试」不会重复建群。', 'Original request ID and members are frozen so retrying will not duplicate the group.')}
+              detail={t('重试会沿用原请求 ID 和成员列表，不会重复建群。', 'Retry uses the original request ID and members without creating a duplicate group.')}
               actions={
                 <Button
                   variant="secondary"
@@ -416,10 +384,12 @@ export function CreateGroupScreen({
         </div>
 
         <div className="grok-field-section">
-          <h3 className="grok-section-label">
-            {t(`选择成员（已选 ${activeMembers.length} 位，至少 2 位）`,
-              `Select Members (${activeMembers.length} selected, min 2)`)}
+          <h3 className="grok-section-label" aria-live="polite">
+            {t(`成员 · 已选 ${activeMembers.length} 位`, `Members · ${activeMembers.length} selected`)}
           </h3>
+          <p className="grok-card-footnote">
+            {t('选择 2–64 个 Bot，至少一个所在设备在线。', 'Choose 2–64 Bots, at least one on an online device.')}
+          </p>
 
           {activeMembers.length > 0 && (
             <div className="group-create-chips">
@@ -457,8 +427,8 @@ export function CreateGroupScreen({
 
           <div className="grok-card-group">
             {unarchivedCandidates.length > 4 && (
-              <label className="group-create-search">
-                <Search size={16} aria-hidden="true" />
+              <div className="group-create-search" role="search">
+                <Search size={18} aria-hidden="true" />
                 <input
                   type="search"
                   value={groupSearchQuery}
@@ -477,13 +447,13 @@ export function CreateGroupScreen({
                     <X size={15} aria-hidden="true" />
                   </button>
                 )}
-              </label>
+              </div>
             )}
 
             {unarchivedCandidates.length < 2 ? (
               <div className="grok-card-row no-active group-create-empty-row">
                 <span className="group-create-empty-text">
-                  {t('群聊至少需要 2 个未归档 Bot，当前数量不足，请先新建 Bot。', 'At least 2 active bots are required for a group chat. Create another bot first.')}
+                  {t('可选的 Bot 不足 2 个。', 'Fewer than two active Bots are available.')}
                 </span>
                 <button
                   type="button"
@@ -517,23 +487,15 @@ export function CreateGroupScreen({
                       isPrimary={Boolean(bot.isPrimary)}
                       starBadge={Boolean(bot.isPrimary)}
                       offline={offline}
-                      size={40}
+                      size={44}
+                      platformBadge={<PlatformLogoIcon platform={bot.platform} size={11} />}
                     />
-                    <div className="group-create-bot-info">
-                      <div className="group-create-bot-title">
-                        <span className="group-create-bot-name">{bot.role}</span>
-                        <span className={`hub-bot-host-badge ${bot.hostKind}${offline ? ' is-offline' : ''}`}>
-                          <PlatformLogoIcon platform={bot.platform} size={11} />
-                          <span className="hub-bot-host-text">
-                            {bot.hostLabel}
-                            {offline ? t(' · 离线', ' · Offline') : ''}
-                          </span>
-                        </span>
-                      </div>
-                      {bot.description ? (
-                        <span className="group-create-bot-sub">{bot.description}</span>
-                      ) : null}
-                    </div>
+                    <span className="group-create-bot-info">
+                      <span className="group-create-bot-name">{bot.role}</span>
+                      <span className="group-create-bot-sub">
+                        {[offline && t('离线', 'Offline'), bot.hostLabel, bot.description].filter(Boolean).join(' · ')}
+                      </span>
+                    </span>
                     <span className={`group-create-check${selected ? ' is-selected' : ''}`} aria-hidden="true">
                       {selected ? <Check size={14} strokeWidth={3} /> : null}
                     </span>
@@ -544,14 +506,6 @@ export function CreateGroupScreen({
           </div>
         </div>
 
-        <p className="grok-card-footnote">
-          {t('可选择本机与其他在线设备上的 Bot 共同加入群聊；至少包含一位在线设备上的 Bot 即可创建。',
-            'Combine local and remote bots in one group chat; include at least one bot on an online host.')}
-        </p>
-
-        <ReservedSlot minHeight={52} align="start">
-          <ErrorNotice error={groupCreateError} stale={groupCreating} onDismiss={onDismissGroupCreateError} />
-        </ReservedSlot>
       </div>
     </main>
   );

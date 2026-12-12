@@ -453,7 +453,10 @@ export function createCenterApi(transport: CenterTransport) {
       }),
 
     // Devices, Pairing, OAuth Grants & Bots
-    listDevices: () => req<CenterDevice[]>('GET', '/api/devices'),
+    listDevices: ({ readingSync = false } = {}) =>
+      req<CenterDevice[]>('GET', readingSync ? '/api/devices?readingSync=1' : '/api/devices'),
+    setDeviceReadingSync: (deviceId: string, enabled: boolean, credentialVersion: string) =>
+      req<{ enabled: boolean }>('PUT', `/api/devices/${enc(deviceId)}/reading-sync`, { enabled, credentialVersion }),
     getDeviceRuntimeStatus: (deviceId: string) =>
       req<DeviceRuntimeStatus>('GET', `/api/devices/${enc(deviceId)}/runtime-status`),
     renameDevice: (deviceId: string, name: string) =>

@@ -25,7 +25,7 @@ import { createGrepTool } from './grep-tool.js';
 import { createFindTool } from './find-tool.js';
 import { createLsTool } from './ls-tool.js';
 import { getPrimaryConversation, RequestKeys, PrimaryIndex, applyAgentProfile, assertAntigravityModelSelection } from './runtime-docs.js';
-import { formatPrimarySubmission, latestResetEntryId, normalizeHistoryOptions, readPrimaryHistory } from './runtime-history.js';
+import { formatPrimarySubmission, historyLineage, isLatestPrimaryAnswer, latestResetEntryId, normalizeHistoryOptions, readPrimaryHistory } from './runtime-history.js';
 import {
   RequestContext,
   countMessageTokens,
@@ -1866,10 +1866,11 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     botsSyncTimer.unref?.();
   }
 
-  // 跟踪在飞的主会话提交：完成时记录 lastActivityAt 与 lastPreview。
+  // 完成回执、摘要和主会话水位同步更新；清空/分叉让仍在做隐私检查的旧回执失效。
+  const replyGenerations = new Map();
   const trackedSubmissions = new Map(); // submissionId -> { botId, nativeId, requestId? }
   const stopInFlight = new Map();     // botId -> 在飞「停止此 Bot」Promise：重复 abort 共用同一协调，绝不并发争用。
-  const completedSubmissions = new Set(); // submissionId
+  const completedSubmissions = new Map(); // submissionId -> pending activity write, then null
   let submissionCheckPromise = null;
   let checkSubmissionsAgain = false;
   let webhooks = null;
@@ -1879,7 +1880,38 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     dedicatedAllowedPluginExtNamesByBot.delete(botId);
   }
 
-  function applyCompletedSubmissionActivity(botId, formatted, isProactiveAssistantTurn, isGoogleWorkspaceTainted) {
+  function clearPrimaryReply(botId) {
+    replyGenerations.set(botId, Symbol());
+    host.clearBotReply(botId);
+    scheduleBotsSync();
+  }
+
+  async function publishPrimaryReply(botId, formatted) {
+    const generation = replyGenerations.get(botId);
+    const bot = host.getBot(botId);
+    if (!bot) return;
+    const receipt = await harness.commit(async (tx) => {
+      const record = await tx.submission(formatted.submissionId);
+      if (record?.type !== 'input' || record.status !== 'done' || !Number.isSafeInteger(record.answer) || record.answer <= 0) return null;
+      const index = await tx.doc(PrimaryIndex);
+      if (index.byPrimary[bot.primaryConversationId] !== record.conversationId ||
+          record.answer <= (bot.lastReply?.entryId ?? 0) ||
+          !(await isLatestPrimaryAnswer(tx, record.conversationId, record.answer))) return null;
+      return { record, input: await tx.entry(record.entry) };
+    }, CTX);
+    if (!receipt?.input) return;
+    const { record, input } = receipt;
+    const isProactiveAssistantTurn = [input?.data?.turn?.sender, input?.data?.attribution].some(
+      (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
+    );
+    // The privacy scan already finds the real pi.reset through this answer, including on legacy sessions.
+    const privacy = await dataPrivacy.inspectConversationPrivacy(record.conversationId, {
+      throughEntryId: record.answer,
+    }).catch(() => null);
+    const clearedThroughEntryId = privacy?.resetEntryId ??
+      await latestResetEntryId(await harness.conversation(record.conversationId, CTX), CTX);
+    if (closing || generation !== replyGenerations.get(botId) || record.answer <= clearedThroughEntryId) return;
+    const isGoogleWorkspaceTainted = privacy?.tainted ?? true;
     const isDedicatedAssistantBot = getProactiveAssistantConfig?.(botId)?.role === 'dedicated';
     const previewDecision = computeCompletedLastPreview({
       isProactiveAssistantTurn,
@@ -1887,50 +1919,31 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       isGoogleWorkspaceTainted,
       answerText: formatted.answerText || '',
     });
-    if (!previewDecision.skip && !closing) {
-      try {
-        host.recordBotActivity(botId, {
-          lastActivityAt: new Date().toISOString(),
-          lastPreview: previewDecision.lastPreview,
-        });
-        scheduleBotsSync();
-      } catch {
-        /* ignore activity update error if bot was deleted or store closed */
-      }
-    }
-    webhooks?.notifySubmissionSettled?.(formatted.requestId);
-    // Bot 完结是安全空闲边界：先结算排队的自编辑 SOUL，再上报学习增量——
-    // 两者都是 fire-and-forget，绝不阻塞前台回复或占用 Bot 准入。
-    drainSelfSoul(botId);
-    learning.noteCompletedSubmission(botId, formatted);
+    if (previewDecision.skip) return;
+    host.recordBotActivity(botId, {
+      lastActivityAt: new Date().toISOString(),
+      lastPreview: previewDecision.lastPreview,
+      lastReply: { entryId: record.answer, lineage: historyLineage(record.conversationId, botId), clearedThroughEntryId },
+    });
+    scheduleBotsSync();
   }
 
   async function recordCompletedSubmission(botId, formatted) {
     if (!formatted || formatted.status !== 'done') return;
     const submissionId = formatted.submissionId;
-    let wasTracked = false;
-    if (submissionId !== undefined && submissionId !== null) {
-      wasTracked = trackedSubmissions.delete(submissionId);
-      if (completedSubmissions.has(submissionId)) return;
-      completedSubmissions.add(submissionId);
-    }
-    let proactive = false;
-    let tainted = true;
-    try {
-      const { record, input } = await harness.commit(async (tx) => {
-        const record = await tx.submission(submissionId);
-        const input = record?.type === 'input' ? await tx.entry(record.entry) : null;
-        return { record, input };
-      }, CTX);
-      proactive = [input?.data?.turn?.sender, input?.data?.attribution].some(
-        (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
-      );
-      // The receipt may belong to an older reset or fork; use its own native answer, not today's primary tail.
-      if (record?.type === 'input' && Number.isSafeInteger(record.answer)) {
-        tainted = await dataPrivacy.isConversationTainted(record.conversationId, { throughEntryId: record.answer });
-      }
-    } catch { /* A failed check must never publish a raw reply. */ }
-    applyCompletedSubmissionActivity(botId, formatted, proactive, tainted);
+    const wasTracked = trackedSubmissions.delete(submissionId);
+    if (completedSubmissions.has(submissionId)) return completedSubmissions.get(submissionId);
+    const pending = publishPrimaryReply(botId, formatted).catch(() => {
+      // Never publish an unverified reply or let a directory failure block settlement.
+    });
+    completedSubmissions.set(submissionId, pending);
+    await pending;
+    completedSubmissions.set(submissionId, null);
+    webhooks?.notifySubmissionSettled?.(formatted.requestId);
+    // Bot 完结是安全空闲边界：先结算排队的自编辑 SOUL，再上报学习增量——
+    // 两者都是 fire-and-forget，绝不阻塞前台回复或占用 Bot 准入。
+    drainSelfSoul(botId);
+    learning.noteCompletedSubmission(botId, formatted);
     if (wasTracked) turns.pump(botId);
   }
 
@@ -2775,6 +2788,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     await browserSetup.releaseBot(botId);
     try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
     host.deleteBot({ botId });
+    replyGenerations.delete(botId);
     clearBotProactiveState(botId);
     await attachmentStore.removeBot(botId);
     initializedBots.delete(botId);
@@ -3231,7 +3245,19 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await waits.recoverCancellations();
       cancellationsRecovered = true;
       await purgeExpiredArchivedBots();
-      for (const bot of host.listBots()) await initializeBot(bot.botId);
+      // A crash can land between the Durable reset/fork commit and clearing the separate Host directory.
+      const bots = host.listBots();
+      const index = bots.some((bot) => bot.lastReply) ? await harness.snapshot(PrimaryIndex, CTX) : null;
+      for (const bot of bots) {
+        if (bot.lastReply) {
+          const id = index?.byPrimary[bot.primaryConversationId];
+          if (id === undefined || historyLineage(id, bot.botId) !== bot.lastReply.lineage ||
+              (await harness.snapshot(BotSessionState, id, CTX))?.clearedThroughEntryId > bot.lastReply.clearedThroughEntryId) {
+            clearPrimaryReply(bot.botId);
+          }
+        }
+        await initializeBot(bot.botId);
+      }
     },
 
     setPrimaryBot: (botId) => admitBot(botId, async () => {
@@ -3274,6 +3300,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await browserSetup.releaseBot(botId);
       try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
       const res = host.deleteBot({ botId });
+      replyGenerations.delete(botId);
       clearBotProactiveState(botId);
       await attachmentStore.removeBot(botId);
       initializedBots.delete(botId);
@@ -3575,6 +3602,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
             }
             return cancelFailedAgyQueueItems(tx, queue);
           }, CTX);
+          clearPrimaryReply(botId);
           if (cancelledQueue) await turns.refreshActivity(botId);
           clearSettledStopped();
           return { botId, conversationId, clearedThroughEntryId: 0 };
@@ -3646,6 +3674,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
           applySessionResetState(sessionState, resetEntry.id);
           return { resetEntryId: resetEntry.id, cancelledQueue: hadFailedQueue };
         }, CTX);
+        clearPrimaryReply(botId);
         if (cancelledQueue) await turns.refreshActivity(botId);
         if (centerConfigured) {
           await applyAgentProfile(harness, conversation.id, profileFor(bot.botId, null), CTX);
@@ -3948,6 +3977,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
             primaryIndex.byPrimary[bot.primaryConversationId] = rec.id;
             return rec.id;
           }, CTX);
+          clearPrimaryReply(botId);
           const newConversation = await harness.conversation(newNativeId, CTX);
           await live.rebind(botId, newConversation);
           if (conversation.id !== newNativeId) {

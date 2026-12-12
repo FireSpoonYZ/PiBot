@@ -1,4 +1,5 @@
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, X } from 'lucide-react';
+import { Button, IconButton } from '../components/ui';
 import { useText } from '../ui';
 import { formatFileSize } from './bodyParts';
 import type { CenterFileUploadProgress } from './types';
@@ -54,11 +55,11 @@ export function UploadProgressStrip({
           <div key={item.taskId} className={`cf-upload-strip-row is-${item.status}`}>
             <span className="cf-upload-strip-icon" aria-hidden="true">
               {item.status === 'uploading' ? (
-                <Loader2 size={14} className="cf-spin" />
+                <Loader2 size={18} className="cf-spin" />
               ) : item.status === 'done' ? (
-                <CheckCircle2 size={14} />
+                <CheckCircle2 size={18} />
               ) : (
-                <AlertCircle size={14} />
+                <AlertCircle size={18} />
               )}
             </span>
 
@@ -83,34 +84,34 @@ export function UploadProgressStrip({
 
             <div className="cf-upload-strip-actions">
               {item.status === 'uploading' && onCancel ? (
-                <button
-                  type="button"
-                  className="cf-upload-strip-btn"
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t(`取消上传 ${item.fileName}`, `Cancel upload of ${item.fileName}`)}
                   onClick={() => onCancel(item.taskId)}
                 >
                   {t('取消', 'Cancel')}
-                </button>
+                </Button>
               ) : null}
               {item.status === 'error' && onRetry ? (
-                <button
-                  type="button"
-                  className="cf-upload-strip-btn"
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  leadingIcon={<RotateCcw />}
+                  aria-label={t(`重试上传 ${item.fileName}`, `Retry upload of ${item.fileName}`)}
                   onClick={() => onRetry(item)}
                 >
-                  <RotateCcw size={11} aria-hidden="true" />
-                  <span>{t('重试', 'Retry')}</span>
-                </button>
+                  {t('重试', 'Retry')}
+                </Button>
               ) : null}
               {item.status !== 'uploading' && onDismiss ? (
-                <button
-                  type="button"
-                  className="cf-upload-strip-btn is-icon"
-                  aria-label={t('关闭提示', 'Dismiss')}
-                  title={t('关闭提示', 'Dismiss')}
+                <IconButton
+                  size="sm"
+                  label={t(`关闭 ${item.fileName} 的提示`, `Dismiss notice for ${item.fileName}`)}
                   onClick={() => onDismiss(item.taskId)}
                 >
-                  <X size={12} aria-hidden="true" />
-                </button>
+                  <X aria-hidden="true" />
+                </IconButton>
               ) : null}
             </div>
           </div>
@@ -120,7 +121,7 @@ export function UploadProgressStrip({
       {hasIncomplete ? (
         <div className="cf-upload-strip-note">
           <span>
-            {t('未完成文件不会随本条发送', 'Incomplete files will not be sent with this message')}
+            {t('上传未完成的文件不会随消息发送', 'Files cannot be sent in chat until the upload finishes.')}
           </span>
         </div>
       ) : null}

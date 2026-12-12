@@ -75,8 +75,8 @@ const readHasCachedRemoteBots = (): boolean => {
   }
 };
 
-const THEME_COLOR_LIGHT = '#F7F6F2';
-const THEME_COLOR_DARK = '#141614';
+const THEME_COLOR_LIGHT = '#FBFCFE';
+const THEME_COLOR_DARK = '#12151B';
 
 const resolveTheme = (appearance: MobileUiSettings['appearance']): 'light' | 'dark' => {
   if (appearance === 'dark' || appearance === 'light') return appearance;
@@ -325,7 +325,7 @@ function MobileConnectionPhaseBoundary({
       centerReconnecting={centerReconnecting || conn.reconnecting}
       centerConnecting={conn.connecting}
       centerReady={conn.ready}
-      centerError={conn.error || null}
+      centerError={conn.error || detail}
       hasConfiguredCenter={conn.hasSavedCenter}
       hasCachedRemoteBots={hasCachedRemoteBots}
       remoteConnected={remoteConnected}
@@ -350,6 +350,8 @@ function MobileShell() {
     noticeSeqRef.current += 1;
     setNoticeState({ text: trimmed, seq: noticeSeqRef.current });
   }, []);
+  // Automatic probes feed the existing connection indicator, not the action notice layer.
+  const [connectionIssue, setConnectionIssue] = useState('');
   const [ipcReconnecting, setIpcReconnecting] = useState(false);
   const [centerReconnecting, setCenterReconnecting] = useState(false);
   const [remoteConnected, setRemoteConnected] = useState(false);
@@ -419,7 +421,7 @@ function MobileShell() {
       api.setTransportConnected(true);
       adoptedGeneration.current = status.generation;
       setCenterReconnecting(false);
-      setNotice('');
+      setConnectionIssue('');
     })();
     adopting.current = run;
     const settled = () => { if (adopting.current === run) adopting.current = null; };
@@ -428,7 +430,7 @@ function MobileShell() {
       if (remoteRef.current && !remoteRef.current.api.transportConnected) scheduleAdopt.current();
     }, settled);
     return run;
-  }, [getOrCreateRemoteClient, setNotice]);
+  }, [getOrCreateRemoteClient]);
 
   useEffect(() => {
     applyTheme(ui.appearance);
@@ -511,13 +513,13 @@ function MobileShell() {
       if (repairIpc.current) { failedAgain = true; return; }
       centerDisconnected();
       setIpcReconnecting(true);
-      setNotice('');
+      setConnectionIssue('');
       repairIpc.current = attempt;
       void attempt().catch(() => {});
     };
     const stop = onMobileStreamFailure(recover);
     return () => { live = false; repairIpc.current = null; stop(); if (timer) clearTimeout(timer); };
-  }, [centerDisconnected, setNotice]);
+  }, [centerDisconnected]);
   useEffect(() => {
     let live = true;
     let flight: Promise<void> | null = null;
@@ -546,19 +548,19 @@ function MobileShell() {
             if (!live || revision !== connectionRevision.current) return;
             if (!wasConnected || previousGeneration !== adoptedGeneration.current) setAdoptEpoch(value => value + 1);
             setCenterReconnecting(false);
-            setNotice('');
+            setConnectionIssue('');
             delay = 1000;
           } else {
             if (remoteRef.current?.api.transportConnected) centerDisconnected();
             retry = center.state === 'connecting';
             setCenterReconnecting(retry);
-            setNotice(retry ? '' : center.savedConnectionError || (center.error ? errorText(center.error) : ''));
+            setConnectionIssue(retry ? '' : center.savedConnectionError || (center.error ? errorText(center.error) : ''));
           }
         } catch (error) {
           if (!live || revision !== connectionRevision.current) return;
           retry = isTransientCenterError(error);
           setCenterReconnecting(retry);
-          setNotice(retry ? '' : errorText(error));
+          setConnectionIssue(retry ? '' : errorText(error));
           throw error;
         }
       })();
@@ -611,7 +613,7 @@ function MobileShell() {
       if (timer) clearTimeout(timer);
       if (foregroundTimer) clearTimeout(foregroundTimer);
     };
-  }, [centerReady, centerDisconnected, setNotice]);
+  }, [centerReady, centerDisconnected]);
   useEffect(() => () => { unsubscribeRemote.current?.(); remoteRef.current?.dispose(); }, []);
 
   return (
@@ -625,7 +627,7 @@ function MobileShell() {
                 ipcReconnecting={ipcReconnecting}
                 centerReconnecting={centerReconnecting}
                 remoteConnected={remoteConnected}
-                detail={noticeState.text || null}
+                detail={connectionIssue || null}
               >
                 <MobileUpdateBoundary>
                   <HostPage

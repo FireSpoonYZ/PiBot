@@ -145,7 +145,7 @@ export function SettingsSheet({ title, subtitle, onClose, onBack, footer, childr
             <header className="bs-header">
               <div className="bs-header-side">
                 {effectiveOnBack ? (
-                  <button type="button" className="bs-icon-btn" aria-label={t('返回', 'Back')} onClick={effectiveOnBack}>
+                  <button type="button" className="bs-icon-btn ui-icon-btn is-ghost" aria-label={t('返回', 'Back')} onClick={effectiveOnBack}>
                     <ArrowLeft aria-hidden="true" />
                   </button>
                 ) : null}
@@ -155,7 +155,7 @@ export function SettingsSheet({ title, subtitle, onClose, onBack, footer, childr
                 {subtitle ? <DialogPrimitive.Description>{subtitle}</DialogPrimitive.Description> : null}
               </div>
               <div className="bs-header-side is-end">
-                <DialogPrimitive.Close type="button" className="bs-icon-btn" aria-label={t('关闭', 'Close')}>
+                <DialogPrimitive.Close type="button" className="bs-icon-btn ui-icon-btn is-ghost" aria-label={t('关闭', 'Close')}>
                   <X aria-hidden="true" />
                 </DialogPrimitive.Close>
               </div>
@@ -324,14 +324,14 @@ export interface ChoiceProps<V extends string> {
 /** 等宽分段控件（2~4 项）。 */
 export function Segmented<V extends string>({ value, options, onChange, label, disabled = false }: ChoiceProps<V>) {
   return (
-    <div className="bs-segmented" role="radiogroup" aria-label={label}>
+    <div className="bs-segmented ui-segmented" role="radiogroup" aria-label={label}>
       {options.map(option => (
         <button
           key={option.value}
           type="button"
           role="radio"
           aria-checked={value === option.value}
-          className={value === option.value ? 'is-active' : undefined}
+          className={`ui-segmented-item${value === option.value ? ' is-active' : ''}`}
           disabled={disabled}
           onClick={() => onChange(option.value)}
         >
@@ -346,14 +346,14 @@ export function Segmented<V extends string>({ value, options, onChange, label, d
 /** 可换行的胶囊单选组（选项较多时使用，例如思考强度、能力类型筛选）。 */
 export function Chips<V extends string>({ value, options, onChange, label, disabled = false }: ChoiceProps<V>) {
   return (
-    <div className="bs-chips" role="radiogroup" aria-label={label}>
+    <div className="bs-chips ui-chips" role="radiogroup" aria-label={label}>
       {options.map(option => (
         <button
           key={option.value}
           type="button"
           role="radio"
           aria-checked={value === option.value}
-          className={`bs-chip${value === option.value ? ' is-active' : ''}`}
+          className={`bs-chip ui-chip${value === option.value ? ' is-active' : ''}`}
           disabled={disabled}
           onClick={() => onChange(option.value)}
         >
@@ -368,15 +368,17 @@ export function Chips<V extends string>({ value, options, onChange, label, disab
 export function SearchField({ value, onChange, placeholder }: { value: string; onChange(value: string): void; placeholder: string }) {
   const t = useText();
   return (
-    <label className="bs-search">
-      <Search aria-hidden="true" />
-      <input type="search" value={value} placeholder={placeholder} aria-label={placeholder} onChange={event => onChange(event.target.value)} />
+    <div className="bs-search">
+      <label>
+        <Search aria-hidden="true" />
+        <input type="search" value={value} placeholder={placeholder} aria-label={placeholder} onChange={event => onChange(event.target.value)} />
+      </label>
       {value ? (
-        <button type="button" className="bs-search-clear" aria-label={t('清除', 'Clear')} onClick={() => onChange('')}>
+        <button type="button" className="bs-search-clear ui-icon-btn is-ghost" aria-label={t('清除', 'Clear')} onClick={() => onChange('')}>
           <X aria-hidden="true" />
         </button>
       ) : null}
-    </label>
+    </div>
   );
 }
 

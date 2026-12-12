@@ -15,7 +15,7 @@ import type {
   VaultStatus,
 } from '../../../host-core/index.js';
 import { Badge, Disclosure, Switch, useSettingsSheetBack } from '../bot-settings/primitives';
-import { ActionBar, ConfirmDialog } from '../components/ui';
+import { ActionBar, Button, ConfirmDialog, InlineBanner } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { useNotice } from '../notice';
 import { ErrorNotice, useText } from '../ui';
@@ -445,15 +445,16 @@ function VaultSession({
 
   const renderGlobalManagementBody = () => (
     <div className="vault-global-section">
-      <p className="vault-hint">
+      <p className="vault-scope">
         {t('以下操作会影响当前 Host 上的全部 Bot，请谨慎调整。', 'These settings affect all Bots on this Host.')}
       </p>
 
       <ActionBar align="start" className="vault-actions">
         {status?.source ? (
-          <button
-            className="bs-btn is-small"
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-expanded={configuring}
             disabled={disabled}
             onClick={() => {
               clearForms();
@@ -462,27 +463,28 @@ function VaultSession({
             }}
           >
             {configuring ? t('取消配置来源', 'Cancel source config') : t('切换密码库来源', 'Switch vault source')}
-          </button>
+          </Button>
         ) : null}
         {external && ext?.configured ? (
-          <button className="bs-btn is-small" type="button" disabled={disabled} onClick={() => void executeExternal({ action: 'check' })}>
+          <Button variant="ghost" size="sm" disabled={disabled} onClick={() => void executeExternal({ action: 'check' })}>
             {t('测试连接', 'Check connection')}
-          </button>
+          </Button>
         ) : null}
         {external && extReady ? (
-          <button className="bs-btn is-small" type="button" disabled={disabled} onClick={() => void executeExternal({ action: 'sync' })}>
+          <Button variant="ghost" size="sm" disabled={disabled} onClick={() => void executeExternal({ action: 'sync' })}>
             {t('同步条目', 'Sync entries')}
-          </button>
+          </Button>
         ) : null}
         {external && ext?.authenticated ? (
-          <button className="bs-btn is-danger is-small" type="button" disabled={disabled} onClick={() => setConfirmLogout(true)}>
-            {t('退出 Vaultwarden 登录', 'Sign out Vaultwarden')}
-          </button>
+          <Button variant="ghost" size="sm" className="vault-danger" disabled={disabled} onClick={() => setConfirmLogout(true)}>
+            {t('退出 Vaultwarden 登录', 'Sign out of Vaultwarden')}
+          </Button>
         ) : null}
         {localReady ? (
-          <button
-            className="bs-btn is-small"
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-expanded={changingPassword}
             disabled={disabled}
             onClick={() => {
               clearForms();
@@ -492,7 +494,7 @@ function VaultSession({
             }}
           >
             {t('更改主密码', 'Change master password')}
-          </button>
+          </Button>
         ) : null}
       </ActionBar>
 
@@ -540,17 +542,16 @@ function VaultSession({
               </>
             ) : null}
             <ActionBar align="end" className="vault-actions">
-              <button
-                className="bs-btn is-ghost is-small"
-                type="button"
+              <Button
+                variant="ghost"
                 onClick={() => {
                   clearForms();
                   setConfiguring(false);
                 }}
               >
                 {t('取消', 'Cancel')}
-              </button>
-              <button className="bs-btn is-primary is-small" type="submit">{t('保存来源设置', 'Save source')}</button>
+              </Button>
+              <Button type="submit">{t('保存来源设置', 'Save source')}</Button>
             </ActionBar>
           </fieldset>
         </form>
@@ -579,17 +580,16 @@ function VaultSession({
             <label>{t('新主密码', 'New master password')}<input className="bs-input" name="newMasterPassword" type="password" autoComplete="off" required aria-invalid={Boolean(error) || undefined} aria-describedby={error ? errorId : undefined} onChange={() => { if (error) setError(''); }} /></label>
             <label>{t('确认新主密码', 'Confirm new master password')}<input className="bs-input" name="confirmation" type="password" autoComplete="off" required aria-invalid={Boolean(error) || undefined} aria-describedby={error ? errorId : undefined} onChange={() => { if (error) setError(''); }} /></label>
             <ActionBar align="end" className="vault-actions">
-              <button
-                className="bs-btn is-ghost is-small"
-                type="button"
+              <Button
+                variant="ghost"
                 onClick={() => {
                   clearForms();
                   setChangingPassword(false);
                 }}
               >
                 {t('取消', 'Cancel')}
-              </button>
-              <button className="bs-btn is-primary is-small" type="submit">{t('更新主密码', 'Update password')}</button>
+              </Button>
+              <Button type="submit">{t('更新主密码', 'Update password')}</Button>
             </ActionBar>
           </fieldset>
         </form>
@@ -606,10 +606,14 @@ function VaultSession({
     >
       <header className="vault-header-bar">
         <div className="vault-header-titles">
-          <h3>{t('密码库', 'Password Vault')}</h3>
           <div className="vault-status-row">
-            <Badge tone={localReady || extReady ? 'accent' : 'warning'}>{statusBadgeText}</Badge>
-            <span className="vault-hint">{hostLabel}</span>
+            <h3>{hostLabel || t('密码库', 'Password Vault')}</h3>
+            <span role="status">
+              <Badge tone={!connected ? 'warning' : localReady || extReady ? 'success' : 'neutral'}>{statusBadgeText}</Badge>
+            </span>
+          </div>
+          <div className="vault-status-row tabular-nums">
+            {status && !external ? <span className="vault-hint">{t('本地密码库', 'Local vault')}</span> : null}
             {formattedExpiresAt ? (
               <span className="vault-hint">{t('自动锁定：', 'Auto-lock: ')}{formattedExpiresAt}</span>
             ) : null}
@@ -619,42 +623,44 @@ function VaultSession({
           </div>
         </div>
 
-        <ActionBar align="end" className="vault-actions">
-          <button
-            className="bs-btn is-small"
-            type="button"
+        <ActionBar align="start" className="vault-actions">
+          <Button
+            variant="ghost"
+            size="sm"
+            loading={busy}
+            leadingIcon={<RefreshCw />}
             disabled={disabled}
             onClick={() => void execute({ action: 'status' })}
           >
-            <RefreshCw aria-hidden="true" className={busy ? 'bs-spin' : undefined} />
             {t('刷新', 'Refresh')}
-          </button>
+          </Button>
           {localReady ? (
-            <button
-              className="bs-btn is-small"
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<Lock />}
               disabled={disabled}
               onClick={() => void execute({ action: 'lock' })}
             >
-              <Lock aria-hidden="true" />
               {t('锁定', 'Lock')}
-            </button>
+            </Button>
           ) : null}
           {extReady ? (
-            <button
-              className="bs-btn is-small"
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<Lock />}
               disabled={disabled}
               onClick={() => void executeExternal({ action: 'lock' })}
             >
-              <Lock aria-hidden="true" />
               {t('锁定', 'Lock')}
-            </button>
+            </Button>
           ) : null}
           {localReady ? (
-            <button
-              className="bs-btn is-primary is-small"
-              type="button"
+            <Button
+              variant={editor ? 'ghost' : 'primary'}
+              size="sm"
+              leadingIcon={<Plus />}
               disabled={disabled}
               onClick={() => {
                 clearForms();
@@ -663,9 +669,8 @@ function VaultSession({
                 setDeletingTarget(null);
               }}
             >
-              <Plus aria-hidden="true" />
               {t('新增凭据并授权', 'Add & authorize')}
-            </button>
+            </Button>
           ) : null}
         </ActionBar>
       </header>
@@ -692,14 +697,14 @@ function VaultSession({
           <fieldset disabled={disabled}>
             <legend>{ext.authenticated ? t('解锁 Vaultwarden', 'Unlock Vaultwarden') : t('登录并解锁 Vaultwarden', 'Sign in & unlock Vaultwarden')}</legend>
             <p className="vault-hint">
-              {t('主密码仅用于当前会话解锁，不保存、不进入对话上下文。', 'Master password is never saved or sent to chat.')}
+              {t('主密码仅用于当前会话的登录与解锁，不保存、不进入对话上下文。', 'The master password is only used to sign in and unlock this session. It is never saved or sent to chat.')}
             </p>
             <label>
               {t('主密码', 'Master password')}
               <input className="bs-input" name="masterPassword" type="password" autoComplete="off" required aria-invalid={Boolean(error) || undefined} aria-describedby={error ? errorId : undefined} onChange={() => { if (error) setError(''); }} />
             </label>
             <ActionBar align="start" className="vault-actions">
-              <button className="bs-btn is-primary" type="submit">{t('解锁密码库', 'Unlock vault')}</button>
+              <Button type="submit">{ext.authenticated ? t('解锁密码库', 'Unlock vault') : t('登录并解锁', 'Sign in and unlock')}</Button>
             </ActionBar>
           </fieldset>
         </form>
@@ -712,12 +717,12 @@ function VaultSession({
             <span className="vault-hint">
               {t('凭据来自全局 Vaultwarden，可在此单独授权本 Bot 使用。', 'Entries from global Vaultwarden; toggle access for this Bot below.')}
             </span>
-            <button className="bs-btn is-small" type="button" disabled={disabled} onClick={() => void executeExternal({ action: 'sync' })}>
+            <Button variant="secondary" size="sm" disabled={disabled} onClick={() => void executeExternal({ action: 'sync' })}>
               {t('同步条目', 'Sync')}
-            </button>
+            </Button>
           </div>
           {!deviceId ? (
-            <p className="vault-hint">{t('当前视图缺少设备标识，暂无法修改外部条目授权。', 'Device ID missing; external grants unavailable.')}</p>
+            <InlineBanner compact tone="attention" title={t('当前视图缺少设备标识，暂无法修改外部条目授权。', 'Device ID missing; external grants unavailable.')} />
           ) : null}
           {extItems.length === 0 ? (
             <p className="vault-hint">{t('暂无可用条目，可在全局 Vaultwarden 中新增后点击「同步条目」。', 'No entries yet; add entries in Vaultwarden and click Sync.')}</p>
@@ -726,14 +731,14 @@ function VaultSession({
               {extItems.map(item => {
                 const isAllowed = Boolean(deviceId && item.allowedBots.some(g => g.deviceId === deviceId && g.botId === botId));
                 return (
-                  <li key={item.secretRef}>
+                  <li key={item.secretRef} aria-busy={togglingRef === item.secretRef}>
                     <div className="vault-permission">
                       <div>
                         <strong>{item.label}</strong>
                         {item.username ? <p className="vault-hint">{item.username}</p> : null}
                       </div>
                       <div className="vault-switch-wrap">
-                        <span className="vault-hint">{t('允许本 Bot 使用', 'Allow this Bot')}</span>
+                        <span className="vault-hint">{!deviceId ? t('状态未知', 'Unknown') : isAllowed ? t('已授权', 'Allowed') : t('未授权', 'Not allowed')}</span>
                         <Switch
                           checked={isAllowed}
                           label={`${t('允许本 Bot 使用', 'Allow this Bot')}: ${item.label}`}
@@ -770,7 +775,7 @@ function VaultSession({
           <fieldset disabled={disabled}>
             <legend>{status.initialized ? t('解锁本地密码库', 'Unlock local vault') : t('创建本地密码库', 'Create local vault')}</legend>
             <p className="vault-hint">
-              {t('主密码不保存、不进入聊天上下文；解锁后可选择向当前 Bot 授权哪些凭据。', 'Master password is never stored or shared in chat.')}
+              {t('主密码不保存、不进入聊天上下文；解锁后可选择向当前 Bot 授权哪些凭据。', 'The master password is never stored or shared in chat. After unlocking, choose which credentials this Bot can use.')}
             </p>
             <label>
               {t('主密码', 'Master password')}
@@ -783,9 +788,9 @@ function VaultSession({
               </label>
             ) : null}
             <ActionBar align="start" className="vault-actions">
-              <button className="bs-btn is-primary" type="submit">
+              <Button type="submit">
                 {status.initialized ? t('解锁密码库', 'Unlock vault') : t('创建密码库', 'Create vault')}
-              </button>
+              </Button>
             </ActionBar>
           </fieldset>
         </form>
@@ -818,7 +823,7 @@ function VaultSession({
           }}
         >
           <fieldset disabled={disabled}>
-            <legend>{editing ? t('编辑凭据', 'Edit credential') : t('新增凭据并授权', 'Add credential & authorize')}</legend>
+            <legend>{editing ? t('编辑凭据', 'Edit credential') : t('新增凭据', 'Add credential')}</legend>
             <label>
               {t('名称（例如 GitHub、内部后台）', 'Label')}
               <input className="bs-input" name="label" defaultValue={editing?.label ?? ''} required aria-invalid={Boolean(error) || undefined} aria-describedby={error ? errorId : undefined} onChange={() => { if (error) setError(''); }} />
@@ -838,18 +843,17 @@ function VaultSession({
 
             <ActionBar align="end" className="vault-actions">
               {editing ? (
-                <button
-                  className="bs-btn is-danger is-small"
-                  type="button"
+                <Button
+                  variant="ghost"
+                  className="vault-danger"
                   disabled={disabled}
                   onClick={() => setDeletingTarget(editing)}
                 >
                   {t('删除凭据', 'Delete credential')}
-                </button>
+                </Button>
               ) : null}
-              <button
-                className="bs-btn is-ghost is-small"
-                type="button"
+              <Button
+                variant="ghost"
                 onClick={() => {
                   clearForms();
                   setDeletingTarget(null);
@@ -857,10 +861,10 @@ function VaultSession({
                 }}
               >
                 {t('取消', 'Cancel')}
-              </button>
-              <button className="bs-btn is-primary is-small" type="submit" disabled={disabled || revision === null}>
-                {editing ? t('保存修改', 'Save changes') : t('保存并授权', 'Save & authorize')}
-              </button>
+              </Button>
+              <Button type="submit" disabled={disabled || revision === null}>
+                {editing ? t('保存修改', 'Save changes') : allowed ? t('保存并授权', 'Save & authorize') : t('保存凭据', 'Save credential')}
+              </Button>
             </ActionBar>
           </fieldset>
         </form>
@@ -869,24 +873,23 @@ function VaultSession({
       {/* 本地密码库凭据列表（零闪烁单行授权） */}
       {localReady ? (
         items.length === 0 ? (
-          <p className="vault-hint">
-            {t('当前暂无凭据，点击右上角「新增凭据并授权」添加第一条。', 'No credentials yet. Click "Add & authorize" above to add one.')}
-          </p>
+          !editor ? <p className="vault-hint">{t('暂无凭据。新增后可单独授权本 Bot 使用。', 'No credentials yet. Add one to manage access for this Bot.')}</p> : null
         ) : (
-          <ul className="vault-items">
+          <ul className="vault-items" aria-label={t('本 Bot 的凭据授权', 'Credential access for this Bot')}>
             {items.map(item => {
               const isAllowed = item.allowedBotIds.includes(botId);
               return (
-                <li key={item.secretRef}>
+                <li key={item.secretRef} aria-busy={togglingRef === item.secretRef}>
                   <div className="vault-permission">
                     <div>
                       <strong>{item.label}</strong>
                       {item.username ? <p className="vault-hint">{item.username}</p> : null}
                     </div>
                     <div className="vault-switch-wrap">
-                      <button
-                        className="bs-btn is-ghost is-small"
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t(`编辑「${item.label}」`, `Edit "${item.label}"`)}
                         disabled={disabled}
                         onClick={() => {
                           clearForms();
@@ -896,7 +899,8 @@ function VaultSession({
                         }}
                       >
                         {t('编辑', 'Edit')}
-                      </button>
+                      </Button>
+                      <span className="vault-hint">{t('允许本 Bot 使用', 'Allow this Bot')}</span>
                       <Switch
                         checked={isAllowed}
                         label={`${t('允许本 Bot 使用', 'Allow this Bot')}: ${item.label}`}
@@ -915,10 +919,9 @@ function VaultSession({
       {/* 底部全局密码库管理入口（外部跳转优先，否则折叠收纳） */}
       {onOpenGlobalVault ? (
         <div className="vault-footer-link">
-          <button type="button" className="bs-link" onClick={onOpenGlobalVault}>
+          <Button variant="ghost" size="sm" trailingIcon={<ExternalLink />} onClick={onOpenGlobalVault}>
             {t('管理全局密码库服务', 'Manage global vault service')}
-            <ExternalLink aria-hidden="true" />
-          </button>
+          </Button>
         </div>
       ) : status ? (
         <Disclosure title={t('全局密码库服务管理', 'Global vault service settings')} defaultOpen={false}>

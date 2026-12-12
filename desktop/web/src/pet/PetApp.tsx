@@ -10,9 +10,11 @@ import {
   Bell,
   CheckCircle2,
   ExternalLink,
+  EyeOff,
   FileText,
   FolderOpen,
   History,
+  MessageSquare,
   Mic,
   RefreshCw,
   SendHorizontal,
@@ -2307,6 +2309,8 @@ export function PetApp() {
     speaking,
   });
   const isPetTalking = displayedMascotState === 'streaming' || (speaking && hasCustomMouth);
+  const showComposerStop = showComposer && snapshot.canStop && !composerText.trim();
+  const readingReply = activeBubble?.kind === 'speech' && speaking && speakingMessageId === activeBubble.messageId;
   const canRecallReply = Boolean(latestReply && (!activeBubble || activeBubble.kind !== 'speech'));
   canRecallReplyRef.current = canRecallReply;
   const dropActive = dropState?.phase === 'enter' || dropState?.phase === 'uploading';
@@ -2354,6 +2358,7 @@ export function PetApp() {
                   ref={ctxMenuRef}
                   className="pet-ctx-menu"
                   role="menu"
+                  aria-label={t('桌宠快捷操作', 'Quick pet actions')}
                   onMouseDown={(event) => {
                     // Keep DOM focus in the composer textarea when clicking menu items
                     // so toggling options never wipes an in-progress draft or double-toggles.
@@ -2370,8 +2375,8 @@ export function PetApp() {
                         stopBotTask();
                       }}
                     >
+                      <Square size={16} fill="currentColor" aria-hidden="true" />
                       <span>{t('停止当前任务', 'Stop current task')}</span>
-                      <Square size={10} fill="currentColor" aria-hidden="true" />
                     </button>
                   ) : null}
                   <button
@@ -2393,6 +2398,7 @@ export function PetApp() {
                       }
                     }}
                   >
+                    <MessageSquare size={18} aria-hidden="true" />
                     <span>{composerRequested ? t('收起输入条', 'Close prompt') : t('唤出输入条', 'Quick prompt')}</span>
                   </button>
                   <button
@@ -2404,8 +2410,8 @@ export function PetApp() {
                       triggerInteraction('poke');
                     }}
                   >
+                    <Sparkles size={18} aria-hidden="true" />
                     <span>{t('逗一逗', 'Play with pet')}</span>
-                    <Sparkles size={12} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -2416,8 +2422,8 @@ export function PetApp() {
                       void petWindow('show-main').catch(report);
                     }}
                   >
+                    <ExternalLink size={18} aria-hidden="true" />
                     <span>{t('打开主窗口', 'Open main window')}</span>
-                    <ExternalLink size={12} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -2428,8 +2434,8 @@ export function PetApp() {
                       openFilesInMain();
                     }}
                   >
-                    <span>{t('打开中心文件库', 'Open Center Files')}</span>
-                    <FolderOpen size={12} aria-hidden="true" />
+                    <FolderOpen size={18} aria-hidden="true" />
+                    <span>{t('中心文件库', 'Center Files')}</span>
                   </button>
                   <div className="pet-ctx-sep" />
                   <button
@@ -2460,7 +2466,7 @@ export function PetApp() {
                       closeContextMenu({ restoreComposerFocus: true });
                     }}
                   >
-                    <span>{t('回复 10 秒自动淡出', 'Auto-fade replies (10s)')}</span>
+                    <span>{t('10 秒后淡出回复', 'Fade replies after 10s')}</span>
                     <span className="pet-ctx-val">{autoFade ? t('开', 'On') : t('关', 'Off')}</span>
                   </button>
                   <button
@@ -2493,12 +2499,13 @@ export function PetApp() {
                       setSettingsOpen(true);
                     }}
                   >
-                    <span>{t('语音设置…', 'Voice settings…')}</span>
+                    <Settings2 size={18} aria-hidden="true" />
+                    <span>{t('语音设置', 'Voice settings')}</span>
                   </button>
                   <button
                     type="button"
                     role="menuitem"
-                    className="pet-ctx-item is-danger"
+                    className="pet-ctx-item"
                     onClick={() => {
                       closeContextMenu();
                       cancelRecording();
@@ -2507,6 +2514,7 @@ export function PetApp() {
                       void petWindow('hide').catch(report);
                     }}
                   >
+                    <EyeOff size={18} aria-hidden="true" />
                     <span>{t('隐藏桌宠', 'Hide pet')}</span>
                   </button>
                 </div>
@@ -2515,7 +2523,7 @@ export function PetApp() {
                   <VoiceSettings onClose={() => setSettingsOpen(false)} />
                 </div>
               ) : activeBubble.kind === 'voice' ? (
-                <div className="pet-thought-row">
+                <div className="pet-thought-row" role="status">
                   <span className="pet-thought-dots" aria-hidden="true">
                     <span /><span /><span />
                   </span>
@@ -2602,7 +2610,7 @@ export function PetApp() {
                           aria-label={t('收起', 'Dismiss')}
                           onClick={() => setDropState(null)}
                         >
-                          <X size={13} aria-hidden="true" />
+                          <X size={18} aria-hidden="true" />
                         </button>
                       </div>
                       {previewNames.length > 0 ? (
@@ -2615,7 +2623,7 @@ export function PetApp() {
                           ))}
                           {remainingCount > 0 ? (
                             <li className="pet-drop-file-more">
-                              {t(`等共 ${uploadedCount} 个文件`, `+${remainingCount} more (${uploadedCount} total)`)}
+                              {t(`另有 ${remainingCount} 个文件`, `+${remainingCount} more`)}
                             </li>
                           ) : null}
                         </ul>
@@ -2659,7 +2667,7 @@ export function PetApp() {
                               void sendDroppedFiles(drop.files, drop.batchId);
                             }}
                           >
-                            <SendHorizontal size={12} aria-hidden="true" />
+                            <SendHorizontal size={16} aria-hidden="true" />
                             <span>
                               {drop.manualSending
                                 ? t('发送中…', 'Sending…')
@@ -2681,14 +2689,15 @@ export function PetApp() {
                         ) : null}
                         <button
                           type="button"
-                          className="pet-handoff-ghost"
+                          className="pet-mini-icon"
+                          title={t('打开中心文件库', 'Open Center Files')}
+                          aria-label={t('打开中心文件库', 'Open Center Files')}
                           onClick={() => {
                             openFilesInMain();
                             setDropState(null);
                           }}
                         >
-                          <FolderOpen size={12} aria-hidden="true" />
-                          <span>{t('打开文件库', 'Open Files')}</span>
+                          <FolderOpen size={18} aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -2721,10 +2730,10 @@ export function PetApp() {
                       aria-label={t('收起', 'Dismiss')}
                       onClick={() => dismissBubble(activeBubble.id)}
                     >
-                      <X size={13} aria-hidden="true" />
+                      <X size={18} aria-hidden="true" />
                     </button>
                   </div>
-                  <div className="pet-handoff-title">{activeBubble.title}</div>
+                  {activeBubble.title !== activeBubble.badge && <div className="pet-handoff-title">{activeBubble.title}</div>}
                   <p className="pet-handoff-desc">{activeBubble.detail}</p>
                   <div className="pet-handoff-actions">
                     {activeBubble.showRefresh ? (
@@ -2733,18 +2742,10 @@ export function PetApp() {
                         className="pet-handoff-ghost"
                         onClick={() => void postAction({ id: crypto.randomUUID(), kind: 'refresh' }).catch(report)}
                       >
-                        <RefreshCw size={12} aria-hidden="true" />
+                        <RefreshCw size={16} aria-hidden="true" />
                         <span>{t('刷新', 'Refresh')}</span>
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="pet-handoff-ghost"
-                        onClick={() => dismissBubble(activeBubble.id)}
-                      >
-                        {t('稍后', 'Later')}
-                      </button>
-                    )}
+                    ) : null}
                     {activeBubble.actionLabel ? (
                       <button
                         type="button"
@@ -2767,10 +2768,9 @@ export function PetApp() {
                     title={`${activeBubble.alert.botName} · ${activeBubble.alert.summary}`}
                   >
                     <span className="pet-proactive-icon" aria-hidden="true">
-                      <Bell size={13} />
+                      <Bell size={18} />
                     </span>
                     <span className="pet-proactive-bot">{activeBubble.alert.botName}</span>
-                    <span className="pet-proactive-sep" aria-hidden="true">·</span>
                     <span className="pet-proactive-summary">{activeBubble.alert.summary}</span>
                   </div>
                   <div className="pet-proactive-actions">
@@ -2836,7 +2836,7 @@ export function PetApp() {
                       </div>
                     )
                   ) : null}
-                  <div className={`pet-speech-body${activeBubble.streaming ? ' pet-streaming' : ''}`}>
+                  <div className={`pet-speech-body${activeBubble.streaming ? ' pet-streaming' : ''}`} tabIndex={0}>
                     {activeBubble.text.trim() ? (
                       <PetMarkdown text={activeBubble.text} onCopyLink={copyMarkdownLink} />
                     ) : null}
@@ -2856,27 +2856,27 @@ export function PetApp() {
                     ) : null}
                   </div>
                   <div className="pet-bubble-foot">
-                    <span className="pet-bubble-meta">
+                    <span className="pet-bubble-meta" title={snapshot.botName}>
                       {activeBubble.streaming ? t('正在回复…', 'Replying…') : snapshot.botName}
                     </span>
                     <div className="pet-bubble-actions">
                       {!activeBubble.streaming && activeBubble.messageId && activeBubble.text.trim() ? (
                         <button
                           type="button"
-                          className={`pet-mini-btn${speaking && speakingMessageId === activeBubble.messageId ? ' is-active' : ''}`}
-                          title={speaking && speakingMessageId === activeBubble.messageId ? t('停止朗读', 'Stop reading') : t('朗读', 'Read aloud')}
+                          className={`pet-mini-icon${readingReply ? ' is-active' : ''}`}
+                          title={readingReply ? t('停止朗读', 'Stop reading') : t('朗读', 'Read aloud')}
+                          aria-label={readingReply ? t('停止朗读', 'Stop reading') : t('朗读', 'Read aloud')}
                           onClick={() => {
-                            if (speaking && speakingMessageId === activeBubble.messageId) stopReading();
+                            if (readingReply) stopReading();
                             else speakMessage(activeBubble.messageId!, activeBubble.text);
                           }}
                         >
-                          {speaking && speakingMessageId === activeBubble.messageId
-                            ? <VolumeX size={12} aria-hidden="true" />
-                            : <Volume2 size={12} aria-hidden="true" />}
-                          <span>{speaking && speakingMessageId === activeBubble.messageId ? t('停读', 'Mute') : t('朗读', 'Read')}</span>
+                          {readingReply
+                            ? <VolumeX size={18} aria-hidden="true" />
+                            : <Volume2 size={18} aria-hidden="true" />}
                         </button>
                       ) : null}
-                      {snapshot.canStop ? (
+                      {snapshot.canStop && !showComposerStop ? (
                         <button
                           type="button"
                           className="pet-thought-stop"
@@ -2889,12 +2889,12 @@ export function PetApp() {
                       ) : null}
                       <button
                         type="button"
-                        className="pet-mini-btn"
+                        className="pet-mini-icon"
                         title={t('在主窗口继续', 'Continue in main window')}
+                        aria-label={t('在主窗口继续', 'Continue in main window')}
                         onClick={() => void petWindow('show-main').catch(report)}
                       >
-                        <ExternalLink size={12} aria-hidden="true" />
-                        <span>{t('主窗口', 'Main')}</span>
+                        <ExternalLink size={18} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
@@ -2903,7 +2903,7 @@ export function PetApp() {
                         aria-label={t('收起气泡', 'Dismiss bubble')}
                         onClick={() => dismissBubble(activeBubble.id)}
                       >
-                        <X size={13} aria-hidden="true" />
+                        <X size={18} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -3344,9 +3344,9 @@ export function PetApp() {
                 onPointerCancel={cancelRecording}
                 onBlur={() => { if (recordingRef.current && !recordingRef.current.released) cancelRecording(); }}
               >
-                <Mic size={15} aria-hidden="true" />
+                <Mic size={18} aria-hidden="true" />
               </button>
-              {snapshot.canStop && !composerText.trim() ? (
+              {showComposerStop ? (
                 <button
                   type="button"
                   className="pet-pill-stop"
@@ -3369,7 +3369,7 @@ export function PetApp() {
                   aria-label={t('发送', 'Send')}
                   onMouseDown={(event) => event.preventDefault()}
                 >
-                  <ArrowUp size={16} aria-hidden="true" />
+                  <ArrowUp size={18} aria-hidden="true" />
                 </button>
               )}
             </form>

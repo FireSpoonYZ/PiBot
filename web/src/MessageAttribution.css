@@ -8,9 +8,9 @@
   min-width: 0;
   max-width: 100%;
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.35;
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-secondary);
   margin-bottom: var(--space-1, 4px);
   overflow-wrap: anywhere;
 }
@@ -20,14 +20,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  width: 18px;
+  height: 18px;
+  color: var(--ink-secondary);
 }
 
-.msg-attr[data-source-kind="schedule"] .msg-attr-icon,
-.msg-attr[data-source-kind="task_dispatch"] .msg-attr-icon {
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
+.msg-attr-icon svg {
+  width: 16px;
+  height: 16px;
 }
 
 .msg-attr[data-source-kind="webhook"] .msg-attr-icon {
@@ -69,7 +69,8 @@
 }
 
 .msg-attr-bot .msg-attr-sender {
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
+  font-weight: var(--weight-semibold);
+  color: var(--ink-primary);
 }
 
 .msg-attr-host .msg-attr-channel {

@@ -10,6 +10,7 @@ import { BotSessionState, augmentSessionTurnByTask, questionnaireWaitKey } from 
 import { GenerationFailureState } from './generation-failure.js';
 import { normalizeBotBoardParams } from './bot-board-protocol.js';
 import { readBotBoardDetails, projectBotBoardItem } from './runtime-bot-board.js';
+import { historyLineage } from './runtime-history.js';
 import { ALL_LIVE_EXTENSIONS, projectLiveSnapshotForPeer } from './remote-live-protocol.js';
 import {
   emptyLiveState,
@@ -991,7 +992,9 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       if (state.endReason !== null || (state.nativeId !== null && (!state.initialized || state.pendingView !== null))) {
         throw errWithCode('bot board snapshot is unavailable', 'BOARD_UNAVAILABLE');
       }
-      return projectBotBoardItem(botId, state.conversationId, state.current, state.boardView, state.boardDetails);
+      const item = projectBotBoardItem(botId, state.conversationId, state.current, state.boardView, state.boardDetails);
+      if (item.lastResult && state.nativeId != null) item.historyLineage = historyLineage(state.nativeId, botId);
+      return item;
     }
 
     const watch = {

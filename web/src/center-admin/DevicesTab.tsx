@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type * as React from 'react';
-import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
+import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, Search, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
@@ -11,10 +11,11 @@ import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
 import { currentBotModelRefs } from './botModelDisplay';
+import { BotAvatarImage } from './BotAvatarImage';
 import { readTabCache, writeTabCache } from './cache';
 import { createBotRecords, botCreateAttempt, botCreateReceipt, initialBotModelPatch, pendingBotCreation, type BotCreation } from './createBot';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
-import { errorMessage } from './transport';
+import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import { useCaList, CaLoadError } from './useCaList';
 import {
@@ -131,6 +132,7 @@ type DevicesModal =
   | { kind: 'ca' }
   | { kind: 'create-bot'; device: CenterDevice; error?: string }
   | { kind: 'abandon-create'; record: BotCreation }
+  | { kind: 'reading-sync'; device: CenterDevice; credentialVersion: string }
   | { kind: 'remove-device'; device: CenterDevice }
   | { kind: 'delete-bot'; bot: CenterBotRef };
 
@@ -175,6 +177,8 @@ export function DevicesTab({
 
   const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
   const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
+  const [directoryQuery, setDirectoryQuery] = useState('');
+  const directorySearchRef = useRef<HTMLInputElement>(null);
   const [picker, setPicker] = useState<ModelPickerResponse | null>(() => initialCache?.picker ?? null);
   const [runtimeByDevice, setRuntimeByDevice] = useState<Record<string, DeviceRuntimeStatus>>(
     () => initialCache?.runtimeByDevice ?? {},
@@ -198,6 +202,7 @@ export function DevicesTab({
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
   const [oauthBusyId, setOauthBusyId] = useState<string | null>(null);
+  const [readingSyncBusy, setReadingSyncBusy] = useState(false);
   const [deletingBot, setDeletingBot] = useState(false);
   const [deleteBotError, setDeleteBotError] = useState('');
 
@@ -296,7 +301,7 @@ export function DevicesTab({
       // Read the default after the directory: two parallel endpoints are not an atomic model snapshot.
       const [pickerRes, devList] = await Promise.all([
         api.getModelPicker().catch(() => null),
-        api.listDevices().catch(() => sync.devices),
+        api.listDevices({ readingSync: true }).catch(() => sync.devices),
       ]);
       if (!current()) return;
       const mergedDevices = devList.length > 0 ? devList : sync.devices;
@@ -337,7 +342,8 @@ export function DevicesTab({
   useEffect(() => {
     if (!hasLoaded) return;
     writeTabCache<DevicesCacheData>(cacheKey, 'devices', {
-      devices,
+      // Only a fresh password-authenticated response can offer the trust action.
+      devices: devices.map(({ readingSyncEnabled, readingSyncCredentialVersion, ...device }) => device),
       bots,
       picker,
       pendingPairing,
@@ -577,6 +583,30 @@ export function DevicesTab({
       setError(errorMessage(err, t('切换中心管理权限失败，请重试', 'Failed to update center admin access. Please try again.')));
     } finally {
       setOauthBusyId(null);
+    }
+  };
+
+  const handleReadingSync = async () => {
+    if (activeModal?.kind !== 'reading-sync' || readingSyncBusy) return;
+    const { device, credentialVersion } = activeModal;
+    setReadingSyncBusy(true);
+    setError('');
+    try {
+      const { enabled } = await api.setDeviceReadingSync(device.deviceId, !device.readingSyncEnabled, credentialVersion);
+      invalidate();
+      setDevices(prev => prev.map(d => d.deviceId === device.deviceId && d.readingSyncCredentialVersion === credentialVersion
+        ? { ...d, readingSyncEnabled: enabled } : d));
+      setNotice(enabled
+        ? t(`「${device.name}」已开启个人已读同步`, `Personal read sync enabled for “${device.name}”`)
+        : t(`「${device.name}」已关闭个人已读同步`, `Personal read sync disabled for “${device.name}”`));
+    } catch (err) {
+      setError(err instanceof CenterApiError && err.status === 409
+        ? t('设备信息已变更，请重新核对设备后再操作。', 'Device details changed. Check the device again before continuing.')
+        : errorMessage(err, t('无法更新个人已读同步', 'Could not update personal read sync.')));
+      void runLoad();
+    } finally {
+      setReadingSyncBusy(false);
+      setActiveModal(null);
     }
   };
 
@@ -908,6 +938,21 @@ export function DevicesTab({
 
   const archivedBots = useMemo(() => bots.filter(b => Boolean(b.archivedAt)), [bots]);
 
+  const visibleDevices = useMemo(() => {
+    const query = directoryQuery.trim().toLowerCase();
+    const matches = (value?: string) => value?.toLowerCase().includes(query);
+    return devices.flatMap(device => {
+      const allBots = activeBotsByDevice.get(device.deviceId) ?? [];
+      const showAll = !query || matches(device.name) || matches(device.deviceId);
+      const devBots = showAll
+        ? allBots
+        : allBots.filter(bot => matches(bot.name) || matches(bot.botId) || matches(bot.description));
+      // Keep an open rename editor reachable even when the query no longer matches.
+      if (!showAll && !devBots.length && device.deviceId !== renamingDeviceId) return [];
+      return [{ device, devBots, totalBots: allBots.length }];
+    });
+  }, [activeBotsByDevice, devices, directoryQuery, renamingDeviceId]);
+
   const botModelDisplay = (bot: CenterBotRef): { label: string; unset: boolean } => {
     if (bot.resolvedModel) {
       return {
@@ -939,7 +984,9 @@ export function DevicesTab({
     return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
-  const activeBotCount = bots.filter(b => !b.archivedAt).length;
+  const activeBotCount = bots.length - archivedBots.length;
+  const showDirectorySearch = devices.length >= 4 || activeBotCount >= 8 || Boolean(directoryQuery);
+  const searchLabel = t('搜索设备或 Bot', 'Search devices or Bots');
 
   const renderBotConfigSubView = () => {
     if (!cfgBot) return null;
@@ -967,8 +1014,7 @@ export function DevicesTab({
 
     return (
       <div className="ca-form-stack">
-        {/* Sub-view header bar */}
-        <div className="ca-toolbar">
+        <div className="ca-inline-row">
           <button
             type="button"
             className="ca-btn ca-btn-ghost ca-btn-sm"
@@ -977,6 +1023,21 @@ export function DevicesTab({
             <ArrowLeft size={14} aria-hidden="true" />
             <span>{t('返回设备列表', 'Back to Devices')}</span>
           </button>
+        </div>
+        <header className="ca-inline-row">
+          <BotAvatarImage bot={liveBot} />
+          <div className="ca-row-main">
+            <div className="ca-row-title">
+              <h1 className="ca-page-title">{liveBot.name || liveBot.botId}</h1>
+              {liveBot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
+              {!botOnline && <span className="ca-pill ca-pill-warn">{t('离线', 'Offline')}</span>}
+            </div>
+            <div className="ca-row-sub">
+              {`${ownerDevice?.name || liveBot.deviceName || liveBot.deviceId} · ${currentEffectiveModel}`}
+            </div>
+          </div>
+        </header>
+        <div>
           <CaSegmented
             ariaLabel={t('Bot 配置分区', 'Bot configuration sections')}
             value={cfgTab}
@@ -988,22 +1049,6 @@ export function DevicesTab({
             onChange={setCfgTab}
           />
         </div>
-
-        {/* Bot Live Readiness summary */}
-        <section className="ca-section">
-          <div className="ca-default-card">
-            <div className="ca-row-main">
-              <div className="ca-row-title">
-                <span className={`ca-dot ${botOnline ? 'is-online' : ''}`} aria-hidden="true" />
-                <span>{liveBot.name}</span>
-                {liveBot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
-              </div>
-              <div className="ca-row-sub ca-num">
-                {`${ownerDevice?.name || liveBot.deviceName || liveBot.deviceId} · ${currentEffectiveModel}`}
-              </div>
-            </div>
-          </div>
-        </section>
 
         {cfgInlineError && <CaNotice tone="danger">{cfgInlineError}</CaNotice>}
         {cfgInlineNotice && <CaNotice tone="ok">{cfgInlineNotice}</CaNotice>}
@@ -1027,6 +1072,7 @@ export function DevicesTab({
                       <button
                         type="button"
                         className={`ca-model-option ${followsGlobalModel ? 'is-selected' : ''}`}
+                        aria-pressed={followsGlobalModel}
                         disabled={cfgModelBusy || !cfgModel}
                         onClick={() => void handleSetBotModel(null)}
                       >
@@ -1040,6 +1086,7 @@ export function DevicesTab({
                             key={m.modelRef}
                             type="button"
                             className={`ca-model-option ${selected ? 'is-selected' : ''}`}
+                            aria-pressed={selected}
                             disabled={cfgModelBusy || !cfgModel}
                             onClick={() => void handleSetBotModel(m.modelRef)}
                           >
@@ -1087,10 +1134,11 @@ export function DevicesTab({
 
                     <div className="ca-field">
                       <label className="ca-field-label" htmlFor={`${idPrefix}-bot-cwd`}>
-                        {t('工作目录 (CWD · 离线可修改，在线后自动同步)', 'Working Directory (CWD · editable offline, syncs when online)')}
+                        {t('工作目录', 'Working directory')}
                       </label>
                       <input
                         id={`${idPrefix}-bot-cwd`}
+                        aria-describedby={`${idPrefix}-bot-cwd-help`}
                         type="text"
                         className="ca-input ca-mono"
                         disabled={cfgProfileBusy}
@@ -1098,6 +1146,9 @@ export function DevicesTab({
                         value={cfgCwd}
                         onChange={e => setCfgCwd(e.target.value)}
                       />
+                      <p className="ca-field-help" id={`${idPrefix}-bot-cwd-help`}>
+                        {t('设备离线时也能保存到中心，设备上线后自动同步。', 'Save to Center while the device is offline. Changes sync when it reconnects.')}
+                      </p>
                     </div>
 
                     <div className="ca-form-actions">
@@ -1372,11 +1423,44 @@ export function DevicesTab({
         </div>
       )}
 
-      {/* Header toolbar: single primary CTA + overflow for Private CA */}
       <div className="ca-toolbar">
-        <div className="ca-muted ca-num">
-          {t(`共 ${devices.length} 台设备 · ${activeBotCount} 个活跃 Bot`, `${devices.length} ${devices.length === 1 ? 'device' : 'devices'} · ${activeBotCount} active ${activeBotCount === 1 ? 'Bot' : 'Bots'}`)}
+        <div className="ca-inline-row">
+          <h1 className="ca-page-title">{t(`设备 (${devices.length})`, `Devices (${devices.length})`)}</h1>
+          <span className="ca-muted">{t(`${activeBotCount} 个活跃 Bot`, `${activeBotCount} active ${activeBotCount === 1 ? 'Bot' : 'Bots'}`)}</span>
         </div>
+        {showDirectorySearch && (
+          <div className="ca-device-search">
+            <Search size={18} className="ca-device-search-icon" aria-hidden="true" />
+            <input
+              ref={directorySearchRef}
+              type="search"
+              className="ca-input"
+              aria-label={searchLabel}
+              placeholder={searchLabel}
+              value={directoryQuery}
+              onChange={e => setDirectoryQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key !== 'Escape' || !directoryQuery || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setDirectoryQuery('');
+              }}
+            />
+            {directoryQuery && (
+              <button
+                type="button"
+                className="ca-btn ca-btn-ghost ca-btn-icon"
+                aria-label={t('清空搜索', 'Clear search')}
+                onClick={() => {
+                  setDirectoryQuery('');
+                  directorySearchRef.current?.focus();
+                }}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
         <div className="ca-toolbar-group">
           <button
             type="button"
@@ -1390,14 +1474,9 @@ export function DevicesTab({
               labels={[t('配对设备', 'Pair Device'), t('生成中…', 'Generating…')]}
             />
           </button>
-          <ActionMenu
-            items={[
-              {
-                label: t('私有 CA 证书', 'Private CA'),
-                onSelect: openCaDrawer,
-              },
-            ]}
-          />
+          <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" onClick={openCaDrawer}>
+            {t('私有 CA 证书', 'Private CA')}
+          </button>
         </div>
       </div>
 
@@ -1405,33 +1484,40 @@ export function DevicesTab({
       {devices.length === 0 ? (
         <section className="ca-section">
           <div className="ca-empty">
-            {t('暂无已绑定设备，点击右上角「配对设备」生成配对码连接桌面或手机客户端', 'No paired devices yet. Click "Pair Device" in the top right to generate a pairing code for desktop or mobile.')}
+            {t('尚未绑定设备。选择「配对设备」生成配对码，连接桌面或手机客户端。', 'No devices yet. Select “Pair Device” to connect a desktop or mobile client.')}
           </div>
         </section>
+      ) : visibleDevices.length === 0 ? (
+        <div className="ca-empty" role="status">
+          {t('没有匹配的设备或活跃 Bot。请更换关键词或清空搜索。', 'No matching devices or active Bots. Try another search or clear it.')}
+        </div>
       ) : (
-        devices.map(device => {
-          const devBots = activeBotsByDevice.get(device.deviceId) ?? [];
+        visibleDevices.map(({ device, devBots, totalBots }) => {
           const isRenaming = renamingDeviceId === device.deviceId;
           const oauthEnabled = device.oauthAdminEnabled !== false;
+          const credentialVersion = device.readingSyncCredentialVersion;
           const runtime = runtimeByDevice[device.deviceId];
           const runtimeSummary = runtime ? formatRuntimeSummary(runtime, t) : null;
           const statusParts = [
             device.online ? t('在线', 'Online') : t('离线', 'Offline'),
-            t(`${devBots.length} 个 Bot`, `${devBots.length} ${devBots.length === 1 ? 'Bot' : 'Bots'}`),
+            device.platform && platformLabel(device.platform, t),
+            devBots.length === totalBots
+              ? t(`${totalBots} 个 Bot`, `${totalBots} ${totalBots === 1 ? 'Bot' : 'Bots'}`)
+              : t(`显示 ${devBots.length} / ${totalBots} 个 Bot`, `Showing ${devBots.length} of ${totalBots} ${totalBots === 1 ? 'Bot' : 'Bots'}`),
           ];
-          if (runtimeSummary) {
+          if (runtimeSummary && !runtimeSummary.showPill && runtime?.status !== 'applied') {
             statusParts.push(runtimeSummary.text);
           }
           if (!oauthEnabled) {
             statusParts.push(t('中心管理已关闭', 'Admin access off'));
           }
+          if (device.readingSyncEnabled) statusParts.push(t('个人已读同步已开启', 'Personal read sync on'));
 
           return (
-            <section key={device.deviceId} className="ca-section">
+            <section key={device.deviceId} className="ca-section ca-device">
               <div className="ca-section-head">
                 <div className="ca-row-main ca-device-head-main">
                   <div className="ca-row-title">
-                    <span className={`ca-dot ${device.online ? 'is-online' : ''}`} aria-hidden="true" />
                     {isRenaming ? (
                       <div className="ca-inline-row ca-rename-row">
                         <input
@@ -1474,11 +1560,11 @@ export function DevicesTab({
                       </div>
                     ) : (
                       <>
-                        <span className="ca-section-title">{device.name}</span>
+                        <h2 className="ca-section-title" title={device.name || device.deviceId}>{device.name || device.deviceId}</h2>
                         <button
                           type="button"
                           className="ca-btn ca-btn-ghost ca-btn-icon"
-                          aria-label={t('重命名设备', 'Rename device')}
+                          aria-label={t(`重命名设备 ${device.name}`, `Rename device ${device.name}`)}
                           onClick={() => {
                             setRenamingDeviceId(device.deviceId);
                             setRenameDraft(device.name);
@@ -1487,9 +1573,6 @@ export function DevicesTab({
                           <Pencil size={13} aria-hidden="true" />
                         </button>
                       </>
-                    )}
-                    {device.platform && (
-                      <span className="ca-pill ca-pill-muted">{platformLabel(device.platform, t)}</span>
                     )}
                     {runtimeSummary?.showPill && (
                       <span
@@ -1500,9 +1583,8 @@ export function DevicesTab({
                       </span>
                     )}
                   </div>
-                  <div className="ca-row-sub ca-num" title={runtimeSummary?.detailTitle}>
-                    {statusParts.join(' · ')}
-                  </div>
+                  <div className="ca-row-sub">{statusParts.filter(Boolean).join(' · ')}</div>
+                  {runtimeSummary?.detailTitle && <div className="ca-error-text">{runtimeSummary.detailTitle}</div>}
                 </div>
 
                 <div className="ca-row-actions">
@@ -1516,6 +1598,7 @@ export function DevicesTab({
                     <span>{t('新建 Bot', 'New Bot')}</span>
                   </button>
                   <ActionMenu
+                    label={t(`设备 ${device.name || device.deviceId} 的更多操作`, `More actions for device ${device.name || device.deviceId}`)}
                     items={[
                       {
                         label: t('重新扫码绑定', 'Re-pair via QR'),
@@ -1528,6 +1611,12 @@ export function DevicesTab({
                         disabled: oauthBusyId === device.deviceId,
                         onSelect: () => void handleToggleOAuthGrant(device, !oauthEnabled),
                       },
+                      ...(credentialVersion && typeof device.readingSyncEnabled === 'boolean' ? [{
+                        label: device.readingSyncEnabled
+                          ? t('关闭个人已读同步', 'Disable personal read sync')
+                          : t('开启个人已读同步', 'Enable personal read sync'),
+                        onSelect: () => setActiveModal({ kind: 'reading-sync', device, credentialVersion }),
+                      }] : []),
                       {
                         label: t('移除设备', 'Remove device'),
                         danger: true,
@@ -1542,7 +1631,9 @@ export function DevicesTab({
               <div className="ca-list">
                 {devBots.length === 0 ? (
                   <div className="ca-empty">
-                    {t('列表中暂无 Bot', 'No Bots listed yet')}
+                    {totalBots > 0
+                      ? t('此设备没有匹配的 Bot。', 'No matching Bots on this device.')
+                      : t('此设备暂无 Bot，点击上方「新建 Bot」创建', 'No Bots on this device yet. Click "New Bot" above to create one.')}
                   </div>
                 ) : (
                   devBots.map(bot => {
@@ -1554,23 +1645,28 @@ export function DevicesTab({
                         : modelDisp.label;
                     return (
                       <div key={bot.botId} className="ca-row">
-                        <div className="ca-row-main">
-                          <div className="ca-row-title">
-                            <span>{bot.name}</span>
-                            {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
-                            {modelDisp.unset && <span className="ca-pill ca-pill-warn">{modelDisp.label}</span>}
+                        <div className="ca-row-main ca-bot-identity">
+                          <BotAvatarImage bot={bot} />
+                          <div>
+                            <div className="ca-row-title">
+                              <span className="ca-bot-name" title={bot.name || bot.botId}>{bot.name || bot.botId}</span>
+                              {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
+                              {modelDisp.unset && <span className="ca-pill ca-pill-warn">{modelDisp.label}</span>}
+                            </div>
+                            <div className="ca-row-sub" title={secondaryLine}>{secondaryLine}</div>
                           </div>
-                          <div className="ca-row-sub">{secondaryLine}</div>
                         </div>
                         <div className="ca-row-actions">
                           <button
                             type="button"
-                            className="ca-btn ca-btn-sm"
+                            className="ca-btn ca-btn-ghost ca-btn-sm"
+                            aria-label={t(`配置 ${bot.name || bot.botId}`, `Configure ${bot.name || bot.botId}`)}
                             onClick={() => configureBot(bot)}
                           >
                             {t('配置', 'Configure')}
                           </button>
                           <ActionMenu
+                            label={t(`Bot ${bot.name || bot.botId} 的更多操作`, `More actions for Bot ${bot.name || bot.botId}`)}
                             items={[
                               {
                                 label: t('设为主 Bot', 'Set as Primary Bot'),
@@ -1594,6 +1690,16 @@ export function DevicesTab({
                   })
                 )}
               </div>
+              <CaDisclosure title={t('设备标识与配置同步', 'Device ID & sync')}>
+                <div className="ca-muted ca-mono">{device.deviceId}</div>
+                {runtime && (
+                  <div className="ca-muted">
+                    {runtime.status === 'applied' && !runtimeSummary?.showPill
+                      ? runtimeSummary?.text
+                      : t(`当前版本：${runtime.appliedRevision ?? '—'} · 目标版本：${runtime.desiredRevision}`, `Applied: ${runtime.appliedRevision ?? '—'} · Desired: ${runtime.desiredRevision}`)}
+                  </div>
+                )}
+              </CaDisclosure>
             </section>
           );
         })
@@ -1640,6 +1746,7 @@ export function DevicesTab({
 
   const createModal = activeModal?.kind === 'create-bot' ? activeModal : null;
   const createBotBusy = Boolean(createModal && pendingBotCreation(createRecords, createModal.device.deviceId));
+  const syncDevice = activeModal?.kind === 'reading-sync' ? activeModal.device : null;
   const deviceToRemove = activeModal?.kind === 'remove-device' ? activeModal.device : null;
   const botToDelete = activeModal?.kind === 'delete-bot' ? activeModal.bot : null;
 
@@ -1648,6 +1755,22 @@ export function DevicesTab({
       <CaRefreshBar active={refreshing} />
 
       {cfgBot ? renderBotConfigSubView() : renderDevicesOverview()}
+
+      {syncDevice && (
+        <CaConfirmDialog
+          open
+          title={syncDevice.readingSyncEnabled ? t('关闭个人已读同步？', 'Disable personal read sync?') : t('开启个人已读同步？', 'Enable personal read sync?')}
+          description={syncDevice.readingSyncEnabled
+            ? t(`「${syncDevice.name}」将停止共享已读进度和置顶顺序。如果这是最后一台设备，中心将清空本组的同步记录。`,
+              `“${syncDevice.name}” will stop sharing read progress and pin order. If it is the last device, the center will clear this group’s sync data.`)
+            : t(`仅为你本人使用的设备开启。「${syncDevice.name}」（${syncDevice.deviceId}）将与本中心已开启同步的其他设备共享已读进度和置顶顺序。此功能不传输消息正文。`,
+              `Only enable this for your own devices. “${syncDevice.name}” (${syncDevice.deviceId}) will share read progress and pin order with other devices in this center’s sync group. This feature does not send message content.`)}
+          confirmLabel={syncDevice.readingSyncEnabled ? t('关闭同步', 'Disable sync') : t('开启同步', 'Enable sync')}
+          busy={readingSyncBusy}
+          onCancel={() => setActiveModal(null)}
+          onConfirm={handleReadingSync}
+        />
+      )}
 
       {/* Single modal slot: Remove Device Confirmation */}
       {deviceToRemove && (
@@ -1698,7 +1821,7 @@ export function DevicesTab({
               </button>
             </div>
             <p className="ca-field-help">
-              {t('关闭此窗口不会作废配对码，可在设备页顶部状态条随时重新打开或作废。', 'Closing this window will not revoke the code. You can reopen or revoke it from the status bar at the top of the Devices tab.')}
+              {t('仅在可信设备上使用。关闭窗口不会作废配对码，可在设备页重新打开或作废。', 'Use only on a trusted device. Closing this window does not revoke the code. Reopen or revoke it on Devices.')}
             </p>
           </div>
         ) : (

@@ -1464,7 +1464,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             "observe", "cancelObservation", "voiceSettings", "saveVoiceSettings",
             "startVoice", "finishVoice", "cancelVoice", "uiSettings", "pause",
             // M20 客户端（远端 Host）固定入口；内层 broker 操作另有 16 项白名单。
-            "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility",
+            "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility", "clientChatRead",
             // 客户端自更新：固定方法名直达默认进程 ClientUpdater。
             "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel",
             // 中心文件：固定方法直达默认进程 CenterFileClient（绝不含 centerFilesUploadUris）。

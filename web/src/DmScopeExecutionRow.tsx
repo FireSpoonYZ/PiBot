@@ -93,7 +93,7 @@ export function DmScopeExecutionRow({
   const tagLabel = item.isLive
     ? t('执行中', 'Working')
     : showSilentPass
-      ? t('跳过回复', 'Pass')
+      ? t('本次无需回复（pass）', 'No reply needed (pass)')
       : t('执行过程', 'Execution');
 
   return (
@@ -117,7 +117,7 @@ export function DmScopeExecutionRow({
               block.kind === 'thinking' ? (
                 <details key={block.id} className="bot-chat-thinking">
                   <summary>{t('思考过程', 'Thinking')}</summary>
-                  <pre>{block.text}</pre>
+                  <pre tabIndex={0}>{block.text}</pre>
                 </details>
               ) : block.kind === 'tools' ? (
                 <TurnToolCallsSection
@@ -146,7 +146,7 @@ export function DmScopeExecutionRow({
         {showFallbackThinking ? (
           <details className="bot-chat-thinking">
             <summary>{t('思考过程', 'Thinking')}</summary>
-            <pre>{turn.thinking}</pre>
+            <pre tabIndex={0}>{turn.thinking}</pre>
           </details>
         ) : null}
 
@@ -173,7 +173,7 @@ export function DmScopeExecutionRow({
           </div>
         ) : null}
 
-        {showSilentPass ? (
+        {showSilentPass && item.isLive ? (
           <p className="dm-exec-silent-pass">{t('本次无需回复（pass）', 'No reply needed (pass)')}</p>
         ) : null}
 

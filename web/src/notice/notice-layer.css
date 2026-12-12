@@ -1,368 +1,216 @@
-/* Unified Global Toast Layer (NoticeLayer) Styles.
- * - Sole global toast layer (`z-index: var(--z-toast, 500)`).
- * - Fixed floating surface above bottom chrome & soft keyboard (CLS = 0).
- * - Interruptible CSS transitions with `@starting-style` (no restart-from-zero keyframes).
- * - Zero raw color literals; consumes canonical design-system tokens.
- */
-
+/* The fixed stack clears both the measured bottom bar and the keyboard. */
 .notice-layer-root {
+  --notice-offset: calc(var(--ime-bottom, 0px) + max(var(--bottom-chrome, 0px), var(--bottom)) + var(--space-3));
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: calc(
-    var(--ime-bottom, 0px) +
-      max(
-        var(--bottom-chrome, 0px),
-        var(--bottom, max(calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - var(--ime-bottom, 0px)), 0px))
-      ) + 12px
-  );
-  z-index: var(--notice-layer-z, var(--z-toast, 500));
-  width: min(calc(100vw - 24px), 440px);
-  max-width: calc(100% - 24px);
+  left: var(--safe-left, 0px);
+  right: var(--safe-right, 0px);
+  bottom: var(--notice-offset);
+  z-index: var(--notice-layer-z, var(--z-toast));
+  width: min(440px, calc(100% - var(--safe-left, 0px) - var(--safe-right, 0px) - var(--space-8)));
   margin-inline: auto;
   display: flex;
   flex-direction: column-reverse;
-  align-items: stretch;
-  gap: var(--space-2, 8px);
+  gap: var(--space-2);
   pointer-events: none;
-  box-sizing: border-box;
-  font-family: var(--font-sans, system-ui, -apple-system, "Noto Sans SC", sans-serif);
+  font: var(--text-sm)/1.6 var(--font-sans);
 }
 
-/* Keep toasts strictly above fullscreen Browser / Shower bottom bars (Takeover, Esc, remote keys)
- * and ignore any stale chat-composer --bottom-chrome while fullscreen tools are mounted. */
+/* A fullscreen tool has its own controls instead of the chat composer. */
 body:has(.bb-panel--fullscreen, .bot-browser-dialog, .grok-computer-screen, .shower-theater) .notice-layer-root {
-  bottom: calc(
-    var(--ime-bottom, 0px) +
-      var(--bottom, max(calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - var(--ime-bottom, 0px)), 0px)) +
-      76px
-  );
+  --notice-offset: calc(var(--ime-bottom, 0px) + var(--bottom) + 76px);
 }
 
 @media (max-width: 640px) {
   body:has(.bb-panel--fullscreen .bb-input-dock) .notice-layer-root {
-    bottom: calc(
-      var(--ime-bottom, 0px) +
-        var(--bottom, max(calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - var(--ime-bottom, 0px)), 0px)) +
-        120px
-    );
+    --notice-offset: calc(var(--ime-bottom, 0px) + var(--bottom) + 120px);
   }
 }
 
-.notice-layer-root *,
-.notice-layer-root *::before,
-.notice-layer-root *::after {
-  box-sizing: border-box;
-}
-
-.notice-layer-card {
-  --notice-accent: var(--state-info, var(--color-info, var(--signal-primary, var(--accent))));
-  --notice-soft: var(--state-info-soft, var(--signal-primary-soft, var(--surface-1)));
-  --notice-border: var(--state-info-border, var(--border-default, var(--line)));
-  --notice-ink: var(--state-info-ink, var(--ink-primary, var(--text)));
-  --notice-surface: var(--surface-overlay, var(--color-surface-2, var(--surface-elevated, var(--bg))));
-
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2, 8px);
-  padding: 10px 12px;
-  border-radius: var(--radius-md, 12px);
-  border: 1px solid var(--notice-border);
-  background: color-mix(in srgb, var(--notice-surface) 92%, var(--notice-soft));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  box-shadow: var(--shadow-float);
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  outline: none;
-  opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
-  transition:
-    opacity var(--dur-base, 220ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-base, 220ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-@starting-style {
-  .notice-layer-card {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.97);
-  }
-}
-
-.notice-layer-card:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
+.notice-layer-card,
 .notice-layer-card.is-info {
-  --notice-accent: var(--state-info, var(--color-info, var(--signal-primary, var(--accent))));
-  --notice-soft: var(--state-info-soft, var(--signal-primary-soft));
+  --notice-accent: var(--state-info, var(--color-info));
+  --notice-soft: var(--state-info-soft);
   --notice-border: var(--state-info-border, var(--border-default));
   --notice-ink: var(--state-info-ink, var(--ink-primary));
 }
 
 .notice-layer-card.is-warning {
-  --notice-accent: var(--state-attention, var(--color-warning, var(--warn)));
-  --notice-soft: var(--state-attention-soft, var(--warn-soft));
+  --notice-accent: var(--state-attention, var(--color-warning));
+  --notice-soft: var(--state-attention-soft);
   --notice-border: var(--state-attention-border, var(--border-default));
   --notice-ink: var(--state-attention-ink, var(--ink-primary));
 }
 
 .notice-layer-card.is-error {
-  --notice-accent: var(--state-danger, var(--color-danger, var(--danger)));
+  --notice-accent: var(--state-danger, var(--color-danger));
   --notice-soft: var(--state-danger-soft, var(--danger-soft));
   --notice-border: var(--state-danger-border, var(--border-default));
   --notice-ink: var(--state-danger-ink, var(--ink-primary));
 }
 
 .notice-layer-card.is-success {
-  --notice-accent: var(--state-live, var(--color-success, var(--ok)));
-  --notice-soft: var(--state-live-soft, var(--ok-soft));
+  --notice-accent: var(--state-live, var(--color-success));
+  --notice-soft: var(--state-live-soft);
   --notice-border: var(--state-live-border, var(--border-default));
   --notice-ink: var(--state-live-ink, var(--ink-primary));
+}
+
+.notice-layer-card {
+  --notice-surface: var(--surface-overlay, var(--color-surface-2));
+  pointer-events: auto;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--notice-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-float);
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+
+/* At most two notifications are mounted. Keep both dismiss buttons reachable. */
+.notice-layer-root > .notice-layer-card {
+  max-height: max(72px, calc((var(--viewport-height, 100vh) - var(--top) - var(--notice-offset) - var(--space-6)) / 2));
+}
+
+.notice-layer-root > .notice-layer-card:only-child {
+  max-height: max(72px, calc(var(--viewport-height, 100vh) - var(--top) - var(--notice-offset) - var(--space-4)));
+}
+
+@starting-style {
+  .notice-layer-card {
+    opacity: 0;
+    transform: translateY(var(--space-2));
+  }
 }
 
 .notice-layer-card.is-exiting {
   pointer-events: none;
   opacity: 0;
-  transform: translate3d(0, 8px, 0) scale(0.97);
-  transition:
-    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transform: translateY(var(--space-2));
+  transition-duration: var(--dur-fast);
 }
 
-.notice-layer-row {
+.notice-layer-row,
+.notice-layer-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-  width: 100%;
+  gap: var(--space-2);
 }
 
 .notice-layer-icon {
   flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-full, 999px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--notice-soft);
+  width: 24px;
+  height: 24px;
   color: var(--notice-accent);
-  margin-top: 1px;
-}
-
-.notice-layer-icon svg {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
 }
 
 .notice-layer-content {
-  flex: 1;
+  flex: 1 1 min(9rem, 65%);
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding-block: 2px;
 }
 
 .notice-layer-title {
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-sm, 0.8125rem);
   font-weight: var(--weight-medium, 500);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.notice-layer-detail-toggle {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 0;
-  margin: 0;
-  border: 0;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font: inherit;
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.3;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.notice-layer-detail-toggle::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: max(100%, var(--tap-min, 44px));
-  height: max(100%, var(--tap-min, 44px));
-}
-
-.notice-layer-detail-toggle svg {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
+  line-height: 1.6;
 }
 
 .notice-layer-actions {
-  flex: none;
-  display: inline-flex;
+  max-width: 100%;
+  margin: -6px -8px -6px auto;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: var(--space-1);
 }
 
-.notice-layer-action {
-  position: relative;
-  min-height: 28px;
-  max-width: 144px;
-  padding: 0 11px;
-  margin: 0;
-  border: 1px solid var(--notice-border);
-  border-radius: var(--radius-full, 999px);
-  background: var(--notice-soft);
-  color: var(--notice-ink);
-  font: inherit;
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-semibold, 600);
-  line-height: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.notice-layer-action::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: max(100%, var(--tap-min, 44px));
-  height: max(100%, var(--tap-min, 44px));
-}
-
+.notice-layer-detail-toggle,
+.notice-layer-action,
 .notice-layer-dismiss {
-  position: relative;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  border-radius: var(--radius-full, 999px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  min-width: var(--tap-compact, 44px);
+  min-height: var(--tap-compact, 44px);
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control, 10px);
+  background: transparent;
+  color: var(--ink-secondary, var(--color-text-muted));
   font: inherit;
+  font-weight: var(--weight-medium, 500);
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out, ease-out);
 }
 
-.notice-layer-dismiss::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
+.notice-layer-detail-toggle {
+  gap: var(--space-1, 4px);
+  font-size: var(--text-xs, 0.8125rem);
 }
 
-.notice-layer-dismiss svg {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
+.notice-layer-action {
+  padding: var(--space-1, 4px) var(--space-3, 12px);
+  background: var(--notice-soft);
+  color: var(--notice-ink);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.notice-layer-icon svg,
+.notice-layer-dismiss svg,
+.notice-layer-detail-toggle svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.notice-layer-card:focus-visible,
+.notice-layer-action:focus-visible,
+.notice-layer-dismiss:focus-visible,
+.notice-layer-detail-toggle:focus-visible {
+  outline: 2px solid var(--signal-primary, var(--color-primary));
+  outline-offset: 2px;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .notice-layer-action:hover,
+  .notice-layer-action:hover { background: var(--notice-border); }
+  .notice-layer-dismiss:hover,
   .notice-layer-detail-toggle:hover {
-    opacity: 0.84;
-  }
-  .notice-layer-dismiss:hover {
-    background: var(--border-subtle, var(--line));
-    color: var(--ink-primary, var(--text));
+    background: var(--surface-hover, var(--border-default));
+    color: var(--ink-primary);
   }
 }
 
 .notice-layer-action:active,
-.notice-layer-dismiss:active {
-  opacity: 0.78;
-  transform: scale(0.97);
-}
-
-.notice-layer-detail-toggle:active {
-  transform: none;
-  opacity: 0.72;
-}
-
-.notice-layer-action:focus-visible,
-.notice-layer-dismiss:focus-visible,
-.notice-layer-detail-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
+.notice-layer-dismiss:active,
+.notice-layer-detail-toggle:active { background: var(--border-default); }
 
 .notice-layer-detail-code {
-  margin: 0;
-  width: 100%;
-  max-height: 140px;
+  margin: var(--space-2, 8px) 0 0;
+  max-height: 160px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--space-2, 8px) 10px;
+  padding: var(--space-3, 12px);
   border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  background: var(--surface-inset, var(--color-surface-1, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.5;
+  background: var(--surface-1, var(--color-surface-1));
+  color: var(--ink-secondary, var(--color-text-muted));
+  font: var(--text-xs, 0.8125rem)/1.6 var(--font-mono, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
-  transition:
-    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-@starting-style {
-  .notice-layer-detail-code {
-    opacity: 0;
-    transform: translate3d(0, -4px, 0);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .notice-layer-card,
   .notice-layer-card.is-exiting,
-  .notice-layer-detail-code,
   .notice-layer-action,
   .notice-layer-dismiss,
-  .notice-layer-detail-toggle {
-    animation: none !important;
-    transition: none !important;
-  }
+  .notice-layer-detail-toggle { transition: none; }
 }

@@ -910,8 +910,7 @@ export function BotSkillsPage({
             />
           </div>
 
-          <div className="bs-skills-field">
-            <span className="bs-skills-label">{t('可选附属文件（references / scripts / templates / assets）', 'Optional attachment files')}</span>
+          <Disclosure title={t('附属文件（可选）', 'Attachments (optional)')} summary={newExtraFiles.length || undefined}>
             <div className="bs-skills-actions-row">
               <select
                 className="bs-select bs-skills-prefix-select"
@@ -968,7 +967,7 @@ export function BotSkillsPage({
                 />
               </div>
             ))}
-          </div>
+          </Disclosure>
 
           <ActionBar align="end" className="bs-skills-actions-row">
             <button type="button" className="bs-btn is-ghost" disabled={busyKey === 'create'} onClick={handleBackFromCreate}>
@@ -1061,7 +1060,7 @@ export function BotSkillsPage({
 
           <div className="bs-skills-detail-title">
             <span>{detailTarget.name}</span>
-            {learnedDetail ? <Badge tone="accent"><span aria-hidden="true">✨</span> {t('本 Bot 习得', 'Learned')}</Badge> : null}
+            {learnedDetail ? <Badge>{t('本 Bot 习得', 'Learned')}</Badge> : null}
             {!detailTarget.editable ? <Badge tone="warning">{t('只读导入包', 'Read-only package')}</Badge> : null}
           </div>
 
@@ -1138,7 +1137,7 @@ export function BotSkillsPage({
                 key={filePath}
                 type="button"
                 aria-pressed={selectedFile === filePath}
-                className={`bs-skills-file-tab${selectedFile === filePath ? ' is-active' : ''}`}
+                className={`ui-chip${selectedFile === filePath ? ' is-active' : ''}`}
                 onClick={() => setSelectedFile(filePath)}
               >
                 {filePath}
@@ -1231,34 +1230,38 @@ export function BotSkillsPage({
         {renderAuthBanner()}
         <ErrorNotice error={error} onDismiss={() => setError('')} />
 
-        <div className="bs-skills-topbar">
-          {!hideInlineBack ? (
-            <span className="bs-skills-label">
-              {botName ? botName + ' · ' : ''}{t('技能', 'Skills')}
-            </span>
-          ) : null}
-          <ActionBar align="end" className="bs-skills-topbar-actions">
+        <ActionBar align="between">
+          {jobActive ? (
+            <button
+              type="button"
+              className="bs-btn is-small"
+              disabled={busy}
+              onClick={() => void policy.cancel()}
+            >
+              {t('取消复盘', 'Cancel review')}
+            </button>
+          ) : (
             <button
               type="button"
               className="bs-btn is-small"
               disabled={!learning || busy}
               aria-busy={policy.busy === 'job' || undefined}
-              onClick={() => void (jobActive ? policy.cancel() : policy.trigger('review'))}
+              onClick={() => void policy.trigger('review')}
             >
-              {!jobActive ? <RefreshCw aria-hidden="true" className={policy.busy === 'job' ? 'bs-spin' : undefined} /> : null}
-              {jobActive ? t('取消复盘', 'Cancel review') : t('立即复盘', 'Review now')}
+              <RefreshCw aria-hidden="true" className={policy.busy === 'job' ? 'bs-spin' : undefined} />
+              {t('立即复盘', 'Review now')}
             </button>
-            <button
-              type="button"
-              className="bs-btn is-primary is-small"
-              disabled={busy}
-              onClick={() => { setCreating(true); setError(''); }}
-            >
-              <Plus aria-hidden="true" />
-              {t('新建技能', 'New skill')}
-            </button>
-          </ActionBar>
-        </div>
+          )}
+          <button
+            type="button"
+            className="bs-btn is-primary is-small"
+            disabled={busy}
+            onClick={() => { setCreating(true); setError(''); }}
+          >
+            <Plus aria-hidden="true" />
+            {t('新建技能', 'New skill')}
+          </button>
+        </ActionBar>
 
         <ErrorNotice
           compact
@@ -1269,19 +1272,19 @@ export function BotSkillsPage({
         {learning ? (
           <Disclosure title={t('学习设置', 'Learning settings')} summary={learningSummary}>
             <Row
-              title={t('自动反思', 'Automatic reflection')}
-              subtitle={t('空闲时复盘记忆', 'Review memories when idle')}
+              title={t('空闲时自动反思', 'Reflect when idle')}
+              subtitle={autoReviewEnabled ? t(`每 ${learning.settings.review.memoryEvery} 轮复盘记忆`, `Review memory every ${learning.settings.review.memoryEvery} turns`) : undefined}
               trailing={(
                 <Switch
                   checked={autoReviewEnabled}
-                  label={t('自动反思', 'Automatic reflection')}
+                  label={t('空闲时自动反思', 'Reflect when idle')}
                   disabled={busy || policy.conflict}
                   onChange={next => void policy.toggleReview(next)}
                 />
               )}
             />
             <Row
-              title={t('空闲时自动提炼技能', 'Auto-extract skills when idle')}
+              title={t('自动提炼技能', 'Auto-extract skills')}
               subtitle={
                 policy.skillDirty
                   ? t('请先保存或丢弃提炼周期的修改', 'Save or discard changes to the extraction interval first')
@@ -1294,16 +1297,19 @@ export function BotSkillsPage({
               trailing={(
                 <Switch
                   checked={autoExtractEnabled}
-                  label={t('空闲时自动提炼技能', 'Auto-extract skills when idle')}
+                  label={t('自动提炼技能', 'Auto-extract skills')}
                   disabled={!autoReviewEnabled || busy || policy.conflict || policy.skillDirty}
                   onChange={next => void policy.toggleExtract(next)}
                 />
               )}
             />
+            {learning.lastJob?.error ? (
+              <div className="bs-auth-note" role="alert">{learning.lastJob.error.message || learning.lastJob.error.code}</div>
+            ) : null}
             {learning.lastJob?.summary ? (
-              <div className="bs-skills-learning-meta">
-                {t('最近复盘：', 'Last review: ')}{learning.lastJob.summary}
-              </div>
+              <Disclosure title={t('最近复盘', 'Last review')} defaultOpen={learning.lastJob.status === 'failed'}>
+                {learning.lastJob.summary}
+              </Disclosure>
             ) : null}
             <LearningPolicyFields policy={policy} variant="skills" disabled={busy} />
           </Disclosure>
@@ -1333,7 +1339,7 @@ export function BotSkillsPage({
           <EmptyState
             icon={<Sparkles aria-hidden="true" />}
             title={t('暂无符合条件的技能', 'No skills found')}
-            hint={t('可点击右上角「新建技能」手动编写，或开启自动提炼从对话中积累技能。', 'Click "New skill" to write one or enable auto-extraction.')}
+            hint={unifiedSkills.length ? undefined : t('新建技能，或开启自动提炼。', 'Create a skill or turn on auto-extraction.')}
           />
         ) : (
           <div className="bs-skills-list">
@@ -1354,8 +1360,8 @@ export function BotSkillsPage({
                   >
                     <span className="bs-skills-item-title-row">
                       <span className="bs-skills-item-title">{skill.name}</span>
-                      {skill.learned ? <Badge tone="accent"><span aria-hidden="true">✨</span> {t('本 Bot 习得', 'Learned')}</Badge> : null}
-                      <Badge>{scopeLabel}</Badge>
+                      <span className="bs-skills-label">{scopeLabel}</span>
+                      {skill.learned && filter !== 'learned' ? <Badge>{t('本 Bot 习得', 'Learned')}</Badge> : null}
                       {skill.learned?.pinned ? <Badge>{t('置顶', 'Pinned')}</Badge> : null}
                       {skill.learned?.locked ? <Badge>{t('已锁定', 'Locked')}</Badge> : null}
                       {skill.learned?.state === 'stale' ? <Badge tone="warning">{t('待复审', 'Needs review')}</Badge> : null}

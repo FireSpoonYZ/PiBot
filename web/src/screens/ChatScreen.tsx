@@ -145,8 +145,6 @@ import {
   type RemoteTaskContext,
 } from './types';
 
-const CHAT_CONN_NOTICE_ID = 'chat-conn-issue';
-const CHAT_LOAD_NOTICE_ID = 'chat-load-issue';
 const CHAT_COMPOSER_ERROR_NOTICE_ID = 'chat-composer-error';
 const CHAT_IMAGE_ERROR_NOTICE_ID = 'chat-image-error';
 const CHAT_TASK_ACTION_ERROR_NOTICE_ID = 'chat-task-action-error';
@@ -253,6 +251,7 @@ export interface ChatScreenProps {
   chatAdmissionText: string;
   chatLoadError: string;
   clearNotice: string;
+  showJump: boolean;
   chatHasNewContent: boolean;
   onJumpToLatest(): void;
   onOpenLearnedSkills(): void;
@@ -424,6 +423,7 @@ export function ChatScreen({
   chatAdmissionText,
   chatLoadError,
   clearNotice,
+  showJump,
   chatHasNewContent,
   onJumpToLatest,
   onOpenLearnedSkills,
@@ -530,11 +530,9 @@ export function ChatScreen({
   const tRef = useRef(t);
   tRef.current = t;
   const actionsRef = useRef({
-    onOpenCenterSettings,
     onRetryTaskChatAction,
   });
   actionsRef.current = {
-    onOpenCenterSettings,
     onRetryTaskChatAction,
   };
 
@@ -613,51 +611,12 @@ export function ChatScreen({
   const activeTransientEvent: MascotTransientEvent | null =
     transientMascot && transientMascot.botKey === activeBot.key ? transientMascot.event : null;
 
-  // C7: conn 系统提示走 F1 浮层通知，不插入消息流。
-  useEffect(() => {
-    const err = visible && chatStatusKind === 'conn' ? centerConn.error.trim() : '';
-    if (!err) {
-      dismiss(CHAT_CONN_NOTICE_ID);
-      return;
-    }
-    const t = tRef.current;
-    const humanized = humanizeError(err, t);
-    const title = humanized?.title || t('中心连接异常', 'Center connection error');
-    const detailParts = [humanized?.description, humanized?.detail].filter(Boolean);
-    notify({
-      id: CHAT_CONN_NOTICE_ID,
-      tone: 'error',
-      title,
-      detail: detailParts.length > 0 ? detailParts.join('\n') : err,
-      action: {
-        label: t('去连接', 'Connect'),
-        onClick: () => actionsRef.current.onOpenCenterSettings(),
-      },
-    });
-  }, [visible, chatStatusKind, centerConn.error, activeBot.key, notify, dismiss]);
-
-  // C7: load 系统提示走 F1 浮层通知，不插入消息流。
-  const chatLoadMessage = useMemo(() => {
-    if (!visible || chatStatusKind !== 'load') return '';
-    if (activeBot.online === false) {
-      return remoteConnected
-        ? t('目标节点离线，上线后自动恢复。', 'Target offline; restoring when it returns.')
-        : t('连接已中断，远端设备状态待确认。', 'Connection interrupted; remote device status is unknown.');
-    }
-    return chatLoadError.trim();
-  }, [visible, chatStatusKind, activeBot.online, remoteConnected, chatLoadError, t]);
-
-  useEffect(() => {
-    if (!chatLoadMessage) {
-      dismiss(CHAT_LOAD_NOTICE_ID);
-      return;
-    }
-    notify({
-      id: CHAT_LOAD_NOTICE_ID,
-      tone: 'warning',
-      title: chatLoadMessage,
-    });
-  }, [chatLoadMessage, activeBot.key, notify, dismiss]);
+  // Background failures use the existing status pill, never repeated floating notices.
+  const chatLoadMessage = activeBot.online === false
+    ? remoteConnected
+      ? t('目标节点离线，上线后自动恢复。', 'Target offline; restoring when it returns.')
+      : t('连接已中断，远端设备状态待确认。', 'Connection interrupted; remote device status is unknown.')
+    : chatLoadError || (chatStatusKind === 'conn' ? t('中心连接中断', 'Center disconnected') : '');
 
   // C6: 本机输入区异步错误走 F1 浮层。
   const isRemoteComposer =
@@ -797,8 +756,6 @@ export function ChatScreen({
   }, [activeOfflineNoticeText, activeBot.key, notify, dismiss]);
 
   useEffect(() => () => {
-    dismiss(CHAT_CONN_NOTICE_ID);
-    dismiss(CHAT_LOAD_NOTICE_ID);
     dismiss(CHAT_COMPOSER_ERROR_NOTICE_ID);
     dismiss(CHAT_IMAGE_ERROR_NOTICE_ID);
     dismiss(CHAT_TASK_ACTION_ERROR_NOTICE_ID);
@@ -1301,13 +1258,15 @@ export function ChatScreen({
     t,
   ]);
 
-  const normalSubtitle =
-    hasRemoteConfigured && activeBot.online === false
-      ? t('离线', 'Offline')
-      : '';
+  const targetOffline = activeBot.online === false && (activeBot.hostKind === 'local' || remoteConnected);
+  const offlineLabel = hasRemoteConfigured && targetOffline ? t('离线', 'Offline') : '';
+  const deviceLabel = activeBot.hostKind === 'remote' && activeBot.hostLabel === activeBot.deviceId.slice(0, 10)
+    ? t('远程设备', 'Remote device')
+    : activeBot.hostLabel;
 
-  const normalSubtitleToneClass = normalSubtitle ? ' is-danger' : '';
-
+  const showLoadFailure = visible && visibleTurns.length === 0 && !displayGeneratingText &&
+    !sendingOptimistic && Boolean(chatLoadMessage);
+  const showLoadIssue = !showLoadFailure && Boolean(chatLoadMessage && connectionPhase === 'online');
   const isArchived = Boolean(activeBot.archivedAt);
   const activeDockedQa = useMemo(
     () =>
@@ -1358,7 +1317,7 @@ export function ChatScreen({
   const submissionPending = sendingReceipt || (submissionInCurrentEpoch &&
     (chatReceipt?.status === 'queued' || chatReceipt?.status === 'placed'));
   const showHistoryStart = visible && visibleTurns.length === 0 && !displayGeneratingText &&
-    activeChatScope && botPanelConnected && activeBot.online !== false && !chatLoadError &&
+    activeChatScope && botPanelConnected && !chatLoadMessage &&
     !isBotBusy && !submissionPending && !isUploading && !isLocalVoiceActive &&
     !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice &&
     (chatHistoryLoading || (!latestTurn && !chatSearchActive));
@@ -1873,7 +1832,7 @@ export function ChatScreen({
           type="button"
           className="grok-chat-center-pill grok-chat-identity-btn"
           onClick={() => onOpenBotProfile(activeBot)}
-          aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
+          aria-label={[activeBot.role, offlineLabel, deviceLabel, t('查看资料与设定', 'View profile & settings')].filter(Boolean).join(' ')}
         >
           <GrokBotAvatar
             preset={activeBotPreset}
@@ -1881,27 +1840,27 @@ export function ChatScreen({
             platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
             busy={isBotBusy}
             reflecting={Boolean(effectiveChatLive?.learning?.active)}
-            offline={activeBot.online === false}
-            size={28}
+            offline={targetOffline}
+            size={36}
           />
           <span className="grok-chat-pill-meta">
-            <span className="grok-chat-pill-name">{activeBot.role}</span>
-            {normalSubtitle ? (
-              <span className={`grok-chat-pill-sub${normalSubtitleToneClass}`}>
-                <span className="grok-chat-pill-sub-text">{normalSubtitle}</span>
-              </span>
-            ) : null}
+            <span className="grok-chat-pill-name" title={activeBot.role}>{activeBot.role}</span>
+            <span className="grok-chat-pill-sub">
+              {offlineLabel ? <span className="is-danger">{offlineLabel}</span> : null}
+              <span className="grok-chat-pill-sub-text" title={deviceLabel}>{deviceLabel}</span>
+            </span>
           </span>
         </button>
 
         <ConnectionStatusPopover
-          phase={connectionPhase}
-          reason={connectionDetail.trim() || centerConn.error.trim() || null}
+          phase={showLoadIssue ? 'error' : connectionPhase}
+          label={showLoadIssue ? t('同步异常', 'Sync issue') : undefined}
+          reason={connectionDetail.trim() || centerConn.error.trim() || chatLoadMessage || null}
           compact
           align="end"
           side="bottom"
           onRetry={onRetryConnection}
-          retrying={ipcReconnecting}
+          retrying={ipcReconnecting || (showLoadIssue && chatHistoryLoading)}
           onOpenSettings={onOpenCenterSettings}
         />
 
@@ -1961,6 +1920,15 @@ export function ChatScreen({
               </div>
             </ChatHistoryStart>
           </div>
+        ) : showLoadFailure ? (
+          <div className="bot-chat-empty-overlay">
+            <div className="bot-chat-empty">
+              <p role="status">{chatLoadMessage}</p>
+              <button type="button" className="quiet-button" disabled={chatHistoryLoading} onClick={onRetryConnection}>
+                {t('重试', 'Retry')}
+              </button>
+            </div>
+          </div>
         ) : null}
 
         <div ref={chatMessagesContentRef} className="bot-chat-messages-content">
@@ -2002,6 +1970,11 @@ export function ChatScreen({
                 ) : '';
                 const hasBubbleActions = Boolean(copyText.trim() || turnEditable || retryRequestId);
                 const canQuoteTurn = Boolean(!activeBot.archivedAt && !scopedEditing && onSetActiveQuote && copyText.trim());
+                const openMessageActions = () => {
+                  if (popover) onPopoverChange(popover, false);
+                  onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
+                };
+                const showActionSheet = coarsePointer && hasBubbleActions;
                 const handleQuoteTurn = (textToQuote: string) => {
                   if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote || !textToQuote.trim()) return;
                   const author = turn.role === 'user' ? t('我', 'You') : turn.attribution?.name || activeBot.role;
@@ -2042,6 +2015,7 @@ export function ChatScreen({
                   ) : null;
                 const renderAssistantBody = (insideDm: boolean) => (
                   <AssistantTurnBody
+                    trackEntryIds
                     turn={turn}
                     isLive={isLastAssistantTurn && (isBotBusy || Boolean(displayGeneratingText))}
                     insideDm={insideDm}
@@ -2149,7 +2123,7 @@ export function ChatScreen({
                             bubbleLongPressRef.current.timer = null;
                             if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
                             mobileHaptic('longPress');
-                            onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
+                            openMessageActions();
                           }, 450);
                         } : undefined}
                         onPointerMove={coarsePointer && hasBubbleActions ? e => {
@@ -2200,9 +2174,10 @@ export function ChatScreen({
                       role={turn.role}
                       timestamp={turn.timestamp}
                       durationMs={showTurnDuration ? turn.durationMs : undefined}
-                      copyText={copyText}
+                      copyText={showActionSheet ? undefined : copyText}
                       onEdit={turnEditable && !coarsePointer ? () => onStartEditTurn(turn) : undefined}
-                      onQuoteReply={canQuoteTurn ? () => handleQuoteTurn(copyText) : undefined}
+                      onQuoteReply={canQuoteTurn && !showActionSheet ? () => handleQuoteTurn(copyText) : undefined}
+                      onMore={showActionSheet ? openMessageActions : undefined}
                       onScrollToTop={!coarsePointer ? () => scrollTurnToTop(chatScrollRef.current, turn.id) : undefined}
                     />
                   </div>
@@ -2281,16 +2256,16 @@ export function ChatScreen({
       <footer ref={composerAreaRef} className="grok-chat-composer-area">
         {/* Floating jump-to-latest pill when scrolled away from bottom */}
         <div className="grok-composer-floating-dock">
-          {chatHasNewContent && !chatSearchOpen ? (
+          {showJump && !chatSearchOpen ? (
             <div className="bot-chat-jump-anchor">
               <button
                 type="button"
                 className="bot-chat-jump-latest"
-                aria-label={t('跳到最新消息', 'Jump to latest')}
+                aria-label={chatHasNewContent ? t('查看新消息', 'Jump to new messages') : t('回到底部', 'Jump to latest')}
                 onClick={onJumpToLatest}
               >
                 <span aria-hidden="true">↓</span>
-                <span>{t('新消息', 'New messages')}</span>
+                <span>{chatHasNewContent ? t('新消息', 'New messages') : t('回到底部', 'Jump to latest')}</span>
               </button>
             </div>
           ) : null}
@@ -2325,6 +2300,7 @@ export function ChatScreen({
             api={remoteApi}
             identity={activeBot.remoteIdentity}
             botId={activeBot.botId}
+            conversationId={activeBot.primaryConversationId}
             botRole={activeBot.role}
             activity={botActivity}
             onRecallLatest={recallLatest}
@@ -2389,54 +2365,56 @@ export function ChatScreen({
               anchorRef={localComposerRowRef}
             />
 
-            <SmoothExpand open={localUploadItems.length > 0}>
-              {localUploadItems.length > 0 ? (
-                <div style={{ marginBottom: 6 }}>
-                  <UploadProgressStrip
-                    items={localUploadItems}
-                    onCancel={
-                      filesTransport?.cancelUpload
-                        ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
-                        : undefined
-                    }
-                    onDismiss={taskId =>
-                      setLocalUploadState(prev =>
-                        prev.botKey === activeBot.key
-                          ? { botKey: prev.botKey, items: prev.items.filter(item => item.taskId !== taskId) }
-                          : prev,
-                      )
-                    }
-                  />
-                </div>
-              ) : null}
-            </SmoothExpand>
-
-            <SmoothExpand open={hasLocalPastedTexts}>
-              {hasLocalPastedTexts ? (
-                <TextAttachmentPills
-                  attachments={localPastedTexts}
-                  disabled={localDraftLocked}
-                  onRemove={id => onRemoveLocalPastedText?.(id)}
-                />
-              ) : null}
-            </SmoothExpand>
-
-            <SmoothExpand open={effectiveLocalAttachments.length > 0}>
-              {effectiveLocalAttachments.length > 0 ? (
-                <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
-                  {effectiveLocalAttachments.map((att, index) => (
-                    <ImageAttachmentThumb
-                      key={`${activeBot.key}:${att.id}`}
-                      attachment={att}
-                      fetcher={localAttachmentFetcher}
-                      disabled={localDraftLocked}
-                      onRemove={() => onRemoveLocalAttachment(index)}
-                      t={t}
+            <div className="grok-composer-previews">
+              <SmoothExpand open={localUploadItems.length > 0}>
+                {localUploadItems.length > 0 ? (
+                  <div style={{ marginBottom: 6 }}>
+                    <UploadProgressStrip
+                      items={localUploadItems}
+                      onCancel={
+                        filesTransport?.cancelUpload
+                          ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
+                          : undefined
+                      }
+                      onDismiss={taskId =>
+                        setLocalUploadState(prev =>
+                          prev.botKey === activeBot.key
+                            ? { botKey: prev.botKey, items: prev.items.filter(item => item.taskId !== taskId) }
+                            : prev,
+                        )
+                      }
                     />
-                  ))}
-                </div>
-              ) : null}
-            </SmoothExpand>
+                  </div>
+                ) : null}
+              </SmoothExpand>
+
+              <SmoothExpand open={hasLocalPastedTexts}>
+                {hasLocalPastedTexts ? (
+                  <TextAttachmentPills
+                    attachments={localPastedTexts}
+                    disabled={localDraftLocked}
+                    onRemove={id => onRemoveLocalPastedText?.(id)}
+                  />
+                ) : null}
+              </SmoothExpand>
+
+              <SmoothExpand open={effectiveLocalAttachments.length > 0}>
+                {effectiveLocalAttachments.length > 0 ? (
+                  <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
+                    {effectiveLocalAttachments.map((att, index) => (
+                      <ImageAttachmentThumb
+                        key={`${activeBot.key}:${att.id}`}
+                        attachment={att}
+                        fetcher={localAttachmentFetcher}
+                        disabled={localDraftLocked}
+                        onRemove={() => onRemoveLocalAttachment(index)}
+                        t={t}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </SmoothExpand>
+            </div>
 
             <SmoothExpand open={isLocalVoiceActive}>
               {isLocalVoiceActive ? (
@@ -2498,7 +2476,7 @@ export function ChatScreen({
                   editSubmitting={editSubmitting}
                   waiting={isPreLlmChat || sendingReceipt}
                   sendDisabled={
-                    localDraftLocked || action.busy || imageUploading || isDeletingActiveBot || isVoiceActive ||
+                    !centerConn.ready || localDraftLocked || action.busy || imageUploading || isDeletingActiveBot || isVoiceActive ||
                     (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading))
                   }
                   queue={isLlmRunningChat}

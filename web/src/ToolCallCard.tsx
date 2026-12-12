@@ -390,7 +390,7 @@ export function ToolCallCard({
           {tool.argSummary}
         </span>
       ) : null}
-      <span className="tool-call-state">{statusLabel}</span>
+      <span className={tool.status === 'done' && !incomplete ? 'sr-only' : 'tool-call-state'}>{statusLabel}</span>
       {duration ? <span className="tool-call-duration tabular-nums">{duration}</span> : null}
       {hasPanelContent ? (
         <ChevronDown
@@ -499,7 +499,7 @@ export function ToolCallCard({
               <ToolSectionCopyButton value={script} ariaLabel={t('复制脚本', 'Copy script')} t={t} />
             ) : null}
           </div>
-          <pre className="tool-call-code">{script}</pre>
+          <pre className="tool-call-code" tabIndex={0}>{script}</pre>
         </div>
       ) : codemode && !args ? (
         <p className="tool-call-notice">{t('此记录未保留脚本。', 'The script is not available in this record.')}</p>
@@ -542,7 +542,7 @@ export function ToolCallCard({
             ) : null}
           </div>
           {tool.output.length > 0 || tool.status === 'running' ? (
-            <pre className="tool-call-code">{tool.output}</pre>
+            <pre className="tool-call-code" tabIndex={0}>{tool.output}</pre>
           ) : (
             <p className="tool-call-notice">{t('（空输出）', '(Empty output)')}</p>
           )}
@@ -641,7 +641,7 @@ export function ToolCallCard({
           type="button"
           className={`tool-call-header tool-call-toggle${expanded ? ' is-expanded' : ''}`}
           aria-expanded={expanded}
-          aria-controls={panelId}
+          aria-controls={expanded ? panelId : undefined}
           onClick={() => setUserOpen(!expanded)}
         >
           {rowContent}
@@ -654,23 +654,11 @@ export function ToolCallCard({
 
       {sendTo && (sendTo.text || sendTo.silentPass || (sendTo.fileCount && sendTo.fileCount > 0)) ? (
         <div className={`tool-send-to-preview${sendTo.silentPass ? ' is-silent' : ''}`}>
-          <div className="tool-send-to-meta">
-            <span className="tool-send-to-target">{sendToTarget}</span>
-            {sendToAction ? (
-              <>
-                <span className="tool-send-to-sep" aria-hidden="true">·</span>
-                <span className="tool-send-to-action">{sendToAction}</span>
-              </>
-            ) : null}
-            {sendTo.fileCount && sendTo.fileCount > 0 ? (
-              <>
-                <span className="tool-send-to-sep" aria-hidden="true">·</span>
-                <span className="tool-send-to-files tabular-nums">
-                  {t(`${sendTo.fileCount} 个附件`, `${sendTo.fileCount} file(s)`)}
-                </span>
-              </>
-            ) : null}
-          </div>
+          {sendTo.fileCount && sendTo.fileCount > 0 ? (
+            <span className="tool-send-to-files tabular-nums">
+              {t(`${sendTo.fileCount} 个附件`, `${sendTo.fileCount} file(s)`)}
+            </span>
+          ) : null}
           {sendTo.silentPass ? (
             <p className="tool-send-to-silent">{t('本次无需回复（pass）', 'No reply needed (pass)')}</p>
           ) : sendTo.text ? (

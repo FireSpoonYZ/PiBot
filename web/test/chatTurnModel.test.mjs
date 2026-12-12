@@ -2154,7 +2154,7 @@ test('desktop and mobile turn memo pipelines skip unrelated live updates while p
     const firstAssistant = first.allTurns.find((turn) => turn.role === 'assistant' && turn.entryId === 4);
     assert.ok(firstAssistant, `${surface}: missing initial assistant turn`);
     assert.ok(visibleAssistantTextEntryIds(first.visibleTurns).includes('4'), `${surface}: read-tracking ID preserved`);
-    assert.equal(firstAssistant.blocks?.find((b) => b.kind === 'text')?.entryId, surface === 'desktop' ? '4' : undefined);
+    assert.equal(firstAssistant.blocks?.find((b) => b.kind === 'text')?.entryId, '4', `${surface}: rendered text must carry the reply cursor`);
     const qToolInitial = first.allTurns.flatMap((turn) => turn.tools ?? []).find((tool) => tool.id === 'q1');
     assert.equal(qToolInitial?.durableWait, true, `${surface}: initial wait authorized`);
     assert.equal(qToolInitial?.presentationLive, true, `${surface}: initial wait live`);

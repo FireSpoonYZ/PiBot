@@ -25,21 +25,18 @@ export type {
 
 const centerApi = createCenterApi(webTransport);
 
-// Onboarding runs before any session exists, so /api/setup uses a raw fetch:
-// no CSRF token is required or available yet. A 404 on GET means an older
-// center without onboarding — already configured; POST 404 is a real error.
-// Every request is bounded by SETUP_REQUEST_TIMEOUT_MS; a caller-provided
-// signal is merged in, so an earlier caller abort (wait deadline) still wins.
-const SETUP_REQUEST_TIMEOUT_MS = 10_000;
+// Setup and session probes run before CSRF is available. Neither may publish
+// connection events or update a token before the caller checks for stale probes.
+const BOOTSTRAP_TIMEOUT_MS = 10_000;
 
-async function setupRequest<T>(method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function bootstrapRequest<T>(path: '/api/setup' | '/api/session', method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const forwardAbort = () => controller.abort();
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener('abort', forwardAbort);
-  const timer = setTimeout(() => controller.abort(), SETUP_REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
   try {
-    const response = await fetch('/api/setup', {
+    const response = await fetch(path, {
       method,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -47,7 +44,8 @@ async function setupRequest<T>(method: string, body?: unknown, signal?: AbortSig
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (method === 'GET' && response.status === 404) return { required: false } as T;
+    // Only the onboarding GET is optional on older centers.
+    if (path === '/api/setup' && method === 'GET' && response.status === 404) return { required: false } as T;
     if (!response.ok) {
       const payload = (await response.json().catch(() => null)) as ApiError | null;
       throw new CenterApiError(
@@ -65,8 +63,9 @@ async function setupRequest<T>(method: string, body?: unknown, signal?: AbortSig
 }
 
 export const api = {
-  getSetup: (signal?: AbortSignal) => setupRequest<SetupStatus>('GET', undefined, signal),
-  submitSetup: (body: SetupRequest) => setupRequest<{ configured: boolean }>('POST', body),
+  getSetup: (signal?: AbortSignal) => bootstrapRequest<SetupStatus>('/api/setup', 'GET', undefined, signal),
+  submitSetup: (body: SetupRequest) => bootstrapRequest<{ configured: boolean }>('/api/setup', 'POST', body),
+  probeSession: (signal: AbortSignal) => bootstrapRequest<SessionInfo>('/api/session', 'GET', undefined, signal),
   async session() {
     const result = await centerApi.getSession();
     webTransport.setCsrfToken(result.csrfToken);

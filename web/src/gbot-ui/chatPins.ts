@@ -13,6 +13,7 @@ export interface UseChatPinsResult {
   togglePin: (key: string) => void;
   reorderPins: (keys: string[]) => void;
   removePin: (key: string) => void;
+  applySyncedPins: (keys: string[]) => void;
   error: string | null;
 }
 
@@ -207,6 +208,8 @@ export function useChatPins(storageScope: string): UseChatPinsResult {
     setState(nextState);
   }, []);
 
+  const applySyncedPins = useCallback((keys: string[]) => applyMutation(() => keys), [applyMutation]);
+
   const pinnedSet = useMemo(() => new Set(activeState.keys), [activeState.keys]);
 
   const isPinned = useCallback(
@@ -255,6 +258,7 @@ export function useChatPins(storageScope: string): UseChatPinsResult {
     togglePin,
     reorderPins,
     removePin,
+    applySyncedPins,
     error: activeState.error,
   };
 }

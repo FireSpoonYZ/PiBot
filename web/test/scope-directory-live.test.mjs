@@ -1683,6 +1683,8 @@ test('directory snapshot/update and multi-Host merge preserve authority metadata
   assert.equal(merged[0].scope.scope.title, 'Renamed B');
   assert.equal(merged[0].scope.isAuthority, true);
   assert.equal(merged[0].lastPreview, 'fresher replica msg');
+  assert.equal(merged[0].lastMessageId, repRoomB.summary.lastMessageId);
+  assert.equal(merged[0].scope.summary.lastLocalId, authRoomB.summary.lastLocalId);
   assert.equal(merged[0].lastActivityAt, '2026-06-01T10:09:00.000Z');
 });
 

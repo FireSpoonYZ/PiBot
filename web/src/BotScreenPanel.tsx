@@ -1,5 +1,4 @@
-// Bot 电脑全屏视图（Grok Bot 风格）：全屏深色展示该 Bot 的虚拟工作屏幕。
-// 顶部为返回按钮、Bot 头像与名称、右上角状态/帮助按钮；中央为全幅画面；右下角为「接管控制」胶囊按钮。
+// 全屏查看 Bot 的虚拟工作屏幕。退出查看不释放环境。
 // 原生接管先中断当前对话；RPC 接管由服务端处理中断与执行器停止。
 import {
   useCallback,
@@ -10,14 +9,15 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ChevronLeft, CircleHelp, Monitor, Play, RefreshCw, Trash2 } from 'lucide-react';
+import { ChevronLeft, Ellipsis, Monitor, Play, RefreshCw, Trash2 } from 'lucide-react';
 import type { ShowerTarget } from '../../host-core/index.js';
-import { ConfirmDialog, Dialog } from './components/ui';
+import { Button, ConfirmDialog, Dialog, IconButton } from './components/ui';
 import { useExternalOverlayPresent } from './components/ui/Overlay';
 import { GrokBotAvatar, type GrokAvatarPreset } from './GrokBotAvatar';
 import { BotHost } from './native';
 import { resolveScreenClient, type ScreenViewState, type ScreenViewer } from './screen';
 import { ErrorNotice, errorText, useText } from './ui';
+import './BotScreenPanel.css';
 
 /** 页面转场动画结束后再贴原生画面，避免动画过程中原生 TextureView 位置跳动。 */
 const SETTLE_MS = 280;
@@ -639,6 +639,7 @@ export function BotScreenPanel({
     statusText = t('正在连接电脑画面…', 'Connecting to screen…');
   }
 
+  const showStart = canControlSession && (phase === 'none' || phase === 'ended');
   const metaText = !live
     ? hostKind === 'remote' && !showerConnected
       ? t('离线', 'Offline')
@@ -649,23 +650,15 @@ export function BotScreenPanel({
           : phase === 'connecting'
             ? t('连接中', 'Connecting')
             : t('空闲', 'Idle')
-    : userControl
-      ? t('人工接管中 · 可直接触控屏幕', 'In control · Touch screen directly')
-      : t(`实时 · ${activeState?.width ?? 0}×${activeState?.height ?? 0}`, `Live · ${activeState?.width ?? 0}×${activeState?.height ?? 0}`);
+    : userControl ? t('已接管', 'In control') : t('实时查看', 'Live view');
 
   return (
     <main ref={screenRef} className="grok-computer-screen grok-page-enter" aria-label={t('Bot 电脑屏幕', 'Bot Computer Screen')}>
       {/* Top Bar */}
       <header className="grok-computer-topbar">
-        <button
-          ref={backBtnRef}
-          type="button"
-          className="grok-computer-circle-btn"
-          aria-label={t('返回', 'Back')}
-          onClick={onBack}
-        >
+        <IconButton ref={backBtnRef} label={t('返回', 'Back')} onClick={onBack}>
           <ChevronLeft size={22} aria-hidden="true" />
-        </button>
+        </IconButton>
 
         <div className="grok-computer-bot-id">
           <GrokBotAvatar preset={avatarPreset} isPrimary={isPrimary} size={32} />
@@ -675,24 +668,22 @@ export function BotScreenPanel({
           </div>
         </div>
 
-        <button
+        <IconButton
           ref={helpBtnRef}
-          type="button"
-          className={`grok-computer-circle-btn${helpOpen ? ' active' : ''}`}
-          aria-label={t('屏幕信息与选项', 'Screen info & options')}
+          label={t('屏幕信息与选项', 'Screen info & options')}
           aria-expanded={helpOpen}
           aria-haspopup="dialog"
           onClick={() => setHelpOpen(v => !v)}
         >
-          <CircleHelp size={20} aria-hidden="true" />
-        </button>
+          <Ellipsis size={20} aria-hidden="true" />
+        </IconButton>
       </header>
 
       <Dialog
         open={helpOpen}
         onOpenChange={setHelpOpen}
-        title={t('虚拟电脑状态', 'Virtual Screen Status')}
-        description={t('查看当前虚拟屏幕状态并执行启动、刷新或关闭操作。', 'View virtual screen status and start, refresh, or close the screen.')}
+        title={t('虚拟屏幕', 'Virtual screen')}
+        description={`${botName} · ${hostLabel}`}
         className="grok-computer-help-dialog"
         onCloseAutoFocus={event => {
           if (open && helpBtnRef.current) {
@@ -701,34 +692,21 @@ export function BotScreenPanel({
           }
         }}
       >
-        <div className="grok-computer-help-title" style={{ marginBottom: 'var(--space-2)' }}>
-          <span
-            className={`grok-computer-status-pill tabular-nums${live ? ' live' : ''}`}
-            style={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere', whiteSpace: 'normal' }}
-          >
-            {metaText}
-          </span>
-        </div>
-        <p
-          className="grok-computer-help-desc secondary"
-          style={{ margin: '0 0 var(--space-3)', overflowWrap: 'anywhere', lineHeight: 1.5 }}
-        >
-          {t('Bot 在后台执行应用任务时会在此虚拟屏幕中运行。点击右下角「接管控制」可中断当前任务并由你直接触控操作。', 'The Bot operates apps inside this virtual screen. Tap "Take over" at the bottom-right to interrupt the Bot and interact directly.')}
+        <p className="tabular-nums" role="status">
+          {metaText}{live && activeState ? ` · ${activeState.width}×${activeState.height}` : ''}
         </p>
+        <p>{t('Bot 在这里运行应用。返回只退出查看，不会关闭屏幕。', 'The Bot runs apps here. Going back leaves the screen running.')}</p>
+        {error && <ErrorNotice error={error} compact onDismiss={() => setError('')} />}
         {canControlSession && (
           <div className="grok-computer-help-actions">
-            <button
-              type="button"
-              className="grok-computer-action-chip"
-              disabled={busy}
-              onClick={() => void handleCreateRpcScreen()}
-            >
-              <Play size={14} aria-hidden="true" />
-              <span>{live ? t('重置屏幕', 'Reset') : t('启动屏幕', 'Start Screen')}</span>
-            </button>
-            <button
-              type="button"
-              className="grok-computer-action-chip"
+            {!showStart && (
+              <Button variant="ghost" disabled={busy} onClick={() => void handleCreateRpcScreen()}>
+                <Play size={18} aria-hidden="true" />
+                {live ? t('重置屏幕', 'Reset screen') : t('启动屏幕', 'Start screen')}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
               disabled={busy}
               onClick={() => {
                 if (isNativeClient) pushLayout();
@@ -736,13 +714,13 @@ export function BotScreenPanel({
                 setHelpOpen(false);
               }}
             >
-              <RefreshCw size={14} aria-hidden="true" />
-              <span>{t('刷新画面', 'Refresh')}</span>
-            </button>
+              <RefreshCw size={18} aria-hidden="true" />
+              {t('刷新画面', 'Refresh')}
+            </Button>
             {live && (
-              <button
-                type="button"
-                className="grok-computer-action-chip danger"
+              <Button
+                variant="ghost"
+                className="screen-close-session"
                 disabled={busy}
                 onClick={() => {
                   setReleaseError('');
@@ -750,9 +728,9 @@ export function BotScreenPanel({
                   setReleaseConfirmOpen(true);
                 }}
               >
-                <Trash2 size={14} aria-hidden="true" />
-                <span>{t('关闭屏幕', 'Close Screen')}</span>
-              </button>
+                <Trash2 size={18} aria-hidden="true" />
+                {t('关闭屏幕', 'Close screen')}
+              </Button>
             )}
           </div>
         )}
@@ -786,11 +764,7 @@ export function BotScreenPanel({
       />
 
       {/* Full-Screen Center Stage (always-dark stage tokens) */}
-      <div
-        className="grok-computer-stage"
-        ref={stageRef}
-        style={{ background: 'var(--stage-dark-ground)' }}
-      >
+      <div className="grok-computer-stage" ref={stageRef}>
         {!isNativeClient && live && rpcFrameSrc ? (
           <img
             ref={imgRef}
@@ -815,30 +789,17 @@ export function BotScreenPanel({
         ) : null}
 
         {!live && (
-          <div
-            className="grok-computer-empty-status"
-            role="status"
-            style={{ color: 'var(--stage-dark-ink-muted)' }}
-          >
-            <div className="grok-computer-empty-icon" aria-hidden="true">
-              <Monitor size={30} />
-            </div>
-            <p style={{ overflowWrap: 'anywhere', maxWidth: '100%' }}>{statusText}</p>
-            {canControlSession && (phase === 'none' || phase === 'ended') && (
-              <button
-                type="button"
-                className="grok-computer-start-pill"
-                disabled={busy}
-                onClick={() => void handleCreateRpcScreen()}
-              >
-                <Play size={15} aria-hidden="true" />
-                <span>{busy ? t('正在启动…', 'Starting…') : t('启动虚拟屏幕', 'Start Virtual Screen')}</span>
-              </button>
+          <div className="grok-computer-empty-status" role="status">
+            <Monitor size={30} aria-hidden="true" />
+            <p>{statusText}</p>
+            {showStart && (
+              <Button disabled={busy} onClick={() => void handleCreateRpcScreen()}>
+                <Play size={18} aria-hidden="true" />
+                {busy ? t('正在启动…', 'Starting…') : t('启动虚拟屏幕', 'Start virtual screen')}
+              </Button>
             )}
             {supported && (phase === 'error' || phase === 'unavailable') && (
-              <button
-                type="button"
-                className="grok-computer-start-pill"
+              <Button
                 disabled={busy}
                 onClick={() => {
                   setError('');
@@ -855,59 +816,38 @@ export function BotScreenPanel({
                   }
                 }}
               >
-                <RefreshCw size={15} aria-hidden="true" />
-                <span>{t('重试连接', 'Retry connection')}</span>
-              </button>
+                <RefreshCw size={18} aria-hidden="true" />
+                {t('重试连接', 'Retry connection')}
+              </Button>
             )}
           </div>
         )}
       </div>
 
-      {error && (
+      {error && !helpOpen && !releaseConfirmOpen && (
         <div className="grok-computer-error">
           <ErrorNotice
             error={error}
-            darkGlass
             compact
             onDismiss={() => setError('')}
           />
         </div>
       )}
 
-      {/* Bottom Bar with Right-Aligned Takeover Pill */}
-      <footer className="grok-computer-bottombar">
-        <span
-          className="grok-computer-bottom-meta tabular-nums"
-          style={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere', whiteSpace: 'normal' }}
-        >
-          {userControl ? (
-            t('你可以直接触控屏幕，Bot 也可能同时操作', 'Direct touch active')
-          ) : live ? (
-            <span
-              className="grok-computer-status-pill tabular-nums live"
-              style={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere', whiteSpace: 'normal' }}
-            >
-              {metaText}
-            </span>
-          ) : (
-            ''
-          )}
-        </span>
-        <button
-          type="button"
-          className={`grok-computer-takeover-pill${userControl ? ' active' : ''}`}
-          disabled={!live || userControl || busy}
-          onClick={() => void takeover()}
-        >
-          <span>
+      {live && (
+        <footer className="grok-computer-bottombar">
+          <span role="status">
             {userControl
-              ? t('已接管控制', 'In Control')
-              : busy
-                ? t('正在接管…', 'Taking over…')
-                : t('接管控制', 'Take over')}
+              ? t('已接管，可直接触控。Bot 也可能同时操作。', 'In control. Touch to interact. The Bot may also act.')
+              : t('接管会中断 Bot 当前任务。', 'Taking over interrupts the Bot’s current task.')}
           </span>
-        </button>
-      </footer>
+          {!userControl && (
+            <Button disabled={busy} onClick={() => void takeover()}>
+              {busy ? t('正在接管…', 'Taking over…') : t('接管控制', 'Take over')}
+            </Button>
+          )}
+        </footer>
+      )}
     </main>
   );
 }

@@ -49,7 +49,6 @@ export const REMOTE_PROFILES_FLAG_KEY = 'bot-hub-has-remote-v1';
 export const REMOTE_BOTS_CACHE_KEY = 'bot-hub-remote-bots-cache-v1';
 export const REMOTE_DEVICES_CACHE_KEY = 'bot-hub-remote-devices-cache-v1';
 export const PRIMARY_ROLE_OVERRIDE_KEY = 'bot-hub-primary-name-v2';
-export const DEFAULT_PRIMARY_ROLE = '主 Bot'; // i18n-ok
 export { CREATE_ATTEMPT_KEY } from './createBotAttempt';
 export const ARCHIVE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -132,6 +131,7 @@ export interface UnifiedBotItem {
   createdAt: string;
   lastActivityAt?: string;
   lastPreview?: string;
+  lastReply?: HostBot['lastReply'];
   archivedAt?: string | null;
   hostKind: 'local' | 'remote';
   hostId: string;

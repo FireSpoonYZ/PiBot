@@ -3,6 +3,14 @@
 // host-tasks (Host-side directoryBotsCache) so bot directory syncing stays
 // independent of task data and never treats a `diff` as a full replacement.
 
+import { normalizeBotLastReply } from '../center-contract/host-events.js';
+
+export function copyDirectoryBot({ lastReply: rawReply, ...bot }) {
+  const lastReply = normalizeBotLastReply(rawReply);
+  if (lastReply) bot.lastReply = lastReply;
+  return bot;
+}
+
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -86,8 +94,9 @@ function sameCenterDevice(a, b) {
   );
 }
 
-function projectBotWithDevice(bot, deviceMap, hasAuthoritativeDevices) {
-  if (!hasAuthoritativeDevices) return { ...bot };
+function projectBotWithDevice(rawBot, deviceMap, hasAuthoritativeDevices) {
+  const bot = copyDirectoryBot(rawBot);
+  if (!hasAuthoritativeDevices) return bot;
   const device = deviceMap.get(bot.deviceId);
   if (!device) return { ...bot, online: false };
   const platform = device.platform || nonEmptyText(bot.platform) || null;

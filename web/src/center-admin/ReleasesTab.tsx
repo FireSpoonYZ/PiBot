@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
-import { Download, RefreshCw, Upload } from 'lucide-react';
+import { ChevronRight, Download, RefreshCw, Upload } from 'lucide-react';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
@@ -177,7 +177,7 @@ export function ReleasesTab({
   const [shaDisclosureOpen, setShaDisclosureOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sigFileInputRef = useRef<HTMLInputElement | null>(null);
-  const dropzoneRef = useRef<HTMLDivElement | null>(null);
+  const dropzoneRef = useRef<HTMLButtonElement | null>(null);
   const versionInputRef = useRef<HTMLInputElement | null>(null);
   const sourceCommitInputRef = useRef<HTMLInputElement | null>(null);
   const versionCodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -619,9 +619,9 @@ export function ReleasesTab({
 
       <section className="ca-section">
         <div className="ca-section-head">
-          <h3 className="ca-section-title">
-            {t(`客户端发布 (${releases.length})`, `Client Releases (${releases.length})`)}
-          </h3>
+          <h1 className="ca-page-title">
+            {t(`客户端发布 (${releases.length})`, `Client releases (${releases.length})`)}
+          </h1>
           <div className="ca-inline-row">
             {availablePlatforms.length > 1 && (
               <select
@@ -663,17 +663,7 @@ export function ReleasesTab({
           {filteredReleases.length === 0 ? (
             releases.length === 0 ? (
               <div className="ca-empty">
-                <div className="ca-form-stack ca-center-stack">
-                  <div>{t('尚未上传任何客户端安装包。上传并发布后，桌面端与移动端即可通过中心检查更新。', 'No client packages uploaded yet. Upload and publish a package so desktop and mobile clients can check for updates.')}</div>
-                  <button
-                    type="button"
-                    className="ca-btn ca-btn-primary ca-btn-sm"
-                    onClick={openUploadModal}
-                  >
-                    <Upload size={14} aria-hidden="true" />
-                    <span>{t('上传首个安装包', 'Upload First Package')}</span>
-                  </button>
-                </div>
+                {t('尚未上传安装包。发布后，桌面端与移动端可通过中心检查更新。', 'No packages yet. Publish a package so desktop and mobile clients can check for updates.')}
               </div>
             ) : (
               <div className="ca-empty">
@@ -694,27 +684,28 @@ export function ReleasesTab({
               const rowBusy = togglingReleaseId === rec.id;
               return (
                 <div key={rec.id} className="ca-row">
-                  <div className="ca-row-main">
-                    <div className="ca-row-title">
-                      <span
-                        className={`ca-dot ${rec.published ? 'is-online' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span className="ca-num">
-                        v{rec.version} · {platformLabel(rec.platform, t)} · {rec.arch}
+                  <details className="ca-row-main ca-release">
+                    <summary className="ca-advanced-summary">
+                      <span>
+                        <span className="ca-row-title">
+                          <span>{platformLabel(rec.platform, t)} · {rec.version.replace(/^v?/, 'v')}</span>
+                          <span className={`ca-pill ${rec.published ? '' : 'ca-pill-warn'}`}>
+                            {rec.published ? t('已发布', 'Published') : t('草稿', 'Draft')}
+                          </span>
+                        </span>
+                        <span className="ca-row-sub">{rec.arch} · {rec.format} · {formatBytes(rec.size)}</span>
                       </span>
-                      <span className="ca-pill ca-pill-muted ca-mono">{rec.format}</span>
-                      <span className={`ca-pill ${rec.published ? 'ca-pill-ok' : 'ca-pill-warn'}`}>
-                        {rec.published ? t('已发布', 'Published') : t('草稿', 'Draft')}
-                      </span>
+                    </summary>
+                    <div className="ca-advanced-body ca-field">
+                      {rec.notes && <p className="ca-field-help">{rec.notes}</p>}
+                      <div className="ca-mono">{rec.filename}</div>
+                      <div className="ca-muted ca-mono">SHA-256: {rec.sha256}</div>
+                      <div className="ca-muted ca-mono">{t('源码提交', 'Source commit')}: {rec.sourceCommit}</div>
+                      {rec.versionCode != null && <div className="ca-muted ca-mono">versionCode: {rec.versionCode}</div>}
                     </div>
-                    <div className="ca-row-sub ca-num">
-                      {rec.filename} · {formatBytes(rec.size)} · SHA256:{rec.sha256.slice(0, 12)}…
-                      {rec.notes ? ` · ${rec.notes}` : ''}
-                    </div>
-                  </div>
+                  </details>
                   <div className="ca-row-actions">
-                    <a href={rec.downloadUrl} download={rec.filename} className="ca-btn ca-btn-sm">
+                    <a href={rec.downloadUrl} download={rec.filename} className="ca-btn ca-btn-ghost ca-btn-sm">
                       <Download size={13} aria-hidden="true" />
                       <span>{t('下载', 'Download')}</span>
                     </a>
@@ -758,7 +749,7 @@ export function ReleasesTab({
           }
         }}
         title={t('上传客户端安装包', 'Upload Client Package')}
-        description={t('拖入或选择安装包（支持同时拖入 CI release.json / .sig），系统会自动识别版本与平台并计算 SHA-256。', 'Drop or choose a package file (CI release.json / .sig supported). Version, platform, and SHA-256 are detected automatically.')}
+        description={t('选择文件后请核对自动识别的版本、平台和校验值。', 'Review the detected version, platform and checksum before uploading.')}
         variant="modal"
         wide
       >
@@ -802,20 +793,13 @@ export function ReleasesTab({
           />
 
           <div className="ca-field">
-            <div
+            <button
               ref={dropzoneRef}
-              role="button"
-              tabIndex={0}
+              type="button"
               aria-invalid={Boolean(fieldErrors.file) || undefined}
               aria-describedby={fieldErrors.file ? 'ca-release-file-error' : undefined}
               className={`ca-dropzone ${dragging ? 'is-dragging' : ''}`}
               onClick={() => fileInputRef.current?.click()}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  fileInputRef.current?.click();
-                }
-              }}
               onDragOver={e => {
                 e.preventDefault();
                 setDragging(true);
@@ -828,19 +812,19 @@ export function ReleasesTab({
               }}
             >
               <Upload size={20} aria-hidden="true" className="ca-dropzone-icon" />
-              <div className="ca-dropzone-title ca-num">
+              <span className="ca-dropzone-title ca-num">
                 {releaseFile
                   ? `${releaseFile.name} (${formatBytes(relSize || releaseFile.size)})`
                   : t('点击或拖入安装包文件（.exe / .deb / .app.tar.gz / .apk）', 'Click or drop a package file (.exe / .deb / .app.tar.gz / .apk)')}
-              </div>
-              <div className="ca-muted ca-mt-1">
+              </span>
+              <span className="ca-muted ca-mt-1">
                 {hashing
                   ? t('正在计算 SHA-256 校验值…', 'Computing SHA-256 checksum…')
                   : releaseFile
                     ? t('点击或拖入新文件以替换当前安装包（也可补充拖入 release.json / .sig）', 'Click or drop another file to replace (you can also drop release.json / .sig)')
                     : t('可同时拖入 release.json 与 .sig 自动填充发布与签名元数据', 'Drop release.json and .sig alongside the package to auto-fill metadata')}
-              </div>
-            </div>
+              </span>
+            </button>
             {fieldErrors.file && (
               <p id="ca-release-file-error" className="ca-error-text" role="alert">
                 {fieldErrors.file}
@@ -1073,15 +1057,6 @@ export function ReleasesTab({
             )}
           </div>
 
-          <label className="ca-check-label">
-            <input
-              type="checkbox"
-              checked={publishImmediately}
-              onChange={e => setPublishImmediately(e.target.checked)}
-            />
-            <span>{t('上传后立即发布给客户端检查更新（默认保存为草稿）', 'Publish immediately for client update checks (saves as draft by default)')}</span>
-          </label>
-
           <div className="ca-disclosure">
             <button
               type="button"
@@ -1089,11 +1064,10 @@ export function ReleasesTab({
               aria-expanded={shaDisclosureOpen}
               onClick={() => setShaDisclosureOpen(prev => !prev)}
             >
-              <span>
-                {shaDisclosureOpen ? '▾' : '▸'}{' '}
-                {t('SHA-256 校验值（自动计算，可展开核对或修改）', 'SHA-256 checksum (auto-computed, expand to inspect or edit)')}
-              </span>
+              <ChevronRight size={18} aria-hidden="true" />
+              <span>{t('核对或修改 SHA-256', 'Review or edit SHA-256')}</span>
             </button>
+            {!shaDisclosureOpen && fieldErrors.sha256 && <p className="ca-error-text" role="alert">{fieldErrors.sha256}</p>}
             {shaDisclosureOpen && (
               <div className="ca-disclosure-body smooth-expand-mount">
                 <div className="ca-field">
@@ -1123,6 +1097,15 @@ export function ReleasesTab({
               </div>
             )}
           </div>
+
+          <label className="ca-check-label">
+            <input
+              type="checkbox"
+              checked={publishImmediately}
+              onChange={e => setPublishImmediately(e.target.checked)}
+            />
+            <span>{t('上传后立即发布给客户端检查更新（默认保存为草稿）', 'Publish immediately for client update checks (saves as draft by default)')}</span>
+          </label>
 
           <div className="ca-modal-footer">
             <button

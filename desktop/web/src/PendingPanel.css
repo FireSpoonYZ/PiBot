@@ -1,438 +1,158 @@
-/* Desktop PendingPanel — flat hairline cards aligned with Android PendingInbox rhythm.
- * Pure Wave 1 semantic tokens (zero hardcoded hex/rgb values). */
-
+/* The device picker and send records share a reading column; only the records scroll. */
 .desktop-shell .pending-panel {
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  background: var(--ground);
-  color: var(--ink-primary);
 }
-
-.desktop-shell .pending-panel-head {
-  flex: none;
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--ground);
+.pending-panel-head,
+.pending-panel-body {
+  padding-inline: max(var(--page-gutter), (100% - var(--reading-width)) / 2);
 }
-
-.desktop-shell .pending-panel-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-}
-
-.desktop-shell .pending-panel-title-group {
-  min-width: 0;
-  flex: 1;
-}
-
-.desktop-shell .pending-panel-heading h3 {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-primary);
-}
-
-.desktop-shell .pending-context {
+.pending-panel-head { padding-block: var(--space-5) var(--space-3); }
+.pending-panel-heading,
+.pending-record-head,
+.pending-record-foot,
+.pending-record-actions,
+.pending-context {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) 10px;
+  gap: var(--space-2) var(--space-3);
+}
+.pending-panel-title-group { flex: 1 1 144px; min-width: 0; }
+.pending-panel-heading h3 { margin: 0; font-size: var(--text-xl); }
+.pending-context {
   margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
-
-.desktop-shell .pending-context-name {
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-}
-
-.desktop-shell .pending-context-link {
+.pending-context-link {
   padding: 0;
-  min-height: 0;
+  min-height: 32px;
   border: 0;
   background: transparent;
   color: var(--signal-primary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
 }
-
-.desktop-shell .pending-panel-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4) var(--space-5);
+.pending-panel .pending-panel-body {
+  gap: var(--space-4);
+  padding-block: var(--space-2) var(--space-8);
 }
-
-.desktop-shell .pending-load-more {
-  align-self: flex-start;
-  min-height: 34px;
-  padding: 6px var(--space-4);
-  font-size: var(--text-sm);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-/* Focused record container: full hairline border + soft primary tint (no left accent bar). */
-.desktop-shell .pending-focused {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+.pending-panel-body > * { flex: none; min-width: 0; }
+.pending-panel .pending-load-more { align-self: center; }
+.pending-focused {
+  padding: var(--space-4);
   border-radius: var(--radius-md);
-  border: 1px solid var(--signal-primary-border);
   background: var(--signal-primary-soft);
 }
-
-.desktop-shell .pending-focused h4 {
-  margin: 0;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
+.pending-focused h4 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
   color: var(--signal-primary);
 }
-
-.desktop-shell .pending-focused-empty {
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--ink-secondary);
-}
-
-/* Flat card stack aligned with PendingInbox rhythm. */
-.desktop-shell .pending-records {
+.pending-focused-empty { margin: 0; color: var(--ink-secondary); }
+.pending-records:empty { display: none; }
+.pending-record {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-}
-
-.desktop-shell .pending-records:empty {
-  display: none;
-}
-
-.desktop-shell .pending-record {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 14px var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
-  box-shadow: none;
-}
-
-.desktop-shell .pending-record-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
   gap: var(--space-2);
-  min-width: 0;
+  overflow-wrap: anywhere;
 }
-
-.desktop-shell .pending-record-title {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-md);
+.pending-records .pending-record { padding-block: var(--space-4); }
+.pending-record + .pending-record { border-top: 1px solid var(--border-subtle); }
+.pending-record-head { align-items: baseline; }
+.pending-record-title {
+  flex: 1 1 160px;
+  font-size: var(--text-base);
   font-weight: var(--weight-semibold);
-  color: var(--ink-primary);
-  overflow-wrap: anywhere;
 }
-
-.desktop-shell .pending-record-time {
-  flex: none;
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-}
-
-.desktop-shell .pending-text {
-  margin: 0;
+.pending-record-time {
+  color: var(--ink-tertiary);
   font-size: var(--text-sm);
-  line-height: 1.5;
-  color: var(--ink-primary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  font-variant-numeric: tabular-nums;
 }
-
-.desktop-shell .pending-record-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin-top: 2px;
-}
-
-.desktop-shell .pending-record-status {
+.pending-text { margin: 0; white-space: pre-wrap; }
+.pending-record-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
+  gap: var(--space-2);
   color: var(--ink-secondary);
+  font-size: 14px;
+  font-weight: var(--weight-medium);
 }
-
-.desktop-shell .pending-record-status::before {
+.pending-record-status::before {
   content: '';
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-full);
   background: currentColor;
-  flex: none;
 }
-
-.desktop-shell .pending-state-pending,
-.desktop-shell .pending-state-unconfirmed,
-.desktop-shell .pending-outcome-unconfirmed {
-  color: var(--state-attention);
-}
-
-.desktop-shell .pending-state-sending {
-  color: var(--signal-primary);
-}
-
-.desktop-shell .pending-state-accepted,
-.desktop-shell .pending-outcome-responded {
-  color: var(--state-live);
-}
-
-.desktop-shell .pending-state-rejected,
-.desktop-shell .pending-outcome-not-sent {
-  color: var(--state-danger);
-}
-
-.desktop-shell .pending-state-cancelled {
-  color: var(--ink-tertiary);
-}
-
-.desktop-shell .pending-record-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin-left: auto;
-}
-
-.desktop-shell .pending-primary-action,
-.desktop-shell .pending-secondary-action,
-.desktop-shell .pending-quiet-button {
-  min-height: 32px;
-  padding: 5px 14px;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-/* Single flat expandable technical details disclosure (zero nested details). */
-.desktop-shell .pending-panel .pending-tech {
-  margin-top: 2px;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  border-radius: 0;
-  background: transparent;
-  padding-top: 6px;
-}
-
-.desktop-shell .pending-panel .pending-tech > summary {
+.pending-state-pending,
+.pending-state-unconfirmed,
+.pending-outcome-unconfirmed { color: var(--state-attention); }
+.pending-state-accepted,
+.pending-outcome-responded { color: var(--state-live); }
+.pending-state-rejected,
+.pending-outcome-not-sent { color: var(--state-danger); }
+.pending-record-actions { margin-left: auto; gap: var(--space-2); }
+.pending-record .pending-tech { border: 0; background: transparent; }
+.pending-tech > summary,
+.pending-receipts-toggle {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  width: fit-content;
-  padding: 2px 0;
+  padding: var(--space-1) 0;
+  min-height: 32px;
   border: 0;
-  list-style: none;
-  cursor: pointer;
-  color: var(--ink-secondary);
-  font-size: var(--text-xs);
+  background: transparent;
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-  transition: color var(--dur-fast) var(--ease-out);
-}
-
-.desktop-shell .pending-panel .pending-tech > summary::-webkit-details-marker {
-  display: none;
-}
-
-.desktop-shell .pending-panel .pending-tech[open] > summary {
-  color: var(--ink-primary);
-}
-
-.desktop-shell .pending-tech-chevron {
-  flex: none;
   color: var(--ink-tertiary);
-  transition: transform var(--dur-fast) var(--ease-out);
+  list-style: none;
 }
-
-.desktop-shell .pending-panel .pending-tech[open] > summary .pending-tech-chevron {
-  transform: rotate(90deg);
-}
-
-.desktop-shell .pending-tech-body {
-  margin-top: 6px;
-  padding: var(--space-2) var(--space-3);
+.pending-tech > summary::-webkit-details-marker { display: none; }
+.pending-tech[open] > summary { border: 0; color: var(--ink-primary); }
+.pending-tech[open] .pending-tech-chevron { transform: rotate(90deg); }
+.pending-tech > .pending-tech-body {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--surface-1);
-  border: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.desktop-shell .pending-mono {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
   color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-.desktop-shell .pending-raw-block {
-  margin-top: var(--space-1);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  font-size: var(--text-sm);
 }
-
-.desktop-shell .pending-raw-label {
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-tertiary);
-}
-
-.desktop-shell .pending-raw-content {
-  margin: 0;
-  padding: var(--space-2) 10px;
-  max-height: 220px;
+.pending-mono { font-family: var(--font-mono); }
+.pending-raw-block { margin-top: var(--space-2); }
+.pending-raw-label { font-weight: var(--weight-semibold); }
+.pending-raw-content {
+  margin-top: var(--space-1);
+  max-height: 240px;
   overflow: auto;
-  border-radius: var(--radius-xs);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.45;
   color: var(--ink-primary);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
-
-/* History operation receipts collapsible toggle (aligned with PendingInbox .pending-done). */
-.desktop-shell .pending-receipts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.desktop-shell .pending-receipts-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  min-height: 32px;
-  padding: 5px var(--space-3);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
-  color: var(--ink-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-/* Calm empty state aligned with PendingInbox. */
-.desktop-shell .pending-empty-state {
+.pending-receipts-toggle { font-size: 14px; color: var(--ink-secondary); }
+.pending-empty-state {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-8) var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px dashed var(--border-default);
-  background: var(--surface-1);
   color: var(--ink-secondary);
   text-align: center;
 }
-
-.desktop-shell .pending-empty-state h4 {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-primary);
-}
-
-.desktop-shell .pending-empty-state p {
-  margin: 0;
-  max-width: 420px;
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  color: var(--ink-secondary);
-}
-
-/* Hover & tactile press feedback. */
+.pending-empty-state h4 { margin: 0; color: var(--ink-primary); }
+.pending-empty-state p { margin: 0; max-width: 420px; font-size: 14px; }
 @media (hover: hover) and (pointer: fine) {
-  .desktop-shell .pending-context-link:hover {
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .desktop-shell .pending-panel .pending-tech > summary:hover {
-    color: var(--ink-primary);
-  }
-
-  .desktop-shell .pending-receipts-toggle:hover:not(:disabled) {
-    background: var(--surface-1);
-    border-color: var(--border-strong);
-    color: var(--ink-primary);
-  }
+  .pending-context-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .pending-tech > summary:hover, .pending-receipts-toggle:hover { color: var(--ink-primary); }
 }
-
-.desktop-shell .pending-primary-action:active:not(:disabled),
-.desktop-shell .pending-secondary-action:active:not(:disabled),
-.desktop-shell .pending-quiet-button:active:not(:disabled),
-.desktop-shell .pending-load-more:active:not(:disabled),
-.desktop-shell .pending-receipts-toggle:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .desktop-shell .pending-primary-action,
-  .desktop-shell .pending-secondary-action,
-  .desktop-shell .pending-quiet-button,
-  .desktop-shell .pending-load-more,
-  .desktop-shell .pending-receipts-toggle,
-  .desktop-shell .pending-panel .pending-tech > summary,
-  .desktop-shell .pending-tech-chevron {
-    transition: none;
-  }
-
-  .desktop-shell .pending-primary-action:active:not(:disabled),
-  .desktop-shell .pending-secondary-action:active:not(:disabled),
-  .desktop-shell .pending-quiet-button:active:not(:disabled),
-  .desktop-shell .pending-load-more:active:not(:disabled),
-  .desktop-shell .pending-receipts-toggle:active:not(:disabled) {
-    transform: none;
-  }
+@media (any-pointer: coarse) {
+  .pending-receipts-toggle, .pending-context-link { min-height: var(--tap-min); }
 }

@@ -10,6 +10,7 @@ import type { NoticeAction, NoticeTone } from '../notice';
 import { LanguageOverride, useText } from '../ui';
 import { openExternalUrl } from './openExternalUrl';
 import { QrSvg } from './qrSvg';
+import { BotAvatarImage } from './BotAvatarImage';
 import type { CenterBotRef, CenterDevice } from './types';
 
 export { openExternalUrl };
@@ -124,9 +125,16 @@ export function CaModal({
   children: React.ReactNode;
 }): React.JSX.Element {
   const t = useText();
-  const contentRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+
+  // Dialogs are controlled and have no Radix Trigger. Remember the opener before portal autofocus.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    returnFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -139,8 +147,14 @@ export function CaModal({
         <div className="ca-modal-portal ca-modal-layer">
           <Dialog.Overlay className="ca-dialog-overlay ca-modal-overlay" />
           <Dialog.Content
-            ref={contentRef}
             data-ui-dialog={open ? 'open' : undefined}
+            onCloseAutoFocus={event => {
+              const target = returnFocusRef.current;
+              if (target?.isConnected && document.activeElement === document.body) {
+                event.preventDefault();
+                target.focus({ preventScroll: true });
+              }
+            }}
             className={`ca-dialog-content ca-modal-content ${variant === 'modal' ? 'is-modal' : 'is-drawer'}${
               wide ? ' is-wide' : ''
             }`}
@@ -160,7 +174,7 @@ export function CaModal({
                   className="ca-btn ca-btn-ghost ca-btn-icon"
                   aria-label={t('关闭', 'Close')}
                 >
-                  <X size={16} aria-hidden="true" />
+                  <X size={20} aria-hidden="true" />
                 </button>
               </Dialog.Close>
             </div>
@@ -543,7 +557,7 @@ export function CaNotice({
   action?: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <div className={`ca-notice ca-notice-${tone}`}>
+    <div className={`ca-notice ca-notice-${tone}`} role={tone === 'danger' ? 'alert' : undefined}>
       <div>{children}</div>
       {action ? <div className="ca-inline-row">{action}</div> : null}
     </div>
@@ -599,17 +613,20 @@ export function CaDisclosure({
   children: React.ReactNode;
 }): React.JSX.Element {
   const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
   return (
     <div className="ca-disclosure">
       <button
         type="button"
         className="ca-disclosure-btn"
         aria-expanded={open}
+        aria-controls={open ? bodyId : undefined}
         onClick={() => setOpen(prev => !prev)}
       >
-        <span>{open ? '▾' : '▸'} {title}</span>
+        <ChevronRight size={18} aria-hidden="true" />
+        <span>{title}</span>
       </button>
-      {open && <div className="ca-disclosure-body smooth-expand-mount">{children}</div>}
+      {open && <div id={bodyId} className="ca-disclosure-body smooth-expand-mount">{children}</div>}
     </div>
   );
 }
@@ -687,7 +704,7 @@ export function CopyButton({
   const resolvedCopiedLabel = copiedLabel ?? t('已复制', 'Copied');
 
   return (
-    <button type="button" className="ca-btn ca-btn-secondary ca-btn-sm" onClick={() => void handleCopy()}>
+    <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" onClick={() => void handleCopy()}>
       {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
       <LabelStack
         active={copied ? resolvedCopiedLabel : resolvedLabel}
@@ -722,7 +739,7 @@ export interface ActionMenuItem {
   onSelect: () => void;
 }
 
-export function ActionMenu({ items }: { items: ActionMenuItem[] }): React.JSX.Element {
+export function ActionMenu({ items, label }: { items: ActionMenuItem[]; label?: string }): React.JSX.Element {
   const t = useText();
   const menuId = useId();
   const [open, setOpen] = useState(false);
@@ -767,7 +784,7 @@ export function ActionMenu({ items }: { items: ActionMenuItem[] }): React.JSX.El
     const rect = trigger.getBoundingClientRect();
     const menuEl = menuRef.current;
     const menuW = menuEl ? menuEl.offsetWidth : 168;
-    const menuH = menuEl ? menuEl.offsetHeight : Math.max(44, items.length * 36 + 8);
+    const menuH = menuEl ? menuEl.offsetHeight : Math.max(44, items.length * 44 + 8);
     const gap = 4;
     const pad = 8;
     const vw = window.innerWidth;
@@ -941,7 +958,7 @@ export function ActionMenu({ items }: { items: ActionMenuItem[] }): React.JSX.El
         ref={triggerRef}
         type="button"
         className="ca-btn ca-btn-ghost ca-btn-icon"
-        aria-label={t('更多操作', 'More actions')}
+        aria-label={label ?? t('更多操作', 'More actions')}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -960,7 +977,7 @@ export function ActionMenu({ items }: { items: ActionMenuItem[] }): React.JSX.El
           }
         }}
       >
-        <MoreHorizontal size={16} aria-hidden="true" />
+        <MoreHorizontal size={20} aria-hidden="true" />
       </button>
       {open && typeof document !== 'undefined'
         ? createPortal(
@@ -987,7 +1004,7 @@ export function ActionMenu({ items }: { items: ActionMenuItem[] }): React.JSX.El
                     className={`ca-menu-item${item.danger ? ' is-danger' : ''}`}
                     onClick={e => {
                       e.stopPropagation();
-                      setOpen(false);
+                      closeAndRestoreFocus();
                       item.onSelect();
                     }}
                   >
@@ -1060,8 +1077,8 @@ export function BotTreeSelector({
           <div key={device.deviceId} className="ca-tree-device">
             <div className="ca-tree-device-head">
               <div className="ca-inline-row">
-                <span className={`ca-dot ${device.online ? 'is-online' : ''}`} />
                 <span>{device.name || device.deviceId}</span>
+                {!device.online && <span className="ca-pill ca-pill-warn">{t('离线', 'Offline')}</span>}
                 {device.platform && (
                   <span className="ca-pill ca-pill-muted">{platformLabel(device.platform, t)}</span>
                 )}
@@ -1084,6 +1101,7 @@ export function BotTreeSelector({
                         disabled={disabled || busy}
                         onChange={e => onToggleBot(device.deviceId, bot.botId, e.target.checked)}
                       />
+                      <BotAvatarImage bot={bot} />
                       <span className="ca-tree-bot-name">{bot.name || bot.botId}</span>
                       {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主', 'Primary')}</span>}
                       {bot.resolvedModel?.effectiveModelName && (

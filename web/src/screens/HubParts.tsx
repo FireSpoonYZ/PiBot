@@ -1,48 +1,57 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
+import { Pencil } from 'lucide-react';
 import { useConversationRowInteractions } from '../gbot-ui';
-import { GrokBotAvatar, type GrokAvatarPreset } from '../GrokBotAvatar';
-import { PlatformLogoIcon, type UnifiedBotItem } from '../hub/shared';
+import { useText } from '../ui';
+import { BOT_PRESET_CATEGORIES, type BotPresetCategory } from '../hub/shared';
+import { botPresetCategoryLabel } from '../bot-settings/presetLabels';
 
-/** 主 Bot hero：复用上游长按/右键/键盘行交互 hook（顶层调用，非 map 内）。 */
-export function HubPrimaryHero({
-  bot,
-  preset,
-  offline,
-  label,
-  onOpen,
-  onOpenMenu,
+export function BotIdentityFields({
+  avatar, onChooseAvatar, name, onChangeName, purpose, onChangePurpose,
 }: {
-  bot: UnifiedBotItem;
-  preset: GrokAvatarPreset;
-  offline: boolean;
-  label: string;
-  onOpen: () => void;
-  onOpenMenu: (position: { x: number; y: number }) => void;
+  avatar: ReactNode;
+  onChooseAvatar(): void;
+  name: string;
+  onChangeName(value: string): void;
+  purpose: string;
+  onChangePurpose(value: string): void;
 }) {
-  const interactions = useConversationRowInteractions({ onOpen, onOpenMenu });
+  const t = useText();
+  const nameId = useId();
+  const purposeId = useId();
   return (
-    <button
-      type="button"
-      className="hub-hero-button hub-hero-card"
-      aria-label={label}
-      {...interactions}
-    >
-      <GrokBotAvatar
-        preset={preset}
-        offline={offline}
-        isPrimary
-        starBadge
-        platformBadge={<PlatformLogoIcon platform={bot.platform} size={11} />}
-        size={64}
-      />
-      <div className="hub-hero-card-text">
-        <span className="hub-hero-name" title={bot.role}>{bot.role}</span>
-        <span className="hub-bot-host-badge local" title={bot.hostLabel}>
-          <PlatformLogoIcon platform={bot.platform} size={12} />
-          <span className="hub-bot-host-text">{bot.hostLabel}</span>
-        </span>
+    <section className="bot-identity-fields">
+      <button type="button" className="grok-profile-avatar-btn" onClick={onChooseAvatar} aria-label={t('选择头像', 'Choose avatar')}>
+        {avatar}
+        <span className="grok-avatar-pencil-badge"><Pencil size={16} aria-hidden="true" /></span>
+      </button>
+      <div className="grok-field-section">
+        <label className="grok-section-label" htmlFor={nameId}>{t('名称', 'Name')}</label>
+        <input id={nameId} className="grok-card-input" aria-required="true" value={name}
+          onChange={event => onChangeName(event.target.value)} placeholder={t('输入 Bot 名称', 'Bot name')} />
       </div>
-    </button>
+      <div className="grok-field-section bot-purpose">
+        <label className="grok-section-label" htmlFor={purposeId}>{t('用途（选填）', 'Purpose (optional)')}</label>
+        <input id={purposeId} className="grok-card-input" value={purpose}
+          onChange={event => onChangePurpose(event.target.value)} placeholder={t('例如：整理会议记录', 'e.g. Summarize meeting notes')} />
+      </div>
+    </section>
+  );
+}
+
+export function PresetCategorySelect({ value, onChange }: {
+  value: BotPresetCategory | 'all';
+  onChange(category: BotPresetCategory | 'all'): void;
+}) {
+  const t = useText();
+  return (
+    <label className="bot-preset-category">
+      {t('模板分类', 'Category')}
+      <select value={value} onChange={event => onChange(event.target.value as BotPresetCategory | 'all')}>
+        {(['all', ...BOT_PRESET_CATEGORIES] as const).map(category => (
+          <option key={category} value={category}>{botPresetCategoryLabel(category, t)}</option>
+        ))}
+      </select>
+    </label>
   );
 }
 

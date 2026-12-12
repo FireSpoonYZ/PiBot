@@ -186,6 +186,31 @@ public class BotClientServiceProactiveTest {
         assertEquals(1, notifications.getAllNotifications().size());
     }
 
+    @Test
+    public void readClearsOnlyCoveredRepliesAndSuppressesLatePolls() throws Exception {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
+        JSONObject receipt = new JSONObject().put("status", "done").put("conversationId", "primary")
+                .put("historyLineage", "abcdefghijklmnopqrstuv").put("clearedThroughEntryId", 0)
+                .put("answerEntryId", 42);
+        JSONObject board = boardSnapshot("bot", new JSONObject().put("id", "42").put("kind", "proactive-google"));
+        board.getJSONArray("items").getJSONObject(0).put("conversationId", "primary")
+                .put("historyLineage", receipt.getString("historyLineage"));
+        assertTrue(BotClientService.evaluateProactiveBoardResult(app, "dev", "bot", "Mail", board));
+        assertTrue(BotClientService.showTerminal(app, "dev", "bot", "new", receipt.put("answerEntryId", 46)));
+        BotClientService.acknowledgeReply(app, "other", "bot", receipt);
+        BotClientService.acknowledgeReply(app, "dev", "bot", new JSONObject(receipt.toString())
+                .put("historyLineage", "zyxwvutsrqponmlkjihgfe"));
+        assertEquals(2, notifications.getAllNotifications().size());
+        BotClientService.acknowledgeReply(app, "dev", "bot", receipt.put("answerEntryId", 42));
+        assertEquals(1, notifications.getAllNotifications().size());
+        BotClientService.acknowledgeReply(app, "dev", "bot", receipt.put("answerEntryId", 46));
+        assertTrue(BotClientService.showTerminal(app, "dev", "bot", "late", receipt));
+        assertEquals(0, notifications.getAllNotifications().size());
+        assertTrue(BotClientService.showTerminal(app, "dev", "bot", "failed", receipt.put("status", "unanswered")));
+        BotClientService.acknowledgeReply(app, "dev", "bot", receipt);
+        assertEquals(1, notifications.getAllNotifications().size());
+    }
+
     private static JSONObject boardSnapshot(String botId, JSONObject lastResult) throws Exception {
         JSONObject item = new JSONObject()
                 .put("botId", botId)

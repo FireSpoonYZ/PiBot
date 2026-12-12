@@ -4,7 +4,8 @@ import { Component, createRef, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Inbox } from 'lucide-react';
 import type { PendingCursor, PendingListPage, PendingRecord, PendingState } from '../../../host-core/index.js';
 import type { DesktopUiIntent } from '../../../host-core/desktop-client.js';
-import { Button, InlineBanner } from '../../../web/src/components/ui';
+import { Button, InlineBanner, Segmented } from '../../../web/src/components/ui';
+import { CollapsibleUserBubble } from '../../../web/src/chat-enhancements/CollapsibleUserBubble';
 import {
   pendingActionLabel, pendingIntentInProfile, pendingIntentLabel, pendingIntentPolicy, pendingIntentRequestId, pendingRecordLabel,
   pendingRecordPolicy, pendingViewStates, runPendingIntentAction, runPendingRecordAction,
@@ -48,7 +49,7 @@ interface State {
 
 function intentLabel(method: DesktopUiIntent['method'], t: TextFn): string {
   switch (method) {
-    case 'createBot': return t('创建智能体', 'Create Bot');
+    case 'createBot': return t('创建 Bot', 'Create bot');
     case 'createScope': return t('创建群聊', 'Create group');
     case 'updateScope': return t('更新群聊', 'Update group');
     case 'deleteScope': return t('解散群聊', 'Dissolve group');
@@ -104,7 +105,7 @@ function RecordRow({
   statusClass: string;
   statusRole: 'alert' | 'status';
   createdAt?: string;
-  preview?: ReactNode;
+  preview?: string;
   action?: ReactNode;
   extraActions?: ReactNode;
   details: string[];
@@ -114,7 +115,7 @@ function RecordRow({
   const created = createdAt ? new Date(createdAt) : null;
   const hasActions = Boolean(action || extraActions);
   return (
-    <article className="pending-record">
+    <article className="pending-record" aria-label={title}>
       <div className="pending-record-head">
         <strong className="pending-record-title">{title}</strong>
         {created && !Number.isNaN(created.getTime()) && (
@@ -123,7 +124,11 @@ function RecordRow({
           </time>
         )}
       </div>
-      {preview && <p className="pending-text">{preview}</p>}
+      {preview && (
+        <CollapsibleUserBubble text={preview} maxLines={4} maxChars={240} collapsedMaxHeight={96}>
+          <p className="pending-text">{preview}</p>
+        </CollapsibleUserBubble>
+      )}
       <div className="pending-record-foot">
         <span className={'pending-record-status ' + statusClass} role={statusRole}>
           {status}
@@ -381,7 +386,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
     return (
       <RecordRow
         key={'message:' + item.id}
-        title={name ?? (item.kind === 'primary' ? t('智能体对话', 'Agent chat') : t('群聊', 'Group chat'))}
+        title={name ?? (item.kind === 'primary' ? t('Bot 对话', 'Bot chat') : t('群聊', 'Group chat'))}
         status={pendingRecordLabel(item, t)}
         statusClass={'pending-state-' + status}
         statusRole={status === 'rejected' ? 'alert' : 'status'}
@@ -402,13 +407,13 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 onClick={() => void this.run(identity, item, 'pending_cancel')}
                 disabled={busy}
               >
-                {t('取消发送', 'Cancel')}
+                {t('取消发送', 'Cancel send')}
               </button>
             )}
             {canOpen && (
               <button
                 type="button"
-                className="secondary-button pending-secondary-action"
+                className="quiet-button pending-secondary-action"
                 onClick={() => onOpenConversation?.(target)}
               >
                 {t('打开对话', 'Open chat')}
@@ -418,7 +423,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
         ) : undefined}
         details={[
           t('目标设备 ', 'Target device ') + item.targetDeviceId,
-          item.kind === 'primary' ? t('智能体 ', 'Bot ') + item.botId : t('群聊 ', 'Group ') + item.scopeId,
+          item.kind === 'primary' ? 'Bot ' + item.botId : t('群聊 ', 'Group ') + item.scopeId,
           item.kind === 'primary' ? 'requestId ' + item.requestId : 'messageId ' + item.messageId,
           ...(item.lastError ? [item.lastError.code + ' · ' + item.lastError.outcome] : []),
         ]}
@@ -458,7 +463,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
             {target && canOpen && (
               <button
                 type="button"
-                className="secondary-button pending-secondary-action"
+                className="quiet-button pending-secondary-action"
                 onClick={() => onOpenConversation?.(target)}
               >
                 {t('打开群聊', 'Open group')}
@@ -471,7 +476,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 onClick={() => void this.runIntent(identity, intent, 'remove')}
                 disabled={!!this.state.busyId}
               >
-                {t('删除记录', 'Remove')}
+                {t('删除记录', 'Remove record')}
               </button>
             )}
           </>
@@ -487,8 +492,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
     );
   }
 
-  private switchView(): void {
-    const view = this.state.view === 'attention' ? 'history' : 'attention';
+  private switchView(view: PendingView): void {
+    if (view === this.state.view) return;
     this.loadedPages = 1;
     if (this.bodyRef.current) this.bodyRef.current.scrollTop = 0;
     this.setState(
@@ -520,7 +525,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
         <header className="pending-panel-head">
           <div className="pending-panel-heading">
             <div className="pending-panel-title-group">
-              <h3>{showingHistory ? t('历史记录', 'History') : t('待处理', 'Pending')}</h3>
+              <h3>{t('发送记录', 'Send records')}</h3>
               {target && (
                 <div className="pending-context">
                   <span className="pending-context-name">
@@ -532,9 +537,15 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 </div>
               )}
             </div>
-            <button type="button" className="secondary-button pending-quiet-button" onClick={() => this.switchView()}>
-              {showingHistory ? t('返回待处理', 'Back to pending') : t('查看历史', 'View history')}
-            </button>
+            <Segmented<PendingView>
+              aria-label={t('发送记录筛选', 'Filter send records')}
+              value={view}
+              onChange={(next) => this.switchView(next)}
+              options={[
+                { value: 'attention', label: t('待处理', 'Pending') },
+                { value: 'history', label: t('历史记录', 'History') },
+              ]}
+            />
           </div>
         </header>
         <div className="chat-pane pending-panel-body" ref={this.bodyRef}>
@@ -543,8 +554,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
               tone="attention"
               role="status"
               compact
-              title={t('当前未联网', 'Offline')}
-              detail={t('设备连接不可用。可查看或取消待发记录，恢复后可发送和核对。', 'Device connection unavailable. You can view or cancel queued items now, and send or verify once back online.')}
+              title={t('设备未连接', 'Device disconnected')}
+              detail={t('可查看或取消待发消息。重新连接后可发送和核对。', 'You can view or cancel queued messages. Reconnect to send or verify them.')}
             />
           )}
           {notice && (
@@ -571,7 +582,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
                     void this.loadFocused();
                   }}
                 >
-                  {t('重试', 'Retry')}
+                  {t('重新加载记录', 'Reload records')}
                 </Button>
               }
             />
@@ -603,15 +614,13 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 {loading
                   ? t('正在读取记录…', 'Loading records…')
                   : hasMore
-                    ? t('当前页暂无匹配记录，可继续加载。', 'No matching records on this page.')
+                    ? t('本页没有匹配的记录，可继续加载。', 'No matches on this page. Load more to keep looking.')
                     : showingHistory
                       ? t('暂无历史记录', 'No history yet')
-                      : t('没有待处理的记录', 'Nothing waiting to send')}
+                      : t('没有待处理的记录', 'No pending records')}
               </h4>
-              {!loading && !hasMore && !showingHistory && (
-                <p>
-                  {t('离线或未确认的消息会暂存在这里，恢复后可继续发送或核对。', 'Unsent or unconfirmed messages appear here so you can send or verify them once back online.')}
-                </p>
+              {!loading && !hasMore && !showingHistory && transportConnected && (
+                <p>{t('未发送或待确认的消息会显示在这里。', 'Unsent and unconfirmed messages appear here.')}</p>
               )}
             </div>
           )}

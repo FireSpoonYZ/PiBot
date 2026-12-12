@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import { encode } from 'uqr';
+import { useText } from '../../web/src/ui';
 
 /** Black on white regardless of theme: scanners need the contrast and a clean quiet zone. */
-export function QrCode({ value, label, className }: { value: string; label: string; className?: string }) {
+export function QrCode({ value, label, className, fallback }: { value: string; label: string; className?: string; fallback?: string }) {
+  const t = useText();
   const rendered = useMemo(() => {
     try {
       // border adds the quiet zone as light modules. Prefer ECC M for glare on a screen, but a
@@ -32,7 +34,7 @@ export function QrCode({ value, label, className }: { value: string; label: stri
   if (!rendered) {
     return (
       <p className="secondary">
-        配对码过长，无法生成二维码（通常是保存的 CA 包含多张证书）。桌面端仍可复制粘贴；需要手机扫码时，请只保存根证书。
+        {fallback ?? t('配对码过长，无法生成二维码。桌面端仍可复制粘贴；需要手机扫码时，请只保存根证书。', 'Pairing code too long for QR. Copy and paste it on desktop, or keep only the root certificate for mobile scanning.')}
       </p>
     );
   }

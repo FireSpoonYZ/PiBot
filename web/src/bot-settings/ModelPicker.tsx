@@ -1,6 +1,6 @@
 // 模型选择器：默认展示「全部」，将已收藏模型置顶；支持搜索、星标收藏与首行「跟随全局默认」。
 import { useMemo, useState } from 'react';
-import { Star } from 'lucide-react';
+import { ExternalLink, Star } from 'lucide-react';
 import type { CenterModelPicker } from '../../../host-core/desktop-client.js';
 import type { ModelCatalogEntry } from '../../../host-core/index.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
@@ -122,28 +122,31 @@ export function ModelPicker({
         selected={value === model.modelRef}
         disabled={disabled}
         title={model.name}
-        subtitle={`${providerOf(model)} · ${model.modelRef}`}
-        onClick={() => onChange(model.modelRef)}
-        trailing={(
+        subtitle={(
           <span className="model-picker-meta">
             {unavailable ? <Badge tone="warning">{t('不可用', 'Unavailable')}</Badge> : null}
-            {model.reasoning ? <Badge>{t('推理', 'Reasoning')}</Badge> : null}
-            {model.contextWindow > 0 ? <span className="model-picker-ctx">{tokensText(model.contextWindow)}</span> : null}
-            <button
-              type="button"
-              className={`model-picker-star${starred ? ' is-starred' : ''}`}
-              aria-label={starred ? t(`取消收藏 ${model.name}`, `Unstar ${model.name}`) : t(`收藏 ${model.name}`, `Star ${model.name}`)}
-              aria-pressed={starred}
-              aria-busy={pendingStar === model.modelRef || undefined}
-              disabled={pendingStar === model.modelRef}
-              onClick={event => {
-                event.stopPropagation();
-                void toggleStar(model.modelRef, starred);
-              }}
-            >
-              <Star aria-hidden="true" fill={starred ? 'currentColor' : 'none'} />
-            </button>
+            {starred && providerOf(model) !== model.modelRef.split('/')[0] ? <span>{providerOf(model)}</span> : null}
+            <span>{model.modelRef}</span>
+            {model.reasoning ? <span>{t('推理', 'Reasoning')}</span> : null}
+            {model.contextWindow > 0 ? <span>{tokensText(model.contextWindow)}</span> : null}
           </span>
+        )}
+        onClick={() => onChange(model.modelRef)}
+        trailing={(
+          <button
+            type="button"
+            className={`model-picker-star ui-icon-btn is-ghost${starred ? ' is-starred' : ''}`}
+            aria-label={starred ? t(`取消收藏 ${model.name}`, `Unstar ${model.name}`) : t(`收藏 ${model.name}`, `Star ${model.name}`)}
+            aria-pressed={starred}
+            aria-busy={pendingStar === model.modelRef || undefined}
+            disabled={pendingStar === model.modelRef}
+            onClick={event => {
+              event.stopPropagation();
+              void toggleStar(model.modelRef, starred);
+            }}
+          >
+            <Star aria-hidden="true" fill={starred ? 'currentColor' : 'none'} />
+          </button>
         )}
       />
     );
@@ -153,31 +156,33 @@ export function ModelPicker({
 
   return (
     <div className="model-picker">
-      <div className="model-picker-controls">
-        <SearchField
-          value={query}
-          onChange={setQuery}
-          placeholder={t('搜索模型或服务商', 'Search model or provider')}
-        />
-        <Chips<PickerScope>
-          label={t('模型筛选', 'Model filter')}
-          value={scope}
-          onChange={setScope}
-          options={[
-            { value: 'all', label: t('全部', 'All') },
-            {
-              value: 'starred',
-              label: catalog.starredModels.length > 0
-                ? t(`★ 收藏 (${catalog.starredModels.length})`, `★ Starred (${catalog.starredModels.length})`)
-                : t('★ 收藏', '★ Starred'),
-            },
-          ]}
-        />
-      </div>
+      {hasAnyCatalogModels ? (
+        <div className="model-picker-controls">
+          <SearchField
+            value={query}
+            onChange={setQuery}
+            placeholder={t('搜索模型或服务商', 'Search model or provider')}
+          />
+          <Chips<PickerScope>
+            label={t('模型筛选', 'Model filter')}
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: 'all', label: t('全部', 'All') },
+              {
+                value: 'starred',
+                label: catalog.starredModels.length > 0
+                  ? t(`收藏 (${catalog.starredModels.length})`, `Starred (${catalog.starredModels.length})`)
+                  : t('收藏', 'Starred'),
+              },
+            ]}
+          />
+        </div>
+      ) : null}
 
       <ErrorNotice error={starError} onDismiss={() => setStarError('')} compact />
 
-      <div className="model-picker-list">
+      <div className="model-picker-list" role="radiogroup" aria-label={t('可选模型', 'Available models')}>
         {allowInherit && onSelectInherit ? (
           <div className="bs-card">
             <Row
@@ -187,7 +192,7 @@ export function ModelPicker({
               title={t('跟随全局默认', 'Follow global default')}
               subtitle={
                 globalDefaultName
-                  ? `${t('当前默认：', 'Current default: ')}${globalDefaultName}`
+                  ? globalDefaultName
                   : t('当前全局未设置默认模型', 'No global default model configured')
               }
               onClick={onSelectInherit}
@@ -203,7 +208,8 @@ export function ModelPicker({
             {onOpenCenterAdmin ? (
               <ActionBar align="start">
                 <button type="button" className="bs-btn is-primary is-small" onClick={onOpenCenterAdmin}>
-                  {t('去配置模型与服务商 →', 'Configure models & providers →')}
+                  {t('配置模型与服务商', 'Configure models & providers')}
+                  <ExternalLink aria-hidden="true" />
                 </button>
               </ActionBar>
             ) : null}
@@ -212,29 +218,15 @@ export function ModelPicker({
           <div className="model-picker-empty">
             <p className="model-picker-empty-text">
               {scope === 'starred' && catalog.starredModels.length === 0
-                ? t('���无收藏模型，可切换到「全部」后点亮星标', 'No starred models yet; switch to All and star models')
+                ? t('暂无收藏。可在「全部」中点亮星标。', 'No starred models yet. Select a star in All to add one.')
                 : t('没有匹配的模型', 'No matching models')}
             </p>
-            {scope === 'starred' || query.trim() ? (
-              <ActionBar align="start">
-                {query.trim() ? (
-                  <button type="button" className="bs-btn is-ghost is-small" onClick={() => setQuery('')}>
-                    {t('清空搜索', 'Clear search')}
-                  </button>
-                ) : null}
-                {scope === 'starred' ? (
-                  <button type="button" className="bs-btn is-ghost is-small" onClick={() => setScope('all')}>
-                    {t('查看全部模型', 'Show all models')}
-                  </button>
-                ) : null}
-              </ActionBar>
-            ) : null}
           </div>
         ) : (
           <>
             {starredMatched.length > 0 ? (
               <div className="model-picker-group">
-                <div className="model-picker-group-head">★ {t('已收藏', 'Starred')}</div>
+                {scope === 'all' ? <div className="model-picker-group-head">{t('已收藏', 'Starred')}</div> : null}
                 <div className="bs-card">{starredMatched.map(renderModelRow)}</div>
               </div>
             ) : null}

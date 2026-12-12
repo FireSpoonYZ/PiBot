@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type RefObject, type TouchEvent } from 'react';
-import { PanelLeft, Plus, RefreshCw, Search, Sparkles, Users, X } from 'lucide-react';
+import { ChevronDown, PanelLeft, Pin, Plus, RefreshCw, ScanLine, Search, Sparkles, Users, X } from 'lucide-react';
 import { ConnectionStatusPopover, type ConnectionPhase } from '../connection';
 import { PopoverMenu } from '../components/ui';
 import { useNotice } from '../notice';
@@ -20,11 +20,8 @@ import {
 import { botAvatarKey } from '../botAvatarSync';
 import { humanizeError, useText } from '../ui';
 import { PlatformLogoIcon, type UnifiedBotItem } from '../hub/shared';
-import { Chips } from '../bot-settings/primitives';
-import { HubPrimaryHero } from './HubParts';
 import type { HubContextMenuState, HubListEntry } from './types';
 
-const HUB_ROOMS_ERROR_NOTICE_ID = 'hub-rooms-error';
 const HUB_PINS_ERROR_NOTICE_ID = 'hub-pins-error';
 const HUB_ACTION_ERROR_NOTICE_ID = 'hub-action-error';
 
@@ -65,10 +62,11 @@ export interface HubScreenProps {
   remoteConnected: boolean;
   hasLocalHost: boolean;
   hasConfiguredCenter: boolean;
+  needsPairing: boolean;
   botsHydrated: boolean;
   roomConversationsHydrated: boolean;
   roomConversationsError: string | null;
-  onRefreshRoomConversations(): void;
+  directoryError: string;
   visibleHubItems: HubListEntry[];
   visiblePinnedKeys: string[];
   onReorderPinnedKeys(nextVisibleKeys: string[]): void;
@@ -117,10 +115,11 @@ export function HubScreen({
   remoteConnected,
   hasLocalHost,
   hasConfiguredCenter,
+  needsPairing,
   botsHydrated,
   roomConversationsHydrated,
   roomConversationsError,
-  onRefreshRoomConversations,
+  directoryError,
   visibleHubItems,
   visiblePinnedKeys,
   onReorderPinnedKeys,
@@ -143,36 +142,9 @@ export function HubScreen({
 
   const tRef = useRef(t);
   tRef.current = t;
-  const actionsRef = useRef({
-    onRefreshRoomConversations,
-    onTriggerRefresh,
-    onOpenCenterSettings,
-  });
-  actionsRef.current = {
-    onRefreshRoomConversations,
-    onTriggerRefresh,
-    onOpenCenterSettings,
-  };
-
-  // H5: 群聊加载失败走 F1 浮层通知，带重试按钮；成功或离页立即清除。
-  useEffect(() => {
-    const err = visible ? roomConversationsError?.trim() : '';
-    if (!err) {
-      dismiss(HUB_ROOMS_ERROR_NOTICE_ID);
-      return;
-    }
-    const t = tRef.current;
-    notify({
-      id: HUB_ROOMS_ERROR_NOTICE_ID,
-      tone: 'error',
-      title: t('群聊列表加载失败', 'Failed to load groups'),
-      detail: err,
-      action: {
-        label: t('重试', 'Retry'),
-        onClick: () => actionsRef.current.onRefreshRoomConversations(),
-      },
-    });
-  }, [visible, roomConversationsError, notify, dismiss]);
+  const syncError = (hubFilter !== 'rooms' && directoryError) ||
+    (hubFilter !== 'bots' && roomConversationsError) || '';
+  const showSyncIssue = Boolean(syncError && connectionPhase === 'online');
 
   // H2: 置顶同步异常与操作失败路由到 F1 浮层，不插入列表文档流。
   useEffect(() => {
@@ -208,7 +180,6 @@ export function HubScreen({
   }, [visible, actionError, notify, dismiss]);
 
   useEffect(() => () => {
-    dismiss(HUB_ROOMS_ERROR_NOTICE_ID);
     dismiss(HUB_PINS_ERROR_NOTICE_ID);
     dismiss(HUB_ACTION_ERROR_NOTICE_ID);
   }, [dismiss]);
@@ -239,6 +210,54 @@ export function HubScreen({
     [t, onOpenCreateBot, onOpenCreateGroup],
   );
 
+  const filters = useMemo(() => ([
+    { key: 'all', label: t('全部', 'All') },
+    { key: 'bots', label: t('Bot', 'Bots') },
+    { key: 'rooms', label: t('群聊', 'Groups') },
+  ] as const).map(({ key, label }) => ({
+    key, label, checked: hubFilter === key, onSelect: () => onChangeHubFilter(key),
+  })), [hubFilter, onChangeHubFilter, t]);
+  const filterLabel = filters.find(filter => filter.checked)!.label;
+  const filterTitle = t('按类型筛选', 'Filter by type');
+  const hasPins = visibleHubItems[0]?.pinned;
+  const primaryUnread = Boolean(primaryBot && unreadConversationKeys.has(`bot:${primaryBot.deviceId}:${primaryBot.botId}`));
+  const unreadCount = visibleHubItems.filter(entry => unreadConversationKeys.has(entry.pinKey)).length +
+    (primaryUnread && hubFilter !== 'rooms' ? 1 : 0);
+
+  const multipleDevices = knownBots.some(bot => bot.deviceId !== knownBots[0].deviceId);
+  const renderBotRow = (bot: UnifiedBotItem, entry?: HubListEntry) => {
+    const unknown = bot.hostKind === 'local' ? !hasLocalHost : connectionPhase === 'connecting' || !remoteConnected;
+    const offline = unknown ? undefined : botIsOffline(bot);
+    const preview = bot.lastPreview?.trim() || bot.description?.trim();
+    const showDevice = multipleDevices || !entry || !preview || unknown || offline;
+    return (
+      <ConversationRow
+        className={entry ? 'hub-bot-row' : 'hub-primary-row'}
+        title={bot.role}
+        preview={preview}
+        timestamp={entry ? entry.sortMs || null : bot.lastActivityAt}
+        groupLabel={bot.isPrimary ? t('主 Bot', 'Primary Bot') : undefined}
+        deviceLabel={showDevice ? bot.hostLabel : undefined}
+        offline={offline}
+        connectionLabel={unknown ? t('状态未知', 'Unknown') : offline ? t('离线', 'Offline') : t('在线', 'Online')}
+        unread={entry ? unreadConversationKeys.has(entry.pinKey) : primaryUnread}
+        pinned={entry?.pinned}
+        avatar={
+          <GrokBotAvatar
+            preset={entry ? resolveBotAvatarPreset(botAvatarKey(bot), bot.role, Boolean(bot.isPrimary)) : primaryPreset}
+            isPrimary={bot.isPrimary}
+            starBadge={bot.isPrimary}
+            offline={offline}
+            platformBadge={showDevice ? <PlatformLogoIcon platform={bot.platform} size={11} /> : undefined}
+            size={entry ? 44 : 52}
+          />
+        }
+        onOpen={() => onOpenBotChat(bot)}
+        onOpenMenu={position => onOpenContextMenu({ ...position, bot })}
+      />
+    );
+  };
+
   return (
     <main
       className={`hub-main grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}${visible ? '' : ' hub-hidden'}`}
@@ -260,15 +279,15 @@ export function HubScreen({
         </button>
 
         <div className={`hub-top-center${titleObscured ? ' is-obscured' : ''}`}>
-          {connectionPhase === 'online' ? (
+          {connectionPhase === 'online' && !showSyncIssue ? (
             <h1 className="hub-top-title">PiBot</h1>
           ) : (
             <>
               <h1 className="sr-only">PiBot</h1>
               <ConnectionStatusPopover
-                phase={connectionPhase}
-                reason={connectionDetail.trim() || null}
-                label={connectionPhase === 'connecting' && ipcReconnecting ? t('恢复服务中', 'Reconnecting') : undefined}
+                phase={showSyncIssue ? 'error' : connectionPhase}
+                reason={showSyncIssue ? syncError : connectionDetail.trim() || null}
+                label={showSyncIssue ? t('同步异常', 'Sync issue') : connectionPhase === 'connecting' && ipcReconnecting ? t('恢复服务中', 'Reconnecting') : undefined}
                 onRetry={onTriggerRefresh}
                 retrying={hubRefreshing}
                 onOpenSettings={onOpenCenterSettings}
@@ -353,176 +372,88 @@ export function HubScreen({
         onTouchEnd={onTouchEnd}
         onTouchCancel={onTouchCancel}
       >
-        {/* Local Primary Assistant */}
-        <section className="hub-hero-section">
-          {primaryBot ? (
-            <HubPrimaryHero
-              bot={primaryBot}
-              preset={primaryPreset}
-              offline={botIsOffline(primaryBot)}
-              label={`${primaryBot.role} · ${primaryBot.hostLabel} - ${t('点击进入文字对话', 'Tap to chat')}`}
-              onOpen={() => onOpenBotChat(primaryBot)}
-              onOpenMenu={(position) => onOpenContextMenu({ ...position, bot: primaryBot })}
-            />
-          ) : !botsHydrated ? (
-            <div
-              className="hub-hero-button hub-hero-card hub-hero-skeleton"
-              role="status"
-              aria-busy="true"
-              aria-label={t('正在加载主 Bot…', 'Loading primary Bot…')}
-            >
-              <Skeleton variant="circle" width={64} height={64} />
-              <div className="hub-hero-card-text">
-                <Skeleton variant="text" width="44%" height={16} />
-                <Skeleton variant="pill" width={64} height={20} />
-              </div>
+        <section className="hub-primary" aria-label={t('主 Bot', 'Primary Bot')}>
+          {primaryBot ? renderBotRow(primaryBot) : !botsHydrated && syncError ? null : !botsHydrated ? (
+            <div className="hub-primary-row" role="status" aria-busy="true" aria-label={t('正在加载主 Bot…', 'Loading primary Bot…')}>
+              <Skeleton variant="circle" width={52} height={52} />
+              <Skeleton variant="text" width="44%" height={16} />
             </div>
           ) : (
-            <button
-              type="button"
-              className="hub-hero-button hub-hero-card hub-hero-placeholder"
-              onClick={onOpenPrimaryCreate}
-              aria-label={t('创建主 Bot', 'Create Primary Bot')}
-            >
-              <GrokBotAvatar
-                preset={JARVIS_AVATAR_PRESET}
-                isPrimary
-                starBadge
-                platformBadge={<PlatformLogoIcon platform="android" size={11} />}
-                size={64}
-              />
-              <div className="hub-hero-card-text">
-                <span className="hub-hero-name">{t('创建主 Bot', 'Create Primary Bot')}</span>
-                <span className="hub-bot-host-badge local">
-                  <PlatformLogoIcon platform="android" size={12} />
-                  <span className="hub-bot-host-text">{t('本机', 'Local')}</span>
-                </span>
-              </div>
-            </button>
+            <ConversationRow
+              className="hub-primary-row"
+              title={t('创建主 Bot', 'Create primary Bot')}
+              deviceLabel={t('本机', 'Local')}
+              avatar={<GrokBotAvatar preset={JARVIS_AVATAR_PRESET} isPrimary starBadge size={52} />}
+              onOpen={onOpenPrimaryCreate}
+            />
           )}
         </section>
 
-        {/* Pinned & Regular Bots and Rooms (Archived section moved to Settings) */}
-        <section className="hub-bot-list" aria-label={t('Bot 列表', 'Bots')}>
-          <div className="hub-filter-chips">
-            <Chips<'all' | 'bots' | 'rooms'>
-              value={hubFilter}
-              onChange={onChangeHubFilter}
-              label={t('按类型筛选', 'Filter by type')}
-              options={[
-                { value: 'all', label: t('全部', 'All') },
-                { value: 'bots', label: t('Bot', 'Bots') },
-                { value: 'rooms', label: t('群聊', 'Groups') },
-              ]}
-            />
+        <section className="hub-bot-list" aria-label={t('会话', 'Conversations')}>
+          <div className="hub-list-header">
+            <h2>{searchQuery.trim() ? t('搜索结果', 'Search results') : t('会话', 'Conversations')}</h2>
+            {unreadCount > 0 && <span>{t(`${unreadCount} 未读`, `${unreadCount} unread`)}</span>}
           </div>
+          {hasPins && <h3 className="hub-group-label"><Pin size={16} aria-hidden="true" />{t('置顶', 'Pinned')}</h3>}
           {visibleHubItems.length === 0 ? (
-            !searchQuery.trim() && !hubHydrated ? (
+            !searchQuery.trim() && syncError ? (
+              <div className="hub-empty-list">
+                <div role="status">{t('会话列表暂时无法加载', 'Conversation list unavailable')}</div>
+                <button type="button" className="quiet-button" onClick={onTriggerRefresh} disabled={hubRefreshing}>
+                  {t('重试', 'Retry')}
+                </button>
+              </div>
+            ) : !searchQuery.trim() && needsPairing ? (
+              <div className="hub-empty-list hub-pairing">
+                <p>{t('扫码或粘贴配对码，即可在这里查看中心里的会话。', 'Scan a QR code or paste a pairing code to see your conversations here.')}</p>
+                <button type="button" className="button" onClick={onOpenCenterSettings}>
+                  <ScanLine size={18} aria-hidden="true" />
+                  {t('连接中心', 'Connect to Center')}
+                </button>
+              </div>
+            ) : !searchQuery.trim() && !hubHydrated ? (
               <SkeletonRow
                 variant="hub"
                 count={3}
                 label={t('正在加载列表…', 'Loading list…')}
               />
             ) : (
-              <div className="hub-empty-list">
-                <p>
-                  {searchQuery.trim()
-                    ? t('没有匹配的 Bot 或群聊', 'No matching bots or groups')
-                    : hubFilter === 'rooms'
-                      ? t('还没有群聊，点右上角 + 创建群聊', 'No group chats yet. Tap + in the top right to create one')
-                      : t('点击上方主 Bot 直接开始对话，或点右上角 + 新建 Bot 或群聊', 'Tap the primary Bot above to chat, or + to create a Bot or group chat')}
-                </p>
+              <div className="hub-empty-list" role="status">
+                {searchQuery.trim() ? t('没有匹配的会话', 'No matching conversations') : (
+                  <button type="button" className="quiet-button" onClick={hubFilter === 'rooms' ? onOpenCreateGroup : () => onOpenCreateBot(false)}>
+                    <Plus aria-hidden="true" />
+                    {hubFilter === 'rooms' ? t('创建群聊', 'Create group chat') : t('新建 Bot', 'New Bot')}
+                  </button>
+                )}
               </div>
             )
           ) : (
             <ul ref={listRef} className="hub-bot-list-items">
-              {visibleHubItems.map(entry => {
-                if (entry.room) {
-                  const room = entry.room;
-                  const rowNode = (
-                    <ConversationRow
-                      className="hub-bot-row"
-                      title={room.title}
-                      preview={room.lastPreview}
-                      timestamp={room.lastActivityAt}
-                      groupLabel={t('群聊', 'Group chat')}
-                      pinned={entry.pinned}
-                      unread={unreadConversationKeys.has(entry.pinKey)}
-                      avatar={
-                        <ConversationGroupAvatar
-                          members={room.scope.scope.members}
-                          bots={knownBots}
-                          size={40}
-                        />
-                      }
-                      onOpen={() => onOpenScopeConversation(room, false)}
-                      onOpenMenu={(position) => onOpenContextMenu({ ...position, room })}
-                    />
-                  );
-                  return (
-                    <li
-                      key={entry.pinKey}
-                      className="hub-bot-list-item"
-                      data-flip-key={entry.pinKey}
-                    >
-                      {entry.pinned ? (
-                        <SortablePinnedChat
-                          chatKey={entry.pinKey}
-                          keys={visiblePinnedKeys}
-                          onReorder={onReorderPinnedKeys}
-                        >
-                          {rowNode}
-                        </SortablePinnedChat>
-                      ) : (
-                        rowNode
-                      )}
-                    </li>
-                  );
-                }
-                const item = entry.bot!;
-                const offline = botIsOffline(item);
-                const statusUnknown = item.hostKind === 'local' ? !hasLocalHost : !remoteConnected;
-                const isRemoteConnecting = item.hostKind === 'remote' && connectionPhase === 'connecting';
-                const statusDotClass =
-                  isRemoteConnecting || statusUnknown
-                    ? 'is-connecting'
-                    : offline
-                      ? 'is-offline'
-                      : 'is-online';
-                const connectionLabel =
-                  isRemoteConnecting || statusUnknown
-                    ? t('连接状态待确认', 'Connection status unknown')
-                    : offline
-                      ? t('离线', 'Offline')
-                      : t('在线', 'Online');
-                const rowNode = (
+              {visibleHubItems.map((entry, index) => {
+                const { room } = entry;
+                const rowNode = room ? (
                   <ConversationRow
                     className="hub-bot-row"
-                    title={item.role}
-                    timestamp={entry.sortMs || null}
-                    connectionLabel={connectionLabel}
-                    unread={unreadConversationKeys.has(entry.pinKey)}
+                    title={room.title}
+                    preview={room.lastPreview}
+                    timestamp={room.lastActivityAt}
+                    groupLabel={t('群聊', 'Group chat')}
                     pinned={entry.pinned}
-                    avatar={
-                      <span className="hub-bot-avatar-wrap">
-                        <GrokBotAvatar
-                          preset={resolveBotAvatarPreset(botAvatarKey(item), item.role, Boolean(item.isPrimary))}
-                          offline={isRemoteConnecting ? false : offline}
-                          size={40}
-                        />
-                        <span className={`hub-bot-status-dot ${statusDotClass}`} aria-hidden="true" />
-                      </span>
-                    }
-                    onOpen={() => onOpenBotChat(item)}
-                    onOpenMenu={(position) => onOpenContextMenu({ ...position, bot: item })}
+                    unread={unreadConversationKeys.has(entry.pinKey)}
+                    avatar={<ConversationGroupAvatar members={room.scope.scope.members} bots={knownBots} size={44} />}
+                    onOpen={() => onOpenScopeConversation(room, false)}
+                    onOpenMenu={position => onOpenContextMenu({ ...position, room })}
                   />
-                );
+                ) : renderBotRow(entry.bot!, entry);
                 return (
                   <li
                     key={entry.pinKey}
                     className="hub-bot-list-item"
                     data-flip-key={entry.pinKey}
                   >
+                    {!entry.pinned && visibleHubItems[index - 1]?.pinned && (
+                      <h3 className="hub-group-label">{t('最近', 'Recent')}</h3>
+                    )}
                     {entry.pinned ? (
                       <SortablePinnedChat
                         chatKey={entry.pinKey}
@@ -543,7 +474,7 @@ export function HubScreen({
       </div>
 
       <footer ref={bottomBarRef} className="hub-bottom-bar">
-        <label className="hub-search-box">
+        <div className="hub-search-box" role="search">
           <Search size={18} className="hub-search-icon" aria-hidden="true" />
           <input
             type="search"
@@ -562,7 +493,26 @@ export function HubScreen({
               <X size={16} aria-hidden="true" />
             </button>
           )}
-        </label>
+        </div>
+        {visible && (
+          <PopoverMenu
+            align="end"
+            side="top"
+            ariaLabel={filterTitle}
+            items={filters}
+            trigger={({ triggerProps }) => (
+              <button
+                type="button"
+                className="hub-filter"
+                data-filtered={hubFilter !== 'all' || undefined}
+                aria-label={`${filterTitle}: ${filterLabel}`}
+                {...triggerProps}
+              >
+                {filterLabel}<ChevronDown size={18} aria-hidden="true" />
+              </button>
+            )}
+          />
+        )}
       </footer>
     </main>
   );

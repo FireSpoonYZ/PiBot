@@ -24,7 +24,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2, 8px);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 /* Shared accessible composer popovers (origin-aware 150ms --ease-out). */
@@ -110,12 +111,26 @@
   pointer-events: none;
 }
 
-/* Keep mobile composer + ConditionDock bounded within visual viewport above Android IME so Send/Stop never clip. */
-.grok-chat-composer-area {
+/* Let previews and the dock yield to the editor and its action row above the IME. */
+.bot-chat-view .grok-chat-composer-area {
+  --chat-available: calc(var(--viewport-height, 100dvh) - var(--ime-bottom, 0px) - var(--top) - var(--bottom));
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 56px);
+  max-height: max(112px, calc(var(--chat-available) - 96px));
+  width: 100%;
+  max-width: calc(var(--chat-width) + 2 * var(--chat-inset));
+  margin-inline: auto;
+  padding: 4px max(var(--chat-inset), var(--safe-right)) calc(var(--bottom) + 8px) max(var(--chat-inset), var(--safe-left));
+}
+
+.grok-composer-previews {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: clamp(68px, 22dvh, 156px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .grok-composer-pill.is-editing {
@@ -175,6 +190,34 @@
   cursor: not-allowed;
 }
 
+.grok-composer-toolbar .grok-composer-plus-circle.active {
+  background: var(--signal-primary-soft);
+  color: var(--signal-primary);
+}
+
+.grok-composer-toolbar .grok-composer-actions .grok-composer-action-pill.stop {
+  background: var(--state-danger-soft);
+  color: var(--state-danger);
+}
+
+.grok-composer-toolbar .grok-composer-action-pill.send + .grok-composer-action-pill.stop {
+  margin-inline-start: 4px;
+}
+
+.grok-composer-row :is(.grok-composer-plus-circle, .grok-composer-mic-inline, .grok-composer-action-pill, .grok-composer-steer-btn):focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .grok-composer-row :is(.grok-composer-plus-circle, .grok-composer-mic-inline):hover:not(:disabled) {
+    background: var(--surface-1);
+  }
+  .grok-composer-row .grok-composer-action-pill.send:hover:not(:disabled) {
+    background: var(--signal-primary-hover);
+  }
+}
+
 /* Unified ConditionDock above composer. */
 .chat-condition-dock {
   display: flex;
@@ -182,12 +225,29 @@
   flex: 0 1 auto;
   min-height: 0;
   margin-bottom: var(--space-2, 8px);
+  overflow-y: auto;
+}
+
+.chat-condition-dock .ui-condition-dock-bar {
+  flex: none;
+}
+
+.chat-condition-dock .ui-condition-dock-body:not([hidden]) {
+  min-height: var(--tap-min);
+}
+
+@media (pointer: coarse) {
+  .chat-condition-dock .ui-condition-dock-bar { padding-block: 0; }
+  .chat-condition-dock :is(.ui-condition-dock-toggle, .ui-condition-dock-tab, .ui-condition-dock-single-head) {
+    min-height: var(--tap-min);
+    min-width: var(--tap-min);
+  }
 }
 
 .chat-condition-dock .ui-condition-dock-body {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: min(36dvh, max(72px, calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 240px)), 300px);
+  max-height: min(36dvh, max(72px, calc(var(--chat-available, 100dvh) - 240px)), 300px);
   padding: 0;
 }
 
@@ -272,10 +332,8 @@
 }
 
 .cf-edit-banner-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--weight-medium, 500);
+  white-space: normal;
+  font-weight: var(--weight-medium);
 }
 
 .cf-queue-expanded-list {
@@ -622,8 +680,8 @@
 .gws-browser-strip {
   position: relative;
   width: 100%;
-  min-height: 36px;
-  padding: var(--space-2, 8px) var(--space-3, 12px);
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md, 12px);
   border: 1px solid var(--state-attention-border);
   background: var(--state-attention-soft);
@@ -676,9 +734,8 @@
 }
 
 .gws-browser-strip-left > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -693,7 +750,6 @@
   }
 
   .composer-voice-stop-btn,
-  .grok-composer-edit-cancel-btn,
   .cf-queue-icon-btn,
   .cf-queue-text-btn,
   .grok-composer-steer-btn,

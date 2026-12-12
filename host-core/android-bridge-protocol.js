@@ -113,6 +113,7 @@ export const BRIDGE_CLIENT_OPERATIONS = new Set([
   'center_owner_login',
   'center_admin_request',
   'center_qr_login_approve',
+  'center_reading_sync',
   'center_model_picker_get',
   'center_model_star_set',
   'center_bot_model_get',

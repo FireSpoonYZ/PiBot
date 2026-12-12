@@ -7,7 +7,7 @@ import type {
   CenterRuntimeApplyStatus,
 } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
-import { ActionBar } from '../../../web/src/components/ui';
+import { ActionBar, Switch } from '../../../web/src/components/ui';
 import { GoogleCapabilitySection } from '../../../web/src/google/GoogleCapabilitySection';
 import { BotMemorySection } from '../../../web/src/memory/BotMemorySection';
 import { flatFields, globallyReady, initialOverride, isObject, useBotCapabilities } from '../../../web/src/bot-settings/useBotCapabilities.ts';
@@ -88,10 +88,9 @@ export function BotCapabilities({
     <section
       className="bot-cap"
       aria-label={t('工具扩展（MCP & 插件）', 'Tool extensions (MCP & Plugins)')}
-      style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}
     >
       {showTitle ? (
-        <h4 className="bot-cap-title" style={{ margin: 0, fontSize: 14, fontWeight: 650 }}>
+        <h4 className="bot-cap-title">
           {t('工具扩展 (MCP & 插件)', 'Tool Extensions (MCP & Plugins)')}
         </h4>
       ) : null}
@@ -106,49 +105,13 @@ export function BotCapabilities({
         onOpenCenterAdmin={onOpenCenterAdmin}
       />
 
-      <GoogleCapabilitySection
-        api={api}
-        identity={identity}
-        deviceId={deviceId}
-        botId={botId}
-        botName={botName}
-        variant="desktop"
-        onOpenBrowser={onOpenBrowser}
-        onOpenCenterAdmin={onOpenCenterGoogle}
-      />
-
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 'var(--space-2)',
-          paddingTop: 'var(--space-3)',
-          borderTop: '1px solid var(--line-subtle)',
-          minWidth: 0,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '4px 10px',
-            minWidth: 0,
-          }}
-        >
-          <span style={{ fontSize: 13, fontWeight: 650, color: 'var(--text)' }}>
-            {t('MCP 与插件', 'MCP & Plugins')}
-          </span>
+      <div className="bot-cap-tools">
+        <div className="bot-cap-head">
+          <h4 className="bot-cap-title">{t('MCP 与插件', 'MCP & Plugins')}</h4>
           {runtime ? (
-            <span
-              className="metadata"
-              role="status"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}
-            >
-              <span className={`bot-cap-dot ${runtime.online ? 'is-online' : 'is-offline'}`} aria-hidden="true" />
+            <span className="metadata" role="status">
               {runtime.online
-                ? t('设备在线 · 修改即时同步', 'Device online · syncs immediately')
+                ? t('设备在线', 'Device online')
                 : t('设备离线 · 上线后自动同步', 'Device offline · syncs when online')}
             </span>
           ) : null}
@@ -159,12 +122,12 @@ export function BotCapabilities({
         ) : null}
 
         {needLogin ? (
-          <div className="bot-cap-empty" role="status" style={{ display: 'grid', gap: 8, justifyItems: 'start', textAlign: 'left' }}>
+          <div className="bot-cap-empty" role="status">
             <p className="metadata" style={{ margin: 0 }}>
               {t('当前中心会话需要授权认证，请检查「设置 → 中心连接」状态或前往中心管理完成登录。', 'Center authorization required. Check Center Connection or sign in via Center Admin.')}
             </p>
             {onOpenCenterAdmin && (
-              <button type="button" className="bot-cap-secondary" onClick={onOpenCenterAdmin}>
+              <button type="button" className="ui-btn is-sm is-secondary" onClick={onOpenCenterAdmin}>
                 {t('前往中心管理', 'Open Center Admin')}
               </button>
             )}
@@ -175,13 +138,13 @@ export function BotCapabilities({
         {notice ? <p className="bot-cap-notice" role="status">{notice}</p> : null}
 
         {loaded && !error && !needLogin && toolEntries.length === 0 ? (
-          <div className="metadata bot-cap-empty" style={{ display: 'grid', gap: 8, justifyItems: 'start', textAlign: 'left' }}>
+          <div className="metadata bot-cap-empty">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Plug size={15} aria-hidden="true" />
               {t('中心尚未安装可用的 MCP 或插件扩展。', 'No MCP or plugin extensions installed in the center yet.')}
             </span>
             {onOpenCenterAdmin && (
-              <button type="button" className="bot-cap-secondary" onClick={onOpenCenterAdmin}>
+              <button type="button" className="ui-btn is-sm is-secondary" onClick={onOpenCenterAdmin}>
                 {t('去中心管理安装扩展 →', 'Install extensions in Center Admin →')}
               </button>
             )}
@@ -189,7 +152,7 @@ export function BotCapabilities({
         ) : null}
 
         {toolEntries.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--line-subtle)', minWidth: 0 }}>
+          <div>
             {toolEntries.map((entry) => {
               const { installation, config } = entry;
               const draft = editor?.installationId === installation.installationId ? editor : null;
@@ -230,60 +193,36 @@ export function BotCapabilities({
                   className={`bot-cap-item${config.enabled ? ' is-enabled' : ''}`}
                   role="group"
                   aria-label={installation.displayName}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                    padding: '12px 0',
-                    border: 0,
-                    borderBottom: '1px solid var(--line-subtle)',
-                    borderRadius: 0,
-                    background: 'transparent',
-                    minWidth: 0,
-                  }}
                 >
-                  <div className="bot-cap-item-head" style={{ flexWrap: 'nowrap', alignItems: 'center' }}>
-                    <div
-                      className="bot-cap-item-title"
-                      style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}
-                    >
+                  <div className="bot-cap-item-head">
+                    <div className="bot-cap-item-title">
                       <span className={`ui-status-dot ${dotClass}`} aria-hidden="true" />
                       <strong>{installation.displayName}</strong>
                       <span className="metadata">· {kindText(installation.kind)}</span>
                     </div>
-                    <label className="bot-cap-toggle">
-                      <input
-                        type="checkbox"
-                        checked={config.enabled}
-                        disabled={draft !== null || busy !== '' || (!config.enabled && !globallyAvailable)}
-                        onChange={(event) => {
-                          const next = event.target.checked;
-                          if (next && !globallyAvailable) {
-                            setError(t('该扩展尚未在中心全局启用，请先前往中心管理开启后再为本智能体启用。', 'This extension is not enabled globally yet. Enable it in Center Admin first.'));
-                            return;
-                          }
-                          void toggle(entry, next);
-                        }}
-                      />
-                      <span className="bot-cap-toggle-text">{t('为此智能体启用', 'Enable for this agent')}</span>
-                    </label>
+                    <Switch
+                      label={t(`为本 Bot 启用 ${installation.displayName}`, `Enable ${installation.displayName} for this Bot`)}
+                      checked={config.enabled}
+                      disabled={draft !== null || busy !== '' || (!config.enabled && !globallyAvailable)}
+                      onCheckedChange={next => {
+                        if (next && !globallyAvailable) {
+                          setError(t('该扩展尚未在中心全局启用，请先前往中心管理开启后再为本智能体启用。', 'This extension is not enabled globally yet. Enable it in Center Admin first.'));
+                          return;
+                        }
+                        void toggle(entry, next);
+                      }}
+                    />
                   </div>
 
                   {description ? <p className="metadata">{description}</p> : null}
 
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                    <p
-                      className="bot-cap-item-status"
-                      style={{ margin: 0, fontWeight: 500, fontSize: '0.8rem', color: statusColor }}
-                    >
-                      {availability}
-                    </p>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <div className="bot-cap-item-status">
+                    <span style={{ color: statusColor }}>{availability}</span>
+                    <ActionBar align="end">
                       {!globallyAvailable && onOpenCenterAdmin ? (
                         <button
                           type="button"
-                          className="quiet-button"
-                          style={{ minHeight: 28, padding: '2px 8px', fontSize: '0.8rem' }}
+                          className="ui-btn is-sm is-ghost"
                           onClick={onOpenCenterAdmin}
                         >
                           {t('去中心管理启用 →', 'Enable in Center Admin →')}
@@ -291,39 +230,21 @@ export function BotCapabilities({
                       ) : null}
                       {hasConfigurableFields || draft ? (
                         <button
-                          className="bot-cap-secondary bot-cap-configure"
-                          style={{ marginTop: 0, minHeight: 28, padding: '0 10px', fontSize: '0.78rem' }}
+                          className="ui-btn is-sm is-ghost bot-cap-configure"
                           type="button"
                           aria-expanded={draft !== null}
                           disabled={busy !== '' || (editingVisibleEntry && draft === null)}
                           onClick={() => (draft !== null ? setEditor(null) : openEditor(entry))}
                         >
-                          {draft !== null ? t('收起参数', 'Hide parameters') : t('配置参数', 'Configure parameters')}
-                          <ChevronDown
-                            size={13}
-                            aria-hidden="true"
-                            style={{
-                              transition: 'transform var(--dur-fast) var(--ease-out)',
-                              transform: draft !== null ? 'rotate(180deg)' : undefined,
-                            }}
-                          />
+                          {t('参数', 'Parameters')}
+                          <ChevronDown size={18} aria-hidden="true" />
                         </button>
                       ) : null}
-                    </div>
+                    </ActionBar>
                   </div>
 
                   {draft !== null ? (
-                    <div
-                      className="bot-cap-editor"
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 'var(--space-3)',
-                        marginTop: 4,
-                        paddingTop: 'var(--space-3)',
-                        borderTop: '1px solid var(--line-subtle)',
-                      }}
-                    >
+                    <div className="bot-cap-editor">
                       {fields?.map((field) => {
                         const overridden = field.key in draft.overrides;
                         const value = draft.overrides[field.key];
@@ -402,7 +323,7 @@ export function BotCapabilities({
                             {t('远端配置已更新。采用最新配置会放弃当前草稿。', 'Remote settings changed. Using the latest settings will discard your draft.')}
                           </span>
                           <button
-                            className="bot-cap-secondary"
+                            className="ui-btn is-sm is-secondary"
                             type="button"
                             disabled={busy !== ''}
                             onClick={() => openEditor(entry)}
@@ -411,9 +332,9 @@ export function BotCapabilities({
                           </button>
                         </div>
                       ) : null}
-                      <ActionBar align="end" className="bot-cap-actions" style={{ flexWrap: 'nowrap' }}>
+                      <ActionBar align="end">
                         <button
-                          className="bot-cap-secondary"
+                          className="ui-btn is-sm is-ghost"
                           type="button"
                           disabled={busy !== ''}
                           onClick={() => setEditor(null)}
@@ -421,7 +342,7 @@ export function BotCapabilities({
                           {t('取消', 'Cancel')}
                         </button>
                         <button
-                          className="bot-cap-primary"
+                          className="ui-btn is-sm is-primary"
                           type="button"
                           disabled={busy !== '' || hasRemoteRevisionChange}
                           onClick={() => void saveEditor(entry)}
@@ -438,6 +359,17 @@ export function BotCapabilities({
           </div>
         ) : null}
       </div>
+
+      <GoogleCapabilitySection
+        api={api}
+        identity={identity}
+        deviceId={deviceId}
+        botId={botId}
+        botName={botName}
+        variant="desktop"
+        onOpenBrowser={onOpenBrowser}
+        onOpenCenterAdmin={onOpenCenterGoogle}
+      />
     </section>
   );
 }

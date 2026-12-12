@@ -23,6 +23,7 @@ import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import {
   CaConfirmDialog,
+  CaDisclosure,
   CaNotice,
   CaRefreshBar,
   CaSectionSkeleton,
@@ -128,6 +129,10 @@ export function WebhooksTab({
 
   // One-time Bearer token reveal + copy tracking
   const [revealedToken, setRevealedToken] = useState<{ url: string; token: string } | null>(null);
+  const tokenCopyButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (revealedToken) tokenCopyButton.current?.focus();
+  }, [revealedToken]);
   const [tokenCopied, setTokenCopied] = useState(false);
   const [copiedKind, setCopiedKind] = useState<'token' | 'curl' | null>(null);
   const [discardTokenOpen, setDiscardTokenOpen] = useState(false);
@@ -364,7 +369,7 @@ export function WebhooksTab({
     const ok = await copyToClipboard(payload);
     if (revealedTokenRef.current !== revealedToken) return;
     if (!ok) {
-      setEditorError(t('无法自动复制到剪贴板，请手动选中上方一次性密钥进行复制。', 'Could not copy to clipboard automatically. Select and copy the one-time token above manually.'));
+      setEditorError(t('无法写入剪贴板，请展开「显示密钥」手动复制。', 'Could not access the clipboard. Open “Show token” and copy it manually.'));
       return;
     }
     tokenCopiedRef.current = true;
@@ -588,21 +593,19 @@ export function WebhooksTab({
 
         <section className="ca-section">
           <div className="ca-section-head">
-            <h3 className="ca-section-title">
-              {editingRoute
-                ? t(`配置 Webhook · ${editingRoute.name}`, `Configure Webhook · ${editingRoute.name}`)
-                : t('新建 Webhook', 'Create Webhook')}
-            </h3>
+            <h1 className="ca-page-title">
+              {editingRoute ? editingRoute.name : t('新建 Webhook', 'Create Webhook')}
+            </h1>
           </div>
 
           <form className="ca-section-body ca-form-stack" onSubmit={e => void handleSaveWebhook(e)}>
             {editorError && <CaNotice tone="danger">{editorError}</CaNotice>}
 
             {revealedToken && (
-              <div className="ca-cred-box">
+              <div className="ca-token-notice">
                 <div className="ca-inline-between">
                   <span className="ca-field-label">
-                    {t('一次性 Bearer 密钥（离开后无法再次查看明文）', 'One-time Bearer token (cannot be viewed again after leaving)')}
+                    {t('离开此页后将无法再次查看 Bearer 密钥。请立即复制并妥善保存。', 'Copy and store the Bearer token now. You cannot view it again after leaving this page.')}
                   </span>
                   <span className={`ca-pill ${tokenCopied ? 'ca-pill-ok' : 'ca-pill-warn'}`}>
                     {tokenCopied ? t('已复制', 'Copied') : t('尚未复制', 'Not copied yet')}
@@ -611,13 +614,11 @@ export function WebhooksTab({
                 <div className="ca-muted ca-mono ca-mt-1 ca-break-all">
                   POST {revealedToken.url}
                 </div>
-                <div className="ca-mono ca-mt-1 ca-break-all">
-                  Bearer {revealedToken.token}
-                </div>
                 <div className="ca-inline-row ca-wrap ca-mt-2">
                   <button
                     type="button"
-                    className="ca-btn ca-btn-primary ca-btn-sm"
+                    ref={tokenCopyButton}
+                    className={`ca-btn ca-btn-sm${tokenCopied ? '' : ' ca-btn-primary'}`}
                     onClick={() => void handleCopyRevealed('token')}
                   >
                     {copiedKind === 'token' ? (
@@ -646,6 +647,11 @@ export function WebhooksTab({
                     />
                   </button>
                 </div>
+                {confirmAction !== 'rotate' && (
+                  <CaDisclosure title={t('显示密钥', 'Show token')}>
+                    <code className="ca-mono ca-break-all">Bearer {revealedToken.token}</code>
+                  </CaDisclosure>
+                )}
               </div>
             )}
 
@@ -686,7 +692,7 @@ export function WebhooksTab({
                   <optgroup key={devId} label={group.deviceName}>
                     {group.bots.map(b => (
                       <option key={botKey(b.deviceId, b.botId)} value={botKey(b.deviceId, b.botId)}>
-                        {b.name || b.botId}
+                        {group.deviceName} / {b.name || b.botId}
                       </option>
                     ))}
                   </optgroup>
@@ -721,7 +727,7 @@ export function WebhooksTab({
             {editingRoute && (
               <div className="ca-cred-box">
                 <div className="ca-inline-between ca-wrap">
-                  <span className="ca-muted ca-mono ca-break-all">{editingRoute.url}</span>
+                  {!revealedToken && <span className="ca-muted ca-mono ca-break-all">POST {editingRoute.url}</span>}
                   <div className="ca-inline-row">
                     <CopyButton value={editingRoute.url} label={t('复制地址', 'Copy URL')} />
                     <button
@@ -760,7 +766,7 @@ export function WebhooksTab({
                 >
                   {t('返回列表', 'Back to List')}
                 </button>
-                <button type="submit" className="ca-btn ca-btn-primary" disabled={hookBusy}>
+                <button type="submit" className={revealedToken && !tokenCopied ? 'ca-btn' : 'ca-btn ca-btn-primary'} disabled={hookBusy}>
                   <LabelStack
                     active={
                       hookBusy
@@ -836,9 +842,9 @@ export function WebhooksTab({
 
       <section className="ca-section">
         <div className="ca-section-head">
-          <h3 className="ca-section-title">
+          <h1 className="ca-page-title">
             {t(`Webhook 触发入口 (${routes.length})`, `Webhooks (${routes.length})`)}
-          </h3>
+          </h1>
           <button
             type="button"
             className="ca-btn ca-btn-primary ca-btn-sm"
@@ -852,17 +858,7 @@ export function WebhooksTab({
         <div className="ca-list">
           {routes.length === 0 ? (
             <div className="ca-empty">
-              <div className="ca-form-stack ca-center-stack">
-                <div>{t('暂无 Webhook 触发入口。创建后可通过外部 HTTP POST 触发指定 Bot 执行任务。', 'No webhooks yet. Create one to trigger a target Bot via external HTTP POST requests.')}</div>
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-primary ca-btn-sm"
-                  onClick={openCreateWebhook}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>{t('新建首个 Webhook', 'Create First Webhook')}</span>
-                </button>
-              </div>
+              {t('暂无 Webhook。创建后可通过外部 HTTP POST 请求触发指定 Bot 执行任务。', 'No webhooks yet. Create one to trigger a Bot via external HTTP POST requests.')}
             </div>
           ) : (
             routes.map(route => {
@@ -879,14 +875,10 @@ export function WebhooksTab({
                     onClick={() => openEditWebhook(route)}
                   >
                     <span className="ca-row-title">
-                      <span
-                        className={`ca-dot ${route.enabled ? 'is-online' : ''}`}
-                        aria-hidden="true"
-                      />
+                      <span className="sr-only">{t('配置 Webhook', 'Configure webhook')}</span>
                       <span>{route.name}</span>
-                      <span className={`ca-pill ${route.enabled ? 'ca-pill-ok' : 'ca-pill-muted'}`}>
-                        {route.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}
-                      </span>
+                      {!route.enabled && <span className="ca-pill">{t('已停用', 'Disabled')}</span>}
+                      <ChevronRight className="ca-row-chevron" size={18} aria-hidden="true" />
                     </span>
                     <span className="ca-row-sub">
                       {t(`目标 Bot：${targetLabel}`, `Target Bot: ${targetLabel}`)}
@@ -899,15 +891,6 @@ export function WebhooksTab({
                       label={t(`启用 Webhook ${route.name}`, `Enable webhook ${route.name}`)}
                       onChange={next => void handleToggleWebhookRow(route, next)}
                     />
-                    <button
-                      type="button"
-                      className="ca-btn ca-btn-ghost ca-btn-sm"
-                      disabled={toggling}
-                      onClick={() => openEditWebhook(route)}
-                    >
-                      <span>{t('配置', 'Configure')}</span>
-                      <ChevronRight size={14} aria-hidden="true" />
-                    </button>
                   </div>
                 </div>
               );
@@ -983,13 +966,17 @@ export function WebhooksTab({
                       onClick={() => setExpandedEventId(expanded ? null : ev.id)}
                     >
                       <span className="ca-inline-between ca-full-w">
-                        <span className="ca-row-title ca-text-sm">
-                          <span className="ca-muted ca-num">{formatTime(ev.receivedAt, locale)}</span>
+                        <span className="ca-row-title">
+                          <ChevronRight size={18} aria-hidden="true" />
                           <span>{ev.routeName}</span>
                           <span className="ca-muted">→ {targetName}</span>
                         </span>
-                        <span className={`ca-pill ca-pill-${meta.tone}`}>{meta.label}</span>
+                        <span className="ca-inline-row">
+                          <span className="ca-muted ca-num">{formatTime(ev.receivedAt, locale)}</span>
+                          <span className={`ca-pill ca-pill-${meta.tone}`}>{meta.label}</span>
+                        </span>
                       </span>
+                      {ev.error && <span className="ca-error-text">{ev.error.message}</span>}
                     </button>
 
                     {expanded && (
@@ -1003,7 +990,6 @@ export function WebhooksTab({
                               {ev.admission.error ? ` (${ev.admission.error.message})` : ''}
                             </div>
                           )}
-                          {ev.error && <div className="ca-error-text">{ev.error.message}</div>}
                         </div>
                       </div>
                     )}

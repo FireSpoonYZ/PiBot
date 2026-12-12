@@ -919,7 +919,7 @@ function ImageGalleryLightbox({
                   className="pb-lightbox-btn pb-lightbox-zoom-label tabular-nums"
                   disabled={!url || zoom === 1}
                   onClick={handleZoomReset}
-                  aria-label={t('重置缩放为 100%', 'Reset zoom to 100%')}
+                  aria-label={`${zoomPercent} · ${t('重置缩放为 100%', 'Reset zoom to 100%')}`}
                   title={t('重置缩放 (0)', 'Reset zoom (0)')}
                 >
                   {zoomPercent}
@@ -942,7 +942,7 @@ function ImageGalleryLightbox({
                   className={`pb-lightbox-btn pb-lightbox-btn-text${feedback?.kind === 'copy' ? ' is-success' : ''}`}
                   disabled={!url || copyBusy}
                   onClick={() => { void handleCopyImage(); }}
-                  aria-label={t('复制图片', 'Copy image')}
+                  aria-label={feedback?.kind === 'copy' ? t('已复制', 'Copied') : t('复制图片', 'Copy image')}
                   title={t('复制图片', 'Copy image')}
                 >
                   {feedback?.kind === 'copy' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
@@ -1117,8 +1117,9 @@ export function ImageAttachmentThumb({ attachment, fetcher, disabled, onRemove, 
           className="image-attachment-open"
           data-loaded="true"
           onClick={handleOpen}
-          aria-label={alt}
-          title={t('点击查看大图', 'Click to view full image')}
+          aria-label={t(`预览图片：${alt}`, `Preview image: ${alt}`)}
+          aria-haspopup="dialog"
+          title={alt}
         >
           <img
             src={url}
@@ -1130,7 +1131,7 @@ export function ImageAttachmentThumb({ attachment, fetcher, disabled, onRemove, 
         </button>
       ) : error ? (
         sent ? (
-          <div className="image-attachment-error pb-image-error-box" role="status" style={placeholderStyle}>
+          <span className="image-attachment-error pb-image-error-box" role="status">
             <span className="pb-image-error-text">{t('图片读取失败', 'Failed to load image')}</span>
             <button
               ref={setTriggerNode}
@@ -1143,7 +1144,7 @@ export function ImageAttachmentThumb({ attachment, fetcher, disabled, onRemove, 
               <RotateCw size={13} aria-hidden="true" />
               <span>{t('重试', 'Retry')}</span>
             </button>
-          </div>
+          </span>
         ) : (
           <button
             ref={setTriggerNode}
@@ -1165,7 +1166,9 @@ export function ImageAttachmentThumb({ attachment, fetcher, disabled, onRemove, 
           ref={setTriggerNode}
           type="button"
           className="image-attachment-open"
-          aria-label={alt}
+          aria-label={t(`加载中… ${alt}`, `Loading… ${alt}`)}
+          aria-busy="true"
+          aria-disabled="true"
           title={alt}
         >
           <span className="image-attachment-loading" role="status" style={placeholderStyle}>
@@ -1182,7 +1185,7 @@ export function ImageAttachmentThumb({ attachment, fetcher, disabled, onRemove, 
             e.stopPropagation();
             onRemove();
           }}
-          aria-label={t('移除', 'Remove')}
+          aria-label={t(`移除图片：${alt}`, `Remove image: ${alt}`)}
           title={t('移除', 'Remove')}
         >
           <svg
@@ -1264,7 +1267,12 @@ export function SentAttachments({ attachments, fetcher }: {
   if (!attachments.length) return null;
   return (
     <SentGalleryContext.Provider value={galleryValue}>
-      <div className="attachments sent" role="group" aria-label={t('附件', 'Attachments')}>
+      <div
+        className="attachments sent"
+        data-gallery={attachments.length > 1 || undefined}
+        role="group"
+        aria-label={t(`附件（${attachments.length}）`, `Attachments (${attachments.length})`)}
+      >
         {attachments.map((att) => (
           <ImageAttachmentThumb key={att.id} attachment={att} fetcher={fetcher} sent t={t} />
         ))}

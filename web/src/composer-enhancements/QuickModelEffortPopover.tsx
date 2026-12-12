@@ -629,9 +629,11 @@ function QuickModelEffortPopoverInner({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t('搜索模型…', 'Search models…')}
                   aria-label={t('搜索模型', 'Search models')}
+                  role="combobox"
+                  aria-expanded="true"
                   aria-autocomplete="list"
                   aria-controls={listboxId}
-                  aria-activedescendant={allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
+                  aria-activedescendant={!state.loading && allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
                 />
                 {query ? (
                   <button
@@ -643,9 +645,12 @@ function QuickModelEffortPopoverInner({
                       searchInputRef.current?.focus();
                     }}
                   >
-                    <X size={13} aria-hidden="true" />
+                    <X size={16} aria-hidden="true" />
                   </button>
                 ) : null}
+                <button type="button" className="ce-model-close" onClick={() => setOpenState(false, true)}>
+                  {t('关闭', 'Close')}
+                </button>
               </div>
 
               {state.oauthRevoked ? (
@@ -833,7 +838,7 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
   }
 
   const summary = fallbackBot ? formatBotModelSummary(fallbackBot, { connectedToCenter: connectedToCenter ?? false, t }) : null;
-  const label = summary?.headerText ?? t('未配置模型', 'No model');
+  const label = summary?.needsCenterBind ? t('模型', 'Model') : summary?.headerText ?? t('未配置模型', 'No model');
   const isWarn = !summary || summary.tone === 'warn';
 
   return (
@@ -844,7 +849,7 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
         disabled={disabled || !onOpenFullSettings}
         className={`ce-model-trigger${isWarn ? ' is-warn' : ''}`}
         aria-label={t(`模型：${label}`, `Model: ${label}`)}
-        title={summary?.primaryText ?? label}
+        title={summary?.needsCenterBind ? t('连接中心后查看模型', 'Connect to Center to view the model') : summary?.primaryText ?? label}
         onClick={() => onOpenFullSettings?.()}
       >
         <span className="ce-model-trigger-icon" aria-hidden="true">

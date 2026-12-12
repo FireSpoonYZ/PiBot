@@ -62,6 +62,7 @@ import {
 } from '../../../web/src/chat-enhancements';
 import type { ChatDensity } from '../../../web/src/composer-enhancements';
 import { useStickToBottom } from '../../../web/src/layout/useStickToBottom';
+import { jumpToUnread } from '../../../web/src/gbot-ui/useVisibleReply';
 import { copyToClipboard } from '../../../web/src/center-admin/primitives';
 import {
   getViewportSafeBounds,
@@ -151,8 +152,7 @@ export interface ChatTranscriptProps {
   onQuoteReply?: (payload: SelectionQuotePayload) => void;
   /** 可选透出滚动容器 ref（供引用跳转等功能使用）。 */
   transcriptScrollRef?: RefObject<HTMLElement | null>;
-  boardResultId?: string;
-  onViewedResult?: (id: string) => void;
+  unreadAfter?: number;
   questionnaireRequestId?: string;
   onQuestionnaireFocused?: (id: string) => void;
   archived: boolean;
@@ -282,11 +282,17 @@ function TurnContextMenu({
     };
   }, [menu, onClose]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const firstItem = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    firstItem?.focus({ preventScroll: true });
-  }, [menu]);
+  useIsomorphicLayoutEffect(() => {
+    const panel = menuRef.current;
+    if (!menu || !panel || !coords) return;
+    const opener = document.activeElement;
+    panel.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    return () => {
+      if (panel.contains(document.activeElement) && opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [menu, Boolean(coords)]);
 
   if (!menu || typeof document === 'undefined' || !document.body) return null;
 
@@ -377,8 +383,7 @@ export function ChatTranscript({
   onActiveQuestionnaireChange,
   onQuoteReply,
   transcriptScrollRef,
-  boardResultId,
-  onViewedResult,
+  unreadAfter,
   questionnaireRequestId,
   onQuestionnaireFocused,
   archived,
@@ -828,31 +833,6 @@ export function ChatTranscript({
     metrics.generatingLen, metrics.liveToolName, metrics.failureNotice, isStuckRef]);
 
   useEffect(() => {
-    const root = scrollRef.current;
-    if (!root || !boardResultId || !onViewedResult || loading || error || disabled ||
-        typeof IntersectionObserver !== 'function') return;
-    const blocks = root.querySelectorAll(`[data-assistant-entry-id="${CSS.escape(boardResultId)}"]`);
-    if (!blocks.length) return;
-    let watching = true;
-    // Report the first positive intersection even when the block initially touches the viewport edge.
-    const observer = new IntersectionObserver((entries) => {
-      if (!watching || document.hidden || !root.isConnected || root.dataset.boardResultId !== boardResultId) return;
-      if (entries.some(({ target, intersectionRect }) =>
-        intersectionRect.width > 0 && intersectionRect.height > 0 && root.contains(target),
-      )) {
-        observer.disconnect();
-        watching = false;
-        onViewedResult(boardResultId);
-      }
-    }, { root, threshold: [0, Number.EPSILON] });
-    blocks.forEach(block => observer.observe(block));
-    return () => {
-      watching = false;
-      observer.disconnect();
-    };
-  }, [boardResultId, onViewedResult, visibleTurns, loading, error, disabled]);
-
-  useEffect(() => {
     if (!questionnaireRequestId || !onQuestionnaireFocused || interactionDisabled || loading || document.hidden) return;
     const questionnaire = scrollRef.current?.querySelector(
       `[data-active-questionnaire="${CSS.escape(questionnaireRequestId)}"]`,
@@ -1219,29 +1199,14 @@ export function ChatTranscript({
           className="desktop-transcript bot-chat-messages"
           ref={setScrollNode}
           onScroll={handleTranscriptScroll}
-          data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
-          aria-label={t('对话消息', 'Conversation')}
+          aria-label={t('对话消息', 'Conversation messages')}
         >
           <div key={viewMemoryKey} ref={contentRef} className="desktop-transcript-content">
-            {hasMore || error ? (
+            {hasMore ? (
               <div className="desktop-transcript-pager">
-                {hasMore ? (
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={loading}
-                    aria-live="polite"
-                    onClick={onLoadMore}
-                  >
-                    {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
-                  </button>
-                ) : null}
-                <ErrorNotice
-                  compact
-                  error={error ?? undefined}
-                  actionLabel={error && onRetry ? t('重试', 'Retry') : undefined}
-                  onAction={onRetry}
-                />
+                <button type="button" className="quiet-button" disabled={loading} onClick={onLoadMore}>
+                  {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
+                </button>
               </div>
             ) : null}
 
@@ -1348,14 +1313,15 @@ export function ChatTranscript({
             className={`desktop-jump-latest${hasUnseenBelow ? ' has-new' : ''}`}
             onClick={() => {
               setHasUnseenBelow(false);
+              if (hasUnseenBelow && jumpToUnread(scrollRef.current, unreadAfter)) return;
               scrollToBottom({
                 behavior: 'smooth',
                 forceStick: true,
               });
             }}
-            aria-label={hasUnseenBelow ? t('查看最新消息', 'Jump to new messages') : t('回到底部', 'Scroll to bottom')}
+            aria-label={hasUnseenBelow ? t('查看新消息', 'Jump to new messages') : t('回到底部', 'Jump to latest')}
           >
-            <ArrowDown size={14} aria-hidden="true" />
+            <ArrowDown size={18} aria-hidden="true" />
             <span>{hasUnseenBelow ? t('新消息', 'New messages') : t('回到底部', 'Jump to latest')}</span>
           </button>
         ) : null}
@@ -1366,6 +1332,17 @@ export function ChatTranscript({
           disabled={archived || !onQuoteReply}
         />
       </div>
+      {error ? (
+        <div className="desktop-transcript-error">
+          <ErrorNotice
+            compact
+            error={error}
+            title={loading ? t('重试中…', 'Retrying…') : undefined}
+            actionLabel={t('重试', 'Retry')}
+            onAction={loading ? undefined : onRetry}
+          />
+        </div>
+      ) : null}
       <TurnContextMenu menu={turnMenu} onClose={() => setTurnMenu(null)} />
       <FilePreviewModal
         file={previewFile}

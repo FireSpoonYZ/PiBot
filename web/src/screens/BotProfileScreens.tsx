@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type RefCallback, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefCallback, type RefObject, type SetStateAction } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -12,7 +12,6 @@ import {
   LockKeyhole,
   MessagesSquare,
   Monitor,
-  Pencil,
   Plus,
   Puzzle,
   RefreshCw,
@@ -42,12 +41,11 @@ import {
   AvatarMouthPicker,
 } from '../AvatarExpressionControls';
 import { botAvatarKey } from '../botAvatarSync';
-import { botPresetCategoryLabel, presetSkillLabel } from '../bot-settings/presetLabels';
+import { presetSkillLabel } from '../bot-settings/presetLabels';
 import type { BotPresetCategory, BotPresetItem } from '../botPresets';
 import { ErrorNotice, useText } from '../ui';
 import { LabelStack, ReservedSlot, Skeleton } from '../layout';
 import {
-  BOT_PRESET_CATEGORIES,
   PlatformLogoIcon,
   SOUL_MAX_BYTES,
   SOUL_SNIPPETS,
@@ -58,10 +56,11 @@ import {
   type BotScheduleTask,
   type UnifiedBotItem,
 } from '../hub/shared';
-import { Button, ConfirmDialog, InlineBanner, Skeleton as UiSkeleton, Switch } from '../components/ui';
+import { Button, ConfirmDialog, InlineBanner, PopoverMenu, Skeleton as UiSkeleton, Switch } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { createScheduleDeleteTarget, type ScheduleDeleteTarget } from '../scheduleEditing.ts';
 import type { ActionController, MobileBotItem } from './types';
+import { BotIdentityFields, PresetCategorySelect } from './HubParts';
 
 export interface BotProfileScreenProps {
   activeBot: MobileBotItem;
@@ -125,7 +124,7 @@ export function BotProfileScreen({
   onOpenManage,
 }: BotProfileScreenProps) {
   const t = useText();
-  const modelSummary = activeBotModelSummary ?? formatBotModelSummary(activeBot, { connectedToCenter });
+  const modelSummary = activeBotModelSummary ?? formatBotModelSummary(activeBot, { connectedToCenter, t });
   const avatarPreset = resolveBotAvatarPreset(botAvatarKey(activeBot), activeBot.role, activeBot.isPrimary);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const profileDirty =
@@ -167,7 +166,7 @@ export function BotProfileScreen({
           <ArrowLeft size={20} />
         </button>
         <h2 className="grok-subpage-header-title">
-          {activeBot.role ? t(`${activeBot.role} · 资料`, `${activeBot.role} · Profile`) : t('Bot 资料', 'Bot profile')}
+          {t('Bot 资料', 'Bot profile')}
         </h2>
         <button
           type="button"
@@ -182,68 +181,25 @@ export function BotProfileScreen({
         </button>
       </header>
 
+      <ErrorNotice error={profileError} stale={actionBusy} compact onDismiss={onDismissProfileError} />
       <div ref={profileScrollRef} className="grok-subpage-scroll">
-        <section className="grok-profile-hero">
-          <button
-            type="button"
-            className="grok-profile-avatar-btn"
-            onClick={() => onOpenAvatarPicker(avatarPreset)}
-            aria-label={t('更换头像', 'Change avatar')}
-          >
-            <GrokBotAvatar
-              preset={avatarPreset}
-              isPrimary={activeBot.isPrimary}
-              starBadge={activeBot.isPrimary}
-              platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
-              size={88}
-            />
-            <span className="grok-avatar-pencil-badge">
-              <Pencil size={16} />
-            </span>
-          </button>
-          <input
-            className="grok-profile-title-input"
-            value={editName}
-            onChange={e => onChangeEditName(e.target.value)}
-            placeholder={t('输入 Bot 名称', 'Enter Bot name')}
-            aria-label={t('名称', 'Name')}
-          />
-          <input
-            className="grok-profile-subtitle-input"
-            value={editSubtitle}
-            onChange={e => onChangeEditSubtitle(e.target.value)}
-            placeholder={t('描述 Bot 的用途（可选）', 'Describe what this Bot does (optional)')}
-            aria-label={t('用途', 'Purpose')}
-          />
-        </section>
-
-        <ReservedSlot minHeight={44} align="start">
-          <ErrorNotice error={profileError} stale={actionBusy} compact onDismiss={onDismissProfileError} />
-        </ReservedSlot>
         <section className="grok-field-section">
-          <h3 className="grok-section-label">{t('Bot 协作', 'Bot collaboration')}</h3>
-          <div className="grok-card-group">
-            <button
-              type="button"
-              className="grok-card-row bot-profile-dm-row"
-              onClick={onOpenBotDms}
-            >
-              <span className="bot-profile-dm-icon" aria-hidden="true">
-                <MessagesSquare size={18} />
-              </span>
-              <span className="bot-profile-dm-text">
-                <span className="grok-row-label">{t('查看该 Bot 的私聊', 'View this bot’s private chats')}</span>
-                <span className="bot-profile-dm-sub">
-                  {t('查看与其他 Bot 的收发私聊记录', 'Browse incoming & outgoing DMs with other bots')}
-                </span>
-              </span>
-              <ChevronRight size={18} className="grok-row-chevron" aria-hidden="true" />
-            </button>
-          </div>
+          <BotIdentityFields
+            avatar={<GrokBotAvatar preset={avatarPreset} isPrimary={activeBot.isPrimary} starBadge={activeBot.isPrimary} size={68} />}
+            onChooseAvatar={() => onOpenAvatarPicker(avatarPreset)}
+            name={editName}
+            onChangeName={onChangeEditName}
+            purpose={editSubtitle}
+            onChangePurpose={onChangeEditSubtitle}
+          />
+          <p className="profile-device">
+            <PlatformLogoIcon platform={activeBot.platform} size={16} />
+            {[activeBot.hostLabel, activeBot.isPrimary && t('主 Bot', 'Primary Bot'), activeBot.online === false && t('离线', 'Offline')].filter(Boolean).join(' · ')}
+          </p>
         </section>
 
         <section className="grok-field-section">
-          <h3 className="grok-section-label">{t('常用设置', 'Common settings')}</h3>
+          <h3 className="grok-section-label">{t('模型与能力', 'Model & capabilities')}</h3>
           <div className="grok-card-group">
             <button
               type="button"
@@ -296,6 +252,17 @@ export function BotProfileScreen({
               </span>
               <ChevronRight size={18} className="grok-row-chevron" />
             </button>
+          </div>
+        </section>
+
+        <section className="grok-field-section">
+          <h3 className="grok-section-label">{t('活动', 'Activity')}</h3>
+          <div className="grok-card-group">
+            <button type="button" className="grok-card-row" onClick={onOpenBotDms}>
+              <MessagesSquare size={20} className="grok-row-icon" />
+              <span className="grok-row-label">{t('Bot 间私聊记录', 'Bot-to-bot DM history')}</span>
+              <ChevronRight size={18} className="grok-row-chevron" aria-hidden="true" />
+            </button>
             <button
               type="button"
               className="grok-card-row"
@@ -308,21 +275,6 @@ export function BotProfileScreen({
               </span>
               <ChevronRight size={18} className="grok-row-chevron" />
             </button>
-            <button
-              type="button"
-              className="grok-card-row"
-              onClick={onOpenVault}
-            >
-              <LockKeyhole size={20} className="grok-row-icon" />
-              <span className="grok-row-label">{t('密码凭据', 'Password Vault')}</span>
-              <ChevronRight size={18} className="grok-row-chevron" />
-            </button>
-          </div>
-        </section>
-
-        <section className="grok-field-section">
-          <h3 className="grok-section-label">{t('更多管理', 'More management')}</h3>
-          <div className="grok-card-group">
             <button
               type="button"
               className="grok-card-row"
@@ -345,6 +297,17 @@ export function BotProfileScreen({
                 <ChevronRight size={18} className="grok-row-chevron" />
               </button>
             ) : null}
+          </div>
+        </section>
+
+        <section className="grok-field-section">
+          <h3 className="grok-section-label">{t('安全与管理', 'Security & management')}</h3>
+          <div className="grok-card-group">
+            <button type="button" className="grok-card-row" onClick={onOpenVault}>
+              <LockKeyhole size={20} className="grok-row-icon" />
+              <span className="grok-row-label">{t('密码凭据', 'Password vault')}</span>
+              <ChevronRight size={18} className="grok-row-chevron" />
+            </button>
             <button ref={profileManageTriggerRef} type="button" className="grok-card-row" onClick={onOpenManage}>
               <Settings size={20} className="grok-row-icon" />
               <span className="grok-row-label">{t('管理 Bot', 'Manage bot')}</span>
@@ -461,12 +424,12 @@ export function BotProfileManageScreen({
         >
           <ArrowLeft size={20} />
         </button>
-        <h2 className="grok-subpage-header-title">{t(`${activeBot.role} · 管理`, `${activeBot.role} · Manage`)}</h2>
-        <span className="grok-topbar-spacer" aria-hidden="true" />
+        <h2 className="grok-subpage-header-title">{t(`管理 · ${activeBot.role}`, `Manage · ${activeBot.role}`)}</h2>
       </header>
 
       <div className="grok-subpage-scroll">
         <section className="grok-field-section">
+          <p className="profile-device"><PlatformLogoIcon platform={activeBot.platform} size={16} />{activeBot.hostLabel}</p>
           <label className="grok-section-label" htmlFor="profile-working-directory">{t('工作目录', 'Working directory')}</label>
           <div className="grok-card-group">
             <input
@@ -509,8 +472,8 @@ export function BotProfileManageScreen({
                   </div>
                 )}
                 <p className="secondary profile-card-hint">
-                  {t('保存到中心后在该 Bot 空闲时生效；运行中的任务保持原目录，不会移动文件。',
-                    'Saved to the center and applied when this Bot is idle; running work keeps its directory and no files are moved.')}
+                  {t('保存到中心，Bot 空闲后生效。运行中的任务仍用原目录，不移动文件。',
+                    'Saved to Center and applied when idle. Running tasks keep their directory. No files are moved.')}
                 </p>
                 <ReservedSlot
                   minHeight={20}
@@ -533,15 +496,13 @@ export function BotProfileManageScreen({
                     disabled={action.busy || editCwdRevision === null || !editCwd.trim() || editCwd.trim() === editCwdBaseline}
                     onClick={onSaveEditCwd}
                   >
-                    {t('保存工作目录', 'Save working directory')}
+                    {t('保存目录', 'Save directory')}
                   </button>
                 </div>
               </>
             )}
           </div>
-          <ReservedSlot minHeight={44} align="start">
-            <ErrorNotice error={cwdSaveError} stale={action.errorStale} compact onDismiss={onDismissCwdSaveError} />
-          </ReservedSlot>
+          <ErrorNotice error={cwdSaveError} stale={action.errorStale} compact onDismiss={onDismissCwdSaveError} />
         </section>
 
         <section className="grok-field-section">
@@ -719,21 +680,16 @@ export function BotAvatarScreen({
           <ArrowLeft size={20} aria-hidden="true" />
         </button>
         <h2 className="grok-subpage-header-title">
-          {activeBot ? t(`${activeBot.role} · 头像`, `${activeBot.role} · Avatar`) : t('选择头像', 'Choose avatar')}
+          {activeBot ? t(`头像 · ${activeBot.role}`, `Avatar · ${activeBot.role}`) : t('选择头像', 'Choose avatar')}
         </h2>
-        <button
-          type="button"
-          className="grok-done-pill-btn"
-          disabled={action.busy}
-          onClick={onDone}
-        >
+        <button type="button" className="grok-done-pill-btn" disabled={action.busy} onClick={onDone}>
           {t('完成', 'Done')}
         </button>
       </header>
 
+      <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
       <div className="grok-subpage-scroll">
-        {/* Interactive Live Preview Stage */}
-        <div className="grok-avatar-big-preview grok-avatar-live-stage-wrap">
+        <div className="grok-avatar-live-stage-wrap">
           <AvatarLivePreviewStage preset={draftAvatar} />
         </div>
 
@@ -909,9 +865,6 @@ export function BotAvatarScreen({
             </button>
           </div>
         </section>
-        <ReservedSlot minHeight={52} align="start">
-          <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
-        </ReservedSlot>
       </div>
     </main>
   );
@@ -962,6 +915,18 @@ export function BotSoulScreen({
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
+  // PopoverMenu resets keyboard focus when its items change.
+  const snippetItems = useMemo(() => SOUL_SNIPPETS.map(item => ({
+    key: item.id,
+    label: t(item.zh, item.en),
+    onSelect: () => {
+      setSoulDraft(prev => {
+        const trimmed = prev.trimEnd();
+        return trimmed ? `${trimmed}\n${item.content}` : item.content;
+      });
+      setSoulDirty(true);
+    },
+  })), [setSoulDraft, setSoulDirty, t]);
   const [presetCategory, setPresetCategory] = useState<BotPresetCategory | 'all'>('all');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [confirmReplacePreset, setConfirmReplacePreset] = useState<BotPresetItem | null>(null);
@@ -1066,7 +1031,7 @@ export function BotSoulScreen({
           <ArrowLeft size={20} aria-hidden="true" />
         </button>
         <h2 className="grok-subpage-header-title">
-          {activeBot ? t(`${activeBot.role} · 人设`, `${activeBot.role} · Persona`) : t('人设', 'Persona')}
+          {activeBot ? t(`人设 · ${activeBot.role}`, `Persona · ${activeBot.role}`) : t('人设', 'Persona')}
         </h2>
         <button
           type="button"
@@ -1081,6 +1046,7 @@ export function BotSoulScreen({
         </button>
       </header>
 
+      <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
       <div className="grok-subpage-scroll">
         {soulError ? (
           <InlineBanner
@@ -1107,35 +1073,6 @@ export function BotSoulScreen({
           </section>
         ) : !initialLoadFailed ? (
           <>
-            <div className="soul-snippet-bar">
-              {SOUL_SNIPPETS.map(item => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="snippet-chip"
-                  onClick={() => {
-                    setSoulDraft(prev => {
-                      const trimmed = prev.trimEnd();
-                      return trimmed ? `${trimmed}\n${item.content}` : item.content;
-                    });
-                    setSoulDirty(true);
-                  }}
-                >
-                  {t(item.zh, item.en)}
-                </button>
-              ))}
-              {soulDraft.length > 0 && (
-                <button
-                  type="button"
-                  className="snippet-chip danger"
-                  disabled={action.busy}
-                  onClick={() => setClearConfirmOpen(true)}
-                >
-                  {t('清空', 'Clear')}
-                </button>
-              )}
-            </div>
-
             {botPresets.length > 0 && (
               <section className="grok-card-group bot-soul-preset-card">
                 <button
@@ -1156,26 +1093,7 @@ export function BotSoulScreen({
                 </button>
                 {presetPickerOpen && (
                   <div className="bot-soul-preset-body">
-                    <div
-                      className="bot-preset-cat-bar"
-                      role="group"
-                      aria-label={t('模板分类', 'Template categories')}
-                    >
-                      {(['all', ...BOT_PRESET_CATEGORIES] as const).map(cat => {
-                        const active = presetCategory === cat;
-                        return (
-                          <button
-                            key={cat}
-                            type="button"
-                            className={`bot-preset-cat-chip${active ? ' is-active' : ''}`}
-                            aria-pressed={active}
-                            onClick={() => setPresetCategory(cat)}
-                          >
-                            {botPresetCategoryLabel(cat, t)}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <PresetCategorySelect value={presetCategory} onChange={setPresetCategory} />
                     <div className="bot-preset-list bot-soul-preset-list">
                       {filteredPresets.length === 0 ? (
                         <div className="grok-card-row no-active">
@@ -1227,7 +1145,7 @@ export function BotSoulScreen({
                         {renderPresetSkills(selectedPreset.skills)}
                         <pre className="bot-preset-soul-preview">{selectedPreset.soul.trim()}</pre>
                         <p className="bot-soul-preset-note">
-                          {t('仅填入人设草稿，保存后生效；模板关联的技能可在 Bot「技能」页单独开启或关闭。', 'Fills the persona draft only (tap Save to apply). Toggle preset skills separately in Bot Skills.')}
+                          {t('保存后人设生效。技能需在「技能」页单独设置。', 'Save to apply the persona. Manage skills separately in Skills.')}
                         </p>
                       </div>
                     )}
@@ -1237,6 +1155,19 @@ export function BotSoulScreen({
             )}
 
             <section className="grok-card-group avatar-soul-card">
+              <div className="soul-snippet-bar">
+                <PopoverMenu
+                  ariaLabel={t('插入片段', 'Insert snippet')}
+                  align="start"
+                  items={snippetItems}
+                  trigger={<button type="button" className="snippet-chip">{t('插入片段', 'Insert snippet')} <ChevronDown size={18} aria-hidden="true" /></button>}
+                />
+                {soulDraft.length > 0 && (
+                  <button type="button" className="snippet-chip danger" disabled={action.busy} onClick={() => setClearConfirmOpen(true)}>
+                    {t('清空', 'Clear')}
+                  </button>
+                )}
+              </div>
               <textarea
                 className="grok-soul-textarea"
                 rows={14}
@@ -1275,9 +1206,6 @@ export function BotSoulScreen({
                 </div>
               )}
             </section>
-            <p className="grok-card-footnote">
-              {t('定义该 Bot 的人设、语气风格与行动准则，每次对话会自动生效。', 'Defines the persona, tone, and principles automatically applied in every conversation.')}
-            </p>
 
             {soulDirty && activeBot && (
               <section className="grok-card-group">
@@ -1294,9 +1222,6 @@ export function BotSoulScreen({
           </>
         ) : null}
 
-        <ReservedSlot minHeight={52} align="start">
-          <ErrorNotice error={action.error} stale={action.errorStale} onDismiss={() => action.setError('')} />
-        </ReservedSlot>
       </div>
       <ConfirmDialog
         open={Boolean(confirmReplacePreset) && draftDiffersFromBaseline}
@@ -1472,9 +1397,9 @@ export function BotSchedulesScreen({
         <h2 className="grok-subpage-header-title">
           {scheduleEditing
             ? scheduleDraft.id
-              ? t(`${botDisplayName} · 编辑定时任务`, `${botDisplayName} · Edit schedule`)
-              : t(`${botDisplayName} · 新建定时任务`, `${botDisplayName} · New schedule`)
-            : t(`${botDisplayName} · 定时任务`, `${botDisplayName} · Schedules`)}
+              ? t(`编辑任务 · ${botDisplayName}`, `Edit schedule · ${botDisplayName}`)
+              : t(`新建任务 · ${botDisplayName}`, `New schedule · ${botDisplayName}`)
+            : t(`定时任务 · ${botDisplayName}`, `Schedules · ${botDisplayName}`)}
         </h2>
         {scheduleEditing ? (
           <button
@@ -1495,12 +1420,32 @@ export function BotSchedulesScreen({
             disabled={action.busy || scheduleOffline}
             onClick={onOpenCreate}
           >
-            <Plus size={16} className="grok-icon-mr-4" aria-hidden="true" />
+            <Plus size={18} aria-hidden="true" />
             {t('新建', 'New')}
           </button>
         )}
       </header>
 
+      {scheduleEditing ? (
+        <ErrorNotice
+          error={scheduleDeleteTarget ? '' : action.error || scheduleError}
+          stale={Boolean(!scheduleDeleteTarget && action.error && action.errorStale)}
+          onDismiss={action.error ? () => action.setError('') : undefined}
+        />
+      ) : (
+        <ErrorNotice
+          error={action.error || scheduleDetailError || scheduleError}
+          stale={Boolean(action.error && action.errorStale)}
+          onDismiss={
+            action.error || (scheduleDetailError && onDismissScheduleDetailError)
+              ? () => {
+                  if (action.error) action.setError('');
+                  if (scheduleDetailError) onDismissScheduleDetailError?.();
+                }
+              : undefined
+          }
+        />
+      )}
       {!scheduleEditing ? (
         <div className="grok-subpage-scroll">
           {(scheduleFilter !== 'all' ||
@@ -1552,7 +1497,7 @@ export function BotSchedulesScreen({
             <InlineBanner
               tone="attention"
               title={t('精确闹钟权限未开启', 'Exact alarm permission needed')}
-              detail={t('开启后可保证定时任务在锁屏与后台状态下准点唤醒该 Bot 执行。', 'Grant exact alarm permission for punctual background execution.')}
+              detail={t('用于锁屏或后台运行时按时唤醒 Bot。', 'Allows on-time wake-ups in the background or while locked.')}
               actions={
                 <Button variant="primary" size="sm" onClick={onRequestExactAlarm}>
                   {t('去授权', 'Grant')}
@@ -1585,24 +1530,19 @@ export function BotSchedulesScreen({
                           ? t('暂无已暂停的定时任务', 'No paused schedules')
                           : t(`还没有为「${botDisplayName}」设置定时任务`, `No schedules for ${botDisplayName}`)}
                   </h4>
-                  <p>
-                    {t('定时任务到点后会自动唤醒该 Bot 执行指令（例如：每日早报汇总、待办提醒、定时巡检）。', 'Scheduled tasks wake this Bot at the specified time to run your prompt automatically.')}
-                  </p>
-                  <button
-                    type="button"
-                    className="grok-done-pill-btn grok-btn-mt-8"
-                    disabled={action.busy || scheduleOffline}
-                    onClick={onOpenCreate}
-                  >
-                    <Plus size={16} className="grok-icon-mr-4" aria-hidden="true" />
-                    {t('新建定时任务', 'Create Schedule')}
-                  </button>
+                  {scheduleFilter === 'all' && !scheduleOffline && (
+                    <p>{t('让 Bot 在指定时间执行指令，如每天整理日程。', 'Schedule a prompt, such as a daily agenda summary.')}</p>
+                  )}
                 </section>
               );
             }
 
             return (
               <div className="grok-card-group grok-schedule-list">
+                <p className="profile-device">
+                  <PlatformLogoIcon platform={activeBot.platform} size={16} />
+                  {[activeBot.hostLabel, hasLoadedBotSchedules && botScheduleState.timeZone].filter(Boolean).join(' · ')}
+                </p>
                 {filteredTasks.map(task => {
                   const isEnabled = task.enabled !== false;
                   const prompt = Array.from(task.prompt?.trim().replace(/\s+/g, ' ') ?? '');
@@ -1633,8 +1573,8 @@ export function BotSchedulesScreen({
                             : isEnabled
                               ? t('下次执行 · ', 'Next run · ') + formatScheduleNextRun(task.nextRunAt, botScheduleState.timeZone, t, Boolean(task.date))
                               : t('已暂停', 'Paused')}
-                          {scheduleOpeningId !== task.id && runNotice && <span className="grok-schedule-run-notice">{` · ${runNotice}`}</span>}
                         </span>
+                        {scheduleOpeningId !== task.id && runNotice && <span className="grok-schedule-run-notice">{runNotice}</span>}
                       </button>
                       <div className="grok-schedule-toggle">
                         <Switch
@@ -1651,20 +1591,6 @@ export function BotSchedulesScreen({
             );
           })()}
 
-          <ReservedSlot minHeight={52} align="start">
-            <ErrorNotice
-              error={action.error || scheduleDetailError || scheduleError}
-              stale={Boolean(action.error && action.errorStale)}
-              onDismiss={
-                action.error || (scheduleDetailError && onDismissScheduleDetailError)
-                  ? () => {
-                      if (action.error) action.setError('');
-                      if (scheduleDetailError) onDismissScheduleDetailError?.();
-                    }
-                  : undefined
-              }
-            />
-          </ReservedSlot>
         </div>
       ) : (
         <div className="grok-subpage-scroll">
@@ -1673,7 +1599,11 @@ export function BotSchedulesScreen({
           )}
           {/* Time & Repeat Section */}
           <div className="grok-field-section">
-            <h3 className="grok-section-label">{t('执行时间与周期', 'Time & Recurrence')}</h3>
+            <h3 className="grok-section-label">{t('时间与周期', 'Time & repeat')}</h3>
+            <p className="profile-device">
+              <PlatformLogoIcon platform={activeBot.platform} size={16} />
+              {[activeBot.hostLabel, hasLoadedBotSchedules && botScheduleState.timeZone].filter(Boolean).join(' · ')}
+            </p>
             <section className="grok-card-group">
               <label className="grok-card-row grok-input-row">
                 <span className="grok-input-label">{t('触发时间', 'Time')}</span>
@@ -1685,7 +1615,7 @@ export function BotSchedulesScreen({
                 />
               </label>
 
-              <div className="grok-card-row no-active">
+              <div className="grok-card-row grok-input-row">
                 <label className="grok-row-label" htmlFor={scheduleRepeatId}>{t('重复周期', 'Repeat')}</label>
                 <span className="grok-select-wrap">
                   <select
@@ -1828,42 +1758,37 @@ export function BotSchedulesScreen({
           </div>
 
           {/* Task Content Section */}
+          <label className="grok-field-section">
+            <span className="grok-section-label">{t('任务名称', 'Title')}</span>
+            <input
+              className="grok-card-input"
+              aria-required="true"
+              value={scheduleDraft.title}
+              onChange={e => setScheduleDraft(prev => ({ ...prev, title: e.target.value }))}
+              placeholder={t('例如：每日简报', 'e.g. Daily briefing')}
+            />
+          </label>
           <div className="grok-field-section">
-            <h3 className="grok-section-label">{t('任务标题与执行指令', 'Task Title & Prompt')}</h3>
-            <section className="grok-card-group">
-              <label className="grok-card-row grok-input-row">
-                <span className="grok-input-label">{t('任务名称', 'Title')}</span>
-                <input
-                  className="grok-inline-input"
-                  value={scheduleDraft.title}
-                  onChange={e => setScheduleDraft(prev => ({ ...prev, title: e.target.value }))}
-                  placeholder={t('例如：每日科技早报、下班打卡提醒', 'e.g. Daily briefing, Standup reminder')}
-                />
-              </label>
-              <div className="grok-card-textarea-wrap">
-                <label htmlFor={schedulePromptId} className="sr-only">
-                  {t('执行指令', 'Prompt instructions')}
-                </label>
-                <textarea
-                  id={schedulePromptId}
-                  rows={4}
-                  value={scheduleDraft.prompt}
-                  onChange={e => setScheduleDraft(prev => ({ ...prev, prompt: e.target.value }))}
-                  placeholder={t('到点后发送给该 Bot 执行的指令内容，例如：汇总今天的日程与待办事项，并生成简短提醒。',
-                    'Prompt sent to this Bot when triggered, e.g. Summarize my agenda and key tasks for today.')}
-                />
-                <ReservedSlot minHeight={20} align="start">
-                  {!scheduleDraft.prompt.trim() && (
-                    <div className="grok-schedule-prompt-hint">{t('填写指令后才能保存', 'Fill in the prompt to save')}</div>
-                  )}
-                </ReservedSlot>
-              </div>
-            </section>
+            <label htmlFor={schedulePromptId} className="grok-section-label">{t('执行指令', 'Prompt')}</label>
+            <textarea
+              id={schedulePromptId}
+              className="grok-card-input"
+              rows={4}
+              aria-required="true"
+              value={scheduleDraft.prompt}
+              onChange={e => setScheduleDraft(prev => ({ ...prev, prompt: e.target.value }))}
+              placeholder={t('例如：汇总今天的日程与待办事项。', 'e.g. Summarize my agenda and tasks for today.')}
+            />
+            <ReservedSlot minHeight={20} align="start">
+              {(!scheduleDraft.title.trim() || !scheduleDraft.prompt.trim()) && (
+                <div className="grok-card-footnote">{t('请填写任务名称和执行指令。', 'Enter a title and a prompt.')}</div>
+              )}
+            </ReservedSlot>
           </div>
 
           {/* Reminder & Lifecycle Section */}
           <div className="grok-field-section">
-            <h3 className="grok-section-label">{t('提醒方式与状态', 'Notification & Status')}</h3>
+            <h3 className="grok-section-label">{t('执行选项', 'Run options')}</h3>
             <section className="grok-card-group">
               <div className="grok-card-row no-active">
                 <span className="grok-row-label">{t('强提醒模式（响铃与弹窗）', 'Alarm Mode (Ring & Alert)')}</span>
@@ -1920,13 +1845,6 @@ export function BotSchedulesScreen({
             </section>
           )}
 
-          <ReservedSlot minHeight={52} align="start">
-            <ErrorNotice
-              error={scheduleDeleteTarget ? '' : action.error || scheduleError}
-              stale={Boolean(!scheduleDeleteTarget && action.error && action.errorStale)}
-              onDismiss={action.error ? () => action.setError('') : undefined}
-            />
-          </ReservedSlot>
         </div>
       )}
       <ConfirmDialog

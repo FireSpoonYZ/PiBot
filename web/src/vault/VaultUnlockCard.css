@@ -1,64 +1,49 @@
-/* VaultUnlockCard scoped styles on Wave 1 ActionSlip & tokens (zero color literals). */
-
-.tp-vault-unlock {
-  min-width: 0;
-}
-
-.tp-vault-body {
+.tp-vault-body,
+.tp-vault-form,
+.tp-vault-form fieldset,
+.tp-vault-form label,
+.tp-vault-hint {
   display: grid;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
+  gap: var(--space-3);
 }
 
 .tp-vault-unlock p {
   margin: 0;
+  max-width: 72ch;
   overflow-wrap: anywhere;
 }
 
-.tp-vault-hint {
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.45;
-}
-
-.tp-vault-form,
-.tp-vault-form fieldset {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-
-.tp-vault-form fieldset {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.tp-vault-legend {
-  padding: 0;
-  margin-bottom: var(--space-1, 4px);
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-semibold, 600);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
+.tp-vault-unlock .tp-result-line,
 .tp-vault-form label {
-  display: grid;
-  gap: 6px;
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
 }
+
+.tp-vault-hint {
+  gap: var(--space-2);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+}
+
+.tp-vault-hint strong {
+  font-weight: var(--weight-semibold);
+  color: var(--ink-primary);
+}
+
+.tp-vault-form { width: min(100%, 32rem); }
+.tp-vault-form fieldset { margin: 0; padding: 0; border: 0; }
+.tp-vault-form label { gap: var(--space-1); font-size: var(--text-sm); }
 
 .tp-vault-form .tp-input {
-  box-sizing: border-box;
-  min-width: 0;
+  background: var(--surface-raised);
+  border-radius: var(--radius-control);
+  font-size: var(--text-base);
+  font-weight: var(--weight-regular);
 }
 
-.tp-vault-form .tp-input:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-.tp-vault-error {
-  min-width: 0;
+.tp-vault-form .tp-input:not([aria-invalid="true"]):not(:focus) {
+  border-color: var(--border-strong);
 }

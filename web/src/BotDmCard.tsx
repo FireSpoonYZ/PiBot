@@ -105,9 +105,7 @@ export function resolveBotDmTurnSummary(
             ? t('私聊通知', 'DM notice')
             : t('Bot 私聊', 'Bot DM');
     const attachmentCount = turn.attachments?.length ?? 0;
-    const preview =
-      compactDmPreview(turn.text) ||
-      (attachmentCount > 0 ? t(`${attachmentCount} 张图片`, `${attachmentCount} image(s)`) : '');
+    const preview = compactDmPreview(turn.text);
     const metaParts = [
       attachmentCount > 0 ? t(`${attachmentCount} 张图片`, `${attachmentCount} img`) : '',
       clock,
@@ -150,16 +148,7 @@ export function resolveBotDmTurnSummary(
           : hasDmSend
             ? t('私聊回传', 'DM reply')
             : t('私聊处理', 'DM task');
-  const preview =
-    compactDmPreview(lastSendTo?.text) ||
-    compactDmPreview(turn.text) ||
-    (isSilent
-      ? t('本次无需回复（pass）', 'No reply needed (pass)')
-      : lastSendTo?.fileCount && lastSendTo.fileCount > 0
-        ? t(`${lastSendTo.fileCount} 个附件`, `${lastSendTo.fileCount} file(s)`)
-        : nonSendToolsCount > 0
-          ? t(`调用了 ${nonSendToolsCount} 个工具`, `Used ${nonSendToolsCount} tool(s)`)
-          : '');
+  const preview = compactDmPreview(lastSendTo?.text) || compactDmPreview(turn.text);
   const metaParts = [
     lastSendTo?.fileCount && lastSendTo.fileCount > 0
       ? t(`${lastSendTo.fileCount} 个附件`, `${lastSendTo.fileCount} file(s)`)
@@ -225,18 +214,18 @@ export function BotDmFoldCard({
         type="button"
         className="bot-dm-fold-trigger"
         aria-expanded={expanded}
-        aria-controls={bodyId}
+        aria-controls={expanded ? bodyId : undefined}
         onClick={() => setUserOpen(!expanded)}
       >
         <span className="bot-dm-fold-badge" aria-hidden="true">
-          {direction === 'incoming' ? <ArrowDownLeft size={13} strokeWidth={2.2} /> : <ArrowUpRight size={13} strokeWidth={2.2} />}
+          {direction === 'incoming' ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
         </span>
         <span className="bot-dm-fold-summary">
           <span className="bot-dm-fold-peer">{peerLabel}</span>
           {tag ? <span className="bot-dm-fold-tag">{tag}</span> : null}
           {showPreview ? <span className="bot-dm-fold-preview">{preview}</span> : null}
         </span>
-        {meta ? <span className="bot-dm-fold-meta">{meta}</span> : null}
+        {meta && (inline || !expanded) ? <span className="bot-dm-fold-meta">{meta}</span> : null}
         <ChevronDown
           size={14}
           aria-hidden="true"

@@ -5,11 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import deepmerge from 'deepmerge';
+import { normalizeBotLastReply } from '../../center-contract/host-events.js';
 import { assertPublicCredentialId } from '../auth.js';
 import { webhookStore } from './webhooks.js';
 import { googleRulesStore } from './google-rules.js';
 import { dispatchStore } from './dispatch.js';
 import { pairingStore } from './pairing.js';
+import { readingSyncStore, removeReadingSyncDevice } from './reading-sync.js';
 import { createTaskStore } from './tasks.js';
 import { centerFilesStore } from './files.js';
 import {
@@ -85,6 +87,7 @@ function normalizeBotRef(deviceId, bot) {
   assertObject(bot);
   assertId(bot.botId);
   if (bot.deviceId !== deviceId || typeof bot.name !== 'string') throw error('INVALID_ARGUMENT', 'Invalid bot directory');
+  const lastReply = normalizeBotLastReply(bot.lastReply);
   return {
     deviceId,
     botId: bot.botId,
@@ -98,6 +101,7 @@ function normalizeBotRef(deviceId, bot) {
     ...(typeof bot.isPrimary === 'boolean' ? { isPrimary: bot.isPrimary } : {}),
     ...(bot.lastActivityAt !== undefined ? { lastActivityAt: bot.lastActivityAt } : {}),
     ...(bot.lastPreview !== undefined ? { lastPreview: bot.lastPreview } : {}),
+    ...(lastReply ? { lastReply } : {}),
     ...(bot.archivedAt !== undefined ? { archivedAt: bot.archivedAt } : {}),
     ...(typeof bot.deviceName === 'string' ? { deviceName: bot.deviceName } : {}),
     ...(typeof bot.platform === 'string' ? { platform: bot.platform } : {}),
@@ -1030,6 +1034,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ...googleRuleMethods,
       ...dispatchMethods,
       ...pairingStore(db, transaction),
+      ...readingSyncStore(db, transaction),
       ...createTaskStore({ db, transaction, afterCommit, listBotsSnapshot, listBotCapabilityDirectory }),
       ...centerFilesStore(db, transaction),
       ...memoryPolicyMethods,
@@ -1349,6 +1354,8 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           const merged = normalizeBotRef(deviceId, {
             ...(existing || {}),
             ...bot,
+            // A full Host receipt (including a cleared preview) replaces the marker; profile-only patches preserve it.
+            ...(bot.lastPreview !== undefined ? { lastReply: bot.lastReply } : {}),
             deviceId,
             ...(rawName !== undefined ? { name: rawName } : {}),
           });
@@ -2155,6 +2162,8 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ensureDeviceOAuthGrant(deviceId, { resetToken = false } = {}) {
         assertId(deviceId);
         return transaction(() => {
+          // Both explicit replacement and QR re-pair reset credentials here, unlike an OAuth toggle.
+          if (resetToken) removeReadingSyncDevice(db, deviceId);
           const now = new Date().toISOString();
           const row = db.prepare('SELECT device_id FROM device_oauth_grants WHERE device_id = ?').get(deviceId);
           if (!row) {
@@ -2174,6 +2183,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       revokeDeviceOAuthGrant(deviceId) {
         assertId(deviceId);
         return transaction(() => {
+          removeReadingSyncDevice(db, deviceId);
           const now = new Date().toISOString();
           db.prepare(`INSERT INTO device_oauth_grants (device_id, enabled, token_hash, scopes, created_at, updated_at)
             VALUES (?, 0, NULL, ?, ?, ?)

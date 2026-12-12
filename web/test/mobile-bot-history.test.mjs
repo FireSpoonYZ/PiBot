@@ -61,7 +61,7 @@ test('mobile history discards ordinary pages across an edit fork even when the r
     } };
   } });
   assert.deepEqual(sent, [undefined, cursor, undefined, cursor]);
-  assert.deepEqual(result, { items: [{ id: 6, text: 'after' }, { id: 7, text: 'after' }], clearedThroughEntryId: 5 });
+  assert.deepEqual(result, { items: [{ id: 6, text: 'after' }, { id: 7, text: 'after' }], clearedThroughEntryId: 5, historyLineage: 'after' });
 });
 
 test('mobile history rejects after four unstable passes, including a missing lineage on the last page', async () => {

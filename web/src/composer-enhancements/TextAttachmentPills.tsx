@@ -125,10 +125,11 @@ export function TextAttachmentPills({
               <button
                 type="button"
                 className="ce-text-pill-open"
+                aria-haspopup="dialog"
                 onClick={() => setPreviewId(att.id)}
                 title={t(`预览 ${name}（${lineCount} 行 · ${att.chars} 字符）`, `Preview ${name} (${lineCount} lines · ${att.chars} chars)`)}
               >
-                <FileText size={13} className="ce-text-pill-icon" aria-hidden="true" />
+                <FileText size={18} className="ce-text-pill-icon" aria-hidden="true" />
                 <span className="ce-text-pill-name">{name}</span>
                 <span className="ce-text-pill-dot" aria-hidden="true">·</span>
                 <span className="ce-text-pill-meta tabular-nums">
@@ -144,7 +145,7 @@ export function TextAttachmentPills({
                   title={t('移除此粘贴文本', 'Remove pasted text')}
                   onClick={() => onRemove(att.id)}
                 >
-                  <X size={12} aria-hidden="true" />
+                  <X size={18} aria-hidden="true" />
                 </button>
               ) : null}
             </div>
@@ -168,7 +169,7 @@ export function TextAttachmentPills({
         {previewAttachment ? (
           <div className="ce-text-preview-body">
             <div className="ce-text-preview-toolbar">
-              <span className="ce-text-preview-stats tabular-nums">
+              <span className="ce-text-preview-stats tabular-nums" aria-hidden="true">
                 {t(`${previewAttachment.lines} 行 · ${previewAttachment.chars} 字符`, `${previewAttachment.lines} lines · ${previewAttachment.chars} chars`)}
               </span>
               <div className="ce-text-preview-actions">

@@ -343,7 +343,7 @@ export function MemoryDetailSection({
 
   return (
     <div className="ca-form-stack">
-      <div className="ca-toolbar" style={{ marginBottom: 0 }}>
+      <div className="ca-toolbar">
         <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" onClick={onBack}>
           <ArrowLeft size={14} aria-hidden="true" />
           <span>{t('返回能力列表', 'Back to Capabilities')}</span>
@@ -361,10 +361,8 @@ export function MemoryDetailSection({
         <div className="ca-section-head mem-section-head">
           <div className="mem-head-main">
             <div className="mem-title-row">
-              <span className={`mem-dot is-${effectiveBadge.tone}`} aria-hidden="true" />
-              <h3 id={`${idPrefix}-heading`} className="ca-section-title mem-title">{t('记忆能力', 'Memory')}</h3>
-              <span className="ca-pill ca-pill-muted">{t('内置插件', 'Built-in')}</span>
-              <span className="ca-pill ca-pill-muted">{t('设备运行', 'On-device')}</span>
+              <h1 id={`${idPrefix}-heading`} className="ca-page-title">{t('记忆能力', 'Memory')}</h1>
+              <span className="ca-muted">{t('内置插件 · 设备运行', 'Built-in · On-device')}</span>
             </div>
             <span className="mem-sub">
               {t('所有设置为「跟随中心默认」的 Bot 将实时继承这里的记忆模式与默认参数。', 'All Bots set to follow Center default inherit this memory mode and default parameters automatically.')}
@@ -441,7 +439,7 @@ export function MemoryDetailSection({
               <div className="mem-file-head">
                 <div className="mem-file-title">
                   <span className="mem-file-icon" aria-hidden="true"><FileCheck2 size={16} /></span>
-                  <span>{t('本地文件记忆（零配置即开即用）', 'Local File Memory (Zero-config ready)')}</span>
+                  <span>{t('本地文件记忆', 'Local file memory')}</span>
                 </div>
                 <span className={`mem-pill is-${policy.fileMemory.available ? 'live' : 'attention'}`}>
                   {policy.fileMemory.available
@@ -450,13 +448,8 @@ export function MemoryDetailSection({
                 </span>
               </div>
               <p className="mem-file-desc">
-                {t('每个 Bot 在所在设备拥有独立的本地 JSON 笔记文件，无需部署外部记忆服务，也不需要填写任何连接地址或密钥。', 'Each Bot gets an isolated local JSON notes file on its device—no external memory server, endpoint URL, or API key required.')}
+                {t('每个 Bot 在设备上用独立的 notes.json 保存最多 100 条笔记，无需外部服务、地址或密钥。', 'Each Bot stores up to 100 notes in its own notes.json on the device. No external service, URL or key is needed.')}
               </p>
-              <dl className="mem-file-kv-grid">
-                <div className="mem-file-kv"><dt>{t('存储结构', 'Storage')}</dt><dd className="ca-mono">{t('notes.json（按 Bot 隔离）', 'notes.json (per Bot)')}</dd></div>
-                <div className="mem-file-kv"><dt>{t('单 Bot 容量上限', 'Per-Bot capacity')}</dt><dd>{t('最多 100 条笔记', 'Up to 100 notes')}</dd></div>
-                <div className="mem-file-kv"><dt>{t('外部依赖', 'External service')}</dt><dd>{t('无外部服务 · 本地直写', 'None · Local storage')}</dd></div>
-              </dl>
             </div>
           )}
 

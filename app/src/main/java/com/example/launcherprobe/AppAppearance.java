@@ -18,6 +18,10 @@ final class AppAppearance {
         return new AppAppearance(value.equals("dark") || (value.equals("system") && systemDark));
     }
 
+    int backgroundColor(Context context) {
+        return context.getColor(dark ? R.color.web_app_bg_dark : R.color.web_app_bg_light);
+    }
+
     void applySystemBars(Activity activity, int color) {
         activity.getWindow().setStatusBarColor(color);
         activity.getWindow().setNavigationBarColor(color);

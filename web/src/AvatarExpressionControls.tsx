@@ -621,7 +621,7 @@ export function AvatarLivePreviewStage({
           <div className="avatar-expr-stage-controls">
             <button
               type="button"
-              className={`avatar-expr-chip-btn avatar-expr-compare-btn${comparing ? ' is-active' : ''}`}
+              className={`avatar-expr-chip-btn ui-btn is-sm is-ghost${comparing ? ' is-active' : ''}`}
               aria-pressed={comparing}
               onClick={handleToggleCompare}
             >
@@ -630,7 +630,7 @@ export function AvatarLivePreviewStage({
             </button>
             <button
               type="button"
-              className="avatar-expr-chip-btn avatar-expr-playback-btn"
+              className="avatar-expr-chip-btn ui-btn is-sm is-ghost"
               aria-pressed={!playing}
               aria-label={playing ? t('暂停动画', 'Pause animation') : t('播放动画', 'Play animation')}
               onClick={handleTogglePlaying}
@@ -693,7 +693,7 @@ export function AvatarLivePreviewStage({
               <GrokBotAvatar preset={effectivePreset} size={32} preferProcedural />
             )}
             <span className="avatar-expr-thumb-label">
-              {compact ? '32px' : t('32px 头像', '32px avatar')}
+              32px
             </span>
           </span>
           <span className="avatar-expr-hint">{hintText}</span>
@@ -707,7 +707,7 @@ export function AvatarLivePreviewStage({
       >
         <button
           type="button"
-          className={`avatar-expr-action-btn avatar-expr-action-btn--primary${talking ? ' is-active' : ''}`}
+          className={`avatar-expr-action-btn ui-btn is-sm is-secondary${talking ? ' is-active' : ''}`}
           disabled={!playing}
           onClick={handleSpeak}
         >
@@ -718,7 +718,7 @@ export function AvatarLivePreviewStage({
         </button>
         <button
           type="button"
-          className={`avatar-expr-action-btn${activePoke === 'spin' ? ' is-active' : ''}`}
+          className={`avatar-expr-action-btn ui-btn is-sm is-secondary${activePoke === 'spin' ? ' is-active' : ''}`}
           disabled={!playing}
           onClick={handleSpin}
         >
@@ -729,7 +729,7 @@ export function AvatarLivePreviewStage({
         </button>
         <button
           type="button"
-          className={`avatar-expr-action-btn avatar-expr-action-btn--showcase${showcaseOpen ? ' is-open' : ''}${previewState !== null ? ' has-preview' : ''}`}
+          className={`avatar-expr-action-btn ui-btn is-sm is-secondary${showcaseOpen ? ' is-open' : ''}${previewState !== null ? ' has-preview' : ''}`}
           aria-expanded={showcaseOpen}
           aria-controls={showcasePanelId}
           onClick={handleToggleShowcase}
@@ -753,7 +753,7 @@ export function AvatarLivePreviewStage({
           aria-label={t('动作试演面板', 'Animation showcase')}
         >
           <div
-            className="avatar-expr-showcase-tabs"
+            className="avatar-expr-showcase-tabs ui-segmented"
             role="tablist"
             aria-label={t('动作分类', 'Animation categories')}
           >
@@ -774,7 +774,7 @@ export function AvatarLivePreviewStage({
                   aria-selected={selected}
                   aria-controls={showcaseTabPanelId}
                   tabIndex={selected ? 0 : -1}
-                  className={`avatar-expr-showcase-tab${selected ? ' is-selected' : ''}${hasActivePreview ? ' has-preview' : ''}`}
+                  className={`avatar-expr-showcase-tab ui-segmented-item${selected ? ' is-active' : ''}`}
                   onClick={() => setActiveGroup(group.id)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
                 >
@@ -800,7 +800,7 @@ export function AvatarLivePreviewStage({
                 <button
                   key={item.id}
                   type="button"
-                  className={`avatar-expr-showcase-chip${active ? ' is-active' : ''}`}
+                  className={`avatar-expr-showcase-chip ui-chip${active ? ' is-active' : ''}`}
                   aria-pressed={active}
                   title={label}
                   data-showcase-state={item.id}
@@ -824,7 +824,7 @@ export function AvatarLivePreviewStage({
             {previewState !== null ? (
               <button
                 type="button"
-                className="avatar-expr-showcase-reset-btn"
+                className="avatar-expr-showcase-reset-btn ui-btn is-sm is-ghost"
                 disabled={!playing}
                 onClick={handleResetShowcase}
               >

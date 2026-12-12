@@ -127,22 +127,27 @@
 .mem-pill.is-info { color: var(--mem-info-ink); background: var(--mem-info-soft); border-color: var(--mem-info-border); }
 .mem-pill.is-muted { color: var(--mem-ink-secondary); background: var(--mem-surface-1); border-color: var(--mem-border-subtle); }
 
-.mem-status-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 9px 12px;
-  border-radius: var(--radius-md, 12px);
-  background: var(--mem-surface-1);
-  border: 1px solid var(--mem-border-subtle);
+/* Only the per-Bot editor sits directly on the settings canvas. */
+.mem-section.mem-bot {
+  gap: var(--space-2);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
 }
-.mem-status-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.mem-status-title { font-size: var(--text-sm, 0.8125rem); font-weight: var(--weight-semibold, 600); line-height: 1.35; }
-.mem-status-sub { font-size: var(--text-xs, 0.75rem); color: var(--mem-ink-secondary); line-height: 1.4; }
+.mem-bot-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); color: var(--ink-secondary); }
+.mem-bot-heading .mem-title { font-size: var(--text-base); }
+.mem-bot-heading .ui-icon-btn { margin-inline-start: auto; }
+.mem-bot-body { display: flex; flex-direction: column; min-width: 0; gap: var(--space-2); }
+.mem-bot-status { color: var(--ink-secondary); font-size: var(--text-xs); line-height: 1.6; }
+.mem-restore { align-self: flex-start; }
+.mem-bot .mem-probe-bar, .mem-section.mem-bot .mem-savebar { padding: 0; border: 0; background: transparent; }
+.mem-bot .mem-probe-result { flex: 1 1 9rem; }
+.mem-bot .mem-probe-actions, .mem-bot .mem-savebar-actions { flex-wrap: wrap; max-width: 100%; margin-inline-start: auto; }
+.mem-bot .mem-seg-wrap .ui-segmented-item { flex: 1 1 auto; padding-inline: var(--space-1); }
 
-/* Segmented Control Wrapper & Inheritance Ribbon (on top of .ui-segmented) */
-.mem-mode-box { display: flex; flex-direction: column; gap: 10px; padding: var(--space-3, 12px); border-radius: var(--radius-md, 12px); background: var(--mem-surface-1); border: 1px solid var(--mem-border-subtle); }
+/* Segmented control */
 .mem-seg-wrap { container-type: inline-size; width: 100%; min-width: 0; }
 .mem-seg-wrap .ui-segmented { width: 100%; }
 .mem-seg-wrap.is-inherited .ui-segmented-item.is-active,
@@ -151,29 +156,9 @@
   border-color: var(--mem-primary-border);
   border-style: dashed;
 }
-.mem-seg-option { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; }
-.mem-seg-option svg { flex-shrink: 0; }
 @container (max-width: 390px) {
-  .mem-seg-wrap .ui-segmented-item { min-height: 46px; padding: 4px; font-size: var(--text-xs, 0.75rem); }
-  .mem-seg-option { flex-direction: column; gap: 2px; }
+  .mem-seg-wrap .ui-segmented-item { min-height: var(--tap-min); padding: var(--space-1); font-size: var(--text-xs); }
 }
-
-.mem-inherit-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2, 8px); }
-.mem-inherit-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  padding: 3px 9px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--mem-surface-raised);
-  border: 1px dashed var(--mem-primary-border);
-  color: var(--mem-primary);
-  min-width: 0;
-}
-.mem-inherit-pill.is-override { border-style: solid; background: var(--mem-primary-soft); border-color: transparent; font-weight: var(--weight-semibold, 600); }
-.mem-inherit-hint { margin: 0; font-size: var(--text-xs, 0.75rem); line-height: 1.5; color: var(--mem-ink-secondary); }
 
 /* Mode Panels: Off / File Base / Inherited Summary / Schema Form */
 .mem-mode-panel { display: flex; flex-direction: column; gap: var(--space-3, 12px); min-width: 0; }
@@ -204,29 +189,19 @@
 .mem-file-title { display: flex; align-items: center; gap: var(--space-2, 8px); font-size: var(--text-sm, 0.8125rem); font-weight: var(--weight-semibold, 600); }
 .mem-file-icon { width: 28px; height: 28px; border-radius: var(--radius-sm, 8px); background: var(--mem-primary-soft); color: var(--mem-primary); display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .mem-file-desc { margin: 0; font-size: var(--text-xs, 0.75rem); line-height: 1.5; color: var(--mem-ink-secondary); }
-.mem-file-kv-grid { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2, 8px); padding-top: 10px; border-top: 1px solid var(--mem-border-subtle); }
-@container (max-width: 420px) { .mem-file-kv-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
-.mem-file-kv { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.mem-file-kv dt { font-size: var(--text-2xs, 0.6875rem); font-weight: var(--weight-medium, 500); color: var(--mem-ink-tertiary); }
-.mem-file-kv dd { margin: 0; font-size: var(--text-xs, 0.75rem); font-weight: var(--weight-semibold, 600); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
-.mem-readonly-summary {
-  border-radius: var(--radius-md, 12px);
-  background: var(--mem-surface-1);
-  border: 1px dashed var(--mem-border-default);
-  padding: 13px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
+.mem-readonly-summary { display: flex; flex-direction: column; gap: var(--space-1); }
 .mem-readonly-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2, 8px); }
-.mem-readonly-title { margin: 0; font-size: var(--text-xs, 0.75rem); font-weight: var(--weight-semibold, 600); color: var(--mem-ink-secondary); }
-.mem-readonly-kv { margin: 0; display: flex; flex-direction: column; gap: 7px; }
+.mem-inherited-settings { background: transparent; border: 0; }
+.mem-inherited-settings > summary { padding: var(--space-2) 0; min-height: var(--tap-compact); color: var(--ink-secondary); cursor: pointer; font-weight: var(--weight-medium); }
+.mem-inherited-settings[open] > summary { border: 0; }
+.mem-inherited-settings > summary:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: -2px; }
+.mem-inherited-settings > .mem-readonly-kv { margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .mem-readonly-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3, 12px); font-size: var(--text-xs, 0.75rem); }
 .mem-readonly-row dt { color: var(--mem-ink-secondary); flex: none; }
 .mem-readonly-row dd { margin: 0; font-weight: var(--weight-medium, 500); text-align: right; min-width: 0; overflow-wrap: anywhere; }
 .mem-readonly-missing { color: var(--mem-attention); }
-.mem-schema-wrap { border-radius: var(--radius-md, 12px); background: var(--mem-surface-1); border: 1px solid var(--mem-border-subtle); padding: var(--space-3, 12px) 14px; }
+.mem-schema-wrap { min-width: 0; }
 
 /* Notices, Probe Bar & Save Bar */
 .mem-notice {
@@ -268,7 +243,7 @@
 .mem-probe-actions { display: inline-flex; align-items: center; gap: var(--space-2, 8px); flex-wrap: wrap; flex-shrink: 0; }
 
 .mem-savebar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding-top: var(--space-3, 12px); border-top: 1px solid var(--mem-border-subtle); }
-.mem-section.is-center .mem-savebar { padding: var(--space-3, 12px) var(--space-4, 16px); border-top: 1px solid var(--mem-border-default); background: color-mix(in srgb, var(--mem-surface-1) 50%, var(--mem-surface-raised)); }
+.mem-section.is-center:not(.mem-bot) .mem-savebar { padding: var(--space-3, 12px) var(--space-4, 16px); border-top: 1px solid var(--mem-border-default); background: color-mix(in srgb, var(--mem-surface-1) 50%, var(--mem-surface-raised)); }
 .mem-savebar-status { font-size: var(--text-xs, 0.75rem); color: var(--mem-ink-secondary); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .mem-savebar-status.is-dirty { color: var(--mem-ink-primary); font-weight: var(--weight-medium, 500); }
 .mem-dirty-dot { width: 7px; height: 7px; border-radius: var(--radius-full, 999px); background: var(--mem-attention); flex: none; }

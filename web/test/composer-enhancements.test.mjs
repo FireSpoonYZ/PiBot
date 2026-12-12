@@ -701,7 +701,8 @@ test('desktop BotChats.tsx and ChatTranscript.tsx wire composer & transcript enh
   assert.match(botChats, /\buseModifierSteerPreview\s*\(/);
   assert.match(botChats, /\buseInChatFindShortcut\s*\(/);
   assert.match(botChats, /\bshouldConvertPasteToTextPill\s*\(/);
-  assert.match(botChats, /\bcreatePastedTextAttachment\s*\(/);
+  assert.match(botChats, /\baddPastedText\s*\(/);
+  assert.match(readRepoFile('web/src/chatComposer.ts'), /\bcreatePastedTextAttachment\s*\(/);
   assert.match(botChats, /\bpreparePrimaryChatSend\s*\(/);
   assert.match(botChats, /\bcanDispatchPrimaryChatSlash\s*\(/);
   assert.match(botChats, /density=\{density\}/);
@@ -729,7 +730,7 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   const remoteComposer = readRepoFile('web/src/screens/RemotePendingComposer.tsx');
   assert.match(remoteComposer, /<TextAttachmentPills\b/);
   assert.match(remoteComposer, /\bshouldConvertPasteToTextPill\s*\(/);
-  assert.match(remoteComposer, /\bcreatePastedTextAttachment\s*\(/);
+  assert.match(remoteComposer, /\bcomposer\.addPastedText\s*\(/);
   assert.match(remoteComposer, /\bpreparePrimaryChatSend\s*\(/);
   assert.match(remoteComposer, /<ComposerActions\b/);
   const actions = readRepoFile('web/src/components/ComposerActions.tsx');
