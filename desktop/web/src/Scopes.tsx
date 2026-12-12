@@ -240,7 +240,7 @@ function ScopeFileMessage({
         </div>
         <div className="conversation-chat-message__actions">
           <button
-            aria-label={copyLabel}
+            aria-label={copyState === 'idle' ? t('复制消息', 'Copy message') : copyLabel}
             className="conversation-chat-message__action"
             data-copied={copyState === 'copied' || undefined}
             onClick={copy}
@@ -279,7 +279,7 @@ function ScopeFileMessage({
           </button>
           {onReply ? (
             <button
-              aria-label={t('回复', 'Reply')}
+              aria-label={t('回复这条消息', 'Reply to this message')}
               className="conversation-chat-message__action"
               onClick={onReply}
               type="button"
@@ -582,14 +582,14 @@ function RoomComposer({
       if (result.kind === 'not-sent') {
         setSendError(t('消息未入队，原输入已保留，可直接编辑。', 'Message was not queued. Your draft is ready to edit.'));
       } else if (result.kind === 'queued') {
-        setSendError(t(`消息仍待发送，请从${recordsLabel}显式发送。`, `Message is still queued; send it explicitly from ${recordsLabel}.`));
+        setSendError(t(`消息仍待发送，请在“${recordsLabel}”中手动发送。`, `Message still queued. Send it manually from ${recordsLabel}.`));
       } else if (result.kind === 'accepted') {
         if (desktop) setLastRecord({ deviceId: result.record.targetDeviceId, id: result.record.id, accepted: true });
         onAccepted();
       } else if (result.kind === 'rejected') {
         setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
       } else {
-        setSendError(t('发送结果未确认，已冻结原消息。请查询发送状态，不会自动补发。', 'Send result unconfirmed. Check the original record; it will not be resent automatically.'));
+        setSendError(t('发送结果尚未确认。原消息已锁定，不会自动补发。请查询发送状态。', 'Delivery is unconfirmed. The original message is locked and will not be resent automatically. Check its status.'));
       }
       if ('error' in result && result.error) api.reportError(result.error);
     } catch (error) {
@@ -623,7 +623,7 @@ function RoomComposer({
     } else {
       setSendError(outcome.found
         ? t('已找到原发送记录，仍在等待确认。', 'Found the original send record; still awaiting confirmation.')
-        : t('未能核实匹配的发送记录；保持未确认状态，不会自动补发。', 'Could not verify a matching send record; staying unconfirmed without auto-resending.'));
+        : t('无法核对原发送记录。发送结果仍未确认，不会自动补发。', 'Could not verify the original send record. Delivery is still unconfirmed. The message will not be resent automatically.'));
     }
   }
 
@@ -721,8 +721,8 @@ function RoomComposer({
               className="icon-button scope-upload-btn"
               onClick={() => void handlePickUpload()}
               disabled={disabled || uploadBusy}
-              title={t('上传文件到中心并引用', 'Upload file to Center Files')}
-              aria-label={t('上传文件到中心并引用', 'Upload file to Center Files')}
+              title={t('上传文件到中心并引用', 'Upload to Center Files and mention in chat')}
+              aria-label={t('上传文件到中心并引用', 'Upload to Center Files and mention in chat')}
             >
               <Upload size={18} aria-hidden="true" />
             </button>
@@ -750,7 +750,7 @@ function RoomComposer({
           transport={filesTransport ?? null}
           ariaLabel={t('群聊消息输入框', 'Group chat message')}
           placeholder={filesTransport
-            ? t('给群聊发消息，@ 引用文件', 'Message group, @ files')
+            ? t('给群聊发消息，@ 引用文件', 'Message the group or use @ to mention files')
             : t('给群聊发消息', 'Message group')}
           disabled={disabled}
           submitOnEnter={!coarsePointer}
@@ -1778,7 +1778,7 @@ function ScopeDetail({
         role="status"
         compact
         className="scope-inline-banner"
-        title={t('离线：显示最后读取的消息，不自动请求。', 'Offline: showing last fetched messages without auto-refresh.')}
+        title={t('当前离线，仅显示上次读取的消息，不会自动刷新。', 'Offline. Showing cached messages without automatic updates.')}
       />
     </div>
   ) : null;
@@ -2125,7 +2125,7 @@ function ScopeDetail({
                 compact
                 title={desktop
                   ? t('暂时连不上群聊的成员设备。', 'Temporarily unable to reach a member device.')
-                  : t('写通道待连接，暂不能发送；连接后可正常输入。', 'Send channel not connected yet; you can type once connected.')}
+                  : t('尚未连接，连接后即可输入并发送消息。', 'Not connected yet. You can type and send messages once connected.')}
               />
               <div className="composer-row scope-composer-row">
                 <textarea
@@ -2329,7 +2329,7 @@ export function Scopes({
       ? dmLabel
       : scopeKind === 'room'
         ? t('群聊', 'Group chats')
-        : t('群聊 / 智能体私聊', 'Groups / Agent DMs');
+        : t('群聊 / Bot 私聊', 'Groups / Bot DMs');
   /**
    * 会话行列表（两种类型同用 ConversationRow + 真实预览/时间）：
    * DM participant/scopeKind 过滤由 useScopeConversations + 下方 rowConversations 负责；
@@ -2557,7 +2557,7 @@ export function Scopes({
             role="status"
             compact
             className="scope-list-banner"
-            title={t('离线：显示最后读取的会话列表，不自动请求。', 'Offline: showing cached conversations without auto-refresh.')}
+            title={t('当前离线，仅显示上次读取的会话列表，不会自动刷新。', 'Offline. Showing cached conversations without automatic updates.')}
           />
         ) : null}
         {rowConversations.length === 0 && (!identity || !online || convList.loaded) && !convList.loading && !convList.error ? (

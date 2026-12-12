@@ -368,7 +368,7 @@ export function GroupSettings({
       return latest;
     } catch (e) {
       if (mountedRef.current && sessionKey(membersApi.identity) === localSess) {
-        setSyncStateError('读取权威节点最新状态失败，请重试。');
+        setSyncStateError(t(`无法从「${authorityName}」同步群聊，请重试。`, `Could not sync the group from ${authorityName}. Try again.`));
         membersApi.reportError(e);
       }
       return null;
@@ -422,12 +422,12 @@ export function GroupSettings({
   async function saveTitle() {
     if (titleSaving || titleFrozenAttempt) return;
     if (!membersApi || !membersApi.identity || !membersApi.transportConnected) {
-      setTitleError(`${unavailableDevice}，暂不能保存群名称。输入已保留。`);
+      setTitleError(t(`${unavailableDevice}，暂时无法保存群名。已保留输入。`, `${unavailableDevice}. Your edits are kept. Reconnect to save the group name.`));
       return;
     }
     const trimmed = titleInput.trim();
     if (trimmed.length > 120) {
-      setTitleError('群聊名称最多 120 个字符，请精简后再保存。');
+      setTitleError(t('群名不能超过 120 个字符，请缩短后再保存。', 'Shorten the group name to 120 characters or fewer before saving.'));
       return;
     }
     const id = membersApi.identity;
@@ -443,7 +443,7 @@ export function GroupSettings({
         latest = await membersApi.call(id, 'getScopeState', { scopeId: localScope });
       } catch (e) {
         if (mountedRef.current && sessionKey(membersApi.identity) === localSess) {
-          setTitleError('读取最新群状态失败，您的名称输入已保留，请重试。');
+          setTitleError(t('无法读取最新群聊信息。已保留输入，请重试。', 'Could not load the latest group details. Your edits are kept. Try again.'));
           membersApi.reportError(e);
         }
         return;
@@ -461,7 +461,10 @@ export function GroupSettings({
       if (latestTitle !== baseTitle && latestTitle !== trimmed) {
         titleBaselineRef.current = { revision: latest.scope.revision, baseTitle: latestTitle };
         setTitleError(
-          `群名称已在其他设备更新为「${latestTitle || '默认成员名'}」，您的输入已保留；请确认后再次点击保存。`,
+          t(
+            `其他设备已将群名改为${latestTitle ? `「${latestTitle}」` : '按成员自动命名'}。已保留输入，请核对后再保存。`,
+            `Another device changed the group name to ${latestTitle ? `“${latestTitle}”` : 'use member names'}. Your edits are still here. Review them before saving again.`,
+          ),
         );
         return;
       }
@@ -490,7 +493,7 @@ export function GroupSettings({
         setTitleFrozenAttempt(null);
         setTitleInput(updatedTitle);
         setTitleError(null);
-        setTitleNotice(updatedTitle ? '群聊名称已保存。' : '已恢复为成员默认名称。');
+        setTitleNotice(updatedTitle ? t('群名已保存。', 'Group name saved.') : t('已恢复按成员自动命名。', 'The group name now uses member names again.'));
         setTitleEditing(false);
         onChanged(updated);
       } catch (e) {
@@ -501,13 +504,16 @@ export function GroupSettings({
           const code = errorCodeOf(e);
           setTitleError(
             code === 'REQUEST_CONFLICT'
-              ? '群状态已变更（版本冲突），您的输入已保留，请再次点击保存重试。'
-              : '群名称保存失败，您的输入已保留，请重试。',
+              ? t('群聊信息已变更。已保留输入，请重新保存。', 'Group details changed. Your edits are kept. Save again.')
+              : t('群名保存失败。已保留输入，请重试。', 'Could not save the group name. Your edits are kept. Try again.'),
           );
         } else {
           // 回执未知：冻结原 requestId 与 expectedRevision，不盲目用新 ID 重发。
           setTitleFrozenAttempt({ requestId, expectedRevision, title: trimmed });
-          setTitleError('群名称保存回执未确认。已保留您的输入且不会用新请求盲目重发；请先查询状态或用原请求重试。');
+          setTitleError(t(
+            '尚未确认群名是否已保存。已保留输入，不会另发新请求。请查询状态或用原请求重试。',
+            'Could not confirm the name change. Your edits are kept. No new request will be sent. Check the status or retry the original request.',
+          ));
         }
       }
     } finally {
@@ -526,21 +532,21 @@ export function GroupSettings({
       setTitleFrozenAttempt(null);
       setTitleInput(latestTitle);
       setTitleError(null);
-      setTitleNotice('已确认群名称保存成功。');
+      setTitleNotice(t('已确认群名保存成功。', 'Confirmed that the group name was saved.'));
       setTitleEditing(false);
     } else if (latest.scope.revision === titleFrozenAttempt.expectedRevision) {
-      setTitleError('权威节点尚未应用该修改，可点击“原请求重试”安全重发。');
+      setTitleError(t('管理设备尚未更新群名，可安全地用原请求重试。', 'The managing device has not updated the name yet. You can safely retry the original request.'));
     } else {
       titleBaselineRef.current = { revision: latest.scope.revision, baseTitle: latestTitle };
       setTitleFrozenAttempt(null);
-      setTitleError('权威节点版本已更新，原请求未生效；您的输入已保留，可重新点击保存。');
+      setTitleError(t('群聊信息已更新，原请求未生效。已保留输入，可重新保存。', 'Group details changed. The original request did not take effect. Your edits are kept. You can save again.'));
     }
   }
 
   async function retryFrozenTitleAttempt() {
     if (!titleFrozenAttempt || titleSaving) return;
     if (!membersApi || !membersApi.identity || !membersApi.transportConnected) {
-      setTitleError(`${unavailableDevice}，请连接后再重试原请求。`);
+      setTitleError(t(`${unavailableDevice}，请连接后用原请求重试。`, `${unavailableDevice}. Reconnect to retry the original request.`));
       return;
     }
     const id = membersApi.identity;
@@ -569,7 +575,7 @@ export function GroupSettings({
       setTitleFrozenAttempt(null);
       setTitleInput(updatedTitle);
       setTitleError(null);
-      setTitleNotice(updatedTitle ? '群聊名称已保存。' : '已恢复为成员默认名称。');
+      setTitleNotice(updatedTitle ? t('群名已保存。', 'Group name saved.') : t('已恢复按成员自动命名。', 'The group name now uses member names again.'));
       setTitleEditing(false);
       onChanged(updated);
     } catch (e) {
@@ -577,9 +583,9 @@ export function GroupSettings({
       membersApi.reportError(e);
       if (isDefinitiveFailure(e)) {
         setTitleFrozenAttempt(null);
-        setTitleError('原请求未通过，您的输入已保留，可重新点击保存。');
+        setTitleError(t('原请求失败。已保留输入，可重新保存。', 'The original request failed. Your edits are kept. You can save again.'));
       } else {
-        setTitleError('重试回执仍未确认，保持原请求冻结；请稍后查询状态或再次重试。');
+        setTitleError(t('重试结果仍未确认，原请求仍锁定。请稍后查询状态或用原请求重试。', 'The retry is still unconfirmed. The original request remains locked. Check the status later or retry the same request.'));
       }
     } finally {
       if (mountedRef.current) setTitleSaving(false);
@@ -621,7 +627,7 @@ export function GroupSettings({
       startMemberEdit(latest);
     } catch (e) {
       if (mountedRef.current && sessionKey(membersApi.identity) === localSess) {
-        setEnterEditError('读取最新成员失败，请重试；未开启编辑。');
+        setEnterEditError(t('无法读取最新成员列表，暂时无法编辑。请重试。', 'Could not load the latest member list. Try again to start editing.'));
         membersApi.reportError(e);
       }
     } finally {
@@ -644,26 +650,29 @@ export function GroupSettings({
     if (!latest || !mountedRef.current) return;
     editBaselineRef.current = { revision: latest.scope.revision };
     setMembersFrozenAttempt(null);
-    setSaveMembersError('已同步最新群版本，您的成员选择已保留，请再次点击“保存成员”。');
+    setSaveMembersError(t('已同步最新群聊信息并保留选择。请再次保存成员。', 'The group is up to date. Your selection is kept. Save members again.'));
   }
 
   async function saveMembers() {
     if (savingMembers || membersFrozenAttempt) return;
     if (!membersApi || !membersApi.identity) {
-      setSaveMembersError(`${desktop ? unavailableDevice : '写通道未连接'}，暂不能保存成员变更。选择已保留。`);
+      setSaveMembersError(t(
+        `${desktop ? unavailableDevice : '未连接到群聊管理设备'}，暂时无法保存成员。已保留选择。`,
+        `${desktop ? unavailableDevice : 'Not connected to the managing device'}. Your selection is kept. Reconnect to save members.`,
+      ));
       return;
     }
     if (!membersApi.transportConnected) {
-      setSaveMembersError(`${unavailableDevice}，暂不能保存成员变更。选择已保留。`);
+      setSaveMembersError(t(`${unavailableDevice}，暂时无法保存成员。已保留选择。`, `${unavailableDevice}. Your selection is kept. Reconnect to save members.`));
       return;
     }
     if (editMembers.length < 2) {
-      setSaveMembersError('群聊至少保留 2 个成员 Bot');
+      setSaveMembersError(t('群聊至少要保留 2 个 Bot。', 'Keep at least two bots in the group.'));
       return;
     }
     const baseline = editBaselineRef.current;
     if (!baseline) {
-      setSaveMembersError('请重新进入编辑后再保存');
+      setSaveMembersError(t('请重新打开“管理成员”后再保存。', 'Reopen “Edit members” before saving.'));
       return;
     }
     const id = membersApi.identity;
@@ -699,8 +708,8 @@ export function GroupSettings({
         const code = errorCodeOf(e);
         setSaveMembersError(
           code === 'REQUEST_CONFLICT'
-            ? '群状态已在其他位置更新（版本冲突），当前成员选择已保留；请同步最新状态后再保存。'
-            : '成员保存失败，请重试；当前选择已保留。',
+            ? t('群聊信息已在别处更新。已保留选择，请同步最新状态后再保存。', 'Group details changed elsewhere. Your selection is kept. Sync the latest changes before saving.')
+            : t('成员保存失败。已保留选择，请重试。', 'Could not save members. Your selection is kept. Try again.'),
         );
       } else {
         setMembersFrozenAttempt({
@@ -708,7 +717,10 @@ export function GroupSettings({
           expectedRevision: baseline.revision,
           members: frozenMembers,
         });
-        setSaveMembersError('成员保存回执未确认。已保留当前选择且不会用新请求盲目重发；请先查询状态或用原请求重试。');
+        setSaveMembersError(t(
+          '尚未确认成员变更是否已保存。已保留选择，不会另发新请求。请查询状态或用原请求重试。',
+          'Could not confirm the member changes. Your selection is kept. No new request will be sent. Check the status or retry the original request.',
+        ));
       }
     } finally {
       if (mountedRef.current) setSavingMembers(false);
@@ -731,18 +743,18 @@ export function GroupSettings({
       setSaveMembersError(null);
       setEditMode(false);
     } else if (latest.scope.revision === membersFrozenAttempt.expectedRevision) {
-      setSaveMembersError('权威节点尚未应用该成员变更，可点击“原请求重试”安全重发。');
+      setSaveMembersError(t('管理设备尚未更新成员，可安全地用原请求重试。', 'The managing device has not updated the members yet. You can safely retry the original request.'));
     } else {
       editBaselineRef.current = { revision: latest.scope.revision };
       setMembersFrozenAttempt(null);
-      setSaveMembersError('权威节点版本已变更，原请求未生效；当前成员选择已保留，请确认后再次保存。');
+      setSaveMembersError(t('群聊信息已更新，原请求未生效。已保留选择，请核对后再保存。', 'Group details changed. The original request did not take effect. Review your retained selection before saving again.'));
     }
   }
 
   async function retryFrozenMembersAttempt() {
     if (!membersFrozenAttempt || savingMembers) return;
     if (!membersApi || !membersApi.identity || !membersApi.transportConnected) {
-      setSaveMembersError(`${unavailableDevice}，请连接后再重试原请求。`);
+      setSaveMembersError(t(`${unavailableDevice}，请连接后用原请求重试。`, `${unavailableDevice}. Reconnect to retry the original request.`));
       return;
     }
     const id = membersApi.identity;
@@ -774,9 +786,9 @@ export function GroupSettings({
       membersApi.reportError(e);
       if (isDefinitiveFailure(e)) {
         setMembersFrozenAttempt(null);
-        setSaveMembersError('原请求未通过，当前选择已保留，请同步最新状态后重试。');
+        setSaveMembersError(t('原请求失败。已保留选择，请同步最新状态后重试。', 'The original request failed. Your selection is kept. Sync the latest changes and try again.'));
       } else {
-        setSaveMembersError('重试回执仍未确认，保持原请求冻结；请稍后查询状态或再次重试。');
+        setSaveMembersError(t('重试结果仍未确认，原请求仍锁定。请稍后查询状态或用原请求重试。', 'The retry is still unconfirmed. The original request remains locked. Check the status later or retry the same request.'));
       }
     } finally {
       if (mountedRef.current) setSavingMembers(false);
@@ -787,7 +799,7 @@ export function GroupSettings({
   async function requestDeleteRoom() {
     if (preparingDelete || deleting) return;
     if (!membersApi || !membersApi.identity || !membersApi.transportConnected) {
-      setDeleteError(`${unavailableDevice}，暂时无法解散群聊。`);
+      setDeleteError(t(`${unavailableDevice}，暂时无法解散群聊。`, `${unavailableDevice}. Reconnect to dissolve the group.`));
       return;
     }
     const id = membersApi.identity;
@@ -810,7 +822,7 @@ export function GroupSettings({
       setConfirmDeleteOpen(true);
     } catch (e) {
       if (mountedRef.current && sessionKey(membersApi.identity) === localSess) {
-        setDeleteError('读取最新群状态失败，请重试后再确认解散。');
+        setDeleteError(t('无法读取最新群聊信息。请重新读取后再确认解散。', 'Could not load the latest group details. Reload them before confirming deletion.'));
         membersApi.reportError(e);
       }
     } finally {
@@ -828,7 +840,7 @@ export function GroupSettings({
   async function confirmDeleteRoom() {
     if (deleting) return;
     if (!membersApi || !membersApi.identity || !membersApi.transportConnected) {
-      setDeleteError(`${unavailableDevice}，暂时无法解散群聊。`);
+      setDeleteError(t(`${unavailableDevice}，暂时无法解散群聊。`, `${unavailableDevice}. Reconnect to dissolve the group.`));
       return;
     }
     const id = membersApi.identity;
@@ -865,12 +877,15 @@ export function GroupSettings({
         const code = errorCodeOf(e);
         setDeleteError(
           code === 'REQUEST_CONFLICT'
-            ? '群聊状态已在其他设备更新，请点击“重新同步状态”后再确认解散。'
-            : '解散并删除群聊失败，请重试。',
+            ? t('其他设备已更新群聊信息。请重新同步后再确认解散。', 'Another device updated the group. Sync again before confirming deletion.')
+            : t('解散并删除群聊失败，请重试。', 'Could not dissolve and delete the group. Try again.'),
         );
       } else {
         setDeleteFrozenAttempt(attempt);
-        setDeleteError('解散请求回执未确认，不会用新请求盲目重发；请先查询群状态，或用原请求重试。');
+        setDeleteError(t(
+          '尚未确认群聊是否已解散，不会另发新请求。请查询群状态或用原请求重试。',
+          'Could not confirm whether the group was dissolved. No new request will be sent. Check group status or retry the original request.',
+        ));
       }
     } finally {
       if (mountedRef.current) setDeleting(false);
@@ -880,7 +895,7 @@ export function GroupSettings({
   async function reconcileDeleteAttempt() {
     if (!deleteFrozenAttempt || deleting) return;
     if (!membersApi || !membersApi.identity || !membersApi.transportConnected) {
-      setDeleteError(`${unavailableDevice}，请连接后查询群状态。`);
+      setDeleteError(t(`${unavailableDevice}，请连接后查询群状态。`, `${unavailableDevice}. Reconnect to check group status.`));
       return;
     }
     const id = membersApi.identity;
@@ -900,10 +915,10 @@ export function GroupSettings({
       deleteBaselineRef.current = { revision: latest.scope.revision };
       onChanged(latest);
       if (latest.scope.revision === deleteFrozenAttempt.expectedRevision) {
-        setDeleteError('权威节点尚未执行解散，可点击“原请求重试”安全重发。');
+        setDeleteError(t('管理设备尚未解散群聊，可安全地用原请求重试。', 'The managing device has not dissolved the group yet. You can safely retry the original request.'));
       } else {
         setDeleteFrozenAttempt(null);
-        setDeleteError('权威节点版本已变更，原解散请求未生效；请再次点击“确认解散并删除”。');
+        setDeleteError(t('群聊信息已更新，原解散请求未生效。如仍要解散，请重新确认解散并删除。', 'Group details changed. The original request did not take effect. To dissolve and delete the group, confirm again.'));
       }
     } catch (e) {
       if (!mountedRef.current || sessionKey(membersApi.identity) !== localSess) return;
@@ -914,7 +929,7 @@ export function GroupSettings({
         onDeleted?.();
         return;
       }
-      setDeleteError('查询群状态失败，请稍后重试。');
+      setDeleteError(t('无法查询群状态，请稍后重试。', 'Could not check group status. Try again later.'));
       membersApi.reportError(e);
     } finally {
       if (mountedRef.current) setDeleting(false);
@@ -1129,8 +1144,8 @@ export function GroupSettings({
                         type="button"
                         className="icon-button scope-title-clear-btn"
                         onClick={handleClearTitleInput}
-                        title={t('清空输入（保存后恢复自动群名）', 'Clear name and save to restore the default')}
-                        aria-label={t('清空群名', 'Clear group name')}
+                        title={t('清空输入，保存后恢复自动群名', 'Clear the field. Save to restore the default name.')}
+                        aria-label={t('清空群名输入框', 'Clear group name field')}
                       >
                         <X size={15} />
                       </button>
@@ -1199,7 +1214,7 @@ export function GroupSettings({
                       onClick={() => void retryFrozenTitleAttempt()}
                       disabled={titleSaving || !wOnline}
                     >
-                      {t('原请求重试', 'Retry original request')}
+                      {t('用原请求重试', 'Retry original request')}
                     </button>
                   </span>
                 ) : null}
@@ -1278,7 +1293,7 @@ export function GroupSettings({
                 <>
                   {editMembers.length < 2 ? (
                     <div className="scope-settings-min-warning" role="status">
-                      {t('请至少保留 2 位成员 Bot 后再保存。', 'Keep at least two bots to save the group.')}
+                      {t('群聊至少要保留 2 个 Bot。', 'Keep at least two bots in the group.')}
                     </div>
                   ) : null}
 
@@ -1351,7 +1366,7 @@ export function GroupSettings({
                             onClick={() => void retryFrozenMembersAttempt()}
                             disabled={savingMembers || !wOnline}
                           >
-                            {t('原请求重试', 'Retry original request')}
+                            {t('用原请求重试', 'Retry original request')}
                           </button>
                         </span>
                       ) : (
@@ -1485,7 +1500,7 @@ export function GroupSettings({
                               onClick={() => void confirmDeleteRoom()}
                               disabled={deleting || !wOnline}
                             >
-                              {t('原请求重试', 'Retry original request')}
+                              {t('用原请求重试', 'Retry original request')}
                             </button>
                           </span>
                         ) : (
@@ -1521,7 +1536,7 @@ export function GroupSettings({
                         disabled={deleting || !wOnline}
                         onClick={() => void confirmDeleteRoom()}
                       >
-                        {deleting ? t('正在解散并删除…', 'Deleting…') : t('确认解散并删除', 'Confirm dissolution and deletion')}
+                        {deleting ? t('正在解散并删除…', 'Deleting…') : t('确认解散并删除', 'Dissolve and delete')}
                       </button>
                     </ActionBar>
                   </div>
@@ -1537,8 +1552,8 @@ export function GroupSettings({
         title={t('放弃未保存的修改？', 'Discard unsaved changes?')}
         description={
           discardConfirm === 'members'
-            ? t('当前有尚未保存的群成员修改，返回将放弃这些更改。确认放弃吗？', 'You have unsaved group member changes. Going back will discard them. Continue?')
-            : t('当前有尚未保存的群聊名称修改，返回将放弃这些更改。确认放弃吗？', 'You have unsaved group name changes. Going back will discard them. Continue?')
+            ? t('返回将放弃未保存的成员变更。', 'Going back discards unsaved changes to group members.')
+            : t('返回将放弃未保存的群名修改。', 'Going back discards unsaved changes to the group name.')
         }
         danger
         busy={isBusy}

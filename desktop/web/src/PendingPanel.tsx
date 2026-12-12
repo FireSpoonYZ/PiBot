@@ -49,7 +49,7 @@ interface State {
 
 function intentLabel(method: DesktopUiIntent['method'], t: TextFn): string {
   switch (method) {
-    case 'createBot': return t('创建智能体', 'Create Bot');
+    case 'createBot': return t('创建 Bot', 'Create bot');
     case 'createScope': return t('创建群聊', 'Create group');
     case 'updateScope': return t('更新群聊', 'Update group');
     case 'deleteScope': return t('解散群聊', 'Dissolve group');
@@ -115,7 +115,7 @@ function RecordRow({
   const created = createdAt ? new Date(createdAt) : null;
   const hasActions = Boolean(action || extraActions);
   return (
-    <article className="pending-record">
+    <article className="pending-record" aria-label={title}>
       <div className="pending-record-head">
         <strong className="pending-record-title">{title}</strong>
         {created && !Number.isNaN(created.getTime()) && (
@@ -386,7 +386,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
     return (
       <RecordRow
         key={'message:' + item.id}
-        title={name ?? (item.kind === 'primary' ? t('智能体对话', 'Agent chat') : t('群聊', 'Group chat'))}
+        title={name ?? (item.kind === 'primary' ? t('Bot 对话', 'Bot chat') : t('群聊', 'Group chat'))}
         status={pendingRecordLabel(item, t)}
         statusClass={'pending-state-' + status}
         statusRole={status === 'rejected' ? 'alert' : 'status'}
@@ -407,7 +407,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 onClick={() => void this.run(identity, item, 'pending_cancel')}
                 disabled={busy}
               >
-                {t('取消发送', 'Cancel')}
+                {t('取消发送', 'Cancel send')}
               </button>
             )}
             {canOpen && (
@@ -423,7 +423,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
         ) : undefined}
         details={[
           t('目标设备 ', 'Target device ') + item.targetDeviceId,
-          item.kind === 'primary' ? t('智能体 ', 'Bot ') + item.botId : t('群聊 ', 'Group ') + item.scopeId,
+          item.kind === 'primary' ? 'Bot ' + item.botId : t('群聊 ', 'Group ') + item.scopeId,
           item.kind === 'primary' ? 'requestId ' + item.requestId : 'messageId ' + item.messageId,
           ...(item.lastError ? [item.lastError.code + ' · ' + item.lastError.outcome] : []),
         ]}
@@ -476,7 +476,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 onClick={() => void this.runIntent(identity, intent, 'remove')}
                 disabled={!!this.state.busyId}
               >
-                {t('删除记录', 'Remove')}
+                {t('删除记录', 'Remove record')}
               </button>
             )}
           </>
@@ -554,8 +554,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
               tone="attention"
               role="status"
               compact
-              title={t('当前未联网', 'Offline')}
-              detail={t('设备连接不可用。可查看或取消待发记录，恢复后可发送和核对。', 'Device connection unavailable. You can view or cancel queued items now, and send or verify once back online.')}
+              title={t('设备未连接', 'Device disconnected')}
+              detail={t('可查看或取消待发消息。重新连接后可发送和核对。', 'You can view or cancel queued messages. Reconnect to send or verify them.')}
             />
           )}
           {notice && (
@@ -582,7 +582,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
                     void this.loadFocused();
                   }}
                 >
-                  {t('重试', 'Retry')}
+                  {t('重新加载记录', 'Reload records')}
                 </Button>
               }
             />
@@ -614,10 +614,10 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 {loading
                   ? t('正在读取记录…', 'Loading records…')
                   : hasMore
-                    ? t('当前页暂无匹配记录，可继续加载。', 'No matching records on this page.')
+                    ? t('本页没有匹配的记录，可继续加载。', 'No matches on this page. Load more to keep looking.')
                     : showingHistory
                       ? t('暂无历史记录', 'No history yet')
-                      : t('没有待处理的记录', 'Nothing waiting to send')}
+                      : t('没有待处理的记录', 'No pending records')}
               </h4>
               {!loading && !hasMore && !showingHistory && transportConnected && (
                 <p>{t('未发送或待确认的消息会显示在这里。', 'Unsent and unconfirmed messages appear here.')}</p>

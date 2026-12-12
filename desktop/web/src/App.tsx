@@ -471,7 +471,7 @@ class App extends Component<AppProps, AppState> {
             id: 'desktop-files-skipped',
             tone: 'warning',
             title: this.props.t('部分项目已跳过（不支持文件夹或符号链接）', 'Some items were skipped (folders/symlinks unsupported)'),
-            detail: skipped.join('、'),
+            detail: skipped.join(this.props.t('、', ', ')),
           });
         },
       });
@@ -790,7 +790,7 @@ class App extends Component<AppProps, AppState> {
     this.props.notice.notify({
       id: 'desktop-bot-deeplink',
       tone: 'warning',
-      title: t('暂无法同步智能体目录，请重试以打开目标智能体', 'Unable to sync agent directory — retry to open the target agent'),
+      title: t('无法同步 Bot 目录，请重试以打开该 Bot。', 'Could not sync the bot directory. Retry to open the bot.'),
       detail,
       sticky: true,
       action: {
@@ -805,7 +805,7 @@ class App extends Component<AppProps, AppState> {
     this.props.notice.notify({
       id: 'desktop-bot-deeplink',
       tone: 'warning',
-      title: t('未找到目标智能体，可能已删除或尚未同步', 'Target agent not found — it may have been deleted or not yet synced'),
+      title: t('找不到该 Bot，可能已删除或尚未同步。', 'Bot not found. It may have been deleted or not yet synced.'),
       sticky: true,
       action: {
         label: t('返回中心管理', 'Back to Center Admin'),
@@ -1438,7 +1438,7 @@ class App extends Component<AppProps, AppState> {
                 <span className="rail-icon-wrap">
                   <Icon size={20} aria-hidden="true" />
                   {key === 'tasks' && identity && this.state.taskWaitingCount > 0 && (
-                    <span className="rail-count" aria-label={t(`${this.state.taskWaitingCount} 个任务待处理`, `${this.state.taskWaitingCount} tasks waiting`)}>
+                    <span className="rail-count" aria-label={t(`${this.state.taskWaitingCount} 个任务待处理`, this.state.taskWaitingCount === 1 ? '1 task waiting' : `${this.state.taskWaitingCount} tasks waiting`)}>
                       {this.state.taskWaitingCount > 99 ? '99+' : this.state.taskWaitingCount}
                     </span>
                   )}
@@ -1452,13 +1452,13 @@ class App extends Component<AppProps, AppState> {
                 className={'rail-item' + (this.state.view === 'pending' ? ' active' : '')}
                 onClick={() => this.openSendRecords()}
                 aria-pressed={this.state.view === 'pending'}
-                title={records.needsAttention ? t('有待处理的发送记录', 'Pending deliveries require attention') : t('发送记录', 'Pending')}
+                title={records.needsAttention ? t('有待处理的发送记录', 'Send records need attention') : t('发送记录', 'Send records')}
               >
                 <span className="rail-icon-wrap">
                   <FolderInput size={20} aria-hidden="true" />
                   {records.needsAttention && <span className="rail-count" aria-label={t('待处理', 'Needs attention')}>!</span>}
                 </span>
-                <span className="rail-label">{t('发送记录', 'Pending')}</span>
+                <span className="rail-label">{t('发送记录', 'Send records')}</span>
               </button>
             )}
           </div>
@@ -1764,7 +1764,7 @@ class App extends Component<AppProps, AppState> {
     } else if (view === 'pending' && identity && snapshot) {
       const deviceId = this.state.selectedDeviceId;
       if (!deviceId || (identity.kind === 'local' && deviceId !== identity.targetDeviceId)) {
-        overlayWorkspaceNode = <div className="empty-state">{t('选择设备后查看发送记录。', 'Select a device to view pending records.')}</div>;
+        overlayWorkspaceNode = <div className="empty-state">{t('选择设备后查看发送记录。', 'Select a device to view send records.')}</div>;
       } else {
         const viewKey = JSON.stringify([identity.profileId, identity.kind, deviceId]);
         const key = JSON.stringify([viewKey, identity.generation]);
@@ -1869,6 +1869,11 @@ function AppShell({
   );
 }
 
+function DesktopRetryButton({ onRetry }: { onRetry: () => void }) {
+  const t = useText();
+  return <button type="button" className="primary-button" onClick={onRetry}>{t('重试', 'Retry')}</button>;
+}
+
 /** 应用装配 ErrorBoundary：
  * 加载失败显示明确错误，提供只读重试。 */
 export class DesktopApp extends Component<
@@ -1902,11 +1907,7 @@ export class DesktopApp extends Component<
           <InlineBanner
             tone="danger"
             title={this.state.failed}
-            actions={
-              <button type="button" className="primary-button" onClick={() => this.setState({ failed: null })}>
-                重试
-              </button>
-            }
+            actions={<DesktopRetryButton onRetry={() => this.setState({ failed: null })} />}
           />
         </div>
       );

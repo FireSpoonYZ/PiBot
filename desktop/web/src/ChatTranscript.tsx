@@ -1278,7 +1278,7 @@ export function ChatTranscript({
           ref={setScrollNode}
           onScroll={handleTranscriptScroll}
           data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
-          aria-label={t('对话消息', 'Conversation')}
+          aria-label={t('对话消息', 'Conversation messages')}
         >
           <div ref={contentRef} className="desktop-transcript-content">
             {hasMore || loading || error ? (
@@ -1417,7 +1417,7 @@ export function ChatTranscript({
                 forceStick: true,
               });
             }}
-            aria-label={hasUnseenBelow ? t('查看最新消息', 'Jump to new messages') : t('回到底部', 'Scroll to bottom')}
+            aria-label={hasUnseenBelow ? t('查看新消息', 'Jump to new messages') : t('回到底部', 'Jump to latest')}
           >
             <ArrowDown size={18} aria-hidden="true" />
             <span>{hasUnseenBelow ? t('新消息', 'New messages') : t('回到底部', 'Jump to latest')}</span>

@@ -197,25 +197,25 @@ function ArchivedBots({
     if (action === 'delete') {
       setDeleteError('');
       if (!currentConnected || !currentBridge?.online) {
-        setDeleteError(t('永久删除失败 · 当前连接已断开，请恢复连接后再试。', 'Permanent delete failed · Connection is offline. Reconnect and try again.'));
+        setDeleteError(t('连接已断开，请重新连接后再删除。', 'Disconnected. Reconnect before deleting the bot.'));
         return;
       }
       if (!currentBot) {
-        setDeleteError(t('永久删除失败 · 未在当前归档列表中找到该智能体，请刷新确认。', 'Permanent delete failed · Target agent is no longer in the archived list. Refresh to verify.'));
+        setDeleteError(t('归档列表中找不到该 Bot，请刷新后核对。', 'Bot not found in the archive. Refresh the list to check.'));
         return;
       }
       if (!currentBot.online) {
-        setDeleteError(t('永久删除失败 · 目标设备当前离线，请待设备恢复在线后再试。', 'Permanent delete failed · Target device is currently offline. Retry when it is back online.'));
+        setDeleteError(t('目标设备已离线，请等设备上线后再删除。', 'The target device is offline. Wait until it is back online before deleting the bot.'));
         return;
       }
       if (currentBot.isPrimary) {
-        setDeleteError(t('永久删除失败 · 主智能体不可永久删除。', 'Permanent delete failed · Primary agent cannot be permanently deleted.'));
+        setDeleteError(t('不能永久删除主 Bot。', 'You cannot permanently delete the primary bot.'));
         return;
       }
     } else {
       setError('');
       if (!currentConnected || !currentBridge?.online || !currentBot || !currentBot.online) {
-        setError(t('恢复失败 · 当前连接或目标设备离线，请恢复在线后重试。', 'Restore failed · Connection or target device is offline. Reconnect and try again.'));
+        setError(t('无法恢复 Bot。请检查连接和目标设备是否在线后重试。', 'Could not restore the bot. Check the connection and make sure the target device is online, then try again.'));
         return;
       }
     }
@@ -233,7 +233,7 @@ function ArchivedBots({
           (item) => item.deviceId === currentBot.deviceId && item.botId === currentBot.botId,
         ) ?? null;
         if (result === false || !afterConnected || !afterBridge || !afterBridge.online || (afterBot && !afterBot.online)) {
-          setDeleteError(t('永久删除失败 · 连接已断开，未能确认删除结果，请恢复连接后刷新归档列表确认。', 'Permanent delete failed · Connection dropped before deletion could be confirmed. Reconnect and refresh the archive list to verify.'));
+          setDeleteError(t('连接已断开，无法确认是否已永久删除。请重新连接并刷新归档列表核对。', 'The connection dropped before permanent deletion could be confirmed. Reconnect and refresh the archive to check.'));
           return;
         }
         setDeleteError('');
@@ -321,6 +321,7 @@ function ArchivedBots({
                   <button
                     type="button"
                     className="quiet-button"
+                    aria-label={t(`查看对话：${bot.role}（${device}）`, `View chat: ${bot.role} (${device})`)}
                     onClick={() => onOpenHistory?.(bot)}
                   >
                     {t('查看对话', 'View chat')}
@@ -329,6 +330,7 @@ function ArchivedBots({
                     type="button"
                     className="secondary-button"
                     disabled={!online || busy !== null}
+                    aria-label={busy === key ? t('处理中…', 'Working…') : t(`恢复 ${bot.role}（${device}）`, `Restore ${bot.role} (${device})`)}
                     onClick={() => void run(bot, 'restore')}
                   >
                     <RotateCcw size={13} aria-hidden />
@@ -337,6 +339,7 @@ function ArchivedBots({
                   <button
                     type="button"
                     className="quiet-button danger-outline"
+                    aria-label={t(`永久删除 ${bot.role}（${device}）`, `Delete permanently: ${bot.role} (${device})`)}
                     disabled={!online || busy !== null}
                     onClick={() => {
                       setError('');
@@ -362,14 +365,14 @@ function ArchivedBots({
             setDeleteError('');
           }
         }}
-        title={t('永久删除智能体', 'Permanently delete agent')}
+        title={t('永久删除 Bot', 'Delete bot permanently')}
         overlayClassName="bs-confirm-overlay"
         className="bs-confirm-dialog"
         closeDisabled={confirmDeleteBusy}
       >
         <p className="secondary">
           {targetDeleteBot
-            ? t(`将永久删除 ${confirmDeleteDevice} 上的「${targetDeleteBot.role}」及其全部聊天历史，此操作无法撤销。`, `Permanently delete "${targetDeleteBot.role}" on ${confirmDeleteDevice} and all its chat history? This cannot be undone.`)
+            ? t(`将永久删除 ${confirmDeleteDevice} 上的「${targetDeleteBot.role}」及其所有对话记录和配置，无法恢复。`, `This permanently deletes “${targetDeleteBot.role}” on ${confirmDeleteDevice}, including all its chat history and settings. This cannot be undone.`)
             : ''}
         </p>
         {confirmDeleteBot && !deleteTargetOnline && (
@@ -377,16 +380,16 @@ function ArchivedBots({
             tone="warning"
             title={
               deleteTargetMissing
-                ? t('未在当前归档列表中找到该智能体', 'Agent not found in current archived list')
+                ? t('归档列表中找不到该 Bot', 'Bot not found in the archive')
                 : !bridgeOnline
                   ? t('当前连接已断开，无法永久删除', 'Connection lost — cannot permanently delete')
                   : liveDeleteBot?.isPrimary
-                    ? t('主智能体不可永久删除', 'Primary agent cannot be permanently deleted')
+                    ? t('不能永久删除主 Bot', 'You cannot permanently delete the primary bot')
                     : t('目标设备当前离线，无法永久删除', 'Target device is offline — cannot permanently delete')
             }
             description={
               deleteTargetMissing
-                ? t('该智能体可能已被恢复或删除，请关闭后刷新归档列表确认。', 'It may have already been restored or deleted. Close this dialog and refresh the archived list to verify.')
+                ? t('该 Bot 可能已恢复或删除。请关闭弹窗并刷新归档列表核对。', 'The bot may have been restored or deleted. Close this dialog and refresh the archive to check.')
                 : liveDeleteBot?.isPrimary
                   ? undefined
                   : t('请待中心连接与目标设备恢复在线后再执行删除。', 'Wait until both the center connection and target device are online before deleting.')
@@ -881,7 +884,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
                     <label className="settings-row settings-row-link settings-row-sub">
                       <span className="settings-row-label">{t('默认折叠工具输出', 'Collapse tool output by default')}</span>
                       <Switch
-                        label={t('默认折叠工具输出', 'Collapse Tool Output by Default')}
+                        label={t('默认折叠工具输出', 'Collapse tool output by default')}
                         checked={collapseToolOutput}
                         onChange={setCollapseToolOutput}
                       />

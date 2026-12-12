@@ -383,27 +383,38 @@ function isStaleLiveState(state: BotLiveState | null, cutoff: number): boolean {
 }
 
 function describeClearError(
-  action: '清空对话' | '/clear',
+  action: string,
   e: unknown,
   connected: boolean,
   formatErr: (err: unknown) => string,
+  t: ReturnType<typeof useText>,
 ): { message: string; isUnknown: boolean } {
   const err = toError(e);
+  const detail = formatErr(e);
   if (err.outcome === 'unconfirmed') {
     return {
       isUnknown: true,
-      message: `${action} 结果未确认（${formatErr(e)}）：${connected ? '已刷新历史核实状态' : '恢复连接后请刷新历史核实'}，当前输入与历史保留，不会自动重发。`,
+      message: t(
+        `${action} 结果尚未确认（${detail}）。${connected ? '正在刷新历史记录以核对结果' : '请在重新连接后刷新历史记录以核对结果'}。已保留输入和历史记录，不会自动重试。`,
+        `${action}: result unconfirmed (${detail}). ${connected ? 'Refreshing history to check the result' : 'Reconnect and refresh history to check the result'}. Your draft and history are kept. No automatic retry.`,
+      ),
     };
   }
   if (err.outcome === 'responded' && err.code === 'RUNTIME_BUSY') {
     return {
       isUnknown: false,
-      message: `${action} 未执行：Bot 当前忙碌（${formatErr(e)}），当前输入保留，请等待任务完成后重试。`,
+      message: t(
+        `Bot 正忙，未执行 ${action}（${detail}）。已保留输入，请在任务结束后重试。`,
+        `${action} did not run because the bot is busy (${detail}). Your draft is kept. Try again when the task finishes.`,
+      ),
     };
   }
   return {
     isUnknown: false,
-    message: `${action} 失败：${formatErr(e)}；当前输入与历史保留，不会自动重发。`,
+    message: t(
+      `${action} 失败：${detail}。已保留输入和历史记录，不会自动重试。`,
+      `${action} failed: ${detail}. Your draft and history are kept. No automatic retry.`,
+    ),
   };
 }
 
@@ -625,7 +636,7 @@ function truncate(s: string, n: number): string {
 }
 
 /** 按 pi-ai Message（pi-durable EntryRecord.model）真实结构提取安全文本行。 */
-function entryTextLines(entry: AnyRawEntry): string[] {
+function entryTextLines(entry: AnyRawEntry, t: ReturnType<typeof useText>): string[] {
   const lines: string[] = [];
   if (!Array.isArray(entry.model)) return lines;
   for (const raw of entry.model) {
@@ -642,35 +653,36 @@ function entryTextLines(entry: AnyRawEntry): string[] {
         if (!partRaw || typeof partRaw !== 'object') continue;
         const part = partRaw as Record<string, unknown>;
         if (part.type === 'text' && typeof part.text === 'string') lines.push(part.text);
-        else if (part.type === 'thinking' && typeof part.thinking === 'string') lines.push('[思考] ' + part.thinking);
-        else if (part.type === 'image') lines.push('[图片内容]');
+        else if (part.type === 'thinking' && typeof part.thinking === 'string') lines.push(t('[思考] ', '[Thinking] ') + part.thinking);
+        else if (part.type === 'image') lines.push(t('[图片]', '[Image]'));
         else if (part.type === 'toolCall' && typeof part.name === 'string') {
-          lines.push(`调用 ${part.name}`);
+          lines.push(t(`调用 ${part.name}`, `Tool call: ${part.name}`));
         }
       }
       continue;
     }
     if (role === 'toolResult' && typeof msg.toolName === 'string') {
-      lines.push(`[工具结果] ${msg.toolName}${msg.isError === true ? '（错误）' : ''}`);
+      lines.push(t('[工具结果] ', '[Tool result] ') + msg.toolName + (msg.isError === true ? t('（错误）', ' (error)') : ''));
     }
   }
   return lines.filter(Boolean);
 }
 
 function RawEntryRow({ entry }: { entry: AnyRawEntry }) {
+  const t = useText();
   const label = ({
-    'pi.user': '用户消息',
-    'pi.assistant': 'Bot 回复',
-    'pi.tool-result': '工具结果',
-    'pi.reset': '对话已清空',
-  } as Record<string, string>)[entry.kind] ?? '会话事件';
-  const summary = truncate(entryTextLines(entry).join('\n'), 320);
+    'pi.user': t('用户消息', 'User message'),
+    'pi.assistant': t('Bot 回复', 'Bot reply'),
+    'pi.tool-result': t('工具结果', 'Tool result'),
+    'pi.reset': t('对话已清空', 'Conversation cleared'),
+  } as Record<string, string>)[entry.kind] ?? t('会话事件', 'Conversation event');
+  const summary = truncate(entryTextLines(entry, t).join('\n'), 320);
   return (
     <div className="raw-entry">
       <strong>{label}</strong>
       {summary ? <p className="raw-entry-text">{summary}</p> : null}
       <details className="raw-entry-json">
-        <summary>事件 ID 与原始 JSON</summary>
+        <summary>{t('事件 ID 与原始 JSON', 'Event ID and raw JSON')}</summary>
         <p className="metadata">{String(entry.id)} · {entry.kind}</p>
         <pre>{JSON.stringify(entry, null, 2)}</pre>
       </details>
@@ -1436,7 +1448,7 @@ function CreateGroupForm({
           role="status"
           className="create-group-freeze-banner"
           title={t('上次建群结果尚未确认', 'Previous group request unconfirmed')}
-          detail={t('已保留原建群内容与成员列表，按原请求重试不会重复建群。', 'Request ID and members are frozen for safe retry without creating duplicates.')}
+          detail={t('已保留原建群内容和成员列表。用原请求重试不会重复建群。', 'The group details and member list are kept. Retrying the original request will not create a duplicate group.')}
           actions={
             <button
               type="button"
@@ -1612,7 +1624,7 @@ function CreateGroupForm({
           {busy
             ? t('正在创建群聊…', 'Creating group…')
             : frozenAttempt
-              ? t('重试创建群聊', 'Retry creating group')
+              ? t('用原请求重试', 'Retry original request')
               : activeMembers.length >= 2
                 ? t(`创建群聊 (${activeMembers.length})`, `Create group (${activeMembers.length})`)
                 : t('创建群聊', 'Create group')}
@@ -2222,8 +2234,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               className="composer-stop"
               onClick={onStop}
               disabled={stopDisabled}
-              aria-label={t('停止此 Bot', 'Stop this bot')}
-              title={t('停止当前执行并将排队消息撤回输入框', 'Stop current run and recall queued messages to input')}
+              aria-label={t('停止当前执行并将排队消息撤回输入框', 'Stop the current run and return queued messages to the input box')}
+              title={t('停止当前执行并将排队消息撤回输入框', 'Stop the current run and return queued messages to the input box')}
             >
               <Square size={14} aria-hidden="true" />
             </button>
@@ -2364,7 +2376,7 @@ function BotProfile({ api, centerApi, bot, page, onSaved }: {
   async function save() {
     const identity = api.identity;
     if (!identity || !api.transportConnected || profileInFlight.current || locked || isArchived) return;
-    if (!name.trim()) { setError(t('智能体名称必填', 'Bot name is required')); return; }
+    if (!name.trim()) { setError(t('请输入 Bot 名称。', 'Enter a bot name.')); return; }
     profileInFlight.current = true;
     setProfileBusy(true);
     setError(null);
@@ -2650,7 +2662,7 @@ function PrimaryChatPane({
   const online = api.transportConnected && readsActive;
   /** 目标离线时带设备/Bot 上下文；其余错误原样 code: message。 */
   const tErr = (e: unknown): string =>
-    isTargetOfflineError(e) ? `目标 ${deviceName}（${bot.role}）离线：${errText(e)}` : errText(e);
+    isTargetOfflineError(e) ? t(`目标 ${deviceName}（${bot.role}）离线：`, `${deviceName} (${bot.role}) is offline: `) + errText(e) : errText(e);
   const isArchived = Boolean(bot.archivedAt);
   const isPrimary = Boolean(bot.isPrimary);
   const compactOverlay = useCompactLayout(INSPECTOR_COMPACT_QUERY);
@@ -3153,7 +3165,7 @@ function PrimaryChatPane({
       });
     } catch (e) {
       if (mountedRef.current && sessionKey(api.identity) === sess) {
-        setManageError(`设为主 Bot 失败：${tErr(e)}`);
+        setManageError(t('设为主 Bot 失败：', 'Could not set as primary bot: ') + tErr(e));
         reportUnlessTargetOffline(api, e);
       }
     } finally {
@@ -3210,7 +3222,7 @@ function PrimaryChatPane({
       });
     } catch (e) {
       if (mountedRef.current && sessionKey(api.identity) === sess) {
-        setManageError(`恢复失败：${tErr(e)}`);
+        setManageError(t('恢复失败：', 'Restore failed: ') + tErr(e));
         reportUnlessTargetOffline(api, e);
       }
     } finally {
@@ -3237,7 +3249,7 @@ function PrimaryChatPane({
       onBotDeleted(bot.botId);
     } catch (e) {
       if (mountedRef.current && sessionKey(api.identity) === sess) {
-        setManageError(`删除失败：${tErr(e)}`);
+        setManageError(t('删除失败：', 'Delete failed: ') + tErr(e));
       }
     } finally {
       if (!deleted) readScope.resume();
@@ -3283,7 +3295,7 @@ function PrimaryChatPane({
       }, 2200);
     } catch (e) {
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
-      const { message, isUnknown } = describeClearError('清空对话', e, api.transportConnected, tErr);
+      const { message, isUnknown } = describeClearError(t('清空对话', 'Clear conversation'), e, api.transportConnected, tErr, t);
       setManageError(message);
       if (isUnknown && api.transportConnected) void loadRawLatest('full');
       reportUnlessTargetOffline(api, e);
@@ -3369,7 +3381,7 @@ function PrimaryChatPane({
           id: 'chat-files-drop-skipped',
           tone: 'warning',
           title: t('部分项目已跳过（不支持文件夹或符号链接）', 'Some items were skipped (folders/symlinks unsupported)'),
-          detail: skipped.join('、'),
+          detail: skipped.join(t('、', ', ')),
         });
       }
       if (uploaded.length === 0) return;
@@ -3417,7 +3429,7 @@ function PrimaryChatPane({
         if (!mountedRef.current) return;
         const err = toError(e);
         if (err.code === 'CANCELLED') return;
-        setSendError('上传文件到中心失败：' + err.message);
+        setSendError(t('上传文件到中心失败：', 'Upload to Center failed: ') + err.message);
       });
   }, [filesTransport, insertUploadedFilesIfSameContext, isArchived, uploadStrip.upsert]);
 
@@ -3567,7 +3579,7 @@ function PrimaryChatPane({
       if (ref && isCurrentSession() && !lockedRef.current) addFile(ref);
     } catch (e) {
       if (!isCurrentSession()) return;
-      setSendError('选择文件失败：' + errText(e));
+      setSendError(t('选择文件失败：', 'Could not select the file: ') + errText(e));
     }
   }
 
@@ -3584,7 +3596,7 @@ function PrimaryChatPane({
     if (input === 'clipboard' && !api.pickImages) return;
     const nativeSource: DesktopImagePickSource | null =
       input === 'clipboard' ? 'clipboard' : pastedFiles ? null : api.pickImages ? 'files' : null;
-    const errorPrefix = nativeSource === 'clipboard' ? '粘贴图片失败：' : '选择图片失败：';
+    const errorPrefix = nativeSource === 'clipboard' ? t('粘贴图片失败：', 'Could not paste the image: ') : t('选择图片失败：', 'Could not select images: ');
     const frozenIdentity = identity;
     const frozenEditEntryId = activeEditing?.entryId ?? null;
     const composerKey = composer.key;
@@ -3608,13 +3620,13 @@ function PrimaryChatPane({
         }
         if (!isCurrentSession()) return;
         if (baseAttachments.length + queued.length > IMAGE_MAX_COUNT) {
-          setSendError(`最多 ${IMAGE_MAX_COUNT} 张图片，本次未上传。`);
+          setSendError(t(`最多 ${IMAGE_MAX_COUNT} 张图片，本次未上传。`, `Limit: ${IMAGE_MAX_COUNT} images. No new images were uploaded.`));
           return;
         }
         const totalBytes = baseAttachments.reduce((sum, a) => sum + a.size, 0)
           + queued.reduce((sum, s) => sum + s.size, 0);
         if (totalBytes > IMAGE_MAX_TOTAL_BYTES) {
-          setSendError(`图片总大小超过 ${IMAGE_MAX_TOTAL_BYTES / 1048576}MB，本次未上传。`);
+          setSendError(t(`图片总大小超过 ${IMAGE_MAX_TOTAL_BYTES / 1048576} MB，本次未上传。`, `Images exceed the ${IMAGE_MAX_TOTAL_BYTES / 1048576} MB total limit. No new images were uploaded.`));
           return;
         }
         for (const source of queued) {
@@ -3726,7 +3738,7 @@ function PrimaryChatPane({
     setSlashBusy(command);
     setSendState('sending');
     setSendError(null);
-    setSendNotice({ text: command === '/clear' ? '正在清空对话…' : '正在压缩上下文…' });
+    setSendNotice({ text: command === '/clear' ? t('正在清空对话…', 'Clearing conversation…') : t('正在压缩上下文…', 'Compacting context…') });
     try {
       const result = await api.call(current, command === '/clear' ? 'clearHistory' : 'compact', { botId: bot.botId });
       if (command === '/clear') {
@@ -3765,10 +3777,10 @@ function PrimaryChatPane({
       void refreshContextStatus();
       setSendNotice({
         text: command === '/clear'
-          ? '已清空当前对话并重置上下文'
+          ? t('已清空当前对话并重置上下文', 'Conversation cleared and context reset')
           : (result as CompactResult | undefined)?.compacted
-            ? '已压缩较早的上下文'
-            : '没有可压缩的历史',
+            ? t('已压缩较早的上下文', 'Earlier context compacted')
+            : t('没有可压缩的历史记录', 'No history to compact'),
       });
       window.setTimeout(() => {
         if (isCurrentSession()) setSendNotice(null);
@@ -3778,12 +3790,16 @@ function PrimaryChatPane({
       setSendNotice(null);
       emitTransientEvent('confused');
       if (command === '/clear') {
-        const { message, isUnknown } = describeClearError('/clear', e, api.transportConnected, tErr);
+        const { message, isUnknown } = describeClearError('/clear', e, api.transportConnected, tErr, t);
         setSendError(message);
         if (isUnknown && api.transportConnected) void loadRawLatest('full');
         reportUnlessTargetOffline(api, e);
       } else {
-        setSendError(command + ' 失败：' + tErr(e) + '；当前输入与历史保留，不会当普通消息发送。');
+        const detail = tErr(e);
+        setSendError(t(
+          `${command} 失败：${detail}。已保留输入和历史记录，命令不会作为普通消息发送。`,
+          `${command} failed: ${detail}. Your draft and history are kept. The command will not be sent as a chat message.`,
+        ));
         reportUnlessTargetOffline(api, e);
       }
     } finally {
@@ -3884,9 +3900,12 @@ function PrimaryChatPane({
     } catch (e) {
       if (!stillEditing()) return;
       if (toError(e).code === 'RUNTIME_BUSY') {
-        setSendError('Bot 忙碌时无法编辑历史消息，当前编辑内容已保留，请稍后重试或按 Esc 取消。');
+        setSendError(t(
+          'Bot 正忙，暂时无法编辑历史消息。已保留修改，请稍后重试或按 Esc 取消。',
+          'You cannot edit earlier messages while the bot is busy. Your edits are kept. Try again later or press Esc to cancel.',
+        ));
       } else {
-        setSendError('编辑重发失败：' + tErr(e));
+        setSendError(t('修改后的消息发送失败：', 'Could not resend the edited message: ') + tErr(e));
         reportUnlessTargetOffline(api, e);
       }
     } finally {
@@ -4005,14 +4024,14 @@ function PrimaryChatPane({
       if (result.kind === 'superseded') return;
       if (current()) {
         if (result.kind === 'not-sent') {
-          setSendError('消息未入队，原输入已保留，可直接编辑。');
+          setSendError(t('消息未入队，原输入已保留，可直接编辑。', 'Message was not queued. Your draft is ready to edit.'));
         } else if (result.kind === 'queued') {
-          setSendNotice({ text: '消息仍待发送，请从发送记录显式发送。', showRecordAction: true });
+          setSendNotice({ text: t('消息仍待发送，请在“发送记录”中手动发送。', 'Message still queued. Send it manually from Send records.'), showRecordAction: true });
         } else if (result.kind === 'rejected') {
           emitTransientEvent('confused');
           setSendError(result.record.lastError?.code === 'MODEL_NO_VISION'
             ? 'MODEL_NO_VISION: model does not accept image input'
-            : '设备未接收消息。详情见发送记录。');
+            : t('设备未接收消息。详情见“发送记录”。', 'The device did not accept the message. See Send records for details.'));
         } else if (result.kind === 'accepted') {
           if (result.receipt) setTurnAdmission(readTurnAdmission(result.receipt.admission));
           setSendNotice(null);
@@ -4062,14 +4081,14 @@ function PrimaryChatPane({
     if (outcome.recordId) setLastSendRecordId(outcome.recordId);
     if (outcome.disposition === 'queued') {
       setSendError(null);
-      setSendNotice({ text: '消息仍在发送记录中，未自动发送。', showRecordAction: true });
+      setSendNotice({ text: t('消息仍在“发送记录”中，未自动发送。', 'The message is still in Send records. It was not sent automatically.'), showRecordAction: true });
     } else if (outcome.disposition === 'accepted') {
       setSendError(null);
       setSendNotice(null);
       onLiveActivityRef.current?.();
     } else if (outcome.disposition === 'rejected') {
       setSendNotice(null);
-      setSendError('设备未接收消息。详情见发送记录。');
+      setSendError(t('设备未接收消息。详情见“发送记录”。', 'The device did not accept the message. See Send records for details.'));
     } else if (!silent) {
       setSendError(outcome.note);
     }
@@ -4136,7 +4155,11 @@ function PrimaryChatPane({
     } catch (e) {
       if (currentAdmission()?.phase !== 'failed') return;
       reportUnlessTargetOffline(api, e);
-      setSendError('重试结果尚未确认：' + tErr(e) + '。原消息记录已保留，可稍后再次重试，不会重复发送。');
+      const detail = tErr(e);
+      setSendError(t(
+        `重试结果尚未确认：${detail}。已保留原消息记录，可稍后重试，不会重复发送。`,
+        `Retry unconfirmed: ${detail}. The original message record is kept. You can retry later without sending a duplicate.`,
+      ));
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');
@@ -4151,7 +4174,7 @@ function PrimaryChatPane({
       return;
     }
     if (composer.attempt) {
-      setSendError('当前存在未确认的发送，请先处理后再恢复失败消息。');
+      setSendError(t('请先处理尚未确认的发送，再恢复失败的消息。', 'Resolve the unconfirmed send before restoring the failed message.'));
       return;
     }
     const target = captureQueueTarget(current, 'manual');
@@ -4172,7 +4195,7 @@ function PrimaryChatPane({
       onLiveActivityRef.current?.();
     } catch (e) {
       if (!isCurrentSession()) return;
-      setSendError('恢复编辑失败：' + tErr(e));
+      setSendError(t('恢复编辑失败：', 'Could not restore the message for editing: ') + tErr(e));
       reportUnlessTargetOffline(api, e);
     } finally {
       if (mountedRef.current) setQueueBusy(false);
@@ -4672,7 +4695,7 @@ function PrimaryChatPane({
         }
         handle = h;
         h.ready.catch((e) => {
-          onObserveTerminal({ kind: 'error', error: e, prefix: '观察建立失败：' });
+          onObserveTerminal({ kind: 'error', error: e, prefix: t('观察建立失败：', 'Could not start live updates: ') });
         });
       } catch (e) {
         onObserveTerminal({ kind: 'error', error: e });
@@ -4704,7 +4727,7 @@ function PrimaryChatPane({
   async function recallQueuedItems(items: readonly UnifiedQueuedStripItem[], restore = true) {
     if (!identity || queueBusy || !readsActive || isArchived) return;
     if (restore && composer.attempt) {
-      setSendError('当前存在未确认的发送，请先处理后再撤回排队消息。');
+      setSendError(t('请先处理尚未确认的发送，再撤回排队消息。', 'Resolve the unconfirmed send before recalling queued messages.'));
       return;
     }
     if (disabled) return;
@@ -4745,7 +4768,7 @@ function PrimaryChatPane({
     } catch (e) {
       if (!isCurrentSession()) return;
       if (toError(e).code !== 'SUBMISSION_NOT_FOUND') {
-        setSendError('立即插入失败：' + tErr(e));
+        setSendError(t('立即插入失败：', 'Could not insert the message now: ') + tErr(e));
         reportUnlessTargetOffline(api, e);
       }
     } finally {
@@ -4877,7 +4900,7 @@ function PrimaryChatPane({
     : null;
   const hasDurableQuestionnaire = questionnaireLive && (live.durableWaits?.length ?? 0) > 0;
   const awaitingAnswer = pendingQuestionnaire?.kind === 'questionnaire'
-    ? `等待你确认 · ${pendingQuestionnaire.questions.length} 题`
+    ? t(`等待你确认 · ${pendingQuestionnaire.questions.length} 题`, `Waiting for your answer · ${pendingQuestionnaire.questions.length} ${pendingQuestionnaire.questions.length === 1 ? 'question' : 'questions'}`)
     : hasDurableQuestionnaire && !liveBusy ? t('等待你确认', 'Waiting for your answer') : null;
   const focusQuestionnaire = transcriptActive && questionnaireLive && questionnaireRequestId &&
     (live.busy || live.durableWaits?.some(wait => wait.requestId === questionnaireRequestId))
@@ -5219,15 +5242,24 @@ function PrimaryChatPane({
     if (taskActionFailure) {
       const failureText =
         taskActionFailure.kind === 'answer_prompt'
-          ? `任务「${taskActionFailure.taskTitle}」澄清答复未同步（聊天消息已发出）：${taskActionFailure.error}`
+          ? t(
+              `聊天消息已发送，但答复未同步到任务「${taskActionFailure.taskTitle}」：${taskActionFailure.error}`,
+              `Chat message sent, but the answer did not sync to “${taskActionFailure.taskTitle}”: ${taskActionFailure.error}`,
+            )
           : taskActionFailure.kind === 'confirm_plan'
-            ? `任务「${taskActionFailure.taskTitle}」确认计划失败：${taskActionFailure.error}`
-            : `任务「${taskActionFailure.taskTitle}」任务备注未同步（聊天消息已发出）：${taskActionFailure.error}`;
+            ? t(
+                `任务「${taskActionFailure.taskTitle}」的计划确认失败：${taskActionFailure.error}`,
+                `Could not confirm the plan for “${taskActionFailure.taskTitle}”: ${taskActionFailure.error}`,
+              )
+            : t(
+                `聊天消息已发送，但备注未同步到任务「${taskActionFailure.taskTitle}」：${taskActionFailure.error}`,
+                `Chat message sent, but the note did not sync to “${taskActionFailure.taskTitle}”: ${taskActionFailure.error}`,
+              );
       items.push({
         id: 'task-action-failure',
         priority: 90,
         tone: 'danger',
-        label: '任务同步失败',
+        label: t('任务同步失败', 'Task sync failed'),
         defaultExpanded: true,
         render: () => (
           <InlineBanner
@@ -5243,7 +5275,7 @@ function PrimaryChatPane({
                   disabled={taskActionRetrying}
                   onClick={() => onRetryTaskAction?.()}
                 >
-                  {taskActionRetrying ? '重试中…' : '仅重试任务动作'}
+                  {taskActionRetrying ? t('重试中…', 'Retrying…') : t('仅重试任务操作', 'Retry task action only')}
                 </button>
                 <button
                   type="button"
@@ -5251,7 +5283,7 @@ function PrimaryChatPane({
                   disabled={taskActionRetrying}
                   onClick={() => onDismissTaskAction?.()}
                 >
-                  忽略
+                  {t('忽略', 'Dismiss')}
                 </button>
               </>
             }
@@ -6243,14 +6275,14 @@ function PrimaryChatPane({
 
       <ConfirmDialog
         open={confirmDelete && !isPrimary}
-        title={`永久删除 Bot「${bot.role}」`}
-        description={`确定要永久删除 Bot「${bot.role}」吗？删除后该 Bot 的所有对话历史与配置将永久清除，此操作不可撤销。`}
+        title={t(`永久删除 Bot「${bot.role}」？`, `Permanently delete bot “${bot.role}”?`)}
+        description={t('此 Bot 的所有对话记录和配置都将永久删除，无法恢复。', 'This permanently deletes all chat history and settings for this bot. This cannot be undone.')}
         danger
         busy={manageBusy}
         disabled={!online}
         error={manageError}
-        cancelLabel="取消"
-        confirmLabel={manageAction === 'delete' ? '删除中…' : '永久删除 Bot'}
+        cancelLabel={t('取消', 'Cancel')}
+        confirmLabel={manageAction === 'delete' ? t('删除中…', 'Deleting…') : t('永久删除 Bot', 'Delete bot permanently')}
         onCancel={() => {
           if (!manageBusy) {
             setConfirmDelete(false);
@@ -6278,14 +6310,14 @@ function PrimaryChatPane({
 
       <ConfirmDialog
         open={confirmClear && !isArchived}
-        title={`清空「${bot.role}」的当前对话`}
-        description={`确定要清空 Bot「${bot.role}」的当前对话上下文与历史记录吗？此操作不可撤销。`}
+        title={t(`清空「${bot.role}」的当前对话？`, `Clear the current conversation with “${bot.role}”?`)}
+        description={t('当前对话的上下文和历史记录都将清空，无法恢复。', 'This clears the context and history of this conversation. This cannot be undone.')}
         danger
         busy={manageBusy}
         disabled={!online || slashBusy !== null}
         error={manageError}
-        cancelLabel="取消"
-        confirmLabel={manageAction === 'clear' ? '清空中…' : '清空当前对话'}
+        cancelLabel={t('取消', 'Cancel')}
+        confirmLabel={manageAction === 'clear' ? t('清空中…', 'Clearing…') : t('清空当前对话', 'Clear conversation')}
         onCancel={() => {
           if (!manageBusy) {
             setConfirmClear(false);
@@ -6425,7 +6457,7 @@ export function BotChats({
       generation: sess,
       botId: bot.botId,
       name: bot.role,
-      deviceName: boardDevices.find(device => device.deviceId === bot.deviceId)?.displayName || bot.deviceName || '未命名设备',
+      deviceName: boardDevices.find(device => device.deviceId === bot.deviceId)?.displayName || bot.deviceName || t('未命名设备', 'Unnamed device'),
       avatarKey: botAvatarKey(bot),
       isPrimary: bot.isPrimary,
       online: online && bot.online && reachable,
@@ -6843,13 +6875,13 @@ export function BotChats({
                 const devName = directory.devices.find((d) => d.deviceId === e.deviceId)?.displayName || e.deviceId;
                 return `${devName}: ${errText(e)}`;
               })
-              .join('；')
+              .join(t('；', '; '))
           : null,
       );
       return botDirectoryChangeFeed && directory.changeFeed === 'push' ? 'push' : 'poll';
     } catch (e) {
       if (seq.current === n && sessionRef.current === localSess) {
-        setBotsError(`目录读取失败：${errText(e)}`);
+        setBotsError(t('目录读取失败：', 'Could not load the bot directory: ') + errText(e));
         // 整体目录失败：旧缓存不得继续冒充在线，绿点全部熄灭；下次成功刷新自然恢复。
         setBots((old) => old.map((b) => ({ ...b, online: false })));
         setDevices((old) => old.map((d) => ({ ...d, online: false })));
@@ -7035,7 +7067,7 @@ export function BotChats({
   const scopeSources = useMemo(() => {
     if (!identity || !profileReady) return [];
     const onlineByDevice = new Map(devices.map((d) => [d.deviceId, d.online]));
-    const nameByDevice = new Map(devices.map((d) => [d.deviceId, d.displayName || '未命名设备']));
+    const nameByDevice = new Map(devices.map((d) => [d.deviceId, d.displayName || t('未命名设备', 'Unnamed device')]));
     const hostDeviceIds = [...new Set(bots.map((b) => b.deviceId))]
       .filter(deviceId => identity.kind !== 'local' || deviceId === identity.targetDeviceId);
     return hostDeviceIds.map((deviceId) => ({
@@ -7524,7 +7556,7 @@ export function BotChats({
       try {
         const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
         if (!botApi.identity || !botApi.transportConnected) {
-          throw new Error('目标设备离线或未连接');
+          throw new Error(t('目标设备离线或未连接', 'The target device is offline or disconnected'));
         }
         const updated = await botApi.call(botApi.identity, 'archiveBot', { botId: targetBot.botId });
         if (sessionRef.current !== localSess) return;
@@ -7551,7 +7583,7 @@ export function BotChats({
         triggerLoadBots();
       } catch (e) {
         if (sessionRef.current === localSess) {
-          setBotActionError(`归档「${targetBot.role}」失败：${errText(e)}`);
+          setBotActionError(t(`归档「${targetBot.role}」失败：`, `Could not archive “${targetBot.role}”: `) + errText(e));
           reportUnlessTargetOffline(api, e);
         }
         throw e;
@@ -7568,7 +7600,7 @@ export function BotChats({
       try {
         const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
         if (!botApi.identity || !botApi.transportConnected) {
-          throw new Error('目标设备离线或未连接');
+          throw new Error(t('目标设备离线或未连接', 'The target device is offline or disconnected'));
         }
         const updated = await botApi.call(botApi.identity, 'unarchiveBot', { botId: targetBot.botId });
         if (sessionRef.current !== localSess) return;
@@ -7586,7 +7618,7 @@ export function BotChats({
         triggerLoadBots();
       } catch (e) {
         if (sessionRef.current === localSess) {
-          setBotActionError(`恢复「${targetBot.role}」失败：${errText(e)}`);
+          setBotActionError(t(`恢复「${targetBot.role}」失败：`, `Could not restore “${targetBot.role}”: `) + errText(e));
           reportUnlessTargetOffline(api, e);
         }
         throw e;
@@ -7598,10 +7630,10 @@ export function BotChats({
   const deleteBotEntry = useCallback(
     async (targetBot: BotDirectoryEntry) => {
       if (!identity || !api.transportConnected) {
-        throw new Error(t('连接已断开，无法删除已归档智能体', 'Disconnected; unable to delete archived bot'));
+        throw new Error(t('连接已断开，无法删除已归档的 Bot。', 'Disconnected. Cannot delete the archived bot.'));
       }
       if (targetBot.isPrimary) {
-        throw new Error(t('主智能体不可删除，请先将其他智能体设为主智能体', 'Primary bot cannot be deleted; set another bot as primary first'));
+        throw new Error(t('不能删除主 Bot。请先将其他 Bot 设为主 Bot。', 'You cannot delete the primary bot. Choose another primary bot first.'));
       }
       const localSess = sessionRef.current;
       setBotActionError(null);
@@ -7611,7 +7643,7 @@ export function BotChats({
       try {
         const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
         if (!botApi.identity || !botApi.transportConnected) {
-          throw new Error('目标设备离线或未连接');
+          throw new Error(t('目标设备离线或未连接', 'The target device is offline or disconnected'));
         }
         const targetIdentity = botApi.identity;
         await deleteBotAndVerify(
@@ -7636,7 +7668,7 @@ export function BotChats({
         setBots((old) =>
           old.filter((b) => !(b.deviceId === targetBot.deviceId && b.botId === targetBot.botId)),
         );
-        setBotDeletionNotice(`「${targetBot.role}」已删除`);
+        setBotDeletionNotice(t(`已删除「${targetBot.role}」`, `Deleted “${targetBot.role}”`));
         triggerLoadBots();
         refreshGroups();
       } finally {
@@ -7792,7 +7824,7 @@ export function BotChats({
       updateDeleteGroupModal(scopeId, (cur) => ({
         ...cur,
         loadingLatest: false,
-        loadError: t('所属设备当前未连接或离线，无法读取最新群状态以解散群聊。', 'Authority device is offline or disconnected; unable to load latest group state.'),
+        loadError: t('群聊管理设备未连接，无法读取最新群聊信息。请重新连接后再解散。', 'The managing device is disconnected. Reconnect to load the latest group details before dissolving the group.'),
       }));
       return;
     }
@@ -7879,7 +7911,7 @@ export function BotChats({
     if (!wApi || !wIdentity || !wApi.transportConnected) {
       updateDeleteGroupModal(scopeId, (cur) => ({
         ...cur,
-        deleteError: t('所属设备当前未连接或离线，无法执行解散并删除。', 'Authority device is offline or disconnected; unable to dissolve group.'),
+        deleteError: t('群聊管理设备未连接，暂时无法解散并删除群聊。', 'The managing device is disconnected. Reconnect to dissolve and delete the group.'),
       }));
       return;
     }
@@ -7924,7 +7956,7 @@ export function BotChats({
             latestScope: null,
             requestId: crypto.randomUUID(),
             deleting: false,
-            deleteError: t('群状态已被更新（版本冲突），请点击“重新读取最新状态”后再确认解散。', 'Group state changed (revision conflict). Reload latest state before dissolving.'),
+            deleteError: t('群聊信息已更新。请重新读取最新状态后再确认解散。', 'Group details changed. Reload the latest status before confirming deletion.'),
           }));
         } else {
           updateDeleteGroupModal(scopeId, (cur) => ({
@@ -7938,7 +7970,10 @@ export function BotChats({
           ...cur,
           deleting: false,
           lockedUnknown: true,
-          deleteError: t(`解散结果尚未确认：${errText(e)}；为防重复提交已锁定，请关闭弹窗并刷新群列表核对状态，不会自动重试。`, `Dissolve outcome unconfirmed: ${errText(e)}. Locked to prevent duplicate submission; close and refresh group list to verify.`),
+          deleteError: t(
+            `尚未确认群聊是否已解散：${errText(e)}。为防止重复提交，已锁定请求，不会自动重试。请关闭弹窗并刷新群聊列表核对。`,
+            `Could not confirm whether the group was dissolved: ${errText(e)}. The request is locked to prevent duplicates and will not retry automatically. Close this dialog and refresh the group list to check.`,
+          ),
         }));
       }
     } finally {
@@ -8274,8 +8309,8 @@ export function BotChats({
           if (!targetBot || unreachableLocal) {
             setTaskBoardNotice(
               hasDeviceId
-                ? `目标 Bot 不可用（设备 ${deviceId} · ${botId} 不在当前可用目录中）`
-                : `目标 Bot 不可用（${botId} 不在当前可用目录中）`,
+                ? t(`当前目录中无法使用该 Bot（设备 ${deviceId} · ${botId}）`, `Bot unavailable in the current directory (device ${deviceId} · ${botId})`)
+                : t(`当前目录中无法使用该 Bot（${botId}）`, `Bot unavailable in the current directory (${botId})`),
             );
             return;
           }
@@ -8983,7 +9018,7 @@ export function BotChats({
             {deleteBotModal ? (
               <div className="confirm-action-body">
                 <Dialog.Description>
-                  {t(`确定要永久删除 Bot「${deleteBotModal.bot.role}」吗？删除后该 Bot 的所有对话历史与人设配置将永久清除，此操作不可撤销。`, `Permanently delete "${deleteBotModal.bot.role}"? All chat history and persona configuration will be removed and cannot be undone.`)}
+                  {t(`将永久删除「${deleteBotModal.bot.role}」及其所有对话记录和人设配置，无法恢复。`, `This permanently deletes “${deleteBotModal.bot.role}”, including all its chat history and persona settings. This cannot be undone.`)}
                 </Dialog.Description>
                 {deleteBotModal.error ? (
                   <InlineBanner compact tone="danger" title={deleteBotModal.error} />
@@ -9047,7 +9082,7 @@ export function BotChats({
                 <Dialog.Description>
                   {t(`确定要解散并删除群聊「${deleteGroupModal.title}」吗？`, `Dissolve and permanently delete group "${deleteGroupModal.title}"?`)}
                   {dissolveDeviceNames.length ? t(`涉及 ${dissolveDeviceNames.length} 台参与设备（${dissolveDeviceNames.join('、')}）。`, ` Involves ${dissolveDeviceNames.length} devices (${dissolveDeviceNames.join(', ')}).`) : ''}
-                  {t('群聊历史和成员关系会被永久删除。', ' Group history and membership will be permanently deleted.')}
+                  {t('群聊历史和成员关系将永久删除，无法恢复。', ' Group history and membership will be permanently deleted. This cannot be undone.')}
                 </Dialog.Description>
                 {deleteGroupModal.loadingLatest ? (
                   <InlineBanner compact tone="info" role="status" title={t('正在读取最新群状态…', 'Loading latest group state…')} />
