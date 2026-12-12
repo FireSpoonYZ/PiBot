@@ -623,8 +623,6 @@ export async function openRuntime(options) {
   let googleSetup = null;
   let submitGoogleSetupTurn = null;
   let coreExtensions = [];
-  let toolSearchExtension = null;
-  const botHostExtensionsFor = (botId) => browserSetup?.extensionsForBot(botId) ?? [];
   const proactiveAssistantByBot = new Map(); // botId -> { role, accounts }
   const dedicatedAllowedPluginExtNamesByBot = new Map(); // botId -> Set<string>
   const getProactiveAssistantConfig = (botId) => proactiveAssistantByBot.get(botId) ?? null;
@@ -669,11 +667,6 @@ export async function openRuntime(options) {
     }
     dedicatedAllowedPluginExtNamesByBot.set(botId, allowed);
   }
-  const proactiveProfileOptions = {
-    getToolSearchExtension: () => toolSearchExtension,
-    getProactiveAssistantConfig,
-    dedicatedAllowedPluginExtNamesByBot,
-  };
   let online = false;
   let closing = false;
   let maintenance = false;
@@ -776,6 +769,49 @@ export async function openRuntime(options) {
       throw new AggregateError(failures.map((result) => result.reason), `env cleanup failed for ${failures.length} environment(s)`);
     }
   };
+
+  /** 会话按需读取当前模型、SOUL 和扩展，不在启动接线时缓存。 */
+  function profileFor(botId, workMeta) {
+    const selection = botModels[botId] ?? {};
+    const modelRef = selection.modelRef ?? null;
+    let model;
+    if (typeof modelRef === 'string' && modelRef.trim() !== '') {
+      try { model = parseModelRef(modelRef.trim()); } catch { /* ignore invalid ref during profile snapshot */ }
+    }
+    const soul = host.getBotSoul(botId).text;
+    const instructions = workMeta ? workInstructions(soul, workMeta) : (soul === '' ? null : soul);
+    const pluginExtensions = plugins.extensionsFor(botId);
+    const botHostExtensions = browserSetup?.extensionsForBot(botId) ?? [];
+    const antigravity = model?.provider === ANTIGRAVITY_PROVIDER_ID;
+    const codemodeOnly = antigravity || Boolean(selection.codemodeOnly);
+    const codemodeEnabled = Boolean(selection.codemode) || codemodeOnly;
+    const { isDedicated, selectedExtensions, selectedPluginExtensions } = selectBotExtensions({
+      coreExtensions,
+      botHostExtensions,
+      pluginExtensions,
+      codemodeEnabled,
+      codemodeExtension,
+      finalBudgetExtension,
+      toolSearchExtension,
+      proactiveAssistant: getProactiveAssistantConfig(botId),
+      allowedDedicatedPluginExtensionNames: dedicatedAllowedPluginExtNamesByBot.get(botId) ?? null,
+    });
+    // thinkingLevel 总是给出：(null 表示 SDK 默认) 才能让 reload 后重应用人格时回写变更。
+    return {
+      // 中心权威 cwd：空闲边界/绑定重入时经 agentProfileChange 写回已映射会话。
+      cwd: host.getBot(botId)?.cwd,
+      instructions,
+      selectedExtensions,
+      pluginTools: selectedPluginExtensions.flatMap((extension) => extension.tools ?? []),
+      strictTools: isDedicated,
+      thinkingLevel: selection.thinkingLevel ?? null,
+      codemode: codemodeEnabled,
+      codemodeOnly,
+      antigravity,
+      ...(model ? { model } : {}),
+    };
+  }
+
   // 每 Bot 准入队列归本 Runtime：send/设置/工作操作共用，关闭时先拒新准入再排空。
   const bots = createBotAdmission();
   bots.suspend();
@@ -792,7 +828,7 @@ export async function openRuntime(options) {
     // 与 profile 创建（导入需要可写目标），随后应用人格/工具，保证导入与执行同一会话；
     // 事务外幂等附着等待中的 primary live watch，观察失败不阻断持久会话解析/创建。
     getPrimary: async (bot) => {
-      const profile = botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, bot.botId, null, botHostExtensionsFor, proactiveProfileOptions);
+      const profile = profileFor(bot.botId, null);
       let conversation = await getPrimaryConversation(harness, bot, {}, CTX);
       if (!conversation) {
         const modelRef = botModels[bot.botId]?.modelRef;
@@ -831,7 +867,7 @@ export async function openRuntime(options) {
     collaboration,
     // 工作决策的 stop/resume/advance 在同一 Bot 队列内执行；scope lane 在前，Bot lane 在后。
     admitBot: bots.admit,
-    getProfile: (botId, workMeta) => botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions),
+    getProfile: profileFor,
   });
 
   // 统一图形环境：管理器按注入的可信原生桥接（Android）或当前平台（Windows/Linux）选后端；
@@ -874,7 +910,7 @@ export async function openRuntime(options) {
       },
     }))],
   }));
-  toolSearchExtension = createToolSearchExtension();
+  const toolSearchExtension = createToolSearchExtension();
   registry.install(toolSearchExtension);
   registry.install(defineExtension({
     name: 'host.tools',
@@ -1533,7 +1569,7 @@ export async function openRuntime(options) {
     harness,
     context: CTX,
     sessions,
-    getProfile: (botId, workMeta) => botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions),
+    getProfile: profileFor,
     // sync 提交成功后附着等待中的 work watch（事务外，观察失败不影响导入）。
     onBound: (botId, scopeId, binding) => live.bindWork(botId, scopeId, binding),
   });
@@ -1553,9 +1589,7 @@ export async function openRuntime(options) {
     sessions,
     plugins,
     registry,
-    coreExtensions,
-    codemodeExtension,
-    finalBudgetExtension,
+    profileFor,
     mcpDispatchExtension,
     centerRuntime,
     setOnline: (value) => { online = value; },
@@ -1574,8 +1608,6 @@ export async function openRuntime(options) {
     browserSetup,
     googleSetup,
     setGoogleSetupTurnSubmitter: (fn) => { submitGoogleSetupTurn = fn; },
-    botHostExtensionsFor,
-    proactiveProfileOptions,
     proactiveAssistantByBot,
     dedicatedAllowedPluginExtNamesByBot,
     getProactiveAssistantConfig,
@@ -1599,51 +1631,6 @@ export async function openRuntime(options) {
   return runtime;
 }
 
-/** 构建该 Bot 的 SOUL、中心模型和明确的 core + 插件扩展视图。 */
-function botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveOptions = null) {
-  const selection = botModels[botId] ?? {};
-  const modelRef = selection.modelRef ?? null;
-  let model;
-  if (typeof modelRef === 'string' && modelRef.trim() !== '') {
-    try { model = parseModelRef(modelRef.trim()); } catch { /* ignore invalid ref during profile snapshot */ }
-  }
-  const soul = host.getBotSoul(botId).text;
-  const instructions = workMeta ? workInstructions(soul, workMeta) : (soul === '' ? null : soul);
-  const pluginExtensions = plugins.extensionsFor(botId);
-  const botHostExtensions = typeof botHostExtensionsFor === 'function' ? botHostExtensionsFor(botId) : [];
-  const antigravity = model?.provider === ANTIGRAVITY_PROVIDER_ID;
-  const codemodeOnly = antigravity || Boolean(selection.codemodeOnly);
-  const codemodeEnabled = Boolean(selection.codemode) || codemodeOnly;
-  const proactiveAssistant = proactiveOptions?.getProactiveAssistantConfig?.(botId) ?? null;
-  const allowedDedicatedPluginExtensionNames = proactiveOptions?.dedicatedAllowedPluginExtNamesByBot?.get(botId) ?? null;
-  const toolSearchExtension = proactiveOptions?.getToolSearchExtension?.() ?? proactiveOptions?.toolSearchExtension ?? null;
-  const { isDedicated, selectedExtensions, selectedPluginExtensions } = selectBotExtensions({
-    coreExtensions,
-    botHostExtensions,
-    pluginExtensions,
-    codemodeEnabled,
-    codemodeExtension,
-    finalBudgetExtension,
-    toolSearchExtension,
-    proactiveAssistant,
-    allowedDedicatedPluginExtensionNames,
-  });
-  // thinkingLevel 总是给出：(null 表示 SDK 默认) 才能让 reload 后重应用人格时回写变更。
-  return {
-    // 中心权威 cwd：空闲边界/绑定重入时经 agentProfileChange 写回已映射会话。
-    cwd: host.getBot(botId)?.cwd,
-    instructions,
-    selectedExtensions,
-    pluginTools: selectedPluginExtensions.flatMap((extension) => extension.tools ?? []),
-    strictTools: isDedicated,
-    thinkingLevel: selection.thinkingLevel ?? null,
-    codemode: codemodeEnabled,
-    codemodeOnly,
-    antigravity,
-    ...(model ? { model } : {}),
-  };
-}
-
 function parseBindingKey(key) {
   try {
     const pair = JSON.parse(key);
@@ -1653,7 +1640,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, coreExtensions, codemodeExtension, finalBudgetExtension, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, botHostExtensionsFor, proactiveProfileOptions, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -2092,8 +2079,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     return workContexts.runMessageOperation(operation);
   };
   const scopeLive = createScopeLive({ host, runMessageOperation });
-
-  const profileFor = (botId, workMeta) => botProfile(host, plugins, getBotModels(), coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions);
 
   // 图片附件落盘：dataRoot/attachments/<botId>/<sha256>，随 Bot 删除清理（deleteBot/purge）。
   // 附件在 Bot lane 外也可上传（本地已鉴权动作），但归属校验先于任何写盘。
