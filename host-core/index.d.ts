@@ -133,6 +133,8 @@ export interface PrimarySubmission {
   requestId: string;
   /** null while the turn waits on Center admission; the queued receipt is acceptance, not model execution. */
   submissionId: number | null;
+  answerEntryId?: number;
+  historyLineage?: string;
   status: 'queued' | 'placed' | 'done' | 'unanswered';
   /** Present on a Host-queued receipt while the turn is being admitted; absent after native submission. */
   admission?: TurnAdmissionStatus | null;
@@ -1462,6 +1464,7 @@ export interface BotBoardItem {
   botId: string;
   /** Public primary conversation UUID, even before a native conversation exists. */
   conversationId: string;
+  historyLineage?: string;
   activity: BotActivity;
   queuedCount: number;
   attention: null | { kind: 'questionnaire'; requestId: string; summary: string; count: number };

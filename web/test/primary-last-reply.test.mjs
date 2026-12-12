@@ -26,7 +26,8 @@ test('primary lastReply follows history across clear and cannot be revived by a 
   const current = () => env.host.getBot(botId);
   const submit = async (requestId) => {
     await env.runtime.submit(botId, { requestId, text: requestId });
-    assert.equal((await env.waitForSubmission(botId, requestId)).status, 'done');
+    const receipt = await env.waitForSubmission(botId, requestId);
+    assert.equal(receipt.status, 'done');
     const page = await env.runtime.history(botId);
     const { lastPreview, lastReply } = current();
     assert.equal(lastPreview, 'same preview');
@@ -35,6 +36,8 @@ test('primary lastReply follows history across clear and cannot be revived by a 
       lineage: page.historyLineage,
       clearedThroughEntryId: page.clearedThroughEntryId,
     });
+    assert.equal(receipt.historyLineage, lastReply.lineage);
+    assert.equal(receipt.answerEntryId, lastReply.entryId);
     return lastReply;
   };
   const first = await submit('first');

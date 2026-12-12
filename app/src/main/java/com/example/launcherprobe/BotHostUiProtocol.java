@@ -92,7 +92,7 @@ final class BotHostUiProtocol {
             "observe", "cancelObservation",
             "voiceSettings", "saveVoiceSettings", "startVoice", "finishVoice", "cancelVoice",
             "uiSettings", OP_PAUSE,
-            "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility", "clientConnectionProbe",
+            "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility", "clientChatRead", "clientConnectionProbe",
             // 客户端自更新：固定方法名直达默认进程 ClientUpdater；只接收 protocol 固定参数。
             "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel",
             // 剪贴板同步：clipboardSync 处理状态/开关/组码操作；clipboardSyncSend 仅由原生聚焦 Activity

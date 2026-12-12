@@ -2821,14 +2821,16 @@ export function HostPage({
         mobileLocalRequest('clientChatVisibility', { deviceId, botId, visible }),
       ).catch(() => {});
     };
-    const update = () => report(active && !document.hidden);
+    const update = () => report(active && !document.hidden && chatStick.isStuck && !chatSearchOpen &&
+      !chatLoadError && !chatHistoryLoading && historyProof?.scope === activeChatScope);
     update();
     document.addEventListener('visibilitychange', update);
     return () => {
       document.removeEventListener('visibilitychange', update);
       report(false);
     };
-  }, [getOrCreateRemoteClient, active, screen, activeBot?.key, activeBot?.botId, activeBot?.hostKind, activeBot?.hostId, localHost?.deviceId]);
+  }, [getOrCreateRemoteClient, active, screen, activeBot?.key, activeBot?.botId, activeBot?.hostKind, activeBot?.hostId,
+    localHost?.deviceId, chatStick.isStuck, chatSearchOpen, chatLoadError, chatHistoryLoading, historyProof?.scope, activeChatScope]);
 
   const mustCreatePrimaryBot = Boolean(localHost?.phase === 'running' && localBotsLoaded && !primaryBot);
   useEffect(() => {
@@ -6047,16 +6049,35 @@ export function HostPage({
     boardId: activeBoardTarget && board.seen.get(activeBoardTarget.key) !== boardId ? boardId : undefined,
     onBoardRead: id => markViewedBoardResult([id]),
   });
+  const reportedReads = useRef(new Map<string, string>());
+  useEffect(() => {
+    reportedReads.current.clear();
+  }, [unreadNamespace]);
   useEffect(() => {
     for (const bot of allBotItems) {
       if (!bot.lastReply || !confirmed.has(botPinKey(bot))) continue;
+      if (active && getOrCreateRemoteClient && bot.primaryConversationId && !centerRevoked) {
+        const { entryId, lineage, clearedThroughEntryId } = bot.lastReply;
+        const chat = botPinKey(bot);
+        const receipt = JSON.stringify([bot.primaryConversationId, lineage, entryId]);
+        const reported = reportedReads.current;
+        if (reported.get(chat) !== receipt) {
+          reported.set(chat, receipt);
+          void mobileLocalRequest('clientChatRead', {
+            deviceId: bot.deviceId, botId: bot.botId, conversationId: bot.primaryConversationId,
+            historyLineage: lineage, answerEntryId: entryId, clearedThroughEntryId,
+          }).catch(() => {
+            if (reported.get(chat) === receipt) reported.delete(chat);
+          });
+        }
+      }
       const key = botBoardKey(pinStorageScope, bot.deviceId, bot.botId);
       const item = board.records.get(key)?.item;
       if (item && item.conversationId === bot.primaryConversationId && item.lastResult?.id === String(bot.lastReply.entryId)) {
         board.markViewed(key, item.lastResult.id);
       }
     }
-  }, [allBotItems, confirmed, botPinKey, pinStorageScope, board.records, board.markViewed]);
+  }, [active, getOrCreateRemoteClient, centerRevoked, allBotItems, confirmed, botPinKey, pinStorageScope, board.records, board.markViewed]);
 
   // F6 + C4: 尺寸变化贴底完全交由 useStickToBottom(ResizeObserver)；
   // 本 effect 仅负责：返回/重挂时的锚点恢复、首次进入/切换目标贴底、未贴底且有新消息时显示「↓ 新消息」胶囊。

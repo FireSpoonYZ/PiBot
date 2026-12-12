@@ -366,6 +366,11 @@ export async function formatPrimarySubmission(harness, bot, record, context) {
     requestId: record.requestId ?? null,
     submissionId: record.id,
     status: record.status,
+    ...(record.type === 'input' && record.status === 'done' && Number.isSafeInteger(record.answer) &&
+        record.answer > 0 && record.conversationId != null ? {
+      answerEntryId: record.answer,
+      historyLineage: historyLineage(record.conversationId, bot.botId),
+    } : {}),
     answerText,
     reason,
   };
