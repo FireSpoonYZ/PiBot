@@ -15,7 +15,7 @@ test('nextReplyHandoff bridges only a committed primary live tail until its firs
   const held = nextReplyHandoff(busy, [user], 'A', idle, true);
   assert.equal(held.reply.renderKey, reply.renderKey);
   assert.equal(held.reply.isStreaming, false);
-  assert.equal(held.reply.tools[0].status, 'done');
+  assert.equal(held.reply.tools[0].status, 'settling');
   assert.equal(held.reply.tools[0].outcome, undefined);
   assert.equal(held.reply.blocks[0].tools[0], held.reply.tools[0]);
   assert.equal(tool.status, 'running');

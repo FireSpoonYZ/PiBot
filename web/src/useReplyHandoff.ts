@@ -24,12 +24,12 @@ function plainTool(tool: ChatToolCallItem): boolean {
     !tool.children && !tool.nestedCallsTruncated;
 }
 
-function settledReply(reply: ChatTurn): ChatTurn {
-  // done 无 outcome 表示结果尚未到达，不假定成功，也不让旧工具继续显示为运行中。
+function pendingReply(reply: ChatTurn): ChatTurn {
+  // 结果未到时不报成功或结果缺失，也不继续显示「调用中」。
   const settled = new Map<ChatToolCallItem, ChatToolCallItem>();
   const settle = (tool: ChatToolCallItem): ChatToolCallItem => {
     if (tool.status !== 'running') return tool;
-    if (!settled.has(tool)) settled.set(tool, { ...tool, status: 'done', outcome: undefined });
+    if (!settled.has(tool)) settled.set(tool, { ...tool, status: 'settling' });
     return settled.get(tool)!;
   };
   return {
@@ -76,10 +76,10 @@ export function nextReplyHandoff(
       previous.userId !== user.id || previous.requestId !== user.attribution.messageId) return null;
   if (!previous.busy) return lastEntryId === previous.lastEntryId ? previous : null;
   if (lastEntryId <= previous.lastEntryId) return null;
-  return { ...previous, busy, lastEntryId, reply: settledReply(previous.reply) };
+  return { ...previous, busy, lastEntryId, reply: pendingReply(previous.reply) };
 }
 
-/** 仅用于最终展示分组，不能作为历史、搜索或操作目标的数据源。 */
+/** 仅用于展示和阅读位置判断，不回写历史、已读或授权状态。 */
 export function useReplyHandoff(
   turns: ChatTurn[],
   scope: string,

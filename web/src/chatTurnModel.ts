@@ -58,7 +58,8 @@ export interface ChatToolCallItem {
   name: string;
   /** Optional recovered display name (e.g. legacy `mcp_<hash>` resolved from `tool_search` output). */
   displayName?: string;
-  status: 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+  /** settling 仅用于主聊的短时展示，不是 Host 结果。 */
+  status: 'running' | 'settling' | 'done' | 'error' | 'cancelled' | 'interrupted';
   /** done without an outcome is incomplete, not proof of success. */
   outcome?: 'ok' | 'error' | 'cancelled' | 'interrupted';
   parentCallId?: string;

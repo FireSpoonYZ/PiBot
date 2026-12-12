@@ -220,6 +220,14 @@
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
 }
 
+.tool-call-output-label {
+  margin-right: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-call-args-toggle,
 .tool-call-copy-btn {
   position: relative;
   display: inline-flex;
@@ -253,6 +261,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .tool-call-args-toggle:hover,
   .tool-call-copy-btn:hover {
     background: var(--surface-raised, var(--color-surface-2, var(--surface)));
     border-color: var(--border-default, var(--color-line, var(--line)));
@@ -260,11 +269,13 @@
   }
 }
 
+.tool-call-args-toggle:active,
 .tool-call-copy-btn:active {
   background: var(--surface-1, var(--color-surface-1, var(--surface)));
   color: var(--ink-primary, var(--color-text, var(--text)));
 }
 
+.tool-call-args-toggle:focus-visible,
 .tool-call-copy-btn:focus-visible {
   outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
   outline-offset: 2px;
@@ -739,12 +750,14 @@
     font-size: var(--text-sm, 0.8125rem);
   }
 
+  .tool-call-args-toggle,
   .tool-call-copy-btn {
     min-height: 28px;
     padding: 3px 9px;
     font-size: var(--text-xs, 0.75rem);
   }
 
+  .tool-call-args-toggle::before,
   .tool-call-copy-btn::before {
     content: '';
     position: absolute;
@@ -768,6 +781,7 @@
 
   .tool-call-toggle,
   .tool-call-chevron,
+  .tool-call-args-toggle,
   .tool-call-copy-btn,
   .tool-call-raw-toggle,
   .bot-chat-tools-group-bar,
