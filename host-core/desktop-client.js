@@ -24,6 +24,7 @@ import { collectBotDirectory } from './bot-directory.js';
 import {
   botDirectoryKey,
   compareBotDirectoryEntries,
+  copyDirectoryBot,
   createBotSyncState,
 } from './bot-directory-sync.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
@@ -1664,6 +1665,8 @@ export function openDesktopClient(options) {
         b.isPrimary ? 1 : 0,
         b.archivedAt ?? '',
         b.lastActivityAt ?? '',
+        b.lastPreview ?? null,
+        b.lastReply ?? null,
         b.primaryConversationId ?? '',
       ])
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -1706,7 +1709,7 @@ export function openDesktopClient(options) {
   function mergeLiveBotsWithCenter(liveBots, device, knownByKey) {
     return liveBots.map((rawBot) => {
       const bot = {
-        ...rawBot,
+        ...copyDirectoryBot(rawBot),
         description: rawBot.description ?? '',
         isPrimary: Boolean(rawBot.isPrimary),
         lastActivityAt: rawBot.lastActivityAt ?? null,
@@ -2122,7 +2125,7 @@ export function openDesktopClient(options) {
       if (!unavailable.has(bot.deviceId)) continue;
       const device = deviceById.get(bot.deviceId);
       directory.bots.push({
-        ...bot, role: bot.name, description: bot.description ?? '', cwd: bot.cwd ?? '',
+        ...copyDirectoryBot(bot), role: bot.name, description: bot.description ?? '', cwd: bot.cwd ?? '',
         modelRef: bot.resolvedModel?.effectiveModelRef ?? bot.modelRef ?? null,
         ...(bot.resolvedModel ? { resolvedModel: bot.resolvedModel } : {}),
         primaryConversationId: bot.primaryConversationId ?? '',

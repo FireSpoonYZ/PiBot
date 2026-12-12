@@ -137,6 +137,10 @@ export function openHost(options) {
       assertId(botId, 'botId');
       return store.recordBotActivity(botId, activity ?? {});
     },
+    clearBotReply(botId) {
+      assertId(botId, 'botId');
+      store.clearBotReply(botId);
+    },
     listExpiredArchivedBots(cutoffIso) {
       assertId(cutoffIso, 'cutoffIso');
       return store.listExpiredArchivedBots(cutoffIso);

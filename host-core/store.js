@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeBotLastReply } from '../center-contract/host-events.js';
 
 const SCHEMA_VERSION = 5;
 const DB_FILE = 'host.sqlite';
@@ -15,6 +16,11 @@ function errWithCode(message, code) {
 
 function toBot(row, primaryBotId) {
   if (!row) return null;
+  const lastReply = normalizeBotLastReply({
+    entryId: row.last_reply_entry_id,
+    lineage: row.last_reply_lineage,
+    clearedThroughEntryId: row.last_reply_cleared_through_entry_id,
+  });
   return {
     botId: row.bot_id,
     deviceId: row.device_id,
@@ -27,6 +33,7 @@ function toBot(row, primaryBotId) {
     isPrimary: Boolean(primaryBotId && row.bot_id === primaryBotId),
     lastActivityAt: row.last_activity_at ?? null,
     lastPreview: row.last_preview ?? null,
+    ...(lastReply ? { lastReply } : {}),
     archivedAt: row.archived_at ?? null,
   };
 }
@@ -120,6 +127,14 @@ function initSchema(db, expectedDeviceId) {
         throw new Error('host database is missing profile row');
       }
     }
+    // Additive v5 metadata only: old Hosts can still read the DB; existing previews have no known entry ID.
+    if (!db.prepare('PRAGMA table_info(bots)').all().some((column) => column.name === 'last_reply_entry_id')) {
+      db.exec(`
+        ALTER TABLE bots ADD COLUMN last_reply_entry_id INTEGER;
+        ALTER TABLE bots ADD COLUMN last_reply_lineage TEXT;
+        ALTER TABLE bots ADD COLUMN last_reply_cleared_through_entry_id INTEGER;
+      `);
+    }
     db.exec('COMMIT');
     committed = true;
   } finally {
@@ -165,7 +180,17 @@ export function openStore(dataRoot, expectedDeviceId) {
     const stmtArchiveBot = db.prepare('UPDATE bots SET archived_at = COALESCE(archived_at, ?) WHERE bot_id = ?');
     const stmtUnarchiveBot = db.prepare('UPDATE bots SET archived_at = NULL WHERE bot_id = ?');
     const stmtDeleteBot = db.prepare('DELETE FROM bots WHERE bot_id = ?');
-    const stmtRecordBotActivity = db.prepare('UPDATE bots SET last_activity_at = ?, last_preview = ? WHERE bot_id = ?');
+    // Replayed receipts and multiple submissions sharing an answer must not bump activity or replace its preview.
+    const stmtRecordBotActivity = db.prepare(`
+      UPDATE bots SET last_activity_at = $activityAt, last_preview = $preview,
+        last_reply_entry_id = $entryId, last_reply_lineage = $lineage, last_reply_cleared_through_entry_id = $cutoff
+      WHERE bot_id = $botId AND ($entryId IS NULL OR last_reply_entry_id IS NULL OR
+        (last_reply_lineage = $lineage AND last_reply_cleared_through_entry_id <= $cutoff AND last_reply_entry_id < $entryId))
+    `);
+    const stmtClearBotReply = db.prepare(`
+      UPDATE bots SET last_preview = NULL, last_reply_entry_id = NULL, last_reply_lineage = NULL,
+        last_reply_cleared_through_entry_id = NULL WHERE bot_id = ?
+    `);
     const stmtListExpiredArchivedBots = db.prepare(
       'SELECT * FROM bots WHERE archived_at IS NOT NULL AND archived_at <= ? ORDER BY archived_at ASC, bot_id ASC'
     );
@@ -321,13 +346,21 @@ export function openStore(dataRoot, expectedDeviceId) {
       }
     };
 
-    const recordBotActivity = (botId, { lastActivityAt, lastPreview } = {}) => {
+    const recordBotActivity = (botId, { lastActivityAt, lastPreview, lastReply } = {}) => {
       const activityAt = typeof lastActivityAt === 'string' && lastActivityAt.trim() !== ''
         ? lastActivityAt
         : new Date().toISOString();
       const preview = typeof lastPreview === 'string' ? lastPreview.slice(0, 160) : (lastPreview ?? null);
-      stmtRecordBotActivity.run(activityAt, preview, botId);
+      const reply = normalizeBotLastReply(lastReply);
+      stmtRecordBotActivity.run({
+        $botId: botId, $activityAt: activityAt, $preview: preview,
+        $entryId: reply?.entryId ?? null, $lineage: reply?.lineage ?? null, $cutoff: reply?.clearedThroughEntryId ?? null,
+      });
       return getBot(botId);
+    };
+
+    const clearBotReply = (botId) => {
+      stmtClearBotReply.run(botId);
     };
 
     const listExpiredArchivedBots = (cutoffIso) => {
@@ -343,7 +376,7 @@ export function openStore(dataRoot, expectedDeviceId) {
     return {
       deviceId, getPrimaryBotId, getHostProfile,
       createBot, getBot, setBotCwd, updateBotProfile, findByRequest, listBots,
-      setPrimaryBot, archiveBot, unarchiveBot, deleteBot, recordBotActivity, listExpiredArchivedBots,
+      setPrimaryBot, archiveBot, unarchiveBot, deleteBot, recordBotActivity, clearBotReply, listExpiredArchivedBots,
       getBotExtensionSettings,
       close,
     };

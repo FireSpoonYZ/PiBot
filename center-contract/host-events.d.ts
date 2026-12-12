@@ -27,6 +27,7 @@ export interface TaskChangesResult<Task extends { id: string } = { id: string } 
 }
 
 export function isKnownCenterChangeEvent(name: unknown): name is string;
+export function normalizeBotLastReply(raw: unknown): import('./index.js').BotLastReply | null;
 export function parseCenterHostCapabilities(raw: unknown): CenterHostCapabilities | null;
 export function parseTaskChangeCursor(raw: unknown): TaskChangeCursor | null;
 export function taskChangeCursorCovers(cursor: TaskChangeCursor | null | undefined, hint: TaskChangeCursor | null | undefined): boolean;

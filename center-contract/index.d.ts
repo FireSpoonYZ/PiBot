@@ -329,6 +329,12 @@ export interface BotAvatarConfig { value: BotAvatar | null; revision: number }
  * directory and no files are moved.
  */
 export interface BotCwdConfig { value: string | null; revision: number }
+/** A completed primary answer. Compare entry IDs only within the same history lineage and reset boundary. */
+export interface BotLastReply {
+  entryId: number;
+  lineage: string;
+  clearedThroughEntryId: number;
+}
 export interface BotRef {
   avatar?: BotAvatar | null;
   avatarRevision?: number;
@@ -345,6 +351,7 @@ export interface BotRef {
   isPrimary?: boolean;
   lastActivityAt?: string | null;
   lastPreview?: string | null;
+  lastReply?: BotLastReply;
   archivedAt?: string | null;
   deviceName?: string;
   platform?: string;

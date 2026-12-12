@@ -27,7 +27,7 @@ function invalidArgument(message) {
  * 不暴露原生数字 conversation.id：按会话 ID 派生不透明谱系指纹，编辑分叉换原生会话
  * （即使公开 primaryConversationId 不变）时必定变化。
  */
-function historyLineage(conversationId, botId) {
+export function historyLineage(conversationId, botId) {
   return createHash('sha256')
     .update(`primary-history-v1\u0000${botId ?? ''}\u0000${String(conversationId ?? '')}`)
     .digest('base64url')
@@ -334,6 +334,20 @@ function withAttribution(entry, sessionState) {
   // 无 data 且无归属的条目（如 pi.reset）不凭空造 data 字段。
   if (attribution === null && entry.data === undefined) return entry;
   return { ...entry, data: { ...(entry.data ?? {}), attribution } };
+}
+
+/** A replay may predate a reset or a newer reply, even when the legacy directory has no watermark. */
+export async function isLatestPrimaryAnswer(tx, conversationId, answer) {
+  let cursor;
+  do {
+    const page = await tx.scanEntries({ conversationId, minEntryId: answer, order: 'descending' }, 16, cursor);
+    for (const entry of page.items) {
+      if (entry.id === answer) return entry.kind === 'pi.assistant';
+      if (entry.kind === RESET_KIND || entry.kind === 'pi.assistant') return false;
+    }
+    cursor = page.next;
+  } while (cursor);
+  return false;
 }
 
 /** 把 Durable 提交记录格式化为 PrimarySubmission；conversationId 用公开 UUID。 */

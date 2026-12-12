@@ -146,6 +146,7 @@ export interface UnifiedBotItem {
   createdAt: string;
   lastActivityAt?: string;
   lastPreview?: string;
+  lastReply?: HostBot['lastReply'];
   archivedAt?: string | null;
   hostKind: 'local' | 'remote';
   hostId: string;
@@ -481,6 +482,7 @@ export function formatArchivedRemainingDays(archivedAt: string | null | undefine
 }
 
 export interface BotHistoryReadResult {
+  historyLineage?: string;
   items: Array<Record<string, unknown>>;
   clearedThroughEntryId?: number;
 }
@@ -564,6 +566,7 @@ export async function fetchBotHistoryPages(
     let cursor: Record<string, unknown> | null = null;
     let hasEpoch = false;
     let passEpoch: number | undefined;
+    let passLineage: string | undefined;
     let restart = false;
     const trackedFetchPage: typeof fetchPage = async (pageCursor, limit, chunked) => {
       const rawPage = await fetchPage(pageCursor, limit, chunked);
@@ -571,10 +574,12 @@ export async function fetchBotHistoryPages(
       const pageCleared = readClearedThroughEntryId(
         (rawPage as { clearedThroughEntryId?: unknown }).clearedThroughEntryId,
       );
+      const lineage = (rawPage as { historyLineage?: string }).historyLineage;
       if (!hasEpoch) {
         hasEpoch = true;
         passEpoch = pageCleared;
-      } else if (pageCleared !== passEpoch) {
+        passLineage = lineage;
+      } else if (pageCleared !== passEpoch || lineage !== passLineage) {
         restart = true;
         return null;
       }
@@ -613,6 +618,7 @@ export async function fetchBotHistoryPages(
       : passEpoch;
     return {
       items: filterHistoryAfterCutoff(all, effectiveCutoff ?? 0),
+      ...(passLineage ? { historyLineage: passLineage } : {}),
       ...(effectiveCutoff !== undefined ? { clearedThroughEntryId: effectiveCutoff } : {}),
     };
   }

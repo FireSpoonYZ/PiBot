@@ -1,4 +1,5 @@
 import type {
+  BotLastReply,
   BotSoul,
   HindsightOptions as SharedHindsightOptions,
   HistoryEntryChunk,
@@ -100,6 +101,7 @@ export interface HostBot {
   isPrimary?: boolean;
   lastActivityAt?: string | null;
   lastPreview?: string | null;
+  lastReply?: BotLastReply;
   archivedAt?: string | null;
 }
 export type TurnAdmissionStatus = {
@@ -111,7 +113,7 @@ export type TurnAdmissionStatus = {
 // A queued receipt is acceptance, not execution: conversationId/submissionId are
 // null while the turn waits on Center admission.
 export type HostSubmission = { botId: string; conversationId: string|null; requestId: string; submissionId: number|null; status: 'queued'|'placed'|'done'|'unanswered'; admission?: TurnAdmissionStatus|null; answerText: string|null; reason: string|null };
-export type HostHistoryPage = { botId: string; conversationId: string; items: Array<Record<string, unknown>>; nextCursor: Record<string, unknown>|null; entryChunk?: HistoryEntryChunk };
+export type HostHistoryPage = { botId: string; conversationId: string; items: Array<Record<string, unknown>>; nextCursor: Record<string, unknown>|null; entryChunk?: HistoryEntryChunk; clearedThroughEntryId?: number; historyLineage?: string };
 export type HostCallResult = { type: 'result'; id: string; result: unknown };
 // 本地 Host live 帧：真实共享帧联合（与 DesktopLiveFrame 同形），不伪造字段。
 // primary 快照/更新（BotLiveSnapshot/BotLiveUpdate）、work 快照（WorkLiveSnapshot，携带 scopeId）、

@@ -5,6 +5,7 @@ import type {
   ActionResult,
   BodyPart,
   BotAvatar,
+  BotLastReply,
   BotLearningSettingsPatch,
   CenterConnectionStatus,
   CenterFilePublishedPresentation,
@@ -22,6 +23,7 @@ import type {
 } from '../center-contract/index.js';
 export type {
   BodyPart,
+  BotLastReply,
   CenterFilePublishedPresentation,
   ExternalVaultGrant,
   ExternalVaultItemMeta,
@@ -51,6 +53,7 @@ export interface BotRecord {
   isPrimary: boolean;
   lastActivityAt: string | null;
   lastPreview: string | null;
+  lastReply?: BotLastReply;
   archivedAt: string | null;
 }
 
@@ -83,6 +86,7 @@ export interface DeleteBotResult {
 export interface BotActivityInput {
   lastActivityAt?: string;
   lastPreview?: string | null;
+  lastReply?: BotLastReply;
 }
 
 export interface Host {
@@ -97,6 +101,7 @@ export interface Host {
   unarchiveBot(input: { botId: string }): BotRecord;
   deleteBot(input: { botId: string }): DeleteBotResult;
   recordBotActivity(botId: string, activity?: BotActivityInput): BotRecord | null;
+  clearBotReply(botId: string): void;
   listExpiredArchivedBots(cutoffIso: string): BotRecord[];
   getBot(botId: string): BotRecord | null;
   /** Validates an absolute, existing directory path on this Host; returns the normalized path. */

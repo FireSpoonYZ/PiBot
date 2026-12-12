@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import deepmerge from 'deepmerge';
+import { normalizeBotLastReply } from '../../center-contract/host-events.js';
 import { assertPublicCredentialId } from '../auth.js';
 import { webhookStore } from './webhooks.js';
 import { googleRulesStore } from './google-rules.js';
@@ -86,6 +87,7 @@ function normalizeBotRef(deviceId, bot) {
   assertObject(bot);
   assertId(bot.botId);
   if (bot.deviceId !== deviceId || typeof bot.name !== 'string') throw error('INVALID_ARGUMENT', 'Invalid bot directory');
+  const lastReply = normalizeBotLastReply(bot.lastReply);
   return {
     deviceId,
     botId: bot.botId,
@@ -99,6 +101,7 @@ function normalizeBotRef(deviceId, bot) {
     ...(typeof bot.isPrimary === 'boolean' ? { isPrimary: bot.isPrimary } : {}),
     ...(bot.lastActivityAt !== undefined ? { lastActivityAt: bot.lastActivityAt } : {}),
     ...(bot.lastPreview !== undefined ? { lastPreview: bot.lastPreview } : {}),
+    ...(lastReply ? { lastReply } : {}),
     ...(bot.archivedAt !== undefined ? { archivedAt: bot.archivedAt } : {}),
     ...(typeof bot.deviceName === 'string' ? { deviceName: bot.deviceName } : {}),
     ...(typeof bot.platform === 'string' ? { platform: bot.platform } : {}),
@@ -1351,6 +1354,8 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           const merged = normalizeBotRef(deviceId, {
             ...(existing || {}),
             ...bot,
+            // A full Host receipt (including a cleared preview) replaces the marker; profile-only patches preserve it.
+            ...(bot.lastPreview !== undefined ? { lastReply: bot.lastReply } : {}),
             deviceId,
             ...(rawName !== undefined ? { name: rawName } : {}),
           });
