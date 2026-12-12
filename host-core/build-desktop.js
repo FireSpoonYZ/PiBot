@@ -1129,7 +1129,7 @@ function collectHostRuntimeSources() {
   const pluginsDir = path.join(ROOT, 'plugins');
   const contractDir = path.join(ROOT, 'center-contract');
   const operationsDir = path.join(contractDir, 'operations');
-  const sharedContracts = new Set(['antigravity.js', 'files.js', 'google-workspace.js', 'host-events.js'].map((name) => path.join(contractDir, name)));
+  const sharedContracts = new Set(['antigravity.js', 'files.js', 'google-workspace.js', 'host-events.js', 'webhookFields.js'].map((name) => path.join(contractDir, name)));
   const pluginRoots = new Set();
   while (queue.length > 0) {
     const file = queue.pop();
