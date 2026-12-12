@@ -2594,6 +2594,7 @@ export function ChatScreen({
             api={remoteApi}
             identity={activeBot.remoteIdentity}
             botId={activeBot.botId}
+            conversationId={activeBot.primaryConversationId}
             botRole={activeBot.role}
             activity={botActivity}
             turnAdmission={chatTurnAdmission}

@@ -45,11 +45,9 @@ import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot,
 import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
-  createPastedTextAttachment,
   getSteerModifierLabel,
   shouldConvertPasteToTextPill,
   useModifierSteerPreview,
-  type PastedTextAttachment,
 } from '../composer-enhancements';
 import {
   IMAGE_MAX_COUNT,
@@ -92,6 +90,7 @@ export interface RemotePendingComposerProps {
   api: DesktopPanelApi;
   identity: DesktopIdentity;
   botId: string;
+  conversationId?: string | null;
   botRole: string;
   composerOptions?: ReactNode;
   editorSession: number;
@@ -159,6 +158,7 @@ export function RemotePendingComposer({
   api,
   identity,
   botId,
+  conversationId,
   botRole,
   composerOptions,
   editorSession,
@@ -213,7 +213,7 @@ export function RemotePendingComposer({
   const t = useText();
   const { notify, dismiss } = useNotice();
   const coarsePointer = useIsCoarsePointer();
-  const target = useMemo(() => ({ kind: 'primary' as const, id: botId }), [botId]);
+  const target = { kind: 'primary' as const, id: botId, conversationId };
   const composer = useChatComposer({ api, identity, target });
   const composerKeyRef = useRef(composer.key);
   composerKeyRef.current = composer.key;
@@ -282,15 +282,9 @@ export function RemotePendingComposer({
   const outboxFetchSeqRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
-  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
-  const pastedTextCounterRef = useRef(1);
+  const { pastedTexts } = composer;
   const activeQuoteRef = useRef(activeQuote);
   activeQuoteRef.current = activeQuote;
-
-  useEffect(() => {
-    setPastedTexts([]);
-    pastedTextCounterRef.current = 1;
-  }, [botId, identity.profileId, identity.targetDeviceId, identity.generation, composer.key]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -837,6 +831,7 @@ export function RemotePendingComposer({
     }
     const textBefore = composerTextRef.current;
     const keyBefore = composerKeyRef.current;
+    const resumeDraft = composer.suspendCommandDraft(command);
     slashBusyRef.current = true;
     setSlashBusy(command);
     // 进度提示由 Host 的 clearNotice（status）统一展示；此处不重复写错误卡片。
@@ -863,6 +858,7 @@ export function RemotePendingComposer({
     } catch (error) {
       if (mountedRef.current) setNotice(errorText(error));
     } finally {
+      resumeDraft?.();
       slashBusyRef.current = false;
       if (mountedRef.current) setSlashBusy(undefined);
     }
@@ -962,7 +958,6 @@ export function RemotePendingComposer({
     }
     if (!composerReceiptIdentityCurrent(api, identity)) return;
     const { rawText: trimmed, payload } = prepared;
-    const capturedPastedTexts = pastedTexts;
     const capturedQuote = activeQuote;
     const frozenTaskContext = taskContext;
     composerSessionRef.current += 1;
@@ -975,12 +970,6 @@ export function RemotePendingComposer({
       ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     }, action => {
-      if (capturedPastedTexts.length) {
-        setPastedTexts(prev => {
-          const rest = prev.filter(item => !capturedPastedTexts.includes(item));
-          return action === 'restore' ? [...capturedPastedTexts, ...rest] : rest;
-        });
-      }
       if (capturedQuote) {
         if (action === 'consume' && activeQuoteRef.current === capturedQuote) onClearQuote?.();
         if (action === 'restore' && (!activeQuoteRef.current || activeQuoteRef.current === capturedQuote)) onRestoreQuote?.(capturedQuote);
@@ -1202,7 +1191,7 @@ export function RemotePendingComposer({
           <TextAttachmentPills
             attachments={pastedTexts}
             disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
-            onRemove={id => setPastedTexts(prev => prev.filter(item => item.id !== id))}
+            onRemove={composer.removePastedText}
           />
         ) : null}
       </SmoothExpand>
@@ -1235,6 +1224,7 @@ export function RemotePendingComposer({
         <div className="grok-composer-pill">
           <div className="grok-composer-editor">
             <FileMentionEditor
+              key={composer.key}
               editorRef={editorRef}
               valueParts={effectiveBodyParts}
               onChange={(nextParts, plainText) => {
@@ -1269,8 +1259,7 @@ export function RemotePendingComposer({
                 const plain = e.clipboardData?.getData('text/plain') ?? '';
                 if (!plain || !shouldConvertPasteToTextPill(plain)) return;
                 e.preventDefault();
-                const nextIdx = pastedTextCounterRef.current++;
-                setPastedTexts(prev => [...prev, createPastedTextAttachment(plain, nextIdx)]);
+                composer.addPastedText(plain);
               }}
               ariaLabel={t('消息', 'Message')}
               onKeyDown={e => {

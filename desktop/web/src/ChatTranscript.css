@@ -105,7 +105,12 @@
   gap: var(--space-3);
   color: var(--ink-secondary);
 }
-.desktop-transcript-pager-status { font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.desktop-transcript-error {
+  flex: none;
+  max-height: 30vh;
+  overflow-y: auto;
+  margin: var(--space-2) var(--page-gutter);
+}
 .desktop-transcript-empty {
   flex: 1;
   justify-content: center;

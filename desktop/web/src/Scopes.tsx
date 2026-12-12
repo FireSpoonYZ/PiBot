@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ArrowDown,
@@ -297,9 +297,8 @@ function ScopeFileMessage({
 function RoomComposer({
   api,
   scopeId,
-  replyTo,
-  replyPreview,
-  onReplyTo,
+  replyRef,
+  getReplyPreview,
   onAccepted,
   deviceName,
   onOpenSendRecords,
@@ -312,9 +311,8 @@ function RoomComposer({
 }: {
   api: DesktopViewApi;
   scopeId: string;
-  replyTo: string | null;
-  replyPreview?: string;
-  onReplyTo: React.Dispatch<React.SetStateAction<string | null>>;
+  replyRef: React.RefObject<((id: string) => void) | null>;
+  getReplyPreview(id: string): string | undefined;
   /** 仅在“确定受理”后触发只读历史刷新；刷新失败不得改变发送结果。 */
   onAccepted: () => void;
   deviceName?: string;
@@ -332,6 +330,9 @@ function RoomComposer({
   const recordsLabel = desktop ? t('发送记录', 'Send records') : t('待发送面板', 'Pending queue');
   const composerTarget = useMemo(() => ({ kind: 'room' as const, id: scopeId }), [scopeId]);
   const composer = useChatComposer({ api, identity: pageActive ? identity : null, target: composerTarget });
+  const { replyTo, setReplyTo } = composer;
+  const replyPreview = replyTo ? getReplyPreview(replyTo) : undefined;
+  useImperativeHandle(replyRef, () => setReplyTo, [setReplyTo]);
   const [sendState, setSendState] = useState<'idle' | 'sending'>('idle');
   const [sendError, setSendError] = useState<string | null>(null);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
@@ -548,7 +549,7 @@ function RoomComposer({
   }
 
   function setReply(id: string | null) {
-    onReplyTo(id);
+    setReplyTo(id);
     if (sendError) setSendError(null);
   }
 
@@ -564,8 +565,6 @@ function RoomComposer({
       text: prepared.text,
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
       replyTo,
-    }, action => {
-      if (replyTo) onReplyTo(cur => action === 'restore' ? cur ?? replyTo : cur === replyTo ? null : cur);
     });
     if (!started) return;
     composerSessionSeqRef.current += 1;
@@ -900,7 +899,7 @@ function ScopeDetail({
     [isSettingsControlled, onSettingsOpenChange],
   );
 
-  const [roomReply, setRoomReply] = useState<string | null>(null);
+  const roomReplyRef = useRef<((id: string) => void) | null>(null);
   const [history, setHistory] = useState<MessageHistoryPage['items']>([]);
   /** 向更早历史翻页的 descending 游标（MessageHistoryCursor 'history-before'）；null 表示没有更早页。 */
   const [histCursor, setHistCursor] = useState<MessageHistoryPage['nextCursor']>(null);
@@ -1758,7 +1757,10 @@ function ScopeDetail({
   }, [pollNew, pollScopeState, identity, online, pageActive, docVisible, liveMode, authorityFallback, isRoom]);
 
   const memberCount = scope.scope.members.length;
-  const replySource = roomReply ? history.find(item => item.message.messageId === roomReply) : null;
+  function getReplyPreview(id: string) {
+    const source = history.find(item => item.message.messageId === id);
+    return source ? `${authorName(source, bots, t)}: ${source.message.text}` : undefined;
+  }
   const title = desktop && !isRoom && participant
     ? dmRowTitle(scope, bots, t, participant)
     : conversationTitle(scope.scope, bots, t);
@@ -1972,7 +1974,7 @@ function ScopeDetail({
                         libraryId={centerLibraryId}
                         resolvedMap={centerResolvedMap}
                         replyQuote={replyQuote}
-                        onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
+                        onReply={canWrite && isRoom ? () => roomReplyRef.current?.(msg.message.messageId) : undefined}
                         onClickFile={(ref, resolved) => { void handleClickFileRef(ref, resolved); }}
                         onDownloadFile={filesTransport ? (ref, resolved) => { void handleDownloadFileRef(ref, resolved); } : undefined}
                       />
@@ -1981,7 +1983,7 @@ function ScopeDetail({
                         message={msg}
                         authorName={authorName(msg, bots, t)}
                         replyQuote={replyQuote}
-                        onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
+                        onReply={canWrite && isRoom ? () => roomReplyRef.current?.(msg.message.messageId) : undefined}
                         onOpenLink={onOpenLink}
                       />
                     )}
@@ -2116,9 +2118,8 @@ function ScopeDetail({
             <RoomComposer
               api={sendApi}
               scopeId={scope.scope.scopeId}
-              replyTo={roomReply}
-              replyPreview={replySource ? `${authorName(replySource, bots, t)}: ${replySource.message.text}` : undefined}
-              onReplyTo={setRoomReply}
+              replyRef={roomReplyRef}
+              getReplyPreview={getReplyPreview}
               onAccepted={() => void (desktop ? pollNew() : loadHistory(true))}
               deviceName={desktop ? sendDeviceName : undefined}
               onOpenSendRecords={desktop ? onOpenSendRecords : undefined}

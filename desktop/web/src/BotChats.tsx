@@ -176,7 +176,6 @@ import {
   ComposerEditBanner,
   PendingQueueStrip,
   QuoteReplyBanner,
-  type QuoteReplyItem,
 } from '../../../web/src/ComposerFlowStrips';
 import {
   jumpToTurnElement,
@@ -187,7 +186,6 @@ import {
   ContextUsageMeter,
   QuickModelEffortPopover,
   TextAttachmentPills,
-  createPastedTextAttachment,
   getSteerModifierLabel,
   shouldConvertPasteToTextPill,
   useChatDensity,
@@ -439,6 +437,22 @@ function useCompactLayout(query: string): boolean {
   return compact;
 }
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+// 目录不是连接心跳。只有当前连接的成功快照能授权新操作，暂时取不到时仅续用已有读取。
+interface DirectoryAvailability {
+  session: string;
+  unknown: ReadonlySet<string> | null; // null = 整个目录待确认
+}
+
+function availableEntries<T extends { deviceId: string; online: boolean }>(entries: T[], unknown: ReadonlySet<string> | null): T[] {
+  if (unknown?.size === 0) return entries;
+  return entries.map(entry => entry.online && (!unknown || unknown.has(entry.deviceId)) ? { ...entry, online: false } : entry);
+}
+
+function mayContinueDirectoryReads(code: string) {
+  return !['CONTROL_UNAUTHORIZED', 'UNAUTHORIZED', 'FORBIDDEN', 'REVOKED', 'OAUTH_ACCESS_REVOKED',
+    'IDENTITY_CHANGED', 'REPLACED', 'CERTIFICATE_ERROR'].includes(code);
+}
 
 interface CachedBotDirectory {
   bots: BotDirectoryEntry[];
@@ -762,6 +776,7 @@ type DesktopBotCreateAttempt = { requestId: string; needsSetup?: boolean; create
 function CreateBotForm({
   api,
   devices,
+  statusUnknown,
   bots,
   initialDeviceId = '',
   onCreated,
@@ -769,6 +784,7 @@ function CreateBotForm({
 }: {
   api: DesktopPanelApi;
   devices: DevicesDirectoryItem[];
+  statusUnknown: (deviceId: string) => boolean;
   bots: BotDirectoryEntry[];
   initialDeviceId?: string;
   onCreated: (deviceId: string, bot: BotRecord, open: boolean) => void;
@@ -1255,7 +1271,7 @@ function CreateBotForm({
                 { value: '', label: t('请选择设备', 'Select a device') },
                 ...devices.map(device => ({
                   value: device.deviceId,
-                  label: `${device.displayName || t('未命名设备', 'Unnamed device')}${device.online ? '' : t(' · 离线', ' · Offline')}`,
+                  label: `${device.displayName || t('未命名设备', 'Unnamed device')}${statusUnknown(device.deviceId) ? t(' · 待确认', ' · Unknown') : device.online ? '' : t(' · 离线', ' · Offline')}`,
                   disabled: !device.online && !offlineRecords.includes(device.deviceId),
                 })),
               ]}
@@ -1296,6 +1312,7 @@ function CreateGroupForm({
   api,
   currentDeviceId,
   devices,
+  statusUnknown,
   bots,
   writeTargetApiMap,
   frozenAttempt,
@@ -1308,6 +1325,7 @@ function CreateGroupForm({
   api: DesktopPanelApi;
   currentDeviceId: string;
   devices: readonly DevicesDirectoryItem[];
+  statusUnknown: (deviceId: string) => boolean;
   bots: readonly BotDirectoryEntry[];
   writeTargetApiMap: ReadonlyMap<string, DesktopPanelApi>;
   frozenAttempt: FrozenGroupCreateAttempt | null;
@@ -1354,6 +1372,7 @@ function CreateGroupForm({
   }, [candidates, devById, memberQuery]);
 
   const activeMembers = frozenAttempt ? frozenAttempt.members : members;
+  const membersUnknown = activeMembers.some(member => statusUnknown(member.deviceId));
 
   function resolveWriteApi(deviceId: string): DesktopPanelApi | null {
     const mapped = writeTargetApiMap.get(deviceId);
@@ -1375,7 +1394,7 @@ function CreateGroupForm({
   }
 
   async function submit() {
-    if (sendingRef.current || busy || !isCurrent()) return;
+    if (sendingRef.current || busy || membersUnknown || !isCurrent()) return;
     let attempt = frozenAttempt;
     if (!attempt) {
       const draft = prepareGroupCreateDraft(members, title);
@@ -1585,7 +1604,7 @@ function CreateGroupForm({
                       <span className="create-group-bot-name">{bot.role}</span>
                       <span className={`create-group-bot-node${botOnline ? '' : ' offline'}`}>
                         {deviceLabel}
-                        {botOnline ? '' : t(' · 离线', ' · Offline')}
+                        {statusUnknown(bot.deviceId) ? t(' · 待确认', ' · Unknown') : botOnline ? '' : t(' · 离线', ' · Offline')}
                       </span>
                     </span>
                     {bot.description ? (
@@ -1619,7 +1638,7 @@ function CreateGroupForm({
           className="primary-button"
           disabled={
             busy ||
-            !api.transportConnected ||
+            !api.transportConnected || membersUnknown ||
             (!frozenAttempt && activeMembers.length < 2)
           }
         >
@@ -1641,38 +1660,6 @@ interface CrossBotAttentionItem {
   botId: string;
   role: string;
   questionnaire?: { conversationId: string; requestId: string };
-}
-
-interface StoredPastedTextDraft {
-  items: PastedTextAttachment[];
-  nextSeq: number;
-}
-
-const MAX_PASTED_TEXT_DRAFT_BOTS = 40;
-const pastedTextDraftStore = new Map<string, StoredPastedTextDraft>();
-
-function readPastedTextDraft(key: string): StoredPastedTextDraft {
-  const existing = pastedTextDraftStore.get(key);
-  if (!existing) return { items: [], nextSeq: 0 };
-  return { items: [...existing.items], nextSeq: existing.nextSeq };
-}
-
-function writePastedTextDraft(key: string, draft: StoredPastedTextDraft): void {
-  if (!key) return;
-  if (draft.items.length === 0) {
-    pastedTextDraftStore.delete(key);
-    return;
-  }
-  if (pastedTextDraftStore.has(key)) {
-    pastedTextDraftStore.delete(key);
-  }
-  pastedTextDraftStore.set(key, { items: [...draft.items], nextSeq: draft.nextSeq });
-  if (pastedTextDraftStore.size > MAX_PASTED_TEXT_DRAFT_BOTS) {
-    const oldestKey = pastedTextDraftStore.keys().next().value;
-    if (oldestKey !== undefined) {
-      pastedTextDraftStore.delete(oldestKey);
-    }
-  }
 }
 
 type SendNotice = {
@@ -1697,7 +1684,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   attachments: ImageAttachment[];
   onRemoveAttachment: (i: number) => void;
   attachmentFetcher: AttachmentFetcher | null;
-  onPickImage: (input?: File[] | 'clipboard') => void;
+  onPickImage?: (input?: File[] | 'clipboard') => void;
   hasNativeClipboardImage?: boolean;
   pastedTextAttachments?: readonly PastedTextAttachment[];
   onAddPastedText?: (content: string) => void;
@@ -1885,8 +1872,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
       key: 'pick-image',
       label: t('添加图片', 'Add image'),
       icon: <ImageIcon size={16} aria-hidden="true" />,
-      disabled: disabled || attachments.length >= IMAGE_MAX_COUNT,
-      onSelect: () => onPickImage(),
+      disabled: disabled || !onPickImage || attachments.length >= IMAGE_MAX_COUNT,
+      onSelect: () => onPickImage?.(),
     });
     if (canPick) {
       items.push({
@@ -2122,7 +2109,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               hasNativeClipboard: hasNativeClipboardImage,
             });
             if (decision.useNativeClipboardFallback) {
-              onPickImage('clipboard');
+              onPickImage?.('clipboard');
             }
           }}
         >
@@ -2165,7 +2152,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             onPaste={handleEditorPaste}
             onPickUpload={filesTransport && onPickCenterFiles ? onPickCenterFiles : undefined}
             onClickFile={onClickEditorFile}
-            onPasteImages={(pastedFiles) => onPickImage(pastedFiles)}
+            onPasteImages={onPickImage}
           />
           {isStopping ? (
             <button
@@ -2549,7 +2536,8 @@ interface InspectorPage {
 }
 
 function PrimaryChatPane({
-  api,
+  api: historyApi,
+  directoryUnknown,
   centerApi,
   bot,
   readScope,
@@ -2602,6 +2590,7 @@ function PrimaryChatPane({
   onJumpToAttentionBot,
 }: {
   api: DesktopPanelApi;
+  directoryUnknown: boolean;
   /** 未按目标在线收窄的原 api：仅中心权威操作（cwd get/set）使用。 */
   centerApi: DesktopPanelApi;
   bot: DesktopBotDirectoryEntry | BotRecord;
@@ -2659,20 +2648,24 @@ function PrimaryChatPane({
 }) {
   const t = useText();
   const notice = useNotice();
-  const identity = api.identity;
+  const identity = historyApi.identity;
   const sess = sessionKey(identity);
+  // 只有已打开的历史和观察流沿用旧连接，不能把最后一次在线当作新动作的依据。
+  const api = useMemo(() => directoryUnknown && identity
+    ? targetApi(historyApi, bot.deviceId, false) : historyApi, [historyApi, identity, directoryUnknown, bot.deviceId]);
   const readRevision = useSyncExternalStore(readScope.subscribe, readScope.snapshot);
   const readsActive = readScope.isCurrent(readRevision);
   const onBotDeletedRef = useRef(onBotDeleted);
   onBotDeletedRef.current = onBotDeleted;
   const online = api.transportConnected && readsActive;
+  const historyOnline = historyApi.transportConnected && readsActive;
   /** 目标离线时带设备/Bot 上下文；其余错误原样 code: message。 */
   const tErr = (e: unknown): string =>
     isTargetOfflineError(e) ? t(`目标 ${deviceName}（${bot.role}）离线：`, `${deviceName} (${bot.role}) is offline: `) + errText(e) : errText(e);
   const isArchived = Boolean(bot.archivedAt);
   const isPrimary = Boolean(bot.isPrimary);
   const compactOverlay = useCompactLayout(INSPECTOR_COMPACT_QUERY);
-  const composerTarget = useMemo(() => ({ kind: 'primary' as const, id: bot.botId }), [bot.botId]);
+  const composerTarget = { kind: 'primary' as const, id: bot.botId, conversationId: bot.primaryConversationId };
   const composer = useChatComposer({ api, identity: pageActive ? identity : null, target: composerTarget });
 
   const [sendState, setSendState] = useState<'idle' | 'sending'>('idle');
@@ -2700,12 +2693,7 @@ function PrimaryChatPane({
   const autoFocusedRef = useRef(false);
   const { density, toggleDensity } = useChatDensity();
   const [activeQuestionnaire, setActiveQuestionnaire] = useState<ActiveDockableQuestionnaire | null>(null);
-  const [quoteReply, setQuoteReply] = useState<QuoteReplyItem | null>(null);
-  const pastedDraftKey = JSON.stringify([identity?.profileId, identity?.kind, bot.deviceId, bot.botId]);
-  const [pastedTextAttachments, setPastedTextAttachments] = useState<PastedTextAttachment[]>(
-    () => readPastedTextDraft(pastedDraftKey).items,
-  );
-  const pastedTextSeqRef = useRef<number>(readPastedTextDraft(pastedDraftKey).nextSeq);
+  const { quoteReply, setQuoteReply, pastedTexts: pastedTextAttachments, addPastedText } = composer;
   const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
@@ -2981,14 +2969,10 @@ function PrimaryChatPane({
     setConfirmDelete(false);
     setConfirmClear(false);
     setActiveQuestionnaire(null);
-    setQuoteReply(null);
     setContextStatus(null);
     setContextPopoverOpen(false);
     setModelPopoverOpen(false);
-    const stored = readPastedTextDraft(pastedDraftKey);
-    setPastedTextAttachments(stored.items);
-    pastedTextSeqRef.current = stored.nextSeq;
-  }, [pastedDraftKey]);
+  }, [composer.key]);
 
   const lastInspectorSeqRef = useRef(0);
   useEffect(() => {
@@ -3114,29 +3098,11 @@ function PrimaryChatPane({
 
   const addPastedTextAttachment = useCallback(
     (content: string) => {
-      const nextIdx = pastedTextSeqRef.current + 1;
-      pastedTextSeqRef.current = nextIdx;
-      const item = createPastedTextAttachment(content, nextIdx);
-      setPastedTextAttachments((prev) => {
-        const next = [...prev, item];
-        writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
-        return next;
-      });
+      addPastedText(content);
       if (sendError) setSendError(null);
       if (lastSendRecordId) setSendNotice(null);
     },
-    [lastSendRecordId, pastedDraftKey, sendError],
-  );
-
-  const removePastedTextAttachment = useCallback(
-    (id: string) => {
-      setPastedTextAttachments((prev) => {
-        const next = prev.filter((item) => item.id !== id);
-        writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
-        return next;
-      });
-    },
-    [pastedDraftKey],
+    [lastSendRecordId, addPastedText, sendError],
   );
 
   const handleQuoteReply = useCallback(
@@ -3150,11 +3116,11 @@ function PrimaryChatPane({
       });
       window.setTimeout(() => composerRef.current?.focus(), 0);
     },
-    [isArchived],
+    [isArchived, setQuoteReply],
   );
 
   const isCurrentSession = useCallback(() =>
-    mountedRef.current && sessionKey(api.identity) === sess && readScope.isCurrent(readRevision), [api, sess, readScope, readRevision]);
+    mountedRef.current && sessionKey(historyApi.identity) === sess && readScope.isCurrent(readRevision), [historyApi, sess, readScope, readRevision]);
 
   async function handleSetPrimary() {
     if (!identity || !online || manageInFlightRef.current || isPrimary || isArchived) return;
@@ -3574,9 +3540,9 @@ function PrimaryChatPane({
   }
 
   const attachmentFetcher = useMemo<AttachmentFetcher | null>(() => {
-    if (!identity) return null;
-    return async (attachmentId) => api.call(identity, 'getAttachment', { botId: bot.botId, attachmentId }) as Promise<ImageAttachmentData>;
-  }, [api, identity, bot.botId]);
+    if (!identity || !historyOnline) return null;
+    return async (attachmentId) => historyApi.call(identity, 'getAttachment', { botId: bot.botId, attachmentId }) as Promise<ImageAttachmentData>;
+  }, [historyApi, historyOnline, identity, bot.botId]);
 
   async function pickFile() {
     if (!identity || lockedRef.current || isArchived || activeEditing) return;
@@ -3606,7 +3572,7 @@ function PrimaryChatPane({
     const frozenIdentity = identity;
     const frozenEditEntryId = activeEditing?.entryId ?? null;
     const composerKey = composer.key;
-    if (!frozenIdentity || lockedRef.current || isArchived || imageUploading || editSubmitting) return;
+    if (!frozenIdentity || directoryUnknown || lockedRef.current || isArchived || imageUploading || editSubmitting) return;
     if (frozenEditEntryId === null && !composerKey) return;
     const baseAttachments = activeEditing ? activeEditing.attachments : composer.attachments;
     setImageUploadSession(sess);
@@ -3708,7 +3674,7 @@ function PrimaryChatPane({
   const [liveEnded, setLiveEnded] = useState(false);
   const [watchTick, setWatchTick] = useState(0);
   const hasSeenLive = live !== null;
-  const livePaused = !online || liveEnded || liveError !== null || (hasSeenLive && !liveConnected);
+  const livePaused = !historyOnline || liveEnded || liveError !== null || (hasSeenLive && !liveConnected);
   const recoveryRef = useRef<PrimaryLiveRecoveryState>(createPrimaryLiveRecoveryState());
   const retryTimerRef = useRef<number | null>(null);
   const tErrRef = useRef(tErr);
@@ -3737,6 +3703,7 @@ function PrimaryChatPane({
     const frozenBotId = bot.botId;
     const frozenSessionSeq = composerSessionSeqRef.current;
     if (!current || !frozenKey || manageInFlightRef.current) return;
+    const resumeDraft = composer.suspendCommandDraft(command);
     const clearBoardKey = command === '/clear'
       ? botBoardKey(`${current.profileId}|${current.kind}`, current.targetDeviceId, bot.botId)
       : null;
@@ -3809,6 +3776,7 @@ function PrimaryChatPane({
         reportUnlessTargetOffline(api, e);
       }
     } finally {
+      resumeDraft?.();
       lockedRef.current = false;
       if (mountedRef.current) {
         setSlashBusy(null);
@@ -3935,6 +3903,7 @@ function PrimaryChatPane({
   const allowTypedCommands = canDispatchPrimaryChatSlash(primaryDraft);
 
   function handleRunSlashCommand(command: SlashCommandName): boolean {
+    if (directoryUnknown) return false;
     if (
       live?.busy ||
       (command === '/clear' && (isBotActivityBusy(resolveBotActivity(live)) || (live?.queuedCount ?? 0) > 0 || stopping)) ||
@@ -3955,6 +3924,7 @@ function PrimaryChatPane({
   }
 
   async function handleSend(delivery: TurnDeliveryMode = 'followUp') {
+    if (directoryUnknown) return;
     if (activeEditing) {
       await submitEditedTurn();
       return;
@@ -3992,9 +3962,6 @@ function PrimaryChatPane({
       return;
     }
     const { rawText: msg, payload } = send;
-    const pastedSnapshot = pastedTextAttachments;
-    const hasPastedText = pastedSnapshot.length > 0;
-    const quoteSnapshot = quoteReply;
     const linkedTaskSnapshot = linkedTask;
     const capturedTaskScopeKey = taskScopeKey;
     const capturedBotSnapshot = { deviceId: bot.deviceId, botId: bot.botId, role: bot.role };
@@ -4005,17 +3972,6 @@ function PrimaryChatPane({
       requestId: crypto.randomUUID(),
       ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
-    }, action => {
-      if (hasPastedText) {
-        const ids = new Set(pastedSnapshot.map(item => item.id));
-        setPastedTextAttachments(prev => {
-          const rest = prev.filter(item => !ids.has(item.id));
-          const next = action === 'restore' ? [...pastedSnapshot, ...rest] : rest;
-          writePastedTextDraft(pastedDraftKey, { items: next, nextSeq: pastedTextSeqRef.current });
-          return next;
-        });
-      }
-      if (quoteSnapshot) setQuoteReply(cur => action === 'restore' ? cur ?? quoteSnapshot : cur === quoteSnapshot ? null : cur);
     });
     if (!started) return;
     composerSessionSeqRef.current += 1;
@@ -4249,7 +4205,7 @@ function PrimaryChatPane({
   const onViewedResult = useCallback((id: string) => {
     if (api.transportConnected && sessionKey(api.identity) === sess) markViewedBoardResult([id]);
   }, [api, sess, markViewedBoardResult]);
-  const [rawLoading, setRawLoading] = useState(false);
+  const [rawLoading, setRawLoading] = useState(historyOnline && pageActive);
   const [rawError, setRawError] = useState<string | null>(null);
   const [historyProof, setHistoryProof] = useState<{ lineage?: string; at?: string | null }>();
   const activityAt = useRef(bot.lastActivityAt);
@@ -4305,7 +4261,7 @@ function PrimaryChatPane({
   }, []);
 
   const loadRawLatest = useCallback(async (mode: 'tail' | 'full' = 'tail') => {
-    if (!identity || !api.transportConnected || !isCurrentSession()) return;
+    if (!identity || !historyApi.transportConnected || !isCurrentSession()) return;
     if (latestFlightRef.current?.session === sess) {
       latestFlightRef.current.dirty = true;
       if (mode === 'full') latestFlightRef.current.full = true;
@@ -4340,7 +4296,7 @@ function PrimaryChatPane({
         for (;;) {
           const page: Awaited<ReturnType<typeof readHistoryPage<AnyRawEntry>>> = await readHistoryPage<AnyRawEntry>(async (c, limit, chunked) => {
             if (!isCurrentSession()) return null;
-            return api.call(identity, 'history', { botId: bot.botId, limit, cursor: c, googleApproval: true, ...(chunked ? { chunked: true } : {}) });
+            return historyApi.call(identity, 'history', { botId: bot.botId, limit, cursor: c, googleApproval: true, ...(chunked ? { chunked: true } : {}) });
           }, cursor, 200);
           if (!page || !isCurrentSession()) return;
 
@@ -4478,27 +4434,27 @@ function PrimaryChatPane({
         if (flight.dirty && isCurrentSession()) void loadRawLatest(flight.full ? 'full' : 'tail');
       }
     }
-  }, [api, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, sess]);
+  }, [historyApi, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, sess]);
 
   /**
    * 首次进入、重连与手动重试走完整读取；这里只保留 loading 标记，失败错误由 loadRawLatest
    * 自身置位。busy 下降沿与观察结束只续读尾页（核对失败自动回落 full）。
    */
   const loadRaw = useCallback(async () => {
-    if (!identity || !api.transportConnected || !isCurrentSession()) return;
+    if (!identity || !historyApi.transportConnected || !isCurrentSession()) return;
     setRawLoading(true);
     try {
       await loadRawLatest('full');
     } finally {
       if (isCurrentSession()) setRawLoading(false);
     }
-  }, [api, identity, isCurrentSession, loadRawLatest]);
+  }, [historyApi, identity, isCurrentSession, loadRawLatest]);
 
   // 历史水位补读：覆盖 busy 下降沿、合帧导致的 idle→idle 水位前移以及重连首帧补读。
   const historyCatchUpRef = useRef<PrimaryHistoryCatchUpState | null>(null);
   const needsReconnectCatchUpRef = useRef(false);
   useEffect(() => {
-    if (!online || !liveConnected || live === null) return;
+    if (!historyOnline || !liveConnected || live === null) return;
     const reconnected = needsReconnectCatchUpRef.current;
     needsReconnectCatchUpRef.current = false;
     const { state: nextState, shouldCatchUp } = advancePrimaryHistoryCatchUp(
@@ -4512,7 +4468,7 @@ function PrimaryChatPane({
       void loadRawLatest();
       void refreshContextStatus();
     }
-  }, [online, liveConnected, rawTailKey, live, loadRawLatest, refreshContextStatus]);
+  }, [historyOnline, liveConnected, rawTailKey, live, loadRawLatest, refreshContextStatus]);
 
   const handleManualResync = useCallback(() => {
     clearRetryTimer();
@@ -4541,13 +4497,13 @@ function PrimaryChatPane({
 
   useEffect(() => {
     // 离线/页面不可见/已归档不发 observe：保留最后读取的 live 数据，重连或切回后被动重建。
-    if (!identity || !api.transportConnected || !online || !pageActive || isArchived || !isCurrentSession()) {
+    if (!identity || !historyApi.transportConnected || !historyOnline || !pageActive || isArchived || !isCurrentSession()) {
       clearRetryTimer();
       setLiveConnected(false);
       if (observedLiveRef.current !== null) {
         needsReconnectCatchUpRef.current = true;
       }
-      if (!online) {
+      if (!historyOnline) {
         recoveryRef.current = createPrimaryLiveRecoveryState();
         liveRecoveringRef.current = false;
         setLiveRecovering(false);
@@ -4576,7 +4532,7 @@ function PrimaryChatPane({
     const onObserveTerminal = (
       terminal: { kind: 'end' } | { kind: 'error'; error: unknown; prefix?: string },
     ) => {
-      if (disposed || settled || !isCurrentSession() || sessionKey(api.identity) !== localSess) return;
+      if (disposed || settled || !isCurrentSession() || sessionKey(historyApi.identity) !== localSess) return;
       settled = true;
       closeHandle();
       clearRetryTimer();
@@ -4596,7 +4552,7 @@ function PrimaryChatPane({
       if (terminal.kind === 'end') {
         onLiveActivityRef.current?.();
       }
-      if (api.transportConnected && pageActive && !isArchived) {
+      if (historyApi.transportConnected && pageActive && !isArchived) {
         const { state: nextRec, retryDelayMs } = onPrimaryLiveDisconnected(recoveryRef.current, {
           code,
           nowMs: Date.now(),
@@ -4622,7 +4578,7 @@ function PrimaryChatPane({
       } else {
         liveRecoveringRef.current = false;
         setLiveRecovering(false);
-        if (!api.transportConnected) {
+        if (!historyApi.transportConnected) {
           recoveryRef.current = createPrimaryLiveRecoveryState();
           setLiveError(null);
         }
@@ -4637,9 +4593,9 @@ function PrimaryChatPane({
       }
       const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
       try {
-        const h = api.observe(identity, target, (ev) => {
+        const h = historyApi.observe(identity, target, (ev) => {
           if (disposed || settled || !isCurrentSession()) return;
-          if (sessionKey(api.identity) !== localSess) return;
+          if (sessionKey(historyApi.identity) !== localSess) return;
           if ('error' in ev) {
             const err = ev as Extract<DesktopObservationEvent, { error: unknown }>;
             onObserveTerminal({ kind: 'error', error: err.error });
@@ -4727,7 +4683,7 @@ function PrimaryChatPane({
       clearRetryTimer();
       closeHandle();
     };
-  }, [api, applyCutoff, clearRetryTimer, sess, bot.botId, watchTick, online, pageActive, isArchived, loadRawLatest, isCurrentSession, readScope]);
+  }, [historyApi, applyCutoff, clearRetryTimer, sess, bot.botId, watchTick, historyOnline, pageActive, isArchived, loadRawLatest, isCurrentSession, readScope]);
 
   async function stopTask() {
     if (!identity || stopping || !api.transportConnected) return;
@@ -4746,7 +4702,7 @@ function PrimaryChatPane({
   }
 
   async function recallQueuedItems(items: readonly UnifiedQueuedStripItem[], restore = true) {
-    if (!identity || queueBusy || !readsActive || isArchived) return;
+    if (!identity || directoryUnknown || queueBusy || !readsActive || isArchived) return;
     if (restore && composer.attempt) {
       setSendError(t('请先处理尚未确认的发送，再撤回排队消息。', 'Resolve the unconfirmed send before recalling queued messages.'));
       return;
@@ -4808,8 +4764,8 @@ function PrimaryChatPane({
 
   // 被动读取：离线/不可见不自动 call，重连或切回页面后刷新。
   useEffect(() => {
-    if (identity && api.transportConnected && pageActive) void loadRaw();
-  }, [loadRaw, identity, online, pageActive]);
+    if (identity && historyOnline && pageActive) void loadRaw();
+  }, [loadRaw, identity, historyOnline, pageActive]);
 
   // 重连/切换后被动刷新 Host 准入状态；离线保留最后显示，不自动请求。
   useEffect(() => {
@@ -5045,7 +5001,7 @@ function PrimaryChatPane({
   void avatarVersion; // 头像保存后 bump：重新计算 key 下各 GrokBotAvatar preset
 
   const statusText = !online
-    ? t('离线', 'Offline')
+    ? (directoryUnknown ? t('设备状态待确认', 'Device status unknown') : t('离线', 'Offline'))
     : livePaused
       ? (liveRecovering
           ? t('实时进度已暂停，正在自动同步…', 'Live updates paused, syncing…')
@@ -5427,6 +5383,7 @@ function PrimaryChatPane({
     hasTaskPrompt,
     activeEditing,
     quoteReply,
+    setQuoteReply,
     disabled,
     receiptBusy,
     hasTaskQuote,
@@ -5495,7 +5452,7 @@ function PrimaryChatPane({
             platformBadge={devicePlatform}
             busy={!livePaused && liveBusy}
             reflecting={Boolean(!livePaused && live?.learning?.active)}
-            offline={!online}
+            offline={!online && !directoryUnknown}
             size={40}
           />
           <span className="chat-header-pill-text">
@@ -5608,7 +5565,7 @@ function PrimaryChatPane({
           }
         />
       ) : null}
-      {!online && readsActive && !centerInterrupted ? (
+      {!online && !directoryUnknown && readsActive && !centerInterrupted ? (
         <InlineBanner
           compact
           tone="attention"
@@ -5645,7 +5602,7 @@ function PrimaryChatPane({
         density={density}
         suppressedQuestionnaireKey={activeQuestionnaire?.key}
         onActiveQuestionnaireChange={setActiveQuestionnaire}
-        onQuoteReply={handleQuoteReply}
+        onQuoteReply={composer.attempt ? undefined : handleQuoteReply}
         transcriptScrollRef={transcriptScrollRef}
         boardResultId={boardResultId}
         onViewedResult={onViewedResult}
@@ -5659,8 +5616,8 @@ function PrimaryChatPane({
         onRespondGoogleApproval={inspectorWorkspaceVisible ? respondGoogleApproval : undefined}
         googleContext={googleContext}
         attachmentFetcher={attachmentFetcher}
-        loading={online && rawLoading}
-        error={online ? (rawError || (!liveRecovering ? liveError : null)) : null}
+        loading={historyOnline && rawLoading}
+        error={historyOnline ? (rawError || (!liveRecovering ? liveError : null)) : null}
         onRetry={handleManualResync}
         onOpenLearnedSkills={() => openInspector('skills')}
         canEditTurns={canEditTurns}
@@ -5757,11 +5714,11 @@ function PrimaryChatPane({
           attachments={composerAttachments}
           onRemoveAttachment={removeAttachment}
           attachmentFetcher={attachmentFetcher}
-          onPickImage={pickImage}
+          onPickImage={directoryUnknown ? undefined : pickImage}
           hasNativeClipboardImage={Boolean(api.pickImages)}
           pastedTextAttachments={activeEditing ? [] : pastedTextAttachments}
           onAddPastedText={activeEditing ? undefined : addPastedTextAttachment}
-          onRemovePastedText={activeEditing ? undefined : removePastedTextAttachment}
+          onRemovePastedText={activeEditing ? undefined : composer.removePastedText}
           canPick={!isArchived && !activeEditing && identity?.kind === 'local'}
           onPick={pickFile}
           sendState={sendState}
@@ -5769,7 +5726,7 @@ function PrimaryChatPane({
           sendError={sendError}
           sendNotice={sendNotice}
           onSend={(delivery) => void handleSend(delivery)}
-          canSend={
+          canSend={!directoryUnknown && (
             activeEditing
               ? canEditTurns &&
                 !imageUploading &&
@@ -5787,7 +5744,7 @@ function PrimaryChatPane({
                   pastedTextAttachments.length > 0) &&
                 !composer.attempt &&
                 !imageUploading
-          }
+          )}
           disabled={activeEditing ? editSubmitting : disabled}
           isPreLlm={isPreLlmPhase}
           isLlmRunning={isLlmRunningPhase}
@@ -5816,7 +5773,7 @@ function PrimaryChatPane({
           skills={botSkills}
           onOpenSendRecord={activeEditing ? undefined : openSendRecord}
           queuedItems={queuedStripItems}
-          queueBusy={queueBusy}
+          queueBusy={directoryUnknown || queueBusy}
           onRecallQueued={(item) => void recallQueuedItems([item])}
           onRecallAllQueued={snapshot => void recallQueuedItems(snapshot)}
           onDiscardQueued={(item) => void recallQueuedItems([item], false)}
@@ -5839,7 +5796,7 @@ function PrimaryChatPane({
               botId={bot.botId}
               fallbackBot={bot as DesktopBotDirectoryEntry}
               connectedToCenter={connectedToCenter}
-              disabled={isArchived}
+              disabled={isArchived || directoryUnknown}
               onOpenFullSettings={() => openInspector('model')}
               onModelSwitched={(prevName, nextName) => {
                 notice.notify({
@@ -6181,10 +6138,10 @@ function PrimaryChatPane({
               {inspectorTab === 'raw' ? (
                 <RawHistoryPane
                   items={rawItems}
-                  loading={online && rawLoading}
+                  loading={historyOnline && rawLoading}
                   error={rawError}
                   onRetry={() => void loadRaw()}
-                  offline={!online}
+                  offline={!historyOnline && !directoryUnknown}
                 />
               ) : null}
               {inspectorTab === 'shower' ? (
@@ -6453,7 +6410,15 @@ export function BotChats({
   const chatPins = useChatPins(profileKey || 'default');
   const { pinnedKeys, isPinned, togglePin, reorderPins, removePin, error: pinsError } = chatPins;
 
-  const [bots, setBots] = useState<DesktopBotDirectoryEntry[]>(() => initialCache?.bots ?? []);
+  const [directoryBots, setBots] = useState<DesktopBotDirectoryEntry[]>(() => initialCache?.bots ?? []);
+  const [directoryDevices, setDevices] = useState<DevicesDirectoryItem[]>(() => initialCache?.devices ?? []);
+  const [availability, setAvailability] = useState<DirectoryAvailability | null>(null);
+  const sameDirectorySession = availability?.session === sess;
+  const unknownDevices = sameDirectorySession && availability ? availability.unknown : null;
+  const directoryReady = unknownDevices !== null;
+  const statusUnknown = useCallback((id: string) => online && (!unknownDevices || unknownDevices.has(id)), [online, unknownDevices]);
+  const bots = useMemo(() => availableEntries(directoryBots, unknownDevices), [directoryBots, unknownDevices]);
+  const devices = useMemo(() => availableEntries(directoryDevices, unknownDevices), [directoryDevices, unknownDevices]);
   const readScopes = useRef(new Map<string, BotReadScope>());
   const clearedCutoffsRef = useRef(new Map<string, number>());
   const readScopeFor = useCallback((deviceId: string, botId: string) => {
@@ -6462,7 +6427,6 @@ export function BotChats({
     if (!scope) { scope = new BotReadScope(); readScopes.current.set(key, scope); }
     return scope;
   }, [profileKey]);
-  const [devices, setDevices] = useState<DevicesDirectoryItem[]>(() => initialCache?.devices ?? []);
   const boardBots = profileReady ? bots : initialCache?.bots ?? [];
   const boardDevices = profileReady ? devices : initialCache?.devices ?? [];
   const boardTargets: BotBoardTarget[] = identity ? boardBots.filter(bot => !bot.archivedAt).map(bot => {
@@ -6525,6 +6489,7 @@ export function BotChats({
   taskScopeRef.current = taskScopeKey;
 
   const onlineDeviceId = useMemo(() => {
+    if (!directoryReady) return '';
     const current = devices.find((d) => d.deviceId === currentDeviceId && d.online);
     if (current) return current.deviceId;
     const anyOnline = devices.find((d) => d.online);
@@ -6532,7 +6497,7 @@ export function BotChats({
     const botDevice = bots.find((b) => b.online)?.deviceId;
     if (botDevice) return botDevice;
     return identity?.kind === 'local' ? identity.targetDeviceId : (devices[0]?.deviceId ?? '');
-  }, [devices, bots, currentDeviceId, identity]);
+  }, [devices, bots, currentDeviceId, identity, directoryReady]);
 
   const taskTransport = useMemo<TaskTransportFn | null>(() => {
     if (!identity) return null;
@@ -6875,16 +6840,23 @@ export function BotChats({
       if (seq.current !== n || sessionRef.current !== localSess) return 'ignored';
       await syncBotAvatarConfigs(api, directory.bots, currentDeviceId);
       if (seq.current !== n || sessionRef.current !== localSess) return 'ignored';
+      const blockedDevices = new Set(directory.errors.filter(e =>
+        isTargetOfflineError(e) || e.code === 'DISCONNECTED' || e.code === 'NOT_CONNECTED' || !mayContinueDirectoryReads(e.code),
+      ).map(e => e.deviceId));
+      for (const device of directory.devices) if (!device.online) blockedDevices.add(device.deviceId);
+      const nextDevices = availableEntries(directory.devices, blockedDevices);
       setBots((old) => {
-        const merged = mergeBotDirectoryEntries<DesktopBotDirectoryEntry>(old, directory);
-        writeDirectoryCache(localProfileKey, merged, directory.devices);
+        const merged = availableEntries(mergeBotDirectoryEntries<DesktopBotDirectoryEntry>(old, directory), blockedDevices);
+        writeDirectoryCache(localProfileKey, merged, nextDevices);
         return merged;
       });
-      setDevices(directory.devices);
+      setDevices(nextDevices);
       setLoaded(true);
       const actionableErrors = directory.errors.filter(
         (e) => e.code !== 'OFFLINE' && e.code !== 'CONTROL_UNAVAILABLE' && e.code !== 'DISCONNECTED',
       );
+      const reachable = new Set(nextDevices.filter(d => d.online).map(d => d.deviceId));
+      setAvailability({ session: localSess, unknown: new Set(actionableErrors.map(e => e.deviceId).filter(id => reachable.has(id))) });
       setBotsError(
         actionableErrors.length
           ? actionableErrors
@@ -6899,9 +6871,8 @@ export function BotChats({
     } catch (e) {
       if (seq.current === n && sessionRef.current === localSess) {
         setBotsError(t('目录读取失败：', 'Could not load the bot directory: ') + errText(e));
-        // 整体目录失败：旧缓存不得继续冒充在线，绿点全部熄灭；下次成功刷新自然恢复。
-        setBots((old) => old.map((b) => ({ ...b, online: false })));
-        setDevices((old) => old.map((d) => ({ ...d, online: false })));
+        const retainReads = mayContinueDirectoryReads(toError(e).code);
+        setAvailability(prev => retainReads && prev?.session === localSess ? { session: localSess, unknown: null } : null);
         return 'error';
       }
       return 'ignored';
@@ -6931,9 +6902,9 @@ export function BotChats({
 
   useEffect(() => {
     if (loaded && profileKey && profileRef.current === profileKey) {
-      writeDirectoryCache(profileKey, bots, devices);
+      writeDirectoryCache(profileKey, directoryBots, directoryDevices);
     }
-  }, [loaded, profileKey, bots, devices]);
+  }, [loaded, profileKey, directoryBots, directoryDevices]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -6963,6 +6934,7 @@ export function BotChats({
       setDevices(cached?.devices ?? []);
       setSelected(null);
       setLoaded(Boolean(cached));
+      setAvailability(null);
       setBotsError(null);
       // 仅真实换 profile/kind 才放弃子视图/菜单/受控 DM 选择；同 profile 重连
       // （新 generation）由 stageApi 随 sess 重建接续，普通刷新与可见性变化保留。
@@ -7038,12 +7010,12 @@ export function BotChats({
 
   const missingPrimaryDevices = useMemo(
     () =>
-      devices.filter(
+      directoryDevices.filter(
         (d) =>
           d.deviceId === currentDeviceId && d.online &&
           !bots.some((b) => b.deviceId === d.deviceId && b.isPrimary && !b.archivedAt),
       ),
-    [devices, bots, currentDeviceId],
+    [directoryDevices, bots, currentDeviceId],
   );
 
   const filteredBots = useMemo(() => {
@@ -7083,7 +7055,8 @@ export function BotChats({
   // 对其调用 listScopeStates 会报错）；冻结 targetApi + identityForTarget，离线目标自然不可写。
   const scopeSources = useMemo(() => {
     if (!identity || !profileReady) return [];
-    const onlineByDevice = new Map(devices.map((d) => [d.deviceId, d.online]));
+    // 只读来源不因目录短暂失败撤销现有订阅；缓存及其它代次不能开启观察。
+    const onlineByDevice = new Map(directoryDevices.map((d) => [d.deviceId, sameDirectorySession && d.online]));
     const nameByDevice = new Map(devices.map((d) => [d.deviceId, d.displayName || t('未命名设备', 'Unnamed device')]));
     const hostDeviceIds = [...new Set(bots.map((b) => b.deviceId))]
       .filter(deviceId => identity.kind !== 'local' || deviceId === identity.targetDeviceId);
@@ -7094,7 +7067,7 @@ export function BotChats({
       identity: api.identityForTarget(deviceId),
       bots,
     }));
-  }, [api, identity, sess, profileReady, devices, bots]);
+  }, [api, identity, sess, profileReady, devices, bots, directoryDevices, sameDirectorySession]);
   const {
     items: groupItems,
     loading: groupsLoading,
@@ -7304,12 +7277,25 @@ export function BotChats({
     },
     [bots, sess],
   );
+  // 目录超时不是正在观看的会话断流。切走、换代、明确离线或撤权后不再复用旧读取。
+  const activeReadKey = !chatWorkspaceActive ? null : stage
+    ? JSON.stringify([sess, stage.kind, stage.deviceId, stage.kind === 'scope' ? stage.scopeId : stage.member.botId, dmScopeId])
+    : selectedBot ? JSON.stringify([sess, 'bot', selectedBot.deviceId, selectedBot.botId, selectedBot.primaryConversationId]) : null;
+  const previousRead = useRef<string | null>(null);
+  const readDevice = stage?.deviceId ?? selectedBot?.deviceId;
+  const retainRead = Boolean(activeReadKey && previousRead.current === activeReadKey && sameDirectorySession &&
+    readDevice && statusUnknown(readDevice));
+  const selectedReadOnline = Boolean(selectedBot?.online || (!stage && retainRead));
+  const stageOnline = Boolean(stage && (deviceOnlineOf(stage.deviceId) || retainRead));
+  useLayoutEffect(() => {
+    previousRead.current = online && (stage ? stageOnline : selectedReadOnline) ? activeReadKey : null;
+  }, [online, stage, stageOnline, selectedReadOnline, activeReadKey]);
   const scopedApi = useMemo(
     () =>
       identity && selectedBot && (identity.kind !== 'local' || identity.targetDeviceId === selectedBot.deviceId)
-        ? targetApi(api, selectedBot.deviceId, selectedBot.online)
+        ? targetApi(api, selectedBot.deviceId, selectedReadOnline)
         : null,
-    [api, sess, selectedBot?.deviceId, selectedBot?.online],
+    [api, sess, selectedBot?.deviceId, selectedReadOnline],
   );
   const unreadRows = useMemo(() => [
     ...bots.filter(bot => !bot.archivedAt).map(bot => ({
@@ -7350,7 +7336,6 @@ export function BotChats({
   /** 子视图 api 按当前 api + sess（含 generation）+ 在线布尔重建：同 profile 重连后
    *  identity 代际更新、设备上下线同步反映；不依赖 devices 数组引用（每轮目录刷新
    *  都换引用，依赖它会反复给 Scopes 传新 api 对象导致历史清空/重置）。 */
-  const stageOnline = stage ? deviceOnlineOf(stage.deviceId) : false;
   const stageApi = useMemo(
     () => (identity && profileReady && stage && (identity.kind !== 'local' || identity.targetDeviceId === stage.deviceId)
       ? targetApi(api, stage.deviceId, stageOnline) : null),
@@ -7490,10 +7475,10 @@ export function BotChats({
   const resolveRoomApi = useCallback<RoomApiResolver>(
     (scope, purpose) => {
       const target = purpose === 'members' ? scope.authorityDeviceId : roomSendDeviceIdOf(scope);
-      if (!target) return null;
+      if (!target || statusUnknown(target)) return null;
       return roomWriteTargetApiMap.get(target) ?? null;
     },
-    [roomSendDeviceIdOf, roomWriteTargetApiMap],
+    [roomSendDeviceIdOf, roomWriteTargetApiMap, statusUnknown],
   );
   /**
    * DM 成员只读端解析器：优先命中按「设备+在线布尔」内容签名稳定的 roomWriteTargetApiMap，
@@ -7513,7 +7498,7 @@ export function BotChats({
   const openScopeLink = useCallback(
     (href: string) =>
       invoke('desktop_open_center', { url: href }).catch((e: unknown) => {
-        setBotsError(e instanceof Error ? e.message : String(e));
+        setBotActionError(e instanceof Error ? e.message : String(e));
       }),
     [],
   );
@@ -7573,13 +7558,18 @@ export function BotChats({
     setStage(null);
   }, [initialBotId, initialDeviceId, profileReady, profileKey, bots]);
 
+  // 弹窗和右键菜单持有打开时的快照，确认时必须重新检查当前目录。
+  const canManageBot = useCallback((bot: BotDirectoryEntry) => online && bots.some(current =>
+    current.deviceId === bot.deviceId && current.botId === bot.botId && current.primaryConversationId === bot.primaryConversationId &&
+    current.online && !current.isPrimary && current.archivedAt === bot.archivedAt), [bots, online]);
+
   const archiveBotEntry = useCallback(
     async (targetBot: BotDirectoryEntry) => {
       if (!identity || !api.transportConnected || targetBot.isPrimary || targetBot.archivedAt) return;
       const localSess = sessionRef.current;
       setBotActionError(null);
       try {
-        const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
+        const botApi = targetApi(api, targetBot.deviceId, canManageBot(targetBot) && api.transportConnected);
         if (!botApi.identity || !botApi.transportConnected) {
           throw new Error(t('目标设备离线或未连接', 'The target device is offline or disconnected'));
         }
@@ -7614,7 +7604,7 @@ export function BotChats({
         throw e;
       }
     },
-    [api, identity, removePin, triggerLoadBots],
+    [api, identity, removePin, triggerLoadBots, canManageBot],
   );
 
   const unarchiveBotEntry = useCallback(
@@ -7623,7 +7613,7 @@ export function BotChats({
       const localSess = sessionRef.current;
       setBotActionError(null);
       try {
-        const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
+        const botApi = targetApi(api, targetBot.deviceId, canManageBot(targetBot) && api.transportConnected);
         if (!botApi.identity || !botApi.transportConnected) {
           throw new Error(t('目标设备离线或未连接', 'The target device is offline or disconnected'));
         }
@@ -7649,7 +7639,7 @@ export function BotChats({
         throw e;
       }
     },
-    [api, identity, triggerLoadBots],
+    [api, identity, triggerLoadBots, canManageBot],
   );
 
   const deleteBotEntry = useCallback(
@@ -7666,7 +7656,7 @@ export function BotChats({
       scope.suspend();
       let deleted = false;
       try {
-        const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
+        const botApi = targetApi(api, targetBot.deviceId, canManageBot(targetBot) && api.transportConnected);
         if (!botApi.identity || !botApi.transportConnected) {
           throw new Error(t('目标设备离线或未连接', 'The target device is offline or disconnected'));
         }
@@ -7700,7 +7690,7 @@ export function BotChats({
         if (!deleted) scope.resume();
       }
     },
-    [api, identity, removePin, triggerLoadBots, refreshGroups, readScopeFor, t],
+    [api, identity, removePin, triggerLoadBots, refreshGroups, readScopeFor, canManageBot, t],
   );
 
   const openArchivedBotHistory = useCallback((targetBot: BotDirectoryEntry) => {
@@ -8094,7 +8084,8 @@ export function BotChats({
     const chatKey = botPinKey(b.deviceId, b.botId);
     const isSelected =
       !stage && selected?.deviceId === b.deviceId && selected.botId === b.botId;
-    const isBotOnline = Boolean(b.online && online);
+    const unknown = statusUnknown(b.deviceId);
+    const offline = !unknown && !(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);
     const preview = plainPreview(b.lastPreview) || b.description?.trim();
@@ -8108,9 +8099,9 @@ export function BotChats({
         unread={unread.has(chatKey)}
         pinned={pinned}
         groupLabel={b.isPrimary ? t('主 Bot', 'Primary bot') : undefined}
-        deviceLabel={devices.length > 1 || b.isPrimary || !preview || !isBotOnline ? device : undefined}
-        offline={!isBotOnline}
-        connectionLabel={isBotOnline ? undefined : t('离线', 'Offline')}
+        deviceLabel={devices.length > 1 || b.isPrimary || !preview || offline ? device : undefined}
+        offline={offline}
+        connectionLabel={unknown ? t('设备状态待确认', 'Device status unknown') : offline ? t('离线', 'Offline') : undefined}
         avatar={
           <GrokBotAvatar
             botKey={botAvatarKey(b)}
@@ -8118,7 +8109,7 @@ export function BotChats({
             isPrimary={b.isPrimary}
             starBadge={b.isPrimary}
             platformBadge={b.isPrimary ? b.platform || 'host' : undefined}
-            offline={!isBotOnline}
+            offline={offline}
             size={40}
           />
         }
@@ -8205,7 +8196,7 @@ export function BotChats({
     const canDeleteOrArchive = !b.isPrimary;
     const pinKey = botPinKey(b.deviceId, b.botId);
     const pinned = isPinned(pinKey);
-    const botOnline = Boolean(b.online && online);
+    const botOnline = canManageBot(b);
     const items: ConversationMenuItem[] = [
       {
         key: 'view-profile',
@@ -8272,7 +8263,7 @@ export function BotChats({
     }
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menu, isPinned, online, resolveRoomApi, togglePin, devices, currentDeviceId, openModal, t]);
+  }, [menu, isPinned, online, canManageBot, resolveRoomApi, togglePin, devices, currentDeviceId, openModal, t]);
 
   const archiveModal = activeModal?.kind === 'archiveBot' ? activeModal : null;
   const deleteBotModal = activeModal?.kind === 'deleteBot' ? activeModal : null;
@@ -8398,14 +8389,14 @@ export function BotChats({
       key: 'create-bot',
       label: t('新建 Bot', 'Create bot'),
       icon: <Sparkles size={18} aria-hidden="true" />,
-      disabled: !identity,
+      disabled: !identity || !directoryReady,
       onSelect: openCreateBot,
     },
     {
       key: 'create-group',
       label: t('创建群聊', 'Create group'),
       icon: <Users size={16} aria-hidden="true" />,
-      disabled: !identity,
+      disabled: !identity || !directoryReady,
       onSelect: () => openModal({ kind: 'createGroup' }),
     },
   ];
@@ -8418,10 +8409,10 @@ export function BotChats({
       title={botActionError}
       onDismiss={() => setBotActionError(null)}
     />
-  ) : botsError ? (
+  ) : botsError && !loaded ? (
     <InlineBanner
       compact
-      tone="danger"
+      tone="attention"
       className="hub-sidebar-banner"
       title={botsError}
       actions={
@@ -8430,7 +8421,7 @@ export function BotChats({
         </button>
       }
     />
-  ) : groupsError ? (
+  ) : groupsError && !botsError ? (
     <InlineBanner
       compact
       tone="danger"
@@ -8466,6 +8457,18 @@ export function BotChats({
       <aside className="hub-sidebar" aria-label={t('会话列表', 'Conversation list')}>
         <header className="hub-heading">
           <h1>{t('对话', 'Chats')}</h1>
+          {loaded && online && botsError ? (
+            <button
+              type="button"
+              className="hub-directory-retry"
+              title={botsError}
+              aria-label={t('目录暂不可用，重试同步', 'Directory unavailable. Retry sync')}
+              onClick={triggerLoadBots}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>{t('目录待更新', 'Retry sync')}</span>
+            </button>
+          ) : null}
           <PopoverMenu
             align="end"
             side="bottom"
@@ -8476,7 +8479,7 @@ export function BotChats({
                 {...triggerProps}
                 type="button"
                 className="icon-button hub-top-add-btn"
-                disabled={!identity}
+                disabled={!identity || !directoryReady}
                 aria-label={t('新建 Bot 或群聊', 'Create bot or group')}
                 title={t('新建 Bot 或创建群聊', 'Create bot or group')}
               >
@@ -8532,7 +8535,7 @@ export function BotChats({
                 { value: 'all', label: t('所有设备', 'All devices') },
                 ...devices.map(device => ({
                   value: device.deviceId,
-                  label: `${device.displayName || t('未命名设备', 'Unnamed device')}${device.online && online ? '' : t(' · 离线', ' · Offline')}`,
+                  label: `${device.displayName || t('未命名设备', 'Unnamed device')}${statusUnknown(device.deviceId) ? t(' · 待确认', ' · Unknown') : device.online && online ? '' : t(' · 离线', ' · Offline')}`,
                 })),
               ]}
             />
@@ -8552,6 +8555,7 @@ export function BotChats({
               key={device.deviceId}
               type="button"
               className="hub-create-primary"
+              disabled={!online || statusUnknown(device.deviceId)}
               onClick={() => openModal({ kind: 'createBot', targetDeviceId: device.deviceId })}
             >
               <Plus size={20} aria-hidden="true" />
@@ -8562,7 +8566,7 @@ export function BotChats({
             </button>
           ))}
           {!loaded ? (
-            <div className="status" role="status">{loading ? t('加载中…', 'Loading…') : t('目录尚未读取。', 'Directory not loaded yet.')}</div>
+            !botsError && <div className="status" role="status">{loading ? t('加载中…', 'Loading…') : t('目录尚未读取。', 'Directory not loaded yet.')}</div>
           ) : (
             <>
               {pinnedRows.length > 0 && (
@@ -8702,6 +8706,7 @@ export function BotChats({
           <PrimaryChatPane
             key={cutoffKey}
             api={scopedApi}
+            directoryUnknown={statusUnknown(selectedBot.deviceId)}
             centerApi={api}
             bot={selectedBot}
             knownBots={scopeKnownBots}
@@ -8901,6 +8906,7 @@ export function BotChats({
                 key={JSON.stringify([groupAccount, activeModal.targetDeviceId])}
                 api={api}
                 devices={devices}
+                statusUnknown={statusUnknown}
                 bots={bots}
                 initialDeviceId={activeModal.targetDeviceId}
                 onCancel={() => closeModal()}
@@ -8957,6 +8963,7 @@ export function BotChats({
                 api={api}
                 currentDeviceId={currentDeviceId}
                 devices={devices}
+                statusUnknown={statusUnknown}
                 bots={bots}
                 writeTargetApiMap={roomWriteTargetApiMap}
                 completedAttempt={completedGroupAttempt}
@@ -9008,7 +9015,7 @@ export function BotChats({
               </Dialog.Description>
               <ActionBar align="end" className="form-actions">
                 <Dialog.Close asChild><button type="button" className="secondary-button" disabled={Boolean(archiveModal?.archiving)}>{t('取消', 'Cancel')}</button></Dialog.Close>
-                <button type="button" className="primary-button" onClick={() => void handleConfirmArchive()} disabled={Boolean(archiveModal?.archiving) || !online}>
+                <button type="button" className="primary-button" onClick={() => void handleConfirmArchive()} disabled={!archiveModal || archiveModal.archiving || !canManageBot(archiveModal.bot)}>
                   {archiveModal?.archiving ? t('正在归档…', 'Archiving…') : t('归档 Bot', 'Archive bot')}
                 </button>
               </ActionBar>
@@ -9065,7 +9072,7 @@ export function BotChats({
                   <button
                     type="button"
                     className="primary-button danger-button"
-                    disabled={deleteBotModal.deleting || !online || !deleteBotModal.bot.online}
+                    disabled={deleteBotModal.deleting || !canManageBot(deleteBotModal.bot)}
                     onClick={() => void handleConfirmDeleteBot()}
                   >
                     {deleteBotModal.deleting ? t('正在删除…', 'Deleting…') : t('永久删除 Bot', 'Delete bot permanently')}
@@ -9178,7 +9185,7 @@ export function BotChats({
                       deleteGroupModal.deleting ||
                       deleteGroupModal.lockedUnknown ||
                       !deleteGroupModal.latestScope ||
-                      !online
+                      !resolveRoomApi(deleteGroupModal.latestScope, 'members')?.transportConnected
                     }
                     onClick={() => void executeDeleteGroup()}
                   >

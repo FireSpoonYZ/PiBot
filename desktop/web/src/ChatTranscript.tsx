@@ -1281,27 +1281,11 @@ export function ChatTranscript({
           aria-label={t('对话消息', 'Conversation messages')}
         >
           <div ref={contentRef} className="desktop-transcript-content">
-            {hasMore || loading || error ? (
+            {hasMore ? (
               <div className="desktop-transcript-pager">
-                {hasMore ? (
-                  <button
-                    type="button"
-                    className="quiet-button"
-                    disabled={loading}
-                    onClick={onLoadMore}
-                  >
-                    {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
-                  </button>
-                ) : null}
-                {loading && !hasMore ? (
-                  <span className="desktop-transcript-pager-status">{t('加载中…', 'Loading…')}</span>
-                ) : null}
-                <ErrorNotice
-                  compact
-                  error={error ?? undefined}
-                  actionLabel={error && onRetry ? t('重试', 'Retry') : undefined}
-                  onAction={onRetry}
-                />
+                <button type="button" className="quiet-button" disabled={loading} onClick={onLoadMore}>
+                  {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
+                </button>
               </div>
             ) : null}
 
@@ -1385,7 +1369,7 @@ export function ChatTranscript({
                 queuedCount={livePaused ? 0 : (effectiveLive?.queuedCount ?? 0)}
                 hasError={livePaused ? false : (latestTurnHasError || phaseFailed)}
                 isUploading={Boolean(isUploading)}
-                isLoadingHistory={Boolean(loading && visibleTurns.length === 0)}
+                isLoadingHistory={loading && !hasMore && !error && !displayGeneratingText && visibleTurns.length === 0}
                 awaitingResponse={livePaused ? false : Boolean(awaitingAnswer)}
                 awaitingSecurityApproval={livePaused ? false : effectiveAwaitingSecurityApproval}
                 toolCount={livePaused ? 0 : latestAssistantToolCount}
@@ -1430,6 +1414,17 @@ export function ChatTranscript({
           disabled={archived || !onQuoteReply}
         />
       </div>
+      {error ? (
+        <div className="desktop-transcript-error">
+          <ErrorNotice
+            compact
+            error={error}
+            title={loading ? t('重试中…', 'Retrying…') : undefined}
+            actionLabel={t('重试', 'Retry')}
+            onAction={loading ? undefined : onRetry}
+          />
+        </div>
+      ) : null}
       <TurnContextMenu menu={turnMenu} onClose={() => setTurnMenu(null)} />
       <FilePreviewModal
         file={previewFile}
