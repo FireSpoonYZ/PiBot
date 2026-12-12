@@ -247,15 +247,9 @@ function renderCallbackHtml({ ok, phase, email, errorMessage }) {
     : cancelled
       ? 'Google authorization cancelled'
       : 'Google authorization was not completed';
-  const detail = ok
-    ? (email
-        ? `已连接账号 ${email}。现在可以关闭此标签页并返回 PiBot。`
-        : '授权已收到，现在可以关闭此标签页并返回 PiBot。')
-    : (errorMessage || '请关闭此标签页并返回 PiBot 重试。');
-  const detailEn = ok
-    ? 'You may close this tab and return to PiBot.'
-    : 'Close this tab and return to PiBot to retry.';
-  const badgeColor = ok ? '#15803d' : '#b45309';
+  const detailHtml = ok
+    ? (email ? `<p>已连接账号 · <span lang="en">Connected account</span><br><bdi>${escapeHtml(email)}</bdi></p>` : '')
+    : (errorMessage ? `<p>${escapeHtml(errorMessage)}</p>` : '');
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -265,22 +259,42 @@ function renderCallbackHtml({ ok, phase, email, errorMessage }) {
 <meta name="referrer" content="no-referrer">
 <title>${escapeHtml(titleZh)} - PiBot</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 32px 16px; background: #f8fafc; color: #0f172a; display: flex; justify-content: center; align-items: center; min-height: 100vh; box-sizing: border-box; }
-  main { max-width: 460px; width: 100%; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 28px 24px; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06); }
-  .badge { display: inline-block; font-size: 12px; font-weight: 600; color: ${badgeColor}; margin-bottom: 10px; }
-  h1 { font-size: 20px; margin: 0 0 8px; line-height: 1.35; }
-  .sub { font-size: 14px; color: #475569; margin: 0 0 16px; }
-  p { font-size: 14px; line-height: 1.6; margin: 0 0 8px; color: #334155; }
-  .en { font-size: 13px; color: #64748b; margin-top: 10px; }
+  :root {
+    color-scheme: light;
+    --ground: #FBFCFE; --ink-primary: #192233; --ink-secondary: #45536A;
+    --state-live: #116D4C; --state-attention: #924D0B; --state-danger: #B3293D;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --ground: #12151B; --ink-primary: #EDF2FB; --ink-secondary: #C4CDDE;
+      --state-live: #66D5A2; --state-attention: #F0BC72; --state-danger: #FF929A;
+    }
+  }
+  body {
+    margin: 0; padding: 32px 16px; background: var(--ground); color: var(--ink-primary);
+    font: 1rem/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    overflow-wrap: anywhere;
+  }
+  main { max-width: 32rem; margin: 0 auto; }
+  h1 { margin: 8px 0 24px; font-size: 1.5rem; font-weight: 600; line-height: 1.4; }
+  h1 span { display: block; margin-top: 4px; font-size: 1rem; font-weight: 500; }
+  .complete { color: var(--state-live); }
+  .cancelled { color: var(--state-attention); }
+  .failed { color: var(--state-danger); }
+  p { margin: 0 0 16px; }
+  .muted { color: var(--ink-secondary); font-size: .875rem; }
+  bdi { font-weight: 600; }
 </style>
 </head>
 <body>
 <main>
-  <div class="badge">PiBot Center · Google Workspace</div>
-  <h1>${escapeHtml(titleZh)}</h1>
-  <div class="sub">${escapeHtml(titleEn)}</div>
-  <p>${escapeHtml(detail)}</p>
-  <p class="en">${escapeHtml(detailEn)}</p>
+  <div class="muted" lang="en">PiBot Center · Google Workspace</div>
+  <h1 class="${ok ? 'complete' : cancelled ? 'cancelled' : 'failed'}">${escapeHtml(titleZh)}<span lang="en">${escapeHtml(titleEn)}</span></h1>
+  ${detailHtml}
+  <p>${ok ? '现在可以关闭此标签页并返回 PiBot。' : '请关闭此标签页并返回 PiBot 重试。'}<br>
+    <span class="muted" lang="en">${ok ? 'You may close this tab and return to PiBot.' : 'Close this tab and return to PiBot to retry.'}</span>
+  </p>
 </main>
 </body>
 </html>`;

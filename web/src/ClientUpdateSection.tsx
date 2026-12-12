@@ -409,8 +409,7 @@ function UpdateSectionBody({
     statusMessageKey = `message:${effectivePhase}:${status.message}`;
   }
 
-  // 主操作按钮状态（所有常规阶段共用同一按钮与 LabelStack，宽度与高度零变化；
-  // 处理中态使用 aria-busy + .is-busy 保持清晰对比度，仅不可用/取消中才使用 HTML disabled）。
+  // 处理中保持按钮焦点和对比度，仅不可用或正在取消时使用 HTML disabled。
   const isWaitingSystemInstall = !isDesktop && !installing && (effectivePhase === 'waiting-permission' || effectivePhase === 'waiting-install');
   const primaryLabels = isWaitingSystemInstall
     ? [labelContinueInstall, labelReopenInstaller, labelInstalling]
@@ -431,7 +430,7 @@ function UpdateSectionBody({
     primaryBusy = ready && !cancelling;
     primaryDisabled = !ready || cancelling;
     primaryAction = undefined;
-    primaryIcon = <Loader2 className="cu-spin" />;
+    primaryIcon = <Loader2 className="ui-btn-spinner" />;
   } else if (effectivePhase === 'available') {
     primaryActive = labelDownload;
     primaryAction = download;
@@ -463,7 +462,7 @@ function UpdateSectionBody({
         : (effectivePhase === 'waiting-install' ? labelCancelWaiting : labelCancel);
   const secondaryDisabled = canRecheck ? busy : !canCancelAction;
   const secondaryAction = canRecheck ? check : cancel;
-  const secondaryIcon = canRecheck ? <RefreshCw /> : cancelling ? <Loader2 className="cu-spin" /> : <XCircle />;
+  const secondaryIcon = canRecheck ? <RefreshCw /> : cancelling ? <Loader2 className="ui-btn-spinner" /> : <XCircle />;
 
   const confirmStopOpen = waiting && confirmStop && !installing;
 
@@ -495,14 +494,10 @@ function UpdateSectionBody({
           </div>
         </SmoothExpand>
 
-        <SmoothExpand open={progressActive} className="cu-expand-region">
+        <SmoothExpand open={progressActive}>
           <div className="cu-expand-inner">
             <div
-              className={
-                'cu-progress' +
-                (progressActive ? ' is-active' : ' is-idle') +
-                (progressIndeterminate ? ' is-indeterminate' : '')
-              }
+              className={`cu-progress${progressIndeterminate ? ' is-indeterminate' : ''}`}
               role={progressActive ? 'progressbar' : undefined}
               aria-hidden={!progressActive || undefined}
               aria-label={progressActive ? (installing ? t('安装进度', 'Installation progress') : t('下载进度', 'Download progress')) : undefined}
@@ -518,9 +513,9 @@ function UpdateSectionBody({
           </div>
         </SmoothExpand>
 
-        <SmoothExpand open={hasStatusMessage} className="cu-expand-region">
+        <SmoothExpand open={hasStatusMessage}>
           <div
-            className="cu-expand-inner cu-status-wrap"
+            className="cu-expand-inner"
             role={statusMessageTone === 'error' ? 'alert' : 'status'}
             aria-live={statusMessageTone === 'error' ? 'assertive' : 'polite'}
           >
@@ -568,6 +563,7 @@ function UpdateSectionBody({
             <Button
               disabled={primaryDisabled}
               aria-busy={primaryBusy || undefined}
+              aria-disabled={primaryBusy || undefined}
               leadingIcon={primaryIcon}
               onClick={() => {
                 if (primaryBusy || primaryDisabled) return;
