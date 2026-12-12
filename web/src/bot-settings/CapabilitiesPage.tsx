@@ -7,19 +7,16 @@ import type { CenterBotCapabilityEntry } from '../../../host-core/desktop-client
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import {
   flatFields,
+  globallyReady,
   useBotCapabilities,
   type Field,
 } from './useBotCapabilities.ts';
 import { ActionBar } from '../components/ui';
-import { createBrokerCenterTransport, createCenterApi } from '../center-admin/transport';
 import { openCenterManagement } from '../native';
 import { useNotice } from '../notice';
 import { GoogleCapabilitySection } from '../google/GoogleCapabilitySection';
-import { isSharedGoogleCapabilityEntry } from '../google/googleCopy';
 import { BotMemorySection } from '../memory/BotMemorySection';
-import { isMemoryPluginPackageId } from '../memory/types';
 import { ErrorNotice, errorText, useText } from '../ui';
-import { centerAdminRequest, newRequestId, pollCenterOperation } from './centerAdminBroker';
 import {
   Badge,
   Chips,
@@ -72,30 +69,10 @@ export function CapabilitiesPage({
   const t = useText();
   const { notify } = useNotice();
   const fieldIdPrefix = useId();
-  const state = useBotCapabilities({ api, identity, deviceId, botId, t });
-  const { setEditor, setNotice } = state;
+  const state = useBotCapabilities({ api, identity, deviceId, botId, mode, t, activateOnToggle: true });
+  const { visibleEntries: modeEntries, memoryApi, setMemoryPolicySupported, setEditor, setNotice } = state;
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
-  const [enablingId, setEnablingId] = useState<string | null>(null);
-  const [memoryPolicySupported, setMemoryPolicySupported] = useState(false);
-
-  useEffect(() => {
-    setMemoryPolicySupported(false);
-  }, [deviceId, botId]);
-
-  const memoryApi = useMemo(
-    () =>
-      createCenterApi(
-        createBrokerCenterTransport((op, params) =>
-          api.broker(
-            identity,
-            op as 'center_admin_request',
-            params as { method: string; path: string; body?: unknown },
-          ),
-        ),
-      ),
-    [api, identity],
-  );
 
   useEffect(() => {
     if (!state.notice) return;
@@ -110,16 +87,6 @@ export function CapabilitiesPage({
     }
     void openCenterManagement().catch(failure => state.setError(errorText(failure)));
   };
-
-  const modeEntries = useMemo(() => {
-    const withoutDedicated = state.entries.filter(
-      entry =>
-        !isSharedGoogleCapabilityEntry(entry) &&
-        (!memoryPolicySupported || !isMemoryPluginPackageId(entry.installation.packageId)),
-    );
-    if (mode === 'all') return withoutDedicated;
-    return withoutDedicated.filter(entry => entry.installation.kind !== 'skill');
-  }, [state.entries, mode, memoryPolicySupported]);
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -144,42 +111,6 @@ export function CapabilitiesPage({
 
   const inOuterSheet = useSettingsSheetBack(!onClose && editingEntry ? handleBackFromEditor : null);
   const hasSheetBack = Boolean(onClose) || inOuterSheet;
-
-  const handleToggle = async (entry: CenterBotCapabilityEntry, nextEnabled: boolean) => {
-    const inst = entry.installation;
-    const binding = entry.config;
-    const currentRevision = binding?.revision ?? 0;
-    const currentOverrides = binding?.overrides ?? {};
-
-    if (!nextEnabled) {
-      await state.save(entry, false, currentOverrides, currentRevision);
-      return;
-    }
-
-    const globallyActive = inst.enabled && inst.activation?.status === 'enabled';
-    if (globallyActive) {
-      await state.save(entry, true, currentOverrides, currentRevision);
-      return;
-    }
-
-    setEnablingId(inst.installationId);
-    state.setError('');
-    try {
-      const op = await centerAdminRequest<{ operationId?: string }>(api, identity, {
-        method: 'POST',
-        path: `/api/installations/${encodeURIComponent(inst.installationId)}/enable`,
-        body: { requestId: newRequestId() },
-      });
-      if (op?.operationId) {
-        await pollCenterOperation(api, identity, op.operationId, { t });
-      }
-      await state.save(entry, true, currentOverrides, currentRevision);
-    } catch (failure) {
-      state.setError(errorText(failure));
-    } finally {
-      setEnablingId(null);
-    }
-  };
 
   const renderField = (entry: CenterBotCapabilityEntry, field: Field) => {
     const editor = state.editor;
@@ -267,6 +198,7 @@ export function CapabilitiesPage({
     const inst = entry.installation;
     const fields = flatFields(entry.config?.configSchema, entry.uiSchema);
     const busy = state.busy === inst.installationId;
+    const hasRemoteRevisionChange = state.editor?.revision !== entry.config.revision;
 
     return (
       <div className="bs-cap-editor">
@@ -313,6 +245,24 @@ export function CapabilitiesPage({
           )}
         </Section>
 
+        {hasRemoteRevisionChange ? (
+          <StatusLine
+            tone="warning"
+            trailing={(
+              <button
+                type="button"
+                className="bs-btn is-ghost is-small"
+                disabled={busy}
+                onClick={() => state.openEditor(entry)}
+              >
+                {t('采用最新配置', 'Use latest settings')}
+              </button>
+            )}
+          >
+            {t('远端配置已更新。采用最新配置会放弃当前草稿。', 'Remote settings changed. Using the latest settings will discard your draft.')}
+          </StatusLine>
+        ) : null}
+
         <ActionBar align="end" className="bs-cap-editor-actions">
           <button
             type="button"
@@ -325,7 +275,7 @@ export function CapabilitiesPage({
           <button
             type="button"
             className="bs-btn is-primary"
-            disabled={busy}
+            disabled={busy || hasRemoteRevisionChange}
             aria-busy={busy || undefined}
             onClick={() => void state.saveEditor(entry)}
           >
@@ -362,32 +312,20 @@ export function CapabilitiesPage({
   );
 
   const renderList = () => {
-    if (!state.loaded && !state.error && !state.needLogin) {
-      return (
-        <>
-          {memorySection}
-          {googleSection}
-          <LoadingState text={t('正在读取工具与插件...', 'Loading tools & plugins...')} />
-        </>
-      );
-    }
-
     if (modeEntries.length === 0) {
+      if (state.error || state.needLogin) return null;
+      if (!state.loaded) return <LoadingState text={t('正在读取工具与插件...', 'Loading tools & plugins...')} />;
       return (
-        <>
-          {memorySection}
-          {googleSection}
-          <EmptyState
-            icon={<Plug aria-hidden="true" />}
-            title={mode === 'tools' ? t('尚未安装可用工具或插件', 'No tools or plugins installed yet') : t('暂无可用能力', 'No capabilities installed yet')}
-            hint={t('前往中心管理安装插件或 MCP 工具服务后，可在这里为当前 Bot 按需开启。', 'Install plugins or MCP tools in Center Management, then enable them here.')}
-            action={(
-              <button type="button" className="bs-btn is-primary is-small" onClick={openCenterProviders}>
-                {t('去中心添加插件或 MCP 工具 →', 'Add plugins or MCP tools in Center →')}
-              </button>
-            )}
-          />
-        </>
+        <EmptyState
+          icon={<Plug aria-hidden="true" />}
+          title={mode === 'tools' ? t('尚未安装可用工具或插件', 'No tools or plugins installed yet') : t('暂无可用能力', 'No capabilities installed yet')}
+          hint={t('前往中心管理安装插件或 MCP 工具服务后，可在这里为当前 Bot 按需开启。', 'Install plugins or MCP tools in Center Management, then enable them here.')}
+          action={(
+            <button type="button" className="bs-btn is-primary is-small" onClick={openCenterProviders}>
+              {t('去中心添加插件或 MCP 工具 →', 'Add plugins or MCP tools in Center →')}
+            </button>
+          )}
+        />
       );
     }
 
@@ -399,12 +337,12 @@ export function CapabilitiesPage({
     ];
 
     const enabledCount = modeEntries.filter(
-      entry => Boolean(entry.config?.enabled) && entry.installation.enabled && entry.installation.activation?.status === 'enabled',
+      entry => Boolean(entry.config?.enabled) && globallyReady(entry),
     ).length;
     const modeErrorCount = modeEntries.filter(
       entry => state.capabilityErrors.some(err => err.installationId === entry.installation.installationId),
     ).length;
-    const savingAny = Boolean(state.busy || enablingId);
+    const savingAny = Boolean(state.busy);
     const readinessTone = savingAny
       ? 'accent'
       : modeErrorCount > 0
@@ -420,12 +358,7 @@ export function CapabilitiesPage({
 
     return (
       <>
-        {memorySection}
-        {googleSection}
-        <StatusLine
-          tone={readinessTone}
-          trailing={savingAny ? <span className="bs-save-status" aria-live="polite">{t('保存中...', 'Saving...')}</span> : undefined}
-        >
+        <StatusLine tone={readinessTone}>
           {readinessText}
         </StatusLine>
         <div className="bs-cap-toolbar">
@@ -445,8 +378,8 @@ export function CapabilitiesPage({
         <div className="bs-card">
           {filteredEntries.map(entry => {
             const inst = entry.installation;
-            const botEnabled = Boolean(entry.config?.enabled) && inst.enabled && inst.activation?.status === 'enabled';
-            const working = state.busy === inst.installationId || enablingId === inst.installationId;
+            const botEnabled = Boolean(entry.config?.enabled) && globallyReady(entry);
+            const working = state.busy === inst.installationId;
             const fields = flatFields(entry.config?.configSchema, entry.uiSchema);
             const hasParams = Boolean(fields && fields.length > 0);
             const capError = state.capabilityErrors.find(err => err.installationId === inst.installationId);
@@ -457,17 +390,18 @@ export function CapabilitiesPage({
                 title={inst.displayName}
                 subtitle={
                   working
-                    ? enablingId === inst.installationId
+                    ? !globallyReady(entry)
                       ? t('正在全局启用并授权...', 'Activating and enabling...')
                       : t('正在保存状态...', 'Saving status...')
                     : capError
                       ? t('当前配置或连接需要检查', 'Configuration needs attention')
-                      : !inst.enabled || inst.activation?.status !== 'enabled'
+                      : !globallyReady(entry)
                         ? t('开启后将自动启用该工具并授权给当前 Bot', 'Will auto-activate and enable for this Bot')
                         : botEnabled
                           ? t('已为本 Bot 启用', 'Enabled for this Bot')
                           : t('未启用', 'Disabled')
                 }
+                disabled={savingAny || state.needLogin}
                 onClick={hasParams ? () => state.openEditor(entry) : undefined}
                 trailing={(
                   <div className="bs-cap-row-meta" onClick={e => e.stopPropagation()}>
@@ -475,13 +409,14 @@ export function CapabilitiesPage({
                     <Switch
                       checked={botEnabled}
                       label={t(`为本 Bot 启用 ${inst.displayName}`, `Enable ${inst.displayName} for this Bot`)}
-                      disabled={working}
-                      onChange={next => void handleToggle(entry, next)}
+                      disabled={savingAny || state.needLogin}
+                      onChange={next => void state.toggle(entry, next)}
                     />
                     {hasParams ? (
                       <button
                         type="button"
                         className="bs-btn is-ghost is-small"
+                        disabled={savingAny || state.needLogin}
                         aria-label={t(`配置 ${inst.displayName}`, `Configure ${inst.displayName}`)}
                         onClick={() => state.openEditor(entry)}
                       >
@@ -512,8 +447,14 @@ export function CapabilitiesPage({
           {t('当前中心授权已失效，请在设置中重新扫码绑定中心后重试。', 'Center authorization expired. Please re-bind with center QR code and retry.')}
         </div>
       ) : null}
-      <ErrorNotice error={state.error} onDismiss={() => state.setError('')} />
-      {editingEntry ? renderEditor(editingEntry) : renderList()}
+      <ErrorNotice error={state.error} onDismiss={modeEntries.length ? () => state.setError('') : undefined} />
+      {editingEntry ? renderEditor(editingEntry) : (
+        <>
+          {memorySection}
+          {googleSection}
+          {renderList()}
+        </>
+      )}
     </>
   );
 

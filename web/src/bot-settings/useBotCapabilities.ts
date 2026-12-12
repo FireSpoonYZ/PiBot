@@ -1,20 +1,21 @@
 // Bot 能力（插件/MCP/技能）数据逻辑：桌面 BotCapabilities 与手机 CapabilitiesPage 共用。
 // 只经中心管理接口（owner 会话 + CAS 写入）读写，不经过目标 Host、不启用旧本地 getBotExtensions；
 // 目标离线仍可在中心保存，但只有中心回执 applied 才显示“已生效”，不伪报。
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   CenterBotCapabilityEntry,
   CenterDeviceRuntimeStatus,
-  CenterRuntimeBotReceipt,
-  CenterRuntimeCapabilityError,
   JsonObject,
   JsonSchema,
   JsonValue,
 } from '../../../host-core/desktop-client.js';
+import { createBrokerCenterTransport, createCenterApi } from '../center-admin/transport.ts';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
+import { isSharedGoogleCapabilityEntry } from '../google/googleCopy.ts';
+import { isMemoryPluginPackageId } from '../memory/types.ts';
+import { activateForBot } from './centerAdminBroker';
 import { toError } from '../connection/remoteError.ts';
 
-/** 无法逐项渲染的 schema 用整段 JSON 覆写。 */
 export type FieldKind = 'string' | 'number' | 'boolean' | 'enum';
 
 export interface Field {
@@ -34,8 +35,6 @@ export interface Editor {
   revision: number;
   enabled: boolean;
   overrides: JsonObject;
-  /** schema 不是扁平标量时的 JSON 覆写文本。 */
-  text: string | null;
 }
 
 const REFRESH_MS = 2500;
@@ -45,7 +44,7 @@ export const formatRemoteError = (err: { code: string; message: string }): strin
 export const isObject = (value: unknown): value is JsonObject =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** 扁平标量属性可逐项“继承/覆盖”；嵌套、数组、未知类型返回 null（改用 JSON 覆写）。
+/** 扁平标量属性可逐项“继承/覆盖”；嵌套、数组、未知类型返回 null（不提供逐项编辑）。
     uiSchema 顶层字段标记 ui:widget=hidden 的旧键不展示。 */
 export function flatFields(schema: JsonSchema | undefined, uiSchema?: JsonObject): Field[] | null {
   if (!isObject(schema)) return null;
@@ -94,12 +93,6 @@ export function initialOverride(field: Field, globalValue: JsonValue | undefined
   return globalValue ?? (field.hasDefault ? (field.defaultValue as JsonValue) : null);
 }
 
-export function timeText(iso: string | null): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
-}
-
 /** 只有全局启用且已生效才可为本 Bot 开启；disabled/unknown/读取失败一律不算 ready。 */
 export function globallyReady(entry: CenterBotCapabilityEntry): boolean {
   return entry.installation.enabled === true && entry.installation.activation?.status === 'enabled';
@@ -111,175 +104,187 @@ export interface UseBotCapabilitiesOptions {
   deviceId: string;
   botId: string;
   t: (zh: string, en: string) => string;
-  /** 中心管理员登录成功后通知外层，同一弹窗内的其它视图可同步会话状态。 */
-  onAuthenticated?: () => void;
+  /** 仅手机的显式启用操作允许先激活全局安装。 */
+  activateOnToggle?: boolean;
   waitForFreshRuntime?: boolean;
+  mode?: 'tools' | 'all';
 }
 
-export interface BotCapabilitiesState {
-  entries: CenterBotCapabilityEntry[];
-  runtime: CenterDeviceRuntimeStatus | null;
-  loaded: boolean;
+interface Requests {
+  load: (probeSession?: boolean) => Promise<void>;
+  reading: boolean;
+  busy: boolean;
   needLogin: boolean;
-  editor: Editor | null;
-  setEditor: Dispatch<SetStateAction<Editor | null>>;
-  busy: string;
-  error: string;
-  setError: Dispatch<SetStateAction<string>>;
-  notice: string;
-  setNotice: Dispatch<SetStateAction<string>>;
-  /** 调用方先清空自己的密码输入框，再把密码作为参数传入。 */
-  login(password: string): Promise<void>;
-  save(entry: CenterBotCapabilityEntry, enabled: boolean, overrides: JsonObject, expectedRevision: number): Promise<void>;
-  openEditor(entry: CenterBotCapabilityEntry): void;
-  setOverride(key: string, value: JsonValue | undefined): void;
-  saveEditor(entry: CenterBotCapabilityEntry): Promise<void>;
-  /** 显式采用远端（丢弃草稿）。 */
-  adoptRemote(entry: CenterBotCapabilityEntry): void;
-  receipt: CenterRuntimeBotReceipt | undefined;
-  capabilityErrors: CenterRuntimeCapabilityError[];
 }
 
-export function useBotCapabilities({ api, identity, deviceId, botId, t, onAuthenticated, waitForFreshRuntime }: UseBotCapabilitiesOptions): BotCapabilitiesState {
+export function useBotCapabilities({
+  api, identity: { profileId, targetDeviceId, generation, kind }, deviceId, botId, t,
+  activateOnToggle = false, waitForFreshRuntime, mode = 'tools',
+}: UseBotCapabilitiesOptions) {
+  const identity = useMemo(
+    () => ({ profileId, targetDeviceId, generation, kind }),
+    [profileId, targetDeviceId, generation, kind],
+  );
   const [entries, setEntries] = useState<CenterBotCapabilityEntry[]>([]);
+  const [memoryPolicySupported, setMemoryPolicySupported] = useState(false);
+  const memoryApi = useMemo(() => createCenterApi(createBrokerCenterTransport((op, params) =>
+    api.broker(identity, op as 'center_admin_request', params as { method: string; path: string; body?: unknown }),
+  )), [api, identity]);
+  // 仅在确认支持统一记忆策略后隐藏底层开关，兼容旧中心。
+  const visibleEntries = useMemo(() => entries.filter(entry =>
+    (mode === 'all' || entry.installation.kind !== 'skill') &&
+    !isSharedGoogleCapabilityEntry(entry) &&
+    (!memoryPolicySupported || !isMemoryPluginPackageId(entry.installation.packageId)),
+  ), [entries, mode, memoryPolicySupported]);
   const [runtime, setRuntime] = useState<CenterDeviceRuntimeStatus | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [needLogin, setNeedLogin] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
   const [notice, setNotice] = useState('');
-  const alive = useRef(false);
-  const seq = useRef(0);
-  const busyRef = useRef('');
-  const needLoginRef = useRef(false);
+  const requests = useRef<Requests | null>(null);
   // t 每次渲染都是新闭包：放进 ref，避免把 load 的 useCallback 依赖打穿成每帧重跑。
   const textRef = useRef(t);
   textRef.current = t;
-  busyRef.current = busy;
-  needLoginRef.current = needLogin;
 
   const load = useCallback(async (probeSession = true): Promise<void> => {
-    const current = ++seq.current;
+    const current = requests.current;
+    if (!current || current.reading || current.busy || current.needLogin || document.hidden) return;
+    current.reading = true;
     try {
       const [list, status] = await Promise.all([
         api.broker(identity, 'center_bot_capabilities_get', { deviceId, botId }),
         api.broker(identity, 'center_runtime_status', { deviceId }).catch(() => null),
       ]);
-      if (!alive.current || current !== seq.current) return;
+      if (current !== requests.current) return;
       if (!Array.isArray(list)) throw new Error('invalid capability list');
       // 只替换基线与运行态；未保存的编辑器草稿不受影响。
       setEntries(list);
       setRuntime(status);
-      setNeedLogin(false);
-      setError('');
+      setLoaded(true);
+      setReadError('');
     } catch (failure) {
-      if (!alive.current || current !== seq.current) return;
+      if (current !== requests.current) return;
       const err = toError(failure);
       if (err.code === 'CONTROL_UNAUTHORIZED') {
+        current.needLogin = true;
         setNeedLogin(true);
-        setError(probeSession ? '' : textRef.current('需要先在中心以管理员身份登录。', 'Center administrator login required.'));
+        setReadError(probeSession ? '' : textRef.current('需要先在中心以管理员身份登录。', 'Center administrator login required.'));
         return;
       }
-      setError(formatRemoteError(err));
+      setReadError(formatRemoteError(err));
     } finally {
-      if (alive.current && current === seq.current) setLoaded(true);
+      current.reading = false;
     }
   }, [api, identity, deviceId, botId]);
 
-  useEffect(() => {
-    alive.current = true;
+  useLayoutEffect(() => {
+    requests.current = { load, reading: false, busy: false, needLogin: false };
+    setEntries([]);
+    setRuntime(null);
+    setLoaded(false);
+    setNeedLogin(false);
+    setMemoryPolicySupported(false);
+    setEditor(null);
+    setBusy('');
+    setReadError('');
+    setError('');
+    setNotice('');
     void load();
-    return () => {
-      alive.current = false;
-      seq.current += 1;
-    };
-  }, [load]);
-
-  // 显示时 2.5s 轮询（不重复探测会话）；页面隐藏/后台时暂停，回到前台补读一次。
-  useEffect(() => {
-    const tick = (): void => {
-      if (document.hidden || busyRef.current !== '' || needLoginRef.current) return;
-      void load(false);
-    };
+    const tick = () => void load(false);
     const timer = setInterval(tick, REFRESH_MS);
     document.addEventListener('visibilitychange', tick);
     return () => {
+      requests.current = null;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [load]);
+  }, [load, setError]);
 
-  async function login(secret: string): Promise<void> {
-    setBusy('login');
+  function beginWrite(id: string): Requests | null {
+    const current = requests.current;
+    if (!current || current.load !== load || current.busy) return null;
+    // 同步上锁并替换请求标识，写前发出的慢读不能回滚新配置。
+    const write = { ...current, reading: false, busy: true };
+    requests.current = write;
+    setBusy(id);
     setError('');
-    try {
-      await api.broker(identity, 'center_owner_login', { password: secret });
-      if (!alive.current) return;
-      setNeedLogin(false);
-      setBusy('');
-      onAuthenticated?.();
-      await load();
-    } catch (failure) {
-      if (!alive.current) return;
-      const err = toError(failure);
-      setError(formatRemoteError(err));
-    } finally {
-      if (alive.current) setBusy('');
-    }
+    setNotice('');
+    return write;
+  }
+
+  function finishWrite(write: Requests): void {
+    if (write !== requests.current) return;
+    write.busy = false;
+    setBusy('');
   }
 
   async function save(
     entry: CenterBotCapabilityEntry,
     enabled: boolean,
-    overrides: JsonObject,
-    expectedRevision: number,
+    submitted?: Editor,
   ): Promise<void> {
-    if (enabled && !entry.config.enabled && !globallyReady(entry)) {
+    const { installationId } = entry.installation;
+    if (entry.config.deviceId !== deviceId || entry.config.botId !== botId ||
+        entry.config.installationId !== installationId) return;
+    if (requests.current?.load !== load || requests.current.busy || requests.current.needLogin) return;
+    const needsActivation = enabled && !globallyReady(entry);
+    if (needsActivation && (submitted || !activateOnToggle) && !entry.config.enabled) {
       setError(textRef.current('该能力全局未启用（或启用未完成），不能为本 Bot 开启；请先在中心启用并等待生效。', 'The capability is not enabled globally yet; enable it in the center first.'));
       return;
     }
-    setBusy(entry.installation.installationId);
-    setError('');
-    setNotice('');
+    const write = beginWrite(installationId);
+    if (!write) return;
     try {
+      if (needsActivation && !submitted && activateOnToggle) {
+        await activateForBot(api, identity, entry, t);
+        if (write !== requests.current) return;
+      }
       const config = await api.broker(identity, 'center_bot_capability_set', {
         deviceId,
         botId,
-        installationId: entry.installation.installationId,
-        expectedRevision,
+        installationId,
+        expectedRevision: submitted?.revision ?? entry.config.revision,
         enabled,
-        overrides,
+        overrides: submitted?.overrides ?? entry.config.overrides,
       });
-      if (!alive.current) return;
+      if (write !== requests.current) return;
+      if (config.installationId !== installationId || config.botId !== botId || config.deviceId !== deviceId) {
+        setError(t('保存回执与所选能力不符，无法确认保存结果。', 'The response was for another capability. Save could not be confirmed.'));
+        return;
+      }
       setEntries((previous) =>
-        previous.map((item) => (item.installation.installationId === config.installationId ? { ...item, config } : item)),
+        previous.map((item) => (item.installation.installationId === installationId ? { ...item, config } : item)),
       );
       // 保存响应只有中心配置。旧运行回执不能证明新配置已应用。
       if (waitForFreshRuntime) setRuntime(null);
-      setEditor(null);
+      if (submitted) setEditor(current => current === submitted ? null : current);
       setNotice(runtime && !runtime.online
         ? textRef.current('已保存到中心；目标设备离线，待其上线后再同步应用。', 'Saved to the center; the target is offline and will sync when it reconnects.')
         : textRef.current('已保存到中心；目标应用完成后状态才会变为已生效。', 'Saved to the center; effective only after the target applies it.'));
-      // 保存后立即重拉，尽快显示中心运行态与全局激活结果。
-      void load(false);
     } catch (failure) {
-      if (!alive.current) return;
+      if (write !== requests.current) return;
       const err = toError(failure);
-      if (err.code === 'CONTROL_UNAUTHORIZED') setNeedLogin(true);
-      const message = err.code === 'REQUEST_CONFLICT'
-        ? textRef.current('保存冲突（REQUEST_CONFLICT）：远端已变化，本次写入未生效。已重新读取；草稿保留，可用“采用远端（丢弃草稿）”核对后再保存。', 'Conflict (REQUEST_CONFLICT): the remote changed, nothing was written. Reloaded; your draft is kept.')
-        : formatRemoteError(err);
-      if (err.code === 'REQUEST_CONFLICT') {
-        // 先重读基线再提示，避免读取清掉冲突说明。
-        await load(false);
-        if (alive.current) setError(message);
-      } else {
-        setError(message);
+      if (err.code === 'CONTROL_UNAUTHORIZED') {
+        write.needLogin = true;
+        setNeedLogin(true);
       }
+      if (err.code !== 'REQUEST_CONFLICT' && err.code !== 'REVISION_CONFLICT') {
+        setError(formatRemoteError(err));
+        return;
+      }
+      showConflict();
     } finally {
-      if (alive.current) setBusy('');
+      finishWrite(write);
     }
+    void load(false);
+  }
+
+  function showConflict(): void {
+    setError(textRef.current('配置已在别处更新。本次未保存，草稿已保留。', 'Settings changed elsewhere. Nothing was saved. Your draft was kept.'));
+    setNotice('');
   }
 
   function openEditor(entry: CenterBotCapabilityEntry): void {
@@ -288,7 +293,6 @@ export function useBotCapabilities({ api, identity, deviceId, botId, t, onAuthen
       revision: entry.config.revision,
       enabled: entry.config.enabled,
       overrides: entry.config.overrides,
-      text: flatFields(entry.config.configSchema, entry.uiSchema) === null ? JSON.stringify(entry.config.overrides, null, 2) : null,
     });
     setError('');
     setNotice('');
@@ -305,36 +309,14 @@ export function useBotCapabilities({ api, identity, deviceId, botId, t, onAuthen
   }
 
   async function saveEditor(entry: CenterBotCapabilityEntry): Promise<void> {
-    if (!editor) return;
-    let overrides = editor.overrides;
-    if (editor.text !== null) {
-      if (editor.text.trim() === '') {
-        setError(textRef.current('覆盖配置不能为空；不需要覆写请点“取消”（草稿已保留）。', 'Overrides JSON is empty; press Cancel to keep the saved config (your draft is kept).'));
-        return;
-      }
-      try {
-        const parsed: unknown = JSON.parse(editor.text);
-        if (!isObject(parsed)) throw new Error('overrides must be an object');
-        overrides = parsed;
-      } catch {
-        setError(textRef.current('覆盖配置必须是合法 JSON 对象（草稿已保留，可修正后重试）。', 'Overrides must be a valid JSON object (draft kept; fix and retry).'));
-        return;
-      }
+    if (!editor || requests.current?.load !== load || requests.current.busy) return;
+    if (editor.installationId !== entry.installation.installationId) return;
+    const remote = entries.find(item => item.installation.installationId === editor.installationId);
+    if (!remote || editor.revision !== entry.config.revision || editor.revision !== remote.config.revision) {
+      showConflict();
+      return;
     }
-    await save(entry, editor.enabled, overrides, editor.revision);
-  }
-
-  function adoptRemote(entry: CenterBotCapabilityEntry): void {
-    const { installation, config } = entry;
-    // 显式采用远端：只有这个动作会替换草稿内容与 CAS 基线。
-    setEditor({
-      installationId: installation.installationId,
-      revision: config.revision,
-      enabled: config.enabled,
-      overrides: config.overrides,
-      text: flatFields(config.configSchema, entry.uiSchema) === null ? JSON.stringify(config.overrides, null, 2) : null,
-    });
-    setError('');
+    await save(remote, editor.enabled, editor);
   }
 
   const receipt = runtime?.bots?.find((item) => item.botId === botId);
@@ -342,22 +324,23 @@ export function useBotCapabilities({ api, identity, deviceId, botId, t, onAuthen
 
   return {
     entries,
+    visibleEntries,
+    memoryApi,
+    setMemoryPolicySupported,
     runtime,
     loaded,
     needLogin,
     editor,
     setEditor,
     busy,
-    error,
+    error: error || readError,
     setError,
     notice,
     setNotice,
-    login,
-    save,
+    toggle: (entry: CenterBotCapabilityEntry, enabled: boolean) => save(entry, enabled),
     openEditor,
     setOverride,
     saveEditor,
-    adoptRemote,
     receipt,
     capabilityErrors,
   };
