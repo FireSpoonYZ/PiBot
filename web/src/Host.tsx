@@ -79,6 +79,7 @@ import {
 import { useCreateAttempts, useCreateBotAttempts } from './gbot-ui/useCreateAttempts';
 import { describeCreateFailure, dispatchCreate } from './connection/createOutcome';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
+import { useVisibleReply } from './gbot-ui/useVisibleReply';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
@@ -149,7 +150,6 @@ import {
   matchesScopedLiveBinding,
   mergePrimaryHistoryEntries,
   parseHistoryEntries,
-  visibleAssistantTextEntryIds,
   resolveActiveTurnStartedAt,
   resolveAssistantCopyText,
   type ChatTurn,
@@ -628,6 +628,7 @@ export function HostPage({
   const [activeBotKey, setActiveBotKey] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<Array<Record<string, unknown>>>([]);
   const chatHistoryRef = useRef(chatHistory);
+  const [historyProof, setHistoryProof] = useState<{ scope: string; lineage?: string; at?: string }>();
   chatHistoryRef.current = chatHistory;
   const chatHistoryCacheRef = useRef(new Map<string, Array<Record<string, unknown>>>());
   useEffect(() => {
@@ -1448,6 +1449,7 @@ export function HostPage({
         createdAt: b.createdAt,
         lastActivityAt: b.lastActivityAt || undefined,
         lastPreview: b.lastPreview || '',
+        lastReply: b.lastReply,
         archivedAt: b.archivedAt ?? null,
         hostKind: 'local',
         hostId: 'local',
@@ -1482,6 +1484,7 @@ export function HostPage({
         createdAt: b.createdAt,
         lastActivityAt: b.lastActivityAt || undefined,
         lastPreview: b.lastPreview || '',
+        lastReply: b.lastReply,
         archivedAt: b.archivedAt ?? null,
         hostKind: 'remote' as const,
         hostId: b.deviceId,
@@ -2296,23 +2299,22 @@ export function HostPage({
     ? (centerAccountId ? JSON.stringify([pinStorageScope, centerAccountId]) : null)
     : (centerConn.initialized && pinStorageScope !== 'local:local' ? pinStorageScope : null);
   const unreadRows = useMemo(() => [
-    ...listBotItems.map(item => ({
+    ...allBotItems.filter(item => !item.archivedAt).map(item => ({
       key: botPinKey(item),
+      primaryConversationId: item.primaryConversationId,
+      lastReply: item.lastReply,
       lastMessageAt: item.lastPreview?.trim() ? item.lastActivityAt ?? null : null,
     })),
     ...roomConversations.map(room => ({
       key: roomPinKey(room.scope.scope.scopeId),
       lastMessageAt: room.lastActivityAt,
+      messageId: room.scope.summary?.lastMessageId,
     })),
-  ], [listBotItems, roomConversations, botPinKey, roomPinKey]);
-  const { unread: unreadConversationKeys, markViewed: markConversationViewed } = useConversationUnread(
-    unreadNamespace,
-    unreadRows,
-    active && screen === 'chat' && activeBot ? botPinKey(activeBot) : null,
+  ], [allBotItems, roomConversations, botPinKey, roomPinKey]);
+  const { unread: unreadConversationKeys, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
+    unreadNamespace, unreadRows,
+    active && remoteConnected && centerConn.ready ? remoteClientRef.current?.api : undefined, chatPins,
   );
-  const markRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string) => {
-    markConversationViewed(roomPinKey(scopeId), lastMessageAt);
-  }, [markConversationViewed, roomPinKey]);
 
   // 群聊和普通 Bot 混排：key 统一为 bot:${deviceId}:${botId} / room:${scopeId}。
   // 置顶项按 pinnedKeys 顺序排在列表最上（不随消息时间变），普通项按最近时间倒序；
@@ -3090,6 +3092,7 @@ export function HostPage({
             if (!isCurrent()) return;
             if (result) {
               applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true });
+              setHistoryProof({ scope: scopeKey, lineage: result.historyLineage, at: bot.lastActivityAt });
               setChatHistoryError('');
             }
 
@@ -5866,9 +5869,34 @@ export function HostPage({
   const visibleTurns = displayedChatTurns;
 
   const markViewedBoardResult = useMarkViewedBoardResult(board, activeBoardTarget, active && screen === 'chat');
+  const activeReadKey = activeBot ? botPinKey(activeBot) : '';
+  const boardItem = activeBoardTarget ? board.records.get(activeBoardTarget.key)?.item : undefined;
+  const boardId = boardItem && boardItem.conversationId === activeBot?.primaryConversationId
+    ? boardItem.lastResult?.id : undefined;
+  const proof = historyProof?.scope === activeChatScope ? historyProof : undefined;
+  useVisibleReply({
+    enabled: active && screen === 'chat' && chatTargetOnline && !chatSearchOpen && !chatHistoryLoading &&
+      !chatLoadError && !recoveringChat && !activeBot?.archivedAt && !modelTarget && !vaultTargetKey,
+    root: chatScrollRef,
+    point: confirmed.has(activeReadKey) ? undefined : points.get(activeReadKey),
+    cursor: activeBot?.lastReply,
+    historyLineage: proof?.lineage,
+    loadedAt: proof?.at,
+    cutoff: currentClearedAfter,
+    onRead: markViewed,
+    boardId: activeBoardTarget && board.seen.get(activeBoardTarget.key) !== boardId ? boardId : undefined,
+    onBoardRead: id => markViewedBoardResult([id]),
+  });
   useEffect(() => {
-    markViewedBoardResult(visibleAssistantTextEntryIds(visibleTurns));
-  }, [visibleTurns, markViewedBoardResult]);
+    for (const bot of allBotItems) {
+      if (!bot.lastReply || !confirmed.has(botPinKey(bot))) continue;
+      const key = botBoardKey(pinStorageScope, bot.deviceId, bot.botId);
+      const item = board.records.get(key)?.item;
+      if (item && item.conversationId === bot.primaryConversationId && item.lastResult?.id === String(bot.lastReply.entryId)) {
+        board.markViewed(key, item.lastResult.id);
+      }
+    }
+  }, [allBotItems, confirmed, botPinKey, pinStorageScope, board.records, board.markViewed]);
 
   // F6 + C4: 尺寸变化贴底完全交由 useStickToBottom(ResizeObserver)；
   // 本 effect 仅负责：返回/重挂时的锚点恢复、首次进入/切换目标贴底、未贴底且有新消息时显示「↓ 新消息」胶囊。
@@ -8119,6 +8147,8 @@ export function HostPage({
           roomMemberCandidates={roomMemberCandidates}
           knownBots={knownBots}
           onMarkRoomHistoryViewed={markRoomHistoryViewed}
+          onDmRows={onDmRows}
+          dmUnread={unreadConversationKeys}
           roomSettingsOpen={roomSettingsOpen}
           onRoomSettingsOpenChange={setRoomSettingsOpen}
           onRoomDeleted={deletedScopeId => {

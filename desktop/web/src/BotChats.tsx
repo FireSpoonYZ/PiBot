@@ -226,6 +226,8 @@ import { useCreateBotAttempts, useCreateAttempts } from '../../../web/src/gbot-u
 import { describeCreateFailure, dispatchCreate } from '../../../web/src/connection/createOutcome';
 import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
+import { useVisibleReply } from '../../../web/src/gbot-ui/useVisibleReply';
+import type { ReadPoint } from '../../../web/src/gbot-ui/readingState';
 import {
   useGlobalTasks,
   TaskBoardView,
@@ -2571,6 +2573,8 @@ function PrimaryChatPane({
   questionnaireRequestId,
   onQuestionnaireFocused,
   transcriptVisible = true,
+  readPoint,
+  onRead,
   centerInterrupted = false,
   pageActive = true,
   chatWorkspaceActive = pageActive,
@@ -2625,6 +2629,8 @@ function PrimaryChatPane({
   questionnaireRequestId?: string;
   onQuestionnaireFocused?: (id: string) => void;
   transcriptVisible?: boolean;
+  readPoint?: ReadPoint;
+  onRead: (point: ReadPoint) => void;
   centerInterrupted?: boolean;
   pageActive?: boolean;
   chatWorkspaceActive?: boolean;
@@ -4245,6 +4251,19 @@ function PrimaryChatPane({
   }, [api, sess, markViewedBoardResult]);
   const [rawLoading, setRawLoading] = useState(false);
   const [rawError, setRawError] = useState<string | null>(null);
+  const [historyProof, setHistoryProof] = useState<{ lineage?: string; at?: string | null }>();
+  const activityAt = useRef(bot.lastActivityAt);
+  activityAt.current = bot.lastActivityAt;
+  useVisibleReply({
+    enabled: transcriptActive && !searchOpen && !rawLoading && !rawError && !liveRecovering && !isArchived,
+    root: transcriptScrollRef,
+    point: readPoint,
+    cursor: bot.lastReply,
+    historyLineage: historyProof?.lineage,
+    loadedAt: historyProof?.at,
+    cutoff: clearedThroughEntryId,
+    onRead,
+  });
   // 上次已核对读取的尾游标（新 Host 用 primary-history-tail 只补新增，旧 Host 回退末页锚点续读）。
   const rawTailRef = useRef<PrimaryHistoryTail | null>(null);
   const rawItemsRef = useRef<AnyRawEntry[]>(rawItems);
@@ -4294,6 +4313,7 @@ function PrimaryChatPane({
     }
     const flight = { session: sess, dirty: false, full: false };
     latestFlightRef.current = flight;
+    const observedAt = activityAt.current;
     const candidateTail = mode === 'tail' && rawTailRef.current?.key === rawTailKey ? rawTailRef.current : null;
     // 缓存中仍有未决问卷等待覆盖时走 full，避免旧中继/旧 Host 下较早页的等待状态滞后。
     const tail = candidateTail && !hasPendingWaitOverlay(rawItemsRef.current, hasLiveDurableWaitsRef.current)
@@ -4440,6 +4460,7 @@ function PrimaryChatPane({
       } else {
         rawTailRef.current = null;
       }
+      setHistoryProof({ lineage: passLineage, at: observedAt });
       setRawError(null);
     } catch (e) {
       // 失败保留旧数据：重试按钮在聊天流顶部可见，下一次完结/重连也会再补跑。
@@ -4781,6 +4802,7 @@ function PrimaryChatPane({
     rawTailRef.current = null;
     rawItemsRef.current = [];
     setRawItems([]);
+    setHistoryProof(undefined);
     setRawError(null);
   }, [bot.botId]);
 
@@ -6428,14 +6450,8 @@ export function BotChats({
   const initialCache = useMemo(() => readDirectoryCache(profileKey), [profileKey]);
   const lastChat = useMemo(() => readLastChat(profileKey), [profileKey]);
   const restoreRef = useRef({ profileKey: '', restored: false });
-  const {
-    pinnedKeys,
-    isPinned,
-    togglePin,
-    reorderPins,
-    removePin,
-    error: pinsError,
-  } = useChatPins(profileKey || 'default');
+  const chatPins = useChatPins(profileKey || 'default');
+  const { pinnedKeys, isPinned, togglePin, reorderPins, removePin, error: pinsError } = chatPins;
 
   const [bots, setBots] = useState<DesktopBotDirectoryEntry[]>(() => initialCache?.bots ?? []);
   const readScopes = useRef(new Map<string, BotReadScope>());
@@ -7299,10 +7315,13 @@ export function BotChats({
     ...bots.filter(bot => !bot.archivedAt).map(bot => ({
       key: botPinKey(bot.deviceId, bot.botId),
       lastMessageAt: bot.lastPreview?.trim() ? bot.lastActivityAt : null,
+      primaryConversationId: bot.primaryConversationId,
+      lastReply: bot.lastReply,
     })),
     ...groupItems.map(group => ({
       key: roomPinKey(group.scope.scope.scopeId),
       lastMessageAt: group.lastActivityAt,
+      messageId: group.scope.summary?.lastMessageId,
     })),
   ], [bots, groupItems]);
   // 单栏列表只改变可见性与已读判定；pageActive 还控制编辑器身份，不能随列表开关重置。
@@ -7315,14 +7334,19 @@ export function BotChats({
   const viewingBotKey = chatWorkspaceActive && stageVisible && !stage && scopedApi && selectedBot && !selectedBot.archivedAt
     ? botPinKey(selectedBot.deviceId, selectedBot.botId)
     : null;
-  const { unread, markViewed } = useConversationUnread(
-    profileReady && profileKey ? profileKey : null,
-    unreadRows,
-    viewingBotKey,
+  const { unread, points, confirmed, markViewed, markRoomHistoryViewed: onRoomHistoryViewed, onDmRows } = useConversationUnread(
+    profileReady && profileKey ? profileKey : null, unreadRows, online ? api : undefined, chatPins,
   );
-  const onRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string) => {
-    markViewed(roomPinKey(scopeId), lastMessageAt);
-  }, [markViewed]);
+  useEffect(() => {
+    for (const bot of bots) {
+      if (!bot.lastReply || !confirmed.has(botPinKey(bot.deviceId, bot.botId))) continue;
+      const key = botBoardKey(profileKey, bot.deviceId, bot.botId);
+      const result = board.records.get(key)?.item;
+      if (result?.conversationId === bot.primaryConversationId && result.lastResult?.id === String(bot.lastReply.entryId)) {
+        board.markViewed(key, result.lastResult.id);
+      }
+    }
+  }, [confirmed, bots, profileKey, board.records, board.markViewed]);
   /** 子视图 api 按当前 api + sess（含 generation）+ 在线布尔重建：同 profile 重连后
    *  identity 代际更新、设备上下线同步反映；不依赖 devices 数组引用（每轮目录刷新
    *  都换引用，依赖它会反复给 Scopes 传新 api 对象导致历史清空/重置）。 */
@@ -8591,6 +8615,9 @@ export function BotChats({
               readOnly
               variant="desktop"
               scopeKind="dm"
+              dmUnread={unread}
+              onDmRows={onDmRows}
+              onHistoryViewed={chatWorkspaceActive && stageVisible ? onRoomHistoryViewed : undefined}
               resolveMemberApi={resolveMemberApi}
               participant={stage.member}
               participantName={stage.name}
@@ -8800,6 +8827,8 @@ export function BotChats({
               if (failure) dismissTaskChatAction(failure);
             }}
             transcriptVisible={activeModal === null && stageVisible}
+            readPoint={viewingBotKey && !confirmed.has(viewingBotKey) ? points.get(viewingBotKey) : undefined}
+            onRead={markViewed}
             pageActive={chatWorkspaceActive && !stage}
             chatWorkspaceActive={chatWorkspaceActive && stageVisible}
             filesTransport={filesTransport}

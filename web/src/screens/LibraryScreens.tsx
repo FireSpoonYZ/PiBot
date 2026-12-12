@@ -30,7 +30,9 @@ export interface ScopesSubpageScreenProps {
   resolveMemberApi?: MemberApiResolver;
   roomMemberCandidates: ScopeBotInfo[];
   knownBots: ScopeBotInfo[];
-  onMarkRoomHistoryViewed(scopeId: string, lastMessageAt: string): void;
+  onMarkRoomHistoryViewed(scopeId: string, lastMessageAt: string, messageId: string, kind: 'dm' | 'room'): void;
+  onDmRows(rows: import('../gbot-ui/readingState').ConversationRowState[]): void;
+  dmUnread: ReadonlySet<string>;
   roomSettingsOpen: boolean;
   onRoomSettingsOpenChange(open: boolean): void;
   onRoomDeleted(deletedScopeId: string): void;
@@ -62,6 +64,8 @@ export function ScopesSubpageScreen({
   roomMemberCandidates,
   knownBots,
   onMarkRoomHistoryViewed,
+  onDmRows,
+  dmUnread,
   roomSettingsOpen,
   onRoomSettingsOpenChange,
   onRoomDeleted,
@@ -211,6 +215,9 @@ export function ScopesSubpageScreen({
                     pageActive={active}
                     readOnly
                     scopeKind="dm"
+                    onDmRows={onDmRows}
+                    dmUnread={dmUnread}
+                    onHistoryViewed={onMarkRoomHistoryViewed}
                     resolveMemberApi={resolveMemberApi}
                     participant={participant}
                     participantName={bot.role}

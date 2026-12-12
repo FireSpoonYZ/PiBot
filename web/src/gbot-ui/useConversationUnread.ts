@@ -1,106 +1,84 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-
-interface ConversationUnreadRow {
-  key: string;
-  /** null 表示已知没有消息，undefined 表示消息状态未知。 */
-  lastMessageAt: string | null | undefined;
-}
-
-const EMPTY_WATERMARKS: ReadonlyMap<string, number> = new Map();
-const STORAGE_PREFIX = 'gbot-conversation-read:v1:';
-
-function readWatermarks(namespace: string): ReadonlyMap<string, number> {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_PREFIX + namespace);
-    if (!raw) return EMPTY_WATERMARKS;
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return EMPTY_WATERMARKS;
-    return new Map(Object.entries(parsed).filter((entry): entry is [string, number] => (
-      typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0
-    )));
-  } catch {
-    return EMPTY_WATERMARKS;
-  }
-}
-
-function writeWatermarks(namespace: string, watermarks: ReadonlyMap<string, number>): void {
-  try {
-    const latest = new Map(readWatermarks(namespace));
-    for (const [key, at] of watermarks) {
-      if (at >= (latest.get(key) ?? 0)) latest.set(key, at);
-    }
-    window.localStorage.setItem(STORAGE_PREFIX + namespace, JSON.stringify(Object.fromEntries(latest)));
-  } catch {
-    // 存储不可用时仍保留内存中的已读水位。
-  }
-}
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { DesktopPanelApi } from '../connection/types';
+import type { UseChatPinsResult } from './chatPins';
+import { isUnread, readPoint, ReadingState, samePoint, type ConversationRowState, type ReadPoint } from './readingState';
+import { startReadingSync } from './readingSync';
 
 export function useConversationUnread(
   namespace: string | null,
-  rows: readonly ConversationUnreadRow[],
-  viewingBotKey: string | null,
-): { unread: ReadonlySet<string>; markViewed: (key: string, lastMessageAt: string) => void } {
-  const stored = useMemo(
-    () => namespace === null ? EMPTY_WATERMARKS : readWatermarks(namespace),
-    [namespace],
-  );
-  const [watermarks, setWatermarks] = useState<ReadonlyMap<string, ReadonlyMap<string, number>>>(() => new Map());
-  const current = namespace === null ? EMPTY_WATERMARKS : watermarks.get(namespace) ?? stored;
-  const [visible, setVisible] = useState(() => typeof document !== 'undefined' && !document.hidden);
-  const activeKey = visible ? viewingBotKey : null;
-  const times = useMemo(() => {
-    const result = new Map<string, number>();
-    for (const { key, lastMessageAt } of rows) {
-      if (lastMessageAt === undefined) continue;
-      const at = lastMessageAt === null ? 0 : Date.parse(lastMessageAt);
-      if (Number.isFinite(at) && at >= 0) result.set(key, at);
-    }
-    return result;
-  }, [rows]);
-
-  useEffect(() => {
-    const onVisibility = () => setVisible(!document.hidden);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, []);
-
-  const remember = useCallback((entries: Iterable<readonly [string, number]>, viewedKey: string | null) => {
-    if (namespace === null) return;
-    setWatermarks(previous => {
-      const existing = previous.get(namespace) ?? stored;
-      let next: Map<string, number> | undefined;
-      for (const [key, at] of entries) {
-        const readAt = existing.get(key);
-        // 已知会话只有实际查看后才推进，晚到的旧快照不能倒退水位。
-        if (readAt !== undefined && (key !== viewedKey || at <= readAt)) continue;
-        (next ??= new Map(existing)).set(key, at);
-      }
-      return next ? new Map(previous).set(namespace, next) : previous;
+  rows: readonly ConversationRowState[],
+  api: DesktopPanelApi | undefined,
+  pins: UseChatPinsResult,
+) {
+  const state = useMemo(() => new ReadingState(namespace ?? ''), [namespace]);
+  const [dm, setDm] = useState<{ state: ReadingState; rows: ConversationRowState[] }>();
+  const onDmRows = useCallback((rows: ConversationRowState[]) => {
+    setDm(previous => {
+      if (previous?.state === state && previous.rows.length === rows.length && rows.every((row, i) =>
+        row.key === previous.rows[i].key && row.messageId === previous.rows[i].messageId &&
+        row.lastMessageAt === previous.rows[i].lastMessageAt)) return previous;
+      return { state, rows };
     });
-  }, [namespace, stored]);
-
-  useEffect(() => {
-    remember(times, activeKey);
-  }, [remember, times, activeKey]);
-
-  const changed = namespace === null ? undefined : watermarks.get(namespace);
-  useEffect(() => {
-    if (namespace !== null && changed) writeWatermarks(namespace, changed);
-  }, [namespace, changed]);
-
-  const markViewed = useCallback((key: string, lastMessageAt: string) => {
-    const at = Date.parse(lastMessageAt);
-    if (Number.isFinite(at) && at >= 0) remember([[key, at]], key);
-  }, [remember]);
-
-  const unread = useMemo(() => {
-    const result = new Set<string>();
-    for (const [key, at] of times) {
-      const readAt = current.get(key);
-      if (key !== activeKey && readAt !== undefined && at > readAt) result.add(key);
+  }, [state]);
+  const points = useMemo(() => {
+    const next = new Map<string, ReadPoint>();
+    for (const row of dm?.state === state ? [...rows, ...dm.rows] : rows) {
+      const point = readPoint(row);
+      if (point) next.set(point.key, point);
     }
-    return result;
-  }, [times, current, activeKey]);
+    return next;
+  }, [rows, dm, state]);
+  const [, refresh] = useReducer(value => value + 1, 0);
+  const sync = useRef<ReturnType<typeof startReadingSync> | null>(null);
+  const current = useRef({ state, points, pins: pins.pinnedKeys, applyPins: pins.applySyncedPins, onRead: refresh });
+  current.current = { state, points, pins: pins.pinnedKeys, applyPins: pins.applySyncedPins, onRead: refresh };
+  useEffect(() => {
+    if (namespace) state.baseline(points.values());
+  }, [state, points, namespace]);
 
-  return { unread, markViewed };
+  const identity = api?.identity;
+  useEffect(() => {
+    if (!namespace || !api || !identity || !api.transportConnected) return;
+    const connection = startReadingSync(state, () => current.current, input =>
+      api.broker(identity, 'center_reading_sync', input));
+    sync.current = connection;
+    return () => {
+      connection.stop();
+      sync.current = null;
+    };
+  }, [state, namespace, api, api?.transportConnected, identity?.profileId, identity?.kind, identity?.generation]);
+
+  useEffect(() => { sync.current?.flush(); }, [pins.pinnedKeys]);
+
+  const markViewed = useCallback((point: ReadPoint) => {
+    const row = current.current.points.get(point.key);
+    if (!namespace || current.current.state !== state || !row || !samePoint(row, point) ||
+        !point.position || document.hidden || !state.confirm(point, true)) return;
+    state.save();
+    refresh();
+    sync.current?.flush();
+  }, [namespace, state]);
+
+  const markRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string, messageId: string, kind: 'room' | 'dm') => {
+    const key = kind + ':' + scopeId;
+    const currentPoint = current.current.points.get(key);
+    const point = readPoint({ key, messageId: currentPoint?.stream ? messageId : undefined, lastMessageAt });
+    if (!point || !currentPoint || !namespace || document.hidden || current.current.state !== state) return;
+    // The mobile directory can be paused while the room itself advances.
+    if (samePoint(currentPoint, point)) markViewed(point);
+    else if (point.time >= currentPoint.time && state.confirm(point, true)) {
+      state.save();
+      refresh();
+      sync.current?.flush();
+    }
+  }, [markViewed, state, namespace]);
+
+  const unread = new Set<string>();
+  const confirmed = new Set<string>();
+  for (const point of points.values()) {
+    const previous = state.markers.get(point.key);
+    if (isUnread(point, previous)) unread.add(point.key);
+    if (previous?.confirmed && samePoint(previous, point)) confirmed.add(point.key);
+  }
+  return { unread, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows };
 }

@@ -600,7 +600,11 @@ export function AssistantTurnBody({
     <>
       {turn.thinking ? <ThinkingDisclosure text={turn.thinking} t={t} /> : null}
       {turn.tools && turn.tools.length > 0 ? renderTools(turn.tools) : null}
-      {turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode /> : null}
+      {turn.text && trackEntryIds ? (
+        <div data-assistant-entry-id={turn.assistantTextEntryIds?.at(-1) ?? turn.entryId}>
+          <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode />
+        </div>
+      ) : turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode /> : null}
     </>
   );
 }

@@ -2300,6 +2300,7 @@ export function ChatScreen({
                   ) : null;
                 const renderAssistantBody = (insideDm: boolean) => (
                   <AssistantTurnBody
+                    trackEntryIds
                     turn={turn}
                     isLive={isLastAssistantTurn && (isBotBusy || Boolean(displayGeneratingText))}
                     insideDm={insideDm}

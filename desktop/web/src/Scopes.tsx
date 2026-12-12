@@ -844,7 +844,7 @@ function ScopeDetail({
   memberCandidates?: readonly ScopeBotInfo[];
   /** 群详情删除成功或远端检测到群已删除时触发。 */
   onDeleted?: () => void;
-  onHistoryViewed?: (scopeId: string, lastMessageAt: string) => void;
+  onHistoryViewed?: (scopeId: string, lastMessageAt: string, messageId: string, kind: 'room' | 'dm') => void;
   /** 受控群详情设置页开关（仅 room 生效；缺省走内部状态）。 */
   settingsOpen?: boolean;
   /** 群详情设置页开关变更回调。 */
@@ -1353,13 +1353,26 @@ function ScopeDetail({
 
   const latestMessage = history.at(-1)?.message;
   useEffect(() => {
-    if (
-      isRoom && pageActive && docVisible && !showSettings &&
-      newCount === 0 && wasAtBottomRef.current && latestMessage?.scopeId === scope.scope.scopeId
-    ) {
-      onHistoryViewed?.(latestMessage.scopeId, latestMessage.createdAt);
-    }
-  }, [isRoom, pageActive, docVisible, showSettings, newCount, latestMessage, scope.scope.scopeId, onHistoryViewed]);
+    if (!pageActive || !docVisible || showSettings || histLoading || histError || !onHistoryViewed ||
+        newCount !== 0 || latestMessage?.scopeId !== scope.scope.scopeId) return;
+    const list = msgListRef.current;
+    if (!list) return;
+    const check = () => {
+      if (document.hidden || !list.clientHeight || !listAtBottom() || list.closest('[inert], [aria-hidden="true"]')) return;
+      const last = list.querySelector<HTMLElement>(`[data-scope-message="${CSS.escape(latestMessage.messageId)}"]`);
+      if (!last) return;
+      const rect = last.getBoundingClientRect();
+      const frame = list.getBoundingClientRect();
+      if (!rect.width || rect.bottom <= frame.top || rect.top >= frame.bottom) return;
+      onHistoryViewed(latestMessage.scopeId, latestMessage.createdAt, latestMessage.messageId, isRoom ? 'room' : 'dm');
+    };
+    const timer = setTimeout(check, 180);
+    list.addEventListener('scroll', check, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      list.removeEventListener('scroll', check);
+    };
+  }, [isRoom, pageActive, docVisible, showSettings, histLoading, histError, newCount, latestMessage, scope.scope.scopeId, onHistoryViewed]);
 
   // 被回复消息不在本页时按 messageId 单独取回；缓存防重复请求与重复渲染抖动。
   useEffect(() => {
@@ -1949,7 +1962,7 @@ function ScopeDetail({
                   : <ConversationTimeDivider at={msg.message.createdAt} previousAt={history[i - 1].message.createdAt} />;
                 const msgBodyParts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
                 return (
-                  <div key={msg.message.messageId} className="scope-message-wrap">
+                  <div key={msg.message.messageId} data-scope-message={msg.message.messageId} className="scope-message-wrap">
                     {divider}
                     {msgBodyParts && hasCenterFileRefs(msgBodyParts) ? (
                       <ScopeFileMessage
@@ -1999,7 +2012,7 @@ function ScopeDetail({
                     prevLedgerCreatedAt = msg.message.createdAt;
                     const msgBodyParts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
                     return (
-                      <div key={item.key} className="scope-message-wrap">
+                      <div key={item.key} data-scope-message={msg.message.messageId} className="scope-message-wrap">
                         {divider}
                         {msgBodyParts && hasCenterFileRefs(msgBodyParts) ? (
                           <ScopeFileMessage
@@ -2227,6 +2240,8 @@ export function Scopes({
   onSelectScope,
   onBack,
   detailOnly = false,
+  dmUnread,
+  onDmRows,
   knownBots,
   onOpenLink,
   resolveRoomApi,
@@ -2283,8 +2298,10 @@ export function Scopes({
   memberCandidates?: readonly ScopeBotInfo[];
   /** 群详情删除成功或远端检测到群已删除时触发：父级回到 Hub / 清 stage 并刷新群列表、移除置顶。 */
   onDeleted?: () => void;
-  /** 用户在可见群聊中查看到最新消息时通知会话列表。 */
-  onHistoryViewed?: (scopeId: string, lastMessageAt: string) => void;
+  /** 用户在可见会话中查看到最新消息时通知会话列表。 */
+  onHistoryViewed?: (scopeId: string, lastMessageAt: string, messageId: string, kind: 'room' | 'dm') => void;
+  dmUnread?: ReadonlySet<string>;
+  onDmRows?: (rows: import('../../../web/src/gbot-ui/readingState').ConversationRowState[]) => void;
   /** 受控群详情设置页开关（仅 room 生效；缺省走内部状态）。 */
   settingsOpen?: boolean;
   /** 群详情设置页开关变更回调（三点进入 true，设置页返回 false）。 */
@@ -2359,6 +2376,14 @@ export function Scopes({
     }),
     [convList.items, scopeKind, participant],
   );
+  useEffect(() => {
+    if (!pageActive || !onDmRows) return;
+    onDmRows(rowConversations.map(item => ({
+      key: 'dm:' + item.scope.scope.scopeId,
+      lastMessageAt: item.lastActivityAt,
+      messageId: item.scope.summary?.lastMessageId,
+    })));
+  }, [onDmRows, pageActive, rowConversations]);
   const scopesSeqRef = useRef(0);
   const botsSessRef = useRef('');
   const targetKeyRef = useRef<string | null>(targetKey);
@@ -2577,6 +2602,7 @@ export function Scopes({
                       ? dmRowTitle(c.scope, mergedBots, t, participant)
                       : conversationTitle(c.scope.scope, mergedBots, t)
                   }
+                  unread={dmUnread?.has('dm:' + c.scope.scope.scopeId)}
                   preview={c.lastPreview}
                   timestamp={c.lastActivityAt}
                   avatar={

@@ -144,10 +144,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
     const taskId = taskItem?.taskId ?? null;
     const taskTitle = taskItem?.taskTitle ?? null;
     const taskStatusLine = taskItem?.taskStatusLine ?? null;
-    const openChat = () => {
-      if (variant === 'mobile' && item?.lastResult) board.markViewed(target.key, item.lastResult.id);
-      onOpen(target, questionnaire);
-    };
+    const openChat = () => onOpen(target, questionnaire);
     const busy = Boolean(item && isBotActivityBusy(item.activity));
     const elapsedSeconds = startedAt !== null ? Math.max(0, Math.floor((clock - startedAt) / 1000)) : 0;
 

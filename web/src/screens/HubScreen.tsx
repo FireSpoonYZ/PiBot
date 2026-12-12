@@ -247,7 +247,9 @@ export function HubScreen({
   const filterLabel = filters.find(filter => filter.checked)!.label;
   const filterTitle = t('按类型筛选', 'Filter by type');
   const hasPins = visibleHubItems[0]?.pinned;
-  const unreadCount = visibleHubItems.filter(entry => unreadConversationKeys.has(entry.pinKey)).length;
+  const primaryUnread = Boolean(primaryBot && unreadConversationKeys.has(`bot:${primaryBot.deviceId}:${primaryBot.botId}`));
+  const unreadCount = visibleHubItems.filter(entry => unreadConversationKeys.has(entry.pinKey)).length +
+    (primaryUnread && hubFilter !== 'rooms' ? 1 : 0);
 
   const multipleDevices = knownBots.some(bot => bot.deviceId !== knownBots[0].deviceId);
   const renderBotRow = (bot: UnifiedBotItem, entry?: HubListEntry) => {
@@ -265,7 +267,7 @@ export function HubScreen({
         deviceLabel={showDevice ? bot.hostLabel : undefined}
         offline={offline}
         connectionLabel={unknown ? t('状态未知', 'Unknown') : offline ? t('离线', 'Offline') : t('在线', 'Online')}
-        unread={entry && unreadConversationKeys.has(entry.pinKey)}
+        unread={entry ? unreadConversationKeys.has(entry.pinKey) : primaryUnread}
         pinned={entry?.pinned}
         avatar={
           <GrokBotAvatar
