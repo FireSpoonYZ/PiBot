@@ -42,6 +42,7 @@ import {
   AvatarMouthPicker,
 } from '../AvatarExpressionControls';
 import { botAvatarKey } from '../botAvatarSync';
+import { botPresetCategoryLabel, presetSkillLabel } from '../bot-settings/presetLabels';
 import type { BotPresetCategory, BotPresetItem } from '../botPresets';
 import { ErrorNotice, useText } from '../ui';
 import { LabelStack, ReservedSlot, Skeleton } from '../layout';
@@ -50,7 +51,6 @@ import {
   PlatformLogoIcon,
   SOUL_MAX_BYTES,
   SOUL_SNIPPETS,
-  botPresetCategoryLabel,
   formatArchivedRemainingDays,
   formatScheduleNextRun,
   type BotScheduleDraft,
@@ -1192,7 +1192,7 @@ export function BotSoulScreen({
                                         key={skill.packageId}
                                         className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
                                       >
-                                        {skill.displayName || skill.skillName}
+                                        {presetSkillLabel(skill)}
                                         {!ready ? ` · ${t('未启用', 'Off')}` : ''}
                                       </span>
                                     );
@@ -1226,7 +1226,7 @@ export function BotSoulScreen({
                                   key={skill.packageId}
                                   className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
                                 >
-                                  {skill.displayName || skill.skillName}
+                                  {presetSkillLabel(skill)}
                                   {!ready ? ` · ${t('未启用', 'Off')}` : ''}
                                 </span>
                               );

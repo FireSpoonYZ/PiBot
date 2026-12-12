@@ -971,18 +971,6 @@ test('scrollable bot preset and group picker rows prevent vertical flex-shrink c
   };
 
   const botChatsCss = readFileSync(new URL('../../desktop/web/src/BotChats.css', import.meta.url), 'utf8');
-  const createPresetRow = extractRule(botChatsCss, '.create-preset-row');
-  assert.match(
-    createPresetRow,
-    /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/,
-    '.create-preset-row must disable flex shrinking inside .create-preset-list so rows do not collapse to button min-height',
-  );
-  assert.match(
-    createPresetRow,
-    /min-height\s*:\s*auto\s*;/,
-    '.create-preset-row must reset inherited button min-height',
-  );
-
   const createGroupBotRow = extractRule(botChatsCss, '.create-group-bot-row');
   assert.match(
     createGroupBotRow,
@@ -1005,8 +993,11 @@ test('scrollable bot preset and group picker rows prevent vertical flex-shrink c
     );
   }
 
-  const avatarSoulCss = readFileSync(new URL('../src/hub/avatar-soul.css', import.meta.url), 'utf8');
-  const botPresetItem = extractRule(avatarSoulCss, '.bot-preset-item');
+  const sharedPresetCss = readFileSync(new URL('../src/bot-settings/bot-presets.css', import.meta.url), 'utf8');
+  for (const screen of ['../../desktop/web/src/BotChats.tsx', '../src/screens/CreateScreens.tsx']) {
+    assert.match(readFileSync(new URL(screen, import.meta.url), 'utf8'), /<BotPresetPicker\b/);
+  }
+  const botPresetItem = extractRule(sharedPresetCss, '.bot-preset-item');
   assert.match(
     botPresetItem,
     /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/,

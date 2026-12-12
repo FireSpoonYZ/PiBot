@@ -73,19 +73,20 @@
   flex-shrink: 0;
 }
 
-/* bot-profile: required-primary notice card on the create screen. */
-.bot-profile-primary-notice {
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.bot-create-screen .grok-subpage-topbar {
+  grid-template-columns: minmax(var(--tap-min), 1fr) minmax(0, auto) minmax(max-content, 1fr);
 }
-.bot-profile-primary-notice strong {
-  display: block;
+.create-primary-note { text-align: center; }
+.bot-create-options .grok-card-row { flex-wrap: wrap; }
+.bot-create-options .grok-card-row .grok-card-input {
+  width: 65%;
+  min-height: var(--tap-min);
+  padding: 0;
+  text-align: end;
 }
-.bot-profile-primary-notice span {
-  font-size: var(--text-sm);
-  color: var(--ink-secondary);
+.bot-create-screen .grok-inline-select { max-width: 65%; }
+.bot-create-options .grok-card-input:focus-visible {
+  outline: 2px solid var(--signal-primary);
 }
 
 /* BotSkillsScreen: fully decoupled from hub/settings.css. */

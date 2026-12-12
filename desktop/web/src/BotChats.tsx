@@ -12,6 +12,7 @@ import {
   Archive,
   ArrowLeft,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   Cpu,
@@ -248,11 +249,7 @@ import {
   type BotDirectorySyncOutcome,
   type BotDirectorySyncScheduler,
 } from './botDirectorySync';
-import {
-  BOT_PRESET_CATEGORIES,
-  BOT_PRESET_SKILLS,
-  type BotPresetCategory,
-} from '../../../center-contract/bot-presets.js';
+import { BotPresetPicker } from '../../../web/src/bot-settings/BotPresetPicker';
 import {
   applyBotPresetAfterCreate,
   formatPresetApplyWarning,
@@ -706,33 +703,6 @@ function RawHistoryPane({ items, loading, error, onRetry, offline }: {
   );
 }
 
-type PresetCategoryFilter = 'all' | BotPresetCategory;
-
-const PRESET_SKILL_DISPLAY_NAME = new Map<string, string>(
-  BOT_PRESET_SKILLS.map((skill) => [skill.packageId, skill.displayName]),
-);
-
-function presetSkillLabel(skill: { packageId: string; skillName: string; displayName: string }): string {
-  const display = skill.displayName.trim();
-  if (display && display !== skill.skillName) return display;
-  return PRESET_SKILL_DISPLAY_NAME.get(skill.packageId) ?? display;
-}
-
-function presetCategoryLabel(
-  category: PresetCategoryFilter,
-  t: (zh: string, en: string) => string,
-): string {
-  switch (category) {
-    case 'all': return t('全部', 'All');
-    case 'coding': return t('编码研发', 'Coding');
-    case 'releases': return t('版本发布', 'Releases');
-    case 'support': return t('支持与反馈', 'Support');
-    case 'planning': return t('规划与文档', 'Planning');
-    case 'ops': return t('运维与值守', 'Ops');
-    case 'personal': return t('个人效率', 'Personal');
-  }
-}
-
 function useCurrentCreateForm(api: DesktopPanelApi) {
   const owner = api.identity;
   const mounted = useRef(true);
@@ -770,7 +740,6 @@ function CreateBotForm({
   const [selectedModelRef, setSelectedModelRef] = useState('');
   const [modelCatalog, setModelCatalog] = useState<CenterModelPicker | null>(null);
   const [presets, setPresets] = useState<BotPresetItem[]>([]);
-  const [presetCategory, setPresetCategory] = useState<PresetCategoryFilter>('all');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [makePrimary, setMakePrimary] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -843,38 +812,21 @@ function CreateBotForm({
     () => (selectedPresetId ? availablePresets.find((preset) => preset.id === selectedPresetId) ?? null : null),
     [availablePresets, selectedPresetId],
   );
-  const filteredPresets = useMemo(
-    () => (presetCategory === 'all'
-      ? availablePresets
-      : availablePresets.filter((preset) => preset.category === presetCategory)),
-    [availablePresets, presetCategory],
-  );
-
-  function handleSelectBlankPreset() {
-    if (busy || locked) return;
-    if (selectedPreset) {
-      if (role === selectedPreset.role) setRole('');
-      if (description === selectedPreset.description) setDescription('');
-    }
-    setSelectedPresetId(null);
-  }
-
-  function handleSelectPreset(preset: BotPresetItem) {
-    if (busy || locked) return;
-    setSelectedPresetId(preset.id);
-    setRole(preset.role);
-    setDescription(preset.description);
+  function handleSelectPreset(preset: BotPresetItem | null) {
+    if (busy || locked || preset === selectedPreset) return;
+    if (preset || role === selectedPreset?.role) setRole(preset?.role ?? '');
+    if (preset || description === selectedPreset?.description) setDescription(preset?.description ?? '');
+    setSelectedPresetId(preset?.id ?? null);
   }
 
   const defaultModelRef = modelCatalog?.defaultModel ?? null;
   const defaultModelEntry = defaultModelRef
     ? modelCatalog?.models.find((m) => m.modelRef === defaultModelRef)
     : undefined;
-  const defaultModelLabel = defaultModelEntry
-    ? `跟随全局默认（${defaultModelEntry.name}）`
-    : defaultModelRef
-      ? `跟随全局默认（${defaultModelRef}）`
-      : '跟随全局默认';
+  const defaultName = defaultModelEntry?.name || defaultModelRef;
+  const defaultModelLabel = defaultName
+    ? t(`跟随全局默认（${defaultName}）`, `Use global default (${defaultName})`)
+    : modelCatalog ? t('未设默认模型', 'No default model') : t('跟随全局默认', 'Use global default');
 
   const targetHasPrimary = useMemo(
     () =>
@@ -1061,132 +1013,6 @@ function CreateBotForm({
             </button>
           </>} />
       )}
-      {availablePresets.length > 0 ? (
-        <div className="field create-preset-picker">
-          <div className="create-preset-head">
-            <span className="create-preset-label">{t('内置模板（可选）', 'Built-in preset (optional)')}</span>
-            <span className="create-preset-selected-meta">
-              {selectedPreset ? selectedPreset.role : t('空白 / 自定义', 'Blank / Custom')}
-            </span>
-          </div>
-          <div className="create-preset-categories" role="group" aria-label={t('模板分类', 'Preset categories')}>
-            {(['all', ...BOT_PRESET_CATEGORIES] as PresetCategoryFilter[]).map((cat) => {
-              const active = presetCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`create-preset-pill${active ? ' active' : ''}`}
-                  aria-pressed={active}
-                  disabled={busy || locked}
-                  onClick={() => setPresetCategory(cat)}
-                >
-                  {presetCategoryLabel(cat, t)}
-                </button>
-              );
-            })}
-          </div>
-          <div className="create-preset-list" role="radiogroup" aria-label={t('选择内置模板', 'Choose a built-in preset')}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={selectedPreset === null}
-              className={`create-preset-row${selectedPreset === null ? ' selected' : ''}`}
-              disabled={busy || locked}
-              onClick={handleSelectBlankPreset}
-            >
-              <div className="create-preset-row-main">
-                <div className="create-preset-row-title">
-                  <span className="create-preset-role">{t('空白 / 自定义', 'Blank / Custom')}</span>
-                </div>
-                <span className="create-preset-desc">
-                  {t('不套用模板，自行填写名称、人设与技能。', 'Start from scratch and configure name, SOUL, and skills yourself.')}
-                </span>
-              </div>
-              <span className={`create-group-check${selectedPreset === null ? ' selected' : ''}`} aria-hidden="true">
-                {selectedPreset === null ? <Check size={12} /> : null}
-              </span>
-            </button>
-            {filteredPresets.map((preset) => {
-              const isSelected = selectedPreset?.id === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  className={`create-preset-row${isSelected ? ' selected' : ''}`}
-                  disabled={busy || locked}
-                  onClick={() => handleSelectPreset(preset)}
-                >
-                  <div className="create-preset-row-main">
-                    <div className="create-preset-row-title">
-                      <span className="create-preset-role">{preset.role}</span>
-                      {preset.skills.length > 0 ? (
-                        <span className="create-preset-skill-count">
-                          {t(`${preset.skills.length} 项技能`, `${preset.skills.length} ${preset.skills.length === 1 ? 'skill' : 'skills'}`)}
-                        </span>
-                      ) : null}
-                    </div>
-                    <span className="create-preset-desc">{preset.description}</span>
-                    {preset.skills.length > 0 ? (
-                      <div className="create-preset-skill-tags">
-                        {preset.skills.map((skill) => {
-                          const unavailable = !skill.enabled || !skill.installationId;
-                          return (
-                            <span
-                              key={skill.packageId}
-                              className={`create-preset-skill-tag${unavailable ? ' is-unavailable' : ''}`}
-                              title={unavailable
-                                ? t('该技能在中心未全局启用，创建时将跳过', 'Not globally enabled in Center; skipped on create')
-                                : undefined}
-                            >
-                              {presetSkillLabel(skill)}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                  </div>
-                  <span className={`create-group-check${isSelected ? ' selected' : ''}`} aria-hidden="true">
-                    {isSelected ? <Check size={12} /> : null}
-                  </span>
-                </button>
-              );
-            })}
-            {filteredPresets.length === 0 ? (
-              <span className="create-preset-desc">{t('该分类下暂无可用模板。', 'No presets in this category.')}</span>
-            ) : null}
-          </div>
-          {selectedPreset ? (
-            <details className="create-preset-preview">
-              <summary>{t('预览模板人设与附带技能', 'Preview preset SOUL & skills')}</summary>
-              <div className="create-preset-preview-body">
-                <div className="create-preset-preview-skills">
-                  <span className="create-preset-preview-label">{t('附带技能：', 'Included skills:')}</span>
-                  {selectedPreset.skills.length > 0 ? (
-                    selectedPreset.skills.map((skill) => {
-                      const unavailable = !skill.enabled || !skill.installationId;
-                      return (
-                        <span
-                          key={skill.packageId}
-                          className={`create-preset-skill-tag${unavailable ? ' is-unavailable' : ''}`}
-                        >
-                          {presetSkillLabel(skill)}
-                          {unavailable ? t('（未全局启用）', ' (disabled)') : ''}
-                        </span>
-                      );
-                    })
-                  ) : (
-                    <span className="create-preset-preview-empty">{t('无', 'None')}</span>
-                  )}
-                </div>
-                <pre className="create-preset-soul">{selectedPreset.soul.trim()}</pre>
-              </div>
-            </details>
-          ) : null}
-        </div>
-      ) : null}
       <label className="field">
         {t('名称', 'Name')}
         <input
@@ -1196,74 +1022,83 @@ function CreateBotForm({
           autoFocus
         />
       </label>
-      <label className="field">
-        {t('职责（可选）', 'Role description (optional)')}
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          maxLength={2000}
-          disabled={busy || locked}
-        />
-      </label>
       <div className="field">
-        <label htmlFor="create-bot-model">{t('模型（可选）', 'Model (optional)')}</label>
+        <label htmlFor="create-bot-device">{t('目标设备', 'Target device')}</label>
         <Select
-          id="create-bot-model"
-          value={selectedModelRef}
-          onChange={setSelectedModelRef}
+          id="create-bot-device"
+          value={deviceId}
+          onChange={handleSelectDevice}
           options={[
-            { value: '', label: defaultModelLabel },
-            ...(modelCatalog?.models ?? []).map((model) => ({
-              value: model.modelRef,
-              label: model.name,
-              description: model.modelRef,
+            { value: '', label: t('请选择设备', 'Select a device') },
+            ...devices.map(device => ({
+              value: device.deviceId,
+              label: `${device.displayName || t('未命名设备', 'Unnamed device')}${device.online ? '' : t(' · 离线', ' · Offline')}`,
+              disabled: !device.online && !offlineRecords.includes(device.deviceId),
             })),
           ]}
-          ariaLabel={t('选择模型', 'Select model')}
-          disabled={busy || locked}
+          ariaLabel={t('选择目标设备', 'Select target device')}
+          disabled={busy || completed}
         />
       </div>
-      <p className="hint">
-        {deviceId
-          ? t(`创建于 ${devices.find(device => device.deviceId === deviceId)?.displayName || '所选设备'}`, `Creating on ${devices.find(device => device.deviceId === deviceId)?.displayName || 'selected device'}`)
-          : t('请在高级设置中选择在线设备。', 'Select an online device in Advanced settings.')}
-      </p>
       {forcePrimary ? (
         <p className="hint">{t('该设备当前没有主 Bot，创建后会自动设为主 Bot。', 'This device has no primary bot yet; the new bot will become primary.')}</p>
       ) : null}
-      <details className="bot-form-advanced">
-        <summary>{t('高级设置', 'Advanced settings')}</summary>
+      {targetHasPrimary ? (
+        <label className="field checkbox-field">
+          <input type="checkbox" checked={makePrimary} disabled={busy || locked} onChange={(e) => setMakePrimary(e.target.checked)} />
+          <span>{t('替换该设备的主 Bot', 'Replace primary bot on this device')}</span>
+        </label>
+      ) : null}
+      {availablePresets.length > 0 && (
+        <BotPresetPicker
+          presets={availablePresets}
+          selected={selectedPreset}
+          disabled={busy || locked}
+          onSelect={handleSelectPreset}
+        />
+      )}
+      <details className="bot-create-options">
+        <summary>
+          {t('职责、模型与工作目录', 'Description, model & workspace')}
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
         <div className="form-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
+          <label className="field">
+            {t('职责（可选）', 'Role description (optional)')}
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              maxLength={2000}
+              disabled={busy || locked}
+            />
+          </label>
           <div className="field">
-            <label htmlFor="create-bot-device">{t('目标设备', 'Target device')}</label>
+            <label htmlFor="create-bot-model">{t('模型（可选）', 'Model (optional)')}</label>
             <Select
-              id="create-bot-device"
-              value={deviceId}
-              onChange={handleSelectDevice}
+              id="create-bot-model"
+              value={selectedModelRef}
+              onChange={setSelectedModelRef}
               options={[
-                { value: '', label: t('请选择设备', 'Select a device') },
-                ...devices.map(device => ({
-                  value: device.deviceId,
-                  label: `${device.displayName || t('未命名设备', 'Unnamed device')}${device.online ? '' : t(' · 离线', ' · Offline')}`,
-                  disabled: !device.online && !offlineRecords.includes(device.deviceId),
+                { value: '', label: defaultModelLabel },
+                ...(modelCatalog?.models ?? []).map((model) => ({
+                  value: model.modelRef,
+                  label: model.name,
+                  description: model.modelRef,
                 })),
               ]}
-              ariaLabel={t('选择目标设备', 'Select target device')}
-              disabled={busy || completed}
+              ariaLabel={t('选择模型', 'Select model')}
+              disabled={busy || locked}
             />
           </div>
           <label className="field">
             {t('工作目录（可选）', 'Working directory (optional)')}
             <input value={cwd} onChange={(e) => setCwd(e.target.value)} disabled={busy || locked} placeholder={t('留空使用设备默认工作目录', 'Leave empty to use device default')} />
           </label>
-          {targetHasPrimary ? (
-            <label className="field checkbox-field">
-              <input type="checkbox" checked={makePrimary} disabled={busy || locked} onChange={(e) => setMakePrimary(e.target.checked)} />
-              <span>{t('替换该设备的主 Bot', 'Replace primary bot on this device')}</span>
-            </label>
-          ) : null}
         </div>
       </details>
+      <p className="hint create-settings-summary">
+        {[selectedModelRef || defaultModelLabel, cwd.trim() || t('默认工作区', 'Default workspace'), description.trim()].filter(Boolean).join(' · ')}
+      </p>
       {error ? (
         <InlineBanner compact tone="danger" title={error} />
       ) : null}

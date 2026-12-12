@@ -476,7 +476,6 @@ export function HostPage({
     nav.current.screen === 'settings' ? (nav.current.settingsPage ?? 'overview') : 'overview';
   const [centerAdminTab, setCenterAdminTab] = useState<CenterAdminTab>('providers');
   const coarsePointer = useIsCoarsePointer();
-  const [primaryBackNotice, setPrimaryBackNotice] = useState<{ text: string; seq: number } | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [creatingTask, setCreatingTask] = useState(false);
   const [taskInitialEditMode, setTaskInitialEditMode] = useState(false);
@@ -873,13 +872,6 @@ export function HostPage({
     return () => window.clearTimeout(timer);
   }, [offlineNotice]);
 
-  useEffect(() => {
-    if (!primaryBackNotice) return;
-    const timer = window.setTimeout(() => setPrimaryBackNotice(null), 3000);
-    return () => window.clearTimeout(timer);
-  }, [primaryBackNotice]);
-
-
   // Bot Edit / Create mode state (15847.jpg)
   const [editMode, setEditMode] = useState<'create' | 'edit'>('edit');
   const [editMakePrimary, setEditMakePrimary] = useState(false);
@@ -902,9 +894,6 @@ export function HostPage({
   const [editTargetHost, setEditTargetHost] = useState('local');
   const [editAvatarPreset, setEditAvatarPreset] = useState<GrokAvatarPreset>(GROK_AVATAR_PRESETS[0]);
   const [editInitialSoul, setEditInitialSoul] = useState('');
-  const [editVoiceTone, setEditVoiceTone] = useState('未设置'); // i18n-ok
-  const [editVoiceSpeed, setEditVoiceSpeed] = useState('1x');
-  const [editVoiceLang, setEditVoiceLang] = useState('自动'); // i18n-ok
 
   // Avatar Picker state (isolated per botKey so cross-Bot navigation never overwrites another Bot's draft)
   const [avatarTabByBot, setAvatarTabByBot] = useState<Record<string, 'shape' | 'eyes' | 'mouth'>>({});
@@ -2721,9 +2710,6 @@ export function HostPage({
   }, [getOrCreateRemoteClient, active, screen, activeBot?.key, activeBot?.botId, activeBot?.hostKind, activeBot?.hostId, localHost?.deviceId]);
 
   const mustCreatePrimaryBot = Boolean(localHost?.phase === 'running' && localBotsLoaded && !primaryBot);
-  useEffect(() => {
-    if (screen !== 'bot-edit' || !mustCreatePrimaryBot) setPrimaryBackNotice(null);
-  }, [screen, mustCreatePrimaryBot]);
 
   const cancelActiveObservation = useCallback(() => {
     if (observeIdRef.current) {
@@ -3667,9 +3653,6 @@ export function HostPage({
     setBotSoulError('');
     setSoulDraft('');
     setSoulDirty(false);
-    setEditVoiceTone('未设置'); // i18n-ok
-    setEditVoiceSpeed('1x');
-    setEditVoiceLang('自动'); // i18n-ok
     nav.push({ screen: 'bot-edit' });
   }, [listBotItems.length, nav.push]);
 
@@ -7908,7 +7891,6 @@ export function HostPage({
           editModelRef={editModelRef}
           onChangeModelRef={setEditModelRef}
           createAttempt={createAttempt}
-          otherCreateProfile={false}
           offlineCreateTargets={offlineCreateTargets}
           onReconcileCreateAttempt={reconcileCreateAttempt}
           onClearCreateAttempt={() => { if (!action.busy && createOwner && createAttempt) changeCreate(createOwner, createAttempt.requestId, null); }}
@@ -7922,8 +7904,6 @@ export function HostPage({
           selectedPresetId={selectedCreatePresetId}
           onSelectPreset={handleSelectCreatePreset}
           action={action}
-          primaryBackNotice={primaryBackNotice}
-          onDismissPrimaryBackNotice={() => setPrimaryBackNotice(null)}
           onBack={() => {
             if (!popScreen()) nav.resetTo({ screen: 'hub' });
           }}

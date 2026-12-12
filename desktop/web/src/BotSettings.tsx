@@ -4,7 +4,6 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { RefreshCw } from 'lucide-react';
 import {
   BOT_PRESET_CATEGORIES,
-  BOT_PRESET_SKILLS,
   SOUL_SNIPPETS,
   type BotPresetCategory,
 } from '../../../center-contract/bot-presets.js';
@@ -27,6 +26,7 @@ import { publishBotModelConfigChange, subscribeBotModelConfigChange } from '../.
 import { ModelPicker } from '../../../web/src/bot-settings/ModelPicker';
 import { ActionBar, ConfirmDialog, useDirtyForm } from '../../../web/src/components/ui';
 import { Markdown } from '../../../web/src/Markdown';
+import { botPresetCategoryLabel, presetSkillLabel } from '../../../web/src/bot-settings/presetLabels';
 import { useText } from '../../../web/src/ui';
 import { VaultPanel, type VaultCall } from '../../../web/src/vault/VaultPanel';
 import './BotSettings.css';
@@ -55,31 +55,6 @@ const CODEMODE_CHOICES: Array<{ id: CodeModeChoice; label: string; desc: string 
 ];
 
 type SoulPresetCategoryFilter = 'all' | BotPresetCategory;
-
-const SOUL_PRESET_SKILL_DISPLAY_NAME = new Map<string, string>(
-  BOT_PRESET_SKILLS.map((skill) => [skill.packageId, skill.displayName]),
-);
-
-function soulPresetSkillLabel(skill: { packageId: string; skillName: string; displayName: string }): string {
-  const display = skill.displayName.trim();
-  if (display && display !== skill.skillName) return display;
-  return SOUL_PRESET_SKILL_DISPLAY_NAME.get(skill.packageId) ?? display;
-}
-
-function soulPresetCategoryLabel(
-  category: SoulPresetCategoryFilter,
-  t: (zh: string, en: string) => string,
-): string {
-  switch (category) {
-    case 'all': return t('全部', 'All');
-    case 'coding': return t('编码研发', 'Coding');
-    case 'releases': return t('版本发布', 'Releases');
-    case 'support': return t('支持与反馈', 'Support');
-    case 'planning': return t('规划与文档', 'Planning');
-    case 'ops': return t('运维与值守', 'Ops');
-    case 'personal': return t('个人效率', 'Personal');
-  }
-}
 
 export type BotSettingsTab = 'model' | 'soul' | 'skills' | 'capabilities' | 'schedules' | 'vault';
 
@@ -1033,7 +1008,7 @@ function BotSettingsSession({
                               disabled={soulEditor.busy}
                               onClick={() => setPresetCategory(cat)}
                             >
-                              {soulPresetCategoryLabel(cat, t)}
+                              {botPresetCategoryLabel(cat, t)}
                             </button>
                           );
                         })}
@@ -1083,7 +1058,7 @@ function BotSettingsSession({
                                       : { marginLeft: 0 }}
                                     title={unavailable ? t('该技能在中心未全局启用', 'Not globally enabled in Center') : undefined}
                                   >
-                                    {soulPresetSkillLabel(skill)}
+                                    {presetSkillLabel(skill)}
                                     {unavailable ? t('（未全局启用）', ' (disabled)') : ''}
                                   </span>
                                 );

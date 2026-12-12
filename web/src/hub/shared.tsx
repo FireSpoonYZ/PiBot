@@ -26,7 +26,6 @@ import {
   type UseUnifiedSlashAutocompleteOptions,
 } from '../composer-enhancements/unifiedSlash';
 import type { BodyPart } from '../../../center-contract/index.js';
-import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
 import { array, record } from '../ui';
 
 export {
@@ -67,21 +66,6 @@ try {
 }
 
 export const SOUL_MAX_BYTES = 65536;
-
-export function botPresetCategoryLabel(
-  category: BotPresetCategory | 'all',
-  t: (zh: string, en: string) => string,
-): string {
-  switch (category) {
-    case 'all': return t('全部', 'All');
-    case 'coding': return t('编码研发', 'Coding');
-    case 'releases': return t('版本发布', 'Releases');
-    case 'support': return t('支持与反馈', 'Support');
-    case 'planning': return t('规划与文档', 'Planning');
-    case 'ops': return t('运维与值守', 'Ops');
-    case 'personal': return t('个人效率', 'Personal');
-  }
-}
 
 export type HubScreen =
   | 'hub'
