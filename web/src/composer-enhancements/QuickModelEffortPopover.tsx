@@ -15,6 +15,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -155,7 +156,7 @@ interface SelectableRow {
   unavailable?: boolean;
 }
 
-interface InnerProps extends Omit<QuickModelEffortPopoverProps, 'state' | 'deviceId' | 'botId'> {
+interface InnerProps extends QuickModelEffortPopoverProps {
   state: BotModelConfigState;
 }
 
@@ -163,6 +164,8 @@ function QuickModelEffortPopoverInner({
   state,
   api,
   identity,
+  deviceId,
+  botId,
   fallbackBot,
   connectedToCenter = true,
   disabled = false,
@@ -194,13 +197,11 @@ function QuickModelEffortPopoverInner({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const pendingSwitchRef = useRef<{
-    prevName: string;
-    nextName: string;
-    baseRevision: number;
-  } | null>(null);
-  const onModelSwitchedRef = useRef(onModelSwitched);
-  onModelSwitchedRef.current = onModelSwitched;
+  const switchId = useRef(0);
+  // 关闭后即使马上重开，或复用父层的另一份配置，也不再通知旧选择。
+  useLayoutEffect(() => () => { ++switchId.current; }, [
+    open, api, identity?.profileId, identity?.kind, identity?.generation, identity?.targetDeviceId, deviceId, botId,
+  ]);
 
   const { config, catalog, draft, busy } = state;
   const models = useMemo(
@@ -307,26 +308,6 @@ function QuickModelEffortPopoverInner({
     void state.reload();
   }, [fallbackEffectiveRef, config, state]);
 
-  // Emit `onModelSwitched` strictly after CAS revision commits with no error.
-  useEffect(() => {
-    const pending = pendingSwitchRef.current;
-    if (!pending) return;
-    if (state.error || state.oauthRevoked || state.notConnected) {
-      pendingSwitchRef.current = null;
-      return;
-    }
-    if (config && config.revision !== pending.baseRevision) {
-      pendingSwitchRef.current = null;
-      const committedRef = config.effective.modelRef ?? config.overrides.modelRef ?? config.global.modelRef ?? null;
-      const committedName = committedRef
-        ? (models.find((m) => m.modelRef === committedRef)?.name ?? shortModelNameFromRef(committedRef))
-        : pending.nextName;
-      if (pending.prevName !== committedName) {
-        onModelSwitchedRef.current?.(pending.prevName, committedName);
-      }
-    }
-  }, [config, models, state.error, state.oauthRevoked, state.notConnected]);
-
   const setTriggerNode = useCallback(
     (node: HTMLButtonElement | null) => {
       triggerRef.current = node;
@@ -342,6 +323,7 @@ function QuickModelEffortPopoverInner({
       }
       onOpenChange?.(next);
       if (!next) {
+        ++switchId.current;
         setQuery('');
         setStarError('');
         if (restoreFocus) {
@@ -426,8 +408,8 @@ function QuickModelEffortPopoverInner({
   });
 
   const handleSelectRow = useCallback(
-    (row: SelectableRow) => {
-      if (busy || disabled) return;
+    async (row: SelectableRow) => {
+      if (busy || disabled || !config) return;
       const isAlreadySelected = row.isInherit
         ? selectedOverrideRef === undefined
         : selectedOverrideRef === row.modelRef;
@@ -435,14 +417,15 @@ function QuickModelEffortPopoverInner({
         setOpenState(false, true);
         return;
       }
-      pendingSwitchRef.current = {
-        prevName: effectiveModelName || effectiveModelRef || '',
-        nextName: row.displayName,
-        baseRevision: config?.revision ?? -1,
-      };
-      void state.selectModelRef(row.modelRef);
+      const id = ++switchId.current;
+      const saved = await state.selectModelRef(row.modelRef);
+      if (!saved || id !== switchId.current) return;
+      const nextRef = saved.effective.modelRef;
+      if (!nextRef || nextRef === config.effective.modelRef) return;
+      const nextName = models.find(model => model.modelRef === nextRef)?.name ?? shortModelNameFromRef(nextRef);
+      onModelSwitched?.(effectiveModelName, nextName);
     },
-    [busy, config?.revision, disabled, effectiveModelName, effectiveModelRef, selectedOverrideRef, setOpenState, state],
+    [busy, config, disabled, effectiveModelName, models, onModelSwitched, selectedOverrideRef, setOpenState, state],
   );
 
   const handleToggleStar = useCallback(
@@ -485,7 +468,7 @@ function QuickModelEffortPopoverInner({
       } else if (event.key === 'Enter' && document.activeElement === searchInputRef.current) {
         event.preventDefault();
         const target = allRows[Math.min(activeIndex, allRows.length - 1)];
-        if (target) handleSelectRow(target);
+        if (target) void handleSelectRow(target);
       }
     },
     [activeIndex, allRows, handleSelectRow, setOpenState],
@@ -544,7 +527,7 @@ function QuickModelEffortPopoverInner({
           disabled={busy || disabled}
           className="ce-model-row-main"
           onMouseEnter={() => setActiveIndex(idx)}
-          onClick={() => handleSelectRow(row)}
+          onClick={() => void handleSelectRow(row)}
         >
           <span className="ce-model-row-check" aria-hidden="true">
             {selected ? <Check size={14} /> : null}
@@ -814,15 +797,10 @@ interface ManagedProps extends Omit<QuickModelEffortPopoverProps, 'state'> {
   botId: string;
 }
 
-function QuickModelEffortPopoverManaged({
-  api,
-  identity,
-  deviceId,
-  botId,
-  ...rest
-}: ManagedProps) {
+function QuickModelEffortPopoverManaged(props: ManagedProps) {
+  const { api, identity, deviceId, botId } = props;
   const state = useBotModelConfig(api, identity, deviceId, botId);
-  return <QuickModelEffortPopoverInner state={state} api={api} identity={identity} {...rest} />;
+  return <QuickModelEffortPopoverInner {...props} state={state} />;
 }
 
 /**
@@ -844,42 +822,14 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
     onOpenFullSettings,
     className = '',
     ref,
-    ...restProps
   } = props;
 
   if (state) {
-    return (
-      <QuickModelEffortPopoverInner
-        {...restProps}
-        state={state}
-        api={api}
-        identity={identity}
-        fallbackBot={fallbackBot}
-        connectedToCenter={connectedToCenter}
-        disabled={disabled}
-        onOpenFullSettings={onOpenFullSettings}
-        className={className}
-        ref={ref}
-      />
-    );
+    return <QuickModelEffortPopoverInner {...props} state={state} />;
   }
 
-  if (api && identity && deviceId && botId) {
-    return (
-      <QuickModelEffortPopoverManaged
-        {...restProps}
-        api={api}
-        identity={identity}
-        deviceId={deviceId}
-        botId={botId}
-        fallbackBot={fallbackBot}
-        connectedToCenter={connectedToCenter}
-        disabled={disabled}
-        onOpenFullSettings={onOpenFullSettings}
-        className={className}
-        ref={ref}
-      />
-    );
+  if (api?.transportConnected && identity && deviceId && botId) {
+    return <QuickModelEffortPopoverManaged {...props} api={api} identity={identity} deviceId={deviceId} botId={botId} />;
   }
 
   const summary = fallbackBot ? formatBotModelSummary(fallbackBot, { connectedToCenter: connectedToCenter ?? false, t }) : null;

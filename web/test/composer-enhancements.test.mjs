@@ -830,12 +830,18 @@ test('modelConfigSync broadcasts bot, star, and global changes cleanly and isola
 
 test('model config sync wiring and simplified chat headers stay intact across desktop and mobile', () => {
   const useBotModel = readRepoFile('web/src/bot-settings/useBotModelConfig.ts');
-  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(/);
+  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(\{ kind: 'bot', deviceId, botId, config,/);
+  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(\{ kind: 'stars', starredModels,/);
   assert.match(useBotModel, /\bsubscribeBotModelConfigChange\s*\(/);
 
   const botSettings = readRepoFile('desktop/web/src/BotSettings.tsx');
-  assert.match(botSettings, /\bpublishBotModelConfigChange\s*\(/);
-  assert.match(botSettings, /\bsubscribeBotModelConfigChange\s*\(/);
+  assert.match(botSettings, /useBotModelConfig\(api, identity, identity\.targetDeviceId, botId\)/);
+  assert.doesNotMatch(botSettings, /(?:publish|subscribe)BotModelConfigChange|center_bot_model_(?:get|set)|center_model_picker_get/);
+  assert.match(botSettings, /onStarsChange=\{state\.setStarredModels\}/);
+  assert.match(botSettings, /onModelSaved\?\.\(saved\)/);
+
+  const mobileSettings = readRepoFile('web/src/screens/MobileModelSettingsHost.tsx');
+  assert.match(mobileSettings, /useBotModelConfig\(api, identity, targetDeviceId, botId\)/);
 
   const devicesTab = readRepoFile('web/src/center-admin/DevicesTab.tsx');
   assert.match(devicesTab, /\bpublishBotModelConfigChange\s*\(/);
@@ -844,6 +850,10 @@ test('model config sync wiring and simplified chat headers stay intact across de
   assert.match(providersTab, /\bpublishBotModelConfigChange\s*\(/);
 
   const popover = readRepoFile('web/src/composer-enhancements/QuickModelEffortPopover.tsx');
+  assert.match(popover, /useBotModelConfig\(api, identity, deviceId, botId\)/);
+  assert.match(popover, /await state\.selectModelRef\(row\.modelRef\)/);
+  assert.match(popover, /saved\.effective\.modelRef/);
+  assert.doesNotMatch(popover, /pendingSwitchRef|baseRevision/);
   assert.match(popover, /fallbackBot\?\.resolvedModel/);
   assert.match(popover, /state\.reload\s*\(/);
 

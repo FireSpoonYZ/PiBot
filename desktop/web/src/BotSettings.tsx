@@ -7,13 +7,7 @@ import {
   SOUL_SNIPPETS,
   type BotPresetCategory,
 } from '../../../center-contract/bot-presets.js';
-import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
-import type {
-  CenterBotModelConfig,
-  CenterBotPreset,
-  CenterModelPicker,
-  CenterModelSelection,
-} from '../../../host-core/desktop-client.js';
+import type { CenterBotModelConfig, CenterBotPreset } from '../../../host-core/desktop-client.js';
 import type { BotSoul, ModelCatalogEntry, RemoteControlMethodMap } from '../../../host-core/index.js';
 import { toError } from './api';
 import { BotCapabilities } from './BotCapabilities';
@@ -22,7 +16,7 @@ import { openCenterManagement } from './CenterGate';
 import type { CenterAdminTab } from './SettingsPanel';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { BotSkillsPage } from '../../../web/src/bot-settings/BotSkillsPage';
-import { publishBotModelConfigChange, subscribeBotModelConfigChange } from '../../../web/src/bot-settings/modelConfigSync';
+import { toolModeFromSelection, useBotModelConfig, type ToolMode } from '../../../web/src/bot-settings/useBotModelConfig';
 import { ModelPicker } from '../../../web/src/bot-settings/ModelPicker';
 import { ActionBar, ConfirmDialog, useDirtyForm } from '../../../web/src/components/ui';
 import { Markdown } from '../../../web/src/Markdown';
@@ -45,13 +39,11 @@ const THINKING_CHOICES: Array<{ value: string | undefined; label: string }> = [
   { value: 'max', label: '最大' },
 ];
 
-type CodeModeChoice = 'inherit' | 'standard' | 'hybrid' | 'only';
-
-const CODEMODE_CHOICES: Array<{ id: CodeModeChoice; label: string; desc: string }> = [
+const CODEMODE_CHOICES: Array<{ id: ToolMode; label: string; desc: string }> = [
   { id: 'inherit', label: '跟随全局设置', desc: '使用中心全局默认的工具调用方式' },
   { id: 'standard', label: '标准工具调用', desc: '直接向模型暴露全部已启用工具定义' },
-  { id: 'hybrid', label: '混合模式（支持 Code Mode）', desc: '保留标准工具并允许在受控沙箱编排调用' },
-  { id: 'only', label: '仅 Code Mode（按需加载）', desc: '减少上下文占用，按需发现并执行工具' },
+  { id: 'codemode', label: '混合模式（支持 Code Mode）', desc: '保留标准工具并允许在受控沙箱编排调用' },
+  { id: 'codemode_only', label: '仅 Code Mode（按需加载）', desc: '减少上下文占用，按需发现并执行工具' },
 ];
 
 type SoulPresetCategoryFilter = 'all' | BotPresetCategory;
@@ -257,145 +249,40 @@ function providerOfModel(model: ModelWithOptionalProvider | undefined, modelRef?
   return slash > 0 ? ref.slice(0, slash) : null;
 }
 
-function resolveCodemodeChoice(sel: CenterModelSelection): CodeModeChoice {
-  if (sel.codemodeOnly === true) return 'only';
-  if (sel.codemode === true) return 'hybrid';
-  if (sel.codemode === false && sel.codemodeOnly === false) return 'standard';
-  return 'inherit';
-}
-
 function BotModelSection({
   api,
   identity,
   botId,
-  online,
   onOpenCenterAdmin,
   onModelSaved,
 }: {
   api: DesktopPanelApi;
-  identity: DesktopIdentity | null;
+  identity: DesktopIdentity;
   botId: string;
-  online: boolean;
   onOpenCenterAdmin?: (tab?: CenterAdminTab) => void;
   onModelSaved?: (config: CenterBotModelConfig) => void;
 }) {
-  const [config, setConfig] = useState<CenterBotModelConfig | null>(null);
-  const [catalog, setCatalog] = useState<CenterModelPicker | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [savedOk, setSavedOk] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [customMode, setCustomMode] = useState(false);
+  const state = useBotModelConfig(api, identity, identity.targetDeviceId, botId);
+  const { config, catalog, loading, saving, error, notice } = state;
+  const [choosingModel, setChoosingModel] = useState(false);
+  const overrideRef = config?.overrides.modelRef;
+  useLayoutEffect(() => {
+    if (!overrideRef) setChoosingModel(false);
+  }, [overrideRef]);
 
-  const sourceRef = useRef<symbol | null>(null);
-  if (!sourceRef.current) sourceRef.current = Symbol('ModelStudioPanel');
-  const aliveRef = useRef(true);
-  const configRef = useRef<CenterBotModelConfig | null>(null);
-  const saveChainRef = useRef(Promise.resolve());
-  const savedTimerRef = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-      clearTimeout(savedTimerRef.current);
-    };
-  }, []);
-
-  const loadAll = useCallback(async () => {
-    if (!identity || !online || !isCurrent(api, identity)) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [cfg, cat] = await Promise.all([
-        api.broker(identity, 'center_bot_model_get', { deviceId: identity.targetDeviceId, botId }),
-        api.broker(identity, 'center_model_picker_get', {}),
-      ]);
-      if (!aliveRef.current || !isCurrent(api, identity)) return;
-      configRef.current = cfg;
-      setConfig(cfg);
-      setCatalog(cat);
-      setCustomMode(typeof cfg.overrides.modelRef === 'string' && cfg.overrides.modelRef.length > 0);
-    } catch (failure) {
-      if (!aliveRef.current) return;
-      setError(toError(failure).message);
-    } finally {
-      if (aliveRef.current) setLoading(false);
-    }
-  }, [api, identity, botId, online]);
-
-  const generation = identity?.generation;
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll, generation]);
-
-  useEffect(() => {
-    return subscribeBotModelConfigChange((event) => {
-      if (!aliveRef.current || event.source === sourceRef.current) return;
-      if (event.kind === 'stars') {
-        setCatalog((prev) => (prev ? { ...prev, starredModels: event.starredModels } : prev));
-        return;
-      }
-      if (event.kind === 'all') {
-        void loadAll();
-        return;
-      }
-      if (!identity || event.deviceId !== identity.targetDeviceId || event.botId !== botId) return;
-      if (event.config) {
-        const nextCfg = event.config as CenterBotModelConfig;
-        configRef.current = nextCfg;
-        setConfig(nextCfg);
-        setCustomMode(typeof nextCfg.overrides.modelRef === 'string' && nextCfg.overrides.modelRef.length > 0);
-      } else {
-        void loadAll();
-      }
-    });
-  }, [identity, botId, loadAll]);
-
-  const commitOverrides = (patch: CenterModelSelection) => {
-    if (!identity || !online || !configRef.current) return;
-    setError(null);
-    setSaving(true);
-    setSavedOk(false);
-    saveChainRef.current = saveChainRef.current.then(async () => {
-      const currentCfg = configRef.current;
-      if (!currentCfg || !isCurrent(api, identity)) return;
-      const nextValue = applyBotModelOverridePatch(currentCfg.overrides, patch);
-      try {
-        const updated = await api.broker(identity, 'center_bot_model_set', {
-          deviceId: identity.targetDeviceId,
-          botId,
-          expectedRevision: currentCfg.revision,
-          value: nextValue,
-        });
-        if (!aliveRef.current || !isCurrent(api, identity)) return;
-        configRef.current = updated;
-        setConfig(updated);
-        onModelSaved?.(updated);
-        publishBotModelConfigChange({
-          kind: 'bot',
-          deviceId: identity.targetDeviceId,
-          botId,
-          config: updated,
-          source: sourceRef.current ?? undefined,
-        });
-        setSavedOk(true);
-        clearTimeout(savedTimerRef.current);
-        savedTimerRef.current = window.setTimeout(() => {
-          if (aliveRef.current) setSavedOk(false);
-        }, 1800);
-      } catch (failure) {
-        if (!aliveRef.current) return;
-        const err = toError(failure);
-        setError(err.message);
-        if (err.code === 'REVISION_CONFLICT' || err.code === 'REQUEST_CONFLICT') {
-          await loadAll();
-        }
-      } finally {
-        if (aliveRef.current) setSaving(false);
-      }
-    });
+  const save = async (result: Promise<CenterBotModelConfig | undefined>) => {
+    const saved = await result;
+    if (saved && isCurrent(api, identity)) onModelSaved?.(saved);
   };
+
+  if (state.oauthRevoked || state.notConnected) {
+    return (
+      <div className="error-banner" role="alert">
+        <span>{state.oauthRevoked ? '中心授权已失效，请在设置中重新扫码绑定中心。' : '当前未连接中心，暂无法切换模型。'}</span>
+        <button type="button" disabled={state.busy || !api.transportConnected} onClick={() => void state.reload()}>重试读取</button>
+      </div>
+    );
+  }
 
   if (loading && !config) {
     return <div className="metadata">正在读取模型配置…</div>;
@@ -407,7 +294,7 @@ function BotModelSection({
         {error ? (
           <div className="error-banner" role="alert">
             <span>读取模型配置失败：{error}，请确认连接正常后重试。</span>
-            <button type="button" onClick={() => void loadAll()}>重试读取</button>
+            <button type="button" onClick={() => void state.reload()}>重试读取</button>
           </div>
         ) : (
           <p className="metadata">暂未获取到模型配置。</p>
@@ -422,8 +309,8 @@ function BotModelSection({
   const globalProvider = providerOfModel(globalEntry, globalRef);
   const globalDisplay = globalEntry?.name || globalRef || '未设置全局默认';
 
-  const hasBotOverride = typeof config.overrides.modelRef === 'string' && config.overrides.modelRef.length > 0;
-  const isCustom = customMode || hasBotOverride;
+  const hasBotOverride = Boolean(overrideRef);
+  const isCustom = choosingModel || hasBotOverride;
 
   const effectiveRef = config.effective.modelRef ?? globalRef;
   const effectiveEntry = effectiveRef ? models.find((m) => m.modelRef === effectiveRef) : undefined;
@@ -432,39 +319,20 @@ function BotModelSection({
   const effectiveUnavailable = effectiveEntry?.available === false;
   const effectiveDotClass = !effectiveRef ? 'is-idle' : effectiveUnavailable ? 'is-warn' : 'is-ok';
   const supportsReasoning = effectiveEntry ? effectiveEntry.reasoning === true : false;
-  const codemodeChoice = resolveCodemodeChoice(config.overrides);
+  // 桌面端仅在两个开关都明确关闭时标记为标准模式。
+  const codemodeChoice = config.overrides.codemode === false && config.overrides.codemodeOnly == null
+    ? 'inherit' : toolModeFromSelection(config.overrides);
 
   const selectFollowGlobal = () => {
-    setCustomMode(false);
-    if (config.overrides.modelRef !== undefined) {
-      commitOverrides({ modelRef: null });
-    }
-  };
-
-  const selectCustomMode = () => {
-    setCustomMode(true);
-  };
-
-  const selectModelRef = (modelRef: string) => {
-    setCustomMode(true);
-    commitOverrides({ modelRef });
-  };
-
-  const selectThinking = (level: string | undefined) => {
-    commitOverrides({ thinkingLevel: level ?? null });
-  };
-
-  const selectCodemode = (choice: CodeModeChoice) => {
-    commitOverrides(choice === 'inherit'
-      ? { codemode: null, codemodeOnly: null }
-      : { codemode: choice !== 'standard', codemodeOnly: choice === 'only' });
+    setChoosingModel(false);
+    if (state.draft.modelRef !== undefined) void save(state.selectModelRef(undefined));
   };
 
   const botOverrideEntry = hasBotOverride
-    ? models.find((m) => m.modelRef === config.overrides.modelRef)
+    ? models.find((m) => m.modelRef === overrideRef)
     : undefined;
   const botOverrideDisplay = hasBotOverride
-    ? (botOverrideEntry?.name || config.overrides.modelRef || '')
+    ? (botOverrideEntry?.name || overrideRef || '')
     : '从已配置服务商中任选';
 
   return (
@@ -496,14 +364,14 @@ function BotModelSection({
         </div>
         <div className="bot-model-save-indicator" aria-live="polite">
           {saving && <span className="metadata">保存中…</span>}
-          {!saving && savedOk && <span className="status online">✓ 已保存</span>}
+          {!saving && notice && <span className="status online">✓ 已保存</span>}
         </div>
       </div>
 
       {error && (
         <div className="error-banner" role="alert">
-          <span>保存模型设置失败：{error}，请重试或重新选择模型。</span>
-          <button type="button" onClick={() => setError(null)}>关闭提示</button>
+          <span>模型设置出错：{error}</span>
+          <button type="button" onClick={state.dismissError}>关闭提示</button>
         </div>
       )}
 
@@ -526,7 +394,6 @@ function BotModelSection({
                 role="radio"
                 aria-checked={!isCustom}
                 className={'bot-model-mode-card' + (!isCustom ? ' active' : '')}
-                disabled={!online}
                 onClick={selectFollowGlobal}
               >
                 <strong>跟随全局默认</strong>
@@ -539,28 +406,23 @@ function BotModelSection({
                 role="radio"
                 aria-checked={isCustom}
                 className={'bot-model-mode-card' + (isCustom ? ' active' : '')}
-                disabled={!online}
-                onClick={selectCustomMode}
+                onClick={() => setChoosingModel(true)}
               >
-                <strong>为此智能体指定模型</strong>
+                <strong>{hasBotOverride && !choosingModel ? '更换专属模型' : '为此智能体指定模型'}</strong>
                 <span className="metadata">{botOverrideDisplay}</span>
               </button>
             </div>
           </div>
 
-          {isCustom && catalog && identity && (
+          {choosingModel && catalog && (
             <div className="bot-model-picker-wrap bs-inline-panel">
               <ModelPicker
                 catalog={catalog}
                 api={api}
                 identity={identity}
-                value={config.overrides.modelRef ?? null}
-                onChange={selectModelRef}
-                onStarsChange={(starredModels) => {
-                  setCatalog((prev) => (prev ? { ...prev, starredModels } : prev));
-                  publishBotModelConfigChange({ kind: 'stars', starredModels, source: sourceRef.current ?? undefined });
-                }}
-                disabled={!online}
+                value={overrideRef ?? null}
+                onChange={modelRef => void save(state.selectModelRef(modelRef))}
+                onStarsChange={state.setStarredModels}
                 onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('providers') : undefined}
               />
             </div>
@@ -584,8 +446,7 @@ function BotModelSection({
                       role="radio"
                       aria-checked={active}
                       className={`bot-studio-choice${active ? ' active' : ''}`}
-                      disabled={!online}
-                      onClick={() => selectThinking(choice.value)}
+                      onClick={() => void save(state.selectThinkingLevel(choice.value))}
                     >
                       {choice.label}
                     </button>
@@ -606,8 +467,7 @@ function BotModelSection({
                       type="radio"
                       name={`codemode-${botId}`}
                       checked={codemodeChoice === choice.id}
-                      disabled={!online}
-                      onChange={() => selectCodemode(choice.id)}
+                      onChange={() => void save(state.selectToolMode(choice.id))}
                     />
                     <span className="bot-model-radio-copy">
                       <strong>{choice.label}</strong>
@@ -834,7 +694,7 @@ function BotSettingsSession({
         </div>
       ) : null}
 
-      {!online && studioTab !== 'skills' ? (
+      {!online && studioTab !== 'skills' && studioTab !== 'model' ? (
         <div className="status">当前连接已断开：仅显示已读取的内容，重新连接后可保存修改。</div>
       ) : null}
 
@@ -854,14 +714,16 @@ function BotSettingsSession({
 
       {studioTab === 'model' ? (
         <div role="tabpanel" aria-label="模型设置" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', minWidth: 0 }}>
-          <BotModelSection
-            api={api}
-            identity={identity}
-            botId={botId}
-            online={online}
-            onOpenCenterAdmin={onOpenCenterAdmin}
-            onModelSaved={onModelSaved}
-          />
+          {identity && online ? (
+            <BotModelSection
+              key={botPanelIdentityKey}
+              api={api}
+              identity={identity}
+              botId={botId}
+              onOpenCenterAdmin={onOpenCenterAdmin}
+              onModelSaved={onModelSaved}
+            />
+          ) : <p className="metadata">当前未连接，暂无法读取模型配置。</p>}
         </div>
       ) : null}
 
