@@ -123,11 +123,14 @@ export function CenterAdminPanel({
   const navId = useId();
   const [navOpen, setNavOpen] = useState(false);
   const navButton = useRef<HTMLButtonElement>(null);
-  const closeNav = () => {
-    if (!navOpen) return;
-    navButton.current?.focus();
+  const closeNav = useCallback(() => {
+    if (!navOpen) return false;
+    const toggle = navButton.current;
     setNavOpen(false);
-  };
+    if (!toggle?.offsetWidth) return false;
+    toggle.focus();
+    return true;
+  }, [navOpen]);
 
   const navGuardRef = useRef<((nextTab: CenterAdminTab) => boolean) | null>(null);
   const subviewBackHandlerRef = useRef<(() => boolean) | null>(null);
@@ -153,11 +156,11 @@ export function CenterAdminPanel({
 
   useEffect(() => {
     if (!backHandlerRef) return;
-    backHandlerRef.current = () => Boolean(subviewBackHandlerRef.current?.());
+    backHandlerRef.current = () => closeNav() || Boolean(subviewBackHandlerRef.current?.());
     return () => {
       backHandlerRef.current = null;
     };
-  }, [backHandlerRef]);
+  }, [backHandlerRef, closeNav]);
 
   const commitTabChange = useCallback(
     (next: CenterAdminTab) => {

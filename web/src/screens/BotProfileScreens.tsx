@@ -121,7 +121,7 @@ export function BotProfileScreen({
   onOpenManage,
 }: BotProfileScreenProps) {
   const t = useText();
-  const modelSummary = activeBotModelSummary ?? formatBotModelSummary(activeBot, { connectedToCenter });
+  const modelSummary = activeBotModelSummary ?? formatBotModelSummary(activeBot, { connectedToCenter, t });
   const avatarPreset = resolveBotAvatarPreset(botAvatarKey(activeBot), activeBot.role, activeBot.isPrimary);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const profileDirty =

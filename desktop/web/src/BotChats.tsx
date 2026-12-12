@@ -5394,7 +5394,7 @@ function PrimaryChatPane({
     inspectorTab,
   ]);
   const example = t('帮我梳理今天的待办事项。', 'Help me organize today’s tasks.');
-  const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter });
+  const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter, t });
 
   return (
     <div className="chat-stage" ref={setStageRef}>

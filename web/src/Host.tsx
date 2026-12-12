@@ -6776,12 +6776,12 @@ export function HostPage({
   const soulSaved = botSoul ? soulDraft === botSoul.text : !soulDirty;
   const connectedToCenter = Boolean(centerConn.ready && remoteConnected && remoteIdentity?.kind !== 'local');
   const activeBotModelSummary = useMemo(
-    () => (activeBot ? formatBotModelSummary(activeBot, { connectedToCenter }) : null),
-    [activeBot, connectedToCenter],
+    () => (activeBot ? formatBotModelSummary(activeBot, { connectedToCenter, t }) : null),
+    [activeBot, connectedToCenter, t],
   );
   const chatScreenModelSummary = useMemo(
-    () => (chatScreenBot ? formatBotModelSummary(chatScreenBot, { connectedToCenter }) : null),
-    [chatScreenBot, connectedToCenter],
+    () => (chatScreenBot ? formatBotModelSummary(chatScreenBot, { connectedToCenter, t }) : null),
+    [chatScreenBot, connectedToCenter, t],
   );
 
   const contextTargetBot = chatScreenBot ?? activeBot ?? null;
