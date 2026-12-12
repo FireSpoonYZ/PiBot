@@ -168,7 +168,7 @@ export default function App() {
 
   const themeLabel =
     theme === 'system'
-      ? t('主题：跟随系统（点击切换浅色）', 'Theme: System (click for Light)')
+      ? t('主题：自动，跟随系统（点击切换浅色）', 'Theme: System (click for Light)')
       : theme === 'light'
         ? t('主题：浅色（点击切换深色）', 'Theme: Light (click for Dark)')
         : t('主题：深色（点击跟随系统）', 'Theme: Dark (click for System)');
@@ -218,7 +218,7 @@ export default function App() {
     const requireConnection = () => {
       const screen = stateRef.current;
       if (typeof screen !== 'object' || screen.workspace.key !== key || screen.interrupted) {
-        throw new CenterApiError('CENTER_OFFLINE', t('连接已中断，请恢复连接后重试。', 'Offline. Reconnect and try again.'), 503);
+        throw new CenterApiError('CENTER_OFFLINE', t('连接中断时未提交此操作，请在恢复连接后重试。', 'This action was not submitted while offline. Retry once connected.'), 503);
       }
       return webTransport.getCsrfToken();
     };

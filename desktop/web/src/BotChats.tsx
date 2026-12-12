@@ -8477,7 +8477,7 @@ export function BotChats({
               type="button"
               className="hub-directory-retry"
               title={botsError}
-              aria-label={t('目录暂不可用，重试同步', 'Directory unavailable. Retry sync')}
+              aria-label={t('目录待更新，重试同步', 'Directory unavailable. Retry sync')}
               onClick={triggerLoadBots}
             >
               <RefreshCw size={14} aria-hidden="true" />

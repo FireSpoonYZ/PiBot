@@ -1431,7 +1431,7 @@ export function DevicesTab({
                         onChange={e => setCfgCwd(e.target.value)}
                       />
                       <p className="ca-field-help" id={`${idPrefix}-bot-cwd-help`}>
-                        {t('离线也能修改，设备上线后自动同步。', 'Editable offline. Changes sync when the device reconnects.')}
+                        {t('设备离线时也能保存到中心，设备上线后自动同步。', 'Save to Center while the device is offline. Changes sync when it reconnects.')}
                       </p>
                     </div>
 
