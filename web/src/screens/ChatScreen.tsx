@@ -2336,7 +2336,7 @@ export function ChatScreen({
         {/* Unified priority-ordered ConditionDock above composer */}
         <ConditionDock key={activeBot.key} items={dockItems} className="chat-condition-dock" />
 
-        {!visible ? null : activeBot.archivedAt ? (
+        {!visible && !isRemoteComposer ? null : activeBot.archivedAt ? (
           <div className="grok-card-group composer-archived-banner" role="status">
             <span className="composer-archived-banner-text">
               {t(`该 Bot 已归档（14 天保留期剩余 ${formatArchivedRemainingDays(activeBot.archivedAt)} 天），当前为只读历史`, `Archived (${formatArchivedRemainingDays(activeBot.archivedAt)}d left of 14d retention) · Read-only history`)}
@@ -2354,7 +2354,8 @@ export function ChatScreen({
           </div>
         ) : isRemoteComposer && activeBot.remoteIdentity && remoteApi ? (
           <RemotePendingComposer
-            key={activeBot.key}
+            key={JSON.stringify([activeBot.key, activeChatScope])}
+            visible={visible}
             composerMeta={composerMeta}
             editorSession={localDraftSessionKey}
             queueEditorRef={remoteQueueEditorRef}

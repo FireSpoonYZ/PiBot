@@ -70,6 +70,7 @@ import {
 } from './types';
 
 export interface RemotePendingComposerProps {
+  visible: boolean;
   api: DesktopPanelApi;
   identity: DesktopIdentity;
   botId: string;
@@ -119,7 +120,34 @@ export interface RemotePendingComposerProps {
   onOpenContext?: () => void;
 }
 
-export function RemotePendingComposer({
+function useRemoteDraft({ api, identity, botId, activeQuote }: RemotePendingComposerProps) {
+  const composer = useChatComposer({ api, identity, target: { kind: 'primary', id: botId } });
+  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
+  const pastedTextCounterRef = useRef(1);
+  // 旧编辑器发起的发送结算时，不能覆盖返回后选中的新引用。
+  const activeQuoteRef = useRef(activeQuote);
+  activeQuoteRef.current = activeQuote;
+
+  useEffect(() => {
+    setPastedTexts([]);
+    pastedTextCounterRef.current = 1;
+  }, [botId, identity.profileId, identity.targetDeviceId, identity.generation, composer.key]);
+
+  return { composer, pastedTexts, setPastedTexts, pastedTextCounterRef, activeQuoteRef };
+}
+
+/** 聊天被资料页覆盖时保留原草稿和在途发送的结算注册，但卸载编辑器及其副作用。 */
+export function RemotePendingComposer(props: RemotePendingComposerProps) {
+  const draft = useRemoteDraft(props);
+  return props.visible ? <RemotePendingEditor {...props} {...draft} /> : null;
+}
+
+function RemotePendingEditor({
+  composer,
+  pastedTexts,
+  setPastedTexts,
+  pastedTextCounterRef,
+  activeQuoteRef,
   api,
   identity,
   botId,
@@ -163,12 +191,10 @@ export function RemotePendingComposer({
   onRestoreQuote,
   onOpenModel,
   onOpenContext,
-}: RemotePendingComposerProps) {
+}: RemotePendingComposerProps & ReturnType<typeof useRemoteDraft>) {
   const t = useText();
   const { notify, dismiss } = useNotice();
   const coarsePointer = useIsCoarsePointer();
-  const target = useMemo(() => ({ kind: 'primary' as const, id: botId }), [botId]);
-  const composer = useChatComposer({ api, identity, target });
   const composerKeyRef = useRef(composer.key);
   composerKeyRef.current = composer.key;
   const composerTextRef = useRef(composer.text);
@@ -222,17 +248,8 @@ export function RemotePendingComposer({
   const draftSessionRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
-  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
-  const pastedTextCounterRef = useRef(1);
-  const activeQuoteRef = useRef(activeQuote);
-  activeQuoteRef.current = activeQuote;
 
-  useEffect(() => {
-    setPastedTexts([]);
-    pastedTextCounterRef.current = 1;
-  }, [botId, identity.profileId, identity.targetDeviceId, identity.generation, composer.key]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;

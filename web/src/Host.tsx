@@ -755,8 +755,7 @@ export function HostPage({
   const contextStatusReqSeqRef = useRef(0);
   const refreshContextStatusRef = useRef<() => void>(() => {});
   const handleOpenChatModelRef = useRef<() => void>(() => {});
-  // 当前聊天输入会话代际与归属：切换 Bot/scope 或退出聊天即递增并清空未发编辑，
-  // 阻断 A→B→A 在途图像/停止/撤回/语音/命令回填新会话。
+  // 隐藏聊天也结束编辑代次，阻断迟到操作；普通草稿只在栈内聊天的 Bot/scope 不变时保留。
   const chatComposerSessionRef = useRef(0);
   const chatComposerOwnerRef = useRef<{ botKey: string; scopeKey: string } | null>(null);
   const activeImageUploadIdRef = useRef(0);
@@ -771,18 +770,21 @@ export function HostPage({
   );
   const resetChatComposer = useCallback((nextOwner: { botKey: string; scopeKey: string } | null) => {
     chatComposerSessionRef.current += 1;
+    const owner = chatComposerOwnerRef.current;
     chatComposerOwnerRef.current = nextOwner;
+    if (owner !== nextOwner) {
+      commitChatDraft(EMPTY_CHAT_DRAFT);
+      localPastedTextsRef.current = [];
+      localPastedTextCounterRef.current = 1;
+      setLocalPastedTexts([]);
+      updateActiveQuote(null);
+    }
     setEditingTurn(null);
     setBubbleActionTurn(null);
     activeImageUploadIdRef.current += 1;
     setImageUploading(false);
-    commitChatDraft(EMPTY_CHAT_DRAFT);
-    localPastedTextsRef.current = [];
-    localPastedTextCounterRef.current = 1;
-    activeQuoteRef.current = null;
-    setLocalPastedTexts([]);
-    setActiveQuote(null);
     setChatPopover(null);
+    setClearConfirmOpen(false);
     setComposerImageError('');
     setPendingRemoteQuote(null);
     setLocalDraftSessionKey(v => v + 1);
@@ -794,7 +796,7 @@ export function HostPage({
         void BotHost.cancelVoice().catch(() => {});
       }
     }
-  }, [commitChatDraft, updateVoiceCapturing]);
+  }, [commitChatDraft, setChatPopover, updateActiveQuote, updateVoiceCapturing]);
   const [queueActionBusy, setQueueActionBusy] = useState(false);
   const retryAdmissionInFlightRef = useRef(false);
   const chatAdmissionRef = useRef<NonNullable<TurnAdmissionCarrier['admission']> | null>(null);
@@ -1602,10 +1604,9 @@ export function HostPage({
     const targetKey = topmostChatEntry.botKey;
     if (targetKey) {
       if (primaryBot && targetKey === primaryBot.key) return primaryBot;
-      const found = allBotItems.find(b => b.key === targetKey);
-      if (found) return found;
+      return allBotItems.find(b => b.key === targetKey) ?? null;
     }
-    return activeBot;
+    return null;
   }, [topmostChatEntry, screen, activeBot, primaryBot, allBotItems]);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -2644,30 +2645,28 @@ export function HostPage({
   }
   const { owner: activeChatOwnerKey, slot: activeChatPendingSlot, pending: activeChatPending,
     voice: activeVoiceSubmission, receipt: activeChatReceipt } = pendingForView(activeChatScope, activeBot);
+  const chatScreenScope = chatScreenBot ? scopeForBot(chatScreenBot) : '';
+  const chatScreenBotKey = chatScreenBot?.key;
+  const chatVisible = screen === 'chat';
   useLayoutEffect(() => {
-    if (screen !== 'chat' || !activeBot) {
-      if (chatComposerOwnerRef.current !== null) {
-        resetChatComposer(null);
-      }
-      return;
-    }
     const owner = chatComposerOwnerRef.current;
+    if (!chatScreenBotKey) {
+      if (owner) resetChatComposer(null);
+      return;
+    }
+    const nextOwner = { botKey: chatScreenBotKey, scopeKey: chatScreenScope };
     if (!owner) {
-      chatComposerOwnerRef.current = { botKey: activeBot.key, scopeKey: activeChatScope };
+      chatComposerOwnerRef.current = nextOwner;
       return;
     }
-    if (owner.botKey !== activeBot.key) {
-      resetChatComposer({ botKey: activeBot.key, scopeKey: activeChatScope });
-      return;
+    // 首次取得 scope 是补齐原归属，不是切换；已知 scope 丢失则不能继续沿用。
+    if (owner.botKey === nextOwner.botKey && !owner.scopeKey) owner.scopeKey = chatScreenScope;
+    if (owner.botKey !== nextOwner.botKey || owner.scopeKey !== chatScreenScope) {
+      resetChatComposer(nextOwner);
+    } else if (!chatVisible) {
+      resetChatComposer(owner);
     }
-    if (!owner.scopeKey && activeChatScope) {
-      owner.scopeKey = activeChatScope;
-      return;
-    }
-    if (owner.scopeKey && owner.scopeKey !== activeChatScope) {
-      resetChatComposer({ botKey: activeBot.key, scopeKey: activeChatScope });
-    }
-  }, [screen, activeBot?.key, activeChatScope, resetChatComposer]);
+  }, [chatVisible, chatScreenBotKey, chatScreenScope, resetChatComposer]);
 
   useLayoutEffect(() => {
     if (screen !== 'chat') return;
@@ -4090,6 +4089,7 @@ export function HostPage({
         return;
       }
       const capturedSession = chatComposerSessionRef.current;
+      const draftOwner = chatComposerOwnerRef.current;
       const draftSnapshot = chatDraftRef.current;
       const pastedTextsSnapshot = [...localPastedTextsRef.current];
       const quoteSnapshot = activeQuoteRef.current;
@@ -4143,7 +4143,8 @@ export function HostPage({
       const restore = () => {
         if (!awaitingReceipt()) return;
         removePending(scopeKey, bot, submission.requestId);
-        if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
+        // 资料页覆盖聊天会结束视图操作，但明确拒绝仍应还给同一份草稿；重新进入则是新归属。
+        if (!draftOwner || chatComposerOwnerRef.current !== draftOwner || draftOwner.scopeKey !== scopeKey) return;
         const newer = chatDraftRef.current;
         // 失败回填不同于队列撤回：保留空白和芯片，非空两段之间只加一个换行。
         const bodyParts = mergeBodyPartsList([draftSnapshot.bodyParts, newer.bodyParts], '\n');
@@ -5751,7 +5752,6 @@ export function HostPage({
   const latestDisplayedTurnId = latestDisplayedTurn?.id ?? '';
   const latestDisplayedTurnLen = latestDisplayedTurn?.text.length ?? 0;
   const latestDisplayedTurnTools = latestDisplayedTurn?.tools?.length ?? 0;
-  const chatScreenScope = chatScreenBot ? scopeForBot(chatScreenBot) : '';
   const { owner: chatScreenOwnerKey, slot: chatScreenPendingSlot, pending: chatScreenPending,
     receipt: chatScreenReceipt } = pendingForView(chatScreenScope, chatScreenBot);
   const currentRemoteView = () => Boolean(screenRef.current === 'chat' && chatScreenBot && chatScreenPendingSlot &&
@@ -7135,7 +7135,7 @@ export function HostPage({
       {/* C4: 只要导航栈中存在 chat 条目即保持 ChatScreen 挂载（隐藏不卸载），返回原 Bot 聊天不丢滚动状态。 */}
       {topmostChatEntry && chatScreenBot && (
         <ChatScreen
-          visible={screen === 'chat'}
+          visible={chatVisible}
           anyDrawerOpen={anyDrawerOpen}
           activeBot={chatScreenBot}
           activeChatScope={chatScreenScope}
