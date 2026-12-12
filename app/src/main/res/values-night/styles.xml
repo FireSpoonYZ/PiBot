@@ -10,5 +10,7 @@
         <item name="android:navigationBarColor">@color/web_app_window_bg</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
+        <item name="android:windowSplashScreenBackground">@color/web_app_window_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
 </resources>

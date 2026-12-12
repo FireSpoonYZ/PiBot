@@ -5,9 +5,15 @@
     <string name="center_file_view_alias_label">Upload to PiBot</string>
     <string name="center_file_share_alias_label">Share to PiBot Files</string>
     <string name="center_file_import_confirm_single">Upload this file to %1$s?\n\n%2$s (%3$s)</string>
-    <string name="center_file_import_confirm_multi">Upload these %1$d files to %2$s?\n\n%3$s</string>
+    <plurals name="center_file_import_confirm_multi">
+        <item quantity="one">Upload %1$d file to %2$s?\n\n%3$s</item>
+        <item quantity="other">Upload these %1$d files to %2$s?\n\n%3$s</item>
+    </plurals>
     <string name="center_file_import_size_unknown">size unknown</string>
-    <string name="center_file_import_more_files">… and %1$d more</string>
+    <plurals name="center_file_import_more_files">
+        <item quantity="one">… and %1$d more file</item>
+        <item quantity="other">… and %1$d more files</item>
+    </plurals>
     <string name="center_file_import_upload_button">Upload</string>
     <string name="center_file_import_not_configured">Center connection is not configured or enabled. Open PiBot to pair first.</string>
     <string name="center_file_import_invalid">Cannot import the selected content. Up to 16 readable files are supported.</string>
@@ -21,8 +27,14 @@
     <string name="center_file_transfer_preparing">Preparing upload…</string>
     <string name="center_file_transfer_cancel">Cancel</string>
     <string name="center_file_transfer_done_single">Uploaded to PiBot Files: %1$s</string>
-    <string name="center_file_transfer_done_multi">Uploaded %1$d files to PiBot Files</string>
-    <string name="center_file_transfer_partial">Uploaded %1$d/%2$d files; some failed</string>
+    <plurals name="center_file_transfer_done_multi">
+        <item quantity="one">Uploaded %1$d file to PiBot Files</item>
+        <item quantity="other">Uploaded %1$d files to PiBot Files</item>
+    </plurals>
+    <plurals name="center_file_transfer_partial">
+        <item quantity="one">Uploaded %1$d/%2$d file; some failed</item>
+        <item quantity="other">Uploaded %1$d/%2$d files; some failed</item>
+    </plurals>
     <string name="center_file_transfer_failed">Upload failed: %1$s</string>
     <string name="center_file_transfer_cancelled">File upload cancelled</string>
     <string name="center_file_open_chooser_title">Open with</string>

@@ -5,9 +5,13 @@
     <string name="center_file_view_alias_label">上传到 PiBot</string>
     <string name="center_file_share_alias_label">分享到 PiBot 文件库</string>
     <string name="center_file_import_confirm_single">将以下文件上传到 %1$s？\n\n%2$s（%3$s）</string>
-    <string name="center_file_import_confirm_multi">将以下 %1$d 个文件上传到 %2$s？\n\n%3$s</string>
+    <plurals name="center_file_import_confirm_multi">
+        <item quantity="other">将以下 %1$d 个文件上传到 %2$s？\n\n%3$s</item>
+    </plurals>
     <string name="center_file_import_size_unknown">大小未知</string>
-    <string name="center_file_import_more_files">… 另有 %1$d 个文件</string>
+    <plurals name="center_file_import_more_files">
+        <item quantity="other">… 另有 %1$d 个文件</item>
+    </plurals>
     <string name="center_file_import_upload_button">上传</string>
     <string name="center_file_import_not_configured">未配置或未启用 Center 连接，请先打开 PiBot 完成配对。</string>
     <string name="center_file_import_invalid">无法导入所选内容，仅支持最多 16 个可读文件。</string>
@@ -21,8 +25,12 @@
     <string name="center_file_transfer_preparing">正在准备上传…</string>
     <string name="center_file_transfer_cancel">取消</string>
     <string name="center_file_transfer_done_single">已上传到 PiBot 文件库：%1$s</string>
-    <string name="center_file_transfer_done_multi">已上传 %1$d 个文件到 PiBot 文件库</string>
-    <string name="center_file_transfer_partial">已上传 %1$d/%2$d 个文件，部分失败</string>
+    <plurals name="center_file_transfer_done_multi">
+        <item quantity="other">已上传 %1$d 个文件到 PiBot 文件库</item>
+    </plurals>
+    <plurals name="center_file_transfer_partial">
+        <item quantity="other">已上传 %1$d/%2$d 个文件，部分失败</item>
+    </plurals>
     <string name="center_file_transfer_failed">上传失败：%1$s</string>
     <string name="center_file_transfer_cancelled">已取消文件上传</string>
     <string name="center_file_open_chooser_title">用其他应用打开</string>
