@@ -12,7 +12,6 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
 import { selectActiveLiveTool } from './liveToolActivity';
 import {
-  Archive,
   ChevronRight,
   ClipboardCheck,
   Clock,
@@ -144,7 +143,6 @@ import { useBotStopConfirmation } from './useBotStopConfirmation';
 import {
   chatTurnsWithoutBotDm,
   chatTurnsWithoutToolOutput,
-  isBotDmSendToTool,
   isHiddenLiveChannel,
   matchesScopedLiveBinding,
   mergePrimaryHistoryEntries,
@@ -168,6 +166,7 @@ import type { QuoteReplyItem } from './ComposerFlowStrips';
 import {
   createPastedTextAttachment,
   type PastedTextAttachment,
+  useChatPopover,
 } from './composer-enhancements';
 import type { GoogleApprovalSubmitPayload, QuestionnaireSubmitPayload, VaultUnlockSubmitPayload } from './ToolPresentation';
 import {
@@ -694,8 +693,7 @@ export function HostPage({
   const [composerImageError, setComposerImageError] = useState('');
   /** 本机图片上传在途：禁重复选择与发送（state 驱动 UI disabled；归属冻结到发起时会话）。 */
   const [imageUploading, setImageUploading] = useState(false);
-  const [composerMenuOpen, setComposerMenuOpen] = useState(false);
-  const [chatTopMenuOpen, setChatTopMenuOpen] = useState(false);
+  const [chatPopover, setChatPopover] = useChatPopover();
   const [hubAddMenuOpen, setHubAddMenuOpen] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<MessageMember[]>([]);
@@ -759,10 +757,7 @@ export function HostPage({
   const [contextStatusLoading, setContextStatusLoading] = useState(false);
   const contextStatusReqSeqRef = useRef(0);
   const refreshContextStatusRef = useRef<() => void>(() => {});
-  const [chatModelPopoverOpen, setChatModelPopoverOpen] = useState(false);
-  const [chatContextPopoverOpen, setChatContextPopoverOpen] = useState(false);
   const handleOpenChatModelRef = useRef<() => void>(() => {});
-  const handleOpenChatContextRef = useRef<() => void>(() => {});
   // 当前聊天输入会话代际与归属：切换 Bot/scope 或退出聊天即递增并清空未发编辑，
   // 阻断 A→B→A 在途图像/停止/撤回/语音/命令回填新会话。
   const chatComposerSessionRef = useRef(0);
@@ -795,8 +790,7 @@ export function HostPage({
     setChatDraftAttachments([]);
     setLocalPastedTexts([]);
     setActiveQuote(null);
-    setChatModelPopoverOpen(false);
-    setChatContextPopoverOpen(false);
+    setChatPopover(null);
     setComposerImageError('');
     setStopError('');
     setPendingRemoteQuote(null);
@@ -2156,8 +2150,6 @@ export function HostPage({
     ],
   );
   const activeBotLinkedTask = activeBotTaskContext.linkedTask;
-  const activeBotFocusedStep = activeBotTaskContext.focusedStep;
-  const activeBotBannerTask = activeBotTaskContext.linkedTask;
   const activeBotTaskPrefix = activeBotTaskContext.taskPrefix;
 
   const taskActionFailureKey = useCallback(
@@ -2219,20 +2211,6 @@ export function HostPage({
       }
     },
     [executeTaskChatAction, taskActionFailureKey],
-  );
-
-  const dismissTaskChatAction = useCallback(
-    (failure: PendingTaskChatAction) => {
-      const failureKey = taskActionFailureKey(failure);
-      taskFailureRevisionRef.current.delete(failureKey);
-      setTaskActionFailures((prev) => {
-        if (!prev[failureKey]) return prev;
-        const next = { ...prev };
-        delete next[failureKey];
-        return next;
-      });
-    },
-    [taskActionFailureKey],
   );
 
   const handleTaskMessageAccepted = useCallback(
@@ -2392,8 +2370,6 @@ export function HostPage({
     saveCurrentChatAnchor();
     setHubContextMenu(null);
     setHubAddMenuOpen(false);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setRoomSettingsOpen(initialSettingsOpen);
@@ -2408,10 +2384,8 @@ export function HostPage({
   const openBotDmList = (bot: UnifiedBotItem) => {
     // 从聊天进入私聊时记录滚动锚点：返回主聊天时恢复原位，不强制滚底。
     saveCurrentChatAnchor();
-    // 进入私聊前收起主聊天临时控件（更多菜单/输入框菜单/搜索），返回时不拦截逐级返回。
+    // 收起搜索，返回主聊天时不拦截逐级返回。
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setDmTarget({ bot });
@@ -3319,8 +3293,7 @@ export function HostPage({
     setEditingTurn(null);
     setHubAddMenuOpen(false);
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
+    setChatPopover(null);
     setBubbleActionTurn(null);
     setClearConfirmOpen(false);
     setModelTarget(null);
@@ -3389,8 +3362,6 @@ export function HostPage({
     resetChatComposer({ botKey: bot.key, scopeKey });
     setHubContextMenu(null);
     setHubAddMenuOpen(false);
-    setComposerMenuOpen(false);
-    setChatTopMenuOpen(false);
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setClearNotice('');
@@ -3526,8 +3497,6 @@ export function HostPage({
   const openBotProfile = (bot: UnifiedBotItem) => {
     saveCurrentChatAnchor();
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setActiveBotKey(bot.key);
     nav.push({ screen: 'bot-profile', botKey: bot.key });
     void loadBotSoul(bot);
@@ -3535,8 +3504,6 @@ export function HostPage({
 
   const openBotSchedules = (bot: UnifiedBotItem) => {
     saveCurrentChatAnchor();
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setActiveBotKey(bot.key);
     scheduleEditSessionRef.current += 1;
     setScheduleDetail(null);
@@ -4036,8 +4003,7 @@ export function HostPage({
         }
         setStopError('');
         setActionError('');
-        setComposerMenuOpen(false);
-        setChatTopMenuOpen(false);
+        setChatPopover(null);
         chatHistoryEpoch.current += 1;
         chatHistoryRef.current = [];
         setChatHistory([]);
@@ -4076,8 +4042,7 @@ export function HostPage({
       }
       // 切换或重进会话后只影响服务端，不改新会话的输入/UI。
       if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
-      setComposerMenuOpen(false);
-      setChatTopMenuOpen(false);
+      setChatPopover(null);
       // /compact 成功后才清掉实际命令文本；若等待期间已写入新文本或芯片则保留，不误删。
       if (
         draftSnapshot.trim() === command &&
@@ -4155,7 +4120,7 @@ export function HostPage({
         setChatDraft('');
         setChatDraftBodyParts([]);
         if (send.command === '/model') handleOpenChatModelRef.current();
-        else handleOpenChatContextRef.current();
+        else setChatPopover('context');
         return;
       }
       if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
@@ -4192,8 +4157,7 @@ export function HostPage({
       setLocalPastedTexts([]);
       setActiveQuote(null);
       setComposerImageError('');
-      setComposerMenuOpen(false);
-      setChatTopMenuOpen(false);
+      setChatPopover(null);
       localInFlight.current.add(submission.requestId);
       const stillOwned = () => pendingByBot.current.get(slotKey)?.pending.requestId === submission.requestId;
       const awaitingReceipt = () => stillOwned() && !pendingByBot.current.get(slotKey)?.receipt;
@@ -4754,7 +4718,6 @@ export function HostPage({
 
   const handleSetPrimaryBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
-      setChatTopMenuOpen(false);
       if (bot.archivedAt) {
         throw new Error(t('已归档的 Bot 不能直接设为主 Bot，请先恢复', 'Archived bot cannot be set as primary. Unarchive it first.'));
       }
@@ -4779,7 +4742,6 @@ export function HostPage({
 
   const requestArchiveBot = (bot: UnifiedBotItem) => {
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
     if (bot.isPrimary) {
       action.setError(t('主 Bot 受保护，请先将其他 Bot 设为主 Bot 后再归档', 'Primary bot is protected. Switch primary bot before archiving.'));
       return;
@@ -4790,7 +4752,6 @@ export function HostPage({
 
   const handleArchiveBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
-      setChatTopMenuOpen(false);
       if (bot.isPrimary) {
         throw new Error(t('主 Bot 受保护，请先将其他 Bot 设为主 Bot 后再归档', 'Primary bot is protected. Switch primary bot before archiving.'));
       }
@@ -4818,7 +4779,6 @@ export function HostPage({
   const handleUnarchiveBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
       setHubContextMenu(null);
-      setChatTopMenuOpen(false);
       if (bot.hostKind === 'local') {
         const snap = await ensureLocalHostRunning();
         if (!snap || snap.phase !== 'running') throw new Error(t('本机服务未运行', 'Local host not running'));
@@ -4837,7 +4797,6 @@ export function HostPage({
 
   const requestDeleteBot = (bot: UnifiedBotItem) => {
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
     if (bot.isPrimary) {
       action.setError(t('主 Bot 受保护，不能直接删除。请先将其他 Bot 设为主 Bot。', 'Primary bot is protected. Switch primary bot before deleting.'));
       return;
@@ -4848,7 +4807,6 @@ export function HostPage({
 
   const handleDeleteBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
-      setChatTopMenuOpen(false);
       if (bot.isPrimary) {
         throw new Error(t('主 Bot 受保护，不能直接删除。请先将其他 Bot 设为主 Bot。', 'Primary bot is protected. Switch primary bot before deleting.'));
       }
@@ -5736,7 +5694,6 @@ export function HostPage({
       }),
     [effectiveChatLive?.tools, effectiveChatLive?.busy, liveGeneratingText],
   );
-  const activeLiveToolName = activeLiveTool?.name ?? null;
 
   const prevChatBusyRef = useRef(false);
   useEffect(() => {
@@ -6044,7 +6001,6 @@ export function HostPage({
       scheduleLoadGeneration.current += 1;
       cancelActiveObservation();
       resetChatComposer(null);
-      setChatTopMenuOpen(false);
     }
     if (leaving.screen === 'conversation') {
       setRoomSettingsOpen(false);
@@ -6475,7 +6431,7 @@ export function HostPage({
     },
     onRun: command => void action.run(() => runSlashCommand(command)),
     onOpenModel: () => handleOpenChatModelRef.current(),
-    onOpenContext: () => handleOpenChatContextRef.current(),
+    onOpenContext: () => setChatPopover('context'),
   });
   const anyDrawerOpen = leftDrawerOpen;
   const botIsOffline = (bot: UnifiedBotItem) => bot.hostKind === 'local'
@@ -6763,10 +6719,6 @@ export function HostPage({
     () => (activeBot ? formatBotModelSummary(activeBot, { connectedToCenter }) : null),
     [activeBot, connectedToCenter],
   );
-  const chatScreenModelSummary = useMemo(
-    () => (chatScreenBot ? formatBotModelSummary(chatScreenBot, { connectedToCenter }) : null),
-    [chatScreenBot, connectedToCenter],
-  );
 
   const contextTargetBot = chatScreenBot ?? activeBot ?? null;
   const contextTargetBotRef = useRef<UnifiedBotItem | null>(contextTargetBot);
@@ -6834,8 +6786,7 @@ export function HostPage({
   refreshContextStatusRef.current = refreshContextStatus;
 
   useEffect(() => {
-    setChatModelPopoverOpen(false);
-    setChatContextPopoverOpen(false);
+    setChatPopover(null);
   }, [screen, contextTargetBotKey]);
 
   useEffect(() => {
@@ -6891,7 +6842,7 @@ export function HostPage({
   const openChatModelSettings = useCallback(() => {
     const target = contextTargetBotRef.current;
     if (!target) return;
-    setChatModelPopoverOpen(false);
+    setChatPopover(null);
     const api = remoteClientRef.current?.api;
     if (remoteIdentity && remoteConnected && api && chatModelTargetDeviceId && target.key === activeBot?.key) {
       try {
@@ -6913,18 +6864,12 @@ export function HostPage({
 
   const handleOpenChatModel = useCallback(() => {
     if (remoteClientRef.current?.api && chatModelBrokerIdentity && chatModelTargetDeviceId) {
-      setChatModelPopoverOpen(true);
+      setChatPopover('model');
     } else {
       openChatModelSettings();
     }
   }, [chatModelBrokerIdentity, chatModelTargetDeviceId, openChatModelSettings]);
   handleOpenChatModelRef.current = handleOpenChatModel;
-
-  const handleOpenChatContext = useCallback(() => {
-    setChatContextPopoverOpen(true);
-    refreshContextStatus();
-  }, [refreshContextStatus]);
-  handleOpenChatContextRef.current = handleOpenChatContext;
 
   const handleChatModelSwitched = useCallback(() => {
     refreshDirectoryAfterConfig();
@@ -7004,17 +6949,11 @@ export function HostPage({
     if (screen !== 'hub') {
       setHubAddMenuOpen(false);
     }
-    if (screen !== 'chat') {
-      setChatTopMenuOpen(false);
-      setComposerMenuOpen(false);
-    }
   }, [screen]);
 
   const openUpdatesFromShell = () => {
     setLeftDrawerOpen(false);
     setHubAddMenuOpen(false);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     if (screen === 'settings' && settingsPage === 'updates') {
       drawerNavigatedRef.current = false;
       return;
@@ -7327,7 +7266,6 @@ export function HostPage({
           connectionDetail={connectionDetail}
           ipcReconnecting={shellConnPhase.ipcReconnecting}
           onRetryConnection={() => void triggerHubRefresh()}
-          activeBotModelSummary={chatScreenModelSummary}
           coarsePointer={coarsePointer}
           inTauriUi={inTauriUi}
           collapseToolOutput={collapseToolOutput}
@@ -7336,16 +7274,11 @@ export function HostPage({
           botPanelConnected={botPanelConnected}
           toolScopeKey={toolScopeKey}
           action={action}
-          chatTopMenuOpen={chatTopMenuOpen}
-          onToggleChatTopMenu={() => setChatTopMenuOpen(v => !v)}
-          onCloseChatTopMenu={() => setChatTopMenuOpen(false)}
+          popover={chatPopover}
+          onPopoverChange={setChatPopover}
           onBack={stepBackChatScreen}
           onOpenBotProfile={openBotProfile}
-          onOpenBotDmList={openBotDmList}
-          onSetPrimaryBot={bot => void handleSetPrimaryBot(bot)}
-          onRequestArchiveBot={requestArchiveBot}
           onUnarchiveBot={bot => void handleUnarchiveBot(bot)}
-          onRequestDeleteBot={requestDeleteBot}
           onOpenClearConfirm={() => setClearConfirmOpen(true)}
           chatSearchOpen={chatSearchOpen}
           chatSearchQuery={chatSearchQuery}
@@ -7424,7 +7357,6 @@ export function HostPage({
           isStoppingBot={isStoppingBot}
           queueActionBusy={queueActionBusy}
           stopError={stopError}
-          onClearStopError={() => setStopError('')}
           onRetryAdmission={requestId => void retryAdmission(requestId)}
           onRestoreFailedAdmission={requestId => void recallBotQueued([{ source: 'host', requestId }])}
           onStopBot={bot => {
@@ -7440,7 +7372,6 @@ export function HostPage({
           taskActionFailures={taskActionFailures}
           retryingTaskActionKey={retryingTaskActionKey}
           onRetryTaskChatAction={failure => void retryTaskChatAction(failure)}
-          onDismissTaskChatAction={dismissTaskChatAction}
           activeBotTaskContext={activeBotTaskContext}
           taskBotOptions={taskBotOptions}
           taskBannerBusy={taskBannerBusy}
@@ -7521,13 +7452,9 @@ export function HostPage({
           onConsumedFileQuote={() => setPendingFileQuote(null)}
           onQuoteFileInChat={quoteFileInChat}
           offlineNotice={offlineNotice}
-          onDismissOfflineNotice={() => setOfflineNotice(undefined)}
           onShowOfflineNotice={text => setOfflineNotice({ botKey: chatScreenBot.key, text })}
           remoteApi={remoteClientRef.current?.api ?? null}
           slashBusy={slashBusy}
-          composerMenuOpen={composerMenuOpen}
-          onToggleComposerMenu={() => setComposerMenuOpen(v => !v)}
-          onCloseComposerMenu={() => setComposerMenuOpen(false)}
           onChangeEditTurn={patch => setEditingTurn(prev => (prev ? { ...prev, ...patch } : null))}
           onCancelEditTurn={() => setEditingTurn(null)}
           onSubmitEditedTurn={() => void submitEditedTurn()}
@@ -7607,7 +7534,6 @@ export function HostPage({
           }}
           slash={slash}
           composerImageError={composerImageError}
-          onDismissComposerImageError={() => setComposerImageError('')}
           imageUploading={imageUploading}
           onPickLocalImages={pickLocalImages}
           localQueuedStripItems={localQueuedStripItems}
@@ -7720,15 +7646,10 @@ export function HostPage({
           contextStatus={contextStatus}
           contextStatusLoading={contextStatusLoading}
           onRefreshContextStatus={refreshContextStatus}
-          contextPopoverOpen={chatContextPopoverOpen}
-          onContextPopoverOpenChange={setChatContextPopoverOpen}
           connectedToCenter={connectedToCenter}
           modelBrokerIdentity={chatModelBrokerIdentity}
           modelTargetDeviceId={chatModelTargetDeviceId || undefined}
-          modelPopoverOpen={chatModelPopoverOpen}
-          onModelPopoverOpenChange={setChatModelPopoverOpen}
           onOpenChatModel={handleOpenChatModel}
-          onOpenChatContext={handleOpenChatContext}
           onOpenModelSettings={openChatModelSettings}
           onModelSwitched={handleChatModelSwitched}
           activeQuote={activeQuote}
@@ -8359,7 +8280,6 @@ export function HostPage({
                     ];
                   }
                   const canPin = bot.key !== primaryBot?.key;
-                  const canArchiveOrDelete = !bot.isPrimary;
                   const pKey = botPinKey(bot);
                   const pinned = chatPins.isPinned(pKey);
                   return [
@@ -8385,32 +8305,10 @@ export function HostPage({
                       icon: <MessageSquare size={16} />,
                       onSelect: () => openBotDmList(bot),
                     },
-                    ...(canArchiveOrDelete
-                      ? [
-                          {
-                            key: 'bot-archive',
-                            label: t('归档 Bot', 'Archive Bot'),
-                            icon: <Archive size={16} />,
-                            onSelect: () => requestArchiveBot(bot),
-                          },
-                          {
-                            key: 'bot-delete',
-                            label: t('永久删除 Bot', 'Permanently Delete Bot'),
-                            icon: <Trash2 size={16} />,
-                            danger: true,
-                            onSelect: () => requestDeleteBot(bot),
-                          },
-                        ]
-                      : []),
                   ];
                 })()
               : undefined
         }
-        onViewPrivateChats={() => {
-          const bot = hubContextMenu?.bot;
-          if (bot) openBotDmList(bot);
-          else setHubContextMenu(null);
-        }}
       />
 
       {/* 聊天消息气泡长按底部操作表（移动端 coarse 指针） */}

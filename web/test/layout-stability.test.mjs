@@ -1021,11 +1021,11 @@ test('scrollable bot preset and group picker rows prevent vertical flex-shrink c
   assert.match(extractRule(botSettingsSharedCss, '.bs-row'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
 
   const desktopAppCss = readFileSync(new URL('../../desktop/web/src/app.css', import.meta.url), 'utf8');
-  assert.match(extractRule(desktopAppCss, '.bot-plus-popover button, .bot-slash-item'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+  assert.match(extractRule(desktopAppCss, '.bot-slash-item'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
   assert.match(extractRule(desktopAppCss, '.grok-floating-menu button'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
 
   const sharedStylesCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(extractRule(sharedStylesCss, '.bot-plus-popover button, .bot-slash-item'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
+  assert.match(extractRule(sharedStylesCss, '.bot-slash-item'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
   assert.match(extractRule(sharedStylesCss, '.grok-floating-menu button'), /flex-shrink\s*:\s*0\s*;|flex\s*:\s*(?:none|0\s+0\s+auto)\s*;/);
 });
 

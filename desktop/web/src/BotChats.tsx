@@ -9,7 +9,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { ReactNode, RefObject } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Archive,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -38,7 +37,6 @@ import {
   Settings,
   Sparkles,
   Square,
-  Star,
   Trash2,
   Upload,
   User,
@@ -193,6 +191,8 @@ import {
   getSteerModifierLabel,
   shouldConvertPasteToTextPill,
   useChatDensity,
+  useChatPopover,
+  type ChatPopover,
   useModifierSteerPreview,
   useTypingRedirect,
   useUnifiedSlashAutocomplete,
@@ -1504,7 +1504,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, onOpenModelPopover, onOpenContextPopover, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, popover, onPopoverChange, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1557,10 +1557,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onInsertSlash: (command: string) => void;
   /** 精确匹配核心斜杠命令后执行控制方法（/clear、/compact）。 */
   onRunSlash?: (command: SlashCommandName) => void;
-  /** UI 快捷命令 `/model` 触发打开快速模型切换浮层。 */
-  onOpenModelPopover?: () => void;
-  /** UI 快捷命令 `/context` 触发打开上下文用量浮层。 */
-  onOpenContextPopover?: () => void;
+  popover: ChatPopover | null;
+  onPopoverChange(name: ChatPopover, open: boolean): void;
   /** 当前 Bot 已启用的技能列表，用于统一斜杠补全。 */
   skills?: readonly SlashSkillItem[];
   onOpenSendRecord?: () => void;
@@ -1598,8 +1596,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         onSend('followUp');
       }
     },
-    onOpenModel: onOpenModelPopover,
-    onOpenContext: onOpenContextPopover,
+    onOpenModel: () => onPopoverChange('model', true),
+    onOpenContext: () => onPopoverChange('context', true),
     skills,
   });
 
@@ -1956,6 +1954,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             side="top"
             ariaLabel={t('添加附件', 'Add attachment')}
             items={composerPlusMenuItems}
+            open={popover === 'attach'}
+            onOpenChange={open => onPopoverChange('attach', open)}
             trigger={({ triggerProps }) => (
               <button
                 {...triggerProps}
@@ -2374,21 +2374,6 @@ interface InspectorPage {
   Icon: LucideIcon;
 }
 
-const inspectorGroups: ReadonlyArray<{ title: string; pages: readonly InspectorPage[] }> = [
-  { title: '核心配置', pages: [
-    { id: 'model', label: '模型', Icon: Cpu },
-    { id: 'soul', label: '人设 (SOUL.md)', Icon: FileText },
-    { id: 'skills', label: '技能 (Skills)', Icon: Sparkles },
-    { id: 'capabilities', label: '工具扩展 (MCP & 插件)', Icon: Puzzle },
-    { id: 'schedules', label: '定时任务', Icon: Clock },
-    { id: 'vault', label: '密码凭据', Icon: LockKeyhole },
-  ] },
-  { title: '更多管理', pages: [
-    { id: 'management', label: '工作目录与更多管理', Icon: Settings },
-  ] },
-];
-const inspectorPages = inspectorGroups.flatMap(group => group.pages);
-
 function PrimaryChatPane({
   api,
   centerApi,
@@ -2545,9 +2530,8 @@ function PrimaryChatPane({
   const pastedTextSeqRef = useRef<number>(readPastedTextDraft(pastedDraftKey).nextSeq);
   const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
-  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+  const [popover, setPopover] = useChatPopover();
   const contextReqSeqRef = useRef(0);
-  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [botSkills, setBotSkills] = useState<SlashSkillItem[]>([]);
   const connectedToCenter = Boolean(
     centerApi.identity?.kind === 'relay' && centerApi.transportConnected && !centerInterrupted,
@@ -2575,12 +2559,9 @@ function PrimaryChatPane({
   const previousInspectorTabRef = useRef<InspectorTab | null>(null);
   const profileScrollRef = useRef(0);
 
-  const [manageAction, setManageAction] = useState<'setPrimary' | 'archive' | 'unarchive' | 'delete' | 'clear' | null>(null);
+  const [manageAction, setManageAction] = useState<'setPrimary' | 'archive' | 'unarchive' | 'delete' | null>(null);
   const [manageError, setManageError] = useState<string | null>(null);
-  const [confirmArchive, setConfirmArchive] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [clearDone, setClearDone] = useState(false);
+  const [confirmation, setConfirmation] = useState<'archive' | 'delete' | 'clear' | null>(null);
   const initialCutoff = readClearedThroughEntryId(initialClearedThroughEntryId) ?? 0;
   const [clearedThroughEntryId, setClearedThroughEntryId] = useState<number>(initialCutoff);
   const cutoffRef = useRef<number>(initialCutoff);
@@ -2814,14 +2795,11 @@ function PrimaryChatPane({
 
   useEffect(() => {
     setManageError(null);
-    setConfirmArchive(false);
-    setConfirmDelete(false);
-    setConfirmClear(false);
+    setConfirmation(null);
     setActiveQuestionnaire(null);
     setQuoteReply(null);
     setContextStatus(null);
-    setContextPopoverOpen(false);
-    setModelPopoverOpen(false);
+    setPopover(null);
     const stored = readPastedTextDraft(pastedDraftKey);
     setPastedTextAttachments(stored.items);
     pastedTextSeqRef.current = stored.nextSeq;
@@ -2840,9 +2818,7 @@ function PrimaryChatPane({
     const previous = previousInspectorTabRef.current;
     previousInspectorTabRef.current = inspectorTab;
     if (previous === 'management' && inspectorTab !== previous) {
-      setConfirmArchive(false);
-      setConfirmDelete(false);
-      setConfirmClear(false);
+      setConfirmation(null);
     }
     if (!inspectorTab) {
       profileScrollRef.current = 0;
@@ -3032,7 +3008,7 @@ function PrimaryChatPane({
         typeof (updated as { archivedAt?: unknown }).archivedAt === 'string'
           ? (updated as { archivedAt: string }).archivedAt
           : new Date().toISOString();
-      setConfirmArchive(false);
+      setConfirmation(null);
       onBotUpdated({
         ...(updated && typeof updated === 'object' ? (updated as Partial<BotRecord>) : {}),
         botId: bot.botId,
@@ -3088,7 +3064,7 @@ function PrimaryChatPane({
       );
       deleted = true;
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
-      setConfirmDelete(false);
+      setConfirmation(null);
       onBotDeleted(bot.botId);
     } catch (e) {
       if (mountedRef.current && sessionKey(api.identity) === sess) {
@@ -3110,42 +3086,10 @@ function PrimaryChatPane({
     applyCutoff(clearedId);
     setEditingTurn(null);
     setTurnAdmission(null);
-    setConfirmClear(false);
+    setConfirmation(null);
     setSendError(null);
     setManageError(null);
     return true;
-  }
-
-  async function handleClearHistory() {
-    if (!identity || !online || manageInFlightRef.current || slashBusy !== null || isArchived) return;
-    const clearBoardKey = botBoardKey(`${identity.profileId}|${identity.kind}`, identity.targetDeviceId, bot.botId);
-    manageInFlightRef.current = true;
-    setManageAction('clear');
-    setManageError(null);
-    setClearDone(false);
-    try {
-      const result = (await api.call(identity, 'clearHistory', { botId: bot.botId })) as ClearHistoryResult;
-      const clearedId = readClearedThroughEntryId(
-        (result as { clearedThroughEntryId?: unknown } | null | undefined)?.clearedThroughEntryId,
-      ) ?? 0;
-      if (!applyConfirmedClear(clearBoardKey, clearedId)) return;
-      composerSessionSeqRef.current += 1;
-      setClearDone(true);
-      void loadRawLatest('full');
-      void refreshContextStatus();
-      window.setTimeout(() => {
-        if (mountedRef.current) setClearDone(false);
-      }, 2200);
-    } catch (e) {
-      if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
-      const { message, isUnknown } = describeClearError('清空对话', e, api.transportConnected, tErr);
-      setManageError(message);
-      if (isUnknown && api.transportConnected) void loadRawLatest('full');
-      reportUnlessTargetOffline(api, e);
-    } finally {
-      manageInFlightRef.current = false;
-      if (mountedRef.current) setManageAction(null);
-    }
   }
 
   const [editingTurn, setEditingTurn] = useState<{
@@ -3567,13 +3511,14 @@ function PrimaryChatPane({
    * 离线/忙碌/归档/发送中由入口 disabled 与这里守卫；成功后仅清同一编辑实例中仍是该命令的输入并立即重读完整
    * 可见历史；失败保留当前输入与旧历史、不自动重放，也绝不降级当普通模型任务发送。
    */
-  async function runSlash(command: SlashCommandName) {
+  async function runSlash(command: SlashCommandName, source: 'composer' | 'menu') {
     const current = api.identity;
     const frozenKey = composer.key;
     const commandText = composer.text;
     const frozenBotId = bot.botId;
     const frozenSessionSeq = composerSessionSeqRef.current;
-    if (!current || !frozenKey || manageInFlightRef.current) return;
+    if (!current || !frozenKey || manageInFlightRef.current || lockedRef.current) return;
+    if (source === 'menu' && command === '/clear') setManageError(null);
     const clearBoardKey = command === '/clear'
       ? botBoardKey(`${current.profileId}|${current.kind}`, current.targetDeviceId, bot.botId)
       : null;
@@ -3595,10 +3540,11 @@ function PrimaryChatPane({
         composerSessionSeqRef.current += 1;
       }
       if (!mountedRef.current || sessionKey(api.identity) !== sess) return;
-      // 服务端已成功后，仅在同一编辑实例且最新输入仍是该命令文本（无文件/图片/文件芯片/发送锁）时清空；
+      // 菜单操作保留草稿，只有输入框发出的命令才会清除同一编辑实例的命令文本；
       // 检查最新 refs 而非 await 之前闭包，切换后绝不影响新用户输入。
       const latest = latestComposerRef.current;
       if (
+        source === 'composer' &&
         sameEditInstance &&
         isCurrentSession() &&
         !latest.activeEditing &&
@@ -3633,8 +3579,10 @@ function PrimaryChatPane({
       setSendNotice(null);
       emitTransientEvent('confused');
       if (command === '/clear') {
-        const { message, isUnknown } = describeClearError('/clear', e, api.transportConnected, tErr);
-        setSendError(message);
+        const fromMenu = source === 'menu';
+        const { message, isUnknown } = describeClearError(fromMenu ? '清空对话' : '/clear', e, api.transportConnected, tErr);
+        if (fromMenu) setManageError(message);
+        else setSendError(message);
         if (isUnknown && api.transportConnected) void loadRawLatest('full');
         reportUnlessTargetOffline(api, e);
       } else {
@@ -3780,7 +3728,7 @@ function PrimaryChatPane({
       emitTransientEvent('confused');
       return false;
     }
-    void runSlash(command);
+    void runSlash(command, 'composer');
     return true;
   }
 
@@ -3810,11 +3758,7 @@ function PrimaryChatPane({
     setSendNotice(null);
     if (send.kind === 'shortcut') {
       composer.editText('');
-      if (send.command === '/model') setModelPopoverOpen(true);
-      else {
-        setContextPopoverOpen(true);
-        void refreshContextStatus();
-      }
+      setPopover(send.command === '/model' ? 'model' : 'context');
       return;
     }
     if (send.kind === 'command') {
@@ -4667,7 +4611,8 @@ function PrimaryChatPane({
 
   useEffect(() => {
     if (!pageActive) setSearchOpen(false);
-  }, [pageActive]);
+    if (!inspectorWorkspaceVisible || inspectorTab) setPopover(null);
+  }, [pageActive, inspectorWorkspaceVisible, inspectorTab, setPopover]);
 
   const disabled =
     !readsActive || isArchived || sendState === 'sending' || slashBusy !== null || lockedRef.current || composer.busy || !!composer.attempt;
@@ -4883,7 +4828,20 @@ function PrimaryChatPane({
     });
   }
 
-  const inspectorPage = inspectorPages.find(page => page.id === inspectorTab);
+  const inspectorGroups = useMemo<ReadonlyArray<{ title: string; pages: readonly InspectorPage[] }>>(() => [
+    { title: t('核心配置', 'Configuration'), pages: [
+      { id: 'model', label: t('模型', 'Model'), Icon: Cpu },
+      { id: 'soul', label: t('人设 (SOUL.md)', 'Persona (SOUL.md)'), Icon: FileText },
+      { id: 'skills', label: t('技能 (Skills)', 'Skills'), Icon: Sparkles },
+      { id: 'capabilities', label: t('工具扩展 (MCP & 插件)', 'Tools (MCP & plugins)'), Icon: Puzzle },
+      { id: 'schedules', label: t('定时任务', 'Schedules'), Icon: Clock },
+      { id: 'vault', label: t('密码凭据', 'Credentials'), Icon: LockKeyhole },
+    ] },
+    { title: t('更多管理', 'Management'), pages: [
+      { id: 'management', label: t('管理 Bot 与工作目录', 'Manage bot & working directory'), Icon: Settings },
+    ] },
+  ], [t]);
+  const inspectorPage = inspectorGroups.flatMap(group => group.pages).find(page => page.id === inspectorTab);
   const isProfilePage = inspectorTab === 'profile';
   const isManagementPage = inspectorTab === 'management';
   const pendingBrowserTakeover = !livePaused && online && !isArchived && live?.busy
@@ -4908,7 +4866,7 @@ function PrimaryChatPane({
           }))),
   );
   const settingsTab = inspectorPage && inspectorPage.id !== 'management' ? inspectorPage.id : null;
-  primaryShortcutBlockedRef.current = browserOpen || stopConfirmOpen || confirmArchive || confirmDelete || confirmClear;
+  primaryShortcutBlockedRef.current = browserOpen || stopConfirmOpen || confirmation !== null;
   useTypingRedirect({
     enabled: Boolean(
       pageActive &&
@@ -4919,11 +4877,8 @@ function PrimaryChatPane({
       !inspectorTab &&
       !searchOpen &&
       !stopConfirmOpen &&
-      !confirmArchive &&
-      !confirmDelete &&
-      !confirmClear &&
-      !modelPopoverOpen &&
-      !contextPopoverOpen,
+      !confirmation &&
+      !popover,
     ),
     containerRef: stageRef,
     onFocusComposer: () => {
@@ -4932,10 +4887,10 @@ function PrimaryChatPane({
   });
   const inspectorTitle = inspectorPage?.label ??
     (isProfilePage
-      ? 'Bot 资料'
+      ? t('Bot 资料', 'Bot profile')
       : inspectorTab === 'raw'
-        ? '诊断与原始记录'
-        : '虚拟桌面');
+        ? t('诊断与原始记录', 'Diagnostics & raw history')
+        : t('虚拟桌面', 'Virtual desktop'));
   const managementError = manageError ? (
     <InlineBanner
       compact
@@ -4945,78 +4900,74 @@ function PrimaryChatPane({
       onDismiss={() => setManageError(null)}
     />
   ) : null;
+  const disableCompact = disabled || !online || manageBusy || liveBusy || stopping || Boolean(live?.busy) || !composer.key;
+  const disableClear = disableCompact || Boolean(activeEditing || live?.queuedCount);
   const chatMoreMenuItems: PopoverMenuItem[] = [
-    {
-      key: 'view-profile',
-      label: t('查看完整资料', 'Bot settings & profile'),
-      icon: <User size={16} aria-hidden="true" />,
-      onSelect: () => openInspector('profile', moreMenuButtonRef.current),
-    },
-    ...(onOpenPrivateChats
-      ? [
-          {
-            key: 'view-dm',
-            label: t('查看 Bot 间私聊', 'View bot direct messages'),
-            icon: <MessageSquare size={16} aria-hidden="true" />,
-            onSelect: () => onOpenPrivateChats(bot),
-          } satisfies PopoverMenuItem,
-        ]
-      : []),
-    {
-      key: 'set-primary',
-      label: manageAction === 'setPrimary' ? t('设置中…', 'Setting…') : t('设为主 Bot', 'Set as primary bot'),
-      icon: <Star size={16} aria-hidden="true" />,
-      disabled: !online || manageBusy || isPrimary || isArchived,
-      onSelect: () => void handleSetPrimary(),
-    },
-    !isArchived
-      ? {
-          key: 'archive-bot',
-          label: t('归档 Bot', 'Archive bot'),
-          icon: <Archive size={16} aria-hidden="true" />,
-          disabled: !online || manageBusy || isPrimary,
-          onSelect: () => {
-            confirmTriggerRef.current = moreMenuButtonRef.current;
-            setManageError(null);
-            setConfirmArchive(true);
-          },
-        }
-      : {
-          key: 'unarchive-bot',
-          label: manageAction === 'unarchive' ? t('恢复中…', 'Restoring…') : t('恢复 Bot', 'Restore bot'),
-          icon: <RotateCcw size={16} aria-hidden="true" />,
-          disabled: !online || manageBusy,
-          onSelect: () => void handleUnarchive(),
-        },
     {
       key: 'toggle-density',
       label: t('紧凑视图', 'Compact view'),
-      icon: <Rows3 size={16} aria-hidden="true" />,
+      icon: <Rows3 size={16} />,
       checked: density === 'compact',
-      separatorBefore: true,
-      onSelect: () => toggleDensity(),
+      onSelect: toggleDensity,
+    },
+    {
+      key: 'browser',
+      label: pendingBrowserTakeover ? t('浏览器 · 待接管', 'Browser · Takeover') : t('Bot 浏览器', 'Bot browser'),
+      icon: <Globe size={16} />,
+      onSelect: () => openInspector('browser', moreMenuButtonRef.current),
+    },
+    {
+      key: 'shower',
+      label: t('虚拟桌面', 'Virtual desktop'),
+      icon: <Monitor size={16} />,
+      onSelect: () => openInspector('shower', moreMenuButtonRef.current),
     },
     {
       key: 'raw-history',
       label: t('诊断与原始记录', 'Diagnostics & raw history'),
-      icon: <History size={16} aria-hidden="true" />,
-      separatorBefore: true,
+      icon: <History size={16} />,
       onSelect: () => openInspector('raw', moreMenuButtonRef.current),
     },
-    {
-      key: 'delete-bot',
-      label: t('永久删除 Bot', 'Delete bot permanently'),
-      icon: <Trash2 size={16} aria-hidden="true" />,
+  ];
+  if (!isArchived) {
+    chatMoreMenuItems.push({
+      key: 'clear',
+      label: t('清空当前对话', 'Clear conversation'),
+      icon: <Trash2 size={16} />,
       danger: true,
       separatorBefore: true,
-      disabled: !online || manageBusy || isPrimary,
-      onSelect: () => {
-        confirmTriggerRef.current = moreMenuButtonRef.current;
-        setManageError(null);
-        setConfirmDelete(true);
-      },
-    },
-  ];
+      disabled: disableClear,
+      onSelect: () => requestConfirmation('clear', moreMenuButtonRef.current),
+    });
+  }
+
+  function requestConfirmation(kind: 'archive' | 'delete' | 'clear', trigger: HTMLElement | null) {
+    confirmTriggerRef.current = trigger;
+    setManageError(null);
+    setConfirmation(kind);
+  }
+
+  const confirmBusy = manageBusy || slashBusy === '/clear';
+  const confirmAction = confirmation === 'archive' && !isPrimary && !isArchived ? {
+    title: t(`归档 Bot「${bot.role}」`, `Archive "${bot.role}"`),
+    description: t(
+      `归档「${bot.role}」后，对话转为只读。归档满 ${ARCHIVE_RETENTION_DAYS} 天会自动清理，期间可在已归档 Bot 中恢复。`,
+      `Archiving "${bot.role}" makes its chat read-only. It auto-deletes after ${ARCHIVE_RETENTION_DAYS} days and can be restored before then.`,
+    ),
+    label: manageBusy ? t('正在归档…', 'Archiving…') : t('归档 Bot', 'Archive bot'),
+    run: handleArchive,
+  } : confirmation === 'delete' && !isPrimary ? {
+    title: t(`永久删除 Bot「${bot.role}」`, `Permanently delete "${bot.role}"`),
+    description: t('将永久删除该 Bot 的所有对话历史与配置，此操作不可撤销。', 'All conversation history and settings will be permanently deleted. This cannot be undone.'),
+    label: manageBusy ? t('删除中…', 'Deleting…') : t('永久删除 Bot', 'Delete bot permanently'),
+    run: handleDelete,
+  } : confirmation === 'clear' && !isArchived ? {
+    title: t(`清空「${bot.role}」的当前对话`, `Clear conversation with "${bot.role}"`),
+    description: t('确定要清空当前对话记录并重置上下文吗？此操作不可撤销。', 'Clear the current conversation history and reset context? This cannot be undone.'),
+    label: slashBusy === '/clear' ? t('清空中…', 'Clearing…') : t('清空当前对话', 'Clear conversation'),
+    run: () => runSlash('/clear', 'menu'),
+  } : null;
+
   const hasTaskPrompt = Boolean(
     !isArchived &&
     bannerTask &&
@@ -5354,23 +5305,9 @@ function PrimaryChatPane({
           >
             <Search size={17} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className={`secondary-button chat-action-pill${inspectorTab === 'browser' ? ' active' : ''}`}
-            onClick={(event) => openInspector('browser', event.currentTarget)}
-            title={t('Bot 内置浏览器（仅本 Bot 独立会话，与 Google API 授权隔离）', 'Built-in bot browser (isolated session per bot)')}
-          >
-            <Globe size={15} aria-hidden="true" /> {pendingBrowserTakeover ? t('浏览器 · 待接管', 'Browser · Takeover') : t('浏览器', 'Browser')}
-          </button>
-          <button
-            type="button"
-            className={`secondary-button chat-action-pill${inspectorTab === 'shower' ? ' active' : ''}`}
-            onClick={(event) => openInspector('shower', event.currentTarget)}
-            title={t('虚拟桌面（右侧工作台 / 全窗口模式在面板内切换）', 'Virtual desktop (switch docked / theater mode inside panel)')}
-          >
-            <Monitor size={15} aria-hidden="true" /> {t('桌面', 'Desktop')}
-          </button>
           <PopoverMenu
+            open={popover === 'more'}
+            onOpenChange={open => setPopover('more', open)}
             align="end"
             side="bottom"
             ariaLabel={t('更多操作', 'More actions')}
@@ -5537,21 +5474,6 @@ function PrimaryChatPane({
                 <RotateCcw size={14} aria-hidden="true" />
                 {manageAction === 'unarchive' ? t('恢复中…', 'Restoring…') : t('恢复 Bot', 'Restore bot')}
               </button>
-              {!isPrimary ? (
-                <button
-                  type="button"
-                  className="secondary-button danger-outline"
-                  disabled={!online || manageBusy}
-                  onClick={(event) => {
-                    confirmTriggerRef.current = event.currentTarget;
-                    setManageError(null);
-                    setConfirmDelete(true);
-                  }}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                  {t('永久删除 Bot', 'Delete bot permanently')}
-                </button>
-              ) : null}
             </div>
           </footer>
         </>
@@ -5625,11 +5547,8 @@ function PrimaryChatPane({
           onRunSlash={(cmd) => {
             handleRunSlashCommand(cmd);
           }}
-          onOpenModelPopover={() => setModelPopoverOpen(true)}
-          onOpenContextPopover={() => {
-            setContextPopoverOpen(true);
-            void refreshContextStatus();
-          }}
+          popover={popover}
+          onPopoverChange={setPopover}
           skills={botSkills}
           onOpenSendRecord={activeEditing ? undefined : openSendRecord}
           queuedItems={queuedStripItems}
@@ -5667,8 +5586,8 @@ function PrimaryChatPane({
                 onLiveActivityRef.current?.();
                 void refreshContextStatus();
               }}
-              open={modelPopoverOpen}
-              onOpenChange={setModelPopoverOpen}
+              open={popover === 'model'}
+              onOpenChange={open => setPopover('model', open)}
               align="start"
               side="top"
             />
@@ -5679,37 +5598,17 @@ function PrimaryChatPane({
               loading={contextLoading}
               showPercent
               onCompact={() => {
-                if (
-                  !online ||
-                  isArchived ||
-                  Boolean(live?.busy) ||
-                  liveBusy ||
-                  stopping ||
-                  slashBusy !== null ||
-                  Boolean(composer.attempt) ||
-                  disabled
-                ) {
-                  return;
-                }
-                setContextPopoverOpen(false);
-                void runSlash('/compact');
+                if (disableCompact) return;
+                setPopover('context', false);
+                void runSlash('/compact', 'menu');
               }}
-              compactDisabled={
-                !online ||
-                isArchived ||
-                Boolean(live?.busy) ||
-                liveBusy ||
-                stopping ||
-                slashBusy !== null ||
-                Boolean(composer.attempt) ||
-                disabled
-              }
+              compactDisabled={disableCompact}
               compacting={slashBusy === '/compact'}
               onOpen={() => {
                 void refreshContextStatus();
               }}
-              open={contextPopoverOpen}
-              onOpenChange={setContextPopoverOpen}
+              open={popover === 'context'}
+              onOpenChange={open => setPopover('context', open)}
               align="end"
               side="top"
             />
@@ -5774,7 +5673,8 @@ function PrimaryChatPane({
         open={Boolean(stageEl) && inspectorDialogOpen}
         modal={compactOverlay}
         onOpenChange={(open) => {
-          if (!open && inspectorWorkspaceVisibleRef.current) setInspectorTab(null);
+          // A portaled confirmation takes focus outside the wide, non-modal inspector.
+          if (!open && !confirmation && inspectorWorkspaceVisibleRef.current) setInspectorTab(null);
         }}
       >
         <Dialog.Portal container={stageEl}>
@@ -5820,7 +5720,7 @@ function PrimaryChatPane({
           >
             <div className="inspector-head">
               {inspectorPage ? (
-                <button type="button" className="icon-button" aria-label="返回资料" onClick={() => setInspectorTab('profile')}>
+                <button type="button" className="icon-button" aria-label={t("返回资料", "Back to profile")} onClick={() => setInspectorTab('profile')}>
                   <ArrowLeft size={16} aria-hidden="true" />
                 </button>
               ) : null}
@@ -5828,14 +5728,14 @@ function PrimaryChatPane({
                 {isProfilePage || inspectorPage ? inspectorTitle : `${bot.role} · ${inspectorTitle}`}
               </Dialog.Title>
               <Dialog.Description className="sr-only">
-                查看并管理 Bot「{bot.role}」的资料、模型、人设与扩展工具。
+                {t(`查看并管理 Bot「${bot.role}」的资料、模型、人设与扩展工具。`, `Manage ${bot.role}’s profile, model, persona and tools.`)}
               </Dialog.Description>
               <button
                 type="button"
                 className="icon-button"
                 onClick={() => setInspectorTab(null)}
-                aria-label="关闭工作台"
-                title={`关闭工作台（${SHORTCUT_MOD_LABEL}.）`}
+                aria-label={t('关闭工作台', 'Close inspector')}
+                title={t(`关闭工作台（${SHORTCUT_MOD_LABEL}.）`, `Close inspector (${SHORTCUT_MOD_LABEL}.)`)}
               >
                 <X size={16} aria-hidden="true" />
               </button>
@@ -5916,10 +5816,10 @@ function PrimaryChatPane({
                   </nav>
                 ) : null}
                 {isManagementPage ? (
-                  <section className="inspector-lifecycle" aria-label="更多管理">
-                    <h3 className="inspector-section-title">会话与生命周期</h3>
+                  <section className="inspector-lifecycle" aria-label={t("更多管理", "Management")}>
+                    <h3 className="inspector-section-title">{t('管理 Bot', 'Manage bot')}</h3>
                     {isPrimary && !isArchived ? (
-                      <p className="hint">主 Bot 不可归档或删除，请先将其他 Bot 设为主 Bot。</p>
+                      <p className="hint">{t('主 Bot 不可归档或删除，请先将其他 Bot 设为主 Bot。', 'Set another bot as primary before archiving or deleting this bot.')}</p>
                     ) : null}
                     <ActionBar align="start" className="form-actions">
                       {!isPrimary && !isArchived ? (
@@ -5936,30 +5836,8 @@ function PrimaryChatPane({
                         <button
                           type="button"
                           className="secondary-button"
-                          disabled={!online || manageBusy || slashBusy !== null || liveBusy}
-                          onClick={(event) => {
-                            confirmTriggerRef.current = event.currentTarget;
-                            setManageError(null);
-                            setConfirmArchive(false);
-                            setConfirmDelete(false);
-                            setConfirmClear(true);
-                          }}
-                        >
-                          {manageAction === 'clear' ? t('清空中…', 'Clearing…') : t('清空对话', 'Clear conversation')}
-                        </button>
-                      ) : null}
-                      {!isArchived ? (
-                        <button
-                          type="button"
-                          className="secondary-button"
                           disabled={!online || manageBusy || isPrimary}
-                          onClick={(event) => {
-                            confirmTriggerRef.current = event.currentTarget;
-                            setManageError(null);
-                            setConfirmClear(false);
-                            setConfirmDelete(false);
-                            setConfirmArchive(true);
-                          }}
+                          onClick={event => requestConfirmation('archive', event.currentTarget)}
                         >
                           {manageAction === 'archive' ? t('正在归档…', 'Archiving…') : t('归档 Bot', 'Archive bot')}
                         </button>
@@ -5977,18 +5855,11 @@ function PrimaryChatPane({
                         type="button"
                         className="secondary-button danger-outline"
                         disabled={!online || manageBusy || isPrimary}
-                        onClick={(event) => {
-                          confirmTriggerRef.current = event.currentTarget;
-                          setManageError(null);
-                          setConfirmArchive(false);
-                          setConfirmClear(false);
-                          setConfirmDelete(true);
-                        }}
+                        onClick={event => requestConfirmation('delete', event.currentTarget)}
                       >
                         {t('永久删除 Bot', 'Delete bot permanently')}
                       </button>
                     </ActionBar>
-                    {clearDone ? <div className="status online" role="status">✓ 已清空对话历史</div> : null}
                     {managementError}
                   </section>
                 ) : null}
@@ -6091,97 +5962,19 @@ function PrimaryChatPane({
       </Dialog.Root>
 
       <ConfirmDialog
-        open={confirmArchive && !isArchived && !isPrimary}
-        title={t(`归档 Bot「${bot.role}」`, `Archive "${bot.role}"`)}
-        description={t(
-          `归档「${bot.role}」后，对话转为只读。归档满 ${ARCHIVE_RETENTION_DAYS} 天会自动清理，期间可在已归档 Bot 中恢复。`,
-          `Archiving "${bot.role}" makes its chat read-only. It auto-deletes after ${ARCHIVE_RETENTION_DAYS} days and can be restored before then.`,
-        )}
-        busy={manageBusy}
-        disabled={!online}
+        open={confirmAction !== null}
+        title={confirmAction?.title ?? ''}
+        description={confirmAction?.description}
+        danger={confirmation !== 'archive'}
+        busy={confirmBusy}
+        disabled={!online || (confirmation === 'clear' && disableClear)}
         error={manageError}
-        cancelLabel={t('取消', 'Cancel')}
-        confirmLabel={manageAction === 'archive' ? t('正在归档…', 'Archiving…') : t('归档 Bot', 'Archive bot')}
+        confirmLabel={confirmAction?.label}
         onCancel={() => {
-          if (!manageBusy) {
-            setConfirmArchive(false);
-            setManageError(null);
-          }
+          setConfirmation(null);
+          setManageError(null);
         }}
-        onConfirm={() => {
-          if (!online || manageBusy) return;
-          void handleArchive();
-        }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          const opener = confirmTriggerRef.current;
-          confirmTriggerRef.current = null;
-          if (!inspectorWorkspaceVisibleRef.current) return;
-          if (opener?.isConnected) {
-            opener.focus();
-          } else if (moreMenuButtonRef.current?.isConnected) {
-            moreMenuButtonRef.current.focus();
-          } else {
-            stageRef.current?.querySelector<HTMLButtonElement>('.chat-header-pill')?.focus();
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirmDelete && !isPrimary}
-        title={`永久删除 Bot「${bot.role}」`}
-        description={`确定要永久删除 Bot「${bot.role}」吗？删除后该 Bot 的所有对话历史与配置将永久清除，此操作不可撤销。`}
-        danger
-        busy={manageBusy}
-        disabled={!online}
-        error={manageError}
-        cancelLabel="取消"
-        confirmLabel={manageAction === 'delete' ? '删除中…' : '永久删除 Bot'}
-        onCancel={() => {
-          if (!manageBusy) {
-            setConfirmDelete(false);
-            setManageError(null);
-          }
-        }}
-        onConfirm={() => {
-          if (!online || manageBusy) return;
-          void handleDelete();
-        }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          const opener = confirmTriggerRef.current;
-          confirmTriggerRef.current = null;
-          if (!inspectorWorkspaceVisibleRef.current) return;
-          if (opener?.isConnected) {
-            opener.focus();
-          } else if (moreMenuButtonRef.current?.isConnected) {
-            moreMenuButtonRef.current.focus();
-          } else {
-            stageRef.current?.querySelector<HTMLButtonElement>('.chat-header-pill')?.focus();
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirmClear && !isArchived}
-        title={`清空「${bot.role}」的当前对话`}
-        description={`确定要清空 Bot「${bot.role}」的当前对话上下文与历史记录吗？此操作不可撤销。`}
-        danger
-        busy={manageBusy}
-        disabled={!online || slashBusy !== null}
-        error={manageError}
-        cancelLabel="取消"
-        confirmLabel={manageAction === 'clear' ? '清空中…' : '清空当前对话'}
-        onCancel={() => {
-          if (!manageBusy) {
-            setConfirmClear(false);
-            setManageError(null);
-          }
-        }}
-        onConfirm={() => {
-          if (!online || manageBusy || slashBusy !== null) return;
-          void handleClearHistory();
-        }}
+        onConfirm={() => void confirmAction?.run()}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           const opener = confirmTriggerRef.current;
@@ -6216,16 +6009,10 @@ interface ConfirmDeleteGroupState {
 type ActiveBotChatsModal =
   | { kind: 'createBot'; targetDeviceId: string }
   | { kind: 'createGroup' }
-  | { kind: 'archiveBot'; bot: BotDirectoryEntry; archiving: boolean }
-  | { kind: 'deleteBot'; bot: BotDirectoryEntry; deleting: boolean; error: string | null }
   | { kind: 'deleteGroup'; state: ConfirmDeleteGroupState };
 
 function isModalBusy(modal: ActiveBotChatsModal | null): boolean {
-  if (!modal) return false;
-  if (modal.kind === 'archiveBot') return modal.archiving;
-  if (modal.kind === 'deleteBot') return modal.deleting;
-  if (modal.kind === 'deleteGroup') return modal.state.deleting;
-  return false;
+  return modal?.kind === 'deleteGroup' && modal.state.deleting;
 }
 
 export function BotChats({
@@ -6575,8 +6362,6 @@ export function BotChats({
     const timer = window.setTimeout(() => setBotDeletionNotice(''), 3000);
     return () => window.clearTimeout(timer);
   }, [botDeletionNotice]);
-  const archiveFlight = useRef(false);
-  const deleteBotFlight = useRef(false);
   const deleteGroupFlight = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const collapseSidebarBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -6624,12 +6409,7 @@ export function BotChats({
   }, [scheduleSidebarFocus]);
 
   const openModal = useCallback((next: ActiveBotChatsModal): boolean => {
-    if (
-      archiveFlight.current ||
-      deleteBotFlight.current ||
-      deleteGroupFlight.current ||
-      isModalBusy(activeModalRef.current)
-    ) {
+    if (deleteGroupFlight.current || isModalBusy(activeModalRef.current)) {
       return false;
     }
     setMenu(null);
@@ -6639,13 +6419,7 @@ export function BotChats({
   }, []);
 
   const closeModal = useCallback((force = false) => {
-    if (
-      !force &&
-      (archiveFlight.current ||
-        deleteBotFlight.current ||
-        deleteGroupFlight.current ||
-        isModalBusy(activeModalRef.current))
-    ) {
+    if (!force && (deleteGroupFlight.current || isModalBusy(activeModalRef.current))) {
       return;
     }
     activeModalRef.current = null;
@@ -7397,50 +7171,6 @@ export function BotChats({
     setStage(null);
   }, [initialBotId, initialDeviceId, profileReady, profileKey, bots]);
 
-  const archiveBotEntry = useCallback(
-    async (targetBot: BotDirectoryEntry) => {
-      if (!identity || !api.transportConnected || targetBot.isPrimary || targetBot.archivedAt) return;
-      const localSess = sessionRef.current;
-      setBotActionError(null);
-      try {
-        const botApi = targetApi(api, targetBot.deviceId, Boolean(targetBot.online && api.transportConnected));
-        if (!botApi.identity || !botApi.transportConnected) {
-          throw new Error('目标设备离线或未连接');
-        }
-        const updated = await botApi.call(botApi.identity, 'archiveBot', { botId: targetBot.botId });
-        if (sessionRef.current !== localSess) return;
-        const archivedAt =
-          updated &&
-          typeof updated === 'object' &&
-          'archivedAt' in updated &&
-          typeof (updated as { archivedAt?: unknown }).archivedAt === 'string'
-            ? (updated as { archivedAt: string }).archivedAt
-            : new Date().toISOString();
-        removePin(botPinKey(targetBot.deviceId, targetBot.botId));
-        setBots((old) =>
-          old.map((b) =>
-            b.deviceId === targetBot.deviceId && b.botId === targetBot.botId
-              ? {
-                  ...b,
-                  ...(updated && typeof updated === 'object' ? (updated as Partial<BotRecord>) : {}),
-                  archivedAt,
-                  isPrimary: false,
-                }
-              : b,
-          ),
-        );
-        triggerLoadBots();
-      } catch (e) {
-        if (sessionRef.current === localSess) {
-          setBotActionError(`归档「${targetBot.role}」失败：${errText(e)}`);
-          reportUnlessTargetOffline(api, e);
-        }
-        throw e;
-      }
-    },
-    [api, identity, removePin, triggerLoadBots],
-  );
-
   const unarchiveBotEntry = useCallback(
     async (targetBot: BotDirectoryEntry) => {
       if (!identity || !api.transportConnected || !targetBot.archivedAt) return;
@@ -7611,59 +7341,6 @@ export function BotChats({
       onArchiveBridge?.(null);
     };
   }, [onArchiveBridge]);
-
-  async function handleConfirmDeleteBot() {
-    if (activeModal?.kind !== 'deleteBot' || activeModal.deleting || deleteBotFlight.current) return;
-    const targetBot = activeModal.bot;
-    deleteBotFlight.current = true;
-    setActiveModal((cur) =>
-      cur?.kind === 'deleteBot' && cur.bot.deviceId === targetBot.deviceId && cur.bot.botId === targetBot.botId
-        ? { ...cur, deleting: true, error: null }
-        : cur,
-    );
-    try {
-      await deleteBotEntry(targetBot);
-      setActiveModal((cur) =>
-        cur?.kind === 'deleteBot' && cur.bot.deviceId === targetBot.deviceId && cur.bot.botId === targetBot.botId
-          ? null
-          : cur,
-      );
-    } catch (e) {
-      setActiveModal((cur) =>
-        cur?.kind === 'deleteBot' && cur.bot.deviceId === targetBot.deviceId && cur.bot.botId === targetBot.botId
-          ? { ...cur, deleting: false, error: t('永久删除失败：', 'Permanent deletion failed: ') + errText(e) }
-          : cur,
-      );
-    } finally {
-      deleteBotFlight.current = false;
-    }
-  }
-
-  async function handleConfirmArchive() {
-    if (activeModal?.kind !== 'archiveBot' || !online || archiveFlight.current) return;
-    const targetBot = activeModal.bot;
-    const session = sessionRef.current;
-    archiveFlight.current = true;
-    setActiveModal((cur) =>
-      cur?.kind === 'archiveBot' && cur.bot.deviceId === targetBot.deviceId && cur.bot.botId === targetBot.botId
-        ? { ...cur, archiving: true }
-        : cur,
-    );
-    try {
-      await archiveBotEntry(targetBot);
-    } catch {
-      // archiveBotEntry 已保留可见错误。
-    } finally {
-      archiveFlight.current = false;
-      if (sessionRef.current === session) {
-        setActiveModal((cur) =>
-          cur?.kind === 'archiveBot' && cur.bot.deviceId === targetBot.deviceId && cur.bot.botId === targetBot.botId
-            ? null
-            : cur,
-        );
-      }
-    }
-  }
 
   async function fetchLatestScopeForDelete(scopeInfo: ScopeInfo, reqId: string) {
     const scopeId = scopeInfo.scope.scopeId;
@@ -8011,10 +7688,8 @@ export function BotChats({
     const b = menu.target.bot;
     const isArchived = Boolean(b.archivedAt);
     const canPin = !(b.isPrimary && b.deviceId === currentDeviceId) && !isArchived;
-    const canDeleteOrArchive = !b.isPrimary;
     const pinKey = botPinKey(b.deviceId, b.botId);
     const pinned = isPinned(pinKey);
-    const botOnline = Boolean(b.online && online);
     const items: ConversationMenuItem[] = [
       {
         key: 'view-profile',
@@ -8055,36 +7730,10 @@ export function BotChats({
         openDmList({ deviceId: b.deviceId, botId: b.botId });
       },
     });
-    // 主 Bot 保护：任何设备的主 Bot 不可直接归档或删除。
-    if (canDeleteOrArchive && !isArchived) {
-      items.push({
-        key: 'archive-bot',
-        label: t('归档 Bot', 'Archive bot'),
-        icon: <Archive size={15} aria-hidden="true" />,
-        disabled: !botOnline,
-        onSelect: () => {
-          openModal({ kind: 'archiveBot', bot: b, archiving: false });
-        },
-      });
-    }
-    if (canDeleteOrArchive) {
-      items.push({
-        key: 'delete-bot',
-        label: t('永久删除 Bot', 'Delete bot permanently'),
-        icon: <Trash2 size={15} aria-hidden="true" />,
-        danger: true,
-        disabled: !botOnline,
-        onSelect: () => {
-          openModal({ kind: 'deleteBot', bot: b, deleting: false, error: null });
-        },
-      });
-    }
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menu, isPinned, online, resolveRoomApi, togglePin, devices, currentDeviceId, openModal, t]);
+  }, [menu, isPinned, online, resolveRoomApi, togglePin, devices, currentDeviceId, t]);
 
-  const archiveModal = activeModal?.kind === 'archiveBot' ? activeModal : null;
-  const deleteBotModal = activeModal?.kind === 'deleteBot' ? activeModal : null;
   const deleteGroupModal = activeModal?.kind === 'deleteGroup' ? activeModal.state : null;
   const groupToDissolve = deleteGroupModal?.latestScope ?? deleteGroupModal?.initialScope;
   const dissolveDeviceNames = groupToDissolve
@@ -8809,95 +8458,6 @@ export function BotChats({
                 }}
               />
             ) : null}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      <Dialog.Root open={archiveModal !== null} onOpenChange={open => {
-        if (!open) closeModal();
-      }}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="desktop-dialog-overlay" />
-          <Dialog.Content
-            className="desktop-dialog confirm-action-dialog"
-            {...FLOATING_OUTSIDE_GUARD_PROPS}
-            onEscapeKeyDown={(event) => {
-              if (hasOpenFloatingPopover()) event.preventDefault();
-            }}
-          >
-            <div className="desktop-dialog-head"><Dialog.Title>{t('归档 Bot', 'Archive bot')}</Dialog.Title></div>
-            <div className="confirm-action-body">
-              <Dialog.Description>
-                {t(`归档「${archiveModal?.bot.role ?? ''}」后，对话转为只读。归档满 ${ARCHIVE_RETENTION_DAYS} 天会自动清理，期间可在已归档 Bot 中恢复。`, `Archiving "${archiveModal?.bot.role ?? ''}" makes its chat read-only. It auto-deletes after ${ARCHIVE_RETENTION_DAYS} days and can be restored before then.`)}
-              </Dialog.Description>
-              <ActionBar align="end" className="form-actions">
-                <Dialog.Close asChild><button type="button" className="secondary-button" disabled={Boolean(archiveModal?.archiving)}>{t('取消', 'Cancel')}</button></Dialog.Close>
-                <button type="button" className="primary-button" onClick={() => void handleConfirmArchive()} disabled={Boolean(archiveModal?.archiving) || !online}>
-                  {archiveModal?.archiving ? t('正在归档…', 'Archiving…') : t('归档 Bot', 'Archive bot')}
-                </button>
-              </ActionBar>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-
-      <Dialog.Root
-        open={deleteBotModal !== null}
-        onOpenChange={(open) => {
-          if (!open) closeModal();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="desktop-dialog-overlay" />
-          <Dialog.Content
-            className="desktop-dialog confirm-action-dialog"
-            {...FLOATING_OUTSIDE_GUARD_PROPS}
-            onEscapeKeyDown={(event) => {
-              if (hasOpenFloatingPopover()) event.preventDefault();
-            }}
-          >
-            <div className="desktop-dialog-head">
-              <Dialog.Title>{t('永久删除 Bot', 'Delete bot permanently')}</Dialog.Title>
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={t('关闭', 'Close')}
-                  disabled={Boolean(deleteBotModal?.deleting)}
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              </Dialog.Close>
-            </div>
-            {deleteBotModal ? (
-              <div className="confirm-action-body">
-                <Dialog.Description>
-                  {t(`确定要永久删除 Bot「${deleteBotModal.bot.role}」吗？删除后该 Bot 的所有对话历史与人设配置将永久清除，此操作不可撤销。`, `Permanently delete "${deleteBotModal.bot.role}"? All chat history and persona configuration will be removed and cannot be undone.`)}
-                </Dialog.Description>
-                {deleteBotModal.error ? (
-                  <InlineBanner compact tone="danger" title={deleteBotModal.error} />
-                ) : null}
-                <ActionBar align="end" className="form-actions">
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={deleteBotModal.deleting}
-                    onClick={() => closeModal()}
-                  >
-                    {t('取消', 'Cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    className="primary-button danger-button"
-                    disabled={deleteBotModal.deleting || !online || !deleteBotModal.bot.online}
-                    onClick={() => void handleConfirmDeleteBot()}
-                  >
-                    {deleteBotModal.deleting ? t('正在删除…', 'Deleting…') : t('永久删除 Bot', 'Delete bot permanently')}
-                  </button>
-                </ActionBar>
-              </div>
-            ) : (
-              <Dialog.Description className="sr-only">{t('确认永久删除所选 Bot。', 'Confirm permanently deleting the selected bot.')}</Dialog.Description>
-            )}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

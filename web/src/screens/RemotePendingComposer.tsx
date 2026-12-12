@@ -76,7 +76,6 @@ import {
 } from '../hub/shared';
 import {
   ConditionDock,
-  ConfirmDialog,
   type ConditionDockItem,
 } from '../components/ui';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
@@ -112,7 +111,7 @@ export interface RemotePendingComposerProps {
   online: boolean;
   onOffline(): void;
   composerMenuOpen: boolean;
-  onToggleComposerMenu(): void;
+  onComposerMenuChange(open: boolean): void;
   /** 执行 /clear 与 /compact；true 表示服务端已成功（可清命令输入），false 表示 UI 已切走后不再报错的过期结果。 */
   onRunCommand(command: SlashCommandName): Promise<boolean>;
   /** 顶栏菜单等 Host 侧发起的命令执行中：锁住输入与发送，避免绕过。 */
@@ -176,7 +175,7 @@ export function RemotePendingComposer({
   online,
   onOffline,
   composerMenuOpen,
-  onToggleComposerMenu,
+  onComposerMenuChange,
   onRunCommand,
   commandBusy,
   onAbort,
@@ -626,7 +625,6 @@ export function RemotePendingComposer({
   const slashBusyRef = useRef(false);
   const sending = useRef(false);
   const [sendingNow, setSendingNow] = useState(false);
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const editorRef = useRef<FileMentionEditorHandle | null>(null);
   const composerRowRef = useRef<HTMLDivElement | null>(null);
 
@@ -1228,9 +1226,7 @@ export function RemotePendingComposer({
       <div ref={composerRowRef} className="grok-composer-row">
         <ComposerPlusMenu
           open={composerMenuOpen}
-          onOpenChange={next => {
-            if (next !== composerMenuOpen) onToggleComposerMenu();
-          }}
+          onOpenChange={onComposerMenuChange}
           inTauriUi={inTauriUi}
           imageDisabled={
             effectiveAttachments.length >= IMAGE_MAX_COUNT ||
@@ -1242,8 +1238,6 @@ export function RemotePendingComposer({
           }
           onPickPhotos={() => pickRemoteImages('photos')}
           onPickCamera={() => pickRemoteImages('camera')}
-          clearDisabled={Boolean(editingTurn)}
-          onRequestClear={() => setClearConfirmOpen(true)}
         />
 
         <div className={`grok-composer-pill${editingTurn ? ' is-editing' : ''}`}>
@@ -1411,19 +1405,6 @@ export function RemotePendingComposer({
           </div>
         </div>
       </div>
-      <ConfirmDialog
-        open={clearConfirmOpen}
-        title={t('清空对话历史', 'Clear Conversation History')}
-        description={t('确定要清空当前对话记录并重置上下文吗？此操作不可撤销。',
-          'Clear the current conversation history and reset context? This cannot be undone.')}
-        danger
-        onCancel={() => setClearConfirmOpen(false)}
-        onConfirm={() => {
-          mobileHaptic('confirm');
-          setClearConfirmOpen(false);
-          void runCommand('/clear');
-        }}
-      />
     </>
   );
 }

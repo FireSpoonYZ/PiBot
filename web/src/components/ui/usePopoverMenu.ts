@@ -33,11 +33,14 @@ export function usePopoverMenu({ open, onOpenChange, items, positionMenu }: {
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
+    // Live updates rebuild menu items. Keep the user's keyboard position while it is still valid.
+    const focused = itemRefs.current.findIndex(node => node === document.activeElement);
+    if (focused >= 0 && items[focused] && !items[focused].disabled) return;
     const index = menuIndexForKey(items, pendingFocusKey.current) ?? -1;
-    pendingFocusKey.current = 'Home';
     setActiveIndex(Math.max(0, index));
     const frame = requestAnimationFrame(() => {
       updatePosition();
+      pendingFocusKey.current = 'Home';
       const target = index < 0 ? menuRef.current : itemRefs.current[index];
       target?.focus();
     });

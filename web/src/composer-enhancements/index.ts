@@ -59,3 +59,4 @@ export {
   type ChatDensity,
   type UseChatDensityResult,
 } from './useChatDensity';
+export { useChatPopover, type ChatPopover } from './useChatPopover';

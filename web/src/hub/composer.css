@@ -48,26 +48,9 @@
   animation-name: composer-popover-in-down;
 }
 
-.composer-menu-entry {
-  display: flex;
-  flex-direction: column;
-}
-
-.composer-menu-separator {
-  height: 1px;
-  margin: var(--space-1, 4px) var(--space-2, 8px);
-  background: var(--border-subtle);
-}
-
-.bot-plus-popover button:focus-visible,
 .bot-slash-item:focus-visible {
   outline: 2px solid var(--signal-primary);
   outline-offset: -2px;
-}
-
-.bot-plus-popover button.is-unsupported {
-  opacity: 0.52;
-  cursor: not-allowed;
 }
 
 @keyframes composer-popover-in-up {

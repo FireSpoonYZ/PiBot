@@ -1,15 +1,13 @@
-import { Camera, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
+import { Camera, Image as ImageIcon, Plus } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -19,7 +17,7 @@ import {
   useTopLayerClose,
   useViewportInsetEffect,
 } from './ui/Overlay';
-import { usePopoverMenu } from './ui/usePopoverMenu';
+import { PopoverMenu } from './ui/PopoverMenu';
 
 const VIEWPORT_MARGIN = 8;
 const POPOVER_GAP = 6;
@@ -27,28 +25,19 @@ const POPOVER_GAP = 6;
 function computeAnchoredStyle(
   anchorEl: HTMLElement,
   popoverEl: HTMLElement,
-  options: { matchWidth?: boolean; preferredSide?: 'top' | 'bottom' } = {},
 ): { style: CSSProperties; side: 'top' | 'bottom' } {
-  const { matchWidth = false, preferredSide = 'top' } = options;
   const anchorRect = anchorEl.getBoundingClientRect();
   const popoverRect = popoverEl.getBoundingClientRect();
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const bounds = getViewportSafeBounds(VIEWPORT_MARGIN);
 
-  const targetWidth = matchWidth
-    ? Math.min(anchorRect.width, Math.max(160, bounds.width))
-    : popoverRect.width;
+  const targetWidth = Math.min(anchorRect.width, Math.max(160, bounds.width));
 
   const spaceAbove = anchorRect.top - bounds.top;
   const spaceBelow = vh - bounds.bottom - anchorRect.bottom;
 
-  let side: 'top' | 'bottom' = preferredSide;
-  if (preferredSide === 'top' && popoverRect.height + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove) {
-    side = 'bottom';
-  } else if (preferredSide === 'bottom' && popoverRect.height + POPOVER_GAP > spaceBelow && spaceAbove > spaceBelow) {
-    side = 'top';
-  }
+  const side = popoverRect.height + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove ? 'bottom' : 'top';
 
   const maxHeight = Math.max(
     120,
@@ -79,7 +68,7 @@ function computeAnchoredStyle(
       position: 'fixed',
       top: `${Math.round(clampedTop)}px`,
       left: `${Math.round(clampedLeft)}px`,
-      ...(matchWidth ? { width: `${Math.round(targetWidth)}px` } : {}),
+      width: `${Math.round(targetWidth)}px`,
       maxHeight: `${Math.round(maxHeight)}px`,
       transformOrigin: `${originY} left`,
       zIndex: 425,
@@ -159,7 +148,7 @@ export function ComposerSlashPopover({
     const anchorEl = anchorRef?.current;
     const popoverEl = listboxRef.current;
     if (!anchorEl || !popoverEl || typeof window === 'undefined') return;
-    setPositioned(computeAnchoredStyle(anchorEl, popoverEl, { matchWidth: true, preferredSide: 'top' }));
+    setPositioned(computeAnchoredStyle(anchorEl, popoverEl));
   }, [anchorRef]);
 
   useLayoutEffect(() => {
@@ -276,161 +265,42 @@ export function ComposerSlashPopover({
   return isPortaled ? createPortal(content, document.body) : content;
 }
 
-interface PlusMenuEntry {
-  key: string;
-  label: string;
-  icon: ReactNode;
-  danger?: boolean;
-  disabled?: boolean;
-  unsupported?: boolean;
-  separatorBefore?: boolean;
-  onSelect: () => void;
-}
-
-export interface ComposerPlusMenuProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  inTauriUi: boolean;
-  imageDisabled?: boolean;
-  imageUnsupported?: boolean;
-  onPickPhotos: () => void;
-  onPickCamera?: () => void;
-  onUnsupportedImage?: () => void;
-  clearDisabled?: boolean;
-  onRequestClear: () => void;
-  ariaLabel?: string;
-}
-
 export function ComposerPlusMenu({
   open,
   onOpenChange,
   inTauriUi,
-  imageDisabled = false,
-  imageUnsupported = false,
+  imageDisabled,
   onPickPhotos,
   onPickCamera,
-  onUnsupportedImage,
-  clearDisabled = false,
-  onRequestClear,
-  ariaLabel,
-}: ComposerPlusMenuProps) {
+}: {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  inTauriUi: boolean;
+  imageDisabled: boolean;
+  onPickPhotos(): void;
+  onPickCamera(): void;
+}) {
   const t = useText();
-  const [positioned, setPositioned] = useState<{ style: CSSProperties; side: 'top' | 'bottom' }>({
-    style: { visibility: 'hidden' },
-    side: 'top',
-  });
-
-  const items = useMemo<PlusMenuEntry[]>(() => {
-    const list: PlusMenuEntry[] = [
-      {
-        key: 'photos',
-        label: t('选择图片', 'Choose image'),
-        icon: <ImageIcon size={18} aria-hidden="true" />,
-        disabled: !imageUnsupported && imageDisabled,
-        unsupported: imageUnsupported,
-        onSelect: () => {
-          if (imageUnsupported) {
-            onUnsupportedImage?.();
-            return;
-          }
-          onPickPhotos();
-        },
-      },
-    ];
-    if (inTauriUi && onPickCamera) {
-      list.push({
-        key: 'camera',
-        label: t('拍照', 'Camera'),
-        icon: <Camera size={18} aria-hidden="true" />,
-        disabled: !imageUnsupported && imageDisabled,
-        unsupported: imageUnsupported,
-        onSelect: () => {
-          if (imageUnsupported) {
-            onUnsupportedImage?.();
-            return;
-          }
-          onPickCamera();
-        },
-      });
-    }
-    list.push({
-      key: 'clear',
-      label: t('清空当前对话历史 (/clear)', 'Clear conversation history (/clear)'),
-      icon: <Trash2 size={18} aria-hidden="true" />,
-      danger: true,
-      disabled: clearDisabled,
-      separatorBefore: true,
-      onSelect: onRequestClear,
-    });
-    return list;
-  }, [
-    t,
-    inTauriUi,
-    imageDisabled,
-    imageUnsupported,
-    onPickPhotos,
-    onPickCamera,
-    onUnsupportedImage,
-    clearDisabled,
-    onRequestClear,
-  ]);
-
-  const positionMenu = useCallback((triggerEl: HTMLElement, menuEl: HTMLElement) => {
-    setPositioned(computeAnchoredStyle(triggerEl, menuEl, { matchWidth: false, preferredSide: 'top' }));
-  }, []);
-  const { triggerProps, menuProps, getItemProps } = usePopoverMenu({ open, onOpenChange, items, positionMenu });
-
-  const portalTarget = typeof document !== 'undefined' ? document.body : null;
-  const triggerLabel = ariaLabel ?? t('更多操作', 'More actions');
-
+  const label = t('添加图片', 'Add image');
+  const items = [
+    { key: 'photos', label: t('选择图片', 'Choose image'), icon: <ImageIcon size={18} />, disabled: imageDisabled, onSelect: onPickPhotos },
+  ];
+  if (inTauriUi) {
+    items.push({ key: 'camera', label: t('拍照', 'Camera'), icon: <Camera size={18} />, disabled: imageDisabled, onSelect: onPickCamera });
+  }
   return (
-    <>
-      <button
-        {...triggerProps}
-        type="button"
-        className={`grok-composer-plus-circle${open ? ' active' : ''}`}
-        aria-label={triggerLabel}
-      >
-        <Plus size={22} aria-hidden="true" />
-      </button>
-
-      {open && portalTarget
-        ? createPortal(
-            <div
-              {...menuProps}
-              className="bot-plus-popover composer-popover is-portaled"
-              role="menu"
-              aria-label={triggerLabel}
-              tabIndex={-1}
-              data-ui-dialog="open"
-              data-floating-ui="true"
-              data-side={positioned.side}
-              style={positioned.style}
-            >
-              {items.map((item, index) => (
-                <div key={item.key} role="none" className="composer-menu-entry">
-                  {item.separatorBefore && index > 0 ? (
-                    <div className="composer-menu-separator" role="separator" aria-hidden="true" />
-                  ) : null}
-                  <button
-                    {...getItemProps(index)}
-                    type="button"
-                    role="menuitem"
-                    aria-disabled={item.unsupported ? 'true' : undefined}
-                    className={[
-                      item.danger ? 'danger' : '',
-                      item.unsupported ? 'is-unsupported' : '',
-                    ].filter(Boolean).join(' ') || undefined}
-                  >
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </button>
-                </div>
-              ))}
-            </div>,
-            portalTarget,
-          )
-        : null}
-    </>
+    <PopoverMenu
+      open={open}
+      onOpenChange={onOpenChange}
+      items={items}
+      align="start"
+      side="top"
+      ariaLabel={label}
+      trigger={({ triggerProps }) => (
+        <button {...triggerProps} type="button" className={`grok-composer-plus-circle${open ? ' active' : ''}`} aria-label={label}>
+          <Plus size={22} aria-hidden="true" />
+        </button>
+      )}
+    />
   );
 }

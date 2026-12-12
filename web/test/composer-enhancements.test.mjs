@@ -742,8 +742,11 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   assert.match(host, /\buseSlashAutocomplete\s*\(/);
   assert.match(host, /\bcanDispatchPrimaryChatSlash\s*\(/);
   assert.match(host, /contextStatus=\{contextStatus\}/);
-  assert.match(host, /contextPopoverOpen=\{chatContextPopoverOpen\}/);
-  assert.match(host, /modelPopoverOpen=\{chatModelPopoverOpen\}/);
+  assert.match(host, /popover=\{chatPopover\}/);
+  for (const name of ['context', 'model', 'attach', 'more']) {
+    assert.ok(chatScreen.includes(`popover === '${name}'`));
+    assert.ok(chatScreen.includes(`onPopoverChange('${name}', open)`));
+  }
   assert.match(host, /activeQuote=\{activeQuote\}/);
   assert.match(host, /localPastedTexts=\{localPastedTexts\}/);
 });

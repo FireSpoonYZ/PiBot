@@ -393,7 +393,7 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .hub-top-spinner-indicator.ready { color: var(--state-live); }
 .hub-top-spinner-indicator.is-refreshing svg { animation: spin 820ms linear infinite; }
 .hub-circle-btn, .grok-floating-circle-btn { width: var(--tap-min); height: var(--tap-min); border-radius: var(--radius-full); border: 1px solid var(--border-default); background: var(--surface-raised); display: inline-flex; align-items: center; justify-content: center; color: var(--ink-primary); box-shadow: var(--shadow-control); transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
-:is(.hub-circle-btn, .grok-floating-circle-btn, .grok-chat-center-pill, .hub-hero-button, .grok-profile-edit-pill, .grok-done-pill-btn, .grok-composer-plus-circle):active:not(:disabled) { transform: scale(.93); }
+:is(.hub-circle-btn, .grok-floating-circle-btn, .grok-chat-center-pill, .hub-hero-button, .grok-done-pill-btn, .grok-composer-plus-circle):active:not(:disabled) { transform: scale(.93); }
 .hub-scroll-area { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; padding: 0 0 var(--space-5); display: flex; flex-direction: column; }
 .hub-hero-section { flex-shrink: 0; min-width: 0; display: flex; align-items: flex-start; gap: var(--space-3); overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding: var(--space-3) 0 var(--space-4); }
 .hub-hero-section::before, .hub-hero-section::after { content: ''; flex: 1 0 0; }
@@ -543,11 +543,10 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .bot-chat-system-notice .hub-outline-btn { position: relative; min-height: 28px; padding: 2px 10px; border-radius: var(--radius-full); font-size: var(--text-xs); }
 .bot-chat-system-notice .hub-outline-btn::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max(100%, var(--tap-min)); height: max(100%, var(--tap-min)); }
 .grok-chat-composer-area { flex: none; position: relative; padding: 6px 14px calc(var(--bottom) + 10px); background: var(--bg); }
-.bot-plus-popover, .bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up 160ms var(--ease-out) both; }
-.bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 46px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); text-align: left; font-size: var(--text-md); font-weight: var(--weight-medium); }
-@media (hover: hover) and (pointer: fine) { .bot-plus-popover button:hover, .bot-slash-item:hover { background: var(--surface-1); } }
-.bot-plus-popover button:active, .bot-slash-item:active { background: var(--surface-1); transform: none; }
-.bot-plus-popover button.danger { color: var(--danger); }
+.bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up 160ms var(--ease-out) both; }
+.bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 46px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); text-align: left; font-size: var(--text-md); font-weight: var(--weight-medium); }
+@media (hover: hover) and (pointer: fine) { .bot-slash-item:hover { background: var(--surface-1); } }
+.bot-slash-item:active { background: var(--surface-1); transform: none; }
 .bot-slash-item code { font-weight: var(--weight-semibold); color: var(--color-primary); }
 .bot-slash-item { cursor: pointer; }
 .bot-slash-item.active { background: var(--surface-1); }
@@ -583,8 +582,6 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .grok-avatar-pencil-badge { position: absolute; right: -2px; bottom: -2px; width: 36px; height: 36px; border-radius: var(--radius-full); background: var(--surface-raised); border: 1px solid var(--border-default); box-shadow: var(--shadow-control); display: inline-flex; align-items: center; justify-content: center; color: var(--ink-primary); }
 .grok-profile-title { margin: 2px 0 0; font-size: var(--text-xl); font-weight: var(--weight-bold); color: var(--text); }
 .grok-profile-subtitle { margin: -4px 0 0; font-size: var(--text-md); color: var(--muted); }
-.grok-profile-edit-pill { position: relative; min-height: 36px; padding: 6px var(--space-5); border-radius: var(--radius-full); background: var(--surface); color: var(--text); font-size: var(--text-md); font-weight: var(--weight-semibold); white-space: nowrap; flex-shrink: 0; transition: transform var(--dur-fast) var(--ease-out); }
-.grok-profile-edit-pill::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max(100%, var(--tap-min)); height: max(100%, var(--tap-min)); }
 .grok-card-group { flex-shrink: 0; border-radius: var(--radius-lg); background: var(--surface-raised); border: 1px solid var(--border-subtle); box-shadow: none; overflow: hidden; display: flex; flex-direction: column; }
 .grok-card-row { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 56px; padding: var(--space-3) 18px; text-align: left; border-bottom: 1px solid var(--border-subtle); transition: background-color var(--dur-fast) ease; }
 .grok-card-row:last-child { border-bottom: 0; }
@@ -795,7 +792,6 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
   .grok-floating-menu,
   .grok-chat-search-strip,
   .bot-chat-system-notice,
-  .bot-plus-popover,
   .bot-slash-popover { animation: none; }
   .sand-activity-label-text.is-shimmering { animation: none; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: var(--ink-secondary); }
   .dialog-content.sheet,
@@ -825,6 +821,6 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
   .bot-hub-shell.drawer-left-active .hub-main.is-scaled,
   .bot-hub-shell.drawer-left-active .bot-chat-view.is-scaled { transform: none; }
   :is(.button, .secondary-button, .danger-button, .icon-button, .quiet-button, .small-button, .send-button, .hub-primary-submit, .hub-outline-btn, .snippet-chip, .grok-composer-action-pill, .grok-computer-action-chip, .grok-computer-start-pill, .grok-weekday-chip, .grok-model-quick-chip, .grok-discover-btn, .image-attachment-viewer-close):active:not(:disabled),
-  :is(.hub-circle-btn, .grok-floating-circle-btn, .grok-chat-center-pill, .hub-hero-button, .grok-profile-edit-pill, .grok-done-pill-btn, .grok-composer-plus-circle):active:not(:disabled),
+  :is(.hub-circle-btn, .grok-floating-circle-btn, .grok-chat-center-pill, .hub-hero-button, .grok-done-pill-btn, .grok-composer-plus-circle):active:not(:disabled),
   :is(.hub-bot-row, .grok-computer-circle-btn, .grok-computer-takeover-pill, .bot-tool-detail-mini-btn, .grok-profile-avatar-btn, .grok-edit-avatar-wrap, .grok-shape-cell, .grok-color-swatch, .sand-grok-bot-mark.is-interactive, .grok-bot-empty-hero:not(.is-static), .grok-notice-action-pill):active { transform: none; }
 }

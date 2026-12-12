@@ -1,21 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type UIEvent } from 'react';
 import {
-  Archive,
   ArrowLeft,
   ChevronUp,
   Globe,
-  MessageSquare,
   Mic,
   Minimize2,
   MoreHorizontal,
   Paperclip,
   RefreshCw,
-  RotateCcw,
   Search,
   Square,
-  Star,
   Trash2,
-  User,
   X,
   Zap,
 } from 'lucide-react';
@@ -59,7 +54,6 @@ import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotLiveState, ContextStatus, ImageAttachment } from '../../../host-core/index.js';
 import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution';
 import { Markdown } from '../Markdown';
-import type { FormattedBotModel } from '../bot-settings/modelDisplay';
 import {
   GrokBotAvatar,
   GrokBotEmptyHero,
@@ -117,6 +111,7 @@ import {
   getSteerModifierLabel,
   shouldConvertPasteToTextPill,
   useChatDensity,
+  type ChatPopover,
   useModifierSteerPreview,
   type PastedTextAttachment,
 } from '../composer-enhancements';
@@ -230,7 +225,6 @@ export interface ChatScreenProps {
   connectionDetail: string;
   ipcReconnecting: boolean;
   onRetryConnection(): void;
-  activeBotModelSummary?: FormattedBotModel | null;
   coarsePointer: boolean;
   inTauriUi: boolean;
   collapseToolOutput: boolean;
@@ -241,16 +235,11 @@ export interface ChatScreenProps {
   action: ActionController;
 
   // Header & menu
-  chatTopMenuOpen: boolean;
-  onToggleChatTopMenu(): void;
-  onCloseChatTopMenu(): void;
+  popover: ChatPopover | null;
+  onPopoverChange(name: ChatPopover, open: boolean): void;
   onBack(): void;
   onOpenBotProfile(bot: MobileBotItem): void;
-  onOpenBotDmList(bot: MobileBotItem): void;
-  onSetPrimaryBot(bot: MobileBotItem): void;
-  onRequestArchiveBot(bot: MobileBotItem): void;
   onUnarchiveBot(bot: MobileBotItem): void;
-  onRequestDeleteBot(bot: MobileBotItem): void;
   onOpenClearConfirm(): void;
 
   // Search
@@ -265,7 +254,6 @@ export interface ChatScreenProps {
   chatScrollRef: RefObject<HTMLDivElement | null>;
   chatMessagesContentRef: RefObject<HTMLDivElement | null>;
   onMessagesScroll(e: UIEvent<HTMLElement>): void;
-  onCancelJumpToBottom?(): void;
   chatHistoryLoading: boolean;
   visibleTurns: ChatTurn[];
   latestTurn: ChatTurn | undefined;
@@ -316,7 +304,6 @@ export interface ChatScreenProps {
   isStoppingBot: boolean;
   queueActionBusy: boolean;
   stopError: string;
-  onClearStopError(): void;
   onRetryAdmission(requestId: string): void;
   onRestoreFailedAdmission(requestId: string): void;
   onStopBot(bot: MobileBotItem): void;
@@ -326,7 +313,6 @@ export interface ChatScreenProps {
   taskActionFailures: Record<string, PendingTaskChatAction>;
   retryingTaskActionKey: string | null;
   onRetryTaskChatAction(failure: PendingTaskChatAction): void;
-  onDismissTaskChatAction(failure: PendingTaskChatAction): void;
   activeBotTaskContext: BotChatTaskContextResult;
   taskBotOptions: TaskBotOption[];
   taskBannerBusy: boolean;
@@ -347,13 +333,9 @@ export interface ChatScreenProps {
 
   // Composer (shared + remote + local)
   offlineNotice: { botKey: string; text: string } | undefined;
-  onDismissOfflineNotice(): void;
   onShowOfflineNotice(text: string): void;
   remoteApi: DesktopPanelApi | null;
   slashBusy: SlashCommandName | undefined;
-  composerMenuOpen: boolean;
-  onToggleComposerMenu(): void;
-  onCloseComposerMenu(): void;
   onChangeEditTurn(patch: Partial<Pick<ActiveEditingTurn, 'text' | 'bodyParts' | 'attachments'>>): void;
   onCancelEditTurn(): void;
   onSubmitEditedTurn(): void;
@@ -381,7 +363,6 @@ export interface ChatScreenProps {
   // Local composer specifics
   slash: ReturnType<typeof useSlashAutocomplete>;
   composerImageError: string;
-  onDismissComposerImageError(): void;
   imageUploading: boolean;
   onPickLocalImages(source: 'photos' | 'camera', pastedFiles?: File[]): void;
   localQueuedStripItems: UnifiedQueuedStripItem[];
@@ -413,15 +394,10 @@ export interface ChatScreenProps {
   contextStatus?: ContextStatus | null;
   contextStatusLoading?: boolean;
   onRefreshContextStatus?: () => void;
-  contextPopoverOpen?: boolean;
-  onContextPopoverOpenChange?: (open: boolean) => void;
   connectedToCenter?: boolean;
   modelBrokerIdentity?: DesktopIdentity | null;
   modelTargetDeviceId?: string;
-  modelPopoverOpen?: boolean;
-  onModelPopoverOpenChange?: (open: boolean) => void;
   onOpenChatModel?: () => void;
-  onOpenChatContext?: () => void;
   onOpenModelSettings?: () => void;
   onModelSwitched?: (prevName: string, nextName: string) => void;
   activeQuote?: QuoteReplyItem | null;
@@ -450,16 +426,11 @@ export function ChatScreen({
   botPanelConnected,
   toolScopeKey,
   action,
-  chatTopMenuOpen,
-  onToggleChatTopMenu,
-  onCloseChatTopMenu,
+  popover,
+  onPopoverChange,
   onBack,
   onOpenBotProfile,
-  onOpenBotDmList,
-  onSetPrimaryBot,
-  onRequestArchiveBot,
   onUnarchiveBot,
-  onRequestDeleteBot,
   onOpenClearConfirm,
   chatSearchOpen,
   chatSearchQuery,
@@ -470,7 +441,6 @@ export function ChatScreen({
   chatScrollRef,
   chatMessagesContentRef,
   onMessagesScroll,
-  onCancelJumpToBottom,
   chatHistoryLoading,
   visibleTurns,
   latestTurn,
@@ -543,9 +513,6 @@ export function ChatScreen({
   onShowOfflineNotice,
   remoteApi,
   slashBusy,
-  composerMenuOpen,
-  onToggleComposerMenu,
-  onCloseComposerMenu,
   onChangeEditTurn,
   onCancelEditTurn,
   onSubmitEditedTurn,
@@ -594,15 +561,10 @@ export function ChatScreen({
   contextStatus = null,
   contextStatusLoading = false,
   onRefreshContextStatus,
-  contextPopoverOpen,
-  onContextPopoverOpenChange,
   connectedToCenter = false,
   modelBrokerIdentity = null,
   modelTargetDeviceId,
-  modelPopoverOpen,
-  onModelPopoverOpenChange,
   onOpenChatModel,
-  onOpenChatContext,
   onOpenModelSettings,
   onModelSwitched,
   activeQuote = null,
@@ -1695,99 +1657,40 @@ export function ChatScreen({
   );
   const hasTaskQuote = !isArchived && !hasTaskPrompt && Boolean(activeBotTaskContext.showQuoteStrip && activeBotBannerTask);
 
-  const chatTopMenuItems = useMemo<PopoverMenuItem[]>(() => {
-    const items: PopoverMenuItem[] = [
-      {
-        key: 'profile',
-        label: t('查看资料', 'View Profile'),
-        icon: <User size={18} aria-hidden="true" />,
-        onSelect: () => onOpenBotProfile(activeBot),
-      },
-      {
-        key: 'dms',
-        label: t('查看 Bot 私聊', 'View Bot DMs'),
-        icon: <MessageSquare size={18} aria-hidden="true" />,
-        onSelect: () => onOpenBotDmList(activeBot),
-      },
-    ];
-    if (onOpenBrowser) {
-      items.push({
-        key: 'browser',
-        label: t('Bot 浏览器', 'Bot Browser'),
-        icon: <Globe size={18} aria-hidden="true" />,
-        onSelect: () => onOpenBrowser(),
-      });
-    }
-    items.push({
+  const chatTopMenuItems: PopoverMenuItem[] = [
+    {
       key: 'search',
-      label: t('在聊天中查找', 'Search in Chat'),
-      icon: <Search size={18} aria-hidden="true" />,
-      onSelect: () => onToggleChatSearch(),
-    });
-    items.push({
+      label: t('在聊天中查找', 'Search in chat'),
+      icon: <Search size={18} />,
+      onSelect: onToggleChatSearch,
+    },
+    {
       key: 'density',
       label: t('紧凑视图', 'Compact view'),
-      icon: <Minimize2 size={18} aria-hidden="true" />,
+      icon: <Minimize2 size={18} />,
       checked: density === 'compact',
       onSelect: toggleDensity,
+    },
+  ];
+  if (onOpenBrowser) {
+    chatTopMenuItems.push({
+      key: 'browser',
+      label: t('Bot 浏览器', 'Bot browser'),
+      icon: <Globe size={18} />,
+      onSelect: onOpenBrowser,
     });
-    if (!activeBot.isPrimary && !activeBot.archivedAt) {
-      items.push({
-        key: 'primary',
-        label: t('设为主 Bot', 'Set as Primary Bot'),
-        icon: <Star size={18} aria-hidden="true" />,
-        onSelect: () => onSetPrimaryBot(activeBot),
-      });
-      items.push({
-        key: 'archive',
-        label: t('归档 Bot', 'Archive Bot'),
-        icon: <Archive size={18} aria-hidden="true" />,
-        onSelect: () => onRequestArchiveBot(activeBot),
-      });
-    }
-    if (Boolean(activeBot.archivedAt)) {
-      items.push({
-        key: 'unarchive',
-        label: t('恢复 Bot', 'Unarchive Bot'),
-        icon: <RotateCcw size={18} aria-hidden="true" />,
-        onSelect: () => onUnarchiveBot(activeBot),
-      });
-    }
-    if (!activeBot.isPrimary) {
-      items.push({
-        key: 'delete',
-        label: t('永久删除 Bot', 'Permanently Delete Bot'),
-        icon: <Trash2 size={18} aria-hidden="true" />,
-        danger: true,
-        onSelect: () => onRequestDeleteBot(activeBot),
-      });
-    }
-    if (!activeBot.archivedAt) {
-      items.push({
-        key: 'clear',
-        label: t('清空当前对话', 'Clear History'),
-        icon: <Trash2 size={18} aria-hidden="true" />,
-        danger: true,
-        separatorBefore: true,
-        onSelect: () => onOpenClearConfirm(),
-      });
-    }
-    return items;
-  }, [
-    activeBot,
-    onOpenBotProfile,
-    onOpenBotDmList,
-    onOpenBrowser,
-    onToggleChatSearch,
-    density,
-    toggleDensity,
-    onSetPrimaryBot,
-    onRequestArchiveBot,
-    onUnarchiveBot,
-    onRequestDeleteBot,
-    onOpenClearConfirm,
-    t,
-  ]);
+  }
+  if (!isArchived) {
+    chatTopMenuItems.push({
+      key: 'clear',
+      label: t('清空当前对话', 'Clear conversation'),
+      icon: <Trash2 size={18} />,
+      danger: true,
+      separatorBefore: true,
+      disabled: localDraftLocked || Boolean(scopedEditing),
+      onSelect: onOpenClearConfirm,
+    });
+  }
 
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
@@ -2079,14 +1982,8 @@ export function ChatScreen({
         />
 
         <PopoverMenu
-          open={visible && chatTopMenuOpen}
-          onOpenChange={next => {
-            if (next) {
-              if (!chatTopMenuOpen) onToggleChatTopMenu();
-            } else if (chatTopMenuOpen) {
-              onCloseChatTopMenu();
-            }
-          }}
+          open={visible && popover === 'more'}
+          onOpenChange={open => onPopoverChange('more', open)}
           align="end"
           side="bottom"
           ariaLabel={t('更多选项', 'More options')}
@@ -2118,12 +2015,6 @@ export function ChatScreen({
         className="bot-chat-messages"
         ref={chatScrollRef}
         onScroll={onMessagesScroll}
-        onWheel={onCancelJumpToBottom}
-        onTouchStart={onCancelJumpToBottom}
-        onClick={() => {
-          if (composerMenuOpen) onCloseComposerMenu();
-          if (chatTopMenuOpen) onCloseChatTopMenu();
-        }}
       >
         {/* C7: 骨架屏、搜索无结果与空态统一放在同一绝对定位层内交叉淡入淡出，零布局位移 */}
         <div
@@ -2163,18 +2054,8 @@ export function ChatScreen({
               <h2>{activeBot.role}</h2>
               <p>
                 {activeBot.description ||
-                  t('点击顶部名称可管理头像、人设、定时任务与电脑屏幕。', 'Tap the top pill to manage avatar, persona, schedules, and computer screen.')}
+                  t('点顶部名称查看资料和设置。', 'Tap the name above for profile and settings.')}
               </p>
-              <button
-                type="button"
-                className="grok-profile-edit-pill"
-                style={{ marginTop: 4 }}
-                tabIndex={visible && showBotEmptyState ? 0 : -1}
-                aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
-                onClick={() => onOpenBotProfile(activeBot)}
-              >
-                {t('查看资料', 'View profile')}
-              </button>
             </div>
           </div>
         </div>
@@ -2365,8 +2246,6 @@ export function ChatScreen({
                             bubbleLongPressRef.current.timer = null;
                             if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
                             mobileHaptic('longPress');
-                            if (composerMenuOpen) onCloseComposerMenu();
-                            if (chatTopMenuOpen) onCloseChatTopMenu();
                             onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
                           }, 450);
                         } : undefined}
@@ -2527,8 +2406,8 @@ export function ChatScreen({
               fallbackBot={activeBot}
               connectedToCenter={connectedToCenter}
               disabled={isArchived}
-              open={modelPopoverOpen}
-              onOpenChange={onModelPopoverOpenChange}
+              open={popover === 'model'}
+              onOpenChange={open => onPopoverChange('model', open)}
               onOpenFullSettings={onOpenModelSettings}
               onModelSwitched={onModelSwitched}
               align="start"
@@ -2546,8 +2425,8 @@ export function ChatScreen({
                 (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))
               }
               compacting={slashBusy === '/compact'}
-              open={contextPopoverOpen}
-              onOpenChange={onContextPopoverOpenChange}
+              open={popover === 'context'}
+              onOpenChange={open => onPopoverChange('context', open)}
               align="end"
               side="top"
             />
@@ -2568,16 +2447,6 @@ export function ChatScreen({
               >
                 {t('立即恢复', 'Restore')}
               </button>
-              {!activeBot.isPrimary && (
-                <button
-                  type="button"
-                  className="hub-outline-btn danger"
-                  disabled={action.busy}
-                  onClick={() => onRequestDeleteBot(activeBot)}
-                >
-                  {t('永久删除 Bot', 'Permanently Delete')}
-                </button>
-              )}
             </div>
           </div>
         ) : isRemoteComposer && activeBot.remoteIdentity && remoteApi ? (
@@ -2600,8 +2469,8 @@ export function ChatScreen({
             onSubmitEditTurn={onSubmitEditedTurn}
             online={remoteConnected && activeBot.online !== false}
             onOffline={() => onShowOfflineNotice(t('目标离线，请恢复连接后再试。', 'Target offline; try again after reconnecting.'))}
-            composerMenuOpen={visible && composerMenuOpen}
-            onToggleComposerMenu={onToggleComposerMenu}
+            composerMenuOpen={popover === 'attach'}
+            onComposerMenuChange={open => onPopoverChange('attach', open)}
             onRunCommand={handleRunSlashCommand}
             commandBusy={Boolean(slashBusy)}
             canStop={canStopBot}
@@ -2645,7 +2514,7 @@ export function ChatScreen({
             onClearQuote={() => onSetActiveQuote?.(null)}
             onRestoreQuote={quote => onSetActiveQuote?.(quote)}
             onOpenModel={onOpenChatModel}
-            onOpenContext={onOpenChatContext}
+            onOpenContext={() => onPopoverChange('context', true)}
           />
         ) : activeBot.hostKind === 'remote' ? (
           <p className="hint" role="status">{t('连接目标设备后可输入消息。', 'Connect to the device to enter a message.')}</p>
@@ -2746,14 +2615,8 @@ export function ChatScreen({
 
             <div ref={localComposerRowRef} className="grok-composer-row">
               <ComposerPlusMenu
-                open={visible && composerMenuOpen}
-                onOpenChange={next => {
-                  if (next) {
-                    if (!composerMenuOpen) onToggleComposerMenu();
-                  } else if (composerMenuOpen) {
-                    onCloseComposerMenu();
-                  }
-                }}
+                open={popover === 'attach'}
+                onOpenChange={open => onPopoverChange('attach', open)}
                 inTauriUi={inTauriUi}
                 imageDisabled={
                   localDraftLocked ||
@@ -2762,8 +2625,6 @@ export function ChatScreen({
                 }
                 onPickPhotos={() => onPickLocalImages('photos')}
                 onPickCamera={() => onPickLocalImages('camera')}
-                clearDisabled={localDraftLocked || Boolean(scopedEditing)}
-                onRequestClear={onOpenClearConfirm}
               />
 
               <div className={`grok-composer-pill${scopedEditing ? ' is-editing' : ''}`}>

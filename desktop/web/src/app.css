@@ -727,12 +727,11 @@ dialog::backdrop { background: var(--scrim); }
 
 /* composer (grok pill family) */
 .grok-chat-composer-area { flex: none; position: relative; padding: 6px 14px 12px; background: var(--bg); }
-.bot-plus-popover, .bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up var(--dur-base) var(--ease-out) both; }
-.bot-plus-popover button, .bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 42px; padding: 8px 12px; border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; font-size: .92rem; font-weight: 500; }
+.bot-slash-popover { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); z-index: var(--z-popover); background: var(--surface-overlay); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 6px; box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 2px; transform-origin: bottom left; animation: grok-pop-up var(--dur-base) var(--ease-out) both; }
+.bot-slash-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; width: 100%; min-height: 42px; padding: 8px 12px; border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; font-size: .92rem; font-weight: 500; }
 @media (hover: hover) and (pointer: fine) {
-  .bot-plus-popover button:hover, .bot-slash-item:hover { background: var(--surface-1); }
+  .bot-slash-item:hover { background: var(--surface-1); }
 }
-.bot-plus-popover button.danger { color: var(--danger); }
 .bot-slash-item code { font-weight: 650; color: var(--brand); }
 .bot-slash-item { cursor: pointer; }
 .bot-slash-item.active { background: var(--surface); }
@@ -991,7 +990,7 @@ dialog::backdrop { background: var(--scrim); }
 }
 .grok-floating-menu button.danger { color: var(--danger); }
 .hub-circle-btn, .grok-floating-circle-btn { width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: var(--surface-elevated); display: inline-flex; align-items: center; justify-content: center; color: var(--text); transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
-.hub-circle-btn:active, .grok-floating-circle-btn:active, .grok-chat-center-pill:active, .hub-hero-button:active, .grok-profile-edit-pill:active, .grok-done-pill-btn:active, .grok-composer-plus-circle:active { transform: scale(.96); }
+.hub-circle-btn:active, .grok-floating-circle-btn:active, .grok-chat-center-pill:active, .hub-hero-button:active, .grok-done-pill-btn:active, .grok-composer-plus-circle:active { transform: scale(.96); }
 
 /* ————— Hub sidebar shared classes (hero strip / search / bot rows) ————— */
 
@@ -1125,7 +1124,6 @@ dialog::backdrop { background: var(--scrim); }
 .grok-avatar-pencil-badge { position: absolute; right: -2px; bottom: -2px; width: 36px; height: 36px; border-radius: var(--radius-full); background: var(--surface-raised); border: 1px solid var(--border-default); box-shadow: var(--shadow-control); display: inline-flex; align-items: center; justify-content: center; color: var(--ink-primary); }
 .grok-profile-title { margin: 2px 0 0; font-size: 1.3rem; font-weight: 700; color: var(--text); }
 .grok-profile-subtitle { margin: -4px 0 0; font-size: .9rem; color: var(--muted); }
-.grok-profile-edit-pill { min-height: 36px; padding: 6px 20px; border-radius: 999px; border: 0; background: var(--surface); color: var(--text); font-size: .9rem; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 .grok-avatar-big-preview { display: flex; align-items: center; justify-content: center; padding: 14px 0 18px; }
 .grok-avatar-card { flex-shrink: 0; border-radius: var(--radius-lg); background: var(--surface-raised); border: 1px solid var(--border-subtle); padding: 20px 16px 14px; display: flex; flex-direction: column; gap: 22px; }
 .grok-shapes-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; justify-items: center; align-items: center; }
