@@ -99,9 +99,7 @@ export interface RemotePendingComposerProps {
   onRunCommand(command: SlashCommandName): Promise<boolean>;
   /** 顶栏菜单等 Host 侧发起的命令执行中：锁住输入与发送，避免绕过。 */
   commandBusy?: boolean;
-  /** 停止此 Bot：调用方等待 Promise；失败由调用方统一提示，此处不吞错。 */
-  onAbort(): Promise<unknown>;
-  onRequestStop(stop: () => void): void;
+  onRequestStop(): void;
   updateRemoteRequest(input: RemoteRequestInput, update: RemoteRequestUpdate): boolean;
   pending?: ChatPending;
   readRecoveryEntry(): ChatPendingEntry | undefined;
@@ -147,7 +145,6 @@ export function RemotePendingComposer({
   onComposerMenuChange,
   onRunCommand,
   commandBusy,
-  onAbort,
   onRequestStop,
   updateRemoteRequest,
   pending,
@@ -196,13 +193,6 @@ export function RemotePendingComposer({
   });
   const setImageError = useCallback((text: string) => {
     setImageErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
-  }, []);
-  const [stopErrorState, setStopErrorState] = useState<{ text: string; seq: number }>({
-    text: '',
-    seq: 0,
-  });
-  const setStopError = useCallback((text: string) => {
-    setStopErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
   }, []);
   /** 选图/上传在途：禁重复选择与发送（state 驱动 UI disabled）；归属冻结到发起时的 identity/botId/composerKey。 */
   const [imageUploading, setImageUploading] = useState(false);
@@ -295,21 +285,17 @@ export function RemotePendingComposer({
     return () => { queueEditorRef.current = null; };
   });
 
-  const primaryErrorText = noticeState.text || stopErrorState.text;
-  const primaryErrorTone: NoticeTone = noticeState.text ? noticeState.tone : 'error';
-  const primaryErrorSeq = noticeState.text ? noticeState.seq : stopErrorState.seq;
-
   useEffect(() => {
-    if (primaryErrorText) {
+    if (noticeState.text) {
       notify({
         id: errorNoticeId,
-        tone: primaryErrorTone,
-        title: primaryErrorText,
+        tone: noticeState.tone,
+        title: noticeState.text,
       });
     } else {
       dismiss(errorNoticeId);
     }
-  }, [primaryErrorText, primaryErrorTone, primaryErrorSeq, errorNoticeId, notify, dismiss]);
+  }, [noticeState.text, noticeState.tone, noticeState.seq, errorNoticeId, notify, dismiss]);
 
   useEffect(() => {
     if (imageErrorState.text) {
@@ -625,19 +611,6 @@ export function RemotePendingComposer({
       if (mountedRef.current) setFileUploading(false);
     }
   }, [filesTransport, fileUploading, composer, onChangeEditTurn, notify, botNoticeKey, t]);
-  /** 停止与发送并存、独立：不被 attempt/上传/action.busy 锁禁，只防重复。 */
-  const stopBusy = Boolean(stopping);
-  const runAbort = async () => {
-    if (stopBusy) return;
-    const session = draftSessionRef.current;
-    setNotice('');
-    setStopError('');
-    try {
-      await onAbort();
-    } catch (error) {
-      if (mountedRef.current && draftSessionRef.current === session) setStopError(errorText(error));
-    }
-  };
 
   const commitDisposition = (input: RemoteRequestInput,
     outcome: Pick<ReconcileOutcome, 'disposition' | 'receipt' | 'errorCode' | 'recordId'>,
@@ -728,10 +701,7 @@ export function RemotePendingComposer({
           draftSessionRef.current += 1;
           composer.editText('');
         }
-        if (mountedRef.current) {
-          setNotice('');
-          if (command === '/clear') setStopError('');
-        }
+        if (mountedRef.current) setNotice('');
       }
     } catch (error) {
       if (mountedRef.current) setNotice(errorText(error));
@@ -771,7 +741,7 @@ export function RemotePendingComposer({
     phase: activity.phase,
     online,
     isSending: isRemoteSending,
-    isStopping: stopBusy,
+    isStopping: stopping,
     hasDraft: hasRemoteDraft,
     canStop,
   });
@@ -968,7 +938,7 @@ export function RemotePendingComposer({
             stopping={isStoppingPhase}
             onSend={send}
             onCancelEdit={onCancelEditTurn}
-            onStop={() => onRequestStop(runAbort)}
+            onStop={onRequestStop}
           />
         }
       >

@@ -707,8 +707,6 @@ export function HostPage({
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [clearNotice, setClearNotice] = useState('');
-  /** 停止失败单独提示，与 action.error（发送等）分开保留；成功由 Host activity stopped 呈现。 */
-  const [stopError, setStopError] = useState('');
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [offlineNotice, setOfflineNotice] = useState<{ botKey: string; text: string }>();
   const [voiceCapturing, setVoiceCapturing] = useState<{ botId: string; requestId: string }>();
@@ -786,7 +784,6 @@ export function HostPage({
     setActiveQuote(null);
     setChatPopover(null);
     setComposerImageError('');
-    setStopError('');
     setPendingRemoteQuote(null);
     setLocalDraftSessionKey(v => v + 1);
     if (voiceCapturingRef.current) {
@@ -4016,7 +4013,6 @@ export function HostPage({
           chatSubmissionRef.current = undefined;
           setChatReceipt(prev => (prev?.requestId === preClearSubmission.requestId ? undefined : prev));
         }
-        setStopError('');
         setActionError('');
         chatHistoryEpoch.current += 1;
         chatHistoryReceipt.current = undefined;
@@ -4068,8 +4064,8 @@ export function HostPage({
   }, [activeBot, activeChatPending, applyCutoff, commitChatDraft, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
 
   /** 停止在途按 bot.key 去重：切换 Bot 不复用其他 Bot 的 abort Promise。 */
-  const stopInFlightRef = useRef(new Map<string, Promise<unknown>>());
-  const [stopping, setStopping] = useState<Set<string>>(() => new Set());
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
+  const stoppingRef = useRef(stopping);
 
   const sendMessage = (delivery: TurnDeliveryMode = 'followUp') =>
     action.run(async () => {
@@ -4087,7 +4083,7 @@ export function HostPage({
       const effectiveLive = isStaleLiveState(botLive, getCutoff(bot.key, botScopeKey)) ? undefined : botLive;
       const currentActivity = resolveBotActivity(effectiveLive);
       if (
-        stopping.has(bot.key) ||
+        stoppingRef.current.has(bot.key) ||
         currentActivity.phase === 'stopping' ||
         isBotPreLlmPhase(currentActivity.phase)
       ) {
@@ -5522,26 +5518,33 @@ export function HostPage({
     };
   }
 
-  function requestStopBot(bot: UnifiedBotItem): Promise<unknown> {
-    const inflight = stopInFlightRef.current.get(bot.key);
-    if (inflight) return inflight;
-    const task = (async () => {
+  const stopNoticeId = `chat-stop-error:${activeBot?.key}`;
+  useLayoutEffect(() => () => dismiss(stopNoticeId), [dismiss, stopNoticeId, recallOwner]);
+
+  async function requestStopBot(bot: UnifiedBotItem) {
+    if (stoppingRef.current.has(bot.key)) return;
+    // Lock synchronously: two clicks can arrive before React commits the disabled button.
+    stoppingRef.current = new Set(stoppingRef.current).add(bot.key);
+    setStopping(stoppingRef.current);
+    dismiss(stopNoticeId);
+    const session = chatComposerSessionRef.current;
+    let remoteEditor: QueueRecallEditor | null = null;
+    try {
       const { target, abort } = captureBotQueue(bot, 'stop');
+      // 远端编辑器携带草稿代次；发起时就不可用也要提示停止或撤回失败。
+      if (bot.hostKind === 'remote' && target.editor?.current()) remoteEditor = target.editor;
       await stopWithQueueRecall(target, abort);
-    })();
-    stopInFlightRef.current.set(bot.key, task);
-    setStopping(prev => (prev.has(bot.key) ? prev : new Set(prev).add(bot.key)));
-    const cleanup = () => {
-      if (stopInFlightRef.current.get(bot.key) === task) stopInFlightRef.current.delete(bot.key);
-      setStopping(prev => {
-        if (!prev.has(bot.key)) return prev;
-        const next = new Set(prev);
-        next.delete(bot.key);
-        return next;
-      });
-    };
-    task.then(cleanup, cleanup);
-    return task;
+    } catch (error) {
+      if (recallOwnerRef.current !== recallOwner || chatComposerSessionRef.current !== session ||
+          (bot.remoteIdentity && !sameBrokerSession(remoteClientRef.current?.api.identity, bot.remoteIdentity)) ||
+          (remoteEditor && !remoteEditor.current())) return;
+      notify({ id: stopNoticeId, tone: 'error', title: errorText(error) });
+    } finally {
+      const next = new Set(stoppingRef.current);
+      next.delete(bot.key);
+      stoppingRef.current = next;
+      setStopping(next);
+    }
   }
 
   function reportQueueError(bot: UnifiedBotItem, error: unknown) {
@@ -7228,22 +7231,12 @@ export function HostPage({
           googleContext={mobileGoogleContext}
           onOpenBrowser={openBotBrowser}
           browserTakeoverHint={browserTakeoverHint}
-          onRequestStop={stop.request}
+          onRequestStop={() => stop.request(() => requestStopBot(chatScreenBot))}
           canStopBot={canStopBot}
           isStoppingBot={isStoppingBot}
           queueActionBusy={queueActionBusy}
-          stopError={stopError}
           onRetryAdmission={requestId => void retryAdmission(requestId)}
           onRestoreFailedAdmission={requestId => void recallBotQueued([{ source: 'host', requestId }])}
-          onStopBot={bot => {
-            const scopeKey = scopeForBotRef.current(bot);
-            const capturedSession = chatComposerSessionRef.current;
-            setStopError('');
-            requestStopBot(bot).then(
-              () => { if (isSameChatComposerSession(scopeKey, capturedSession)) setStopError(''); },
-              error => { if (isSameChatComposerSession(scopeKey, capturedSession)) setStopError(errorText(error)); },
-            );
-          }}
           taskScopeKey={taskScopeKey}
           taskActionFailures={taskActionFailures}
           retryingTaskActionKey={retryingTaskActionKey}
@@ -7336,9 +7329,6 @@ export function HostPage({
           onSubmitEditedTurn={() => void submitEditedTurn()}
           onRunSlashCommand={runSlashCommand}
           remoteQueueEditorRef={remoteQueueEditorRef}
-          onAbortRemote={async () => {
-            await requestStopBot(chatScreenBot);
-          }}
           readRecoveryEntry={() => currentRemoteView() ? pendingByBot.current.get(chatScreenPendingSlot) : undefined}
           updateRemoteRequest={(input, update) => {
             const { requestId, text, bodyParts, attachments, delivery } = input;

@@ -292,14 +292,12 @@ export interface ChatScreenProps {
   browserTakeoverHint?: string | null;
 
   // Admission & stop actions
-  onRequestStop(stop: () => void): void;
+  onRequestStop(): void;
   canStopBot: boolean;
   isStoppingBot: boolean;
   queueActionBusy: boolean;
-  stopError: string;
   onRetryAdmission(requestId: string): void;
   onRestoreFailedAdmission(requestId: string): void;
-  onStopBot(bot: MobileBotItem): void;
 
   // Tasks integration
   taskScopeKey: string;
@@ -333,7 +331,6 @@ export interface ChatScreenProps {
   onCancelEditTurn(): void;
   onSubmitEditedTurn(): void;
   onRunSlashCommand(command: SlashCommandName): Promise<boolean>;
-  onAbortRemote(): Promise<unknown>;
   remoteQueueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   updateRemoteRequest: RemotePendingComposerProps['updateRemoteRequest'];
   readRecoveryEntry: RemotePendingComposerProps['readRecoveryEntry'];
@@ -466,10 +463,8 @@ export function ChatScreen({
   canStopBot,
   isStoppingBot,
   queueActionBusy,
-  stopError,
   onRetryAdmission,
   onRestoreFailedAdmission,
-  onStopBot,
   taskScopeKey,
   taskActionFailures,
   retryingTaskActionKey,
@@ -497,7 +492,6 @@ export function ChatScreen({
   onCancelEditTurn,
   onSubmitEditedTurn,
   onRunSlashCommand,
-  onAbortRemote,
   remoteQueueEditorRef,
   updateRemoteRequest,
   readRecoveryEntry,
@@ -687,7 +681,7 @@ export function ChatScreen({
     });
   }, [chatLoadMessage, activeBot.key, notify, dismiss]);
 
-  // C6: 本机输入区异步错误（stopError / action.error）走 F1 浮层。
+  // C6: 本机输入区异步错误走 F1 浮层。
   const isRemoteComposer =
     !activeBot.archivedAt &&
     activeBot.hostKind === 'remote' &&
@@ -695,7 +689,7 @@ export function ChatScreen({
     Boolean(remoteApi);
   const composerAsyncError =
     visible && !activeBot.archivedAt && !isRemoteComposer
-      ? (stopError || action.error).trim()
+      ? action.error.trim()
       : '';
 
   const prevComposerAsyncErrorRef = useRef('');
@@ -1258,7 +1252,6 @@ export function ChatScreen({
     el.scrollLeft = el.scrollWidth;
   }, [isLocalVoiceActive, voicePartialText]);
 
-  const requestBotStop = useCallback(() => onRequestStop(() => onStopBot(activeBot)), [onRequestStop, onStopBot, activeBot]);
   const retryableAdmissionId = chatTurnAdmission?.phase === 'failed' && chatPending?.botKey === activeBot.key &&
     chatPending.scopeKey === activeChatScope && chatPending.requestId === chatTurnAdmission.requestId
     ? chatTurnAdmission.requestId : null;
@@ -1293,7 +1286,7 @@ export function ChatScreen({
             label: t('取消', 'Cancel'),
             tone: 'danger',
             disabled: isStoppingBot,
-            onClick: requestBotStop,
+            onClick: onRequestStop,
           });
         }
       }
@@ -1326,7 +1319,7 @@ export function ChatScreen({
     canStopBot,
     isStoppingBot,
     queueActionBusy,
-    requestBotStop,
+    onRequestStop,
     t,
   ]);
 
@@ -2388,7 +2381,6 @@ export function ChatScreen({
             stopping={isStoppingBot}
             showComposerStop={showComposerStop}
             onRequestStop={onRequestStop}
-            onAbort={onAbortRemote}
             pending={activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.botKey === activeBot.key ? chatPending : undefined}
             readRecoveryEntry={readRecoveryEntry}
             blocked={sendingReceipt && (!chatPending || (chatPending.scopeKey === activeChatScope && chatPending.botKey === activeBot.key))}
@@ -2552,7 +2544,7 @@ export function ChatScreen({
                   stopping={isStoppingChat}
                   onSend={handleSendLocalMessage}
                   onCancelEdit={onCancelEditTurn}
-                  onStop={requestBotStop}
+                  onStop={onRequestStop}
                   voiceButton={!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showComposerStop && !isStoppingChat)) ? (
                     <button
                       type="button"
