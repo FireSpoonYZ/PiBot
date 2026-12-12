@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type * as React from 'react';
 import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
@@ -10,6 +10,7 @@ import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
 import { currentBotModelRefs } from './botModelDisplay';
 import { readTabCache, writeTabCache } from './cache';
+import { createBotRecords, botCreateAttempt, botCreateReceipt, initialBotModelPatch, pendingBotCreation, type BotCreation } from './createBot';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
 import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
@@ -29,6 +30,7 @@ import {
   botKey,
   formatCountdown,
   formatTime,
+  newRequestId,
   platformLabel,
   useCaTabNotices,
   useUiLocale,
@@ -126,7 +128,8 @@ type DevicesModal =
   | null
   | { kind: 'pairing' }
   | { kind: 'ca' }
-  | { kind: 'create-bot'; device: CenterDevice }
+  | { kind: 'create-bot'; device: CenterDevice; error?: string }
+  | { kind: 'abandon-create'; record: BotCreation }
   | { kind: 'remove-device'; device: CenterDevice }
   | { kind: 'delete-bot'; bot: CenterBotRef };
 
@@ -135,6 +138,7 @@ interface DevicesCacheData {
   bots: CenterBotRef[];
   picker: ModelPickerResponse | null;
   pendingPairing: PendingPairingState | null;
+  creations: ReturnType<typeof createBotRecords>;
   runtimeByDevice?: Record<string, DeviceRuntimeStatus>;
 }
 
@@ -248,14 +252,10 @@ export function DevicesTab({
   const [caFormError, setCaFormError] = useState('');
   const [caFormNotice, setCaFormNotice] = useState('');
 
-  // Create Bot modal state
-  const [newBotRole, setNewBotRole] = useState('');
-  const [newBotDesc, setNewBotDesc] = useState('');
-  const [newBotCwd, setNewBotCwd] = useState('');
-  const [newBotPrimary, setNewBotPrimary] = useState(false);
-  const [newBotModelRef, setNewBotModelRef] = useState('');
-  const [createBotBusy, setCreateBotBusy] = useState(false);
-  const [createBotFormError, setCreateBotFormError] = useState('');
+  const [creations] = useState(() => initialCache?.creations ?? createBotRecords());
+  const createRecords = useSyncExternalStore(creations.subscribe, creations.read, creations.read);
+  const createGeneration = useRef(0);
+  useLayoutEffect(() => () => { createGeneration.current += 1; }, [api, cacheKey]);
 
   // In-page Bot configuration sub-view (used when onConfigureBot is not supplied)
   const [cfgBot, setCfgBot] = useState<CenterBotRef | null>(null);
@@ -429,9 +429,20 @@ export function DevicesTab({
       bots,
       picker,
       pendingPairing,
+      creations,
       runtimeByDevice,
     });
-  }, [bots, cacheKey, devices, hasLoaded, pendingPairing, picker, runtimeByDevice]);
+  }, [bots, cacheKey, creations, devices, hasLoaded, pendingPairing, picker, runtimeByDevice]);
+
+  useEffect(() => {
+    for (const record of createRecords) {
+      if (record.status !== 'created') continue;
+      const { bot } = record;
+      if (!bots.some(b => b.deviceId === bot.deviceId && b.botId === bot.botId)) continue;
+      creations.replace(record, null);
+      if (!activeModal && !cfgBot) setNotice(t(`已创建 Bot「${bot.name}」`, `Created Bot "${bot.name}"`));
+    }
+  }, [activeModal, bots, cfgBot, createRecords, creations, setNotice, t]);
 
   const hasInFlightRuntime = useMemo(
     () =>
@@ -664,57 +675,56 @@ export function DevicesTab({
     }
   };
 
-  const openCreateBotModal = (device: CenterDevice) => {
-    setNewBotRole('');
-    setNewBotDesc('');
-    setNewBotCwd('');
-    setNewBotPrimary(false);
-    setNewBotModelRef('');
-    setCreateBotFormError('');
-    setActiveModal({ kind: 'create-bot', device });
-  };
-
   // Bot actions
-  const handleCreateBot = async (e: React.FormEvent) => {
+  const handleCreateBot = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (activeModal?.kind !== 'create-bot') return;
-    const targetDevice = activeModal.device;
-    const role = newBotRole.trim();
-    if (!role) {
-      setCreateBotFormError(t('请填写 Bot 名称后再创建', 'Enter a Bot name before creating'));
+    const { deviceId } = activeModal.device;
+    if (pendingBotCreation(creations.read(), deviceId)) return;
+    const attempt = botCreateAttempt(activeModal.device, new FormData(e.currentTarget), newRequestId());
+    const { body, modelRef } = attempt;
+    if (!body.role) {
+      setActiveModal({ ...activeModal, error: t('请填写 Bot 名称后再创建', 'Enter a Bot name before creating') });
       return;
     }
-    setCreateBotBusy(true);
-    setCreateBotFormError('');
+    const sending: BotCreation = { status: 'sending', attempt };
+    const generation = createGeneration.current;
+    const current = () => generation === createGeneration.current &&
+      readTabCache<DevicesCacheData>(cacheKey, 'devices')?.data.creations === creations;
+    creations.replace(null, sending);
+    let receipt: BotCreation | null;
+    let correction: DevicesModal = null;
     try {
-      const created = await api.createBot(targetDevice.deviceId, {
-        role,
-        ...(newBotDesc.trim() ? { description: newBotDesc.trim() } : {}),
-        ...(newBotCwd.trim() ? { cwd: newBotCwd.trim() } : {}),
-        makePrimary: newBotPrimary,
-      });
-      if (newBotModelRef) {
-        const currentCfg = await api.getBotModelConfig(targetDevice.deviceId, created.botId);
-        await api.putBotModelConfig(targetDevice.deviceId, created.botId, {
-          expectedRevision: currentCfg.revision,
-          value: applyBotModelOverridePatch(currentCfg.overrides, { modelRef: newBotModelRef }),
-        });
-      }
-      setActiveModal(null);
-      setNewBotRole('');
-      setNewBotDesc('');
-      setNewBotCwd('');
-      setNewBotPrimary(false);
-      setNewBotModelRef('');
-      await loadAll();
-      setNotice(t(`已创建 Bot「${created.name}」`, `Created Bot "${created.name}"`));
+      receipt = botCreateReceipt(attempt, await api.createBot(deviceId, body));
     } catch (err) {
-      setCreateBotFormError(
-        errorMessage(err, t('创建 Bot 失败，请检查名称与设备状态后重试', 'Failed to create Bot. Check the name and device status, then try again.')),
-      );
-    } finally {
-      setCreateBotBusy(false);
+      receipt = botCreateReceipt(attempt, undefined, err);
+      if (!receipt && current()) {
+        const error = errorMessage(err, t('创建请求被拒绝，请检查名称与工作目录', 'Creation rejected. Check the name and working directory.'));
+        correction = { ...activeModal, error };
+      }
     }
+    creations.replace(sending, receipt);
+    setActiveModal(prev => prev === activeModal ? correction : prev);
+    if (!receipt || !('bot' in receipt)) return;
+
+    const { bot } = receipt;
+    if (modelRef) {
+      let result: BotCreation = { status: 'model-unconfirmed', bot };
+      if (current()) {
+        try {
+          const cfg = await api.getBotModelConfig(deviceId, bot.botId);
+          if (current()) {
+            const patch = initialBotModelPatch(cfg, modelRef, t);
+            if (patch) await api.putBotModelConfig(deviceId, bot.botId, patch);
+            result = { status: 'created', bot };
+          }
+        } catch (err) {
+          result.detail = errorMessage(err);
+        }
+      }
+      creations.replace(receipt, result);
+    }
+    if (current()) void runLoad();
   };
 
   const handleBotMenuAction = async (
@@ -1669,8 +1679,69 @@ export function DevicesTab({
     );
   };
 
+  const configureBot = (bot: CenterBotRef) => {
+    if (onConfigureBot) onConfigureBot(bot.deviceId, bot.botId);
+    else void openBuiltinBotConfig(bot);
+  };
+
+  const renderCreateNotice = (record: BotCreation) => {
+    if ('attempt' in record) {
+      const { device, body } = record.attempt;
+      if (record.status === 'sending') {
+        if (activeModal?.kind === 'create-bot' && activeModal.device.deviceId === device.deviceId) return null;
+        return <CaNotice key={body.requestId}>{t(`正在创建「${body.role}」…`, `Creating "${body.role}"…`)}</CaNotice>;
+      }
+      return (
+        <CaNotice key={body.requestId} tone="warn" action={
+          <>
+            <button type="button" className="ca-btn ca-btn-sm" disabled={refreshing} onClick={() => void runLoad()}>
+              {t('刷新设备列表', 'Refresh devices')}
+            </button>
+            <button type="button" className="ca-btn ca-btn-danger ca-btn-sm" onClick={() => setActiveModal({ kind: 'abandon-create', record })}>
+              {t('放弃原请求', 'Discard request')}
+            </button>
+          </>
+        }>
+          <span role="alert">{t(`「${device.name}」上「${body.role}」可能已创建，请先检查列表。`,
+            `"${body.role}" may already exist on "${device.name}". Check the list first.`)}</span>
+        </CaNotice>
+      );
+    }
+    const { bot } = record;
+    const key = botKey(bot.deviceId, bot.botId);
+    if (record.status === 'setting-model') {
+      return <CaNotice key={key}>{t(`Bot「${bot.name}」已创建，正在设置模型…`, `Bot "${bot.name}" created. Setting the model…`)}</CaNotice>;
+    }
+    const incomplete = record.status === 'model-unconfirmed';
+    const currentBot = bots.find(b => b.deviceId === bot.deviceId && b.botId === bot.botId) ?? bot;
+    return (
+      <CaNotice key={key} tone={incomplete ? 'warn' : 'ok'} action={
+        <>
+          {incomplete ? (
+            <button type="button" className="ca-btn ca-btn-sm" onClick={() => configureBot(currentBot)}>
+              {t('去配置', 'Configure Bot')}
+            </button>
+          ) : (
+            <button type="button" className="ca-btn ca-btn-sm" disabled={refreshing} onClick={() => void runLoad()}>
+              {t('刷新列表', 'Refresh list')}
+            </button>
+          )}
+          <button type="button" className="ca-btn ca-btn-ghost ca-btn-icon" aria-label={t('关闭提示', 'Dismiss')} onClick={() => creations.replace(record, null)}>
+            <X size={14} aria-hidden="true" />
+          </button>
+        </>
+      }>
+        <span role="status">{incomplete
+          ? t(`「${currentBot.name}」已创建，模型设置待核对。`, `Created "${currentBot.name}". Check its model settings.`)
+          : t(`已创建 Bot「${bot.name}」`, `Created Bot "${bot.name}"`)}</span>
+        {record.detail && <div className="ca-muted">{record.detail}</div>}
+      </CaNotice>
+    );
+  };
+
   const renderDevicesOverview = () => (
     <>
+      {createRecords.map(renderCreateNotice)}
       {/* Active unredeemed pairing code bar (closing modal does not revoke it) */}
       {pendingPairing && (
         <div className="smooth-expand-mount">
@@ -1842,7 +1913,8 @@ export function DevicesTab({
                   <button
                     type="button"
                     className="ca-btn ca-btn-sm"
-                    onClick={() => openCreateBotModal(device)}
+                    disabled={pendingBotCreation(createRecords, device.deviceId)}
+                    onClick={() => setActiveModal({ kind: 'create-bot', device })}
                   >
                     <Plus size={13} aria-hidden="true" />
                     <span>{t('新建 Bot', 'New Bot')}</span>
@@ -1874,7 +1946,7 @@ export function DevicesTab({
               <div className="ca-list">
                 {devBots.length === 0 ? (
                   <div className="ca-empty">
-                    {t('此设备暂无 Bot，点击上方「新建 Bot」创建', 'No Bots on this device yet. Click "New Bot" above to create one.')}
+                    {t('列表中暂无 Bot', 'No Bots listed yet')}
                   </div>
                 ) : (
                   devBots.map(bot => {
@@ -1898,10 +1970,7 @@ export function DevicesTab({
                           <button
                             type="button"
                             className="ca-btn ca-btn-sm"
-                            onClick={() => {
-                              if (onConfigureBot) onConfigureBot(bot.deviceId, bot.botId);
-                              else void openBuiltinBotConfig(bot);
-                            }}
+                            onClick={() => configureBot(bot)}
                           >
                             {t('配置', 'Configure')}
                           </button>
@@ -1973,7 +2042,8 @@ export function DevicesTab({
     </>
   );
 
-  const createBotDevice = activeModal?.kind === 'create-bot' ? activeModal.device : null;
+  const createModal = activeModal?.kind === 'create-bot' ? activeModal : null;
+  const createBotBusy = Boolean(createModal && pendingBotCreation(createRecords, createModal.device.deviceId));
   const deviceToRemove = activeModal?.kind === 'remove-device' ? activeModal.device : null;
   const botToDelete = activeModal?.kind === 'delete-bot' ? activeModal.bot : null;
 
@@ -2129,18 +2199,15 @@ export function DevicesTab({
 
       {/* Single modal slot: Create Bot */}
       <CaModal
-        open={Boolean(createBotDevice)}
+        open={Boolean(createModal)}
         onOpenChange={open => {
-          if (!open && !createBotBusy) {
-            setCreateBotFormError('');
-            setActiveModal(null);
-          }
+          if (!open && !createBotBusy) setActiveModal(null);
         }}
-        title={t(`在「${createBotDevice?.name ?? ''}」新建 Bot`, `New Bot on "${createBotDevice?.name ?? ''}"`)}
+        title={t(`在「${createModal?.device.name ?? ''}」新建 Bot`, `New Bot on "${createModal?.device.name ?? ''}"`)}
         variant="modal"
       >
-        <form className="ca-form-stack" onSubmit={e => void handleCreateBot(e)}>
-          {createBotFormError && <CaNotice tone="danger">{createBotFormError}</CaNotice>}
+        <form key={createModal?.device.deviceId} className="ca-form-stack" onSubmit={e => void handleCreateBot(e)}>
+          {!createBotBusy && createModal?.error && <CaNotice tone="danger">{createModal.error}</CaNotice>}
 
           <div className="ca-field">
             <label className="ca-field-label" htmlFor={`${idPrefix}-new-bot-role`}>
@@ -2153,8 +2220,7 @@ export function DevicesTab({
               required
               disabled={createBotBusy}
               placeholder={t('例如：代码助手 / 运维助理', 'e.g. Coding Assistant / Ops Helper')}
-              value={newBotRole}
-              onChange={e => setNewBotRole(e.target.value)}
+              name="role"
             />
           </div>
 
@@ -2164,8 +2230,7 @@ export function DevicesTab({
               id={`${idPrefix}-new-bot-model`}
               className="ca-select"
               disabled={createBotBusy}
-              value={newBotModelRef}
-              onChange={e => setNewBotModelRef(e.target.value)}
+              name="modelRef"
             >
               <option value="">{t(`跟随默认（${globalDefaultName}）`, `Follow default (${globalDefaultName})`)}</option>
               {sortedPickerModels.map(m => (
@@ -2184,8 +2249,7 @@ export function DevicesTab({
               className="ca-input"
               disabled={createBotBusy}
               placeholder={t('简述职责或定位', 'Briefly describe its role')}
-              value={newBotDesc}
-              onChange={e => setNewBotDesc(e.target.value)}
+              name="description"
             />
           </div>
 
@@ -2197,8 +2261,7 @@ export function DevicesTab({
               className="ca-input ca-mono"
               disabled={createBotBusy}
               placeholder={t('留空由设备端分配默认目录', 'Leave empty to use device default')}
-              value={newBotCwd}
-              onChange={e => setNewBotCwd(e.target.value)}
+              name="cwd"
             />
           </div>
 
@@ -2206,8 +2269,7 @@ export function DevicesTab({
             <input
               type="checkbox"
               disabled={createBotBusy}
-              checked={newBotPrimary}
-              onChange={e => setNewBotPrimary(e.target.checked)}
+              name="makePrimary"
             />
             <span>{t('设为此设备主 Bot', 'Set as Primary Bot on this device')}</span>
           </label>
@@ -2217,10 +2279,7 @@ export function DevicesTab({
               type="button"
               className="ca-btn"
               disabled={createBotBusy}
-              onClick={() => {
-                setCreateBotFormError('');
-                setActiveModal(null);
-              }}
+              onClick={() => setActiveModal(null)}
             >
               {t('取消', 'Cancel')}
             </button>
@@ -2233,6 +2292,19 @@ export function DevicesTab({
           </div>
         </form>
       </CaModal>
+
+      <CaConfirmDialog
+        open={activeModal?.kind === 'abandon-create'}
+        title={t('放弃原创建请求？', 'Discard the original create request?')}
+        description={t('只清除此处的记录，不会取消设备上的创建。再次新建可能产生重复的 Bot。', 'This only clears the local record. It does not cancel creation on the device. Creating again may result in a duplicate Bot.')}
+        confirmLabel={t('确认放弃', 'Discard')}
+        danger
+        onCancel={() => setActiveModal(null)}
+        onConfirm={() => {
+          if (activeModal?.kind === 'abandon-create') creations.replace(activeModal.record, null);
+          setActiveModal(null);
+        }}
+      />
 
       {/* Single modal slot: Confirm Delete Bot */}
       <CaConfirmDialog

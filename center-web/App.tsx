@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2, LogOut, Monitor, Moon, RefreshCw, Sun, WifiOff } from 'lucide-react';
-import { CenterAdminPanel } from '../web/src/center-admin';
+import { CenterAdminPanel, clearCenterAdminCache } from '../web/src/center-admin';
 import type { CenterAdminTab } from '../web/src/center-admin';
 import { createWebFilesTransport } from '../web/src/center-files/webTransport';
 import { useText } from '../web/src/ui';
@@ -170,6 +170,7 @@ export default function App() {
     try {
       const session = await api.session();
       if (generation === generationRef.current) {
+        if (!session.authenticated) clearCenterAdminCache();
         setState(session.authenticated ? 'ready' : 'anonymous');
       }
     } catch {
