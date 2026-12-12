@@ -50,16 +50,6 @@ type VaultModal =
   | { kind: 'grant'; secretRef: string }
   | { kind: 'confirm-logout' };
 
-function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'muted' }): React.JSX.Element {
-  const bg =
-    tone === 'ok'
-      ? 'var(--ca-ok)'
-      : tone === 'warn'
-        ? 'var(--ca-warn)'
-        : 'var(--ca-text-subtle)';
-  return <span className="ca-dot" style={{ background: bg }} aria-hidden="true" />;
-}
-
 export function VaultTab({
   api,
   active = true,
@@ -561,11 +551,6 @@ export function VaultTab({
   }
 
   const isVaultwarden = status.source === 'vaultwarden';
-  const statusDotTone: 'ok' | 'warn' | 'muted' = !isVaultwarden
-    ? 'ok'
-    : status.configured && !status.locked
-      ? 'ok'
-      : 'warn';
 
   const readinessSummary = isVaultwarden
     ? status.configured
@@ -575,22 +560,18 @@ export function VaultTab({
             : ''
         }`
       : t('尚未配置服务器地址与登录邮箱，请先完成数据源设置', 'Server URL and login email are not set. Open Source Settings to configure.')
-    : vaultInstall
-      ? t(`凭据加密保存在各设备本地 · 已授权 ${localVaultSelectedKeys.size} 个 Bot`, `Encrypted on each device · ${localVaultSelectedKeys.size} ${localVaultSelectedKeys.size === 1 ? 'Bot' : 'Bots'} authorized`)
-      : t('凭据加密保存在各设备本地（请在桌面或手机端「密码凭据」页面管理条目）', 'Encrypted locally on each device (manage entries in the desktop or mobile Vault page)');
+    : t('凭据加密保存在各设备本地，请在桌面或手机端「密码凭据」管理条目。', 'Encrypted on each device. Manage entries in Vault on desktop or mobile.');
 
   return (
     <div>
       <CaRefreshBar active={refreshing} />
 
-      {/* Live Readiness Card */}
       <section className="ca-section" aria-label={t('密码库状态', 'Vault readiness')}>
         <div className="ca-default-card ca-wrap">
           <div className="ca-row-main">
             <div className="ca-row-title">
-              <StatusDot tone={statusDotTone} />
-              <span>{isVaultwarden ? 'Vaultwarden' : t('本地密码库', 'Local')}</span>
-              {isVaultwarden ? (
+              <h1 className="ca-page-title">{isVaultwarden ? 'Vaultwarden' : t('本地密码库', 'Local vault')}</h1>
+              {isVaultwarden && (
                 !status.configured ? (
                   <span className="ca-pill ca-pill-warn">{t('未配置', 'Unconfigured')}</span>
                 ) : status.locked ? (
@@ -598,8 +579,6 @@ export function VaultTab({
                 ) : (
                   <span className="ca-pill ca-pill-ok">{t('已解锁', 'Unlocked')}</span>
                 )
-              ) : (
-                <span className="ca-pill ca-pill-ok">{t('本地加密', 'On-device')}</span>
               )}
             </div>
             <span className="ca-row-sub">{readinessSummary}</span>
@@ -643,35 +622,11 @@ export function VaultTab({
 
       {isVaultwarden ? (
         status.locked ? (
-          <section className="ca-section">
-            <div className="ca-empty">
-              <div className="ca-google-empty-stack">
-                <p style={{ margin: 0 }}>
-                  {status.configured
-                    ? t('Vaultwarden 当前已锁定。输入主密码解锁后即可同步目录并为 Bot 分配凭据访问权限。', 'Vaultwarden is locked. Unlock with your master password to view credentials and manage Bot access.')
-                    : t('请先在数据源设置中填写 Vaultwarden 服务器地址与账号邮箱。', 'Configure your Vaultwarden server URL and email in Source Settings first.')}
-                </p>
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-primary ca-btn-sm"
-                  disabled={busy}
-                  onClick={status.configured ? openUnlockModal : openSettingsModal}
-                >
-                  {status.configured ? (
-                    <>
-                      <Unlock size={13} aria-hidden="true" />
-                      <span>{t('解锁密码库', 'Unlock')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Settings2 size={13} aria-hidden="true" />
-                      <span>{t('数据源设置', 'Source Settings')}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </section>
+          status.configured && (
+            <p className="ca-field-help ca-mt-2">
+              {t('输入主密码解锁后，即可同步目录并为 Bot 分配凭据访问权限。', 'Unlock with your master password to sync credentials and manage Bot access.')}
+            </p>
+          )
         ) : (
           <section className="ca-section">
             <div className="ca-section-head">
@@ -682,6 +637,7 @@ export function VaultTab({
                 <input
                   type="search"
                   className="ca-input ca-search-compact"
+                  aria-label={t('搜索凭据', 'Search credentials')}
                   placeholder={t('筛选凭据标题或账号…', 'Filter by title or username…')}
                   value={query}
                   onChange={e => setQuery(e.target.value)}
@@ -713,7 +669,6 @@ export function VaultTab({
                   <div key={item.secretRef} className="ca-row">
                     <div className="ca-row-main">
                       <div className="ca-row-title">
-                        <StatusDot tone={item.allowedBots.length > 0 ? 'ok' : 'muted'} />
                         <span>{item.label || item.secretRef}</span>
                         <span
                           className={`ca-pill ${
@@ -724,14 +679,14 @@ export function VaultTab({
                         </span>
                       </div>
                       <span className="ca-row-sub">
-                        {item.username ? `${item.username} · ` : ''}
-                        <span className="ca-mono">{item.secretRef}</span>
+                        {item.username}
+                        {item.label && <span className="ca-mono">{item.username && ' · '}{item.secretRef}</span>}
                       </span>
                     </div>
                     <div className="ca-row-actions">
                       <button
                         type="button"
-                        className="ca-btn ca-btn-sm"
+                        className="ca-btn ca-btn-ghost ca-btn-sm"
                         onClick={() => openGrantModal(item.secretRef)}
                       >
                         {t('管理授权', 'Manage Access')}
@@ -746,7 +701,7 @@ export function VaultTab({
       ) : (
         <section className="ca-section">
           <div className="ca-section-head">
-            <h3 className="ca-section-title">{t('本地密码库 Bot 访问权限', 'Local Vault Bot Access')}</h3>
+            <h2 className="ca-section-title">{t('Bot 访问权限', 'Bot access')}</h2>
             {vaultInstall && (
               <span className="ca-muted ca-num">
                 {t(`已授权 ${localVaultSelectedKeys.size} 个 Bot`, `${localVaultSelectedKeys.size} authorized`)}
@@ -755,15 +710,18 @@ export function VaultTab({
           </div>
           <div className="ca-section-body">
             {vaultInstall ? (
-              <BotTreeSelector
-                devices={devices}
-                bots={bots}
-                selectedKeys={localVaultSelectedKeys}
-                busyKeys={capBusyKeys}
-                onToggleBot={(devId, bId, checked) =>
-                  void handleToggleLocalVaultBot(devId, bId, checked)
-                }
-              />
+              <div>
+                <p className="ca-field-help ca-mb-2">{t('勾选或取消勾选后立即生效。', 'Access changes take effect immediately.')}</p>
+                <BotTreeSelector
+                  devices={devices}
+                  bots={bots}
+                  selectedKeys={localVaultSelectedKeys}
+                  busyKeys={capBusyKeys}
+                  onToggleBot={(devId, bId, checked) =>
+                    void handleToggleLocalVaultBot(devId, bId, checked)
+                  }
+                />
+              </div>
             ) : (
               <div className="ca-empty-hint">
                 {t('如需由中心统一托管凭据并跨设备授权给 Bot，请点击上方「数据源设置」切换为 Vaultwarden。', 'To manage credentials centrally across devices, click "Source Settings" above and switch to Vaultwarden.')}
@@ -817,7 +775,7 @@ export function VaultTab({
             ) : null}
           </ReservedSlot>
 
-          <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+          <div className="ca-form-actions">
             <button
               type="button"
               className="ca-btn"
@@ -946,7 +904,7 @@ export function VaultTab({
             ) : null}
           </ReservedSlot>
 
-          <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+          <div className="ca-form-actions">
             <button
               type="button"
               className="ca-btn"
@@ -1005,7 +963,7 @@ export function VaultTab({
               }
             />
 
-            <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+            <div className="ca-form-actions">
               <button type="button" className="ca-btn" onClick={() => setModal(null)}>
                 {t('完成', 'Done')}
               </button>

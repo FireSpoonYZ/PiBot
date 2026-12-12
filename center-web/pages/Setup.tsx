@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { KeyRound, Loader2, RefreshCw } from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
 import { useText } from '../../web/src/ui';
 import { api, CenterApiError } from '../api';
 import type { SetupStatus } from '../api';
@@ -153,24 +153,9 @@ export default function Setup({ status, onComplete }: { status: SetupStatus; onC
     <main className="cw-auth-page">
       <section className="cw-auth-card cw-auth-card--wide">
         <div className="cw-auth-header">
-          <div className="cw-auth-mark" aria-hidden="true">
-            <KeyRound size={19} />
-          </div>
-          <h1 className="cw-auth-title">{t('初始化中心', 'Initialize Center')}</h1>
-          <p className="cw-auth-desc">
-            {t(
-              '首次部署需要一次性初始化码与所有者口令。初始化码输出在容器首次启动日志中。',
-              'First-time setup requires the one-time setup token from container startup logs and an owner password.',
-            )}
-          </p>
+          <img src="/icon.png" width="48" height="48" alt="" />
+          <h1 className="cw-auth-title">{t('初始化 PiBot 中心', 'Set up PiBot Center')}</h1>
         </div>
-
-        <p className="cw-auth-note">
-          {t(
-            '如通过 NAS 反向代理部署，必须启用 WebSocket 升级；HTTPS 与 WSS 由同一反向代理入口提供。',
-            'If deployed behind a NAS reverse proxy, enable WebSocket upgrades. HTTPS and WSS share the same reverse proxy entry point.',
-          )}
-        </p>
 
         <form
           className="cw-auth-form"
@@ -224,15 +209,15 @@ export default function Setup({ status, onComplete }: { status: SetupStatus; onC
         >
           <div className="cw-auth-field">
             <label className="cw-auth-label" htmlFor="cw-setup-token">
-              <span>{t('初始化码', 'Setup token')}</span>
+              <span>{t('一次性初始化码', 'One-time setup token')}</span>
             </label>
             <input
               id="cw-setup-token"
               className="cw-input cw-input--mono"
-              type="text"
+              type="password"
               autoComplete="off"
               spellCheck={false}
-              placeholder={t('容器首次启动日志中的一次性初始化码', 'One-time token from first container boot logs')}
+              aria-describedby="cw-setup-token-help"
               required
               disabled={disabled}
               value={setupToken}
@@ -241,6 +226,9 @@ export default function Setup({ status, onComplete }: { status: SetupStatus; onC
                 if (error) setError(null);
               }}
             />
+            <p className="cw-auth-desc" id="cw-setup-token-help">
+              {t('从容器首次启动日志中复制。', 'Copy the token from the first container startup log.')}
+            </p>
           </div>
 
           <div className="cw-auth-field">
@@ -304,19 +292,14 @@ export default function Setup({ status, onComplete }: { status: SetupStatus; onC
 
           <div className="cw-auth-field">
             <label className="cw-auth-label" htmlFor="cw-setup-link-url">
-              <span>{t('链接地址 (WebSocket)', 'Link URL (WebSocket)')}</span>
-              <span className="cw-auth-label-meta">{t('自动派生', 'Derived')}</span>
+              {t('自动生成的 WebSocket 地址', 'Derived WebSocket URL')}
             </label>
-            <input
-              id="cw-setup-link-url"
-              className="cw-input cw-input--mono"
-              type="text"
-              placeholder="wss://center.example.com/v1/link"
-              required
-              disabled={disabled}
-              value={linkUrl}
-              readOnly
-            />
+            <output id="cw-setup-link-url" htmlFor="cw-setup-public-url" className="cw-link-url">
+              {linkUrl || t('请先填写外部地址', 'Enter the external URL above')}
+            </output>
+            <p className="cw-auth-desc">
+              {t('使用 NAS 反向代理时，必须启用 WebSocket 升级，并为 HTTPS 和 WSS 使用同一入口。', 'For a NAS reverse proxy, enable WebSocket upgrades and use one endpoint for HTTPS and WSS.')}
+            </p>
           </div>
 
           {error && (

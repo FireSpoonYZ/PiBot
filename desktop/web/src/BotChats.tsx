@@ -37,7 +37,6 @@ import {
   Settings,
   Sparkles,
   Square,
-  Star,
   Trash2,
   Upload,
   User,
@@ -210,7 +209,6 @@ import {
   ConversationContextMenu,
   ConversationGroupAvatar,
   ConversationRow,
-  useConversationRowInteractions,
   useScopeConversations,
 } from '../../../web/src/gbot-ui/index';
 import type { ConversationMenuItem } from '../../../web/src/gbot-ui/ConversationContextMenu';
@@ -412,19 +410,19 @@ function describeClearError(
 const ARCHIVE_RETENTION_DAYS = 14;
 /** 与 BotChats.css 并排断点一致：≥1200px 抽屉并排非模态，<1200px 浮层模态。 */
 const INSPECTOR_COMPACT_QUERY = '(max-width: 1199px)';
+const SINGLE_COLUMN_QUERY = '(max-width: 679px)';
 
-/** 与 BotChats.css 断点同一媒体查询；判定紧凑浮层态以决定是否启用模态焦点约束。 */
-function useInspectorCompact(): boolean {
+function useCompactLayout(query: string): boolean {
   const [compact, setCompact] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia(INSPECTOR_COMPACT_QUERY).matches,
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches,
   );
   useEffect(() => {
-    const mql = window.matchMedia(INSPECTOR_COMPACT_QUERY);
+    const mql = window.matchMedia(query);
     const onChange = () => setCompact(mql.matches);
     mql.addEventListener('change', onChange);
     onChange();
     return () => mql.removeEventListener('change', onChange);
-  }, []);
+  }, [query]);
   return compact;
 }
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -688,20 +686,21 @@ function RawHistoryPane({ items, loading, error, onRetry, offline }: {
   onRetry: () => void;
   offline: boolean;
 }) {
+  const t = useText();
   return (
     <div className="inspector-raw-history">
-      {offline ? <div className="status">离线：显示最后读取的原始历史，不自动请求。</div> : null}
+      {offline ? <div className="status">{t('离线，仅显示上次读取的历史。', 'Offline. Showing cached history.')}</div> : null}
       {error ? (
         <div className="error-banner" role="alert">
           {error}
-          <button type="button" onClick={onRetry} disabled={offline}>重试</button>
+          <button type="button" onClick={onRetry} disabled={offline}>{t('重试', 'Retry')}</button>
         </div>
       ) : null}
       {items.length === 0 && !loading && !error ? (
-        <div className="empty-state">暂无历史条目。</div>
+        <div className="empty-state">{t('暂无历史条目', 'No history yet')}</div>
       ) : null}
       {items.map((it) => <RawEntryRow key={String(it.id)} entry={it} />)}
-      {loading ? <div className="status">加载中…</div> : null}
+      {loading ? <div className="status">{t('加载中…', 'Loading…')}</div> : null}
     </div>
   );
 }
@@ -1838,9 +1837,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         ? t(`Enter 排队 · ${steerModLabel}+Enter 立即插入 · Shift+Enter 换行`, `Enter queue · ${steerModLabel}+Enter steer · Shift+Enter newline`)
         : isLlmRunning
           ? t('Enter 排队 · Shift+Enter 换行', 'Enter queue · Shift+Enter newline')
-          : filesTransport
-            ? t('Enter 发送 · @ 引用文件 · / 呼出命令', 'Enter send · @ files · / commands')
-            : t('Enter 发送 · Shift+Enter 换行 · / 呼出命令', 'Enter send · Shift+Enter newline · / commands');
+          : '';
   const footerRecordAction = sendState === 'idle' && sendNotice?.showRecordAction &&
     !sendError
     ? onOpenSendRecord
@@ -1866,7 +1863,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     if (filesTransport && onPickCenterFiles) {
       items.push({
         key: 'upload-center-file',
-        label: '上传文件到中心…',
+        label: t('上传文件到中心…', 'Upload to Center…'),
         icon: <Upload size={16} aria-hidden="true" />,
         disabled,
         onSelect: onPickCenterFiles,
@@ -1874,7 +1871,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     }
     items.push({
       key: 'pick-image',
-      label: '添加图片',
+      label: t('添加图片', 'Add image'),
       icon: <ImageIcon size={16} aria-hidden="true" />,
       disabled: disabled || attachments.length >= IMAGE_MAX_COUNT,
       onSelect: () => onPickImage(),
@@ -1882,7 +1879,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     if (canPick) {
       items.push({
         key: 'pick-file',
-        label: '引用本机路径（不上传）',
+        label: t('引用本机路径（不上传）', 'Local path (no upload)'),
         icon: <FileText size={16} aria-hidden="true" />,
         disabled,
         separatorBefore: Boolean(filesTransport && onPickCenterFiles),
@@ -1892,7 +1889,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     if (!canPick && !isEditingTurn) {
       items.push({
         key: 'local-path-note',
-        label: '引用本机路径（不上传）仅本机设备可用',
+        label: t('仅本机可引用本地路径', 'Local paths require a local bot'),
         icon: <FileText size={16} aria-hidden="true" />,
         disabled: true,
         separatorBefore: true,
@@ -1900,7 +1897,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
       });
     }
     return items;
-  }, [filesTransport, onPickCenterFiles, canPick, disabled, onPick, attachments.length, onPickImage, isEditingTurn]);
+  }, [filesTransport, onPickCenterFiles, canPick, disabled, onPick, attachments.length, onPickImage, isEditingTurn, t]);
 
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     const items: ConditionDockItem[] = [...(extraDockItems ?? [])];
@@ -1911,29 +1908,29 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         id: 'turn-admission-failed',
         priority: 95,
         tone: isNoVision ? 'attention' : 'danger',
-        label: isNoVision ? '不支持图片输入' : '消息未开始处理',
+        label: isNoVision ? t('不支持图片输入', 'Images not supported') : t('消息未开始处理', 'Message not started'),
         collapsible: false,
         render: () =>
           isNoVision ? (
             <ErrorNotice
               tone="warning"
-              title="当前模型不支持图片输入"
-              description="该消息包含图片附件，请切换支持视觉的模型后重试，或恢复到输入框修改/移除图片后再发。"
+              title={t('当前模型不支持图片输入', 'This model does not accept images')}
+              description={t('请切换到视觉模型后重试，或恢复编辑并移除图片。', 'Switch to a vision model and retry, or edit the message to remove images.')}
               detail={`${turnAdmission.error?.code ?? 'MODEL_NO_VISION'}: ${turnAdmission.error?.message ?? ''}`}
-              actionLabel="重试发送"
+              actionLabel={t('重试发送', 'Retry send')}
               onAction={onRetryTurnAdmission}
-              secondaryActionLabel={canRestoreTurnAdmission && onRestoreTurnAdmission ? '恢复编辑' : canCancelTurnAdmission ? '取消' : undefined}
+              secondaryActionLabel={canRestoreTurnAdmission && onRestoreTurnAdmission ? t('恢复编辑', 'Edit message') : canCancelTurnAdmission ? t('取消', 'Cancel') : undefined}
               onSecondaryAction={canRestoreTurnAdmission && onRestoreTurnAdmission ? onRestoreTurnAdmission : canCancelTurnAdmission ? onStop : undefined}
               compact
             />
           ) : (
             <ErrorNotice
-              title="消息暂未开始处理"
-              description="内容已保留，可以重试。"
+              title={t('消息暂未开始处理', 'Message not started')}
+              description={t('内容已保留，可以重试。', 'Your message is saved. You can try again.')}
               detail={turnAdmission.error ? `${turnAdmission.error.code}: ${turnAdmission.error.message ?? ''}` : undefined}
-              actionLabel="重试发送"
+              actionLabel={t('重试发送', 'Retry send')}
               onAction={onRetryTurnAdmission}
-              secondaryActionLabel={canRestoreTurnAdmission && onRestoreTurnAdmission ? '恢复编辑' : canCancelTurnAdmission ? '取消' : undefined}
+              secondaryActionLabel={canRestoreTurnAdmission && onRestoreTurnAdmission ? t('恢复编辑', 'Edit message') : canCancelTurnAdmission ? t('取消', 'Cancel') : undefined}
               onSecondaryAction={canRestoreTurnAdmission && onRestoreTurnAdmission ? onRestoreTurnAdmission : canCancelTurnAdmission ? onStop : undefined}
               compact
             />
@@ -1946,12 +1943,12 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         id: 'send-error',
         priority: 82,
         tone: 'danger',
-        label: '发送失败',
+        label: t('发送失败', 'Send failed'),
         defaultExpanded: true,
         render: () => (
           <ErrorNotice
             error={sendError}
-            actionLabel={onOpenSendRecord ? '查看发送记录' : undefined}
+            actionLabel={onOpenSendRecord ? t('查看发送记录', 'View send records') : undefined}
             onAction={onOpenSendRecord}
             compact
           />
@@ -1964,7 +1961,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         id: 'edit-turn',
         priority: 45,
         tone: 'info',
-        label: '编辑历史消息',
+        label: t('编辑历史消息', 'Edit message'),
         collapsible: false,
         render: () => (
           <ComposerEditBanner
@@ -1978,7 +1975,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         id: 'pending-queue',
         priority: 30,
         tone: 'neutral',
-        label: '排队消息',
+        label: t('排队消息', 'Queued messages'),
         badge: queuedItems.length,
         defaultExpanded: true,
         render: () => (
@@ -1997,6 +1994,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
 
     return items;
   }, [
+    t,
     extraDockItems,
     sendError,
     onOpenSendRecord,
@@ -2145,8 +2143,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               isEditingTurn
                 ? t('编辑消息内容…', 'Edit message…')
                 : filesTransport
-                  ? t('输入消息，@ 引用文件，/ 呼出命令…', 'Type a message, @ files, / commands…')
-                  : t('输入消息，/ 呼出命令…', 'Type a message, / commands…')
+                  ? t('输入消息，@ 文件，/ 命令', 'Message, @ files, / commands')
+                  : t('输入消息，/ 命令', 'Message, / commands')
             }
             ariaLabel={isEditingTurn ? t('编辑历史消息', 'Edit previous message') : t('输入消息', 'Message input')}
             slashActive={slash.open}
@@ -2238,10 +2236,9 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         {bottomLeftControl ? (
           <div className="composer-controls-left">{bottomLeftControl}</div>
         ) : null}
-        <div className="composer-footer-text" title={footerStatus || footerHint}>
-          <span role="status">{footerStatus}</span>
-          {footerStatus ? null : footerHint}
-        </div>
+        {(footerStatus || footerHint) && (
+          <span className="composer-footer-text" role="status">{footerStatus || footerHint}</span>
+        )}
         <div className="composer-controls-right">
           {footerRecordAction ? (
             <button type="button" className="composer-record-link" onClick={footerRecordAction}>
@@ -2539,21 +2536,6 @@ interface InspectorPage {
   Icon: LucideIcon;
 }
 
-const inspectorGroups: ReadonlyArray<{ title: string; pages: readonly InspectorPage[] }> = [
-  { title: '核心配置', pages: [
-    { id: 'model', label: '模型', Icon: Cpu },
-    { id: 'soul', label: '人设 (SOUL.md)', Icon: FileText },
-    { id: 'skills', label: '技能 (Skills)', Icon: Sparkles },
-    { id: 'capabilities', label: '工具扩展 (MCP & 插件)', Icon: Puzzle },
-    { id: 'schedules', label: '定时任务', Icon: Clock },
-    { id: 'vault', label: '密码凭据', Icon: LockKeyhole },
-  ] },
-  { title: '更多管理', pages: [
-    { id: 'management', label: '工作目录与更多管理', Icon: Settings },
-  ] },
-];
-const inspectorPages = inspectorGroups.flatMap(group => group.pages);
-
 function PrimaryChatPane({
   api,
   centerApi,
@@ -2673,7 +2655,7 @@ function PrimaryChatPane({
     isTargetOfflineError(e) ? `目标 ${deviceName}（${bot.role}）离线：${errText(e)}` : errText(e);
   const isArchived = Boolean(bot.archivedAt);
   const isPrimary = Boolean(bot.isPrimary);
-  const compactOverlay = useInspectorCompact();
+  const compactOverlay = useCompactLayout(INSPECTOR_COMPACT_QUERY);
   const composerTarget = useMemo(() => ({ kind: 'primary' as const, id: bot.botId }), [bot.botId]);
   const composer = useChatComposer({ api, identity: pageActive ? identity : null, target: composerTarget });
 
@@ -5020,7 +5002,7 @@ function PrimaryChatPane({
   void avatarVersion; // 头像保存后 bump：重新计算 key 下各 GrokBotAvatar preset
 
   const statusText = !online
-    ? `目标 ${deviceName}（${bot.role}）离线：显示最后读取的数据`
+    ? t('离线', 'Offline')
     : livePaused
       ? (liveRecovering
           ? t('实时进度已暂停，正在自动同步…', 'Live updates paused, syncing…')
@@ -5028,12 +5010,13 @@ function PrimaryChatPane({
       : live
         ? awaitingAnswer ?? (
             isSendingMessage && !isBotActivityBusy(activity)
-              ? (activity.webhookStopPending ? '发送中 · Webhook停止待同步' : '发送中')
+              ? (activity.webhookStopPending ? t('发送中 · Webhook 停止待同步', 'Sending · Webhook stop pending') : t('发送中', 'Sending'))
               : botActivityText(activity, t)
           )
         : isSendingMessage
-          ? '发送中'
-          : '正在建立观察…';
+          ? t('发送中', 'Sending')
+          : t('正在同步…', 'Syncing…');
+  const showActivity = !online || (!isArchived && (livePaused || isSendingMessage || (live && activity.phase !== 'idle')));
 
   function openInspector(tab: InspectorTab, trigger?: HTMLElement | null) {
     const opener = trigger ?? (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -5048,6 +5031,15 @@ function PrimaryChatPane({
     });
   }
 
+  const inspectorPages: InspectorPage[] = [
+    { id: 'model', label: t('模型', 'Model'), Icon: Cpu },
+    { id: 'soul', label: t('人设', 'Persona'), Icon: FileText },
+    { id: 'skills', label: t('技能', 'Skills'), Icon: Sparkles },
+    { id: 'capabilities', label: t('工具与扩展', 'Tools and extensions'), Icon: Puzzle },
+    { id: 'schedules', label: t('定时任务', 'Schedules'), Icon: Clock },
+    { id: 'vault', label: t('密码凭据', 'Credentials'), Icon: LockKeyhole },
+    { id: 'management', label: t('工作目录与 Bot 管理', 'Workspace and bot management'), Icon: Settings },
+  ];
   const inspectorPage = inspectorPages.find(page => page.id === inspectorTab);
   const isProfilePage = inspectorTab === 'profile';
   const isManagementPage = inspectorTab === 'management';
@@ -5097,10 +5089,10 @@ function PrimaryChatPane({
   });
   const inspectorTitle = inspectorPage?.label ??
     (isProfilePage
-      ? 'Bot 资料'
+      ? t('Bot 资料', 'Bot profile')
       : inspectorTab === 'raw'
-        ? '诊断与原始记录'
-        : '虚拟桌面');
+        ? t('诊断与原始记录', 'Diagnostics and raw history')
+        : t('虚拟桌面', 'Virtual desktop'));
   const managementError = manageError ? (
     <InlineBanner
       compact
@@ -5112,10 +5104,20 @@ function PrimaryChatPane({
   ) : null;
   const chatMoreMenuItems: PopoverMenuItem[] = [
     {
-      key: 'view-profile',
-      label: t('查看完整资料', 'Bot settings & profile'),
-      icon: <User size={16} aria-hidden="true" />,
-      onSelect: () => openInspector('profile', moreMenuButtonRef.current),
+      key: 'browser',
+      label: (
+        <span title={t('仅本 Bot 独立会话，与 Google API 授权隔离', 'Isolated per bot, separate from Google API authorization')}>
+          {pendingBrowserTakeover ? t('浏览器 · 待接管', 'Browser · Takeover') : t('Bot 内置浏览器', 'Bot browser')}
+        </span>
+      ),
+      icon: <Globe size={18} aria-hidden="true" />,
+      onSelect: () => openInspector('browser', moreMenuButtonRef.current),
+    },
+    {
+      key: 'shower',
+      label: t('虚拟桌面', 'Virtual desktop'),
+      icon: <Monitor size={18} aria-hidden="true" />,
+      onSelect: () => openInspector('shower', moreMenuButtonRef.current),
     },
     ...(onOpenPrivateChats
       ? [
@@ -5128,32 +5130,6 @@ function PrimaryChatPane({
         ]
       : []),
     {
-      key: 'set-primary',
-      label: manageAction === 'setPrimary' ? t('设置中…', 'Setting…') : t('设为主 Bot', 'Set as primary bot'),
-      icon: <Star size={16} aria-hidden="true" />,
-      disabled: !online || manageBusy || isPrimary || isArchived,
-      onSelect: () => void handleSetPrimary(),
-    },
-    !isArchived
-      ? {
-          key: 'archive-bot',
-          label: t('归档 Bot', 'Archive bot'),
-          icon: <Archive size={16} aria-hidden="true" />,
-          disabled: !online || manageBusy || isPrimary,
-          onSelect: () => {
-            confirmTriggerRef.current = moreMenuButtonRef.current;
-            setManageError(null);
-            setConfirmArchive(true);
-          },
-        }
-      : {
-          key: 'unarchive-bot',
-          label: manageAction === 'unarchive' ? t('恢复中…', 'Restoring…') : t('恢复 Bot', 'Restore bot'),
-          icon: <RotateCcw size={16} aria-hidden="true" />,
-          disabled: !online || manageBusy,
-          onSelect: () => void handleUnarchive(),
-        },
-    {
       key: 'toggle-density',
       label: t('紧凑视图', 'Compact view'),
       icon: <Rows3 size={16} aria-hidden="true" />,
@@ -5162,24 +5138,23 @@ function PrimaryChatPane({
       onSelect: () => toggleDensity(),
     },
     {
-      key: 'raw-history',
-      label: t('诊断与原始记录', 'Diagnostics & raw history'),
-      icon: <History size={16} aria-hidden="true" />,
+      key: 'view-profile',
+      label: t('资料与设置', 'Profile and settings'),
+      icon: <User size={18} aria-hidden="true" />,
       separatorBefore: true,
-      onSelect: () => openInspector('raw', moreMenuButtonRef.current),
+      onSelect: () => openInspector('profile', moreMenuButtonRef.current),
     },
     {
-      key: 'delete-bot',
-      label: t('永久删除 Bot', 'Delete bot permanently'),
-      icon: <Trash2 size={16} aria-hidden="true" />,
-      danger: true,
-      separatorBefore: true,
-      disabled: !online || manageBusy || isPrimary,
-      onSelect: () => {
-        confirmTriggerRef.current = moreMenuButtonRef.current;
-        setManageError(null);
-        setConfirmDelete(true);
-      },
+      key: 'management',
+      label: t('工作目录与 Bot 管理', 'Workspace and bot management'),
+      icon: <Settings size={18} aria-hidden="true" />,
+      onSelect: () => openInspector('management', moreMenuButtonRef.current),
+    },
+    {
+      key: 'raw-history',
+      label: t('诊断与原始记录', 'Diagnostics & raw history'),
+      icon: <History size={18} aria-hidden="true" />,
+      onSelect: () => openInspector('raw', moreMenuButtonRef.current),
     },
   ];
   const hasTaskPrompt = Boolean(
@@ -5292,21 +5267,21 @@ function PrimaryChatPane({
         id: 'browser-takeover',
         priority: 85,
         tone: 'attention',
-        label: '浏览器待接管',
+        label: t('浏览器待接管', 'Browser takeover requested'),
         defaultExpanded: true,
         render: () => (
           <InlineBanner
             compact
             tone="attention"
             role="status"
-            title={pendingBrowserTakeover.reason || 'Bot 请求你接管内置浏览器完成登录或验证'}
+            title={pendingBrowserTakeover.reason || t('请接管内置浏览器完成登录或验证。', 'Take over the bot browser to sign in or verify your identity.')}
             actions={
               <button
                 type="button"
                 className="primary-button"
                 onClick={(event) => openInspector('browser', event.currentTarget)}
               >
-                <Globe size={14} aria-hidden="true" /> 打开浏览器
+                <Globe size={18} aria-hidden="true" /> {t('打开浏览器', 'Open browser')}
               </button>
             }
           />
@@ -5342,7 +5317,7 @@ function PrimaryChatPane({
         id: 'task-prompt',
         priority: 80,
         tone: 'attention',
-        label: promptKind === 'plan' ? '待确认安排' : '待你回应',
+        label: promptKind === 'plan' ? t('待确认安排', 'Review plan') : t('待你回应', 'Reply needed'),
         badge:
           resolvedTaskContext.waitingTasks.length > 1
             ? `${resolvedTaskContext.waitingIndex + 1}/${resolvedTaskContext.waitingTasks.length}`
@@ -5378,7 +5353,7 @@ function PrimaryChatPane({
         id: 'task-quote',
         priority: 10,
         tone: 'neutral',
-        label: '关联任务',
+        label: t('关联任务', 'Linked task'),
         defaultExpanded: true,
         render: renderTaskBanner,
       });
@@ -5418,7 +5393,7 @@ function PrimaryChatPane({
     onOpenTask,
     inspectorTab,
   ]);
-  const example = '帮我梳理今天的待办事项。';
+  const example = t('帮我梳理今天的待办事项。', 'Help me organize today’s tasks.');
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter });
 
   return (
@@ -5444,7 +5419,7 @@ function PrimaryChatPane({
         {returnTaskId && onReturnToTask ? (
           <button
             type="button"
-            className="secondary-button chat-action-pill"
+            className="quiet-button"
             onClick={() => onReturnToTask(returnTaskId)}
             title={t('返回刚才查看的任务详情', 'Return to task details')}
           >
@@ -5455,10 +5430,10 @@ function PrimaryChatPane({
           type="button"
           className="chat-header-pill"
           onClick={(event) => openInspector('profile', event.currentTarget)}
-          aria-label={t(`打开${bot.role}的 Bot 设置`, `Open settings for ${bot.role}`)}
+          aria-label={t(`打开${bot.role}的 Bot 设置 · ${deviceName} · ${statusText}`, `Open settings for ${bot.role} · ${deviceName} · ${statusText}`)}
           aria-haspopup="dialog"
           aria-expanded={inspectorDialogOpen}
-          title={t(`${deviceName} · Bot 设置（${SHORTCUT_MOD_LABEL}.）`, `${deviceName} · Bot settings (${SHORTCUT_MOD_LABEL}.)`)}
+          title={t(`${bot.role} · ${deviceName} · ${statusText} · Bot 设置（${SHORTCUT_MOD_LABEL}.）`, `${bot.role} · ${deviceName} · ${statusText} · Bot settings (${SHORTCUT_MOD_LABEL}.)`)}
         >
           <GrokBotAvatar
             botKey={botAvatarKey(bot)}
@@ -5469,22 +5444,19 @@ function PrimaryChatPane({
             busy={!livePaused && liveBusy}
             reflecting={Boolean(!livePaused && live?.learning?.active)}
             offline={!online}
-            size={30}
+            size={40}
           />
           <span className="chat-header-pill-text">
             <span className="chat-header-pill-name-row">
-              <span className="chat-header-pill-name">
-                {isPrimary && !isArchived ? '★ ' : ''}{bot.role}
-              </span>
+              <span className="chat-header-pill-name">{bot.role}</span>
               {isArchived ? <span className="archived-pill">{t('已归档', 'Archived')}</span> : null}
             </span>
+            <span className="chat-device-line">
+              <span>{deviceName}</span>
+              {showActivity && <span>{statusText}</span>}
+            </span>
           </span>
-          <span
-            className={`live-dot${!livePaused && liveBusy ? ' busy' : online && !livePaused ? ' online' : ''}`}
-            title={statusText}
-            aria-label={statusText}
-          />
-          <Settings className="chat-header-settings-icon" size={15} aria-hidden="true" />
+          <Settings className="chat-header-settings-icon" size={18} aria-hidden="true" />
         </button>
 
         <div className="chat-header-actions">
@@ -5519,22 +5491,16 @@ function PrimaryChatPane({
           >
             <Search size={17} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className={`secondary-button chat-action-pill${inspectorTab === 'browser' ? ' active' : ''}`}
-            onClick={(event) => openInspector('browser', event.currentTarget)}
-            title={t('Bot 内置浏览器（仅本 Bot 独立会话，与 Google API 授权隔离）', 'Built-in bot browser (isolated session per bot)')}
-          >
-            <Globe size={15} aria-hidden="true" /> {pendingBrowserTakeover ? t('浏览器 · 待接管', 'Browser · Takeover') : t('浏览器', 'Browser')}
-          </button>
-          <button
-            type="button"
-            className={`secondary-button chat-action-pill${inspectorTab === 'shower' ? ' active' : ''}`}
-            onClick={(event) => openInspector('shower', event.currentTarget)}
-            title={t('虚拟桌面（右侧工作台 / 全窗口模式在面板内切换）', 'Virtual desktop (switch docked / theater mode inside panel)')}
-          >
-            <Monitor size={15} aria-hidden="true" /> {t('桌面', 'Desktop')}
-          </button>
+          {pendingBrowserTakeover && (
+            <button
+              type="button"
+              className="chat-attention-pill"
+              onClick={(event) => openInspector('browser', event.currentTarget)}
+              title={t('仅本 Bot 独立会话，与 Google API 授权隔离', 'Isolated per bot, separate from Google API authorization')}
+            >
+              <Globe size={18} aria-hidden="true" /> {t('接管浏览器', 'Take over browser')}
+            </button>
+          )}
           <PopoverMenu
             align="end"
             side="bottom"
@@ -5669,7 +5635,7 @@ function PrimaryChatPane({
             : undefined
         }
         emptyActions={
-          !isArchived && !composer.text && <button
+          !isArchived && online && !composer.text && <button
             type="button"
             className="secondary-button"
             disabled={disabled || !composer.key}
@@ -5985,7 +5951,7 @@ function PrimaryChatPane({
           >
             <div className="inspector-head">
               {inspectorPage ? (
-                <button type="button" className="icon-button" aria-label="返回资料" onClick={() => setInspectorTab('profile')}>
+                <button type="button" className="icon-button" aria-label={t('返回资料', 'Back to profile')} onClick={() => setInspectorTab('profile')}>
                   <ArrowLeft size={16} aria-hidden="true" />
                 </button>
               ) : null}
@@ -5993,14 +5959,14 @@ function PrimaryChatPane({
                 {isProfilePage || inspectorPage ? inspectorTitle : `${bot.role} · ${inspectorTitle}`}
               </Dialog.Title>
               <Dialog.Description className="sr-only">
-                查看并管理 Bot「{bot.role}」的资料、模型、人设与扩展工具。
+                {t(`管理 ${deviceName} 上的 ${bot.role}。`, `Manage ${bot.role} on ${deviceName}.`)}
               </Dialog.Description>
               <button
                 type="button"
                 className="icon-button"
                 onClick={() => setInspectorTab(null)}
-                aria-label="关闭工作台"
-                title={`关闭工作台（${SHORTCUT_MOD_LABEL}.）`}
+                aria-label={t('关闭工作台', 'Close inspector')}
+                title={t(`关闭工作台（${SHORTCUT_MOD_LABEL}.）`, `Close inspector (${SHORTCUT_MOD_LABEL}.)`)}
               >
                 <X size={16} aria-hidden="true" />
               </button>
@@ -6009,7 +5975,7 @@ function PrimaryChatPane({
               if (isProfilePage) profileScrollRef.current = event.currentTarget.scrollTop;
             }}>
               <div className="inspector-section" hidden={!isProfilePage && !isManagementPage}>
-                {isProfilePage ? <p className="metadata inspector-device">设备 · {deviceName}</p> : null}
+                <p className="metadata inspector-device">{bot.role} · {deviceName}</p>
                 <div className="bot-avatar-studio" hidden={!isProfilePage}>
                   <BotAvatarStudio
                     api={api}
@@ -6025,66 +5991,51 @@ function PrimaryChatPane({
                 <BotProfile api={api} centerApi={centerApi} bot={bot} page={isManagementPage ? 'management' : 'profile'} onSaved={onProfileSaved} />
                 {isProfilePage ? (
                   <nav className="inspector-links" aria-label={t('Bot 设置', 'Bot settings')}>
-                    {onOpenPrivateChats ? (
-                      <section className="inspector-link-group">
-                        <h3 className="inspector-section-title">{t('Bot 协作', 'Bot collaboration')}</h3>
-                        <button
-                          type="button"
-                          className="inspector-dm-entry"
-                          onClick={() => {
-                            setInspectorTab(null);
-                            onOpenPrivateChats(bot);
-                          }}
-                        >
-                          <span className="inspector-dm-icon" aria-hidden="true">
-                            <MessagesSquare size={16} />
-                          </span>
-                          <span className="inspector-dm-copy">
-                            <span className="inspector-dm-title">{t('查看该 Bot 的私聊', 'View this bot’s private chats')}</span>
-                            <span className="inspector-dm-sub">
-                              {t('查看与其他 Bot 的收发私聊记录', 'Browse incoming & outgoing peer bot DMs')}
+                    {onOpenPrivateChats && (
+                      <button
+                        type="button"
+                        className="inspector-link"
+                        onClick={() => {
+                          setInspectorTab(null);
+                          onOpenPrivateChats(bot);
+                        }}
+                      >
+                        <MessagesSquare size={18} aria-hidden="true" />
+                        <span className="inspector-link-label">{t('Bot 间私聊', 'Bot direct messages')}</span>
+                        <ChevronRight size={18} aria-hidden="true" />
+                      </button>
+                    )}
+                    {inspectorPages.map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className="inspector-link"
+                        data-inspector-page={id}
+                        onClick={() => {
+                          profileScrollRef.current = inspectorBodyRef.current?.scrollTop ?? 0;
+                          setInspectorTab(id);
+                        }}
+                      >
+                        <Icon size={18} aria-hidden="true" />
+                        <span className="inspector-link-label">{label}</span>
+                        {id === 'model' && (
+                          <span className={'inspector-link-value' + (modelSummary.tone === 'warn' ? ' model-summary-warn' : ' metadata')}>
+                            <span className="inspector-model-name" title={modelSummary.primaryText}>
+                              {modelSummary.primaryText}
                             </span>
+                            {modelSummary.badgeText ? <span className="inspector-default-pill">{modelSummary.badgeText}</span> : null}
                           </span>
-                          <ChevronRight size={15} className="inspector-dm-chevron" aria-hidden="true" />
-                        </button>
-                      </section>
-                    ) : null}
-                    {inspectorGroups.map(group => (
-                      <section className="inspector-link-group" key={group.title}>
-                        <h3 className="inspector-section-title">{group.title}</h3>
-                        {group.pages.map(({ id, label, Icon }) => (
-                          <button
-                            key={id}
-                            type="button"
-                            className="inspector-link"
-                            data-inspector-page={id}
-                            onClick={() => {
-                              profileScrollRef.current = inspectorBodyRef.current?.scrollTop ?? 0;
-                              setInspectorTab(id);
-                            }}
-                          >
-                            <Icon size={17} aria-hidden="true" />
-                            <span className="inspector-link-label">{label}</span>
-                            {id === 'model' ? (
-                              <span className={'inspector-link-value' + (modelSummary.tone === 'warn' ? ' model-summary-warn' : ' metadata')}>
-                                <span className="inspector-model-name" title={modelSummary.primaryText}>
-                                  {modelSummary.primaryText}
-                                </span>
-                                {modelSummary.badgeText ? <span className="inspector-default-pill">{modelSummary.badgeText}</span> : null}
-                              </span>
-                            ) : null}
-                            <ChevronRight size={15} aria-hidden="true" />
-                          </button>
-                        ))}
-                      </section>
+                        )}
+                        <ChevronRight size={18} aria-hidden="true" />
+                      </button>
                     ))}
                   </nav>
                 ) : null}
                 {isManagementPage ? (
-                  <section className="inspector-lifecycle" aria-label="更多管理">
-                    <h3 className="inspector-section-title">会话与生命周期</h3>
+                  <section className="inspector-lifecycle" aria-label={t('Bot 管理', 'Bot management')}>
+                    <h3 className="inspector-section-title">{t('对话与 Bot 管理', 'Manage chat and bot')}</h3>
                     {isPrimary && !isArchived ? (
-                      <p className="hint">主 Bot 不可归档或删除，请先将其他 Bot 设为主 Bot。</p>
+                      <p className="hint">{t('归档或删除主 Bot 前，请先将其他 Bot 设为主 Bot。', 'Choose another primary bot before archiving or deleting this one.')}</p>
                     ) : null}
                     <ActionBar align="start" className="form-actions">
                       {!isPrimary && !isArchived ? (
@@ -6153,7 +6104,7 @@ function PrimaryChatPane({
                         {t('永久删除 Bot', 'Delete bot permanently')}
                       </button>
                     </ActionBar>
-                    {clearDone ? <div className="status online" role="status">✓ 已清空对话历史</div> : null}
+                    {clearDone ? <div className="status online" role="status">{t('已清空对话历史', 'Chat history cleared')}</div> : null}
                     {managementError}
                   </section>
                 ) : null}
@@ -6500,7 +6451,10 @@ export function BotChats({
   const [groupCreateAttempts, setGroupCreateAttempt] = useCreateAttempts<FrozenGroupCreateAttempt>();
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
-  const [listCollapsed, setListCollapsed] = useState(false);
+  const singleColumn = useCompactLayout(SINGLE_COLUMN_QUERY);
+  const [wideCollapsed, setWideCollapsed] = useState(false);
+  const [narrowCollapsed, setNarrowCollapsed] = useState(true);
+  const setListCollapsed = singleColumn ? setNarrowCollapsed : setWideCollapsed;
   const [query, setQuery] = useState('');
   const [deviceFilter, setDeviceFilter] = useState<string>('all');
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
@@ -6779,14 +6733,14 @@ export function BotChats({
         : chatExpandSidebarBtnRef.current ?? emptyExpandSidebarBtnRef.current;
       target?.focus();
     });
-  }, [scheduleSidebarFocus]);
+  }, [scheduleSidebarFocus, setListCollapsed]);
 
   const handleExpandSidebarClick = useCallback(() => {
     setListCollapsed(false);
     scheduleSidebarFocus(() => {
       (collapseSidebarBtnRef.current ?? searchInputRef.current)?.focus();
     });
-  }, [scheduleSidebarFocus]);
+  }, [scheduleSidebarFocus, setListCollapsed]);
 
   const openModal = useCallback((next: ActiveBotChatsModal): boolean => {
     if (
@@ -7033,7 +6987,7 @@ export function BotChats({
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [chatWorkspaceActive]);
+  }, [chatWorkspaceActive, setListCollapsed]);
 
   const missingPrimaryDevices = useMemo(
     () =>
@@ -7178,7 +7132,7 @@ export function BotChats({
     | { kind: 'group'; chatKey: string; group: (typeof groupRows)[number]; ts: number; pinned: boolean };
 
   // 置顶项按 pinnedKeys 固定顺序排在上方（不随消息时间变）；未置顶项按最近活动时间排序。
-  // 仅当前设备 Hero 主 Bot 不可置顶；下方列表中的远端主 Bot 也支持置顶与混排。
+  // 本机主 Bot 固定排在置顶项之前；远端主 Bot 支持置顶与混排。
   const { pinnedRows, unpinnedRows, visiblePinnedKeys } = useMemo(() => {
     const pinnedByKey = new Map<string, HubMixedRow>();
     const unpinned: HubMixedRow[] = [];
@@ -7222,11 +7176,6 @@ export function BotChats({
       visiblePinnedKeys: pinnedList.map((r) => r.chatKey),
     };
   }, [regularBots, groupRows, pinnedKeys, isPinned, currentDeviceId]);
-
-  const mixedRows = useMemo(
-    () => [...pinnedRows, ...unpinnedRows],
-    [pinnedRows, unpinnedRows],
-  );
 
   // 搜索或设备筛选激活时，仅替换可见置顶项在 pinnedKeys 中的相对槽位，不丢失不可见置顶项。
   const handleReorderPinned = useCallback(
@@ -7325,7 +7274,14 @@ export function BotChats({
       lastMessageAt: group.lastActivityAt,
     })),
   ], [bots, groupItems]);
-  const viewingBotKey = chatWorkspaceActive && !stage && scopedApi && selectedBot && !selectedBot.archivedAt
+  // 单栏列表只改变可见性与已读判定；pageActive 还控制编辑器身份，不能随列表开关重置。
+  const canCollapseList = !singleColumn || Boolean(stage || (scopedApi && selectedBot));
+  const listCollapsed = singleColumn ? canCollapseList && narrowCollapsed : wideCollapsed;
+  const stageVisible = !singleColumn || listCollapsed;
+  useLayoutEffect(() => {
+    setNarrowCollapsed(true);
+  }, [selected, stage, quoteFileRequest]);
+  const viewingBotKey = chatWorkspaceActive && stageVisible && !stage && scopedApi && selectedBot && !selectedBot.archivedAt
     ? botPinKey(selectedBot.deviceId, selectedBot.botId)
     : null;
   const { unread, markViewed } = useConversationUnread(
@@ -7509,7 +7465,7 @@ export function BotChats({
   const selectedDeviceName = selectedBot
     ? devices.find((d) => d.deviceId === selectedBot.deviceId)?.displayName ||
       selectedBot.deviceName ||
-      '未命名设备'
+      t('未命名设备', 'Unnamed device')
     : '';
   const selectedDevicePlatform = selectedBot
     ? devices.find((d) => d.deviceId === selectedBot.deviceId)?.platform ?? selectedBot.platform
@@ -7993,13 +7949,13 @@ export function BotChats({
   }
 
   function deviceNameOf(deviceId: string): string {
-    return devices.find((d) => d.deviceId === deviceId)?.displayName || '未命名设备';
+    return devices.find((d) => d.deviceId === deviceId)?.displayName || t('未命名设备', 'Unnamed device');
   }
 
   function botDisplayNameOf(deviceId: string, botId: string): string {
     return (
       bots.find((b) => b.deviceId === deviceId && b.botId === botId)?.role ||
-      '已移除的 Bot'
+      t('已移除的 Bot', 'Removed bot')
     );
   }
 
@@ -8026,14 +7982,14 @@ export function BotChats({
       <ConversationRow
         className="hub-bot-row"
         title={g.title}
-        preview={plainPreview(g.lastPreview)}
+        preview={plainPreview(g.lastPreview) || t(`${g.scope.scope.members.length} 位成员`, `${g.scope.scope.members.length} members`)}
         timestamp={g.lastActivityAt}
         selected={isSelected}
         unread={unread.has(chatKey)}
         pinned={pinned}
-        groupLabel="群聊"
+        groupLabel={t('群聊', 'Group')}
         avatar={
-          <ConversationGroupAvatar members={g.scope.scope.members} bots={bots} size={34} />
+          <ConversationGroupAvatar members={g.scope.scope.members} bots={bots} size={40} />
         }
         onOpen={() => {
           setRoomSettingsOpen(false);
@@ -8066,7 +8022,7 @@ export function BotChats({
   function plainPreview(raw: string | null | undefined): string | undefined {
     if (!raw) return undefined;
     const cleaned = raw
-      .replace(/```[\s\S]*?```/g, ' [代码] ')
+      .replace(/```[\s\S]*?```/g, t(' [代码] ', ' [Code] '))
       .replace(/`([^`]+)`/g, '$1')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1')
@@ -8082,22 +8038,32 @@ export function BotChats({
       !stage && selected?.deviceId === b.deviceId && selected.botId === b.botId;
     const isBotOnline = Boolean(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
+    const device = b.deviceName || deviceNameOf(b.deviceId);
+    const preview = plainPreview(b.lastPreview);
+    const subtitle = [
+      !isBotOnline && t('离线', 'Offline'),
+      (devices.length > 1 || !preview) && device,
+      preview,
+    ].filter(Boolean).join(' · ');
     const rowNode = (
       <ConversationRow
         className="hub-bot-row"
         title={b.role}
+        preview={subtitle}
         timestamp={activityIso}
         selected={isSelected}
         unread={unread.has(chatKey)}
         pinned={pinned}
-        connectionLabel={isBotOnline ? '在线' : '未连接'}
+        connectionLabel={[b.isPrimary && t('主 Bot', 'Primary bot'), device, !isBotOnline && t('离线', 'Offline')].filter(Boolean).join(' · ')}
         avatar={
           <GrokBotAvatar
             botKey={botAvatarKey(b)}
             roleName={b.role}
             isPrimary={b.isPrimary}
+            starBadge={b.isPrimary}
+            platformBadge={b.isPrimary ? b.platform || 'host' : undefined}
             offline={!isBotOnline}
-            size={34}
+            size={40}
           />
         }
         onOpen={() => {
@@ -8127,6 +8093,10 @@ export function BotChats({
     );
   }
 
+  function renderConversationRow(row: HubMixedRow) {
+    return row.kind === 'bot' ? renderBotRow(row.bot, row.pinned) : renderGroupRow(row.group, row.pinned);
+  }
+
   const contextMenuItems = useMemo<ConversationMenuItem[] | undefined>(() => {
     if (!menu) return undefined;
     if (menu.target.kind === 'group') {
@@ -8139,7 +8109,7 @@ export function BotChats({
       return [
         {
           key: 'view-details',
-          label: '查看群详情',
+          label: t('查看群详情', 'Group details'),
           icon: <Users size={15} aria-hidden="true" />,
           onSelect: () => {
             setMenu(null);
@@ -8153,7 +8123,7 @@ export function BotChats({
         },
         {
           key: 'toggle-pin',
-          label: pinned ? '取消置顶' : '置顶',
+          label: pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'),
           icon: pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />,
           onSelect: () => {
             setMenu(null);
@@ -8162,7 +8132,7 @@ export function BotChats({
         },
         {
           key: 'delete-group',
-          label: '解散并删除群聊',
+          label: t('解散并删除群聊', 'Dissolve and delete group'),
           icon: <Trash2 size={15} aria-hidden="true" />,
           danger: true,
           disabled: !canDeleteGroup,
@@ -8199,11 +8169,11 @@ export function BotChats({
         },
       },
     ];
-    // 置顶资格：仅当前设备 Hero 主 Bot 不提供置顶；远端主 Bot 在列表中可正常置顶。
+    // 本机主 Bot 已固定在顶部。
     if (canPin) {
       items.push({
         key: 'toggle-pin',
-        label: pinned ? '取消置顶' : '置顶',
+        label: pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'),
         icon: pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />,
         onSelect: () => {
           setMenu(null);
@@ -8213,7 +8183,7 @@ export function BotChats({
     }
     items.push({
       key: 'view-dm',
-      label: '查看 Bot 间私聊',
+      label: t('查看 Bot 间私聊', 'Bot direct messages'),
       icon: <MessageSquare size={15} aria-hidden="true" />,
       onSelect: () => {
         setMenu(null);
@@ -8257,7 +8227,7 @@ export function BotChats({
     : [];
 
   shortcutStateRef.current = {
-    canChatShortcut: Boolean(!stage && scopedApi && selectedBot),
+    canChatShortcut: Boolean(stageVisible && !stage && scopedApi && selectedBot),
     modalOpen: activeModal !== null,
   };
 
@@ -8362,17 +8332,18 @@ export function BotChats({
     }}
   />;
 
+  function openCreateBot() {
+    const preferredDevice = [stage?.deviceId, selectedBot?.deviceId, deviceFilter, currentDeviceId]
+      .find(id => onlineDevices.some(device => device.deviceId === id));
+    openModal({ kind: 'createBot', targetDeviceId: preferredDevice ?? onlineDevices[0]?.deviceId ?? '' });
+  }
   const sidebarAddMenuItems: PopoverMenuItem[] = [
     {
       key: 'create-bot',
       label: t('新建 Bot', 'Create bot'),
-      icon: <Sparkles size={16} aria-hidden="true" />,
+      icon: <Sparkles size={18} aria-hidden="true" />,
       disabled: !identity,
-      onSelect: () => {
-        const preferredDevice = [stage?.deviceId, selectedBot?.deviceId, deviceFilter, currentDeviceId]
-          .find(id => onlineDevices.some(device => device.deviceId === id));
-        openModal({ kind: 'createBot', targetDeviceId: preferredDevice ?? onlineDevices[0]?.deviceId ?? '' });
-      },
+      onSelect: openCreateBot,
     },
     {
       key: 'create-group',
@@ -8436,86 +8407,9 @@ export function BotChats({
 
   return (
     <div className={`bot-chats-layout${listCollapsed ? ' list-collapsed' : ''}`}>
-      <aside className="hub-sidebar" aria-label={t('Bot 名录', 'Conversation directory')}>
-        <div className="hub-hero-strip" role="list" aria-label={t('主 Bot', 'Primary bots')}>
-          {primaryBots.map((b) => (
-            <HeroBotCard
-              key={`${b.deviceId}:${b.botId}`}
-              role="listitem"
-              className={`hub-hero-card${!stage && selected?.deviceId === b.deviceId && selected.botId === b.botId ? ' selected' : ''}`}
-              onOpen={() => {
-                setReturnTaskId(null);
-                setJumpedTaskQuote(null);
-                setSelected({ deviceId: b.deviceId, botId: b.botId });
-                setRoomSettingsOpen(false);
-                setStage(null);
-              }}
-              onOpenMenu={(position) => openContextMenu(position, { kind: 'bot', bot: b })}
-            >
-              <GrokBotAvatar
-                botKey={botAvatarKey(b)}
-                roleName={b.role}
-                isPrimary
-                starBadge
-                platformBadge={b.platform || 'host'}
-                offline={!b.online || !online}
-                size={44}
-              />
-              <span className="hub-hero-info">
-                <span className="hub-hero-name">{b.role}</span>
-                {devices.length > 1 || bots.some(other => other !== b && !other.archivedAt && other.role === b.role) || !b.online || !online ? (
-                  <span className={`hub-hero-node${b.online && online ? '' : ' offline'}`}>
-                    {[
-                      devices.length > 1 || bots.some(other => other !== b && !other.archivedAt && other.role === b.role)
-                        ? deviceNameOf(b.deviceId) : '',
-                      !b.online || !online ? t('离线', 'Offline') : '',
-                    ].filter(Boolean).join(' · ')}
-                  </span>
-                ) : null}
-              </span>
-            </HeroBotCard>
-          ))}
-          {missingPrimaryDevices.map((d) => (
-            <button
-              key={d.deviceId}
-              type="button"
-              role="listitem"
-              className="hub-hero-card hub-hero-create"
-              title={t(`在 ${d.displayName || '未命名设备'} 创建主 Bot`, `Create primary bot on ${d.displayName || 'Unnamed device'}`)}
-              onClick={() => openModal({ kind: 'createBot', targetDeviceId: d.deviceId })}
-            >
-              <span className="hub-hero-plus" aria-hidden="true">＋</span>
-              <span className="hub-hero-info">
-                <span className="hub-hero-name">{t('创建主 Bot', 'Create primary bot')}</span>
-                <span className="hub-hero-node">{d.displayName || t('未命名设备', 'Unnamed device')}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="hub-search-row">
-          <div className="hub-search-wrap">
-            <Search size={14} aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('搜索对话…', 'Search conversations…')}
-              aria-label={t('搜索 Bot 或群聊', 'Search bots or groups')}
-            />
-            {query ? (
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setQuery('')}
-                aria-label={t('清除搜索', 'Clear search')}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            ) : (
-              <kbd className="hub-search-kbd" aria-hidden="true">{SHORTCUT_K_KBD}</kbd>
-            )}
-          </div>
+      <aside className="hub-sidebar" aria-label={t('会话列表', 'Conversation list')}>
+        <header className="hub-heading">
+          <h1>{t('对话', 'Chats')}</h1>
           <PopoverMenu
             align="end"
             side="bottom"
@@ -8530,24 +8424,48 @@ export function BotChats({
                 aria-label={t('新建 Bot 或群聊', 'Create bot or group')}
                 title={t('新建 Bot 或创建群聊', 'Create bot or group')}
               >
-                <Plus size={16} aria-hidden="true" />
+                <Plus size={20} aria-hidden="true" />
               </button>
             )}
           />
-          <button
-            ref={collapseSidebarBtnRef}
-            type="button"
-            className="icon-button hub-collapse-btn"
-            onClick={handleCollapseSidebarClick}
-            aria-label={t('收起会话列表', 'Collapse conversation list')}
-            aria-expanded={!listCollapsed}
-            title={t(`收起会话列表（${SHORTCUT_MOD_LABEL}B）`, `Collapse conversation list (${SHORTCUT_MOD_LABEL}B)`)}
-          >
-            <PanelLeftClose size={16} aria-hidden="true" />
-          </button>
+          {canCollapseList && (
+            <button
+              ref={collapseSidebarBtnRef}
+              type="button"
+              className="icon-button hub-collapse-btn"
+              onClick={handleCollapseSidebarClick}
+              aria-label={t('收起会话列表', 'Collapse conversation list')}
+              aria-expanded={!listCollapsed}
+              title={t(`收起会话列表（${SHORTCUT_MOD_LABEL}B）`, `Collapse conversation list (${SHORTCUT_MOD_LABEL}B)`)}
+            >
+              <PanelLeftClose size={18} aria-hidden="true" />
+            </button>
+          )}
+        </header>
+        <div className="hub-search-wrap">
+          <Search size={18} aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('搜索对话', 'Search chats')}
+            aria-label={t('搜索 Bot 或群聊', 'Search bots or groups')}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => { setQuery(''); searchInputRef.current?.focus(); }}
+              aria-label={t('清除搜索', 'Clear search')}
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          ) : (
+            <kbd className="hub-search-kbd" aria-hidden="true">{SHORTCUT_K_KBD}</kbd>
+          )}
         </div>
 
-        {devices.length > 1 ? (
+        {devices.length > 1 || deviceFilter !== 'all' ? (
           <div className="hub-device-filter">
             <Select
               size="sm"
@@ -8566,36 +8484,57 @@ export function BotChats({
         ) : null}
 
         {sidebarBanner}
-
         <div className="hub-list-scroll">
-          {loading && !loaded ? (
-            <div className="status">{t('加载中…', 'Loading…')}</div>
-          ) : !loaded ? (
-            <div className="status">{t('目录尚未读取。', 'Directory not loaded yet.')}</div>
-          ) : primaryBots.length === 0 && regularBots.length === 0 && groupRows.length === 0 && !botsError ? (
-            <div className="empty-state">
-              {query || deviceFilter !== 'all'
-                ? t('没有匹配的 Bot 或群聊。', 'No matching bots or groups.')
-                : t('暂无会话，可点击上方 ＋ 新建 Bot 或创建群聊。', 'No conversations yet. Use + above to create a bot or group.')}
-            </div>
+          {singleColumn && botDeletionNotice && <div className="status" role="status">{botDeletionNotice}</div>}
+          {primaryBots.length > 0 && (
+            <ul className="hub-bot-list" aria-label={t('主 Bot', 'Primary bots')}>
+              {primaryBots.map(bot => renderBotRow(bot, false))}
+            </ul>
+          )}
+          {!query && missingPrimaryDevices.map(device => (
+            <button
+              key={device.deviceId}
+              type="button"
+              className="hub-create-primary"
+              onClick={() => openModal({ kind: 'createBot', targetDeviceId: device.deviceId })}
+            >
+              <Plus size={20} aria-hidden="true" />
+              <span>
+                {t('创建主 Bot', 'Create primary bot')}
+                <span className="metadata">{device.displayName || t('未命名设备', 'Unnamed device')}</span>
+              </span>
+            </button>
+          ))}
+          {!loaded ? (
+            <div className="status" role="status">{loading ? t('加载中…', 'Loading…') : t('目录尚未读取。', 'Directory not loaded yet.')}</div>
           ) : (
             <>
-              {mixedRows.length > 0 ? (
-                <ul className="hub-bot-list">
-                  {mixedRows.map((row) =>
-                    row.kind === 'bot'
-                      ? renderBotRow(row.bot, row.pinned)
-                      : renderGroupRow(row.group, row.pinned),
-                  )}
-                </ul>
-              ) : null}
-              {groupsLoading ? <div className="status">{t('群聊加载中…', 'Loading groups…')}</div> : null}
+              {pinnedRows.length > 0 && (
+                <>
+                  <h2 className="hub-list-label"><Pin size={14} aria-hidden="true" />{t('置顶', 'Pinned')}</h2>
+                  <ul className="hub-bot-list">{pinnedRows.map(renderConversationRow)}</ul>
+                </>
+              )}
+              {unpinnedRows.length > 0 && (
+                <>
+                  {(primaryBots.length > 0 || pinnedRows.length > 0) && <h2 className="hub-list-label">{t('最近', 'Recent')}</h2>}
+                  <ul className="hub-bot-list">{unpinnedRows.map(renderConversationRow)}</ul>
+                </>
+              )}
+              {groupsLoading ? <div className="status" role="status">{t('群聊加载中…', 'Loading groups…')}</div> : null}
+              {!groupsLoading && !botsError && !groupsError && !primaryBots.length && !regularBots.length && !groupRows.length && (
+                <div className="empty-state">
+                  {query || deviceFilter !== 'all'
+                    ? t('没有匹配的 Bot 或群聊', 'No matching bots or groups')
+                    : t('点 ＋ 新建 Bot 或群聊', 'Use + to create a bot or group')}
+                </div>
+              )}
             </>
           )}
         </div>
       </aside>
 
-      <section className="main-stage">
+      <section className="main-stage" hidden={!stageVisible}>
         {stage?.kind === 'dm' && stageApi ? (
           <div className="scope-main-stage">
             {listCollapsed ? (
@@ -8661,7 +8600,7 @@ export function BotChats({
               variant="desktop"
               detailOnly
               onOpenSendRecords={onOpenSendRecords}
-              onHistoryViewed={chatWorkspaceActive && !roomSettingsOpen ? onRoomHistoryViewed : undefined}
+              onHistoryViewed={chatWorkspaceActive && stageVisible && !roomSettingsOpen ? onRoomHistoryViewed : undefined}
               initialScopeId={stage.scopeId}
               initialScope={
                 stage.initialScope ??
@@ -8748,7 +8687,7 @@ export function BotChats({
             }}
             onBotUpdated={(patch) => {
               const targetDeviceId = selectedBot.deviceId;
-              // 远端 Bot 设为主后仍在下方列表，保留 pin；仅本机 Bot 升主进入 Hero 或 Bot 归档时移除 pin。
+              // 远端 Bot 设为主后仍保留 pin；仅本机 Bot 升主或 Bot 归档时移除 pin。
               if (patch.archivedAt || (patch.isPrimary && targetDeviceId === currentDeviceId)) {
                 removePin(botPinKey(targetDeviceId, patch.botId));
               }
@@ -8767,7 +8706,7 @@ export function BotChats({
               seq.current += 1;
               removePin(botPinKey(targetDeviceId, deletedBotId));
               setSelected(null);
-              setBotDeletionNotice(`「${selectedBot.role}」已删除`);
+              setBotDeletionNotice(t(`「${selectedBot.role}」已删除`, `${selectedBot.role} deleted`));
               setBots((old) =>
                 old.filter(
                   (b) => !(b.deviceId === targetDeviceId && b.botId === deletedBotId),
@@ -8828,9 +8767,9 @@ export function BotChats({
               const failure = taskActionFailures[`${taskScopeKey}|${selectedBot.deviceId}:${selectedBot.botId}`];
               if (failure) dismissTaskChatAction(failure);
             }}
-            transcriptVisible={activeModal === null}
+            transcriptVisible={activeModal === null && stageVisible}
             pageActive={chatWorkspaceActive && !stage}
-            chatWorkspaceActive={chatWorkspaceActive}
+            chatWorkspaceActive={chatWorkspaceActive && stageVisible}
             filesTransport={filesTransport}
             quoteFileRequest={!stage ? quoteFileRequest : null}
             onQuoteFileConsumed={onQuoteFileConsumed}
@@ -8843,7 +8782,9 @@ export function BotChats({
         {!stage && !(scopedApi && selectedBot) ? (
           <div className="empty-state stage-empty">
             <span className="title" role="status">
-              {botDeletionNotice || (listCollapsed ? t('会话列表已收起', 'Conversation list collapsed') : t('选择左侧 Bot 开始对话', 'Select a bot on the left to start chatting'))}
+              {botDeletionNotice || (loaded && !bots.length && !groupItems.length && !botsError
+                ? t('开始第一次对话', 'Start your first chat')
+                : t('选择 Bot 或群聊', 'Choose a bot or group'))}
             </span>
             {listCollapsed ? (
               <button
@@ -8858,7 +8799,17 @@ export function BotChats({
                 <span>{t('展开会话列表', 'Expand conversations')}</span>
               </button>
             ) : null}
-            {onlineDevices.length > 0 ? t(`或使用 ${SHORTCUT_MOD_LABEL}K 快速搜索`, `Or press ${SHORTCUT_MOD_LABEL}K to search`) : null}
+            {!listCollapsed && loaded && online && !botsError && !botDeletionNotice && (
+              !bots.length && !groupItems.length && onlineDevices.length ? (
+                <button type="button" className="primary-button" disabled={!identity} onClick={openCreateBot}>
+                  <Plus size={18} aria-hidden="true" /> {t('新建 Bot', 'Create bot')}
+                </button>
+              ) : (
+                <button type="button" className="quiet-button" onClick={() => searchInputRef.current?.focus()}>
+                  <Search size={18} aria-hidden="true" /> {t('搜索对话', 'Search chats')} <kbd>{SHORTCUT_K_KBD}</kbd>
+                </button>
+              )
+            )}
           </div>
         ) : null}
       </section>
@@ -9190,29 +9141,3 @@ export function BotChats({
   );
 }
 
-/** 主 Bot 英雄卡：同样使用上游交互 hook（点击 + 右键/键盘/触摸菜单），不在 map 内直接调 hook。 */
-function HeroBotCard({
-  className,
-  role,
-  children,
-  onOpen,
-  onOpenMenu,
-}: {
-  className?: string;
-  role?: string;
-  children: ReactNode;
-  onOpen: () => void;
-  onOpenMenu: (position: { x: number; y: number }) => void;
-}) {
-  const interactions = useConversationRowInteractions({ onOpen, onOpenMenu });
-  return (
-    <button
-      type="button"
-      role={role}
-      className={className}
-      {...interactions}
-    >
-      {children}
-    </button>
-  );
-}

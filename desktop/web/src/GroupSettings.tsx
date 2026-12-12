@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  ArrowLeft,
   Check,
   ChevronRight,
   Pencil,
@@ -68,8 +69,8 @@ export function isScopeDeleted(scope: ScopeInfo | null | undefined): boolean {
 }
 
 /** 忽略自定义 title，始终计算成员拼接的默认群聊名。 */
-export function roomAutoTitle(scope: MessageScope, bots: readonly ConversationBot[]): string {
-  return conversationTitle({ ...scope, title: undefined }, bots);
+export function roomAutoTitle(scope: MessageScope, bots: readonly ConversationBot[], t?: ReturnType<typeof useText>): string {
+  return conversationTitle({ ...scope, title: undefined }, bots, t);
 }
 
 /** 成员/消息作者与已知 Bot 匹配时复用其定制头像；否则按 deviceId:botId 种子给出稳定预设。 */
@@ -114,15 +115,20 @@ function isTechnicalIdLike(text: string, member: { deviceId: string; botId: stri
 function naturalPlatformName(platform: string | undefined): string {
   if (!platform) return '';
   const p = platform.trim().toLowerCase();
-  if (p === 'android') return 'Android 设备';
-  if (p === 'ios') return 'iOS 设备';
-  if (p === 'windows' || p === 'win32') return 'Windows 设备';
-  if (p === 'macos' || p === 'darwin') return 'Mac 设备';
-  if (p === 'linux') return 'Linux 设备';
+  if (p === 'android') return 'Android';
+  if (p === 'ios') return 'iOS';
+  if (p === 'windows' || p === 'win32') return 'Windows';
+  if (p === 'macos' || p === 'darwin') return 'Mac';
+  if (p === 'linux') return 'Linux';
   return '';
 }
 
-export function scopeDeviceName(deviceId: string, bots: readonly ScopeBotInfo[], api?: ScopeReadApi): string {
+export function scopeDeviceName(
+  deviceId: string,
+  bots: readonly ScopeBotInfo[],
+  api?: ScopeReadApi,
+  t: ReturnType<typeof useText> = zh => zh,
+): string {
   const deviceBots = bots.filter((bot) => bot.deviceId === deviceId);
   const isNatural = (text: string) => !isTechnicalIdLike(text, { deviceId, botId: '' }) &&
     !deviceBots.some((bot) => isTechnicalIdLike(text, bot));
@@ -135,7 +141,7 @@ export function scopeDeviceName(deviceId: string, bots: readonly ScopeBotInfo[],
     (p.kind === 'relay' ? p.deviceId : p.expectedDeviceId) === deviceId,
   );
   if (profile?.title && isNatural(profile.title)) return profile.title.trim();
-  if (api?.identity?.targetDeviceId === deviceId && api.identity.kind === 'local') return '本机';
+  if (api?.identity?.targetDeviceId === deviceId && api.identity.kind === 'local') return t('本机', 'This device');
   return naturalPlatformName(deviceBots[0]?.platform);
 }
 
@@ -147,9 +153,10 @@ export function memberMetaText(
   member: { deviceId: string; botId: string },
   bots: readonly ScopeBotInfo[],
   api?: ScopeReadApi,
+  t: ReturnType<typeof useText> = zh => zh,
 ): string {
   const known = bots.find((b) => b.deviceId === member.deviceId && b.botId === member.botId);
-  if (!known) return '已不在当前目录';
+  if (!known) return t('已不在当前目录', 'No longer in the directory');
 
   let deviceLabel = '';
   const candidateDevice = (known.deviceName ?? known.hostLabel ?? '').trim();
@@ -169,10 +176,10 @@ export function memberMetaText(
     deviceLabel = naturalPlatformName(known.platform);
   }
   if (!deviceLabel && api?.identity?.targetDeviceId === member.deviceId && api.identity.kind === 'local') {
-    deviceLabel = '本机';
+    deviceLabel = t('本机', 'This device');
   }
 
-  const roleLabel = known.isPrimary ? '主智能体' : '智能体';
+  const roleLabel = known.isPrimary ? t('主 Bot', 'Primary bot') : ''; 
   const desc = known.description?.trim() ?? '';
   const parts = [deviceLabel, roleLabel, desc].filter(Boolean);
   return parts.join(' · ');
@@ -231,16 +238,17 @@ export function GroupSettings({
   const wOnline = Boolean(membersApi && wIdentity && membersApi.transportConnected);
   const hasAuthorityNode = Boolean(scope.authorityDeviceId);
   const canManage = canWrite && hasAuthorityNode && Boolean(membersApi);
-  const authorityName = (desktop && scope.authorityDeviceId && scopeDeviceName(scope.authorityDeviceId, bots, api)) || '群聊管理设备';
-  const unavailableDevice = desktop ? `${authorityName}暂时不可用` : '权威节点未连接';
+  const authorityName = (desktop && scope.authorityDeviceId && scopeDeviceName(scope.authorityDeviceId, bots, api, t)) || t('群聊管理设备', 'Group management device');
+  const unavailableDevice = t(`${authorityName}暂时不可用`, `${authorityName} is unavailable`);
 
   const savedTitle = readScopeTitle(scope.scope);
-  const autoTitle = roomAutoTitle(scope.scope, bots);
-  const displayTitle = conversationTitle(scope.scope, bots);
+  const autoTitle = roomAutoTitle(scope.scope, bots, t);
+  const displayTitle = conversationTitle(scope.scope, bots, t);
   const memberCount = scope.scope.members.length;
   const memberDevices = desktop ? [...new Set(scope.scope.members.map((m) => m.deviceId))] : [];
-  const namedDevices = memberDevices.map((id) => scopeDeviceName(id, bots, api) || '未命名设备');
-  const deviceSummary = `${memberDevices.length} 台参与设备` + (namedDevices.length ? `（${namedDevices.join('、')}）` : '');
+  const namedDevices = memberDevices.map((id) => scopeDeviceName(id, bots, api, t) || t('未命名设备', 'Unnamed device'));
+  const deviceSummary = t(`${memberDevices.length} 台参与设备`, `${memberDevices.length} ${memberDevices.length === 1 ? 'device' : 'devices'}`)
+    + (namedDevices.length ? t(`（${namedDevices.join('、')}）`, ` (${namedDevices.join(', ')})`) : '');
 
   /** 最近一次从权威节点确认的 revision 基线。 */
   const authorityBaselineRef = useRef<{ revision: number } | null>(null);
@@ -1014,11 +1022,11 @@ export function GroupSettings({
   );
   const query = memberQuery.trim().toLocaleLowerCase();
   const matchingCandidates = query
-    ? candidateChoices.filter((bot) => `${bot.role} ${memberMetaText(bot, bots, api)}`.toLocaleLowerCase().includes(query))
+    ? candidateChoices.filter((bot) => `${bot.role} ${memberMetaText(bot, bots, api, t)}`.toLocaleLowerCase().includes(query))
     : candidateChoices;
 
   return (
-    <div className="scope-settings-view" aria-label="群聊详情">
+    <div className="scope-settings-view" aria-label={t('群聊详情', 'Group details')}>
       <header className="scope-settings-topbar">
         <button
           type="button"
@@ -1028,21 +1036,12 @@ export function GroupSettings({
             if (handleStepBack()) return;
             onClose();
           }}
-          aria-label="返回聊天"
-          title="返回聊天"
+          aria-label={t('返回聊天', 'Back to chat')}
+          title={t('返回聊天', 'Back to chat')}
         >
-          <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 16 16" width="18">
-            <path
-              d="m9.75 3.25-4.5 4.75 4.5 4.75"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="1.5"
-            />
-          </svg>
+          <ArrowLeft size={20} aria-hidden="true" />
         </button>
-        <h2 className="scope-settings-topbar-title">{desktop ? '成员与群聊设置' : '群聊详情'}</h2>
-        <span aria-hidden="true" className="conversation-chat-header__spacer" />
+        <h2 className="scope-settings-topbar-title">{t('群聊设置', 'Group settings')}</h2>
       </header>
 
       <div className="scope-settings-scroll">
@@ -1050,13 +1049,14 @@ export function GroupSettings({
           {/* ————— 1. 头部概览 ————— */}
           <section className="scope-settings-hero">
             <div className="scope-settings-hero-avatar">
-              <ConversationGroupAvatar members={scope.scope.members} bots={bots} size={desktop ? 40 : 64} />
+              <ConversationGroupAvatar members={scope.scope.members} bots={bots} size={48} />
             </div>
             <div className="scope-settings-hero-text">
               <h1 className="scope-settings-hero-title">{displayTitle}</h1>
-              <p className="metadata" style={{ margin: '2px 0 0', fontVariantNumeric: 'tabular-nums' }}>
-                {memberCount} 位成员
-                {desktop && memberDevices.length > 0 ? ` · ${memberDevices.length} 台参与设备` : ''}
+              <p className="metadata">
+                {t(`${memberCount} 位成员`, `${memberCount} members`)}
+                {desktop && memberDevices.length > 0 ? t(` · ${memberDevices.length} 台设备`, ` · ${memberDevices.length} ${memberDevices.length === 1 ? 'device' : 'devices'}`) : ''}
+                {!savedTitle && t(' · 自动命名', ' · Auto-named')}
               </p>
             </div>
           </section>
@@ -1064,18 +1064,16 @@ export function GroupSettings({
           {!canManage ? (
             <div className="status scope-settings-status-bar" role="status">
               {!canWrite
-                ? '当前为只读浏览模式，仅供查看群聊信息。'
+                ? t('群聊信息只读。', 'Group details are read-only.')
                 : desktop
                   ? hasAuthorityNode
-                    ? `${authorityName}负责管理群聊，目前无法连接。`
-                    : '当前无法确定群聊的管理设备。'
-                  : '当前仅群聊权威节点可修改群名称、管理成员或解散群聊。'}
+                    ? t(`无法连接管理此群聊的设备：${authorityName}。`, `Cannot reach the device managing this group: ${authorityName}.`)
+                    : t('无法确定群聊的管理设备。', 'The device managing this group is unknown.')
+                  : t('仅群聊管理设备可修改群名、管理成员或解散群聊。', 'Only the managing device can rename, edit members or dissolve this group.')} 
             </div>
           ) : !wOnline ? (
             <div className="status scope-settings-status-bar" role="status">
-              {desktop
-                ? `${unavailableDevice}。连接后可保存群聊设置，当前输入会保留。`
-                : '权威节点待连接，连接后可修改群名称、管理成员或解散群聊；本地输入会为您保留。'}
+              {t(`${unavailableDevice}。当前输入会保留，连接后可保存。`, `${unavailableDevice}. Your edits are kept. Reconnect to save.`)}
             </div>
           ) : null}
 
@@ -1088,37 +1086,15 @@ export function GroupSettings({
                 onClick={() => void fetchLatestFromAuthority()}
                 disabled={syncingState || !wOnline}
               >
-                {syncingState ? '同步中…' : '重试同步'}
+                {syncingState ? t('同步中…', 'Syncing…') : t('重试同步', 'Retry sync')}
               </button>
             </div>
           ) : null}
 
           {/* ————— 2. 群聊名称区块 ————— */}
-          <section className="scope-settings-section" aria-label="群聊名称">
+          <section className="scope-settings-section" aria-label={t('群聊名称', 'Group name')} hidden={!canManage && !titleEditing && !titleNotice && !titleError}>
             <div className="scope-settings-section-head">
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-                <span className="scope-settings-section-label">群聊名称</span>
-                {titleEditing && isTitleChanged ? (
-                  <span
-                    role="status"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      padding: '1px 8px',
-                      borderRadius: 'var(--radius-full)',
-                      fontSize: 'var(--text-xs)',
-                      fontWeight: 600,
-                      color: 'var(--warn)',
-                      background: 'var(--warn-soft)',
-                      border: '1px solid var(--warn-line)',
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                    }}
-                  >
-                    有未保存修改
-                  </span>
-                ) : null}
-              </div>
+              {isTitleChanged && <span className="scope-unsaved" role="status">{t('群名尚未保存', 'Unsaved name')}</span>}
               {canManage || titleEditing ? (
                 <button
                   type="button"
@@ -1128,24 +1104,14 @@ export function GroupSettings({
                   disabled={titleSaving || Boolean(titleFrozenAttempt)}
                   onClick={() => setTitleEditing(open => !open)}
                 >
-                  <Pencil size={14} aria-hidden="true" />
-                  {titleEditing ? '收起编辑' : '修改群名称'}
+                  <Pencil size={18} aria-hidden="true" />
+                  {titleEditing ? t('收起编辑', 'Hide editor') : t('修改群名', 'Rename group')}
                 </button>
               ) : null}
             </div>
 
-            <div className="scope-settings-card">
-              {!titleEditing ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, padding: '12px 16px' }}>
-                  <strong style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--text)', overflowWrap: 'anywhere' }}>
-                    {savedTitle || autoTitle}
-                  </strong>
-                  <span className="metadata">
-                    {savedTitle ? '已使用自定义群名称' : '未设置自定义名称，默认按群成员自动命名'}
-                  </span>
-                </div>
-              ) : (
-                <>
+            {titleEditing && (
+                <div className="scope-title-editor">
                   <div className="scope-title-input-row">
                     <input
                       type="text"
@@ -1153,8 +1119,8 @@ export function GroupSettings({
                       ref={titleInputRef}
                       value={titleInput}
                       maxLength={120}
-                      placeholder={autoTitle || '输入群聊名称（留空则按成员自动拼接）'}
-                      aria-label="群聊名称"
+                      placeholder={autoTitle || t('留空按成员自动命名', 'Leave blank to use member names')}
+                      aria-label={t('群聊名称', 'Group name')}
                       disabled={!canManage || titleSaving || Boolean(titleFrozenAttempt)}
                       onChange={(e) => handleTitleInputChange(e.target.value)}
                     />
@@ -1163,8 +1129,8 @@ export function GroupSettings({
                         type="button"
                         className="icon-button scope-title-clear-btn"
                         onClick={handleClearTitleInput}
-                        title="清空输入（保存后恢复自动群名）"
-                        aria-label="清空群聊名称输入"
+                        title={t('清空输入（保存后恢复自动群名）', 'Clear name and save to restore the default')}
+                        aria-label={t('清空群名', 'Clear group name')}
                       >
                         <X size={15} />
                       </button>
@@ -1173,14 +1139,12 @@ export function GroupSettings({
 
                   {canManage ? (
                     <div className="scope-title-actions-row">
-                      <span className="scope-title-hint" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <span className="scope-title-hint">
                         {trimmedTitleInput.length === 0
-                          ? savedTitle
-                            ? `保存空名称将恢复默认群名：${autoTitle}`
-                            : `留空时默认显示：${autoTitle}`
-                          : `${trimmedTitleInput.length} / 120 字符`}
+                          ? t(`留空保存将使用：${autoTitle}`, `Save blank to use: ${autoTitle}`)
+                          : `${trimmedTitleInput.length} / 120`}
                       </span>
-                      <ActionBar align="end" className="scope-title-buttons" style={{ flexWrap: 'nowrap' }}>
+                      <ActionBar align="end" className="scope-title-buttons">
                         {titleDirtyRef.current && isTitleChanged && !titleFrozenAttempt ? (
                           <button
                             type="button"
@@ -1188,7 +1152,7 @@ export function GroupSettings({
                             disabled={titleSaving}
                             onClick={handleResetTitleInput}
                           >
-                            放弃修改
+                            {t('放弃修改', 'Discard changes')}
                           </button>
                         ) : null}
                         <button
@@ -1199,17 +1163,16 @@ export function GroupSettings({
                         >
                           <Check size={14} aria-hidden="true" />
                           {titleSaving
-                            ? '保存中…'
+                            ? t('保存中…', 'Saving…')
                             : trimmedTitleInput === '' && savedTitle !== ''
-                              ? '恢复默认群名'
-                              : '保存群名称'}
+                              ? t('恢复默认群名', 'Restore default name')
+                              : t('保存群名', 'Save name')}
                         </button>
                       </ActionBar>
                     </div>
                   ) : null}
-                </>
-              )}
-            </div>
+                </div>
+            )}
 
             {titleNotice ? (
               <div className="status scope-settings-notice" role="status">

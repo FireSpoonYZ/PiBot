@@ -1,364 +1,223 @@
-/* hub lane styles: loaded after web/src/styles.css via hub/lanes.css. */
-
-/* Keep HubScreen mounted when navigating to chats, profiles, or create screens. */
+/* Hide without unmounting: the list owns the scroll anchor and pull gesture. */
 .hub-hidden { display: none; }
-
 .hub-scroll-area {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+  padding: var(--space-3) var(--space-4) var(--space-6);
 }
-
-.hub-bot-time {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Primary Bot Hero: flat raised hairline card with 12px radius; equal 82px height across states. */
-.hub-hero-section {
-  padding: var(--space-3) var(--space-4) var(--space-2);
+.hub-primary .hub-primary-row {
   display: flex;
-}
-.hub-hero-section::before,
-.hub-hero-section::after {
-  content: none;
-}
-.hub-hero-button.hub-hero-card {
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 82px;
-  box-sizing: border-box;
-  flex-direction: row;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-2) 14px;
+  min-height: 80px;
+  padding: var(--space-3);
   border-radius: var(--radius-md);
-  background: var(--surface-raised);
-  border: 1px solid var(--border-subtle);
-  box-shadow: none;
-  filter: none;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-@media (hover: hover) and (pointer: fine) {
-  .hub-hero-button.hub-hero-card:not(.hub-hero-skeleton):hover {
-    border-color: var(--border-default);
-  }
-}
-.hub-hero-button.hub-hero-card:not(.hub-hero-skeleton):active {
   background: var(--surface-1);
-  transform: scale(0.985);
 }
-.hub-hero-button.hub-hero-card:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+.hub-primary .gbot-conversation-row__title {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
 }
-.hub-hero-button.hub-hero-card.hub-hero-placeholder {
-  border-style: dashed;
-  border-color: var(--signal-primary-border);
+.hub-main .gbot-conversation-row__time,
+.hub-main .gbot-conversation-row__preview {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
-.hub-hero-button.hub-hero-card.hub-hero-skeleton {
-  cursor: default;
-  pointer-events: none;
-}
-.hub-hero-card-text {
-  flex: 1;
-  min-width: 0;
+.hub-list-header {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-6) 0 var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
 }
-.hub-hero-card .hub-hero-name {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-md);
+.hub-list-header h2 {
+  font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   color: var(--ink-primary);
 }
-
-/* FLIP list container compatible with SortablePinnedChat peer queries. */
-.hub-bot-list-items {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.hub-group-label {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.hub-bot-list-item {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-/* Avatar corner online status dot (fixed position, zero row-height impact). */
-.hub-bot-avatar-wrap {
-  position: relative;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  flex: none;
-}
-.hub-bot-status-dot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-full);
-  border: 2px solid var(--ground);
-  background: var(--ink-tertiary);
-  pointer-events: none;
-  transition: background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
-}
-.hub-bot-status-dot.is-online {
-  background: var(--state-live);
-  opacity: 1;
-}
-.hub-bot-status-dot.is-connecting {
-  background: var(--state-attention);
-  opacity: 0.85;
-}
-.hub-bot-status-dot.is-offline {
-  background: var(--ink-tertiary);
-  opacity: 0.55;
-}
-
-/* Filter chips strip. */
-.hub-filter-chips {
-  padding: 2px 0 var(--space-2);
-}
-.hub-filter-chips .bs-chip {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* Archived row subtle visual differentiation. */
-.hub-bot-row.is-archived {
-  opacity: 0.86;
-}
-
-/* Group creation screen: selected member chips, search bar & candidate rows. */
-.group-create-chips {
-  display: flex;
-  flex-wrap: wrap;
   gap: var(--space-2);
-  padding: 2px 0 10px;
-}
-.group-create-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex-shrink: 0;
-  max-width: 100%;
-  min-height: 36px;
-  min-width: var(--tap-min);
-  padding: 6px 12px 6px 8px;
-  border-radius: var(--radius-full);
-  background: var(--surface-1);
-  border: 1px solid var(--border-subtle);
+  margin-bottom: var(--space-2);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-  white-space: nowrap;
-  color: var(--ink-primary);
-  transition: background-color var(--dur-fast) var(--ease-out);
-}
-@media (pointer: coarse) {
-  .group-create-chip {
-    min-height: var(--tap-min);
-  }
-}
-@media (hover: hover) and (pointer: fine) {
-  .group-create-chip:hover:not(:disabled) {
-    background: var(--surface-raised);
-  }
-}
-.group-create-chip:active {
-  background: var(--surface-inset);
-}
-.group-create-chip:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
-}
-.group-create-chip-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 150px;
-}
-.group-create-chip-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
   color: var(--ink-secondary);
 }
+.hub-bot-list-item .hub-group-label { margin-top: var(--space-4); }
+
+/* One list for FLIP and SortablePinnedChat peer lookups. */
+.hub-bot-list-items {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.hub-bot-list-item { min-width: 0; }
+.hub-bot-list .gbot-sortable-pinned-chat { background: var(--surface-1); }
+.hub-main .hub-bot-list .gbot-conversation-row {
+  min-height: 68px;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-3);
+}
+.hub-main .hub-bot-list .gbot-conversation-row__title {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+.hub-main .hub-bot-list [data-unread] .gbot-conversation-row__title { font-weight: var(--weight-semibold); }
+.hub-main .gbot-conversation-row__unread-dot { width: 9px; height: 9px; }
+.hub-main .gbot-conversation-row__body { gap: var(--space-1); }
+.hub-empty-list {
+  text-align: center;
+  color: var(--ink-secondary);
+  padding: var(--space-6) 0;
+  font-size: var(--text-md);
+}
+
+/* Keep search and the active scope reachable above the keyboard. */
+.hub-bottom-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  padding: var(--space-2) var(--space-4) calc(var(--bottom) + var(--space-3));
+  background: var(--ground);
+}
+.hub-search-box,
 .group-create-search {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 14px;
-  min-height: var(--tap-min);
-  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
   color: var(--ink-secondary);
 }
+.hub-search-box { flex: 1; }
+.group-create-search { margin-bottom: var(--space-2); }
+.hub-search-box:focus-within,
 .group-create-search:focus-within {
-  border-bottom-color: var(--signal-primary);
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
 }
+.hub-search-box input,
 .group-create-search input {
   flex: 1;
   min-width: 0;
-  min-height: 40px;
+  min-height: var(--tap-min);
   border: 0;
+  outline: none;
   background: transparent;
   padding: 0;
   font-size: var(--text-md);
   color: var(--ink-primary);
-  outline: none;
 }
-.group-create-search input:focus-visible {
-  outline: none;
-}
+.hub-search-box input::-webkit-search-cancel-button,
+.group-create-search input::-webkit-search-cancel-button { display: none; }
+.hub-filter,
+.hub-search-clear,
 .group-create-search-clear {
-  position: relative;
-  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: var(--surface-inset);
+  gap: var(--space-1);
+  flex: none;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  border-radius: var(--radius-md);
   color: var(--ink-secondary);
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
 }
-.group-create-search-clear::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: var(--tap-min);
-  height: var(--tap-min);
+.hub-filter { padding-inline: var(--space-2); }
+.hub-filter[data-filtered] {
+  color: var(--signal-primary);
+  background: var(--signal-primary-soft);
 }
-@media (hover: hover) and (pointer: fine) {
-  .group-create-search-clear:hover {
-    background: var(--border-default);
-    color: var(--ink-primary);
-  }
+
+/* Group membership: selected members and the same two-line device identity. */
+.group-create-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
 }
-.group-create-search-clear:active {
-  background: var(--border-default);
+.group-create-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   color: var(--ink-primary);
 }
-.group-create-search-clear:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+.group-create-chip-name,
+.group-create-bot-name,
+.group-create-bot-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-create-chip-remove {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-secondary);
 }
 .group-create-empty-row {
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
-}
-.group-create-empty-text {
-  color: var(--ink-secondary);
-  font-size: var(--text-base);
-  line-height: 1.5;
-}
-.group-create-bot-row {
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
-  width: 100%;
-  min-height: var(--tap-min);
-  padding: 11px 14px;
-  text-align: left;
-  border-bottom: 1px solid var(--border-subtle);
-  transition: background-color var(--dur-fast) var(--ease-out);
 }
-.group-create-bot-row:last-child {
-  border-bottom: 0;
-}
-@media (hover: hover) and (pointer: fine) {
-  .group-create-bot-row:hover {
-    background: var(--surface-1);
-  }
-}
-.group-create-bot-row:active {
-  background: var(--surface-1);
-}
-.group-create-bot-row.is-selected {
-  background: var(--signal-primary-soft);
-}
+.group-create-empty-text { color: var(--ink-secondary); }
+.grok-card-row.group-create-bot-row.is-selected { background: var(--signal-primary-soft); }
 .group-create-bot-info {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-}
-.group-create-bot-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
 }
 .group-create-bot-name {
-  flex: 0 1 auto;
-  min-width: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
 }
 .group-create-bot-sub {
-  min-width: 0;
   font-size: var(--text-sm);
   color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .group-create-check {
   flex: none;
   width: 22px;
   height: 22px;
   border-radius: var(--radius-full);
-  border: 1.8px solid var(--border-default);
+  border: 2px solid var(--border-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--signal-primary-ink);
-  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 .group-create-bot-row.is-selected .group-create-check {
   background: var(--signal-primary);
   border-color: var(--signal-primary);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .hub-hero-button.hub-hero-card,
-  .hub-bot-status-dot,
-  .group-create-chip,
-  .group-create-search-clear,
-  .group-create-bot-row,
-  .group-create-check {
-    transition: none;
-  }
-
-  .hub-hero-button.hub-hero-card:not(.hub-hero-skeleton):active {
-    transform: none;
-  }
+@media (hover: hover) and (pointer: fine) {
+  .hub-primary .hub-primary-row:hover,
+  .hub-filter:hover,
+  .group-create-chip:hover:not(:disabled),
+  .hub-search-clear:hover,
+  .group-create-search-clear:hover { background: var(--surface-inset); }
 }
+.hub-primary .hub-primary-row:active,
+.group-create-chip:active { background: var(--surface-inset); }

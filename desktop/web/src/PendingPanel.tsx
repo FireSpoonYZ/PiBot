@@ -4,7 +4,8 @@ import { Component, createRef, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Inbox } from 'lucide-react';
 import type { PendingCursor, PendingListPage, PendingRecord, PendingState } from '../../../host-core/index.js';
 import type { DesktopUiIntent } from '../../../host-core/desktop-client.js';
-import { Button, InlineBanner } from '../../../web/src/components/ui';
+import { Button, InlineBanner, Segmented } from '../../../web/src/components/ui';
+import { CollapsibleUserBubble } from '../../../web/src/chat-enhancements/CollapsibleUserBubble';
 import {
   pendingActionLabel, pendingIntentInProfile, pendingIntentLabel, pendingIntentPolicy, pendingIntentRequestId, pendingRecordLabel,
   pendingRecordPolicy, pendingViewStates, runPendingIntentAction, runPendingRecordAction,
@@ -104,7 +105,7 @@ function RecordRow({
   statusClass: string;
   statusRole: 'alert' | 'status';
   createdAt?: string;
-  preview?: ReactNode;
+  preview?: string;
   action?: ReactNode;
   extraActions?: ReactNode;
   details: string[];
@@ -123,7 +124,11 @@ function RecordRow({
           </time>
         )}
       </div>
-      {preview && <p className="pending-text">{preview}</p>}
+      {preview && (
+        <CollapsibleUserBubble text={preview} maxLines={4} maxChars={240} collapsedMaxHeight={96}>
+          <p className="pending-text">{preview}</p>
+        </CollapsibleUserBubble>
+      )}
       <div className="pending-record-foot">
         <span className={'pending-record-status ' + statusClass} role={statusRole}>
           {status}
@@ -408,7 +413,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
             {canOpen && (
               <button
                 type="button"
-                className="secondary-button pending-secondary-action"
+                className="quiet-button pending-secondary-action"
                 onClick={() => onOpenConversation?.(target)}
               >
                 {t('打开对话', 'Open chat')}
@@ -458,7 +463,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
             {target && canOpen && (
               <button
                 type="button"
-                className="secondary-button pending-secondary-action"
+                className="quiet-button pending-secondary-action"
                 onClick={() => onOpenConversation?.(target)}
               >
                 {t('打开群聊', 'Open group')}
@@ -487,8 +492,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
     );
   }
 
-  private switchView(): void {
-    const view = this.state.view === 'attention' ? 'history' : 'attention';
+  private switchView(view: PendingView): void {
+    if (view === this.state.view) return;
     this.loadedPages = 1;
     if (this.bodyRef.current) this.bodyRef.current.scrollTop = 0;
     this.setState(
@@ -520,7 +525,7 @@ class PendingPanelInner extends Component<InnerProps, State> {
         <header className="pending-panel-head">
           <div className="pending-panel-heading">
             <div className="pending-panel-title-group">
-              <h3>{showingHistory ? t('历史记录', 'History') : t('待处理', 'Pending')}</h3>
+              <h3>{t('发送记录', 'Send records')}</h3>
               {target && (
                 <div className="pending-context">
                   <span className="pending-context-name">
@@ -532,9 +537,15 @@ class PendingPanelInner extends Component<InnerProps, State> {
                 </div>
               )}
             </div>
-            <button type="button" className="secondary-button pending-quiet-button" onClick={() => this.switchView()}>
-              {showingHistory ? t('返回待处理', 'Back to pending') : t('查看历史', 'View history')}
-            </button>
+            <Segmented<PendingView>
+              aria-label={t('发送记录筛选', 'Filter send records')}
+              value={view}
+              onChange={(next) => this.switchView(next)}
+              options={[
+                { value: 'attention', label: t('待处理', 'Pending') },
+                { value: 'history', label: t('历史记录', 'History') },
+              ]}
+            />
           </div>
         </header>
         <div className="chat-pane pending-panel-body" ref={this.bodyRef}>
@@ -608,10 +619,8 @@ class PendingPanelInner extends Component<InnerProps, State> {
                       ? t('暂无历史记录', 'No history yet')
                       : t('没有待处理的记录', 'Nothing waiting to send')}
               </h4>
-              {!loading && !hasMore && !showingHistory && (
-                <p>
-                  {t('离线或未确认的消息会暂存在这里，恢复后可继续发送或核对。', 'Unsent or unconfirmed messages appear here so you can send or verify them once back online.')}
-                </p>
+              {!loading && !hasMore && !showingHistory && transportConnected && (
+                <p>{t('未发送或待确认的消息会显示在这里。', 'Unsent and unconfirmed messages appear here.')}</p>
               )}
             </div>
           )}

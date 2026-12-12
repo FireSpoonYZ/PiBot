@@ -9,6 +9,7 @@ import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
 import { currentBotModelRefs } from './botModelDisplay';
+import { BotAvatarImage } from './BotAvatarImage';
 import { readTabCache, writeTabCache } from './cache';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
 import { errorMessage } from './transport';
@@ -1252,8 +1253,7 @@ export function DevicesTab({
 
     return (
       <div className="ca-form-stack">
-        {/* Sub-view header bar */}
-        <div className="ca-toolbar">
+        <div className="ca-inline-row">
           <button
             type="button"
             className="ca-btn ca-btn-ghost ca-btn-sm"
@@ -1262,6 +1262,21 @@ export function DevicesTab({
             <ArrowLeft size={14} aria-hidden="true" />
             <span>{t('返回设备列表', 'Back to Devices')}</span>
           </button>
+        </div>
+        <header className="ca-inline-row">
+          <BotAvatarImage avatar={liveBot.avatar} />
+          <div className="ca-row-main">
+            <div className="ca-row-title">
+              <h1 className="ca-page-title">{liveBot.name || liveBot.botId}</h1>
+              {liveBot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
+              {!botOnline && <span className="ca-pill ca-pill-warn">{t('离线', 'Offline')}</span>}
+            </div>
+            <div className="ca-row-sub">
+              {`${ownerDevice?.name || liveBot.deviceName || liveBot.deviceId} · ${currentEffectiveModel}`}
+            </div>
+          </div>
+        </header>
+        <div>
           <CaSegmented
             ariaLabel={t('Bot 配置分区', 'Bot configuration sections')}
             value={cfgTab}
@@ -1273,22 +1288,6 @@ export function DevicesTab({
             onChange={setCfgTab}
           />
         </div>
-
-        {/* Bot Live Readiness summary */}
-        <section className="ca-section">
-          <div className="ca-default-card">
-            <div className="ca-row-main">
-              <div className="ca-row-title">
-                <span className={`ca-dot ${botOnline ? 'is-online' : ''}`} aria-hidden="true" />
-                <span>{liveBot.name}</span>
-                {liveBot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
-              </div>
-              <div className="ca-row-sub ca-num">
-                {`${ownerDevice?.name || liveBot.deviceName || liveBot.deviceId} · ${currentEffectiveModel}`}
-              </div>
-            </div>
-          </div>
-        </section>
 
         {cfgInlineError && <CaNotice tone="danger">{cfgInlineError}</CaNotice>}
         {cfgInlineNotice && <CaNotice tone="ok">{cfgInlineNotice}</CaNotice>}
@@ -1312,6 +1311,7 @@ export function DevicesTab({
                       <button
                         type="button"
                         className={`ca-model-option ${followsGlobalModel ? 'is-selected' : ''}`}
+                        aria-pressed={followsGlobalModel}
                         disabled={cfgModelBusy || !cfgModel}
                         onClick={() => void handleSetBotModel(null)}
                       >
@@ -1325,6 +1325,7 @@ export function DevicesTab({
                             key={m.modelRef}
                             type="button"
                             className={`ca-model-option ${selected ? 'is-selected' : ''}`}
+                            aria-pressed={selected}
                             disabled={cfgModelBusy || !cfgModel}
                             onClick={() => void handleSetBotModel(m.modelRef)}
                           >
@@ -1372,10 +1373,11 @@ export function DevicesTab({
 
                     <div className="ca-field">
                       <label className="ca-field-label" htmlFor={`${idPrefix}-bot-cwd`}>
-                        {t('工作目录 (CWD · 离线可修改，在线后自动同步)', 'Working Directory (CWD · editable offline, syncs when online)')}
+                        {t('工作目录', 'Working directory')}
                       </label>
                       <input
                         id={`${idPrefix}-bot-cwd`}
+                        aria-describedby={`${idPrefix}-bot-cwd-help`}
                         type="text"
                         className="ca-input ca-mono"
                         disabled={cfgProfileBusy}
@@ -1383,6 +1385,9 @@ export function DevicesTab({
                         value={cfgCwd}
                         onChange={e => setCfgCwd(e.target.value)}
                       />
+                      <p className="ca-field-help" id={`${idPrefix}-bot-cwd-help`}>
+                        {t('离线也能修改，设备上线后自动同步。', 'Editable offline. Changes sync when the device reconnects.')}
+                      </p>
                     </div>
 
                     <div className="ca-form-actions">
@@ -1705,10 +1710,10 @@ export function DevicesTab({
         </div>
       )}
 
-      {/* Header toolbar: single primary CTA + overflow for Private CA */}
       <div className="ca-toolbar">
-        <div className="ca-muted ca-num">
-          {t(`共 ${devices.length} 台设备 · ${activeBotCount} 个活跃 Bot`, `${devices.length} ${devices.length === 1 ? 'device' : 'devices'} · ${activeBotCount} active ${activeBotCount === 1 ? 'Bot' : 'Bots'}`)}
+        <div className="ca-inline-row">
+          <h1 className="ca-page-title">{t(`设备 (${devices.length})`, `Devices (${devices.length})`)}</h1>
+          <span className="ca-muted">{t(`${activeBotCount} 个活跃 Bot`, `${activeBotCount} active ${activeBotCount === 1 ? 'Bot' : 'Bots'}`)}</span>
         </div>
         <div className="ca-toolbar-group">
           <button
@@ -1723,14 +1728,9 @@ export function DevicesTab({
               labels={[t('配对设备', 'Pair Device'), t('生成中…', 'Generating…')]}
             />
           </button>
-          <ActionMenu
-            items={[
-              {
-                label: t('私有 CA 证书', 'Private CA'),
-                onSelect: openCaDrawer,
-              },
-            ]}
-          />
+          <button type="button" className="ca-btn ca-btn-ghost ca-btn-sm" onClick={openCaDrawer}>
+            {t('私有 CA 证书', 'Private CA')}
+          </button>
         </div>
       </div>
 
@@ -1738,7 +1738,7 @@ export function DevicesTab({
       {devices.length === 0 ? (
         <section className="ca-section">
           <div className="ca-empty">
-            {t('暂无已绑定设备，点击右上角「配对设备」生成配对码连接桌面或手机客户端', 'No paired devices yet. Click "Pair Device" in the top right to generate a pairing code for desktop or mobile.')}
+            {t('尚未绑定设备。选择「配对设备」生成配对码，连接桌面或手机客户端。', 'No devices yet. Select “Pair Device” to connect a desktop or mobile client.')}
           </div>
         </section>
       ) : (
@@ -1750,9 +1750,10 @@ export function DevicesTab({
           const runtimeSummary = runtime ? formatRuntimeSummary(runtime, t) : null;
           const statusParts = [
             device.online ? t('在线', 'Online') : t('离线', 'Offline'),
+            device.platform && platformLabel(device.platform, t),
             t(`${devBots.length} 个 Bot`, `${devBots.length} ${devBots.length === 1 ? 'Bot' : 'Bots'}`),
           ];
-          if (runtimeSummary) {
+          if (runtimeSummary && !runtimeSummary.showPill && runtime?.status !== 'applied') {
             statusParts.push(runtimeSummary.text);
           }
           if (!oauthEnabled) {
@@ -1760,11 +1761,10 @@ export function DevicesTab({
           }
 
           return (
-            <section key={device.deviceId} className="ca-section">
+            <section key={device.deviceId} className="ca-section ca-device">
               <div className="ca-section-head">
                 <div className="ca-row-main ca-device-head-main">
                   <div className="ca-row-title">
-                    <span className={`ca-dot ${device.online ? 'is-online' : ''}`} aria-hidden="true" />
                     {isRenaming ? (
                       <div className="ca-inline-row ca-rename-row">
                         <input
@@ -1807,11 +1807,11 @@ export function DevicesTab({
                       </div>
                     ) : (
                       <>
-                        <span className="ca-section-title">{device.name}</span>
+                        <h2 className="ca-section-title">{device.name || device.deviceId}</h2>
                         <button
                           type="button"
                           className="ca-btn ca-btn-ghost ca-btn-icon"
-                          aria-label={t('重命名设备', 'Rename device')}
+                          aria-label={t(`重命名设备 ${device.name}`, `Rename device ${device.name}`)}
                           onClick={() => {
                             setRenamingDeviceId(device.deviceId);
                             setRenameDraft(device.name);
@@ -1820,9 +1820,6 @@ export function DevicesTab({
                           <Pencil size={13} aria-hidden="true" />
                         </button>
                       </>
-                    )}
-                    {device.platform && (
-                      <span className="ca-pill ca-pill-muted">{platformLabel(device.platform, t)}</span>
                     )}
                     {runtimeSummary?.showPill && (
                       <span
@@ -1833,9 +1830,8 @@ export function DevicesTab({
                       </span>
                     )}
                   </div>
-                  <div className="ca-row-sub ca-num" title={runtimeSummary?.detailTitle}>
-                    {statusParts.join(' · ')}
-                  </div>
+                  <div className="ca-row-sub">{statusParts.filter(Boolean).join(' · ')}</div>
+                  {runtimeSummary?.detailTitle && <div className="ca-error-text">{runtimeSummary.detailTitle}</div>}
                 </div>
 
                 <div className="ca-row-actions">
@@ -1848,6 +1844,7 @@ export function DevicesTab({
                     <span>{t('新建 Bot', 'New Bot')}</span>
                   </button>
                   <ActionMenu
+                    label={t(`设备 ${device.name || device.deviceId} 的更多操作`, `More actions for device ${device.name || device.deviceId}`)}
                     items={[
                       {
                         label: t('重新扫码绑定', 'Re-pair via QR'),
@@ -1886,18 +1883,22 @@ export function DevicesTab({
                         : modelDisp.label;
                     return (
                       <div key={bot.botId} className="ca-row">
-                        <div className="ca-row-main">
-                          <div className="ca-row-title">
-                            <span>{bot.name}</span>
-                            {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
-                            {modelDisp.unset && <span className="ca-pill ca-pill-warn">{modelDisp.label}</span>}
+                        <div className="ca-row-main ca-bot-identity">
+                          <BotAvatarImage avatar={bot.avatar} />
+                          <div>
+                            <div className="ca-row-title">
+                              <span>{bot.name || bot.botId}</span>
+                              {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
+                              {modelDisp.unset && <span className="ca-pill ca-pill-warn">{modelDisp.label}</span>}
+                            </div>
+                            <div className="ca-row-sub">{secondaryLine}</div>
                           </div>
-                          <div className="ca-row-sub">{secondaryLine}</div>
                         </div>
                         <div className="ca-row-actions">
                           <button
                             type="button"
-                            className="ca-btn ca-btn-sm"
+                            className="ca-btn ca-btn-ghost ca-btn-sm"
+                            aria-label={t(`配置 ${bot.name || bot.botId}`, `Configure ${bot.name || bot.botId}`)}
                             onClick={() => {
                               if (onConfigureBot) onConfigureBot(bot.deviceId, bot.botId);
                               else void openBuiltinBotConfig(bot);
@@ -1906,6 +1907,7 @@ export function DevicesTab({
                             {t('配置', 'Configure')}
                           </button>
                           <ActionMenu
+                            label={t(`Bot ${bot.name || bot.botId} 的更多操作`, `More actions for Bot ${bot.name || bot.botId}`)}
                             items={[
                               {
                                 label: t('设为主 Bot', 'Set as Primary Bot'),
@@ -1929,6 +1931,16 @@ export function DevicesTab({
                   })
                 )}
               </div>
+              <CaDisclosure title={t('设备标识与配置同步', 'Device ID & sync')}>
+                <div className="ca-muted ca-mono">{device.deviceId}</div>
+                {runtime && (
+                  <div className="ca-muted">
+                    {runtime.status === 'applied' && !runtimeSummary?.showPill
+                      ? runtimeSummary?.text
+                      : t(`当前版本：${runtime.appliedRevision ?? '—'} · 目标版本：${runtime.desiredRevision}`, `Applied: ${runtime.appliedRevision ?? '—'} · Desired: ${runtime.desiredRevision}`)}
+                  </div>
+                )}
+              </CaDisclosure>
             </section>
           );
         })
@@ -2032,7 +2044,7 @@ export function DevicesTab({
               </button>
             </div>
             <p className="ca-field-help">
-              {t('关闭此窗口不会作废配对码，可在设备页顶部状态条随时重新打开或作废。', 'Closing this window will not revoke the code. You can reopen or revoke it from the status bar at the top of the Devices tab.')}
+              {t('仅在可信设备上使用。关闭窗口不会作废配对码，可在设备页重新打开或作废。', 'Use only on a trusted device. Closing this window does not revoke the code. Reopen or revoke it on Devices.')}
             </p>
           </div>
         ) : (

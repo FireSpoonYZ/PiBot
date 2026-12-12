@@ -280,32 +280,32 @@ export function HostServiceSection({
     }).catch(() => {});
   };
 
+  const serviceAction = primaryAction && (
+    <button
+      type="button"
+      className={primaryAction.emphasize ? 'primary-button' : 'secondary-button'}
+      disabled={busy !== null}
+      onClick={() => void run(primaryAction.action)}
+    >
+      {busy === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
+    </button>
+  );
+
   return (
     <section className="settings-section host-service-section">
       <div className="settings-row-group">
-        <div className="settings-row">
-          <span className="settings-row-label">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-              <span className={`host-status-pill ${state.tone}`} aria-hidden>
-                <span className="host-status-dot" />
+        <div className="settings-row settings-service-row">
+          <div className="settings-row-label">
+            <div className="settings-service-heading">
+              <strong>{t('本机后台服务', 'Local background service')}</strong>
+              <span className={`host-status-pill ${state.tone}`} role="status">
+                <span className="host-status-dot" aria-hidden />
+                {state.label}
               </span>
-              <span>{t('本机后台服务', 'Local background service')}</span>
-            </span>
-            <span className="metadata" style={{ display: 'block', paddingLeft: '16px' }}>
-              {state.label}
-              {host?.displayName ? ` · ${host.displayName}` : ''}
-            </span>
-          </span>
-          {primaryAction && (
-            <button
-              type="button"
-              className={primaryAction.emphasize ? 'primary-button' : 'secondary-button'}
-              disabled={busy !== null}
-              onClick={() => void run(primaryAction.action)}
-            >
-              {busy === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
-            </button>
-          )}
+            </div>
+            {host?.displayName && <span className="metadata">{host.displayName}</span>}
+          </div>
+          {primaryAction?.emphasize && serviceAction}
         </div>
 
         {host?.configured && (
@@ -346,8 +346,8 @@ export function HostServiceSection({
         <ErrorNotice compact error={actionError} onDismiss={clearActionError} />
       )}
 
-      <details className="settings-diagnostics">
-        <summary>{t('服务诊断、日志与高级控制', 'Diagnostics, logs & advanced controls')}</summary>
+      <details className="settings-disclosure settings-diagnostics">
+        <summary>{t('服务控制、诊断与日志', 'Service controls, diagnostics and logs')}</summary>
         <div className="settings-diagnostics-body">
           {(host || loadError) && (
             <div className="diagnostics-block">
@@ -377,6 +377,7 @@ export function HostServiceSection({
                   <RefreshCw size={13} aria-hidden />
                   {t('刷新状态', 'Refresh status')}
                 </button>
+                {!primaryAction?.emphasize && serviceAction}
                 {host?.configured && host.running === true && (
                   <button
                     type="button"
@@ -409,7 +410,7 @@ export function HostServiceSection({
             <div className="diagnostics-block">
               <h5>{t('Windows 原生虚拟屏', 'Windows native virtual display')}</h5>
               <p className="metadata">
-                {t('供桌面智能体在独立虚拟屏中运行；需要管理员授权与本机凭据。', 'Allows desktop agents to run in an isolated virtual display; requires admin approval.')}
+                {t('供桌面智能体在独立虚拟屏中运行；需要管理员授权与本机凭据。', 'Run desktop agents on an isolated display. Requires administrator approval and local credentials.')}
               </p>
               <button
                 type="button"

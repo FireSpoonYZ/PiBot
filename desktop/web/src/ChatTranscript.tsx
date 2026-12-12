@@ -291,11 +291,17 @@ function TurnContextMenu({
     };
   }, [menu, onClose]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const firstItem = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    firstItem?.focus({ preventScroll: true });
-  }, [menu]);
+  useIsomorphicLayoutEffect(() => {
+    const panel = menuRef.current;
+    if (!menu || !panel || !coords) return;
+    const opener = document.activeElement;
+    panel.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    return () => {
+      if (panel.contains(document.activeElement) && opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [menu, Boolean(coords)]);
 
   if (!menu || typeof document === 'undefined' || !document.body) return null;
 
@@ -1280,7 +1286,7 @@ export function ChatTranscript({
                 {hasMore ? (
                   <button
                     type="button"
-                    className="secondary-button"
+                    className="quiet-button"
                     disabled={loading}
                     onClick={onLoadMore}
                   >
@@ -1299,8 +1305,8 @@ export function ChatTranscript({
               </div>
             ) : null}
 
-            {visibleTurns.length === 0 && !displayGeneratingText ? (
-              <div className="desktop-transcript-empty bot-chat-empty">
+            {!loading && !error && visibleTurns.length === 0 && !displayGeneratingText ? (
+              <div className="desktop-transcript-empty">
                 <GrokBotEmptyHero
                   botKey={botKey}
                   preset={avatarPreset}
@@ -1309,11 +1315,15 @@ export function ChatTranscript({
                   starBadge={bot.isPrimary}
                   platformBadge={platformBadge}
                   offline={disabled}
-                  size={84}
+                  size={72}
                 />
                 <h2>{bot.role}</h2>
-                <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
-                {emptyActions && !loading && !error ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
+                {bot.description ? (
+                  <CollapsibleUserBubble text={bot.description} maxLines={3} maxChars={150} collapsedMaxHeight={80}>
+                    <p>{bot.description}</p>
+                  </CollapsibleUserBubble>
+                ) : null}
+                {emptyActions && <div className="desktop-transcript-empty-actions">{emptyActions}</div>}
               </div>
             ) : (
               displayGroups.map((group) => {
@@ -1409,7 +1419,7 @@ export function ChatTranscript({
             }}
             aria-label={hasUnseenBelow ? t('查看最新消息', 'Jump to new messages') : t('回到底部', 'Scroll to bottom')}
           >
-            <ArrowDown size={14} aria-hidden="true" />
+            <ArrowDown size={18} aria-hidden="true" />
             <span>{hasUnseenBelow ? t('新消息', 'New messages') : t('回到底部', 'Jump to latest')}</span>
           </button>
         ) : null}

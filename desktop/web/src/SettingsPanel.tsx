@@ -3,13 +3,13 @@ import { DesktopPetSettings } from './pet/DesktopPetSettings';
 import {
   Archive,
   ArrowLeft,
+  CircleAlert,
   Check,
   ChevronRight,
   ClipboardCheck,
   Copy,
   Download,
   Globe,
-  Monitor,
   RefreshCw,
   RotateCcw,
   Sliders,
@@ -24,7 +24,7 @@ import { HostServiceSection, useHostService } from './HostServiceSection';
 import { ClientUpdateSection } from '../../../web/src/ClientUpdateSection';
 import { ClipboardSyncSection } from '../../../web/src/ClipboardSyncSection';
 import { Switch } from '../../../web/src/bot-settings/primitives';
-import { ActionBar, Button, Dialog, InlineNotice, Segmented } from '../../../web/src/components/ui';
+import { ActionBar, Button, Dialog, InlineNotice, Segmented, Select } from '../../../web/src/components/ui';
 import { GrokBotAvatar } from '../../../web/src/GrokBotAvatar';
 import { botAvatarKey } from '../../../web/src/botAvatarSync';
 import {
@@ -273,10 +273,10 @@ function ArchivedBots({
   return (
     <section className="settings-section">
       <div className="section-head">
-        <h4>{t(`已归档智能体（${items.length}）`, `Archived agents (${items.length})`)}</h4>
+        <h4>{t(`已归档 Bot（${items.length}）`, `Archived bots (${items.length})`)}</h4>
         <button
           type="button"
-          className="secondary-button"
+          className="quiet-button"
           disabled={!bridgeOnline || bridge?.loading}
           onClick={() => bridge?.refresh()}
         >
@@ -285,13 +285,13 @@ function ArchivedBots({
         </button>
       </div>
       <p className="metadata" style={{ marginBottom: 'var(--space-2)' }}>
-        {t('归档后的智能体将在 14 天后自动清理。', 'Archived agents are automatically cleaned up after 14 days.')}
+        {t('Bot 归档 14 天后自动删除。', 'Archived bots are automatically deleted after 14 days.')}
       </p>
       <ErrorNotice compact error={error} onDismiss={() => setError('')} />
       <ErrorNotice compact error={bridge?.error} />
       {items.length === 0 ? (
         <p className="empty-state">
-          {bridge?.loading ? t('正在读取已归档智能体…', 'Loading archived agents…') : t('暂无已归档的智能体。', 'No archived agents.')}
+          {bridge?.loading ? t('正在读取归档…', 'Loading archive…') : t('暂无已归档的 Bot', 'No archived bots')}
         </p>
       ) : (
         <div className="settings-row-group">
@@ -301,11 +301,7 @@ function ArchivedBots({
             const device = deviceNameOf(bot);
             const expiry = archiveExpiryAt(bot.archivedAt);
             return (
-              <div
-                className="settings-row"
-                key={key}
-                style={{ flexWrap: 'wrap', paddingBlock: 'var(--space-3)' }}
-              >
+              <div className="settings-row archived-bot-row" key={key}>
                 <GrokBotAvatar
                   botKey={botAvatarKey(bot)}
                   roleName={bot.role}
@@ -314,17 +310,17 @@ function ArchivedBots({
                   size={34}
                 />
                 <span className="settings-row-label">
-                  <strong style={{ display: 'block', fontSize: '14px', fontWeight: 600 }}>{bot.role}</strong>
-                  <span className="metadata" style={{ display: 'block' }}>
+                  <strong>{bot.role}</strong>
+                  <span className="metadata">
                     {device} · {online ? t('在线', 'Online') : t('离线', 'Offline')} · {expiry === null
                       ? t('清理日期未知', 'Expiry unknown')
                       : t(`自动清理于 ${new Date(expiry).toLocaleDateString()}`, `Auto-deletes ${new Date(expiry).toLocaleDateString()}`)}
                   </span>
                 </span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap', flexShrink: 0 }}>
+                <div className="archived-bot-actions">
                   <button
                     type="button"
-                    className="secondary-button"
+                    className="quiet-button"
                     onClick={() => onOpenHistory?.(bot)}
                   >
                     {t('查看对话', 'View chat')}
@@ -340,7 +336,7 @@ function ArchivedBots({
                   </button>
                   <button
                     type="button"
-                    className="secondary-button danger-outline"
+                    className="quiet-button danger-outline"
                     disabled={!online || busy !== null}
                     onClick={() => {
                       setError('');
@@ -729,10 +725,17 @@ export function SettingsPanel(props: SettingsPanelProps) {
       <aside className="desktop-settings-sidebar">
         <div className="desktop-settings-sidebar-head">
           <button type="button" className="quiet-button" onClick={onBack}>
-            <ArrowLeft size={15} aria-hidden />
-            <span>{t('返回', 'Back')}</span>
+            <ArrowLeft size={18} aria-hidden />
+            <span className="sr-only">{t('返回', 'Back')}</span>
           </button>
           <h2 className="desktop-settings-title">{t('设置', 'Settings')}</h2>
+          <Select<SettingsTab>
+            className="settings-section-picker"
+            ariaLabel={t('设置分栏', 'Settings sections')}
+            value={activeTab}
+            onChange={onTabChange}
+            options={navItems.map(({ id, label }) => ({ value: id, label }))}
+          />
         </div>
 
         <nav className="desktop-settings-nav" aria-label={t('设置分栏', 'Settings sections')}>
@@ -748,8 +751,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
               >
                 {renderTabIcon(tab.id)}
                 <span>{tab.label}</span>
-                {tab.id === 'connection' && (
-                  <span className={`nav-status-dot ${centerTone}`} aria-hidden />
+                {tab.id === 'connection' && !centerReady && (
+                  <CircleAlert className="settings-connection-warning" aria-label={centerLabel} />
                 )}
               </button>
             );
@@ -759,109 +762,51 @@ export function SettingsPanel(props: SettingsPanelProps) {
 
       <div className="desktop-settings-main" ref={bodyRef}>
         <div className="desktop-settings-inner">
+          <header className="settings-pane-header">
+            <h3>{navItems.find(tab => tab.id === activeTab)?.label}</h3>
+            {activeTab === 'clipboard' && (
+              <p className="metadata">{t('仅在同一邀请组中启用同步的设备间共享剪贴板文本。', 'Clipboard text is shared only with enabled devices in the same invitation group.')}</p>
+            )}
+          </header>
           {props.actionError && (
             <ErrorNotice compact error={props.actionError} onDismiss={props.onDismissActionError} />
           )}
 
           {activeTab === 'connection' && (
             <>
-              <div className="settings-pane-header">
-                <h3>{t('连接与本机服务', 'Connection & Local Service')}</h3>
-                <p className="metadata">
-                  {t('查看 PiBot 中心连接状态、已接入设备概览与本机后台服务。', 'Monitor PiBot Center connection, connected devices, and the local background service.')}
-                </p>
-              </div>
-
-              <div
-                style={{
-                  border: '1px solid var(--line)',
-                  borderRadius: 'var(--radius-md)',
-                  background: 'var(--surface)',
-                  padding: 'var(--space-4)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 'var(--space-3)',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 'var(--space-3)',
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-1)', minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-                      <span className={`host-status-pill ${centerTone}`}>
+              <section className="settings-section">
+                <div className="settings-row settings-service-row">
+                  <div className="settings-row-label">
+                    <div className="settings-service-heading">
+                      <strong>{t('PiBot 中心', 'PiBot Center')}</strong>
+                      <span className={`host-status-pill ${centerTone}`} role="status">
                         <span className="host-status-dot" aria-hidden />
                         {centerLabel}
                       </span>
-                      <strong style={{ fontSize: '15px', fontWeight: 600 }}>
-                        {t('PiBot 中心', 'PiBot Center')}
-                      </strong>
                     </div>
-                    <span className="metadata">
-                      {centerStatus?.centerUrl || t('未绑定中心地址', 'Not bound to a center')}
-                    </span>
+                    <span className="metadata">{centerStatus?.centerUrl || t('未绑定中心地址', 'No center address')}</span>
                   </div>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={centerBusy}
-                    onClick={() => void handleDisconnectCenter()}
-                  >
+                  <button type="button" className="quiet-button" disabled={centerBusy} onClick={() => void handleDisconnectCenter()}>
                     {centerBusy ? t('正在断开…', 'Disconnecting…') : t('切换或断开中心', 'Switch or disconnect center')}
                   </button>
                 </div>
-
-                <div
-                  style={{
-                    borderTop: '1px solid var(--line-subtle)',
-                    paddingTop: 'var(--space-3)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 'var(--space-3)',
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <span className="metadata">{t('当前设备', 'Current device')}</span>
-                  <span style={{ fontSize: '13.5px', fontWeight: 500, color: 'var(--text)' }}>
-                    {currentDeviceName}
+                <div className="settings-row settings-service-row">
+                  <span className="settings-row-label">
+                    {t('当前设备：', 'This device: ')}{currentDeviceName}
+                    <span className="metadata">
+                      {devices.busy && !devices.loaded && deviceCount === 0
+                        ? t('正在读取设备…', 'Loading devices…')
+                        : hasMoreDevices
+                          ? t(`已接入 ${deviceCount}+ 台设备`, `${deviceCount}+ connected devices`)
+                          : t(`已接入 ${deviceCount} 台设备`, `${deviceCount} connected ${deviceCount === 1 ? 'device' : 'devices'}`)}
+                    </span>
                   </span>
+                  <button type="button" className="quiet-button" onClick={() => onOpenCenterAdmin('devices')}>
+                    {t('管理与配对设备', 'Manage and pair devices')}
+                    <ChevronRight size={18} aria-hidden />
+                  </button>
                 </div>
-              </div>
-
-              <section className="settings-section">
-                <div className="settings-row-group">
-                  <div className="settings-row">
-                    <span className="settings-row-icon" aria-hidden>
-                      <Monitor size={16} />
-                    </span>
-                    <span className="settings-row-label">
-                      <span>
-                        {devices.busy && !devices.loaded && deviceCount === 0
-                          ? t('正在读取设备…', 'Loading devices…')
-                          : hasMoreDevices
-                            ? t(`已接入 ${deviceCount}+ 台设备`, `${deviceCount}+ connected devices`)
-                            : t(`已接入 ${deviceCount} 台设备`, `${deviceCount} connected ${deviceCount === 1 ? 'device' : 'devices'}`)}
-                      </span>
-                      <span className="metadata" style={{ display: 'block' }}>
-                        {t('配对新设备、重命名或移除设备请前往中心管理', 'Pair, rename, or remove devices in Center Admin')}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => onOpenCenterAdmin('devices')}
-                    >
-                      {t('前往中心管理', 'Open Center Admin')}
-                      <ChevronRight size={14} aria-hidden />
-                    </button>
-                  </div>
-                </div>
+                <ErrorNotice compact error={devices.error} />
               </section>
 
               <HostServiceSection
@@ -900,13 +845,6 @@ export function SettingsPanel(props: SettingsPanelProps) {
 
           {activeTab === 'general' && (
             <>
-              <div className="settings-pane-header">
-                <h3>{t('外观与对话', 'Appearance & Chat')}</h3>
-                <p className="metadata">
-                  {t('设置界面主题、悬浮桌宠、对话内容展示与主聊天语音朗读倍速。', 'Configure interface theme, desktop pet, chat content visibility, and main chat speech rate.')}
-                </p>
-              </div>
-
               <section className="settings-section">
                 <h4>{t('外观主题', 'Appearance theme')}</h4>
                 <Segmented<DesktopTheme>
@@ -930,7 +868,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
                     <span className="settings-row-label">
                       <span>{t('隐藏工具输出', 'Hide Tool Output')}</span>
                       <span className="metadata" style={{ display: 'block' }}>
-                        {t('在主聊天与 Bot 私聊中隐藏工具调用与思考过程，只显示回复与待操作请求', 'Hide tool calls and thinking in main chat and Bot DMs; show only replies and prompts that need your input')}
+                        {t('主聊天和 Bot 私聊仅显示回复与待操作请求。', 'Keep replies and requests for your input in chats and bot DMs.')} 
                       </span>
                     </span>
                     <Switch
@@ -940,13 +878,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
                     />
                   </label>
                   {!hideToolOutput && (
-                    <label className="settings-row settings-row-link">
-                      <span className="settings-row-label">
-                        <span>{t('默认折叠工具输出', 'Collapse Tool Output by Default')}</span>
-                        <span className="metadata" style={{ display: 'block' }}>
-                          {t('在主聊天与 Bot 私聊中默认折叠工具摘要，点击可展开详情', 'Collapse tool summaries by default in main chat and Bot DMs; click to expand')}
-                        </span>
-                      </span>
+                    <label className="settings-row settings-row-link settings-row-sub">
+                      <span className="settings-row-label">{t('默认折叠工具输出', 'Collapse tool output by default')}</span>
                       <Switch
                         label={t('默认折叠工具输出', 'Collapse Tool Output by Default')}
                         checked={collapseToolOutput}
@@ -970,11 +903,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
                   <label className={`settings-row settings-row-sub${hideBotDm ? ' is-inactive' : ' settings-row-link'}`}>
                     <span className="settings-row-label">
                       <span>{t('默认折叠 Bot 间私聊', 'Collapse Bot-to-Bot DMs by Default')}</span>
-                      <span className="metadata" style={{ display: 'block' }}>
-                        {hideBotDm
-                          ? t('关闭「隐藏 Bot 间私聊」后生效，默认折叠接收与发送的私聊内容', 'Applies when bot DMs are shown; collapses both incoming and outgoing DMs')
-                          : t('默认折叠与其他 Bot 接收和发送的私聊内容，点击可展开查看', 'Collapse incoming and outgoing peer bot DMs by default; click to expand')}
-                      </span>
+                      {hideBotDm && <span className="metadata">{t('显示 Bot 间私聊后生效。', 'Applies when bot DMs are visible.')}</span>}
                     </span>
                     <Switch
                       label={t('默认折叠 Bot 间私聊', 'Collapse Bot-to-Bot DMs by Default')}
@@ -1008,39 +937,11 @@ export function SettingsPanel(props: SettingsPanelProps) {
             </>
           )}
 
-          {activeTab === 'clipboard' && (
-            <>
-              <div className="settings-pane-header">
-                <h3>{t('剪贴板同步', 'Clipboard Sync')}</h3>
-                <p className="metadata">
-                  {t('按设备独立开关，与加入同一邀请组的设备同步文本剪贴板。', 'Per-device toggle to sync text clipboard across devices in the same group.')}
-                </p>
-              </div>
-              <ClipboardSyncSection variant="desktop" />
-            </>
-          )}
-
-          {activeTab === 'updates' && (
-            <>
-              <div className="settings-pane-header">
-                <h3>{t('客户端更新', 'Client Updates')}</h3>
-                <p className="metadata">
-                  {t('查看当前版本、检查更新并安装桌面客户端新版本。', 'Check your current version and install desktop client updates.')}
-                </p>
-              </div>
-              <ClientUpdateSection variant="desktop" />
-            </>
-          )}
+          {activeTab === 'clipboard' && <ClipboardSyncSection variant="desktop" />}
+          {activeTab === 'updates' && <ClientUpdateSection variant="desktop" />}
 
           {activeTab === 'advanced' && (
             <>
-              <div className="settings-pane-header">
-                <h3>{t('高级与归档', 'Advanced & Archive')}</h3>
-                <p className="metadata">
-                  {t('管理已归档智能体、私有根证书与局域网直连调试档案。', 'Manage archived agents, custom root certificates, and LAN direct debug profiles.')}
-                </p>
-              </div>
-
               <ArchivedBots
                 bridge={props.archiveBridge}
                 transportConnected={props.transportConnected}

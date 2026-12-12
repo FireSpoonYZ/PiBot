@@ -5,12 +5,10 @@ import {
   AlertTriangle,
   Bell,
   Bot,
-  CalendarClock,
   Check,
   CheckCircle2,
   Clock,
   ExternalLink,
-  Globe,
   Loader2,
   Mail,
   Pencil,
@@ -192,18 +190,6 @@ interface GoogleLoadResult {
 }
 
 const MINUTES_BEFORE_PRESETS = [0, 5, 10, 15, 30] as const;
-
-function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'danger' | 'muted' }): React.JSX.Element {
-  const bg =
-    tone === 'ok'
-      ? 'var(--ca-ok)'
-      : tone === 'warn'
-        ? 'var(--ca-warn)'
-        : tone === 'danger'
-          ? 'var(--ca-danger)'
-          : 'var(--ca-text-subtle)';
-  return <span className="ca-dot" style={{ background: bg }} aria-hidden="true" />;
-}
 
 function toIsoExpiresAt(raw: string | number): string {
   if (typeof raw === 'number') {
@@ -1625,11 +1611,6 @@ export function GoogleTab({
     status?.clientKey === 'gone';
   const clientConfigured = Boolean(client.configured);
   const clientIdTail = maskClientId(client.clientId);
-  const clientTone: 'ok' | 'warn' | 'danger' | 'muted' = clientInvalid
-    ? 'danger'
-    : clientConfigured
-      ? 'ok'
-      : 'warn';
 
   const editingLegacyRule = modal?.kind === 'rule' && modal.editing && isLegacyFromPaused(modal.editing);
   const connectTargetAccount = modal?.kind === 'connect' ? modal.targetAccount : null;
@@ -1644,28 +1625,15 @@ export function GoogleTab({
     });
   };
 
-  return (
-    <div>
-      <CaRefreshBar active={refreshing} />
-
-      {/* Top 3-section segmented navigation */}
+  const navigation = (
+    <>
       <div className="ca-toolbar">
-        <CaSegmented<GoogleSection>
-          value={section}
-          onChange={switchSection}
-          ariaLabel={t('Google Workspace 分区', 'Google Workspace sections')}
-          options={[
-            { value: 'accounts', label: t('账号与授权', 'Accounts') },
-            { value: 'rules', label: t('邮件与日历规则', 'Rules') },
-            { value: 'client', label: t('OAuth 客户端', 'OAuth Client') },
-          ]}
-        />
-
+        <h1 className="ca-page-title">Google Workspace</h1>
         <div className="ca-toolbar-group">
           {section === 'accounts' && clientConfigured && (
             <button
               type="button"
-              className="ca-btn ca-btn-primary ca-btn-sm"
+              className={clientInvalid || activeFlow ? 'ca-btn ca-btn-sm' : 'ca-btn ca-btn-primary ca-btn-sm'}
               disabled={activeFlow?.phase === 'pending'}
               onClick={() => openConnectModal(null)}
             >
@@ -1673,7 +1641,7 @@ export function GoogleTab({
               <span>{t('连接 Google 账号', 'Connect account')}</span>
             </button>
           )}
-          {section === 'rules' && !rulesUnavailable && (
+          {section === 'rules' && !rulesUnavailable && accounts.length > 0 && (
             <button
               type="button"
               className="ca-btn ca-btn-primary ca-btn-sm"
@@ -1697,54 +1665,22 @@ export function GoogleTab({
         </div>
       </div>
 
-      {/* SECTION 1: Accounts & Authorization */}
-      {section === 'accounts' && (
-        <div className="ca-form-stack">
-          {/* Compact OAuth Client Live Readiness Row */}
-          <section className="ca-section" aria-label={t('OAuth 客户端状态', 'OAuth client status')}>
-            <div className="ca-row">
-              <div className="ca-row-main">
-                <div className="ca-row-title">
-                  <StatusDot tone={clientTone} />
-                  <span>{t('OAuth 客户端', 'OAuth Client')}</span>
-                  {clientInvalid ? (
-                    <span className="ca-pill ca-pill-danger">{t('凭据无效', 'Invalid')}</span>
-                  ) : clientConfigured ? (
-                    <span className="ca-pill ca-pill-ok">{t('已配置', 'Configured')}</span>
-                  ) : (
-                    <span className="ca-pill ca-pill-warn">{t('未配置', 'Not configured')}</span>
-                  )}
-                  {client.projectId && (
-                    <span className="ca-pill ca-pill-muted ca-mono">{client.projectId}</span>
-                  )}
-                </div>
-                <span className="ca-row-sub">
-                  {clientInvalid
-                    ? client.error || t('Google 已无法识别此客户端，请更换有效凭据后重新连接账号', 'Google no longer recognizes this client. Update credentials and reconnect accounts.')
-                    : clientConfigured
-                      ? `${clientIdTail ? `Web Client ${clientIdTail} · ` : ''}${
-                          activeBots.length > 0
-                            ? t(`已连接账号默认对全部 ${activeBots.length} 个活跃 Bot 开放`, `Connected accounts are shared across all ${activeBots.length} active Bots`)
-                            : t('已连接账号默认对本中心所有 Bot 开放', 'Connected accounts are shared across all Bots on this Center')
-                        }`
-                      : t('请先在「OAuth 客户端」页面配置中心 Web OAuth 凭据', 'Set up your Web OAuth credentials in the OAuth Client section first')}
-                </span>
-              </div>
-              <div className="ca-row-actions">
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-sm"
-                  onClick={() => switchSection('client')}
-                >
-                  <Settings2 size={13} aria-hidden="true" />
-                  <span>{t('修改客户端', 'Edit client')}</span>
-                </button>
-              </div>
-            </div>
-          </section>
+      <div className="ca-toolbar">
+        <CaSegmented<GoogleSection>
+          value={section}
+          onChange={switchSection}
+          ariaLabel={t('Google Workspace 分区', 'Google Workspace sections')}
+          options={[
+            { value: 'accounts', label: t('账号与授权', 'Accounts') },
+            { value: 'rules', label: t('邮件与日历规则', 'Rules') },
+            { value: 'client', label: t('OAuth 客户端', 'OAuth Client') },
+          ]}
+        />
+      </div>
+    </>
+  );
 
-          {/* Active System Browser OAuth Progress */}
-          {activeFlow && (
+  const authorizationProgress = section === 'accounts' && activeFlow && (
             <section className="ca-section ca-oauth-card smooth-expand-mount" aria-live="polite">
               <div className="ca-oauth-head">
                 <div className="ca-oauth-head-main">
@@ -1841,10 +1777,9 @@ export function GoogleTab({
                 </CaDisclosure>
               )}
             </section>
-          )}
+  );
 
-          {/* Ongoing Proactive Mail & Calendar Assistant Management Card */}
-          {accounts.length > 0 && !assistantUnavailable && (
+  const assistantSettings = section === 'accounts' && accounts.length > 0 && !assistantUnavailable && (
             <section className="ca-section" aria-labelledby="ca-google-assistant-heading">
               {!assistant ? (
                 <div className="ca-row">
@@ -1863,11 +1798,11 @@ export function GoogleTab({
                   <div className="ca-row-actions">
                     <button
                       type="button"
-                      className="ca-btn ca-btn-primary ca-btn-sm"
+                      className="ca-btn ca-btn-sm"
                       onClick={() => openAssistantSetupModal()}
                     >
                       <Bot size={13} aria-hidden="true" />
-                      <span>{t('配置主动邮箱与日程管家', 'Set up proactive assistant')}</span>
+                      <span>{t('配置管家', 'Set up assistant')}</span>
                     </button>
                   </div>
                 </div>
@@ -1883,8 +1818,7 @@ export function GoogleTab({
                     <div className="ca-row">
                       <div className="ca-row-main">
                         <div className="ca-row-title">
-                          <StatusDot tone={badge.tone} />
-                          <Mail size={14} aria-hidden="true" />
+                          <Mail size={18} aria-hidden="true" />
                           <span id="ca-google-assistant-heading">
                             {t('主动邮箱与日程管家', 'Proactive Mail & Calendar Assistant')}
                           </span>
@@ -1963,16 +1897,15 @@ export function GoogleTab({
 
                     {assistantRuntime && (
                       <div className="ca-google-assistant-runtime">
-                        <span className="ca-num">
-                          <Bell size={12} aria-hidden="true" style={{ verticalAlign: '-1px', marginRight: 4 }} />
-                          {t(`待投递 ${pendingDeliveries}`, `Pending ${pendingDeliveries}`)}
-                          {assistantRuntime.missedCount > 0
-                            ? t(` · 错过 ${assistantRuntime.missedCount}`, ` · Missed ${assistantRuntime.missedCount}`)
-                            : ''}
-                        </span>
+                        {(pendingDeliveries > 0 || assistantRuntime.missedCount > 0) && (
+                          <span className="ca-inline-row">
+                            <Bell size={18} aria-hidden="true" />
+                            {t(`待投递 ${pendingDeliveries} · 错过 ${assistantRuntime.missedCount}`, `Pending ${pendingDeliveries} · Missed ${assistantRuntime.missedCount}`)}
+                          </span>
+                        )}
                         {assistantRuntime.lastCheckedAt && (
-                          <span>
-                            <Clock size={12} aria-hidden="true" style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                          <span className="ca-inline-row">
+                            <Clock size={16} aria-hidden="true" />
                             {t('上次检查 ', 'Last checked ')}
                             {formatTime(assistantRuntime.lastCheckedAt, locale)}
                           </span>
@@ -1995,70 +1928,43 @@ export function GoogleTab({
                 );
               })()}
             </section>
-          )}
+  );
 
-          {/* Connected Google Accounts */}
+  return (
+    <div>
+      <CaRefreshBar active={refreshing} />
+      {navigation}
+      {section === 'accounts' && (
+        <div className="ca-form-stack">
+          {(clientInvalid || !clientConfigured) && (
+            <CaNotice
+              tone={clientInvalid ? 'danger' : 'warn'}
+              action={
+                <button type="button" className="ca-btn ca-btn-primary ca-btn-sm" onClick={() => switchSection('client')}>
+                  {clientInvalid ? t('更新凭据', 'Update credentials') : t('配置 OAuth 客户端', 'Configure OAuth client')}
+                </button>
+              }
+            >
+              {clientInvalid
+                ? client.error || t('Google 已无法识别此客户端。请更换凭据后重新连接账号。', 'Google no longer recognizes this client. Update credentials and reconnect accounts.')
+                : t('连接账号前，请先配置中心的 Web OAuth 客户端。', 'Set up the Center Web OAuth client before connecting an account.')}
+            </CaNotice>
+          )}
+          {authorizationProgress}
           <section className="ca-section" aria-labelledby="ca-google-accounts-heading">
             <div className="ca-section-head">
               <div>
-                <h3 id="ca-google-accounts-heading" className="ca-section-title">
-                  {t('已连接账号与 Bot 共享授权', 'Connected Accounts & Bot Access')}
-                  {accounts.length > 0 ? ` (${accounts.length})` : ''}
-                </h3>
-                <div className="ca-muted" style={{ marginTop: 2 }}>
-                  {accounts.length <= 1
-                    ? t('所有已连接账号自动共享给本中心全部 Bot，无需逐个 Bot 开关。', 'Connected accounts are shared with every Bot on this Center automatically.')
-                    : t(`当前 ${accounts.length} 个共享账号，所有 Bot 均可使用；任务未指定账号时 Bot 会先向你确认。`, `${accounts.length} shared accounts available to all Bots; when unspecified, Bots ask which account to use.`)}
-                </div>
+                <h2 id="ca-google-accounts-heading" className="ca-section-title">
+                  {accounts.length ? t(`已连接账号 (${accounts.length})`, `Connected accounts (${accounts.length})`) : t('尚未连接账号', 'No accounts connected')}
+                </h2>
+                <p className="ca-field-help ca-mt-1">
+                  {t('连接后，本中心所有现有和未来的 Bot 都可使用已授权的服务。', 'All current and future Bots on this Center can use the services you authorize.')}
+                  {accounts.length > 1 && t('任务未指定账号时，Bot 会先向你确认。', ' Bots ask which account to use when none is specified.')}
+                </p>
               </div>
-              {clientConfigured && accounts.length > 0 && (
-                <button
-                  type="button"
-                  className="ca-btn ca-btn-sm"
-                  disabled={activeFlow?.phase === 'pending'}
-                  onClick={() => openConnectModal(null)}
-                >
-                  <Plus size={13} aria-hidden="true" />
-                  <span>{t('添加账号', 'Add account')}</span>
-                </button>
-              )}
             </div>
 
-            {accounts.length === 0 ? (
-              <div className="ca-empty">
-                {clientConfigured ? (
-                  <div className="ca-google-empty-stack">
-                    <p style={{ margin: 0 }}>
-                      {t('尚未连接 Google 账号。在系统浏览器完成登录后，本中心所有 Bot 立即可使用已就绪服务。', 'No Google account connected yet. Sign in via your system browser to enable Google services for all Bots.')}
-                    </p>
-                    <button
-                      type="button"
-                      className="ca-btn ca-btn-primary ca-btn-sm"
-                      disabled={activeFlow?.phase === 'pending'}
-                      onClick={() => openConnectModal(null)}
-                    >
-                      <Globe size={14} aria-hidden="true" />
-                      <span>{t('前往 Google 登录', 'Sign in to Google')}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="ca-google-empty-stack">
-                    <p style={{ margin: 0 }}>
-                      {t('请先配置中心 OAuth 客户端，再连接 Google 账号。', 'Configure the Center OAuth client before connecting a Google account.')}
-                    </p>
-                    <div className="ca-inline-row ca-wrap" style={{ justifyContent: 'center' }}>
-                      <button
-                        type="button"
-                        className="ca-btn ca-btn-primary ca-btn-sm"
-                        onClick={() => switchSection('client')}
-                      >
-                        {t('配置 OAuth 客户端', 'Configure OAuth Client')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
+            {accounts.length > 0 && (
               <div className="ca-list">
                 {accounts.map(account => {
                   const needsReconnect = isAccountReconnectRequired(account);
@@ -2082,18 +1988,11 @@ export function GoogleTab({
                     r => r.account === account.email || (account.id && r.account === account.id),
                   ).length;
 
-                  const accountTone: 'ok' | 'warn' | 'danger' = needsReconnect
-                    ? 'danger'
-                    : transientErr || activeProblems.length > 0
-                      ? 'warn'
-                      : 'ok';
-
                   return (
                     <div key={account.id || account.email} className="ca-google-account">
                       <div className="ca-google-account-head">
                         <div className="ca-row-main">
                           <div className="ca-row-title">
-                            <StatusDot tone={accountTone} />
                             <span>{account.email}</span>
                             {needsReconnect ? (
                               <span className="ca-pill ca-pill-danger">{t('需重连', 'Reconnect required')}</span>
@@ -2108,15 +2007,10 @@ export function GoogleTab({
                             )}
                           </div>
                           <span className="ca-row-sub">
-                            {activeBots.length > 0
-                              ? t(`已授权全部 ${activeBots.length} 个 Bot`, `Granted to all ${activeBots.length} Bots`)
-                              : t('所有 Bot 共用', 'Shared by all Bots')}
-                            {accountRuleCount > 0
-                              ? t(` · ${accountRuleCount} 条规则`, ` · ${accountRuleCount} rule(s)`)
-                              : ''}
-                            {account.checkedAt
-                              ? t(` · 上次检查 ${formatTime(account.checkedAt, locale)}`, ` · Checked ${formatTime(account.checkedAt, locale)}`)
-                              : ''}
+                            {[
+                              ...existingChoices.map(choice => googleChoiceShortLabel(choice, t)),
+                              accountRuleCount > 0 && t(`${accountRuleCount} 条规则`, `${accountRuleCount} ${accountRuleCount === 1 ? 'rule' : 'rules'}`),
+                            ].filter(Boolean).join(' · ')}
                           </span>
                         </div>
 
@@ -2178,6 +2072,7 @@ export function GoogleTab({
                           )}
 
                           <ActionMenu
+                            label={t(`${account.email} 的更多操作`, `More actions for ${account.email}`)}
                             items={[
                               {
                                 label: t('重新检查服务', 'Check services'),
@@ -2229,9 +2124,12 @@ export function GoogleTab({
                         </div>
                       )}
 
-                      {/* Per-service readiness rows with readiness dots */}
-                      {readinessRows.length > 0 && (
-                        <div className="ca-google-services" role="list" aria-label={t('服务就绪度', 'Service readiness')}>
+                      {(readinessRows.length > 0 || account.checkedAt) && (
+                        <details className="ca-google-services" open={activeProblems.length > 0}>
+                          <summary className="ca-advanced-summary">
+                            {t('服务状态与权限', 'Service status and permissions')}
+                            {account.checkedAt && <span className="ca-muted">{t(`上次检查 ${formatTime(account.checkedAt, locale)}`, `Checked ${formatTime(account.checkedAt, locale)}`)}</span>}
+                          </summary>
                           {readinessRows.map(row => {
                             const skipKey = `${account.email}::${row.key}`;
                             const isSkipped = Boolean(skippedServices[skipKey]);
@@ -2241,10 +2139,9 @@ export function GoogleTab({
                               row.enableUrl || googleApiEnableUrl(row.service, client.projectId);
 
                             return (
-                              <div key={row.key} className="ca-google-service-row" role="listitem">
+                              <div key={row.key} className="ca-google-service-row">
                                 <div className="ca-google-service-main">
                                   <div className="ca-row-title">
-                                    <StatusDot tone={badge.tone} />
                                     <span className="ca-google-service-name">{row.label}</span>
                                     <span className={`ca-pill ca-pill-${badge.tone}`}>{badge.label}</span>
                                   </div>
@@ -2347,7 +2244,7 @@ export function GoogleTab({
                               </div>
                             );
                           })}
-                        </div>
+                        </details>
                       )}
                     </div>
                   );
@@ -2355,60 +2252,13 @@ export function GoogleTab({
               </div>
             )}
           </section>
+          {assistantSettings}
         </div>
       )}
 
       {/* SECTION 2: Mail & Calendar Trigger Rules */}
       {section === 'rules' && (
         <div className="ca-form-stack">
-          {accounts.length > 0 && !assistantUnavailable && (
-            <section className="ca-section" aria-label={t('主动邮箱与日程管家快捷入口', 'Proactive assistant shortcut')}>
-              <div className="ca-row">
-                <div className="ca-row-main">
-                  <div className="ca-row-title">
-                    <Mail size={14} aria-hidden="true" />
-                    <span>{t('主动邮箱与日程管家', 'Proactive Mail & Calendar Assistant')}</span>
-                    {assistant ? (
-                      <>
-                        <span className="ca-pill ca-pill-info">
-                          {assistant.mode === 'dedicated'
-                            ? t('独立管家', 'Dedicated Bot')
-                            : t('已有 Bot', 'Existing Bot')}
-                        </span>
-                        <span
-                          className={`ca-pill ca-pill-${assistantRuntimeBadgeMeta(assistant, assistantRuntime, t).tone}`}
-                        >
-                          {assistantRuntimeBadgeMeta(assistant, assistantRuntime, t).label}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="ca-pill ca-pill-muted">{t('未开启', 'Not configured')}</span>
-                    )}
-                  </div>
-                  <span className="ca-row-sub">
-                    {assistant
-                      ? formatBotDisplay(assistant.deviceId, assistant.botId)
-                      : t('不想手动逐条配置过滤规则？开启主动管家即可按批次自动归纳新邮件与会前日程。', 'Want automatic mail batching and pre-meeting summaries without managing individual filter rules? Enable the proactive assistant.')}
-                  </span>
-                </div>
-                <div className="ca-row-actions">
-                  <button
-                    type="button"
-                    className={`ca-btn ca-btn-sm${assistant ? '' : ' ca-btn-primary'}`}
-                    onClick={() => openAssistantSetupModal(assistant ? { editing: assistant } : undefined)}
-                  >
-                    <Settings2 size={13} aria-hidden="true" />
-                    <span>
-                      {assistant
-                        ? t('管理主动管家', 'Manage assistant')
-                        : t('开启主动管家', 'Set up assistant')}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </section>
-          )}
-
           <section className="ca-section" aria-labelledby="ca-google-rules-heading">
           <div className="ca-section-head">
             <div>
@@ -2482,15 +2332,6 @@ export function GoogleTab({
                   >
                     {clientConfigured ? t('前往连接账号', 'Go to Accounts') : t('先配置 OAuth 客户端', 'Configure OAuth Client')}
                   </button>
-                ) : activeBots.length > 0 && rules.length === 0 ? (
-                  <button
-                    type="button"
-                    className="ca-btn ca-btn-primary ca-btn-sm"
-                    onClick={openCreateRuleModal}
-                  >
-                    <Plus size={13} aria-hidden="true" />
-                    <span>{t('新建第一条规则', 'Create first rule')}</span>
-                  </button>
                 ) : null}
               </div>
             </div>
@@ -2516,8 +2357,7 @@ export function GoogleTab({
                   <div key={idKey} className="ca-row">
                     <div className="ca-row-main">
                       <div className="ca-row-title">
-                        <StatusDot tone={eff.tone} />
-                        <span className="ca-pill ca-pill-info">
+                        <span className="ca-muted">
                           {rule.source === 'gmail'
                             ? t('新邮件', 'New mail')
                             : t('会前提醒', 'Pre-meeting')}
@@ -2529,26 +2369,18 @@ export function GoogleTab({
                         {rule.account} · {filterSummary}
                       </span>
                       {legacyFrom ? <span className="ca-row-sub">{t(`旧发件人：${legacyFrom}`, `Legacy sender: ${legacyFrom}`)}</span> : null}
-                      <span className="ca-row-sub">{rule.instruction}</span>
-                      {(lastCheckedAt || rule.lastError) && (
-                        <span className="ca-row-sub">
-                          {lastCheckedAt && (
-                            <>
-                              <Clock size={11} aria-hidden="true" style={{ verticalAlign: '-1px', marginRight: 4 }} />
-                              {t('上次检查 ', 'Last checked ')}
-                              {formatTime(lastCheckedAt, locale)}
-                            </>
-                          )}
-                          {rule.lastError ? ` · ${rule.lastError}` : ''}
-                        </span>
-                      )}
+                      {rule.lastError && <div className="ca-error-text">{rule.lastError}</div>}
+                      <CaDisclosure title={t('指令与检查时间', 'Instruction and last check')}>
+                        <p className="ca-field-help">{rule.instruction}</p>
+                        {lastCheckedAt && <span className="ca-row-sub">{t('上次检查 ', 'Last checked ')}{formatTime(lastCheckedAt, locale)}</span>}
+                      </CaDisclosure>
                     </div>
 
                     <div className="ca-row-actions">
                       <CaSwitch
                         checked={rule.enabled}
                         disabled={isToggling || legacyFromPaused}
-                        label={t('启用或暂停此规则', 'Enable or pause this rule')}
+                        label={t(`启用 ${rule.account} → ${formatBotDisplay(rule.deviceId, rule.botId)} 的规则`, `Enable rule for ${rule.account} → ${formatBotDisplay(rule.deviceId, rule.botId)}`)}
                         onChange={next => void handleToggleRule(rule, next)}
                       />
                       {legacyFromPaused ? (
@@ -2583,6 +2415,19 @@ export function GoogleTab({
             </div>
           )}
         </section>
+        {accounts.length > 0 && !assistantUnavailable && (
+          <div className="ca-inline-row">
+            <button
+              type="button"
+              className="ca-btn ca-btn-ghost ca-btn-sm"
+              onClick={() => openAssistantSetupModal(assistant ? { editing: assistant } : undefined)}
+            >
+              <Settings2 size={18} aria-hidden="true" />
+              <span>{assistant ? t('管理主动管家', 'Manage assistant') : t('开启主动管家', 'Set up assistant')}</span>
+            </button>
+            {assistant && <span className="ca-muted">{formatBotDisplay(assistant.deviceId, assistant.botId)} · {assistantRuntimeBadgeMeta(assistant, assistantRuntime, t).label}</span>}
+          </div>
+        )}
         </div>
       )}
 
@@ -2593,10 +2438,9 @@ export function GoogleTab({
             <div className="ca-default-card ca-wrap">
               <div className="ca-row-main">
                 <div className="ca-row-title">
-                  <StatusDot tone={clientTone} />
-                  <span id="ca-google-client-heading">
-                    {t('中心 Google Web OAuth 客户端', 'Center Google Web OAuth Client')}
-                  </span>
+                  <h2 className="ca-section-title" id="ca-google-client-heading">
+                    {t('Web OAuth 客户端', 'Web OAuth client')}
+                  </h2>
                   {clientInvalid ? (
                     <span className="ca-pill ca-pill-danger">{t('凭据无效', 'Invalid client')}</span>
                   ) : clientConfigured ? (
@@ -2667,6 +2511,9 @@ export function GoogleTab({
         variant="modal"
       >
         <div className="ca-form-stack">
+          <CaNotice tone="warn">
+            {t('连接后，本中心所有现有和未来 Bot 都能以你的身份访问所选服务。', 'Once connected, all current and future Bots on this Center can use the approved services as you.')}
+          </CaNotice>
           <div className="ca-google-choices" role="group" aria-label={t('选择 Google 服务组', 'Choose Google service groups')}>
             {GOOGLE_SERVICE_CHOICES.map(choice => {
               const alreadyGranted = Boolean(
@@ -2712,10 +2559,6 @@ export function GoogleTab({
               {t('账号识别始终需要授权；联系人联查仅在选中「联系人」时请求权限。', 'Account identification is always requested. Contacts access is requested only when selected.')}
             </span>
           </div>
-
-          <CaNotice tone="info">
-            {t('连接后，本中心所有现有和未来 Bot 都能以你的身份访问所选服务。', 'Once connected, all current and future Bots on this Center can use the approved services as you.')}
-          </CaNotice>
 
           <ReservedSlot minHeight={20} align="start" className="ca-inline-error-slot">
             {connectError ? (
@@ -2892,7 +2735,7 @@ export function GoogleTab({
                 <optgroup key={devId} label={group.device?.name || devId}>
                   {group.bots.map(b => (
                     <option key={botKey(b.deviceId, b.botId)} value={botKey(b.deviceId, b.botId)}>
-                      {b.name}
+                      {group.device?.name || devId} / {b.name || b.botId}
                     </option>
                   ))}
                 </optgroup>
@@ -2983,10 +2826,10 @@ export function GoogleTab({
                         key={m}
                         type="button"
                         disabled={ruleBusy}
+                        aria-pressed={parseCalendarMinutesBefore(ruleMinutesBefore, -1) === m}
                         className={`ca-chip${parseCalendarMinutesBefore(ruleMinutesBefore, -1) === m ? ' is-active' : ''}`}
                         onClick={() => setRuleMinutesBefore(String(m))}
                       >
-                        <CalendarClock size={11} aria-hidden="true" style={{ marginRight: 3 }} />
                         {m === 0 ? t('开始时 (0 分钟)', 'At start (0m)') : t(`${m} 分钟`, `${m}m`)}
                       </button>
                     ))}
@@ -3112,50 +2955,42 @@ export function GoogleTab({
             role="radiogroup"
             aria-label={t('选择主动管家运行方式', 'Choose proactive assistant mode')}
           >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={assistantMode === 'dedicated'}
-              disabled={assistantBusy}
-              className={`ca-google-assistant-option${assistantMode === 'dedicated' ? ' is-selected' : ''}`}
-              onClick={() => handleSelectAssistantMode('dedicated')}
-            >
-              <span
-                className={`ca-google-assistant-radio${assistantMode === 'dedicated' ? ' is-checked' : ''}`}
-                aria-hidden="true"
+            <label className={`ca-google-assistant-option${assistantMode === 'dedicated' ? ' is-selected' : ''}`}>
+              <input
+                type="radio"
+                name="assistant-mode"
+                checked={assistantMode === 'dedicated'}
+                disabled={assistantBusy}
+                onChange={() => handleSelectAssistantMode('dedicated')}
               />
               <span className="ca-google-choice-text">
                 <span className="ca-row-title">
-                  <span>{t('选项 1：创建独立专职管家 Bot', 'Option 1: Create Dedicated Assistant Bot')}</span>
+                  <span>{t('专职管家 Bot', 'Dedicated assistant Bot')}</span>
                   <span className="ca-pill ca-pill-ok">{t('推荐', 'Recommended')}</span>
                 </span>
                 <span className="ca-row-sub">
                   {t('独立会话与记忆，不干扰主 Bot，后台仅读信与草拟回复、绝不自动外发。', 'Isolated session and memory without crowding your main Bot; background runs read & draft replies only, never auto-send.')}
                 </span>
               </span>
-            </button>
+            </label>
 
-            <button
-              type="button"
-              role="radio"
-              aria-checked={assistantMode === 'existing'}
-              disabled={assistantBusy}
-              className={`ca-google-assistant-option${assistantMode === 'existing' ? ' is-selected' : ''}`}
-              onClick={() => handleSelectAssistantMode('existing')}
-            >
-              <span
-                className={`ca-google-assistant-radio${assistantMode === 'existing' ? ' is-checked' : ''}`}
-                aria-hidden="true"
+            <label className={`ca-google-assistant-option${assistantMode === 'existing' ? ' is-selected' : ''}`}>
+              <input
+                type="radio"
+                name="assistant-mode"
+                checked={assistantMode === 'existing'}
+                disabled={assistantBusy}
+                onChange={() => handleSelectAssistantMode('existing')}
               />
               <span className="ca-google-choice-text">
                 <span className="ca-row-title">
-                  <span>{t('选项 2：交给已有 Bot（如主 Bot）', 'Option 2: Assign to Existing Bot (e.g. Main Bot)')}</span>
+                  <span>{t('已有 Bot', 'Existing Bot')}</span>
                 </span>
                 <span className="ca-row-sub">
                   {t('让已有 Bot 在后台检查邮件和日程，无需切换聊天。', 'Let a Bot you already use check mail and calendar in the background.')}
                 </span>
               </span>
-            </button>
+            </label>
           </div>
 
           {assistantMode === 'dedicated' ? (
@@ -3265,7 +3100,7 @@ export function GoogleTab({
             <div className="ca-google-assistant-subcard">
               {activeBots.length === 0 ? (
                 <CaNotice tone="warn">
-                  {t('当前中心暂无可用 Bot。你可以切换到「选项 1」直接创建独立专职管家 Bot。', 'No active Bots found on this Center. Switch to Option 1 to create a dedicated assistant Bot.')}
+                  {t('当前中心暂无可用 Bot。选择「专职管家 Bot」即可创建。', 'No active Bots found. Select “Dedicated assistant Bot” to create one.')}
                 </CaNotice>
               ) : (
                 <div className="ca-field">
@@ -3290,7 +3125,7 @@ export function GoogleTab({
                         <optgroup key={devId} label={`${dev?.name || devId}${devSuffix}`}>
                           {group.bots.map(b => (
                             <option key={botKey(b.deviceId, b.botId)} value={botKey(b.deviceId, b.botId)}>
-                              {b.name}
+                              {dev?.name || devId} / {b.name || b.botId}
                               {b.isPrimary ? t('（主 Bot）', ' (Primary)') : ''}
                             </option>
                           ))}

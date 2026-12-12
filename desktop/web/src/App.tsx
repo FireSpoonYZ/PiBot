@@ -193,7 +193,7 @@ function ClientUpdateRailButton({ active, onOpen }: { active: boolean; onOpen():
       aria-pressed={active}
       onClick={onOpen}
     >
-      <span className="rail-icon-wrap rail-update-icon"><Download size={16} aria-hidden="true" /></span>
+      <span className="rail-icon-wrap"><Download size={20} aria-hidden="true" /></span>
       <span className="rail-label">{t('更新', 'Update')}</span>
     </button>
   );
@@ -1413,7 +1413,8 @@ class App extends Component<AppProps, AppState> {
     const endpointLabel = center?.centerUrl || selectedProfile?.url || null;
     return (
       <div className="desktop-shell">
-        <aside className="desktop-rail" aria-label={t('主导航', 'Main navigation')}>
+        <nav className="desktop-rail" aria-label={t('主导航', 'Main navigation')}>
+          <span className="rail-brand" role="img" aria-label="PiBot" />
           <div className="rail-group">
             {(
               [
@@ -1432,11 +1433,14 @@ class App extends Component<AppProps, AppState> {
                   this.setState({ view: key, returnView: key, pendingTarget: undefined, globalError: null });
                 }}
                 aria-pressed={this.state.view === key}
+                title={label}
               >
                 <span className="rail-icon-wrap">
-                  <Icon size={18} aria-hidden="true" />
+                  <Icon size={20} aria-hidden="true" />
                   {key === 'tasks' && identity && this.state.taskWaitingCount > 0 && (
-                    <span className="conn-dot needs-attention" aria-hidden="true" />
+                    <span className="rail-count" aria-label={t(`${this.state.taskWaitingCount} 个任务待处理`, `${this.state.taskWaitingCount} tasks waiting`)}>
+                      {this.state.taskWaitingCount > 99 ? '99+' : this.state.taskWaitingCount}
+                    </span>
                   )}
                 </span>
                 <span className="rail-label">{label}</span>
@@ -1451,8 +1455,8 @@ class App extends Component<AppProps, AppState> {
                 title={records.needsAttention ? t('有待处理的发送记录', 'Pending deliveries require attention') : t('发送记录', 'Pending')}
               >
                 <span className="rail-icon-wrap">
-                  <FolderInput size={18} aria-hidden="true" />
-                  {records.needsAttention && <span className="conn-dot needs-attention" aria-hidden="true" />}
+                  <FolderInput size={20} aria-hidden="true" />
+                  {records.needsAttention && <span className="rail-count" aria-label={t('待处理', 'Needs attention')}>!</span>}
                 </span>
                 <span className="rail-label">{t('发送记录', 'Pending')}</span>
               </button>
@@ -1485,7 +1489,7 @@ class App extends Component<AppProps, AppState> {
               title={t('打开中心管理', 'Open Center Admin')}
             >
               <span className="rail-icon-wrap">
-                <ServerCog size={18} aria-hidden="true" />
+                <ServerCog size={20} aria-hidden="true" />
               </span>
               <span className="rail-label">{t('中心管理', 'Center')}</span>
             </button>
@@ -1498,12 +1502,12 @@ class App extends Component<AppProps, AppState> {
               title={identity ? t('当前：', 'Status: ') + phaseLabel : t('打开设置', 'Open Settings')}
             >
               <span className="rail-icon-wrap">
-                <Settings size={18} aria-hidden="true" />
+                <Settings size={20} aria-hidden="true" />
               </span>
               <span className="rail-label">{t('设置', 'Settings')}</span>
             </button>
           </div>
-        </aside>
+        </nav>
         <main className="app-workspace">
           {centerInterrupted ? (
             <InlineBanner
@@ -1576,10 +1580,10 @@ class App extends Component<AppProps, AppState> {
       <div className="device-selector">
         <button
           type="button"
-          className="secondary-button"
+          className="quiet-button"
           onClick={() => this.setState({ view: returnView, pendingTarget: undefined })}
         >
-          <ArrowLeft size={14} aria-hidden="true" /> {pendingTarget ? t('返回原会话', 'Back to chat') : t('返回', 'Back')}
+          <ArrowLeft size={18} aria-hidden="true" /> {pendingTarget ? t('返回原会话', 'Back to chat') : t('返回', 'Back')}
         </button>
         <div className="pending-device-picker">
           <span className="device-selector-label">{t('设备', 'Device')}</span>
@@ -1670,34 +1674,14 @@ class App extends Component<AppProps, AppState> {
     const centerTransport = this.getCenterTransport();
 
     const headerBar = (
-      <header
-        className="desktop-center-header"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 'var(--space-3)',
-          padding: 'var(--space-3) var(--space-6)',
-          borderBottom: '1px solid var(--line)',
-          flexShrink: 0,
-        }}
-      >
+      <header className="desktop-center-header">
         <button type="button" className="quiet-button" onClick={this.returnToWorkspace}>
-          <ArrowLeft size={15} aria-hidden />
+          <ArrowLeft size={18} aria-hidden />
           <span>{t('返回', 'Back')}</span>
         </button>
         <h2 className="desktop-settings-title">{t('中心管理', 'Center Admin')}</h2>
         {center?.centerUrl ? (
-          <span
-            className="metadata"
-            style={{
-              marginLeft: 'auto',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {center.centerUrl}
-          </span>
+          <span className="metadata" title={center.centerUrl}>{center.centerUrl}</span>
         ) : null}
       </header>
     );
@@ -1709,12 +1693,7 @@ class App extends Component<AppProps, AppState> {
           <div className="desktop-center-inner">
             <div className="settings-empty-card">
               <h4>{t('尚未连接到 PiBot 中心', 'Not connected to PiBot Center')}</h4>
-              <p className="metadata">
-                {t(
-                  '绑定并连接中心后，可在此直接管理模型服务商、设备、扩展能力、密码库、Webhook 与版本发布。',
-                  'Connect to a center to manage model providers, devices, capabilities, vault, webhooks, and releases.',
-                )}
-              </p>
+              <p className="metadata">{t('连接中心后即可管理设备与服务。', 'Connect to manage devices and services.')}</p>
               <button
                 type="button"
                 className="primary-button"
@@ -1818,8 +1797,11 @@ class App extends Component<AppProps, AppState> {
     if (!identity || !snapshot) {
       if (overlayWorkspaceNode) return overlayWorkspaceNode;
       return (
-        <div className="empty-state">
-          <p>{t('请先连接中心或本机服务（左下角「设置」）。', 'Connect to a center or local service in Settings first.')}</p>
+        <div className="settings-empty-card">
+          <h4>{t('尚未连接中心或本机服务', 'No center or local service connected')}</h4>
+          <button type="button" className="primary-button" onClick={() => this.openSettingsView('connection')}>
+            {t('打开连接设置', 'Open connection settings')}
+          </button>
         </div>
       );
     }

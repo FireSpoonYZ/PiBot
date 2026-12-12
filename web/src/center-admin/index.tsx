@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
-import { ExternalLink } from 'lucide-react';
+import { Boxes, ChevronDown, Cloud, Cpu, ExternalLink, Folder, KeyRound, MonitorSmartphone, Package, Webhook } from 'lucide-react';
 import { useText } from '../ui';
 import './center-admin.css';
 import { clearCenterAdminCache, getCenterAdminScopeKey } from './cache';
@@ -66,19 +66,19 @@ export type {
   SetupStatus,
 } from './types';
 
-const VALID_TABS: ReadonlySet<string> = new Set<CenterAdminTab>([
-  'providers',
-  'devices',
-  'capabilities',
-  'google',
-  'vault',
-  'webhooks',
-  'files',
-  'releases',
-]);
+const TAB_ICONS = {
+  providers: Cpu,
+  devices: MonitorSmartphone,
+  capabilities: Boxes,
+  google: Cloud,
+  vault: KeyRound,
+  webhooks: Webhook,
+  files: Folder,
+  releases: Package,
+} satisfies Record<CenterAdminTab, typeof Cpu>;
 
 function normalizeCenterAdminTab(tab: CenterAdminTab | string | undefined): CenterAdminTab {
-  if (tab && VALID_TABS.has(tab)) {
+  if (tab && Object.prototype.hasOwnProperty.call(TAB_ICONS, tab)) {
     return tab as CenterAdminTab;
   }
   return 'providers';
@@ -112,6 +112,15 @@ export function CenterAdminPanel({
   }, [initialTab]);
 
   const currentTab: CenterAdminTab = normalizeCenterAdminTab(activeTab ?? internalTab);
+
+  const navId = useId();
+  const [navOpen, setNavOpen] = useState(false);
+  const navButton = useRef<HTMLButtonElement>(null);
+  const closeNav = () => {
+    if (!navOpen) return;
+    navButton.current?.focus();
+    setNavOpen(false);
+  };
 
   const navGuardRef = useRef<((nextTab: CenterAdminTab) => boolean) | null>(null);
   const subviewBackHandlerRef = useRef<(() => boolean) | null>(null);
@@ -164,19 +173,17 @@ export function CenterAdminPanel({
     [commitTabChange, currentTab],
   );
 
-  const tabs: readonly { id: CenterAdminTab; label: string }[] = useMemo(
-    () => [
-      { id: 'providers', label: t('模型', 'Models') },
-      { id: 'devices', label: t('设备', 'Devices') },
-      { id: 'capabilities', label: t('能力', 'Capabilities') },
-      { id: 'google', label: 'Google' },
-      { id: 'vault', label: t('密码库', 'Vault') },
-      { id: 'webhooks', label: 'Webhook' },
-      { id: 'files', label: t('文件', 'Files') },
-      { id: 'releases', label: t('客户端发布', 'Releases') },
-    ],
-    [t],
-  );
+  const labels: Record<CenterAdminTab, string> = {
+    providers: t('模型', 'Models'),
+    devices: t('设备', 'Devices'),
+    capabilities: t('能力', 'Capabilities'),
+    google: 'Google',
+    vault: t('密码库', 'Vault'),
+    webhooks: 'Webhook',
+    files: t('文件', 'Files'),
+    releases: t('客户端发布', 'Releases'),
+  };
+  const CurrentIcon = TAB_ICONS[currentTab];
 
   const api = useMemo(() => createCenterApi(transport), [transport]);
   const scopeKey = useMemo(() => getCenterAdminScopeKey(transport, centerUrl), [transport, centerUrl]);
@@ -287,35 +294,63 @@ export function CenterAdminPanel({
   return (
     <div className={`ca-root${embedded ? ' is-embedded' : ''}`}>
       <div className="ca-shell">
-        <div className="ca-topbar">
-          <nav className="ca-nav" aria-label={t('中心管理导航', 'Center admin navigation')}>
-            {tabs.map(tab => (
-              <button
-                key={tab.id}
-                type="button"
-                aria-current={currentTab === tab.id ? 'page' : undefined}
-                className={`ca-nav-btn ${currentTab === tab.id ? 'is-active' : ''}`}
-                onClick={() => selectTab(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
+        <div
+          className="ca-topbar"
+          onKeyDown={event => {
+            if (event.key === 'Escape' && navOpen) {
+              event.stopPropagation();
+              closeNav();
+            }
+          }}
+        >
+          <button
+            type="button"
+            ref={navButton}
+            className="ca-nav-toggle"
+            aria-controls={navId}
+            aria-expanded={navOpen}
+            onClick={() => setNavOpen(open => !open)}
+          >
+            <CurrentIcon size={20} aria-hidden="true" />
+            {labels[currentTab]}
+            <span className="ca-muted">{t('切换页面', 'Switch page')}</span>
+            <ChevronDown size={18} aria-hidden="true" />
+          </button>
+          <nav id={navId} className="ca-nav" aria-label={t('中心管理导航', 'Center admin navigation')}>
+            {(Object.keys(TAB_ICONS) as CenterAdminTab[]).map(id => {
+              const Icon = TAB_ICONS[id];
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={currentTab === id ? 'page' : undefined}
+                  className={`ca-nav-btn ${currentTab === id ? 'is-active' : ''}`}
+                  onClick={() => {
+                    closeNav();
+                    selectTab(id);
+                  }}
+                >
+                  <Icon size={20} aria-hidden="true" />
+                  {labels[id]}
+                </button>
+              );
+            })}
           </nav>
 
           {onOpenExternal && !hideTopbarExternal && (
             <button
               type="button"
-              className="ca-btn ca-btn-ghost ca-btn-sm"
+              className="ca-btn ca-btn-ghost ca-btn-sm ca-open-external"
               title={centerUrl ? t(`在浏览器打开 ${centerUrl}`, `Open ${centerUrl} in browser`) : t('在浏览器打开', 'Open in browser')}
               onClick={onOpenExternal}
             >
-              <ExternalLink size={14} aria-hidden="true" />
+              <ExternalLink size={18} aria-hidden="true" />
               <span>{t('在浏览器打开', 'Open in browser')}</span>
             </button>
           )}
         </div>
 
-        <main key={scopeKey}>
+        <main key={scopeKey} className="ca-workspace" aria-label={labels[currentTab]}>
           <div key={currentTab} className="ca-tab-pane">
             {renderActiveTab()}
           </div>

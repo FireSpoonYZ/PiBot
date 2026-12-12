@@ -13,7 +13,6 @@ import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAw
 import { selectActiveLiveTool } from './liveToolActivity';
 import {
   Archive,
-  ChevronRight,
   ClipboardCheck,
   Clock,
   Copy,
@@ -7113,14 +7112,12 @@ export function HostPage({
               <span>{item.label}</span>
               {item.screen === 'tasks' && globalTasks.waitingCount > 0 ? (
                 <span className="hub-left-nav-badge">
-                  {globalTasks.waitingCount}
+                  {t(`${globalTasks.waitingCount} 待处理`, `${globalTasks.waitingCount} waiting`)}
                 </span>
               ) : null}
-              <ChevronRight size={16} className="hub-left-nav-chevron" aria-hidden />
             </button>
           ))}
         </nav>
-        <div className="hub-left-drawer-spacer" />
         <footer className="hub-left-drawer-footer">
           <ShellUpdateBanner onOpenUpdates={openUpdatesFromShell} />
           <Button
@@ -7140,7 +7137,7 @@ export function HostPage({
           用显式 class 而非 hidden 属性，避免 author CSS display 覆盖。 */}
       {screen === 'files' && (
         <main
-          className={`grok-subpage grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}`}
+          className={`grok-subpage grok-page-enter hub-files${anyDrawerOpen ? ' is-scaled' : ''}`}
           aria-label={t('中心文件库', 'Center Files')}
         >
           <header className="grok-subpage-topbar">
@@ -7155,9 +7152,8 @@ export function HostPage({
               <PanelLeft size={20} strokeWidth={2} aria-hidden="true" />
             </button>
             <h2 className="grok-subpage-header-title">{t('文件', 'Files')}</h2>
-            <span className="hst-topbar-spacer" aria-hidden="true" />
           </header>
-          <div className="grok-subpage-scroll" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div className="grok-subpage-scroll">
             <FilesPanel
               transport={effectiveFilesTransport}
               compact

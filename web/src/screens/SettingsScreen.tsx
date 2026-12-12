@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   Loader2,
   MessageSquareOff,
+  MonitorSmartphone,
   PanelLeft,
   ScanLine,
   Server,
@@ -142,8 +143,7 @@ export function SettingsCenterAdminScreen({
               <Section>
                 <div className="hst-row-static">
                   <span className="bs-row-sub">
-                    {t('尚未连接到中心。请先绑定并连接中心，即可免密管理服务商、模型、能力目录、设备与全局密码库。',
-                      'Not connected to the center yet. Connect first to manage providers, models, capabilities, devices, and vault without a password.')}
+                    {t('绑定并连接中心后，才能管理模型、设备和密码库。', 'Pair and connect to Center to manage models, devices and the vault.')}
                   </span>
                 </div>
                 <div className="hst-actions">
@@ -607,7 +607,7 @@ export function HubSettingsView({
     updates: t('客户端更新', 'Client update'),
     permissions: t('通知与后台权限', 'Notifications & background'),
     clipboard: t('剪贴板同步', 'Clipboard sync'),
-    advanced: t('高级网络与排障', 'Advanced network & troubleshooting'),
+    advanced: t('网络与排障', 'Network & troubleshooting'),
   };
 
   useEffect(() => {
@@ -686,11 +686,10 @@ export function HubSettingsView({
         <h2 ref={titleRef} id={titleId} tabIndex={-1} className="grok-subpage-header-title">
           {pageTitles[page]}
         </h2>
-        <span className="hst-topbar-spacer" aria-hidden="true" />
       </header>
 
       <div
-        className="grok-subpage-scroll"
+        className="grok-subpage-scroll hst-content"
         ref={scrollRef}
         onScroll={event => {
           const top = event.currentTarget.scrollTop;
@@ -739,15 +738,19 @@ export function HubSettingsView({
                       />
                     }
                   />
-                  <Row icon={<LayoutDashboard />} title={t('打开中心管理', 'Open Center Admin')} disabled={!centerConn.ready} onClick={() => onOpenCenterAdmin('providers')} chevron />
-                  <Row icon={<ExternalLink />} title={t('在浏览器打开中心管理', 'Open center management in browser')} disabled={!centerConn.ready} onClick={centerConn.openManagement} chevron />
-                  <Row title={t('更换中心连接', 'Change center')} disabled={centerConn.busy} onClick={() => setEditingCenter(true)} chevron />
+                  <Row title={t('更换中心', 'Change center')} disabled={centerConn.busy} onClick={() => setEditingCenter(true)} chevron />
                   <Row title={t('断开中心', 'Disconnect from center')} disabled={centerConn.busy} onClick={() => setSettingsConfirm({ kind: 'disconnect-center' })} />
                 </>
               )}
             </Section>
+            {showCenterActions && (
+              <Section title={t('中心管理', 'Center admin')}>
+                <Row icon={<LayoutDashboard />} title={t('在应用内打开', 'Open in PiBot')} disabled={!centerConn.ready} onClick={() => onOpenCenterAdmin('providers')} chevron />
+                <Row icon={<ExternalLink />} title={t('在浏览器打开', 'Open in browser')} disabled={!centerConn.ready} onClick={centerConn.openManagement} chevron />
+              </Section>
+            )}
             {showCenterForm && (
-              <Section title={editingCenter ? t('更换中心连接', 'Change center') : t('连接中心', 'Connect to center')}>
+              <Section title={editingCenter ? t('更换中心', 'Change center') : t('连接中心', 'Connect to center')}> 
                 <OnboardingPanel onDone={() => setEditingCenter(false)} />
                 {editingCenter && hasCenterConfigured && (
                   <div className="hst-actions">
@@ -805,11 +808,10 @@ export function HubSettingsView({
 
         {page === 'advanced' && (
           <>
-            <Section title={t('局域网调试', 'LAN debugging')}>
+            <Section>
               <Row
                 icon={<Server />}
                 title={t('局域网直连调试', 'Direct LAN debugging')}
-                subtitle={t('本地或局域网 WebSocket 调试节点', 'Direct local or LAN WebSocket debug profiles')}
                 onClick={() => onOpenPage('manual')}
                 chevron
               />
@@ -867,7 +869,7 @@ export function HubSettingsView({
         )}
 
         {page === 'manual' && <Section
-          title={t('局域网直连档案（WebSocket）', 'Direct LAN debug profiles (WebSocket)')}
+          title={t('WebSocket 节点', 'WebSocket hosts')}
           action={
             localProfiles.length > 0 || addingRemote ? (
               <button type="button" className="bs-link" disabled={action.busy} onClick={() => setAddingRemote(v => !v)}>
@@ -940,7 +942,7 @@ export function HubSettingsView({
                   selected={activeProfile.id === profile.id}
                   icon={<Server />}
                   title={profile.title}
-                  subtitle={`${t('直连', 'Direct')} · ${profile.url}`}
+                  subtitle={profile.url}
                   disabled={action.busy}
                   onClick={() => setSelectedProfileId(profile.id)}
                   trailing={
@@ -956,7 +958,7 @@ export function HubSettingsView({
                           setSettingsConfirm({ kind: 'delete-profile', profileId: profile.id, title: profile.title });
                         }}
                       >
-                        <Trash2 size={15} aria-hidden="true" />
+                        <Trash2 size={18} aria-hidden="true" />
                       </button>
                     </>
                   }
@@ -994,8 +996,7 @@ export function HubSettingsView({
         </Section>}
 
         <div className="hst-overview" hidden={page !== 'overview'}>
-          {/* 1. 中心 */}
-          <Section title={t('中心', 'Center')}>
+          <Section title={t('中心与设备', 'Center & devices')}>
             <ListRow
               leading={<Globe />}
               title={t('中心连接', 'Center connection')}
@@ -1015,27 +1016,47 @@ export function HubSettingsView({
             <ListRow
               leading={<LayoutDashboard />}
               title={t('中心管理', 'Center admin')}
-              subtitle={hasCenterConfigured
-                ? t('服务商、模型、能力目录、设备与密码库', 'Providers, models, capabilities, devices & vault')
-                : t('连接中心后免密管理服务商、模型与设备', 'Connect to manage providers, models & devices')}
+              subtitle={!hasCenterConfigured ? t('连接中心后可用', 'Connect to Center to use') : undefined}
               chevron
               onClick={() => onOpenCenterAdmin('providers')}
             />
+            {hasCenterConfigured && (
+              <ListRow
+                leading={<MonitorSmartphone />}
+                title={t('设备与 Bot', 'Devices & Bots')}
+                chevron
+                onClick={() => onOpenCenterAdmin('devices')}
+              />
+            )}
           </Section>
 
-          {/* 2. 本机与同步 */}
-          <Section title={t('本机与同步', 'Device & Sync')}>
+          <Section title={t('会话记录', 'Chat records')}>
+            <ListRow
+              leading={<Clock />}
+              title={t('待发消息与历史', 'Pending messages & history')}
+              chevron
+              onClick={onOpenPending}
+            />
+            <ListRow
+              leading={<Archive />}
+              title={t('已归档 Bot', 'Archived Bots')}
+              subtitle={t('14 天后自动删除', 'Deleted after 14 days')}
+              value={<Badge tone="neutral">{archivedCount}</Badge>}
+              chevron
+              onClick={onOpenArchivedBots}
+            />
+          </Section>
+
+          <Section title={t('本机与同步', 'This device & sync')}>
             <ListRow
               leading={<ShieldCheck />}
               title={t('通知与后台权限', 'Notifications & background')}
-              subtitle={t('通知、电池优化、Shizuku 与本机节点状态', 'Alerts, battery optimization, Shizuku & local host')}
               chevron
               onClick={() => onOpenPage('permissions')}
             />
             <ListRow
               leading={<ClipboardCheck />}
               title={t('剪贴板同步', 'Clipboard sync')}
-              subtitle={t('本机开关、同步组配对与立即发送剪贴板', 'Device toggle, group pairing & send clipboard now')}
               chevron
               onClick={() => onOpenPage('clipboard')}
             />
@@ -1043,7 +1064,7 @@ export function HubSettingsView({
               <ListRow
                 leading={<FileUp />}
                 title={t('在系统「打开方式」中显示 PiBot', 'Show PiBot in system "Open with"')}
-                subtitle={t('仅影响本机系统「打开方式」入口；关闭后仍可通过其他应用的系统「分享」上传文件到中心文件库', 'Local to this device only. System "Share" to PiBot stays enabled even when turned off.')}
+                subtitle={t('仅影响本机，关闭后仍可通过「分享」上传文件。', 'Only on this device. Sharing files to PiBot stays available.')}
                 trailing={(
                   <Switch
                     label={t('在系统「打开方式」中显示 PiBot', 'Show PiBot in system "Open with"')}
@@ -1056,12 +1077,11 @@ export function HubSettingsView({
             )}
           </Section>
 
-          {/* 3. 偏好与资料 */}
-          <Section title={t('偏好与资料', 'Preferences & Library')}>
+          <Section title={t('对话显示', 'Chat display')}>
             <ListRow
               leading={<Code2 />}
               title={t('隐藏工具输出', 'Hide tool output')}
-              subtitle={t('在主聊天与 Bot 私聊中隐藏工具调用与思考过程，只显示回复与待操作请求', 'Hide tool calls and thinking in main chat and Bot DMs; show only replies and action prompts')}
+              subtitle={t('主对话和私聊中只保留回复与待操作请求。', 'Keep only replies and action requests in chats and DMs.')}
               trailing={(
                 <Switch
                   label={t('隐藏工具输出', 'Hide tool output')}
@@ -1072,9 +1092,9 @@ export function HubSettingsView({
             />
             {!hideToolOutput && (
               <ListRow
-                leading={<Code2 />}
+                className="hst-sub-setting-row"
+                leading={<ChevronsDownUp />}
                 title={t('默认折叠工具输出', 'Collapse tool output')}
-                subtitle={t('在主聊天与 Bot 私聊中默认折叠工具摘要，点击可展开详情', 'Collapse tool summaries by default in main chat and Bot DMs; tap to expand')}
                 trailing={(
                   <Switch
                     label={t('默认折叠工具输出', 'Collapse tool output')}
@@ -1087,7 +1107,7 @@ export function HubSettingsView({
             <ListRow
               leading={<MessageSquareOff />}
               title={t('隐藏 Bot 间私聊', 'Hide bot-to-bot DMs')}
-              subtitle={t('不在对话框显示与其他 Bot 的私聊，可在 Bot 资料页查看', 'Keep peer bot DMs out of chat; still viewable in bot profile')}
+              subtitle={t('仍可在 Bot 资料中查看记录。', 'History stays available in the Bot profile.')}
               trailing={(
                 <Switch
                   label={t('隐藏 Bot 间私聊', 'Hide bot-to-bot DMs')}
@@ -1100,11 +1120,7 @@ export function HubSettingsView({
               className={`hst-sub-setting-row${hideBotDm ? ' is-inactive' : ''}`}
               leading={<ChevronsDownUp />}
               title={t('默认折叠 Bot 间私聊', 'Collapse bot-to-bot DMs')}
-              subtitle={
-                hideBotDm
-                  ? t('关闭「隐藏 Bot 间私聊」后生效，默认折叠接收与发送内容', 'Applies when bot DMs are shown; collapses incoming & outgoing DMs')
-                  : t('默认折叠与其他 Bot 接收和发送的私聊内容，点击可展开', 'Collapse incoming & outgoing peer DMs by default; tap to expand')
-              }
+              subtitle={hideBotDm ? t('显示私聊时生效', 'Applies when DMs are visible') : undefined}
               trailing={(
                 <Switch
                   label={t('默认折叠 Bot 间私聊', 'Collapse bot-to-bot DMs')}
@@ -1114,6 +1130,9 @@ export function HubSettingsView({
                 />
               )}
             />
+          </Section>
+
+          <Section title={t('语音与外观', 'Speech & appearance')}>
             <ListRow
               leading={<AudioLines />}
               title={t('语音朗读倍速', 'Speech rate')}
@@ -1145,30 +1164,13 @@ export function HubSettingsView({
               <ListRow
                 leading={<Settings />}
                 title={t('外观与系统设置', 'Theme & system settings')}
-                subtitle={t('浅色/深色外观主题、语音唤醒词与系统权限', 'Light/dark theme, wake word & OS permissions')}
                 chevron
                 onClick={onOpenSystemSettings}
               />
             )}
-            <ListRow
-              leading={<Archive />}
-              title={t('已归档 Bot', 'Archived bots')}
-              subtitle={t('14 天后自动清理', '14d auto-delete')}
-              value={<Badge tone="neutral">{archivedCount}</Badge>}
-              chevron
-              onClick={onOpenArchivedBots}
-            />
-            <ListRow
-              leading={<Clock />}
-              title={t('待发消息', 'Pending messages')}
-              subtitle={t('离线时保留或尚未确认送达的消息', 'Messages kept offline or awaiting delivery')}
-              chevron
-              onClick={onOpenPending}
-            />
           </Section>
 
-          {/* 4. 更新与排障 */}
-          <Section title={t('更新与排障', 'Updates & Advanced')}>
+          <Section title={t('维护', 'Maintenance')}>
             <ListRow
               leading={<Download />}
               title={t('客户端更新', 'Client update')}
@@ -1181,8 +1183,7 @@ export function HubSettingsView({
             />
             <ListRow
               leading={<Wrench />}
-              title={t('高级网络与排障', 'Advanced network & troubleshooting')}
-              subtitle={t('局域网直连调试、节点令牌与自签名 CA 证书', 'Direct LAN debugging, host token & custom CA PEM')}
+              title={pageTitles.advanced}
               chevron
               onClick={() => onOpenPage('advanced')}
             />

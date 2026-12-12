@@ -14,13 +14,8 @@ import Setup from './pages/Setup';
 type ThemeMode = 'system' | 'light' | 'dark';
 
 function getInitialTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem('center-theme');
-    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return 'system';
+  const theme = document.documentElement.dataset.theme;
+  return theme === 'light' || theme === 'dark' ? theme : 'system';
 }
 
 function pathToTab(pathname: string): CenterAdminTab {
@@ -76,8 +71,8 @@ function ReadyShell({
       <header className="cw-topbar">
         <div className="cw-topbar-inner">
           <div className="cw-brand">
-            <span className="cw-brand-dot" aria-hidden="true" />
-            <span className="cw-brand-name">{t('中心管理', 'Center Admin')}</span>
+            <img src="/icon.png" width="32" height="32" alt="" />
+            <span>{t('PiBot 中心管理', 'PiBot Center Admin')}</span>
           </div>
           <div className="cw-topbar-actions">
             <button
@@ -88,11 +83,11 @@ function ReadyShell({
               title={themeLabel}
             >
               {theme === 'system' ? (
-                <Monitor size={15} aria-hidden="true" />
+                <Monitor size={19} aria-hidden="true" />
               ) : theme === 'dark' ? (
-                <Moon size={15} aria-hidden="true" />
+                <Moon size={19} aria-hidden="true" />
               ) : (
-                <Sun size={15} aria-hidden="true" />
+                <Sun size={19} aria-hidden="true" />
               )}
               <span className="cw-topbar-label">{themeShortLabel}</span>
             </button>
@@ -103,7 +98,7 @@ function ReadyShell({
               title={logoutLabel}
               onClick={onLogout}
             >
-              <LogOut size={15} aria-hidden="true" />
+              <LogOut size={19} aria-hidden="true" />
               <span className="cw-topbar-label">{logoutLabel}</span>
             </button>
           </div>
@@ -253,8 +248,9 @@ export default function App() {
     return (
       <main className="cw-auth-page">
         <div className="cw-auth-card cw-auth-card--centered" role="status" aria-live="polite">
+          <img src="/icon.png" width="48" height="48" alt="PiBot" />
           <div className="cw-auth-loading">
-            <Loader2 size={16} className="cw-spin" aria-hidden="true" />
+            <Loader2 size={18} className="cw-spin" aria-hidden="true" />
             <span>{t('正在连接中心…', 'Connecting to center…')}</span>
           </div>
         </div>
@@ -267,9 +263,7 @@ export default function App() {
       <main className="cw-auth-page">
         <section className="cw-auth-card cw-auth-card--centered">
           <div className="cw-auth-header">
-            <div className="cw-auth-mark cw-auth-mark--danger" aria-hidden="true">
-              <WifiOff size={20} />
-            </div>
+            <WifiOff className="cw-auth-alert-title" size={32} aria-hidden="true" />
             <h1 className="cw-auth-title">{t('中心不可用', 'Center unavailable')}</h1>
             <p className="cw-auth-desc" role="alert">
               {t(
