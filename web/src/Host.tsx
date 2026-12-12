@@ -10,7 +10,7 @@ import {
 } from './scheduleEditing.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
-import { selectActiveLiveTool } from './liveToolActivity';
+import { usePrimaryChatTurns } from './usePrimaryChatTurns';
 import {
   ChevronRight,
   ClipboardCheck,
@@ -142,9 +142,6 @@ import {
 } from './botActivity';
 import { useBotStopConfirmation } from './useBotStopConfirmation';
 import {
-  chatTurnsWithoutBotDm,
-  chatTurnsWithoutToolOutput,
-  isHiddenLiveChannel,
   matchesScopedLiveBinding,
   mergePrimaryHistoryEntries,
   parseHistoryEntries,
@@ -5312,10 +5309,6 @@ export function HostPage({
       : undefined;
 
   const recoveringChat = activeChatPending?.phase === 'recovering';
-  const liveGenerationAttr = effectiveChatLive?.generation?.attribution;
-  const liveGeneratingText = recoveringChat ? '' : effectiveChatLive?.generation?.text ?? '';
-  // generation.blocks 与 displayGeneratingText 同一过滤口径：协作生成/恢复中不传入，
-  // 避免协作文本经块投影漏进普通聊天（见 allChatTurns 的 liveGeneratingBlocks）。
 
   // 当前会话的按轮受理状态：live 已就绪时以 effectiveChatLive.turnAdmission 为权威（null 即已离开准入阶段，不回退过期回执）；
   // 仅在 live 尚未到达前才回退提交回执/持久化 pending 上的 admission。
@@ -5644,17 +5637,6 @@ export function HostPage({
     [activeBot, localHost?.phase, localHost?.deviceId, remoteConnected, t],
   );
 
-  const activeLiveTool = useMemo(
-    () =>
-      selectActiveLiveTool(array<Record<string, unknown>>(effectiveChatLive?.tools), {
-        busy: Boolean(effectiveChatLive?.busy),
-        generatingText: liveGeneratingText,
-        lingerLastSettled: false,
-        nestedPriority: true,
-      }),
-    [effectiveChatLive?.tools, effectiveChatLive?.busy, liveGeneratingText],
-  );
-
   useEffect(() => {
     // 只跟随当前观察的有效 live；重连时保留展示的旧帧、乐观发送和停止 UI 都不是历史水位。
     if (screen !== 'chat' || !active || !activeBot || !activeChatScope || !isChatTargetOnline || !effectiveChatLive ||
@@ -5693,51 +5675,32 @@ export function HostPage({
     return filterHistoryAfterCutoff(merged, Math.max(currentClearedAfter, maxResetEntryId(merged)));
   }, [chatHistory, effectiveChatLive?.history, activeBot, currentClearedAfter, activeDurableWaits]);
 
-  // generation.attribution 缺失但 tools 仍活跃时，用合并历史中最新执行来源判断当前是否群聊或隐藏私聊的后台工作。
-  const chatLiveIsCollaborative = isBotBusy &&
-    isHiddenLiveChannel(allChatItems, activeBot?.botId, liveGenerationAttr, hideBotDm);
-  // 群聊以及隐藏态 Bot 私聊的流式文本/工具名不渲染进 1v1 聊天忙状态。
-  const displayLiveTool = chatLiveIsCollaborative || hideToolOutput ? null : activeLiveTool;
+  const {
+    allTurns: allChatTurns,
+    turnsAfterDmFilter: chatTurnsAfterDm,
+    visibleTurns: displayedChatTurns,
+    displayGeneratingText,
+    activeLiveTool: displayLiveTool,
+  } = usePrimaryChatTurns({
+    items: allChatItems,
+    clearedAfterEntryId: currentClearedAfter,
+    selfBotId: activeBot?.botId,
+    isBusy: isBotBusy,
+    // 回执恢复期保留历史，但不展示旧帧的生成文本、有序块或工具。
+    live: recoveringChat ? undefined : effectiveChatLive,
+    liveAttribution: effectiveChatLive?.generation?.attribution,
+    durableWaits: activeDurableWaits,
+    knownBots,
+    hideBotDm,
+    hideToolOutput,
+  });
   const displayLiveToolName = displayLiveTool?.name ?? null;
-  const displayGeneratingText = chatLiveIsCollaborative ? '' : liveGeneratingText;
-  const activeBotId = activeBot?.botId;
-  const displayLiveTools = recoveringChat ? undefined : effectiveChatLive?.tools;
-  const displayGeneratingBlocks = chatLiveIsCollaborative ? undefined : effectiveChatLive?.generation?.blocks;
-
-  const allChatTurns = useMemo(() => {
-    if (activeBotId === undefined) return [];
-    return parseHistoryEntries(allChatItems, currentClearedAfter, {
-      liveTools: displayLiveTools === undefined ? undefined : array<Record<string, unknown>>(displayLiveTools),
-      isBusy: isBotBusy,
-      // 群聊（room）或隐藏态 Bot 私聊（dm）生成的流式文本不进 1v1 聊天。
-      liveGeneratingText: displayGeneratingText,
-      // 与 displayGeneratingText 同一过滤口径：缺 attribution 的隐藏协作生成块同样不进 1v1 聊天。
-      liveGeneratingBlocks: displayGeneratingBlocks,
-      // 当前 Bot 为 self echo（outgoing）判定锚点；live 流式轮的 attribution 由生成帧携带。
-      selfBotId: activeBotId,
-      liveAttribution: liveGenerationAttr,
-      knownBots,
-      durableWaits: activeDurableWaits,
-    });
-  }, [allChatItems, activeBotId, currentClearedAfter, displayLiveTools, isBotBusy, displayGeneratingText, displayGeneratingBlocks, liveGenerationAttr, knownBots, activeDurableWaits]);
-
 
   const activeTurnStartedAt = useMemo(
     () => resolveActiveTurnStartedAt(botActivity),
     [botActivity],
   );
 
-  const chatTurnsAfterDm = useMemo(
-    () => (hideBotDm ? chatTurnsWithoutBotDm(allChatTurns) : allChatTurns),
-    [allChatTurns, hideBotDm],
-  );
-  const displayedChatTurns = useMemo(
-    () =>
-      hideToolOutput
-        ? chatTurnsWithoutToolOutput(chatTurnsAfterDm, { preserveBotDmSendTo: !hideBotDm })
-        : chatTurnsAfterDm,
-    [chatTurnsAfterDm, hideToolOutput, hideBotDm],
-  );
   const chatSearchActive = chatSearchOpen && Boolean(chatSearchQuery.trim());
   // Context-preserving in-chat find: never hide non-matching turns; InChatFindBar highlights matches in place.
   const visibleTurns = displayedChatTurns;

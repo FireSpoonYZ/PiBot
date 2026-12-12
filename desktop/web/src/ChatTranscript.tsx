@@ -17,17 +17,14 @@ import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/goog
 import { Markdown } from '../../../web/src/Markdown';
 import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
-import { countAssistantToolCalls, selectActiveLiveTool } from '../../../web/src/liveToolActivity';
+import { countAssistantToolCalls } from '../../../web/src/liveToolActivity';
+import { usePrimaryChatTurns } from '../../../web/src/usePrimaryChatTurns';
 import {
-  chatTurnsWithoutBotDm,
-  chatTurnsWithoutToolOutput,
   hasAssistantVisibleContent,
   isBotDmTurn,
-  isHiddenLiveChannel,
   liveAfterHistoryCutoff,
   mergePrimaryHistoryEntries,
   normalizeAttribution,
-  parseHistoryEntries,
   resolveAssistantCopyText,
   resolveAssistantFailureDetail,
   resolveHistoryCutoff,
@@ -430,7 +427,6 @@ export function ChatTranscript({
   const isBusy = effectiveLive?.busy === true;
   const liveActive = isBusy && !livePaused;
   const interactionDisabled = disabled || archived || livePaused;
-  const liveGeneratingText = typeof effectiveLive?.generation?.text === 'string' ? effectiveLive.generation.text : '';
   // 工作槽覆盖排队/准备/停止中/压缩阶段：Host 原生 isBusy 之外的统一口径由父级 activity 提供。
   const slotBusy = isBusy || (effectiveLive !== null && activity !== null && isBotActivityBusy(activity));
 
@@ -444,7 +440,7 @@ export function ChatTranscript({
 
   // LiveGeneration.attribution（同 id 的 raw data.attribution 已由 raw 覆盖）；
   // 仍在生成的活轮用它标记协作来源/方向，不混同普通用户答案。
-  const rawLiveAttribution = (effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution;
+  const rawLiveAttribution = effectiveLive?.generation?.attribution;
   const liveAttribution = useMemo(
     () => normalizeAttribution(rawLiveAttribution),
     [rawLiveAttribution],
@@ -455,49 +451,21 @@ export function ChatTranscript({
     [entries, effectiveLive?.history, effectiveClearedThrough, activeDurableWaits, livePaused],
   );
 
-  // 群聊（room）以及用户选择隐藏时的 Bot 间私聊（dm）不向主对话页吐出流式正文与工具名。
-  const liveIsCollaborative = isBusy && isHiddenLiveChannel(mergedItems, bot.botId, liveAttribution, hideBotDm);
-  const displayGeneratingText = liveIsCollaborative ? '' : liveGeneratingText;
-  const liveTools = effectiveLive?.tools;
-  const displayGeneratingBlocks = liveIsCollaborative ? undefined : effectiveLive?.generation?.blocks;
-
-  const allTurns = useMemo<ChatTurn[]>(() =>
-    parseHistoryEntries(mergedItems, effectiveClearedThrough, {
-      liveTools: asArray<Record<string, unknown>>(liveTools),
-      isBusy,
-      liveGeneratingText: displayGeneratingText,
-      liveGeneratingBlocks: displayGeneratingBlocks,
-      selfBotId: bot.botId,
-      liveAttribution,
-      trackAssistantTextEntries: true,
-      knownBots,
-      durableWaits: activeDurableWaits,
-    }),
-  [mergedItems, effectiveClearedThrough, liveTools, isBusy, displayGeneratingText, displayGeneratingBlocks, liveAttribution, bot.botId, knownBots, activeDurableWaits]);
-
-  const activeLiveTool = useMemo(() => {
-    if (livePaused || liveIsCollaborative || hideToolOutput) return null;
-    return selectActiveLiveTool(asArray<LiveTool>(effectiveLive?.tools), {
-      busy: isBusy,
-      generatingText: liveGeneratingText,
-      lingerLastSettled: false,
-      nestedPriority: true,
-    });
-  }, [effectiveLive?.tools, isBusy, liveGeneratingText, livePaused, liveIsCollaborative, hideToolOutput]);
+  const { visibleTurns, turnsAfterDmFilter, liveIsCollaborative, displayGeneratingText, activeLiveTool } = usePrimaryChatTurns({
+    items: mergedItems,
+    clearedAfterEntryId: effectiveClearedThrough,
+    selfBotId: bot.botId,
+    isBusy,
+    live: effectiveLive,
+    liveAttribution,
+    livePaused,
+    durableWaits: activeDurableWaits,
+    knownBots,
+    trackAssistantTextEntries: true,
+    hideBotDm,
+    hideToolOutput,
+  });
   const activeLiveToolName = activeLiveTool?.name ?? null;
-
-  const turnsAfterDmFilter = useMemo(
-    () => (hideBotDm ? chatTurnsWithoutBotDm(allTurns) : allTurns),
-    [allTurns, hideBotDm],
-  );
-
-  const visibleTurns = useMemo(
-    () =>
-      hideToolOutput
-        ? chatTurnsWithoutToolOutput(turnsAfterDmFilter, { preserveBotDmSendTo: !hideBotDm })
-        : turnsAfterDmFilter,
-    [turnsAfterDmFilter, hideBotDm, hideToolOutput],
-  );
 
   const searchQuery = search.trim();
   const displayGroups = useMemo(
