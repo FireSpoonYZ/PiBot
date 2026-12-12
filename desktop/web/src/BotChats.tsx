@@ -6170,6 +6170,7 @@ function PrimaryChatPane({
                   key={sess}
                   variant="desktop"
                   call={callShower}
+                  botName={bot.role}
                   target={{ botId: bot.botId }}
                   connected={api.transportConnected && pageActive}
                   onClose={() => setInspectorTab(null)}

@@ -1460,7 +1460,7 @@ export function BotBrowserPanel({
       return { tone: 'warn', text: t('Bot 请求你接管', 'Bot requests takeover'), spinning: false };
     }
     if (!view.pageId && view.tabs.length === 0) {
-      return { tone: 'muted', text: t('没有打开的标签页', 'No open tabs'), spinning: false };
+      return null;
     }
     if (canShowStream && view.pageId && !liveFrame) {
       return { tone: 'muted', text: t('正在获取画面…', 'Waiting for live view…'), spinning: true };
@@ -1679,10 +1679,12 @@ export function BotBrowserPanel({
           <h2 className="bb-title" title={botName}>
             {botName ? t(`${botName} 的浏览器`, `${botName}’s browser`) : t('浏览器', 'Browser')}
           </h2>
-          <span className={`bb-status bb-status--${statusInfo.tone}`} role="status" title={statusInfo.text}>
-            {statusInfo.spinning ? <Loader2 size={16} className="bb-spin" aria-hidden="true" /> : null}
-            <span className="bb-status-text">{statusInfo.text}</span>
-          </span>
+          {statusInfo ? (
+            <span className={`bb-status bb-status--${statusInfo.tone}`} role="status" title={statusInfo.text}>
+              {statusInfo.spinning ? <Loader2 size={16} className="bb-spin" aria-hidden="true" /> : null}
+              <span className="bb-status-text">{statusInfo.text}</span>
+            </span>
+          ) : null}
         </div>
 
         <div className="bb-header-right">

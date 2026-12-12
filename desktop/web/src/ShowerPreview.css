@@ -48,7 +48,14 @@
 }
 
 .shower-head-text { flex: 1; }
-.shower-head-text strong { font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.shower-head-text strong {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
 .shower-head .ui-btn,
 .shower-theater-top .ui-btn { flex: none; }
 
@@ -225,6 +232,5 @@ body:has(.shower-theater) .bs-confirm-dialog { z-index: 419; }
 
 @media (max-width: 540px) {
   .shower-theater-top .shower-head-text { flex-direction: column; line-height: 1.3; }
-  .shower-theater-top strong { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .shower-text { font-size: var(--text-base); }
 }

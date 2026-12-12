@@ -26,6 +26,7 @@ export interface ShowerPreviewProps {
   call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   /** 当前目标；scopeId 缺省表示主会话。 */
   target: ShowerTarget;
+  botName?: string;
   /** 客户端 transport 连接；false 时停止轮询且不把旧帧当实时画面。 */
   connected: boolean;
   /** 关闭本视图：只停轮询，不释放环境（释放用面板内的显式按钮）。 */
@@ -132,10 +133,6 @@ function formatTs(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
 }
 
-function shortId(id: string): string {
-  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
-}
-
 function asCaps(v: unknown): ShowerCapabilities {
   const c = (v && typeof v === 'object' ? v : {}) as Partial<ShowerCapabilities>;
   return {
@@ -189,12 +186,13 @@ function asFrame(v: unknown): ShowerFrame | null {
   };
 }
 
-export function ShowerPreview({ call, target, connected, onClose, variant }: ShowerPreviewProps) {
+export function ShowerPreview({ call, target, botName, connected, onClose, variant }: ShowerPreviewProps) {
   const t = useText();
   const tRef = useRef(t);
   tRef.current = t;
   const desktop = variant === 'desktop';
   const botId = target.botId;
+  const heading = <strong title={botName || botId}>{t('虚拟桌面', 'Virtual desktop')} · {botName || botId}</strong>;
   const scopeId = target.scopeId;
   // 扁平公共参数：scopeId 缺省即主会话，不往 params 里塞 undefined。
   const base = useMemo(() => {
@@ -1026,7 +1024,7 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
               {t('返回分屏', 'Exit fullscreen')}
             </Button>
             <div className="shower-head-text">
-              <strong title={botId}>{t('虚拟桌面', 'Virtual desktop')} · {shortId(botId)}</strong>
+              {heading}
               {statusBlock}
             </div>
             {closePreview}
@@ -1053,9 +1051,7 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
       >
         <header className="shower-head">
           <div className="shower-head-text">
-            {!desktop ? (
-              <strong title={botId}>{t('虚拟桌面', 'Virtual desktop')} · {shortId(botId)}</strong>
-            ) : null}
+            {!desktop ? heading : null}
             {statusBlock}
           </div>
           <Button
@@ -1063,8 +1059,7 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
             variant="ghost"
             ref={fullscreenBtnRef}
             onClick={() => setIsFullscreen(true)}
-            title={t('全窗口剧场模式', 'Fullscreen theater mode')}
-            aria-label={t('进入全窗口剧场模式', 'Enter fullscreen theater mode')}
+            title={t('全屏查看虚拟桌面', 'View virtual desktop in fullscreen')}
           >
             <Maximize2 size={18} aria-hidden="true" />
             {t('全屏', 'Fullscreen')}
