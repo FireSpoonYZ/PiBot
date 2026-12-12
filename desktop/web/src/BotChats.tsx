@@ -504,6 +504,11 @@ function botSortTimestamp(b: Pick<BotRecord, 'lastActivityAt' | 'createdAt'>): n
   return Date.parse(b.lastActivityAt || b.createdAt || '') || 0;
 }
 
+function compareBotActivity(a: BotDirectoryEntry, b: BotDirectoryEntry): number {
+  return botSortTimestamp(b) - botSortTimestamp(a) ||
+    botPinKey(a.deviceId, a.botId).localeCompare(botPinKey(b.deviceId, b.botId));
+}
+
 function sessionKey(id: DesktopIdentity | null): string {
   return id ? `${id.profileId}|${id.generation}|${id.targetDeviceId}` : '';
 }
@@ -6551,27 +6556,18 @@ export function BotChats({
   }, [bots, query, deviceFilter]);
 
   const { primaryBots, regularBots } = useMemo(() => {
-    const sortByRecent = (a: BotDirectoryEntry, b: BotDirectoryEntry) =>
-      botSortTimestamp(b) - botSortTimestamp(a);
     const primary = filteredBots
       .filter((b) => !b.archivedAt && b.isPrimary && b.deviceId === currentDeviceId)
-      .slice()
-      .sort(sortByRecent);
-    const regular = filteredBots
-      .filter((b) => !b.archivedAt && !(b.isPrimary && b.deviceId === currentDeviceId))
-      .slice()
-      .sort(sortByRecent);
+      .sort(compareBotActivity);
+    // Regular bots are sorted once alongside rooms, after pins are separated.
+    const regular = filteredBots.filter((b) => !b.archivedAt && !(b.isPrimary && b.deviceId === currentDeviceId));
     return { primaryBots: primary, regularBots: regular };
   }, [filteredBots, currentDeviceId]);
 
-  const allArchivedBots = useMemo(() => {
-    const sortByRecent = (a: BotDirectoryEntry, b: BotDirectoryEntry) =>
-      botSortTimestamp(b) - botSortTimestamp(a);
-    return bots
-      .filter((b) => Boolean(b.archivedAt))
-      .slice()
-      .sort(sortByRecent);
-  }, [bots]);
+  const allArchivedBots = useMemo(
+    () => bots.filter((b) => Boolean(b.archivedAt)).sort(compareBotActivity),
+    [bots],
+  );
 
   // 群聊行只读来源：只枚举真实有 Bot 的 Host 设备（目录可能含无 Bot 的 center 节点，
   // 对其调用 listScopeStates 会报错）；冻结 targetApi + identityForTarget，离线目标自然不可写。
@@ -6710,7 +6706,7 @@ export function BotChats({
       const matched = pinnedByKey.get(key);
       if (matched) pinnedList.push(matched);
     }
-    unpinned.sort((a, b) => b.ts - a.ts);
+    unpinned.sort((a, b) => b.ts - a.ts || a.chatKey.localeCompare(b.chatKey));
     return {
       pinnedRows: pinnedList,
       unpinnedRows: unpinned,

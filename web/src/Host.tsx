@@ -963,7 +963,7 @@ export function HostPage({
     setBotMetaMap(prev => {
       const current = prev[botKey] ?? {
         lastText: '',
-        updatedAt: Date.now(),
+        updatedAt: 0,
         unread: false,
         notifyEnabled: true,
       };
@@ -1396,6 +1396,12 @@ export function HostPage({
     }
   }, [remoteBots, remoteIdentity, botMetaMap, updateBotMeta]);
 
+  const getBotSortTime = useCallback((item: MobileBotItem): number => {
+    const serverMs = Date.parse(item.lastActivityAt || item.createdAt) || 0;
+    const metaMs = botMetaMap[item.key]?.updatedAt || 0;
+    return Math.max(serverMs, metaMs);
+  }, [botMetaMap]);
+
   // Only the local primary Bot is pinned; all other active Bots share recent-activity ordering.
   const { primaryBot, listBotItems, archivedBots, allBotItems } = useMemo(() => {
     void avatarVersion;
@@ -1473,12 +1479,6 @@ export function HostPage({
       };
     });
 
-    const getSortTime = (item: MobileBotItem): number => {
-      const serverMs = Date.parse(item.lastActivityAt || item.createdAt) || 0;
-      const metaMs = botMetaMap[item.key]?.updatedAt || 0;
-      return Math.max(serverMs, metaMs);
-    };
-
     const unarchivedLocal = allLocal.filter(b => !b.archivedAt);
     const unarchivedRemote = allRemote.filter(b => !b.archivedAt);
 
@@ -1489,14 +1489,14 @@ export function HostPage({
     const regularBots = [
       ...unarchivedLocal.filter(b => b.key !== primary?.key),
       ...unarchivedRemote,
-    ].sort((a, b) => getSortTime(b) - getSortTime(a) || a.botId.localeCompare(b.botId));
+    ].sort((a, b) => getBotSortTime(b) - getBotSortTime(a) || a.botId.localeCompare(b.botId));
 
     const archived = [...allLocal.filter(b => Boolean(b.archivedAt)), ...allRemote.filter(b => Boolean(b.archivedAt))]
       .sort((a, b) => (Date.parse(b.archivedAt || '') || 0) - (Date.parse(a.archivedAt || '') || 0));
 
     const allItems = [...(primary ? [primary] : []), ...regularBots, ...archived];
     return { primaryBot: primary, listBotItems: regularBots, archivedBots: archived, allBotItems: allItems };
-  }, [localBots, remoteBots, remoteDevices, remoteProfiles, remoteConnected, remoteIdentity, resolvedLocalDeviceId, botMetaMap, avatarVersion, t]);
+  }, [localBots, remoteBots, remoteDevices, remoteProfiles, remoteConnected, remoteIdentity, resolvedLocalDeviceId, getBotSortTime, avatarVersion, t]);
 
   // F2 + D1: 合并外壳 IPC/中心重连与远端状态，冷启动存在远端 Bot 缓存时首帧即进入 'connecting'。
   const cachedRemoteBotsCount = useMemo(
@@ -2292,7 +2292,6 @@ export function HostPage({
       sortMs: number;
     }[] = [];
     for (const item of listBotItems) {
-      const meta = botMetaMap[item.key];
       const pKey = botPinKey(item);
       const canPin = !item.archivedAt && item.key !== primaryBot?.key;
       const pIdx = canPin ? chatPins.pinnedKeys.indexOf(pKey) : -1;
@@ -2302,7 +2301,7 @@ export function HostPage({
         pinned: pIdx !== -1,
         pinIndex: pIdx,
         bot: item,
-        sortMs: Math.max(Date.parse(item.lastActivityAt || item.createdAt) || 0, meta?.updatedAt || 0),
+        sortMs: getBotSortTime(item),
       });
     }
     for (const room of roomConversations) {
@@ -2323,7 +2322,7 @@ export function HostPage({
       return b.sortMs - a.sortMs || a.key.localeCompare(b.key);
     });
     return entries;
-  }, [listBotItems, primaryBot?.key, roomConversations, botMetaMap, botPinKey, roomPinKey, chatPins.pinnedKeys]);
+  }, [listBotItems, primaryBot?.key, roomConversations, getBotSortTime, botPinKey, roomPinKey, chatPins.pinnedKeys]);
 
   const filteredMixedHubItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2558,7 +2557,7 @@ export function HostPage({
         if (pruned.length > 0) chatHistoryCacheRef.current.set(key, pruned);
         else chatHistoryCacheRef.current.delete(key);
       }
-      updateBotMeta(botKey, { lastText: '', updatedAt: Date.now(), unread: false });
+      updateBotMeta(botKey, { lastText: '', unread: false });
       if (chatHistoryTarget.current === key) {
         chatHistoryEpoch.current += 1;
         const prunedHistory = filterHistoryAfterCutoff(chatHistoryRef.current, next);
