@@ -185,8 +185,6 @@ export interface ChatTranscriptProps {
 
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 
-/** 距离底部不足此值视为“用户正跟随最新流”；向上翻阅后新流不打断阅读。 */
-const NEAR_BOTTOM_PX = 72;
 const MAX_SCROLL_MEMORY_ENTRIES = 40;
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -209,14 +207,6 @@ function saveTranscriptScrollSnapshot(key: string, snapshot: TranscriptScrollSna
       transcriptScrollMemory.delete(oldestKey);
     }
   }
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
 }
 
 interface TurnContextMenuItem {
@@ -777,13 +767,14 @@ export function ChatTranscript({
     },
     [transcriptScrollRef],
   );
-  const initialSavedSnapshot = transcriptScrollMemory.get(viewMemoryKey);
+  const initialSnapshot = useMemo(
+    () => transcriptScrollMemory.get(viewMemoryKey) ?? { scrollTop: 0, stuck: true },
+    [viewMemoryKey],
+  );
   const pendingRestoreRef = useRef<{ key: string; snapshot: TranscriptScrollSnapshot } | null>(
-    initialSavedSnapshot ? { key: viewMemoryKey, snapshot: initialSavedSnapshot } : null,
+    { key: viewMemoryKey, snapshot: initialSnapshot },
   );
-  const latestScrollSnapshotRef = useRef<TranscriptScrollSnapshot>(
-    initialSavedSnapshot ?? { scrollTop: 0, stuck: true },
-  );
+  const latestScrollSnapshotRef = useRef(initialSnapshot);
 
   const handleStickChange = useCallback((stuck: boolean) => {
     if (stuck) {
@@ -798,8 +789,7 @@ export function ChatTranscript({
     setStuck,
     handleScroll,
   } = useStickToBottom(scrollRef, contentRef, {
-    thresholdPx: NEAR_BOTTOM_PX,
-    initialStuck: initialSavedSnapshot ? initialSavedSnapshot.stuck : true,
+    initialStuck: initialSnapshot.stuck,
     onStickChange: handleStickChange,
   });
 
@@ -825,20 +815,13 @@ export function ChatTranscript({
   useIsomorphicLayoutEffect(() => {
     if (prevMemoryKeyRef.current !== viewMemoryKey) {
       prevMemoryKeyRef.current = viewMemoryKey;
-      const saved = transcriptScrollMemory.get(viewMemoryKey);
-      if (saved) {
-        pendingRestoreRef.current = { key: viewMemoryKey, snapshot: saved };
-        latestScrollSnapshotRef.current = saved;
-        setStuck(saved.stuck);
-      } else {
-        pendingRestoreRef.current = null;
-        latestScrollSnapshotRef.current = { scrollTop: 0, stuck: true };
-        setStuck(true);
-      }
+      pendingRestoreRef.current = { key: viewMemoryKey, snapshot: initialSnapshot };
+      latestScrollSnapshotRef.current = initialSnapshot;
+      setStuck(initialSnapshot.stuck);
       setHasUnseenBelow(false);
       setTurnMenu(null);
     }
-  }, [viewMemoryKey, setStuck]);
+  }, [viewMemoryKey, initialSnapshot, setStuck]);
 
   useIsomorphicLayoutEffect(() => {
     const pending = pendingRestoreRef.current;
@@ -856,14 +839,14 @@ export function ChatTranscript({
     }
   }, [viewMemoryKey, loading, visibleTurns.length, scrollToBottom, setStuck]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     return () => {
       if (pendingRestoreRef.current?.key === viewMemoryKey) return;
-      const el = scrollRef.current;
-      const snapshot: TranscriptScrollSnapshot = el
-        ? { scrollTop: el.scrollTop, stuck: isStuckRef.current }
-        : latestScrollSnapshotRef.current;
-      saveTranscriptScrollSnapshot(viewMemoryKey, snapshot);
+      // The DOM may already be clamped to the next Bot's shorter transcript.
+      saveTranscriptScrollSnapshot(viewMemoryKey, {
+        scrollTop: latestScrollSnapshotRef.current.scrollTop,
+        stuck: isStuckRef.current,
+      });
     };
   }, [viewMemoryKey, isStuckRef]);
 
@@ -875,14 +858,11 @@ export function ChatTranscript({
     const hadTurns = visibleTurns.length > 0;
     prevTailSigRef.current = { key: viewMemoryKey, sig: tailSignature, hadTurns };
     if (pendingRestoreRef.current?.key === viewMemoryKey) return;
-    if (isStuckRef.current) {
-      scrollToBottom({ behavior: 'auto' });
-      return;
-    }
+    if (isStuckRef.current) return;
     if (prev && prev.key === viewMemoryKey && prev.hadTurns && prev.sig !== tailSignature && hadTurns) {
       setHasUnseenBelow(true);
     }
-  }, [viewMemoryKey, tailSignature, visibleTurns.length, isStuckRef, scrollToBottom]);
+  }, [viewMemoryKey, tailSignature, visibleTurns.length, isStuckRef]);
 
   useEffect(() => {
     const root = scrollRef.current;
@@ -1274,6 +1254,7 @@ export function ChatTranscript({
           data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
           aria-label={t('对话消息', 'Conversation')}
         >
+          {/* Keep the observed box as tall as its contents, not the scroll viewport. */}
           <div ref={contentRef} className="desktop-transcript-content">
             {hasMore || loading || error ? (
               <div className="desktop-transcript-pager">
@@ -1403,7 +1384,7 @@ export function ChatTranscript({
             onClick={() => {
               setHasUnseenBelow(false);
               scrollToBottom({
-                behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                behavior: 'smooth',
                 forceStick: true,
               });
             }}

@@ -36,6 +36,7 @@
 
 .desktop-shell .desktop-transcript-content {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: var(--space-4, 16px);
   min-height: 100%;

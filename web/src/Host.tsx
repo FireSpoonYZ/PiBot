@@ -339,9 +339,9 @@ function readFallbackCenterClientDeviceId(): string {
   }
 }
 
-function captureChatScrollAnchor(el: HTMLElement | null): ChatScrollAnchor | null {
+function captureChatScrollAnchor(el: HTMLElement | null, stuck: boolean): ChatScrollAnchor | null {
   if (!el || el.clientHeight <= 0) return null;
-  if (isScrollNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight)) {
+  if (stuck) {
     return { atBottom: true };
   }
   const containerRect = el.getBoundingClientRect();
@@ -364,10 +364,7 @@ function captureChatScrollAnchor(el: HTMLElement | null): ChatScrollAnchor | nul
 }
 
 function restoreChatScrollAnchor(el: HTMLElement, anchor: ChatScrollAnchor): boolean {
-  if (anchor.atBottom) {
-    el.scrollTop = el.scrollHeight;
-    return true;
-  }
+  if (anchor.atBottom) return true;
   if (anchor.turnId) {
     const turns = el.querySelectorAll<HTMLElement>('[data-turn-id]');
     for (const node of turns) {
@@ -1632,11 +1629,11 @@ export function HostPage({
     if (nav.stackRef.current.at(-1)?.screen !== 'chat') return;
     const key = chatTargetKeyRef.current;
     if (!key) return;
-    const anchor = captureChatScrollAnchor(chatScrollRef.current);
+    const anchor = captureChatScrollAnchor(chatScrollRef.current, chatStick.isStuckRef.current);
     if (anchor) {
       chatScrollAnchorsRef.current.set(key, anchor);
     }
-  }, [nav.stackRef]);
+  }, [nav.stackRef, chatStick.isStuckRef]);
   const forceChatScrollBottom = useCallback(() => {
     setChatHasNewContent(false);
     if (chatTargetKeyRef.current) {

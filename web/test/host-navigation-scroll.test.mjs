@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useStickToBottom } from '../src/layout/useStickToBottom.ts';
 
 import {
   ROOT_SCREENS,
@@ -181,7 +184,51 @@ test('hash mapping and syncLocationHash use replaceState without conflicting his
   assert.equal(syncLocationHash({ screen: 'settings', settingsPage: 'manual' }, fakeLoc, fakeHist), false);
 });
 
-test('isNearChatBottom honors 80px stick-to-bottom threshold', () => {
+test('main chat follows layout growth but not a reader 34px above the bottom', () => {
+  const el = {
+    scrollHeight: 1000, clientHeight: 500, top: 0,
+    get scrollTop() { return this.top; },
+    set scrollTop(value) { this.top = Math.min(value, this.scrollHeight - this.clientHeight); },
+  };
+  let chat;
+  renderToStaticMarkup(createElement(() => {
+    chat = useStickToBottom({ current: el });
+    return null;
+  }));
+  chat.scrollToBottom();
+  el.scrollHeight += 24;
+  el.clientHeight -= 100;
+  chat.handleScroll(); // queued scroll from the previous pin, before ResizeObserver
+  assert.equal(chat.isStuckRef.current, true);
+
+  chat.scrollToBottom();
+  el.scrollTop -= 34;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  el.scrollHeight += 24;
+  el.scrollTop = el.scrollHeight - el.clientHeight - 8;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  el.scrollTop += 7.5;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  el.scrollTop -= 34;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  el.scrollTo = () => {}; // Deliver smooth scroll frames manually.
+  chat.scrollToBottom('smooth');
+  el.scrollTop += 20;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  el.scrollTop -= 12;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  chat.scrollToBottom();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
+});
+
+test('legacy isNearChatBottom honors its independent 80px threshold', () => {
   assert.equal(CHAT_STICK_THRESHOLD_PX, 80);
   assert.equal(isNearChatBottom(1000, 420, 500), true); // distance = 80
   assert.equal(isNearChatBottom(1000, 500, 500), true); // distance = 0

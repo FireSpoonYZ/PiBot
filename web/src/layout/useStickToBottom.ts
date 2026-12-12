@@ -2,11 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-export const DEFAULT_STICK_THRESHOLD_PX = 80;
+// scrollTop can be fractional while scrollHeight and clientHeight are rounded.
+export const DEFAULT_STICK_THRESHOLD_PX = 2;
 
-const INSTANT_PROGRAMMATIC_GUARD_MS = 140;
 const SMOOTH_PROGRAMMATIC_GUARD_MS = 600;
-const SCROLL_UP_TOLERANCE_PX = 4;
 
 export interface UseStickToBottomOptions {
   thresholdPx?: number;
@@ -28,23 +27,6 @@ export interface UseStickToBottomResult {
   handleScroll: () => void;
 }
 
-interface ProgrammaticScrollGuard {
-  token: number;
-  active: boolean;
-  behavior: ScrollBehavior;
-  targetScrollTop: number;
-  lastScrollTop: number;
-  expiresAt: number;
-  raf1: number | null;
-  raf2: number | null;
-}
-
-function nowMs(): number {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
-}
-
 export function isScrollNearBottom(
   scrollHeight: number,
   scrollTop: number,
@@ -56,14 +38,7 @@ export function isScrollNearBottom(
   return distance <= thresholdPx;
 }
 
-/**
- * Container- and content-size-driven stick-to-bottom hook for chat lists (F6).
- *
- * Observes BOTH `scrollRef` and `contentRef` via ResizeObserver so any layout
- * height change (keyboard, composer growth, images, tool cards, status slot)
- * synchronously re-pins `scrollTop = scrollHeight` before paint whenever stuck.
- * Only genuine user scroll gestures update the stuck state.
- */
+/** Observe both viewport and content so keyboard, composer and message growth pin before paint. */
 export function useStickToBottom(
   scrollRef: RefObject<HTMLElement | null>,
   contentRef?: RefObject<HTMLElement | null>,
@@ -88,28 +63,14 @@ export function useStickToBottom(
   const onStickChangeRef = useRef<((stuck: boolean) => void) | undefined>(onStickChange);
   onStickChangeRef.current = onStickChange;
 
-  const guardRef = useRef<ProgrammaticScrollGuard>({
-    token: 0,
-    active: false,
-    behavior: 'auto',
-    targetScrollTop: 0,
-    lastScrollTop: 0,
-    expiresAt: 0,
-    raf1: null,
-    raf2: null,
-  });
-
-  const cancelGuardFrames = useCallback(() => {
-    const guard = guardRef.current;
-    if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-      if (guard.raf1 !== null) window.cancelAnimationFrame(guard.raf1);
-      if (guard.raf2 !== null) window.cancelAnimationFrame(guard.raf2);
-    }
-    guard.raf1 = null;
-    guard.raf2 = null;
-  }, []);
+  const pinnedTopRef = useRef<number | null>(null);
+  const smoothRef = useRef<{ lastTop: number; expiresAt: number } | null>(null);
 
   const setStuck = useCallback((next: boolean) => {
+    if (!next) {
+      pinnedTopRef.current = null;
+      smoothRef.current = null;
+    }
     if (isStuckRef.current === next) return;
     isStuckRef.current = next;
     setIsStuckState(next);
@@ -117,102 +78,72 @@ export function useStickToBottom(
   }, []);
 
   const pinToBottom = useCallback((scrollEl: HTMLElement, behavior: ScrollBehavior) => {
-    const guard = guardRef.current;
-    cancelGuardFrames();
-
-    const targetTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-    const token = guard.token + 1;
-    guard.token = token;
-    guard.active = true;
-    guard.behavior = behavior;
-    guard.targetScrollTop = targetTop;
-    guard.lastScrollTop = scrollEl.scrollTop;
-    guard.expiresAt =
-      nowMs() + (behavior === 'smooth' ? SMOOTH_PROGRAMMATIC_GUARD_MS : INSTANT_PROGRAMMATIC_GUARD_MS);
-
-    if (behavior === 'smooth' && typeof scrollEl.scrollTo === 'function') {
-      scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+    const height = scrollEl.scrollHeight;
+    pinnedTopRef.current = Math.max(0, height - scrollEl.clientHeight);
+    if (behavior === 'smooth' && typeof scrollEl.scrollTo === 'function' &&
+        !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      smoothRef.current = {
+        lastTop: scrollEl.scrollTop,
+        expiresAt: Date.now() + SMOOTH_PROGRAMMATIC_GUARD_MS,
+      };
+      scrollEl.scrollTo({ top: height, behavior: 'smooth' });
     } else {
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-      guard.lastScrollTop = scrollEl.scrollTop;
-      // Programmatic scrollTop writes dispatch async `scroll` events in the next task/frame;
-      // clear the token after two frames so we never drop the guard prematurely.
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        guard.raf1 = window.requestAnimationFrame(() => {
-          if (guardRef.current.token !== token) return;
-          guardRef.current.raf1 = null;
-          guardRef.current.raf2 = window.requestAnimationFrame(() => {
-            if (guardRef.current.token !== token) return;
-            guardRef.current.raf2 = null;
-            guardRef.current.active = false;
-          });
-        });
-      }
+      smoothRef.current = null;
+      scrollEl.scrollTop = height;
     }
-  }, [cancelGuardFrames]);
+  }, []);
 
   const scrollToBottom = useCallback(
     (arg?: ScrollToBottomOptions | ScrollBehavior) => {
       const opts: ScrollToBottomOptions =
         typeof arg === 'string' ? { behavior: arg } : (arg ?? {});
-      const behavior: ScrollBehavior = opts.behavior ?? 'auto';
-      const forceStick = opts.forceStick ?? true;
-
-      if (forceStick) {
-        setStuck(true);
-      }
-
+      if (opts.forceStick ?? true) setStuck(true);
       const scrollEl = scrollRef.current;
       if (!scrollEl || scrollEl.clientHeight <= 0) return;
-      pinToBottom(scrollEl, behavior);
+      pinToBottom(scrollEl, opts.behavior ?? 'auto');
     },
     [pinToBottom, scrollRef, setStuck],
   );
 
-  const handleScroll = useCallback(() => {
-    if (!enabledRef.current) return;
-    const scrollEl = scrollRef.current;
-    if (!scrollEl || scrollEl.clientHeight <= 0) return;
+  const syncPosition = useCallback((resized: boolean) => {
+    if (!enabledRef.current || (resized && !isStuckRef.current)) return;
+    const el = scrollRef.current;
+    if (!el || el.clientHeight <= 0) return;
 
-    const nearBottom = isScrollNearBottom(
-      scrollEl.scrollHeight,
-      scrollEl.scrollTop,
-      scrollEl.clientHeight,
-      thresholdRef.current,
-    );
-
-    const guard = guardRef.current;
-    if (guard.active) {
-      const now = nowMs();
-      if (now > guard.expiresAt) {
-        guard.active = false;
-      } else if (guard.behavior === 'smooth') {
-        if (nearBottom) {
-          guard.active = false;
-          setStuck(true);
-          return;
-        }
-        // Ignore intermediate downward smooth-scroll frames; allow user upward scroll to break out.
-        if (scrollEl.scrollTop >= guard.lastScrollTop - SCROLL_UP_TOLERANCE_PX) {
-          guard.lastScrollTop = scrollEl.scrollTop;
-          return;
-        }
-        guard.active = false;
-      } else {
-        // Instant/auto programmatic scroll: ignore async scroll unless the user clearly scrolled UP.
-        if (nearBottom || scrollEl.scrollTop >= guard.targetScrollTop - SCROLL_UP_TOLERANCE_PX) {
-          guard.lastScrollTop = scrollEl.scrollTop;
-          return;
-        }
-        guard.active = false;
-      }
+    const { scrollHeight, scrollTop, clientHeight } = el;
+    const threshold = thresholdRef.current;
+    const maxTop = Math.max(0, scrollHeight - clientHeight);
+    if (isScrollNearBottom(scrollHeight, scrollTop, clientHeight, threshold)) {
+      pinnedTopRef.current = maxTop;
+      smoothRef.current = null;
+      setStuck(true);
+      return;
     }
 
-    setStuck(nearBottom);
-  }, [scrollRef, setStuck]);
+    // A queued scroll may arrive after growth, or a resize before the user's scroll event.
+    // Compare with the last bottom, not the new one, to distinguish the two.
+    const pinnedTop = pinnedTopRef.current;
+    const smooth = smoothRef.current;
+    if (smooth && Date.now() <= smooth.expiresAt) {
+      if (scrollTop < smooth.lastTop - threshold) {
+        setStuck(false);
+        return;
+      }
+      smooth.lastTop = Math.max(smooth.lastTop, scrollTop);
+      if (!resized || maxTop === pinnedTop) return;
+    } else if (pinnedTop !== null && scrollTop < pinnedTop - threshold) {
+      setStuck(false);
+      return;
+    }
 
-  const scrollRefRef = useRef<RefObject<HTMLElement | null>>(scrollRef);
-  scrollRefRef.current = scrollRef;
+    if (resized) {
+      pinToBottom(el, 'auto');
+    } else if (pinnedTop === null) {
+      setStuck(false);
+    }
+  }, [pinToBottom, scrollRef, setStuck]);
+
+  const handleScroll = useCallback(() => syncPosition(false), [syncPosition]);
 
   const observerStateRef = useRef<{
     observer: ResizeObserver | null;
@@ -226,61 +157,38 @@ export function useStickToBottom(
 
   const teardownObserver = useCallback(() => {
     const state = observerStateRef.current;
-    if (state.observer) {
-      state.observer.disconnect();
-      state.observer = null;
-    }
+    state.observer?.disconnect();
+    state.observer = null;
     state.scrollEl = null;
     state.contentEl = null;
+    pinnedTopRef.current = null;
+    smoothRef.current = null;
   }, []);
 
-  // Reconcile ResizeObserver after every commit so late-mounting or swapped refs
-  // (e.g. scrollRef/contentRef attaching on a render after `enabled` is already true)
-  // always register before paint without churning the observer when nodes are unchanged.
+  // Reconcile after every commit for late-mounting or swapped refs.
   useIsomorphicLayoutEffect(() => {
     const scrollEl = enabled ? scrollRef.current : null;
     const contentEl = enabled ? (contentRef?.current ?? null) : null;
     const state = observerStateRef.current;
-
-    if (!scrollEl || typeof ResizeObserver === 'undefined') {
-      if (state.observer) {
-        teardownObserver();
-      }
+    if (state.scrollEl !== scrollEl || state.contentEl !== contentEl) {
+      teardownObserver();
+      state.scrollEl = scrollEl;
+      state.contentEl = contentEl;
+    }
+    if (!scrollEl || state.observer) return;
+    if (typeof ResizeObserver === 'undefined') {
+      // Older WebViews: check after commits, but only write when the bottom moved.
+      syncPosition(true);
       return;
     }
 
-    if (
-      state.observer &&
-      state.scrollEl === scrollEl &&
-      state.contentEl === contentEl
-    ) {
-      return;
-    }
-
-    teardownObserver();
-
-    const observer = new ResizeObserver(() => {
-      if (!enabledRef.current || !isStuckRef.current) return;
-      const el = scrollRefRef.current.current;
-      if (!el || el.clientHeight <= 0) return;
-      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (Math.abs(el.scrollTop - maxTop) <= 1) return;
-      pinToBottom(el, 'auto');
-    });
-
+    const observer = new ResizeObserver(() => syncPosition(true));
     observer.observe(scrollEl);
-    if (contentEl && contentEl !== scrollEl) {
-      observer.observe(contentEl);
-    }
-
+    if (contentEl && contentEl !== scrollEl) observer.observe(contentEl);
     state.observer = observer;
-    state.scrollEl = scrollEl;
-    state.contentEl = contentEl;
   });
 
   useIsomorphicLayoutEffect(() => teardownObserver, [teardownObserver]);
-
-  useEffect(() => cancelGuardFrames, [cancelGuardFrames]);
 
   return {
     isStuckRef,
