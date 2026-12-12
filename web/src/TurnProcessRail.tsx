@@ -42,7 +42,7 @@ function ThinkingDisclosure({
         <ChevronRight size={12} aria-hidden="true" className="turn-thinking-chevron" />
         <span>{t('思考过程', 'Thinking')}</span>
       </summary>
-      <pre>{text}</pre>
+      <pre tabIndex={0}>{text}</pre>
     </details>
   );
 }
@@ -305,13 +305,13 @@ export function TurnProcessRail({
   const allTools = collectToolsFromBlocks(blocks);
   const runningTools = isLive ? collectRunningTools(allTools) : [];
   const hasActiveRunningTools = isLive && runningTools.length > 0;
-  const semanticSummary =
-    allTools.length > 0
-      ? summarizeToolCalls(hasActiveRunningTools ? runningTools : allTools, t, {
-          isLive: hasActiveRunningTools,
-        })
-      : null;
-  const hasSpecializedPhrase = Boolean(semanticSummary?.phrase && !semanticSummary.genericOnly);
+  const summary = allTools.length > 0 ? summarizeToolCalls(allTools, t) : null;
+  const semanticSummary = hasActiveRunningTools
+    ? summarizeToolCalls(runningTools, t, { isLive: true })
+    : summary;
+  // The current operation may already be a retry; failures belong to the entire rail.
+  const errorCount = summary?.errorCount ?? 0;
+  const errorLabel = errorCount ? t(`${errorCount} 失败`, `${errorCount} failed`) : '';
 
   const stepEn = narrationCount === 1 ? '1 step' : `${narrationCount} steps`;
   const toolEn = toolCount === 1 ? '1 tool' : `${toolCount} tools`;
@@ -319,32 +319,10 @@ export function TurnProcessRail({
   let titleLabel: string;
   let metaLabel = '';
 
-  if (hasActiveRunningTools && semanticSummary?.phrase) {
-    titleLabel = semanticSummary.phrase;
-    const parts: string[] = [];
-    if (narrationCount > 0) parts.push(t(`${narrationCount} 步`, stepEn));
-    if (allTools.length > runningTools.length) {
-      parts.push(t(`共 ${toolCount} 次工具`, `${toolCount} total`));
-    }
-    if (semanticSummary.errorCount > 0) {
-      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
-    }
-    metaLabel = parts.join(' · ');
-  } else if (isLive && hasSpecializedPhrase && semanticSummary?.phrase) {
-    titleLabel = t('推进中', 'Working');
-    const parts = [semanticSummary.phrase];
-    if (semanticSummary.errorCount > 0) {
-      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
-    }
-    metaLabel = parts.join(' · ');
-  } else if (!isLive && hasSpecializedPhrase && semanticSummary?.phrase) {
-    titleLabel = semanticSummary.phrase;
-    const parts: string[] = [];
-    if (narrationCount > 0) parts.push(t(`${narrationCount} 步`, stepEn));
-    if (semanticSummary.errorCount > 0) {
-      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
-    }
-    metaLabel = parts.join(' · ');
+  if (semanticSummary?.phrase && (hasActiveRunningTools || !semanticSummary.genericOnly)) {
+    titleLabel = isLive && !hasActiveRunningTools ? t('推进中', 'Working') : semanticSummary.phrase;
+    if (isLive && !hasActiveRunningTools) metaLabel = semanticSummary.phrase;
+    else if (!isLive && narrationCount > 0) metaLabel = t(`${narrationCount} 步`, stepEn);
   } else {
     titleLabel = isLive ? t('推进中', 'Working') : t('过程记录', 'Process');
     metaLabel =
@@ -364,7 +342,7 @@ export function TurnProcessRail({
         className="turn-process-trigger"
         aria-expanded={expanded}
         aria-controls={bodyId}
-        title={metaLabel ? `${titleLabel} · ${metaLabel}` : titleLabel}
+        title={[titleLabel, metaLabel, errorLabel].filter(Boolean).join(' · ')}
         onClick={() => setUserOpen(!expanded)}
       >
         <span className="turn-process-icon" aria-hidden="true">
@@ -386,8 +364,9 @@ export function TurnProcessRail({
             <span className="turn-process-meta tabular-nums">{metaLabel}</span>
           </>
         ) : null}
+        {errorLabel ? <span className="turn-process-step-error tabular-nums">{errorLabel}</span> : null}
         <ChevronDown
-          size={13}
+          size={16}
           aria-hidden="true"
           className={`turn-process-chevron${expanded ? ' is-open' : ''}`}
         />
@@ -609,7 +588,7 @@ export function AssistantTurnBody({
               className="turn-final-answer"
               data-assistant-entry-id={trackEntryIds ? block.entryId : undefined}
             >
-              <Markdown text={block.text} onOpenLink={onOpenLink} />
+              <Markdown text={block.text} onOpenLink={onOpenLink} foldLongCode />
             </div>
           );
         })}
@@ -621,7 +600,7 @@ export function AssistantTurnBody({
     <>
       {turn.thinking ? <ThinkingDisclosure text={turn.thinking} t={t} /> : null}
       {turn.tools && turn.tools.length > 0 ? renderTools(turn.tools) : null}
-      {turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} /> : null}
+      {turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode /> : null}
     </>
   );
 }

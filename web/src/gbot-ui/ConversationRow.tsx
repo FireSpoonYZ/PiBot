@@ -3,7 +3,8 @@
 // 上游 src/components/grok-bot/MobileChatList.tsx 的 ConversationRow 默认实现
 // （title/preview 两行结构、选中/未读/时间槽位、pointer hook 展开到 button）。
 // 差异：agent 模型替换为合同 props；Tailwind utility 由 gbot-ui.css 中同名结构类替代。
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
+import { MoreHorizontal, Pin } from 'lucide-react';
 import { useText } from '../ui';
 import { useConversationRowInteractions } from './useConversationRowInteractions';
 import type { ConversationMenuPosition } from './useConversationRowInteractions';
@@ -15,6 +16,8 @@ export interface ConversationRowProps {
   avatar: ReactNode;
   groupLabel?: string;
   connectionLabel?: string;
+  deviceLabel?: string;
+  offline?: boolean;
   selected?: boolean;
   unread?: boolean;
   pinned?: boolean;
@@ -61,6 +64,8 @@ export function ConversationRow({
   avatar,
   groupLabel,
   connectionLabel,
+  deviceLabel,
+  offline,
   selected = false,
   unread = false,
   pinned = false,
@@ -70,41 +75,74 @@ export function ConversationRow({
 }: ConversationRowProps) {
   const t = useText();
   const interactions = useConversationRowInteractions({ onOpen, onOpenMenu });
-  const label = [title, groupLabel, pinned ? t('已置顶', 'Pinned') : null, unread ? t('未读', 'Unread') : null, connectionLabel]
-    .filter(Boolean)
-    .join(t('，', ', '));
+  const descriptionId = useId();
   const time = formatConversationTime(timestamp, t);
-  const subtitle = preview?.trim();
+  const subtitle = preview?.trim() || groupLabel;
+  const status = offline === false ? undefined : connectionLabel;
+  const description = [
+    pinned && t('已置顶', 'Pinned'),
+    unread && t('未读', 'Unread'),
+    groupLabel !== subtitle && groupLabel,
+    !status && connectionLabel,
+  ].filter(Boolean).join(t('，', ', '));
 
-  return (
+  const row = (
     <button
       aria-current={selected ? 'page' : undefined}
       aria-haspopup={onOpenMenu ? 'menu' : undefined}
-      aria-label={label}
+      aria-describedby={description ? descriptionId : undefined}
       className={cn(
         'baby-grok-bot-conversation-row gbot-conversation-row',
         className,
       )}
       data-active={selected || undefined}
       data-pinned={pinned || undefined}
+      data-offline={offline || undefined}
       data-unread={unread || undefined}
       {...interactions}
       type="button"
     >
-      <span className="gbot-conversation-row__avatar" aria-hidden="true">{avatar}</span>
+      {description ? <span id={descriptionId} hidden>{description}</span> : null}
+      <span className="gbot-conversation-row__avatar" aria-hidden="true">
+        {avatar}
+        {unread ? <span className="gbot-conversation-row__unread-dot" /> : null}
+      </span>
 
       <span className="gbot-conversation-row__body">
         <span className="gbot-conversation-row__head">
-          <span className="gbot-conversation-row__title">{title}</span>
-          {unread ? (
-            <span aria-hidden="true" className="gbot-conversation-row__unread-dot" />
-          ) : null}
+          {pinned ? <Pin size={14} aria-hidden="true" /> : null}
+          <span className="gbot-conversation-row__title" title={title}>{title}</span>
           {time ? <span className="gbot-conversation-row__time tabular-nums">{time}</span> : null}
         </span>
-        {subtitle ? (
-          <span className="gbot-conversation-row__preview">{subtitle}</span>
+        {subtitle || deviceLabel || status ? (
+          <span className="gbot-conversation-row__summary">
+            {status ? <span className="gbot-conversation-row__status" title={status}>{status}</span> : null}
+            {deviceLabel ? <span className="gbot-conversation-row__device" title={deviceLabel}>{deviceLabel}</span> : null}
+            {deviceLabel && subtitle ? <span aria-hidden="true">·</span> : null}
+            {subtitle ? <span className="gbot-conversation-row__preview">{subtitle}</span> : null}
+          </span>
         ) : null}
       </span>
     </button>
+  );
+  if (!onOpenMenu) return row;
+  return (
+    <div className="gbot-conversation-item">
+      {row}
+      <button
+        type="button"
+        className="gbot-conversation-more"
+        aria-label={t(`${title} 的会话操作`, `Conversation actions for ${title}`)}
+        aria-haspopup="menu"
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          event.currentTarget.focus({ preventScroll: true });
+          onOpenMenu({ x: rect.left, y: rect.bottom });
+        }}
+      >
+        <MoreHorizontal size={18} aria-hidden="true" />
+      </button>
+    </div>
   );
 }

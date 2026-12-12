@@ -1,4 +1,4 @@
-/* TurnProcessRail & AssistantTurnBody styles — Warm Mineral Stone (Light) / Obsidian Moss (Dark).
+/* TurnProcessRail & AssistantTurnBody styles.
  * Pure Wave 1 design-system tokens with legacy fallbacks (zero raw color literals).
  * Animates only transform, opacity, and CSS Grid grid-template-rows. */
 
@@ -27,15 +27,15 @@
   width: fit-content;
   max-width: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 10px 4px 8px;
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  min-height: 32px;
+  padding: 4px 6px 4px 0;
+  border: 0;
   border-radius: var(--radius-sm, 8px);
   background: transparent;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.35;
+  font-size: var(--text-sm);
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -65,9 +65,7 @@
 }
 
 .turn-process-rail.is-live .turn-process-trigger {
-  border-color: var(--signal-primary-border, var(--color-line, var(--line)));
-  background: var(--signal-primary-soft, transparent);
-  color: var(--ink-primary, var(--color-text, var(--text)));
+  color: var(--ink-primary);
 }
 
 .turn-process-rail.is-live .turn-process-trigger:active {
@@ -129,9 +127,7 @@
 
 .turn-process-title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-weight: var(--weight-medium, 500);
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
 }
@@ -158,8 +154,8 @@
 
 .turn-process-chevron {
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   margin-left: 2px;
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
@@ -275,7 +271,7 @@
 /* ------------------------------------------------------------------ */
 
 .turn-process-step-text {
-  font-size: var(--text-sm, 0.8125rem);
+  font-size: var(--text-md);
   line-height: 1.55;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   min-width: 0;
@@ -385,8 +381,8 @@
   background: transparent;
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-regular, 400);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
@@ -484,7 +480,7 @@
 
 .turn-process-step-duration {
   flex: none;
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -587,7 +583,7 @@
   font-size: var(--text-xs, 0.75rem);
   font-weight: var(--weight-regular, 400);
   line-height: 1.4;
-  color: var(--ink-muted, var(--ink-tertiary, var(--muted)));
+  color: var(--ink-secondary);
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
@@ -770,8 +766,8 @@
 
 @media (pointer: coarse) {
   .turn-process-trigger {
-    min-height: 34px;
-    padding: 6px 12px 6px 10px;
+    min-height: var(--tap-min);
+    padding: 6px 4px 6px 0;
     font-size: var(--text-sm, 0.8125rem);
   }
 
@@ -788,7 +784,7 @@
   }
 
   .turn-process-footer-btn {
-    min-height: 34px;
+    min-height: var(--tap-min);
     padding: 6px 10px;
     font-size: var(--text-sm, 0.8125rem);
   }
@@ -798,18 +794,14 @@
     padding: 6px 8px 6px 0;
   }
 
-  .turn-process-step-toggle::before {
-    content: '';
-    position: absolute;
-    top: -4px;
-    right: 0;
-    bottom: -4px;
-    left: -4px;
+  .turn-process-step-process > .turn-process-step-toggle {
+    min-height: var(--tap-min);
   }
 
   .bot-chat-thinking > summary,
-  .bot-chat-thinking.turn-thinking-disclosure > summary {
-    min-height: 32px;
+  .bot-chat-thinking.turn-thinking-disclosure > summary,
+  .desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > summary {
+    min-height: var(--tap-min);
     padding: 6px 6px 6px 0;
   }
 }

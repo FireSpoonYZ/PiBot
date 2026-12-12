@@ -147,7 +147,9 @@ export function ConversationContextMenu({
       if (target.closest('.baby-grok-bot-context-menu')) return;
       closeRef.current(true);
     };
-    const handleViewportChange = () => closeRef.current(true);
+    const handleViewportChange = (event: Event) => {
+      if (event.target !== menuRef.current) closeRef.current(true);
+    };
 
     document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('resize', handleViewportChange);

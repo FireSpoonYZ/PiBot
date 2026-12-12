@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChevronUp,
   Globe,
+  ListPlus,
   MessageSquare,
   Mic,
   Minimize2,
@@ -16,7 +17,6 @@ import {
   Star,
   Trash2,
   User,
-  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -1412,12 +1412,10 @@ export function ChatScreen({
     t,
   ]);
 
-  const normalSubtitle =
-    hasRemoteConfigured && activeBot.online === false
-      ? t('离线', 'Offline')
-      : '';
-
-  const normalSubtitleToneClass = normalSubtitle ? ' is-danger' : '';
+  const offlineLabel = hasRemoteConfigured && activeBot.online === false ? t('离线', 'Offline') : '';
+  const deviceLabel = activeBot.hostKind === 'remote' && activeBot.hostLabel === activeBot.deviceId.slice(0, 10)
+    ? t('远程设备', 'Remote device')
+    : activeBot.hostLabel;
 
   const showSkeletonState = visibleTurns.length === 0 && chatHistoryLoading && !displayGeneratingText;
   const showBotEmptyState = visibleTurns.length === 0 && !showSkeletonState && !displayGeneratingText;
@@ -2024,6 +2022,45 @@ export function ChatScreen({
     onBack();
   }, [chatSearchOpen, onCloseChatSearch, scopedEditing, editSubmitting, onCancelEditTurn, onBack]);
 
+  const sendLabel = scopedEditing ? t('保存并重发', 'Save & resend')
+    : isLlmRunningChat ? t('排队发送', 'Queue message') : t('发送', 'Send');
+  const composerOptions = !isLocalVoiceActive ? (
+    <div className="grok-composer-meta-row">
+      <QuickModelEffortPopover
+        api={remoteApi && modelBrokerIdentity ? remoteApi : undefined}
+        identity={modelBrokerIdentity}
+        deviceId={modelTargetDeviceId}
+        botId={activeBot.botId}
+        fallbackBot={activeBot}
+        connectedToCenter={connectedToCenter}
+        disabled={isArchived}
+        open={modelPopoverOpen}
+        onOpenChange={onModelPopoverOpenChange}
+        onOpenFullSettings={onOpenModelSettings}
+        onModelSwitched={onModelSwitched}
+        align="start"
+        side="top"
+      />
+      <ContextUsageMeter
+        status={contextStatus}
+        loading={contextStatusLoading}
+        onOpen={onRefreshContextStatus}
+        onCompact={() => handleRunSlashCommand('/compact')}
+        compactDisabled={
+          isArchived ||
+          !botPanelConnected ||
+          Boolean(slashBusy) ||
+          (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))
+        }
+        compacting={slashBusy === '/compact'}
+        open={contextPopoverOpen}
+        onOpenChange={onContextPopoverOpenChange}
+        align="end"
+        side="top"
+      />
+    </div>
+  ) : null;
+
   return (
     <main
       className={`bot-chat-view grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}${chatSearchActive ? ' is-searching' : ''}`}
@@ -2046,7 +2083,7 @@ export function ChatScreen({
           type="button"
           className="grok-chat-center-pill grok-chat-identity-btn"
           onClick={() => onOpenBotProfile(activeBot)}
-          aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
+          aria-label={[activeBot.role, offlineLabel, deviceLabel, t('查看资料与设定', 'View profile & settings')].filter(Boolean).join(' · ')}
         >
           <GrokBotAvatar
             preset={activeBotPreset}
@@ -2055,15 +2092,14 @@ export function ChatScreen({
             busy={isBotBusy}
             reflecting={Boolean(effectiveChatLive?.learning?.active)}
             offline={activeBot.online === false}
-            size={28}
+            size={36}
           />
           <span className="grok-chat-pill-meta">
-            <span className="grok-chat-pill-name">{activeBot.role}</span>
-            {normalSubtitle ? (
-              <span className={`grok-chat-pill-sub${normalSubtitleToneClass}`}>
-                <span className="grok-chat-pill-sub-text">{normalSubtitle}</span>
-              </span>
-            ) : null}
+            <span className="grok-chat-pill-name" title={activeBot.role}>{activeBot.role}</span>
+            <span className="grok-chat-pill-sub">
+              {offlineLabel ? <span className="is-danger">{offlineLabel}</span> : null}
+              <span className="grok-chat-pill-sub-text" title={deviceLabel}>{deviceLabel}</span>
+            </span>
           </span>
         </button>
 
@@ -2218,6 +2254,12 @@ export function ChatScreen({
                 ) : '';
                 const hasBubbleActions = Boolean(copyText.trim() || turnEditable || retryRequestId);
                 const canQuoteTurn = Boolean(!activeBot.archivedAt && !scopedEditing && onSetActiveQuote && copyText.trim());
+                const openMessageActions = () => {
+                  if (composerMenuOpen) onCloseComposerMenu();
+                  if (chatTopMenuOpen) onCloseChatTopMenu();
+                  onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
+                };
+                const showActionSheet = coarsePointer && (turnEditable || Boolean(retryRequestId));
                 const handleQuoteTurn = (textToQuote: string) => {
                   if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote || !textToQuote.trim()) return;
                   const author = turn.role === 'user' ? t('我', 'You') : turn.attribution?.name || activeBot.role;
@@ -2365,9 +2407,7 @@ export function ChatScreen({
                             bubbleLongPressRef.current.timer = null;
                             if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
                             mobileHaptic('longPress');
-                            if (composerMenuOpen) onCloseComposerMenu();
-                            if (chatTopMenuOpen) onCloseChatTopMenu();
-                            onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
+                            openMessageActions();
                           }, 450);
                         } : undefined}
                         onPointerMove={coarsePointer && hasBubbleActions ? e => {
@@ -2420,7 +2460,8 @@ export function ChatScreen({
                       durationMs={showTurnDuration ? turn.durationMs : undefined}
                       copyText={copyText}
                       onEdit={turnEditable && !coarsePointer ? () => onStartEditTurn(turn) : undefined}
-                      onQuoteReply={canQuoteTurn ? () => handleQuoteTurn(copyText) : undefined}
+                      onQuoteReply={canQuoteTurn && !showActionSheet ? () => handleQuoteTurn(copyText) : undefined}
+                      onMore={showActionSheet ? openMessageActions : undefined}
                       onScrollToTop={!coarsePointer ? () => scrollTurnToTop(chatScrollRef.current, turn.id) : undefined}
                     />
                   </div>
@@ -2517,43 +2558,6 @@ export function ChatScreen({
         {/* Unified priority-ordered ConditionDock above composer */}
         <ConditionDock key={activeBot.key} items={dockItems} className="chat-condition-dock" />
 
-        {visible && !isArchived && !isLocalVoiceActive && (activeBot.hostKind === 'local' || isRemoteComposer) ? (
-          <div className="grok-composer-meta-row">
-            <QuickModelEffortPopover
-              api={remoteApi && modelBrokerIdentity ? remoteApi : undefined}
-              identity={modelBrokerIdentity}
-              deviceId={modelTargetDeviceId}
-              botId={activeBot.botId}
-              fallbackBot={activeBot}
-              connectedToCenter={connectedToCenter}
-              disabled={isArchived}
-              open={modelPopoverOpen}
-              onOpenChange={onModelPopoverOpenChange}
-              onOpenFullSettings={onOpenModelSettings}
-              onModelSwitched={onModelSwitched}
-              align="start"
-              side="top"
-            />
-            <ContextUsageMeter
-              status={contextStatus}
-              loading={contextStatusLoading}
-              onOpen={onRefreshContextStatus}
-              onCompact={() => handleRunSlashCommand('/compact')}
-              compactDisabled={
-                isArchived ||
-                !botPanelConnected ||
-                Boolean(slashBusy) ||
-                (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))
-              }
-              compacting={slashBusy === '/compact'}
-              open={contextPopoverOpen}
-              onOpenChange={onContextPopoverOpenChange}
-              align="end"
-              side="top"
-            />
-          </div>
-        ) : null}
-
         {!visible ? null : activeBot.archivedAt ? (
           <div className="grok-card-group composer-archived-banner" role="status">
             <span className="composer-archived-banner-text">
@@ -2583,6 +2587,7 @@ export function ChatScreen({
         ) : isRemoteComposer && activeBot.remoteIdentity && remoteApi ? (
           <RemotePendingComposer
             key={activeBot.key}
+            composerOptions={composerOptions}
             editorSession={localDraftSessionKey}
             queueEditorRef={remoteQueueEditorRef}
             api={remoteApi}
@@ -2661,6 +2666,7 @@ export function ChatScreen({
               anchorRef={localComposerRowRef}
             />
 
+            <div className="grok-composer-previews">
             <SmoothExpand open={localUploadItems.length > 0}>
               {localUploadItems.length > 0 ? (
                 <div style={{ marginBottom: 6 }}>
@@ -2710,6 +2716,8 @@ export function ChatScreen({
               ) : null}
             </SmoothExpand>
 
+            </div>
+
             <SmoothExpand open={isLocalVoiceActive}>
               {isLocalVoiceActive ? (
                 <div
@@ -2744,30 +2752,9 @@ export function ChatScreen({
               ) : null}
             </SmoothExpand>
 
-            <div ref={localComposerRowRef} className="grok-composer-row">
-              <ComposerPlusMenu
-                open={visible && composerMenuOpen}
-                onOpenChange={next => {
-                  if (next) {
-                    if (!composerMenuOpen) onToggleComposerMenu();
-                  } else if (composerMenuOpen) {
-                    onCloseComposerMenu();
-                  }
-                }}
-                inTauriUi={inTauriUi}
-                imageDisabled={
-                  localDraftLocked ||
-                  effectiveLocalAttachments.length >= IMAGE_MAX_COUNT ||
-                  imageUploading
-                }
-                onPickPhotos={() => onPickLocalImages('photos')}
-                onPickCamera={() => onPickLocalImages('camera')}
-                clearDisabled={localDraftLocked || Boolean(scopedEditing)}
-                onRequestClear={onOpenClearConfirm}
-              />
-
-              <div className={`grok-composer-pill${scopedEditing ? ' is-editing' : ''}`}>
-                <div style={{ flex: 1, minWidth: 0 }}>
+            <div ref={localComposerRowRef} className={`grok-composer-row${scopedEditing ? ' is-editing' : ''}`}>
+              <div className="grok-composer-pill">
+                <div className="grok-composer-editor">
                   <FileMentionEditor
                     key={activeBot.key}
                     editorRef={composerEditorRef}
@@ -2839,7 +2826,26 @@ export function ChatScreen({
                   </button>
                 ) : null}
 
-                {!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showComposerStop && !isStoppingChat)) && (
+              </div>
+              <div className="grok-composer-toolbar">
+                <ComposerPlusMenu
+                  open={visible && composerMenuOpen}
+                  onOpenChange={next => {
+                    if (next) {
+                      if (!composerMenuOpen) onToggleComposerMenu();
+                    } else if (composerMenuOpen) {
+                      onCloseComposerMenu();
+                    }
+                  }}
+                  inTauriUi={inTauriUi}
+                  imageDisabled={localDraftLocked || effectiveLocalAttachments.length >= IMAGE_MAX_COUNT || imageUploading}
+                  onPickPhotos={() => onPickLocalImages('photos')}
+                  onPickCamera={() => onPickLocalImages('camera')}
+                  clearDisabled={localDraftLocked || Boolean(scopedEditing)}
+                  onRequestClear={onOpenClearConfirm}
+                />
+                {composerOptions}
+                {!scopedEditing && !isLocalVoiceActive && (isVoiceActive || (!hasLocalDraft && !showComposerStop && !isStoppingChat)) && (
                   <button
                     type="button"
                     className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
@@ -2852,18 +2858,6 @@ export function ChatScreen({
                 )}
 
                 <div className="grok-composer-actions">
-                  {scopedEditing ? (
-                    <button
-                      type="button"
-                      className="grok-composer-edit-cancel-btn"
-                      aria-label={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                      title={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                      disabled={editSubmitting}
-                      onClick={onCancelEditTurn}
-                    >
-                      <X size={15} aria-hidden="true" />
-                    </button>
-                  ) : null}
                   {isStoppingChat ? (
                     <button
                       type="button"
@@ -2893,11 +2887,15 @@ export function ChatScreen({
                           <button
                             type="button"
                             className="grok-composer-action-pill send"
-                            aria-label={scopedEditing ? t('保存并重发', 'Save & resend') : isLlmRunningChat ? t('排队发送', 'Queue message') : t('发送', 'Send')}
+                            aria-label={sendLabel}
+                            title={coarsePointer ? undefined : `${sendLabel} (Enter)`}
+                            aria-busy={imageUploading || undefined}
                             disabled={!activeChatScope || (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading)) || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
                             onClick={() => handleSendLocalMessage('followUp')}
                           >
-                            <SendButtonIcon busy={false} />
+                            {!scopedEditing && isLlmRunningChat && !imageUploading
+                              ? <ListPlus size={20} aria-hidden="true" />
+                              : <SendButtonIcon busy={imageUploading} size={20} />}
                           </button>
                         </>
                       ) : null}

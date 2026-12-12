@@ -14,8 +14,13 @@ import Setup from './pages/Setup';
 type ThemeMode = 'system' | 'light' | 'dark';
 
 function getInitialTheme(): ThemeMode {
-  const theme = document.documentElement.dataset.theme;
-  return theme === 'light' || theme === 'dark' ? theme : 'system';
+  try {
+    const saved = localStorage.getItem('center-theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'system';
 }
 
 function pathToTab(pathname: string): CenterAdminTab {

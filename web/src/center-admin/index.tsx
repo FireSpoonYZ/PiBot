@@ -113,6 +113,13 @@ export function CenterAdminPanel({
 
   const currentTab: CenterAdminTab = normalizeCenterAdminTab(activeTab ?? internalTab);
 
+  const shellRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Switching from a scrolled sticky rail must not land halfway through the new page.
+    const shell = shellRef.current;
+    if (shell && shell.getBoundingClientRect().top < 0) shell.scrollIntoView({ block: 'start' });
+  }, [currentTab]);
+
   const navId = useId();
   const [navOpen, setNavOpen] = useState(false);
   const navButton = useRef<HTMLButtonElement>(null);
@@ -293,7 +300,7 @@ export function CenterAdminPanel({
 
   return (
     <div className={`ca-root${embedded ? ' is-embedded' : ''}`}>
-      <div className="ca-shell">
+      <div className="ca-shell" ref={shellRef}>
         <div
           className="ca-topbar"
           onKeyDown={event => {

@@ -750,7 +750,7 @@ export function HubSettingsView({
               </Section>
             )}
             {showCenterForm && (
-              <Section title={editingCenter ? t('更换中心', 'Change center') : t('连接中心', 'Connect to center')}> 
+              <Section title={editingCenter ? t('更换中心', 'Change center') : t('连接中心', 'Connect to center')}>
                 <OnboardingPanel onDone={() => setEditingCenter(false)} />
                 {editingCenter && hasCenterConfigured && (
                   <div className="hst-actions">

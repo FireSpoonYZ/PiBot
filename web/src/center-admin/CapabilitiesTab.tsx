@@ -1585,7 +1585,7 @@ export function CapabilitiesTab({
               {failedNodes.length > 0 && (
                 <CaNotice tone="warn">
                   {failedNodes.map(node => (
-                    <div key={node.planId}>
+                    <div key={`${node.planId}:${node.deviceId}`}>
                       {node.deviceId ?? t('中心节点', 'Center node')} · {node.phase} · {node.health}
                       {node.error && ` · ${node.error.message}`}
                     </div>

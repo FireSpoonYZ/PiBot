@@ -2,10 +2,6 @@
 .ca-root,
 .ca-modal-portal,
 .ca-schema-form {
-  --ca-ok: var(--state-live);
-  --ca-warn: var(--state-attention);
-  --ca-danger: var(--state-danger);
-  --ca-text-subtle: var(--ink-tertiary);
   --ca-control-radius: 10px;
   color: var(--ink-primary);
   font: var(--text-md)/1.6 var(--font-sans);
@@ -343,7 +339,7 @@
 .ca-fieldset { min-width: 0; margin: 0; padding: var(--space-3) 0 0; border: 0; }
 .ca-fieldset-title { padding: 0; font-weight: var(--weight-semibold); font-size: var(--text-base); }
 .ca-cred-box { padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-default); }
-.ca-cred-box .ca-inline-row > .ca-input, .ca-array-box .ca-inline-row > .ca-input { flex: 1 1 180px; }
+.ca-cred-box .ca-inline-row > .ca-input, .ca-array-box .ca-inline-row > .ca-input, .ca-skill-subfile-row > .ca-input { flex: 1 1 180px; }
 .ca-token-notice { padding: var(--space-4); background: var(--surface-1); border-radius: var(--radius-md); }
 .ca-token-notice .ca-btn:not(.ca-btn-primary) { background: var(--surface-raised); }
 .ca-form-actions, .ca-modal-footer, .ca-dialog-footer, .ca-provider-form-actions {
@@ -662,7 +658,7 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
   border-color: var(--signal-primary-border);
 }
 .ca-google-choice.is-locked:disabled { opacity: 1; }
-.ca-google-checkbox, .ca-google-assistant-radio {
+.ca-google-checkbox {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -675,8 +671,9 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
   background: var(--surface-raised);
 }
 .ca-google-checkbox.is-checked { background: var(--signal-primary); border-color: var(--signal-primary); color: var(--signal-primary-ink); }
-.ca-google-assistant-radio { border-radius: 50%; }
-.ca-google-assistant-radio.is-checked { border: 5px solid var(--signal-primary); }
+.ca-modal-portal .ca-google-assistant-option input[type='radio'] { margin-block-start: var(--space-1); }
+.ca-google-services .ca-advanced-summary { flex-wrap: wrap; font-size: var(--text-sm); }
+.ca-google-services .ca-advanced-summary .ca-muted { margin-inline-start: auto; }
 .ca-google-choice-text { flex: 1; }
 .ca-google-impact-list, .ca-google-steps {
   margin: 0;
@@ -710,8 +707,17 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
 }
 .ca-workspace .cf-panel-title { font-size: var(--text-xl); }
 .ca-workspace .cf-panel .cf-filter-chips { flex-wrap: wrap; overflow: visible; }
-.ca-workspace .cf-panel :is(.cf-btn, .cf-filter-chip, .cf-search-input) { min-height: var(--tap-min); }
-.ca-workspace .cf-panel .cf-btn.is-icon { min-width: var(--tap-min); }
+.ca-workspace .cf-panel :is(.cf-btn, .cf-filter-chip, .cf-search-input, .cf-search-clear, .cf-view-toggle-btn) {
+  min-height: var(--tap-min);
+  max-width: 100%;
+  white-space: normal;
+  font-size: var(--text-sm);
+}
+.ca-workspace .cf-panel :is(.cf-btn.is-icon, .cf-search-clear, .cf-view-toggle-btn) { min-width: var(--tap-min); }
+.ca-workspace .cf-search-clear { right: 0; }
+.ca-workspace .cf-search-input { padding-inline-end: var(--tap-min); }
+.ca-workspace .cf-file-name { font-size: var(--text-md); }
+.ca-workspace .cf-file-meta { font-size: var(--text-sm); }
 .ca-workspace .cf-file-row { padding-inline: 0; flex-wrap: wrap; }
 .ca-workspace .mem-section.is-center :is(.mem-section-head, .mem-section-body) { padding-inline: 0; }
 .ca-workspace .mem-section.is-center .mem-title { font-size: var(--text-lg); }
@@ -726,7 +732,7 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
     flex-direction: column;
     align-items: stretch;
   }
-  .ca-cred-box .ca-inline-row > .ca-input, .ca-array-box .ca-inline-row > .ca-input { flex: none; }
+  .ca-cred-box .ca-inline-row > .ca-input, .ca-array-box .ca-inline-row > .ca-input, .ca-skill-subfile-row > .ca-input { flex: none; }
   .ca-row-split > .ca-row-actions { gap: var(--space-1); padding-inline-start: 0; }
   .ca-row-split > .ca-row-trigger { flex-basis: 152px; }
   .ca-workspace .cf-file-main { flex-basis: 150px; }

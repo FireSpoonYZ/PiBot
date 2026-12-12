@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -912,6 +912,18 @@ export function BotSoulScreen({
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
+  // PopoverMenu resets keyboard focus when its items change.
+  const snippetItems = useMemo(() => SOUL_SNIPPETS.map(item => ({
+    key: item.id,
+    label: t(item.zh, item.en),
+    onSelect: () => {
+      setSoulDraft(prev => {
+        const trimmed = prev.trimEnd();
+        return trimmed ? `${trimmed}\n${item.content}` : item.content;
+      });
+      setSoulDirty(true);
+    },
+  })), [setSoulDraft, setSoulDirty, t]);
   const [presetCategory, setPresetCategory] = useState<BotPresetCategory | 'all'>('all');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [confirmReplacePreset, setConfirmReplacePreset] = useState<BotPresetItem | null>(null);
@@ -1138,17 +1150,7 @@ export function BotSoulScreen({
                 <PopoverMenu
                   ariaLabel={t('插入片段', 'Insert snippet')}
                   align="start"
-                  items={SOUL_SNIPPETS.map(item => ({
-                    key: item.id,
-                    label: t(item.zh, item.en),
-                    onSelect: () => {
-                      setSoulDraft(prev => {
-                        const trimmed = prev.trimEnd();
-                        return trimmed ? `${trimmed}\n${item.content}` : item.content;
-                      });
-                      setSoulDirty(true);
-                    },
-                  }))}
+                  items={snippetItems}
                   trigger={<button type="button" className="snippet-chip">{t('插入片段', 'Insert snippet')} <ChevronDown size={18} aria-hidden="true" /></button>}
                 />
                 {soulDraft.length > 0 && (

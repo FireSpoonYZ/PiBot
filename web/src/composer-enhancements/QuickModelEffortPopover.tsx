@@ -730,9 +730,11 @@ function QuickModelEffortPopoverInner({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t('搜索模型…', 'Search models…')}
                   aria-label={t('搜索模型', 'Search models')}
+                  role="combobox"
+                  aria-expanded="true"
                   aria-autocomplete="list"
                   aria-controls={listboxId}
-                  aria-activedescendant={allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
+                  aria-activedescendant={!state.loading && allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
                 />
                 {query ? (
                   <button
@@ -744,9 +746,12 @@ function QuickModelEffortPopoverInner({
                       searchInputRef.current?.focus();
                     }}
                   >
-                    <X size={13} aria-hidden="true" />
+                    <X size={16} aria-hidden="true" />
                   </button>
                 ) : null}
+                <button type="button" className="ce-model-close" onClick={() => setOpenState(false, true)}>
+                  {t('关闭', 'Close')}
+                </button>
               </div>
 
               {state.oauthRevoked ? (

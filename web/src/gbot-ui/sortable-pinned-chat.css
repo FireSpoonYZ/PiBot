@@ -8,7 +8,7 @@
   width: 100%;
   min-width: 0;
   border-radius: var(--radius-md, 12px);
-  background: var(--signal-primary-soft, color-mix(in srgb, var(--color-primary, var(--brand, var(--accent))) 10%, transparent));
+  background: transparent;
   transition: box-shadow var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
@@ -20,6 +20,7 @@
 
 .gbot-sortable-pinned-chat[data-dragging="true"] {
   z-index: var(--z-sticky, 10);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-float);
   opacity: 0.96;
   transition: none;

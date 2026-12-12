@@ -3,11 +3,12 @@
 //   GrokBotTranscript.tsx 的 MessageOriginHeader / MessageView / 45 分钟时间分隔、
 //   MobileChat.tsx 的浮动头部结构（返回 + 中间标题 pill + 右侧槽位）。
 // 差异：删除 store/slots/附件/reaction/上下文菜单/卡片分派；气泡皮肤映射本仓库
-// bot-chat-bubble 变量；正文用宿主 Markdown；复制用 navigator.clipboard。
+// bot-chat-bubble 变量；正文与消息操作共用 Markdown、ChatTurnMeta。
 // 名字一律用 BotRecord.role / 用户自然名，任何技术 ID 不出现在可视/aria/title。
-import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { MoreHorizontal, Quote } from 'lucide-react';
+import { ArrowLeft, MoreHorizontal, Quote } from 'lucide-react';
+import { ChatTurnMeta } from '../ChatTurnMeta';
+import { CollapsibleUserBubble } from '../chat-enhancements/CollapsibleUserBubble';
 import type {
   BotRecord,
   MessageMember,
@@ -115,15 +116,7 @@ export function ConversationChatHeader({
           onClick={onBack}
           type="button"
         >
-          <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 16 16" width="18">
-            <path
-              d="m9.75 3.25-4.5 4.75 4.5 4.75"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="1.5"
-            />
-          </svg>
+          <ArrowLeft size={20} aria-hidden="true" />
         </button>
       ) : (
         <span aria-hidden="true" className="conversation-chat-header__spacer" />
@@ -148,7 +141,7 @@ export function ConversationChatHeader({
 
       {onOpenMenu || onShowMembers ? (
         <button
-          aria-label={onOpenMenu ? t('更多操作', 'More options') : t('查看成员', 'View members')}
+          aria-label={visibleMembersLabel || (onOpenMenu ? t('更多操作', 'More options') : t('查看成员', 'View members'))}
           className={visibleMembersLabel ? 'conversation-chat-header__members' : 'conversation-chat-header__circle'}
           onClick={onOpenMenu ?? onShowMembers}
           type="button"
@@ -180,35 +173,13 @@ export function ConversationMessage({
   onOpenLink,
 }: ConversationMessageProps) {
   const t = useText();
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
-  useEffect(() => {
-    if (copyState === 'idle') return;
-    const timeout = window.setTimeout(() => setCopyState('idle'), 1_400);
-    return () => window.clearTimeout(timeout);
-  }, [copyState]);
-
   const envelope = message.message;
   const isUser = envelope.author.kind === 'user';
   const text = envelope.text;
   const showBubble = text.trim().length > 0;
 
-  const copy = () => {
-    if (!navigator.clipboard || !text) {
-      setCopyState('error');
-      return;
-    }
-    void navigator.clipboard
-      .writeText(text)
-      .then(() => setCopyState('copied'))
-      .catch(() => setCopyState('error'));
-  };
-
-  const copyLabel =
-    copyState === 'copied'
-      ? t('已复制', 'Copied')
-      : copyState === 'error'
-        ? t('复制失败', 'Copy failed')
-        : t('复制', 'Copy');
+  const roleLabel = isUser ? t('用户', 'You') : 'Bot';
+  const body = <Markdown onOpenLink={onOpenLink} text={text} foldLongCode={!isUser} />;
 
   return (
     <div
@@ -220,9 +191,7 @@ export function ConversationMessage({
     >
       <div className="conversation-chat-message__origin">
         <span className="conversation-chat-message__name">{authorName}</span>
-        <span className="conversation-chat-message__badge">
-          {isUser ? t('用户', 'You') : 'Bot'}
-        </span>
+        {authorName !== roleLabel ? <span className="conversation-chat-message__badge">{roleLabel}</span> : null}
       </div>
       <div className="conversation-chat-message__body">
         {replyQuote ? (
@@ -247,69 +216,11 @@ export function ConversationMessage({
         ) : null}
         {showBubble ? (
           <div className="conversation-chat-message__bubble">
-            <Markdown onOpenLink={onOpenLink} text={text} />
+            {isUser ? <CollapsibleUserBubble text={text}>{body}</CollapsibleUserBubble> : body}
           </div>
         ) : null}
         {showBubble ? (
-          <div className="conversation-chat-message__actions">
-            <button
-              aria-label={copyLabel}
-              className="conversation-chat-message__action"
-              data-copied={copyState === 'copied' || undefined}
-              onClick={copy}
-              type="button"
-            >
-              <svg aria-hidden="true" fill="none" height="13" viewBox="0 0 16 16" width="13">
-                {copyState === 'copied' ? (
-                  <path
-                    d="m3.5 8.25 2.5 2.5 6-6"
-                    stroke="currentColor"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="1.4"
-                  />
-                ) : (
-                  <>
-                    <rect
-                      height="8"
-                      rx="1.5"
-                      stroke="currentColor"
-                      strokeWidth="1.2"
-                      width="8"
-                      x="3.5"
-                      y="4.5"
-                    />
-                    <path
-                      d="M6 4.5V3.25A1.25 1.25 0 0 1 7.25 2h5A1.25 1.25 0 0 1 13.5 3.25v5A1.25 1.25 0 0 1 12.25 9.5H11.5"
-                      stroke="currentColor"
-                      strokeLinecap="round"
-                      strokeWidth="1.2"
-                    />
-                  </>
-                )}
-              </svg>
-              <span>{copyLabel}</span>
-            </button>
-            {onReply ? (
-              <button
-                aria-label={t('回复', 'Reply')}
-                className="conversation-chat-message__action"
-                onClick={onReply}
-                type="button"
-              >
-                <svg aria-hidden="true" fill="none" height="13" viewBox="0 0 16 16" width="13">
-                  <path
-                    d="M6.5 3.5 2.75 7.25l3.75 3.75M3.25 7.25h6.5a3.5 3.5 0 0 1 3.5 3.5v1.75"
-                    stroke="currentColor"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="1.3"
-                  />
-                </svg>
-                <span>{t('回复', 'Reply')}</span>
-              </button>
-            ) : null}
-          </div>
+          <ChatTurnMeta copyText={text} onQuoteReply={onReply} />
         ) : null}
       </div>
     </div>

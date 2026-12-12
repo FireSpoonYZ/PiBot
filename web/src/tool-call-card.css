@@ -11,7 +11,7 @@
   width: 100%;
   color: var(--ink-primary, var(--color-text, var(--text)));
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
+  font-size: var(--text-sm);
 }
 
 /* Single-line flat trace row (zero outer card border/box). */
@@ -23,15 +23,15 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  min-height: 28px;
-  padding: var(--space-1, 4px) var(--space-2, 8px);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
   border: 0;
   border-radius: var(--radius-sm, 8px);
   background: transparent;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.35;
+  font-size: var(--text-sm);
+  line-height: 1.45;
   text-align: left;
 }
 
@@ -81,8 +81,8 @@
 .tool-call-name {
   flex: 0 1 auto;
   min-width: 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
+  font-family: var(--font-sans);
+  font-size: inherit;
   font-weight: var(--weight-medium, 500);
   color: var(--ink-primary, var(--color-text, var(--text)));
   overflow: hidden;
@@ -90,9 +90,10 @@
   white-space: nowrap;
 }
 
-.tool-call-name.is-prose {
-  font-family: var(--font-sans);
-  font-weight: var(--weight-medium, 500);
+.tool-call-name.is-prose,
+.tool-call-toggle.is-expanded .tool-call-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tool-call-mcp-server {
@@ -107,7 +108,7 @@
 }
 
 .tool-call-summary {
-  flex: 1 1 auto;
+  flex: 1 1 38%;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--text-xs, 0.75rem);
@@ -120,19 +121,22 @@
 .tool-call-state {
   flex: none;
   margin-left: auto;
-  font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-regular, 400);
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
-  white-space: nowrap;
+  max-width: 40%;
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-medium);
+  color: var(--ink-secondary);
+}
+
+.tool-call-card.is-done:not(.is-incomplete) > .tool-call-header .tool-call-duration {
+  margin-left: auto;
 }
 
 .tool-call-duration {
   flex: none;
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  color: var(--ink-secondary);
   white-space: nowrap;
 }
 
@@ -171,10 +175,9 @@
   gap: var(--space-2, 8px);
   min-width: 0;
   max-width: 100%;
-  padding: var(--space-2, 8px) var(--space-3, 12px);
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
   box-shadow: none;
 }
 
@@ -291,8 +294,8 @@
   border-radius: 0;
   background: transparent;
   font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.55;
+  font-size: var(--text-sm);
+  line-height: 1.6;
   tab-size: 2;
   color: var(--ink-primary, var(--color-text, var(--text)));
   white-space: pre-wrap;
@@ -302,6 +305,12 @@
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.tool-call-code:focus-visible,
+.tool-call-error:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
 }
 
 .tool-call-error {
@@ -348,9 +357,7 @@
   flex-direction: column;
   gap: var(--space-1, 4px);
   padding: var(--space-2, 8px) var(--space-3, 12px);
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  border-left: 2px solid var(--border-strong);
   font-family: var(--font-sans);
   min-width: 0;
   max-width: 100%;
@@ -360,40 +367,14 @@
   border-style: dashed;
 }
 
-.tool-send-to-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--space-1, 4px);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.35;
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
-  min-width: 0;
-}
-
-.tool-send-to-target {
-  font-weight: var(--weight-medium, 500);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  overflow-wrap: anywhere;
-}
-
-.tool-send-to-sep {
-  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
-  user-select: none;
-}
-
-.tool-send-to-action,
 .tool-send-to-files {
-  font-family: var(--font-sans);
-  font-size: inherit;
-  font-weight: var(--weight-regular, 400);
-  color: inherit;
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
 
 .tool-send-to-body {
   font-family: var(--font-sans);
-  font-size: var(--text-sm, 0.8125rem);
+  font-size: var(--text-md);
   line-height: 1.55;
   color: var(--ink-primary, var(--color-text, var(--text)));
   white-space: pre-wrap;
@@ -723,6 +704,7 @@
 }
 
 @media (pointer: coarse) {
+  .tool-call-card.is-nested > .tool-call-header,
   .tool-call-header,
   .bot-chat-tools-group-bar {
     min-height: var(--tap-min, 44px);
@@ -739,8 +721,10 @@
     font-size: var(--text-sm, 0.8125rem);
   }
 
-  .tool-call-copy-btn {
-    min-height: 28px;
+  .tool-call-copy-btn,
+  .tool-call-kv-val-toggle,
+  .tool-call-raw-toggle {
+    min-height: var(--tap-min);
     padding: 3px 9px;
     font-size: var(--text-xs, 0.75rem);
   }

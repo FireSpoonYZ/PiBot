@@ -527,14 +527,17 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 /* Mobile task surfaces: the scroll pane owns insets; sections don't nest cards. */
 .grok-subpage-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: var(--space-4) var(--space-4) calc(var(--bottom) + var(--space-8)); display: flex; flex-direction: column; gap: var(--space-6); }
 .grok-subpage-scroll > * { flex-shrink: 0; min-width: 0; }
-.grok-done-pill-btn { min-width: var(--tap-min); min-height: var(--tap-min); max-width: 100%; padding: var(--space-2) var(--space-4); border-radius: var(--radius-md); background: var(--signal-primary); color: var(--signal-primary-ink); font-size: var(--text-md); font-weight: var(--weight-semibold); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); overflow-wrap: anywhere; line-height: 1.4; }
+.grok-subpage .grok-done-pill-btn { min-width: var(--tap-min); min-height: var(--tap-min); max-width: 100%; padding: var(--space-2) var(--space-4); border-radius: var(--radius-md); background: var(--signal-primary); color: var(--signal-primary-ink); font-size: var(--text-md); font-weight: var(--weight-semibold); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); overflow-wrap: anywhere; line-height: 1.4; }
 .grok-subpage-topbar .grok-done-pill-btn { padding-inline: var(--space-3); }
-.grok-card-group { flex-shrink: 0; display: flex; flex-direction: column; min-width: 0; }
+.grok-card-group { flex-shrink: 0; display: flex; min-width: 0; }
+.grok-subpage .grok-card-group { flex-direction: column; }
 .grok-card-group.composer-archived-banner { border-radius: var(--radius-lg); background: var(--surface-raised); border: 1px solid var(--border-subtle); overflow: hidden; }
+.composer-archived-banner .composer-archived-banner-actions { max-width: 100%; flex-wrap: wrap; }
+.composer-archived-banner .grok-done-pill-btn { min-height: var(--tap-min); padding: 0 18px; border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: var(--text-md); font-weight: var(--weight-semibold); }
 .grok-card-row { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-3); width: 100%; min-width: 0; min-height: 52px; padding: var(--space-2); text-align: start; border-radius: var(--radius-md); overflow-wrap: anywhere; }
 @media (hover: hover) and (pointer: fine) {
   button.grok-card-row:hover:not(:disabled) { background: var(--surface-1); }
-  .grok-done-pill-btn:hover:not(:disabled) { background: var(--signal-primary-hover); }
+  .grok-subpage .grok-done-pill-btn:hover:not(:disabled) { background: var(--signal-primary-hover); }
 }
 button.grok-card-row:active:not(:disabled) { background: var(--surface-1); }
 .grok-row-icon { color: var(--muted); width: 20px; height: 20px; flex: none; }

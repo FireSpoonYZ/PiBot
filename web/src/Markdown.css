@@ -4,7 +4,23 @@
  */
 
 .markdown {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
+}
+
+:is(.bot-chat-bubble, .conversation-chat-message__bubble) .markdown {
+  line-height: inherit;
+}
+
+.markdown :is(li, blockquote) > :last-child { margin-bottom: 0; }
+.markdown :is(li, blockquote) > :first-child { margin-top: 0; }
+.markdown li > :is(ul, ol) { margin-block: 4px; }
+.markdown li::marker { color: var(--ink-secondary); }
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border-default);
+  margin-block: var(--space-6);
 }
 
 .markdown :is(h1, h2, h3, h4) {
@@ -13,23 +29,24 @@
 
 .markdown :is(h1, h2, h3) {
   margin: 24px 0 12px;
-  font-weight: 650;
+  font-weight: var(--weight-semibold);
+  line-height: 1.4;
 }
 
 .markdown h1 {
-  font-size: 1.55rem;
+  font-size: 1.25rem;
 }
 
 .markdown h2 {
-  font-size: 1.32rem;
+  font-size: var(--text-lg);
 }
 
 .markdown h3 {
-  font-size: 1.12rem;
+  font-size: var(--text-base);
 }
 
 .markdown p {
-  margin: 0 0 14px;
+  margin: 0 0 var(--space-3);
   text-wrap: pretty;
 }
 
@@ -47,7 +64,7 @@
 }
 
 .markdown li {
-  margin-block: 5px;
+  margin-block: var(--space-1);
 }
 
 .markdown pre {
@@ -71,18 +88,18 @@
 }
 
 .markdown :not(pre) > code {
-  padding: 2px 5px;
-  border-radius: var(--radius-xs, 6px);
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  padding: 2px 4px;
+  border-radius: 4px;
   background: var(--surface-inset, var(--color-surface-1, var(--surface)));
 }
 
 /* Upgraded fenced code block card (header bar + wrap toggle + copy action) */
 .md-code-card {
-  margin: 12px 0;
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-inset, var(--color-surface-1, var(--surface)));
+  min-width: 0;
+  max-width: 100%;
+  margin: 16px 0;
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
   overflow: hidden;
 }
 
@@ -92,9 +109,8 @@
   justify-content: space-between;
   gap: var(--space-2, 8px);
   min-height: 36px;
-  padding: 5px 8px 5px 12px;
-  border-bottom: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .md-code-lang {
@@ -102,8 +118,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
-  font-size: var(--text-xs, 0.75rem);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium, 500);
   letter-spacing: 0.01em;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
@@ -122,8 +138,7 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-height: auto;
-  height: 26px;
+  min-height: 32px;
   padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-xs, 6px);
@@ -145,8 +160,8 @@
 }
 
 .md-code-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   flex: none;
 }
 
@@ -187,9 +202,28 @@
 
 @media (pointer: coarse) {
   .md-code-btn {
-    height: 32px;
-    padding: 0 10px;
+    min-height: var(--tap-min);
+    min-width: var(--tap-min);
+    padding: 0 6px;
+    font-size: var(--text-sm);
   }
+  .md-code-header { padding-block: 0; }
+}
+
+.md-code-card .pb-collapsible-bubble-bar {
+  padding: 0 8px 4px;
+}
+
+:is(.bot-chat-bubble.user, .conversation-chat-message--user) .md-code-card {
+  background: var(--surface-raised);
+}
+
+[data-chat-density="compact"] .markdown :is(p, ul, ol) {
+  margin-block: 0 var(--space-2);
+}
+
+[data-chat-density="compact"] .markdown > :last-child {
+  margin-bottom: 0;
 }
 
 .markdown .md-code-card .md-code-pre {
@@ -290,9 +324,9 @@
 }
 
 .markdown blockquote {
-  margin: 14px 0;
-  padding-left: 14px;
-  border-left: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  margin: 12px 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-strong);
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
 }
 

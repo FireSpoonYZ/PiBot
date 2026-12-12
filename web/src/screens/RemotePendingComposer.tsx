@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
+import { ListPlus, MicOff, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
 import {
   BotHost,
@@ -93,6 +93,7 @@ export interface RemotePendingComposerProps {
   identity: DesktopIdentity;
   botId: string;
   botRole: string;
+  composerOptions?: ReactNode;
   editorSession: number;
   queueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   activity: BotActivity;
@@ -159,6 +160,7 @@ export function RemotePendingComposer({
   identity,
   botId,
   botRole,
+  composerOptions,
   editorSession,
   queueEditorRef,
   activity,
@@ -1140,6 +1142,8 @@ export function RemotePendingComposer({
     <ConditionDock items={remoteDockItems} className="remote-condition-dock" />
   ) : null;
 
+  const sendLabel = editingTurn ? t('保存并重发', 'Save & resend')
+    : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send');
   const voiceOnlyMessage = t('语音输入仅支持本机 Bot', 'Voice input is only available for local Bots');
 
   return (
@@ -1176,6 +1180,7 @@ export function RemotePendingComposer({
         </SmoothExpand>
       ) : null}
 
+      <div className="grok-composer-previews">
       <SmoothExpand open={uploadItems.length > 0}>
         {uploadItems.length > 0 ? (
           <div style={{ marginBottom: 6 }}>
@@ -1225,29 +1230,10 @@ export function RemotePendingComposer({
         ) : null}
       </SmoothExpand>
 
-      <div ref={composerRowRef} className="grok-composer-row">
-        <ComposerPlusMenu
-          open={composerMenuOpen}
-          onOpenChange={next => {
-            if (next !== composerMenuOpen) onToggleComposerMenu();
-          }}
-          inTauriUi={inTauriUi}
-          imageDisabled={
-            effectiveAttachments.length >= IMAGE_MAX_COUNT ||
-            imageUploading ||
-            Boolean(composer.attempt) ||
-            blocked ||
-            commandLocked ||
-            Boolean(editSubmitting)
-          }
-          onPickPhotos={() => pickRemoteImages('photos')}
-          onPickCamera={() => pickRemoteImages('camera')}
-          clearDisabled={Boolean(editingTurn)}
-          onRequestClear={() => setClearConfirmOpen(true)}
-        />
-
-        <div className={`grok-composer-pill${editingTurn ? ' is-editing' : ''}`}>
-          <div style={{ flex: 1, minWidth: 0 }}>
+      </div>
+      <div ref={composerRowRef} className={`grok-composer-row${editingTurn ? ' is-editing' : ''}`}>
+        <div className="grok-composer-pill">
+          <div className="grok-composer-editor">
             <FileMentionEditor
               editorRef={editorRef}
               valueParts={effectiveBodyParts}
@@ -1326,6 +1312,28 @@ export function RemotePendingComposer({
             </button>
           ) : null}
 
+        </div>
+        <div className="grok-composer-toolbar">
+          <ComposerPlusMenu
+            open={composerMenuOpen}
+            onOpenChange={next => {
+              if (next !== composerMenuOpen) onToggleComposerMenu();
+            }}
+            inTauriUi={inTauriUi}
+            imageDisabled={
+              effectiveAttachments.length >= IMAGE_MAX_COUNT ||
+              imageUploading ||
+              Boolean(composer.attempt) ||
+              blocked ||
+              commandLocked ||
+              Boolean(editSubmitting)
+            }
+            onPickPhotos={() => pickRemoteImages('photos')}
+            onPickCamera={() => pickRemoteImages('camera')}
+            clearDisabled={Boolean(editingTurn)}
+            onRequestClear={() => setClearConfirmOpen(true)}
+          />
+          {composerOptions}
           {!editingTurn && !hasRemoteDraft && !showComposerStop && !isStoppingPhase && (
             <button
               type="button"
@@ -1342,23 +1350,11 @@ export function RemotePendingComposer({
                 })
               }
             >
-              <Mic size={19} aria-hidden="true" />
+              <MicOff size={19} aria-hidden="true" />
             </button>
           )}
 
           <div className="grok-composer-actions">
-            {editingTurn && onCancelEditTurn ? (
-              <button
-                type="button"
-                className="grok-composer-edit-cancel-btn"
-                aria-label={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                title={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                disabled={Boolean(editSubmitting)}
-                onClick={onCancelEditTurn}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            ) : null}
             {isStoppingPhase ? (
               <button
                 type="button"
@@ -1390,9 +1386,13 @@ export function RemotePendingComposer({
                       className="grok-composer-action-pill send"
                       disabled={(Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
                       onClick={() => void send('followUp')}
-                      aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
+                      aria-label={sendLabel}
+                      title={coarsePointer ? undefined : `${sendLabel} (Enter)`}
+                      aria-busy={imageUploading || undefined}
                     >
-                      <SendButtonIcon busy={false} />
+                      {!editingTurn && isLlmRunningPhase && !imageUploading
+                        ? <ListPlus size={20} aria-hidden="true" />
+                        : <SendButtonIcon busy={imageUploading} size={20} />}
                     </button>
                   </>
                 ) : null}

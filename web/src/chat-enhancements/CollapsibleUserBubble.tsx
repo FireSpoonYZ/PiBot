@@ -102,6 +102,9 @@ export function CollapsibleUserBubble({
         id={contentId}
         className={`pb-collapsible-bubble-body${expanded ? ' is-expanded' : ' is-collapsed'}`}
         style={expanded ? undefined : { maxHeight: collapsedMaxHeight }}
+        onFocusCapture={event => {
+          if (!expanded && event.target.matches(':focus-visible')) setUserExpanded(true);
+        }}
       >
         {children}
       </div>
