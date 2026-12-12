@@ -63,7 +63,6 @@ import {
 } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
 import { isBotActivityBusy, type BotActivity } from '../botActivity';
-import { useReplyHandoff } from '../useReplyHandoff';
 import { ChatHistoryStart } from '../ChatHistoryStart';
 import { ChatTurnMeta } from '../ChatTurnMeta';
 import {
@@ -1508,14 +1507,9 @@ export function ChatScreen({
     ],
   );
   const transcriptKey = JSON.stringify([activeChatScope, activeBot.key, activeBot.primaryConversationId]);
-  const renderTurns = useReplyHandoff(
-    visibleTurns, JSON.stringify([transcriptKey, toolScopeKey, hideToolOutput]), effectiveChatLive,
-    visible && !isArchived && botPanelConnected && !chatLoadError && !slotFailure && !workingSlotNotice &&
-      !sendingReceipt && !activeEditing && !awaitingResponse && !awaitingSecurityApproval,
-  );
   const displayGroups = useMemo(
-    () => groupScheduleTurnsForDisplay(renderTurns, { forceExpand: chatSearchActive }),
-    [renderTurns, chatSearchActive],
+    () => groupScheduleTurnsForDisplay(visibleTurns, { forceExpand: chatSearchActive }),
+    [visibleTurns, chatSearchActive],
   );
   const lastVisibleTurn = visibleTurns[visibleTurns.length - 1];
   const findContentVersion = `${activeBot.key}:${visibleTurns.length}:${lastVisibleTurn?.id ?? ''}:${lastVisibleTurn?.text.length ?? 0}:${displayGeneratingText.length}`;
@@ -1980,7 +1974,7 @@ export function ChatScreen({
                   <SentAttachments attachments={triggerTurn.attachments} fetcher={turnAttachmentFetcher} />
                 ) : null;
               const renderTurn = (turn: ChatTurn, turnIdx: number) => {
-                const isLastTurn = turnIdx === renderTurns.length - 1;
+                const isLastTurn = turnIdx === visibleTurns.length - 1;
                 const isLastAssistantTurn = turn.role === 'assistant' && isLastTurn;
                 const isStreamingTurn =
                   Boolean(turn.isStreaming) || (isLastTurn && (isBotBusy || Boolean(displayGeneratingText)));

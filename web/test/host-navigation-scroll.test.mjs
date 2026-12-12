@@ -26,7 +26,7 @@ import {
   hasOpenOverlay,
   registerOverlayBackHandler,
 } from '../src/components/ui/overlayStack.ts';
-import { decideChatAutoScroll } from '../src/hub/chatScrollLogic.ts';
+import { chatScrollMetrics, decideChatAutoScroll, hasIncomingChatContent } from '../src/hub/chatScrollLogic.ts';
 
 test('4 root screens IA excludes pending and archived-bots from roots', () => {
   assert.deepEqual([...ROOT_SCREENS], ['hub', 'tasks', 'board', 'settings']);
@@ -228,6 +228,38 @@ test('main chat follows layout growth but not a reader 34px above the bottom', (
   chat.scrollToBottom();
   assert.equal(chat.isStuckRef.current, true);
   assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
+});
+
+test('a live → held → durable reply only announces new visible content while reading above the tail', () => {
+  const user = { id: '7-0', role: 'user', text: 'a longer question' };
+  const live = { id: 'live-assistant', renderKey: 'answer:7', role: 'assistant', text: 'answer',
+    isStreaming: true, tools: [{ name: 'read', status: 'running' }] };
+  const held = { ...live, isStreaming: false, tools: [{ name: 'read', status: 'done' }] };
+  const durable = { ...held, id: '8-0' };
+  const metrics = (tail, len = 0, tool = null, failure) =>
+    chatScrollMetrics('bot|scope', tail ? [user, tail] : [user], len, tool, failure);
+  const busy = metrics(live, live.text.length, 'read');
+  const idle = metrics(held);
+  const saved = metrics(durable);
+  const failed = metrics(durable, 0, null, { detail: 'failed' });
+  for (const [prev, current, expected] of [
+    [busy, idle, false],
+    [idle, saved, false],
+    [busy, saved, false],
+    [idle, metrics(null), false],
+    [saved, metrics({ ...durable, text: 'ans', tools: [] }), false],
+    [failed, saved, false],
+    [saved, metrics({ ...durable, text: 'answer!' }), true],
+    [saved, metrics({ ...durable, tools: [...durable.tools, { name: 'ls' }] }), true],
+    [saved, metrics({ ...durable, error: 'failed' }), true],
+    [saved, failed, true],
+    [saved, metrics({ ...durable, renderKey: 'answer:9' }), true],
+    [metrics(null), saved, true],
+  ]) {
+    assert.equal(hasIncomingChatContent(prev, current), expected);
+    assert.equal(decideChatAutoScroll({ prev, current, stickToBottom: false, searchOpen: false }).type,
+      expected ? 'show-jump-pill' : 'noop');
+  }
 });
 
 test('decideChatAutoScroll prioritizes saved and pending anchors over entry, reset and incoming content', () => {

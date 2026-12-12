@@ -11,6 +11,7 @@ import {
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
 import { usePrimaryChatTurns } from './usePrimaryChatTurns';
+import { useReplyHandoff } from './useReplyHandoff';
 import {
   ChevronRight,
   ClipboardCheck,
@@ -261,7 +262,7 @@ import './hub/schedules.css';
 import { ActionSheet, Button, ConfirmDialog, Dialog, type ActionSheetItem } from './components/ui';
 import { hasOpenOverlay } from './components/ui/overlayStack';
 import { isExitRootScreen, parseHashToRootEntry, useScreenStack, type RootScreen } from './hub/useScreenStack';
-import { decideChatAutoScroll, type ChatScrollMetrics } from './hub/chatScrollLogic';
+import { chatScrollMetrics, decideChatAutoScroll, type ChatScrollMetrics } from './hub/chatScrollLogic';
 import { useConnectionPhase, useConnectionPhaseContext, type ConnectionPhase } from './connection';
 import { useNotice } from './notice';
 import { isScrollNearBottom, useStickToBottom } from './layout';
@@ -5374,7 +5375,6 @@ export function HostPage({
           ? `${botActivity.error.code}: ${botActivity.error.message || (botActivity.error.code === 'MODEL_NO_VISION' ? 'model does not accept image input' : 'use /clear before continuing')}`
           : botActivity.error.message || botActivity.error.code
       : undefined;
-  const failureNotice = activityFailure || submissionFailure;
   const isChatTargetOnline = Boolean(
     activeBot && (activeBot.hostKind !== 'remote' || (remoteConnected && activeBot.online !== false)),
   );
@@ -5678,7 +5678,7 @@ export function HostPage({
   const {
     allTurns: allChatTurns,
     turnsAfterDmFilter: chatTurnsAfterDm,
-    visibleTurns: displayedChatTurns,
+    visibleTurns,
     displayGeneratingText,
     activeLiveTool: displayLiveTool,
   } = usePrimaryChatTurns({
@@ -5702,19 +5702,12 @@ export function HostPage({
   );
 
   const chatSearchActive = chatSearchOpen && Boolean(chatSearchQuery.trim());
-  // Context-preserving in-chat find: never hide non-matching turns; InChatFindBar highlights matches in place.
-  const visibleTurns = displayedChatTurns;
 
   const markViewedBoardResult = useMarkViewedBoardResult(board, activeBoardTarget, active && screen === 'chat');
   useEffect(() => {
     markViewedBoardResult(visibleAssistantTextEntryIds(visibleTurns));
   }, [visibleTurns, markViewedBoardResult]);
 
-  const prevChatMetricsRef = useRef<ChatScrollMetrics | null>(null);
-  const latestDisplayedTurn = displayedChatTurns.at(-1);
-  const latestDisplayedTurnId = latestDisplayedTurn?.id ?? '';
-  const latestDisplayedTurnLen = latestDisplayedTurn?.text.length ?? 0;
-  const latestDisplayedTurnTools = latestDisplayedTurn?.tools?.length ?? 0;
   const { owner: chatScreenOwnerKey, slot: chatScreenPendingSlot, pending: chatScreenPending,
     receipt: chatScreenReceipt } = pendingForView(chatScreenScope, chatScreenBot);
   const currentRemoteView = () => Boolean(screenRef.current === 'chat' && chatScreenBot && chatScreenPendingSlot &&
@@ -5725,82 +5718,6 @@ export function HostPage({
   chatTargetKeyRef.current = chatTargetKey;
   const hasChatInStack = Boolean(topmostChatEntry);
   const chatScreenMounted = Boolean(topmostChatEntry && chatScreenBot);
-
-  useLayoutEffect(() => {
-    if (!hasChatInStack) {
-      chatScrollAnchorsRef.current.clear();
-      pendingChatAnchorRestoreRef.current = null;
-    }
-    const el = chatScrollRef.current;
-    if (screen !== 'chat' || !el) {
-      prevChatMetricsRef.current = null;
-      return;
-    }
-
-    const currentMetrics: ChatScrollMetrics = {
-      targetKey: chatTargetKey,
-      turnsCount: displayedChatTurns.length,
-      latestTurnId: latestDisplayedTurnId,
-      latestTurnLen: latestDisplayedTurnLen,
-      latestTurnTools: latestDisplayedTurnTools,
-      generatingLen: displayGeneratingText.length,
-      liveToolName: displayLiveToolName ?? '',
-      failureNotice: failureNotice ?? '',
-    };
-    const action = decideChatAutoScroll({
-      prev: prevChatMetricsRef.current,
-      current: currentMetrics,
-      savedAnchor: chatScrollAnchorsRef.current.get(chatTargetKey),
-      pendingRestore: pendingChatAnchorRestoreRef.current,
-      stickToBottom: chatStick.isStuckRef.current,
-      searchOpen: chatSearchOpen,
-    });
-    prevChatMetricsRef.current = currentMetrics;
-    pendingChatAnchorRestoreRef.current = null;
-
-    switch (action.type) {
-      case 'restore-anchor': {
-        const { anchor } = action;
-        if (!anchor.atBottom && anchor.turnId && !currentMetrics.turnsCount) {
-          pendingChatAnchorRestoreRef.current = { targetKey: chatTargetKey, anchor };
-          chatStick.setStuck(false);
-        } else if (restoreChatScrollAnchor(el, anchor)) {
-          chatStick.scrollToBottom();
-        } else {
-          chatStick.setStuck(false);
-        }
-        break;
-      }
-      case 'force-bottom':
-        setChatHasNewContent(false);
-        chatStick.scrollToBottom();
-        break;
-      case 'reset-empty':
-        chatStick.setStuck(true);
-        setChatHasNewContent(false);
-        break;
-      case 'show-jump-pill':
-        setChatHasNewContent(true);
-        break;
-      case 'noop':
-        break;
-    }
-  }, [
-    screen,
-    hasChatInStack,
-    chatScreenMounted,
-    chatTargetKey,
-    displayedChatTurns.length,
-    latestDisplayedTurnId,
-    latestDisplayedTurnLen,
-    latestDisplayedTurnTools,
-    displayGeneratingText.length,
-    displayLiveToolName,
-    failureNotice,
-    chatSearchOpen,
-    chatStick.scrollToBottom,
-    chatStick.setStuck,
-  ]);
 
   const [hubRefreshing, setHubRefreshing] = useState(false);
   const hubRefreshRunning = useRef(false);
@@ -6738,9 +6655,84 @@ export function HostPage({
     chatScreenBot.key !== activeBot?.key &&
     lastChatScreenTurnsRef.current.botKey === chatScreenBot.key,
   );
-  const chatScreenVisibleTurns = useCachedHiddenChatScreen
-    ? lastChatScreenTurnsRef.current.turns
-    : visibleTurns;
+  const screenTurns = useCachedHiddenChatScreen ? lastChatScreenTurnsRef.current.turns : visibleTurns;
+  const chatScreenVisibleTurns = useReplyHandoff(
+    screenTurns, JSON.stringify([chatActionOwner, currentClearedAfter, hideToolOutput, hideBotDm]), effectiveChatLive,
+    active && chatVisible && chatScreenMounted && typeof document !== 'undefined' && !document.hidden &&
+      !chatScreenBot?.archivedAt && botPanelConnected && chatTargetOnline && !chatLoadError && !slotFailure &&
+      !chatAdmissionActive && !clearNotice && !chatScreenSendingReceipt && !recoveringChat &&
+      !activeEditing && !browserTakeoverHint,
+  );
+  const prevChatMetricsRef = useRef<ChatScrollMetrics | null>(null);
+  const currentMetrics = chatScrollMetrics(
+    chatTargetKey, chatScreenVisibleTurns, displayGeneratingText.length, displayLiveToolName, slotFailure,
+  );
+  useLayoutEffect(() => {
+    if (!hasChatInStack) {
+      chatScrollAnchorsRef.current.clear();
+      pendingChatAnchorRestoreRef.current = null;
+    }
+    const el = chatScrollRef.current;
+    if (screen !== 'chat' || !el) {
+      prevChatMetricsRef.current = null;
+      return;
+    }
+
+    const action = decideChatAutoScroll({
+      prev: prevChatMetricsRef.current,
+      current: currentMetrics,
+      savedAnchor: chatScrollAnchorsRef.current.get(chatTargetKey),
+      pendingRestore: pendingChatAnchorRestoreRef.current,
+      stickToBottom: chatStick.isStuckRef.current,
+      searchOpen: chatSearchOpen,
+    });
+    prevChatMetricsRef.current = currentMetrics;
+    pendingChatAnchorRestoreRef.current = null;
+
+    switch (action.type) {
+      case 'restore-anchor': {
+        const { anchor } = action;
+        if (!anchor.atBottom && anchor.turnId && !currentMetrics.turnsCount) {
+          pendingChatAnchorRestoreRef.current = { targetKey: chatTargetKey, anchor };
+          chatStick.setStuck(false);
+        } else if (restoreChatScrollAnchor(el, anchor)) {
+          chatStick.scrollToBottom();
+        } else {
+          chatStick.setStuck(false);
+        }
+        break;
+      }
+      case 'force-bottom':
+        setChatHasNewContent(false);
+        chatStick.scrollToBottom();
+        break;
+      case 'reset-empty':
+        chatStick.setStuck(true);
+        setChatHasNewContent(false);
+        break;
+      case 'show-jump-pill':
+        setChatHasNewContent(true);
+        break;
+      case 'noop':
+        break;
+    }
+  }, [
+    screen,
+    hasChatInStack,
+    chatScreenMounted,
+    chatTargetKey,
+    currentMetrics.turnsCount,
+    currentMetrics.latestTurnId,
+    currentMetrics.latestTurnLen,
+    currentMetrics.latestTurnTools,
+    currentMetrics.generatingLen,
+    currentMetrics.liveToolName,
+    currentMetrics.failureNotice,
+    chatSearchOpen,
+    chatStick.scrollToBottom,
+    chatStick.setStuck,
+  ]);
+
   // C7: board.storageError 路由到 F1 浮层通知，移除文档流内 .bot-board-warning。
   useEffect(() => {
     const msg = screen === 'chat' ? board.storageError?.trim() : '';

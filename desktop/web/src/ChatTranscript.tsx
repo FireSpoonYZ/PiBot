@@ -15,6 +15,7 @@ import { ArrowDown, Code2, Copy, Pencil, Quote } from 'lucide-react';
 import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
+import { chatScrollMetrics, hasIncomingChatContent, type ChatScrollMetrics } from '../../../web/src/hub/chatScrollLogic';
 import { useReplyHandoff } from '../../../web/src/useReplyHandoff';
 import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
@@ -711,8 +712,8 @@ export function ChatTranscript({
 
   const renderTurns = useReplyHandoff(
     visibleTurns, JSON.stringify([viewMemoryKey, scopeKey, effectiveClearedThrough, hideToolOutput, hideBotDm]), effectiveLive,
-    !interactionDisabled && !liveRecovering && !error && !submissionPending && !admissionError && !slotFailure &&
-      !editingEntryId && !awaitingAnswer && !effectiveAwaitingSecurityApproval,
+    typeof document !== 'undefined' && !document.hidden && !interactionDisabled && !liveRecovering && !error &&
+      !submissionPending && !admissionError && !slotFailure && !editingEntryId && !awaitingAnswer && !effectiveAwaitingSecurityApproval,
   );
   const displayGroups = useMemo(
     () => groupScheduleTurnsForDisplay(renderTurns, { forceExpand: Boolean(searchQuery) }),
@@ -814,19 +815,17 @@ export function ChatTranscript({
     };
   }, [viewMemoryKey, isStuckRef]);
 
-  const tailSignature = `${visibleTurns.length}:${lastTurn?.id ?? ''}:${lastTurn?.text.length ?? 0}:${lastTurn?.tools?.length ?? 0}:${lastTurn?.error ?? ''}:${displayGeneratingText.length}:${activeLiveToolName ?? ''}:${showFusedFailure ? 1 : 0}`;
-  const prevTailSigRef = useRef<{ key: string; sig: string; hadTurns: boolean } | null>(null);
-
+  const metrics = chatScrollMetrics(viewMemoryKey, renderTurns, displayGeneratingText.length, activeLiveToolName, slotFailure);
+  const prevMetricsRef = useRef<ChatScrollMetrics | null>(null);
   useEffect(() => {
-    const prev = prevTailSigRef.current;
-    const hadTurns = visibleTurns.length > 0;
-    prevTailSigRef.current = { key: viewMemoryKey, sig: tailSignature, hadTurns };
-    if (pendingRestoreRef.current?.key === viewMemoryKey) return;
-    if (isStuckRef.current) return;
-    if (prev && prev.key === viewMemoryKey && prev.hadTurns && prev.sig !== tailSignature && hadTurns) {
+    const prev = prevMetricsRef.current;
+    prevMetricsRef.current = metrics;
+    if (pendingRestoreRef.current?.key === viewMemoryKey || isStuckRef.current) return;
+    if (prev?.targetKey === viewMemoryKey && prev.turnsCount && metrics.turnsCount && hasIncomingChatContent(prev, metrics)) {
       setHasUnseenBelow(true);
     }
-  }, [viewMemoryKey, tailSignature, visibleTurns.length, isStuckRef]);
+  }, [viewMemoryKey, metrics.turnsCount, metrics.latestTurnId, metrics.latestTurnLen, metrics.latestTurnTools,
+    metrics.generatingLen, metrics.liveToolName, metrics.failureNotice, isStuckRef]);
 
   useEffect(() => {
     const root = scrollRef.current;

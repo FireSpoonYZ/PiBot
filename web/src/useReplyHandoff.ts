@@ -3,7 +3,7 @@ import type { BotLiveState } from '../../host-core/index.js';
 import type { ChatToolCallItem, ChatTurn } from './chatTurnModel.ts';
 import { readHistoryEntryId } from './history.ts';
 
-type ReplyLive = Pick<BotLiveState, 'busy' | 'lastEntryId' | 'activity'>;
+type ReplyLive = Pick<BotLiveState, 'busy' | 'lastEntryId' | 'activity' | 'durableWaits' | 'tools'>;
 type ReplyHandoff = {
   scope: string;
   userId: string;
@@ -47,7 +47,8 @@ export function nextReplyHandoff(
   live: ReplyLive | null | undefined,
   enabled: boolean,
 ): ReplyHandoff | null {
-  if (!enabled || !live?.activity || live.activity.webhookStopPending || live.activity.error) return null;
+  if (!enabled || !live?.activity || live.activity.webhookStopPending || live.activity.error ||
+      live.durableWaits?.length || live.tools?.some(tool => tool.presentation)) return null;
   const { busy, activity } = live;
   const lastEntryId = readHistoryEntryId(live.lastEntryId);
   const userIndex = turns.length - (busy ? 2 : 1);

@@ -23,6 +23,8 @@ test('nextReplyHandoff bridges only a committed primary live tail until its firs
   assert.equal(nextReplyHandoff(busy, [user], 'A', { ...idle, lastEntryId: 7 }, true), null);
   assert.equal(nextReplyHandoff(held, [user], 'A', { ...idle, lastEntryId: 9 }, true), null);
   assert.equal(nextReplyHandoff(held, [user], 'B', idle, true), null);
+  assert.equal(nextReplyHandoff(held, [user], 'A', { ...idle, durableWaits: [{ requestId: 'wait' }] }, true), null);
+  assert.equal(nextReplyHandoff(held, [user], 'A', { ...idle, tools: [{ presentation: {} }] }, true), null);
   assert.equal(nextReplyHandoff(held, [user], 'A', idle, false), null);
   assert.equal(nextReplyHandoff(held, [{ ...user, id: '9-0' }], 'A', idle, true), null);
   assert.equal(nextReplyHandoff(held, [{ ...user, attribution: { ...user.attribution, messageId: 'other' } }], 'A', idle, true), null);

@@ -1,3 +1,4 @@
+import type { ChatTurn } from '../chatTurnModel';
 import type { ChatScrollAnchor } from '../screens/types';
 
 export interface ChatScrollMetrics {
@@ -9,6 +10,26 @@ export interface ChatScrollMetrics {
   generatingLen: number;
   liveToolName: string;
   failureNotice: string;
+}
+
+export function chatScrollMetrics(
+  targetKey: string,
+  turns: readonly ChatTurn[],
+  generatingLen: number,
+  liveToolName: string | null,
+  slotFailure?: { detail?: string },
+): ChatScrollMetrics {
+  const tail = turns.at(-1);
+  return {
+    targetKey,
+    turnsCount: turns.length,
+    latestTurnId: tail?.renderKey ?? tail?.id ?? '',
+    latestTurnLen: tail?.text.length ?? 0,
+    latestTurnTools: tail?.tools?.length ?? 0,
+    generatingLen,
+    liveToolName: liveToolName ?? '',
+    failureNotice: tail?.error || (slotFailure ? slotFailure.detail || 'failed' : ''),
+  };
 }
 
 interface ChatAutoScrollInput {
@@ -33,10 +54,12 @@ function hasChatAnyContent(metrics: ChatScrollMetrics): boolean {
   );
 }
 
-function hasIncomingChatContent(
+export function hasIncomingChatContent(
   prev: ChatScrollMetrics,
   current: ChatScrollMetrics,
 ): boolean {
+  // Removing the tail can expose an older, longer turn with a different key.
+  if (current.turnsCount < prev.turnsCount) return false;
   return (
     current.turnsCount > prev.turnsCount ||
     (Boolean(current.latestTurnId) && current.latestTurnId !== prev.latestTurnId) ||
