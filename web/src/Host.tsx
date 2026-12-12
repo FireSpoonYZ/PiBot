@@ -305,6 +305,13 @@ const BOT_BOARD_WARNING_NOTICE_ID = 'bot-board-warning';
 const HOST_SHORT_HIDDEN_SKIP_MS = 3000;
 const HOST_FOREGROUND_DEBOUNCE_MS = 150;
 
+type ChatDraft = {
+  text: string;
+  bodyParts: BodyPart[];
+  attachments: ImageAttachment[];
+};
+const EMPTY_CHAT_DRAFT: ChatDraft = { text: '', bodyParts: [], attachments: [] };
+
 function readCachedLocalDeviceId(): string {
   try {
     return localStorage.getItem(CACHED_LOCAL_DEVICE_ID_KEY)?.trim() || '';
@@ -671,22 +678,18 @@ export function HostPage({
   chatLoadErrorRef.current = chatLoadError;
   const [chatResumeEpoch, setChatResumeEpoch] = useState(0);
   const chatSubmissionRef = useRef<{ botKey: string; voiceBotId?: string; requestId: string; afterEntryId: number } | undefined>(undefined);
-  const [chatDraft, setChatDraft] = useState('');
+  const [chatDraft, setChatDraft] = useState(EMPTY_CHAT_DRAFT);
   const chatDraftRef = useRef(chatDraft);
-  chatDraftRef.current = chatDraft;
-  const [chatDraftBodyParts, setChatDraftBodyParts] = useState<BodyPart[]>([]);
-  const chatDraftBodyPartsRef = useRef(chatDraftBodyParts);
-  chatDraftBodyPartsRef.current = chatDraftBodyParts;
+  const commitChatDraft = useCallback((next: ChatDraft) => {
+    chatDraftRef.current = next;
+    setChatDraft(next);
+  }, []);
   const [localDraftSessionKey, setLocalDraftSessionKey] = useState(0);
   const [pendingFileQuote, setPendingFileQuote] = useState<{
     seq: number;
     botKey: string;
     files: CenterFileRecord[];
   } | null>(null);
-  /** 本机 composer 已上传附件引用（仅元数据）；未选择时为空。 */
-  const [chatDraftAttachments, setChatDraftAttachments] = useState<ImageAttachment[]>([]);
-  const chatDraftAttachmentsRef = useRef(chatDraftAttachments);
-  chatDraftAttachmentsRef.current = chatDraftAttachments;
   /** 上传中/选图失败的可见错误；不走 localStorage。 */
   const [composerImageError, setComposerImageError] = useState('');
   /** 本机图片上传在途：禁重复选择与发送（state 驱动 UI disabled；归属冻结到发起时会话）。 */
@@ -777,15 +780,10 @@ export function HostPage({
     setBubbleActionTurn(null);
     activeImageUploadIdRef.current += 1;
     setImageUploading(false);
-    chatDraftRef.current = '';
-    chatDraftBodyPartsRef.current = [];
-    chatDraftAttachmentsRef.current = [];
+    commitChatDraft(EMPTY_CHAT_DRAFT);
     localPastedTextsRef.current = [];
     localPastedTextCounterRef.current = 1;
     activeQuoteRef.current = null;
-    setChatDraft('');
-    setChatDraftBodyParts([]);
-    setChatDraftAttachments([]);
     setLocalPastedTexts([]);
     setActiveQuote(null);
     setChatPopover(null);
@@ -801,7 +799,7 @@ export function HostPage({
         void BotHost.cancelVoice().catch(() => {});
       }
     }
-  }, [updateVoiceCapturing]);
+  }, [commitChatDraft, updateVoiceCapturing]);
   const [queueActionBusy, setQueueActionBusy] = useState(false);
   const retryAdmissionInFlightRef = useRef(false);
   const chatAdmissionRef = useRef<NonNullable<TurnAdmissionCarrier['admission']> | null>(null);
@@ -3934,7 +3932,7 @@ export function HostPage({
 
   // /clear 与 /compact 都先等后端成功，再用服务端边界重置本地可见历史；失败保留当前输入与原历史。
   // 返回 true 表示服务端已成功且仍在原输入会话（可清命令文本），false 表示已切走/重进后的过期结果。
-  const runSlashCommand = useCallback(async (command: SlashCommandName): Promise<boolean> => {
+  const runSlashCommand = useCallback(async (command: SlashCommandName, submittedDraft?: ChatDraft): Promise<boolean> => {
     const bot = activeBot;
     if (!bot) throw new Error(t('请先选择一个 Bot。', 'Select a bot first.'));
     if (slashBusyRef.current) throw new Error(t('上一个命令仍在执行，请稍候。', 'The previous command is still running.'));
@@ -3952,7 +3950,6 @@ export function HostPage({
     }
     const boardKey = botBoardKey(pinStorageScope, bot.deviceId, bot.botId);
     const capturedSession = chatComposerSessionRef.current;
-    const draftSnapshot = chatDraftRef.current;
     const preClearPendingRequestId = preClearEntry?.pending.requestId;
     const preClearSubmission = chatSubmissionRef.current?.botKey === bot.key ? chatSubmissionRef.current : undefined;
     slashBusyRef.current = true;
@@ -4024,7 +4021,6 @@ export function HostPage({
         }
         setStopError('');
         setActionError('');
-        setChatPopover(null);
         chatHistoryEpoch.current += 1;
         chatHistoryReceipt.current = undefined;
         chatHistoryRef.current = [];
@@ -4042,45 +4038,25 @@ export function HostPage({
         );
         setChatObservationError('');
         setChatHistoryError('');
-        if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
-        setEditingTurn(null);
-        setLocalDraftSessionKey(v => v + 1);
-        // 仅当当前输入仍是 "/clear" 命令文本且无文件芯片时清掉；保留无关输入、图片附件与文件引用。
-        if (
-          draftSnapshot.trim() === '/clear' &&
-          chatDraftRef.current.trim() === '/clear' &&
-          !hasCenterFileRefs(chatDraftBodyPartsRef.current)
-        ) {
-          chatDraftRef.current = '';
-          chatDraftBodyPartsRef.current = [];
-          setChatDraft('');
-          setChatDraftBodyParts([]);
-        }
-        const doneText = t('已清空当前对话并重置上下文', 'Conversation cleared and context reset');
-        setClearNotice(doneText);
-        window.setTimeout(() => setClearNotice(prev => prev === doneText ? '' : prev), 2500);
-        refreshContextStatusRef.current();
-        return true;
       }
-      // 切换或重进会话后只影响服务端，不改新会话的输入/UI。
       if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
       setChatPopover(null);
-      // /compact 成功后才清掉实际命令文本；若等待期间已写入新文本或芯片则保留，不误删。
-      if (
-        draftSnapshot.trim() === command &&
-        chatDraftRef.current.trim() === command &&
-        !hasCenterFileRefs(chatDraftBodyPartsRef.current)
-      ) {
-        chatDraftRef.current = '';
-        chatDraftBodyPartsRef.current = [];
-        setChatDraft('');
-        setChatDraftBodyParts([]);
+      if (command === '/clear') {
+        setEditingTurn(null);
+        setLocalDraftSessionKey(v => v + 1);
       }
-      const compactText = compacted?.compacted
-        ? t('已压缩较早的上下文', 'Earlier context compacted')
-        : t('没有可压缩的历史', 'Nothing to compact');
-      setClearNotice(compactText);
-      window.setTimeout(() => setClearNotice(prev => prev === compactText ? '' : prev), 2500);
+      // 只有本机输入框提交的命令可以消费原文；菜单操作和后来重输的同名命令不动草稿。
+      const current = chatDraftRef.current;
+      if (submittedDraft?.bodyParts === current.bodyParts && current.text.trim() === command && !hasCenterFileRefs(current.bodyParts)) {
+        commitChatDraft({ ...current, text: '', bodyParts: [] });
+      }
+      const doneText = command === '/clear'
+        ? t('已清空当前对话并重置上下文', 'Conversation cleared and context reset')
+        : compacted?.compacted
+          ? t('已压缩较早的上下文', 'Earlier context compacted')
+          : t('没有可压缩的历史', 'Nothing to compact');
+      setClearNotice(doneText);
+      window.setTimeout(() => setClearNotice(prev => prev === doneText ? '' : prev), 2500);
       refreshContextStatusRef.current();
       return true;
     } catch (error) {
@@ -4092,7 +4068,7 @@ export function HostPage({
       slashBusyRef.current = false;
       setSlashBusy(undefined);
     }
-  }, [activeBot, activeChatPending, applyCutoff, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
+  }, [activeBot, activeChatPending, applyCutoff, commitChatDraft, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
 
   /** 停止在途按 bot.key 去重：切换 Bot 不复用其他 Bot 的 abort Promise。 */
   const stopInFlightRef = useRef(new Map<string, Promise<unknown>>());
@@ -4122,25 +4098,18 @@ export function HostPage({
       }
       const capturedSession = chatComposerSessionRef.current;
       const draftSnapshot = chatDraftRef.current;
-      const draftBodyPartsSnapshot = chatDraftBodyPartsRef.current;
-      const draftAttachmentMetas = [...chatDraftAttachmentsRef.current];
       const pastedTextsSnapshot = [...localPastedTextsRef.current];
       const quoteSnapshot = activeQuoteRef.current;
       const send = preparePrimaryChatSend({
-        text: draftSnapshot,
-        bodyParts: draftBodyPartsSnapshot,
-        attachments: draftAttachmentMetas,
+        ...draftSnapshot,
         pastedTexts: pastedTextsSnapshot,
         quoteText: quoteSnapshot?.text,
         taskPrefix: activeBotTaskPrefix,
       });
       if (!send) return;
-      if (send.kind === 'command') { await runSlashCommand(send.command); return; }
+      if (send.kind === 'command') { await runSlashCommand(send.command, draftSnapshot); return; }
       if (send.kind === 'shortcut') {
-        chatDraftRef.current = '';
-        chatDraftBodyPartsRef.current = [];
-        setChatDraft('');
-        setChatDraftBodyParts([]);
+        commitChatDraft({ ...draftSnapshot, text: '', bodyParts: [] });
         if (send.command === '/model') handleOpenChatModelRef.current();
         else setChatPopover('context');
         return;
@@ -4167,15 +4136,10 @@ export function HostPage({
       updatePending({ pending: submission }, bot, false);
       forceChatScrollBottom();
       setLocalDraftSessionKey(v => v + 1);
-      chatDraftRef.current = '';
-      chatDraftBodyPartsRef.current = [];
-      chatDraftAttachmentsRef.current = [];
+      commitChatDraft(EMPTY_CHAT_DRAFT);
       localPastedTextsRef.current = [];
       localPastedTextCounterRef.current = 1;
       activeQuoteRef.current = null;
-      setChatDraft('');
-      setChatDraftBodyParts([]);
-      setChatDraftAttachments([]);
       setLocalPastedTexts([]);
       setActiveQuote(null);
       setComposerImageError('');
@@ -4188,40 +4152,13 @@ export function HostPage({
         removePending(scopeKey, bot, submission.requestId);
         if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
         const newer = chatDraftRef.current;
-        const newerParts = chatDraftBodyPartsRef.current;
-        let restored: string;
-        let restoredParts: BodyPart[];
-        if (newer || hasCenterFileRefs(newerParts)) {
-          if (hasCenterFileRefs(draftBodyPartsSnapshot) || hasCenterFileRefs(newerParts)) {
-            const origParts = draftBodyPartsSnapshot.length > 0
-              ? draftBodyPartsSnapshot
-              : plainTextToBodyParts(draftSnapshot);
-            const nextParts = newerParts.length > 0 ? newerParts : plainTextToBodyParts(newer);
-            const groups = [origParts, nextParts].filter(group => group.length > 0);
-            restoredParts = groups.length > 0 ? mergeBodyPartsList(groups, '\n') : [];
-            restored = flattenBodyParts(restoredParts);
-          } else {
-            restored = draftSnapshot ? `${draftSnapshot}\n${newer}` : newer;
-            restoredParts = plainTextToBodyParts(restored);
-          }
-        } else {
-          restored = draftSnapshot;
-          restoredParts = draftBodyPartsSnapshot.length > 0
-            ? draftBodyPartsSnapshot
-            : plainTextToBodyParts(draftSnapshot);
-        }
-        const existingAtts = chatDraftAttachmentsRef.current;
-        const sameAtts = existingAtts.length === draftAttachmentMetas.length &&
-          existingAtts.every((a, i) => a.id === draftAttachmentMetas[i]?.id);
-        const restoredAtts = existingAtts.length > 0 && !sameAtts
-          ? dedupeAttachmentMetas(existingAtts, draftAttachmentMetas, IMAGE_MAX_COUNT)
-          : draftAttachmentMetas;
-        chatDraftRef.current = restored;
-        chatDraftBodyPartsRef.current = restoredParts;
-        chatDraftAttachmentsRef.current = restoredAtts;
-        setChatDraft(restored);
-        setChatDraftBodyParts(restoredParts);
-        setChatDraftAttachments(restoredAtts);
+        // 失败回填不同于队列撤回：保留空白和芯片，非空两段之间只加一个换行。
+        const bodyParts = mergeBodyPartsList([draftSnapshot.bodyParts, newer.bodyParts], '\n');
+        commitChatDraft({
+          text: flattenBodyParts(bodyParts),
+          bodyParts,
+          attachments: dedupeAttachmentMetas(newer.attachments, draftSnapshot.attachments, IMAGE_MAX_COUNT),
+        });
         if (pastedTextsSnapshot.length > 0) {
           const restoredPasted = [...pastedTextsSnapshot, ...localPastedTextsRef.current];
           localPastedTextsRef.current = restoredPasted;
@@ -5487,16 +5424,16 @@ export function HostPage({
     });
     requestAnimationFrame(() => composerEditorRef.current?.focus());
   }
-  const effectiveLocalDraft = activeEditing ? activeEditing.text : chatDraft;
+  const effectiveLocalDraft = activeEditing?.text ?? chatDraft.text;
   const effectiveLocalBodyParts = useMemo<BodyPart[]>(() => {
     if (activeEditing) {
       return activeEditing.bodyParts && activeEditing.bodyParts.length > 0
         ? activeEditing.bodyParts
         : plainTextToBodyParts(activeEditing.text);
     }
-    return chatDraftBodyParts;
-  }, [activeEditing, chatDraftBodyParts]);
-  const effectiveLocalAttachments = activeEditing ? activeEditing.attachments : chatDraftAttachments;
+    return chatDraft.bodyParts;
+  }, [activeEditing, chatDraft.bodyParts]);
+  const effectiveLocalAttachments = activeEditing?.attachments ?? chatDraft.attachments;
 
   // 只有编辑不再属于当前可写历史时才放弃；等待中的草稿保留，自身不触发提交。
   useEffect(() => {
@@ -5556,16 +5493,13 @@ export function HostPage({
     if (bot.hostKind === 'local') {
       const editor: QueueRecallEditor = {
         focus: () => composerEditorRef.current?.focus(),
-        current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftAttachmentsRef.current,
+        current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftRef.current.attachments,
         merge(texts, images, parts) {
-          const next = mergeRecalledParts(chatDraftRef.current, chatDraftBodyPartsRef.current, texts, parts);
-          const nextImages = dedupeAttachmentMetas(chatDraftAttachmentsRef.current, images, IMAGE_MAX_COUNT);
-          chatDraftRef.current = next.text;
-          chatDraftBodyPartsRef.current = next.bodyParts;
-          chatDraftAttachmentsRef.current = nextImages;
-          setChatDraft(next.text);
-          setChatDraftBodyParts(next.bodyParts);
-          setChatDraftAttachments(nextImages);
+          const draft = chatDraftRef.current;
+          commitChatDraft({
+            ...mergeRecalledParts(draft.text, draft.bodyParts, texts, parts),
+            attachments: dedupeAttachmentMetas(draft.attachments, images, IMAGE_MAX_COUNT),
+          });
         },
       };
       return {
@@ -6311,7 +6245,7 @@ export function HostPage({
       if (targetEditEntryId !== undefined) {
         return editingTurnRef.current?.attachments ?? null;
       }
-      return chatDraftAttachmentsRef.current;
+      return chatDraftRef.current.attachments;
     };
     const initialList = getCurrentList();
     if (!initialList) return;
@@ -6354,13 +6288,14 @@ export function HostPage({
             ? { ...prev, attachments: [...prev.attachments, att] }
             : prev,
         );
-      } else if (!chatDraftAttachmentsRef.current.some(a => a.id === att.id)) {
-        const next = [...chatDraftAttachmentsRef.current, att];
-        chatDraftAttachmentsRef.current = next;
-        setChatDraftAttachments(next);
+      } else {
+        const draft = chatDraftRef.current;
+        if (!draft.attachments.some(a => a.id === att.id)) {
+          commitChatDraft({ ...draft, attachments: [...draft.attachments, att] });
+        }
       }
     }
-  }, [isSameChatComposerSession, t]);
+  }, [commitChatDraft, isSameChatComposerSession, t]);
 
   const pickLocalImages = useCallback((source: 'photos' | 'camera', pastedFiles?: File[]) => {
     if (pastedFiles && pastedFiles.length === 0) return;
@@ -6424,14 +6359,8 @@ export function HostPage({
     disabled: !activeChatScope || Boolean(slashBusy) || Boolean(activeEditing) ||
       hasCenterFileRefs(effectiveLocalBodyParts) ||
       sendingReceipt,
-    onText: text => {
-      const nextParts = plainTextToBodyParts(text);
-      chatDraftRef.current = text;
-      chatDraftBodyPartsRef.current = nextParts;
-      setChatDraft(text);
-      setChatDraftBodyParts(nextParts);
-    },
-    onRun: command => void action.run(() => runSlashCommand(command)),
+    onText: text => commitChatDraft({ ...chatDraftRef.current, text, bodyParts: plainTextToBodyParts(text) }),
+    onRun: command => void action.run(() => runSlashCommand(command, chatDraftRef.current)),
     onOpenModel: () => handleOpenChatModelRef.current(),
     onOpenContext: () => setChatPopover('context'),
   });
@@ -6562,21 +6491,14 @@ export function HostPage({
         if (activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current) {
           setPendingRemoteQuote(prev => ({ seq: (prev?.seq ?? 0) + 1, text: reply, mode: 'append' }));
         } else {
-          const prevParts =
-            chatDraftBodyPartsRef.current.length > 0
-              ? chatDraftBodyPartsRef.current
-              : plainTextToBodyParts(chatDraftRef.current);
-          const nextParts = appendTextToBodyParts(prevParts, reply, '\n');
-          const nextText = flattenBodyParts(nextParts);
-          chatDraftRef.current = nextText;
-          chatDraftBodyPartsRef.current = nextParts;
-          setChatDraft(nextText);
-          setChatDraftBodyParts(nextParts);
+          const draft = chatDraftRef.current;
+          const bodyParts = appendTextToBodyParts(draft.bodyParts, reply);
+          commitChatDraft({ ...draft, text: flattenBodyParts(bodyParts), bodyParts });
         }
       }
       return { selected: selection.email };
     },
-    [activeBot, localHost?.deviceId, remoteConnected, t],
+    [activeBot, commitChatDraft, localHost?.deviceId, remoteConnected, t],
   );
   const openBotBrowser = useCallback(() => {
     if (!activeBot) return;
@@ -7551,9 +7473,8 @@ export function HostPage({
             if (activeEditing) {
               setEditingTurn(prev => (prev ? { ...prev, attachments: prev.attachments.filter((_, i) => i !== index) } : null));
             } else {
-              const next = chatDraftAttachmentsRef.current.filter((_, i) => i !== index);
-              chatDraftAttachmentsRef.current = next;
-              setChatDraftAttachments(next);
+              const draft = chatDraftRef.current;
+              commitChatDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) });
             }
           }}
           onChangeLocalBodyParts={(nextParts, plainText) => {
@@ -7569,10 +7490,7 @@ export function HostPage({
                   : null,
               );
             } else {
-              chatDraftRef.current = plainText;
-              chatDraftBodyPartsRef.current = nextParts;
-              setChatDraft(plainText);
-              setChatDraftBodyParts(nextParts);
+              commitChatDraft({ ...chatDraftRef.current, text: plainText, bodyParts: nextParts });
             }
           }}
           composerEditorRef={composerEditorRef}
