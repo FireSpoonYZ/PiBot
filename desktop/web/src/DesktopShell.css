@@ -1,7 +1,6 @@
 /* Desktop navigation and full-canvas workspaces. */
 .desktop-shell {
   --page-gutter: var(--space-6);
-  --reading-width: 800px;
 }
 
 .desktop-rail {

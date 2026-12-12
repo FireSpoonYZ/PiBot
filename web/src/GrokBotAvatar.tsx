@@ -1591,19 +1591,6 @@ export function GrokBotWorkingSlot({
     !awaitingResponse &&
     !activeTransientEvent;
 
-  const isShimmeringLabel = Boolean(
-    !isAwaitingUserAnswer &&
-      !awaitingSecurityApproval &&
-      (isBusy ||
-        isStreaming ||
-        isUploading ||
-        isVoiceListening ||
-        isTranscribing ||
-        isRecovering ||
-        isLoadingHistory ||
-        isReflecting),
-  );
-
   const shouldPlayMark =
     !reducedMotion &&
     (hasForegroundInteraction ||
@@ -1648,7 +1635,7 @@ export function GrokBotWorkingSlot({
           interactivePoke={true}
         />
         <span className="sand-activity-mark-label">
-          <span className={`sand-activity-label-text${isShimmeringLabel ? ' is-shimmering' : ''}`}>
+          <span className="sand-activity-label-text">
             {statusText}
             {activity?.webhookStopPending && !isPhaseLed && !settledActivity
               ? t(' · Webhook停止待同步', ' · Webhook stop awaiting sync') : null}

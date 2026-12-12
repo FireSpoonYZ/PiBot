@@ -13,7 +13,7 @@ import {
   buildScheduleSaveAction,
   loadScheduleEditDetail,
   parseScheduleTaskDetail,
-  scheduleRuleFields, scheduleValidationMessage,
+  scheduleRuleFields, scheduleValidationMessage, type ScheduleDraftValidationIssue,
 } from '../../../web/src/scheduleEditing.ts';
 import { useText } from '../../../web/src/ui';
 import { toError } from './api';
@@ -148,6 +148,8 @@ export function BotSchedules({
   const [deleteTarget, setDeleteTarget] = useState<ScheduleTaskItem | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const [validationIssue, setValidationIssue] = useState<ScheduleDraftValidationIssue | null>(null);
   /** 自定义星期选择展开态：repeat=weekly 且非周一~五/周末预设时为 true。 */
   const [customWeekdays, setCustomWeekdays] = useState(false);
   const [draft, setDraft] = useState<ScheduleDraft>({
@@ -263,6 +265,7 @@ export function BotSchedules({
   }
 
   function closeEditor() {
+    setValidationIssue(null);
     editSessionRef.current += 1;
     setEditing(null);
     setEditBaseline(null);
@@ -412,9 +415,18 @@ export function BotSchedules({
     if (!online || busy || !editing) return;
     const built = buildScheduleSaveAction(editing, draft, editing === 'edit' ? editBaseline : null);
     if (!built.ok) {
-      setError(scheduleValidationMessage(built.issue, t));
+      setValidationIssue(built.issue);
+      const target = {
+        missing_text: draft.prompt.trim() ? 'input[type=text]' : 'textarea',
+        invalid_time: 'input[type=time]',
+        missing_weekdays: '.bot-sched-weekday-chip',
+        invalid_date: 'input[type=date]',
+        missing_edit_baseline: '.bot-sched-form-actions .is-ghost',
+      }[built.issue];
+      editorRef.current?.querySelector<HTMLElement>(target)?.focus();
       return;
     }
+    setValidationIssue(null);
     if (built.input === null) {
       editSessionRef.current += 1;
       setEditing(null);
@@ -468,10 +480,12 @@ export function BotSchedules({
     <div className="bot-schedules-panel">
       {/* Top bar: timezone caption + refresh / create actions */}
       <div className="bot-sched-topbar">
-        <span className="bot-sched-count">
-          <CalendarClock size={18} aria-hidden="true" />
-          <span>{timeZone || t('定时任务', 'Schedules')}</span>
-        </span>
+        {timeZone ? (
+          <span className="bot-sched-count">
+            <CalendarClock size={18} aria-hidden="true" />
+            <span>{timeZone}</span>
+          </span>
+        ) : null}
         <div className="bot-sched-topbar-actions">
           <IconButton
             label={loading ? t('刷新中…', 'Refreshing…') : t('刷新定时任务', 'Refresh schedules')}
@@ -524,10 +538,13 @@ export function BotSchedules({
 
       {editing ? (
         /* ————— Create / Edit form (flat hairline sections) ————— */
-        <div className="bot-sched-form">
+        <div className="bot-sched-form" ref={editorRef} onChange={() => setValidationIssue(null)}>
           <h5 className="bot-sched-form-title">
             {editing === 'edit' ? t('编辑定时任务', 'Edit schedule') : t('新建定时任务', 'New schedule')}
           </h5>
+          {validationIssue ? (
+            <InlineBanner tone="danger" role="alert" compact title={scheduleValidationMessage(validationIssue, t)} />
+          ) : null}
 
           <div className="bot-sched-section">
             <div className="bot-sched-group">
@@ -535,6 +552,7 @@ export function BotSchedules({
                 <label className="bot-sched-field-label" htmlFor="bot-sched-prompt">{t('执行内容', 'Instructions')}</label>
                 <textarea
                   id="bot-sched-prompt"
+                  autoFocus
                   rows={4}
                   value={draft.prompt}
                   disabled={busy}
@@ -615,15 +633,16 @@ export function BotSchedules({
                         aria-pressed={active}
                         aria-label={full ? t(full.zh, full.en) : String(day)}
                         disabled={busy}
-                        onClick={() =>
+                        onClick={() => {
+                          setValidationIssue(null);
                           setDraft((prev) => {
                             const exists = prev.weekdays.includes(day);
                             const next = exists
                               ? prev.weekdays.filter((d) => d !== day)
                               : [...prev.weekdays, day].sort((a, b) => a - b);
                             return { ...prev, weekdays: next };
-                          })
-                        }
+                          });
+                        }}
                       >
                         {short ? t(short.zh, short.en) : day}
                       </button>
