@@ -6439,6 +6439,18 @@ export function HostPage({
   // @lane-hooks:remote-composer
   // ---
   // @lane-hooks:bot-profile
+  // 子页返回时复用原导航条目；重新进入同一 Bot 的资料页则从顶部开始。
+  const profileScrollTops = useMemo(() => new WeakMap<typeof nav.current, number>(), [activeCenter]);
+  const profileEntry = screen === 'bot-profile' && activeBot && nav.current.botKey === activeBot.key
+    ? nav.current : null;
+  const profileScrollRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node || !profileEntry) return;
+    node.scrollTop = profileScrollTops.get(profileEntry) ?? 0;
+    return () => {
+      profileScrollTops.set(profileEntry, node.scrollTop);
+    };
+  }, [profileEntry, profileScrollTops]);
+
   // 资料页即编辑页：从非资料页家族进入或换 Bot 时预填共享编辑态；
   // 从头像/灵魂/电脑等子页返回不重填，保住未保存的输入。
   useLayoutEffect(() => {
@@ -7477,6 +7489,7 @@ export function HostPage({
             activeBotModelSummary={activeBotModelSummary}
             scheduleCount={botMetaMap[activeBot.key]?.scheduleCount ?? 0}
             isBotBusy={isBotBusy}
+            profileScrollRef={profileScrollRef}
             profileManageTriggerRef={profileManageTrigger}
             onBack={closeBotProfile}
             onSave={() => void handleSaveBotEdit('profile')}

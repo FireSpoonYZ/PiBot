@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type RefCallback, type RefObject, type SetStateAction } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -77,6 +77,7 @@ export interface BotProfileScreenProps {
   activeBotModelSummary: FormattedBotModel | null;
   scheduleCount: number;
   isBotBusy: boolean;
+  profileScrollRef: RefCallback<HTMLDivElement>;
   profileManageTriggerRef: RefObject<HTMLButtonElement | null>;
   onBack(): void;
   onSave(): void;
@@ -107,6 +108,7 @@ export function BotProfileScreen({
   activeBotModelSummary,
   scheduleCount,
   isBotBusy,
+  profileScrollRef,
   profileManageTriggerRef,
   onBack,
   onSave,
@@ -180,7 +182,7 @@ export function BotProfileScreen({
         </button>
       </header>
 
-      <div className="grok-subpage-scroll">
+      <div ref={profileScrollRef} className="grok-subpage-scroll">
         <section className="grok-profile-hero">
           <button
             type="button"
