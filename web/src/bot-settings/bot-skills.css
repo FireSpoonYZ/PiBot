@@ -1,7 +1,9 @@
 .bs-skills {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  min-width: 0;
+  gap: var(--space-3, 12px);
+  overflow-wrap: anywhere;
 }
 
 .bs-skills-topbar {
@@ -13,51 +15,35 @@
 }
 
 .bs-skills-topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
+  margin-inline-start: auto;
 }
 
-.bs-skills-learning-card {
-  border-radius: var(--bs-radius, var(--radius-md, 12px));
-  background: var(--bs-card, var(--color-surface-2));
-  overflow: hidden;
+.bs-skills-loading-policy {
+  min-height: var(--tap-min, 44px);
+}
+
+.bs-skills .bs-disclosure-toggle {
+  align-self: stretch;
+  justify-content: space-between;
+  text-align: start;
+}
+
+.bs-skills .bs-disclosure-summary {
+  white-space: normal;
+  text-align: end;
+}
+
+.bs-skills .bs-disclosure-chevron {
+  flex: none;
+}
+
+.bs-skills .bs-row {
+  padding-inline: 0;
 }
 
 .bs-skills-learning-meta {
-  padding: 0 14px var(--space-3, 12px);
+  padding-block: var(--space-2, 8px);
   font-size: var(--text-xs, .78rem);
-  color: var(--color-text-muted, var(--muted));
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2, 8px) 14px;
-}
-
-.bs-skills-adv-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
-  padding: var(--space-3, 12px) 14px;
-}
-
-.bs-skills-adv-footer {
-  padding: 0 14px var(--space-3, 12px);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-}
-
-.bs-skills-consolidate-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  min-height: var(--tap-min, 44px);
-  font-size: var(--text-sm, .84rem);
-  color: var(--color-text, var(--text));
-  cursor: pointer;
 }
 
 .bs-skills-field {
@@ -248,8 +234,8 @@
   border-radius: var(--radius-full, 999px);
   font-size: var(--text-xs, .8rem);
   font-weight: var(--weight-medium, 550);
-  white-space: nowrap;
-  flex-shrink: 0;
+  max-width: 100%;
+  white-space: normal;
   color: var(--color-text-muted, var(--muted));
   background: var(--bs-card, var(--color-surface-2));
   cursor: pointer;
@@ -336,9 +322,16 @@
 }
 
 @media (max-width: 600px) {
-  .bs-skills-adv-grid {
-    grid-template-columns: 1fr;
+  .bs-skills .bs-btn,
+  .bs-skills .bs-badge {
+    max-width: 100%;
+    white-space: normal;
   }
+
+  .bs-skills .bs-segmented {
+    min-width: 0;
+  }
+
   .bs-skills-prefix-select,
   .bs-skills-filename-input {
     width: 100%;

@@ -5,6 +5,8 @@ import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import { LabelStack } from '../layout';
+import { LearningPolicyFields } from '../learning/LearningPolicyFields';
+import { useLearningPolicy } from '../learning/useLearningPolicy';
 import { BotMemorySection } from '../memory/BotMemorySection';
 import { isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
@@ -38,7 +40,6 @@ import {
 import type {
   ActivePairingCodeInfo,
   BotCapabilityEntry,
-  BotLearningStatus,
   BotModelConfig,
   CenterBotRef,
   CenterDevice,
@@ -148,16 +149,6 @@ interface SavedBotProfileSnapshot {
   cwd: string;
 }
 
-interface SavedLearningScheduleSnapshot {
-  memoryEvery: number;
-  skillEvery: number;
-  intervalHours: number;
-  minIdleHours: number;
-  staleAfterDays: number;
-  archiveAfterDays: number;
-  consolidate: boolean;
-}
-
 export function DevicesTab({
   api,
   active = true,
@@ -263,7 +254,6 @@ export function DevicesTab({
   const [cfgLoading, setCfgLoading] = useState(false);
   const [cfgModelBusy, setCfgModelBusy] = useState(false);
   const [cfgProfileBusy, setCfgProfileBusy] = useState(false);
-  const [cfgLearningBusy, setCfgLearningBusy] = useState(false);
   const [togglingCapId, setTogglingCapId] = useState<string | null>(null);
   const [cfgInlineError, setCfgInlineError] = useState('');
   const [cfgInlineNotice, setCfgInlineNotice] = useState('');
@@ -279,22 +269,11 @@ export function DevicesTab({
   const [cfgModel, setCfgModel] = useState<BotModelConfig | null>(null);
   const [cfgCaps, setCfgCaps] = useState<BotCapabilityEntry[]>([]);
   const [memoryPolicySupported, setMemoryPolicySupported] = useState(false);
-  const [cfgLearning, setCfgLearning] = useState<BotLearningStatus | null>(null);
-  const [learnMemoryEvery, setLearnMemoryEvery] = useState(5);
-  const [learnSkillEvery, setLearnSkillEvery] = useState(10);
-  const [learnIntervalHours, setLearnIntervalHours] = useState(12);
-  const [learnMinIdleHours, setLearnMinIdleHours] = useState(2);
-  const [learnStaleAfterDays, setLearnStaleAfterDays] = useState(14);
-  const [learnArchiveAfterDays, setLearnArchiveAfterDays] = useState(30);
-  const [learnConsolidate, setLearnConsolidate] = useState(false);
-  const [savedLearningSchedule, setSavedLearningSchedule] = useState<SavedLearningScheduleSnapshot>({
-    memoryEvery: 5,
-    skillEvery: 10,
-    intervalHours: 12,
-    minIdleHours: 2,
-    staleAfterDays: 14,
-    archiveAfterDays: 30,
-    consolidate: false,
+  const policy = useLearningPolicy({
+    api,
+    deviceId: cfgBot?.deviceId ?? '',
+    botId: cfgBot?.botId ?? '',
+    active: active && Boolean(cfgBot) && cfgTab === 'learning',
   });
 
   const refreshRuntimeStatuses = useCallback(
@@ -463,25 +442,6 @@ export function DevicesTab({
     return () => window.clearInterval(timer);
   }, [active, devices.length, hasInFlightRuntime, refreshRuntimeStatuses]);
 
-  // Poll active learning job status while viewing the Bot learning section
-  const activeLearningJobId = cfgLearning?.activeJob?.jobId ?? null;
-  useEffect(() => {
-    if (!active || !cfgBot || cfgTab !== 'learning' || !activeLearningJobId) return;
-    const targetDeviceId = cfgBot.deviceId;
-    const targetBotId = cfgBot.botId;
-    const gen = botEditorGenRef.current;
-    const timer = window.setInterval(() => {
-      void api
-        .getBotLearningStatus(targetDeviceId, targetBotId)
-        .then(refreshed => {
-          if (botEditorGenRef.current !== gen) return;
-          setCfgLearning(refreshed);
-        })
-        .catch(() => {});
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [active, activeLearningJobId, api, cfgBot, cfgTab]);
-
   // Countdown tick & pairing status poll (paused when tab is hidden)
   useEffect(() => {
     if (!active || !pendingPairing) return;
@@ -528,7 +488,6 @@ export function DevicesTab({
     setCfgLoading(false);
     setCfgProfileBusy(false);
     setCfgModelBusy(false);
-    setCfgLearningBusy(false);
     setTogglingCapId(null);
     setCfgInlineError('');
     setCfgInlineNotice('');
@@ -780,7 +739,6 @@ export function DevicesTab({
     setMemoryPolicySupported(false);
     setCfgProfileBusy(false);
     setCfgModelBusy(false);
-    setCfgLearningBusy(false);
     setTogglingCapId(null);
     setCfgInlineError('');
     setCfgInlineNotice('');
@@ -794,14 +752,12 @@ export function DevicesTab({
     setSavedProfile({ name: initName, description: initDesc, cwd: initCwd });
     setCfgModel(null);
     setCfgCaps([]);
-    setCfgLearning(null);
     setCfgLoading(true);
     try {
-      const [modelCfg, cwdCfg, capsList, learningRes] = await Promise.all([
+      const [modelCfg, cwdCfg, capsList] = await Promise.all([
         api.getBotModelConfig(bot.deviceId, bot.botId).catch(() => null),
         api.getBotCwd(bot.deviceId, bot.botId).catch(() => null),
         api.listBotCapabilities(bot.deviceId, bot.botId).catch(() => [] as BotCapabilityEntry[]),
-        api.getBotLearningStatus(bot.deviceId, bot.botId).catch(() => null),
       ]);
       if (gen !== botEditorGenRef.current) return;
       modelReads.current.editor = read;
@@ -813,26 +769,6 @@ export function DevicesTab({
         setSavedProfile(prev => ({ ...prev, cwd: nextCwd }));
       }
       setCfgCaps(capsList);
-      if (learningRes) {
-        setCfgLearning(learningRes);
-        const snap: SavedLearningScheduleSnapshot = {
-          memoryEvery: learningRes.settings.review.memoryEvery,
-          skillEvery: learningRes.settings.review.skillEvery,
-          intervalHours: learningRes.settings.curator.intervalHours,
-          minIdleHours: learningRes.settings.curator.minIdleHours,
-          staleAfterDays: learningRes.settings.curator.staleAfterDays,
-          archiveAfterDays: learningRes.settings.curator.archiveAfterDays,
-          consolidate: Boolean(learningRes.settings.curator.consolidate),
-        };
-        setLearnMemoryEvery(snap.memoryEvery);
-        setLearnSkillEvery(snap.skillEvery);
-        setLearnIntervalHours(snap.intervalHours);
-        setLearnMinIdleHours(snap.minIdleHours);
-        setLearnStaleAfterDays(snap.staleAfterDays);
-        setLearnArchiveAfterDays(snap.archiveAfterDays);
-        setLearnConsolidate(snap.consolidate);
-        setSavedLearningSchedule(snap);
-      }
     } catch (err) {
       if (gen !== botEditorGenRef.current) return;
       setCfgInlineError(errorMessage(err, t('读取 Bot 配置失败，请返回重试', 'Failed to load Bot settings. Return and try again.')));
@@ -1005,157 +941,6 @@ export function DevicesTab({
     }
   };
 
-  const handleToggleLearning = async (nextEnabled: boolean) => {
-    if (!cfgBot || !cfgLearning) return;
-    const targetDeviceId = cfgBot.deviceId;
-    const targetBotId = cfgBot.botId;
-    const gen = botEditorGenRef.current;
-    setCfgLearningBusy(true);
-    setCfgInlineError('');
-    setCfgInlineNotice('');
-    try {
-      const res = await api.configureBotLearning(targetDeviceId, targetBotId, cfgLearning.settings.revision, {
-        review: { enabled: nextEnabled },
-      });
-      if (botEditorGenRef.current !== gen) return;
-      setCfgLearning(prev =>
-        prev?.deviceId === targetDeviceId && prev.botId === targetBotId
-          ? { ...prev, settings: res.settings }
-          : prev,
-      );
-      setCfgInlineNotice(
-        nextEnabled
-          ? t('已开启自动反思', 'Automatic reflection enabled')
-          : t('已关闭自动反思', 'Automatic reflection disabled'),
-      );
-    } catch (err) {
-      if (botEditorGenRef.current === gen) {
-        setCfgInlineError(errorMessage(err, t('更新自动反思设置失败，请重试', 'Failed to update automatic reflection. Please try again.')));
-      }
-    } finally {
-      if (botEditorGenRef.current === gen) setCfgLearningBusy(false);
-    }
-  };
-
-  const handleTriggerReview = async (mode: 'review' | 'curate') => {
-    if (!cfgBot) return;
-    const targetDeviceId = cfgBot.deviceId;
-    const targetBotId = cfgBot.botId;
-    const gen = botEditorGenRef.current;
-    setCfgLearningBusy(true);
-    setCfgInlineError('');
-    setCfgInlineNotice('');
-    try {
-      const res = await api.triggerBotLearning(targetDeviceId, targetBotId, mode);
-      const refreshed = await api.getBotLearningStatus(targetDeviceId, targetBotId).catch(() => null);
-      if (botEditorGenRef.current !== gen) return;
-      if (refreshed) setCfgLearning(refreshed);
-      setCfgInlineNotice(
-        res.reason ||
-          (mode === 'review'
-            ? t('已提交复盘任务', 'Review task submitted')
-            : t('已提交整理任务', 'Curate task submitted')),
-      );
-    } catch (err) {
-      if (botEditorGenRef.current === gen) {
-        setCfgInlineError(errorMessage(err, t('触发学习任务失败，请确认 Bot 在线后重试', 'Failed to trigger learning task. Verify the Bot is online and retry.')));
-      }
-    } finally {
-      if (botEditorGenRef.current === gen) setCfgLearningBusy(false);
-    }
-  };
-
-  const handleCancelLearningJob = async (jobId: string) => {
-    if (!cfgBot || !jobId) return;
-    const targetDeviceId = cfgBot.deviceId;
-    const targetBotId = cfgBot.botId;
-    const gen = botEditorGenRef.current;
-    setCfgLearningBusy(true);
-    setCfgInlineError('');
-    setCfgInlineNotice('');
-    try {
-      await api.cancelBotLearning(targetDeviceId, targetBotId, jobId);
-      const refreshed = await api.getBotLearningStatus(targetDeviceId, targetBotId).catch(() => null);
-      if (botEditorGenRef.current !== gen) return;
-      if (refreshed) setCfgLearning(refreshed);
-      setCfgInlineNotice(t('已请求取消学习任务', 'Cancellation requested for learning job'));
-    } catch (err) {
-      if (botEditorGenRef.current === gen) {
-        setCfgInlineError(errorMessage(err, t('取消学习任务失败，请刷新后重试', 'Failed to cancel learning job. Refresh and retry.')));
-      }
-    } finally {
-      if (botEditorGenRef.current === gen) setCfgLearningBusy(false);
-    }
-  };
-
-  const handleDiscardLearningSchedule = () => {
-    setLearnMemoryEvery(savedLearningSchedule.memoryEvery);
-    setLearnSkillEvery(savedLearningSchedule.skillEvery);
-    setLearnIntervalHours(savedLearningSchedule.intervalHours);
-    setLearnMinIdleHours(savedLearningSchedule.minIdleHours);
-    setLearnStaleAfterDays(savedLearningSchedule.staleAfterDays);
-    setLearnArchiveAfterDays(savedLearningSchedule.archiveAfterDays);
-    setLearnConsolidate(savedLearningSchedule.consolidate);
-    setCfgInlineError('');
-  };
-
-  const handleSaveLearningAdvanced = async () => {
-    if (!cfgBot || !cfgLearning) return;
-    const targetDeviceId = cfgBot.deviceId;
-    const targetBotId = cfgBot.botId;
-    const gen = botEditorGenRef.current;
-    const nextMemoryEvery = Math.max(1, Math.round(Number(learnMemoryEvery) || 5));
-    const nextSkillEvery = Math.max(1, Math.round(Number(learnSkillEvery) || 10));
-    const nextIntervalHours = Math.max(1, Math.round(Number(learnIntervalHours) || 12));
-    const parsedMinIdle = Number(learnMinIdleHours);
-    const nextMinIdleHours = Number.isFinite(parsedMinIdle) && parsedMinIdle >= 0 ? parsedMinIdle : 2;
-    const nextStaleAfterDays = Math.max(1, Math.round(Number(learnStaleAfterDays) || 14));
-    const nextArchiveAfterDays = Math.max(1, Math.round(Number(learnArchiveAfterDays) || 30));
-    const nextConsolidate = Boolean(learnConsolidate);
-
-    setCfgLearningBusy(true);
-    setCfgInlineError('');
-    setCfgInlineNotice('');
-    try {
-      const res = await api.configureBotLearning(targetDeviceId, targetBotId, cfgLearning.settings.revision, {
-        review: { memoryEvery: nextMemoryEvery, skillEvery: nextSkillEvery },
-        curator: {
-          intervalHours: nextIntervalHours,
-          minIdleHours: nextMinIdleHours,
-          staleAfterDays: nextStaleAfterDays,
-          archiveAfterDays: nextArchiveAfterDays,
-          consolidate: nextConsolidate,
-        },
-      });
-      if (botEditorGenRef.current !== gen) return;
-      setCfgLearning(prev => (prev ? { ...prev, settings: res.settings } : prev));
-      const snap: SavedLearningScheduleSnapshot = {
-        memoryEvery: res.settings.review.memoryEvery,
-        skillEvery: res.settings.review.skillEvery,
-        intervalHours: res.settings.curator.intervalHours,
-        minIdleHours: res.settings.curator.minIdleHours,
-        staleAfterDays: res.settings.curator.staleAfterDays,
-        archiveAfterDays: res.settings.curator.archiveAfterDays,
-        consolidate: Boolean(res.settings.curator.consolidate),
-      };
-      setLearnMemoryEvery(snap.memoryEvery);
-      setLearnSkillEvery(snap.skillEvery);
-      setLearnIntervalHours(snap.intervalHours);
-      setLearnMinIdleHours(snap.minIdleHours);
-      setLearnStaleAfterDays(snap.staleAfterDays);
-      setLearnArchiveAfterDays(snap.archiveAfterDays);
-      setLearnConsolidate(snap.consolidate);
-      setSavedLearningSchedule(snap);
-      setCfgInlineNotice(t('学习周期与整理参数已保存', 'Learning schedule and curator settings saved'));
-    } catch (err) {
-      if (botEditorGenRef.current === gen) {
-        setCfgInlineError(errorMessage(err, t('保存学习参数失败，请检查数值后重试', 'Failed to save learning parameters. Check the values and try again.')));
-      }
-    } finally {
-      if (botEditorGenRef.current === gen) setCfgLearningBusy(false);
-    }
-  };
-
   const globalDefaultName = useMemo(() => {
     if (!picker?.defaultModel) return t('未设置', 'Not set');
     const found = picker.models.find(m => m.modelRef === picker.defaultModel);
@@ -1251,14 +1036,8 @@ export function DevicesTab({
       cfgName !== savedProfile.name ||
       cfgDesc !== savedProfile.description ||
       cfgCwd !== savedProfile.cwd;
-    const learningDirty =
-      Number(learnMemoryEvery) !== savedLearningSchedule.memoryEvery ||
-      Number(learnSkillEvery) !== savedLearningSchedule.skillEvery ||
-      Number(learnIntervalHours) !== savedLearningSchedule.intervalHours ||
-      Number(learnMinIdleHours) !== savedLearningSchedule.minIdleHours ||
-      Number(learnStaleAfterDays) !== savedLearningSchedule.staleAfterDays ||
-      Number(learnArchiveAfterDays) !== savedLearningSchedule.archiveAfterDays ||
-      learnConsolidate !== savedLearningSchedule.consolidate;
+    const cfgLearning = policy.status;
+    const jobActive = cfgLearning?.activeJob?.status === 'running' || cfgLearning?.activeJob?.status === 'queued';
 
     return (
       <div className="ca-form-stack">
@@ -1476,13 +1255,22 @@ export function DevicesTab({
             )}
 
             {cfgTab === 'learning' && (
-              <section className="ca-section">
-                {!cfgLearning ? (
-                  <div className="ca-empty">
-                    {t('当前 Bot 暂不支持自主学习或未能读取学习状态', 'This Bot does not support self-learning yet, or status is unavailable')}
-                  </div>
-                ) : (
-                  <>
+              <>
+                {policy.error && (
+                  <CaNotice tone="danger" action={
+                    <button type="button" className="ca-btn ca-btn-sm" disabled={!!policy.busy} onClick={() => void policy.refresh()}>
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{t('重试', 'Retry')}</span>
+                    </button>
+                  }>
+                    {policy.error}
+                  </CaNotice>
+                )}
+                {!cfgLearning && !policy.error && (
+                  <CaSectionSkeleton rows={2} headWidth={140} trailingWidth={88} label={t('正在加载学习状态…', 'Loading learning status…')} />
+                )}
+                {cfgLearning && (
+                  <section className="ca-section">
                     <div className="ca-section-head">
                       <div>
                         <h3 className="ca-section-title">{t('自动反思', 'Automatic reflection')}</h3>
@@ -1492,9 +1280,9 @@ export function DevicesTab({
                       </div>
                       <CaSwitch
                         checked={cfgLearning.settings.review.enabled !== false}
-                        disabled={cfgLearningBusy}
+                        disabled={!!policy.busy || policy.conflict}
                         label={t('自动反思', 'Automatic reflection')}
-                        onChange={next => void handleToggleLearning(next)}
+                        onChange={next => void policy.toggleReview(next)}
                       />
                     </div>
                     <div className="ca-section-body ca-form-stack">
@@ -1502,16 +1290,16 @@ export function DevicesTab({
                         <button
                           type="button"
                           className="ca-btn ca-btn-primary ca-btn-sm"
-                          disabled={cfgLearningBusy}
-                          onClick={() => void handleTriggerReview('review')}
+                          disabled={!!policy.busy || jobActive}
+                          onClick={() => void policy.trigger('review')}
                         >
                           {t('立即复盘', 'Review Now')}
                         </button>
                         <button
                           type="button"
                           className="ca-btn ca-btn-sm"
-                          disabled={cfgLearningBusy}
-                          onClick={() => void handleTriggerReview('curate')}
+                          disabled={!!policy.busy || jobActive}
+                          onClick={() => void policy.trigger('curate')}
                         >
                           {t('整理记忆与技能', 'Curate Memory & Skills')}
                         </button>
@@ -1530,12 +1318,12 @@ export function DevicesTab({
                               {t(`进行中任务：${cfgLearning.activeJob.mode} (${cfgLearning.activeJob.jobId.slice(0, 8)})`, `Active job: ${cfgLearning.activeJob.mode} (${cfgLearning.activeJob.jobId.slice(0, 8)})`)}
                             </span>
                           </div>
-                          {(cfgLearning.activeJob.status === 'running' || cfgLearning.activeJob.status === 'queued') && (
+                          {jobActive && (
                             <button
                               type="button"
                               className="ca-btn ca-btn-danger ca-btn-sm"
-                              disabled={cfgLearningBusy}
-                              onClick={() => void handleCancelLearningJob(cfgLearning.activeJob!.jobId)}
+                              disabled={!!policy.busy}
+                              onClick={() => void policy.cancel()}
                             >
                               {t('取消学习任务', 'Cancel job')}
                             </button>
@@ -1543,135 +1331,17 @@ export function DevicesTab({
                         </div>
                       )}
 
-                      <CaDisclosure title={t('高级学习周期与整理参数', 'Advanced Learning & Curator Settings')}>
-                        <div className="ca-form-stack">
-                          <div className="ca-grid-2">
-                            <div className="ca-field">
-                              <label className="ca-field-label" htmlFor={`${idPrefix}-learn-memory-every`}>
-                                {t('记忆复盘间隔（轮次）', 'Memory review interval (turns)')}
-                              </label>
-                              <input
-                                id={`${idPrefix}-learn-memory-every`}
-                                type="number"
-                                min={1}
-                                className="ca-input ca-num"
-                                disabled={cfgLearningBusy}
-                                value={learnMemoryEvery}
-                                onChange={e => setLearnMemoryEvery(Number(e.target.value))}
-                              />
-                            </div>
-                            <div className="ca-field">
-                              <label className="ca-field-label" htmlFor={`${idPrefix}-learn-skill-every`}>
-                                {t('技能提炼间隔（迭代）', 'Skill extraction interval (iterations)')}
-                              </label>
-                              <input
-                                id={`${idPrefix}-learn-skill-every`}
-                                type="number"
-                                min={1}
-                                className="ca-input ca-num"
-                                disabled={cfgLearningBusy}
-                                value={learnSkillEvery}
-                                onChange={e => setLearnSkillEvery(Number(e.target.value))}
-                              />
-                            </div>
-                            <div className="ca-field">
-                              <label className="ca-field-label" htmlFor={`${idPrefix}-learn-interval-hours`}>
-                                {t('整理周期（小时）', 'Curation interval (hours)')}
-                              </label>
-                              <input
-                                id={`${idPrefix}-learn-interval-hours`}
-                                type="number"
-                                min={1}
-                                className="ca-input ca-num"
-                                disabled={cfgLearningBusy}
-                                value={learnIntervalHours}
-                                onChange={e => setLearnIntervalHours(Number(e.target.value))}
-                              />
-                            </div>
-                            <div className="ca-field">
-                              <label className="ca-field-label" htmlFor={`${idPrefix}-learn-min-idle-hours`}>
-                                {t('最小空闲时间（小时）', 'Minimum idle time (hours)')}
-                              </label>
-                              <input
-                                id={`${idPrefix}-learn-min-idle-hours`}
-                                type="number"
-                                min={0}
-                                className="ca-input ca-num"
-                                disabled={cfgLearningBusy}
-                                value={learnMinIdleHours}
-                                onChange={e => setLearnMinIdleHours(Number(e.target.value))}
-                              />
-                            </div>
-                            <div className="ca-field">
-                              <label className="ca-field-label" htmlFor={`${idPrefix}-learn-stale-days`}>
-                                {t('陈旧判定阈值（天）', 'Stale threshold (days)')}
-                              </label>
-                              <input
-                                id={`${idPrefix}-learn-stale-days`}
-                                type="number"
-                                min={1}
-                                className="ca-input ca-num"
-                                disabled={cfgLearningBusy}
-                                value={learnStaleAfterDays}
-                                onChange={e => setLearnStaleAfterDays(Number(e.target.value))}
-                              />
-                            </div>
-                            <div className="ca-field">
-                              <label className="ca-field-label" htmlFor={`${idPrefix}-learn-archive-days`}>
-                                {t('自动归档阈值（天）', 'Archive threshold (days)')}
-                              </label>
-                              <input
-                                id={`${idPrefix}-learn-archive-days`}
-                                type="number"
-                                min={1}
-                                className="ca-input ca-num"
-                                disabled={cfgLearningBusy}
-                                value={learnArchiveAfterDays}
-                                onChange={e => setLearnArchiveAfterDays(Number(e.target.value))}
-                              />
-                            </div>
-                          </div>
-                          <div className="ca-inline-between">
-                            <div>
-                              <div className="ca-field-label">{t('合并相似技能与记忆', 'Consolidate overlapping entries')}</div>
-                              <div className="ca-muted">
-                                {t('整理时允许自动合并重复或高度重叠的条目', 'Allow curator runs to merge duplicate or overlapping skills and memories')}
-                              </div>
-                            </div>
-                            <CaSwitch
-                              checked={learnConsolidate}
-                              disabled={cfgLearningBusy}
-                              label={t('合并相似技能与记忆', 'Consolidate overlapping entries')}
-                              onChange={setLearnConsolidate}
-                            />
-                          </div>
-                          <div className="ca-form-actions">
-                            <button
-                              type="button"
-                              className="ca-btn ca-btn-sm"
-                              disabled={cfgLearningBusy || !learningDirty}
-                              onClick={handleDiscardLearningSchedule}
-                            >
-                              {t('还原更改', 'Discard changes')}
-                            </button>
-                            <button
-                              type="button"
-                              className="ca-btn ca-btn-primary ca-btn-sm"
-                              disabled={cfgLearningBusy || !learningDirty}
-                              onClick={() => void handleSaveLearningAdvanced()}
-                            >
-                              <LabelStack
-                                active={cfgLearningBusy ? t('保存中…', 'Saving…') : t('保存学习周期', 'Save Schedule')}
-                                labels={[t('保存学习周期', 'Save Schedule'), t('保存中…', 'Saving…')]}
-                              />
-                            </button>
-                          </div>
-                        </div>
+                      <CaDisclosure title={policy.conflict
+                        ? t('高级学习 · 配置冲突', 'Advanced learning · Conflict')
+                        : policy.dirty
+                          ? t('高级学习 · 未保存', 'Advanced learning · Unsaved')
+                          : t('高级学习', 'Advanced learning')}>
+                        <LearningPolicyFields policy={policy} variant="center" disabled={!!policy.busy} />
                       </CaDisclosure>
                     </div>
-                  </>
+                  </section>
                 )}
-              </section>
+              </>
             )}
           </>
         )}

@@ -1116,7 +1116,7 @@ function BotSettingsSession({
       {studioTab === 'skills' && identity ? (
         <div role="tabpanel" aria-label="技能 (Skills)" style={{ minWidth: 0 }}>
           <BotSkillsPage
-            key={`${identity.targetDeviceId}\u0000${botId}`}
+            key={botPanelIdentityKey}
             api={api}
             identity={identity}
             deviceId={identity.targetDeviceId}
