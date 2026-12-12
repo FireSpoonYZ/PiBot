@@ -127,7 +127,7 @@ import {
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
 import { botAvatarKey, initializeBotAvatar, saveCentralBotAvatar, syncBotAvatarConfigs } from './botAvatarSync';
-import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul, type BotPresetItem } from './botPresets';
+import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul, presetDraftFields, type BotPresetItem } from './botPresets';
 import {
   canSteerBotActivity,
   canStopBotActivity,
@@ -3678,26 +3678,21 @@ export function HostPage({
     };
   }, [screen, editMode, presetsIdentityKey, remoteIdentity]);
 
+  const createPresets = remoteConnected && remoteIdentity && remoteClientRef.current ? centerBotPresets : [];
+  const selectedCreatePreset = selectedCreatePresetId
+    ? createPresets.find(item => item.id === selectedCreatePresetId) ?? null
+    : null;
   const handleSelectCreatePreset = (preset: BotPresetItem | null) => {
-    const prevPreset = selectedCreatePresetId
-      ? centerBotPresets.find(item => item.id === selectedCreatePresetId) ?? null
-      : null;
-    if (!preset) {
-      setSelectedCreatePresetId(null);
-      if (prevPreset) {
-        if (editName === prevPreset.role) {
-          setEditName(mustCreatePrimaryBot ? DEFAULT_PRIMARY_ROLE : '');
-        }
-        if (editSubtitle === prevPreset.description) {
-          setEditSubtitle('');
-        }
-      }
-      return;
-    }
-    if (preset.id === selectedCreatePresetId) return;
-    setSelectedCreatePresetId(preset.id);
-    setEditName(preset.role);
-    setEditSubtitle(preset.description);
+    if (preset === selectedCreatePreset) return;
+    const draft = presetDraftFields(
+      { role: editName, description: editSubtitle },
+      selectedCreatePreset,
+      preset,
+      mustCreatePrimaryBot ? DEFAULT_PRIMARY_ROLE : '',
+    );
+    setSelectedCreatePresetId(preset?.id ?? null);
+    setEditName(draft.role);
+    setEditSubtitle(draft.description);
   };
 
   const resolveGroupWriteApi = useCallback((deviceId: string): DesktopPanelApi | null => {
@@ -4578,8 +4573,6 @@ export function HostPage({
         try {
           if (!initializeBotAvatar(created, editAvatarPreset)) warn(t('头像已变更或无法保存。', 'Avatar changed or could not be saved.'));
           setAvatarVersion(v => v + 1);
-          const selectedPreset = remoteConnected && remoteIdentity && api
-            ? centerBotPresets.find(item => item.id === selectedCreatePresetId) : null;
           const centerTarget = api && remoteConnected && remoteIdentity && deviceId &&
             (remoteIdentity.kind === 'relay' || remoteIdentity.targetDeviceId === deviceId)
             ? api.identityForTarget(deviceId) : null;
@@ -4593,8 +4586,8 @@ export function HostPage({
             else await api!.call(targetIdentity!, 'setBotSoul', params);
           };
           let refreshCenter = false;
-          if (selectedPreset) {
-            const presetResult = await applyBotPresetAfterCreate({ preset: selectedPreset, getSoul, setSoul,
+          if (selectedCreatePreset && api) {
+            const presetResult = await applyBotPresetAfterCreate({ preset: selectedCreatePreset, getSoul, setSoul,
               enableSkill: async installationId => {
                 if (!authorized() || !api?.transportConnected || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
                 await api.broker(centerTarget, 'center_bot_capability_set', {
@@ -7821,8 +7814,8 @@ export function HostPage({
           remoteConnected={remoteConnected}
           createModelPicker={createModelPicker}
           createModelLoading={createModelLoading}
-          botPresets={remoteConnected && remoteIdentity && remoteClientRef.current ? centerBotPresets : []}
-          selectedPresetId={selectedCreatePresetId}
+          botPresets={createPresets}
+          selectedPreset={selectedCreatePreset}
           onSelectPreset={handleSelectCreatePreset}
           action={action}
           onBack={() => {

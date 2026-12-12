@@ -42,7 +42,7 @@ export interface CreateBotScreenProps {
   createModelPicker: CenterModelPicker | null;
   createModelLoading: boolean;
   botPresets?: BotPresetItem[];
-  selectedPresetId?: string | null;
+  selectedPreset: BotPresetItem | null;
   onSelectPreset(preset: BotPresetItem | null): void;
   action: ActionController;
   onBack(): void;
@@ -76,7 +76,7 @@ export function CreateBotScreen({
   createModelPicker,
   createModelLoading,
   botPresets = [],
-  selectedPresetId = null,
+  selectedPreset,
   onSelectPreset,
   action,
   onBack,
@@ -87,7 +87,6 @@ export function CreateBotScreen({
   const createNameId = useId();
   const createHostId = useId();
   const primaryLabel = t('设为这台设备的主 Bot', 'Make primary on this device');
-  const selectedPreset = botPresets.find(item => item.id === selectedPresetId) ?? null;
   function modelSummary(selectedRef = '') {
     const modelRef = selectedRef || createModelPicker?.defaultModel;
     const model = createModelPicker?.models.find(item => item.modelRef === modelRef);

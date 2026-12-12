@@ -255,6 +255,7 @@ import {
   formatPresetApplyWarning,
   initialBotModelPatch,
   initialBotSoul,
+  presetDraftFields,
   type BotPresetItem,
 } from '../../../web/src/botPresets';
 import { useNotice } from '../../../web/src/notice';
@@ -814,8 +815,9 @@ function CreateBotForm({
   );
   function handleSelectPreset(preset: BotPresetItem | null) {
     if (busy || locked || preset === selectedPreset) return;
-    if (preset || role === selectedPreset?.role) setRole(preset?.role ?? '');
-    if (preset || description === selectedPreset?.description) setDescription(preset?.description ?? '');
+    const draft = presetDraftFields({ role, description }, selectedPreset, preset);
+    setRole(draft.role);
+    setDescription(draft.description);
     setSelectedPresetId(preset?.id ?? null);
   }
 

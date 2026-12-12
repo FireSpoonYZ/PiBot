@@ -10,6 +10,23 @@ export type { BotPresetCategory };
 export type BotPresetSkillStatus = CenterBotPresetSkill;
 export type BotPresetItem = CenterBotPreset;
 
+type PresetFields = Pick<BotPresetItem, 'role' | 'description'>;
+
+/** Replace suggestions, not the name or description the user has written. */
+export function presetDraftFields(
+  draft: PresetFields,
+  previous: PresetFields | null,
+  next: PresetFields | null,
+  defaultRole = '',
+): PresetFields {
+  const suggestedName = !draft.role.trim() || draft.role === (previous?.role ?? defaultRole);
+  const suggestedDescription = draft.description === (previous?.description ?? '');
+  return {
+    role: suggestedName ? next?.role ?? defaultRole : draft.role,
+    description: suggestedDescription ? next?.description ?? '' : draft.description,
+  };
+}
+
 export type PresetTranslateFn = (zh: string, en: string) => string;
 
 export interface ApplyPresetResult {
