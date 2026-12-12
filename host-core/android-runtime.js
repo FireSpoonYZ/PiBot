@@ -1070,18 +1070,10 @@ export function createAndroidBridge(options = {}) {
 
   // ---- init ----
 
-  // Fire-and-forget on purpose: failStartup runs inside startupOp, and
-  // requestShutdown joins startupOp, so awaiting it here would deadlock.
-  function failStartup(err) {
-    diag(`android host startup failed: ${fixedCode(err)}`);
-    void requestShutdown(1, null, false, { awaitStartup: false }).then((code) => terminate(code));
-  }
-
   async function initialize(init) {
-    deviceId = null;
-    if (init.mode === 'host') {
-      token = init.token;
-      try {
+    try {
+      if (init.mode === 'host') {
+        token = init.token;
         service = await openHostService({
           dataRoot: init.dataRoot,
           token: init.token,
@@ -1093,140 +1085,48 @@ export function createAndroidBridge(options = {}) {
           displayName: init.displayName,
           platform: 'android',
         });
-      } catch (err) {
-        await failStartup(err);
-        return;
-      }
-      // Shutdown/EOF during startup: close any service that resolved after
-      // closure; never turn phase back to ready.
-      if (phase === 'closing' || phase === 'closed' || terminated) {
-        try {
-          await service.close();
-        } catch {
-          /* best effort */
-        }
-        service = null;
-        return;
-      }
-      deviceId = service.deviceId;
-      controlUrl = service.url;
-      adapter = createLocalControlAdapter({ url: controlUrl, token });
-      try {
-        const ok = await sendFrameObject(
-          encodeReadyFrame({
-            deviceId,
-            url: controlUrl,
-            nodeVersion: process.version,
-            platform: process.platform,
-            arch: process.arch,
-          }),
-          BRIDGE_MAX_CONTROL_BYTES,
-          READY_LABEL,
-        );
-        if (!ok) {
-          await failStartup(messageError('INTERNAL', 'ready frame was not written'));
-          return;
-        }
-      } catch (err) {
-        await failStartup(err);
-        return;
-      }
-      if (phase === 'closing' || phase === 'closed' || terminated) return;
-      phase = 'ready';
-      flushQueuedNative(); // ready has been written; only now may native_call fly
-      return;
-    }
-    if (init.mode === 'client') {
-      // client mode: broker only (ui store + pending ledger + fixed transports).
-      // Never opens a Host/Runtime, never reads model credentials, never emits
-      // native tool calls. The broker's clientId (not secret) is the ready id.
-      try {
-        broker = openDesktopClient({ dataRoot: init.dataRoot, onEvent: handleClientEvent, persistCenterCredentials: false });
-        const status = await broker.request('status', {});
-        deviceId = status && typeof status.clientId === 'string' && status.clientId !== '' ? status.clientId : null;
-        if (!deviceId) throw messageError('INTERNAL', 'client broker reported no clientId');
-      } catch (err) {
-        if (broker) {
+        // Shutdown/EOF can race service startup. Never publish a late service.
+        if (phase === 'closing' || phase === 'closed' || terminated) {
           try {
-            await broker.close();
+            await service.close();
           } catch {
             /* best effort */
           }
-          broker = null;
-        }
-        await failStartup(err);
-        return;
-      }
-      if (phase === 'closing' || phase === 'closed' || terminated) {
-        try {
-          await broker.close();
-        } catch {
-          /* best effort */
-        }
-        broker = null;
-        return;
-      }
-      try {
-        const ok = await sendFrameObject(
-          encodeReadyFrame({
-            deviceId,
-            url: null,
-            nodeVersion: process.version,
-            platform: process.platform,
-            arch: process.arch,
-          }),
-          BRIDGE_MAX_CONTROL_BYTES,
-          READY_LABEL,
-        );
-        if (!ok) {
-          await failStartup(messageError('INTERNAL', 'ready frame was not written'));
+          service = null;
           return;
         }
-      } catch (err) {
-        await failStartup(err);
-        return;
-      }
-      if (phase === 'closing' || phase === 'closed' || terminated) return;
-      phase = 'ready';
-      return;
-    }
-    // settings mode: offline settings store and host identity only; no Runtime/FGS/model.
-    try {
-      settingsHost = openHost({ dataRoot: init.dataRoot });
-      deviceId = settingsHost.deviceId;
-      settingsStore = openHostSettings({ dataRoot: init.dataRoot, deviceId });
-    } catch (err) {
-      if (settingsHost) {
+        deviceId = service.deviceId;
+        controlUrl = service.url;
+        adapter = createLocalControlAdapter({ url: controlUrl, token });
+      } else if (init.mode === 'client') {
+        // Broker only: its clientId (not secret) is the ready id.
+        broker = openDesktopClient({ dataRoot: init.dataRoot, onEvent: handleClientEvent, persistCenterCredentials: false });
         try {
-          settingsHost.close();
-        } catch {
-          /* best effort */
+          const status = await broker.request('status', {});
+          deviceId = status && typeof status.clientId === 'string' && status.clientId !== '' ? status.clientId : null;
+          if (!deviceId) throw messageError('INTERNAL', 'client broker reported no clientId');
+        } finally {
+          if (!deviceId || phase === 'closing' || phase === 'closed' || terminated) {
+            try {
+              await broker.close();
+            } catch {
+              /* best effort */
+            }
+            broker = null;
+          }
         }
-        settingsHost = null;
+      } else {
+        // Offline settings store and host identity only; no Runtime/FGS/model.
+        settingsHost = openHost({ dataRoot: init.dataRoot });
+        deviceId = settingsHost.deviceId;
+        settingsStore = openHostSettings({ dataRoot: init.dataRoot, deviceId });
       }
-      await failStartup(err);
-      return;
-    }
-    if (phase === 'closing' || phase === 'closed' || terminated) {
-      try {
-        settingsStore.close();
-      } catch {
-        /* best effort */
-      }
-      settingsStore = null;
-      try {
-        settingsHost.close();
-      } catch {
-        /* best effort */
-      }
-      settingsHost = null;
-      return;
-    }
-    try {
+
+      if (phase === 'closing' || phase === 'closed' || terminated) return;
       const ok = await sendFrameObject(
         encodeReadyFrame({
           deviceId,
-          url: null,
+          url: controlUrl,
           nodeVersion: process.version,
           platform: process.platform,
           arch: process.arch,
@@ -1234,16 +1134,15 @@ export function createAndroidBridge(options = {}) {
         BRIDGE_MAX_CONTROL_BYTES,
         READY_LABEL,
       );
-      if (!ok) {
-        await failStartup(messageError('INTERNAL', 'ready frame was not written'));
-        return;
-      }
+      if (!ok) throw messageError('INTERNAL', 'ready frame was not written');
+      if (phase === 'closing' || phase === 'closed' || terminated) return;
+      phase = 'ready';
+      if (init.mode === 'host') flushQueuedNative();
     } catch (err) {
-      await failStartup(err);
-      return;
+      diag(`android host startup failed: ${fixedCode(err)}`);
+      // Shutdown may already be joining startupOp; never wait for it here.
+      void requestShutdown(1, null, false, { awaitStartup: false }).then((code) => terminate(code));
     }
-    if (phase === 'closing' || phase === 'closed' || terminated) return;
-    phase = 'ready';
   }
 
   async function handleFrame(parsed) {
@@ -1297,16 +1196,7 @@ export function createAndroidBridge(options = {}) {
           }
           // Run initialization concurrently so shutdown/EOF/native_result frames
           // remain processable during startup.
-          startupOp = (async () => {
-            try {
-              await initialize(init);
-            } catch (err) {
-              diag(`android host startup failed: ${fixedCode(err)}`);
-              if (phase !== 'closing' && phase !== 'closed' && !terminated) {
-                void requestShutdown(1, null, false, { awaitStartup: false }).then((code) => terminate(code));
-              }
-            }
-          })();
+          startupOp = initialize(init);
           continue;
         }
         await handleFrame(parsed);
