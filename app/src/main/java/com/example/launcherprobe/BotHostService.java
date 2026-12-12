@@ -10,7 +10,6 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -53,8 +52,7 @@ public final class BotHostService extends Service {
     /** 可见入口启动客户端生命周期；通知权限仍由前台 Activity 请求。 */
     public static void startClientFromActivity(Activity activity) {
         if (activity == null || activity.isFinishing()) throw new IllegalArgumentException("需要前台 Activity");
-        if (Build.VERSION.SDK_INT >= 33
-                && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
         }

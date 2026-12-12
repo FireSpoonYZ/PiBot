@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -63,10 +62,8 @@ final class ShowerManager {
             if (token == null || !token.equals(expectedToken)) return;
             try {
                 intent.setExtrasClassLoader(ShowerBinderContainer.class.getClassLoader());
-                ShowerBinderContainer container = Build.VERSION.SDK_INT >= 33
-                        ? intent.getParcelableExtra(EXTRA_BINDER_CONTAINER,
-                                ShowerBinderContainer.class)
-                        : intent.getParcelableExtra(EXTRA_BINDER_CONTAINER);
+                ShowerBinderContainer container = intent.getParcelableExtra(
+                        EXTRA_BINDER_CONTAINER, ShowerBinderContainer.class);
                 IBinder binder = container == null ? null : container.getBinder();
                 if (binder == null || !"com.ai.assistance.shower.IShowerService".equals(
                         binder.getInterfaceDescriptor())) return;

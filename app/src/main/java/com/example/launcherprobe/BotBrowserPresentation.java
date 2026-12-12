@@ -1,7 +1,6 @@
 package com.example.launcherprobe;
 
 import android.content.Context;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -56,7 +55,7 @@ final class BotBrowserPresentation {
     static void grant(String owner, String botId, String pageId,
             BotBrowserManager.WebViewTabHandle tab, String id, long expiresAt, BooleanSupplier pageActive) throws Exception {
         long ttl = expiresAt - System.currentTimeMillis();
-        if (Build.VERSION.SDK_INT < 30 || id.length() < 16 || id.length() > 256 || ttl <= 0 || ttl > 5000) {
+        if (id.length() < 16 || id.length() > 256 || ttl <= 0 || ttl > 5000) {
             throw new IllegalArgumentException("Invalid native presentation grant");
         }
         onMain(() -> {

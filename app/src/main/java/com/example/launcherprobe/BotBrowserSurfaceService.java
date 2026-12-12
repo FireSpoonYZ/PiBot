@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
 import android.os.Binder;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
@@ -15,7 +14,6 @@ import android.view.Display;
 public final class BotBrowserSurfaceService extends Service {
     private void enforceCaller() {
         if (Binder.getCallingUid() != Process.myUid()) throw new SecurityException("Private browser surface");
-        if (Build.VERSION.SDK_INT < 30) throw new UnsupportedOperationException("Native browser requires Android 11");
     }
 
     private final IBotBrowserSurface.Stub binder = new IBotBrowserSurface.Stub() {

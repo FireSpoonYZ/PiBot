@@ -3,7 +3,6 @@ package com.example.launcherprobe;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,15 +33,7 @@ final class AppCatalog {
     }
 
     private List<ApplicationInfo> installed() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return packages.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0));
-        }
-        return installedLegacy();
-    }
-
-    @SuppressWarnings("deprecation")
-    private List<ApplicationInfo> installedLegacy() {
-        return packages.getInstalledApplications(0);
+        return packages.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0));
     }
 
     private JSONArray select(List<ApplicationInfo> installed, String query) throws Exception {
