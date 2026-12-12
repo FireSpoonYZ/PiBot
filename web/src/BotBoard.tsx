@@ -3,7 +3,7 @@ import { ArrowLeft, ChevronRight, PanelLeft, Search, X } from 'lucide-react';
 import type { BotBoardItem } from '../../host-core/index.js';
 import { formatWorkingElapsed, GrokBotAvatar } from './GrokBotAvatar';
 import { botActivityText, isBotActivityBusy, parseBotActivityStartedAt } from './botActivity';
-import { Button, InlineBanner } from './components/ui';
+import { Button, Chips, IconButton, InlineBanner } from './components/ui';
 import { registerOverlayBackHandler } from './components/ui/overlayStack';
 import { useText } from './ui';
 import { botBoardBucket, isBotBoardInterrupted, type BoardBucket, type BotBoardState, type BotBoardTarget } from './useBotBoard';
@@ -15,7 +15,7 @@ type TaskAwareBoardItem = BotBoardItem & {
   taskStatusLine?: string | null;
 };
 
-type BadgeTone = 'warning' | 'working' | 'review' | 'danger' | 'offline';
+type BadgeTone = 'working' | 'danger';
 type SummaryTone = 'default' | 'muted' | 'danger';
 
 function formatCompactTime(value: string, nowMs: number = Date.now()): string {
@@ -112,7 +112,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
     ].join(' ').toLocaleLowerCase().includes(q);
   });
 
-  const renderCard = ({ target, record, item, bucket, stale }: typeof rows[number]) => {
+  const renderRow = ({ target, record, item, bucket, stale }: typeof rows[number]) => {
     const startedAt = item ? parseBotActivityStartedAt(item.activity) : null;
     // A disconnected clock freezes at the last successful snapshot.
     const parsedUpdatedAt = stale && record?.updatedAt ? Date.parse(record.updatedAt) : NaN;
@@ -135,16 +135,10 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
         : failed
           ? t('查看失败原因', 'View failure')
           : t('进入聊天', 'Open chat');
-    const actionLabel = questionnaire
-      ? t(`回答 ${target.name} 的问题`, `Answer ${target.name}'s question`)
-      : review
-        ? t(`查看 ${target.name} 的结果`, `View ${target.name}'s result`)
-        : t(`打开 ${target.name} 的聊天`, `Open chat with ${target.name}`);
     const taskItem = item as TaskAwareBoardItem | undefined;
     const taskId = taskItem?.taskId ?? null;
     const taskTitle = taskItem?.taskTitle ?? null;
     const taskStatusLine = taskItem?.taskStatusLine ?? null;
-    const hasTaskLink = Boolean(taskId && onOpenTask);
     const openChat = () => {
       if (variant === 'mobile' && item?.lastResult) board.markViewed(target.key, item.lastResult.id);
       onOpen(target, questionnaire);
@@ -152,11 +146,11 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
     const busy = Boolean(item && isBotActivityBusy(item.activity));
     const elapsedSeconds = startedAt !== null ? Math.max(0, Math.floor((clock - startedAt) / 1000)) : 0;
 
-    // Compact semantic status badge ONLY for non-idle states.
+    // The section already names the status. Only add more specific information here.
     const badge: { label: string; tone: BadgeTone } | null = (() => {
-      if (!target.online) return { label: t('离线', 'Offline'), tone: 'offline' };
+      if (!target.online) return null;
       if (item?.activity.phase === 'failed' && !interrupted) return { label: t('失败', 'Failed'), tone: 'danger' };
-      if (item?.attention && !controlling) return { label: t('需要你', 'Needs you'), tone: 'warning' };
+      if (item?.attention && !controlling) return null;
       if (item && (item.activity.phase === 'queued' || (!busy && item.queuedCount > 0))) {
         const count = Math.max(1, item.queuedCount);
         return { label: t(`排队 ${count}`, `${count} queued`), tone: 'working' };
@@ -164,14 +158,10 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
       if (bucket === 'working' || busy) {
         if (item?.activity.phase === 'stopping') return { label: t('停止中', 'Stopping'), tone: 'working' };
         if (item?.activity.phase === 'interrupting') return { label: t('让位中', 'Yielding'), tone: 'working' };
-        return {
-          label: item && item.queuedCount > 0
-            ? t(`工作中 · 排队 ${item.queuedCount}`, `Working · ${item.queuedCount} queued`)
-            : t('工作中', 'Working'),
-          tone: 'working',
-        };
+        if (item && item.queuedCount > 0) {
+          return { label: t(`排队 ${item.queuedCount}`, `${item.queuedCount} queued`), tone: 'working' };
+        }
       }
-      if (bucket === 'review') return { label: t('待查看', 'Review'), tone: 'review' };
       return null;
     })();
 
@@ -182,12 +172,8 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
         : '';
 
     const summary: { text: string; tone: SummaryTone } | null = (() => {
-      if (!target.online) {
-        return { text: recordError || t('设备离线', 'Device offline'), tone: recordError ? 'danger' : 'muted' };
-      }
-      if (recordError) {
-        return { text: recordError, tone: 'danger' };
-      }
+      if (recordError) return { text: recordError, tone: 'danger' };
+      if (!target.online) return null;
       if (!item) {
         return { text: t('正在读取状态…', 'Loading status…'), tone: 'muted' };
       }
@@ -235,79 +221,35 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
         ? t('正在同步…', 'Syncing…')
         : '';
 
-    const cardContent = (
-      <>
-        <span className="bot-board-card-head">
-          <span className="bot-board-card-identity">
-            <GrokBotAvatar botKey={target.avatarKey} roleName={target.name} isPrimary={target.isPrimary} offline={!target.online} size={36} />
-            <span className="bot-board-card-titles">
+    const showAction = Boolean((taskId && onOpenTask) || questionnaire || review || failed);
+    return (
+      <li className="bot-board-row" key={target.key}>
+        <button type="button" className="bot-board-row-main" onClick={openChat}>
+          <GrokBotAvatar botKey={target.avatarKey} roleName={target.name} isPrimary={target.isPrimary} offline={!target.online} size={36} />
+          <span className="bot-board-content">
+            <span className="bot-board-identity">
               <strong>{target.name}</strong>
               <small>{target.deviceName}</small>
+              {badge && <span className={`bot-board-badge is-${badge.tone}`}>{badge.label}</span>}
+              {compactTime && <span className="bot-board-time">{compactTime}</span>}
             </span>
+            {summary && (
+              <span className={`bot-board-summary${summary.tone !== 'default' ? ` is-${summary.tone}` : ''}`}>
+                {summary.text}
+              </span>
+            )}
+            {staleNote && <small>{staleNote}</small>}
+            <span className={showAction ? 'bot-board-action' : 'sr-only'}>{action}</span>
           </span>
-          <span className="bot-board-card-meta">
-            {badge && <span className={`bot-board-badge is-${badge.tone}`}>{badge.label}</span>}
-            {compactTime && <span className="bot-board-time">{compactTime}</span>}
-            {!hasTaskLink && <ChevronRight size={16} className="bot-board-chevron" aria-hidden="true" />}
-          </span>
-        </span>
-        {summary && (
-          <span className={`bot-board-summary${summary.tone !== 'default' ? ` is-${summary.tone}` : ''}`}>
-            {summary.text}
-          </span>
+          {!showAction && <ChevronRight size={18} aria-hidden="true" />}
+        </button>
+        {taskId && onOpenTask && (
+          <Button size="sm" variant="ghost" onClick={() => onOpenTask(taskId)}>
+            {t('查看任务', 'View task')}
+            <span className="sr-only">{target.name} · {target.deviceName}</span>
+          </Button>
         )}
-        {staleNote && <small className="bot-board-stale-note">{staleNote}</small>}
-      </>
-    );
-
-    if (hasTaskLink) {
-      return (
-        <article
-          className={`bot-board-card has-task-link${!target.online ? ' is-offline' : ''}`}
-          key={target.key}
-        >
-          <button
-            type="button"
-            className="bot-board-card-main"
-            onClick={openChat}
-            aria-label={`${actionLabel} · ${target.deviceName}`}
-          >
-            {cardContent}
-          </button>
-          <div className="bot-board-links">
-            <button
-              type="button"
-              className="bot-board-link-btn"
-              aria-label={t(`查看 ${target.name} 的任务`, `View task for ${target.name}`)}
-              onClick={() => onOpenTask!(taskId!)}
-            >
-              <span>{t('查看任务', 'View task')}</span>
-              <span aria-hidden="true"> →</span>
-            </button>
-            <button
-              type="button"
-              className="bot-board-link-btn is-primary"
-              aria-label={`${actionLabel} · ${target.deviceName}`}
-              onClick={openChat}
-            >
-              <span>{action}</span>
-              <span aria-hidden="true"> →</span>
-            </button>
-          </div>
-        </article>
-      );
-    }
-
-    return (
-      <button
-        type="button"
-        className={`bot-board-card${!target.online ? ' is-offline' : ''}`}
-        key={target.key}
-        onClick={openChat}
-        aria-label={`${actionLabel} · ${target.deviceName}`}
-      >
-        {cardContent}
-      </button>
+      </li>
     );
   };
 
@@ -318,9 +260,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
         <span>{column.label}</span>{' '}
         <small className="bot-board-group-count">{cards.length}</small>
       </h2>
-      <div className="bot-board-grid">
-        {cards.map(renderCard)}
-      </div>
+      <ul className="bot-board-list" role="list">{cards.map(renderRow)}</ul>
     </section>
   );
 
@@ -338,7 +278,8 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
     (cardsByBucket.get(column.key)?.length ?? 0) > 0,
   );
   const hasActiveCards = activeColumns.length > 0;
-  const collapseOtherOnDesktop = desktop && filter === 'all' && hasActiveCards && otherColumns.length > 0;
+  const collapseOtherOnDesktop = desktop && filter === 'all' && hasActiveCards && otherColumns.length > 0 &&
+    !filtered.some(row => (row.bucket === 'idle' || row.bucket === 'offline') && row.record?.error);
 
   const visibleGroups = filter === 'all'
     ? (collapseOtherOnDesktop ? activeColumns : [...activeColumns, ...otherColumns])
@@ -352,20 +293,19 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
         <span>{t('状态未确认', 'Status unconfirmed')}</span>{' '}
         <small className="bot-board-group-count">{unknown.length}</small>
       </h2>
-      <div className="bot-board-grid">{unknown.map(renderCard)}</div>
+      <ul className="bot-board-list" role="list">{unknown.map(renderRow)}</ul>
     </section>
   );
 
   const storageErrorText = localizeBoardError(board.storageError || undefined, t);
   const offlineTotal = rows.filter(row => row.bucket === 'offline').length;
-  const filterChips: { key: BoardBucket | 'all'; label: string; count: number }[] = [
-    { key: 'all', label: t('全部', 'All'), count: rows.length },
+  const filterChips = [
+    { value: 'all' as const, label: `${t('全部', 'All')} ${rows.length}` },
     ...columns
       .filter(column => column.key !== 'offline' || offlineTotal > 0 || filter === 'offline')
       .map(column => ({
-        key: column.key,
-        label: column.label,
-        count: rows.filter(row => row.bucket === column.key).length,
+        value: column.key,
+        label: `${column.key === 'review' ? t('待查看', 'Review') : column.label} ${rows.filter(row => row.bucket === column.key).length}`,
       })),
   ];
 
@@ -402,67 +342,48 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
         <header className="bot-board-header">
           <div className="bot-board-header-left">
             {onOpenMobileDrawer ? (
-              <button
-                type="button"
+              <IconButton
                 className="bot-board-drawer-btn"
                 onClick={onOpenMobileDrawer}
-                aria-label={hasUpdate ? t('打开侧边栏（有可用更新）', 'Open sidebar (update available)') : t('打开侧边栏', 'Open sidebar')}
+                label={hasUpdate ? t('打开侧边栏（有可用更新）', 'Open sidebar (update available)') : t('打开侧边栏', 'Open sidebar')}
               >
                 <PanelLeft size={20} aria-hidden="true" />
                 {hasUpdate ? <span className="hub-drawer-update-dot" aria-hidden="true" /> : null}
-              </button>
+              </IconButton>
             ) : onBack ? (
-              <button type="button" onClick={onBack} aria-label={t('返回', 'Back')}>
+              <IconButton onClick={onBack} label={t('返回', 'Back')}>
                 <ArrowLeft size={20} aria-hidden="true" />
-              </button>
+              </IconButton>
             ) : null}
             <h1>{t('Bot 看板', 'Bot Board')}</h1>
           </div>
-          {targets.length > 0 && (
-            <span className="bot-board-total tabular-nums" aria-label={t(`共 ${targets.length} 个 Bot`, `${targets.length} bots total`)}>
-              {t(`共 ${targets.length} 个`, `${targets.length} total`)}
-            </span>
-          )}
         </header>
 
         <div className="bot-board-body">
           <div className="bot-board-toolbar">
             <div className="bot-board-search">
-              <Search size={16} className="bot-board-search-icon" aria-hidden="true" />
+              <Search size={18} aria-hidden="true" />
               <input
                 type="search"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
-                placeholder={t('搜索 Bot、设备或摘要', 'Search bots, devices, or summaries')}
-                aria-label={t('搜索 Bot、设备或摘要', 'Search bots, devices, or summaries')}
+                placeholder={t('搜索 Bot、设备或摘要', 'Search bots, devices, or text')}
+                aria-label={t('搜索 Bot、设备或摘要', 'Search bots, devices, or text')}
               />
               {query && (
-                <button
-                  type="button"
-                  className="bot-board-search-clear"
-                  onClick={() => setQuery('')}
-                  aria-label={t('清空搜索', 'Clear search')}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
+                <IconButton onClick={() => setQuery('')} label={t('清空搜索', 'Clear search')}>
+                  <X aria-hidden="true" />
+                </IconButton>
               )}
             </div>
+            <Chips<BoardBucket | 'all'>
+              className="bot-board-filters"
+              aria-label={t('状态筛选', 'Filter by status')}
+              value={filter}
+              options={filterChips}
+              onChange={setFilter}
+            />
           </div>
-
-          <nav className="bot-board-filters" aria-label={t('状态筛选', 'Filter by status')}>
-            {filterChips.map(c => (
-              <button
-                key={c.key}
-                type="button"
-                className={c.key !== 'all' && c.count === 0 ? 'is-zero' : undefined}
-                aria-pressed={filter === c.key}
-                onClick={() => setFilter(c.key)}
-              >
-                <span>{c.label}</span>{' '}
-                <span className="bot-board-filter-count tabular-nums">{c.count}</span>
-              </button>
-            ))}
-          </nav>
 
           {error && (
             <InlineBanner
@@ -502,7 +423,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
               role="status"
               compact
               className="bot-board-banner"
-              title={t('以下保留最后一次读取的状态，请留意更新时间。', 'Showing the last fetched status; check the update timestamp.')}
+              title={t('部分状态为上次同步结果。', 'Some statuses are from the last sync.')}
             />
           )}
 

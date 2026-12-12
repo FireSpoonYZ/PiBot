@@ -1,8 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronRight, Copy, ExternalLink } from 'lucide-react';
-import { GrokBotAvatar, JARVIS_AVATAR_PRESET } from '../../../web/src/GrokBotAvatar';
+import { CheckCircle2, ChevronRight, CircleAlert, Copy, ExternalLink, Loader2 } from 'lucide-react';
 import { ErrorNotice, errorText, useText } from '../../../web/src/ui';
 import type { DesktopClientStatus } from '../../../host-core/desktop-client.js';
 import { hostAdopt, hostConnectLocal, hostControl, hostErrorCode, hostErrorText, hostPair, hostPairCode, hostStatus, hostWarningText, rawMessage, type HostPairResult, type HostStatus } from './hostService';
@@ -122,8 +121,8 @@ export function useCenterConnection(): CenterConnection {
 
 export type DesktopTheme = 'light' | 'dark' | 'system';
 
-const THEME_COLOR_LIGHT = '#F7F6F2';
-const THEME_COLOR_DARK = '#141614';
+const THEME_COLOR_LIGHT = '#FBFCFE';
+const THEME_COLOR_DARK = '#12151B';
 
 const readDesktopTheme = (): DesktopTheme => {
   const value = localStorage.getItem('desktop-theme');
@@ -496,9 +495,6 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     saved.ca === ca.trim(),
   );
 
-  /** 首次运行：内置 Host 可用、未配对且客户端无已保存连接时显示配对表单；配对流程中保持显示。 */
-  const firstRun = Boolean(host && isNewHost(host) && !saved && polled);
-  const showPair = firstRun || pairPhase !== 'idle' || pairSteps !== undefined;
   /** 内置 Host 可用：主入口是配对码；开发构建或缺组件时为 false，退回手动连接。 */
   const hostAvailable = Boolean(host);
   /** 本机 Host 已配对：其身份可直接交给客户端，免去任何输入。 */
@@ -1034,10 +1030,10 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       <details className="gate-sub-advanced">
         <summary>
           <span>{t('高级 TLS / 自签 CA 证书（可选）', 'Advanced TLS / self-signed CA certificate (optional)')}</span>
-          <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+          <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
         </summary>
         <div className="gate-advanced-body">
-          <textarea value={ca} disabled={busy || showerBusy} onChange={e => setCa(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" rows={4} />
+          <textarea aria-label={t('自签 CA 证书（可选）', 'Self-signed CA certificate (optional)')} value={ca} disabled={busy || showerBusy} onChange={e => setCa(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" rows={4} />
         </div>
       </details>
       {host && isNewHost(host) && offerAdopt && (
@@ -1046,7 +1042,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           <span>{t('同时在本机运行 Host', 'Also run the Host on this computer')}</span>
         </label>
       )}
-      <button disabled={busy || showerBusy} type="submit" className="primary-button gate-submit">
+      <button disabled={busy || showerBusy} type="submit" className={hostAvailable ? 'secondary-button gate-submit' : 'primary-button gate-submit'}>
         {connecting ? t('连接中…', 'Connecting…') : t('连接中心', 'Connect')}
       </button>
     </form>
@@ -1080,8 +1076,17 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           const state = pairStepState(index);
           return (
             <li key={label} className={`gate-step ${state}`} aria-current={state === 'active' ? 'step' : undefined}>
-              <span className="gate-step-dot" aria-hidden="true" />
-              <span className="gate-step-label">{label}</span>
+              {state === 'done' ? <CheckCircle2 size={18} aria-hidden="true" />
+                : state === 'error' ? <CircleAlert size={18} aria-hidden="true" />
+                  : state === 'active' ? <Loader2 className="gate-spin" size={18} aria-hidden="true" />
+                    : <span className="gate-step-number" aria-hidden="true">{index + 1}</span>}
+              <span className="gate-step-label">
+                {label}
+                <span className="sr-only">
+                  {state === 'done' ? t('已完成', 'Completed') : state === 'error' ? t('失败', 'Failed')
+                    : state === 'active' ? t('进行中', 'In progress') : t('等待中', 'Pending')}
+                </span>
+              </span>
               {state === 'error' && index > 0 && pairedRef.current && (
                 <button
                   type="button"
@@ -1121,6 +1126,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     >
       <label className="gate-field">
         <span>{t('粘贴配对码一键绑定', 'Paste pairing code to bind')}</span>
+        <span className="gate-hint">{t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码，粘贴后自动绑定本机。', 'Get a code in Center Admin → Devices → Add device. Pasting it automatically pairs this computer.')}</span>
         <textarea
           className="gate-code"
           rows={3}
@@ -1130,12 +1136,13 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
-          placeholder={t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码（pibot1. 开头）并粘贴到这里', 'Get a pairing code (starting with pibot1.) from “Center Admin → Devices → Add device” and paste it here')}
+          placeholder="pibot1.…"
           onChange={(event) => onPairCodeChange(event.target.value)}
         />
       </label>
       {pasteHint && <p className={`gate-hint${pasteErrorCode ? ' gate-hint-warn' : ' gate-hint-ok'}`} role="status">{pasteHint}</p>}
-      <button disabled={busy || showerBusy || paste.kind !== 'code'} type="submit" className="primary-button gate-submit">
+      {codeForce && <p className="gate-warning">{t('重新配对会替换本机 Host 的中心配置。', 'Re-pairing replaces the local Host center configuration.')}</p>}
+      <button disabled={busy || showerBusy || paste.kind !== 'code'} type="submit" className={pairedHost && !showPairSteps ? 'secondary-button gate-submit' : 'primary-button gate-submit'}>
         {busy
           ? (pairPhase === 'connecting' ? t('连接中…', 'Connecting…') : t('绑定中…', 'Pairing…'))
           : codeForce ? t('替换现有配对并绑定', 'Replace existing pairing') : t('一键绑定并连接', 'Bind & connect')}
@@ -1146,7 +1153,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
   /** 所有者密码配对：旧版中心（没有配对码）的退路，折叠在“其他连接方式”里。 */
   const passwordForm = (
     <form className="gate-form" onSubmit={pair}>
-      {pairForce && <p className="gate-subtitle">{t('重新配对会替换本机 Host 的中心配置。', 'Re-pairing replaces the local Host center configuration.')}</p>}
+      {pairForce && <p className="gate-warning">{t('重新配对会替换本机 Host 的中心配置。', 'Re-pairing replaces the local Host center configuration.')}</p>}
       <label className="gate-field">
         <span>{t('中心地址', 'Center URL')}</span>
         <input required type="url" value={url} disabled={busy || showerBusy} onChange={e => setUrl(e.target.value)} placeholder="https://center.example.com" />
@@ -1155,15 +1162,10 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
         <span>{t('所有者密码', 'Owner password')}</span>
         <input required type="password" autoComplete="off" value={password} disabled={busy || showerBusy} onChange={e => setPassword(e.target.value)} />
       </label>
-      <button disabled={busy || showerBusy} type="submit" className="primary-button gate-submit">
-        {busy
-          ? (pairPhase === 'connecting' ? t('连接中…', 'Connecting…') : t('配对中…', 'Pairing…'))
-          : pairForce ? t('重新配对', 'Re-pair') : t('配对并连接', 'Pair and connect')}
-      </button>
       <details className="gate-sub-advanced">
         <summary>
           <span>{t('本机名称与证书', 'Computer name and certificate')}</span>
-          <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+          <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
         </summary>
         <div className="gate-advanced-fields">
           <label className="gate-field">
@@ -1176,6 +1178,11 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           </label>
         </div>
       </details>
+      <button disabled={busy || showerBusy} type="submit" className="secondary-button gate-submit">
+        {busy
+          ? (pairPhase === 'connecting' ? t('连接中…', 'Connecting…') : t('配对中…', 'Pairing…'))
+          : pairForce ? t('重新配对', 'Re-pair') : t('配对并连接', 'Pair and connect')}
+      </button>
     </form>
   );
 
@@ -1210,13 +1217,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     <main className="desktop-shell gate-shell">
       <section className="gate-card">
         <div className="gate-hero">
-          <GrokBotAvatar preset={JARVIS_AVATAR_PRESET} busy={connecting} size={72} />
-          <h1>{t('连接 pibot 中心', 'Connect to pibot Center')}</h1>
-          <p className="gate-subtitle">
-            {hostAvailable
-              ? t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码，粘贴即可一键绑定本机', 'Get a pairing code in “Center Admin → Devices → Add device” and paste it to bind this computer')
-              : t('统一管理多端智能体、模型、插件与记忆', 'Manage agents, models, plugins and memory across devices')}
-          </p>
+          <img src="/icon.png" width="48" height="48" alt="" />
+          <h1>{t('连接 PiBot 中心', 'Connect to PiBot Center')}</h1>
         </div>
         {primary}
         {pairProgress}
@@ -1226,50 +1228,30 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           actionLabel={canRetryPaired ? t('重试连接', 'Retry connection') : undefined}
           onAction={canRetryPaired ? retryPaired : undefined}
         />
-        <details className="gate-advanced">
-          <summary>
-            <span>{t('其他连接方式', 'Other ways to connect')}</span>
-            <ChevronRight size={15} className="gate-chevron" aria-hidden="true" />
-          </summary>
-          <div className="gate-advanced-fields">
-            {hostAvailable && (
-              <details className="gate-sub-advanced">
+        <div className="gate-options">
+          {hostAvailable && (
+            <>
+              <details>
                 <summary>
                   <span>{t('使用所有者口令初始化首台设备', 'Initialize first device with owner password')}</span>
-                  <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+                  <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
                 </summary>
                 <div className="gate-advanced-body">{passwordForm}</div>
               </details>
-            )}
-            {hostAvailable && (
-              <details className="gate-sub-advanced">
+              <details>
                 <summary>
                   <span>{t('手动设备令牌连接', 'Connect with manual device token')}</span>
-                  <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+                  <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
                 </summary>
                 <div className="gate-advanced-body">{manualForm}</div>
               </details>
-            )}
-            {hostAvailable && host?.platform === 'windows' && (
-              <div className="gate-shower">
-                <button
-                  type="button"
-                  className="secondary-button gate-manage"
-                  disabled={busy || showerBusy}
-                  onClick={() => void setupShower()}
-                >
-                  {showerBusy ? t('等待授权或配置中…', 'Awaiting approval or configuring…') : t('配置原生虚拟屏', 'Configure native virtual display')}
-                </button>
-                <p className="gate-hint">
-                  {t('供桌面智能体在独立虚拟屏中运行；需要管理员授权与本机凭据，若本机 Host 已运行会短暂暂停。', 'Lets desktop agents run in a separate virtual display; needs admin approval and local credentials, and briefly pauses a running local Host.')}
-                </p>
-                {showerOutcome && (
-                  <p className={showerOutcome.ok ? 'gate-shower-result ok' : 'gate-shower-result error'} role="status">
-                    {showerOutcome.text}
-                  </p>
-                )}
-              </div>
-            )}
+            </>
+          )}
+          <details>
+            <summary>
+              <span>{t('连接诊断与本机设置', 'Connection diagnostics and local settings')}</span>
+              <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
+            </summary>
             <div className="gate-advanced-actions">
               <button type="button" className="secondary-button gate-manage" disabled={busy} onClick={() => void probe()}>
                 {t('检查连接', 'Check connection')}
@@ -1280,7 +1262,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
                   className="secondary-button gate-manage"
                   onClick={() => void invoke('desktop_open_center', { url: managementUrl }).catch((e) => setError(t('无法打开中心管理页面。', 'Could not open the center management page.') + ' ' + errorText(e)))}
                 >
-                  <ExternalLink size={14} aria-hidden="true" />
+                  <ExternalLink size={18} aria-hidden="true" />
                   {t('在浏览器打开中心管理', 'Open center management in browser')}
                 </button>
               )}
@@ -1296,13 +1278,33 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
                   title={t('复制', 'Copy')}
                   aria-label={t('复制客户端标识', 'Copy client ID')}
                 >
-                  <Copy size={14} aria-hidden="true" />
+                  <Copy size={18} aria-hidden="true" />
                 </button>
                 {copied && <span className="gate-copied" role="status">{t('已复制', 'Copied')}</span>}
               </div>
             )}
-          </div>
-        </details>
+            {hostAvailable && host?.platform === 'windows' && (
+              <div className="gate-shower">
+                <p className="gate-hint">
+                  {t('供桌面智能体在独立虚拟屏中运行；需要管理员授权与本机凭据，若本机 Host 已运行会短暂暂停。', 'Lets desktop agents run in a separate virtual display; needs admin approval and local credentials, and briefly pauses a running local Host.')}
+                </p>
+                <button
+                  type="button"
+                  className="secondary-button gate-manage"
+                  disabled={busy || showerBusy}
+                  onClick={() => void setupShower()}
+                >
+                  {showerBusy ? t('等待授权或配置中…', 'Awaiting approval or configuring…') : t('配置原生虚拟屏', 'Configure native virtual display')}
+                </button>
+              </div>
+            )}
+          </details>
+          {hostAvailable && host?.platform === 'windows' && showerOutcome && (
+            <p className={showerOutcome.ok ? 'gate-shower-result ok' : 'gate-shower-result error'} role="status">
+              {showerOutcome.text}
+            </p>
+          )}
+        </div>
       </section>
     </main>
   );

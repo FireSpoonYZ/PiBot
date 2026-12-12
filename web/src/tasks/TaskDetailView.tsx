@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronRight, HelpCircle, Loader2, Pencil, Trash2, X } from 'lucide-react';
-import { Button, ConfirmDialog, InlineBanner } from '../components/ui';
+import { Button, ConfirmDialog, IconButton, InlineBanner } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { GrokBotAvatar, type GrokAvatarPreset } from '../GrokBotAvatar';
 import { mobileHaptic } from '../native/tauri-host';
@@ -188,8 +188,8 @@ function isEditDraftDirty(draft: EditDraftState, baseline: EditDraftState): bool
 function renderTaskStatusBadge(task: GlobalTask, t: (zh: string, en: string) => string) {
   const info = getTaskStatusInfo(task, t);
   return (
-    <span className={`bs-badge ${info.cls}`}>
-      {info.spinning ? <Loader2 size={12} className="spin" aria-hidden="true" /> : null}
+    <span className={`task-status ${info.cls}`}>
+      {info.spinning ? <Loader2 size={16} className="spin" aria-hidden="true" /> : null}
       {info.label}
     </span>
   );
@@ -390,7 +390,7 @@ export function TaskDetailView({
   };
 
   const handleNewStepKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       handleAddDraftStep();
@@ -511,7 +511,7 @@ export function TaskDetailView({
   };
 
   const handleEditCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
       void handleSaveEdit();
@@ -599,22 +599,12 @@ export function TaskDetailView({
             <span>{t('此项变更是否保留已完成产出？', 'Keep completed outputs for this change?')}</span>
           </span>
           <div className="adoption-short-actions">
-            <button
-              type="button"
-              className="mini-pill active"
-              disabled={adoptionBusy}
-              onClick={() => void handleAdoptionScope('keep')}
-            >
+            <Button size="sm" disabled={adoptionBusy} onClick={() => void handleAdoptionScope('keep')}>
               {t('保留已有结果', 'Keep existing results')}
-            </button>
-            <button
-              type="button"
-              className="mini-pill"
-              disabled={adoptionBusy}
-              onClick={() => void handleAdoptionScope('redo')}
-            >
+            </Button>
+            <Button size="sm" variant="secondary" disabled={adoptionBusy} onClick={() => void handleAdoptionScope('redo')}>
               {t('连同前序重做', 'Redo previous steps')}
-            </button>
+            </Button>
           </div>
         </div>
       );
@@ -632,32 +622,23 @@ export function TaskDetailView({
           <span>{text}</span>
         </span>
         <div className="adoption-short-actions">
-          <button
-            type="button"
-            className="receipt-log-link"
-            onClick={() => setLogsOpen(true)}
-          >
+          <Button size="sm" variant="ghost" onClick={() => setLogsOpen(true)}>
             {t('查看记录', 'View log')}
-          </button>
-          <button
-            type="button"
-            className="notice-dismiss"
+          </Button>
+          <IconButton
+            size="sm"
             disabled={adoptionBusy}
             onClick={() => void handleDismissAdoption()}
-            aria-label={t('收起回执', 'Dismiss receipt')}
+            label={t('收起回执', 'Dismiss receipt')}
           >
-            <X size={13} aria-hidden="true" />
-          </button>
+            <X aria-hidden="true" />
+          </IconButton>
         </div>
       </div>
     );
   };
 
-  const promptBotName = useMemo(() => {
-    if (!task.pendingPrompt) return '';
-    const found = findBotOption(bots, task.pendingPrompt.deviceId, task.pendingPrompt.botId);
-    return found?.name || task.pendingPrompt.botName || t('未知 Bot', 'Unknown Bot');
-  }, [task.pendingPrompt, bots, t]);
+  const requirement = task.requirement.trim();
 
   const deleteLiveAnnouncement = deleting
     ? t('正在删除任务…', 'Deleting task…')
@@ -667,17 +648,15 @@ export function TaskDetailView({
 
   return (
     <div className="tasks-scroll">
-      <div className="tasks-container page-enter">
+      <div className="tasks-container">
         <header className="detail-topbar">
-          <button type="button" className="back-btn" onClick={handleStepBack} disabled={isBusy}>
-            <ArrowLeft size={19} aria-hidden="true" />
-            <span>{editMode ? t('返回', 'Back') : t('任务', 'Tasks')}</span>
-          </button>
+          <Button variant="ghost" className="back-btn" leadingIcon={<ArrowLeft />} onClick={handleStepBack} disabled={isBusy}>
+            {editMode ? t('返回', 'Back') : t('任务', 'Tasks')}
+          </Button>
           {!editMode ? (
-            <button type="button" className="tb-secondary-btn" onClick={openEditMode}>
-              <Pencil size={15} aria-hidden="true" />
-              <span>{t('编辑', 'Edit')}</span>
-            </button>
+            <Button variant="secondary" leadingIcon={<Pencil />} onClick={openEditMode}>
+              {t('编辑', 'Edit')}
+            </Button>
           ) : null}
         </header>
 
@@ -743,7 +722,7 @@ export function TaskDetailView({
 
           {editMode ? (
             <section
-              className="detail-edit-card"
+              className="detail-edit"
               aria-label={t('编辑任务要求与子任务', 'Edit task requirements and subtasks')}
               onKeyDown={handleEditCardKeyDown}
             >
@@ -860,9 +839,9 @@ export function TaskDetailView({
                           ))}
                         </select>
                         {!isDone ? (
-                          <button
-                            type="button"
-                            className="mini-pill"
+                          <Button
+                            size="sm"
+                            variant="ghost"
                             aria-label={
                               isCancelled
                                 ? t(`恢复第 ${stepNum} 项子任务`, `Restore subtask ${stepNum}`)
@@ -871,10 +850,10 @@ export function TaskDetailView({
                             disabled={saving || deleting}
                             onClick={() => handleToggleStepCancel(idx)}
                           >
-                            {isCancelled ? t('恢复', 'Restore') : t('取消此项', 'Cancel')}
-                          </button>
+                            {isCancelled ? t('恢复', 'Restore') : t('取消', 'Cancel')}
+                          </Button>
                         ) : (
-                          <span className="step-status-pill is-done">{t('已完成', 'Done')}</span>
+                          <span className="task-status is-done">{t('已完成', 'Done')}</span>
                         )}
                       </div>
                       {stepErr ? (
@@ -914,14 +893,14 @@ export function TaskDetailView({
                       </option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    className="mini-pill"
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     disabled={!editDraft.newStepText.trim() || saving || deleting}
                     onClick={handleAddDraftStep}
                   >
-                    {t('+ 添加', '+ Add')}
-                  </button>
+                    {t('添加', 'Add')}
+                  </Button>
                 </div>
               </fieldset>
 
@@ -935,38 +914,32 @@ export function TaskDetailView({
                   disabled={saving || deleting}
                   onClick={() => void handleDeleteTask()}
                 >
-                  <Trash2 size={14} aria-hidden="true" />
+                  <Trash2 size={18} aria-hidden="true" />
                   <span>
                     {deleting
                       ? t('删除中…', 'Deleting…')
                       : deleteArmed
-                        ? t('再次点击确认删除', 'Tap again to confirm delete')
+                        ? t('再次点击永久删除', 'Press again to delete permanently')
                         : t('删除任务', 'Delete task')}
                   </span>
                 </button>
                 <div className="req-edit-actions-right">
-                  <button
-                    type="button"
-                    className="tb-secondary-btn"
-                    disabled={isBusy}
-                    onClick={requestExitEditMode}
-                  >
+                  <Button variant="secondary" disabled={isBusy} onClick={requestExitEditMode}>
                     {t('取消', 'Cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    className="tb-primary-btn"
+                  </Button>
+                  <Button
                     disabled={saving || deleting || reloadingEdit || hasRevisionConflict}
                     onClick={() => void handleSaveEdit()}
                   >
                     {saving ? t('保存中…', 'Saving…') : t('保存', 'Save')}
-                  </button>
+                  </Button>
                 </div>
               </div>
             </section>
           ) : (
             <>
-              <section className="req-card" aria-label={t('任务整体说明', 'Task overview')}>
+              <section className="task-overview" aria-label={t('任务概览', 'Task overview')}>
+                <h1 className="req-title">{task.title}</h1>
                 <div className="req-meta-row">
                   <div className="req-meta-left">
                     {renderTaskStatusBadge(task, t)}
@@ -977,21 +950,19 @@ export function TaskDetailView({
                       {topBots.map(ref => {
                         const bot = findBotOption(bots, ref.deviceId, ref.botId);
                         const displayName = bot?.name || ref.botName || t('未知 Bot', 'Unknown Bot');
-                        const isPromptOwner =
-                          task.pendingPrompt &&
-                          task.pendingPrompt.deviceId === ref.deviceId &&
-                          task.pendingPrompt.botId === ref.botId;
-                        const suffix = isPromptOwner
-                          ? task.pendingPrompt!.kind === 'plan'
-                            ? t(' · 待确认', ' · Confirm')
-                            : t(' · 待回应', ' · Reply')
-                          : '';
-                        const openChatLabel = t(`进入与 ${displayName} 的任务对话`, `Open task chat with ${displayName}`);
+                        const prompt = task.pendingPrompt;
+                        const isPromptOwner = prompt && prompt.deviceId === ref.deviceId && prompt.botId === ref.botId;
+                        const chatLabel = isPromptOwner
+                          ? prompt.kind === 'plan'
+                            ? t(`${displayName} · 去对话确认并开始`, `${displayName} · Open chat to confirm and start`)
+                            : t(`${displayName} · 在对话中回应`, `${displayName} · Reply in chat`)
+                          : displayName;
+                        const openChatLabel = isPromptOwner ? chatLabel : t(`进入与 ${displayName} 的任务对话`, `Open task chat with ${displayName}`);
                         return (
                           <button
                             key={`${ref.deviceId}:${ref.botId}`}
                             type="button"
-                            className="bot-chip-btn"
+                            className={`bot-chat-link${isPromptOwner ? ' is-pending' : ''}`}
                             aria-label={openChatLabel}
                             title={isCoarsePointer ? undefined : openChatLabel}
                             onClick={() =>
@@ -1011,10 +982,7 @@ export function TaskDetailView({
                               offline={bot ? bot.online === false : false}
                               size={18}
                             />
-                            <span>
-                              {displayName}
-                              {suffix}
-                            </span>
+                            <span>{chatLabel}</span>
                           </button>
                         );
                       })}
@@ -1024,34 +992,27 @@ export function TaskDetailView({
                   )}
                 </div>
 
-                <h2 className="req-title">{task.title}</h2>
-                {task.requirement ? <p className="req-body">{task.requirement}</p> : null}
-
-                {task.pendingPrompt ? (
-                  <p className="detail-chat-hint">
-                    {task.pendingPrompt.kind === 'plan'
-                      ? t(`待确认安排：点击「${promptBotName}」进入对话确认后开始执行`, `Plan awaiting confirmation: open chat with "${promptBotName}" to confirm and start`)
-                      : t(`待你回应：点击「${promptBotName}」进入对话处理提问`, `Awaiting reply: open chat with "${promptBotName}" to answer`)}
-                  </p>
-                ) : null}
+                {requirement && requirement !== task.title.trim() && <p className="req-body">{task.requirement}</p>}
               </section>
 
-              <section className="steps-card" aria-label={t('分工与子任务', 'Plan & subtasks')}>
+              <section className="task-steps">
                 <div className="steps-head">
-                  <span className="steps-head-title">{t('分工与子任务', 'Plan & subtasks')}</span>
-                  <span className="steps-head-count tabular tabular-nums">
-                    {t(`已完成 ${counts.done} / ${counts.total}`, `Done ${counts.done} / ${counts.total}`)}
-                  </span>
+                  <h2>{t('分工与子任务', 'Plan & subtasks')}</h2>
+                  {counts.total > 0 && (
+                    <span className="steps-head-count tabular-nums">
+                      {t(`已完成 ${counts.done} / ${counts.total}`, `Done ${counts.done} / ${counts.total}`)}
+                    </span>
+                  )}
                 </div>
 
                 {flatSteps.length === 0 ? (
                   <div className="tasks-empty is-compact">
                     {task.status === 'triaging'
                       ? t('正在拆分与安排子任务…', 'Breaking down and assigning subtasks…')
-                      : t('暂无拆分子任务，点右上角「编辑」可手动补充或进入对话协调。', 'No subtasks yet. Tap Edit above to add steps or coordinate in chat.')}
+                      : t('暂无子任务。可通过「编辑」添加。', 'No subtasks yet. Use Edit to add steps.')}
                   </div>
                 ) : (
-                  <div className="steps-list">
+                  <ol className="steps-list" role="list">
                     {flatSteps.map(({ step, depth }) => {
                       const stInfo = getStepStatusInfo(task, step, t);
                       const noteParts: string[] = [];
@@ -1064,17 +1025,12 @@ export function TaskDetailView({
                       const openStepChatLabel = t(`进入 ${stepBotName} 对话查看或处理此子项`, `Open chat with ${stepBotName} for this step`);
 
                       return (
-                        <div key={step.id} className={`step-item${depth > 0 ? ' is-nested' : ''}`}>
+                        <li key={step.id} className={`step-item${depth > 0 ? ' is-nested' : ''}`}>
                           <div className="step-row-view">
                             <div className="step-title-col">
-                              <div className="step-name-line">
-                                <span className={`step-aux-dot ${stInfo.cls}`} aria-hidden="true" />
-                                <span
-                                  className={`step-text${step.status === 'cancelled' ? ' is-cancelled' : ''}`}
-                                >
-                                  {step.text}
-                                </span>
-                              </div>
+                              <span className={`step-text${step.status === 'cancelled' ? ' is-cancelled' : ''}`}>
+                                {step.text}
+                              </span>
                               {noteParts.length > 0 ? (
                                 <div className="step-short-note">
                                   <span>{noteParts.join(' · ')}</span>
@@ -1083,11 +1039,11 @@ export function TaskDetailView({
                             </div>
 
                             <div className="step-meta-col">
-                              <span className={`step-status-pill ${stInfo.cls}`}>{stInfo.label}</span>
+                              <span className={`task-status ${stInfo.cls}`}>{stInfo.label}</span>
                               {step.botId ? (
                                 <button
                                   type="button"
-                                  className="bot-chip-btn"
+                                  className="bot-chat-link"
                                   aria-label={openStepChatLabel}
                                   title={isCoarsePointer ? undefined : openStepChatLabel}
                                   onClick={() =>
@@ -1109,15 +1065,15 @@ export function TaskDetailView({
                                   />
                                   <span>{stepBotName}</span>
                                 </button>
-                              ) : (
+                              ) : stInfo.cls !== 'is-unassigned' ? (
                                 <span className="bot-unassigned">{t('等待安排', 'Unassigned')}</span>
-                              )}
+                              ) : null}
                             </div>
                           </div>
-                        </div>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ol>
                 )}
               </section>
             </>
@@ -1128,11 +1084,11 @@ export function TaskDetailView({
               type="button"
               className={`disclosure-btn${logsOpen ? ' is-open' : ''}`}
               aria-expanded={logsOpen}
-              aria-controls={logsBoxId}
+              aria-controls={logsOpen ? logsBoxId : undefined}
               onClick={() => setLogsOpen(v => !v)}
             >
-              <ChevronRight size={15} aria-hidden="true" />
-              <span className="tabular tabular-nums">
+              <ChevronRight size={18} aria-hidden="true" />
+              <span className="tabular-nums">
                 {t(`变更与进展记录 (${task.logs.length})`, `Activity & change log (${task.logs.length})`)}
               </span>
             </button>

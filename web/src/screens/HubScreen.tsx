@@ -250,28 +250,29 @@ export function HubScreen({
   const unreadCount = visibleHubItems.filter(entry => unreadConversationKeys.has(entry.pinKey)).length;
 
   const renderBotRow = (bot: UnifiedBotItem, entry?: HubListEntry) => {
-    const offline = botIsOffline(bot);
-    const connecting = bot.hostKind === 'remote' && connectionPhase === 'connecting';
-    const unknown = bot.hostKind === 'local' ? !hasLocalHost : connecting || !remoteConnected;
-    const status = unknown ? t('状态未知', 'Status unknown') : offline ? t('离线', 'Offline') : '';
-    const primaryLabel = t('主 Bot', 'Primary Bot');
-    const identity = [status, !entry && bot.role !== primaryLabel && primaryLabel, bot.hostLabel].filter(Boolean).join(' · ');
-    const preview = bot.lastPreview?.trim() || bot.description?.trim();
+    const unknown = bot.hostKind === 'local' ? !hasLocalHost : connectionPhase === 'connecting' || !remoteConnected;
+    const offline = unknown ? undefined : botIsOffline(bot);
+    const deviceLabel = bot.hostKind === 'remote' && bot.hostLabel === bot.deviceId.slice(0, 10)
+      ? t('远程设备', 'Remote device')
+      : bot.hostLabel;
     return (
       <ConversationRow
         className={entry ? 'hub-bot-row' : 'hub-primary-row'}
         title={bot.role}
-        preview={preview ? `${identity} · ${preview}` : identity}
+        preview={bot.lastPreview?.trim() || bot.description}
         timestamp={entry ? entry.sortMs || null : bot.lastActivityAt}
-        connectionLabel={status ? identity : `${identity} · ${t('在线', 'Online')}`}
+        groupLabel={bot.isPrimary ? t('主 Bot', 'Primary Bot') : undefined}
+        deviceLabel={deviceLabel}
+        offline={offline}
+        connectionLabel={unknown ? t('状态未知', 'Unknown') : offline ? t('离线', 'Offline') : t('在线', 'Online')}
         unread={entry && unreadConversationKeys.has(entry.pinKey)}
         pinned={entry?.pinned}
         avatar={
           <GrokBotAvatar
             preset={entry ? resolveBotAvatarPreset(botAvatarKey(bot), bot.role, Boolean(bot.isPrimary)) : primaryPreset}
-            isPrimary={!entry}
-            starBadge={!entry}
-            offline={!connecting && offline}
+            isPrimary={bot.isPrimary}
+            starBadge={bot.isPrimary}
+            offline={offline}
             platformBadge={<PlatformLogoIcon platform={bot.platform} size={11} />}
             size={entry ? 44 : 52}
           />
@@ -406,7 +407,7 @@ export function HubScreen({
             <ConversationRow
               className="hub-primary-row"
               title={t('创建主 Bot', 'Create primary Bot')}
-              preview={t('本机', 'Local')}
+              deviceLabel={t('本机', 'Local')}
               avatar={<GrokBotAvatar preset={JARVIS_AVATAR_PRESET} isPrimary starBadge size={52} />}
               onOpen={onOpenPrimaryCreate}
             />
@@ -444,7 +445,7 @@ export function HubScreen({
                   <ConversationRow
                     className="hub-bot-row"
                     title={room.title}
-                    preview={[t('群聊', 'Group chat'), room.lastPreview].filter(Boolean).join(' · ')}
+                    preview={room.lastPreview}
                     timestamp={room.lastActivityAt}
                     groupLabel={t('群聊', 'Group chat')}
                     pinned={entry.pinned}

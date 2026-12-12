@@ -108,6 +108,7 @@ import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget
 import { CapabilitiesPage } from './bot-settings/CapabilitiesPage';
 import { formatBotModelSummary, type BotModelDisplayInput } from './bot-settings/modelDisplay';
 import { createBrokerCenterTransport } from './center-admin';
+import { copyToClipboard } from './center-admin/primitives';
 import {
   FilesPanel,
   flattenBodyParts,
@@ -8442,16 +8443,12 @@ export function HostPage({
               label: t('复制', 'Copy'),
               icon: <Copy size={18} />,
               onSelect: () => {
-                if (navigator.clipboard?.writeText) {
-                  void navigator.clipboard.writeText(copyText).then(
-                    () => {
-                      const msg = t('已复制', 'Copied');
-                      setClearNotice(msg);
-                      window.setTimeout(() => setClearNotice(prev => (prev === msg ? '' : prev)), 1800);
-                    },
-                    () => {},
-                  );
-                }
+                void copyToClipboard(copyText).then(ok => notify({
+                  id: 'chat-message-copy',
+                  tone: ok ? 'success' : 'error',
+                  title: ok ? t('已复制', 'Copied') : t('复制失败', 'Copy failed'),
+                  durationMs: ok ? 1800 : undefined,
+                }));
               },
             });
             if (!activeBot.archivedAt && !activeEditing) {

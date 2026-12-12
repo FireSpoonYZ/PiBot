@@ -1,0 +1,62 @@
+.grok-computer-screen .grok-computer-topbar {
+  gap: var(--space-2);
+  padding: calc(var(--top) + var(--space-1)) calc(var(--safe-right) + var(--space-2)) var(--space-1) calc(var(--safe-left) + var(--space-2));
+  border: 0;
+  line-height: 1.4;
+}
+
+/* The entire measured rectangle belongs to the native viewer or RPC image. */
+.grok-computer-screen .grok-computer-stage {
+  background: var(--stage-dark-ground);
+}
+
+.grok-computer-screen .grok-computer-frame-img:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
+}
+
+.grok-computer-screen .grok-computer-empty-status {
+  justify-content: flex-start;
+  overflow: auto;
+  color: var(--stage-dark-ink-muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.grok-computer-screen .grok-computer-empty-status > * { flex: none; }
+.grok-computer-screen .grok-computer-empty-status > :first-child { margin-top: auto; }
+.grok-computer-screen .grok-computer-empty-status > :last-child { margin-bottom: auto; }
+.grok-computer-screen .grok-computer-empty-status p { max-width: min(100%, 38ch); }
+
+.grok-computer-screen .grok-computer-error {
+  position: static;
+  width: 100%;
+  max-height: 35%;
+  overflow: auto;
+  padding: var(--space-2) var(--space-4);
+}
+
+.grok-computer-screen .grok-computer-bottombar {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) calc(var(--safe-right) + var(--space-4)) calc(var(--bottom) + var(--space-2)) calc(var(--safe-left) + var(--space-4));
+  border: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.grok-computer-screen .grok-computer-bottombar span { flex: 1 1 16ch; }
+.grok-computer-screen .grok-computer-bottombar button { margin-left: auto; }
+
+.grok-computer-help-dialog .grok-computer-help-actions {
+  flex-direction: column;
+  gap: 0;
+}
+
+.grok-computer-help-dialog .grok-computer-help-actions button {
+  justify-content: flex-start;
+  font-weight: var(--weight-medium);
+}
+
+.grok-computer-help-dialog .screen-close-session { color: var(--state-danger); }

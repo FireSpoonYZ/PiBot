@@ -5430,7 +5430,7 @@ function PrimaryChatPane({
           type="button"
           className="chat-header-pill"
           onClick={(event) => openInspector('profile', event.currentTarget)}
-          aria-label={t(`打开${bot.role}的 Bot 设置 · ${deviceName} · ${statusText}`, `Open settings for ${bot.role} · ${deviceName} · ${statusText}`)}
+          aria-label={[bot.role, isArchived && t('已归档', 'Archived'), deviceName, showActivity && statusText, t('打开 Bot 设置', 'Open bot settings')].filter(Boolean).join(' ')}
           aria-haspopup="dialog"
           aria-expanded={inspectorDialogOpen}
           title={t(`${bot.role} · ${deviceName} · ${statusText} · Bot 设置（${SHORTCUT_MOD_LABEL}.）`, `${bot.role} · ${deviceName} · ${statusText} · Bot settings (${SHORTCUT_MOD_LABEL}.)`)}
@@ -8039,22 +8039,19 @@ export function BotChats({
     const isBotOnline = Boolean(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);
-    const preview = plainPreview(b.lastPreview);
-    const subtitle = [
-      !isBotOnline && t('离线', 'Offline'),
-      (devices.length > 1 || !preview) && device,
-      preview,
-    ].filter(Boolean).join(' · ');
     const rowNode = (
       <ConversationRow
         className="hub-bot-row"
         title={b.role}
-        preview={subtitle}
+        preview={plainPreview(b.lastPreview)}
         timestamp={activityIso}
         selected={isSelected}
         unread={unread.has(chatKey)}
         pinned={pinned}
-        connectionLabel={[b.isPrimary && t('主 Bot', 'Primary bot'), device, !isBotOnline && t('离线', 'Offline')].filter(Boolean).join(' · ')}
+        groupLabel={b.isPrimary ? t('主 Bot', 'Primary bot') : undefined}
+        deviceLabel={device}
+        offline={!isBotOnline}
+        connectionLabel={isBotOnline ? undefined : t('离线', 'Offline')}
         avatar={
           <GrokBotAvatar
             botKey={botAvatarKey(b)}

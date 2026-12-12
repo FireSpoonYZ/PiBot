@@ -77,19 +77,22 @@ export function ConversationRow({
   const interactions = useConversationRowInteractions({ onOpen, onOpenMenu });
   const descriptionId = useId();
   const time = formatConversationTime(timestamp, t);
-  const subtitle = preview?.trim() || groupLabel;
+  const category = groupLabel === title ? undefined : groupLabel;
+  const subtitle = preview?.trim() || (deviceLabel ? undefined : category);
   const status = offline === false ? undefined : connectionLabel;
+  const summary = [deviceLabel, subtitle].filter(Boolean).join(' · ');
   const description = [
     pinned && t('已置顶', 'Pinned'),
     unread && t('未读', 'Unread'),
-    groupLabel !== subtitle && groupLabel,
+    category !== subtitle && category,
     !status && connectionLabel,
   ].filter(Boolean).join(t('，', ', '));
 
   const row = (
     <button
       aria-current={selected ? 'page' : undefined}
-      aria-haspopup={onOpenMenu ? 'menu' : undefined}
+      aria-label={[title, time, status, summary].filter(Boolean).join(' ')}
+      aria-keyshortcuts={onOpenMenu ? 'Shift+F10' : undefined}
       aria-describedby={description ? descriptionId : undefined}
       className={cn(
         'baby-grok-bot-conversation-row gbot-conversation-row',
@@ -114,7 +117,7 @@ export function ConversationRow({
           <span className="gbot-conversation-row__title" title={title}>{title}</span>
           {time ? <span className="gbot-conversation-row__time tabular-nums">{time}</span> : null}
         </span>
-        {subtitle || deviceLabel || status ? (
+        {summary || status ? (
           <span className="gbot-conversation-row__summary">
             {status ? <span className="gbot-conversation-row__status" title={status}>{status}</span> : null}
             {deviceLabel ? <span className="gbot-conversation-row__device" title={deviceLabel}>{deviceLabel}</span> : null}
@@ -126,15 +129,20 @@ export function ConversationRow({
     </button>
   );
   if (!onOpenMenu) return row;
+  const identity = deviceLabel ? `${title} · ${deviceLabel}` : title;
   return (
     <div className="gbot-conversation-item">
       {row}
       <button
         type="button"
         className="gbot-conversation-more"
-        aria-label={t(`${title} 的会话操作`, `Conversation actions for ${title}`)}
+        aria-label={t(`${identity} 的会话操作`, `Conversation actions for ${identity}`)}
         aria-haspopup="menu"
         onPointerDown={event => event.stopPropagation()}
+        onKeyDown={event => {
+          // Arrow keys reorder only when the conversation itself has focus.
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.stopPropagation();
+        }}
         onClick={event => {
           const rect = event.currentTarget.getBoundingClientRect();
           event.currentTarget.focus({ preventScroll: true });

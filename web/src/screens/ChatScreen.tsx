@@ -2083,7 +2083,7 @@ export function ChatScreen({
           type="button"
           className="grok-chat-center-pill grok-chat-identity-btn"
           onClick={() => onOpenBotProfile(activeBot)}
-          aria-label={[activeBot.role, offlineLabel, deviceLabel, t('查看资料与设定', 'View profile & settings')].filter(Boolean).join(' · ')}
+          aria-label={[activeBot.role, offlineLabel, deviceLabel, t('查看资料与设定', 'View profile & settings')].filter(Boolean).join(' ')}
         >
           <GrokBotAvatar
             preset={activeBotPreset}
@@ -2206,7 +2206,7 @@ export function ChatScreen({
                 className="grok-profile-edit-pill"
                 style={{ marginTop: 4 }}
                 tabIndex={visible && showBotEmptyState ? 0 : -1}
-                aria-label={t(`查看 ${activeBot.role} 资料与设定`, `View ${activeBot.role} profile & settings`)}
+                aria-label={t(`查看资料：${activeBot.role}`, `View profile: ${activeBot.role}`)}
                 onClick={() => onOpenBotProfile(activeBot)}
               >
                 {t('查看资料', 'View profile')}
@@ -2259,7 +2259,7 @@ export function ChatScreen({
                   if (chatTopMenuOpen) onCloseChatTopMenu();
                   onOpenBubbleActions({ turn, editable: turnEditable, retryRequestId });
                 };
-                const showActionSheet = coarsePointer && (turnEditable || Boolean(retryRequestId));
+                const showActionSheet = coarsePointer && hasBubbleActions;
                 const handleQuoteTurn = (textToQuote: string) => {
                   if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote || !textToQuote.trim()) return;
                   const author = turn.role === 'user' ? t('我', 'You') : turn.attribution?.name || activeBot.role;
@@ -2458,7 +2458,7 @@ export function ChatScreen({
                       role={turn.role}
                       timestamp={turn.timestamp}
                       durationMs={showTurnDuration ? turn.durationMs : undefined}
-                      copyText={copyText}
+                      copyText={showActionSheet ? undefined : copyText}
                       onEdit={turnEditable && !coarsePointer ? () => onStartEditTurn(turn) : undefined}
                       onQuoteReply={canQuoteTurn && !showActionSheet ? () => handleQuoteTurn(copyText) : undefined}
                       onMore={showActionSheet ? openMessageActions : undefined}

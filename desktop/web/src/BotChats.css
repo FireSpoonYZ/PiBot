@@ -226,6 +226,17 @@
 }
 .hub-bot-list [data-unread] .gbot-conversation-row__preview { color: var(--ink-primary); }
 
+/* Touch and hybrid devices keep a visible menu target. Opacity preserves Tab access. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .hub-bot-list .gbot-conversation-item:not(:hover):not(:focus-within) .gbot-conversation-more {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .hub-bot-list .gbot-conversation-item:not(:hover):not(:focus-within) .gbot-conversation-row__body {
+    padding-inline-end: 0;
+  }
+}
+
 /* ————— 主舞台 ————— */
 
 .chat-stage {

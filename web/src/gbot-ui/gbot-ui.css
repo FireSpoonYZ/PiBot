@@ -142,14 +142,16 @@
   font-size: var(--text-sm);
 }
 .gbot-conversation-row__device:not(:last-child) {
-  flex: 0 0 auto;
   max-width: 38%;
+}
+.gbot-conversation-row__preview {
+  flex: 1 0 34%;
 }
 .gbot-conversation-row__status {
   flex: 0 0 auto;
   max-width: 100%;
 }
-.gbot-conversation-row__status:not(:last-child) { max-width: 50%; }
+.gbot-conversation-row__status:not(:last-child) { max-width: 40%; }
 .gbot-conversation-row[data-offline] .gbot-conversation-row__status {
   color: var(--state-attention);
 }

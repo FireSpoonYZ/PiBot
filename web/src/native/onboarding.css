@@ -1,90 +1,159 @@
-/* C7 首启引导补充样式：.ob- 前缀，仅 native/OnboardingPanel 使用；其余沿用 .hst-/.bs- 原语。 */
-.hst-row-static.ob-check-row {
-  display: flex;
-  align-items: center;
-  min-height: var(--tap-min, 44px);
-  padding: var(--space-3, 12px) 14px;
-  cursor: pointer;
-  gap: 10px;
-  transition: background-color var(--dur-fast, 150ms) cubic-bezier(0.23, 1, 0.32, 1);
-}
-.hst-row-static.ob-check-row > span:last-child {
+/* The same flow sits inside the connection page and the quick-scan sheet. */
+.ob-panel {
+  --bs-hairline: transparent;
+  padding: var(--space-4);
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@media (hover: hover) and (pointer: fine) {
-  .hst-row-static.ob-check-row:hover { background: var(--color-surface-1, var(--surface)); }
-}
-.hst-row-static.ob-check-row:active { background: var(--color-surface-3, var(--surface)); }
-.ob-check-hit { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: var(--tap-min, 44px); min-height: var(--tap-min, 44px); margin: -12px -8px -12px -12px; }
-.ob-check { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--bs-accent, var(--color-primary, var(--accent))); }
-.ob-check:focus-visible { outline: 2px solid var(--bs-accent, var(--color-primary, var(--accent))); outline-offset: 2px; }
-.hst-input-row.ob-textarea-row { flex-direction: column; align-items: stretch; gap: var(--space-2, 8px); }
-.hst-input-row.ob-textarea-row .hst-input-label { width: auto; max-width: none; }
-.ob-pem { width: 100%; min-width: 0; min-height: 88px; padding: 10px var(--space-3, 12px); border: 1px solid var(--color-line, var(--line)); border-radius: var(--radius-md, 12px); background: transparent; color: var(--color-text, var(--text)); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--text-xs, .75rem); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; resize: vertical; }
-.ob-pem:focus-visible, .ob-pem:focus { outline: 2px solid var(--bs-accent, var(--color-primary, var(--accent))); outline-offset: 1px; border-color: var(--bs-accent, var(--color-primary, var(--accent))); }
-.ob-pem:disabled { opacity: .6; }
-.ob-note { font-size: var(--text-sm, .8125rem); color: var(--color-text-muted, var(--muted)); min-width: 0; overflow-wrap: anywhere; }
-/* 配对码粘贴框：长串 base64 不能撑破行，等宽便于核对；警告提示沿用 .ob-note 并换色。 */
-.ob-code { flex: 1; width: 100%; min-width: 0; min-height: 76px; padding: 10px var(--space-3, 12px); border: 1px solid var(--color-line, var(--line)); border-radius: var(--radius-md, 12px); background: transparent; color: var(--color-text, var(--text)); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--text-xs, .75rem); line-height: 1.4; overflow-wrap: anywhere; resize: none; }
-.ob-code:focus-visible { outline: 2px solid var(--bs-accent, var(--color-primary, currentColor)); outline-offset: 1px; }
-.ob-code:disabled { opacity: .6; }
-.ob-note.is-warn { color: var(--color-warning, var(--warning, var(--warn, var(--danger)))); }
-.ob-note.is-error { color: var(--color-danger, var(--danger)); }
-
-/* 配对码输入与常驻校验提示槽（S4） */
-.hst-row-static.ob-code-row { flex-direction: column; align-items: stretch; gap: 6px; }
-.ob-helper-slot { font-size: var(--text-xs, .75rem); line-height: 1.4; min-width: 0; }
-.ob-helper-slot .ob-note { font-size: var(--text-xs, .75rem); line-height: 1.4; }
-
-/* 非流式连接状态槽（F2 状态展示，不推开下方按钮） */
-.ob-conn-status-slot { padding: 0 14px; font-size: var(--text-xs, .75rem); line-height: 1.4; color: var(--color-text-muted, var(--muted)); }
-.ob-status-text { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-@keyframes ob-spin { to { transform: rotate(360deg); } }
-.ob-spin { animation: ob-spin 900ms linear infinite; }
-
-/* 权限行副标题与自适应尾槽：窄屏允许行内换到第二行，防止徽章与按钮挤压标题或在 .bs-card 内裁切 */
-.ob-perm-sub {
+.ob-panel.ob-flow { padding: 0; }
+.ob-flow,
+.ob-target,
+.ob-code-row {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.ob-target,
+.ob-code-row { gap: var(--space-2); }
+.ob-target strong { font-weight: var(--weight-semibold); }
+.ob-panel > .ob-flow + .bs-disclosure { margin-top: var(--space-2); }
+.ob-panel .bs-disclosure-toggle {
+  align-self: stretch;
+  justify-content: space-between;
+  text-align: start;
+  padding-inline: 0;
+  gap: var(--space-2);
+}
+.ob-panel .bs-disclosure-body {
+  background: transparent;
+  color: var(--ink-primary);
+  margin: 0;
+  padding: var(--space-2) 0 var(--space-6);
+}
+.ob-panel .hst-row-static,
+.ob-panel .hst-device-row,
+.ob-panel .hst-input-row,
+.ob-panel .hst-actions {
+  padding: 0;
+  min-height: 0;
+}
+.ob-panel .bs-status {
+  padding: 0;
+  min-height: 0;
+  font-size: var(--text-md);
+  background: transparent;
+}
+.ob-panel .hst-btn,
+.ob-permissions .hst-btn {
+  border-radius: var(--radius-control);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ob-panel .hst-actions .hst-btn { flex: 1 1 auto; }
+.ob-panel .hst-input-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+.ob-panel .hst-input-label {
+  max-width: none;
+  color: var(--ink-primary);
+  font-weight: var(--weight-medium);
+  line-height: 1.5;
+}
+.ob-panel .hst-input,
+.ob-panel textarea {
+  flex: none;
   width: 100%;
   min-width: 0;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  color: var(--ink-primary);
+  font-size: var(--text-base);
+  text-align: start;
 }
-.bs-row:has(.ob-perm-trailing) {
-  flex-wrap: wrap;
-  row-gap: var(--space-2, 8px);
+.ob-panel textarea {
+  font: var(--text-sm)/1.6 var(--font-mono);
+  overflow-wrap: anywhere;
+  resize: vertical;
 }
-.bs-row:has(.ob-perm-trailing) > .bs-row-text {
-  flex: 1 1 132px;
-  min-width: 0;
+.ob-panel .ob-code { resize: none; }
+.ob-panel textarea:disabled { opacity: .6; }
+.ob-panel .hst-input:focus,
+.ob-panel textarea:focus,
+.ob-check:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
 }
-.bs-row:has(.ob-perm-trailing) > .bs-row-trailing {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  margin-left: auto;
-  justify-content: flex-end;
+.ob-panel .ob-check-row {
+  min-height: var(--tap-min);
+  padding-right: var(--space-3);
+  gap: 0;
+  border-radius: var(--radius-control);
+  background: var(--state-attention-soft);
+  color: var(--state-attention-ink);
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
-.ob-perm-trailing {
+.ob-check-hit {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2, 8px);
+  justify-content: center;
+  flex: none;
+  width: var(--tap-min);
+  height: var(--tap-min);
+}
+.ob-check { width: 18px; height: 18px; margin: 0; accent-color: var(--signal-primary); }
+.ob-note,
+.ob-conn-status-slot {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.ob-note.is-warn { color: var(--state-attention); }
+.ob-note.is-error { color: var(--state-danger); }
+.ob-helper-slot { font-size: var(--text-sm); }
+.ob-conn-status-slot { margin-block: calc(-1 * var(--space-3)); }
+.ob-status-text { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* Keep names and status together; move the action down before it crowds them. */
+.ob-permissions .bs-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-4) 0;
+}
+.ob-permissions .bs-row + .bs-row::before { left: var(--space-8); }
+.ob-permissions .bs-row-icon,
+.ob-permissions .bs-row-icon svg { width: 20px; height: 20px; background: transparent; }
+.ob-permissions .bs-row-text { gap: var(--space-1); }
+.ob-permissions .bs-row-trailing { grid-column: 2; justify-self: start; }
+.ob-permissions .bs-row-trailing,
+.ob-perm-trailing,
+.ob-permissions .bs-badge {
   min-width: 0;
   max-width: 100%;
-  min-height: 36px;
-  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.ob-perm-trailing.is-compact {
-  min-width: 0;
-}
-.ob-perm-trailing .hst-btn,
-.ob-perm-trailing .bs-badge {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
+.ob-permissions .bs-badge { background: transparent; padding: 0; font-weight: var(--weight-medium); }
+.ob-permissions .hst-btn { background: var(--surface-1); }
+.ob-perm-sub { width: 100%; }
+.ob-permissions .hst-row-static { padding: 0; }
 
-@media (prefers-reduced-motion: reduce) {
-  .ob-spin { animation: none; }
-  .hst-row-static.ob-check-row { transition: none; }
+@media (min-width: 540px) {
+  .ob-permissions .bs-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .ob-permissions .bs-row-trailing { grid-column: 3; align-self: center; max-width: 12rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes ob-spin { to { transform: rotate(360deg); } }
+  .ob-spin { animation: ob-spin 900ms linear infinite; }
 }

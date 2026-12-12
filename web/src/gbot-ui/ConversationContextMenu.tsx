@@ -116,8 +116,9 @@ export function ConversationContextMenu({
     onClose: () => closeRef.current(true),
   });
 
+  // Live list updates recreate position objects; focus belongs to the open menu session.
   useEffect(() => {
-    if (!position || useSheet) return;
+    if (!shouldRenderMenu || useSheet) return;
 
     const active = document.activeElement;
     focusReturnRef.current = active instanceof HTMLElement ? active : null;
@@ -127,10 +128,10 @@ export function ConversationContextMenu({
         ?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [position, useSheet]);
+  }, [shouldRenderMenu, useSheet]);
 
   useEffect(() => {
-    if (!position) return;
+    if (!shouldRenderMenu) return;
 
     const handleForceClose = () => closeRef.current(false);
     window.addEventListener('gbot-close-context-menu', handleForceClose);
@@ -160,7 +161,7 @@ export function ConversationContextMenu({
       window.removeEventListener('scroll', handleViewportChange, true);
       window.removeEventListener('gbot-close-context-menu', handleForceClose);
     };
-  }, [position, useSheet]);
+  }, [shouldRenderMenu, useSheet]);
 
   // 锚点 span 常驻：position 首次非空即开菜单时 hostRef 已挂载，portal 目标解析不丢。
   const anchor = <span aria-hidden="true" className="gbot-menu-anchor" ref={hostRef} />;
