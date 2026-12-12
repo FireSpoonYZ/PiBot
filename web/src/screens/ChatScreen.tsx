@@ -156,8 +156,6 @@ import {
   type RemoteTaskContext,
 } from './types';
 
-const CHAT_CONN_NOTICE_ID = 'chat-conn-issue';
-const CHAT_LOAD_NOTICE_ID = 'chat-load-issue';
 const CHAT_COMPOSER_ERROR_NOTICE_ID = 'chat-composer-error';
 const CHAT_IMAGE_ERROR_NOTICE_ID = 'chat-image-error';
 const CHAT_TASK_ACTION_ERROR_NOTICE_ID = 'chat-task-action-error';
@@ -640,11 +638,9 @@ export function ChatScreen({
   const tRef = useRef(t);
   tRef.current = t;
   const actionsRef = useRef({
-    onOpenCenterSettings,
     onRetryTaskChatAction,
   });
   actionsRef.current = {
-    onOpenCenterSettings,
     onRetryTaskChatAction,
   };
 
@@ -723,51 +719,13 @@ export function ChatScreen({
   const activeTransientEvent: MascotTransientEvent | null =
     transientMascot && transientMascot.botKey === activeBot.key ? transientMascot.event : null;
 
-  // C7: conn 系统提示走 F1 浮层通知，不插入消息流。
-  useEffect(() => {
-    const err = visible && chatStatusKind === 'conn' ? centerConn.error.trim() : '';
-    if (!err) {
-      dismiss(CHAT_CONN_NOTICE_ID);
-      return;
-    }
-    const t = tRef.current;
-    const humanized = humanizeError(err, t);
-    const title = humanized?.title || t('中心连接异常', 'Center connection error');
-    const detailParts = [humanized?.description, humanized?.detail].filter(Boolean);
-    notify({
-      id: CHAT_CONN_NOTICE_ID,
-      tone: 'error',
-      title,
-      detail: detailParts.length > 0 ? detailParts.join('\n') : err,
-      action: {
-        label: t('去连接', 'Connect'),
-        onClick: () => actionsRef.current.onOpenCenterSettings(),
-      },
-    });
-  }, [visible, chatStatusKind, centerConn.error, activeBot.key, notify, dismiss]);
-
-  // C7: load 系统提示走 F1 浮层通知，不插入消息流。
-  const chatLoadMessage = useMemo(() => {
-    if (!visible || chatStatusKind !== 'load') return '';
-    if (activeBot.online === false) {
-      return remoteConnected
-        ? t('目标节点离线，上线后自动恢复。', 'Target offline; restoring when it returns.')
-        : t('连接已中断，远端设备状态待确认。', 'Connection interrupted; remote device status is unknown.');
-    }
-    return chatLoadError.trim();
-  }, [visible, chatStatusKind, activeBot.online, remoteConnected, chatLoadError, t]);
-
-  useEffect(() => {
-    if (!chatLoadMessage) {
-      dismiss(CHAT_LOAD_NOTICE_ID);
-      return;
-    }
-    notify({
-      id: CHAT_LOAD_NOTICE_ID,
-      tone: 'warning',
-      title: chatLoadMessage,
-    });
-  }, [chatLoadMessage, activeBot.key, notify, dismiss]);
+  // Background failures use the existing status pill, never repeated floating notices.
+  const chatLoadMessage = activeBot.online === false
+    ? remoteConnected
+      ? t('目标节点离线，上线后自动恢复。', 'Target offline; restoring when it returns.')
+      : t('连接已中断，远端设备状态待确认。', 'Connection interrupted; remote device status is unknown.')
+    : chatLoadError || (chatStatusKind === 'conn' ? t('中心连接中断', 'Center disconnected') : '');
+  const showLoadIssue = Boolean(chatLoadMessage && connectionPhase === 'online');
 
   // C6: 本机输入区异步错误（stopError / action.error）走 F1 浮层。
   const isRemoteComposer =
@@ -907,8 +865,6 @@ export function ChatScreen({
   }, [activeOfflineNoticeText, activeBot.key, notify, dismiss]);
 
   useEffect(() => () => {
-    dismiss(CHAT_CONN_NOTICE_ID);
-    dismiss(CHAT_LOAD_NOTICE_ID);
     dismiss(CHAT_COMPOSER_ERROR_NOTICE_ID);
     dismiss(CHAT_IMAGE_ERROR_NOTICE_ID);
     dismiss(CHAT_TASK_ACTION_ERROR_NOTICE_ID);
@@ -1417,9 +1373,10 @@ export function ChatScreen({
     ? t('远程设备', 'Remote device')
     : activeBot.hostLabel;
 
-  const showSkeletonState = visibleTurns.length === 0 && chatHistoryLoading && !displayGeneratingText;
-  const showBotEmptyState = visibleTurns.length === 0 && !showSkeletonState && !displayGeneratingText;
-  const showEmptyOverlay = showSkeletonState || showBotEmptyState;
+  const showEmptyOverlay = visibleTurns.length === 0 && !displayGeneratingText && !sendingOptimistic;
+  const showLoadFailure = showEmptyOverlay && Boolean(chatLoadMessage);
+  const showSkeletonState = showEmptyOverlay && !showLoadFailure && chatHistoryLoading;
+  const showBotEmptyState = showEmptyOverlay && !showLoadFailure && !showSkeletonState;
 
   const isArchived = Boolean(activeBot.archivedAt);
   const activeDockedQa = useMemo(
@@ -2104,13 +2061,14 @@ export function ChatScreen({
         </button>
 
         <ConnectionStatusPopover
-          phase={connectionPhase}
-          reason={connectionDetail.trim() || centerConn.error.trim() || null}
+          phase={showLoadIssue ? 'error' : connectionPhase}
+          label={showLoadIssue ? t('同步异常', 'Sync issue') : undefined}
+          reason={connectionDetail.trim() || centerConn.error.trim() || chatLoadMessage || null}
           compact
           align="end"
           side="bottom"
           onRetry={onRetryConnection}
-          retrying={ipcReconnecting}
+          retrying={ipcReconnecting || (showLoadIssue && chatHistoryLoading)}
           onOpenSettings={onOpenCenterSettings}
         />
 
@@ -2179,6 +2137,16 @@ export function ChatScreen({
             </div>
           </div>
 
+          {showLoadFailure && (
+            <div className="bot-chat-state-layer is-interactive is-active">
+              <div className="bot-chat-empty">
+                <p role="status">{chatLoadMessage}</p>
+                <button type="button" className="quiet-button" disabled={chatHistoryLoading} onClick={onRetryConnection}>
+                  {t('重试', 'Retry')}
+                </button>
+              </div>
+            </div>
+          )}
           <div
             className={`bot-chat-state-layer is-interactive${showBotEmptyState ? ' is-active' : ''}`}
             aria-hidden={!showBotEmptyState || undefined}

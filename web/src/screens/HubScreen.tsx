@@ -22,7 +22,6 @@ import { humanizeError, useText } from '../ui';
 import { PlatformLogoIcon, type UnifiedBotItem } from '../hub/shared';
 import type { HubContextMenuState, HubListEntry } from './types';
 
-const HUB_ROOMS_ERROR_NOTICE_ID = 'hub-rooms-error';
 const HUB_PINS_ERROR_NOTICE_ID = 'hub-pins-error';
 const HUB_ACTION_ERROR_NOTICE_ID = 'hub-action-error';
 
@@ -66,7 +65,7 @@ export interface HubScreenProps {
   botsHydrated: boolean;
   roomConversationsHydrated: boolean;
   roomConversationsError: string | null;
-  onRefreshRoomConversations(): void;
+  directoryError: string;
   visibleHubItems: HubListEntry[];
   visiblePinnedKeys: string[];
   onReorderPinnedKeys(nextVisibleKeys: string[]): void;
@@ -118,7 +117,7 @@ export function HubScreen({
   botsHydrated,
   roomConversationsHydrated,
   roomConversationsError,
-  onRefreshRoomConversations,
+  directoryError,
   visibleHubItems,
   visiblePinnedKeys,
   onReorderPinnedKeys,
@@ -141,36 +140,9 @@ export function HubScreen({
 
   const tRef = useRef(t);
   tRef.current = t;
-  const actionsRef = useRef({
-    onRefreshRoomConversations,
-    onTriggerRefresh,
-    onOpenCenterSettings,
-  });
-  actionsRef.current = {
-    onRefreshRoomConversations,
-    onTriggerRefresh,
-    onOpenCenterSettings,
-  };
-
-  // H5: 群聊加载失败走 F1 浮层通知，带重试按钮；成功或离页立即清除。
-  useEffect(() => {
-    const err = visible ? roomConversationsError?.trim() : '';
-    if (!err) {
-      dismiss(HUB_ROOMS_ERROR_NOTICE_ID);
-      return;
-    }
-    const t = tRef.current;
-    notify({
-      id: HUB_ROOMS_ERROR_NOTICE_ID,
-      tone: 'error',
-      title: t('群聊列表加载失败', 'Failed to load groups'),
-      detail: err,
-      action: {
-        label: t('重试', 'Retry'),
-        onClick: () => actionsRef.current.onRefreshRoomConversations(),
-      },
-    });
-  }, [visible, roomConversationsError, notify, dismiss]);
+  const syncError = (hubFilter !== 'rooms' && directoryError) ||
+    (hubFilter !== 'bots' && roomConversationsError) || '';
+  const showSyncIssue = Boolean(syncError && connectionPhase === 'online');
 
   // H2: 置顶同步异常与操作失败路由到 F1 浮层，不插入列表文档流。
   useEffect(() => {
@@ -206,7 +178,6 @@ export function HubScreen({
   }, [visible, actionError, notify, dismiss]);
 
   useEffect(() => () => {
-    dismiss(HUB_ROOMS_ERROR_NOTICE_ID);
     dismiss(HUB_PINS_ERROR_NOTICE_ID);
     dismiss(HUB_ACTION_ERROR_NOTICE_ID);
   }, [dismiss]);
@@ -306,15 +277,15 @@ export function HubScreen({
         </button>
 
         <div className={`hub-top-center${titleObscured ? ' is-obscured' : ''}`}>
-          {connectionPhase === 'online' ? (
+          {connectionPhase === 'online' && !showSyncIssue ? (
             <h1 className="hub-top-title">PiBot</h1>
           ) : (
             <>
               <h1 className="sr-only">PiBot</h1>
               <ConnectionStatusPopover
-                phase={connectionPhase}
-                reason={connectionDetail.trim() || null}
-                label={connectionPhase === 'connecting' && ipcReconnecting ? t('恢复服务中', 'Reconnecting') : undefined}
+                phase={showSyncIssue ? 'error' : connectionPhase}
+                reason={showSyncIssue ? syncError : connectionDetail.trim() || null}
+                label={showSyncIssue ? t('同步异常', 'Sync issue') : connectionPhase === 'connecting' && ipcReconnecting ? t('恢复服务中', 'Reconnecting') : undefined}
                 onRetry={onTriggerRefresh}
                 retrying={hubRefreshing}
                 onOpenSettings={onOpenCenterSettings}
@@ -400,7 +371,7 @@ export function HubScreen({
         onTouchCancel={onTouchCancel}
       >
         <section className="hub-primary" aria-label={t('主 Bot', 'Primary Bot')}>
-          {primaryBot ? renderBotRow(primaryBot) : !botsHydrated ? (
+          {primaryBot ? renderBotRow(primaryBot) : !botsHydrated && syncError ? null : !botsHydrated ? (
             <div className="hub-primary-row" role="status" aria-busy="true" aria-label={t('正在加载主 Bot…', 'Loading primary Bot…')}>
               <Skeleton variant="circle" width={52} height={52} />
               <Skeleton variant="text" width="44%" height={16} />
@@ -423,7 +394,14 @@ export function HubScreen({
           </div>
           {hasPins && <h3 className="hub-group-label"><Pin size={16} aria-hidden="true" />{t('置顶', 'Pinned')}</h3>}
           {visibleHubItems.length === 0 ? (
-            !searchQuery.trim() && !hubHydrated ? (
+            !searchQuery.trim() && syncError ? (
+              <div className="hub-empty-list">
+                <div role="status">{t('会话列表暂时无法加载', 'Conversation list unavailable')}</div>
+                <button type="button" className="quiet-button" onClick={onTriggerRefresh} disabled={hubRefreshing}>
+                  {t('重试', 'Retry')}
+                </button>
+              </div>
+            ) : !searchQuery.trim() && !hubHydrated ? (
               <SkeletonRow
                 variant="hub"
                 count={3}
