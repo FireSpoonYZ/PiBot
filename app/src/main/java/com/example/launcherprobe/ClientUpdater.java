@@ -12,7 +12,6 @@ import com.example.launcherprobe.BotHostProcess.BridgeException;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileInputStream;
@@ -23,16 +22,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,10 +45,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Call;
 import okhttp3.HttpUrl;
@@ -1684,42 +1672,7 @@ final class ClientUpdater {
                 .writeTimeout(30, TimeUnit.SECONDS);
         if (!normalizedCaPem.isEmpty()) {
             try {
-                CertificateFactory factory = CertificateFactory.getInstance("X.509");
-                Collection<? extends Certificate> certs = factory.generateCertificates(
-                        new ByteArrayInputStream((normalizedCaPem + "\n").getBytes(StandardCharsets.UTF_8)));
-                if (certs.isEmpty()) throw new IllegalArgumentException("空 CA");
-                KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
-                store.load(null, null);
-                int index = 0;
-                for (Certificate cert : certs) store.setCertificateEntry("ca-" + index++, cert);
-                TrustManagerFactory customFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-                customFactory.init(store);
-                TrustManagerFactory systemFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-                systemFactory.init((KeyStore) null);
-                X509TrustManager custom = (X509TrustManager) customFactory.getTrustManagers()[0];
-                X509TrustManager system = (X509TrustManager) systemFactory.getTrustManagers()[0];
-                X509TrustManager combined = new X509TrustManager() {
-                    @Override public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-                        system.checkClientTrusted(chain, authType);
-                    }
-                    @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-                        try {
-                            system.checkServerTrusted(chain, authType);
-                        } catch (CertificateException untrustedBySystem) {
-                            custom.checkServerTrusted(chain, authType);
-                        }
-                    }
-                    @Override public X509Certificate[] getAcceptedIssuers() {
-                        X509Certificate[] systemIssuers = system.getAcceptedIssuers();
-                        X509Certificate[] customIssuers = custom.getAcceptedIssuers();
-                        X509Certificate[] all = java.util.Arrays.copyOf(systemIssuers, systemIssuers.length + customIssuers.length);
-                        System.arraycopy(customIssuers, 0, all, systemIssuers.length, customIssuers.length);
-                        return all;
-                    }
-                };
-                SSLContext ssl = SSLContext.getInstance("TLS");
-                ssl.init(null, new javax.net.ssl.TrustManager[]{combined}, new SecureRandom());
-                builder.sslSocketFactory(ssl.getSocketFactory(), combined);
+                CenterTls.configure(builder, normalizedCaPem + "\n", CenterTls.Order.SYSTEM_FIRST);
             } catch (Exception failure) {
                 throw new IllegalStateException("中心 CA 无效", failure);
             }

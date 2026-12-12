@@ -27,6 +27,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -36,12 +37,17 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+
+import javax.net.ssl.X509TrustManager;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -333,6 +339,27 @@ public class CenterFileClientTest {
         assertSame(c3, CenterFileClient.httpClient(ca3));
         assertSame(c4, CenterFileClient.httpClient(ca4));
         assertNotSame(c1, CenterFileClient.httpClient(ca1));
+    }
+
+    @Test
+    public void centerTlsTrustsOnlyThePairedPrivateCertificateAndOnlyForServers() throws Exception {
+        String ca = selfSignedTestCertPem("PiBot paired CA", 201);
+        String other = selfSignedTestCertPem("PiBot unrelated CA", 202);
+        CertificateFactory factory = CertificateFactory.getInstance("X.509");
+        X509Certificate[] paired = { (X509Certificate) factory.generateCertificate(
+                new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII))) };
+        X509Certificate[] unrelated = { (X509Certificate) factory.generateCertificate(
+                new ByteArrayInputStream(other.getBytes(StandardCharsets.US_ASCII))) };
+
+        for (CenterTls.Order order : CenterTls.Order.values()) {
+            X509TrustManager manager = CenterTls.trustManager(ca, order);
+            manager.checkServerTrusted(paired, "ECDHE_ECDSA");
+            assertThrows(CertificateException.class,
+                    () -> manager.checkServerTrusted(unrelated, "ECDHE_ECDSA"));
+            assertThrows(CertificateException.class, () -> manager.checkClientTrusted(paired, "EC"));
+            X509Certificate[] issuers = manager.getAcceptedIssuers();
+            assertEquals(paired[0], issuers[order == CenterTls.Order.PRIVATE_FIRST ? 0 : issuers.length - 1]);
+        }
     }
 
     @Test

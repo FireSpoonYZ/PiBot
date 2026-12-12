@@ -2,6 +2,7 @@ package com.example.launcherprobe;
 
 import android.content.Context;
 import android.os.Build;
+import android.util.Log;
 
 import com.example.launcherprobe.BotHostProcess.BridgeException;
 
@@ -9,18 +10,12 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.cert.CertPathValidatorException;
-import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -29,11 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLPeerUnverifiedException;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -277,7 +268,9 @@ final class CenterPairing {
                         .put("url", url).put("deviceId", deviceId)
                         .put("deviceToken", token).put("ca", ca)
                         .put("displayName", displayName))));
-        pending.edit().clear().commit();
+        if (!pending.edit().clear().commit()) {
+            Log.w("CenterPairing", "未能清除待配对记录");
+        }
         boolean hostConfigured = false;
         try {
             await(bridge.request("saveCenterSettings", new JSONObject()
@@ -522,87 +515,13 @@ final class CenterPairing {
                     .followRedirects(false)
                     .followSslRedirects(false);
             if (ca != null && !ca.isEmpty()) {
-                X509TrustManager trustManager = trustManager(ca);
                 try {
-                    SSLContext context = SSLContext.getInstance("TLS");
-                    context.init(null, new TrustManager[]{trustManager}, null);
-                    builder.sslSocketFactory(context.getSocketFactory(), trustManager);
+                    CenterTls.configure(builder, ca, CenterTls.Order.PRIVATE_FIRST);
                 } catch (Exception failure) {
                     throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
                 }
             }
             client = builder.build();
-        }
-
-        /** 自定义 CA 与默认系统根组合：先自签名校验、失败回退系统链；单一实例同时供 SSLContext 与 OkHttp。 */
-        private static X509TrustManager trustManager(String ca) throws BridgeException {
-            final X509TrustManager custom;
-            final X509TrustManager system;
-            try {
-                TrustManagerFactory factory = TrustManagerFactory.getInstance(
-                        TrustManagerFactory.getDefaultAlgorithm());
-                factory.init(keyStore(ca));
-                custom = firstX509(factory);
-                TrustManagerFactory defaults = TrustManagerFactory.getInstance(
-                        TrustManagerFactory.getDefaultAlgorithm());
-                defaults.init((KeyStore) null);
-                system = firstX509(defaults);
-            } catch (BridgeException failure) {
-                throw failure;
-            } catch (Exception failure) {
-                throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
-            }
-            return new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType)
-                        throws CertificateException {
-                    system.checkClientTrusted(chain, authType);
-                }
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType)
-                        throws CertificateException {
-                    try {
-                        custom.checkServerTrusted(chain, authType);
-                    } catch (CertificateException failure) {
-                        system.checkServerTrusted(chain, authType);
-                    }
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    X509Certificate[] a = custom.getAcceptedIssuers();
-                    X509Certificate[] b = system.getAcceptedIssuers();
-                    X509Certificate[] all = new X509Certificate[a.length + b.length];
-                    System.arraycopy(a, 0, all, 0, a.length);
-                    System.arraycopy(b, 0, all, a.length, b.length);
-                    return all;
-                }
-            };
-        }
-
-        private static X509TrustManager firstX509(TrustManagerFactory factory)
-                throws BridgeException {
-            for (TrustManager manager : factory.getTrustManagers()) {
-                if (manager instanceof X509TrustManager) return (X509TrustManager) manager;
-            }
-            throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
-        }
-
-        private static KeyStore keyStore(String ca) throws Exception {
-            CertificateFactory factory = CertificateFactory.getInstance("X.509");
-            Collection<? extends Certificate> certificates = factory.generateCertificates(
-                    new ByteArrayInputStream(ca.getBytes(StandardCharsets.UTF_8)));
-            if (certificates.isEmpty()) {
-                throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
-            }
-            KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
-            store.load(null, null);
-            int index = 0;
-            for (Certificate certificate : certificates) {
-                store.setCertificateEntry("ca" + index++, certificate);
-            }
-            return store;
         }
 
         /** authFailedMessage 为 null 时 401/403 也归并到 CENTER_ERROR（CSRF/会话失效非口令问题）。 */
