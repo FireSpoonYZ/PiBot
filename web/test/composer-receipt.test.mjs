@@ -7,7 +7,7 @@ import { openPendingClient } from '../../host-core/pending-client.js';
 import { BrokerClient } from '../src/connection/brokerClient.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { useChatComposer } from '../../desktop/web/src/chatComposer.ts';
+import { useChatComposer } from '../src/chatComposer.ts';
 import {
   canAdvanceComposerSubmission, composerRecordDisposition, matchesComposerInput, matchesComposerSubmission, matchesSubmissionOwner, readComposerReceipt,
 } from '../src/connection/composerReceipt.ts';
@@ -214,6 +214,26 @@ function composerView(api) {
   }));
   return editor;
 }
+
+test('useChatComposer.releaseIfNotSent only unlocks a confirmed pre-enqueue failure', () => {
+  const editor = composerView(reads().api);
+  const locked = editor.beginSend(primary).handle;
+  assert.equal(editor.releaseIfNotSent(locked).ok, false);
+  assert.equal(editor.releaseIfNotSent(locked, true).ok, true);
+  assert.equal(editor.hasAttempt(locked), false);
+
+  const unknown = editor.beginSend(primary).handle;
+  editor.markUnconfirmed(unknown);
+  assert.equal(editor.releaseIfNotSent(unknown, true).ok, false);
+  assert.ok(editor.hasAttempt(unknown));
+  editor.finishSend(unknown);
+
+  const enqueued = editor.beginSend(primary).handle;
+  editor.setPending(enqueued, row.id);
+  assert.equal(editor.releaseIfNotSent(enqueued, true).ok, false);
+  assert.ok(editor.hasAttempt(enqueued));
+  editor.finishSend(enqueued);
+});
 
 test('useChatComposer.reconcile leaves a live send alone across remount, then releases the exact durable queued attempt', async () => {
   const { api } = reads(['pending_get', row]);

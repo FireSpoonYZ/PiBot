@@ -1,9 +1,8 @@
-import type { PendingEnqueueInput, PendingRecord } from '../../../host-core/index.js';
-import { acceptedComposerSubmission, composerReceiptIdentityCurrent as composerConnectionCurrent, composerRecordDisposition, matchesComposerInput, shouldRestoreComposerRejection } from '../../../web/src/connection/composerReceipt.ts';
-import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
-import type { HostSubmission } from '../../../web/src/native';
-import type { ChatComposerAttempt, ChatComposerHandle, ChatComposerState } from './chatComposer';
-import type { DesktopIdentity, DesktopViewApi } from './types';
+import type { PendingEnqueueInput, PendingRecord, PrimarySubmission } from '../../host-core/index.js';
+import { acceptedComposerSubmission, composerReceiptIdentityCurrent as composerConnectionCurrent, composerRecordDisposition, matchesComposerInput, shouldRestoreComposerRejection } from './connection/composerReceipt.ts';
+import { sameBrokerTarget } from './connection/identity.ts';
+import type { ChatComposerAttempt, ChatComposerHandle, ChatComposerState } from './chatComposer.ts';
+import type { DesktopIdentity, DesktopViewApi } from './connection/types.ts';
 
 type Started = { handle: ChatComposerHandle; attempt: ChatComposerAttempt };
 type DeliveryResult =
@@ -59,7 +58,7 @@ type Settlement =
   | { kind: 'not-sent'; error: unknown }
   | { kind: 'unconfirmed'; error?: unknown }
   | { kind: 'queued' | 'rejected'; record: PendingRecord }
-  | { kind: 'accepted'; record: PendingRecord; receipt: HostSubmission | null };
+  | { kind: 'accepted'; record: PendingRecord; receipt: PrimarySubmission | null };
 
 /** Execute one user send. Settle the original handle before returning any result to view callbacks. */
 export async function settleComposerAttempt(

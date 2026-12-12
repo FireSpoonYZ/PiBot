@@ -5,9 +5,9 @@ import { BotHost, type TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { sameBrokerTarget } from '../connection/identity.ts';
-import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
-import { useChatComposer, type ReconcileOutcome } from '../../../desktop/web/src/chatComposer';
-import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
+import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput, type ReconcileOutcome } from '../connection/composerReceipt.ts';
+import { useChatComposer } from '../chatComposer';
+import { settleComposerAttempt } from '../chatComposerDelivery';
 import type { RemoteRequestInput, RemoteRequestUpdate } from '../hub/chatPending';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
@@ -762,15 +762,8 @@ export function RemotePendingComposer({
     onOpenContext,
   });
 
-  const waitingForReceipt =
-    sendingNow ||
-    blocked ||
-    Boolean(composer.attempt && composer.attempt.phase !== 'not-sent');
-  const isRemoteSending =
-    waitingForReceipt ||
-    Boolean(editSubmitting) ||
-    pending?.phase === 'sending' ||
-    Boolean(composer.attempt && (composer.attempt.phase === 'locked' || composer.attempt.phase === 'enqueued'));
+  const waitingForReceipt = sendingNow || blocked || Boolean(composer.attempt);
+  const isRemoteSending = waitingForReceipt || Boolean(editSubmitting) || pending?.phase === 'sending';
   const hasRemotePastedTexts = !editingTurn && pastedTexts.length > 0;
   const hasRemoteDraft =
     Boolean(effectiveText.trim()) ||

@@ -24,8 +24,8 @@ import type {
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
-import { useChatComposer } from './chatComposer';
-import { settleComposerAttempt } from './chatComposerDelivery';
+import { useChatComposer } from '../../../web/src/chatComposer';
+import { settleComposerAttempt } from '../../../web/src/chatComposerDelivery';
 import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
@@ -355,7 +355,7 @@ function RoomComposer({
     return () => window.clearTimeout(timer);
   }, [dropNotice]);
 
-  const disabled = sendState === 'sending' || lockedRef.current || composer.busy || !!composer.attempt;
+  const disabled = sendState === 'sending' || lockedRef.current || !!composer.attempt;
   const contextRef = useRef({ scopeId, composerKey: composer.key, disabled, pageActive });
   contextRef.current = { scopeId, composerKey: composer.key, disabled, pageActive };
 

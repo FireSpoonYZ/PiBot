@@ -95,9 +95,9 @@ import type {
   TurnDeliveryMode,
 } from '../../../host-core/index.js';
 import { isTargetOfflineError, toError } from './api';
-import { useChatComposer } from './chatComposer';
+import { useChatComposer } from '../../../web/src/chatComposer';
 import { composerReceiptIdentityCurrent, findPendingRecord, matchesAwaitingAdmission, matchesComposerSubmission } from '../../../web/src/connection/composerReceipt.ts';
-import { settleComposerAttempt } from './chatComposerDelivery';
+import { settleComposerAttempt } from '../../../web/src/chatComposerDelivery';
 import {
   QuestionnaireCard,
   readToolPresentation,
@@ -1478,7 +1478,7 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, attempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, popover, onPopoverChange, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, hasAttempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, popover, onPopoverChange, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
@@ -1518,7 +1518,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   stopDisabled: boolean;
   onStop: () => void;
   stopButtonRef: RefObject<HTMLButtonElement | null>;
-  attempt: { phase: string; error: string | null } | null;
+  hasAttempt: boolean;
   /** 最新可见的 Host 准入状态（来自原 pending 记录 receipt.admission）；null 表示无等待项。 */
   turnAdmission: TurnAdmissionView | null;
   /** Host 准入失败后的显式重试：沿用冻结的同一 requestId/文本重新入队，不自动重发。 */
@@ -1748,7 +1748,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
       });
     }
 
-    if (sendError && !attempt) {
+    if (sendError && !hasAttempt) {
       items.push({
         id: 'send-error',
         priority: 82,
@@ -1813,7 +1813,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
     onRestoreTurnAdmission,
     canCancelTurnAdmission,
     onStop,
-    attempt,
+    hasAttempt,
     isEditingTurn,
     onCancelEditTurn,
     disabled,
@@ -4507,7 +4507,7 @@ function PrimaryChatPane({
   }, [pageActive, inspectorWorkspaceVisible, inspectorTab, setPopover]);
 
   const disabled =
-    !readsActive || isArchived || sendState === 'sending' || slashBusy !== null || lockedRef.current || composer.busy || !!composer.attempt;
+    !readsActive || isArchived || sendState === 'sending' || slashBusy !== null || lockedRef.current || !!composer.attempt;
   useEffect(() => {
     if (!focusComposer || autoFocusedRef.current || !pageActive || !online || disabled) return;
     autoFocusedRef.current = true;
@@ -4599,9 +4599,7 @@ function PrimaryChatPane({
     activity,
   );
   const stopConfirmOpen = stop.open;
-  const receiptBusy =
-    sendState === 'sending' ||
-    Boolean(composer.attempt && composer.attempt.phase !== 'not-sent');
+  const receiptBusy = sendState === 'sending' || Boolean(composer.attempt);
   const isSendingMessage = receiptBusy && slashBusy === null;
   // 智能体忙碌时禁止发起或提交历史消息编辑；已打开的编辑内容保留，待空闲后可重试或按 Esc 取消。
   const nativeHistoryLocked = hasAntigravityHistory(bot.modelRef, [...rawItems, ...(live?.history ?? [])], clearedThroughEntryId);
@@ -5424,7 +5422,7 @@ function PrimaryChatPane({
           stopDisabled={stopDisabled}
           onStop={requestStop}
           stopButtonRef={stopButtonRef}
-          attempt={activeEditing ? null : composer.attempt}
+          hasAttempt={!activeEditing && Boolean(composer.attempt)}
           turnAdmission={activeEditing ? null : effectiveTurnAdmission}
           onRetryTurnAdmission={() => void retryTurnAdmission()}
           onRestoreTurnAdmission={() => void restoreFailedTurnAdmission()}

@@ -4,37 +4,32 @@ import type {
   DesktopDraftFileRef,
   DesktopIdentity,
   DesktopViewApi,
-} from './types';
+} from './connection/types.ts';
 import type {
   ImageAttachment,
   PendingEnqueueInput,
   PrimarySubmission,
-} from '../../../host-core/index.js';
-import { composerReceiptIdentityCurrent, keepComposerReceipt, readComposerReceipt, type ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
-export type { ReconcileOutcome } from '../../../web/src/connection/composerReceipt.ts';
-import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
-import { mergeRecalledParts, type QueueRecallEditor } from '../../../web/src/queuedRecall.ts';
+} from '../../host-core/index.js';
+import { composerReceiptIdentityCurrent, keepComposerReceipt, readComposerReceipt, type ReconcileOutcome } from './connection/composerReceipt.ts';
+import { sameBrokerTarget } from './connection/identity.ts';
+import { mergeRecalledParts, type QueueRecallEditor } from './queuedRecall.ts';
 import {
   IMAGE_MAX_COUNT,
   dedupeAttachmentMetas,
-} from '../../../web/src/composerFlowControl.ts';
+} from './composerFlowControl.ts';
 import {
   bodyPartsEqual,
   compactComposerParts,
   extractCenterFileRefs,
   flattenBodyParts,
-} from '../../../web/src/center-files/bodyParts.ts';
+} from './center-files/bodyParts.ts';
 
 export interface ChatComposerTarget {
   kind: 'primary' | 'room';
   id: string;
 }
 
-export type ChatComposerAttemptPhase =
-  | 'locked'
-  | 'enqueued'
-  | 'not-sent'
-  | 'unconfirmed';
+export type ChatComposerAttemptPhase = 'locked' | 'enqueued' | 'unconfirmed';
 
 /** 一次发送 attempt：冻结完整 input/owner、提交快照与已知 pending.id（仅真正在途/未确认跨挂载保留）。 */
 export interface ChatComposerAttempt {
@@ -42,12 +37,10 @@ export interface ChatComposerAttempt {
   id: string;
   /** 冻结身份副本：对账/队列查询使用，避免断开或切换后丢失原请求定位。 */
   owner: DesktopIdentity;
-  kind: 'primary' | 'room';
   phase: ChatComposerAttemptPhase;
   /** 冻结完整 PendingEnqueueInput：target/bot 或 scope/replyTo/实际发送文本。 */
   input: PendingEnqueueInput;
   pendingId: string | null;
-  error: string | null;
 }
 
 /** 固定 handle：后续所有 attempt 操作按 handle 定位并核对 attemptId。 */
@@ -56,8 +49,6 @@ export interface ChatComposerHandle {
   attemptId: string;
 }
 
-export type ReconcileAction = ReconcileOutcome['action'];
-
 export interface ChatComposerState {
   /** 当前身份/会话键（非持久化键），切换身份或目标时立即更换以隔离迟到异步回调。 */
   key: string | null;
@@ -65,7 +56,6 @@ export interface ChatComposerState {
   bodyParts: BodyPart[];
   files: DesktopDraftFileRef[];
   attachments: ImageAttachment[];
-  busy: boolean;
   attempt: ChatComposerAttempt | null;
   editText(v: string): void;
   editBodyParts(parts: readonly BodyPart[]): void;
@@ -75,13 +65,7 @@ export interface ChatComposerState {
    *  expectedKey 提供原子归属校验：当前会话 key 不匹配/同 id 已存在/超限/锁定中均拒绝并返回 false。 */
   addAttachment(att: ImageAttachment, expectedKey?: string): boolean;
   removeAttachment(index: number): void;
-  /** 将撤回的排队消息文本、内联中心文件引用与已上传图片合并至当前输入最前（不覆盖未发输入）。 */
-  mergeRecalled(
-    recalledTexts: readonly string[],
-    recalledAttachments?: readonly ImageAttachment[],
-    expectedKey?: string,
-    recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-  ): boolean;
+  /** 将撤回的文本、内联中心文件引用与已上传图片合并至原编辑器，不覆盖未发输入。 */
   captureQueueRecall(isCurrent: () => boolean): QueueRecallEditor;
   /** 同步取得唯一发送锁并冻结完整输入（首 await 前调用），返回实际冻结副本。 */
   beginSend(
@@ -93,13 +77,11 @@ export interface ChatComposerState {
   setPending(handle: ChatComposerHandle, pendingId: string): void;
   /** 确定回执后结束 attempt（清锁并回收模块态）。 */
   finishSend(handle: ChatComposerHandle, restoreRejected?: boolean): void;
-  /** enqueue 确定未产生记录（not-sent）：当前窗口保留原输入并可显式释放；已有 pendingId 则降级 unconfirmed。 */
-  markNotSent(handle: ChatComposerHandle, error: string): void;
-  /** 未确认：保留原记录信息与锁，phase -> unconfirmed（忙碌结束）。 */
+  /** 未确认：保留原记录信息与锁，phase -> unconfirmed。 */
   markUnconfirmed(handle: ChatComposerHandle): void;
   /** 只读对账：已入队、受理或拒绝均可结束未确认 attempt；在途发送仍由发送方结算。 */
   reconcile(handle: ChatComposerHandle, options?: { silent?: boolean; current?: () => boolean; pendingId?: string; knownReceipt?: PrimarySubmission }): Promise<ReconcileOutcome>;
-  /** 仅凭调用方的明确未入队回执或既有 not-sent 阶段释放原输入；已有队列 ID 时总是拒绝。 */
+  /** 仅在 locked 阶段凭明确未入队回执释放原输入；已有队列 ID 时总是拒绝。 */
   releaseIfNotSent(handle: ChatComposerHandle, confirmedBeforeEnqueue?: boolean): { ok: boolean; error?: string };
 }
 
@@ -116,10 +98,6 @@ function errText(e: unknown): string {
     if (message) return message;
   }
   return String(e);
-}
-
-function isMidFlightPhase(phase: ChatComposerAttemptPhase): boolean {
-  return phase === 'locked' || phase === 'enqueued';
 }
 
 function targetKeyOf(
@@ -152,9 +130,9 @@ function targetKeyFromSessionKey(sessionKey: string): string | null {
 
 interface RecalledBuffer {
   texts: readonly string[];
-  bodyPartsList?: readonly (readonly BodyPart[] | undefined)[];
+  bodyPartsList: readonly (readonly BodyPart[] | undefined)[];
   attachments: readonly ImageAttachment[];
-  current?: () => boolean;
+  current: () => boolean;
 }
 
 interface ActiveAttemptRecord {
@@ -231,15 +209,6 @@ function registerMountedComposer(targetKey: string, handle: MountedComposerHandl
       if (s.size === 0) mountedComposers.delete(targetKey);
     }
   };
-}
-
-function isSessionMounted(targetKey: string, sessionKey: string): boolean {
-  const set = mountedComposers.get(targetKey);
-  if (!set) return false;
-  for (const handle of set) {
-    if (handle.getSessionKey() === sessionKey) return true;
-  }
-  return false;
 }
 
 function clearSessionInput(targetKey: string, expectedSessionKey: string): void {
@@ -342,7 +311,6 @@ export function useChatComposer(opts: {
   }, [targetKey]);
 
   const attempt = useSyncExternalStore(subscribeAttempt, getAttemptSnapshot, getAttemptSnapshot);
-  const busy = Boolean(attempt && isMidFlightPhase(attempt.phase));
 
   // Only the originating mounted editor retains a draft (including view-only quote/paste), never the global ledger.
   const submittedDraft = useRef<{
@@ -379,23 +347,12 @@ export function useChatComposer(opts: {
     setEditor(next);
   }, []);
 
-  const applyRecalledLocal = useCallback(
-    (
-      recalledTexts: readonly string[],
-      recalledAttachments: readonly ImageAttachment[],
-      recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-    ): boolean => {
-      if (!mountedRef.current) return false;
-      const cur = editorRef.current;
-      if (!cur.sessionKey || !cur.targetKey) return false;
-      const next = mergeRecalledIntoEditor(cur, recalledTexts, recalledAttachments, recalledBodyParts);
-      if (!next) return false;
-      editorRef.current = next;
-      setEditor(next);
-      return true;
-    },
-    [],
-  );
+  const applyRecalledLocal = useCallback(({ texts, attachments, bodyPartsList }: RecalledBuffer) => {
+    const next = mergeRecalledIntoEditor(editorRef.current, texts, attachments, bodyPartsList);
+    if (!next) return;
+    editorRef.current = next;
+    setEditor(next);
+  }, []);
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -422,9 +379,7 @@ export function useChatComposer(opts: {
       },
       flushRecalled() {
         for (const buffer of recalled.current.splice(0)) {
-          if (editorRef.current.sessionKey === activeSessionKey && (!buffer.current || buffer.current())) {
-            applyRecalledLocal(buffer.texts, buffer.attachments, buffer.bodyPartsList);
-          }
+          if (editorRef.current.sessionKey === activeSessionKey && buffer.current()) applyRecalledLocal(buffer);
         }
       },
     };
@@ -433,15 +388,6 @@ export function useChatComposer(opts: {
       unregister();
       submittedDraft.current = null;
       recalled.current = [];
-      const record = activeAttempts.get(targetKey);
-      if (
-        record &&
-        record.sourceSessionKey === activeSessionKey &&
-        record.attempt.phase === 'not-sent' &&
-        !record.attempt.pendingId
-      ) {
-        endAttempt(targetKey);
-      }
     };
   }, [targetKey, activeSessionKey, clearInputForSession, applyRecalledLocal]);
 
@@ -480,27 +426,6 @@ export function useChatComposer(opts: {
     if (cur?.attachments[index]) updateEditor({ ...cur, attachments: cur.attachments.filter((_, i) => i !== index) });
   }, [editable, updateEditor]);
 
-  const mergeRecalled = useCallback(
-    (
-      recalledTexts: readonly string[],
-      recalledAttachments: readonly ImageAttachment[] = [],
-      expectedKey?: string,
-      recalledBodyParts?: readonly (readonly BodyPart[] | undefined)[],
-      current?: () => boolean,
-    ): boolean => {
-      if (!mountedRef.current) return false;
-      const cur = editorRef.current;
-      if (!cur.sessionKey || !cur.targetKey || cur.sessionKey !== activeSessionKey) return false;
-      if (expectedKey !== undefined && cur.sessionKey !== expectedKey) return false;
-      if (activeAttempts.has(cur.targetKey)) {
-        recalled.current.push({ texts: recalledTexts, attachments: recalledAttachments, bodyPartsList: recalledBodyParts, current });
-        return true;
-      }
-      return applyRecalledLocal(recalledTexts, recalledAttachments, recalledBodyParts);
-    },
-    [activeSessionKey, applyRecalledLocal],
-  );
-
   const handled = useMemo(() => new Set<string>(), [activeSessionKey, identity?.generation]);
   function captureQueueRecall(isCurrent: () => boolean): QueueRecallEditor {
     const current = () => {
@@ -510,8 +435,13 @@ export function useChatComposer(opts: {
     };
     return {
       current, handled,
-      attachments: () => [...editorRef.current.attachments, ...recalled.current.flatMap(b => !b.current || b.current() ? b.attachments : [])],
-      merge: (texts, images, parts) => mergeRecalled(texts, images, activeSessionKey ?? undefined, parts, current),
+      attachments: () => [...editorRef.current.attachments, ...recalled.current.flatMap(b => b.current() ? b.attachments : [])],
+      merge(texts, attachments, bodyPartsList) {
+        if (!targetKey || !current()) return;
+        const buffer = { texts, attachments, bodyPartsList, current };
+        if (activeAttempts.has(targetKey)) recalled.current.push(buffer);
+        else applyRecalledLocal(buffer);
+      },
     };
   }
 
@@ -541,11 +471,9 @@ export function useChatComposer(opts: {
       const attemptRecord: ChatComposerAttempt = {
         id: attemptId,
         owner: { ...curIdentity },
-        kind: input.kind,
         phase: 'locked',
         input: structuredClone(input),
         pendingId: null,
-        error: null,
       };
       submittedDraft.current = {
         editor: cur,
@@ -594,27 +522,6 @@ export function useChatComposer(opts: {
     endAttempt(cur.targetKey, restoreRejected);
   }, []);
 
-  const markNotSent = useCallback((handle: ChatComposerHandle, errorText: string) => {
-    const cur = currentAttempt(handle);
-    if (!cur) return;
-    const prev = cur.record.attempt;
-    // 已有队列记录时不得声称未入队：降级为 unconfirmed 并保留原 ID。
-    if (prev.pendingId) {
-      cur.record.attempt = { ...prev, phase: 'unconfirmed', error: errorText };
-      notifyAttemptChange(cur.targetKey);
-      return;
-    }
-    const stillInSourceWindow =
-      isSessionMounted(cur.targetKey, cur.record.sourceSessionKey) ||
-      (mountedRef.current && editorRef.current.sessionKey === cur.record.sourceSessionKey);
-    if (!stillInSourceWindow) {
-      endAttempt(cur.targetKey);
-      return;
-    }
-    cur.record.attempt = { ...prev, phase: 'not-sent', error: errorText };
-    notifyAttemptChange(cur.targetKey);
-  }, []);
-
   const markUnconfirmed = useCallback((handle: ChatComposerHandle) => {
     const cur = currentAttempt(handle);
     if (!cur) return;
@@ -660,12 +567,12 @@ export function useChatComposer(opts: {
     }
   }, [finishSend]);
 
-  const releaseIfNotSent = useCallback((handle: ChatComposerHandle, confirmedBeforeEnqueue = false): { ok: boolean; error?: string } => {
+  const releaseIfNotSent = useCallback<ChatComposerState['releaseIfNotSent']>((handle, confirmedBeforeEnqueue) => {
     const cur = currentAttempt(handle);
     if (!cur) return { ok: false, error: 'attempt 不存在或已结束' };
     // 已有队列记录 / 已入队成功后任何阶段都不得释放，避免误解锁后换 ID 重发。
-    if (cur.record.attempt.pendingId) return { ok: false, error: '已有队列记录，不允许释放编辑' };
-    if (cur.record.attempt.phase !== 'not-sent' && !(confirmedBeforeEnqueue && cur.record.attempt.phase === 'locked')) {
+    if (cur.record.attempt.pendingId !== null) return { ok: false, error: '已有队列记录，不允许释放编辑' };
+    if (confirmedBeforeEnqueue !== true || cur.record.attempt.phase !== 'locked') {
       return { ok: false, error: '仅确定未入队（not-sent）可释放编辑' };
     }
     endAttempt(cur.targetKey);
@@ -678,7 +585,6 @@ export function useChatComposer(opts: {
     bodyParts: activeEditor.bodyParts,
     files: activeEditor.files,
     attachments: activeEditor.attachments,
-    busy,
     attempt,
     editText,
     editBodyParts,
@@ -686,13 +592,11 @@ export function useChatComposer(opts: {
     removeFile,
     addAttachment,
     removeAttachment,
-    mergeRecalled,
     captureQueueRecall,
     beginSend,
     hasAttempt: handle => currentAttempt(handle) !== null,
     setPending,
     finishSend,
-    markNotSent,
     markUnconfirmed,
     reconcile,
     releaseIfNotSent,
