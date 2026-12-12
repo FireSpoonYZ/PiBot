@@ -868,7 +868,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
                     <span className="settings-row-label">
                       <span>{t('隐藏工具输出', 'Hide Tool Output')}</span>
                       <span className="metadata" style={{ display: 'block' }}>
-                        {t('主聊天和 Bot 私聊仅显示回复与待操作请求。', 'Keep replies and requests for your input in chats and bot DMs.')} 
+                        {t('主聊天和 Bot 私聊仅显示回复与待操作请求。', 'Keep replies and requests for your input in chats and bot DMs.')}
                       </span>
                     </span>
                     <Switch

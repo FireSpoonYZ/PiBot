@@ -179,7 +179,7 @@ export function memberMetaText(
     deviceLabel = t('本机', 'This device');
   }
 
-  const roleLabel = known.isPrimary ? t('主 Bot', 'Primary bot') : ''; 
+  const roleLabel = known.isPrimary ? t('主 Bot', 'Primary bot') : '';
   const desc = known.description?.trim() ?? '';
   const parts = [deviceLabel, roleLabel, desc].filter(Boolean);
   return parts.join(' · ');
@@ -1069,7 +1069,7 @@ export function GroupSettings({
                   ? hasAuthorityNode
                     ? t(`无法连接管理此群聊的设备：${authorityName}。`, `Cannot reach the device managing this group: ${authorityName}.`)
                     : t('无法确定群聊的管理设备。', 'The device managing this group is unknown.')
-                  : t('仅群聊管理设备可修改群名、管理成员或解散群聊。', 'Only the managing device can rename, edit members or dissolve this group.')} 
+                  : t('仅群聊管理设备可修改群名、管理成员或解散群聊。', 'Only the managing device can rename, edit members or dissolve this group.')}
             </div>
           ) : !wOnline ? (
             <div className="status scope-settings-status-bar" role="status">
@@ -1191,7 +1191,7 @@ export function GroupSettings({
                       onClick={() => void reconcileTitleAttempt()}
                       disabled={titleSaving || syncingState || !wOnline}
                     >
-                      查询最新状态
+                      {t('查询最新状态', 'Check status')}
                     </button>
                     <button
                       type="button"
@@ -1199,7 +1199,7 @@ export function GroupSettings({
                       onClick={() => void retryFrozenTitleAttempt()}
                       disabled={titleSaving || !wOnline}
                     >
-                      原请求重试
+                      {t('原请求重试', 'Retry original request')}
                     </button>
                   </span>
                 ) : null}
@@ -1208,10 +1208,10 @@ export function GroupSettings({
           </section>
 
           {/* ————— 3. 群成员区块：自然名称与设备信息，CAS 添加/移除（最少 2 位） ————— */}
-          <section className="scope-settings-section" aria-label="群成员">
+          <section className="scope-settings-section" aria-label={t('群成员', 'Members')}>
             <div className="scope-settings-section-head">
-              <span className="scope-settings-section-label" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {editMode ? `编辑群成员（已选 ${editMembers.length} 位）` : `群成员（${memberCount} 位）`}
+              <span className="scope-settings-section-label">
+                {editMode ? t(`已选 ${editMembers.length} 位成员`, `${editMembers.length} selected`) : t('群成员', 'Members')}
               </span>
               {canManage && !editMode ? (
                 <button
@@ -1220,8 +1220,8 @@ export function GroupSettings({
                   onClick={() => void enterEdit()}
                   disabled={enteringEdit}
                 >
-                  <RefreshCw size={13} aria-hidden="true" className={enteringEdit ? 'scope-spin' : undefined} />
-                  {enteringEdit ? '读取最新成员…' : '管理成员'}
+                  {enteringEdit ? <RefreshCw size={18} aria-hidden="true" className="scope-spin" /> : <Pencil size={18} aria-hidden="true" />}
+                  {enteringEdit ? t('读取最新成员…', 'Loading members…') : t('管理成员', 'Edit members')}
                 </button>
               ) : null}
             </div>
@@ -1235,7 +1235,7 @@ export function GroupSettings({
                   onClick={() => void enterEdit()}
                   disabled={enteringEdit}
                 >
-                  重试读取成员
+                  {t('重试读取成员', 'Reload members')}
                 </button>
               </div>
             ) : null}
@@ -1243,11 +1243,11 @@ export function GroupSettings({
             <div className="scope-settings-card">
               <ul className="member-list scope-settings-member-list">
                 {(editMode ? editMembers : scope.scope.members).map((m) => {
-                  const name = conversationMemberName(m, bots);
-                  const meta = memberMetaText(m, bots, api);
+                  const name = conversationMemberName(m, bots, t);
+                  const meta = memberMetaText(m, bots, api, t);
                   return (
                     <li key={`${m.deviceId}:${m.botId}`} className="member-row scope-settings-member-row">
-                      <span className="member-row-avatar">{memberAvatar(m, bots, desktop ? 30 : 38)}</span>
+                      <span className="member-row-avatar">{memberAvatar(m, bots, 36)}</span>
                       <span className="member-row-text scope-settings-member-info">
                         <span className="entity-title scope-settings-member-name">{name}</span>
                         {meta ? <span className="scope-settings-member-meta">{meta}</span> : null}
@@ -1257,8 +1257,8 @@ export function GroupSettings({
                           type="button"
                           className="icon-button"
                           disabled={savingMembers || Boolean(membersFrozenAttempt)}
-                          title={`移除成员 ${name}`}
-                          aria-label={`移除成员 ${name}`}
+                          title={t(`移除成员 ${name}`, `Remove ${name}`)}
+                          aria-label={t(`移除成员 ${name}`, `Remove ${name}`)}
                           onClick={() => {
                             setEditMembers(
                               editMembers.filter((x) => !(x.deviceId === m.deviceId && x.botId === m.botId)),
@@ -1278,18 +1278,18 @@ export function GroupSettings({
                 <>
                   {editMembers.length < 2 ? (
                     <div className="scope-settings-min-warning" role="status">
-                      群聊至少需要保留 2 位成员 Bot，请继续添加后再保存。
+                      {t('请至少保留 2 位成员 Bot 后再保存。', 'Keep at least two bots to save the group.')}
                     </div>
                   ) : null}
 
                   <div className="scope-settings-candidates-block">
-                    <span className="scope-settings-candidates-title">添加成员</span>
+                    <span className="scope-settings-candidates-title">{t('添加成员', 'Add members')}</span>
                     {desktop && candidateChoices.length > 0 ? (
                       <input
                         className="scope-member-search"
                         type="search"
-                        placeholder="按智能体名称或设备搜索"
-                        aria-label="搜索可添加的成员"
+                        placeholder={t('搜索 Bot 或设备', 'Search bots or devices')}
+                        aria-label={t('搜索可添加的成员', 'Find members to add')}
                         value={memberQuery}
                         onChange={(e) => setMemberQuery(e.target.value)}
                       />
@@ -1297,15 +1297,15 @@ export function GroupSettings({
                     {matchingCandidates.length > 0 ? (
                       <div className="member-quick-row scope-settings-candidates-grid">
                         {matchingCandidates.map((b) => {
-                          const meta = memberMetaText(b, bots, api);
-                          const displayRole = b.role.trim() || '未命名 Bot';
+                          const meta = memberMetaText(b, bots, api, t);
+                          const displayRole = b.role.trim() || t('未命名 Bot', 'Unnamed bot');
                           return (
                             <button
                               key={`${b.deviceId}:${b.botId}`}
                               type="button"
                               className="member-chip scope-candidate-chip"
                               disabled={savingMembers || Boolean(membersFrozenAttempt)}
-                              title={`添加成员 ${displayRole}`}
+                              title={t(`添加成员 ${displayRole}`, `Add ${displayRole}`)}
                               onClick={() => {
                                 setEditMembers([...editMembers, { deviceId: b.deviceId, botId: b.botId }]);
                                 if (saveMembersError && !membersFrozenAttempt) setSaveMembersError(null);
@@ -1322,13 +1322,13 @@ export function GroupSettings({
                         })}
                       </div>
                     ) : (
-                      <span className="hint">{candidateChoices.length ? '没有匹配的智能体。' : '所有可用智能体均已在群聊中。'}</span>
+                      <span className="hint">{candidateChoices.length ? t('没有匹配的 Bot', 'No matching bots') : t('所有可用 Bot 均已入群', 'All available bots are in this group')}</span>
                     )}
                   </div>
 
                   {!wOnline && !desktop ? (
                     <div className="status scope-settings-inner-status">
-                      写通道未连接，暂不能保存成员变更；当前选择已保留。
+                      {t('连接后可保存成员变更，当前选择已保留。', 'Your selection is kept. Reconnect to save member changes.')}
                     </div>
                   ) : null}
 
@@ -1343,7 +1343,7 @@ export function GroupSettings({
                             onClick={() => void reconcileMembersAttempt()}
                             disabled={savingMembers || syncingState || !wOnline}
                           >
-                            查询最新状态
+                            {t('查询最新状态', 'Check status')}
                           </button>
                           <button
                             type="button"
@@ -1351,7 +1351,7 @@ export function GroupSettings({
                             onClick={() => void retryFrozenMembersAttempt()}
                             disabled={savingMembers || !wOnline}
                           >
-                            原请求重试
+                            {t('原请求重试', 'Retry original request')}
                           </button>
                         </span>
                       ) : (
@@ -1362,21 +1362,21 @@ export function GroupSettings({
                             onClick={() => void syncBaselineKeepMemberSelection()}
                             disabled={savingMembers || enteringEdit || syncingState || !wOnline}
                           >
-                            同步最新状态
+                            {t('同步最新状态', 'Sync latest changes')}
                           </button>
                         </span>
                       )}
                     </div>
                   ) : null}
 
-                  <ActionBar align="end" className="scope-settings-edit-actions" style={{ flexWrap: 'nowrap' }}>
+                  <ActionBar align="end" className="scope-settings-edit-actions">
                     <button
                       type="button"
                       className="secondary-button scope-compact-btn"
                       disabled={savingMembers}
                       onClick={cancelEdit}
                     >
-                      取消编辑
+                      {t('取消编辑', 'Cancel')}
                     </button>
                     <button
                       type="button"
@@ -1384,7 +1384,7 @@ export function GroupSettings({
                       disabled={savingMembers || Boolean(membersFrozenAttempt) || !wOnline || (desktop && editMembers.length < 2)}
                       onClick={() => void saveMembers()}
                     >
-                      {savingMembers ? '保存中…' : '保存成员'}
+                      {savingMembers ? t('保存中…', 'Saving…') : t('保存成员', 'Save members')}
                     </button>
                   </ActionBar>
                 </>
@@ -1394,7 +1394,7 @@ export function GroupSettings({
 
           {/* ————— 4. 可折叠危险操作区：解散并删除群聊 ————— */}
           {canManage ? (
-            <section className="scope-settings-section" aria-label="解散并删除群聊">
+            <section className="scope-settings-section" aria-label={t('解散并删除群聊', 'Dissolve and delete group')}>
               <div className="scope-settings-card">
                 <button
                   ref={dissolveToggleButtonRef}
@@ -1404,23 +1404,15 @@ export function GroupSettings({
                   disabled={preparingDelete || deleting || confirmDeleteOpen}
                   onClick={() => setManagementOpen(open => !open)}
                 >
-                  <Trash2 size={16} aria-hidden="true" style={{ color: 'var(--danger)' }} />
-                  <span style={{ color: 'var(--danger)', fontWeight: 600 }}>解散并删除群聊</span>
+                  <Trash2 size={18} aria-hidden="true" />
+                  <span>{t('解散并删除群聊', 'Dissolve and delete group')}</span>
                   <ChevronRight className="scope-settings-management-chevron" size={16} aria-hidden="true" />
                 </button>
 
                 {managementOpen && !confirmDeleteOpen ? (
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                      padding: '12px 16px 14px',
-                      borderTop: '1px solid var(--line-subtle)',
-                    }}
-                  >
-                    <p className="scope-delete-confirm-desc" style={{ color: 'var(--muted)' }}>
-                      解散群聊会同步清除所有参与设备上的该群聊与全部历史记录，且不可恢复。
+                  <div className="scope-delete-confirm-card">
+                    <p className="scope-delete-confirm-desc">
+                      {t('所有参与设备上的群聊与全部历史记录将永久删除，无法恢复。', 'This permanently deletes the group and its entire history on all participating devices. This cannot be undone.')}
                     </p>
                     {deleteError ? (
                       <div className="error-banner" role="alert">
@@ -1431,11 +1423,11 @@ export function GroupSettings({
                           onClick={() => void requestDeleteRoom()}
                           disabled={preparingDelete || !wOnline}
                         >
-                          重试读取群状态
+                          {t('重试读取群状态', 'Reload group status')}
                         </button>
                       </div>
                     ) : null}
-                    <ActionBar align="end" style={{ flexWrap: 'nowrap' }}>
+                    <ActionBar align="end">
                       <button
                         ref={dissolveTriggerButtonRef}
                         type="button"
@@ -1444,7 +1436,7 @@ export function GroupSettings({
                         onClick={() => void requestDeleteRoom()}
                       >
                         <Trash2 size={14} aria-hidden="true" />
-                        {preparingDelete ? '正在读取群状态…' : '解散并删除群聊'}
+                        {preparingDelete ? t('正在读取群状态…', 'Loading group…') : t('解散并删除群聊', 'Dissolve and delete group')}
                       </button>
                     </ActionBar>
                   </div>
@@ -1461,25 +1453,18 @@ export function GroupSettings({
                         cancelDeleteRoom();
                       }
                     }}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                      padding: '14px 16px 16px',
-                      borderTop: '1px solid color-mix(in srgb, var(--danger) 30%, var(--line))',
-                      background: 'var(--danger-soft)',
-                    }}
+                    className="scope-delete-confirm-card"
                   >
                     <div className="scope-delete-confirm-head">
                       <Trash2 size={16} aria-hidden="true" />
                       <strong id={dissolveHeadingId} ref={dissolveConfirmHeadingRef} tabIndex={-1}>
-                        确认解散并删除群聊「{displayTitle}」？
+                        {t(`确认解散并删除群聊「${displayTitle}」？`, `Dissolve and delete “${displayTitle}”?`)}
                       </strong>
                     </div>
                     <p className="scope-delete-confirm-desc">
                       {desktop
-                        ? `解散涉及 ${deviceSummary}。群聊历史和成员关系会被永久删除，且不可恢复。`
-                        : '解散后将永久删除该群聊，所有设备上的群聊历史消息与成员关系都会一并删除，且不可恢复。'}
+                        ? t(`解散涉及 ${deviceSummary}。群聊历史和成员关系会被永久删除，且不可恢复。`, `This permanently deletes chat history and membership on ${deviceSummary}. This cannot be undone.`)
+                        : t('所有设备上的群聊历史消息与成员关系都会永久删除，且不可恢复。', 'This permanently deletes group history and membership on all devices. This cannot be undone.')}
                     </p>
                     {deleteError ? (
                       <div className="error-banner" role="alert">
@@ -1492,7 +1477,7 @@ export function GroupSettings({
                               onClick={() => void reconcileDeleteAttempt()}
                               disabled={deleting || !wOnline}
                             >
-                              查询群状态
+                              {t('查询群状态', 'Check group status')}
                             </button>
                             <button
                               type="button"
@@ -1500,7 +1485,7 @@ export function GroupSettings({
                               onClick={() => void confirmDeleteRoom()}
                               disabled={deleting || !wOnline}
                             >
-                              原请求重试
+                              {t('原请求重试', 'Retry original request')}
                             </button>
                           </span>
                         ) : (
@@ -1511,7 +1496,7 @@ export function GroupSettings({
                               onClick={() => void requestDeleteRoom()}
                               disabled={preparingDelete || deleting || !wOnline}
                             >
-                              重新同步状态
+                              {t('重新同步状态', 'Sync again')}
                             </button>
                           </span>
                         )}
@@ -1520,7 +1505,6 @@ export function GroupSettings({
                     <ActionBar
                       align="end"
                       className="confirm-delete-actions scope-delete-confirm-actions"
-                      style={{ flexWrap: 'nowrap' }}
                     >
                       <button
                         ref={dissolveCancelButtonRef}
@@ -1529,7 +1513,7 @@ export function GroupSettings({
                         disabled={deleting}
                         onClick={cancelDeleteRoom}
                       >
-                        取消解散
+                        {t('取消解散', 'Cancel')}
                       </button>
                       <button
                         type="button"
@@ -1537,7 +1521,7 @@ export function GroupSettings({
                         disabled={deleting || !wOnline}
                         onClick={() => void confirmDeleteRoom()}
                       >
-                        {deleting ? '正在解散并删除…' : '确认解散并删除'}
+                        {deleting ? t('正在解散并删除…', 'Deleting…') : t('确认解散并删除', 'Confirm dissolution and deletion')}
                       </button>
                     </ActionBar>
                   </div>

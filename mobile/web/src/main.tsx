@@ -75,8 +75,8 @@ const readHasCachedRemoteBots = (): boolean => {
   }
 };
 
-const THEME_COLOR_LIGHT = '#F7F6F2';
-const THEME_COLOR_DARK = '#141614';
+const THEME_COLOR_LIGHT = '#FBFCFE';
+const THEME_COLOR_DARK = '#12151B';
 
 const resolveTheme = (appearance: MobileUiSettings['appearance']): 'light' | 'dark' => {
   if (appearance === 'dark' || appearance === 'light') return appearance;

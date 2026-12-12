@@ -751,7 +751,7 @@ function RoomComposer({
           ariaLabel={t('群聊消息输入框', 'Group chat message')}
           placeholder={filesTransport
             ? t('给群聊发消息，@ 引用文件', 'Message group, @ files')
-            : t('给群聊发消息', 'Message group')} 
+            : t('给群聊发消息', 'Message group')}
           disabled={disabled}
           submitOnEnter={!coarsePointer}
           onSubmit={() => {
@@ -777,7 +777,7 @@ function RoomComposer({
           aria-label={sendState === 'sending' ? t('发送中…', 'Sending…') : t('发送', 'Send')}
           aria-busy={sendState === 'sending'}
         >
-          {sendState === 'sending' ? <RefreshCw size={18} className="scope-spin" aria-hidden="true" /> : <SendHorizontal size={18} aria-hidden="true" />} 
+          {sendState === 'sending' ? <RefreshCw size={18} className="scope-spin" aria-hidden="true" /> : <SendHorizontal size={18} aria-hidden="true" />}
         </button>
       </div>
       {desktop && (!api.transportConnected || (!attempt && (sendError || lastRecord?.accepted || recordLinkAction))) ? (
@@ -1895,7 +1895,7 @@ function ScopeDetail({
           subtitle={isRoom
             ? [t(`${memberCount} 位成员`, `${memberCount} members`), desktop && canWrite && sendDeviceId && sendDeviceName].filter(Boolean).join(' · ')
             : desktop && participant ? conversationMemberName(participant, bots, t) : undefined}
-          avatar={<ConversationGroupAvatar members={scope.scope.members} bots={bots} size={desktop ? 40 : 32} />} 
+          avatar={<ConversationGroupAvatar members={scope.scope.members} bots={bots} size={desktop ? 40 : 32} />}
           onBack={onBack}
           readOnly={!canWrite}
           onOpenMenu={isRoom && !desktop ? openSettings : undefined}

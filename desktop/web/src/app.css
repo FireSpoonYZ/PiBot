@@ -17,22 +17,8 @@
   img { display: block; max-width: 100%; height: auto; }
 }
 
-/* Pure token aliases consumed by desktop settings, capabilities & shared modules (zero raw color literals) */
+/* Desktop live surfaces stay dark independently of the app theme. */
 :root {
-  --color-line-strong: var(--border-strong);
-  --color-primary-strong: var(--signal-primary-hover);
-  --color-on-danger: var(--signal-primary-ink);
-  --color-input-bg: var(--surface-inset);
-  --color-text-faint: var(--ink-muted);
-  --color-hover: color-mix(in srgb, var(--ink-primary) 5%, transparent);
-  --surface-hover: var(--color-hover);
-  --warn-line: var(--state-attention-border);
-  --warn-bg: var(--state-attention-soft);
-  --success: var(--state-live);
-  --bs-accent: var(--signal-primary);
-  --bs-card: var(--surface-1);
-  --bs-hairline: var(--border-subtle);
-  --bs-radius: var(--radius-md);
   --color-stage-bg: var(--stage-dark-ground);
   --color-stage-surface: var(--stage-dark-surface);
   --color-stage-surface-2: var(--stage-dark-raised);
@@ -1595,7 +1581,6 @@ details.raw-history > .raw-history-content {
 .scope-detail > .composer { flex: none; max-height: 50vh; overflow-y: auto; }
 .scope-detail .chat-pane-header { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface); }
 .scope-detail .data-list { padding-bottom: 12px; }
-.scope-detail .message-list { flex: none; overflow: visible; border-top: 1px solid var(--line); }
 .message-list-head { padding: 10px 16px 4px; }
 
 .member-work-pane { flex: none; border-top: 1px solid var(--line); padding: 12px 0 0; }

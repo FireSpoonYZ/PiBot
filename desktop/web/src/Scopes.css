@@ -1,7 +1,4 @@
-/* Scopes (group chat / agent DM) chat surface — scoped inside .scope-shell.
- * Shared across desktop and mobile/remote views; zero hardcoded hex/rgb values,
- * pure Wave 1 semantic design tokens. */
-
+/* Room and bot DM surfaces. Mobile also imports this file without desktop app.css. */
 .scope-shell {
   display: flex;
   flex: 1;
@@ -13,38 +10,53 @@
   color: var(--ink-primary);
 }
 
-/* Conversation list column: fixed header/toolbar + independently scrolling list. */
+/* The identity and refresh action stay above a single scrolling conversation list. */
 .scope-shell .scope-list {
   flex: none;
   width: 272px;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border-subtle);
   background: var(--surface-1);
-  padding: 10px;
-  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  gap: var(--space-2);
+  overflow: hidden;
 }
-
+.scope-shell .scope-list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: none;
+  padding-block: var(--space-2);
+}
+.scope-list-toolbar .conversation-chat-header {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+.scope-list-toolbar .conversation-chat-header__spacer { display: none; }
 .scope-shell .scope-list .entity-list-items {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0 var(--space-4);
 }
+.scope-list .entity-list-items li { margin: 0; }
+.scope-shell .scope-list-banner { max-height: 35vh; overflow-y: auto; }
+.scope-list .gbot-conversation-row { gap: var(--space-3); min-height: 64px; }
+.scope-list .gbot-conversation-row__preview,
+.scope-list .gbot-conversation-row__time { font-size: var(--text-sm); }
 
-.scope-shell .scope-list .entity-list-items li {
-  margin: 0;
-}
-
-.scope-shell .scope-list-banner {
-  margin-bottom: var(--space-2);
-}
-
-/* Main chat pane column: independently scrolling message viewport. */
-.scope-shell .chat-pane {
+/* Keep chat, composer and settings mounted, with separate viewports. */
+.scope-shell .chat-pane,
+.scope-shell .scope-detail,
+.scope-shell .scope-chat-surface {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -53,71 +65,181 @@
   overflow: hidden;
   background: var(--ground);
 }
-
-.scope-shell .scope-list .scope-list-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 6px 10px;
-}
-
-/* ————— Center stage: scope detail = chat surface or GroupSettings surface ————— */
-
-.scope-shell .scope-detail {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-
+.scope-shell .scope-chat-surface.scope-chat-surface-hidden { display: none; }
 .scope-shell .scope-detail-error {
-  padding: var(--space-4);
-}
-
-.scope-shell .scope-chat-surface {
   display: flex;
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--page-gutter, var(--space-4));
+  overflow-y: auto;
+}
+.scope-shell-desktop .scope-chat-surface > .conversation-chat-header {
+  min-height: 72px;
+  padding: var(--space-2) var(--page-gutter);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.scope-shell-desktop .conversation-chat-header__pill,
+.scope-list-toolbar .conversation-chat-header__pill {
   min-width: 0;
-  overflow: hidden;
+  padding: 0;
+  gap: var(--space-3);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
-
-.scope-shell .scope-chat-surface.scope-chat-surface-hidden {
-  display: none !important;
+.scope-shell-desktop .scope-chat-surface > .conversation-chat-header .conversation-chat-header__title {
+  font-size: var(--text-lg);
 }
-
+.scope-shell .conversation-chat-header__subtitle { font-size: var(--text-sm); }
+.scope-shell-desktop .conversation-chat-header__spacer { display: none; }
+.scope-shell-desktop .conversation-chat-header__circle,
 .scope-shell-desktop .conversation-chat-header__members {
+  min-height: var(--tap-min);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  color: var(--ink-secondary);
+}
+.scope-shell-desktop .conversation-chat-header__members {
+  max-width: 38%;
+  padding: var(--space-1) var(--space-2);
+  font-size: 14px;
+  font-weight: var(--weight-medium);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* msgListRef owns the scroll position for pagination, recovery and unread tracking. */
+.scope-shell .scope-message-list {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.scope-shell-desktop .scope-message-list {
+  padding-block: var(--space-6) var(--space-2);
+  padding-inline: max(var(--page-gutter), (100% - var(--reading-width)) / 2);
+  gap: var(--space-6);
+}
+.scope-shell .scope-message-list > * { flex: none; min-width: 0; }
+.scope-shell .scope-message-wrap { display: flex; flex-direction: column; }
+.scope-shell .scope-load-earlier {
+  align-self: center;
+  margin: 0;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.scope-shell .empty-state {
+  margin: auto;
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--ink-secondary);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.scope-shell .scope-room-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(420px, 100%);
+}
+.scope-room-empty h2 { margin: 0; color: var(--ink-primary); font-size: var(--text-xl); }
+.scope-room-empty p { margin: 0; }
+
+/* DM presence and activity remain per participant, including error details. */
+.scope-shell .scope-dm-offline-caption,
+.scope-shell .scope-readonly-hint {
   flex: none;
-  min-height: 32px;
-  padding: 4px var(--space-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
-  background: var(--surface-raised);
-  color: var(--ink-primary);
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+  text-align: center;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.scope-shell .scope-dm-offline-caption { background: var(--surface-1); }
+.scope-shell .scope-readonly-hint { padding-bottom: calc(var(--space-3) + var(--bottom, 0px)); }
+.scope-dm-live-slots,
+.scope-dm-live-slot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.scope-dm-live-slot { align-items: flex-start; gap: var(--space-1); }
+.scope-dm-live-slot-name {
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.scope-shell-desktop .scope-composer-footnote {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--space-1) var(--space-3);
   color: var(--ink-secondary);
-  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.scope-dm-live-slots .sand-activity-slot,
+.scope-dm-live-slots .sand-activity-mark { min-width: 0; max-width: 100%; }
+.scope-dm-live-slots .sand-activity-detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  min-height: var(--tap-min);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.scope-dm-live-slots .sand-activity-detail-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
+.scope-dm-live-slots .sand-activity-failure-detail {
+  margin: var(--space-2) 0 0 44px;
+  padding: var(--space-3);
+  max-width: calc(100% - 44px);
+  min-width: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--state-danger-soft);
+  color: var(--state-danger-ink);
+  font: var(--text-sm)/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-.scope-shell-desktop .scope-send-record-link {
-  margin-inline-start: 6px;
+/* Desktop uses the same .composer-row and .composer-input as the main bot. */
+.scope-shell .scope-composer-upload-strip { min-width: 0; }
+.scope-shell .scope-reply-bar,
+.scope-shell .scope-composer-footnote {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.scope-reply-bar > svg { flex: none; }
+.scope-reply-bar > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.scope-reply-bar .icon-button { margin-left: auto; }
+.scope-shell .scope-composer-footnote { flex-wrap: wrap; justify-content: space-between; }
+.scope-composer-footnote [role='alert'] { color: var(--state-danger); }
+.scope-shell .scope-send-record-link {
+  margin-inline-start: var(--space-2);
   padding: 0;
-  min-height: 0;
   border: 0;
   background: transparent;
   color: var(--signal-primary);
@@ -126,561 +248,115 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-
-/* Message stream: sole vertical scroller inside the chat surface. */
-.scope-shell .scope-message-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-2) var(--space-4) var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.scope-shell .scope-message-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.scope-shell .scope-message-list .status,
-.scope-shell .scope-message-list .error-banner,
-.scope-shell .scope-message-list .scope-inline-banner,
-.scope-shell .scope-message-list .empty-state {
-  flex: none;
-}
-
-.scope-shell .scope-load-earlier {
-  align-self: center;
-  margin: 0;
-}
-
-/* DM peer offline non-blocking caption & per-member live activity slots */
-.scope-shell .scope-dm-offline-caption {
-  flex: none;
-  margin: 0;
-  padding: 5px var(--space-4);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-  color: var(--ink-secondary);
-  background: var(--surface-1);
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-.scope-shell .scope-dm-live-slots {
+.scope-shell .scope-composer-row textarea.scope-composer-input { padding-block: 10px; line-height: 24px; }
+.scope-shell:not(.scope-shell-desktop) .scope-composer {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding-top: var(--space-1);
-  min-width: 0;
+  padding: var(--space-2) var(--space-4) calc(var(--space-3) + var(--bottom, 0px));
 }
-
-.scope-shell .scope-dm-live-slot {
+.scope-shell:not(.scope-shell-desktop) .scope-composer-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.scope-shell .scope-dm-live-slot-name {
-  padding: 0 var(--space-1);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-.scope-shell .scope-dm-live-slots .sand-activity-slot,
-.scope-shell .scope-dm-live-slots .sand-activity-mark {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.scope-shell .scope-dm-live-slots .sand-activity-detail-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  min-height: 0;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  cursor: pointer;
-}
-
-.scope-shell .scope-dm-live-slots .sand-activity-detail-toggle svg {
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.scope-shell .scope-dm-live-slots .sand-activity-detail-toggle[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
-
-.scope-shell .scope-dm-live-slots .sand-activity-failure-detail {
-  margin: var(--space-1) 0 0 46px;
-  padding: var(--space-2) 10px;
-  max-width: calc(100% - 46px);
-  min-width: 0;
-  max-height: 180px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
-  color: var(--ink-secondary);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-/* GroupSettings member list & candidate chips. */
-.scope-shell .scope-member-edit-btn {
-  margin-left: auto;
-  min-height: 30px;
-  padding: 3px var(--space-3);
-  font-size: var(--text-xs);
-}
-
-.scope-shell .member-quick-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.scope-shell .member-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
-  color: var(--ink-primary);
-  padding: 3px 10px 3px 4px;
-  min-height: 30px;
-  font-size: var(--text-xs);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.scope-shell .member-chip-name {
-  font-weight: var(--weight-semibold);
-  overflow-wrap: anywhere;
-}
-
-.scope-shell .member-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
+  align-items: flex-end;
   gap: var(--space-1);
-  margin: 0;
+  padding: var(--space-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+}
+.scope-shell:not(.scope-shell-desktop) .scope-composer-row:focus-within,
+.scope-shell:not(.scope-shell-desktop) .is-drop-hover .scope-composer-row { border-color: var(--signal-primary); }
+.scope-shell:not(.scope-shell-desktop) .scope-composer-input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap-min);
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  resize: none;
+  padding-inline: var(--space-1);
+}
+.scope-shell:not(.scope-shell-desktop) .scope-composer-input .cf-editor-input { max-height: min(140px, 24vh); }
+.scope-shell:not(.scope-shell-desktop) .scope-composer-row .scope-send-btn {
+  width: var(--tap-min);
+  min-width: var(--tap-min);
   padding: 0;
 }
 
-.scope-shell .member-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 5px var(--space-1);
-}
-
-.scope-shell .member-row-avatar {
-  flex: none;
-  display: inline-flex;
-}
-
-.scope-shell .member-row-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.scope-shell .member-row .icon-button {
-  margin-left: auto;
-}
-
-/* Compact read-only footer hint (DM / local read-only room). */
-.scope-shell .scope-readonly-hint {
-  flex: none;
-  margin: 0;
-  padding: 6px var(--space-4) calc(10px + var(--bottom, env(safe-area-inset-bottom, 0px)));
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  text-align: center;
-  border-top: 1px solid var(--border-subtle);
-}
-
-/* ————— Bottom RoomComposer ————— */
-
-.scope-shell .scope-composer {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: var(--space-2) 14px calc(var(--space-3) + var(--bottom, env(safe-area-inset-bottom, 0px)));
-  border-top: 1px solid var(--border-subtle);
-  background: var(--ground);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out);
-}
-
-.scope-shell .scope-composer.is-drop-hover {
-  border-top-color: var(--signal-primary);
-  background: var(--signal-primary-soft);
-}
-
-.scope-shell .scope-composer-upload-strip {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.scope-shell .scope-upload-btn {
-  width: 38px;
-  height: 38px;
-  min-height: 38px;
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
-  color: var(--ink-secondary);
-}
-
-.scope-shell .scope-composer .error-banner {
-  margin: 0;
-}
-
-.scope-shell .scope-composer .status {
-  font-size: var(--text-xs);
-}
-
-.scope-shell .scope-reply-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-.scope-shell .scope-reply-bar .icon-button {
-  width: 24px;
-  height: 24px;
-  min-height: 24px;
-  margin-left: auto;
-}
-
-.scope-shell .scope-composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--space-2);
-}
-
-.scope-shell .scope-composer-input {
-  flex: 1;
-  min-width: 0;
-  min-height: 42px;
-  max-height: 140px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-default);
-  background: var(--surface-inset);
-  color: var(--ink-primary);
-  padding: 9px 14px;
-  resize: none;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out);
-}
-
-.scope-shell .scope-composer-input:focus,
-.scope-shell .scope-composer-input:focus-within {
-  background: var(--surface-raised);
-  border-color: var(--signal-primary);
-}
-
-.scope-shell .scope-send-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: var(--radius-full);
-  min-height: 42px;
-  padding: 0 var(--space-4);
-  font-weight: var(--weight-semibold);
-}
-
-@keyframes scope-spin {
-  to { transform: rotate(360deg); }
-}
-
-.scope-shell .scope-spin {
-  animation: scope-spin 1s linear infinite;
-  transform-origin: center;
-}
-
-/* Compact window list column width. */
-@media (max-width: 1000px) {
-  .scope-shell .scope-list {
-    width: 240px;
-  }
-}
-
-/* ————— Self-contained base primitives (mobile does not load desktop app.css) ————— */
-
-.scope-shell .status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-}
-
-.scope-shell .status::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full);
-  background: var(--ink-tertiary);
-  flex: none;
-}
-
-/* Kept cleanly tokenized for GroupSettings.tsx banners. */
+/* Shared feedback. The mobile embed does not load desktop control primitives. */
+.scope-shell .status,
+.scope-shell .hint { font-size: var(--text-sm); color: var(--ink-secondary); }
 .scope-shell .error-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   background: var(--state-danger-soft);
   border: 1px solid var(--state-danger-border);
   border-radius: var(--radius-md);
   color: var(--state-danger-ink);
-  padding: 9px var(--space-3);
-  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  margin: 0;
   font-size: var(--text-sm);
-  line-height: 1.45;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
-
 .scope-shell .error-banner button {
-  margin-left: var(--space-2);
+  max-width: 100%;
   border: 0;
   background: transparent;
-  padding: 2px 6px;
-  min-height: 0;
+  padding: var(--space-1);
+  min-height: var(--tap-min);
   color: inherit;
-  font-weight: var(--weight-semibold);
+  font-size: inherit;
+  font-weight: var(--weight-medium);
   text-decoration: underline;
 }
-
-.scope-shell .empty-state {
-  padding: var(--space-8) var(--space-4);
-  text-align: center;
-  color: var(--ink-secondary);
-  font-size: var(--text-sm);
-}
-
-.scope-shell .hint {
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-}
-
-.scope-shell .load-more {
-  min-height: 30px;
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
-  color: var(--ink-primary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.scope-shell .icon-button {
+.scope-shell:not(.scope-shell-desktop) :is(.icon-button, .primary-button, .secondary-button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  min-height: 30px;
+  flex: none;
+  gap: var(--space-2);
+  min-height: var(--tap-min);
+  max-width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--ink-primary);
+  font-weight: var(--weight-medium);
+  white-space: normal;
+}
+.scope-shell:not(.scope-shell-desktop) .icon-button {
+  width: var(--tap-min);
   padding: 0;
   border: 0;
-  border-radius: var(--radius-full);
   background: transparent;
   color: var(--ink-secondary);
-  flex: none;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
 }
-
-.scope-shell .primary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  min-height: 38px;
-  padding: var(--space-2) var(--space-5);
-  border: 0;
-  border-radius: var(--radius-full);
+.scope-shell:not(.scope-shell-desktop) .primary-button {
+  border-color: transparent;
   background: var(--signal-primary);
   color: var(--signal-primary-ink);
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
 }
-
-.scope-shell .primary-button:disabled {
-  opacity: 0.45;
-}
-
-.scope-shell .primary-button.danger-button {
-  background: var(--state-danger);
-  color: var(--signal-primary-ink);
-}
-
-.scope-shell .secondary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  min-height: 38px;
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
-  background: var(--surface-raised);
-  color: var(--ink-primary);
-  font-weight: var(--weight-medium);
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.scope-shell .secondary-button:disabled {
-  opacity: 0.45;
-}
-
-.scope-shell .entity-title {
-  display: block;
-  font-weight: var(--weight-semibold);
-  color: var(--ink-primary);
-  overflow-wrap: anywhere;
-}
-
-.scope-shell .form-grid {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: 10px 14px;
-}
-
-.scope-shell .field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.scope-shell .field > label {
-  font-size: var(--text-sm);
-  color: var(--ink-secondary);
-}
-
-.scope-shell .form-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.scope-shell .message-replyto {
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
+.scope-shell:not(.scope-shell-desktop) .primary-button.danger-button { background: var(--state-danger); }
+.scope-shell:not(.scope-shell-desktop) .secondary-button.danger-outline { color: var(--state-danger); border-color: var(--state-danger-border); }
+.scope-shell:not(.scope-shell-desktop) button:disabled { opacity: .52; }
+.scope-shell :where(button, input):focus-visible { outline: 2px solid var(--signal-primary); outline-offset: -2px; }
+@keyframes scope-spin { to { transform: rotate(360deg); } }
+.scope-shell .scope-spin { animation: scope-spin 1s linear infinite; transform-origin: center; }
 @media (hover: hover) and (pointer: fine) {
-  .scope-shell-desktop .conversation-chat-header__members:hover:not(:disabled) {
-    border-color: var(--border-strong);
-    background: var(--surface-1);
-  }
-
-  .scope-shell .member-chip:hover:not(:disabled) {
-    background: var(--signal-primary-soft);
-    border-color: var(--signal-primary-border);
-  }
-
-  .scope-shell .icon-button:hover:not(:disabled) {
-    background: var(--surface-inset);
-    color: var(--ink-primary);
-  }
-
-  .scope-shell .primary-button:hover:not(:disabled) {
-    background: var(--signal-primary-hover);
-  }
-
-  .scope-shell .primary-button.danger-button:hover:not(:disabled) {
-    opacity: 0.92;
-  }
-
-  .scope-shell .secondary-button:hover:not(:disabled),
-  .scope-shell .load-more:hover:not(:disabled) {
-    background: var(--surface-1);
-    border-color: var(--border-strong);
-  }
-
-  .scope-shell .scope-dm-live-slots .sand-activity-detail-toggle:hover {
-    color: var(--ink-primary);
-    background: var(--surface-1);
-  }
+  .scope-shell-desktop .conversation-chat-header__members:hover,
+  .scope-shell-desktop .conversation-chat-header__circle:hover,
+  .scope-shell .scope-load-earlier:hover:not(:disabled),
+  .scope-dm-live-slots .sand-activity-detail-toggle:hover { background: var(--surface-1); color: var(--ink-primary); }
 }
-
-.scope-shell-desktop .conversation-chat-header__members:active:not(:disabled),
-.scope-shell .member-chip:active:not(:disabled),
-.scope-shell .icon-button:active:not(:disabled),
-.scope-shell .primary-button:active:not(:disabled),
-.scope-shell .secondary-button:active:not(:disabled),
-.scope-shell .load-more:active:not(:disabled) {
-  transform: scale(0.97);
+@media (any-pointer: coarse) {
+  .scope-shell .scope-send-record-link { min-height: var(--tap-min); }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .scope-shell .scope-spin {
-    animation: none;
-  }
-
-  .scope-shell-desktop .conversation-chat-header__members,
-  .scope-shell .member-chip,
-  .scope-shell .scope-composer-input,
-  .scope-shell .load-more,
-  .scope-shell .icon-button,
-  .scope-shell .primary-button,
-  .scope-shell .secondary-button,
-  .scope-shell .scope-dm-live-slots .sand-activity-detail-toggle svg {
-    transition: none;
-  }
-
-  .scope-shell-desktop .conversation-chat-header__members:active:not(:disabled),
-  .scope-shell .member-chip:active:not(:disabled),
-  .scope-shell .icon-button:active:not(:disabled),
-  .scope-shell .primary-button:active:not(:disabled),
-  .scope-shell .secondary-button:active:not(:disabled),
-  .scope-shell .load-more:active:not(:disabled) {
-    transform: none;
-  }
+  .scope-shell .scope-spin { animation: none; }
 }

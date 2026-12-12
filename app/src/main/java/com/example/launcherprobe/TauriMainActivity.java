@@ -79,8 +79,6 @@ public class TauriMainActivity extends TauriActivity {
     private static final String TAG = "TauriMainActivity";
     private static final String TARGET_DEVICE = "assistant_device_id";
     private static final String TARGET_BOT = "assistant_bot_id";
-    private static final int LIGHT_BG_COLOR = 0xfffaf9f6;
-    private static final int DARK_BG_COLOR = 0xff191b19;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         if (savedInstanceState != null) {
@@ -114,7 +112,7 @@ public class TauriMainActivity extends TauriActivity {
     /** 同步状态栏/导航栏明暗及窗口、WebView 底色，避免系统深浅色或外观偏好变更后残留旧色。 */
     private void applyAppearance() {
         AppAppearance appearance = AppAppearance.read(this);
-        int bgColor = appearance.dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
+        int bgColor = appearance.backgroundColor(this);
         appearance.applySystemBars(this, Color.TRANSPARENT);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (controller != null) {
