@@ -32,9 +32,9 @@ import {
   CaToolbarSkeleton,
   botKey,
   newRequestId,
-  useCaTabNotices,
 } from './primitives';
 import { SchemaConfigForm } from './SchemaConfigForm';
+import { useCaList, CaLoadError } from './useCaList';
 import type {
   ActionDescriptor,
   BotCapabilityConfig,
@@ -186,10 +186,6 @@ export function CapabilitiesTab({
   const [skillFilter, setSkillFilter] = useState<'all' | 'shared' | 'learned'>('all');
   const [query, setQuery] = useState('');
 
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [installations, setInstallations] = useState<Installation[]>(() => initialCache?.installations ?? []);
   const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
   const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
@@ -204,32 +200,69 @@ export function CapabilitiesTab({
   // Mutually exclusive modal state (never stacked)
   const [modal, setModal] = useState<CapabilityModal>(null);
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice, showNotice, clearNotice } = useCaList({
+    tab: 'capabilities',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async (current, warn) => {
+      const memoryPolicyPromise = api.getMemoryPolicy().then(
+        data => ({ ok: true as const, data }),
+        err => ({ ok: false as const, err }),
+      );
+      const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
+      if (!current()) return;
+      const nextBots = sync.bots ?? [];
+      const activeBotList = nextBots.filter(b => !b.archivedAt);
+      const memoryPolicyNotSupported = !memRes.ok && isUnsupportedMemoryPolicyError(memRes.err);
+      setMemoryPolicyUnavailable(memoryPolicyNotSupported);
+      if (memRes.ok) {
+        setMemoryPolicy(memRes.data);
+      } else if (memoryPolicyNotSupported) {
+        setMemoryPolicy(null);
+      } else {
+        warn(errorMessage(
+          memRes.err,
+          t('加载记忆策略失败，请检查中心连接后重试', 'Failed to load memory policy. Check center connectivity and retry.'),
+        ));
+      }
+      setInstallations(caps);
+      setDevices(sync.devices);
+      setBots(nextBots);
 
-  const { showNotice, clearNotice } = useCaTabNotices('capabilities', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
+      // Fetch per-installation Bot binding counts without N*M fallback fanout
+      const countableCaps = memoryPolicyNotSupported
+        ? caps
+        : caps.filter(inst => !isMemoryPluginPackageId(inst.packageId));
+      if (countableCaps.length > 0 && activeBotList.length > 0) {
+        void Promise.all(
+          countableCaps.map(async inst => {
+            try {
+              const rec = await api.getInstallationBotBindings(inst.installationId, []);
+              return [inst.installationId, countEnabledBots(rec, activeBotList)] as const;
+            } catch {
+              return null;
+            }
+          }),
+        ).then(countEntries => {
+          if (!current()) return;
+          setEnabledBotCounts(prev => {
+            const next: Record<string, number> = { ...prev };
+            for (const entry of countEntries) {
+              if (entry) next[entry[0]] = entry[1];
+            }
+            return next;
+          });
+        });
+      } else if (activeBotList.length === 0) {
+        const zeroed: Record<string, number> = {};
+        for (const inst of caps) zeroed[inst.installationId] = 0;
+        setEnabledBotCounts(zeroed);
+      }
     },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
+    loadError: err => errorMessage(err, t('加载能力列表失败，请检查中心连接后重试', 'Failed to load capabilities. Check center connectivity and retry.')),
+  });
 
   // Create inline skill form state
   const [newSkillName, setNewSkillName] = useState('');
@@ -283,7 +316,6 @@ export function CapabilitiesTab({
   const setDetailError = useCallback(
     (msg: string, withBrowserAction = false) => {
       if (msg) {
-        const t = tRef.current;
         if (msg.includes('OAuth')) setOauthHintNeeded(true);
         showNotice('detail-error', msg, {
           tone: 'danger',
@@ -296,7 +328,7 @@ export function CapabilitiesTab({
         clearNotice('detail-error');
       }
     },
-    [clearNotice, onOpenExternal, showNotice],
+    [clearNotice, onOpenExternal, showNotice, t],
   );
 
   const setDetailNotice = useCallback(
@@ -360,135 +392,8 @@ export function CapabilitiesTab({
     }
   }, [clearNotice, operation, selectedId, showNotice]);
 
-  const runLoadRef = useRef<() => Promise<void>>(async () => {});
-
-  const loadAll = useCallback(async () => {
-    const memoryPolicyPromise = api.getMemoryPolicy().then(
-      data => ({ ok: true as const, data }),
-      err => ({ ok: false as const, err }),
-    );
-    const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
-    const nextDevices = sync.devices;
-    const nextBots = sync.bots ?? [];
-    const activeBotList = nextBots.filter(b => !b.archivedAt);
-
-    const memoryPolicyNotSupported = !memRes.ok && isUnsupportedMemoryPolicyError(memRes.err);
-    const memoryPolicyFailed = !memRes.ok && !memoryPolicyNotSupported;
-
-    if (memRes.ok) {
-      setMemoryPolicy(memRes.data);
-      setMemoryPolicyUnavailable(false);
-    } else if (memoryPolicyNotSupported) {
-      setMemoryPolicy(null);
-      setMemoryPolicyUnavailable(true);
-    } else {
-      setMemoryPolicyUnavailable(false);
-    }
-
-    setInstallations(caps);
-    setDevices(nextDevices);
-    setBots(nextBots);
-    hasLoadedRef.current = true;
-    cacheKeyRef.current = cacheKey;
-    setHasLoaded(true);
-    setInitialError('');
-
-    if (memoryPolicyFailed) {
-      if (activeRef.current) {
-        const t = tRef.current;
-        const msg = errorMessage(
-          memRes.err,
-          t('加载记忆策略失败，请检查中心连接后重试', 'Failed to load memory policy. Check center connectivity and retry.'),
-        );
-        showNotice('load-error', msg, {
-          tone: 'danger',
-          action: {
-            label: t('重试', 'Retry'),
-            onClick: () => void runLoadRef.current(),
-          },
-        });
-      }
-    } else {
-      clearNotice('load-error');
-    }
-
-    // Fetch per-installation Bot binding counts without N*M fallback fanout
-    const countableCaps = memoryPolicyNotSupported
-      ? caps
-      : caps.filter(inst => !isMemoryPluginPackageId(inst.packageId));
-    if (countableCaps.length > 0 && activeBotList.length > 0) {
-      const countEntries = await Promise.all(
-        countableCaps.map(async inst => {
-          try {
-            const rec = await api.getInstallationBotBindings(inst.installationId, []);
-            return [inst.installationId, countEnabledBots(rec, activeBotList)] as const;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      setEnabledBotCounts(prev => {
-        const next: Record<string, number> = { ...prev };
-        for (const entry of countEntries) {
-          if (entry) next[entry[0]] = entry[1];
-        }
-        return next;
-      });
-    } else if (activeBotList.length === 0) {
-      const zeroed: Record<string, number> = {};
-      for (const inst of caps) zeroed[inst.installationId] = 0;
-      setEnabledBotCounts(zeroed);
-    }
-  }, [api, cacheKey, clearNotice, showNotice]);
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll();
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
-      const msg = errorMessage(err, t('加载能力列表失败，请检查中心连接后重试', 'Failed to load capabilities. Check center connectivity and retry.'));
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
-  runLoadRef.current = runLoad;
-
   useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
-
-  useEffect(() => {
-    return () => {
-      loadGenRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<CapabilitiesCacheData>(cacheKey, 'capabilities', {
       installations,
       devices,
@@ -690,19 +595,19 @@ export function CapabilitiesTab({
           const op = await api.getOperation(operationId);
           setOperation(op);
           if (op.phase === 'applied' || op.phase === 'failed' || op.phase === 'removed' || attempts > 30) {
-            await loadAll();
+            await runLoad();
             if (selectedIdRef.current) await loadDetail(selectedIdRef.current);
             onDone?.();
             return;
           }
           opTimerRef.current = window.setTimeout(() => void tick(), 1200);
         } catch {
-          await loadAll();
+          await runLoad();
         }
       };
       opTimerRef.current = window.setTimeout(() => void tick(), 900);
     },
-    [api, loadAll, loadDetail],
+    [api, loadDetail, runLoad],
   );
 
   const handleToggleGlobalRow = async (inst: Installation, nextEnabled: boolean) => {
@@ -722,7 +627,7 @@ export function CapabilitiesTab({
         const res = await api.disableInstallation(inst.installationId, { requestId: newRequestId() });
         watchOperation(res.operationId);
       }
-      await loadAll();
+      await runLoad();
     } catch (err) {
       const msg = errorMessage(err, t('切换启用状态失败', 'Failed to toggle status'));
       if (msg.toLowerCase().includes('oauth') || msg.includes('validationBot') || msg.includes('授权')) { // i18n-ok
@@ -781,7 +686,7 @@ export function CapabilitiesTab({
       setNewSkillName('');
       setNewSkillFiles({ 'SKILL.md': defaultSkillMarkdown });
       setNewSkillActiveFile('SKILL.md');
-      await loadAll();
+      await runLoad();
       if (op?.installationId) {
         const created = await api.getInstallation(op.installationId).catch(() => null);
         if (created) openDetailView(created);
@@ -843,7 +748,7 @@ export function CapabilitiesTab({
         source,
       });
       setModal(null);
-      await loadAll();
+      await runLoad();
       watchOperation(accepted.operationId);
       setNotice(
         importAutoEnable
@@ -886,6 +791,7 @@ export function CapabilitiesTab({
         expectedRevision: modal.inst.revision,
         displayName: nextName,
       });
+      invalidate();
       setDetailInst(prev => (prev?.installationId === updated.installationId ? updated : prev));
       setInstallations(prev => prev.map(x => (x.installationId === updated.installationId ? updated : x)));
       setModal(null);
@@ -908,6 +814,7 @@ export function CapabilitiesTab({
         expectedRevision: detailInst.revision,
         visibilityScope: detailScopeDraft,
       });
+      invalidate();
       setDetailInst(updated);
       setInstallations(prev => prev.map(x => (x.installationId === updated.installationId ? updated : x)));
       setDetailNotice(t('共享范围已更新', 'Visibility scope updated'));
@@ -961,7 +868,7 @@ export function CapabilitiesTab({
         source: { type: 'inline', files: { ...skillFilesRes.files } },
       });
       const op = await api.getOperation(accepted.operationId).catch(() => null);
-      await loadAll();
+      await runLoad();
       if (op?.installationId) {
         setSelectedId(op.installationId);
         selectedIdRef.current = op.installationId;
@@ -1009,6 +916,7 @@ export function CapabilitiesTab({
         enabled: nextChecked,
         overrides: existing.overrides ?? {},
       });
+      invalidate();
       setBotBindings(prev => {
         const next = new Map(prev);
         next.set(key, updated);
@@ -1051,6 +959,7 @@ export function CapabilitiesTab({
           overrides: overrideDraft,
         },
       );
+      invalidate();
       setBotBindings(prev => {
         const next = new Map(prev);
         next.set(botKey(targetBot.deviceId, targetBot.botId), updated);
@@ -1192,7 +1101,7 @@ export function CapabilitiesTab({
       await loadDetail(instId);
       if (selectedIdRef.current !== instId) return;
       setDetailNotice(t('已断开该 Bot 的 OAuth 授权', 'Disconnected OAuth authorization for this Bot'));
-      void loadAll().catch(() => {});
+      void runLoad();
     } catch (err) {
       if (selectedIdRef.current !== instId) return;
       setDetailError(errorMessage(err, t('断开 OAuth 授权失败，请重试', 'Failed to disconnect OAuth. Please retry.')));
@@ -1345,7 +1254,7 @@ export function CapabilitiesTab({
       await api.uninstallInstallation(targetInst.installationId, { requestId: newRequestId() });
       setModal(null);
       closeDetailView();
-      await loadAll();
+      await runLoad();
       setNotice(t(`已卸载 ${targetInst.displayName}`, `Uninstalled ${targetInst.displayName}`));
     } catch (err) {
       setModal(null);
@@ -1479,23 +1388,7 @@ export function CapabilitiesTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   const activeDetail =
@@ -1515,12 +1408,14 @@ export function CapabilitiesTab({
           policy={memoryPolicy}
           onBack={closeDetailView}
           onPolicyUpdated={nextPolicy => {
+            invalidate();
             setMemoryPolicy(nextPolicy);
-            void loadAll().catch(() => {});
+            void runLoad();
           }}
           onRefresh={async () => {
             if (typeof api.getMemoryPolicy === 'function') {
               const fresh = await api.getMemoryPolicy();
+              invalidate();
               setMemoryPolicy(fresh);
               return fresh;
             }

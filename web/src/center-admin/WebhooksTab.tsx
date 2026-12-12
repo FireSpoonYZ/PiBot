@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import {
   ArrowLeft,
@@ -9,10 +9,16 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import {
+  WEBHOOK_INSTRUCTION_MAX,
+  WEBHOOK_NAME_MAX,
+  validWebhookText,
+} from '../../../center-contract/webhookFields.js';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
+import { CaLoadError, useCaList } from './useCaList';
 import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import {
@@ -25,7 +31,6 @@ import {
   botKey,
   copyToClipboard,
   formatTime,
-  useCaTabNotices,
   useUiLocale,
 } from './primitives';
 import type {
@@ -100,10 +105,6 @@ export function WebhooksTab({
     () => readTabCache<WebhooksCacheData>(cacheKey, 'webhooks')?.data ?? null,
     [cacheKey],
   );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
   const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
   const [routes, setRoutes] = useState<WebhookRoute[]>(() => initialCache?.routes ?? []);
@@ -113,7 +114,7 @@ export function WebhooksTab({
   const [showAllEvents, setShowAllEvents] = useState(false);
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
   const [eventsRefreshing, setEventsRefreshing] = useState(false);
-  const [togglingRouteId, setTogglingRouteId] = useState<string | null>(null);
+  const [togglingRouteIds, setTogglingRouteIds] = useState<string[]>([]);
 
   // In-page create / edit sub-view state (avoids stacking modals on modals)
   const [editorOpen, setEditorOpen] = useState(false);
@@ -135,15 +136,7 @@ export function WebhooksTab({
   // Single top-level destructive confirmation
   const [confirmAction, setConfirmAction] = useState<'rotate' | 'delete' | null>(null);
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
-  const eventsGenRef = useRef(0);
+  const eventsReadRef = useRef<symbol | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const editorOpenRef = useRef(editorOpen);
   editorOpenRef.current = editorOpen;
@@ -154,24 +147,6 @@ export function WebhooksTab({
   const tokenCopiedRef = useRef(tokenCopied);
   tokenCopiedRef.current = tokenCopied;
   const requestCloseEditorRef = useRef<() => void>(() => {});
-
-  const { showNotice, clearNotice } = useCaTabNotices('webhooks', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
 
   const activeBots = useMemo(() => bots.filter(b => !b.archivedAt), [bots]);
 
@@ -199,87 +174,52 @@ export function WebhooksTab({
     return [...groups.entries()].filter(([, g]) => g.bots.length > 0);
   }, [activeBots, devices]);
 
-  const loadWebhookEventsForRoutes = useCallback(
-    async (routeList: WebhookRoute[]) => {
-      const gen = ++eventsGenRef.current;
-      if (routeList.length === 0) {
-        setEvents([]);
-        return;
-      }
-      const chunks = await Promise.all(
-        routeList.map(r => api.listWebhookEvents(r.id).then(res => res.items).catch(() => [] as WebhookEvent[])),
-      );
-      if (gen !== eventsGenRef.current) return;
-      const merged = chunks
-        .flat()
-        .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime());
-      setEvents(merged);
-    },
-    [api],
-  );
-
-  const loadAll = useCallback(
-    async (gen: number) => {
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice, showNotice } = useCaList({
+    tab: 'webhooks',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async current => {
       const [sync, hookRes] = await Promise.all([api.getBotSync(), api.listWebhooks()]);
-      if (gen !== loadGenRef.current) return;
+      if (!current()) return;
+      const ids = new Set(hookRes.items.map(route => route.id));
+      setEvents(prev => prev.filter(event => ids.has(event.routeId)));
+      setEventsRefreshing(!initialCache);
+      void loadWebhookEventsForRoutes(hookRes.items, true);
       setDevices(sync.devices);
       setBots(sync.bots ?? []);
       setRoutes(hookRes.items);
-      await loadWebhookEventsForRoutes(hookRes.items);
-      if (gen !== loadGenRef.current) return;
-      hasLoadedRef.current = true;
-      cacheKeyRef.current = cacheKey;
-      setHasLoaded(true);
-      setInitialError('');
-      clearNotice('load-error');
     },
-    [api, cacheKey, clearNotice, loadWebhookEventsForRoutes],
-  );
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll(gen);
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
+    loadError: err => {
       const reason = errorMessage(err, t('中心服务暂不可用', 'Center service unavailable'));
-      const msg = t(`加载 Webhook 列表失败：${reason}。请检查中心连接后重试。`, `Failed to load webhooks: ${reason}. Check your center connection and retry.`);
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
+      return t(`加载 Webhook 列表失败：${reason}。请检查中心连接后重试。`, `Failed to load webhooks: ${reason}. Check your center connection and retry.`);
+    },
+  });
 
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
+  const loadWebhookEventsForRoutes = useCallback(async (routeList: WebhookRoute[], report = false) => {
+    const read = Symbol();
+    eventsReadRef.current = read;
+    const results = await Promise.allSettled(routeList.map(r => api.listWebhookEvents(r.id)));
+    if (eventsReadRef.current !== read) return;
+    eventsReadRef.current = null;
+    setEventsRefreshing(false);
 
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
+    const failed = new Set<string>();
+    const fresh = results.flatMap((result, index) => {
+      if (result.status === 'fulfilled') return result.value.items;
+      failed.add(routeList[index].id);
+      return [];
+    });
+    setEvents(prev => [...fresh, ...prev.filter(event => failed.has(event.routeId))]
+      .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime()));
+    if (failed.size && report) {
+      showNotice('events-error', t('部分触发记录未能刷新', 'Some trigger events could not be refreshed'), { tone: 'warn', durationMs: 3000 });
     }
-  }, [active, initialError, runLoad]);
+  }, [api, showNotice, t]);
 
   useEffect(() => {
     return () => {
-      loadGenRef.current += 1;
-      eventsGenRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -288,7 +228,7 @@ export function WebhooksTab({
   }, []);
 
   useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<WebhooksCacheData>(cacheKey, 'webhooks', {
       devices,
       bots,
@@ -297,14 +237,22 @@ export function WebhooksTab({
     });
   }, [bots, cacheKey, devices, events, hasLoaded, routes]);
 
+  useLayoutEffect(() => () => { eventsReadRef.current = null; }, [api, active, cacheKey]);
+
   // 5s silent auto-refresh for recent trigger events while list view is active
   useEffect(() => {
-    if (!active || editorOpen || routes.length === 0) return;
-    const timer = window.setInterval(() => {
+    if (!active || editorOpen || refreshing || routes.length === 0) return;
+    const refresh = () => {
+      if (document.hidden || eventsReadRef.current) return;
       void loadWebhookEventsForRoutes(routes);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [active, editorOpen, loadWebhookEventsForRoutes, routes]);
+    };
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [active, editorOpen, loadWebhookEventsForRoutes, refreshing, routes]);
 
   const resetTokenReveal = () => {
     revealedTokenRef.current = null;
@@ -414,6 +362,7 @@ export function WebhooksTab({
         ? revealedToken.token
         : `curl -X POST "${revealedToken.url}" -H "Authorization: Bearer ${revealedToken.token}" -H "Content-Type: application/json" -d '{"payload":{"event":"ping"}}'`;
     const ok = await copyToClipboard(payload);
+    if (revealedTokenRef.current !== revealedToken) return;
     if (!ok) {
       setEditorError(t('无法自动复制到剪贴板，请手动选中上方一次性密钥进行复制。', 'Could not copy to clipboard automatically. Select and copy the one-time token above manually.'));
       return;
@@ -430,17 +379,32 @@ export function WebhooksTab({
 
   const handleSaveWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (hookBusyRef.current) return;
+    const name = hookName.trim();
+    const instruction = hookInstruction.trim();
     const target = parseTargetKey(hookTargetKey);
-    if (!hookName.trim()) {
+    if (!name) {
       setEditorError(t('无法保存 Webhook：未填写入口名称。请先输入名称后再保存。', 'Cannot save webhook: name is required. Enter a webhook name and try again.'));
+      return;
+    }
+    if (!validWebhookText(name, WEBHOOK_NAME_MAX)) {
+      setEditorError(name.length > WEBHOOK_NAME_MAX
+        ? t(`入口名称不能超过 ${WEBHOOK_NAME_MAX} 个字符。`, `Webhook name cannot exceed ${WEBHOOK_NAME_MAX} characters.`)
+        : t('入口名称包含无效的 Unicode 字符。', 'Webhook name contains invalid Unicode.'));
       return;
     }
     if (!target) {
       setEditorError(t('无法保存 Webhook：未选择目标 Bot。请先选择一个可用设备的 Bot。', 'Cannot save webhook: no target Bot selected. Choose a Bot on an available device first.'));
       return;
     }
-    if (!hookInstruction.trim()) {
+    if (!instruction) {
       setEditorError(t('无法保存 Webhook：未填写触发指令。请说明收到外部事件后 Bot 需要执行的操作。', 'Cannot save webhook: trigger instruction is empty. Describe what the Bot should do when triggered.'));
+      return;
+    }
+    if (!validWebhookText(instruction, WEBHOOK_INSTRUCTION_MAX)) {
+      setEditorError(instruction.length > WEBHOOK_INSTRUCTION_MAX
+        ? t(`触发指令不能超过 ${WEBHOOK_INSTRUCTION_MAX} 个字符。`, `Trigger instruction cannot exceed ${WEBHOOK_INSTRUCTION_MAX} characters.`)
+        : t('触发指令包含无效的 Unicode 字符。', 'Trigger instruction contains invalid Unicode.'));
       return;
     }
 
@@ -448,14 +412,10 @@ export function WebhooksTab({
     setHookBusy(true);
     setEditorError('');
     try {
+      const input = { name, instruction, enabled: hookEnabled, ...target };
       if (editingRoute) {
-        const updated = await api.updateWebhook(editingRoute.id, {
-          name: hookName.trim(),
-          instruction: hookInstruction.trim(),
-          enabled: hookEnabled,
-          deviceId: target.deviceId,
-          botId: target.botId,
-        });
+        const updated = await api.updateWebhook(editingRoute.id, input);
+        invalidate();
         setRoutes(prev => prev.map(r => (r.id === updated.id ? updated : r)));
         setEditingRoute(updated);
         setNotice(t(`已保存 Webhook「${updated.name}」`, `Saved webhook "${updated.name}"`));
@@ -463,15 +423,10 @@ export function WebhooksTab({
           closeEditorImmediately();
         }
       } else {
-        const receipt = await api.createWebhook({
-          name: hookName.trim(),
-          deviceId: target.deviceId,
-          botId: target.botId,
-          instruction: hookInstruction.trim(),
-          enabled: hookEnabled,
-        });
+        const receipt = await api.createWebhook(input);
+        invalidate();
         const nextRevealed = { url: receipt.route.url, token: receipt.token };
-        setRoutes(prev => [...prev, receipt.route]);
+        setRoutes(prev => [...prev.filter(r => r.id !== receipt.route.id), receipt.route]);
         setEditingRoute(receipt.route);
         revealedTokenRef.current = nextRevealed;
         tokenCopiedRef.current = false;
@@ -490,7 +445,8 @@ export function WebhooksTab({
   };
 
   const handleToggleWebhookRow = async (route: WebhookRoute, nextEnabled: boolean) => {
-    setTogglingRouteId(route.id);
+    if (togglingRouteIds.includes(route.id)) return;
+    setTogglingRouteIds(prev => [...prev, route.id]);
     setError('');
     try {
       const updated = await api.updateWebhook(route.id, {
@@ -500,22 +456,24 @@ export function WebhooksTab({
         deviceId: route.deviceId,
         botId: route.botId,
       });
+      invalidate();
       setRoutes(prev => prev.map(r => (r.id === updated.id ? updated : r)));
     } catch (err) {
       const reason = errorMessage(err, t('请求失败', 'Request failed'));
       setError(t(`切换 Webhook「${route.name}」状态失败：${reason}。请稍后重试。`, `Failed to toggle webhook "${route.name}": ${reason}. Please try again.`));
     } finally {
-      setTogglingRouteId(null);
+      setTogglingRouteIds(prev => prev.filter(id => id !== route.id));
     }
   };
 
   const handleRotateWebhookToken = async () => {
-    if (!editingRoute) return;
+    if (!editingRoute || hookBusyRef.current) return;
     hookBusyRef.current = true;
     setHookBusy(true);
     setEditorError('');
     try {
       const receipt = await api.rotateWebhookToken(editingRoute.id);
+      invalidate();
       const nextRevealed = { url: receipt.route.url, token: receipt.token };
       setConfirmAction(null);
       setEditingRoute(receipt.route);
@@ -537,21 +495,23 @@ export function WebhooksTab({
   };
 
   const handleDeleteWebhook = async () => {
-    if (!editingRoute) return;
+    if (!editingRoute || hookBusyRef.current) return;
     const deleted = editingRoute;
     hookBusyRef.current = true;
     setHookBusy(true);
     setEditorError('');
     try {
       await api.deleteWebhook(deleted.id);
-      const remaining = routes.filter(r => r.id !== deleted.id);
-      setRoutes(remaining);
+      invalidate();
+      eventsReadRef.current = null;
+      setEventsRefreshing(false);
+      setRoutes(prev => prev.filter(r => r.id !== deleted.id));
+      setEvents(prev => prev.filter(event => event.routeId !== deleted.id));
       if (selectedRouteFilter === deleted.id) {
         setSelectedRouteFilter('all');
         setShowAllEvents(false);
       }
       closeEditorImmediately();
-      await loadWebhookEventsForRoutes(remaining);
       setNotice(t(`已删除 Webhook「${deleted.name}」`, `Deleted webhook "${deleted.name}"`));
     } catch (err) {
       setConfirmAction(null);
@@ -563,13 +523,9 @@ export function WebhooksTab({
     }
   };
 
-  const handleManualRefreshEvents = async () => {
+  const handleManualRefreshEvents = () => {
     setEventsRefreshing(true);
-    try {
-      await loadWebhookEventsForRoutes(routes);
-    } finally {
-      setEventsRefreshing(false);
-    }
+    void loadWebhookEventsForRoutes(routes, true);
   };
 
   const filteredEvents = useMemo(() => {
@@ -599,23 +555,7 @@ export function WebhooksTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试加载', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   if (editorOpen) {
@@ -926,6 +866,7 @@ export function WebhooksTab({
             </div>
           ) : (
             routes.map(route => {
+              const toggling = togglingRouteIds.includes(route.id);
               const targetLabel =
                 botDisplayMap.get(botKey(route.deviceId, route.botId)) ||
                 `${route.deviceId} / ${route.botId}`;
@@ -934,6 +875,7 @@ export function WebhooksTab({
                   <button
                     type="button"
                     className="ca-row-trigger"
+                    disabled={toggling}
                     onClick={() => openEditWebhook(route)}
                   >
                     <span className="ca-row-title">
@@ -953,13 +895,14 @@ export function WebhooksTab({
                   <div className="ca-row-actions">
                     <CaSwitch
                       checked={route.enabled}
-                      disabled={togglingRouteId === route.id}
+                      disabled={toggling}
                       label={t(`启用 Webhook ${route.name}`, `Enable webhook ${route.name}`)}
                       onChange={next => void handleToggleWebhookRow(route, next)}
                     />
                     <button
                       type="button"
                       className="ca-btn ca-btn-ghost ca-btn-sm"
+                      disabled={toggling}
                       onClick={() => openEditWebhook(route)}
                     >
                       <span>{t('配置', 'Configure')}</span>
@@ -1005,7 +948,7 @@ export function WebhooksTab({
               className="ca-btn ca-btn-ghost ca-btn-icon"
               aria-label={t('刷新触发记录', 'Refresh trigger events')}
               title={t('刷新触发记录', 'Refresh trigger events')}
-              disabled={eventsRefreshing}
+              disabled={eventsRefreshing || refreshing}
               onClick={() => void handleManualRefreshEvents()}
             >
               <RefreshCw
@@ -1020,7 +963,7 @@ export function WebhooksTab({
         <div className="ca-list">
           {filteredEvents.length === 0 ? (
             <div className="ca-empty">
-              {t('暂无触发记录。向已启用的 Webhook 发送请求后，事件会显示在这里。', 'No trigger events yet. Events appear here after requests hit an enabled webhook.')}
+              {eventsRefreshing ? t('正在加载触发记录…', 'Loading trigger events…') : t('暂无触发记录。向已启用的 Webhook 发送请求后，事件会显示在这里。', 'No trigger events yet. Events appear here after requests hit an enabled webhook.')}
             </div>
           ) : (
             <>

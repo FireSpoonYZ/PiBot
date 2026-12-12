@@ -12,8 +12,8 @@ import {
   CaRefreshBar,
   CaSectionSkeleton,
   platformLabel,
-  useCaTabNotices,
 } from './primitives';
+import { useCaList, CaLoadError } from './useCaList';
 import type {
   ClientReleaseArch,
   ClientReleaseFormat,
@@ -150,10 +150,6 @@ export function ReleasesTab({
     () => readTabCache<ReleasesCacheData>(cacheKey, 'releases')?.data ?? null,
     [cacheKey],
   );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [releases, setReleases] = useState<ClientReleaseRecord[]>(() => initialCache?.releases ?? []);
   const [platformFilter, setPlatformFilter] = useState<'all' | ClientReleasePlatform>('all');
   const [togglingReleaseId, setTogglingReleaseId] = useState<string | null>(null);
@@ -189,97 +185,32 @@ export function ReleasesTab({
   const notesInputRef = useRef<HTMLInputElement | null>(null);
   const sha256InputRef = useRef<HTMLInputElement | null>(null);
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
   const hashGenRef = useRef(0);
 
-  const { showNotice, clearNotice } = useCaTabNotices('releases', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice } = useCaList({
+    tab: 'releases',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async current => {
+      const result = await api.listClientReleases();
+      if (current()) setReleases(result.releases);
     },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const loadAll = useCallback(
-    async (gen: number) => {
-      const relRes = await api.listClientReleases();
-      if (gen !== loadGenRef.current) return;
-      setReleases(relRes.releases);
-      hasLoadedRef.current = true;
-      cacheKeyRef.current = cacheKey;
-      setHasLoaded(true);
-      setInitialError('');
-      clearNotice('load-error');
-    },
-    [api, cacheKey, clearNotice],
-  );
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll(gen);
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
+    loadError: err => {
       const reason = errorMessage(err, t('中心服务暂不可用', 'Center service unavailable'));
-      const msg = t(`加载客户端发布列表失败：${reason}。请检查中心连接后重试。`, `Failed to load client releases: ${reason}. Check your center connection and retry.`);
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
-
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
+      return t(`加载客户端发布列表失败：${reason}。请检查中心连接后重试。`, `Failed to load client releases: ${reason}. Check your center connection and retry.`);
+    },
+  });
 
   useEffect(() => {
     return () => {
-      loadGenRef.current += 1;
       hashGenRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<ReleasesCacheData>(cacheKey, 'releases', { releases });
   }, [cacheKey, hasLoaded, releases]);
 
@@ -602,18 +533,31 @@ export function ReleasesTab({
     };
 
     setRelBusy(true);
+    setError('');
     try {
-      const created = await api.createClientRelease(meta, releaseFile!);
-      let finalRecord = created;
+      let finalRecord = await api.createClientRelease(meta, releaseFile!);
+      let publishError = '';
       if (publishImmediately) {
-        finalRecord = await api.publishClientRelease(created.id, { published: true });
+        try {
+          finalRecord = await api.publishClientRelease(finalRecord.id, { published: true });
+        } catch (err) {
+          const reason = errorMessage(err, t('发布请求失败', 'Publish request failed'));
+          publishError = t(
+            `版本 v${finalRecord.version} 已上传，但发布状态未确认：${reason}。无需重新上传，请刷新列表确认发布状态。`,
+            `Release v${finalRecord.version} was uploaded, but publication could not be confirmed: ${reason}. Refresh the list to check its status. No need to upload again.`,
+          );
+        }
       }
+      invalidate();
       setReleases(prev => [finalRecord, ...prev.filter(r => r.id !== finalRecord.id)]);
-      const wasPublishedImmediately = publishImmediately;
       resetUploadForm();
       setUploadModalOpen(false);
+      if (publishError) {
+        setError(publishError);
+        return;
+      }
       setNotice(
-        wasPublishedImmediately
+        publishImmediately
           ? t(`版本 v${finalRecord.version} 已上传并发布`, `Release v${finalRecord.version} uploaded and published`)
           : t(`版本 v${finalRecord.version} 已上传并保存为草稿`, `Release v${finalRecord.version} uploaded as draft`),
       );
@@ -636,6 +580,7 @@ export function ReleasesTab({
     setError('');
     try {
       const updated = await api.publishClientRelease(record.id, { published: !record.published });
+      invalidate();
       setReleases(prev => prev.map(r => (r.id === updated.id ? updated : r)));
       setNotice(
         updated.published
@@ -667,23 +612,7 @@ export function ReleasesTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试加载', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   return (

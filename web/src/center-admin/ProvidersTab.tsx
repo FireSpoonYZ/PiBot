@@ -7,6 +7,7 @@ import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
+import { useCaList, CaLoadError } from './useCaList';
 import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import { openExternalUrl } from './openExternalUrl';
@@ -30,7 +31,6 @@ import {
   CaSwitch,
   CopyButton,
   formatTime,
-  useCaTabNotices,
   useUiLocale,
 } from './primitives';
 import type {
@@ -181,7 +181,6 @@ interface ProvidersCacheData {
   picker: ModelPickerResponse | null;
   modelConfig: ModelConfig | null;
   authByProvider: Record<string, ProviderAuthStatus>;
-  modelCountByProvider: Record<string, number>;
 }
 
 export function ProvidersTab({
@@ -207,50 +206,21 @@ export function ProvidersTab({
     () => readTabCache<ProvidersCacheData>(cacheKey, 'providers')?.data ?? null,
     [cacheKey],
   );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [providers, setProviders] = useState<Provider[]>(() => initialCache?.providers ?? []);
   const [picker, setPicker] = useState<ModelPickerResponse | null>(() => initialCache?.picker ?? null);
   const [modelConfig, setModelConfig] = useState<ModelConfig | null>(() => initialCache?.modelConfig ?? null);
   const [authByProvider, setAuthByProvider] = useState<Record<string, ProviderAuthStatus>>(
     () => initialCache?.authByProvider ?? {},
   );
-  const [modelCountByProvider, setModelCountByProvider] = useState<Record<string, number>>(
-    () => initialCache?.modelCountByProvider ?? {},
+  const modelCountByProvider = useMemo<Record<string, number>>(
+    () => (picker ? countModelsByProvider(picker) : {}),
+    [picker],
   );
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
   const detailLoadGenRef = useRef(0);
   const discoverGenRef = useRef(0);
   const clearKeyGenRef = useRef(0);
   const flowGenRef = useRef(0);
-
-  const { showNotice, clearNotice } = useCaTabNotices('providers', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
 
   // Unified mutually exclusive modal state (max modal depth = 1)
   const [activeModal, setActiveModal] = useState<ProvidersModal>(null);
@@ -315,75 +285,42 @@ export function ProvidersTab({
   const creating = detailView.mode === 'create';
   const inDetailView = detailView.mode !== 'list';
 
-  const refreshPageData = useCallback(async () => {
-    const [provList, pickerRes, cfgRes, batchAuth] = await Promise.all([
-      api.listProviders(),
-      api.getModelPicker(),
-      api.getModelConfig(),
-      api.providerAuthStatuses().catch(() => null),
-    ]);
-    setProviders(provList);
-    setPicker(pickerRes);
-    setModelConfig(cfgRes);
-    setModelCountByProvider(countModelsByProvider(pickerRes));
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice } = useCaList({
+    tab: 'providers',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async (current, warn) => {
+      const [provList, pickerRes, cfgRes, batchAuth] = await Promise.all([
+        api.listProviders(),
+        api.getModelPicker(),
+        api.getModelConfig(),
+        api.providerAuthStatuses().catch(() => null),
+      ]);
+      if (!current()) return;
+      setProviders(provList);
+      setPicker(pickerRes);
+      setModelConfig(cfgRes);
 
-    if (batchAuth && (Object.keys(batchAuth).length > 0 || !provList.some(p => p.native))) {
-      setAuthByProvider(batchAuth);
-    } else {
-      void api
-        .providerAuthStatuses(provList.filter(p => p.native).map(p => p.id))
-        .then(next => setAuthByProvider(next))
-        .catch(() => {});
-    }
-    hasLoadedRef.current = true;
-    cacheKeyRef.current = cacheKey;
-    setHasLoaded(true);
-    setInitialError('');
-    clearNotice('load-error');
-  }, [api, cacheKey, clearNotice]);
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await refreshPageData();
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
-      const msg = errorMessage(err, t('加载模型配置失败，请重试', 'Failed to load model settings. Please try again.'));
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
+      if (batchAuth && (Object.keys(batchAuth).length > 0 || !provList.some(p => p.native))) {
+        setAuthByProvider(batchAuth);
       } else {
-        setInitialError(msg);
+        void api
+          .providerAuthStatuses(provList.filter(p => p.native).map(p => p.id))
+          .then(next => {
+            if (current()) setAuthByProvider(next);
+          })
+          .catch(() => {
+            if (current()) warn(t('加载服务商授权状态失败，请重试', 'Failed to load provider authorization status. Please try again.'));
+          });
       }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [refreshPageData, showNotice]);
-
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
+    },
+    loadError: err => errorMessage(err, t('加载模型配置失败，请重试', 'Failed to load model settings. Please try again.')),
+  });
 
   useEffect(() => {
     return () => {
-      loadGenRef.current += 1;
       detailLoadGenRef.current += 1;
       discoverGenRef.current += 1;
       clearKeyGenRef.current += 1;
@@ -392,15 +329,14 @@ export function ProvidersTab({
   }, []);
 
   useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<ProvidersCacheData>(cacheKey, 'providers', {
       providers,
       picker,
       modelConfig,
       authByProvider,
-      modelCountByProvider,
     });
-  }, [authByProvider, cacheKey, hasLoaded, modelConfig, modelCountByProvider, picker, providers]);
+  }, [authByProvider, cacheKey, hasLoaded, modelConfig, picker, providers]);
 
   const stopFlowPoll = useCallback(() => {
     flowGenRef.current += 1;
@@ -603,11 +539,10 @@ export function ProvidersTab({
         expectedRevision: modelConfig.revision,
         value: next,
       });
+      invalidate();
       setModelConfig(updated);
+      setPicker(prev => (prev ? { ...prev, defaultModel: updated.global.modelRef ?? null } : prev));
       publishBotModelConfigChange({ kind: 'all' });
-      const refreshedPicker = await api.getModelPicker();
-      setPicker(refreshedPicker);
-      setModelCountByProvider(countModelsByProvider(refreshedPicker));
       if (successMsg) setNotice(successMsg);
       return true;
     } catch (err) {
@@ -626,6 +561,7 @@ export function ProvidersTab({
   const handleToggleStar = async (modelRef: string, nextStar: boolean) => {
     try {
       const res = await api.setModelStar(modelRef, nextStar);
+      invalidate();
       setPicker(prev => (prev ? { ...prev, starredModels: res.starredModels } : prev));
       publishBotModelConfigChange({ kind: 'stars', starredModels: res.starredModels });
     } catch (err) {
@@ -641,7 +577,7 @@ export function ProvidersTab({
     setError('');
     try {
       const res = await api.syncModelCatalog();
-      await refreshPageData();
+      await runLoad();
       if (res.error) setError(res.error);
       else {
         setNotice(
@@ -670,11 +606,10 @@ export function ProvidersTab({
           configured: provider.configured || nextEnabled,
         },
       });
+      invalidate();
       setProviders(prev => prev.map(p => (p.id === updated.id ? updated : p)));
       if (edit?.id === updated.id) setEdit(updated);
-      const pickerRes = await api.getModelPicker();
-      setPicker(pickerRes);
-      setModelCountByProvider(countModelsByProvider(pickerRes));
+      await runLoad();
     } catch (err) {
       const msg = errorMessage(err, t('切换服务商状态失败，请重试', 'Failed to update provider status. Please retry.'));
       if (inDetailView) setDetailError(msg);
@@ -790,7 +725,7 @@ export function ProvidersTab({
         }
       }
 
-      await refreshPageData();
+      await runLoad();
       await loadProviderDetails(saved);
       if (verifyFailed) {
         setDetailError(verifyMsg);
@@ -838,7 +773,7 @@ export function ProvidersTab({
       const wasNative = edit.native;
       await api.deleteProvider(edit.id);
       closeProviderDetail();
-      await refreshPageData();
+      await runLoad();
       setNotice(wasNative ? t(`已重置 ${deletedName}`, `Reset ${deletedName}`) : t(`已删除 ${deletedName}`, `Deleted ${deletedName}`));
     } catch (err) {
       setConfirmError(
@@ -892,7 +827,7 @@ export function ProvidersTab({
           }
         } catch (provErr) {
           const fresh = await api.getProvider(targetProvider.id).catch(() => null);
-          await refreshPageData().catch(() => {});
+          await runLoad();
           if (clearGen === clearKeyGenRef.current) {
             if (fresh) setEdit(fresh);
             await loadProviderDetails(fresh ?? targetProvider).catch(() => {});
@@ -905,7 +840,7 @@ export function ProvidersTab({
         }
       }
 
-      await refreshPageData();
+      await runLoad();
       if (clearGen === clearKeyGenRef.current) {
         setActiveModal(null);
         await loadProviderDetails(updatedProvider);
@@ -947,7 +882,8 @@ export function ProvidersTab({
             const updatedProvider = await api.getProvider(providerId);
             if (pollGen !== flowGenRef.current) return;
             setEdit(updatedProvider);
-            await refreshPageData();
+            await runLoad();
+            if (pollGen !== flowGenRef.current) return;
             await loadProviderDetails(updatedProvider);
           } else if (state.error) {
             setDetailError(state.error);
@@ -961,7 +897,7 @@ export function ProvidersTab({
       };
       void tick();
     },
-    [api, loadProviderDetails, refreshPageData, stopFlowPoll, t],
+    [api, loadProviderDetails, runLoad, stopFlowPoll, t],
   );
 
   const handleStartOAuth = async () => {
@@ -1015,13 +951,14 @@ export function ProvidersTab({
     setDetailNotice('');
     try {
       const next = await api.providerLogout(edit.id);
+      invalidate();
       setAuthStatus(next);
       setAuthByProvider(prev => ({ ...prev, [edit.id]: next }));
       if (next.method === 'oauth') {
         setDetailError(t('退出 OAuth 授权未生效，请重试', 'OAuth sign-out did not take effect. Please try again.'));
       } else {
         setDetailNotice(t('已退出 OAuth 授权', 'Signed out of OAuth'));
-        void refreshPageData().catch(() => {});
+        void runLoad();
       }
     } catch (err) {
       setDetailError(errorMessage(err, t('退出授权失败，请重试', 'Failed to sign out. Please try again.')));
@@ -1041,9 +978,7 @@ export function ProvidersTab({
         value: { ...model, enabled: nextEnabled },
       });
       setModels(prev => prev.map(m => (m.id === updated.id ? updated : m)));
-      const pickerRes = await api.getModelPicker();
-      setPicker(pickerRes);
-      setModelCountByProvider(countModelsByProvider(pickerRes));
+      await runLoad();
     } catch (err) {
       setDetailError(errorMessage(err, t('切换模型状态失败，请重试', 'Failed to update model status. Please retry.')));
     } finally {
@@ -1130,7 +1065,7 @@ export function ProvidersTab({
       }
       setActiveModal(null);
       await loadProviderDetails(edit);
-      await refreshPageData();
+      await runLoad();
       setDetailNotice(
         isCreatingModel
           ? t(`已添加模型 ${payload.name}`, `Added model ${payload.name}`)
@@ -1153,7 +1088,7 @@ export function ProvidersTab({
       await api.deleteModel(edit.id, model.id);
       setActiveModal(null);
       await loadProviderDetails(edit);
-      await refreshPageData();
+      await runLoad();
       setDetailNotice(t(`已移除模型 ${model.name || model.id}`, `Removed model ${model.name || model.id}`));
     } catch (err) {
       setConfirmError(
@@ -1206,7 +1141,7 @@ export function ProvidersTab({
       const res = await api.discoverModels(target.id, {});
       if (gen !== discoverGenRef.current) return;
       await loadProviderDetails(target);
-      await refreshPageData();
+      await runLoad();
       if (gen !== discoverGenRef.current) return;
       setDetailNotice(
         t(`已同步并保存 ${res.models.length} 个 Antigravity 模型`, `Synced and saved ${res.models.length} Antigravity models`),
@@ -1277,7 +1212,7 @@ export function ProvidersTab({
             return next;
           });
           void loadProviderDetails(target).catch(() => {});
-          void refreshPageData().catch(() => {});
+          void runLoad();
         }
         const baseMsg = errorMessage(
           failedError,
@@ -1299,7 +1234,7 @@ export function ProvidersTab({
       }
       setActiveModal(null);
       await loadProviderDetails(target);
-      await refreshPageData();
+      await runLoad();
       setDetailNotice(
         mode === 'restore'
           ? t(`已恢复并保存 ${chosen.length} 个模型`, `Restored and saved ${chosen.length} models`)
@@ -1400,23 +1335,7 @@ export function ProvidersTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   const renderProviderDetail = () => {

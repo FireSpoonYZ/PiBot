@@ -16,6 +16,7 @@ import { createBotRecords, botCreateAttempt, botCreateReceipt, initialBotModelPa
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
 import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
+import { useCaList, CaLoadError } from './useCaList';
 import {
   ActionMenu,
   CaConfirmDialog,
@@ -34,7 +35,6 @@ import {
   formatTime,
   newRequestId,
   platformLabel,
-  useCaTabNotices,
   useUiLocale,
 } from './primitives';
 import type {
@@ -172,9 +172,6 @@ export function DevicesTab({
     () => readTabCache<DevicesCacheData>(cacheKey, 'devices')?.data ?? null,
     [cacheKey],
   );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
 
   const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
   const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
@@ -184,38 +181,14 @@ export function DevicesTab({
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
   const tRef = useRef(t);
   tRef.current = t;
-  const loadGenRef = useRef(0);
   const runtimeGenRef = useRef(0);
   const botEditorGenRef = useRef(0);
   // A directory refresh can supersede the model labels, never the editor's CAS revision.
   const modelReads = useRef({ started: 0, directory: 0, picker: 0, editor: 0 });
-
-  const { showNotice, clearNotice } = useCaTabNotices('devices', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
 
   // Unified mutually exclusive modal state (zero overlapping modals)
   const [activeModal, setActiveModal] = useState<DevicesModal>(null);
@@ -307,35 +280,40 @@ export function DevicesTab({
     [api],
   );
 
-  const loadAll = useCallback(async () => {
-    const read = ++modelReads.current.started;
-    const [sync, activeCodes] = await Promise.all([
-      api.getBotSync(),
-      api.listActivePairingCodes().catch(() => [] as ActivePairingCodeInfo[]),
-    ]);
-    // Read the default after the directory: two parallel endpoints are not an atomic model snapshot.
-    const [pickerRes, devList] = await Promise.all([
-      api.getModelPicker().catch(() => null),
-      api.listDevices().catch(() => sync.devices),
-    ]);
-    const mergedDevices = devList.length > 0 ? devList : sync.devices;
-    if (pickerRes && read > modelReads.current.picker) {
-      modelReads.current.picker = read;
-      setPicker(pickerRes);
-    }
-    if (read < modelReads.current.directory) return;
-    modelReads.current.directory = read;
-    setDevices(mergedDevices);
-    setBots(sync.bots ?? []);
-    void refreshRuntimeStatuses(mergedDevices);
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice } = useCaList({
+    tab: 'devices',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async current => {
+      const read = ++modelReads.current.started;
+      const [sync, activeCodes] = await Promise.all([
+        api.getBotSync(),
+        api.listActivePairingCodes().catch(() => [] as ActivePairingCodeInfo[]),
+      ]);
+      if (!current()) return;
+      // Read the default after the directory: two parallel endpoints are not an atomic model snapshot.
+      const [pickerRes, devList] = await Promise.all([
+        api.getModelPicker().catch(() => null),
+        api.listDevices().catch(() => sync.devices),
+      ]);
+      if (!current()) return;
+      const mergedDevices = devList.length > 0 ? devList : sync.devices;
+      if (pickerRes && read > modelReads.current.picker) {
+        modelReads.current.picker = read;
+        setPicker(pickerRes);
+      }
+      if (read < modelReads.current.directory) return;
+      modelReads.current.directory = read;
+      setDevices(mergedDevices);
+      setBots(sync.bots ?? []);
+      void refreshRuntimeStatuses(mergedDevices);
 
-    // Sync first non-expired active pairing code if we do not already have a newer one with full code text
-    if (activeCodes.length > 0) {
       const valid = activeCodes.find(c => c.status === 'pending' && new Date(c.expiresAt).getTime() > Date.now());
       if (valid) {
         setPendingPairing(prev => {
-          if (prev && prev.id === valid.id) return prev;
-          if (!valid.code) return prev;
+          if (prev?.id === valid.id || !valid.code) return prev;
           return {
             id: valid.id,
             code: valid.code,
@@ -345,64 +323,19 @@ export function DevicesTab({
           };
         });
       }
-    }
-    hasLoadedRef.current = true;
-    cacheKeyRef.current = cacheKey;
-    setHasLoaded(true);
-    setInitialError('');
-    clearNotice('load-error');
-  }, [api, cacheKey, clearNotice, refreshRuntimeStatuses]);
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll();
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
-      const msg = errorMessage(err, t('加载设备与 Bot 失败，请重试', 'Failed to load devices and Bots. Please try again.'));
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
-
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      setNowMs(Date.now());
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
+    },
+    loadError: err => errorMessage(err, t('加载设备与 Bot 失败，请重试', 'Failed to load devices and Bots. Please try again.')),
+  });
 
   useEffect(() => {
     return () => {
-      loadGenRef.current += 1;
       runtimeGenRef.current += 1;
       botEditorGenRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<DevicesCacheData>(cacheKey, 'devices', {
       devices,
       bots,
@@ -437,7 +370,7 @@ export function DevicesTab({
     if (!active || devices.length === 0) return;
     const intervalMs = hasInFlightRuntime ? 3000 : 15000;
     const timer = window.setInterval(() => {
-      void refreshRuntimeStatuses(devicesRef.current);
+      if (!document.hidden) void refreshRuntimeStatuses(devicesRef.current);
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [active, devices.length, hasInFlightRuntime, refreshRuntimeStatuses]);
@@ -446,33 +379,41 @@ export function DevicesTab({
   useEffect(() => {
     if (!active || !pendingPairing) return;
     setNowMs(Date.now());
+    let disposed = false;
+    let checking = false;
     const checkPairing = () => {
+      if (checking || document.hidden) return;
+      checking = true;
       void api
         .getPairingCode(pendingPairing.id)
         .then(state => {
+          if (disposed) return;
           if (state.status === 'redeemed') {
             const t = tRef.current;
             setPendingPairing(null);
             setActiveModal(prev => (prev?.kind === 'pairing' ? null : prev));
             const deviceName = state.device?.name || t('新设备', 'New device');
             setNotice(t(`设备「${deviceName}」已扫码绑定成功`, `Device "${deviceName}" paired successfully`));
-            void loadAll();
+            void runLoad();
           } else if (state.status === 'expired' || state.status === 'revoked') {
+            invalidate();
             setPendingPairing(null);
           }
         })
         .catch(() => {
           // Ignore transient poll errors
-        });
+        })
+        .finally(() => { checking = false; });
     };
     const tickTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
     const pollTimer = window.setInterval(checkPairing, 2000);
 
     return () => {
+      disposed = true;
       window.clearInterval(tickTimer);
       window.clearInterval(pollTimer);
     };
-  }, [active, api, loadAll, pendingPairing, setNotice]);
+  }, [active, api, invalidate, pendingPairing, runLoad, setNotice]);
 
   // Clear expired local pairing banner
   useEffect(() => {
@@ -528,6 +469,7 @@ export function DevicesTab({
     setError('');
     try {
       const created: CreatePairingCodeResponse = await api.createPairingCode(targetDeviceId);
+      invalidate();
       setPendingPairing({
         id: created.id,
         code: created.code,
@@ -551,6 +493,8 @@ export function DevicesTab({
     setActiveModal(prev => (prev?.kind === 'pairing' ? null : prev));
     try {
       await api.revokePairingCode(targetId);
+      invalidate();
+      setPendingPairing(prev => prev?.id === targetId ? null : prev);
       setNotice(t('已作废待用配对码', 'Pending pairing code revoked'));
     } catch (err) {
       setError(errorMessage(err, t('作废配对码失败，请重试', 'Failed to revoke pairing code. Please retry.')));
@@ -601,6 +545,7 @@ export function DevicesTab({
     setError('');
     try {
       const updated = await api.renameDevice(device.deviceId, trimmed);
+      invalidate();
       setDevices(prev => prev.map(d => (d.deviceId === updated.deviceId ? { ...d, ...updated } : d)));
       setRenamingDeviceId(null);
     } catch (err) {
@@ -615,6 +560,7 @@ export function DevicesTab({
     setError('');
     try {
       const updated = await api.setDeviceOAuthGrant(device.deviceId, nextEnabled);
+      invalidate();
       setDevices(prev =>
         prev.map(d =>
           d.deviceId === device.deviceId
@@ -706,7 +652,7 @@ export function DevicesTab({
         setActiveModal({ kind: 'delete-bot', bot });
         return;
       }
-      await loadAll();
+      await runLoad();
     } catch (err) {
       setError(errorMessage(err, t('操作 Bot 失败，请重试', 'Bot operation failed. Please try again.')));
     }
@@ -721,7 +667,7 @@ export function DevicesTab({
       await api.deleteBot(target.deviceId, target.botId);
       setActiveModal(null);
       setNotice(t(`已删除「${target.name}」`, `Deleted "${target.name}"`));
-      await loadAll();
+      await runLoad();
     } catch (err) {
       setDeleteBotError(errorMessage(err, t('删除 Bot 失败，请稍后重试', 'Failed to delete Bot. Please try again.')));
     } finally {
@@ -805,7 +751,7 @@ export function DevicesTab({
             : t('已设为跟随全局默认模型', 'Set to follow global default model'),
         );
       }
-      await loadAll();
+      await runLoad();
     } catch (err) {
       if (botEditorGenRef.current === gen) {
         setCfgInlineError(errorMessage(err, t('保存模型设置失败，请重试', 'Failed to save model settings. Please try again.')));
@@ -865,15 +811,11 @@ export function DevicesTab({
             ? { ...prev, name: trimmedName, description: trimmedDesc, cwd: resolvedCwd }
             : prev,
         );
-      }
-      await loadAll();
-      if (botEditorGenRef.current === gen) {
         setCfgInlineNotice(t('基础信息与工作目录已保存', 'Profile and working directory saved'));
       }
+      await runLoad();
     } catch (err) {
-      if (profileSaved) {
-        void loadAll().catch(() => {});
-      }
+      if (profileSaved) void runLoad();
       if (botEditorGenRef.current === gen) {
         setCfgInlineError(
           errorMessage(err, t('保存基础信息或工作目录失败，请核对后重试', 'Failed to save profile or working directory. Check the inputs and try again.')),
@@ -994,23 +936,7 @@ export function DevicesTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   const activeBotCount = bots.filter(b => !b.archivedAt).length;
@@ -1732,7 +1658,7 @@ export function DevicesTab({
             await api.deleteDevice(deviceToRemove.deviceId);
             setError('');
             setNotice(t(`已移除设备 ${deviceToRemove.name}`, `Removed device ${deviceToRemove.name}`));
-            void loadAll().catch(err => setError(errorMessage(err, t('刷新设备目录失败，请重试', 'Failed to refresh device directory. Please retry.'))));
+            void runLoad();
           }}
         />
       )}

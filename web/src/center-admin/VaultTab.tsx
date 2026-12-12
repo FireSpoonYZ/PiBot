@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import { Lock, RefreshCw, Settings2, Unlock } from 'lucide-react';
 import { LabelStack, ReservedSlot } from '../layout';
 import { useText } from '../ui';
-import { readTabCache, writeTabCache } from './cache';
+import { useCaList, CaLoadError } from './useCaList';
 import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import {
@@ -17,7 +17,6 @@ import {
   CaSegmented,
   botKey,
   formatTime,
-  useCaTabNotices,
   useUiLocale,
 } from './primitives';
 import type {
@@ -32,16 +31,6 @@ import type {
   Installation,
   VaultSource,
 } from './types';
-
-interface VaultCacheData {
-  status: ExternalVaultStatus;
-  items: ExternalVaultItemMeta[];
-  listRevision: number;
-  devices: CenterDevice[];
-  bots: CenterBotRef[];
-  vaultInstall: Installation | null;
-  vaultCapBindings: Array<[string, BotCapabilityConfig]>;
-}
 
 type VaultModal =
   | null
@@ -72,46 +61,34 @@ export function VaultTab({
   const t = useText();
   const locale = useUiLocale();
 
-  const initialCache = useMemo(
-    () => readTabCache<VaultCacheData>(cacheKey, 'vault')?.data ?? null,
-    [cacheKey],
-  );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
+  // Never display credential metadata from a previous visit before verifying the current session.
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
-  const [status, setStatus] = useState<ExternalVaultStatus | null>(() => initialCache?.status ?? null);
-  const [items, setItems] = useState<ExternalVaultItemMeta[]>(() => initialCache?.items ?? []);
-  const [listRevision, setListRevision] = useState(() => initialCache?.listRevision ?? 0);
+  const [status, setStatus] = useState<ExternalVaultStatus | null>(null);
+  const [items, setItems] = useState<ExternalVaultItemMeta[]>([]);
+  const [listRevision, setListRevision] = useState(0);
   const [query, setQuery] = useState('');
 
-  const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
-  const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
+  const [devices, setDevices] = useState<CenterDevice[]>([]);
+  const [bots, setBots] = useState<CenterBotRef[]>([]);
 
   // Local vault capability (`e-launcher.vault`) if installed
-  const [vaultInstall, setVaultInstall] = useState<Installation | null>(
-    () => initialCache?.vaultInstall ?? null,
-  );
-  const [vaultCapBindings, setVaultCapBindings] = useState<Map<string, BotCapabilityConfig>>(
-    () => new Map(initialCache?.vaultCapBindings ?? []),
-  );
+  const [vaultInstall, setVaultInstall] = useState<Installation | null>(null);
+  const [vaultCapBindings, setVaultCapBindings] = useState<Map<string, BotCapabilityConfig>>(new Map());
   const [capBusyKeys, setCapBusyKeys] = useState<Set<string>>(new Set());
 
   // Mutually exclusive modal state
   const [modal, setModal] = useState<VaultModal>(null);
-  const settingsOpenRef = useRef(false);
-  settingsOpenRef.current = modal?.kind === 'settings';
 
   // Unlock modal state
   const [masterPassword, setMasterPassword] = useState('');
   const [unlockError, setUnlockError] = useState('');
 
   // Settings modal state
-  const [sourceDraft, setSourceDraft] = useState<VaultSource>(() => initialCache?.status.source ?? 'local');
-  const [serverUrlDraft, setServerUrlDraft] = useState(() => initialCache?.status.serverUrl ?? '');
-  const [emailDraft, setEmailDraft] = useState(() => initialCache?.status.email ?? '');
+  const [sourceDraft, setSourceDraft] = useState<VaultSource>('local');
+  const [serverUrlDraft, setServerUrlDraft] = useState('');
+  const [emailDraft, setEmailDraft] = useState('');
   const [settingsError, setSettingsError] = useState('');
   const [checkFeedback, setCheckFeedback] = useState<{ tone: 'ok' | 'danger'; text: string } | null>(null);
 
@@ -119,148 +96,84 @@ export function VaultTab({
   const [grantBusyKeys, setGrantBusyKeys] = useState<Set<string>>(new Set());
   const [grantError, setGrantError] = useState('');
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
-
-  const { showNotice, clearNotice } = useCaTabNotices('vault', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const loadAll = useCallback(async () => {
-    const [st, sync, caps] = await Promise.all([
-      api.vaultControl<ExternalVaultStatus>({ action: 'status' }),
-      api.getBotSync(),
-      api.listCapabilities().catch(() => [] as Installation[]),
-    ]);
-    setStatus(st);
-    if (!settingsOpenRef.current) {
-      setSourceDraft(st.source);
-      setServerUrlDraft(st.serverUrl ?? '');
-      setEmailDraft(st.email ?? '');
-    }
-    setDevices(sync.devices);
-    setBots(sync.bots ?? []);
-
-    const vCap = caps.find(c => c.packageId === 'e-launcher.vault') ?? null;
-    setVaultInstall(vCap);
-    const activeBots = (sync.bots ?? []).filter(b => !b.archivedAt);
-
-    const [listRes, bindingsRec] = await Promise.all([
-      st.source === 'vaultwarden' && !st.locked
-        ? api.vaultControl<ExternalVaultListResult>({ action: 'list' }).catch(() => null)
-        : Promise.resolve(null),
-      vCap
-        ? api
-            .getInstallationBotBindings(vCap.installationId, activeBots)
-            .catch(() => ({} as Record<string, BotCapabilityConfig>))
-        : Promise.resolve(null),
-    ]);
-
-    if (st.source === 'vaultwarden' && !st.locked) {
-      if (listRes) {
-        setItems(listRes.items);
-        setListRevision(listRes.revision);
-      }
-    } else {
+  // Grant and sync requests can outlive the session that started them.
+  const access = useRef({ status, vaultInstall });
+  const applyStatus = (next: ExternalVaultStatus, grant?: { secretRef: string; allowedBots: ExternalVaultGrant[] }) => {
+    const previous = access.current.status;
+    access.current.status = next;
+    setStatus(next);
+    if (next.source !== 'vaultwarden' || next.locked || (!grant && previous?.epoch !== next.epoch)) {
       setItems([]);
+      setListRevision(0);
+      setModal(m => m?.kind === 'grant' ? null : m);
+    } else if (grant) {
+      // setGrants returns a status, not a replacement catalog.
+      setItems(prev => prev.map(i => i.secretRef === grant.secretRef ? { ...i, allowedBots: grant.allowedBots } : i));
+      setListRevision(next.revision);
     }
-
-    if (vCap && bindingsRec) {
-      const map = new Map<string, BotCapabilityConfig>();
-      for (const b of activeBots) {
-        const key = botKey(b.deviceId, b.botId);
-        const cfg = bindingsRec[key] ?? bindingsRec[`${b.deviceId}:${b.botId}`];
-        if (cfg) map.set(key, cfg);
-      }
-      setVaultCapBindings(map);
-    } else {
-      setVaultCapBindings(new Map());
-    }
-    hasLoadedRef.current = true;
-    cacheKeyRef.current = cacheKey;
-    setHasLoaded(true);
-    setInitialError('');
-    clearNotice('load-error');
-  }, [api, cacheKey, clearNotice]);
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll();
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
-      const msg = errorMessage(err, t('加载密码库状态失败，请检查中心连接后重试', 'Failed to load vault status. Check center connectivity and try again.'));
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
-
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
-
-  useEffect(() => {
-    return () => {
-      loadGenRef.current += 1;
+    if (next.source !== 'vaultwarden' || !next.locked || previous?.epoch !== next.epoch) {
       setMasterPassword('');
-    };
-  }, []);
+      setModal(m => m?.kind === 'unlock' ? null : m);
+    }
+  };
 
-  useEffect(() => {
-    if (!hasLoaded || !status || cacheKeyRef.current !== cacheKey) return;
-    writeTabCache<VaultCacheData>(cacheKey, 'vault', {
-      status,
-      items,
-      listRevision,
-      devices,
-      bots,
-      vaultInstall,
-      vaultCapBindings: Array.from(vaultCapBindings.entries()),
-    });
-  }, [bots, cacheKey, devices, hasLoaded, items, listRevision, status, vaultCapBindings, vaultInstall]);
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice } = useCaList({
+    tab: 'vault',
+    api,
+    active,
+    cacheKey,
+    hasCache: false,
+    load: async (current, warn) => {
+      let warning = '';
+      const unavailable = (message: string) => () => {
+        warning ||= message;
+        return null;
+      };
+      const [st, sync, caps] = await Promise.all([
+        api.vaultControl<ExternalVaultStatus>({ action: 'status' }),
+        api.getBotSync().catch(unavailable(t('加载 Bot 列表失败', 'Failed to load Bots'))),
+        api.listCapabilities().catch(unavailable(t('加载密码库能力失败', 'Failed to load vault capabilities'))),
+      ]);
+      if (!current()) return;
+      applyStatus(st);
+      const activeBots = (sync?.bots ?? []).filter(b => !b.archivedAt);
+      const vCap = caps?.find(c => c.packageId === 'e-launcher.vault') ?? null;
+      const [list, bindings] = await Promise.all([
+        st.source === 'vaultwarden' && !st.locked
+          ? api.vaultControl<ExternalVaultListResult>({ action: 'list' })
+              .catch(unavailable(t('加载凭据目录失败', 'Failed to load credentials')))
+          : null,
+        vCap && sync
+          ? api.getInstallationBotBindings(vCap.installationId, activeBots)
+              .catch(unavailable(t('加载本地密码库授权失败', 'Failed to load local vault access')))
+          : null,
+      ]);
+      if (!current()) return;
+      if (warning) warn(warning);
+      setItems(list?.items ?? []);
+      setListRevision(list?.revision ?? 0);
+      setModal(m => m?.kind === 'grant' && !list?.items.some(i => i.secretRef === m.secretRef) ? null : m);
+      setDevices(sync?.devices ?? []);
+      setBots(sync?.bots ?? []);
+      const map = new Map<string, BotCapabilityConfig>();
+      if (bindings) {
+        for (const b of activeBots) {
+          const key = botKey(b.deviceId, b.botId);
+          const cfg = bindings[key] ?? bindings[`${b.deviceId}:${b.botId}`];
+          if (cfg) map.set(key, cfg);
+        }
+      }
+      access.current.vaultInstall = bindings ? vCap : null;
+      setVaultInstall(access.current.vaultInstall);
+      setVaultCapBindings(map);
+    },
+    loadError: err => errorMessage(err, t('加载密码库状态失败，请检查中心连接后重试', 'Failed to load vault status. Check center connectivity and try again.')),
+  });
+
+  useEffect(() => () => {
+    access.current = { status: null, vaultInstall: null };
+    setMasterPassword('');
+  }, []);
 
   const openSettingsModal = () => {
     if (status) {
@@ -303,9 +216,10 @@ export function VaultTab({
           ? { serverUrl: serverUrlDraft.trim(), email: emailDraft.trim() }
           : {}),
       });
-      setStatus(next);
+      invalidate();
+      applyStatus(next);
       setModal(null);
-      await loadAll();
+      await runLoad();
       setNotice(
         sourceDraft === 'local'
           ? t('已切换为本地密码库', 'Switched to Local Vault')
@@ -326,7 +240,9 @@ export function VaultTab({
     setCheckFeedback(null);
     try {
       const res = await api.vaultControl<ExternalVaultCheckResult>({ action: 'check' });
-      setStatus(res.status);
+      if (access.current.status?.epoch !== status?.epoch) return;
+      invalidate();
+      applyStatus(res.status);
       if (res.reachable) {
         setCheckFeedback({
           tone: 'ok',
@@ -362,11 +278,13 @@ export function VaultTab({
         expectedEpoch: status.epoch,
       });
       setMasterPassword('');
-      setStatus(unlocked);
+      invalidate();
+      applyStatus(unlocked);
       setModal(null);
-      await api.vaultControl<ExternalVaultStatus>({ action: 'sync' }).catch(() => null);
-      await loadAll();
-      setNotice(t('Vaultwarden 已解锁并同步凭据目录', 'Vaultwarden unlocked and credentials synced'));
+      const synced = await api.vaultControl<ExternalVaultStatus>({ action: 'sync' }).catch(() => null);
+      if (synced) setNotice(t('Vaultwarden 已解锁并同步凭据目录', 'Vaultwarden unlocked and credentials synced'));
+      else setError(t('Vaultwarden 已解锁，但同步凭据目录失败', 'Vaultwarden unlocked, but credential sync failed'));
+      await runLoad();
     } catch (err) {
       const detail = errorMessage(err, t('主密码验证未通过', 'Master password verification failed'));
       setUnlockError(
@@ -377,15 +295,22 @@ export function VaultTab({
     }
   };
 
+  const sameSession = () => access.current.status?.source === 'vaultwarden' &&
+    !access.current.status.locked && access.current.status.epoch === status?.epoch;
+
   const handleSync = async () => {
     if (busy || syncing) return;
     setSyncing(true);
     setError('');
     try {
-      await api.vaultControl<ExternalVaultStatus>({ action: 'sync' });
-      await loadAll();
+      const next = await api.vaultControl<ExternalVaultStatus>({ action: 'sync' });
+      if (!sameSession()) return;
+      invalidate();
+      applyStatus(next);
       setNotice(t('凭据目录已同步', 'Credential catalog synced'));
+      await runLoad();
     } catch (err) {
+      if (!sameSession()) return;
       const detail = errorMessage(err, t('同步请求失败', 'Sync request failed'));
       setError(t(`同步凭据失败：${detail}。请稍后重试。`, `Failed to sync credentials: ${detail}. Try again in a moment.`));
     } finally {
@@ -399,8 +324,8 @@ export function VaultTab({
     setError('');
     try {
       const next = await api.vaultControl<ExternalVaultStatus>({ action: 'lock' });
-      setStatus(next);
-      setItems([]);
+      invalidate();
+      applyStatus(next);
       setModal(null);
       setNotice(t('Vaultwarden 已锁定', 'Vaultwarden locked'));
     } catch (err) {
@@ -417,8 +342,8 @@ export function VaultTab({
     setError('');
     try {
       const next = await api.vaultControl<ExternalVaultStatus>({ action: 'logout' });
-      setStatus(next);
-      setItems([]);
+      invalidate();
+      applyStatus(next);
       setModal(null);
       setNotice(t('已清除 Vaultwarden 登录会话', 'Vaultwarden login session cleared'));
     } catch (err) {
@@ -435,27 +360,30 @@ export function VaultTab({
     botId: string,
     checked: boolean,
   ) => {
+    if (!sameSession() || busy || syncing) return;
     const key = botKey(deviceId, botId);
     setGrantBusyKeys(prev => new Set(prev).add(key));
     setGrantError('');
     try {
-      const current = items.find(i => i.secretRef === item.secretRef) ?? item;
-      const filtered = current.allowedBots.filter(
+      const filtered = item.allowedBots.filter(
         g => !(g.deviceId === deviceId && g.botId === botId),
       );
       const nextGrants: ExternalVaultGrant[] = checked
         ? [...filtered, { deviceId, botId }]
         : filtered;
 
-      const updated = await api.vaultControl<ExternalVaultListResult>({
+      const updated = await api.vaultControl<ExternalVaultStatus>({
         action: 'setGrants',
         expectedRevision: listRevision,
         secretRef: item.secretRef,
         allowedBots: nextGrants,
       });
-      setItems(updated.items);
-      setListRevision(updated.revision);
+      if (!sameSession()) return;
+      invalidate();
+      applyStatus(updated, { secretRef: item.secretRef, allowedBots: nextGrants });
+      await runLoad();
     } catch (err) {
+      if (!sameSession()) return;
       const detail = errorMessage(err, t('中心未接受授权变更', 'Center rejected grant update'));
       setGrantError(t(`更新凭据授权失败：${detail}。请刷新后重试。`, `Failed to update access: ${detail}. Refresh and try again.`));
     } finally {
@@ -468,7 +396,10 @@ export function VaultTab({
   };
 
   const handleToggleLocalVaultBot = async (deviceId: string, botId: string, checked: boolean) => {
-    if (!vaultInstall) return;
+    if (!vaultInstall || busy) return;
+    const current = () => access.current.status?.source === 'local' &&
+      access.current.status.epoch === status?.epoch &&
+      access.current.vaultInstall?.installationId === vaultInstall.installationId;
     const key = botKey(deviceId, botId);
     setCapBusyKeys(prev => new Set(prev).add(key));
     setError('');
@@ -476,17 +407,18 @@ export function VaultTab({
       const cur =
         vaultCapBindings.get(key) ??
         (await api.getBotCapability(deviceId, botId, vaultInstall.installationId));
+      if (!current()) return;
       const updated = await api.putBotCapability(deviceId, botId, vaultInstall.installationId, {
         expectedRevision: cur.revision,
         enabled: checked,
         overrides: cur.overrides ?? {},
       });
-      setVaultCapBindings(prev => {
-        const next = new Map(prev);
-        next.set(key, updated);
-        return next;
-      });
+      if (!current()) return;
+      invalidate();
+      setVaultCapBindings(prev => new Map(prev).set(key, updated));
+      await runLoad();
     } catch (err) {
+      if (!current()) return;
       const detail = errorMessage(err, t('更新授权失败', 'Failed to update access'));
       setError(t(`更新本地密码库访问权限失败：${detail}。请重试。`, `Failed to update local vault access: ${detail}. Please try again.`));
     } finally {
@@ -540,25 +472,7 @@ export function VaultTab({
     );
   }
 
-  if (!status) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError || t('加载密码库状态失败，请重试', 'Failed to load vault status. Please retry.')}
-          </CaNotice>
-        </div>
-      </section>
-    );
-  }
+  if (!status || !hasLoaded) return <CaLoadError message={initialError} retry={runLoad} />;
 
   const isVaultwarden = status.source === 'vaultwarden';
   const statusDotTone: 'ok' | 'warn' | 'muted' = !isVaultwarden
@@ -689,7 +603,7 @@ export function VaultTab({
                 <button
                   type="button"
                   className="ca-btn ca-btn-sm"
-                  disabled={busy || syncing}
+                  disabled={busy || syncing || grantBusyKeys.size > 0}
                   onClick={() => void handleSync()}
                 >
                   <RefreshCw size={13} className={syncing ? 'ca-spin' : undefined} aria-hidden="true" />
@@ -732,6 +646,7 @@ export function VaultTab({
                       <button
                         type="button"
                         className="ca-btn ca-btn-sm"
+                        disabled={busy || syncing}
                         onClick={() => openGrantModal(item.secretRef)}
                       >
                         {t('管理授权', 'Manage Access')}
@@ -760,6 +675,7 @@ export function VaultTab({
                 bots={bots}
                 selectedKeys={localVaultSelectedKeys}
                 busyKeys={capBusyKeys}
+                disabled={busy}
                 onToggleBot={(devId, bId, checked) =>
                   void handleToggleLocalVaultBot(devId, bId, checked)
                 }
@@ -1000,6 +916,7 @@ export function VaultTab({
               bots={bots}
               selectedKeys={grantSelectedKeys}
               busyKeys={grantBusyKeys}
+              disabled={busy || syncing || grantBusyKeys.size > 0}
               onToggleBot={(devId, bId, checked) =>
                 void handleToggleItemGrant(grantItem, devId, bId, checked)
               }
