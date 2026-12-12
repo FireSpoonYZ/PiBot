@@ -1418,7 +1418,7 @@ class App extends Component<AppProps, AppState> {
           <div className="rail-group">
             {(
               [
-                { key: 'chat', label: t('对话', 'Chat'), Icon: MessageSquare },
+                { key: 'chat', label: t('对话', 'Chats'), Icon: MessageSquare },
                 { key: 'tasks', label: t('任务', 'Tasks'), Icon: ClipboardCheck },
                 { key: 'board', label: t('看板', 'Board'), Icon: LayoutDashboard },
                 { key: 'files', label: t('文件', 'Files'), Icon: Folder },

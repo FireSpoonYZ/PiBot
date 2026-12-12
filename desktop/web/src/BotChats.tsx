@@ -869,11 +869,10 @@ function CreateBotForm({
   const defaultModelEntry = defaultModelRef
     ? modelCatalog?.models.find((m) => m.modelRef === defaultModelRef)
     : undefined;
-  const defaultModelLabel = defaultModelEntry
-    ? `跟随全局默认（${defaultModelEntry.name}）`
-    : defaultModelRef
-      ? `跟随全局默认（${defaultModelRef}）`
-      : '跟随全局默认';
+  const defaultName = defaultModelEntry?.name || defaultModelRef;
+  const defaultModelLabel = defaultName
+    ? t(`跟随默认（${defaultName}）`, `Follow default (${defaultName})`)
+    : t('跟随默认', 'Follow default');
 
   const targetHasPrimary = useMemo(
     () =>
@@ -922,11 +921,11 @@ function CreateBotForm({
   async function submit() {
     if (sendingRef.current || busy || locked || !isCurrent()) return;
     if (!deviceId || !targetOnline) {
-      setError('请选择在线目标设备；目标失效时不会改用本机。');
+      setError(t('请在高级设置中选择在线设备。不会自动切换到本机。', 'Choose an online device in Advanced settings. This will not switch to the local device automatically.'));
       return;
     }
     if (!role.trim()) {
-      setError('请输入 Bot 名称。');
+      setError(t('请输入 Bot 名称。', 'Enter a bot name.'));
       return;
     }
     let identity: DesktopIdentity;
@@ -1061,13 +1060,12 @@ function CreateBotForm({
           </>} />
       )}
       {availablePresets.length > 0 ? (
-        <div className="field create-preset-picker">
-          <div className="create-preset-head">
-            <span className="create-preset-label">{t('内置模板（可选）', 'Built-in preset (optional)')}</span>
-            <span className="create-preset-selected-meta">
-              {selectedPreset ? selectedPreset.role : t('空白 / 自定义', 'Blank / Custom')}
-            </span>
-          </div>
+        <details className="create-preset-picker">
+          <summary>
+            {t('模板', 'Template')}
+            <span className="create-preset-selected-meta">{selectedPreset?.role || t('空白', 'Blank')}</span>
+            <ChevronRight size={18} aria-hidden="true" />
+          </summary>
           <div className="create-preset-categories" role="group" aria-label={t('模板分类', 'Preset categories')}>
             {(['all', ...BOT_PRESET_CATEGORIES] as PresetCategoryFilter[]).map((cat) => {
               const active = presetCategory === cat;
@@ -1184,7 +1182,7 @@ function CreateBotForm({
               </div>
             </details>
           ) : null}
-        </div>
+        </details>
       ) : null}
       <label className="field">
         {t('名称', 'Name')}
@@ -1231,7 +1229,7 @@ function CreateBotForm({
         <p className="hint">{t('该设备当前没有主 Bot，创建后会自动设为主 Bot。', 'This device has no primary bot yet; the new bot will become primary.')}</p>
       ) : null}
       <details className="bot-form-advanced">
-        <summary>{t('高级设置', 'Advanced settings')}</summary>
+        <summary>{t('高级设置', 'Advanced settings')}<ChevronRight size={18} aria-hidden="true" /></summary>
         <div className="form-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
           <div className="field">
             <label htmlFor="create-bot-device">{t('目标设备', 'Target device')}</label>
@@ -1368,12 +1366,12 @@ function CreateGroupForm({
     if (!attempt) {
       const draft = prepareGroupCreateDraft(members, title);
       if ('error' in draft) {
-        setError(draft.error.zh);
+        setError(t(draft.error.zh, draft.error.en));
         return;
       }
       const targetDeviceId = pickGroupAuthorityDeviceId(draft.members, currentDeviceId, id => Boolean(resolveWriteApi(id)));
       if (!targetDeviceId) {
-        setError('所选成员所在设备当前均离线或未连接，请至少包含一位在线设备上的 Bot。');
+        setError(t('请至少选择一个在线设备上的 Bot。', 'Select at least one bot on an online device.'));
         return;
       }
       attempt = freezeGroupCreateAttempt(draft, targetDeviceId, crypto.randomUUID());
@@ -1384,8 +1382,8 @@ function CreateGroupForm({
     if (!wApi || !wIdentity || !wApi.transportConnected) {
       setError(
         frozenAttempt
-          ? '目标设备当前未连接或离线，请恢复连接后再按原请求重试。'
-          : '目标设备当前未连接或离线，请恢复连接后再试。',
+          ? t('目标设备离线。请在重新连接后重试原请求。', 'The device is offline. Reconnect and retry the original request.')
+          : t('目标设备离线。请在重新连接后再试。', 'The device is offline. Reconnect and try again.'),
       );
       return;
     }
@@ -8039,17 +8037,18 @@ export function BotChats({
     const isBotOnline = Boolean(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);
+    const preview = plainPreview(b.lastPreview) || b.description?.trim();
     const rowNode = (
       <ConversationRow
         className="hub-bot-row"
         title={b.role}
-        preview={plainPreview(b.lastPreview)}
+        preview={preview}
         timestamp={activityIso}
         selected={isSelected}
         unread={unread.has(chatKey)}
         pinned={pinned}
         groupLabel={b.isPrimary ? t('主 Bot', 'Primary bot') : undefined}
-        deviceLabel={device}
+        deviceLabel={devices.length > 1 || b.isPrimary || !preview || !isBotOnline ? device : undefined}
         offline={!isBotOnline}
         connectionLabel={isBotOnline ? undefined : t('离线', 'Offline')}
         avatar={

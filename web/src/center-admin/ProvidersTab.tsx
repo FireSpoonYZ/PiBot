@@ -272,6 +272,18 @@ export function ProvidersTab({
   const [detailView, setDetailView] = useState<ProviderDetailView>({ mode: 'list' });
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+  const [fieldError, setFieldError] = useState<{ id: string; message: string } | null>(null);
+  const baseUrlInputId = `${idPrefix}-provider-base-url`;
+  const customJsonInputId = `${idPrefix}-provider-custom-json`;
+
+  useEffect(() => {
+    if (!fieldError) return;
+    const input = document.getElementById(fieldError.id);
+    const section = input?.closest('details');
+    if (section) section.open = true;
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: 'center' });
+  }, [fieldError]);
   const [detailNotice, setDetailNotice] = useState('');
   const [edit, setEdit] = useState<Provider | null>(null);
   const [customIdEdited, setCustomIdEdited] = useState(false);
@@ -428,6 +440,7 @@ export function ProvidersTab({
     setActiveModal(null);
     setConfirmError('');
     setDetailView({ mode: 'list' });
+    setFieldError(null);
     setEdit(null);
   }, [stopFlowPoll]);
 
@@ -515,7 +528,7 @@ export function ProvidersTab({
     setAuthStatus(authByProvider[provider.id] ?? null);
     setAdvancedOpen(
       Boolean(
-        provider.baseUrl.trim() || (provider.custom && Object.keys(provider.custom).length > 0),
+        (provider.native && provider.baseUrl.trim()) || (provider.custom && Object.keys(provider.custom).length > 0),
       ),
     );
     void loadProviderDetails(provider);
@@ -689,28 +702,31 @@ export function ProvidersTab({
     setDetailError('');
     setDetailNotice('');
 
+    setFieldError(null);
     let parsedCustom: JsonObject = {};
     try {
       const raw = JSON.parse(customJson || '{}') as unknown;
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        setDetailError(
-          t('高级协议覆盖必须是 JSON 对象（例如 {}），请修正后再保存。', 'Advanced protocol overrides must be a JSON object (e.g. {}). Fix the value and save again.'),
-        );
+        setFieldError({
+          id: customJsonInputId,
+          message: t('请填写 JSON 对象，例如 {}。', 'Enter a JSON object, such as {}.'),
+        });
         return;
       }
       parsedCustom = raw as JsonObject;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : t('JSON 语法无效', 'Invalid JSON syntax');
-      setDetailError(
-        t(`高级协议 JSON 解析失败（${reason}），请修正格式或恢复为 {}。`, `Invalid advanced protocol JSON (${reason}). Fix the syntax or reset to {}.`),
-      );
+    } catch {
+      setFieldError({
+        id: customJsonInputId,
+        message: t('JSON 格式有误，请检查引号和逗号，或恢复为 {}。', 'Invalid JSON. Check quotes and commas or reset to {}.'),
+      });
       return;
     }
 
     if (!edit.native && !edit.baseUrl.trim() && typeof parsedCustom.baseUrl !== 'string') {
-      setDetailError(
-        t('请填写 API Base URL（例如 https://api.example.com/v1），再点击保存。', 'Enter an API Base URL (e.g. https://api.example.com/v1), then save again.'),
-      );
+      setFieldError({
+        id: baseUrlInputId,
+        message: t('请输入 API 地址，例如 https://api.example.com/v1。', 'Enter a base URL, such as https://api.example.com/v1.'),
+      });
       return;
     }
 
@@ -1430,14 +1446,9 @@ export function ProvidersTab({
         ? false
         : !authStatus || authStatus.apiKey !== false;
     const collapseForOAuth = Boolean(!creating && edit.native && supportsOAuth);
-    const hasCustomOverride = Boolean(
-      edit.baseUrl.trim() || (customJson.trim() && customJson.trim() !== '{}'),
-    );
     const enabledCount = models.filter(m => m.enabled).length;
 
-    const baseUrlInputId = `${idPrefix}-provider-base-url`;
     const apiKeyInputId = `${idPrefix}-provider-api-key`;
-    const customJsonInputId = `${idPrefix}-provider-custom-json`;
     const displayNameInputId = `${idPrefix}-provider-name`;
     const protocolSelectId = `${idPrefix}-provider-protocol`;
     const providerIdInputId = `${idPrefix}-provider-id`;
@@ -1454,8 +1465,16 @@ export function ProvidersTab({
           disabled={savingProvider || clearingKey}
           placeholder={edit.native ? t('留空保持内置默认地址', 'Leave empty for built-in default URL') : 'https://api.example.com/v1'}
           value={edit.baseUrl}
-          onChange={e => setEdit({ ...edit, baseUrl: e.target.value })}
+          aria-invalid={fieldError?.id === baseUrlInputId || undefined}
+          aria-describedby={fieldError?.id === baseUrlInputId ? `${baseUrlInputId}-error` : undefined}
+          onChange={e => {
+            if (fieldError?.id === baseUrlInputId) setFieldError(null);
+            setEdit({ ...edit, baseUrl: e.target.value });
+          }}
         />
+        {fieldError?.id === baseUrlInputId && (
+          <p id={`${baseUrlInputId}-error`} className="ca-error-text" role="alert">{fieldError.message}</p>
+        )}
       </div>
     );
 
@@ -1498,7 +1517,7 @@ export function ProvidersTab({
     const customJsonField = (
       <div className="ca-field">
         <label className="ca-field-label" htmlFor={customJsonInputId}>
-          {t('高级协议覆盖 (models.json)', 'Advanced protocol overrides (models.json)')}
+          {t('协议配置 (JSON)', 'Protocol settings (JSON)')}
         </label>
         <textarea
           id={customJsonInputId}
@@ -1506,8 +1525,16 @@ export function ProvidersTab({
           className="ca-textarea ca-mono"
           disabled={savingProvider || clearingKey}
           value={customJson}
-          onChange={e => setCustomJson(e.target.value)}
+          aria-invalid={fieldError?.id === customJsonInputId || undefined}
+          aria-describedby={fieldError?.id === customJsonInputId ? `${customJsonInputId}-error` : undefined}
+          onChange={e => {
+            setFieldError(null);
+            setCustomJson(e.target.value);
+          }}
         />
+        {fieldError?.id === customJsonInputId && (
+          <p id={`${customJsonInputId}-error`} className="ca-error-text" role="alert">{fieldError.message}</p>
+        )}
         <p className="ca-field-help">
           {t('对应 Pi models.json 服务商级附加字段（如 headers、compat）；保持 {} 即可。', 'Maps to Pi models.json provider-level extra fields (e.g. headers, compat); leave as {} if unused.')}
         </p>
@@ -1640,26 +1667,17 @@ export function ProvidersTab({
 
           {apiKeyField}
 
-          {edit.native ? (
-            <CaDisclosure
-              key={`${edit.id}-adv`}
-              title={t('自定义接口地址与协议覆盖', 'Custom API URL & protocol overrides')}
-              defaultOpen={hasCustomOverride}
-            >
-              <div className="ca-form-stack">
-                {baseUrlField}
-                {customJsonField}
-              </div>
-            </CaDisclosure>
-          ) : (
-            <CaDisclosure
-              key={`${edit.id}-json`}
-              title={t('高级协议覆盖 (models.json)', 'Advanced protocol overrides (models.json)')}
-              defaultOpen={Boolean(customJson.trim() && customJson.trim() !== '{}')}
-            >
+          <details open={advancedOpen} onToggle={e => setAdvancedOpen(e.currentTarget.open)}>
+            <summary className="ca-advanced-summary">
+              {edit.native
+                ? t('自定义接口地址与协议覆盖', 'Custom API URL & protocol overrides')
+                : t('高级协议覆盖 (models.json)', 'Advanced protocol overrides (models.json)')}
+            </summary>
+            <div className="ca-advanced-body ca-form-stack">
+              {edit.native && baseUrlField}
               {customJsonField}
-            </CaDisclosure>
-          )}
+            </div>
+          </details>
 
           {providerActionRow}
         </div>

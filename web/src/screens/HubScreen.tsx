@@ -249,20 +249,20 @@ export function HubScreen({
   const hasPins = visibleHubItems[0]?.pinned;
   const unreadCount = visibleHubItems.filter(entry => unreadConversationKeys.has(entry.pinKey)).length;
 
+  const multipleDevices = knownBots.some(bot => bot.deviceId !== knownBots[0].deviceId);
   const renderBotRow = (bot: UnifiedBotItem, entry?: HubListEntry) => {
     const unknown = bot.hostKind === 'local' ? !hasLocalHost : connectionPhase === 'connecting' || !remoteConnected;
     const offline = unknown ? undefined : botIsOffline(bot);
-    const deviceLabel = bot.hostKind === 'remote' && bot.hostLabel === bot.deviceId.slice(0, 10)
-      ? t('远程设备', 'Remote device')
-      : bot.hostLabel;
+    const preview = bot.lastPreview?.trim() || bot.description?.trim();
+    const showDevice = multipleDevices || !entry || !preview || unknown || offline;
     return (
       <ConversationRow
         className={entry ? 'hub-bot-row' : 'hub-primary-row'}
         title={bot.role}
-        preview={bot.lastPreview?.trim() || bot.description}
+        preview={preview}
         timestamp={entry ? entry.sortMs || null : bot.lastActivityAt}
         groupLabel={bot.isPrimary ? t('主 Bot', 'Primary Bot') : undefined}
-        deviceLabel={deviceLabel}
+        deviceLabel={showDevice ? bot.hostLabel : undefined}
         offline={offline}
         connectionLabel={unknown ? t('状态未知', 'Unknown') : offline ? t('离线', 'Offline') : t('在线', 'Online')}
         unread={entry && unreadConversationKeys.has(entry.pinKey)}
@@ -273,7 +273,7 @@ export function HubScreen({
             isPrimary={bot.isPrimary}
             starBadge={bot.isPrimary}
             offline={offline}
-            platformBadge={<PlatformLogoIcon platform={bot.platform} size={11} />}
+            platformBadge={showDevice ? <PlatformLogoIcon platform={bot.platform} size={11} /> : undefined}
             size={entry ? 44 : 52}
           />
         }

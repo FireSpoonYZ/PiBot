@@ -7098,9 +7098,9 @@ export function HostPage({
         <nav className="hub-left-drawer-nav" aria-label={t('主导航', 'Main navigation')}>
           {([
             { screen: 'hub', label: t('对话', 'Chats'), Icon: MessageSquare },
-            { screen: 'files', label: t('文件', 'Files'), Icon: FolderOpen },
             { screen: 'tasks', label: t('任务', 'Tasks'), Icon: ClipboardCheck },
             { screen: 'board', label: t('看板', 'Board'), Icon: LayoutDashboard },
+            { screen: 'files', label: t('文件', 'Files'), Icon: FolderOpen },
           ] as const).map(item => (
             <button
               key={item.screen}
