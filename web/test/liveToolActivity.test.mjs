@@ -2,8 +2,44 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   activeLiveToolName,
+  collectTurnTools,
+  countAssistantToolCalls,
   selectActiveLiveTool,
 } from '../src/liveToolActivity.ts';
+
+test('countAssistantToolCalls prefers turn tools and falls back to ordered tool blocks without flattening approval parents', () => {
+  const wrapper = { name: 'codemode', children: [{ name: 'read' }, { name: 'edit' }] };
+  const turn = {
+    role: 'assistant',
+    tools: [],
+    blocks: [
+      { kind: 'tools', tools: [wrapper] },
+      { kind: 'text', text: 'next' },
+      { kind: 'tools', tools: [{ name: 'codemode' }] },
+    ],
+  };
+  assert.equal(collectTurnTools(turn)[0], wrapper);
+  assert.equal(countAssistantToolCalls(turn), 3);
+  turn.tools = [wrapper];
+  assert.equal(collectTurnTools(turn), turn.tools);
+  assert.equal(countAssistantToolCalls(turn), 2);
+  assert.equal(countAssistantToolCalls({ ...turn, role: 'user' }), 0);
+});
+
+test('countAssistantToolCalls takes the larger projection, excluding only codemode wrappers with children', () => {
+  const live = [
+    { name: 'read', callId: 'a', parentCallId: 'cm', status: 'done' },
+    { name: 'codemode', callId: 'cm' },
+    { name: 'edit', callId: 'b', parentCallId: 'cm', status: 'running' },
+    { name: 'codemode', callId: 'solo' },
+  ];
+  const turn = { role: 'assistant', tools: [{ name: 'read' }, { name: 'edit' }] };
+  assert.equal(countAssistantToolCalls(undefined, live), 3);
+  assert.equal(countAssistantToolCalls(turn, live), 3);
+  assert.equal(countAssistantToolCalls(turn, live.slice(0, 3)), 2);
+  assert.equal(countAssistantToolCalls(turn, live.slice(0, 1)), 2);
+  assert.equal(countAssistantToolCalls(undefined, [null, { name: ' ' }]), 0);
+});
 
 function legacyHostActiveToolName(tools, busy, liveGeneratingText) {
   const arr = Array.isArray(tools) ? tools : [];

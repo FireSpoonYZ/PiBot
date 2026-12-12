@@ -18,7 +18,7 @@ import type {
 } from '../../../center-contract/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import type { HostSubmission, TurnDeliveryMode } from '../native';
-import type { ActiveLiveTool } from '../liveToolActivity';
+import { collectTurnTools, countAssistantToolCalls, type ActiveLiveTool } from '../liveToolActivity';
 import { mobileHaptic } from '../native/tauri-host';
 import { useCenterConnection } from '../native/CenterGate';
 import { ConnectionStatusPopover, type ConnectionPhase } from '../connection';
@@ -152,28 +152,6 @@ const CHAT_IMAGE_ERROR_NOTICE_ID = 'chat-image-error';
 const CHAT_TASK_ACTION_ERROR_NOTICE_ID = 'chat-task-action-error';
 const CHAT_OFFLINE_NOTICE_ID = 'chat-offline-notice';
 const TRANSIENT_MASCOT_EVENT_MS = 1600;
-
-function collectTurnTools(turn: ChatTurn): readonly ChatToolCallItem[] {
-  if (turn.tools && turn.tools.length > 0) return turn.tools;
-  if (!turn.blocks || turn.blocks.length === 0) return [];
-  const out: ChatToolCallItem[] = [];
-  for (const block of turn.blocks) {
-    if (block.kind === 'tools') out.push(...block.tools);
-  }
-  return out;
-}
-
-function countToolsInList(tools: readonly ChatToolCallItem[]): number {
-  let total = 0;
-  for (const tool of tools) {
-    if (tool.name === 'codemode' && tool.children && tool.children.length > 0) {
-      total += tool.children.length;
-    } else {
-      total += 1;
-    }
-  }
-  return total;
-}
 
 function hasActiveSecurityApprovalInTools(
   tools: readonly ChatToolCallItem[],
@@ -1385,29 +1363,13 @@ export function ChatScreen({
     !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice &&
     (chatHistoryLoading || (!latestTurn && !chatSearchActive));
 
-  const latestTurnToolCount = useMemo(() => {
-    const assistantTurn =
-      latestTurn?.role === 'assistant'
-        ? latestTurn
-        : !isBotBusy && visibleTurns[visibleTurns.length - 1]?.role === 'assistant'
-          ? visibleTurns[visibleTurns.length - 1]
-          : undefined;
-    const turnToolsCount = assistantTurn ? countToolsInList(collectTurnTools(assistantTurn)) : 0;
-    const liveTools = effectiveChatLive?.tools;
-    let liveToolsCount = 0;
-    if (isBotBusy && Array.isArray(liveTools) && liveTools.length > 0) {
-      const parentIdsWithChildren = new Set<string>();
-      for (const slot of liveTools) {
-        if (slot?.parentCallId) parentIdsWithChildren.add(slot.parentCallId);
-      }
-      for (const slot of liveTools) {
-        if (!slot) continue;
-        if (slot.name === 'codemode' && parentIdsWithChildren.has(slot.callId)) continue;
-        liveToolsCount += 1;
-      }
-    }
-    return Math.max(turnToolsCount, liveToolsCount);
-  }, [latestTurn, visibleTurns, isBotBusy, effectiveChatLive?.tools]);
+  const latestTurnToolCount = useMemo(
+    () => countAssistantToolCalls(
+      latestTurn?.role === 'assistant' || isBotBusy ? latestTurn : visibleTurns.at(-1),
+      isBotBusy ? effectiveChatLive?.tools : undefined,
+    ),
+    [latestTurn, visibleTurns, isBotBusy, effectiveChatLive?.tools],
+  );
 
   const handleSubmitQuestionnaire = useCallback(
     async (installationId: string, input: QuestionnaireSubmitPayload) => {

@@ -17,7 +17,7 @@ import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/goog
 import { Markdown } from '../../../web/src/Markdown';
 import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
-import { selectActiveLiveTool } from '../../../web/src/liveToolActivity';
+import { countAssistantToolCalls, selectActiveLiveTool } from '../../../web/src/liveToolActivity';
 import {
   chatTurnsWithoutBotDm,
   chatTurnsWithoutToolOutput,
@@ -703,23 +703,10 @@ export function ChatTranscript({
   const latestTurnHasError = Boolean(latestTurn?.role === 'assistant' && latestTurn.error);
   const liveStale = effectiveClearedThrough > 0 && live !== null && effectiveLive === null;
   const phaseFailed = !liveStale && activity?.phase === 'failed';
-  const latestAssistantToolCount = useMemo(() => {
-    let turnToolCount = 0;
-    if (latestTurn?.role === 'assistant') {
-      if (latestTurn.tools && latestTurn.tools.length > 0) {
-        turnToolCount = latestTurn.tools.length;
-      } else if (latestTurn.blocks && latestTurn.blocks.length > 0) {
-        for (const block of latestTurn.blocks) {
-          if (block.kind === 'tools') turnToolCount += block.tools.length;
-        }
-      }
-    }
-    if (isBusy && !liveIsCollaborative) {
-      const liveToolCount = asArray<LiveTool>(effectiveLive?.tools).length;
-      return Math.max(turnToolCount, liveToolCount);
-    }
-    return turnToolCount;
-  }, [latestTurn, isBusy, liveIsCollaborative, effectiveLive?.tools]);
+  const latestAssistantToolCount = useMemo(
+    () => countAssistantToolCalls(latestTurn, liveActive && !liveIsCollaborative ? effectiveLive?.tools : undefined),
+    [latestTurn, liveActive, liveIsCollaborative, effectiveLive?.tools],
+  );
   const hasPendingSecurityApprovalTool = useMemo(() => {
     if (interactionDisabled || liveStale || !liveActive) return false;
     const tools = asArray<LiveTool>(effectiveLive?.tools);
