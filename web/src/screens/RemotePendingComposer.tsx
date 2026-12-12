@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
 import { BotHost, type TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
@@ -35,9 +34,7 @@ import type { QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
   createPastedTextAttachment,
-  getSteerModifierLabel,
   shouldConvertPasteToTextPill,
-  useModifierSteerPreview,
   type PastedTextAttachment,
 } from '../composer-enhancements';
 import {
@@ -56,13 +53,13 @@ import {
 import { errorText, useText } from '../ui';
 import { SmoothExpand } from '../layout';
 import { useNotice, type NoticeTone } from '../notice';
-import { SendButtonIcon } from '../SendButtonIcon';
 import {
   appendTextToBodyParts,
   useSlashAutocomplete,
   uuid,
   type SlashCommandName,
 } from '../hub/shared';
+import { ComposerActions } from '../components/ComposerActions';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
   useIsCoarsePointer,
@@ -214,7 +211,6 @@ export function RemotePendingComposer({
   const botNoticeKey = taskContext?.botKey || `${identity.profileId}:${identity.targetDeviceId}:${botId}`;
   const errorNoticeId = `remote-composer-error:${botNoticeKey}`;
   const imageErrorNoticeId = `remote-composer-image-error:${botNoticeKey}`;
-  const unsupportedNoticeId = `remote-composer-unsupported:${botNoticeKey}`;
 
   const effectiveText = editingTurn ? editingTurn.text : composer.text;
   const effectiveBodyParts = useMemo<BodyPart[]>(() => {
@@ -329,9 +325,8 @@ export function RemotePendingComposer({
     return () => {
       dismiss(errorNoticeId);
       dismiss(imageErrorNoticeId);
-      dismiss(unsupportedNoticeId);
     };
-  }, [errorNoticeId, imageErrorNoticeId, unsupportedNoticeId, dismiss]);
+  }, [errorNoticeId, imageErrorNoticeId, dismiss]);
 
   useEffect(() => {
     if (!pendingQuote || editingTurn || composer.attempt || blocked) return;
@@ -781,21 +776,6 @@ export function RemotePendingComposer({
   const isStoppingPhase = remoteComposerAction === 'stopping';
   const isPreLlmPhase = remoteComposerAction === 'loading';
   const isLlmRunningPhase = remoteComposerAction === 'queue' || remoteComposerAction === 'stop';
-  const steerPreviewActive =
-    !coarsePointer &&
-    !editingTurn &&
-    canSteerRemote &&
-    hasRemoteDraft &&
-    !isPreLlmPhase &&
-    !isStoppingPhase &&
-    !waitingForReceipt &&
-    !editSubmitting &&
-    !imageUploading &&
-    !commandLocked &&
-    !blocked &&
-    !composer.attempt;
-  const steerModifierHeld = useModifierSteerPreview(steerPreviewActive);
-  const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
   const editReady = canSubmitEdit && online && api.transportConnected && !editSubmitting && !waitingForReceipt &&
     !composer.attempt && !commandLocked && !imageUploading && !fileUploading;
   const send = async (delivery: TurnDeliveryMode = 'followUp') => {
@@ -893,7 +873,8 @@ export function RemotePendingComposer({
     }
   };
 
-  const voiceOnlyMessage = t('语音输入仅支持本机 Bot', 'Voice input is only available for local Bots');
+  const attachmentLocked = Boolean(composer.attempt) || blocked || commandLocked || editSubmitting;
+  const onPickUpload = filesTransport?.pickAndUpload ? handlePickCenterFiles : undefined;
 
   return (
     <>
@@ -927,7 +908,7 @@ export function RemotePendingComposer({
         {hasRemotePastedTexts ? (
           <TextAttachmentPills
             attachments={pastedTexts}
-            disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+            disabled={attachmentLocked}
             onRemove={id => setPastedTexts(prev => prev.filter(item => item.id !== id))}
           />
         ) : null}
@@ -941,7 +922,7 @@ export function RemotePendingComposer({
                 key={att.id}
                 attachment={att}
                 fetcher={remoteFetcher}
-                disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
+                disabled={attachmentLocked}
                 onRemove={() => {
                   if (editingTurn) {
                     onChangeEditTurn?.({ attachments: editingTurn.attachments.filter((_, i) => i !== index) });
@@ -961,16 +942,10 @@ export function RemotePendingComposer({
           open={composerMenuOpen}
           onOpenChange={onComposerMenuChange}
           inTauriUi={inTauriUi}
-          imageDisabled={
-            effectiveAttachments.length >= IMAGE_MAX_COUNT ||
-            imageUploading ||
-            Boolean(composer.attempt) ||
-            blocked ||
-            commandLocked ||
-            Boolean(editSubmitting)
-          }
-          onPickPhotos={() => pickRemoteImages('photos')}
-          onPickCamera={() => pickRemoteImages('camera')}
+          imageDisabled={attachmentLocked || imageUploading || effectiveAttachments.length >= IMAGE_MAX_COUNT}
+          onPickImages={pickRemoteImages}
+          fileDisabled={attachmentLocked || fileUploading}
+          onPickUpload={onPickUpload}
         />
 
         <div className={`grok-composer-pill${editingTurn ? ' is-editing' : ''}`}>
@@ -1000,11 +975,11 @@ export function RemotePendingComposer({
               slashActive={slash.open}
               submitOnEnter={!coarsePointer}
               onSubmit={() => void send('followUp')}
-              onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickCenterFiles() : undefined}
+              onPickUpload={onPickUpload}
               onClickFile={onPreviewFile}
               onPasteImages={files => pickRemoteImages('photos', files)}
               onPaste={e => {
-                if (editingTurn || Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)) return;
+                if (editingTurn || attachmentLocked) return;
                 const items = e.clipboardData?.items;
                 if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
                 const plain = e.clipboardData?.getData('text/plain') ?? '';
@@ -1040,102 +1015,21 @@ export function RemotePendingComposer({
             />
           </div>
 
-          {filesTransport?.pickAndUpload ? (
-            <button
-              type="button"
-              className="grok-composer-mic-inline"
-              aria-label={t('上传中心文件', 'Upload file to Center')}
-              title={coarsePointer ? undefined : t('上传中心文件', 'Upload file to Center')}
-              disabled={fileUploading || Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
-              onClick={() => void handlePickCenterFiles()}
-            >
-              <Paperclip size={18} aria-hidden="true" />
-            </button>
-          ) : null}
-
-          {!editingTurn && !hasRemoteDraft && !showComposerStop && !isStoppingPhase && (
-            <button
-              type="button"
-              className="grok-composer-mic-inline is-unsupported"
-              aria-disabled="true"
-              aria-label={voiceOnlyMessage}
-              title={coarsePointer ? undefined : voiceOnlyMessage}
-              onClick={() =>
-                notify({
-                  id: unsupportedNoticeId,
-                  tone: 'warning',
-                  title: voiceOnlyMessage,
-                  durationMs: 3000,
-                })
-              }
-            >
-              <Mic size={19} aria-hidden="true" />
-            </button>
-          )}
-
-          <div className="grok-composer-actions">
-            {editingTurn && onCancelEditTurn ? (
-              <button
-                type="button"
-                className="grok-composer-edit-cancel-btn"
-                aria-label={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                title={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                disabled={Boolean(editSubmitting)}
-                onClick={onCancelEditTurn}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            ) : null}
-            {isStoppingPhase ? (
-              <button
-                type="button"
-                className="grok-composer-action-pill stop"
-                aria-label={t('正在停止…', 'Stopping…')}
-                disabled
-              >
-                <RefreshCw size={14} className="grok-spin" />
-              </button>
-            ) : (
-              <>
-                {!(isPreLlmPhase || waitingForReceipt || editSubmitting) && hasRemoteDraft ? (
-                  <>
-                    {!editingTurn && canSteerRemote ? (
-                      <button
-                        type="button"
-                        className={`grok-composer-steer-btn${steerModifierHeld ? ' is-steer-preview' : ''}`}
-                        data-steer-preview={steerModifierHeld ? 'true' : undefined}
-                        aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
-                        title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
-                        disabled={waitingForReceipt || imageUploading || Boolean(composer.attempt) || blocked || commandLocked}
-                        onClick={() => void send('steer')}
-                      >
-                        <Zap size={16} />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="grok-composer-action-pill send"
-                      disabled={(Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
-                      onClick={() => void send('followUp')}
-                      aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
-                    >
-                      <SendButtonIcon busy={false} />
-                    </button>
-                  </>
-                ) : null}
-                {showComposerStop ? (
-                  <button
-                    type="button"
-                    className="grok-composer-action-pill stop"
-                    aria-label={t('停止此 Bot', 'Stop this bot')}
-                    onClick={() => onRequestStop(runAbort)}
-                  >
-                    <Square size={15} />
-                  </button>
-                ) : null}
-              </>
-            )}
-          </div>
+          <ComposerActions
+            hasDraft={hasRemoteDraft}
+            editing={Boolean(editingTurn)}
+            editSubmitting={editSubmitting}
+            waiting={isPreLlmPhase || waitingForReceipt}
+            sendDisabled={editingTurn ? !editReady : imageUploading || commandLocked}
+            queue={isLlmRunningPhase}
+            canSteer={canSteerRemote}
+            coarsePointer={coarsePointer}
+            showStop={showComposerStop}
+            stopping={isStoppingPhase}
+            onSend={send}
+            onCancelEdit={onCancelEditTurn}
+            onStop={() => onRequestStop(runAbort)}
+          />
         </div>
       </div>
     </>

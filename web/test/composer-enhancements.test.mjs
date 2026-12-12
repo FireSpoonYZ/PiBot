@@ -721,7 +721,7 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   assert.match(chatScreen, /<InChatFindBar\b/);
   assert.match(chatScreen, /<QuoteReplyBanner\b/);
   assert.match(chatScreen, /\buseChatDensity\s*\(/);
-  assert.match(chatScreen, /\buseModifierSteerPreview\s*\(/);
+  assert.match(chatScreen, /<ComposerActions\b/);
   assert.match(chatScreen, /\buseInChatFindShortcut\s*\(/);
   assert.match(chatScreen, /\bshouldConvertPasteToTextPill\s*\(/);
   assert.match(chatScreen, /data-chat-density=\{density\}/);
@@ -731,7 +731,9 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   assert.match(remoteComposer, /\bshouldConvertPasteToTextPill\s*\(/);
   assert.match(remoteComposer, /\bcreatePastedTextAttachment\s*\(/);
   assert.match(remoteComposer, /\bpreparePrimaryChatSend\s*\(/);
-  assert.match(remoteComposer, /\buseModifierSteerPreview\s*\(/);
+  assert.match(remoteComposer, /<ComposerActions\b/);
+  const actions = readRepoFile('web/src/components/ComposerActions.tsx');
+  assert.match(actions, /\buseModifierSteerPreview\s*\(/);
   assert.match(remoteComposer, /\buseSlashAutocomplete\s*\(/);
   assert.match(remoteComposer, /\bcanDispatchPrimaryChatSlash\s*\(/);
 

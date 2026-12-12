@@ -1,4 +1,4 @@
-import { Camera, Image as ImageIcon, Plus } from 'lucide-react';
+import { Camera, Image as ImageIcon, Paperclip, Plus } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -270,23 +270,28 @@ export function ComposerPlusMenu({
   onOpenChange,
   inTauriUi,
   imageDisabled,
-  onPickPhotos,
-  onPickCamera,
+  onPickImages,
+  fileDisabled,
+  onPickUpload,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
   inTauriUi: boolean;
   imageDisabled: boolean;
-  onPickPhotos(): void;
-  onPickCamera(): void;
+  onPickImages(source: 'photos' | 'camera'): void;
+  fileDisabled: boolean;
+  onPickUpload?(): void;
 }) {
   const t = useText();
-  const label = t('添加图片', 'Add image');
+  const label = t('添加附件', 'Add attachment');
   const items = [
-    { key: 'photos', label: t('选择图片', 'Choose image'), icon: <ImageIcon size={18} />, disabled: imageDisabled, onSelect: onPickPhotos },
+    { key: 'photos', label: t('选择图片', 'Choose image'), icon: <ImageIcon size={18} />, disabled: imageDisabled, onSelect: () => onPickImages('photos') },
   ];
   if (inTauriUi) {
-    items.push({ key: 'camera', label: t('拍照', 'Camera'), icon: <Camera size={18} />, disabled: imageDisabled, onSelect: onPickCamera });
+    items.push({ key: 'camera', label: t('拍照', 'Camera'), icon: <Camera size={18} />, disabled: imageDisabled, onSelect: () => onPickImages('camera') });
+  }
+  if (onPickUpload) {
+    items.push({ key: 'file', label: t('上传中心文件', 'Upload file to Center'), icon: <Paperclip size={18} />, disabled: fileDisabled, onSelect: onPickUpload });
   }
   return (
     <PopoverMenu

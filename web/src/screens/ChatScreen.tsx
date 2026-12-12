@@ -6,13 +6,9 @@ import {
   Mic,
   Minimize2,
   MoreHorizontal,
-  Paperclip,
-  RefreshCw,
   Search,
   Square,
   Trash2,
-  X,
-  Zap,
 } from 'lucide-react';
 import type {
   BodyPart,
@@ -34,6 +30,7 @@ import {
   type ConditionDockItem,
   type PopoverMenuItem,
 } from '../components/ui';
+import { ComposerActions } from '../components/ComposerActions';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
   FileMentionEditor,
@@ -108,11 +105,9 @@ import {
   ContextUsageMeter,
   QuickModelEffortPopover,
   TextAttachmentPills,
-  getSteerModifierLabel,
   shouldConvertPasteToTextPill,
   useChatDensity,
   type ChatPopover,
-  useModifierSteerPreview,
   type PastedTextAttachment,
 } from '../composer-enhancements';
 import {
@@ -122,7 +117,6 @@ import {
   type AttachmentFetcher,
 } from '../imageAttachments';
 import { errorText, humanizeError, useText } from '../ui';
-import { SendButtonIcon } from '../SendButtonIcon';
 import {
   TaskChatPromptBanner,
   isTaskWaitingForBot,
@@ -1564,25 +1558,6 @@ export function ChatScreen({
       if (!chatSearchOpen) onToggleChatSearch();
     },
   });
-  const localSteerPreviewActive =
-    visible &&
-    !isRemoteComposer &&
-    !coarsePointer &&
-    !scopedEditing &&
-    !isVoiceActive &&
-    canSteerQueued &&
-    hasLocalDraft &&
-    !isPreLlmChat &&
-    !isStoppingChat &&
-    !sendingReceipt &&
-    !editSubmitting &&
-    Boolean(activeChatScope) &&
-    !action.busy &&
-    !slashBusy &&
-    !imageUploading &&
-    !isDeletingActiveBot;
-  const localSteerModifierHeld = useModifierSteerPreview(localSteerPreviewActive);
-  const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
   const handleQuoteSelection = useCallback(
     (payload: { turnId: string; text: string }) => {
       if (activeBot.archivedAt || scopedEditing || !onSetActiveQuote) return;
@@ -2566,8 +2541,9 @@ export function ChatScreen({
                   effectiveLocalAttachments.length >= IMAGE_MAX_COUNT ||
                   imageUploading
                 }
-                onPickPhotos={() => onPickLocalImages('photos')}
-                onPickCamera={() => onPickLocalImages('camera')}
+                onPickImages={onPickLocalImages}
+                fileDisabled={localDraftLocked || localFileUploading}
+                onPickUpload={!isVoiceActive && filesTransport?.pickAndUpload ? handlePickLocalCenterFiles : undefined}
               />
 
               <div className={`grok-composer-pill${scopedEditing ? ' is-editing' : ''}`}>
@@ -2592,7 +2568,7 @@ export function ChatScreen({
                     slashActive={slash.open}
                     submitOnEnter={!coarsePointer}
                     onSubmit={() => handleSendLocalMessage('followUp')}
-                    onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickLocalCenterFiles() : undefined}
+                    onPickUpload={filesTransport?.pickAndUpload ? handlePickLocalCenterFiles : undefined}
                     onClickFile={openFilePreviewFromRef}
                     onPasteImages={files => onPickLocalImages('photos', files)}
                     onPaste={e => {
@@ -2630,94 +2606,35 @@ export function ChatScreen({
                   />
                 </div>
 
-                {!isVoiceActive && filesTransport?.pickAndUpload ? (
-                  <button
-                    type="button"
-                    className="grok-composer-mic-inline"
-                    aria-label={t('上传中心文件', 'Upload file to Center')}
-                    title={coarsePointer ? undefined : t('上传中心文件', 'Upload file to Center')}
-                    disabled={localDraftLocked || localFileUploading}
-                    onClick={() => void handlePickLocalCenterFiles()}
-                  >
-                    <Paperclip size={18} aria-hidden="true" />
-                  </button>
-                ) : null}
-
-                {!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showComposerStop && !isStoppingChat)) && (
-                  <button
-                    type="button"
-                    className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
-                    aria-label={isVoiceActive ? t('完成语音', 'Finish voice') : t('语音输入', 'Voice input')}
-                    disabled={!isVoiceActive && (localDraftLocked || isPreLlmChat || isStoppingChat)}
-                    onClick={onToggleVoiceCapture}
-                  >
-                    <Mic size={19} aria-hidden="true" />
-                  </button>
-                )}
-
-                <div className="grok-composer-actions">
-                  {scopedEditing ? (
+                <ComposerActions
+                  hasDraft={hasLocalDraft}
+                  editing={Boolean(scopedEditing)}
+                  editSubmitting={editSubmitting}
+                  waiting={isPreLlmChat || sendingReceipt}
+                  sendDisabled={
+                    localDraftLocked || action.busy || imageUploading || isDeletingActiveBot || isVoiceActive ||
+                    (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading))
+                  }
+                  queue={isLlmRunningChat}
+                  canSteer={canSteerQueued}
+                  coarsePointer={coarsePointer}
+                  showStop={showComposerStop}
+                  stopping={isStoppingChat}
+                  onSend={handleSendLocalMessage}
+                  onCancelEdit={onCancelEditTurn}
+                  onStop={requestBotStop}
+                  voiceButton={!scopedEditing && (isVoiceActive || (!hasLocalDraft && !showComposerStop && !isStoppingChat)) ? (
                     <button
                       type="button"
-                      className="grok-composer-edit-cancel-btn"
-                      aria-label={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                      title={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                      disabled={editSubmitting}
-                      onClick={onCancelEditTurn}
+                      className={`grok-composer-mic-inline${isVoiceActive ? ' recording' : ''}`}
+                      aria-label={isVoiceActive ? t('完成语音', 'Finish voice') : t('语音输入', 'Voice input')}
+                      disabled={!isVoiceActive && (localDraftLocked || isPreLlmChat || isStoppingChat)}
+                      onClick={onToggleVoiceCapture}
                     >
-                      <X size={15} aria-hidden="true" />
+                      <Mic size={19} aria-hidden="true" />
                     </button>
                   ) : null}
-                  {isStoppingChat ? (
-                    <button
-                      type="button"
-                      className="grok-composer-action-pill stop"
-                      aria-label={t('正在停止…', 'Stopping…')}
-                      disabled
-                    >
-                      <RefreshCw size={14} className="grok-spin" />
-                    </button>
-                  ) : (
-                    <>
-                      {!isVoiceActive && !(isPreLlmChat || sendingReceipt || editSubmitting) && hasLocalDraft ? (
-                        <>
-                          {!scopedEditing && canSteerQueued ? (
-                            <button
-                              type="button"
-                              className={`grok-composer-steer-btn${localSteerModifierHeld ? ' is-steer-preview' : ''}`}
-                              data-steer-preview={localSteerModifierHeld ? 'true' : undefined}
-                              aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
-                              title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
-                              disabled={!activeChatScope || sendingReceipt || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
-                              onClick={() => handleSendLocalMessage('steer')}
-                            >
-                              <Zap size={16} />
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="grok-composer-action-pill send"
-                            aria-label={scopedEditing ? t('保存并重发', 'Save & resend') : isLlmRunningChat ? t('排队发送', 'Queue message') : t('发送', 'Send')}
-                            disabled={!activeChatScope || (Boolean(scopedEditing) && (!canEditHistoryTurn || localFileUploading)) || sendingReceipt || editSubmitting || action.busy || Boolean(slashBusy) || imageUploading || isDeletingActiveBot}
-                            onClick={() => handleSendLocalMessage('followUp')}
-                          >
-                            <SendButtonIcon busy={false} />
-                          </button>
-                        </>
-                      ) : null}
-                      {showComposerStop ? (
-                        <button
-                          type="button"
-                          className="grok-composer-action-pill stop"
-                          aria-label={t('停止此 Bot', 'Stop this bot')}
-                          onClick={requestBotStop}
-                        >
-                          <Square size={15} />
-                        </button>
-                      ) : null}
-                    </>
-                  )}
-                </div>
+                />
               </div>
             </div>
           </>
