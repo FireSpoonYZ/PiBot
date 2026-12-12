@@ -1,3 +1,4 @@
+import { collectTurnTools } from './liveToolActivity';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowLeft,
@@ -362,16 +363,6 @@ export interface FindActiveDockableQuestionnaireOptions {
   active?: boolean;
   /** When true (e.g. archived/offline), returns null so no dock card is hoisted. */
   disabled?: boolean;
-}
-
-function collectTurnTools(turn: ChatTurn): readonly ChatToolCallItem[] {
-  if (turn.tools && turn.tools.length > 0) return turn.tools;
-  if (!turn.blocks || turn.blocks.length === 0) return [];
-  const out: ChatToolCallItem[] = [];
-  for (const block of turn.blocks) {
-    if (block.kind === 'tools') out.push(...block.tools);
-  }
-  return out;
 }
 
 function findPendingQuestionnaireInTools(
