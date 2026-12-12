@@ -1,6 +1,7 @@
 import type { BotAvatarConfig } from '../../center-contract/index.js';
 import type { BotDirectoryEntry } from '../../host-core/index.js';
 import type { DesktopPanelApi } from './connection/types.ts';
+import { botAvatarKey } from './botAvatarPresets';
 import {
   getSavedAvatarConfigMap,
   resetBotAvatarConfig,
@@ -8,9 +9,7 @@ import {
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
 
-export function botAvatarKey(bot: { deviceId: string; botId: string }): string {
-  return `${bot.deviceId}:${bot.botId}`;
-}
+export { botAvatarKey };
 
 const cached = new Map<string, BotAvatarConfig>();
 

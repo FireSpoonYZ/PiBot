@@ -1101,7 +1101,7 @@ export function BotTreeSelector({
                         disabled={disabled || busy}
                         onChange={e => onToggleBot(device.deviceId, bot.botId, e.target.checked)}
                       />
-                      <BotAvatarImage avatar={bot.avatar} />
+                      <BotAvatarImage bot={bot} />
                       <span className="ca-tree-bot-name">{bot.name || bot.botId}</span>
                       {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主', 'Primary')}</span>}
                       {bot.resolvedModel?.effectiveModelName && (

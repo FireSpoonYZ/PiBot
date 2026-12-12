@@ -6,6 +6,7 @@ import { botActivityText, isBotLlmRunningPhase, isBotPreLlmPhase, type BotActivi
 import { formatBotToolStatusLabel } from './botToolActivity';
 import type { ActiveLiveTool } from './liveToolActivity';
 import { useText } from './ui';
+import { GROK_AVATAR_PRESETS, JARVIS_AVATAR_PRESET, getDefaultBotAvatarPreset } from './botAvatarPresets';
 import {
   GROK_EXPRESSIONS,
   GROK_HEAD_CENTER,
@@ -42,6 +43,9 @@ import { useMascotPresenter } from './useMascotPresenter';
 import { useMascotPulses } from './useMascotPulses';
 
 export {
+  GROK_AVATAR_PRESETS,
+  JARVIS_AVATAR_PRESET,
+  getDefaultBotAvatarPreset,
   GROK_EYE_STYLE_LIST,
   GROK_MOUTH_STYLE_LIST,
   normalizeEyeStyle,
@@ -107,29 +111,6 @@ export const GROK_EXPRESSION_LIST: ReadonlyArray<{ index: number; labelZh: strin
   { index: 5, labelZh: '圆润微笑', labelEn: 'Happy' }, // i18n-ok
 ];
 
-export const JARVIS_AVATAR_PRESET: GrokAvatarPreset = {
-  id: 'jarvis-blue',
-  shape: 'blob',
-  color: '#2B70F6',
-  rotation: 0,
-  expressionIndex: 0,
-  labelZh: '经典蓝', // i18n-ok
-  labelEn: 'Classic Blue',
-};
-
-export const GROK_AVATAR_PRESETS: ReadonlyArray<GrokAvatarPreset> = [
-  { id: 'pink-wedge', shape: 'wedge', color: '#DF4191', rotation: 14, expressionIndex: 0, labelZh: '玫红三角', labelEn: 'Pink Wedge' }, // i18n-ok
-  { id: 'slate-cloud', shape: 'cloud', color: '#48AB94', rotation: -6, expressionIndex: 1, labelZh: '松石云朵', labelEn: 'Teal Cloud' }, // i18n-ok
-  { id: 'pink-pebble', shape: 'pebble', color: '#DF4191', rotation: -14, expressionIndex: 1, labelZh: '粉红胶囊', labelEn: 'Pink Pebble' }, // i18n-ok
-  { id: 'coral-wedge', shape: 'wedge', color: '#EA403C', rotation: 32, expressionIndex: 0, labelZh: '珊瑚三角', labelEn: 'Coral Wedge' }, // i18n-ok
-  { id: 'coral-pebble', shape: 'pebble', color: '#EA403C', rotation: -14, expressionIndex: 1, labelZh: '珊瑚胶囊', labelEn: 'Coral Pebble' }, // i18n-ok
-  { id: 'mint-gem', shape: 'gem', color: '#48AB94', rotation: 0, expressionIndex: 1, labelZh: '松石四芒星', labelEn: 'Teal Star' }, // i18n-ok
-  { id: 'violet-bean', shape: 'bean', color: '#795BF2', rotation: -12, expressionIndex: 3, labelZh: '星云四叶草', labelEn: 'Violet Clover' }, // i18n-ok
-  { id: 'solar-teardrop', shape: 'teardrop', color: '#F09E2B', rotation: 12, expressionIndex: 2, labelZh: '暖阳水滴', labelEn: 'Amber Drop' }, // i18n-ok
-  { id: 'sky-hex', shape: 'hex', color: '#2B70F6', rotation: 10, expressionIndex: 4, labelZh: '天蓝六边', labelEn: 'Blue Hex' }, // i18n-ok
-  { id: 'emerald-leaf', shape: 'leaf', color: '#4EBD64', rotation: -10, expressionIndex: 5, labelZh: '翠绿果实', labelEn: 'Green Fruit' }, // i18n-ok
-];
-
 const AVATAR_CONFIG_STORE_KEY = 'bot-hub-avatar-config-v2';
 const OFFLINE_COLOR = '#6F7072';
 
@@ -184,17 +165,6 @@ export function saveBotAvatarPreset(botKey: string, presetOrId: string | GrokAva
   if (found) {
     saveBotAvatarConfig(botKey, found);
   }
-}
-
-export function getDefaultBotAvatarPreset(botKey: string, _roleName?: string, isPrimary?: boolean): GrokAvatarPreset {
-  if (isPrimary) return JARVIS_AVATAR_PRESET;
-  const seed = botKey;
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
-  }
-  const index = Math.abs(hash) % GROK_AVATAR_PRESETS.length;
-  return GROK_AVATAR_PRESETS[index];
 }
 
 export function resolveBotAvatarPreset(botKey: string, roleName?: string, isPrimary?: boolean): GrokAvatarPreset {

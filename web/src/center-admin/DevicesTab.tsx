@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
-import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, X } from 'lucide-react';
+import { Archive, ArrowLeft, Check, Pencil, Plus, QrCode, RefreshCw, Search, X } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
@@ -184,6 +184,8 @@ export function DevicesTab({
 
   const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
   const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
+  const [directoryQuery, setDirectoryQuery] = useState('');
+  const directorySearchRef = useRef<HTMLInputElement>(null);
   const [picker, setPicker] = useState<ModelPickerResponse | null>(() => initialCache?.picker ?? null);
   const [runtimeByDevice, setRuntimeByDevice] = useState<Record<string, DeviceRuntimeStatus>>(
     () => initialCache?.runtimeByDevice ?? {},
@@ -1172,6 +1174,21 @@ export function DevicesTab({
 
   const archivedBots = useMemo(() => bots.filter(b => Boolean(b.archivedAt)), [bots]);
 
+  const visibleDevices = useMemo(() => {
+    const query = directoryQuery.trim().toLowerCase();
+    const matches = (value?: string) => value?.toLowerCase().includes(query);
+    return devices.flatMap(device => {
+      const allBots = activeBotsByDevice.get(device.deviceId) ?? [];
+      const showAll = !query || matches(device.name) || matches(device.deviceId);
+      const devBots = showAll
+        ? allBots
+        : allBots.filter(bot => matches(bot.name) || matches(bot.botId) || matches(bot.description));
+      // Keep an open rename editor reachable even when the query no longer matches.
+      if (!showAll && !devBots.length && device.deviceId !== renamingDeviceId) return [];
+      return [{ device, devBots, totalBots: allBots.length }];
+    });
+  }, [activeBotsByDevice, devices, directoryQuery, renamingDeviceId]);
+
   const botModelDisplay = (bot: CenterBotRef): { label: string; unset: boolean } => {
     if (bot.resolvedModel) {
       return {
@@ -1219,7 +1236,9 @@ export function DevicesTab({
     );
   }
 
-  const activeBotCount = bots.filter(b => !b.archivedAt).length;
+  const activeBotCount = bots.length - archivedBots.length;
+  const showDirectorySearch = devices.length >= 4 || activeBotCount >= 8 || Boolean(directoryQuery);
+  const searchLabel = t('搜索设备或 Bot', 'Search devices or Bots');
 
   const renderBotConfigSubView = () => {
     if (!cfgBot) return null;
@@ -1264,7 +1283,7 @@ export function DevicesTab({
           </button>
         </div>
         <header className="ca-inline-row">
-          <BotAvatarImage avatar={liveBot.avatar} />
+          <BotAvatarImage bot={liveBot} />
           <div className="ca-row-main">
             <div className="ca-row-title">
               <h1 className="ca-page-title">{liveBot.name || liveBot.botId}</h1>
@@ -1715,6 +1734,39 @@ export function DevicesTab({
           <h1 className="ca-page-title">{t(`设备 (${devices.length})`, `Devices (${devices.length})`)}</h1>
           <span className="ca-muted">{t(`${activeBotCount} 个活跃 Bot`, `${activeBotCount} active ${activeBotCount === 1 ? 'Bot' : 'Bots'}`)}</span>
         </div>
+        {showDirectorySearch && (
+          <div className="ca-device-search">
+            <Search size={18} className="ca-device-search-icon" aria-hidden="true" />
+            <input
+              ref={directorySearchRef}
+              type="search"
+              className="ca-input"
+              aria-label={searchLabel}
+              placeholder={searchLabel}
+              value={directoryQuery}
+              onChange={e => setDirectoryQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key !== 'Escape' || !directoryQuery || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setDirectoryQuery('');
+              }}
+            />
+            {directoryQuery && (
+              <button
+                type="button"
+                className="ca-btn ca-btn-ghost ca-btn-icon"
+                aria-label={t('清空搜索', 'Clear search')}
+                onClick={() => {
+                  setDirectoryQuery('');
+                  directorySearchRef.current?.focus();
+                }}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
         <div className="ca-toolbar-group">
           <button
             type="button"
@@ -1741,9 +1793,12 @@ export function DevicesTab({
             {t('尚未绑定设备。选择「配对设备」生成配对码，连接桌面或手机客户端。', 'No devices yet. Select “Pair Device” to connect a desktop or mobile client.')}
           </div>
         </section>
+      ) : visibleDevices.length === 0 ? (
+        <div className="ca-empty" role="status">
+          {t('没有匹配的设备或活跃 Bot。请更换关键词或清空搜索。', 'No matching devices or active Bots. Try another search or clear it.')}
+        </div>
       ) : (
-        devices.map(device => {
-          const devBots = activeBotsByDevice.get(device.deviceId) ?? [];
+        visibleDevices.map(({ device, devBots, totalBots }) => {
           const isRenaming = renamingDeviceId === device.deviceId;
           const oauthEnabled = device.oauthAdminEnabled !== false;
           const runtime = runtimeByDevice[device.deviceId];
@@ -1751,7 +1806,9 @@ export function DevicesTab({
           const statusParts = [
             device.online ? t('在线', 'Online') : t('离线', 'Offline'),
             device.platform && platformLabel(device.platform, t),
-            t(`${devBots.length} 个 Bot`, `${devBots.length} ${devBots.length === 1 ? 'Bot' : 'Bots'}`),
+            devBots.length === totalBots
+              ? t(`${totalBots} 个 Bot`, `${totalBots} ${totalBots === 1 ? 'Bot' : 'Bots'}`)
+              : t(`显示 ${devBots.length} / ${totalBots} 个 Bot`, `Showing ${devBots.length} of ${totalBots} ${totalBots === 1 ? 'Bot' : 'Bots'}`),
           ];
           if (runtimeSummary && !runtimeSummary.showPill && runtime?.status !== 'applied') {
             statusParts.push(runtimeSummary.text);
@@ -1807,7 +1864,7 @@ export function DevicesTab({
                       </div>
                     ) : (
                       <>
-                        <h2 className="ca-section-title">{device.name || device.deviceId}</h2>
+                        <h2 className="ca-section-title" title={device.name || device.deviceId}>{device.name || device.deviceId}</h2>
                         <button
                           type="button"
                           className="ca-btn ca-btn-ghost ca-btn-icon"
@@ -1871,7 +1928,9 @@ export function DevicesTab({
               <div className="ca-list">
                 {devBots.length === 0 ? (
                   <div className="ca-empty">
-                    {t('此设备暂无 Bot，点击上方「新建 Bot」创建', 'No Bots on this device yet. Click "New Bot" above to create one.')}
+                    {totalBots > 0
+                      ? t('此设备没有匹配的 Bot。', 'No matching Bots on this device.')
+                      : t('此设备暂无 Bot，点击上方「新建 Bot」创建', 'No Bots on this device yet. Click "New Bot" above to create one.')}
                   </div>
                 ) : (
                   devBots.map(bot => {
@@ -1884,14 +1943,14 @@ export function DevicesTab({
                     return (
                       <div key={bot.botId} className="ca-row">
                         <div className="ca-row-main ca-bot-identity">
-                          <BotAvatarImage avatar={bot.avatar} />
+                          <BotAvatarImage bot={bot} />
                           <div>
                             <div className="ca-row-title">
-                              <span>{bot.name || bot.botId}</span>
+                              <span className="ca-bot-name" title={bot.name || bot.botId}>{bot.name || bot.botId}</span>
                               {bot.isPrimary && <span className="ca-pill ca-pill-info">{t('主 Bot', 'Primary')}</span>}
                               {modelDisp.unset && <span className="ca-pill ca-pill-warn">{modelDisp.label}</span>}
                             </div>
-                            <div className="ca-row-sub">{secondaryLine}</div>
+                            <div className="ca-row-sub" title={secondaryLine}>{secondaryLine}</div>
                           </div>
                         </div>
                         <div className="ca-row-actions">

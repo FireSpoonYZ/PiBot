@@ -516,20 +516,29 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
 .ca-device > .ca-disclosure .ca-disclosure-btn { font-size: var(--text-sm); }
 .ca-bot-identity { display: flex; align-items: center; gap: var(--space-3); }
 .ca-bot-identity > div { min-width: 0; }
+.ca-device-head-main .ca-section-title, .ca-bot-name, .ca-bot-identity .ca-row-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
+}
+.ca-device-head-main .ca-section-title { max-width: calc(100% - var(--tap-min) - var(--space-2)); }
 .ca-bot-avatar {
   display: grid;
   flex: none;
   width: 36px;
   height: 36px;
   place-items: center;
-  border-radius: var(--radius-md);
-  color: var(--ink-secondary);
 }
-.ca-bot-avatar:has(> svg) { background: var(--surface-1); }
 .ca-models-head { flex-direction: column; align-items: stretch; }
-.ca-provider-search, .ca-models-search { position: relative; min-width: 0; max-width: 100%; }
+.ca-provider-search, .ca-models-search, .ca-device-search { position: relative; min-width: 0; max-width: 100%; }
 .ca-provider-search { flex: 1 1 160px; width: 200px; }
-.ca-models-search-icon, .ca-provider-search-icon {
+.ca-device-search { flex: 1 1 240px; }
+.ca-device-search .ca-input { padding-inline-end: var(--tap-min); }
+.ca-device-search .ca-input::-webkit-search-cancel-button { display: none; }
+.ca-device-search .ca-btn-icon { position: absolute; inset-inline-end: 0; top: 50%; transform: translateY(-50%); }
+.ca-models-search-icon, .ca-provider-search-icon, .ca-device-search-icon {
   position: absolute;
   top: 50%;
   left: var(--space-3);
@@ -537,7 +546,7 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
   color: var(--ink-tertiary);
   pointer-events: none;
 }
-.ca-models-search .ca-input, .ca-provider-search .ca-input { padding-inline-start: 40px; }
+.ca-models-search .ca-input, .ca-provider-search .ca-input, .ca-device-search .ca-input { padding-inline-start: 40px; }
 .ca-toolbar-search, .ca-select-compact, .ca-google-filter-select, .ca-probe-select { width: 180px; flex: 0 1 180px; }
 .ca-search-compact, .ca-picker-search { width: 220px; flex: 0 1 220px; }
 .ca-model-list {
