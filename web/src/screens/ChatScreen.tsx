@@ -63,6 +63,7 @@ import {
 } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
 import { isBotActivityBusy, type BotActivity } from '../botActivity';
+import { ChatHistoryStart } from '../ChatHistoryStart';
 import { ChatTurnMeta } from '../ChatTurnMeta';
 import {
   hasAssistantVisibleContent,
@@ -1336,10 +1337,6 @@ export function ChatScreen({
 
   const normalSubtitleToneClass = normalSubtitle ? ' is-danger' : '';
 
-  const showSkeletonState = visibleTurns.length === 0 && chatHistoryLoading && !displayGeneratingText;
-  const showBotEmptyState = visibleTurns.length === 0 && !showSkeletonState && !displayGeneratingText;
-  const showEmptyOverlay = showSkeletonState || showBotEmptyState;
-
   const isArchived = Boolean(activeBot.archivedAt);
   const activeDockedQa = useMemo(
     () =>
@@ -1386,6 +1383,14 @@ export function ChatScreen({
     }
     return false;
   }, [isArchived, botPanelConnected, browserTakeoverHint, effectiveChatLive?.tools, isBotBusy, visibleTurns]);
+
+  const submissionPending = sendingReceipt || (submissionInCurrentEpoch &&
+    (chatReceipt?.status === 'queued' || chatReceipt?.status === 'placed'));
+  const showHistoryStart = visible && visibleTurns.length === 0 && !displayGeneratingText &&
+    activeChatScope && botPanelConnected && activeBot.online !== false && !chatLoadError &&
+    !isBotBusy && !submissionPending && !isUploading && !isLocalVoiceActive &&
+    !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice &&
+    (chatHistoryLoading || (!latestTurn && !chatSearchActive));
 
   const latestTurnToolCount = useMemo(() => {
     const assistantTurn =
@@ -1942,49 +1947,28 @@ export function ChatScreen({
         ref={chatScrollRef}
         onScroll={onMessagesScroll}
       >
-        {/* C7: 骨架屏、搜索无结果与空态统一放在同一绝对定位层内交叉淡入淡出，零布局位移 */}
-        <div
-          className={`bot-chat-empty-overlay${showEmptyOverlay ? ' is-visible' : ''}`}
-          aria-hidden={!showEmptyOverlay || undefined}
-        >
-          <div
-            className={`bot-chat-state-layer${showSkeletonState ? ' is-active' : ''}`}
-            role={showSkeletonState ? 'status' : undefined}
-            aria-label={showSkeletonState ? t('正在加载历史消息…', 'Loading message history…') : undefined}
-            aria-hidden={!showSkeletonState || undefined}
-          >
-            <div className="bot-chat-skeleton">
-              <div className="bot-chat-skeleton-bar is-short" aria-hidden="true" />
-              <div className="bot-chat-skeleton-bar is-wide" aria-hidden="true" />
-              <div className="bot-chat-skeleton-bar is-medium" aria-hidden="true" />
-            </div>
+        {showHistoryStart ? (
+          <div className="bot-chat-empty-overlay">
+            <ChatHistoryStart key={activeChatScope} loading={chatHistoryLoading}>
+              <div className="bot-chat-empty">
+                <GrokBotEmptyHero
+                  botKey={activeBot.key}
+                  roleName={activeBot.role}
+                  preset={activeBotPreset}
+                  isPrimary={activeBot.isPrimary}
+                  starBadge={activeBot.isPrimary}
+                  platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
+                  size={76}
+                />
+                <h2>{activeBot.role}</h2>
+                <p>
+                  {activeBot.description ||
+                    t('点顶部名称查看资料和设置。', 'Tap the name above for profile and settings.')}
+                </p>
+              </div>
+            </ChatHistoryStart>
           </div>
-
-          <div
-            className={`bot-chat-state-layer is-interactive${showBotEmptyState ? ' is-active' : ''}`}
-            aria-hidden={!showBotEmptyState || undefined}
-          >
-            <div className="bot-chat-empty">
-              <GrokBotEmptyHero
-                botKey={activeBot.key}
-                roleName={activeBot.role}
-                preset={activeBotPreset}
-                isPrimary={activeBot.isPrimary}
-                starBadge={activeBot.isPrimary}
-                platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
-                offline={activeBot.online === false}
-                size={76}
-                isActive={visible && showBotEmptyState}
-                tabIndex={visible && showBotEmptyState ? 0 : -1}
-              />
-              <h2>{activeBot.role}</h2>
-              <p>
-                {activeBot.description ||
-                  t('点顶部名称查看资料和设置。', 'Tap the name above for profile and settings.')}
-              </p>
-            </div>
-          </div>
-        </div>
+        ) : null}
 
         <div ref={chatMessagesContentRef} className="bot-chat-messages-content">
           <div className="bot-chat-turns-list">

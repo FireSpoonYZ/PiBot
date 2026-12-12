@@ -370,7 +370,7 @@
   word-break: break-word;
 }
 
-/* Message scroll container + cross-fading skeleton/empty overlay. */
+/* Message scroll container and initial history overlay. */
 .bot-chat-messages {
   position: relative;
   overflow-anchor: auto;
@@ -400,83 +400,15 @@
 .bot-chat-empty-overlay {
   position: absolute;
   inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--dur-fast, 150ms) var(--ease-out),
-    visibility 0s linear var(--dur-fast, 150ms);
-}
-
-.bot-chat-empty-overlay.is-visible {
-  opacity: 1;
-  visibility: visible;
-  transition: opacity var(--dur-fast, 150ms) var(--ease-out);
-}
-
-.bot-chat-state-layer {
-  position: absolute;
-  inset: 0;
   display: flex;
   flex-direction: column;
+  overflow: auto;
   padding: var(--space-3, 12px) var(--space-4, 16px) var(--space-6, 24px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--dur-fast, 150ms) var(--ease-out);
 }
 
-.bot-chat-state-layer.is-active {
-  opacity: 1;
-}
-
-.bot-chat-state-layer.is-interactive.is-active {
-  pointer-events: auto;
-}
-
-/* Chat history loading skeleton. */
-.bot-chat-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: var(--space-3, 12px) var(--space-1, 4px);
-  width: 100%;
-}
-
-.bot-chat-skeleton-bar {
-  height: var(--tap-min, 44px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1);
-  animation: bot-chat-skeleton-pulse 1.4s ease-in-out infinite;
-}
-
-.bot-chat-skeleton-bar.is-short {
-  width: 56%;
-  align-self: flex-end;
-}
-
-.bot-chat-skeleton-bar.is-wide {
-  width: 82%;
-  height: 64px;
-  align-self: flex-start;
-}
-
-.bot-chat-skeleton-bar.is-medium {
-  width: 68%;
-  align-self: flex-start;
-}
-
-@keyframes bot-chat-skeleton-pulse {
-  0%, 100% { opacity: 0.48; }
-  50% { opacity: 0.92; }
-}
-
-/* Empty search state. */
-.bot-chat-search-empty {
-  margin: auto;
-  padding: var(--space-8, 32px) var(--space-5, 20px);
-  text-align: center;
-  font-size: var(--text-md, 0.9375rem);
-  color: var(--ink-secondary);
+.bot-chat-empty-overlay .bot-chat-empty {
+  flex: none;
+  overflow-wrap: anywhere;
 }
 
 /* Jump-to-latest pill. */
@@ -652,15 +584,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bot-chat-empty-overlay,
-  .bot-chat-state-layer,
   .bot-chat-bubble.is-editing-after,
   .bot-chat-turn .bot-chat-turn-action,
   .sand-activity-detail-toggle svg {
     transition: none;
   }
 
-  .bot-chat-skeleton-bar,
   .bot-bubble-action-bar,
   .bot-chat-jump-latest {
     animation: none;

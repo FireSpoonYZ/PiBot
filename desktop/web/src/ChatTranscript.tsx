@@ -15,6 +15,7 @@ import { ArrowDown, Code2, Copy, Pencil, Quote } from 'lucide-react';
 import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
+import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
 import { selectActiveLiveTool } from '../../../web/src/liveToolActivity';
 import {
@@ -125,6 +126,7 @@ export interface ChatTranscriptProps {
   /** 统一工作状态（含本地乐观发送/停止投影），由 BotChats 唯一口径计算后传入；
    *  缺省（预览等无父级场景）按 idle 处理，不在此处二次推导。 */
   activity?: BotActivity | null;
+  submissionPending?: boolean;
   awaitingAnswer?: boolean;
   awaitingSecurityApproval?: boolean;
   isUploading?: boolean;
@@ -360,6 +362,7 @@ export function ChatTranscript({
   clearedThroughEntryId = 0,
   bot,
   activity = null,
+  submissionPending = false,
   awaitingAnswer = false,
   awaitingSecurityApproval = false,
   isUploading = false,
@@ -1233,6 +1236,11 @@ export function ChatTranscript({
     );
   };
 
+  const showHistoryStart = visibleTurns.length === 0 && !displayGeneratingText &&
+    !hasMore && !error && !disabled && !livePaused && !liveRecovering &&
+    !slotBusy && !submissionPending && !isUploading && !awaitingAnswer && !effectiveAwaitingSecurityApproval &&
+    !slotFailure && !admissionError && (loading || (!latestTurn && !searchQuery));
+
   return (
     <>
       <div className="desktop-transcript-shell" data-chat-density={density}>
@@ -1254,22 +1262,19 @@ export function ChatTranscript({
           data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
           aria-label={t('对话消息', 'Conversation')}
         >
-          {/* Keep the observed box as tall as its contents, not the scroll viewport. */}
           <div ref={contentRef} className="desktop-transcript-content">
-            {hasMore || loading || error ? (
+            {hasMore || error ? (
               <div className="desktop-transcript-pager">
                 {hasMore ? (
                   <button
                     type="button"
                     className="secondary-button"
                     disabled={loading}
+                    aria-live="polite"
                     onClick={onLoadMore}
                   >
                     {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
                   </button>
-                ) : null}
-                {loading && !hasMore ? (
-                  <span className="desktop-transcript-pager-status">{t('加载中…', 'Loading…')}</span>
                 ) : null}
                 <ErrorNotice
                   compact
@@ -1280,22 +1285,23 @@ export function ChatTranscript({
               </div>
             ) : null}
 
-            {visibleTurns.length === 0 && !displayGeneratingText ? (
-              <div className="desktop-transcript-empty bot-chat-empty">
-                <GrokBotEmptyHero
-                  botKey={botKey}
-                  preset={avatarPreset}
-                  roleName={bot.role}
-                  isPrimary={bot.isPrimary}
-                  starBadge={bot.isPrimary}
-                  platformBadge={platformBadge}
-                  offline={disabled}
-                  size={84}
-                />
-                <h2>{bot.role}</h2>
-                <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
-                {emptyActions && !loading && !error ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
-              </div>
+            {showHistoryStart ? (
+              <ChatHistoryStart loading={loading}>
+                <div className="desktop-transcript-empty bot-chat-empty">
+                  <GrokBotEmptyHero
+                    botKey={botKey}
+                    preset={avatarPreset}
+                    roleName={bot.role}
+                    isPrimary={bot.isPrimary}
+                    starBadge={bot.isPrimary}
+                    platformBadge={platformBadge}
+                    size={84}
+                  />
+                  <h2>{bot.role}</h2>
+                  <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
+                  {emptyActions ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
+                </div>
+              </ChatHistoryStart>
             ) : (
               displayGroups.map((group) => {
                 if (group.kind === 'schedule-fold-group') {
@@ -1334,7 +1340,7 @@ export function ChatTranscript({
             )}
 
             {livePaused && !liveRecovering ? (
-              <div className="grok-working-slot-paused" style={{ minHeight: 36 }} aria-hidden="true" />
+              <div className="grok-working-slot-paused" style={{ minHeight: 44 }} aria-hidden="true" />
             ) : (
               <GrokBotWorkingSlot
                 key={botKey}
@@ -1356,7 +1362,6 @@ export function ChatTranscript({
                 queuedCount={livePaused ? 0 : (effectiveLive?.queuedCount ?? 0)}
                 hasError={livePaused ? false : (latestTurnHasError || phaseFailed)}
                 isUploading={Boolean(isUploading)}
-                isLoadingHistory={Boolean(loading && visibleTurns.length === 0)}
                 awaitingResponse={livePaused ? false : Boolean(awaitingAnswer)}
                 awaitingSecurityApproval={livePaused ? false : effectiveAwaitingSecurityApproval}
                 toolCount={livePaused ? 0 : latestAssistantToolCount}

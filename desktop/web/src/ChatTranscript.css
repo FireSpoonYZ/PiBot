@@ -221,16 +221,10 @@
   padding-bottom: var(--space-1, 4px);
 }
 
-.desktop-shell .desktop-transcript-pager-status {
-  font-size: var(--text-xs, 0.75rem);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary, var(--muted));
-}
-
 /* Empty state */
 .desktop-shell .desktop-transcript-empty {
-  flex: 1;
-  min-height: 240px;
+  flex: 1 0 auto;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   align-items: center;

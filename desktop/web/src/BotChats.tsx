@@ -3970,7 +3970,7 @@ function PrimaryChatPane({
   const onViewedResult = useCallback((id: string) => {
     if (api.transportConnected && sessionKey(api.identity) === sess) markViewedBoardResult([id]);
   }, [api, sess, markViewedBoardResult]);
-  const [rawLoading, setRawLoading] = useState(false);
+  const [rawLoading, setRawLoading] = useState(true);
   const [rawError, setRawError] = useState<string | null>(null);
   // 上次已核对读取的尾游标（新 Host 用 primary-history-tail 只补新增，旧 Host 回退末页锚点续读）。
   const rawTailRef = useRef<PrimaryHistoryTail | null>(null);
@@ -5273,6 +5273,7 @@ function PrimaryChatPane({
         bot={bot}
         knownBots={knownBots}
         activity={transcriptActivity}
+        submissionPending={receiptBusy || acceptedPendingPreparing || stopping}
         awaitingAnswer={Boolean(!livePaused && (awaitingAnswer || activeQuestionnaire))}
         awaitingSecurityApproval={awaitingSecurityApproval}
         isUploading={isUploading}
