@@ -470,9 +470,22 @@ public final class BotClientService extends Service {
         }));
     }
 
+    private static boolean markNotificationSeen(Context context, String key) {
+        boolean saved;
+        try {
+            saved = context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE)
+                    .edit().putBoolean(key, true).commit();
+        } catch (RuntimeException failure) {
+            saved = false;
+        }
+        if (!saved) Log.w("BotClientService", "Unable to persist notification deduplication marker");
+        return saved;
+    }
+
     private static synchronized boolean showTerminal(Context context, String deviceId, String botId, String key, boolean failed) {
-        if (context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).getBoolean(key, false)) return true;
-        if (!isVisible(deviceId, botId)) {
+        // A failed commit can leave the marker in memory. Retry persistence without posting again.
+        boolean seen = context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).getBoolean(key, false);
+        if (!seen && !isVisible(deviceId, botId)) {
             if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false;
             Intent intent = new Intent(context, TauriMainActivity.class)
                     .setData(Uri.parse("assistant://bot/" + Uri.encode(deviceId) + "/" + Uri.encode(botId)))
@@ -491,8 +504,7 @@ public final class BotClientService extends Service {
                 context.getSystemService(NotificationManager.class).notify("bot:" + digest(deviceId + String.valueOf((char) 0) + botId), 3161, notification);
             } catch (SecurityException denied) { return false; }
         }
-        context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).edit().putBoolean(key, true).commit();
-        return true;
+        return markNotificationSeen(context, key);
     }
 
     private void pollProactiveBoardIfDue(int epoch) {
@@ -686,7 +698,7 @@ public final class BotClientService extends Service {
             return false;
         }
         if (isVisible(deviceId, botId)) {
-            context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).edit().putBoolean(key, true).commit();
+            markNotificationSeen(context, key);
             return false;
         }
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -723,7 +735,7 @@ public final class BotClientService extends Service {
         } catch (SecurityException denied) {
             return false;
         }
-        context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).edit().putBoolean(key, true).commit();
+        markNotificationSeen(context, key);
         return true;
     }
 

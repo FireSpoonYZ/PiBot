@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
@@ -255,7 +256,7 @@ public final class BotHostManager {
                 if (g != null && !g.closed && phase == Phase.RUNNING) deviceId = g.deviceId;
                 if (deviceId == null) deviceId = lastDeviceId;
                 return new JSONObject()
-                        .put("phase", phase.name().toLowerCase())
+                        .put("phase", phase.name().toLowerCase(Locale.ROOT))
                         .put("lastUpdated", lastUpdated)
                         .put("restartRequired", restartRequired)
                         .put("deviceId", deviceId != null && !deviceId.isEmpty() ? deviceId : JSONObject.NULL)
@@ -267,7 +268,7 @@ public final class BotHostManager {
             } catch (JSONException impossible) {
                 try {
                     return new JSONObject()
-                            .put("phase", phase.name().toLowerCase())
+                            .put("phase", phase.name().toLowerCase(Locale.ROOT))
                             .put("lastUpdated", lastUpdated)
                             .put("restartRequired", restartRequired)
                             .put("deviceId", JSONObject.NULL)
@@ -1353,7 +1354,7 @@ public final class BotHostManager {
         Gen g = gen;
         if (g != null && !g.closed && g.deviceId != null) deviceId = g.deviceId;
         prefs.edit()
-                .putString(PREF_PHASE, phase.name().toLowerCase())
+                .putString(PREF_PHASE, phase.name().toLowerCase(Locale.ROOT))
                 .putString(PREF_DEVICE_ID, deviceId != null ? deviceId : "")
                 .putLong(PREF_LAST_UPDATED, lastUpdated)
                 .putString(PREF_ERROR_CODE, errorCode != null ? errorCode : "")
