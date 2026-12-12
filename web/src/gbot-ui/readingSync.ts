@@ -16,6 +16,10 @@ export function mergePinOrder(remote: string[], base: string[] | null, current: 
   if (!base) return [...new Set([...remote, ...current])];
   const kept = current.filter(key => !base.includes(key) || remote.includes(key));
   const merged = remote.filter(key => !base.includes(key) || current.includes(key));
+  // Adding or removing a pin doesn't implicitly undo a concurrent reorder.
+  if (equal(base.filter(key => current.includes(key)), current.filter(key => base.includes(key)))) {
+    return [...merged, ...kept.filter(key => !remote.includes(key))];
+  }
   const ordered = kept.filter(key => remote.includes(key));
   let i = 0;
   return [...merged.map(key => ordered.includes(key) ? ordered[i++] : key),
@@ -24,7 +28,7 @@ export function mergePinOrder(remote: string[], base: string[] | null, current: 
 
 function validPins(pins: ReadingPins): boolean {
   return Number.isSafeInteger(pins?.revision) && pins.revision >= 0 && Array.isArray(pins.keys) &&
-    pins.keys.length <= 128 && pins.keys.every(key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key));
+    pins.keys.length <= 128 && new Set(pins.keys).size === pins.keys.length && pins.keys.every(key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key));
 }
 
 /** Poll only while visible. A missing/old Center never blocks local reads. */
@@ -39,6 +43,8 @@ export function startReadingSync(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let remotePins: ReadingPins | undefined;
+  let nextOffset = 0;
+  let nextRequestAt = 0;
   const hashes = new Map<string, string>();
   const hash = async (key: string) => {
     const cached = hashes.get(key);
@@ -50,7 +56,6 @@ export function startReadingSync(
     return result;
   };
   const cycle = async () => {
-    const { points, pins } = snapshot();
     // Always negotiate membership before sharing even a digest with a newly selected Center.
     if (!remotePins) {
       const initial = await exchange({ keys: [] });
@@ -73,78 +78,94 @@ export function startReadingSync(
       }
       remotePins = initial.pins;
     }
+    const { points, pins } = snapshot();
     const groupId = state.groupId;
     const ids = new Map<string, string>();
     const queries = new Map<string, ReadPoint>();
     const base = state.pinBase;
     const pinIds = new Set([...points.keys(), ...pins, ...(base ?? [])]);
-    await Promise.all([...pinIds].map(async key => {
-      const point = points.get(key);
-      if (point?.stream) queries.set(await hash(point.stream), point);
-      ids.set(await hash(key), key);
-    }));
-    const encode = (list: string[]) => {
-      const lookup = new Map([...ids].map(([digest, key]) => [key, digest]));
-      return list.map(key => lookup.get(key)!);
-    };
+    await Promise.all([...pinIds].map(async key => ids.set(await hash(key), key)));
+    const encode = (list: string[]) => list.map(key => hashes.get(key)!);
     const proposed = mergePinOrder(remotePins.keys, base && encode(base), encode(pins));
-    const changes = [...state.pending];
+    // One bounded page per exchange; even a large directory must stay below 120 requests/min.
+    const candidates = [...points.values()].filter(point => {
+      const marker = state.markers.get(point.key);
+      return point.stream && !(marker?.confirmed && samePoint(marker, point));
+    });
+    if (nextOffset >= candidates.length) nextOffset = 0;
+    const page = candidates.slice(nextOffset, nextOffset + 256);
+    await Promise.all(page.map(async point => queries.set(await hash(point.stream), point)));
+    const changes = [...state.pending].slice(0, 256);
     const updates = await Promise.all(changes.map(async ([stream, position]) => ({ key: await hash(stream), position })));
-    const keys = [...queries.keys()];
-    for (let offset = 0; offset < Math.max(1, keys.length, updates.length); offset += 256) {
-      if (disposed || document.hidden) return;
-      const sendPins = offset === 0 && proposed.length <= 128 && !equal(proposed, remotePins.keys);
-      const batch = updates.slice(offset, offset + 256);
-      const result = await exchange({
-        groupId, keys: keys.slice(offset, offset + 256),
-        ...(batch.length ? { updates: batch } : {}),
-        ...(sendPins ? { pins: { revision: remotePins.revision, keys: proposed } } : {}),
-      });
-      if (disposed) return;
-      if (!result.enabled || result.groupId !== groupId || !validPins(result.pins)) {
-        remotePins = undefined;
-        hashes.clear();
-        dirty = true;
-        return;
-      }
-      remotePins = result.pins;
-      const live = snapshot();
-      let changed = false;
-      for (const [key, position] of Object.entries(result.positions)) {
-        const point = queries.get(key);
-        if (!point || !Number.isSafeInteger(position) || position < point.position) continue;
-        const current = live.points.get(point.key);
-        if (current && samePoint(current, point) && state.confirm(point, false)) {
-          changed = true;
-          live.onRead(point);
-        }
-      }
-      batch.forEach(({ key }, i) => {
-        const [stream, sent] = changes[offset + i];
-        if (state.pending.get(stream) === sent && result.positions[key] >= sent) {
-          state.pending.delete(stream);
-          changed = true;
-        }
-      });
-      if (offset === 0 && equal(live.pins, pins)) {
-        if (sendPins && !equal(proposed, remotePins.keys)) {
-          dirty = true; // Concurrent edit: replay on top of its revision on the next pass.
-        } else if (proposed.length <= 128) {
-          const next = remotePins.keys.flatMap(key => ids.get(key) ?? []);
-          if (!equal(pins, next)) live.applyPins(next);
-          if (!state.pinBase || !equal(state.pinBase, next)) {
-            state.pinBase = next;
-            changed = true;
-          }
-        }
-      }
-      if (changed) state.save();
+    if (disposed || document.hidden) return;
+    const sendPins = proposed.length <= 128 && !equal(proposed, remotePins.keys);
+    nextRequestAt = performance.now() + 550;
+    const result = await exchange({
+      groupId, keys: [...queries.keys()],
+      ...(updates.length ? { updates } : {}),
+      ...(sendPins ? { pins: { revision: remotePins.revision, keys: proposed } } : {}),
+    });
+    if (disposed) return;
+    if (result.enabled !== false && (!result.enabled || !result.groupId || !validPins(result.pins))) {
+      throw Error('Invalid reading sync response');
     }
+    if (!result.enabled || result.groupId !== groupId) {
+      remotePins = undefined;
+      hashes.clear();
+      state.pending.clear();
+      state.groupId = '';
+      state.pinBase = null;
+      state.save();
+      dirty = result.enabled;
+      return;
+    }
+    remotePins = result.pins;
+    nextOffset = nextOffset + page.length < candidates.length ? nextOffset + page.length : 0;
+    const live = snapshot();
+    let changed = false;
+    for (const [key, position] of Object.entries(result.positions)) {
+      const point = queries.get(key);
+      if (!point || !Number.isSafeInteger(position) || position < point.position) continue;
+      const current = live.points.get(point.key);
+      if (current && samePoint(current, point) && state.confirm(point, false)) {
+        changed = true;
+        live.onRead(point);
+      }
+    }
+    updates.forEach(({ key }, i) => {
+      const [stream, sent] = changes[i];
+      if (state.pending.get(stream) === sent && Number.isSafeInteger(result.positions[key]) && result.positions[key] >= sent) {
+        state.pending.delete(stream);
+        changed = true;
+      }
+    });
+    if (sendPins && !equal(proposed, remotePins.keys)) {
+      dirty = true; // Concurrent edit: replay on top of its revision on the next pass.
+    } else if (proposed.length <= 128 && equal(live.pins, pins)) {
+      const next = remotePins.keys.flatMap(key => ids.get(key) ?? []);
+      if (!equal(pins, next)) live.applyPins(next);
+      if (!state.pinBase || !equal(state.pinBase, next)) {
+        state.pinBase = next;
+        changed = true;
+      }
+    } else if (sendPins) {
+      // An acknowledged pin may already have been unpinned again while awaiting this response.
+      state.pinBase = pins;
+      changed = true;
+      dirty = true;
+    }
+    if (changed) state.save();
+    if (candidates.length > 256 || state.pending.size > 0) dirty = true;
   };
 
   const run = async () => {
     if (disposed || document.hidden) return;
     if (running) { dirty = true; return; }
+    const remaining = nextRequestAt - performance.now();
+    if (remaining > 0) {
+      timer = setTimeout(run, Math.min(remaining, 550));
+      return;
+    }
     running = true;
     dirty = false;
     try {
@@ -156,7 +177,7 @@ export function startReadingSync(
       running = false;
       if (!disposed && !document.hidden) {
         const retry = Math.min(60_000, 2000 * 2 ** Math.min(5, failures));
-        timer = setTimeout(run, failures ? retry : dirty ? 150 : remotePins ? 1500 : 60_000);
+        timer = setTimeout(run, failures ? retry : dirty ? 550 : remotePins ? 1200 : 60_000);
       }
     }
   };

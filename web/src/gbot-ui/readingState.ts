@@ -61,8 +61,8 @@ export class ReadingState {
   pinBase: string[] | null = null;
   private readonly storageKey: string;
 
-  constructor(readonly namespace: string) {
-    this.storageKey = 'gbot-reading:v2:' + namespace;
+  constructor(namespace: string) {
+    this.storageKey = namespace ? 'gbot-reading:v2:' + namespace : '';
     if (!namespace) return;
     try {
       const saved = JSON.parse(localStorage.getItem(this.storageKey) || 'null');
@@ -94,7 +94,7 @@ export class ReadingState {
   }
 
   save() {
-    if (!this.namespace) return;
+    if (!this.storageKey) return;
     try {
       localStorage.setItem(this.storageKey, JSON.stringify({
         markers: [...this.markers.values()], groupId: this.groupId,

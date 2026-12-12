@@ -286,9 +286,11 @@ export function CenterGate({ children, onDisconnected, onReady, recoveryEpoch = 
       } catch (failure) {
         // BUSY/RPC_BUSY 只是 host 通道拥塞：保留上次已确认 status 继续轮询，不误判断线。
         if (!isBusyCenterError(failure) && live && issued === epoch.current) {
-          latestStateRef.current = undefined;
-          setStatus(undefined);
-          if (isPermanentCenterError(failure)) resetDisplayReady();
+          const keepBinding = readyConfigRef.current !== null && !isPermanentCenterError(failure);
+          // A missed probe suspends requests, not ownership of the current editor.
+          latestStateRef.current = keepBinding ? 'connecting' : undefined;
+          setStatus(previous => keepBinding && previous ? { ...previous, state: 'connecting' } : undefined);
+          if (!keepBinding) resetDisplayReady();
           nextDelay = CENTER_POLL_CONNECTING_MS;
         }
       } finally {

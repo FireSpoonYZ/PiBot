@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type RefObject, type TouchEvent } from 'react';
-import { ChevronDown, PanelLeft, Pin, Plus, RefreshCw, Search, Sparkles, Users, X } from 'lucide-react';
+import { ChevronDown, PanelLeft, Pin, Plus, RefreshCw, ScanLine, Search, Sparkles, Users, X } from 'lucide-react';
 import { ConnectionStatusPopover, type ConnectionPhase } from '../connection';
 import { PopoverMenu } from '../components/ui';
 import { useNotice } from '../notice';
@@ -62,6 +62,7 @@ export interface HubScreenProps {
   remoteConnected: boolean;
   hasLocalHost: boolean;
   hasConfiguredCenter: boolean;
+  needsPairing: boolean;
   botsHydrated: boolean;
   roomConversationsHydrated: boolean;
   roomConversationsError: string | null;
@@ -114,6 +115,7 @@ export function HubScreen({
   remoteConnected,
   hasLocalHost,
   hasConfiguredCenter,
+  needsPairing,
   botsHydrated,
   roomConversationsHydrated,
   roomConversationsError,
@@ -399,6 +401,14 @@ export function HubScreen({
                 <div role="status">{t('会话列表暂时无法加载', 'Conversation list unavailable')}</div>
                 <button type="button" className="quiet-button" onClick={onTriggerRefresh} disabled={hubRefreshing}>
                   {t('重试', 'Retry')}
+                </button>
+              </div>
+            ) : !searchQuery.trim() && needsPairing ? (
+              <div className="hub-empty-list hub-pairing">
+                <p>{t('扫码或粘贴配对码，即可在这里查看中心里的会话。', 'Scan a QR code or paste a pairing code to see your conversations here.')}</p>
+                <button type="button" className="button" onClick={onOpenCenterSettings}>
+                  <ScanLine size={18} aria-hidden="true" />
+                  {t('连接中心', 'Connect to Center')}
                 </button>
               </div>
             ) : !searchQuery.trim() && !hubHydrated ? (

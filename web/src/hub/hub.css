@@ -81,6 +81,15 @@
   font-size: var(--text-md);
 }
 
+.hub-pairing {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+  max-width: 32ch;
+  margin-inline: auto;
+}
+.hub-pairing p { margin: 0; line-height: 1.55; }
+
 /* Keep search and the active scope reachable above the keyboard. */
 .hub-bottom-bar {
   display: flex;

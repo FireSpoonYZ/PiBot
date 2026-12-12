@@ -38,7 +38,7 @@ export function useConversationUnread(
 
   const identity = api?.identity;
   useEffect(() => {
-    if (!namespace || !api || !identity || !api.transportConnected) return;
+    if (!namespace || !api || identity?.kind !== 'relay' || !api.transportConnected) return;
     const connection = startReadingSync(state, () => current.current, input =>
       api.broker(identity, 'center_reading_sync', input));
     sync.current = connection;

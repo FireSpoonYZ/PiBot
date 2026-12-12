@@ -915,7 +915,20 @@ export function openDesktopClient(options) {
     }
   }
 
+  function isBoundCenterRelay() {
+    return Boolean(
+      centerState === 'ready' &&
+      centerClient &&
+      activeSession?.kind === 'relay' &&
+      centerRelayConnection &&
+      redactedConn?.kind === 'relay' &&
+      redactedConn.url === centerRelayConnection.url &&
+      redactedConn.deviceId === centerRelayConnection.deviceId,
+    );
+  }
+
   function syncReading(params, signal) {
+    if (!isBoundCenterRelay()) throw brokerError('NOT_CONNECTED', 'not-sent', 'reading sync requires the active Center relay');
     rejectUnknownFields(params, new Set(['groupId', 'keys', 'updates', 'pins']), 'reading sync');
     const validKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key);
     const validKeys = (keys, limit) => Array.isArray(keys) && keys.length <= limit && keys.every(validKey);
@@ -2043,15 +2056,7 @@ export function openDesktopClient(options) {
 
   async function opBotDirectory(params, reqSignal) {
     rejectUnknownFields(params, new Set(), 'bot_directory params');
-    const isCenterRelaySession = Boolean(
-      centerState === 'ready' &&
-      centerClient &&
-      activeSession?.kind === 'relay' &&
-      centerRelayConnection &&
-      redactedConn?.kind === 'relay' &&
-      redactedConn.url === centerRelayConnection.url &&
-      redactedConn.deviceId === centerRelayConnection.deviceId,
-    );
+    const isCenterRelaySession = isBoundCenterRelay();
     const supportsDirectoryPush = Boolean(
       isCenterRelaySession &&
       typeof centerClient.getBotSync === 'function' &&

@@ -209,7 +209,6 @@ import {
 } from './tasks';
 import {
   uuid,
-  DEFAULT_PRIMARY_ROLE,
   SOUL_MAX_BYTES,
   RoomDeleteAttempt,
   RoomDeleteModalState,
@@ -2360,12 +2359,12 @@ export function HostPage({
     [executeTaskChatAction, t],
   );
 
-  const chatPins = useChatPins(pinStorageScope);
   const botPinKey = useCallback((bot: { deviceId: string; botId: string }) => `bot:${bot.deviceId}:${bot.botId}`, []);
   const roomPinKey = useCallback((scopeId: string) => `room:${scopeId}`, []);
   const unreadNamespace = pinStorageScope.startsWith('center:')
     ? (centerAccountId ? JSON.stringify([pinStorageScope, centerAccountId]) : null)
     : (centerConn.initialized && pinStorageScope !== 'local:local' ? pinStorageScope : null);
+  const chatPins = useChatPins(unreadNamespace ?? pinStorageScope);
   const unreadRows = useMemo(() => [
     ...allBotItems.filter(item => !item.archivedAt).map(item => ({
       key: botPinKey(item),
@@ -2381,7 +2380,7 @@ export function HostPage({
   ], [allBotItems, roomConversations, botPinKey, roomPinKey]);
   const { unread: unreadConversationKeys, unreadAfter, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
     unreadNamespace, unreadRows,
-    active && remoteConnected && centerConn.ready ? remoteClientRef.current?.api : undefined, chatPins,
+    active && remoteConnected && centerConn.ready && confirmedCenter ? remoteClientRef.current?.api : undefined, chatPins,
   );
 
   // 群聊和普通 Bot 混排：key 统一为 bot:${deviceId}:${botId} / room:${scopeId}。
@@ -3773,7 +3772,7 @@ export function HostPage({
     editCwdDirtyRef.current = false;
     setEditMode('create');
     setEditMakePrimary(forcePrimary);
-    setEditName(forcePrimary ? DEFAULT_PRIMARY_ROLE : '');
+    setEditName(forcePrimary ? t('主 Bot', 'Primary Bot') : '');
     setEditSubtitle('');
     setEditCwd('');
     setEditCwdRevision(null);
@@ -3804,7 +3803,7 @@ export function HostPage({
     setEditVoiceSpeed('1x');
     setEditVoiceLang('自动'); // i18n-ok
     nav.push({ screen: 'bot-edit' });
-  }, [listBotItems.length, nav.push]);
+  }, [listBotItems.length, nav.push, t]);
 
   useEffect(() => {
     if (screen !== 'bot-edit' || editMode !== 'create' || !remoteConnected || !remoteIdentity || !remoteClientRef.current) {
@@ -3869,7 +3868,7 @@ export function HostPage({
       setSelectedCreatePresetId(null);
       if (prevPreset) {
         if (editName === prevPreset.role) {
-          setEditName(mustCreatePrimaryBot ? DEFAULT_PRIMARY_ROLE : '');
+          setEditName(mustCreatePrimaryBot ? t('主 Bot', 'Primary Bot') : '');
         }
         if (editSubtitle === prevPreset.description) {
           setEditSubtitle('');
@@ -7499,6 +7498,8 @@ export function HostPage({
           remoteConnected={remoteConnected}
           hasLocalHost={Boolean(localHost)}
           hasConfiguredCenter={hasConfiguredCenter}
+          needsPairing={inTauriUi && centerConn.initialized && !centerConn.hasSavedCenter &&
+            !centerConn.displayReady && !centerConn.connecting}
           botsHydrated={botsHydrated}
           roomConversationsHydrated={roomConversationsHydrated}
           roomConversationsError={roomConversationsError}
