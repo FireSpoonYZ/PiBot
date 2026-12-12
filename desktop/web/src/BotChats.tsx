@@ -7413,6 +7413,24 @@ export function BotChats({
     return devices.find((d) => d.deviceId === deviceId)?.online ?? false;
   }
 
+  function renderChatListItem(chatKey: string, pinned: boolean, rowNode: ReactNode) {
+    return (
+      <li key={chatKey}>
+        {pinned ? (
+          <SortablePinnedChat
+            chatKey={chatKey}
+            keys={visiblePinnedKeys}
+            onReorder={handleReorderPinned}
+          >
+            {rowNode}
+          </SortablePinnedChat>
+        ) : (
+          rowNode
+        )}
+      </li>
+    );
+  }
+
   function renderGroupRow(g: (typeof groupRows)[number], pinned: boolean) {
     const scopeId = g.scope.scope.scopeId;
     const chatKey = roomPinKey(scopeId);
@@ -7441,21 +7459,7 @@ export function BotChats({
         onOpenMenu={(position) => openContextMenu(position, { kind: 'group', group: g })}
       />
     );
-    return (
-      <li key={chatKey}>
-        {pinned ? (
-          <SortablePinnedChat
-            chatKey={chatKey}
-            keys={visiblePinnedKeys}
-            onReorder={handleReorderPinned}
-          >
-            {rowNode}
-          </SortablePinnedChat>
-        ) : (
-          rowNode
-        )}
-      </li>
-    );
+    return renderChatListItem(chatKey, pinned, rowNode);
   }
 
   function plainPreview(raw: string | null | undefined): string | undefined {
@@ -7505,21 +7509,7 @@ export function BotChats({
         onOpenMenu={(position) => openContextMenu(position, { kind: 'bot', bot: b })}
       />
     );
-    return (
-      <li key={chatKey}>
-        {pinned ? (
-          <SortablePinnedChat
-            chatKey={chatKey}
-            keys={visiblePinnedKeys}
-            onReorder={handleReorderPinned}
-          >
-            {rowNode}
-          </SortablePinnedChat>
-        ) : (
-          rowNode
-        )}
-      </li>
-    );
+    return renderChatListItem(chatKey, pinned, rowNode);
   }
 
   const contextMenuItems = useMemo<ConversationMenuItem[] | undefined>(() => {

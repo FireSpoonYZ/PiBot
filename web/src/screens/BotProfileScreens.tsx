@@ -1031,6 +1031,26 @@ export function BotSoulScreen({
     return registerOverlayBackHandler(() => handleBackRef.current());
   }, [interceptBack]);
 
+  function renderPresetSkills(skills: BotPresetItem['skills']) {
+    if (skills.length === 0) return null;
+    return (
+      <div className="bot-preset-skills">
+        {skills.map(skill => {
+          const ready = Boolean(skill.enabled && skill.installationId);
+          return (
+            <span
+              key={skill.packageId}
+              className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
+            >
+              {presetSkillLabel(skill)}
+              {!ready ? ` · ${t('未启用', 'Off')}` : ''}
+            </span>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <main className="grok-subpage grok-page-enter">
       <header className="grok-subpage-topbar">
@@ -1183,22 +1203,7 @@ export function BotSoulScreen({
                                 )}
                               </div>
                               <p className="bot-preset-desc">{preset.description}</p>
-                              {preset.skills.length > 0 && (
-                                <div className="bot-preset-skills">
-                                  {preset.skills.map(skill => {
-                                    const ready = Boolean(skill.enabled && skill.installationId);
-                                    return (
-                                      <span
-                                        key={skill.packageId}
-                                        className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
-                                      >
-                                        {presetSkillLabel(skill)}
-                                        {!ready ? ` · ${t('未启用', 'Off')}` : ''}
-                                      </span>
-                                    );
-                                  })}
-                                </div>
-                              )}
+                              {renderPresetSkills(preset.skills)}
                             </button>
                           </div>
                         );
@@ -1217,22 +1222,7 @@ export function BotSoulScreen({
                             {t('填入草稿', 'Fill draft')}
                           </Button>
                         </div>
-                        {selectedPreset.skills.length > 0 && (
-                          <div className="bot-preset-skills">
-                            {selectedPreset.skills.map(skill => {
-                              const ready = Boolean(skill.enabled && skill.installationId);
-                              return (
-                                <span
-                                  key={skill.packageId}
-                                  className={`bot-preset-skill-tag${ready ? '' : ' is-disabled'}`}
-                                >
-                                  {presetSkillLabel(skill)}
-                                  {!ready ? ` · ${t('未启用', 'Off')}` : ''}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
+                        {renderPresetSkills(selectedPreset.skills)}
                         <pre className="bot-preset-soul-preview">{selectedPreset.soul.trim()}</pre>
                         <p className="bot-soul-preset-note">
                           {t('仅填入人设草稿，保存后生效；模板关联的技能可在 Bot「技能」页单独开启或关闭。', 'Fills the persona draft only (tap Save to apply). Toggle preset skills separately in Bot Skills.')}
