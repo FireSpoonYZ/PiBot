@@ -10,6 +10,7 @@ import { webhookStore } from './webhooks.js';
 import { googleRulesStore } from './google-rules.js';
 import { dispatchStore } from './dispatch.js';
 import { pairingStore } from './pairing.js';
+import { readingSyncStore, removeReadingSyncDevice } from './reading-sync.js';
 import { createTaskStore } from './tasks.js';
 import { centerFilesStore } from './files.js';
 import {
@@ -1030,6 +1031,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ...googleRuleMethods,
       ...dispatchMethods,
       ...pairingStore(db, transaction),
+      ...readingSyncStore(db, transaction),
       ...createTaskStore({ db, transaction, afterCommit, listBotsSnapshot, listBotCapabilityDirectory }),
       ...centerFilesStore(db, transaction),
       ...memoryPolicyMethods,
@@ -2155,6 +2157,8 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ensureDeviceOAuthGrant(deviceId, { resetToken = false } = {}) {
         assertId(deviceId);
         return transaction(() => {
+          // Both explicit replacement and QR re-pair reset credentials here, unlike an OAuth toggle.
+          if (resetToken) removeReadingSyncDevice(db, deviceId);
           const now = new Date().toISOString();
           const row = db.prepare('SELECT device_id FROM device_oauth_grants WHERE device_id = ?').get(deviceId);
           if (!row) {
@@ -2174,6 +2178,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       revokeDeviceOAuthGrant(deviceId) {
         assertId(deviceId);
         return transaction(() => {
+          removeReadingSyncDevice(db, deviceId);
           const now = new Date().toISOString();
           db.prepare(`INSERT INTO device_oauth_grants (device_id, enabled, token_hash, scopes, created_at, updated_at)
             VALUES (?, 0, NULL, ?, ?, ?)

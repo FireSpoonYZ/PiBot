@@ -78,6 +78,28 @@ const string = { type: 'string', minLength: 1 };
 /** Wire-bound identifiers: request/scope/set/admission IDs stay inside existing ID limits. */
 const boundedId = { type: 'string', minLength: 1, maxLength: 128 };
 const revision = { type: 'integer', minimum: 0 };
+const readingKey = { type: 'string', pattern: '^[0-9a-f]{64}$' };
+const readingSyncSchema = {
+  type: 'object', required: ['keys'], additionalProperties: false,
+  properties: {
+    groupId: { type: 'string' },
+    keys: { type: 'array', maxItems: 256, items: readingKey },
+    updates: {
+      type: 'array', maxItems: 256,
+      items: {
+        type: 'object', required: ['key', 'position'], additionalProperties: false,
+        properties: { key: readingKey, position: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
+      },
+    },
+    pins: {
+      type: 'object', required: ['revision', 'keys'], additionalProperties: false,
+      properties: {
+        revision: { ...revision, maximum: Number.MAX_SAFE_INTEGER },
+        keys: { type: 'array', maxItems: 128, uniqueItems: true, items: readingKey },
+      },
+    },
+  },
+};
 const providerSchema = {
   type: 'object', required: ['name', 'api', 'baseUrl', 'credentialRef', 'enabled'],
   properties: { id: string, name: string, api: string, baseUrl: { type: 'string' }, credentialRef: { anyOf: [string, { type: 'null' }] }, enabled: { type: 'boolean' }, revision, native: { type: 'boolean' }, configured: { type: 'boolean' }, custom: { type: 'object' } },
@@ -278,18 +300,26 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     if (ownerActions) retainOwnerAction(ownerActions, method, path, handler);
     return app.route({ method, url: path, onRequest: write ? mutation : owner, handler, ...(bodyLimit !== undefined ? { bodyLimit } : {}) });
   };
-  const presentDevice = (device) => {
+  store.pruneReadingSyncDevices(bridge.registry.get);
+  const passwordOwner = req => req.session?.get('owner') === true && req.session.get('passwordVerified') === true &&
+    !req.oauthDeviceId && !req.headers.authorization;
+  const readingCredentialVersion = reg => configTag('reading-sync', reg.deviceId, [reg.createdAt, reg.credentialVersion]);
+  const presentDevice = (device, includeReadingSync = false) => {
     if (!device) return device;
     const reg = bridge.registry.get(device.deviceId);
     return {
       ...device,
       ...(reg?.platform ? { platform: reg.platform } : {}),
       oauthAdminEnabled: store.isDeviceOAuthGrantEnabled(device.deviceId),
+      ...(includeReadingSync && reg?.revokedAt === null ? {
+        readingSyncEnabled: store.isReadingSyncEnabled(reg),
+        readingSyncCredentialVersion: readingCredentialVersion(reg),
+      } : {}),
     };
   };
-  const listOwnerDevices = () => bridge.listDevices().map(presentDevice);
+  const listOwnerDevices = (includeReadingSync = false) => bridge.listDevices().map(device => presentDevice(device, includeReadingSync));
   const listHostDirectoryDevices = () => (typeof bridge.listDirectoryDevices === 'function'
-    ? bridge.listDirectoryDevices().map(presentDevice)
+    ? bridge.listDirectoryDevices().map(device => presentDevice(device))
     : listOwnerDevices());
   const changed = (result, deviceId) => { deviceId ? notify(deviceId) : notifyAll(); return result; };
 
@@ -463,7 +493,26 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   }, true);
   route('GET', '/api/model-config', () => store.getModelConfig());
   route('PUT', '/api/model-config', putGlobalModelConfig, true);
-  route('GET', '/api/devices', () => listOwnerDevices());
+  route('GET', '/api/devices', req => listOwnerDevices(req.query.readingSync === '1' && passwordOwner(req)));
+  // A trust decision, not a reusable owner operation or a center:admin permission.
+  app.put('/api/devices/:deviceId/reading-sync', {
+    onRequest: [requireOwner, (req, reply, done) => {
+      if (!passwordOwner(req)) fail('FORBIDDEN', 'Password login required');
+      return app.csrfProtection(req, reply, done);
+    }],
+    bodyLimit: 1024,
+  }, req => {
+    const { deviceId } = req.params;
+    const reg = deviceId === bridge.deviceId ? null : bridge.registry.get(deviceId);
+    if (!reg || reg.revokedAt !== null) fail('NOT_FOUND', 'Device not found');
+    const body = object(req.body);
+    if (Object.keys(body).some(key => key !== 'enabled' && key !== 'credentialVersion') ||
+        typeof body.enabled !== 'boolean' || typeof body.credentialVersion !== 'string') fail('INVALID_ARGUMENT', 'Invalid reading sync grant');
+    if (body.credentialVersion !== readingCredentialVersion(reg)) fail('REVISION_CONFLICT', 'Reload devices before changing access');
+    store.pruneReadingSyncDevices(bridge.registry.get);
+    store.setReadingSyncEnabled(reg, body.enabled);
+    return { enabled: body.enabled };
+  });
   // 所有者登记/重绑设备：令牌只在本响应中返回一次，中心只保存其哈希，不写日志。
   route('POST', '/api/devices', (req, reply) => {
     const { displayName, platform, deviceId: requestedId, replaceExisting, deviceToken: requestedToken } = deviceRegistration(req.body);
@@ -1066,6 +1115,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     qrChallenges.delete(challengeId);
     req.session.regenerate();
     req.session.set('owner', true);
+    req.session.set('passwordVerified', false);
     req.session.set('ownerSessionId', randomBytes(16).toString('base64url'));
     return { status: 'approved', authenticated: true, csrfToken: reply.generateCsrf() };
   });
@@ -1137,6 +1187,19 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }
     scheduleTaskReconcile(id);
     return result;
+  });
+  app.post('/api/host/reading-sync', {
+    onRequest: authenticate,
+    bodyLimit: 64 * 1024,
+    config: { rateLimit: { hook: 'preHandler', max: 120, timeWindow: '1 minute', keyGenerator: req => req.centerDevice.deviceId } },
+  }, (req, reply) => {
+    const body = validate(readingSyncSchema, req.body);
+    // Credentials may have changed while the request body was in flight.
+    const { deviceId, token } = req.centerDevice;
+    const device = bridge.registry.authenticate(deviceId, token);
+    if (!device) fail('UNAUTHENTICATED', 'Device authentication required');
+    reply.header('Cache-Control', 'no-store');
+    return store.syncReading(device, body);
   });
   host('GET', '/api/host/bot-presets', botPresets);
   host('GET', '/api/host/bot-directory', req => {

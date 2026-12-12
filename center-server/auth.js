@@ -1,4 +1,4 @@
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import secureSession from '@fastify/secure-session';
 import csrfProtection from '@fastify/csrf-protection';
@@ -56,6 +56,9 @@ export async function registerAuth(app, { sessionKey, ownerPasswordHash, onOwner
     }
   } catch { /* Keep default decorator if non-configurable. */ }
   await app.register(rateLimit, { global: false });
+  // Version for invalidating open editors, never expose the owner's session identifier.
+  const sessionVersion = session => createHmac('sha256', sessionKey)
+    .update('center-ui-session:').update(session.get('ownerSessionId')).digest('base64url');
   app.get('/api/session', async (req, reply) => {
     if (hasOAuthBearerAttempt(req)) {
       const oauthDeviceId = verifyOAuthBearer(req, app);
@@ -72,7 +75,7 @@ export async function registerAuth(app, { sessionKey, ownerPasswordHash, onOwner
         req.session.set('ownerSessionId', randomBytes(16).toString('base64url'));
       }
     }
-    return { authenticated, csrfToken: reply.generateCsrf() };
+    return { authenticated, csrfToken: reply.generateCsrf(), ...(authenticated ? { sessionVersion: sessionVersion(req.session) } : {}) };
   });
   app.post('/api/session', { onRequest: app.csrfProtection, config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
     const password = req.body?.password;
@@ -81,8 +84,9 @@ export async function registerAuth(app, { sessionKey, ownerPasswordHash, onOwner
     if (!timingSafeEqual(actual, expected)) return reply.code(401).send({ error: { code: 'UNAUTHENTICATED', message: 'Invalid credentials' } });
     req.session.regenerate();
     req.session.set('owner', true);
+    req.session.set('passwordVerified', true);
     req.session.set('ownerSessionId', randomBytes(16).toString('base64url'));
-    return { authenticated: true, csrfToken: reply.generateCsrf() };
+    return { authenticated: true, csrfToken: reply.generateCsrf(), sessionVersion: sessionVersion(req.session) };
   });
   app.delete('/api/session', { onRequest: [requireOwner, app.csrfProtection] }, async (req, reply) => {
     const ownerSessionId = req.session?.get?.('ownerSessionId');
