@@ -80,7 +80,6 @@ export function ConversationRow({
   const category = groupLabel === title ? undefined : groupLabel;
   const subtitle = preview?.trim() || (deviceLabel ? undefined : category);
   const status = offline === false ? undefined : connectionLabel;
-  const summary = [deviceLabel, subtitle].filter(Boolean).join(' · ');
   const description = [
     pinned && t('已置顶', 'Pinned'),
     unread && t('未读', 'Unread'),
@@ -91,7 +90,6 @@ export function ConversationRow({
   const row = (
     <button
       aria-current={selected ? 'page' : undefined}
-      aria-label={[title, time, status, summary].filter(Boolean).join(' ')}
       aria-keyshortcuts={onOpenMenu ? 'Shift+F10' : undefined}
       aria-describedby={description ? descriptionId : undefined}
       className={cn(
@@ -117,7 +115,7 @@ export function ConversationRow({
           <span className="gbot-conversation-row__title" title={title}>{title}</span>
           {time ? <span className="gbot-conversation-row__time tabular-nums">{time}</span> : null}
         </span>
-        {summary || status ? (
+        {deviceLabel || subtitle || status ? (
           <span className="gbot-conversation-row__summary">
             {status ? <span className="gbot-conversation-row__status" title={status}>{status}</span> : null}
             {deviceLabel ? <span className="gbot-conversation-row__device" title={deviceLabel}>{deviceLabel}</span> : null}
