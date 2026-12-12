@@ -1,8 +1,9 @@
 // 使用 Host 的调度规则与时区预览执行时间。保存仍走 scheduleTask 的 CAS 协议。
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   getDefaultScheduleCalendar,
+  ScheduleCalendar,
   ScheduleRule,
   type ScheduleCalendarDescription,
   type ScheduleRepeat,
@@ -88,10 +89,10 @@ function formatRepeatLabel(task: ScheduleTaskItem, t: TextFn): string {
   }
 }
 
-function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeYear: boolean): string | null {
+function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeYear: boolean, t: TextFn): string | null {
   if (!nextRunAt || nextRunAt <= 0 || !timeZone) return null;
   try {
-    return new Intl.DateTimeFormat('zh-CN', {
+    return new Intl.DateTimeFormat(t('zh-CN', 'en-US'), {
       timeZone,
       year: includeYear ? 'numeric' : undefined,
       month: '2-digit',
@@ -105,7 +106,7 @@ function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeY
   }
 }
 
-function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: string) {
+function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: string, t: TextFn) {
   if (!draft.enabled || now === null || !timeZone) return null;
   try {
     const rule = ScheduleRule.fromJson(scheduleRuleFields(draft));
@@ -113,8 +114,18 @@ function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: stri
     const next = rule.nextAfter(now, timeZone, calendar);
     const calendarInfo: ScheduleCalendarDescription = {};
     calendar.describe(calendarInfo, rule, now, next, timeZone);
-    const time = formatNextRun(next, timeZone, draft.repeat === 'once' && Boolean(draft.date));
-    return time ? { time, ...calendarInfo } : null;
+    const time = formatNextRun(next, timeZone, draft.repeat === 'once' && Boolean(draft.date), t);
+    if (!time) return null;
+    if (!calendarInfo.calendarNotice) return { time };
+    const reason = ScheduleCalendar.supports(timeZone)
+      ? 'Holiday data is unavailable for this period.'
+      : 'Holiday calendars are not supported in this time zone.';
+    const fallback = draft.repeat === 'statutoryWorkday' ? 'Monday to Friday' : 'Saturday and Sunday';
+    const notice = t(
+      `${calendarInfo.calendarNotice}，${calendarInfo.calendarFallback}。`,
+      `${reason} Using ${fallback} for now.`,
+    );
+    return { time, notice };
   } catch {
     return null;
   }
@@ -149,6 +160,8 @@ export function BotSchedules({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+  const editorTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreEditorFocus = useRef(false);
   const [validationIssue, setValidationIssue] = useState<ScheduleDraftValidationIssue | null>(null);
   /** 自定义星期选择展开态：repeat=weekly 且非周一~五/周末预设时为 true。 */
   const [customWeekdays, setCustomWeekdays] = useState(false);
@@ -264,7 +277,14 @@ export function BotSchedules({
     }
   }
 
+  useLayoutEffect(() => {
+    if (editing || !restoreEditorFocus.current) return;
+    restoreEditorFocus.current = false;
+    editorTriggerRef.current?.focus();
+  }, [editing]);
+
   function closeEditor() {
+    restoreEditorFocus.current = true;
     setValidationIssue(null);
     editSessionRef.current += 1;
     setEditing(null);
@@ -428,9 +448,7 @@ export function BotSchedules({
     }
     setValidationIssue(null);
     if (built.input === null) {
-      editSessionRef.current += 1;
-      setEditing(null);
-      setEditBaseline(null);
+      closeEditor();
       setError(null);
       setNotice(null);
       return;
@@ -474,7 +492,7 @@ export function BotSchedules({
   const targetNow = online && hostClock
     ? hostClock.now + Math.max(0, previewSample - hostClock.sampledAt)
     : null;
-  const preview = editing ? previewNextRun(draft, targetNow, timeZone) : null;
+  const preview = editing ? previewNextRun(draft, targetNow, timeZone, t) : null;
 
   return (
     <div className="bot-schedules-panel">
@@ -496,7 +514,7 @@ export function BotSchedules({
             <RefreshCw aria-hidden="true" />
           </IconButton>
           {!editing ? (
-            <button type="button" className="ui-btn is-sm is-primary" onClick={openCreate} disabled={!online || busy}>
+            <button type="button" ref={draft.id ? undefined : editorTriggerRef} className="ui-btn is-sm is-primary" onClick={openCreate} disabled={!online || busy}>
               <Plus size={14} aria-hidden="true" />
               {t('新建定时任务', 'New schedule')}
             </button>
@@ -744,11 +762,7 @@ export function BotSchedules({
                 : targetNow === null || !timeZone
                   ? t('等待目标设备提供时间与时区。', 'Waiting for target device clock and timezone.')
                   : t('请填写有效的执行时间与周期以预览。', 'Enter a valid time and repeat rule to preview.')}
-            {preview?.calendarNotice ? (
-              <p className="bot-sched-hint">
-                {preview.calendarNotice}{preview.calendarFallback ? `，${preview.calendarFallback}。` : '。'}
-              </p>
-            ) : null}
+            {preview?.notice ? <p className="bot-sched-hint">{preview.notice}</p> : null}
           </div>
           <div className="bot-sched-form-actions">
             <button type="button" className="ui-btn is-primary" onClick={() => void saveDraft()} disabled={busy || !online}>
@@ -765,7 +779,7 @@ export function BotSchedules({
           <span>
             {loading
               ? t('正在读取定时任务…', 'Loading schedules…')
-              : t('暂无定时任务。可以新建任务，或在对话中交给智能体。', 'No schedules yet. Create one here or ask the agent in chat.')}
+              : t('暂无定时任务。也可以在对话里让 Bot 创建。', 'No schedules yet. You can also ask the Bot to create one in chat.')}
           </span>
         </div>
       ) : (
@@ -773,7 +787,7 @@ export function BotSchedules({
         <div className="bot-sched-list">
           {tasks.map((task) => {
             const isEnabled = task.enabled !== false;
-            const nextRun = formatNextRun(task.nextRunAt, timeZone, Boolean(task.date));
+            const nextRun = formatNextRun(task.nextRunAt, timeZone, Boolean(task.date), t);
             const title = task.title || t('未命名定时任务', 'Untitled schedule');
             const latestStatus = task.latestRun?.status;
             const runNotice = latestStatus === 'unconfirmed'
@@ -789,6 +803,7 @@ export function BotSchedules({
                   <button
                     type="button"
                     className="bot-sched-card-body"
+                    ref={draft.id === task.id ? editorTriggerRef : undefined}
                     disabled={!online || busy}
                     onClick={() => void openEdit(task)}
                   >

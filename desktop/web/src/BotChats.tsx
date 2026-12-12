@@ -6049,7 +6049,7 @@ function PrimaryChatPane({
                         <Icon size={18} aria-hidden="true" />
                         <span className="inspector-link-label">{label}</span>
                         {id === 'model' && (
-                          <span className={'inspector-link-value' + (modelSummary.tone === 'warn' ? ' model-summary-warn' : ' metadata')}>
+                          <span className="inspector-link-value" data-tone={modelSummary.tone}>
                             <span className="inspector-model-name" title={modelSummary.primaryText}>
                               {modelSummary.primaryText}
                             </span>

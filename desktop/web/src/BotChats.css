@@ -1047,12 +1047,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 48%;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
-.model-summary-warn {
+.inspector-link-value[data-tone="warn"] {
   color: var(--state-attention);
   font-weight: var(--weight-medium);
 }
@@ -1065,6 +1067,11 @@
   color: var(--ink-secondary);
 }
 .inspector-model-name { overflow: hidden; text-overflow: ellipsis; }
+.inspector-link-value:not([data-tone="normal"]) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
 .inspector-lifecycle {
   display: flex;
   flex-direction: column;

@@ -80,6 +80,7 @@ function pageShell(title, bodyHtml) {
     font: inherit; font-size: .9375rem; font-weight: 600; cursor: pointer; text-align: center; text-decoration: none;
     white-space: normal; overflow-wrap: anywhere;
   }
+  .actions span { display: inline-block; max-width: 100%; }
   .primary { background: var(--signal-primary); color: var(--signal-primary-ink); }
   button:focus-visible, a:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
   @media (hover: hover) { button:hover, a:hover { text-decoration: underline; } }
