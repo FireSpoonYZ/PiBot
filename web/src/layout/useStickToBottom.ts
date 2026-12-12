@@ -38,6 +38,16 @@ export function isScrollNearBottom(
   return distance <= thresholdPx;
 }
 
+function readBottom(el: HTMLElement, content?: HTMLElement | null) {
+  const { scrollHeight, clientHeight } = el;
+  return {
+    top: Math.max(0, scrollHeight - clientHeight),
+    width: (content ?? el).clientWidth,
+    clientHeight,
+    scrollHeight,
+  };
+}
+
 /** Observe both viewport and content so keyboard, composer and message growth pin before paint. */
 export function useStickToBottom(
   scrollRef: RefObject<HTMLElement | null>,
@@ -63,12 +73,12 @@ export function useStickToBottom(
   const onStickChangeRef = useRef<((stuck: boolean) => void) | undefined>(onStickChange);
   onStickChangeRef.current = onStickChange;
 
-  const pinnedTopRef = useRef<number | null>(null);
+  const pinnedRef = useRef<ReturnType<typeof readBottom> | null>(null);
   const smoothRef = useRef<{ lastTop: number; expiresAt: number } | null>(null);
 
   const setStuck = useCallback((next: boolean) => {
     if (!next) {
-      pinnedTopRef.current = null;
+      pinnedRef.current = null;
       smoothRef.current = null;
     }
     if (isStuckRef.current === next) return;
@@ -77,19 +87,22 @@ export function useStickToBottom(
     onStickChangeRef.current?.(next);
   }, []);
 
-  const pinToBottom = useCallback((scrollEl: HTMLElement, behavior: ScrollBehavior) => {
-    const height = scrollEl.scrollHeight;
-    pinnedTopRef.current = Math.max(0, height - scrollEl.clientHeight);
+  const pinToBottom = useCallback((
+    scrollEl: HTMLElement,
+    bottom: ReturnType<typeof readBottom>,
+    behavior: ScrollBehavior,
+  ) => {
+    pinnedRef.current = bottom;
     if (behavior === 'smooth' && typeof scrollEl.scrollTo === 'function' &&
         !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       smoothRef.current = {
         lastTop: scrollEl.scrollTop,
         expiresAt: Date.now() + SMOOTH_PROGRAMMATIC_GUARD_MS,
       };
-      scrollEl.scrollTo({ top: height, behavior: 'smooth' });
+      scrollEl.scrollTo({ top: bottom.scrollHeight, behavior: 'smooth' });
     } else {
       smoothRef.current = null;
-      scrollEl.scrollTop = height;
+      scrollEl.scrollTop = bottom.scrollHeight;
     }
   }, []);
 
@@ -99,22 +112,25 @@ export function useStickToBottom(
         typeof arg === 'string' ? { behavior: arg } : (arg ?? {});
       if (opts.forceStick ?? true) setStuck(true);
       const scrollEl = scrollRef.current;
-      if (!scrollEl || scrollEl.clientHeight <= 0) return;
-      pinToBottom(scrollEl, opts.behavior ?? 'auto');
+      if (!scrollEl) return;
+      const bottom = readBottom(scrollEl, contentRef?.current);
+      if (bottom.clientHeight <= 0) return;
+      pinToBottom(scrollEl, bottom, opts.behavior ?? 'auto');
     },
-    [pinToBottom, scrollRef, setStuck],
+    [contentRef, pinToBottom, scrollRef, setStuck],
   );
 
   const syncPosition = useCallback((resized: boolean) => {
     if (!enabledRef.current || (resized && !isStuckRef.current)) return;
     const el = scrollRef.current;
-    if (!el || el.clientHeight <= 0) return;
+    if (!el) return;
+    const bottom = readBottom(el, contentRef?.current);
+    if (bottom.clientHeight <= 0) return;
 
-    const { scrollHeight, scrollTop, clientHeight } = el;
+    const scrollTop = el.scrollTop;
     const threshold = thresholdRef.current;
-    const maxTop = Math.max(0, scrollHeight - clientHeight);
-    if (isScrollNearBottom(scrollHeight, scrollTop, clientHeight, threshold)) {
-      pinnedTopRef.current = maxTop;
+    if (isScrollNearBottom(bottom.scrollHeight, scrollTop, bottom.clientHeight, threshold)) {
+      pinnedRef.current = bottom;
       smoothRef.current = null;
       setStuck(true);
       return;
@@ -122,7 +138,7 @@ export function useStickToBottom(
 
     // A queued scroll may arrive after growth, or a resize before the user's scroll event.
     // Compare with the last bottom, not the new one, to distinguish the two.
-    const pinnedTop = pinnedTopRef.current;
+    const pinned = pinnedRef.current;
     const smooth = smoothRef.current;
     if (smooth && Date.now() <= smooth.expiresAt) {
       if (scrollTop < smooth.lastTop - threshold) {
@@ -130,22 +146,24 @@ export function useStickToBottom(
         return;
       }
       smooth.lastTop = Math.max(smooth.lastTop, scrollTop);
-      if (!resized || maxTop === pinnedTop) return;
-    } else if (pinnedTop !== null && maxTop < pinnedTop - threshold) {
-      // A reflow can clamp scrollTop before an incoming message grows the list in the same frame.
-      pinToBottom(el, 'auto');
-      return;
-    } else if (pinnedTop !== null && scrollTop < pinnedTop - threshold) {
-      setStuck(false);
+      if (!resized || bottom.top === pinned?.top) return;
+    } else if (pinned && scrollTop < pinned.top - threshold) {
+      // A wider layout or taller viewport can clamp scrollTop before same-frame growth hides the shrink.
+      const expanded = bottom.width > pinned.width || bottom.clientHeight > pinned.clientHeight;
+      if (bottom.top < pinned.top - threshold || (isStuckRef.current && expanded)) {
+        pinToBottom(el, bottom, 'auto');
+      } else {
+        setStuck(false);
+      }
       return;
     }
 
     if (resized) {
-      pinToBottom(el, 'auto');
-    } else if (pinnedTop === null) {
+      pinToBottom(el, bottom, 'auto');
+    } else if (pinned === null) {
       setStuck(false);
     }
-  }, [pinToBottom, scrollRef, setStuck]);
+  }, [contentRef, pinToBottom, scrollRef, setStuck]);
 
   const handleScroll = useCallback(() => syncPosition(false), [syncPosition]);
 
@@ -165,7 +183,7 @@ export function useStickToBottom(
     state.observer = null;
     state.scrollEl = null;
     state.contentEl = null;
-    pinnedTopRef.current = null;
+    pinnedRef.current = null;
     smoothRef.current = null;
   }, []);
 

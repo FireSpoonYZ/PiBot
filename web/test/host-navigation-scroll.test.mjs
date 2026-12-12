@@ -181,13 +181,14 @@ test('hash mapping and syncLocationHash use replaceState without conflicting his
 
 test('main chat follows layout growth but not a reader 34px above the bottom', () => {
   const el = {
-    scrollHeight: 1000, clientHeight: 500, top: 0,
+    scrollHeight: 1000, clientHeight: 500, clientWidth: 320, top: 0,
     get scrollTop() { return this.top; },
     set scrollTop(value) { this.top = Math.min(value, this.scrollHeight - this.clientHeight); },
   };
+  const content = { clientWidth: 230 };
   let chat;
   renderToStaticMarkup(createElement(() => {
-    chat = useStickToBottom({ current: el });
+    chat = useStickToBottom({ current: el }, { current: content });
     return null;
   }));
   chat.scrollToBottom();
@@ -204,9 +205,29 @@ test('main chat follows layout growth but not a reader 34px above the bottom', (
   assert.equal(chat.isStuckRef.current, true);
   assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
 
+  el.scrollHeight = el.clientHeight + 1453;
+  chat.scrollToBottom();
+  content.clientWidth = 309;
+  el.scrollTop = 1237; // WebView2 clamped before the stream grew past the previous bottom.
+  el.scrollHeight = el.clientHeight + 1462;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, 1462);
+
+  el.clientHeight += 40;
+  el.scrollTop = el.scrollHeight - el.clientHeight;
+  el.scrollHeight += 50;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
+
   el.scrollTop -= 34;
   chat.handleScroll();
   assert.equal(chat.isStuckRef.current, false);
+  content.clientWidth = 320;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight - 34);
   el.scrollHeight += 24;
   el.scrollTop = el.scrollHeight - el.clientHeight - 8;
   chat.handleScroll();
