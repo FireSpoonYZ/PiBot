@@ -49,6 +49,7 @@ export interface CachedScopeConversation {
   scope: ScopeInfo;
   title: string;
   lastPreview: string;
+  lastMessageId?: string | null;
   /** undefined 表示尚未读到历史，null 表示确认没有消息。 */
   lastActivityAt?: string | null;
 }
@@ -60,6 +61,7 @@ export interface ScopeConversationCacheInput {
   scope: ScopeInfo;
   title: string;
   lastPreview: string;
+  lastMessageId?: string | null;
   lastActivityAt?: string | null;
 }
 
@@ -302,6 +304,7 @@ function sanitizeCachedScopeConversation(raw: unknown): CachedScopeConversation 
     lastPreview,
   };
 
+  if (typeof raw.lastMessageId === 'string' && raw.lastMessageId.length <= 256) item.lastMessageId = raw.lastMessageId;
   if (raw.lastActivityAt === null) {
     item.lastActivityAt = null;
   } else if (typeof raw.lastActivityAt === 'string' && raw.lastActivityAt.trim().length > 0) {

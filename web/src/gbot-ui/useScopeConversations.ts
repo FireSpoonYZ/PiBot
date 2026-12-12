@@ -85,6 +85,7 @@ export interface ScopeConversation {
   scope: ScopeInfo;
   title: string;
   lastPreview: string;
+  lastMessageId?: string | null;
   /** undefined 表示尚未读到历史，null 表示确认没有消息。 */
   lastActivityAt: string | null | undefined;
 }
@@ -251,6 +252,7 @@ function hydrateCachedScopeConversations(
       scope: entry.scope,
       title: entry.title,
       lastPreview: entry.lastPreview,
+      lastMessageId: entry.lastMessageId,
       lastActivityAt: entry.lastActivityAt,
     });
   }
@@ -270,6 +272,7 @@ function sameConversationList(
       x.api !== y.api ||
       x.title !== y.title ||
       x.lastPreview !== y.lastPreview ||
+      x.lastMessageId !== y.lastMessageId ||
       x.lastActivityAt !== y.lastActivityAt ||
       x.scope.scope.scopeId !== y.scope.scope.scopeId ||
       x.scope.scope.revision !== y.scope.scope.revision ||

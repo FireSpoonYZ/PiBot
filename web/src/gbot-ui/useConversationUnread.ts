@@ -62,7 +62,7 @@ export function useConversationUnread(
   const markRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string, messageId: string, kind: 'room' | 'dm') => {
     const key = kind + ':' + scopeId;
     const currentPoint = current.current.points.get(key);
-    const point = readPoint({ key, messageId: currentPoint?.stream ? messageId : undefined, lastMessageAt });
+    const point = readPoint({ key, messageId, lastMessageAt });
     if (!point || !currentPoint || !namespace || document.hidden || current.current.state !== state) return;
     // The mobile directory can be paused while the room itself advances.
     if (samePoint(currentPoint, point)) markViewed(point);
@@ -75,10 +75,14 @@ export function useConversationUnread(
 
   const unread = new Set<string>();
   const confirmed = new Set<string>();
+  const unreadAfter = new Map<string, number>();
   for (const point of points.values()) {
     const previous = state.markers.get(point.key);
-    if (isUnread(point, previous)) unread.add(point.key);
+    if (isUnread(point, previous)) {
+      unread.add(point.key);
+      if (point.stream && point.stream === previous?.stream) unreadAfter.set(point.key, previous.position);
+    }
     if (previous?.confirmed && samePoint(previous, point)) confirmed.add(point.key);
   }
-  return { unread, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows };
+  return { unread, unreadAfter, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows };
 }

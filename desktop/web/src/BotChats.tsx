@@ -2562,6 +2562,7 @@ function PrimaryChatPane({
   onQuestionnaireFocused,
   transcriptVisible = true,
   readPoint,
+  unreadAfter,
   onRead,
   centerInterrupted = false,
   pageActive = true,
@@ -2619,6 +2620,7 @@ function PrimaryChatPane({
   onQuestionnaireFocused?: (id: string) => void;
   transcriptVisible?: boolean;
   readPoint?: ReadPoint;
+  unreadAfter?: number;
   onRead: (point: ReadPoint) => void;
   centerInterrupted?: boolean;
   pageActive?: boolean;
@@ -4218,6 +4220,8 @@ function PrimaryChatPane({
     historyLineage: historyProof?.lineage,
     loadedAt: historyProof?.at,
     cutoff: clearedThroughEntryId,
+    boardId: boardResultId,
+    onBoardRead: onViewedResult,
     onRead,
   });
   // 上次已核对读取的尾游标（新 Host 用 primary-history-tail 只补新增，旧 Host 回退末页锚点续读）。
@@ -4449,6 +4453,18 @@ function PrimaryChatPane({
       if (isCurrentSession()) setRawLoading(false);
     }
   }, [historyApi, identity, isCurrentSession, loadRawLatest]);
+
+  // Directory updates also cover a lost live event. Let an in-flight read settle first.
+  const caughtUpReply = useRef('');
+  useEffect(() => {
+    const reply = bot.lastReply;
+    if (!historyOnline || !reply || !historyProof || rawLoading || rawError || reply.entryId <= clearedThroughEntryId) return;
+    const cursor = JSON.stringify([rawTailKey, reply.lineage, reply.entryId]);
+    if (caughtUpReply.current === cursor) return;
+    if (reply.lineage === historyProof.lineage && rawItemsRef.current.some(item => numericRawEntryId(item) === reply.entryId)) return;
+    caughtUpReply.current = cursor;
+    if (!latestFlightRef.current) void loadRawLatest(reply.lineage === historyProof.lineage ? 'tail' : 'full');
+  }, [bot.lastReply, rawTailKey, historyOnline, rawLoading, rawError, historyProof, clearedThroughEntryId, loadRawLatest]);
 
   // 历史水位补读：覆盖 busy 下降沿、合帧导致的 idle→idle 水位前移以及重连首帧补读。
   const historyCatchUpRef = useRef<PrimaryHistoryCatchUpState | null>(null);
@@ -5604,8 +5620,7 @@ function PrimaryChatPane({
         onActiveQuestionnaireChange={setActiveQuestionnaire}
         onQuoteReply={composer.attempt ? undefined : handleQuoteReply}
         transcriptScrollRef={transcriptScrollRef}
-        boardResultId={boardResultId}
-        onViewedResult={onViewedResult}
+        unreadAfter={historyProof?.lineage === bot.lastReply?.lineage ? unreadAfter : undefined}
         questionnaireRequestId={focusQuestionnaire}
         onQuestionnaireFocused={onQuestionnaireFocused}
         archived={isArchived}
@@ -7307,7 +7322,7 @@ export function BotChats({
     ...groupItems.map(group => ({
       key: roomPinKey(group.scope.scope.scopeId),
       lastMessageAt: group.lastActivityAt,
-      messageId: group.scope.summary?.lastMessageId,
+      messageId: group.lastMessageId,
     })),
   ], [bots, groupItems]);
   // 单栏列表只改变可见性与已读判定；pageActive 还控制编辑器身份，不能随列表开关重置。
@@ -7320,7 +7335,7 @@ export function BotChats({
   const viewingBotKey = chatWorkspaceActive && stageVisible && !stage && scopedApi && selectedBot && !selectedBot.archivedAt
     ? botPinKey(selectedBot.deviceId, selectedBot.botId)
     : null;
-  const { unread, points, confirmed, markViewed, markRoomHistoryViewed: onRoomHistoryViewed, onDmRows } = useConversationUnread(
+  const { unread, unreadAfter, points, confirmed, markViewed, markRoomHistoryViewed: onRoomHistoryViewed, onDmRows } = useConversationUnread(
     profileReady && profileKey ? profileKey : null, unreadRows, online ? api : undefined, chatPins,
   );
   useEffect(() => {
@@ -8833,6 +8848,7 @@ export function BotChats({
             }}
             transcriptVisible={activeModal === null && stageVisible}
             readPoint={viewingBotKey && !confirmed.has(viewingBotKey) ? points.get(viewingBotKey) : undefined}
+            unreadAfter={viewingBotKey ? unreadAfter.get(viewingBotKey) : undefined}
             onRead={markViewed}
             pageActive={chatWorkspaceActive && !stage}
             chatWorkspaceActive={chatWorkspaceActive && stageVisible}

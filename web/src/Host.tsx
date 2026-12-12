@@ -80,7 +80,7 @@ import {
 import { useCreateAttempts, useCreateBotAttempts } from './gbot-ui/useCreateAttempts';
 import { describeCreateFailure, dispatchCreate } from './connection/createOutcome';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
-import { useVisibleReply } from './gbot-ui/useVisibleReply';
+import { jumpToUnread, useVisibleReply } from './gbot-ui/useVisibleReply';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
@@ -2376,10 +2376,10 @@ export function HostPage({
     ...roomConversations.map(room => ({
       key: roomPinKey(room.scope.scope.scopeId),
       lastMessageAt: room.lastActivityAt,
-      messageId: room.scope.summary?.lastMessageId,
+      messageId: room.lastMessageId,
     })),
   ], [allBotItems, roomConversations, botPinKey, roomPinKey]);
-  const { unread: unreadConversationKeys, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
+  const { unread: unreadConversationKeys, unreadAfter, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
     unreadNamespace, unreadRows,
     active && remoteConnected && centerConn.ready ? remoteClientRef.current?.api : undefined, chatPins,
   );
@@ -2711,7 +2711,7 @@ export function HostPage({
     botKey: string,
     scopeKey: string,
     result: BotHistoryReadResult,
-    options?: { updateMeta?: boolean },
+    options?: { updateMeta?: boolean; observedAt?: string },
   ) => {
     if (result.clearedThroughEntryId !== undefined) {
       applyCutoff(botKey, scopeKey, result.clearedThroughEntryId, { recordZero: true });
@@ -2725,6 +2725,7 @@ export function HostPage({
     if (currentChatScope.current === scopeKey) {
       chatHistoryRef.current = filteredItems;
       setChatHistory(filteredItems);
+      setHistoryProof({ scope: scopeKey, lineage: result.historyLineage, at: options?.observedAt });
     }
     if (options?.updateMeta) {
       const lastTurn = parseHistoryEntries(filteredItems, cutoff).at(-1);
@@ -3205,8 +3206,7 @@ export function HostPage({
           if (result === null && isCurrent()) result = await start();
           if (!isCurrent()) return;
           if (result) {
-            applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true });
-            setHistoryProof({ scope: scopeKey, lineage: result.historyLineage, at: bot.lastActivityAt });
+            applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true, observedAt: bot.lastActivityAt });
           }
           setChatHistoryError(result ? '' : historyErrorText);
         } catch (error) {
@@ -5906,10 +5906,19 @@ export function HostPage({
   const activeLiveToolName = activeLiveTool?.name ?? null;
 
   const prevChatBusyRef = useRef(false);
+  const caughtUpReply = useRef('');
   useEffect(() => {
     const wasBusy = prevChatBusyRef.current;
     prevChatBusyRef.current = isBotBusy;
-    if (!wasBusy || isBotBusy || screen !== 'chat' || !active || !activeBot) return;
+    if (isBotBusy || screen !== 'chat' || !active || !activeBot || centerRevoked || !chatTransportReady || activeBot.online === false) return;
+    // A fast turn on another device can start and finish between two idle live snapshots.
+    const reply = activeBot.lastReply;
+    const cursor = reply && JSON.stringify([activeChatScope, reply.lineage, reply.entryId]);
+    const missed = cursor && caughtUpReply.current !== cursor && !chatHistoryLoading && !chatLoadError &&
+      historyProof?.scope === activeChatScope && reply.entryId > currentClearedAfter &&
+      (historyProof.lineage !== reply.lineage || maxHistoryEntryId(chatHistoryRef.current) < reply.entryId);
+    if (!wasBusy && !missed) return;
+    if (cursor) caughtUpReply.current = cursor;
     if (document.hidden) {
       chatNeedsResumeSyncRef.current = true;
       return;
@@ -5933,20 +5942,24 @@ export function HostPage({
     void (!scopeKey ? Promise.resolve(null) : go())
       .then(result => {
         if (result && scopeStillCurrent()) {
-          applyFetchedHistory(targetBot.key, scopeKey, result, { updateMeta: true });
+          applyFetchedHistory(targetBot.key, scopeKey, result, { updateMeta: true, observedAt: targetBot.lastActivityAt });
         }
         if ((result === null || shared) && scopeStillCurrent()) {
           void go().then(follow => {
             if (follow && scopeStillCurrent()) {
-              applyFetchedHistory(targetBot.key, scopeKey, follow, { updateMeta: true });
+              applyFetchedHistory(targetBot.key, scopeKey, follow, { updateMeta: true, observedAt: targetBot.lastActivityAt });
             }
           }).catch(() => {});
         }
       })
-      .catch(() => {
-        // Ignore background refresh error
+      .catch(error => {
+        if (!scopeStillCurrent()) return;
+        invalidateAccess(error);
+        const t = tRef.current;
+        setChatHistoryError(t('历史记录暂时无法加载，正在重试…', 'History temporarily unavailable; retrying…'));
       });
-  }, [isBotBusy, screen, active, activeBot, applyFetchedHistory]);
+  }, [isBotBusy, screen, active, activeBot, activeChatScope, centerRevoked, chatTransportReady,
+    chatHistoryLoading, chatLoadError, historyProof, currentClearedAfter, applyFetchedHistory, invalidateAccess]);
 
   const chatTargetOnline = Boolean(
     activeBot &&
@@ -7595,8 +7608,16 @@ export function HostPage({
           chatAdmissionText={chatAdmissionText}
           chatLoadError={centerRevoked ? t('请重新连接中心', 'Reconnect to the center') : chatLoadError}
           clearNotice={clearNotice}
+          showJump={!chatStick.isStuck && visibleTurns.length > 0}
           chatHasNewContent={chatHasNewContent}
-          onJumpToLatest={jumpToLatestMessages}
+          onJumpToLatest={() => {
+            if (chatHasNewContent && proof?.lineage === activeBot?.lastReply?.lineage &&
+                jumpToUnread(chatScrollRef.current, unreadAfter.get(activeReadKey))) {
+              setChatHasNewContent(false);
+            } else {
+              jumpToLatestMessages();
+            }
+          }}
           onOpenLearnedSkills={() => {
             saveCurrentChatAnchor();
             nav.push({ screen: 'bot-skills', botKey: chatScreenBot.key });

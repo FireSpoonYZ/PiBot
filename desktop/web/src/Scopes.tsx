@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { isMessageExposed } from '../../../web/src/gbot-ui/useVisibleReply';
 import {
   ArrowDown,
   MessageSquare,
@@ -1359,17 +1360,24 @@ function ScopeDetail({
     const check = () => {
       if (document.hidden || !list.clientHeight || !listAtBottom() || list.closest('[inert], [aria-hidden="true"]')) return;
       const last = list.querySelector<HTMLElement>(`[data-scope-message="${CSS.escape(latestMessage.messageId)}"]`);
-      if (!last) return;
-      const rect = last.getBoundingClientRect();
-      const frame = list.getBoundingClientRect();
-      if (!rect.width || rect.bottom <= frame.top || rect.top >= frame.bottom) return;
+      if (!last || !isMessageExposed(list, last)) return;
       onHistoryViewed(latestMessage.scopeId, latestMessage.createdAt, latestMessage.messageId, isRoom ? 'room' : 'dm');
     };
-    const timer = setTimeout(check, 180);
-    list.addEventListener('scroll', check, { passive: true });
+    let timer = setTimeout(check, 180);
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(check, 180);
+    };
+    list.addEventListener('scroll', schedule, { passive: true });
+    document.addEventListener('focusin', schedule);
+    document.addEventListener('click', schedule, true);
+    document.addEventListener('keyup', schedule);
     return () => {
       clearTimeout(timer);
-      list.removeEventListener('scroll', check);
+      list.removeEventListener('scroll', schedule);
+      document.removeEventListener('focusin', schedule);
+      document.removeEventListener('click', schedule, true);
+      document.removeEventListener('keyup', schedule);
     };
   }, [isRoom, pageActive, docVisible, showSettings, histLoading, histError, newCount, latestMessage, scope.scope.scopeId, onHistoryViewed]);
 
@@ -2382,7 +2390,7 @@ export function Scopes({
     onDmRows(rowConversations.map(item => ({
       key: 'dm:' + item.scope.scope.scopeId,
       lastMessageAt: item.lastActivityAt,
-      messageId: item.scope.summary?.lastMessageId,
+      messageId: item.lastMessageId,
     })));
   }, [onDmRows, pageActive, rowConversations]);
   const scopesSeqRef = useRef(0);
@@ -2485,7 +2493,7 @@ export function Scopes({
       }
     });
     return () => { cancelled = true; };
-  }, [api, sess, identity, selectedId, online, scopeKind, participant, handleScopeDeleted, detailRetryTick, t]);
+  }, [api, sess, identity, selectedId, online, scopeKind, participant?.botId, participant?.deviceId, handleScopeDeleted, detailRetryTick, t]);
 
   useEffect(() => {
     if (!identity || botsSessRef.current === sess || !api.transportConnected) return;

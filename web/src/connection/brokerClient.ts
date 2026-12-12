@@ -28,6 +28,7 @@ const REMOTE_BROKER_OPS = new Set<string>([
   'devices',
   'bot_directory',
   'bot_sync',
+  'center_reading_sync',
   'rename_device',
   'call',
   'settings_get',

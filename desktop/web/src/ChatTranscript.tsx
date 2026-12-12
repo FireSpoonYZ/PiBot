@@ -62,6 +62,7 @@ import {
 } from '../../../web/src/chat-enhancements';
 import type { ChatDensity } from '../../../web/src/composer-enhancements';
 import { useStickToBottom } from '../../../web/src/layout/useStickToBottom';
+import { jumpToUnread } from '../../../web/src/gbot-ui/useVisibleReply';
 import { copyToClipboard } from '../../../web/src/center-admin/primitives';
 import {
   getViewportSafeBounds,
@@ -150,8 +151,7 @@ export interface ChatTranscriptProps {
   onQuoteReply?: (payload: SelectionQuotePayload) => void;
   /** 可选透出滚动容器 ref（供引用跳转等功能使用）。 */
   transcriptScrollRef?: RefObject<HTMLElement | null>;
-  boardResultId?: string;
-  onViewedResult?: (id: string) => void;
+  unreadAfter?: number;
   questionnaireRequestId?: string;
   onQuestionnaireFocused?: (id: string) => void;
   archived: boolean;
@@ -391,8 +391,7 @@ export function ChatTranscript({
   onActiveQuestionnaireChange,
   onQuoteReply,
   transcriptScrollRef,
-  boardResultId,
-  onViewedResult,
+  unreadAfter,
   questionnaireRequestId,
   onQuestionnaireFocused,
   archived,
@@ -891,31 +890,6 @@ export function ChatTranscript({
   }, [viewMemoryKey, tailSignature, visibleTurns.length, isStuckRef, scrollToBottom]);
 
   useEffect(() => {
-    const root = scrollRef.current;
-    if (!root || !boardResultId || !onViewedResult || loading || error || disabled ||
-        typeof IntersectionObserver !== 'function') return;
-    const blocks = root.querySelectorAll(`[data-assistant-entry-id="${CSS.escape(boardResultId)}"]`);
-    if (!blocks.length) return;
-    let watching = true;
-    // Report the first positive intersection even when the block initially touches the viewport edge.
-    const observer = new IntersectionObserver((entries) => {
-      if (!watching || document.hidden || !root.isConnected || root.dataset.boardResultId !== boardResultId) return;
-      if (entries.some(({ target, intersectionRect }) =>
-        intersectionRect.width > 0 && intersectionRect.height > 0 && root.contains(target),
-      )) {
-        observer.disconnect();
-        watching = false;
-        onViewedResult(boardResultId);
-      }
-    }, { root, threshold: [0, Number.EPSILON] });
-    blocks.forEach(block => observer.observe(block));
-    return () => {
-      watching = false;
-      observer.disconnect();
-    };
-  }, [boardResultId, onViewedResult, visibleTurns, loading, error, disabled]);
-
-  useEffect(() => {
     if (!questionnaireRequestId || !onQuestionnaireFocused || interactionDisabled || loading || document.hidden) return;
     const questionnaire = scrollRef.current?.querySelector(
       `[data-active-questionnaire="${CSS.escape(questionnaireRequestId)}"]`,
@@ -1277,7 +1251,6 @@ export function ChatTranscript({
           className="desktop-transcript bot-chat-messages"
           ref={setScrollNode}
           onScroll={handleTranscriptScroll}
-          data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
           aria-label={t('对话消息', 'Conversation messages')}
         >
           <div ref={contentRef} className="desktop-transcript-content">
@@ -1396,6 +1369,7 @@ export function ChatTranscript({
             className={`desktop-jump-latest${hasUnseenBelow ? ' has-new' : ''}`}
             onClick={() => {
               setHasUnseenBelow(false);
+              if (hasUnseenBelow && jumpToUnread(scrollRef.current, unreadAfter)) return;
               scrollToBottom({
                 behavior: prefersReducedMotion() ? 'auto' : 'smooth',
                 forceStick: true,

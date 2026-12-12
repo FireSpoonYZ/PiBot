@@ -292,6 +292,7 @@ export interface ChatScreenProps {
   chatAdmissionText: string;
   chatLoadError: string;
   clearNotice: string;
+  showJump: boolean;
   chatHasNewContent: boolean;
   onJumpToLatest(): void;
   onOpenLearnedSkills(): void;
@@ -497,6 +498,7 @@ export function ChatScreen({
   chatAdmissionText,
   chatLoadError,
   clearNotice,
+  showJump,
   chatHasNewContent,
   onJumpToLatest,
   onOpenLearnedSkills,
@@ -2509,16 +2511,16 @@ export function ChatScreen({
       <footer ref={composerAreaRef} className="grok-chat-composer-area">
         {/* Floating jump-to-latest pill when scrolled away from bottom */}
         <div className="grok-composer-floating-dock">
-          {chatHasNewContent && !chatSearchOpen ? (
+          {showJump && !chatSearchOpen ? (
             <div className="bot-chat-jump-anchor">
               <button
                 type="button"
                 className="bot-chat-jump-latest"
-                aria-label={t('跳到最新消息', 'Jump to latest')}
+                aria-label={chatHasNewContent ? t('查看新消息', 'Jump to new messages') : t('回到底部', 'Jump to latest')}
                 onClick={onJumpToLatest}
               >
                 <span aria-hidden="true">↓</span>
-                <span>{t('新消息', 'New messages')}</span>
+                <span>{chatHasNewContent ? t('新消息', 'New messages') : t('回到底部', 'Jump to latest')}</span>
               </button>
             </div>
           ) : null}

@@ -210,7 +210,7 @@ export function ScopesSubpageScreen({
               return (
                 <div className="grok-scopes-mobile-container">
                   <Scopes
-                    key={`dm-${dmSource.identity?.profileId ?? 'local'}|${dmSource.identity?.generation ?? 0}|${participant.deviceId}|${participant.botId}`}
+                    key={`dm-${dmSource.identity?.profileId ?? 'local'}|${dmSource.identity?.kind ?? 'local'}|${participant.deviceId}|${participant.botId}`}
                     api={dmSource.api}
                     pageActive={active}
                     readOnly

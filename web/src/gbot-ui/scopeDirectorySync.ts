@@ -63,6 +63,8 @@ export type ScopeDetailSyncAction =
 export interface MergeableScopeRecord {
   scope: ScopeInfo;
   lastPreview: string;
+  /** Message UUID follows the preview; its replica-local cursor stays with the authority. */
+  lastMessageId?: string | null;
   lastActivityAt: string | null | undefined;
   online?: boolean;
 }
@@ -1115,7 +1117,9 @@ export function mergeScopeDirectoryRecords<T extends MergeableScopeRecord>(
   deletedScopeIds?: ReadonlySet<string>,
 ): T[] {
   const merged = new Map<string, T>();
-  for (const item of list) {
+  for (const record of list) {
+    const item = record.lastMessageId === undefined && record.scope.summary
+      ? { ...record, lastMessageId: record.scope.summary.lastMessageId } : record;
     const scopeId = item.scope.scope.scopeId;
     if (isScopeDeletedInfo(item.scope) || deletedScopeIds?.has(scopeId)) {
       merged.delete(scopeId);
@@ -1153,6 +1157,7 @@ export function mergeScopeDirectoryRecords<T extends MergeableScopeRecord>(
       merged.set(scopeId, {
         ...metaWinner,
         lastPreview: other.lastPreview,
+        lastMessageId: other.lastMessageId ?? null,
         lastActivityAt: other.lastActivityAt,
       });
     } else {
