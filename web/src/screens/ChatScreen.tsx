@@ -138,14 +138,13 @@ import {
   type TurnAdmissionStatus,
   type useSlashAutocomplete,
 } from '../hub/shared';
-import { RemotePendingComposer } from './RemotePendingComposer';
+import { RemotePendingComposer, type RemotePendingComposerProps } from './RemotePendingComposer';
 import type { CaptureRemoteQueueEditor } from '../queuedRecall';
 import {
   type ActionController,
   type ActiveEditingTurn,
   type BubbleActionTurnState,
   type ChatPending,
-  type ChatPendingEntry,
   type MobileBotItem,
   type PendingTaskChatAction,
   type RemoteTaskContext,
@@ -341,20 +340,8 @@ export interface ChatScreenProps {
   onRunSlashCommand(command: SlashCommandName): Promise<boolean>;
   onAbortRemote(): Promise<unknown>;
   remoteQueueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
-  onRemoteStarted(
-    requestId: string,
-    text: string,
-    attachmentIds: string[] | undefined,
-    delivery?: TurnDeliveryMode,
-    bodyParts?: BodyPart[],
-  ): void;
-  readRemoteRecoveryEntry(): ChatPendingEntry | undefined;
-  onRemotePersist(requestId: string): boolean;
-  onRemoteQueued(requestId: string, pendingId: string): void;
-  onRemoteAccepted(receipt: HostSubmission): void;
-  onRemoteUnconfirmed(requestId: string): void;
-  onRemoteClearPending(requestId: string): void;
-  onForceScrollBottom(): void;
+  updateRemoteRequest: RemotePendingComposerProps['updateRemoteRequest'];
+  readRecoveryEntry: RemotePendingComposerProps['readRecoveryEntry'];
   pendingRemoteQuote: { seq: number; text: string; mode?: 'quote' | 'append' } | null;
   onConsumedRemoteQuote(): void;
   onTaskMessageSent(rawText: string, capturedContext?: RemoteTaskContext): void;
@@ -517,14 +504,8 @@ export function ChatScreen({
   onRunSlashCommand,
   onAbortRemote,
   remoteQueueEditorRef,
-  onRemoteStarted,
-  readRemoteRecoveryEntry,
-  onRemotePersist,
-  onRemoteQueued,
-  onRemoteAccepted,
-  onRemoteUnconfirmed,
-  onRemoteClearPending,
-  onForceScrollBottom,
+  updateRemoteRequest,
+  readRecoveryEntry,
   pendingRemoteQuote,
   onConsumedRemoteQuote,
   onTaskMessageSent,
@@ -2449,15 +2430,9 @@ export function ChatScreen({
             onRequestStop={onRequestStop}
             onAbort={onAbortRemote}
             pending={activeChatScope && chatPending?.scopeKey === activeChatScope && chatPending.botKey === activeBot.key ? chatPending : undefined}
-            readRecoveryEntry={readRemoteRecoveryEntry}
+            readRecoveryEntry={readRecoveryEntry}
             blocked={sendingReceipt && (!chatPending || (chatPending.scopeKey === activeChatScope && chatPending.botKey === activeBot.key))}
-            onStarted={onRemoteStarted}
-            onPersist={onRemotePersist}
-            onQueued={onRemoteQueued}
-            onAccepted={onRemoteAccepted}
-            onUnconfirmed={onRemoteUnconfirmed}
-            onClearPending={onRemoteClearPending}
-            onUserSend={onForceScrollBottom}
+            updateRemoteRequest={updateRemoteRequest}
             pendingQuote={pendingRemoteQuote}
             onConsumedQuote={onConsumedRemoteQuote}
             pendingFileQuote={

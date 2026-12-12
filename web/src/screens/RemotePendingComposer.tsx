@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
-import {
-  BotHost,
-  type HostSubmission,
-  type TurnDeliveryMode,
-} from '../native';
+import { BotHost, type TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { sameBrokerTarget } from '../connection/identity.ts';
 import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
-import { useChatComposer } from '../../../desktop/web/src/chatComposer';
+import { useChatComposer, type ReconcileOutcome } from '../../../desktop/web/src/chatComposer';
 import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
+import type { RemoteRequestInput, RemoteRequestUpdate } from '../hub/chatPending';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
@@ -107,22 +104,10 @@ export interface RemotePendingComposerProps {
   /** 停止此 Bot：调用方等待 Promise；失败由调用方统一提示，此处不吞错。 */
   onAbort(): Promise<unknown>;
   onRequestStop(stop: () => void): void;
-  onAccepted(receipt: HostSubmission): void;
-  onStarted(
-    requestId: string,
-    text: string,
-    attachmentIds: string[] | undefined,
-    delivery?: TurnDeliveryMode,
-    bodyParts?: BodyPart[],
-  ): void;
-  onPersist(requestId: string): boolean;
-  onQueued(requestId: string, pendingId: string): void;
+  updateRemoteRequest(input: RemoteRequestInput, update: RemoteRequestUpdate): boolean;
   pending?: ChatPending;
   readRecoveryEntry(): ChatPendingEntry | undefined;
   blocked: boolean;
-  onUnconfirmed(requestId: string): void;
-  onClearPending(requestId: string): void;
-  onUserSend?(): void;
   pendingQuote?: { seq: number; text: string; mode?: 'quote' | 'append' } | null;
   onConsumedQuote?: () => void;
   pendingFileQuote?: { seq: number; files: CenterFileRecord[] } | null;
@@ -165,16 +150,10 @@ export function RemotePendingComposer({
   commandBusy,
   onAbort,
   onRequestStop,
-  onAccepted,
-  onStarted,
-  onPersist,
-  onQueued,
+  updateRemoteRequest,
   pending,
   readRecoveryEntry,
   blocked,
-  onUnconfirmed,
-  onClearPending,
-  onUserSend,
   pendingQuote,
   onConsumedQuote,
   pendingFileQuote,
@@ -663,12 +642,27 @@ export function RemotePendingComposer({
     }
   };
 
-  const reportRejected = (requestId: string, errorCode?: string, showNotice = true) => {
-    onClearPending(requestId);
-    if (!showNotice || !mountedRef.current) return;
-    setNotice(errorCode === 'AGY_HISTORY_CHANGED'
-      ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
-      : t('请求未被接收，详情见发送记录。', 'The request was not accepted. See Send Records for details.'), 'warning');
+  const commitDisposition = (input: RemoteRequestInput,
+    outcome: Pick<ReconcileOutcome, 'disposition' | 'receipt' | 'errorCode' | 'recordId'>,
+    notice: 'send' | 'recovery' | null) => {
+    const { disposition, errorCode } = outcome;
+    try {
+      if (!updateRemoteRequest(input, outcome) || !notice) return false;
+    } catch (error) {
+      if (!outcome.receipt) throw error;
+      api.reportError(error);
+      return false;
+    }
+    if (disposition === 'rejected') {
+      setNotice(errorCode === 'AGY_HISTORY_CHANGED'
+        ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
+        : t('请求未被接收，详情见发送记录。', 'The request was not accepted. See Send Records for details.'), 'warning');
+    } else if (disposition === 'queued') {
+      setNotice(notice === 'send'
+        ? t('消息仍在待发送列表中，请显式发送。', 'Message remains in the pending queue. Send it explicitly.')
+        : t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
+    }
+    return true;
   };
 
   const attempt = composer.attempt;
@@ -682,10 +676,10 @@ export function RemotePendingComposer({
   useEffect(() => {
     if (!unresolved || !submitted || recoveredAttempt.current === unresolved.id ||
         (pending && (pending.requestId !== submitted.requestId || pending.botKey !== ownerKey || pending.phase === 'accepted'))) return;
+    if (!pending && !updateRemoteRequest(submitted, { start: 'recovering', pendingId: unresolved.pendingId })) return;
+    if (pending?.phase === 'sending') updateRemoteRequest(submitted, { disposition: 'unconfirmed', recordId: unresolved.pendingId });
     recoveredAttempt.current = unresolved.id;
-    if (!pending) onStarted(submitted.requestId, submitted.text, submitted.attachments, submitted.delivery, submitted.bodyParts);
-    if (pending?.phase !== 'recovering') onUnconfirmed(submitted.requestId);
-  }, [unresolved, submitted, pending, ownerKey, onStarted, onUnconfirmed]);
+  }, [unresolved, submitted, pending, ownerKey, updateRemoteRequest]);
 
   useReceiptRecovery(JSON.stringify([composer.key, identity.generation, pending?.scopeKey, requestId]), Boolean(composer.key && requestId),
     online && api.transportConnected, async active => {
@@ -695,26 +689,17 @@ export function RemotePendingComposer({
       const input = { kind: 'primary' as const, targetDeviceId: identity.targetDeviceId, botId, requestId, text: pending.text,
         bodyParts: pending.bodyParts, attachments: pending.attachments, delivery: pending.delivery };
       if (submitted && !sameComposerInput(input, submitted)) return;
-      const sameView = () => mountedRef.current && composerKeyRef.current === composer.key && readRecoveryEntry() === entry &&
-        !sending.current && composerReceiptIdentityCurrent(api, identity);
+      const session = composerSessionRef.current;
+      const sameView = () => mountedRef.current && session === composerSessionRef.current && composerKeyRef.current === composer.key &&
+        readRecoveryEntry() === entry && !sending.current && composerReceiptIdentityCurrent(api, identity);
       const current = () => active() && sameView();
       const outcome = unresolved
         ? await composer.reconcile({ key: composer.key, attemptId: unresolved.id }, { current, silent: true, pendingId: pending.pendingId, knownReceipt: entry.receipt })
         : await readComposerReceipt(api, identity, input, pending.pendingId ?? null, () => !composerAttemptRef.current && current(), entry.receipt);
       // Finishing the hot handle can itself stop the poll; the parent entry still fences its UI effects.
       if (!sameView() || (!unresolved && (!active() || composerAttemptRef.current))) return;
-      if (outcome.action !== 'finished') {
-        if (outcome.recordId && !pending.pendingId) onQueued(requestId, outcome.recordId);
-        return;
-      }
-      if (outcome.disposition === 'rejected') reportRejected(requestId, outcome.errorCode ?? undefined);
-      else if (outcome.receipt) {
-        if (outcome.receipt !== entry.receipt) onAccepted(outcome.receipt);
-      } else {
-        onClearPending(requestId);
-        if (outcome.disposition === 'queued') {
-          setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
-        }
+      if (outcome.action === 'finished' || (outcome.recordId && !pending.pendingId)) {
+        commitDisposition(submitted ?? input, outcome, 'recovery');
       }
     });
 
@@ -872,42 +857,40 @@ export function RemotePendingComposer({
     });
     if (!started || started.attempt.input.kind !== 'primary') return;
     const input = started.attempt.input;
-    const { requestId } = input;
-    const current = () => mountedRef.current && composerKeyRef.current === started.key && composerReceiptIdentityCurrent(api, identity);
+    const session = composerSessionRef.current;
+    const current = () => mountedRef.current && session === composerSessionRef.current &&
+      composerKeyRef.current === started.key && composerReceiptIdentityCurrent(api, identity);
     sending.current = true;
     setSendingNow(true);
     setNotice('');
     try {
-      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => onQueued(requestId, id), current, async () => {
-        onStarted(requestId, input.text, input.attachments, input.delivery, input.bodyParts);
-        onUserSend?.();
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => {
+        updateRemoteRequest(input, { pendingId: id });
+      }, current, async () => {
+        const saveFailure = t('无法保存请求，未发送。', 'Cannot save request; not sent.');
+        if (!updateRemoteRequest(input, { start: 'sending' })) throw new Error(saveFailure);
         await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
         if (!current() || !composer.hasAttempt(started.handle)) throw new Error(t('连接或输入框已切换，未发送。', 'Connection or editor changed; not sent.'));
-        if (!onPersist(requestId)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
+        if (!updateRemoteRequest(input, { persist: true })) throw new Error(saveFailure);
         if (!api.transportConnected) {
           onOffline();
           throw new Error(t('目标离线，未发送。', 'Target offline; not sent.'));
         }
       });
-      // Ledger callbacks are scoped by the original requestId; transient UI belongs only to its source editor.
       if (result.kind === 'superseded') return;
       if (result.kind === 'not-sent') {
-        onClearPending(requestId);
+        updateRemoteRequest(input, { disposition: result.kind });
         if (current()) setNotice(errorText(result.error));
-      } else if (result.kind === 'queued') {
-        onClearPending(requestId);
-        if (current()) setNotice(t('消息仍在待发送列表中，请显式发送。', 'Message remains in the pending queue. Send it explicitly.'), 'info');
-      } else if (result.kind === 'rejected') {
-        reportRejected(requestId, result.record.lastError?.code, current());
-      } else if (result.kind === 'accepted') {
-        if (result.receipt && composerReceiptIdentityCurrent(api, identity)) {
-          try { onAccepted(result.receipt); }
-          catch (error) { api.reportError(error); }
-        } else onClearPending(requestId);
-        if (current()) mobileHaptic('tick');
-        if (result.receipt && current() && trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
-      } else {
-        onUnconfirmed(requestId);
+        return;
+      }
+      const receipt = result.kind === 'accepted' && composerReceiptIdentityCurrent(api, identity) ? result.receipt : null;
+      const applied = commitDisposition(input, {
+        disposition: result.kind, receipt, recordId: 'record' in result ? result.record.id : null,
+        errorCode: result.kind === 'rejected' ? result.record.lastError?.code ?? null : null,
+      }, current() ? 'send' : null);
+      if (applied && result.kind === 'accepted' && current()) {
+        mobileHaptic('tick');
+        if (receipt && trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
       }
     } catch (error) {
       if (current()) setNotice(errorText(error));

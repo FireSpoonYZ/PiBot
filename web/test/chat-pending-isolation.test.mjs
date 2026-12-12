@@ -46,6 +46,22 @@ function localBot(deviceId, botId) {
   };
 }
 
+test('canUpdateRemoteRequest fences replacements and late results after a Host receipt', () => {
+  const pending = { botKey: 'remote:p:d:b', scopeKey: 'scope', requestId: 'original' };
+  const receipt = { requestId: pending.requestId, botId: 'b', status: 'placed', submissionId: 1 };
+  const canUpdate = (entry, update) => shared.canUpdateRemoteRequest(entry, pending.scopeKey, pending.botKey, pending.requestId, update);
+  for (const disposition of ['not-sent', 'queued', 'unconfirmed', 'rejected', 'accepted']) {
+    const update = { disposition, receipt: null };
+    assert.equal(canUpdate({ pending }, update), true);
+    assert.equal(canUpdate({ pending, receipt }, update), false);
+  }
+  const accepted = { disposition: 'accepted', receipt: { ...receipt, status: 'done' } };
+  assert.equal(canUpdate({ pending, receipt }, accepted), true);
+  for (const field of ['requestId', 'botKey', 'scopeKey']) {
+    assert.equal(canUpdate({ pending: { ...pending, [field]: 'other' } }, accepted), false);
+  }
+});
+
 test('chat pending slots separate profiles and local hosts without coupling to connection generation or changing chatStorageKey', async t => {
   const {
     chatStorageKey,

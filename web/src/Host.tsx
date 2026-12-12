@@ -256,6 +256,7 @@ import {
   soulBytes,
   parseBotSoul,
 } from './hub/shared';
+import { canUpdateRemoteRequest } from './hub/chatPending';
 import { SettingsSheet } from './bot-settings/primitives';
 import { CLIENT_UPDATE_OPEN_EVENT } from './ClientUpdate';
 import { ShellUpdateBanner, useHasShellUpdate } from './components/ShellUpdateBanner';
@@ -5766,6 +5767,9 @@ export function HostPage({
   const chatScreenScope = chatScreenBot ? scopeForBot(chatScreenBot) : '';
   const { owner: chatScreenOwnerKey, slot: chatScreenPendingSlot, pending: chatScreenPending,
     receipt: chatScreenReceipt } = pendingForView(chatScreenScope, chatScreenBot);
+  const currentRemoteView = () => Boolean(screenRef.current === 'chat' && chatScreenBot && chatScreenPendingSlot &&
+    currentChatScope.current === chatScreenScope && currentChatPendingSlot.current === chatScreenPendingSlot &&
+    !deletingBots.current.has(chatScreenBot.key));
   const chatScreenSendingReceipt = Boolean(chatScreenPending && chatScreenPending.phase !== 'accepted');
   const chatTargetKey = `${chatScreenBot?.key ?? activeBot?.key ?? ''}|${chatScreenScope || activeChatScope}`;
   chatTargetKeyRef.current = chatTargetKey;
@@ -7387,60 +7391,38 @@ export function HostPage({
           onAbortRemote={async () => {
             await requestStopBot(chatScreenBot);
           }}
-          onRemoteStarted={(requestId, text, attachmentIds, delivery, bodyParts) => {
-            if (!chatScreenPendingSlot || !chatScreenOwnerKey) return;
-            const existing = pendingByBot.current.get(chatScreenPendingSlot);
-            const old = existing?.pending;
-            const pending: ChatPending = old?.requestId === requestId && old.botKey === chatScreenOwnerKey ? old : {
-              botKey: chatScreenOwnerKey, scopeKey: chatScreenScope, requestId, text,
-              ...(bodyParts?.length ? { bodyParts } : {}),
-              ...(attachmentIds?.length ? { attachments: attachmentIds } : {}),
-              ...(delivery ? { delivery } : {}),
-              phase: 'sending',
-              submittedAt: Date.now(),
-              afterEntryId: Math.max(maxHistoryEntryId(chatHistory), Number(effectiveChatLive?.lastEntryId) || 0, getCutoff(chatScreenBot.key, chatScreenScope)),
-            };
-            if (currentChatScope.current === chatScreenScope && currentChatPendingSlot.current === chatScreenPendingSlot) {
+          readRecoveryEntry={() => currentRemoteView() ? pendingByBot.current.get(chatScreenPendingSlot) : undefined}
+          updateRemoteRequest={(input, update) => {
+            const { requestId, text, bodyParts, attachments, delivery } = input;
+            if (!chatScreenPendingSlot || input.botId !== chatScreenBot.botId || input.targetDeviceId !== chatScreenBot.deviceId) return false;
+            const entry = pendingByBot.current.get(chatScreenPendingSlot);
+            if ('start' in update) {
+              if (!currentRemoteView()) return false;
+              if (entry && (update.start !== 'sending' || entry.pending.phase !== 'accepted' || entry.pending.requestId === requestId)) return false;
+              const pending: ChatPending = {
+                botKey: chatScreenOwnerKey, scopeKey: chatScreenScope, requestId, text, bodyParts, attachments, delivery,
+                phase: update.start, pendingId: update.pendingId ?? undefined, submittedAt: Date.now(),
+                afterEntryId: Math.max(maxHistoryEntryId(chatHistory), Number(effectiveChatLive?.lastEntryId) || 0, getCutoff(chatScreenBot.key, chatScreenScope)),
+              };
               chatSubmissionRef.current = pending;
+              const saved = updatePending({ pending }, chatScreenBot, update.start === 'recovering');
+              if (update.start === 'sending') forceChatScrollBottom();
+              return saved;
             }
-            updatePending(
-              { pending, receipt: existing?.pending.requestId === requestId ? existing.receipt : undefined },
-              chatScreenBot,
-              false,
-            );
-          }}
-          readRemoteRecoveryEntry={() =>
-            chatScreenPendingSlot &&
-            currentChatScope.current === chatScreenScope &&
-            currentChatPendingSlot.current === chatScreenPendingSlot &&
-            !deletingBots.current.has(chatScreenBot.key)
-              ? pendingByBot.current.get(chatScreenPendingSlot)
-              : undefined}
-          onRemotePersist={requestId => {
-            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
-            return Boolean(
-              chatScreenScope &&
-              chatScreenPendingSlot &&
-              entry?.pending.requestId === requestId &&
-              entry.pending.botKey === chatScreenOwnerKey &&
-              updatePending(entry, chatScreenBot),
-            );
-          }}
-          onRemoteQueued={(requestId, pendingId) => {
-            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
-            if (entry?.pending.requestId === requestId && entry.pending.botKey === chatScreenOwnerKey) {
-              updatePending({ ...entry, pending: { ...entry.pending, pendingId } }, chatScreenBot);
+            // Settle the original slot even after leaving the editor.
+            if (!canUpdateRemoteRequest(entry, chatScreenScope, chatScreenOwnerKey, requestId, update)) return false;
+            if ('persist' in update) return currentRemoteView() && updatePending(entry, chatScreenBot);
+            if ('pendingId' in update) return updatePending({ pending: { ...entry.pending, pendingId: update.pendingId } }, chatScreenBot);
+            if (update.disposition === 'unconfirmed') {
+              const { pending } = entry;
+              const pendingId = pending.pendingId ?? update.recordId ?? undefined;
+              if (pending.phase === 'recovering' && pendingId === pending.pendingId) return true;
+              return updatePending({ pending: { ...pending, pendingId, phase: 'recovering' } }, chatScreenBot);
             }
+            if (update.disposition === 'accepted' && update.receipt) return applySubmissionReceipt(chatScreenScope, chatScreenBot, update.receipt);
+            removePending(chatScreenScope, chatScreenBot, requestId);
+            return true;
           }}
-          onRemoteAccepted={receipt => applySubmissionReceipt(chatScreenScope, chatScreenBot, receipt)}
-          onRemoteUnconfirmed={requestId => {
-            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
-            if (entry?.pending.requestId === requestId && entry.pending.botKey === chatScreenOwnerKey && !entry.receipt) {
-              updatePending({ ...entry, pending: { ...entry.pending, phase: 'recovering' } }, chatScreenBot);
-            }
-          }}
-          onRemoteClearPending={requestId => removePending(chatScreenScope, chatScreenBot, requestId)}
-          onForceScrollBottom={forceChatScrollBottom}
           pendingRemoteQuote={pendingRemoteQuote}
           onConsumedRemoteQuote={() => setPendingRemoteQuote(null)}
           onTaskMessageSent={(rawText, capturedTaskContext) => {
