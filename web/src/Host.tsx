@@ -5833,6 +5833,7 @@ export function HostPage({
   const allChatTurns = useMemo(() => {
     if (activeBotId === undefined) return [];
     return parseHistoryEntries(allChatItems, currentClearedAfter, {
+      trackAssistantTextEntries: true,
       liveTools: displayLiveTools === undefined ? undefined : array<Record<string, unknown>>(displayLiveTools),
       isBusy: isBotBusy,
       // 群聊（room）或隐藏态 Bot 私聊（dm）生成的流式文本不进 1v1 聊天。
