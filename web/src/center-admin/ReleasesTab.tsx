@@ -542,10 +542,8 @@ export function ReleasesTab({
           finalRecord = await api.publishClientRelease(finalRecord.id, { published: true });
         } catch (err) {
           const reason = errorMessage(err, t('发布请求失败', 'Publish request failed'));
-          publishError = t(
-            `版本 v${finalRecord.version} 已上传，但发布状态未确认：${reason}。无需重新上传，请刷新列表确认发布状态。`,
-            `Release v${finalRecord.version} was uploaded, but publication could not be confirmed: ${reason}. Refresh the list to check its status. No need to upload again.`,
-          );
+          publishError = t(`v${finalRecord.version} 已上传，发布状态未确认：${reason}。请刷新列表核对，无需重新上传。`,
+            `v${finalRecord.version} uploaded. Publication unconfirmed: ${reason}. Refresh the list to check. No need to upload again.`);
         }
       }
       invalidate();
