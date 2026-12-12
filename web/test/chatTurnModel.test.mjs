@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { filterHistoryAfterCutoff, isStaleLiveState, maxResetEntryId } from '../src/history.ts';
 import { projectLiveState } from '../../host-core/runtime-live-projection.js';
 import { normalizeLiveSnapshot } from '../../host-core/remote-live-protocol.js';
 import {
@@ -2050,9 +2051,8 @@ function createUseMemoRunner() {
   };
 }
 
-function compileExtractedPipeline(envNames, statements, returnNames, helperFns = []) {
+function compileExtractedPipeline(envNames, statements, returnNames, helpers = {}) {
   const tsSource = [
-    ...helperFns,
     'function run(env) {',
     `  const { ${envNames.join(', ')} } = env;`,
     ...statements,
@@ -2065,7 +2065,7 @@ function compileExtractedPipeline(envNames, statements, returnNames, helperFns =
       target: ts.ScriptTarget.ES2022,
     },
   });
-  return new Function(`'use strict';\n${outputText}\nreturn run;`)();
+  return new Function(...Object.keys(helpers), `'use strict';\n${outputText}\nreturn run;`)(...Object.values(helpers));
 }
 
 test('desktop ChatTranscript allTurns and mobile HostPage allChatTurns subscribe only to consumed live fields', () => {
@@ -2185,10 +2185,6 @@ test('desktop and mobile turn memo pipelines skip unrelated live updates while p
     mobileSf,
     mobileNames,
   );
-  const sharedSf = parseTsxFile('../src/hub/shared.tsx');
-  const sharedHelpers = ['maxResetEntryId', 'isStaleLiveState', 'filterHistoryAfterCutoff'].map((name) =>
-    findTopLevelFunction(sharedSf, name).getText(sharedSf).replace(/^export\s+/, ''),
-  );
   const runMobileRaw = compileExtractedPipeline(
     [
       'useMemo',
@@ -2212,7 +2208,7 @@ test('desktop and mobile turn memo pipelines skip unrelated live updates while p
     ],
     mobileNames.map((name) => mobileVars.get(name).stmt.getText(mobileSf)),
     ['allChatTurns', 'visibleTurns'],
-    sharedHelpers,
+    { filterHistoryAfterCutoff, isStaleLiveState, maxResetEntryId },
   );
 
   const waitIdentity = { installationId: 'ask-inst', conversationId: 11, requestId: '55' };
