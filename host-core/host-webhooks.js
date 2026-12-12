@@ -1,3 +1,4 @@
+import { WEBHOOK_NAME_MAX, WEBHOOK_INSTRUCTION_MAX } from '../center-contract/webhookFields.js';
 import { assertId } from './message-protocol.js';
 import {
   GOOGLE_WORKSPACE_DATA_BOUNDARY,
@@ -56,8 +57,8 @@ function validateEvent(event, deviceId) {
   for (const key of ['id', 'botId', 'requestId']) assertId(event[key], key);
   if (event.deviceId !== deviceId || !DELIVERY_STATUSES.has(event.status) ||
       (event.cancelRequested !== undefined && typeof event.cancelRequested !== 'boolean') ||
-      typeof event.routeName !== 'string' || !event.routeName.trim() || event.routeName.length > 80 ||
-      typeof event.instruction !== 'string' || !event.instruction.trim() || event.instruction.length > 8000 ||
+      typeof event.routeName !== 'string' || !event.routeName.trim() || event.routeName.length > WEBHOOK_NAME_MAX ||
+      typeof event.instruction !== 'string' || !event.instruction.trim() || event.instruction.length > WEBHOOK_INSTRUCTION_MAX ||
       !event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) {
     throw new Error('invalid webhook event');
   }

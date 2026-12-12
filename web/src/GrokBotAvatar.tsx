@@ -6,6 +6,7 @@ import { botActivityText, isBotLlmRunningPhase, isBotPreLlmPhase, type BotActivi
 import { formatBotToolStatusLabel } from './botToolActivity';
 import type { ActiveLiveTool } from './liveToolActivity';
 import { useText } from './ui';
+import { GROK_AVATAR_PRESETS, JARVIS_AVATAR_PRESET, getDefaultBotAvatarPreset } from './botAvatarPresets';
 import {
   GROK_EXPRESSIONS,
   GROK_HEAD_CENTER,
@@ -42,6 +43,9 @@ import { useMascotPresenter } from './useMascotPresenter';
 import { useMascotPulses } from './useMascotPulses';
 
 export {
+  GROK_AVATAR_PRESETS,
+  JARVIS_AVATAR_PRESET,
+  getDefaultBotAvatarPreset,
   GROK_EYE_STYLE_LIST,
   GROK_MOUTH_STYLE_LIST,
   normalizeEyeStyle,
@@ -107,29 +111,6 @@ export const GROK_EXPRESSION_LIST: ReadonlyArray<{ index: number; labelZh: strin
   { index: 5, labelZh: '圆润微笑', labelEn: 'Happy' }, // i18n-ok
 ];
 
-export const JARVIS_AVATAR_PRESET: GrokAvatarPreset = {
-  id: 'jarvis-blue',
-  shape: 'blob',
-  color: '#2B70F6',
-  rotation: 0,
-  expressionIndex: 0,
-  labelZh: '经典蓝', // i18n-ok
-  labelEn: 'Classic Blue',
-};
-
-export const GROK_AVATAR_PRESETS: ReadonlyArray<GrokAvatarPreset> = [
-  { id: 'pink-wedge', shape: 'wedge', color: '#DF4191', rotation: 14, expressionIndex: 0, labelZh: '玫红三角', labelEn: 'Pink Wedge' }, // i18n-ok
-  { id: 'slate-cloud', shape: 'cloud', color: '#48AB94', rotation: -6, expressionIndex: 1, labelZh: '松石云朵', labelEn: 'Teal Cloud' }, // i18n-ok
-  { id: 'pink-pebble', shape: 'pebble', color: '#DF4191', rotation: -14, expressionIndex: 1, labelZh: '粉红胶囊', labelEn: 'Pink Pebble' }, // i18n-ok
-  { id: 'coral-wedge', shape: 'wedge', color: '#EA403C', rotation: 32, expressionIndex: 0, labelZh: '珊瑚三角', labelEn: 'Coral Wedge' }, // i18n-ok
-  { id: 'coral-pebble', shape: 'pebble', color: '#EA403C', rotation: -14, expressionIndex: 1, labelZh: '珊瑚胶囊', labelEn: 'Coral Pebble' }, // i18n-ok
-  { id: 'mint-gem', shape: 'gem', color: '#48AB94', rotation: 0, expressionIndex: 1, labelZh: '松石四芒星', labelEn: 'Teal Star' }, // i18n-ok
-  { id: 'violet-bean', shape: 'bean', color: '#795BF2', rotation: -12, expressionIndex: 3, labelZh: '星云四叶草', labelEn: 'Violet Clover' }, // i18n-ok
-  { id: 'solar-teardrop', shape: 'teardrop', color: '#F09E2B', rotation: 12, expressionIndex: 2, labelZh: '暖阳水滴', labelEn: 'Amber Drop' }, // i18n-ok
-  { id: 'sky-hex', shape: 'hex', color: '#2B70F6', rotation: 10, expressionIndex: 4, labelZh: '天蓝六边', labelEn: 'Blue Hex' }, // i18n-ok
-  { id: 'emerald-leaf', shape: 'leaf', color: '#4EBD64', rotation: -10, expressionIndex: 5, labelZh: '翠绿果实', labelEn: 'Green Fruit' }, // i18n-ok
-];
-
 const AVATAR_CONFIG_STORE_KEY = 'bot-hub-avatar-config-v2';
 const OFFLINE_COLOR = '#6F7072';
 
@@ -184,17 +165,6 @@ export function saveBotAvatarPreset(botKey: string, presetOrId: string | GrokAva
   if (found) {
     saveBotAvatarConfig(botKey, found);
   }
-}
-
-export function getDefaultBotAvatarPreset(botKey: string, _roleName?: string, isPrimary?: boolean): GrokAvatarPreset {
-  if (isPrimary) return JARVIS_AVATAR_PRESET;
-  const seed = botKey;
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
-  }
-  const index = Math.abs(hash) % GROK_AVATAR_PRESETS.length;
-  return GROK_AVATAR_PRESETS[index];
 }
 
 export function resolveBotAvatarPreset(botKey: string, roleName?: string, isPrimary?: boolean): GrokAvatarPreset {
@@ -913,7 +883,6 @@ export interface GrokBotWorkingSlotProps {
   isTranscribing?: boolean;
   awaitingResponse?: boolean;
   awaitingSecurityApproval?: boolean;
-  isLoadingHistory?: boolean;
   toolCount?: number;
   transientEvent?: MascotTransientEvent | null;
   startedAt?: number | null;
@@ -1089,7 +1058,6 @@ export function GrokBotWorkingSlot({
   isTranscribing = false,
   awaitingResponse = false,
   awaitingSecurityApproval = false,
-  isLoadingHistory = false,
   toolCount = 0,
   transientEvent = null,
   startedAt,
@@ -1129,11 +1097,11 @@ export function GrokBotWorkingSlot({
   const elapsedSecRef = useRef<number>(
     activeBusy ? Math.max(0, Math.floor((Date.now() - resolveStartMs()) / 1000)) : 0,
   );
-  const [finalElapsedSec, setFinalElapsedSec] = useState(0);
-  const [finalToolCount, setFinalToolCount] = useState(0);
-  const [settlementOutcome, setSettlementOutcome] = useState<'success' | 'stopped' | null>(null);
-  const [settlementSeq, setSettlementSeq] = useState(0);
-  const [settlingFadingOut, setSettlingFadingOut] = useState(false);
+  const [settlement, setSettlement] = useState<{
+    settlementOutcome: 'success' | 'stopped';
+    elapsedSeconds: number;
+    toolCount: number;
+  } | null>(null);
   const [learningOutcome, setLearningOutcome] = useState<BotLearningOutcomeSummary | null>(null);
   const [learningCelebrateActive, setLearningCelebrateActive] = useState(false);
   const [emphasized, setEmphasized] = useState(false);
@@ -1147,13 +1115,11 @@ export function GrokBotWorkingSlot({
     botKey,
     event: incomingTransient,
   }));
-  const [prevTrack, setPrevTrack] = useState<{
-    botKey: string;
-    wasActiveBusy: boolean;
-    peakToolCount: number;
-  }>(() => ({
+  const isStopping = activity?.phase === 'stopping';
+  const [prevTrack, setPrevTrack] = useState(() => ({
     botKey,
     wasActiveBusy: activeBusy,
+    wasStopping: isStopping,
     peakToolCount: activeBusy ? normalizedToolCount : 0,
   }));
 
@@ -1161,7 +1127,7 @@ export function GrokBotWorkingSlot({
     isBusy || isStreaming || isUploading || isVoiceListening || isTranscribing || awaitingSecurityApproval,
   );
   const activeFailure = !hasForegroundInteraction && failure ? failure : null;
-  const hasActiveFailure = Boolean(activeFailure);
+  const hasLiveWork = hasForegroundInteraction || isRecovering || awaitingResponse;
   const cleanNoticeText = slotNotice?.text?.trim() ?? '';
   const showSlotNotice = !hasForegroundInteraction && !activeFailure && cleanNoticeText.length > 0;
   const dangerNoticeKey =
@@ -1180,111 +1146,76 @@ export function GrokBotWorkingSlot({
     setDangerAlertBurst(Boolean(dangerNoticeKey));
   }
 
-  if (prevTrack.botKey !== botKey) {
-    setPrevTrack({ botKey, wasActiveBusy: activeBusy, peakToolCount: activeBusy ? normalizedToolCount : 0 });
-    setSettlementOutcome(null);
-    setFinalElapsedSec(0);
-    setFinalToolCount(0);
-    setSettlingFadingOut(false);
-    setLearningOutcome(null);
-    setLearningCelebrateActive(false);
-  } else if (prevTrack.wasActiveBusy !== activeBusy) {
-    if (activeBusy) {
-      setPrevTrack({ botKey, wasActiveBusy: true, peakToolCount: normalizedToolCount });
-      setSettlementOutcome(null);
-      setFinalElapsedSec(0);
-      setFinalToolCount(0);
-      setSettlingFadingOut(false);
+  // Missing activity can mean the transcript lost its live snapshot, not that the turn succeeded.
+  const canSettle =
+    !hasLiveWork && !activeFailure && !hasError && !showSlotNotice && incomingTransient !== 'failed' &&
+    (activity?.phase === 'stopped' || (activity?.phase === 'idle' && !activity.webhookStopPending));
+
+  if (prevTrack.botKey !== botKey || prevTrack.wasActiveBusy !== activeBusy) {
+    setPrevTrack({
+      botKey,
+      wasActiveBusy: activeBusy,
+      wasStopping: isStopping,
+      peakToolCount: activeBusy ? normalizedToolCount : 0,
+    });
+    if (prevTrack.botKey !== botKey || activeBusy) {
+      setSettlement(null);
       setLearningOutcome(null);
       setLearningCelebrateActive(false);
-    } else if (
-      !isPreLlmWaiting &&
-      !isRecovering &&
-      !hasActiveFailure &&
-      !hasError &&
-      activity?.phase !== 'failed'
-    ) {
-      const finalStartMs = workingStartMsByBotKey.get(botKey);
-      const finalSec =
-        typeof finalStartMs === 'number' && Number.isFinite(finalStartMs) && finalStartMs > 0
-          ? Math.max(0, Math.floor((Date.now() - finalStartMs) / 1000))
-          : elapsedSecRef.current;
-      const settledTools = Math.max(prevTrack.peakToolCount, normalizedToolCount);
-      setPrevTrack({ botKey, wasActiveBusy: false, peakToolCount: 0 });
-      setFinalElapsedSec(finalSec);
-      setFinalToolCount(settledTools);
-      setSettlementOutcome(activity?.phase === 'stopped' ? 'stopped' : 'success');
-      setSettlingFadingOut(false);
-      setSettlementSeq((seq) => seq + 1);
-    } else {
-      setPrevTrack({ botKey, wasActiveBusy: false, peakToolCount: 0 });
-      setSettlementOutcome(null);
-      setFinalElapsedSec(0);
-      setFinalToolCount(0);
-      setSettlingFadingOut(false);
+    } else if (canSettle && (!prevTrack.wasStopping || activity?.phase === 'stopped')) {
+      const startMs = workingStartMsByBotKey.get(botKey);
+      const result = {
+        settlementOutcome: activity?.phase === 'stopped' ? 'stopped' : 'success',
+        elapsedSeconds: startMs === undefined
+          ? elapsedSecRef.current
+          : Math.max(0, Math.floor((Date.now() - startMs) / 1000)),
+        toolCount: Math.max(prevTrack.peakToolCount, normalizedToolCount),
+      } as const;
+      if (result.settlementOutcome === 'stopped' || resolveUnifiedMascotState(result) === 'excited') {
+        setSettlement(result);
+      }
     }
-  } else if (activeBusy && normalizedToolCount > prevTrack.peakToolCount) {
-    setPrevTrack({ botKey, wasActiveBusy: true, peakToolCount: normalizedToolCount });
+  } else if (activeBusy && (isStopping !== prevTrack.wasStopping || normalizedToolCount > prevTrack.peakToolCount)) {
+    setPrevTrack({
+      ...prevTrack,
+      wasStopping: isStopping,
+      peakToolCount: Math.max(prevTrack.peakToolCount, normalizedToolCount),
+    });
   } else if (
-    settlementOutcome !== null &&
-    (isPreLlmWaiting || isRecovering || hasActiveFailure || hasError || activity?.phase === 'failed')
+    settlement && (!canSettle || (settlement.settlementOutcome === 'success' && activity?.phase === 'stopped'))
   ) {
-    setSettlementOutcome(null);
-    setFinalElapsedSec(0);
-    setFinalToolCount(0);
-    setSettlingFadingOut(false);
+    setSettlement(null);
   }
 
   const activeTransientEvent: MascotTransientEvent | null =
     incomingTransient && !transientExpired ? incomingTransient : null;
 
   useEffect(() => {
-    if (isPreLlmWaiting) {
+    if (!activeBusy) {
       workingStartMsByBotKey.delete(botKey);
       elapsedSecRef.current = 0;
       return undefined;
     }
-    if (isBusy) {
-      const startMs = resolveStartMs();
-      const update = () => {
-        const nextSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-        elapsedSecRef.current = nextSec;
-        const nextText = formatWorkingElapsed(nextSec);
-        if (elapsedRef.current && elapsedRef.current.textContent !== nextText) {
-          elapsedRef.current.textContent = nextText;
-        }
-      };
-      update();
-      const timer = window.setInterval(update, 250);
-      return () => window.clearInterval(timer);
-    }
-    workingStartMsByBotKey.delete(botKey);
-    if (!settlementOutcome) {
-      elapsedSecRef.current = 0;
-    }
-    return undefined;
+    const startMs = resolveStartMs();
+    const update = () => {
+      const nextSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+      elapsedSecRef.current = nextSec;
+      const nextText = formatWorkingElapsed(nextSec);
+      if (elapsedRef.current && elapsedRef.current.textContent !== nextText) {
+        elapsedRef.current.textContent = nextText;
+      }
+    };
+    update();
+    const timer = window.setInterval(update, 250);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isBusy, isPreLlmWaiting, startedAt, botKey, settlementOutcome]);
+  }, [activeBusy, startedAt, botKey]);
 
   useEffect(() => {
-    if (!settlementOutcome) return undefined;
-    const fadeTimer = reducedMotion
-      ? undefined
-      : window.setTimeout(() => {
-          setSettlingFadingOut(true);
-        }, 1200);
-    const settleTimer = window.setTimeout(() => {
-      elapsedSecRef.current = 0;
-      setSettlementOutcome(null);
-      setFinalElapsedSec(0);
-      setFinalToolCount(0);
-      setSettlingFadingOut(false);
-    }, 1450);
-    return () => {
-      if (fadeTimer !== undefined) window.clearTimeout(fadeTimer);
-      window.clearTimeout(settleTimer);
-    };
-  }, [settlementOutcome, settlementSeq, reducedMotion]);
+    if (!settlement) return undefined;
+    const timer = window.setTimeout(() => setSettlement(null), 1450);
+    return () => window.clearTimeout(timer);
+  }, [settlement]);
 
   // 跟踪静默自学习结果：仅在真正保存了新技能、归档了过期技能或更新记忆时短暂展示 celebrate/proud 气泡，
   // "Nothing to save" 或被抢占/取消则静默收起，绝不打扰前台用户。
@@ -1341,30 +1272,16 @@ export function GrokBotWorkingSlot({
     return () => window.clearTimeout(timer);
   }, [dangerAlertBurst, dangerNoticeKey]);
 
-  const isPhaseLed =
-    isBusy &&
-    (isPreLlmWaiting ||
-      activity?.phase === 'queued' ||
-      activity?.phase === 'preparing' ||
-      activity?.phase === 'compacting' ||
-      activity?.phase === 'interrupting' ||
-      activity?.phase === 'stopping');
+  const isPhaseLed = isBusy && (isPreLlmWaiting || activity?.phase === 'compacting' || isStopping);
   // Settled stops and pending Webhook stop sync stay visible without a spinner;
   // failures render via activeFailure or the failed turn's inline GrokBotFailureRow.
   const settledActivity =
     !isBusy && (activity?.phase === 'stopped' || (activity?.webhookStopPending && activity?.phase !== 'failed'))
       ? activity : null;
 
+  const isSettledOnly = Boolean(settledActivity) && !hasLiveWork;
   const hasHigherPriorityLiveState = Boolean(
-    hasForegroundInteraction ||
-      isRecovering ||
-      isLoadingHistory ||
-      awaitingResponse ||
-      activeTransientEvent ||
-      showSlotNotice ||
-      settlementOutcome ||
-      settledActivity ||
-      activeFailure,
+    hasLiveWork || activeTransientEvent || showSlotNotice || settlement || settledActivity || activeFailure,
   );
 
   const isReflecting = !hasHigherPriorityLiveState && Boolean(learning?.active);
@@ -1379,18 +1296,8 @@ export function GrokBotWorkingSlot({
     securityKey: awaitingSecurityApproval ? `${botKey}:sec` : null,
   });
 
-  const isIdle =
-    !hasForegroundInteraction &&
-    !isRecovering &&
-    !isLoadingHistory &&
-    !awaitingResponse &&
-    !activeTransientEvent &&
-    !settlementOutcome &&
-    !settledActivity &&
-    !isReflecting &&
-    !showLearningOutcome;
+  const isIdle = !hasHigherPriorityLiveState && !isReflecting && !showLearningOutcome;
 
-  const isStopping = activity?.phase === 'stopping';
   const isAwaitingUserAnswer =
     Boolean(awaitingResponse) &&
     !isStopping &&
@@ -1398,13 +1305,6 @@ export function GrokBotWorkingSlot({
     !isUploading &&
     !isTranscribing &&
     !isVoiceListening;
-  const isSettledOnly =
-    Boolean(settledActivity) &&
-    !hasForegroundInteraction &&
-    !isRecovering &&
-    !isLoadingHistory &&
-    !awaitingResponse &&
-    !activeTransientEvent;
 
   const rawMascotDecision: MascotDecision = activeFailure
     ? { state: 'failed', rung: 'settlement', tool: null, toolKey: null }
@@ -1430,15 +1330,10 @@ export function GrokBotWorkingSlot({
           isSpawning: false,
           pulseThinkingMorph:
             pulseThinkingMorph && !effectiveInputToolName && !isStreaming && !isPhaseLed,
-          isLoadingHistory: Boolean(isLoadingHistory),
           isRecovering: Boolean(isRecovering),
           awaitingResponse: Boolean(awaitingResponse),
           transientEvent: activeTransientEvent,
-          settlementOutcome,
-          elapsedSeconds: finalElapsedSec,
-          toolCount: settlementOutcome
-            ? Math.max(finalToolCount, normalizedToolCount)
-            : normalizedToolCount,
+          ...settlement,
           learningActive: isReflecting,
           learningPhase: learning?.phase ?? null,
           learningMode: learning?.mode ?? null,
@@ -1552,28 +1447,22 @@ export function GrokBotWorkingSlot({
     if (isBusy) {
       if (isSending) return t('发送中', 'Sending');
       if (isPhaseLed && activity) return botActivityText(activity, t);
-      const displayTool = presentedDecision.tool;
-      const toolName = displayTool?.name?.trim() || effectiveInputToolName;
-      if (toolName) {
-        return formatBotToolStatusLabel(toolName, t, {
-          parentName: displayTool?.parentName ?? activeTool?.parentName ?? null,
-        });
-      }
+      const toolName = presentedDecision.tool?.name?.trim() || effectiveInputToolName;
+      if (toolName) return formatBotToolStatusLabel(toolName, t, { compact: true });
       if (hasThinking) {
-        return t('正在深入思考…', 'Thinking…');
+        return t('正在思考…', 'Thinking…');
       }
       if (!activity && queuedCount > 0) {
         return t('正在等待…', 'Waiting…');
       }
-      return t('正在思考…', 'Working…');
+      return t('处理中…', 'Working…');
     }
 
     if (isRecovering) return t('正在恢复连接…', 'Reconnecting…');
-    if (isLoadingHistory) return t('正在加载历史消息…', 'Loading history…');
-    if (activeTransientEvent) return formatTransientEventLabel(activeTransientEvent, t);
     if (settledActivity) return botActivityText(settledActivity, t);
-    if (settlementOutcome === 'stopped') return t('已停止', 'Stopped');
-    if (settlementOutcome) return t('已完成', 'Done');
+    if (activeTransientEvent) return formatTransientEventLabel(activeTransientEvent, t);
+    if (settlement?.settlementOutcome === 'stopped') return t('已停止', 'Stopped');
+    if (settlement?.settlementOutcome === 'success') return t('已完成', 'Done');
     if (isReflecting) {
       if (learning?.phase === 'writing') {
         if (learning.toolName === 'memory') {
@@ -1605,7 +1494,7 @@ export function GrokBotWorkingSlot({
       }
       return t('✨ 已沉淀新的长期记忆', '✨ Saved long-term memory');
     }
-    return t('已完成', 'Done');
+    return '';
   })();
 
   const canInspectSkills =
@@ -1613,50 +1502,24 @@ export function GrokBotWorkingSlot({
     Boolean(onOpenLearnedSkills) &&
     ((learningOutcome?.updatedSkills?.length ?? 0) > 0 || (learningOutcome?.archivedSkills?.length ?? 0) > 0);
 
-  const isShowingSettlement =
-    Boolean(settlementOutcome) &&
-    !hasForegroundInteraction &&
-    !isRecovering &&
-    !isLoadingHistory &&
-    !awaitingResponse &&
-    !activeTransientEvent;
-
-  const isShimmeringLabel = Boolean(
-    !isAwaitingUserAnswer &&
-      !awaitingSecurityApproval &&
-      (isBusy ||
-        isStreaming ||
-        isUploading ||
-        isVoiceListening ||
-        isTranscribing ||
-        isRecovering ||
-        isLoadingHistory ||
-        isReflecting),
-  );
+  const elapsedSeconds = activeBusy ? elapsedSecRef.current : settlement?.elapsedSeconds ?? 0;
+  const showElapsed = !isAwaitingUserAnswer && !awaitingSecurityApproval &&
+    (activeBusy || (!activeTransientEvent && elapsedSeconds > 0));
 
   const shouldPlayMark =
-    !reducedMotion &&
-    (hasForegroundInteraction ||
-      isRecovering ||
-      isLoadingHistory ||
-      awaitingResponse ||
+    !reducedMotion && !isSettledOnly &&
+    (hasLiveWork ||
       Boolean(activeTransientEvent) ||
-      (Boolean(settlementOutcome) && settlementOutcome !== 'stopped') ||
+      settlement?.settlementOutcome === 'success' ||
       isReflecting ||
       showLearningOutcome);
 
   return (
     <div
-      className={`sand-activity-slot${isShowingSettlement || isSettledOnly ? ' is-settling' : ''}${isReflecting || showLearningOutcome ? ' is-reflecting' : ''}`}
-      style={{
-        ...PERMANENT_SLOT_STYLE,
-        height: 44,
-        opacity: isShowingSettlement && settlingFadingOut ? 0 : 1,
-        transition: reducedMotion ? 'none' : 'opacity 220ms ease',
-      }}
+      className={`sand-activity-slot${isReflecting || showLearningOutcome ? ' is-reflecting' : ''}`}
+      style={{ ...PERMANENT_SLOT_STYLE, height: 44 }}
       data-role="assistant"
       data-grok-state={mascotState}
-      aria-live="polite"
       onPointerEnter={() => setEmphasized(true)}
       onPointerLeave={() => setEmphasized(false)}
     >
@@ -1678,7 +1541,7 @@ export function GrokBotWorkingSlot({
           interactivePoke={true}
         />
         <span className="sand-activity-mark-label">
-          <span className={`sand-activity-label-text${isShimmeringLabel ? ' is-shimmering' : ''}`}>
+          <span className="sand-activity-label-text" role="status">
             {statusText}
             {activity?.webhookStopPending && !isPhaseLed && !settledActivity
               ? t(' · Webhook停止待同步', ' · Webhook stop awaiting sync') : null}
@@ -1696,9 +1559,9 @@ export function GrokBotWorkingSlot({
               {t('查看', 'View')}
             </button>
           ) : null}
-          {!isPreLlmWaiting && !isAwaitingUserAnswer && !awaitingSecurityApproval && (isBusy || ((isShowingSettlement || isSettledOnly) && finalElapsedSec > 0)) && (
-            <span ref={elapsedRef} className="sand-activity-elapsed">
-              {formatWorkingElapsed(isBusy ? elapsedSecRef.current : finalElapsedSec)}
+          {showElapsed && (
+            <span ref={elapsedRef} className="sand-activity-elapsed" role="timer">
+              {formatWorkingElapsed(elapsedSeconds)}
             </span>
           )}
         </span>

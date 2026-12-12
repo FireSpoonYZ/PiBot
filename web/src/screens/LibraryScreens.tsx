@@ -10,7 +10,6 @@ import { SkillReviewPanel, type SkillReviewCall } from '../learning/SkillReviewP
 import { GrokBotAvatar, resolveBotAvatarPreset } from '../GrokBotAvatar';
 import { botAvatarKey } from '../botAvatarSync';
 import { ErrorNotice, useText } from '../ui';
-import { ReservedSlot } from '../layout';
 import { Button, InlineBanner, Skeleton } from '../components/ui';
 import {
   PlatformLogoIcon,
@@ -31,7 +30,9 @@ export interface ScopesSubpageScreenProps {
   resolveMemberApi?: MemberApiResolver;
   roomMemberCandidates: ScopeBotInfo[];
   knownBots: ScopeBotInfo[];
-  onMarkRoomHistoryViewed(scopeId: string, lastMessageAt: string): void;
+  onMarkRoomHistoryViewed(scopeId: string, lastMessageAt: string, messageId: string, kind: 'dm' | 'room'): void;
+  onDmRows(rows: import('../gbot-ui/readingState').ConversationRowState[]): void;
+  dmUnread: ReadonlySet<string>;
   roomSettingsOpen: boolean;
   onRoomSettingsOpenChange(open: boolean): void;
   onRoomDeleted(deletedScopeId: string): void;
@@ -63,6 +64,8 @@ export function ScopesSubpageScreen({
   roomMemberCandidates,
   knownBots,
   onMarkRoomHistoryViewed,
+  onDmRows,
+  dmUnread,
   roomSettingsOpen,
   onRoomSettingsOpenChange,
   onRoomDeleted,
@@ -207,11 +210,14 @@ export function ScopesSubpageScreen({
               return (
                 <div className="grok-scopes-mobile-container">
                   <Scopes
-                    key={`dm-${dmSource.identity?.profileId ?? 'local'}|${dmSource.identity?.generation ?? 0}|${participant.deviceId}|${participant.botId}`}
+                    key={`dm-${dmSource.identity?.profileId ?? 'local'}|${dmSource.identity?.kind ?? 'local'}|${participant.deviceId}|${participant.botId}`}
                     api={dmSource.api}
                     pageActive={active}
                     readOnly
                     scopeKind="dm"
+                    onDmRows={onDmRows}
+                    dmUnread={dmUnread}
+                    onHistoryViewed={onMarkRoomHistoryViewed}
                     resolveMemberApi={resolveMemberApi}
                     participant={participant}
                     participantName={bot.role}
@@ -295,8 +301,7 @@ export function BotSkillsScreen({
         >
           <ArrowLeft size={20} aria-hidden="true" />
         </button>
-        <h2 className="grok-subpage-header-title">{t(`${activeBot.role} · 技能`, `${activeBot.role} · Skills`)}</h2>
-        <span className="grok-topbar-spacer" aria-hidden="true" />
+        <h2 className="grok-subpage-header-title">{t(`技能 · ${activeBot.role}`, `Skills · ${activeBot.role}`)}</h2>
       </header>
       <div className="grok-subpage-scroll">
         <div className="bot-skills-body">
@@ -316,7 +321,7 @@ export function BotSkillsScreen({
               <InlineBanner
                 tone="info"
                 title={t('中心技能目录', 'Center Skills')}
-                detail={t('连接中心后可查看所有可用技能、一键新建技能并在线编辑 SKILL.md 及附属文件。', 'Connect to the center to browse skills, create new ones, and edit SKILL.md inline.')}
+                detail={t('连接中心后可浏览、新建和编辑技能。', 'Connect to Center to browse, create and edit skills.')}
                 actions={
                   <Button variant="primary" size="sm" onClick={onOpenCenterSettings}>
                     {t('去连接中心', 'Connect to center')}
@@ -380,16 +385,15 @@ export function ArchivedBotsScreen({
             ? t('已归档 Bot', 'Archived Bots')
             : t(`已归档 Bot (${archivedBots.length})`, `Archived Bots (${archivedBots.length})`)}
         </h2>
-        <span className="grok-topbar-spacer" aria-hidden="true" />
       </header>
 
+      <ErrorNotice error={action.error} stale={action.errorStale} compact onDismiss={() => action.setError('')} />
       <div className="grok-subpage-scroll">
-        <p className="grok-card-footnote grok-footnote-mt-2">
-          {t('已归档的 Bot 保留 14 天，到期后自动清理。点击条目可查看只读历史对话，也可随时恢复或永久删除。', 'Archived bots are retained for 14 days before auto-deletion. Tap a bot to view read-only history, restore, or permanently delete.')}
-        </p>
-        <ReservedSlot minHeight={48} align="start">
-          <ErrorNotice error={action.error} stale={action.errorStale} compact onDismiss={() => action.setError('')} />
-        </ReservedSlot>
+        {archivedBots.length > 0 && (
+          <p className="grok-card-footnote">
+            {t('归档 14 天后自动删除。选择 Bot 可查看只读历史。', 'Bots are deleted after 14 days. Select a Bot to read its history.')}
+          </p>
+        )}
 
         {loading && archivedBots.length === 0 ? (
           <section className="grok-card-group archived-skeleton-list">
@@ -400,7 +404,7 @@ export function ArchivedBotsScreen({
             <Archive size={28} className="grok-row-icon" aria-hidden="true" />
             <h4>{t('暂无已归档 Bot', 'No Archived Bots')}</h4>
             <p>
-              {t('归档后的 Bot 会收纳在此处并保留 14 天，不会继续显示在主页列表中。', 'Archived bots are kept here for 14 days and hidden from the main Hub list.')}
+              {t('归档的 Bot 不在主页显示，14 天后自动删除。', 'Archived Bots are hidden from Chats and deleted after 14 days.')}
             </p>
           </section>
         ) : (
@@ -429,24 +433,22 @@ export function ArchivedBotsScreen({
                   <div className="archived-bot-content">
                     <div className="archived-bot-line-1">
                       <span className="archived-bot-name">{item.role}</span>
-                      {hasRemoteConfigured && (
-                        <span className={`hub-bot-host-badge ${item.hostKind}${item.online === false ? ' is-offline' : ''}`}>
-                          <PlatformLogoIcon platform={item.platform} size={11} />
-                          <span className="hub-bot-host-text">{item.hostLabel}</span>
-                        </span>
-                      )}
-                      <span className="grok-archived-ttl-pill archived-bot-ttl">
+                      <span className="archived-bot-ttl">
                         {t(`剩余 ${daysLeft} 天`, `${daysLeft}d left`)}
                       </span>
                     </div>
-                    <div className="archived-bot-line-2">
-                      <span className="archived-bot-snippet">
-                        {item.lastPreview || item.description || t('只读历史 · 14 天后自动清理', 'Read-only history · auto-deletes in 14d')}
+                    {hasRemoteConfigured && (
+                      <span className="archived-bot-host">
+                        {item.online === false && t('离线 · ', 'Offline · ')}{item.hostLabel}
                       </span>
-                      <div className="archived-bot-actions">
+                    )}
+                    <span className="archived-bot-snippet">
+                      {item.lastPreview || item.description || t('只读历史', 'Read-only history')}
+                    </span>
+                    <div className="archived-bot-actions">
                         <button
                           type="button"
-                          className="hub-outline-btn grok-archived-btn-sm"
+                          className="quiet-button"
                           disabled={action.busy}
                           aria-label={t(`恢复 ${item.role}`, `Restore ${item.role}`)}
                           onClick={e => {
@@ -458,7 +460,7 @@ export function ArchivedBotsScreen({
                         </button>
                         <button
                           type="button"
-                          className="hub-outline-btn danger grok-archived-btn-sm"
+                          className="quiet-button danger"
                           disabled={action.busy}
                           aria-label={t(`永久删除 ${item.role}`, `Permanently delete ${item.role}`)}
                           onClick={e => {
@@ -466,9 +468,8 @@ export function ArchivedBotsScreen({
                             onRequestDelete(item);
                           }}
                         >
-                          {t('删除', 'Delete')}
+                          {t('永久删除', 'Delete permanently')}
                         </button>
-                      </div>
                     </div>
                   </div>
                 </HubArchivedRow>

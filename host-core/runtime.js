@@ -25,7 +25,7 @@ import { createGrepTool } from './grep-tool.js';
 import { createFindTool } from './find-tool.js';
 import { createLsTool } from './ls-tool.js';
 import { getPrimaryConversation, RequestKeys, PrimaryIndex, applyAgentProfile, assertAntigravityModelSelection } from './runtime-docs.js';
-import { formatPrimarySubmission, latestResetEntryId, normalizeHistoryOptions, readPrimaryHistory } from './runtime-history.js';
+import { formatPrimarySubmission, historyLineage, isLatestPrimaryAnswer, latestResetEntryId, normalizeHistoryOptions, readPrimaryHistory } from './runtime-history.js';
 import {
   RequestContext,
   countMessageTokens,
@@ -623,8 +623,6 @@ export async function openRuntime(options) {
   let googleSetup = null;
   let submitGoogleSetupTurn = null;
   let coreExtensions = [];
-  let toolSearchExtension = null;
-  const botHostExtensionsFor = (botId) => browserSetup?.extensionsForBot(botId) ?? [];
   const proactiveAssistantByBot = new Map(); // botId -> { role, accounts }
   const dedicatedAllowedPluginExtNamesByBot = new Map(); // botId -> Set<string>
   const getProactiveAssistantConfig = (botId) => proactiveAssistantByBot.get(botId) ?? null;
@@ -669,11 +667,6 @@ export async function openRuntime(options) {
     }
     dedicatedAllowedPluginExtNamesByBot.set(botId, allowed);
   }
-  const proactiveProfileOptions = {
-    getToolSearchExtension: () => toolSearchExtension,
-    getProactiveAssistantConfig,
-    dedicatedAllowedPluginExtNamesByBot,
-  };
   let online = false;
   let closing = false;
   let maintenance = false;
@@ -776,6 +769,49 @@ export async function openRuntime(options) {
       throw new AggregateError(failures.map((result) => result.reason), `env cleanup failed for ${failures.length} environment(s)`);
     }
   };
+
+  /** 会话按需读取当前模型、SOUL 和扩展，不在启动接线时缓存。 */
+  function profileFor(botId, workMeta) {
+    const selection = botModels[botId] ?? {};
+    const modelRef = selection.modelRef ?? null;
+    let model;
+    if (typeof modelRef === 'string' && modelRef.trim() !== '') {
+      try { model = parseModelRef(modelRef.trim()); } catch { /* ignore invalid ref during profile snapshot */ }
+    }
+    const soul = host.getBotSoul(botId).text;
+    const instructions = workMeta ? workInstructions(soul, workMeta) : (soul === '' ? null : soul);
+    const pluginExtensions = plugins.extensionsFor(botId);
+    const botHostExtensions = browserSetup?.extensionsForBot(botId) ?? [];
+    const antigravity = model?.provider === ANTIGRAVITY_PROVIDER_ID;
+    const codemodeOnly = antigravity || Boolean(selection.codemodeOnly);
+    const codemodeEnabled = Boolean(selection.codemode) || codemodeOnly;
+    const { isDedicated, selectedExtensions, selectedPluginExtensions } = selectBotExtensions({
+      coreExtensions,
+      botHostExtensions,
+      pluginExtensions,
+      codemodeEnabled,
+      codemodeExtension,
+      finalBudgetExtension,
+      toolSearchExtension,
+      proactiveAssistant: getProactiveAssistantConfig(botId),
+      allowedDedicatedPluginExtensionNames: dedicatedAllowedPluginExtNamesByBot.get(botId) ?? null,
+    });
+    // thinkingLevel 总是给出：(null 表示 SDK 默认) 才能让 reload 后重应用人格时回写变更。
+    return {
+      // 中心权威 cwd：空闲边界/绑定重入时经 agentProfileChange 写回已映射会话。
+      cwd: host.getBot(botId)?.cwd,
+      instructions,
+      selectedExtensions,
+      pluginTools: selectedPluginExtensions.flatMap((extension) => extension.tools ?? []),
+      strictTools: isDedicated,
+      thinkingLevel: selection.thinkingLevel ?? null,
+      codemode: codemodeEnabled,
+      codemodeOnly,
+      antigravity,
+      ...(model ? { model } : {}),
+    };
+  }
+
   // 每 Bot 准入队列归本 Runtime：send/设置/工作操作共用，关闭时先拒新准入再排空。
   const bots = createBotAdmission();
   bots.suspend();
@@ -792,7 +828,7 @@ export async function openRuntime(options) {
     // 与 profile 创建（导入需要可写目标），随后应用人格/工具，保证导入与执行同一会话；
     // 事务外幂等附着等待中的 primary live watch，观察失败不阻断持久会话解析/创建。
     getPrimary: async (bot) => {
-      const profile = botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, bot.botId, null, botHostExtensionsFor, proactiveProfileOptions);
+      const profile = profileFor(bot.botId, null);
       let conversation = await getPrimaryConversation(harness, bot, {}, CTX);
       if (!conversation) {
         const modelRef = botModels[bot.botId]?.modelRef;
@@ -831,7 +867,7 @@ export async function openRuntime(options) {
     collaboration,
     // 工作决策的 stop/resume/advance 在同一 Bot 队列内执行；scope lane 在前，Bot lane 在后。
     admitBot: bots.admit,
-    getProfile: (botId, workMeta) => botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions),
+    getProfile: profileFor,
   });
 
   // 统一图形环境：管理器按注入的可信原生桥接（Android）或当前平台（Windows/Linux）选后端；
@@ -874,7 +910,7 @@ export async function openRuntime(options) {
       },
     }))],
   }));
-  toolSearchExtension = createToolSearchExtension();
+  const toolSearchExtension = createToolSearchExtension();
   registry.install(toolSearchExtension);
   registry.install(defineExtension({
     name: 'host.tools',
@@ -1533,7 +1569,7 @@ export async function openRuntime(options) {
     harness,
     context: CTX,
     sessions,
-    getProfile: (botId, workMeta) => botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions),
+    getProfile: profileFor,
     // sync 提交成功后附着等待中的 work watch（事务外，观察失败不影响导入）。
     onBound: (botId, scopeId, binding) => live.bindWork(botId, scopeId, binding),
   });
@@ -1553,9 +1589,7 @@ export async function openRuntime(options) {
     sessions,
     plugins,
     registry,
-    coreExtensions,
-    codemodeExtension,
-    finalBudgetExtension,
+    profileFor,
     mcpDispatchExtension,
     centerRuntime,
     setOnline: (value) => { online = value; },
@@ -1574,8 +1608,6 @@ export async function openRuntime(options) {
     browserSetup,
     googleSetup,
     setGoogleSetupTurnSubmitter: (fn) => { submitGoogleSetupTurn = fn; },
-    botHostExtensionsFor,
-    proactiveProfileOptions,
     proactiveAssistantByBot,
     dedicatedAllowedPluginExtNamesByBot,
     getProactiveAssistantConfig,
@@ -1599,51 +1631,6 @@ export async function openRuntime(options) {
   return runtime;
 }
 
-/** 构建该 Bot 的 SOUL、中心模型和明确的 core + 插件扩展视图。 */
-function botProfile(host, plugins, botModels, coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveOptions = null) {
-  const selection = botModels[botId] ?? {};
-  const modelRef = selection.modelRef ?? null;
-  let model;
-  if (typeof modelRef === 'string' && modelRef.trim() !== '') {
-    try { model = parseModelRef(modelRef.trim()); } catch { /* ignore invalid ref during profile snapshot */ }
-  }
-  const soul = host.getBotSoul(botId).text;
-  const instructions = workMeta ? workInstructions(soul, workMeta) : (soul === '' ? null : soul);
-  const pluginExtensions = plugins.extensionsFor(botId);
-  const botHostExtensions = typeof botHostExtensionsFor === 'function' ? botHostExtensionsFor(botId) : [];
-  const antigravity = model?.provider === ANTIGRAVITY_PROVIDER_ID;
-  const codemodeOnly = antigravity || Boolean(selection.codemodeOnly);
-  const codemodeEnabled = Boolean(selection.codemode) || codemodeOnly;
-  const proactiveAssistant = proactiveOptions?.getProactiveAssistantConfig?.(botId) ?? null;
-  const allowedDedicatedPluginExtensionNames = proactiveOptions?.dedicatedAllowedPluginExtNamesByBot?.get(botId) ?? null;
-  const toolSearchExtension = proactiveOptions?.getToolSearchExtension?.() ?? proactiveOptions?.toolSearchExtension ?? null;
-  const { isDedicated, selectedExtensions, selectedPluginExtensions } = selectBotExtensions({
-    coreExtensions,
-    botHostExtensions,
-    pluginExtensions,
-    codemodeEnabled,
-    codemodeExtension,
-    finalBudgetExtension,
-    toolSearchExtension,
-    proactiveAssistant,
-    allowedDedicatedPluginExtensionNames,
-  });
-  // thinkingLevel 总是给出：(null 表示 SDK 默认) 才能让 reload 后重应用人格时回写变更。
-  return {
-    // 中心权威 cwd：空闲边界/绑定重入时经 agentProfileChange 写回已映射会话。
-    cwd: host.getBot(botId)?.cwd,
-    instructions,
-    selectedExtensions,
-    pluginTools: selectedPluginExtensions.flatMap((extension) => extension.tools ?? []),
-    strictTools: isDedicated,
-    thinkingLevel: selection.thinkingLevel ?? null,
-    codemode: codemodeEnabled,
-    codemodeOnly,
-    antigravity,
-    ...(model ? { model } : {}),
-  };
-}
-
 function parseBindingKey(key) {
   try {
     const pair = JSON.parse(key);
@@ -1653,7 +1640,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, coreExtensions, codemodeExtension, finalBudgetExtension, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, botHostExtensionsFor, proactiveProfileOptions, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -1879,10 +1866,11 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     botsSyncTimer.unref?.();
   }
 
-  // 跟踪在飞的主会话提交：完成时记录 lastActivityAt 与 lastPreview。
+  // 完成回执、摘要和主会话水位同步更新；清空/分叉让仍在做隐私检查的旧回执失效。
+  const replyGenerations = new Map();
   const trackedSubmissions = new Map(); // submissionId -> { botId, nativeId, requestId? }
   const stopInFlight = new Map();     // botId -> 在飞「停止此 Bot」Promise：重复 abort 共用同一协调，绝不并发争用。
-  const completedSubmissions = new Set(); // submissionId
+  const completedSubmissions = new Map(); // submissionId -> pending activity write, then null
   let submissionCheckPromise = null;
   let checkSubmissionsAgain = false;
   let webhooks = null;
@@ -1892,7 +1880,38 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     dedicatedAllowedPluginExtNamesByBot.delete(botId);
   }
 
-  function applyCompletedSubmissionActivity(botId, formatted, isProactiveAssistantTurn, isGoogleWorkspaceTainted) {
+  function clearPrimaryReply(botId) {
+    replyGenerations.set(botId, Symbol());
+    host.clearBotReply(botId);
+    scheduleBotsSync();
+  }
+
+  async function publishPrimaryReply(botId, formatted) {
+    const generation = replyGenerations.get(botId);
+    const bot = host.getBot(botId);
+    if (!bot) return;
+    const receipt = await harness.commit(async (tx) => {
+      const record = await tx.submission(formatted.submissionId);
+      if (record?.type !== 'input' || record.status !== 'done' || !Number.isSafeInteger(record.answer) || record.answer <= 0) return null;
+      const index = await tx.doc(PrimaryIndex);
+      if (index.byPrimary[bot.primaryConversationId] !== record.conversationId ||
+          record.answer <= (bot.lastReply?.entryId ?? 0) ||
+          !(await isLatestPrimaryAnswer(tx, record.conversationId, record.answer))) return null;
+      return { record, input: await tx.entry(record.entry) };
+    }, CTX);
+    if (!receipt?.input) return;
+    const { record, input } = receipt;
+    const isProactiveAssistantTurn = [input?.data?.turn?.sender, input?.data?.attribution].some(
+      (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
+    );
+    // The privacy scan already finds the real pi.reset through this answer, including on legacy sessions.
+    const privacy = await dataPrivacy.inspectConversationPrivacy(record.conversationId, {
+      throughEntryId: record.answer,
+    }).catch(() => null);
+    const clearedThroughEntryId = privacy?.resetEntryId ??
+      await latestResetEntryId(await harness.conversation(record.conversationId, CTX), CTX);
+    if (closing || generation !== replyGenerations.get(botId) || record.answer <= clearedThroughEntryId) return;
+    const isGoogleWorkspaceTainted = privacy?.tainted ?? true;
     const isDedicatedAssistantBot = getProactiveAssistantConfig?.(botId)?.role === 'dedicated';
     const previewDecision = computeCompletedLastPreview({
       isProactiveAssistantTurn,
@@ -1900,50 +1919,31 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       isGoogleWorkspaceTainted,
       answerText: formatted.answerText || '',
     });
-    if (!previewDecision.skip && !closing) {
-      try {
-        host.recordBotActivity(botId, {
-          lastActivityAt: new Date().toISOString(),
-          lastPreview: previewDecision.lastPreview,
-        });
-        scheduleBotsSync();
-      } catch {
-        /* ignore activity update error if bot was deleted or store closed */
-      }
-    }
-    webhooks?.notifySubmissionSettled?.(formatted.requestId);
-    // Bot 完结是安全空闲边界：先结算排队的自编辑 SOUL，再上报学习增量——
-    // 两者都是 fire-and-forget，绝不阻塞前台回复或占用 Bot 准入。
-    drainSelfSoul(botId);
-    learning.noteCompletedSubmission(botId, formatted);
+    if (previewDecision.skip) return;
+    host.recordBotActivity(botId, {
+      lastActivityAt: new Date().toISOString(),
+      lastPreview: previewDecision.lastPreview,
+      lastReply: { entryId: record.answer, lineage: historyLineage(record.conversationId, botId), clearedThroughEntryId },
+    });
+    scheduleBotsSync();
   }
 
   async function recordCompletedSubmission(botId, formatted) {
     if (!formatted || formatted.status !== 'done') return;
     const submissionId = formatted.submissionId;
-    let wasTracked = false;
-    if (submissionId !== undefined && submissionId !== null) {
-      wasTracked = trackedSubmissions.delete(submissionId);
-      if (completedSubmissions.has(submissionId)) return;
-      completedSubmissions.add(submissionId);
-    }
-    let proactive = false;
-    let tainted = true;
-    try {
-      const { record, input } = await harness.commit(async (tx) => {
-        const record = await tx.submission(submissionId);
-        const input = record?.type === 'input' ? await tx.entry(record.entry) : null;
-        return { record, input };
-      }, CTX);
-      proactive = [input?.data?.turn?.sender, input?.data?.attribution].some(
-        (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
-      );
-      // The receipt may belong to an older reset or fork; use its own native answer, not today's primary tail.
-      if (record?.type === 'input' && Number.isSafeInteger(record.answer)) {
-        tainted = await dataPrivacy.isConversationTainted(record.conversationId, { throughEntryId: record.answer });
-      }
-    } catch { /* A failed check must never publish a raw reply. */ }
-    applyCompletedSubmissionActivity(botId, formatted, proactive, tainted);
+    const wasTracked = trackedSubmissions.delete(submissionId);
+    if (completedSubmissions.has(submissionId)) return completedSubmissions.get(submissionId);
+    const pending = publishPrimaryReply(botId, formatted).catch(() => {
+      // Never publish an unverified reply or let a directory failure block settlement.
+    });
+    completedSubmissions.set(submissionId, pending);
+    await pending;
+    completedSubmissions.set(submissionId, null);
+    webhooks?.notifySubmissionSettled?.(formatted.requestId);
+    // Bot 完结是安全空闲边界：先结算排队的自编辑 SOUL，再上报学习增量——
+    // 两者都是 fire-and-forget，绝不阻塞前台回复或占用 Bot 准入。
+    drainSelfSoul(botId);
+    learning.noteCompletedSubmission(botId, formatted);
     if (wasTracked) turns.pump(botId);
   }
 
@@ -2092,8 +2092,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     return workContexts.runMessageOperation(operation);
   };
   const scopeLive = createScopeLive({ host, runMessageOperation });
-
-  const profileFor = (botId, workMeta) => botProfile(host, plugins, getBotModels(), coreExtensions, codemodeExtension, finalBudgetExtension, botId, workMeta, botHostExtensionsFor, proactiveProfileOptions);
 
   // 图片附件落盘：dataRoot/attachments/<botId>/<sha256>，随 Bot 删除清理（deleteBot/purge）。
   // 附件在 Bot lane 外也可上传（本地已鉴权动作），但归属校验先于任何写盘。
@@ -2790,6 +2788,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     await browserSetup.releaseBot(botId);
     try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
     host.deleteBot({ botId });
+    replyGenerations.delete(botId);
     clearBotProactiveState(botId);
     await attachmentStore.removeBot(botId);
     initializedBots.delete(botId);
@@ -3246,7 +3245,19 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await waits.recoverCancellations();
       cancellationsRecovered = true;
       await purgeExpiredArchivedBots();
-      for (const bot of host.listBots()) await initializeBot(bot.botId);
+      // A crash can land between the Durable reset/fork commit and clearing the separate Host directory.
+      const bots = host.listBots();
+      const index = bots.some((bot) => bot.lastReply) ? await harness.snapshot(PrimaryIndex, CTX) : null;
+      for (const bot of bots) {
+        if (bot.lastReply) {
+          const id = index?.byPrimary[bot.primaryConversationId];
+          if (id === undefined || historyLineage(id, bot.botId) !== bot.lastReply.lineage ||
+              (await harness.snapshot(BotSessionState, id, CTX))?.clearedThroughEntryId > bot.lastReply.clearedThroughEntryId) {
+            clearPrimaryReply(bot.botId);
+          }
+        }
+        await initializeBot(bot.botId);
+      }
     },
 
     setPrimaryBot: (botId) => admitBot(botId, async () => {
@@ -3289,6 +3300,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await browserSetup.releaseBot(botId);
       try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
       const res = host.deleteBot({ botId });
+      replyGenerations.delete(botId);
       clearBotProactiveState(botId);
       await attachmentStore.removeBot(botId);
       initializedBots.delete(botId);
@@ -3590,6 +3602,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
             }
             return cancelFailedAgyQueueItems(tx, queue);
           }, CTX);
+          clearPrimaryReply(botId);
           if (cancelledQueue) await turns.refreshActivity(botId);
           clearSettledStopped();
           return { botId, conversationId, clearedThroughEntryId: 0 };
@@ -3661,6 +3674,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
           applySessionResetState(sessionState, resetEntry.id);
           return { resetEntryId: resetEntry.id, cancelledQueue: hadFailedQueue };
         }, CTX);
+        clearPrimaryReply(botId);
         if (cancelledQueue) await turns.refreshActivity(botId);
         if (centerConfigured) {
           await applyAgentProfile(harness, conversation.id, profileFor(bot.botId, null), CTX);
@@ -3963,6 +3977,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
             primaryIndex.byPrimary[bot.primaryConversationId] = rec.id;
             return rec.id;
           }, CTX);
+          clearPrimaryReply(botId);
           const newConversation = await harness.conversation(newNativeId, CTX);
           await live.rebind(botId, newConversation);
           if (conversation.id !== newNativeId) {

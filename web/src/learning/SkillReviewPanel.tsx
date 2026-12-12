@@ -435,21 +435,20 @@ function LearnedSkillsSession({
   return (
     <section className="skill-review-panel" aria-busy={busy}>
       <header className="skill-review-header">
-        <div>
-          <h3>{detail ? detail.name : t('已学技能库', 'Learned Skills')}</h3>
+        {detail ? (
+          <h3>{detail.name}</h3>
+        ) : (
           <p className="skill-review-muted">
-            {detail
-              ? `${stateLabel(detail.state, t)} · ${scopeLabel(detail.visibilityScope, t)}`
-              : t('空闲复盘提炼的技能会自动对本 Bot 生效；30 天未用会自动归档，可在中心调整跨 Bot 共享范围。', 'Skills learned during idle reflection auto-apply to this Bot, auto-archive after 30 days unused, and can be shared in Center.')}
+            {t('习得后自动启用，闲置 30 天后归档。共享范围可在中心调整。', 'Learned skills activate automatically and archive after 30 idle days. Manage sharing in Center.')}
           </p>
-        </div>
+        )}
         <div className="skill-review-header-btns">
           {detail ? (
-            <button type="button" disabled={busy} onClick={() => reloadDetail(detail.skillId)}>
+            <button type="button" className="ui-btn is-sm is-ghost" disabled={busy} onClick={() => reloadDetail(detail.skillId)}>
               {t('刷新', 'Refresh')}
             </button>
           ) : null}
-          <button type="button" disabled={busy} onClick={loadList}>
+          <button type="button" className="ui-btn is-sm is-ghost" disabled={busy} onClick={loadList}>
             {detail ? t('返回列表', 'Back') : t('刷新', 'Refresh')}
           </button>
         </div>
@@ -488,7 +487,7 @@ function LearnedSkillsSession({
                 aria-selected={filter === key}
                 aria-controls={tabPanelId}
                 tabIndex={filter === key ? 0 : -1}
-                className={`tabular-nums${filter === key ? ' is-active' : ''}`}
+                className={`ui-chip tabular-nums${filter === key ? ' is-active' : ''}`}
                 onClick={() => setFilter(key)}
                 onKeyDown={event => handleFilterKeyDown(event, index)}
               >
@@ -519,17 +518,13 @@ function LearnedSkillsSession({
                       <span className="skill-review-card-top">
                         <strong>{item.name}</strong>
                         <span className="skill-review-badges">
-                          <span className={`skill-badge is-${item.state}`}>{stateLabel(item.state, t)}</span>
+                          {filter === 'all' ? <span className={`skill-badge is-${item.state}`}>{stateLabel(item.state, t)}</span> : null}
                           <span className="skill-badge">{scopeLabel(item.visibilityScope, t)}</span>
                           {item.pinned ? <span className="skill-badge is-accent"><Pin size={12} aria-hidden="true" />{t('已固定', 'Pinned')}</span> : null}
                           {item.locked ? <span className="skill-badge"><Lock size={12} aria-hidden="true" />{t('已锁定', 'Locked')}</span> : null}
                         </span>
                       </span>
                       {item.description ? <span className="skill-review-desc">{item.description}</span> : null}
-                      <span className="skill-review-card-meta">
-                        <span>{sourceTitle(item.source, t)}</span>
-                        <span className="tabular-nums">{t(`使用 ${item.useCount ?? 0} 次`, `${item.useCount ?? 0} uses`)}</span>
-                      </span>
                     </button>
                   </li>
                 ))}
@@ -540,12 +535,12 @@ function LearnedSkillsSession({
       ) : (
         <>
           <div className="skill-review-source">
-            {detail.description ? <p><strong>{detail.description}</strong></p> : null}
+            {detail.description ? <p>{detail.description}</p> : null}
             <div className="skill-review-badges">
               <span className={`skill-badge is-${detail.state}`}>{stateLabel(detail.state, t)}</span>
               <span className="skill-badge">{scopeLabel(detail.visibilityScope, t)}</span>
               {deploymentLabel(detail.deployment?.status, t) ? (
-                <span className="skill-badge">{deploymentLabel(detail.deployment?.status, t)}</span>
+                <span className={`skill-badge${detail.deployment?.status === 'failed' ? ' is-stale' : ''}`}>{deploymentLabel(detail.deployment?.status, t)}</span>
               ) : null}
               <span className="skill-badge tabular-nums">{t(`已用 ${detail.useCount ?? 0} 次`, `${detail.useCount ?? 0} uses`)}</span>
               <span className="skill-badge tabular-nums">{t(`修订 ${detail.patchCount ?? 0} 次`, `${detail.patchCount ?? 0} edits`)}</span>
@@ -561,7 +556,7 @@ function LearnedSkillsSession({
               <>
                 <button
                   type="button"
-                  className="skill-review-primary"
+                  className="ui-btn is-sm is-primary"
                   disabled={busy}
                   onClick={() => saveFiles(detail)}
                 >
@@ -569,6 +564,7 @@ function LearnedSkillsSession({
                 </button>
                 <button
                   type="button"
+                  className="ui-btn is-sm is-ghost"
                   disabled={busy}
                   onClick={() => {
                     setDraftFiles({ ...detail.files });
@@ -581,7 +577,7 @@ function LearnedSkillsSession({
             ) : (
               <button
                 type="button"
-                className="skill-review-primary"
+                className="ui-btn is-sm is-primary"
                 disabled={busy}
                 onClick={() => {
                   setDraftFiles({ ...detail.files });
@@ -593,18 +589,18 @@ function LearnedSkillsSession({
               </button>
             )}
             {detail.state !== 'archived' ? (
-              <button type="button" disabled={busy} onClick={() => togglePin(detail)}>
+              <button type="button" className="ui-btn is-sm is-secondary" disabled={busy} onClick={() => togglePin(detail)}>
                 {detail.pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
                 <span>{detail.pinned ? t('取消固定', 'Unpin') : t('固定不过期', 'Pin')}</span>
               </button>
             ) : null}
-            <button type="button" disabled={busy} onClick={() => toggleLock(detail)}>
+            <button type="button" className="ui-btn is-sm is-secondary" disabled={busy} onClick={() => toggleLock(detail)}>
               {detail.locked ? <Unlock size={14} aria-hidden="true" /> : <Lock size={14} aria-hidden="true" />}
               <span>{detail.locked ? t('解除锁定', 'Unlock') : t('锁定防改写', 'Lock')}</span>
             </button>
             <button
               type="button"
-              className={detail.state === 'archived' ? 'skill-review-primary' : ''}
+              className={`ui-btn is-sm is-ghost${detail.state === 'archived' ? '' : ' skill-review-archive'}`}
               disabled={busy}
               onClick={() => {
                 if (detail.state === 'archived') toggleArchive(detail);
@@ -624,7 +620,7 @@ function LearnedSkillsSession({
                     key={fp}
                     type="button"
                     aria-pressed={selectedFile === fp}
-                    className={selectedFile === fp ? 'is-active' : ''}
+                    className={`ui-chip${selectedFile === fp ? ' is-active' : ''}`}
                     onClick={() => setSelectedFile(fp)}
                   >
                     <code>{fp}</code>
@@ -633,7 +629,7 @@ function LearnedSkillsSession({
               </div>
             ) : null}
             <figure className="skill-review-codebox">
-              <figcaption><code>{selectedFile}</code></figcaption>
+              {filePaths.length > 1 ? null : <figcaption><code>{selectedFile}</code></figcaption>}
               {editing ? (
                 <textarea
                   className="skill-review-editor-textarea"

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BotLiveState, LiveTool, MessageMember, StoredMessage } from '../../host-core/index.js';
 import type { DesktopIdentity, DesktopObservationEvent, ObservationHandle } from './connection/types.ts';
 import type { MemberApiResolver, ScopeReadApi } from './connection/scope-api.ts';
-import { HistoryEpochChangedError, readHistoryPage } from '../../desktop/web/src/history';
+import { HistoryEpochChangedError, readHistoryPage } from './history';
 import type { MemberPrimarySourceState } from './dmScopeTimeline';
 
 export const MAX_DM_RAW_HISTORY_PAGES = 50;

@@ -1,13 +1,13 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronRight, Copy, ExternalLink } from 'lucide-react';
-import { GrokBotAvatar, JARVIS_AVATAR_PRESET } from '../../../web/src/GrokBotAvatar';
+import { CheckCircle2, ChevronRight, CircleAlert, Copy, ExternalLink, Loader2 } from 'lucide-react';
 import { ErrorNotice, errorText, useText } from '../../../web/src/ui';
-import type { DesktopClientStatus } from '../../../host-core/desktop-client.js';
+import type { DesktopCenterStatus, DesktopClientStatus } from '../../../host-core/desktop-client.js';
 import { hostAdopt, hostConnectLocal, hostControl, hostErrorCode, hostErrorText, hostPair, hostPairCode, hostStatus, hostWarningText, rawMessage, type HostPairResult, type HostStatus } from './hostService';
 import { readPaste } from '../../../web/src/pairingCode';
 import { ClientUpdateProvider } from '../../../web/src/ClientUpdateProvider';
+import { NoticeProvider } from '../../../web/src/notice';
 import {
   CLIENT_UPDATE_FOREGROUND_EVENT,
   CLIENT_UPDATE_RELEASE_PUBLISHED_EVENT,
@@ -82,34 +82,36 @@ type PairPhase = 'idle' | 'pairing' | 'connecting';
 type StepState = 'pending' | 'active' | 'done' | 'error';
 /** 配对成功后保留的设备凭据（仅存内存）：saved=是否已写入本机凭据存储。 */
 type PairedCreds = { result: HostPairResult; ca: string; saved: boolean };
-export type CenterStatus = {
-  state: 'disconnected' | 'connecting' | 'ready';
-  centerUrl: string;
-  clientId: string;
-  savedConnection?: SavedConnection;
+export type CenterStatus = DesktopCenterStatus & {
   /** center ready 时随轮询附带的 broker transport 快照（phase/generation/connection）；
    * 前端只采纳，不据此自动 connect。 */
   broker?: DesktopClientStatus;
 };
 type Props = { children: ReactNode; onInterrupted(): void; onDisconnected(): void };
-type WorkspaceConnection = { key: string; centerUrl: string; clientId: string; deviceId?: string };
+type WorkspaceConnection = { key: string; centerUrl: string; clientId: string; deviceId: string };
 
 const request = <T,>(op: string, params: object = {}) =>
   invoke<T>('desktop_request', { request: { op, params } });
 
-/** RPC 拥塞（host 忙）不是断线：poll/probe 遇 BUSY 保留已确认 status 继续原节奏。 */
-const isBusyCenterError = (error: unknown) => {
-  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
-  return code === 'RPC_BUSY' || code === 'BUSY';
-};
+const centerAccessErrors = new Set([
+  'UNAUTHORIZED', 'UNAUTHENTICATED', 'CONTROL_UNAUTHORIZED', 'REVOKED', 'OAUTH_ACCESS_REVOKED',
+  'CERTIFICATE_ERROR', 'CONTROL_IDENTITY_MISMATCH',
+]);
+
+export function isCenterAccessError(error: unknown, read = true): boolean {
+  const code = hostErrorCode(error);
+  return centerAccessErrors.has(code) || (read && code === 'FORBIDDEN');
+}
 
 type CenterConnection = {
+  centerUrl: string;
   status: CenterStatus | undefined;
   checkCenter: () => Promise<void>;
   disconnectCenter: () => Promise<void>;
   saveCenterCa: (ca: string) => Promise<void>;
 };
 const CenterConnectionContext = createContext<CenterConnection>({
+  centerUrl: '',
   status: undefined,
   checkCenter: () => Promise.resolve(),
   disconnectCenter: () => Promise.resolve(),
@@ -122,8 +124,8 @@ export function useCenterConnection(): CenterConnection {
 
 export type DesktopTheme = 'light' | 'dark' | 'system';
 
-const THEME_COLOR_LIGHT = '#F7F6F2';
-const THEME_COLOR_DARK = '#141614';
+const THEME_COLOR_LIGHT = '#FBFCFE';
+const THEME_COLOR_DARK = '#12151B';
 
 const readDesktopTheme = (): DesktopTheme => {
   const value = localStorage.getItem('desktop-theme');
@@ -255,24 +257,38 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
   const statusRef = useRef(status);
   const workspaceRef = useRef(workspace);
 
-  /** 暂态保留工作区，收到断线状态时先封住旧 transport，再发布 UI 状态。 */
+  const closeWorkspace = () => {
+    onDisconnected();
+    workspaceRef.current = undefined;
+    setWorkspace(undefined);
+    autoAttempted.current = true;
+    localTried.current = true;
+  };
+
+  /** 普通档案断开保留离线队列；清除中心凭据或永久失败则销毁整个工作区。 */
   const applyStatus = (next: CenterStatus | undefined, connectedDeviceId?: string): void => {
-    let active = workspaceRef.current;
+    const active = workspaceRef.current;
     const savedDeviceId = next?.savedConnection && centerOrigin(next.savedConnection.url) === next.centerUrl
       ? next.savedConnection.deviceId
       : undefined;
-    const nextDeviceId = connectedDeviceId ?? savedDeviceId;
+    const broker = next?.broker?.connection;
+    const nextDeviceId = connectedDeviceId ?? savedDeviceId ?? (broker?.kind === 'relay' ? broker.deviceId : undefined);
     if (active && next && (
+      (next.state === 'disconnected' && (next.error || !next.savedConnection)) ||
       active.clientId !== next.clientId ||
-      (next.centerUrl && active.centerUrl !== next.centerUrl) ||
-      (active.deviceId && nextDeviceId && active.deviceId !== nextDeviceId)
+      active.centerUrl !== next.centerUrl ||
+      (nextDeviceId && active.deviceId !== nextDeviceId)
     )) {
-      onDisconnected();
-      active = undefined;
-      workspaceRef.current = undefined;
-      setWorkspace(undefined);
+      closeWorkspace();
+      if (next.error) setError({
+        title: t('中心连接已断开', 'Center disconnected'),
+        description: next.error.message,
+        detail: next.error.code,
+      });
     }
-    if (next?.state === 'ready' && !active) {
+    // A cached ready flag alone is not proof that the same device reconnected.
+    if (next?.state === 'ready' && (!nextDeviceId || (!active && !connectedDeviceId && userDisconnected()))) next = undefined;
+    if (next?.state === 'ready' && nextDeviceId && !workspaceRef.current) {
       const connection = {
         key: JSON.stringify([next.centerUrl, next.clientId, nextDeviceId]),
         centerUrl: next.centerUrl,
@@ -281,12 +297,23 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       };
       workspaceRef.current = connection;
       setWorkspace(connection);
-    } else if (active && next?.state !== 'ready' && statusRef.current?.state === 'ready') {
+    } else if (workspaceRef.current && next?.state !== 'ready' && statusRef.current?.state === 'ready') {
       onInterrupted();
     }
     statusRef.current = next;
     setStatus(next);
     if (next) setSaved(next.savedConnection);
+  };
+
+  const applyReadFailure = (failure: unknown) => {
+    const code = hostErrorCode(failure);
+    // RPC 拥塞不是断线；明确的拒绝也不能降级为可恢复的只读缓存。
+    if (code === 'RPC_BUSY' || code === 'BUSY') return;
+    if (isCenterAccessError(failure)) {
+      closeWorkspace();
+      setError({ title: t('中心拒绝连接', 'Center connection rejected'), description: rawMessage(failure), detail: code });
+    }
+    applyStatus(undefined);
   };
 
   /** center ready 时顺带读取 broker transport 快照（仅多一次本地 sidecar 读）。 */
@@ -296,7 +323,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     try {
       const broker = await request<DesktopClientStatus>('status');
       return { ...next, broker };
-    } catch {
+    } catch (failure) {
+      if (isCenterAccessError(failure)) throw failure;
       return next;
     }
   };
@@ -312,7 +340,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       const next = await readStatus({ probe: true });
       if (issued === epoch.current && read === statusRead.current) applyStatus(next);
     } catch (failure) {
-      if (!isBusyCenterError(failure) && issued === epoch.current && read === statusRead.current) applyStatus(undefined);
+      if (issued === epoch.current && read === statusRead.current) applyReadFailure(failure);
     }
   };
 
@@ -385,7 +413,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       try {
         const next = await readStatus();
         if (live && issued === epoch.current && read === statusRead.current) {
-          const conn = !autoAttempted.current && !workspaceRef.current ? next.savedConnection : undefined;
+          const conn = !autoAttempted.current && !workspaceRef.current && !userDisconnected() ? next.savedConnection : undefined;
           applyStatus(next);
           if (conn) {
             setUrl((prev) => prev || conn.url);
@@ -411,7 +439,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           }
         }
       } catch (failure) {
-        if (!isBusyCenterError(failure) && live && issued === epoch.current && read === statusRead.current) applyStatus(undefined);
+        if (live && issued === epoch.current && read === statusRead.current) applyReadFailure(failure);
       }
       if (live) setPolled(true);
       if (live) timer = setTimeout(poll, 1000);
@@ -496,9 +524,6 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     saved.ca === ca.trim(),
   );
 
-  /** 首次运行：内置 Host 可用、未配对且客户端无已保存连接时显示配对表单；配对流程中保持显示。 */
-  const firstRun = Boolean(host && isNewHost(host) && !saved && polled);
-  const showPair = firstRun || pairPhase !== 'idle' || pairSteps !== undefined;
   /** 内置 Host 可用：主入口是配对码；开发构建或缺组件时为 false，退回手动连接。 */
   const hostAvailable = Boolean(host);
   /** 本机 Host 已配对：其身份可直接交给客户端，免去任何输入。 */
@@ -915,18 +940,18 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     disconnecting.current = true;
     localStorage.setItem(USER_DISCONNECTED_KEY, '1');
     epoch.current += 1;
-    autoAttempted.current = true;
-    onInterrupted();
+    closeWorkspace();
     statusRef.current = undefined;
     setStatus(undefined);
+    setBusy(true);
+    setError('');
     try {
-      const next = await request<CenterStatus>('center_disconnect');
-      onDisconnected();
-      workspaceRef.current = undefined;
-      setWorkspace(undefined);
-      applyStatus(next);
+      applyStatus(await request<CenterStatus>('center_disconnect'));
+    } catch (failure) {
+      setError(t('无法确认已断开中心连接：', 'Could not confirm disconnection: ') + rawMessage(failure));
     } finally {
       disconnecting.current = false;
+      setBusy(false);
     }
   };
 
@@ -935,6 +960,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     if (!savedConn) {
       throw new Error(t('请先连接中心后再保存自定义 CA 证书。', 'Connect to a center first before saving a custom CA certificate.'));
     }
+    const issued = epoch.current;
+    const active = workspaceRef.current;
     const trimmed = nextCa.trim();
     const next = await request<CenterStatus>('center_connect', {
       url: savedConn.url,
@@ -942,6 +969,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       deviceToken: '',
       ...(trimmed ? { ca: trimmed } : {}),
     });
+    if (issued !== epoch.current || active !== workspaceRef.current) return;
+    statusRead.current += 1;
     setCa(trimmed);
     applyStatus(next, savedConn.deviceId);
   };
@@ -971,9 +1000,9 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
 
   if (workspace) {
     return (
-      <CenterConnectionContext.Provider value={{ status, checkCenter: probe, disconnectCenter, saveCenterCa }}>
+      <CenterConnectionContext.Provider value={{ centerUrl: workspace.centerUrl, status, checkCenter: probe, disconnectCenter, saveCenterCa }}>
         <ClientUpdateProvider key={workspace.key} request={desktopUpdateRequest} ready={status?.state === 'ready'} centerKey={workspace.key}>
-          {children}
+          <NoticeProvider>{children}</NoticeProvider>
         </ClientUpdateProvider>
       </CenterConnectionContext.Provider>
     );
@@ -1034,10 +1063,10 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       <details className="gate-sub-advanced">
         <summary>
           <span>{t('高级 TLS / 自签 CA 证书（可选）', 'Advanced TLS / self-signed CA certificate (optional)')}</span>
-          <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+          <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
         </summary>
         <div className="gate-advanced-body">
-          <textarea value={ca} disabled={busy || showerBusy} onChange={e => setCa(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" rows={4} />
+          <textarea aria-label={t('自签 CA 证书（可选）', 'Self-signed CA certificate (optional)')} value={ca} disabled={busy || showerBusy} onChange={e => setCa(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" rows={4} />
         </div>
       </details>
       {host && isNewHost(host) && offerAdopt && (
@@ -1046,7 +1075,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           <span>{t('同时在本机运行 Host', 'Also run the Host on this computer')}</span>
         </label>
       )}
-      <button disabled={busy || showerBusy} type="submit" className="primary-button gate-submit">
+      <button disabled={busy || showerBusy} type="submit" className={hostAvailable ? 'secondary-button gate-submit' : 'primary-button gate-submit'}>
         {connecting ? t('连接中…', 'Connecting…') : t('连接中心', 'Connect')}
       </button>
     </form>
@@ -1080,8 +1109,17 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           const state = pairStepState(index);
           return (
             <li key={label} className={`gate-step ${state}`} aria-current={state === 'active' ? 'step' : undefined}>
-              <span className="gate-step-dot" aria-hidden="true" />
-              <span className="gate-step-label">{label}</span>
+              {state === 'done' ? <CheckCircle2 size={18} aria-hidden="true" />
+                : state === 'error' ? <CircleAlert size={18} aria-hidden="true" />
+                  : state === 'active' ? <Loader2 className="gate-spin" size={18} aria-hidden="true" />
+                    : <span className="gate-step-number" aria-hidden="true">{index + 1}</span>}
+              <span className="gate-step-label">
+                {label}
+                <span className="sr-only">
+                  {state === 'done' ? t('已完成', 'Completed') : state === 'error' ? t('失败', 'Failed')
+                    : state === 'active' ? t('进行中', 'In progress') : t('等待中', 'Pending')}
+                </span>
+              </span>
               {state === 'error' && index > 0 && pairedRef.current && (
                 <button
                   type="button"
@@ -1121,6 +1159,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     >
       <label className="gate-field">
         <span>{t('粘贴配对码一键绑定', 'Paste pairing code to bind')}</span>
+        <span className="gate-hint">{t('在已登录端「中心管理 → 设备 → 配对设备」获取配对码，粘贴后自动绑定本机。', 'Get a code in Center Admin → Devices → Pair Device. Pasting it automatically pairs this computer.')}</span>
         <textarea
           className="gate-code"
           rows={3}
@@ -1130,12 +1169,13 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
-          placeholder={t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码（pibot1. 开头）并粘贴到这里', 'Get a pairing code (starting with pibot1.) from “Center Admin → Devices → Add device” and paste it here')}
+          placeholder="pibot1.…"
           onChange={(event) => onPairCodeChange(event.target.value)}
         />
       </label>
       {pasteHint && <p className={`gate-hint${pasteErrorCode ? ' gate-hint-warn' : ' gate-hint-ok'}`} role="status">{pasteHint}</p>}
-      <button disabled={busy || showerBusy || paste.kind !== 'code'} type="submit" className="primary-button gate-submit">
+      {codeForce && <p className="gate-warning">{t('重新配对会替换本机 Host 的中心配置。', 'Re-pairing replaces the local Host center configuration.')}</p>}
+      <button disabled={busy || showerBusy || paste.kind !== 'code'} type="submit" className={pairedHost && !showPairSteps ? 'secondary-button gate-submit' : 'primary-button gate-submit'}>
         {busy
           ? (pairPhase === 'connecting' ? t('连接中…', 'Connecting…') : t('绑定中…', 'Pairing…'))
           : codeForce ? t('替换现有配对并绑定', 'Replace existing pairing') : t('一键绑定并连接', 'Bind & connect')}
@@ -1146,7 +1186,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
   /** 所有者密码配对：旧版中心（没有配对码）的退路，折叠在“其他连接方式”里。 */
   const passwordForm = (
     <form className="gate-form" onSubmit={pair}>
-      {pairForce && <p className="gate-subtitle">{t('重新配对会替换本机 Host 的中心配置。', 'Re-pairing replaces the local Host center configuration.')}</p>}
+      {pairForce && <p className="gate-warning">{t('重新配对会替换本机 Host 的中心配置。', 'Re-pairing replaces the local Host center configuration.')}</p>}
       <label className="gate-field">
         <span>{t('中心地址', 'Center URL')}</span>
         <input required type="url" value={url} disabled={busy || showerBusy} onChange={e => setUrl(e.target.value)} placeholder="https://center.example.com" />
@@ -1155,15 +1195,10 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
         <span>{t('所有者密码', 'Owner password')}</span>
         <input required type="password" autoComplete="off" value={password} disabled={busy || showerBusy} onChange={e => setPassword(e.target.value)} />
       </label>
-      <button disabled={busy || showerBusy} type="submit" className="primary-button gate-submit">
-        {busy
-          ? (pairPhase === 'connecting' ? t('连接中…', 'Connecting…') : t('配对中…', 'Pairing…'))
-          : pairForce ? t('重新配对', 'Re-pair') : t('配对并连接', 'Pair and connect')}
-      </button>
       <details className="gate-sub-advanced">
         <summary>
           <span>{t('本机名称与证书', 'Computer name and certificate')}</span>
-          <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+          <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
         </summary>
         <div className="gate-advanced-fields">
           <label className="gate-field">
@@ -1176,6 +1211,11 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           </label>
         </div>
       </details>
+      <button disabled={busy || showerBusy} type="submit" className="secondary-button gate-submit">
+        {busy
+          ? (pairPhase === 'connecting' ? t('连接中…', 'Connecting…') : t('配对中…', 'Pairing…'))
+          : pairForce ? t('重新配对', 'Re-pair') : t('配对并连接', 'Pair and connect')}
+      </button>
     </form>
   );
 
@@ -1210,13 +1250,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     <main className="desktop-shell gate-shell">
       <section className="gate-card">
         <div className="gate-hero">
-          <GrokBotAvatar preset={JARVIS_AVATAR_PRESET} busy={connecting} size={72} />
-          <h1>{t('连接 pibot 中心', 'Connect to pibot Center')}</h1>
-          <p className="gate-subtitle">
-            {hostAvailable
-              ? t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码，粘贴即可一键绑定本机', 'Get a pairing code in “Center Admin → Devices → Add device” and paste it to bind this computer')
-              : t('统一管理多端智能体、模型、插件与记忆', 'Manage agents, models, plugins and memory across devices')}
-          </p>
+          <img src="/icon.png" width="48" height="48" alt="" />
+          <h1>{t('连接 PiBot 中心', 'Connect to PiBot Center')}</h1>
         </div>
         {primary}
         {pairProgress}
@@ -1226,50 +1261,30 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           actionLabel={canRetryPaired ? t('重试连接', 'Retry connection') : undefined}
           onAction={canRetryPaired ? retryPaired : undefined}
         />
-        <details className="gate-advanced">
-          <summary>
-            <span>{t('其他连接方式', 'Other ways to connect')}</span>
-            <ChevronRight size={15} className="gate-chevron" aria-hidden="true" />
-          </summary>
-          <div className="gate-advanced-fields">
-            {hostAvailable && (
-              <details className="gate-sub-advanced">
+        <div className="gate-options">
+          {hostAvailable && (
+            <>
+              <details>
                 <summary>
                   <span>{t('使用所有者口令初始化首台设备', 'Initialize first device with owner password')}</span>
-                  <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+                  <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
                 </summary>
                 <div className="gate-advanced-body">{passwordForm}</div>
               </details>
-            )}
-            {hostAvailable && (
-              <details className="gate-sub-advanced">
+              <details>
                 <summary>
                   <span>{t('手动设备令牌连接', 'Connect with manual device token')}</span>
-                  <ChevronRight size={14} className="gate-chevron" aria-hidden="true" />
+                  <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
                 </summary>
                 <div className="gate-advanced-body">{manualForm}</div>
               </details>
-            )}
-            {hostAvailable && host?.platform === 'windows' && (
-              <div className="gate-shower">
-                <button
-                  type="button"
-                  className="secondary-button gate-manage"
-                  disabled={busy || showerBusy}
-                  onClick={() => void setupShower()}
-                >
-                  {showerBusy ? t('等待授权或配置中…', 'Awaiting approval or configuring…') : t('配置原生虚拟屏', 'Configure native virtual display')}
-                </button>
-                <p className="gate-hint">
-                  {t('供桌面智能体在独立虚拟屏中运行；需要管理员授权与本机凭据，若本机 Host 已运行会短暂暂停。', 'Lets desktop agents run in a separate virtual display; needs admin approval and local credentials, and briefly pauses a running local Host.')}
-                </p>
-                {showerOutcome && (
-                  <p className={showerOutcome.ok ? 'gate-shower-result ok' : 'gate-shower-result error'} role="status">
-                    {showerOutcome.text}
-                  </p>
-                )}
-              </div>
-            )}
+            </>
+          )}
+          <details>
+            <summary>
+              <span>{t('连接诊断与本机设置', 'Connection diagnostics and local settings')}</span>
+              <ChevronRight size={18} className="gate-chevron" aria-hidden="true" />
+            </summary>
             <div className="gate-advanced-actions">
               <button type="button" className="secondary-button gate-manage" disabled={busy} onClick={() => void probe()}>
                 {t('检查连接', 'Check connection')}
@@ -1280,7 +1295,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
                   className="secondary-button gate-manage"
                   onClick={() => void invoke('desktop_open_center', { url: managementUrl }).catch((e) => setError(t('无法打开中心管理页面。', 'Could not open the center management page.') + ' ' + errorText(e)))}
                 >
-                  <ExternalLink size={14} aria-hidden="true" />
+                  <ExternalLink size={18} aria-hidden="true" />
                   {t('在浏览器打开中心管理', 'Open center management in browser')}
                 </button>
               )}
@@ -1296,13 +1311,33 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
                   title={t('复制', 'Copy')}
                   aria-label={t('复制客户端标识', 'Copy client ID')}
                 >
-                  <Copy size={14} aria-hidden="true" />
+                  <Copy size={18} aria-hidden="true" />
                 </button>
                 {copied && <span className="gate-copied" role="status">{t('已复制', 'Copied')}</span>}
               </div>
             )}
-          </div>
-        </details>
+            {hostAvailable && host?.platform === 'windows' && (
+              <div className="gate-shower">
+                <p className="gate-hint">
+                  {t('供桌面智能体在独立虚拟屏中运行；需要管理员授权与本机凭据，若本机 Host 已运行会短暂暂停。', 'Lets desktop agents run in a separate virtual display; needs admin approval and local credentials, and briefly pauses a running local Host.')}
+                </p>
+                <button
+                  type="button"
+                  className="secondary-button gate-manage"
+                  disabled={busy || showerBusy}
+                  onClick={() => void setupShower()}
+                >
+                  {showerBusy ? t('等待授权或配置中…', 'Awaiting approval or configuring…') : t('配置原生虚拟屏', 'Configure native virtual display')}
+                </button>
+              </div>
+            )}
+          </details>
+          {hostAvailable && host?.platform === 'windows' && showerOutcome && (
+            <p className={showerOutcome.ok ? 'gate-shower-result ok' : 'gate-shower-result error'} role="status">
+              {showerOutcome.text}
+            </p>
+          )}
+        </div>
       </section>
     </main>
   );

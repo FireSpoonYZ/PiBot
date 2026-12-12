@@ -286,9 +286,6 @@ final class BotBrowserManager {
             BotBrowserPresentation.revoke(owner, grantId);
             return new JSONObject().put("revoked", true);
         }
-        if (android.os.Build.VERSION.SDK_INT < 30) {
-            return new JSONObject().put("supported", false);
-        }
         if (arguments.optString("pageId", "").isEmpty()) throw new IllegalArgumentException("pageId required");
         BotSession session = requireSession(deviceId, botId);
         session.lock.lock();

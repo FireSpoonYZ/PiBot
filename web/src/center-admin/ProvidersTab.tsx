@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
-import { ArrowLeft, Check, Plus, RefreshCw, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Plus, RefreshCw, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../center-contract/antigravity.js';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
+import { useCaList, CaLoadError } from './useCaList';
 import { CenterApiError, errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import { openExternalUrl } from './openExternalUrl';
@@ -30,7 +31,6 @@ import {
   CaSwitch,
   CopyButton,
   formatTime,
-  useCaTabNotices,
   useUiLocale,
 } from './primitives';
 import type {
@@ -181,7 +181,6 @@ interface ProvidersCacheData {
   picker: ModelPickerResponse | null;
   modelConfig: ModelConfig | null;
   authByProvider: Record<string, ProviderAuthStatus>;
-  modelCountByProvider: Record<string, number>;
 }
 
 export function ProvidersTab({
@@ -207,50 +206,21 @@ export function ProvidersTab({
     () => readTabCache<ProvidersCacheData>(cacheKey, 'providers')?.data ?? null,
     [cacheKey],
   );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [providers, setProviders] = useState<Provider[]>(() => initialCache?.providers ?? []);
   const [picker, setPicker] = useState<ModelPickerResponse | null>(() => initialCache?.picker ?? null);
   const [modelConfig, setModelConfig] = useState<ModelConfig | null>(() => initialCache?.modelConfig ?? null);
   const [authByProvider, setAuthByProvider] = useState<Record<string, ProviderAuthStatus>>(
     () => initialCache?.authByProvider ?? {},
   );
-  const [modelCountByProvider, setModelCountByProvider] = useState<Record<string, number>>(
-    () => initialCache?.modelCountByProvider ?? {},
+  const modelCountByProvider = useMemo<Record<string, number>>(
+    () => (picker ? countModelsByProvider(picker) : {}),
+    [picker],
   );
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
   const detailLoadGenRef = useRef(0);
   const discoverGenRef = useRef(0);
   const clearKeyGenRef = useRef(0);
   const flowGenRef = useRef(0);
-
-  const { showNotice, clearNotice } = useCaTabNotices('providers', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
 
   // Unified mutually exclusive modal state (max modal depth = 1)
   const [activeModal, setActiveModal] = useState<ProvidersModal>(null);
@@ -272,6 +242,18 @@ export function ProvidersTab({
   const [detailView, setDetailView] = useState<ProviderDetailView>({ mode: 'list' });
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+  const [fieldError, setFieldError] = useState<{ id: string; message: string } | null>(null);
+  const baseUrlInputId = `${idPrefix}-provider-base-url`;
+  const customJsonInputId = `${idPrefix}-provider-custom-json`;
+
+  useEffect(() => {
+    if (!fieldError) return;
+    const input = document.getElementById(fieldError.id);
+    const section = input?.closest('details');
+    if (section) section.open = true;
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: 'center' });
+  }, [fieldError]);
   const [detailNotice, setDetailNotice] = useState('');
   const [edit, setEdit] = useState<Provider | null>(null);
   const [customIdEdited, setCustomIdEdited] = useState(false);
@@ -315,75 +297,42 @@ export function ProvidersTab({
   const creating = detailView.mode === 'create';
   const inDetailView = detailView.mode !== 'list';
 
-  const refreshPageData = useCallback(async () => {
-    const [provList, pickerRes, cfgRes, batchAuth] = await Promise.all([
-      api.listProviders(),
-      api.getModelPicker(),
-      api.getModelConfig(),
-      api.providerAuthStatuses().catch(() => null),
-    ]);
-    setProviders(provList);
-    setPicker(pickerRes);
-    setModelConfig(cfgRes);
-    setModelCountByProvider(countModelsByProvider(pickerRes));
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice } = useCaList({
+    tab: 'providers',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async (current, warn) => {
+      const [provList, pickerRes, cfgRes, batchAuth] = await Promise.all([
+        api.listProviders(),
+        api.getModelPicker(),
+        api.getModelConfig(),
+        api.providerAuthStatuses().catch(() => null),
+      ]);
+      if (!current()) return;
+      setProviders(provList);
+      setPicker(pickerRes);
+      setModelConfig(cfgRes);
 
-    if (batchAuth && (Object.keys(batchAuth).length > 0 || !provList.some(p => p.native))) {
-      setAuthByProvider(batchAuth);
-    } else {
-      void api
-        .providerAuthStatuses(provList.filter(p => p.native).map(p => p.id))
-        .then(next => setAuthByProvider(next))
-        .catch(() => {});
-    }
-    hasLoadedRef.current = true;
-    cacheKeyRef.current = cacheKey;
-    setHasLoaded(true);
-    setInitialError('');
-    clearNotice('load-error');
-  }, [api, cacheKey, clearNotice]);
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await refreshPageData();
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
-      const msg = errorMessage(err, t('加载模型配置失败，请重试', 'Failed to load model settings. Please try again.'));
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
+      if (batchAuth && (Object.keys(batchAuth).length > 0 || !provList.some(p => p.native))) {
+        setAuthByProvider(batchAuth);
       } else {
-        setInitialError(msg);
+        void api
+          .providerAuthStatuses(provList.filter(p => p.native).map(p => p.id))
+          .then(next => {
+            if (current()) setAuthByProvider(next);
+          })
+          .catch(() => {
+            if (current()) warn(t('加载服务商授权状态失败，请重试', 'Failed to load provider authorization status. Please try again.'));
+          });
       }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [refreshPageData, showNotice]);
-
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
+    },
+    loadError: err => errorMessage(err, t('加载模型配置失败，请重试', 'Failed to load model settings. Please try again.')),
+  });
 
   useEffect(() => {
     return () => {
-      loadGenRef.current += 1;
       detailLoadGenRef.current += 1;
       discoverGenRef.current += 1;
       clearKeyGenRef.current += 1;
@@ -392,15 +341,14 @@ export function ProvidersTab({
   }, []);
 
   useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<ProvidersCacheData>(cacheKey, 'providers', {
       providers,
       picker,
       modelConfig,
       authByProvider,
-      modelCountByProvider,
     });
-  }, [authByProvider, cacheKey, hasLoaded, modelConfig, modelCountByProvider, picker, providers]);
+  }, [authByProvider, cacheKey, hasLoaded, modelConfig, picker, providers]);
 
   const stopFlowPoll = useCallback(() => {
     flowGenRef.current += 1;
@@ -428,6 +376,7 @@ export function ProvidersTab({
     setActiveModal(null);
     setConfirmError('');
     setDetailView({ mode: 'list' });
+    setFieldError(null);
     setEdit(null);
   }, [stopFlowPoll]);
 
@@ -515,7 +464,7 @@ export function ProvidersTab({
     setAuthStatus(authByProvider[provider.id] ?? null);
     setAdvancedOpen(
       Boolean(
-        provider.baseUrl.trim() || (provider.custom && Object.keys(provider.custom).length > 0),
+        (provider.native && provider.baseUrl.trim()) || (provider.custom && Object.keys(provider.custom).length > 0),
       ),
     );
     void loadProviderDetails(provider);
@@ -603,11 +552,10 @@ export function ProvidersTab({
         expectedRevision: modelConfig.revision,
         value: next,
       });
+      invalidate();
       setModelConfig(updated);
+      setPicker(prev => (prev ? { ...prev, defaultModel: updated.global.modelRef ?? null } : prev));
       publishBotModelConfigChange({ kind: 'all' });
-      const refreshedPicker = await api.getModelPicker();
-      setPicker(refreshedPicker);
-      setModelCountByProvider(countModelsByProvider(refreshedPicker));
       if (successMsg) setNotice(successMsg);
       return true;
     } catch (err) {
@@ -626,6 +574,7 @@ export function ProvidersTab({
   const handleToggleStar = async (modelRef: string, nextStar: boolean) => {
     try {
       const res = await api.setModelStar(modelRef, nextStar);
+      invalidate();
       setPicker(prev => (prev ? { ...prev, starredModels: res.starredModels } : prev));
       publishBotModelConfigChange({ kind: 'stars', starredModels: res.starredModels });
     } catch (err) {
@@ -641,7 +590,7 @@ export function ProvidersTab({
     setError('');
     try {
       const res = await api.syncModelCatalog();
-      await refreshPageData();
+      await runLoad();
       if (res.error) setError(res.error);
       else {
         setNotice(
@@ -670,11 +619,10 @@ export function ProvidersTab({
           configured: provider.configured || nextEnabled,
         },
       });
+      invalidate();
       setProviders(prev => prev.map(p => (p.id === updated.id ? updated : p)));
       if (edit?.id === updated.id) setEdit(updated);
-      const pickerRes = await api.getModelPicker();
-      setPicker(pickerRes);
-      setModelCountByProvider(countModelsByProvider(pickerRes));
+      await runLoad();
     } catch (err) {
       const msg = errorMessage(err, t('切换服务商状态失败，请重试', 'Failed to update provider status. Please retry.'));
       if (inDetailView) setDetailError(msg);
@@ -689,28 +637,31 @@ export function ProvidersTab({
     setDetailError('');
     setDetailNotice('');
 
+    setFieldError(null);
     let parsedCustom: JsonObject = {};
     try {
       const raw = JSON.parse(customJson || '{}') as unknown;
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        setDetailError(
-          t('高级协议覆盖必须是 JSON 对象（例如 {}），请修正后再保存。', 'Advanced protocol overrides must be a JSON object (e.g. {}). Fix the value and save again.'),
-        );
+        setFieldError({
+          id: customJsonInputId,
+          message: t('请填写 JSON 对象，例如 {}。', 'Enter a JSON object, such as {}.'),
+        });
         return;
       }
       parsedCustom = raw as JsonObject;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : t('JSON 语法无效', 'Invalid JSON syntax');
-      setDetailError(
-        t(`高级协议 JSON 解析失败（${reason}），请修正格式或恢复为 {}。`, `Invalid advanced protocol JSON (${reason}). Fix the syntax or reset to {}.`),
-      );
+    } catch {
+      setFieldError({
+        id: customJsonInputId,
+        message: t('JSON 格式有误，请检查引号和逗号，或恢复为 {}。', 'Invalid JSON. Check quotes and commas or reset to {}.'),
+      });
       return;
     }
 
     if (!edit.native && !edit.baseUrl.trim() && typeof parsedCustom.baseUrl !== 'string') {
-      setDetailError(
-        t('请填写 API Base URL（例如 https://api.example.com/v1），再点击保存。', 'Enter an API Base URL (e.g. https://api.example.com/v1), then save again.'),
-      );
+      setFieldError({
+        id: baseUrlInputId,
+        message: t('请输入 API 地址，例如 https://api.example.com/v1。', 'Enter a base URL, such as https://api.example.com/v1.'),
+      });
       return;
     }
 
@@ -790,7 +741,7 @@ export function ProvidersTab({
         }
       }
 
-      await refreshPageData();
+      await runLoad();
       await loadProviderDetails(saved);
       if (verifyFailed) {
         setDetailError(verifyMsg);
@@ -838,7 +789,7 @@ export function ProvidersTab({
       const wasNative = edit.native;
       await api.deleteProvider(edit.id);
       closeProviderDetail();
-      await refreshPageData();
+      await runLoad();
       setNotice(wasNative ? t(`已重置 ${deletedName}`, `Reset ${deletedName}`) : t(`已删除 ${deletedName}`, `Deleted ${deletedName}`));
     } catch (err) {
       setConfirmError(
@@ -892,7 +843,7 @@ export function ProvidersTab({
           }
         } catch (provErr) {
           const fresh = await api.getProvider(targetProvider.id).catch(() => null);
-          await refreshPageData().catch(() => {});
+          await runLoad();
           if (clearGen === clearKeyGenRef.current) {
             if (fresh) setEdit(fresh);
             await loadProviderDetails(fresh ?? targetProvider).catch(() => {});
@@ -905,7 +856,7 @@ export function ProvidersTab({
         }
       }
 
-      await refreshPageData();
+      await runLoad();
       if (clearGen === clearKeyGenRef.current) {
         setActiveModal(null);
         await loadProviderDetails(updatedProvider);
@@ -947,7 +898,8 @@ export function ProvidersTab({
             const updatedProvider = await api.getProvider(providerId);
             if (pollGen !== flowGenRef.current) return;
             setEdit(updatedProvider);
-            await refreshPageData();
+            await runLoad();
+            if (pollGen !== flowGenRef.current) return;
             await loadProviderDetails(updatedProvider);
           } else if (state.error) {
             setDetailError(state.error);
@@ -961,7 +913,7 @@ export function ProvidersTab({
       };
       void tick();
     },
-    [api, loadProviderDetails, refreshPageData, stopFlowPoll, t],
+    [api, loadProviderDetails, runLoad, stopFlowPoll, t],
   );
 
   const handleStartOAuth = async () => {
@@ -1015,13 +967,14 @@ export function ProvidersTab({
     setDetailNotice('');
     try {
       const next = await api.providerLogout(edit.id);
+      invalidate();
       setAuthStatus(next);
       setAuthByProvider(prev => ({ ...prev, [edit.id]: next }));
       if (next.method === 'oauth') {
         setDetailError(t('退出 OAuth 授权未生效，请重试', 'OAuth sign-out did not take effect. Please try again.'));
       } else {
         setDetailNotice(t('已退出 OAuth 授权', 'Signed out of OAuth'));
-        void refreshPageData().catch(() => {});
+        void runLoad();
       }
     } catch (err) {
       setDetailError(errorMessage(err, t('退出授权失败，请重试', 'Failed to sign out. Please try again.')));
@@ -1041,9 +994,7 @@ export function ProvidersTab({
         value: { ...model, enabled: nextEnabled },
       });
       setModels(prev => prev.map(m => (m.id === updated.id ? updated : m)));
-      const pickerRes = await api.getModelPicker();
-      setPicker(pickerRes);
-      setModelCountByProvider(countModelsByProvider(pickerRes));
+      await runLoad();
     } catch (err) {
       setDetailError(errorMessage(err, t('切换模型状态失败，请重试', 'Failed to update model status. Please retry.')));
     } finally {
@@ -1130,7 +1081,7 @@ export function ProvidersTab({
       }
       setActiveModal(null);
       await loadProviderDetails(edit);
-      await refreshPageData();
+      await runLoad();
       setDetailNotice(
         isCreatingModel
           ? t(`已添加模型 ${payload.name}`, `Added model ${payload.name}`)
@@ -1153,7 +1104,7 @@ export function ProvidersTab({
       await api.deleteModel(edit.id, model.id);
       setActiveModal(null);
       await loadProviderDetails(edit);
-      await refreshPageData();
+      await runLoad();
       setDetailNotice(t(`已移除模型 ${model.name || model.id}`, `Removed model ${model.name || model.id}`));
     } catch (err) {
       setConfirmError(
@@ -1206,7 +1157,7 @@ export function ProvidersTab({
       const res = await api.discoverModels(target.id, {});
       if (gen !== discoverGenRef.current) return;
       await loadProviderDetails(target);
-      await refreshPageData();
+      await runLoad();
       if (gen !== discoverGenRef.current) return;
       setDetailNotice(
         t(`已同步并保存 ${res.models.length} 个 Antigravity 模型`, `Synced and saved ${res.models.length} Antigravity models`),
@@ -1277,7 +1228,7 @@ export function ProvidersTab({
             return next;
           });
           void loadProviderDetails(target).catch(() => {});
-          void refreshPageData().catch(() => {});
+          void runLoad();
         }
         const baseMsg = errorMessage(
           failedError,
@@ -1299,7 +1250,7 @@ export function ProvidersTab({
       }
       setActiveModal(null);
       await loadProviderDetails(target);
-      await refreshPageData();
+      await runLoad();
       setDetailNotice(
         mode === 'restore'
           ? t(`已恢复并保存 ${chosen.length} 个模型`, `Restored and saved ${chosen.length} models`)
@@ -1400,23 +1351,7 @@ export function ProvidersTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   const renderProviderDetail = () => {
@@ -1430,15 +1365,9 @@ export function ProvidersTab({
         ? false
         : !authStatus || authStatus.apiKey !== false;
     const collapseForOAuth = Boolean(!creating && edit.native && supportsOAuth);
-    const hasCustomOverride = Boolean(
-      edit.baseUrl.trim() || (customJson.trim() && customJson.trim() !== '{}'),
-    );
     const enabledCount = models.filter(m => m.enabled).length;
-    const providerReady = !creating && isProviderReady(edit);
 
-    const baseUrlInputId = `${idPrefix}-provider-base-url`;
     const apiKeyInputId = `${idPrefix}-provider-api-key`;
-    const customJsonInputId = `${idPrefix}-provider-custom-json`;
     const displayNameInputId = `${idPrefix}-provider-name`;
     const protocolSelectId = `${idPrefix}-provider-protocol`;
     const providerIdInputId = `${idPrefix}-provider-id`;
@@ -1455,8 +1384,16 @@ export function ProvidersTab({
           disabled={savingProvider || clearingKey}
           placeholder={edit.native ? t('留空保持内置默认地址', 'Leave empty for built-in default URL') : 'https://api.example.com/v1'}
           value={edit.baseUrl}
-          onChange={e => setEdit({ ...edit, baseUrl: e.target.value })}
+          aria-invalid={fieldError?.id === baseUrlInputId || undefined}
+          aria-describedby={fieldError?.id === baseUrlInputId ? `${baseUrlInputId}-error` : undefined}
+          onChange={e => {
+            if (fieldError?.id === baseUrlInputId) setFieldError(null);
+            setEdit({ ...edit, baseUrl: e.target.value });
+          }}
         />
+        {fieldError?.id === baseUrlInputId && (
+          <p id={`${baseUrlInputId}-error`} className="ca-error-text" role="alert">{fieldError.message}</p>
+        )}
       </div>
     );
 
@@ -1499,7 +1436,7 @@ export function ProvidersTab({
     const customJsonField = (
       <div className="ca-field">
         <label className="ca-field-label" htmlFor={customJsonInputId}>
-          {t('高级协议覆盖 (models.json)', 'Advanced protocol overrides (models.json)')}
+          {t('协议配置 (JSON)', 'Protocol settings (JSON)')}
         </label>
         <textarea
           id={customJsonInputId}
@@ -1507,8 +1444,16 @@ export function ProvidersTab({
           className="ca-textarea ca-mono"
           disabled={savingProvider || clearingKey}
           value={customJson}
-          onChange={e => setCustomJson(e.target.value)}
+          aria-invalid={fieldError?.id === customJsonInputId || undefined}
+          aria-describedby={fieldError?.id === customJsonInputId ? `${customJsonInputId}-error` : undefined}
+          onChange={e => {
+            setFieldError(null);
+            setCustomJson(e.target.value);
+          }}
         />
+        {fieldError?.id === customJsonInputId && (
+          <p id={`${customJsonInputId}-error`} className="ca-error-text" role="alert">{fieldError.message}</p>
+        )}
         <p className="ca-field-help">
           {t('对应 Pi models.json 服务商级附加字段（如 headers、compat）；保持 {} 即可。', 'Maps to Pi models.json provider-level extra fields (e.g. headers, compat); leave as {} if unused.')}
         </p>
@@ -1581,13 +1526,11 @@ export function ProvidersTab({
         </div>
       </details>
     ) : (
-      <section className="ca-section">
-        <div className="ca-section-head">
-          <h3 className="ca-section-title">
-            {creating ? t('服务商配置', 'Provider configuration') : t('连接与凭据', 'Connection & credentials')}
-          </h3>
-        </div>
-        <div className="ca-section-body ca-form-stack">
+      <details className="ca-section ca-advanced-collapse" open={creating || !isProviderReady(edit) || Boolean(detailError)}>
+        <summary className="ca-advanced-summary">
+          {creating ? t('服务商配置', 'Provider configuration') : t('连接与凭据', 'Connection & credentials')}
+        </summary>
+        <div className="ca-advanced-body ca-form-stack">
           {!edit.native && (
             <>
               <div className="ca-grid-2">
@@ -1643,30 +1586,21 @@ export function ProvidersTab({
 
           {apiKeyField}
 
-          {edit.native ? (
-            <CaDisclosure
-              key={`${edit.id}-adv`}
-              title={t('自定义接口地址与协议覆盖', 'Custom API URL & protocol overrides')}
-              defaultOpen={hasCustomOverride}
-            >
-              <div className="ca-form-stack">
-                {baseUrlField}
-                {customJsonField}
-              </div>
-            </CaDisclosure>
-          ) : (
-            <CaDisclosure
-              key={`${edit.id}-json`}
-              title={t('高级协议覆盖 (models.json)', 'Advanced protocol overrides (models.json)')}
-              defaultOpen={Boolean(customJson.trim() && customJson.trim() !== '{}')}
-            >
+          <details open={advancedOpen} onToggle={e => setAdvancedOpen(e.currentTarget.open)}>
+            <summary className="ca-advanced-summary">
+              {edit.native
+                ? t('自定义接口地址与协议覆盖', 'Custom API URL & protocol overrides')
+                : t('高级协议覆盖 (models.json)', 'Advanced protocol overrides (models.json)')}
+            </summary>
+            <div className="ca-advanced-body ca-form-stack">
+              {edit.native && baseUrlField}
               {customJsonField}
-            </CaDisclosure>
-          )}
+            </div>
+          </details>
 
           {providerActionRow}
         </div>
-      </section>
+      </details>
     );
 
     const isAntigravityProvider = edit.id === ANTIGRAVITY_PROVIDER_ID;
@@ -1715,6 +1649,7 @@ export function ProvidersTab({
               <input
                 type="search"
                 className="ca-input"
+                aria-label={t('筛选模型', 'Filter models')}
                 placeholder={t('筛选模型名称或 ID…', 'Filter model name or ID…')}
                 value={modelQuery}
                 onChange={e => setModelQuery(e.target.value)}
@@ -1744,19 +1679,19 @@ export function ProvidersTab({
                     onClick={() => openEditModelModal(m)}
                   >
                     <span className="ca-row-title ca-model-row-title">
-                      <span className={`ca-dot ${m.enabled ? 'is-online' : ''}`} aria-hidden="true" />
                       <span className="ca-model-row-name">{m.name || m.id}</span>
                       {m.reasoning && <span className="ca-pill ca-pill-info">{t('推理', 'Reasoning')}</span>}
                     </span>
                     <span className="ca-row-sub ca-mono ca-num">
-                      {m.id} · {Math.round(m.contextWindow / 1000)}k / {Math.round(m.maxTokens / 1000)}k
+                      {m.name && m.name !== m.id && `${m.id} · `}{Math.round(m.contextWindow / 1000)}k / {Math.round(m.maxTokens / 1000)}k
                     </span>
                   </button>
                   <div className="ca-row-actions">
                     <button
                       type="button"
                       className="ca-btn ca-btn-ghost ca-btn-icon"
-                      aria-label={isStarred ? t('取消收藏', 'Unstar') : t('收藏', 'Star')}
+                      aria-label={t(`收藏 ${m.name || m.id}`, `Star ${m.name || m.id}`)}
+                      aria-pressed={isStarred}
                       onClick={() => void handleToggleStar(ref, !isStarred)}
                     >
                       <Star
@@ -1805,32 +1740,17 @@ export function ProvidersTab({
           )}
         </div>
 
-        {/* Provider identity summary */}
-        <section className="ca-section">
-          <div className="ca-default-card">
-            <div className="ca-row-main">
-              <div className="ca-row-title">
-                {!creating && <span className={`ca-dot ${providerReady ? 'is-online' : ''}`} aria-hidden="true" />}
-                <span>
-                  {creating
-                    ? t('添加自定义服务商', 'Add custom provider')
-                    : edit.name || edit.id}
-                </span>
-                {!creating && !edit.native && (
-                  <span className="ca-pill ca-pill-muted">{t('自定义', 'Custom')}</span>
-                )}
-                {!creating && edit.id === ANTIGRAVITY_PROVIDER_ID && (
-                  <span className="ca-pill ca-pill-info">Antigravity</span>
-                )}
-              </div>
-              <div className="ca-row-sub ca-num">
-                {creating
-                  ? t('填写兼容接口地址与密钥后，即可保存并拉取可用模型', 'Enter a compatible API URL and key to save and discover available models')
-                  : `${edit.id} · ${providerStatusSummary(edit)}`}
-              </div>
+        <header>
+          <h1 className="ca-page-title">
+            {creating ? t('添加自定义服务商', 'Add custom provider') : edit.name || edit.id}
+          </h1>
+          {!creating && (
+            <div className="ca-row-sub">
+              {edit.name && edit.name !== edit.id && `${edit.id} · `}
+              {providerStatusSummary(edit)}
             </div>
-          </div>
-        </section>
+          )}
+        </header>
 
         {detailError && <CaNotice tone="danger">{detailError}</CaNotice>}
         {detailNotice && <CaNotice tone="ok">{detailNotice}</CaNotice>}
@@ -2018,6 +1938,9 @@ export function ProvidersTab({
                           <input
                             type="text"
                             className="ca-input"
+                            aria-label={t('授权码或回调 URL', 'Authorization code or callback URL')}
+                            autoComplete="off"
+                            spellCheck={false}
                             placeholder={flow.prompt.placeholder || t('粘贴授权码或回调 URL', 'Paste authorization code or callback URL')}
                             value={promptInput}
                             onChange={e => setPromptInput(e.target.value)}
@@ -2056,29 +1979,22 @@ export function ProvidersTab({
 
   const renderOverview = () => (
     <>
-      {/* 1. Top Live Readiness card: global default model + thinking level */}
       <section className="ca-section">
         <div className="ca-default-card">
           <div className="ca-row-main">
-            <div className="ca-row-title">
-              <span className={`ca-dot ${currentDefaultItem ? 'is-online' : ''}`} aria-hidden="true" />
-              <span>{t('全局默认模型', 'Global default model')}</span>
+            <div className="ca-muted">{t('全局默认模型', 'Global default model')}</div>
+            <h1 className="ca-page-title">
+              {currentDefaultItem?.name || currentGlobalModelRef || t('未设置', 'Not set')}
+            </h1>
+            <div className="ca-row-sub">
               {currentDefaultItem ? (
-                <span className="ca-pill ca-pill-ok">{currentDefaultItem.name}</span>
+                <>
+                  {currentDefaultItem.name && currentDefaultItem.name !== currentDefaultItem.modelRef && `${currentDefaultItem.modelRef} · `}
+                  {t(`上下文 ${Math.round(currentDefaultItem.contextWindow / 1000)}k`, `${Math.round(currentDefaultItem.contextWindow / 1000)}k context`)}
+                </>
               ) : currentGlobalModelRef ? (
-                <span className="ca-pill ca-pill-muted">{currentGlobalModelRef}</span>
-              ) : (
-                <span className="ca-pill ca-pill-warn">{t('未设置', 'Not set')}</span>
-              )}
-            </div>
-            <div className="ca-row-sub ca-num">
-              {currentDefaultItem
-                ? currentDefaultItem.reasoning
-                  ? t(`${currentDefaultItem.modelRef} · 上下文 ${Math.round(currentDefaultItem.contextWindow / 1000)}k · 思考强度 ${currentThinkingLabel}`, `${currentDefaultItem.modelRef} · ${Math.round(currentDefaultItem.contextWindow / 1000)}k context · Thinking: ${currentThinkingLabel}`)
-                  : t(`${currentDefaultItem.modelRef} · 上下文 ${Math.round(currentDefaultItem.contextWindow / 1000)}k`, `${currentDefaultItem.modelRef} · ${Math.round(currentDefaultItem.contextWindow / 1000)}k context`)
-                : currentGlobalModelRef
-                  ? t(`${currentGlobalModelRef} · 当前未启用，请重新选择默认模型`, `${currentGlobalModelRef} · Currently unavailable; select another default model`)
-                  : t('未单独指定模型的 Bot 将默认使用此模型', 'Bots without a dedicated model will use this default')}
+                <span className="ca-pill ca-pill-warn">{t('当前不可用，请重新选择', 'Unavailable. Choose another model.')}</span>
+              ) : t('未指定模型的 Bot 将使用此模型', 'Used by Bots without their own model selection.')}
             </div>
           </div>
           <div className="ca-row-actions">
@@ -2097,10 +2013,8 @@ export function ProvidersTab({
           </div>
         </div>
 
-        {/* Thinking level chips when current default model supports reasoning */}
         {currentDefaultItem?.reasoning && (
-          <div className="ca-default-subbar">
-            <span className="ca-field-label">{t('思考强度', 'Thinking level')}</span>
+          <CaDisclosure title={t(`思考强度：${currentThinkingLabel}`, `Thinking level: ${currentThinkingLabel}`)}>
             <CaChips
               value={currentThinking}
               options={thinkingOptions}
@@ -2110,12 +2024,12 @@ export function ProvidersTab({
                 void saveGlobalSelection({ thinkingLevel: val || null }, t('思考强度已保存', 'Thinking level saved'));
               }}
             />
-          </div>
+          </CaDisclosure>
         )}
 
-        {/* Quiet disclosure for tool calling mode & catalog sync */}
-        <div className="ca-default-disclosure-wrap">
-          <CaDisclosure title={t('工具调用与模型目录同步', 'Tool calling & catalog sync')}>
+        <div>
+          {picker?.sync.error && <CaNotice tone="warn">{picker.sync.error}</CaNotice>}
+          <CaDisclosure title={t('工具调用与模型目录同步', 'Tool calling & catalog sync')} defaultOpen={Boolean(picker?.sync.error)}>
             <div className="ca-form-stack">
               <div className="ca-inline-between ca-wrap">
                 <div>
@@ -2145,7 +2059,6 @@ export function ProvidersTab({
                   <div className="ca-muted">
                     {t('最近同步：', 'Last synced: ')}
                     {picker?.sync.syncedAt ? formatTime(picker.sync.syncedAt, locale) : t('尚未同步', 'Not synced yet')}
-                    {picker?.sync.error ? t(`（${picker.sync.error}）`, ` (${picker.sync.error})`) : ''}
                   </div>
                 </div>
                 <button
@@ -2170,7 +2083,7 @@ export function ProvidersTab({
       <section className="ca-section">
         <div className="ca-section-head">
           <div className="ca-inline-row">
-            <h3 className="ca-section-title">{t('模型服务商', 'Model providers')}</h3>
+            <h2 className="ca-section-title">{t('模型服务商', 'Model providers')}</h2>
             <CaSegmented
               value={providerFilter}
               ariaLabel={t('服务商筛选', 'Filter providers')}
@@ -2187,7 +2100,8 @@ export function ProvidersTab({
               <input
                 type="search"
                 className="ca-input"
-                placeholder={t('筛选服务商…', 'Filter providers…')}
+                aria-label={t('搜索服务商', 'Search providers')}
+                placeholder={t('搜索服务商', 'Search providers')}
                 value={providerQuery}
                 onChange={e => setProviderQuery(e.target.value)}
               />
@@ -2217,14 +2131,12 @@ export function ProvidersTab({
                     onClick={() => openExistingProvider(provider)}
                   >
                     <span className="ca-row-title">
-                      <span className={`ca-dot ${ready ? 'is-online' : ''}`} aria-hidden="true" />
+                      <span className="sr-only">{t('配置服务商', 'Manage provider')}</span>
                       <span>{provider.name || provider.id}</span>
                       {!provider.native && <span className="ca-pill ca-pill-muted">{t('自定义', 'Custom')}</span>}
-                      {provider.id === ANTIGRAVITY_PROVIDER_ID && (
-                        <span className="ca-pill ca-pill-info">Antigravity</span>
-                      )}
+                      <ChevronRight className="ca-row-chevron" size={18} aria-hidden="true" />
                     </span>
-                    <span className="ca-row-sub ca-num">{providerStatusSummary(provider)}</span>
+                    <span className={provider.enabled && !ready ? 'ca-error-text' : 'ca-row-sub'}>{providerStatusSummary(provider)}</span>
                   </button>
                   <div className="ca-row-actions">
                     <CaSwitch
@@ -2233,13 +2145,6 @@ export function ProvidersTab({
                       label={t(`启用 ${provider.name || provider.id}`, `Enable ${provider.name || provider.id}`)}
                       onChange={next => void handleToggleProviderRow(provider, next)}
                     />
-                    <button
-                      type="button"
-                      className="ca-btn ca-btn-sm"
-                      onClick={() => openExistingProvider(provider)}
-                    >
-                      {t('配置', 'Manage')}
-                    </button>
                   </div>
                 </div>
               );
@@ -2290,6 +2195,7 @@ export function ProvidersTab({
             <input
               type="search"
               className="ca-input ca-picker-search"
+              aria-label={t('搜索模型', 'Search models')}
               placeholder={t('搜索模型名称或 ID…', 'Search model name or ID…')}
               value={pickerQuery}
               onChange={e => setPickerQuery(e.target.value)}
@@ -2315,6 +2221,7 @@ export function ProvidersTab({
                     <button
                       type="button"
                       className="ca-model-option-trigger"
+                      aria-pressed={isSelected}
                       disabled={pickerBusy}
                       onClick={() => {
                         if (pickerBusy) return;
@@ -2337,7 +2244,8 @@ export function ProvidersTab({
                     <button
                       type="button"
                       className="ca-btn ca-btn-ghost ca-btn-icon"
-                      aria-label={isStarred ? t('取消收藏', 'Unstar model') : t('收藏模型', 'Star model')}
+                      aria-label={t(`收藏 ${item.name}`, `Star ${item.name}`)}
+                      aria-pressed={isStarred}
                       onClick={() => void handleToggleStar(item.modelRef, !isStarred)}
                     >
                       <Star
@@ -2439,7 +2347,7 @@ export function ProvidersTab({
               </div>
             </div>
 
-            <CaDisclosure title={t('Token 上限（默认 256k / 16k）', 'Token limits (default 256k / 16k)')}>
+            <CaDisclosure title={t(`Token 上限：${modelDraft.contextWindow} / ${modelDraft.maxTokens}`, `Token limits: ${modelDraft.contextWindow} / ${modelDraft.maxTokens}`)}>
               <div className="ca-grid-2">
                 <div className="ca-field">
                   <label className="ca-field-label" htmlFor={`${idPrefix}-model-ctx`}>{t('上下文窗口', 'Context window')}</label>
@@ -2567,6 +2475,7 @@ export function ProvidersTab({
           <input
             type="search"
             className="ca-input ca-discover-search"
+            aria-label={t('筛选模型', 'Filter models')}
             placeholder={t('筛选模型…', 'Filter models…')}
             value={discoverQuery}
             onChange={e => setDiscoverQuery(e.target.value)}
@@ -2575,6 +2484,7 @@ export function ProvidersTab({
             <>
               <select
                 className="ca-select ca-discover-device"
+                aria-label={t('拉取模型的设备', 'Device for model discovery')}
                 disabled={discoverFetching || discoverSaving}
                 value={discoverDeviceId}
                 onChange={e => {
@@ -2678,7 +2588,7 @@ export function ProvidersTab({
                   />
                   <span className="ca-model-option-main">
                     <span>{item.name || item.id}</span>
-                    <span className="ca-muted ca-mono">{item.id}</span>
+                    {item.name && item.name !== item.id && <span className="ca-muted ca-mono">{item.id}</span>}
                   </span>
                 </label>
               );

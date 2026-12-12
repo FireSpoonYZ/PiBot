@@ -3,20 +3,14 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, IconButton } from '../components/ui';
-import {
-  getViewportSafeBounds,
-  useTopLayerClose,
-  useViewportInsetEffect,
-} from '../components/ui/Overlay';
+import { useAnchoredPopover } from '../layout/useAnchoredPopover';
 import { humanizeError, useText } from '../ui';
 import type { ConnectionPhase } from './connectionPhase';
 import { useConnectionPhaseContext } from './ConnectionPhaseContext';
@@ -48,9 +42,6 @@ export interface ConnectionStatusPopoverProps {
   className?: string;
   ref?: Ref<HTMLButtonElement>;
 }
-
-const VIEWPORT_MARGIN = 10;
-const POPOVER_GAP = 8;
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
   if (!ref) return;
@@ -88,7 +79,6 @@ export function ConnectionStatusPopover({
 
   const [open, setOpen] = useState(false);
   const [busyRetry, setBusyRetry] = useState(false);
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({ visibility: 'hidden' });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -117,91 +107,16 @@ export function ConnectionStatusPopover({
     }
   }, [resolvedPhase, showWhenOnline, open]);
 
-  const computePosition = useCallback(() => {
-    const triggerEl = triggerRef.current;
-    const popoverEl = popoverRef.current;
-    if (!triggerEl || !popoverEl || typeof window === 'undefined') return;
-
-    const triggerRect = triggerEl.getBoundingClientRect();
-    const popoverRect = popoverEl.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const bounds = getViewportSafeBounds(VIEWPORT_MARGIN);
-
-    const spaceBelow = vh - bounds.bottom - triggerRect.bottom;
-    const spaceAbove = triggerRect.top - bounds.top;
-
-    let resolvedSide: 'top' | 'bottom' = side;
-    if (side === 'bottom' && popoverRect.height + POPOVER_GAP > spaceBelow && spaceAbove > spaceBelow) {
-      resolvedSide = 'top';
-    } else if (side === 'top' && popoverRect.height + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove) {
-      resolvedSide = 'bottom';
-    }
-
-    const maxHeight = Math.max(140, bounds.height - POPOVER_GAP);
-    const renderedHeight = Math.min(popoverRect.height, maxHeight);
-    const rawTop =
-      resolvedSide === 'bottom'
-        ? triggerRect.bottom + POPOVER_GAP
-        : triggerRect.top - POPOVER_GAP - renderedHeight;
-    const maxTop = Math.max(bounds.top, vh - bounds.bottom - renderedHeight);
-    const clampedTop = Math.min(Math.max(bounds.top, rawTop), maxTop);
-
-    const rawLeft =
-      align === 'end'
-        ? triggerRect.right - popoverRect.width
-        : triggerRect.left;
-    const maxLeft = Math.max(bounds.left, vw - bounds.right - popoverRect.width);
-    const clampedLeft = Math.min(Math.max(bounds.left, rawLeft), maxLeft);
-
-    const originY = resolvedSide === 'bottom' ? 'top' : 'bottom';
-    const originX = align === 'end' ? 'right' : 'left';
-
-    setPopoverStyle({
-      position: 'fixed',
-      top: `${Math.round(clampedTop)}px`,
-      left: `${Math.round(clampedLeft)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
-      transformOrigin: `${originY} ${originX}`,
-      visibility: 'visible',
-    });
-  }, [align, side]);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    computePosition();
-    const rafId = requestAnimationFrame(() => {
-      computePosition();
-      popoverRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [open, computePosition]);
-
-  useTopLayerClose(open, {
-    kind: 'floating',
-    getElement: () => popoverRef.current,
-    onClose: () => close(true),
+  const focusPopover = useCallback(() => {
+    popoverRef.current?.focus();
+  }, []);
+  const popoverStyle = useAnchoredPopover({
+    open, triggerRef, popoverRef, align, side,
+    minHeight: 140,
+    sideHeightLimit: 'viewport',
+    onOpenFocus: focusPopover,
+    onClose: close,
   });
-
-  useViewportInsetEffect(computePosition, open);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) {
-        return;
-      }
-      close(false);
-    };
-
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown, true);
-    };
-  }, [open, close]);
 
   const handlePopoverKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {

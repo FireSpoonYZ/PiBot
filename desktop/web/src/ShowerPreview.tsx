@@ -12,7 +12,7 @@ import type {
   ShowerSession,
   ShowerTarget,
 } from '../../../host-core/index.js';
-import { ConfirmDialog, InlineBanner } from '../../../web/src/components/ui';
+import { Button, ConfirmDialog, IconButton, InlineBanner } from '../../../web/src/components/ui';
 import {
   hasOpenFloatingPopover,
   isEventInsideFloatingUi,
@@ -26,6 +26,7 @@ export interface ShowerPreviewProps {
   call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   /** 当前目标；scopeId 缺省表示主会话。 */
   target: ShowerTarget;
+  botName?: string;
   /** 客户端 transport 连接；false 时停止轮询且不把旧帧当实时画面。 */
   connected: boolean;
   /** 关闭本视图：只停轮询，不释放环境（释放用面板内的显式按钮）。 */
@@ -132,10 +133,6 @@ function formatTs(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
 }
 
-function shortId(id: string): string {
-  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
-}
-
 function asCaps(v: unknown): ShowerCapabilities {
   const c = (v && typeof v === 'object' ? v : {}) as Partial<ShowerCapabilities>;
   return {
@@ -189,12 +186,13 @@ function asFrame(v: unknown): ShowerFrame | null {
   };
 }
 
-export function ShowerPreview({ call, target, connected, onClose, variant }: ShowerPreviewProps) {
+export function ShowerPreview({ call, target, botName, connected, onClose, variant }: ShowerPreviewProps) {
   const t = useText();
   const tRef = useRef(t);
   tRef.current = t;
   const desktop = variant === 'desktop';
   const botId = target.botId;
+  const heading = <strong title={botName || botId}>{t('虚拟桌面', 'Virtual desktop')} · {botName || botId}</strong>;
   const scopeId = target.scopeId;
   // 扁平公共参数：scopeId 缺省即主会话，不往 params 里塞 undefined。
   const base = useMemo(() => {
@@ -650,13 +648,10 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
       title={session?.updatedAt ? t(`状态更新 ${formatTs(session.updatedAt)}`, `Status updated ${formatTs(session.updatedAt)}`) : undefined}
     >
       <span className={`shower-dot ${statusClass}`} aria-hidden="true" />
-      {!connected ? (
-        <span className="shower-offline">
-          {desktop ? t('目标设备离线', 'Target device offline') : t('离线：已停止轮询，不显示实时画面。', 'Offline: polling stopped; live view hidden.')}
-        </span>
-      ) : desktop ? (
-        <span>
-          {phase === 'ready'
+      <span>
+        {!connected
+          ? t('目标设备离线', 'Target device offline')
+          : phase === 'ready'
             ? takenOver
               ? t('已接管', 'In control')
               : live
@@ -665,14 +660,7 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
             : phase === null
               ? t('正在读取桌面状态…', 'Loading desktop status…')
               : phaseText(phase, t)}
-        </span>
-      ) : (
-        <span className="tabular-nums">
-          {phaseText(phase, t)}
-          {session ? ` · ${session.platform} · ${session.width}×${session.height}` : ''}
-          {sessionIdNow ? t(` · 会话 ${shortId(sessionIdNow)}`, ` · Session ${shortId(sessionIdNow)}`) : t(' · 无环境', ' · No environment')}
-        </span>
-      )}
+      </span>
     </div>
   );
 
@@ -687,16 +675,6 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
         </span>
       ) : null}
     </div>
-  ) : null;
-
-  const offlineBanner = !connected ? (
-    <InlineBanner
-      tone="attention"
-      compact
-      role="status"
-      title={desktop ? t('目标设备离线', 'Target device offline') : t('离线：已停止轮询，不显示实时画面。', 'Offline: polling stopped; live view hidden.')}
-      detail={t('预览与输入已暂停，设备重新连接后自动恢复。', 'Preview and input are paused and resume automatically after reconnecting.')}
-    />
   ) : null;
 
   const phaseGuideBlock = (
@@ -816,12 +794,10 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
       <Monitor size={26} aria-hidden="true" />
       <span>
         {!connected
-          ? t('离线：不显示旧画面。', 'Offline: stale frame hidden.')
-          : phase === 'starting'
-            ? t('环境启动中…', 'Starting environment…')
-            : phase === 'authentication-required'
-              ? t('等待目标设备本机认证…', 'Waiting for local authentication on target device…')
-              : t('暂无画面', 'No frame yet')}
+          ? t('已暂停预览与输入并隐藏旧画面，设备重连后自动恢复。', 'Preview and input are paused. The last frame stays hidden until the device reconnects.')
+          : phase === 'idle' || phase === 'closed'
+            ? t('启动桌面后，画面会显示在这里。', 'Start the desktop to see it here.')
+            : t('暂无画面', 'No frame yet')}
       </span>
     </div>
   );
@@ -832,96 +808,26 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
     </div>
   ) : null;
 
-  const diagnosticsBlock = desktop ? (
-    <details className="shower-diagnostics">
-      <summary>{t('桌面诊断', 'Desktop diagnostics')}</summary>
-      <div className="shower-diagnostics-body">
-        <span>
-          {scopeId
-            ? t(`智能体 ${botId} · 对话 ${scopeId}`, `Bot ${botId} · Scope ${scopeId}`)
-            : t(`智能体 ${botId}`, `Bot ${botId}`)}
-        </span>
-        {session ? (
-          <span className="tabular-nums">
-            {t(`${session.platform} · ${session.width}×${session.height} · 更新于 ${formatTs(session.updatedAt)}`, `${session.platform} · ${session.width}×${session.height} · Updated ${formatTs(session.updatedAt)}`)}
-          </span>
-        ) : null}
-        {sessionIdNow ? <span>{t(`会话 ${sessionIdNow}`, `Session ${sessionIdNow}`)}</span> : null}
-        {capabilitiesBlock}
-        {metaBlock}
-        {pollError ? <span>{pollError}</span> : null}
-        {sessionCode ? <span>{sessionCode} · {session?.error?.message}</span> : null}
-        {actionError ? <span>{actionError}</span> : null}
-        {connected && sessionIdNow && phase === 'ready' ? (
-          <div className="shower-controls">
-            <button type="button" onClick={refreshFrame} disabled={busy !== null}>
-              {t('刷新画面', 'Refresh frame')}
-            </button>
-            {takenOver ? (
-              <button type="button" onClick={takeover} disabled={busy !== null}>
-                {t('重新接管', 'Take over again')}
-              </button>
-            ) : null}
-            {takenOver ? (
-              <span className="hint">{t('重新接管也会中断当前回合。', 'Taking over again will also interrupt the current turn.')}</span>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-    </details>
-  ) : null;
-
   const canStart = phase === 'idle' || phase === 'closed' || phase === 'error' ||
     (!sessionIdNow && (phase === 'unavailable' || (phase === null && !!pollError)));
-  const controlsBlock = desktop ? (
+  const readySession = connected && !!sessionIdNow && phase === 'ready';
+  const showViewFrame = desktop && readySession && !takenOver && !live && busy !== 'takeover';
+  const controlsBlock = connected && (canStart || (!desktop && !sessionIdNow) || busy === 'create') ? (
+    <Button ref={createBtnRef} size="sm" onClick={createSession} disabled={busy !== null}>
+      {busy === 'create' ? t('启动中…', 'Starting…') : t('启动桌面', 'Start desktop')}
+    </Button>
+  ) : showViewFrame ? (
+    <Button size="sm" onClick={refreshFrame} disabled={busy !== null}>
+      {busy === 'frame' ? t('读取画面中…', 'Loading frame…') : t('查看画面', 'View frame')}
+    </Button>
+  ) : readySession && !takenOver ? (
     <div className="shower-controls">
-      {connected && (canStart || busy === 'create') ? (
-        <button ref={createBtnRef} type="button" className="primary" onClick={createSession} disabled={busy !== null}>
-          {busy === 'create' ? t('启动中…', 'Starting…') : t('启动桌面', 'Start desktop')}
-        </button>
-      ) : connected && sessionIdNow && phase === 'ready' && !takenOver ? (
-        live || busy === 'takeover' ? (
-          <>
-            <button type="button" className="primary" onClick={takeover} disabled={busy !== null}>
-              {busy === 'takeover' ? t('接管中…', 'Taking over…') : t('接管控制', 'Take over')}
-            </button>
-            <span className="hint">{t('接管会中断这个智能体正在运行的回合。', 'Taking over interrupts this Bot’s running turn.')}</span>
-          </>
-        ) : (
-          <button type="button" className="primary" onClick={refreshFrame} disabled={busy !== null}>
-            {busy === 'frame' ? t('读取画面中…', 'Loading frame…') : t('查看画面', 'View frame')}
-          </button>
-        )
-      ) : null}
+      <span className="hint">{t('接管会中断 Bot 的当前回合，确认后才能输入。', 'Taking over interrupts the Bot’s turn. Input starts after confirmation.')}</span>
+      <Button size="sm" onClick={takeover} disabled={busy !== null}>
+        {busy === 'takeover' ? t('接管中…', 'Taking over…') : t('接管控制', 'Take over')}
+      </Button>
     </div>
-  ) : (
-    <div className="shower-controls">
-      <button
-        ref={createBtnRef}
-        type="button"
-        onClick={createSession}
-        disabled={!connected || busy !== null || (!!sessionIdNow && phase !== 'closed' && phase !== 'error' && phase !== 'idle')}
-      >
-        {busy === 'create' ? t('创建中…', 'Creating…') : t('创建/启动环境', 'Create / Start')}
-      </button>
-      <button type="button" onClick={refreshFrame} disabled={!connected || !sessionIdNow || busy !== null}>
-        {busy === 'frame' ? t('刷新中…', 'Refreshing…') : t('刷新画面', 'Refresh frame')}
-      </button>
-      <button
-        type="button"
-        className={takenOver ? 'taken-over' : 'primary'}
-        onClick={takeover}
-        disabled={!connected || !sessionIdNow || phase !== 'ready' || busy !== null}
-        title={t('调用 takeoverShower：先中止当前回合，返回后才开放输入', 'Calls takeoverShower: interrupts the active turn and enables input once confirmed')}
-      >
-        {busy === 'takeover'
-          ? t('接管中…', 'Taking over…')
-          : takenOver
-            ? t('已接管 · 重新接管', 'In control · Take over again')
-            : t('接管控制', 'Take over')}
-      </button>
-    </div>
-  );
+  ) : null;
 
   const inputBlock = (
     <div className="shower-input">
@@ -939,51 +845,99 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
         onCompositionEnd={onTextCompositionEnd}
         onKeyDown={onKeyDown}
         disabled={!inputEnabled}
-        placeholder={inputEnabled ? t('输入文本或按键…', 'Type text or press keys…') : t('接管成功后可用', 'Available after takeover')}
+        placeholder={t('输入文本或按键…', 'Type text or press keys…')}
         autoComplete="off"
         spellCheck={false}
       />
-      {!desktop && inputHint ? <div className="hint">{inputHint}</div> : null}
     </div>
   );
 
   const releaseConfirmOpen =
     releaseConfirmation !== null && releaseConfirmation === sessionIdNow && connected && phase !== 'closed';
 
-  const releaseBlock = desktop ? (
-    connected && sessionIdNow && phase !== 'closed' ? (
-      <button
-        ref={releaseBtnRef}
-        type="button"
-        className="shower-release"
-        onClick={() => {
-          setReleaseError(null);
-          setReleaseConfirmation(sessionIdNow);
-        }}
-        disabled={busy !== null}
-      >
-        {busy === 'release' ? t('结束中…', 'Ending…') : t('结束桌面环境', 'End desktop environment')}
-      </button>
-    ) : null
-  ) : (
-    <>
-      <button
-        ref={releaseBtnRef}
-        type="button"
-        className="shower-release"
-        onClick={() => {
-          if (sessionIdNow) {
-            setReleaseError(null);
-            setReleaseConfirmation(sessionIdNow);
-          }
-        }}
-        disabled={!connected || !sessionIdNow || busy !== null}
-        title={t('显式结束该桌面环境（与关闭预览不同）', 'Explicitly end this desktop environment (closing preview keeps it running)')}
-      >
-        {busy === 'release' ? t('结束中…', 'Ending…') : t('结束桌面环境（释放会话）', 'End desktop environment (release session)')}
-      </button>
-      <span className="hint">{t('关闭预览不释放环境。', 'Closing preview does not end the environment.')}</span>
-    </>
+  const sessionTools = (
+    <details className="shower-diagnostics">
+      <summary>{t('会话与诊断', 'Session & diagnostics')}</summary>
+      <div className="shower-diagnostics-body">
+        {connected && sessionIdNow && (!desktop || phase === 'ready') && !showViewFrame ? (
+          <div className="shower-controls">
+            <Button size="sm" variant="secondary" onClick={refreshFrame} disabled={busy !== null}>
+              {busy === 'frame' ? t('刷新中…', 'Refreshing…') : t('刷新画面', 'Refresh frame')}
+            </Button>
+            {takenOver && phase === 'ready' ? (
+              <>
+                <Button size="sm" variant="secondary" onClick={takeover} disabled={busy !== null}>
+                  {busy === 'takeover' ? t('接管中…', 'Taking over…') : t('重新接管', 'Take over again')}
+                </Button>
+                <span className="hint">{t('重新接管也会中断当前回合。', 'Taking over again also interrupts the current turn.')}</span>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+        {connected && sessionIdNow && (!desktop || phase !== 'closed') ? (
+          <div className="shower-controls">
+            <Button
+              ref={releaseBtnRef}
+              size="sm"
+              variant="ghost"
+              className="shower-release"
+              onClick={() => {
+                setReleaseError(null);
+                setReleaseConfirmation(sessionIdNow);
+              }}
+              disabled={busy !== null}
+            >
+              {busy === 'release' ? t('结束中…', 'Ending…') : t('结束桌面环境', 'End desktop environment')}
+            </Button>
+            <span className="hint">{t('仅关闭预览不会结束会话。', 'Closing the preview keeps the session running.')}</span>
+          </div>
+        ) : null}
+        <span>
+          {scopeId
+            ? t(`智能体 ${botId} · 对话 ${scopeId}`, `Bot ${botId} · Scope ${scopeId}`)
+            : t(`智能体 ${botId}`, `Bot ${botId}`)}
+        </span>
+        {session ? (
+          <span className="tabular-nums">
+            {t(`${session.platform} · ${session.width}×${session.height} · 更新于 ${formatTs(session.updatedAt)}`, `${session.platform} · ${session.width}×${session.height} · Updated ${formatTs(session.updatedAt)}`)}
+          </span>
+        ) : null}
+        {sessionIdNow ? <span>{t(`会话 ${sessionIdNow}`, `Session ${sessionIdNow}`)}</span> : null}
+        {capabilitiesBlock}
+        {metaBlock}
+        {!desktop && inputHint ? <span>{inputHint}</span> : null}
+        {desktop && pollError ? <span>{pollError}</span> : null}
+        {desktop && sessionCode ? <span>{sessionCode} · {session?.error?.message}</span> : null}
+        {desktop && actionError ? <span>{actionError}</span> : null}
+      </div>
+    </details>
+  );
+
+  const toolbar = (
+    <footer className="shower-footer">
+      {controlsBlock}
+      {inputEnabled && (!desktop || canText || canKey) ? inputBlock : null}
+      {isFullscreen && inputEnabled ? (
+        <span className="hint">
+          {canForwardEscape
+            ? t('Esc 发往远端。点击「返回分屏」退出全屏。', 'Esc is sent to the remote desktop. Click "Exit fullscreen" to leave.')
+            : t('点击「返回分屏」退出全屏。', 'Click "Exit fullscreen" to leave.')}
+        </span>
+      ) : null}
+      {sessionTools}
+    </footer>
+  );
+
+  const closePreview = (
+    <IconButton
+      size="sm"
+      ref={closeBtnRef}
+      onClick={onClose}
+      title={t('关闭预览（只停轮询，不释放环境）', 'Close preview (stops polling without ending the environment)')}
+      label={t('关闭预览', 'Close preview')}
+    >
+      <X size={20} aria-hidden="true" />
+    </IconButton>
   );
 
   /**
@@ -1059,77 +1013,30 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
             {t('虚拟桌面画面与接管输入；未接管时 Esc 返回分屏，接管后 Esc 发往远端。', 'Virtual desktop view and takeover input. Press Esc to exit fullscreen when viewing, or send Esc to the remote desktop while in control.')}
           </DialogPrimitive.Description>
           <header className="shower-theater-top">
-            <button
+            <Button
               ref={theaterExitBtnRef}
-              type="button"
-              className="icon-button"
+              size="sm"
+              variant="ghost"
               onClick={() => setIsFullscreen(false)}
               title={inputEnabled ? t('返回分屏', 'Exit fullscreen') : t('返回分屏（Esc）', 'Exit fullscreen (Esc)')}
-              aria-label={t('返回分屏', 'Exit fullscreen')}
             >
-              <Minimize2 size={14} aria-hidden="true" />
+              <Minimize2 size={18} aria-hidden="true" />
               {t('返回分屏', 'Exit fullscreen')}
-            </button>
-            <div className="shower-theater-title">
-              <Monitor size={15} aria-hidden="true" />
-              {desktop ? t('虚拟桌面', 'Virtual desktop') : shortId(botId)}
-              {!desktop ? (
-                <span className="shower-sub">
-                  {scopeId ? `scope ${shortId(scopeId)}` : t('主会话', 'Primary session')}
-                  {sessionIdNow ? t(` · 会话 ${shortId(sessionIdNow)}`, ` · Session ${shortId(sessionIdNow)}`) : t(' · 无环境', ' · No environment')}
-                </span>
-              ) : null}
+            </Button>
+            <div className="shower-head-text">
+              {heading}
+              {statusBlock}
             </div>
-            <button
-              type="button"
-              className="icon-button"
-              onClick={onClose}
-              title={t('关闭预览（只停轮询，不释放环境）', 'Close preview (stops polling without ending the environment)')}
-              aria-label={t('关闭预览', 'Close preview')}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
+            {closePreview}
           </header>
-          {statusBlock}
           <div className="shower-theater-alerts">
-            {offlineBanner}
             {phaseGuideBlock}
             {alertBlock}
           </div>
           <div className="shower-theater-stage" ref={stageRef} tabIndex={-1}>
             {frameBlock}
           </div>
-          {!desktop ? metaBlock : null}
-          <div className="shower-theater-bar">
-            {controlsBlock}
-            {desktop ? (
-              inputEnabled && (canText || canKey) ? inputBlock : null
-            ) : (
-              <input
-                id={`${textInputId}-theater`}
-                ref={inputRef}
-                className="shower-text"
-                onChange={onTextChange}
-                onCompositionStart={onTextCompositionStart}
-                onCompositionEnd={onTextCompositionEnd}
-                onKeyDown={onKeyDown}
-                disabled={!inputEnabled}
-                placeholder={inputEnabled ? t('输入文本或按键…', 'Type text or press keys…') : t('接管成功后可用', 'Available after takeover')}
-                autoComplete="off"
-                spellCheck={false}
-                aria-label={t('人工输入（提交即发送；特殊键/组合键走按键）', 'Manual input (sent on commit; special & combo keys send key events)')}
-              />
-            )}
-            {inputEnabled ? (
-              <span className="hint">
-                {canForwardEscape
-                  ? t('Esc 发往远端。点击「返回分屏」退出全屏。', 'Esc is sent to the remote desktop. Click "Exit fullscreen" to leave.')
-                  : t('点击「返回分屏」退出全屏。', 'Click "Exit fullscreen" to leave.')}
-              </span>
-            ) : null}
-            {releaseBlock}
-            {diagnosticsBlock}
-          </div>
+          {toolbar}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -1144,48 +1051,22 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
       >
         <header className="shower-head">
           <div className="shower-head-text">
-            <div className="shower-title">
-              <Monitor size={14} aria-hidden="true" />
-              {t('虚拟桌面', 'Virtual desktop')}
-            </div>
-            {!desktop ? (
-              <div
-                className="shower-sub"
-                title={`${botId}${scopeId ? ` · scope ${scopeId}` : ''}`}
-              >
-                {shortId(botId)}
-                {scopeId ? ` · scope ${shortId(scopeId)}` : t(' · 主会话', ' · Primary session')}
-              </div>
-            ) : null}
+            {!desktop ? heading : null}
+            {statusBlock}
           </div>
-          <div className="shower-head-actions">
-            <button
-              type="button"
-              className="icon-button"
-              ref={fullscreenBtnRef}
-              onClick={() => setIsFullscreen(true)}
-              title={t('全窗口剧场模式', 'Fullscreen theater mode')}
-              aria-label={t('进入全窗口剧场模式', 'Enter fullscreen theater mode')}
-            >
-              <Maximize2 size={14} aria-hidden="true" />
-              {t('全屏', 'Fullscreen')}
-            </button>
-            <button
-              ref={closeBtnRef}
-              type="button"
-              className="icon-button"
-              onClick={onClose}
-              title={t('关闭预览（只停轮询，不释放环境）', 'Close preview (stops polling without ending the environment)')}
-              aria-label={t('关闭预览', 'Close preview')}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
-          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            ref={fullscreenBtnRef}
+            onClick={() => setIsFullscreen(true)}
+            title={t('全屏查看虚拟桌面', 'View virtual desktop in fullscreen')}
+          >
+            <Maximize2 size={18} aria-hidden="true" />
+            {t('全屏', 'Fullscreen')}
+          </Button>
+          {!desktop && !isFullscreen ? closePreview : null}
         </header>
 
-        {statusBlock}
-        {!desktop ? capabilitiesBlock : null}
-        {offlineBanner}
         {phaseGuideBlock}
         {alertBlock}
 
@@ -1195,13 +1076,7 @@ export function ShowerPreview({ call, target, connected, onClose, variant }: Sho
             <div className="shower-surface">
               {frameBlock}
             </div>
-            {!desktop ? metaBlock : null}
-            {controlsBlock}
-            {!desktop || (inputEnabled && (canText || canKey)) ? inputBlock : null}
-            <div className="shower-footer">
-              {releaseBlock}
-              {diagnosticsBlock}
-            </div>
+            {toolbar}
           </>
         ) : (
           <div className="shower-empty" role="status">

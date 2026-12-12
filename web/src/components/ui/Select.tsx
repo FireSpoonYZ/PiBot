@@ -384,6 +384,7 @@ export function Select<V extends string = string>({
   );
 
   const activeOptionId = activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined;
+  const valueLabel = selectedOption?.label ?? placeholder ?? '';
   const triggerCls = [
     'ui-select-trigger',
     size === 'sm' ? 'is-sm' : '',
@@ -401,7 +402,7 @@ export function Select<V extends string = string>({
         id={id}
         type="button"
         disabled={disabled}
-        aria-label={ariaLabel}
+        aria-label={valueLabel && valueLabel !== ariaLabel ? `${ariaLabel}: ${valueLabel}` : ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
@@ -412,7 +413,7 @@ export function Select<V extends string = string>({
         onKeyDown={handleTriggerKeyDown}
       >
         <span className="ui-select-value">
-          {selectedOption ? selectedOption.label : (placeholder ?? '')}
+          {valueLabel}
         </span>
         <ChevronDown className="ui-select-chevron" aria-hidden="true" />
       </button>

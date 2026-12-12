@@ -20,7 +20,7 @@ import {
   type KnownBotSummary,
   type MessageAttribution,
 } from './chatTurnModel.ts';
-import { selectActiveLiveTool, type ActiveLiveTool } from './liveToolActivity.ts';
+import { collectTurnTools, selectActiveLiveTool, type ActiveLiveTool } from './liveToolActivity.ts';
 
 export interface MemberPrimarySourceState {
   member: MessageMember;
@@ -1031,12 +1031,6 @@ function isTurnLive(turn: ChatTurn): boolean {
     }
   }
   return false;
-}
-
-function collectTurnTools(turn: ChatTurn): ChatToolCallItem[] {
-  if (turn.tools && turn.tools.length > 0) return turn.tools;
-  if (!turn.blocks) return [];
-  return turn.blocks.flatMap((block) => (block.kind === 'tools' ? block.tools : []));
 }
 
 interface AnalyzedTurn {

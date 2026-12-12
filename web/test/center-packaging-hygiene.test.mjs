@@ -23,7 +23,7 @@ function splitDockerfileStages(content) {
   return stages;
 }
 
-test('Dockerfile copies assets before center-web build and ships only center-web/dist in runtime stage', () => {
+test('Dockerfile copies assets and Host types before center-web build and ships only center-web/dist in runtime stage', () => {
   const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
   const stages = splitDockerfileStages(dockerfile);
   assert.ok(stages.length >= 2, 'Dockerfile must define both build and runtime stages');
@@ -34,12 +34,16 @@ test('Dockerfile copies assets before center-web build and ships only center-web
   const copyAssetsIdx = buildStage.lines.findIndex((line) =>
     /^COPY\s+(?:--\S+\s+)*assets\/?\s+(?:\.\/)?assets\/?$/i.test(line),
   );
+  const copyHostIdx = buildStage.lines.findIndex((line) =>
+    /^COPY\s+(?:--\S+\s+)*host-core\/?\s+(?:\.\/)?host-core\/?$/i.test(line),
+  );
   const buildCenterWebIdx = buildStage.lines.findIndex((line) =>
     /^RUN\b/i.test(line) && /npm\s+run\s+--prefix\s+center-web\s+build\b/.test(line),
   );
   assert.notEqual(copyAssetsIdx, -1, 'Dockerfile build stage must copy assets/ for center-web publicDir');
   assert.notEqual(buildCenterWebIdx, -1, 'Dockerfile build stage must build center-web');
   assert.ok(copyAssetsIdx < buildCenterWebIdx, 'Dockerfile must copy assets/ before building center-web');
+  assert.ok(copyHostIdx >= 0 && copyHostIdx < buildCenterWebIdx, 'Shared chat types require host-core/ before building center-web');
 
   const runtimeStage = stages.at(-1);
   assert.ok(runtimeStage && runtimeStage !== buildStage, 'Dockerfile must define a separate runtime stage');

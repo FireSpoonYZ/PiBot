@@ -24,7 +24,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2, 8px);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 /* Shared accessible composer popovers (origin-aware 150ms --ease-out). */
@@ -48,26 +49,9 @@
   animation-name: composer-popover-in-down;
 }
 
-.composer-menu-entry {
-  display: flex;
-  flex-direction: column;
-}
-
-.composer-menu-separator {
-  height: 1px;
-  margin: var(--space-1, 4px) var(--space-2, 8px);
-  background: var(--border-subtle);
-}
-
-.bot-plus-popover button:focus-visible,
 .bot-slash-item:focus-visible {
   outline: 2px solid var(--signal-primary);
   outline-offset: -2px;
-}
-
-.bot-plus-popover button.is-unsupported {
-  opacity: 0.52;
-  cursor: not-allowed;
 }
 
 @keyframes composer-popover-in-up {
@@ -127,20 +111,42 @@
   pointer-events: none;
 }
 
-/* Keep mobile composer + ConditionDock bounded within visual viewport above Android IME so Send/Stop never clip. */
-.grok-chat-composer-area {
+/* Let previews and the dock yield to the editor and its action row above the IME. */
+.bot-chat-view .grok-chat-composer-area {
+  --chat-available: calc(var(--viewport-height, 100dvh) - var(--ime-bottom, 0px) - var(--top) - var(--bottom));
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 56px);
+  max-height: max(112px, calc(var(--chat-available) - 96px));
+  width: 100%;
+  max-width: calc(var(--chat-width) + 2 * var(--chat-inset));
+  margin-inline: auto;
+  padding: 4px max(var(--chat-inset), var(--safe-right)) calc(var(--bottom) + 8px) max(var(--chat-inset), var(--safe-left));
 }
 
-.grok-chat-composer-area .grok-composer-row {
-  flex: none;
+.grok-composer-previews {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: clamp(68px, 22dvh, 156px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .grok-composer-pill.is-editing {
   border-color: var(--signal-primary);
+}
+
+.grok-composer-pill .cf-editor-input {
+  min-height: var(--tap-min);
+  max-height: clamp(var(--tap-min), calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 220px), 180px);
+  padding: 10px 10px 6px;
+}
+
+.grok-composer-pill .cf-editor-input[data-empty="true"]::before {
+  top: 10px;
+  left: 10px;
+  right: 10px;
 }
 
 .grok-composer-edit-cancel-btn {
@@ -149,8 +155,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-full, 999px);
@@ -184,21 +190,64 @@
   cursor: not-allowed;
 }
 
+.grok-composer-toolbar .grok-composer-plus-circle.active {
+  background: var(--signal-primary-soft);
+  color: var(--signal-primary);
+}
+
+.grok-composer-toolbar .grok-composer-actions .grok-composer-action-pill.stop {
+  background: var(--state-danger-soft);
+  color: var(--state-danger);
+}
+
+.grok-composer-toolbar .grok-composer-action-pill.send + .grok-composer-action-pill.stop {
+  margin-inline-start: 4px;
+}
+
+.grok-composer-row :is(.grok-composer-plus-circle, .grok-composer-mic-inline, .grok-composer-action-pill, .grok-composer-steer-btn):focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .grok-composer-row :is(.grok-composer-plus-circle, .grok-composer-mic-inline):hover:not(:disabled) {
+    background: var(--surface-1);
+  }
+  .grok-composer-row .grok-composer-action-pill.send:hover:not(:disabled) {
+    background: var(--signal-primary-hover);
+  }
+}
+
 /* Unified ConditionDock above composer. */
-.chat-condition-dock,
-.remote-condition-dock {
+.chat-condition-dock {
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
   margin-bottom: var(--space-2, 8px);
+  overflow-y: auto;
 }
 
-.chat-condition-dock .ui-condition-dock-body,
-.remote-condition-dock .ui-condition-dock-body {
+.chat-condition-dock .ui-condition-dock-bar {
+  flex: none;
+}
+
+.chat-condition-dock .ui-condition-dock-body:not([hidden]) {
+  min-height: var(--tap-min);
+}
+
+@media (pointer: coarse) {
+  .chat-condition-dock .ui-condition-dock-bar { padding-block: 0; }
+  .chat-condition-dock :is(.ui-condition-dock-toggle, .ui-condition-dock-tab, .ui-condition-dock-single-head) {
+    min-height: var(--tap-min);
+    min-width: var(--tap-min);
+  }
+}
+
+.chat-condition-dock .ui-condition-dock-body {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: min(36dvh, max(72px, calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 240px)), 300px);
+  max-height: min(36dvh, max(72px, calc(var(--chat-available, 100dvh) - 240px)), 300px);
   padding: 0;
 }
 
@@ -235,62 +284,6 @@
   background: transparent;
   box-shadow: none;
   backdrop-filter: none;
-}
-
-/* Standalone remote dock container (in-flow so it never overlaps chat messages). */
-.remote-composer-inline-dock {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-  flex: 0 1 auto;
-  min-height: 0;
-}
-
-.remote-composer-inline-dock > .remote-condition-dock {
-  animation: grok-composer-capsule-in var(--dur-fast, 150ms) var(--ease-out) both;
-}
-
-/* Remote referenced files row (token CSS, zero inline styles). */
-.remote-composer-files-row {
-  margin: 0;
-  padding: var(--space-2, 8px) var(--space-3, 12px);
-  max-height: 92px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.remote-file-chip {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.remote-file-chip-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.remote-file-chip-remove {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-full);
-  color: inherit;
-}
-
-.remote-file-chip-remove::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
 }
 
 /* Queue strip & edit banner. */
@@ -339,10 +332,8 @@
 }
 
 .cf-edit-banner-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--weight-medium, 500);
+  white-space: normal;
+  font-weight: var(--weight-medium);
 }
 
 .cf-queue-expanded-list {
@@ -523,8 +514,8 @@
 /* Secondary interrupt-and-send steer button. */
 .grok-composer-steer-btn {
   position: relative;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--radius-full);
   display: inline-flex;
   align-items: center;
@@ -565,32 +556,6 @@
 }
 
 .grok-composer-steer-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
-}
-
-/* Voice unsupported trigger (keeps 44px hit area and explanatory feedback). */
-.grok-composer-mic-inline.is-unsupported {
-  position: relative;
-  opacity: 0.44;
-  cursor: not-allowed;
-}
-
-.grok-composer-mic-inline.is-unsupported::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
-}
-
-.grok-composer-mic-inline.is-unsupported:active {
-  opacity: 0.58;
-}
-
-.grok-composer-mic-inline.is-unsupported:focus-visible {
   outline: 2px solid var(--signal-primary);
   outline-offset: 2px;
 }
@@ -693,16 +658,6 @@
   outline-offset: 2px;
 }
 
-/* Native CSS field-sizing for composer textarea. */
-@supports (field-sizing: content) {
-  .grok-composer-pill textarea {
-    field-sizing: content;
-    height: auto;
-    min-height: 36px;
-    max-height: 110px;
-  }
-}
-
 /* Floating jump-to-latest pill anchor above composer footer. */
 .grok-composer-floating-dock {
   position: absolute;
@@ -725,8 +680,8 @@
 .gws-browser-strip {
   position: relative;
   width: 100%;
-  min-height: 36px;
-  padding: var(--space-2, 8px) var(--space-3, 12px);
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md, 12px);
   border: 1px solid var(--state-attention-border);
   background: var(--state-attention-soft);
@@ -779,25 +734,12 @@
 }
 
 .gws-browser-strip-left > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@keyframes grok-composer-capsule-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 6px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .composer-popover.is-portaled,
-  .remote-composer-inline-dock > .remote-condition-dock,
   .grok-composer-floating-dock .bot-chat-jump-latest {
     animation: none;
   }
@@ -808,7 +750,6 @@
   }
 
   .composer-voice-stop-btn,
-  .grok-composer-edit-cancel-btn,
   .cf-queue-icon-btn,
   .cf-queue-text-btn,
   .grok-composer-steer-btn,

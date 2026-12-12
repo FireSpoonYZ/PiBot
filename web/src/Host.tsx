@@ -10,10 +10,9 @@ import {
 } from './scheduleEditing.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
-import { selectActiveLiveTool } from './liveToolActivity';
+import { usePrimaryChatTurns } from './usePrimaryChatTurns';
+import { useReplyHandoff } from './useReplyHandoff';
 import {
-  Archive,
-  ChevronRight,
   ClipboardCheck,
   Clock,
   Copy,
@@ -46,7 +45,8 @@ import {
   type WithdrawQueuedResult,
 } from './native';
 import { mobileClientRequest, mobileHaptic, mobileLocalRequest, onMobileStreamFailure } from './native/tauri-host';
-import { ActiveCenter, useCenterConnection } from './native/CenterGate';
+import { ActiveCenter, isPermanentCenterError, useCenterConnection } from './native/CenterGate';
+import { useQueuedStripItems } from './useQueuedStripItems';
 import { isQueueRecallEditorCurrent, mergeRecalledParts, recallQueuedSnapshot, stopWithQueueRecall, type CaptureRemoteQueueEditor, type QueueRecallEditor, type QueueRecallItem, type QueueRecallMode } from './queuedRecall';
 import { createDesktopBotDirectoryChangeFeed } from '../../desktop/web/src/botDirectoryFeed';
 import {
@@ -62,6 +62,7 @@ import type { MemberApiResolver, RoomApiResolver } from './connection/scope-api.
 import {
   ConversationContextMenu,
   conversationTitle,
+  isScopeLiveRevokedError,
   readInitialCenterPartitionKey,
   useScopeConversations,
   writeActiveCenterUrlCache,
@@ -80,6 +81,7 @@ import {
 import { useCreateAttempts, useCreateBotAttempts } from './gbot-ui/useCreateAttempts';
 import { describeCreateFailure, dispatchCreate } from './connection/createOutcome';
 import { useConversationUnread } from './gbot-ui/useConversationUnread';
+import { jumpToUnread, useVisibleReply } from './gbot-ui/useVisibleReply';
 import type { MessageMember } from '../../host-core/index.js';
 import { createLocalScopeReadApi } from './local-scope-api';
 import './bot-communications-mobile.css';
@@ -109,6 +111,7 @@ import { botBoardKey, useBotBoard, useMarkViewedBoardResult, type BotBoardTarget
 import { CapabilitiesPage } from './bot-settings/CapabilitiesPage';
 import { formatBotModelSummary, type BotModelDisplayInput } from './bot-settings/modelDisplay';
 import { createBrokerCenterTransport } from './center-admin';
+import { copyToClipboard } from './center-admin/primitives';
 import {
   FilesPanel,
   flattenBodyParts,
@@ -128,7 +131,7 @@ import {
   type GrokAvatarPreset,
 } from './GrokBotAvatar';
 import { botAvatarKey, initializeBotAvatar, saveCentralBotAvatar, syncBotAvatarConfigs } from './botAvatarSync';
-import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul, type BotPresetItem } from './botPresets';
+import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul, presetDraftFields, type BotPresetItem } from './botPresets';
 import {
   canSteerBotActivity,
   canStopBotActivity,
@@ -142,14 +145,9 @@ import {
 } from './botActivity';
 import { useBotStopConfirmation } from './useBotStopConfirmation';
 import {
-  chatTurnsWithoutBotDm,
-  chatTurnsWithoutToolOutput,
-  isBotDmSendToTool,
-  isHiddenLiveChannel,
   matchesScopedLiveBinding,
   mergePrimaryHistoryEntries,
   parseHistoryEntries,
-  visibleAssistantTextEntryIds,
   resolveActiveTurnStartedAt,
   resolveAssistantCopyText,
   type ChatTurn,
@@ -159,7 +157,6 @@ import {
 import {
   dedupeAttachmentMetas,
   isEditablePrimaryUserTurn,
-  mergeQueuedStripItems,
   submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
@@ -168,6 +165,7 @@ import type { QuoteReplyItem } from './ComposerFlowStrips';
 import {
   createPastedTextAttachment,
   type PastedTextAttachment,
+  useChatPopover,
 } from './composer-enhancements';
 import type { GoogleApprovalSubmitPayload, QuestionnaireSubmitPayload, VaultUnlockSubmitPayload } from './ToolPresentation';
 import {
@@ -187,6 +185,7 @@ import {
   array,
   errorText,
   record,
+  splitErrorCode,
   useAction,
   useCollapseBotDm,
   useCollapseToolOutput,
@@ -207,7 +206,6 @@ import {
 } from './tasks';
 import {
   uuid,
-  DEFAULT_PRIMARY_ROLE,
   SOUL_MAX_BYTES,
   RoomDeleteAttempt,
   RoomDeleteModalState,
@@ -241,7 +239,9 @@ import {
   readCachedRemoteDevices,
   writeCachedRemoteDevices,
   BotHistoryReadResult,
-  type BotHistorySource,
+  type HistoryFlight,
+  type MobileHistoryCatchUpState,
+  advanceMobileHistoryCatchUp,
   isStaleLiveState,
   maxResetEntryId,
   filterHistoryAfterCutoff,
@@ -255,6 +255,7 @@ import {
   soulBytes,
   parseBotSoul,
 } from './hub/shared';
+import { canUpdateRemoteRequest } from './hub/chatPending';
 import { SettingsSheet } from './bot-settings/primitives';
 import { CLIENT_UPDATE_OPEN_EVENT } from './ClientUpdate';
 import { ShellUpdateBanner, useHasShellUpdate } from './components/ShellUpdateBanner';
@@ -262,7 +263,7 @@ import './hub/schedules.css';
 import { ActionSheet, Button, ConfirmDialog, Dialog, type ActionSheetItem } from './components/ui';
 import { hasOpenOverlay } from './components/ui/overlayStack';
 import { isExitRootScreen, parseHashToRootEntry, useScreenStack, type RootScreen } from './hub/useScreenStack';
-import { decideChatAutoScroll, hasIncomingChatContent, type ChatScrollMetrics } from './hub/chatScrollLogic';
+import { chatScrollMetrics, decideChatAutoScroll, type ChatScrollMetrics } from './hub/chatScrollLogic';
 import { useConnectionPhase, useConnectionPhaseContext, type ConnectionPhase } from './connection';
 import { useNotice } from './notice';
 import { isScrollNearBottom, useStickToBottom } from './layout';
@@ -299,10 +300,51 @@ import {
 import { ChatScreen } from './screens/ChatScreen';
 
 const CACHED_LOCAL_DEVICE_ID_KEY = 'e-launcher:cached-local-device-id-v1';
-const HUB_DIRECTORY_SYNC_NOTICE_ID = 'hub-directory-sync';
 const BOT_BOARD_WARNING_NOTICE_ID = 'bot-board-warning';
 const HOST_SHORT_HIDDEN_SKIP_MS = 3000;
 const HOST_FOREGROUND_DEBOUNCE_MS = 150;
+
+type ChatDraft = {
+  text: string;
+  bodyParts: BodyPart[];
+  attachments: ImageAttachment[];
+};
+const EMPTY_CHAT_DRAFT: ChatDraft = { text: '', bodyParts: [], attachments: [] };
+
+interface ChatComposerOwner {
+  botKey: string;
+  scopeKey: string;
+  accountKey: string;
+  conversationId?: string;
+  draftKey: string;
+}
+
+interface LocalChatDraft extends ChatDraft {
+  pastedTexts: PastedTextAttachment[];
+  nextPaste: number;
+  quote: QuoteReplyItem | null;
+}
+
+function rememberChatValue<T>(cache: Map<string, T>, key: string, value: T) {
+  if (!key) return;
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > 24) cache.delete(cache.keys().next().value!);
+}
+
+function accessRevoked(error: unknown): boolean {
+  const { code } = splitErrorCode(error);
+  return isScopeLiveRevokedError({ code }) || code === 'PERMISSION_DENIED' ||
+    (code !== 'INVALID_ARGUMENT' && isPermanentCenterError(error));
+}
+
+function retryDelay(failures: number): number {
+  return Math.min(30_000, 2_000 * 2 ** Math.min(4, failures - 1));
+}
+
+function botActivityTime(bot: UnifiedBotItem): number {
+  return Date.parse(bot.lastActivityAt || bot.createdAt) || 0;
+}
 
 function readCachedLocalDeviceId(): string {
   try {
@@ -330,9 +372,9 @@ function readFallbackCenterClientDeviceId(): string {
   }
 }
 
-function captureChatScrollAnchor(el: HTMLElement | null): ChatScrollAnchor | null {
+function captureChatScrollAnchor(el: HTMLElement | null, stuck: boolean): ChatScrollAnchor | null {
   if (!el || el.clientHeight <= 0) return null;
-  if (isScrollNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight)) {
+  if (stuck) {
     return { atBottom: true };
   }
   const containerRect = el.getBoundingClientRect();
@@ -355,10 +397,7 @@ function captureChatScrollAnchor(el: HTMLElement | null): ChatScrollAnchor | nul
 }
 
 function restoreChatScrollAnchor(el: HTMLElement, anchor: ChatScrollAnchor): boolean {
-  if (anchor.atBottom) {
-    el.scrollTop = el.scrollHeight;
-    return true;
-  }
+  if (anchor.atBottom) return true;
   if (anchor.turnId) {
     const turns = el.querySelectorAll<HTMLElement>('[data-turn-id]');
     for (const node of turns) {
@@ -373,6 +412,10 @@ function restoreChatScrollAnchor(el: HTMLElement, anchor: ChatScrollAnchor): boo
   }
   el.scrollTop = Math.max(0, anchor.scrollTop);
   return isScrollNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+}
+
+function botHistoryKey(scopeKey: string, botKey: string): string {
+  return JSON.stringify([scopeKey, botKey]);
 }
 
 function buildScopedLiveBinding(
@@ -476,7 +519,6 @@ export function HostPage({
     nav.current.screen === 'settings' ? (nav.current.settingsPage ?? 'overview') : 'overview';
   const [centerAdminTab, setCenterAdminTab] = useState<CenterAdminTab>('providers');
   const coarsePointer = useIsCoarsePointer();
-  const [primaryBackNotice, setPrimaryBackNotice] = useState<{ text: string; seq: number } | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [creatingTask, setCreatingTask] = useState(false);
   const [taskInitialEditMode, setTaskInitialEditMode] = useState(false);
@@ -562,6 +604,8 @@ export function HostPage({
     return readFallbackCenterClientDeviceId();
   }, [localHost?.deviceId, cachedLocalDeviceId, localBots]);
   const [localBotsLoaded, setLocalBotsLoaded] = useState(false);
+  const [localDirectoryFailed, setLocalDirectoryFailed] = useState(false);
+  const localDirectoryFailures = useRef(0);
   const localBotsFlight = useRef<LocalBotsFlight | null>(null);
   const localBotsPending = useRef<LocalBotsScope | null>(null);
   const localBotsScopeRef = useRef<LocalBotsScope>({ key: '', center: '' });
@@ -577,8 +621,6 @@ export function HostPage({
   const [remoteBotsSettled, setRemoteBotsSettled] = useState(false);
   const [directoryError, setDirectoryError] = useState('');
   const directoryFailStreakRef = useRef(0);
-  const lastNotifiedDirErrorRef = useRef('');
-  const triggerHubRefreshRef = useRef<() => Promise<void>>(async () => {});
   const directoryFlight = useRef<{ generation: number; promise: Promise<BotDirectorySyncOutcome> } | null>(null);
   const directorySchedulerRef = useRef<BotDirectorySyncScheduler | null>(null);
   const pendingDirectoryResumeRef = useRef(false);
@@ -599,19 +641,42 @@ export function HostPage({
   const remoteDevices = remoteDirectory.devices;
   const directoryReadFailed = remoteIdentity !== null && remoteDirectory.failedGeneration === remoteIdentity.generation;
   const remoteClientRef = useRef<{ api: DesktopPanelApi; invalidate(): void; dispose(): void } | null>(null);
+  // Broker generations fence requests, not reading position or unsent input. Only CenterGate's
+  // confirmed binding may survive an outage; never use editable form values or disk fallback IDs.
+  const centerAccountId = centerConn.saved?.deviceId || centerConn.status?.clientId;
+  const centerUrl = centerConn.saved?.url || centerConn.status?.centerUrl;
+  const bindingEpoch = centerConn.bindingEpoch?.current;
+  const centerRevoked = Boolean(centerConn.status?.savedConnectionError ||
+    accessRevoked(centerConn.status?.error) || accessRevoked(centerConn.errorCode));
+  const confirmedCenter = centerConn.displayReady && !centerConn.busy && !centerRevoked && centerUrl && centerAccountId
+    ? JSON.stringify([centerUrl, centerAccountId, centerConn.status?.clientId, bindingEpoch]) : '';
+  const [accessEpoch, setAccessEpoch] = useState(0);
+  const invalidateAccess = useCallback((error: unknown) => {
+    if (accessRevoked(error)) setAccessEpoch(value => value + 1);
+  }, []);
+  const groupAccount = JSON.stringify([confirmedCenter, bindingEpoch, centerRevoked, accessEpoch,
+    remoteIdentity?.profileId, remoteIdentity?.kind,
+    remoteIdentity?.kind === 'relay' ? null : remoteIdentity?.targetDeviceId || resolvedLocalDeviceId]);
+  const confirmedDevice = useRef<{ account: string; id: string } | null>(null);
+  const confirmedLocalId = localHost?.deviceId || (confirmedDevice.current?.account === groupAccount ? confirmedDevice.current.id : '');
+  useLayoutEffect(() => {
+    confirmedDevice.current = confirmedLocalId ? { account: groupAccount, id: confirmedLocalId } : null;
+  }, [confirmedLocalId, groupAccount]);
+  const scopeAccountKey = JSON.stringify([groupAccount, confirmedLocalId]);
+
   // Bot 通信页：本机只读适配器按（设备ID+代际）重建，换设备/重进页面即换 sessionKey。
-  // hostRunning 从 localHostRef 读最新相位（不闭包捕获旧快照）；deviceId 变才重建适配器。
+  // 短时缺少快照仍保留已确认来源；只有最新快照的设备与相位匹配时才可读。
   const localScopeApiGen = useRef(0);
   const localScopeApi = useMemo(() => {
-    const deviceId = localHost?.deviceId;
+    const deviceId = confirmedLocalId;
     if (!deviceId) return null;
     return createLocalScopeReadApi({
       deviceId,
       generation: ++localScopeApiGen.current,
-      hostRunning: () => localHostRef.current?.phase === 'running',
+      hostRunning: () => localHostRef.current?.phase === 'running' && localHostRef.current.deviceId === deviceId,
       reportError: () => {},
     });
-  }, [localHost?.deviceId]);
+  }, [confirmedLocalId, scopeAccountKey]);
   // 适配器替换/卸载时 dispose：置失效旗标、移除共享原生 listener 并取消在途观察，不泄漏。
   useEffect(() => {
     return () => { void localScopeApi?.dispose().catch(() => {}); };
@@ -628,26 +693,20 @@ export function HostPage({
   const [activeBotKey, setActiveBotKey] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<Array<Record<string, unknown>>>([]);
   const chatHistoryRef = useRef(chatHistory);
+  const [historyProof, setHistoryProof] = useState<{ scope: string; lineage?: string; at?: string }>();
   chatHistoryRef.current = chatHistory;
   const chatHistoryCacheRef = useRef(new Map<string, Array<Record<string, unknown>>>());
-  useEffect(() => {
-    const scope = currentChatScope.current;
-    if (!scope) return;
-    if (chatHistory.length > 0) {
-      chatHistoryCacheRef.current.set(scope, chatHistory);
-    } else {
-      chatHistoryCacheRef.current.delete(scope);
-    }
-  }, [chatHistory]);
-  // 同 scope+同代际并发全量历史读取的 flight 去重；代际失效后旧读不共享、结果丢弃。
-  const chatHistoryFlights = useRef(new Map<string, { epoch: number; task: Promise<BotHistoryReadResult | null> }>());
+  const chatHistoryTarget = useRef('');
+  const chatHistoryFlights = useRef(new Map<string, HistoryFlight>());
+  const chatHistoryCatchUp = useRef<MobileHistoryCatchUpState | null>(null);
+  const chatHistoryReceipt = useRef<HostSubmission | undefined>(undefined);
   // 历史读取代际：目标切换、/clear、连接代际变化都递增，旧代 flight 立即不被复用。
   const chatHistoryEpoch = useRef(0);
   // 正在全量读取历史的 scope 标识：每代换新对象（A→B→A 也是新标记），按身份清除不跨代误清。
   const chatLoadingScope = useRef<{ key: string } | null>(null);
   // scopedChatLive 保存绑定到精确 scope/bot/conversation/transport 的实时会话状态（BotLiveState），
   // snapshot 全量替换、update 仅在绑定完全一致时合并 changes，end/切换/重绑清空，防止 durableWaits 等状态跨边界泄漏。
-  const [scopedChatLive, setScopedChatLive] = useState<ScopedLiveState<BotLiveState> | undefined>();
+  const [scopedChatLive, setScopedChatLive] = useState<ScopedLiveState<BotLiveState> & { observation: number }>();
   const connectionEpochRef = useRef(connectionEpoch);
   connectionEpochRef.current = connectionEpoch;
   const activeCenterRef = useRef(activeCenter);
@@ -665,54 +724,45 @@ export function HostPage({
   const localInFlight = useRef(new Set<string>());
   const deletingBots = useRef(new Set<string>());
   const [chatObservationError, setChatObservationError] = useState('');
-  // 历史读取失败单独记录：观察恢复成功只清连接问题，不清掉这次历史错误，交给现有 2s 重试。
+  // 观察与历史独立恢复；重试中沿用上次错误，两个通道都完成后再决定下一次退避。
   const [chatHistoryError, setChatHistoryError] = useState('');
-  // 首屏全量历史在途标记：仅 scope 无已加载历史且加载未结束时为真，用于空态的加载提示。
   const [chatHistoryLoading, setChatHistoryLoading] = useState(false);
-  const chatLoadError = chatObservationError || chatHistoryError;
-  const chatLoadErrorRef = useRef(chatLoadError);
+  const chatRetryCount = useRef(0);
+  const chatLoadErrorRef = useRef('');
+  const chatLoadError = chatObservationError || chatHistoryError || (chatHistoryLoading ? chatLoadErrorRef.current : '');
   chatLoadErrorRef.current = chatLoadError;
-  const chatNeedsResumeSyncRef = useRef(false);
   const [chatResumeEpoch, setChatResumeEpoch] = useState(0);
   const chatSubmissionRef = useRef<{ botKey: string; voiceBotId?: string; requestId: string; afterEntryId: number } | undefined>(undefined);
-  const [chatDraft, setChatDraft] = useState('');
+  const [chatDraft, setChatDraft] = useState(EMPTY_CHAT_DRAFT);
   const chatDraftRef = useRef(chatDraft);
-  chatDraftRef.current = chatDraft;
-  const [chatDraftBodyParts, setChatDraftBodyParts] = useState<BodyPart[]>([]);
-  const chatDraftBodyPartsRef = useRef(chatDraftBodyParts);
-  chatDraftBodyPartsRef.current = chatDraftBodyParts;
+  const commitChatDraft = useCallback((next: ChatDraft) => {
+    chatDraftRef.current = next;
+    setChatDraft(next);
+  }, []);
   const [localDraftSessionKey, setLocalDraftSessionKey] = useState(0);
   const [pendingFileQuote, setPendingFileQuote] = useState<{
     seq: number;
     botKey: string;
+    memoryKey: string;
     files: CenterFileRecord[];
   } | null>(null);
-  /** 本机 composer 已上传附件引用（仅元数据）；未选择时为空。 */
-  const [chatDraftAttachments, setChatDraftAttachments] = useState<ImageAttachment[]>([]);
-  const chatDraftAttachmentsRef = useRef(chatDraftAttachments);
-  chatDraftAttachmentsRef.current = chatDraftAttachments;
   /** 上传中/选图失败的可见错误；不走 localStorage。 */
   const [composerImageError, setComposerImageError] = useState('');
   /** 本机图片上传在途：禁重复选择与发送（state 驱动 UI disabled；归属冻结到发起时会话）。 */
   const [imageUploading, setImageUploading] = useState(false);
-  const [composerMenuOpen, setComposerMenuOpen] = useState(false);
-  const [chatTopMenuOpen, setChatTopMenuOpen] = useState(false);
+  const [chatPopover, setChatPopover] = useChatPopover();
   const [hubAddMenuOpen, setHubAddMenuOpen] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<MessageMember[]>([]);
   const [groupSearchQuery, setGroupSearchQuery] = useState('');
   const [groupCreating, setGroupCreating] = useState(false);
   const [groupCreateError, setGroupCreateError] = useState('');
-  const groupAccount = JSON.stringify([activeCenter, remoteIdentity?.profileId, remoteIdentity?.kind,
-    remoteIdentity?.kind === 'relay' ? null : resolvedLocalDeviceId]);
   const [groupCreateAttempts, setGroupCreateAttempt] = useCreateAttempts<FrozenGroupCreateAttempt>();
   const groupCreateAttempt = groupCreateAttempts.get(groupAccount) ?? null;
   const groupCreateFlight = useRef(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [clearNotice, setClearNotice] = useState('');
-  /** 停止失败单独提示，与 action.error（发送等）分开保留；成功由 Host activity stopped 呈现。 */
-  const [stopError, setStopError] = useState('');
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [offlineNotice, setOfflineNotice] = useState<{ botKey: string; text: string }>();
   const [voiceCapturing, setVoiceCapturing] = useState<{ botId: string; requestId: string }>();
@@ -760,14 +810,12 @@ export function HostPage({
   const [contextStatusLoading, setContextStatusLoading] = useState(false);
   const contextStatusReqSeqRef = useRef(0);
   const refreshContextStatusRef = useRef<() => void>(() => {});
-  const [chatModelPopoverOpen, setChatModelPopoverOpen] = useState(false);
-  const [chatContextPopoverOpen, setChatContextPopoverOpen] = useState(false);
   const handleOpenChatModelRef = useRef<() => void>(() => {});
-  const handleOpenChatContextRef = useRef<() => void>(() => {});
-  // 当前聊天输入会话代际与归属：切换 Bot/scope 或退出聊天即递增并清空未发编辑，
-  // 阻断 A→B→A 在途图像/停止/撤回/语音/命令回填新会话。
+  // 隐藏聊天也结束编辑代次，阻断迟到操作；普通草稿只在栈内聊天的 Bot/scope 不变时保留。
   const chatComposerSessionRef = useRef(0);
-  const chatComposerOwnerRef = useRef<{ botKey: string; scopeKey: string } | null>(null);
+  const chatComposerOwnerRef = useRef<ChatComposerOwner | null>(null);
+  const localDrafts = useRef(new Map<string, LocalChatDraft>());
+  const slashSession = useRef<{ session: number; command: SlashCommandName } | null>(null);
   const activeImageUploadIdRef = useRef(0);
   const isSameChatComposerSession = useCallback(
     (scopeKey: string, expectedSession: number): boolean => (
@@ -778,28 +826,46 @@ export function HostPage({
     ),
     [],
   );
-  const resetChatComposer = useCallback((nextOwner: { botKey: string; scopeKey: string } | null) => {
+  const resetChatComposer = useCallback((nextOwner: ChatComposerOwner | null) => {
+    const previous = chatComposerOwnerRef.current;
+    // Only the underlying composer is a draft. Edits live in editingTurn; submit synchronously
+    // takes its payload out of these refs, and only a definite rejection restores it.
+    if (previous && previous !== nextOwner && previous.draftKey && previous.accountKey === scopeAccountKey && !deletingBots.current.has(previous.botKey)) {
+      const { text, bodyParts, attachments } = chatDraftRef.current;
+      const commandInFlight = slashSession.current?.session === chatComposerSessionRef.current && text.trim() === slashSession.current.command;
+      if (!commandInFlight && (text || hasCenterFileRefs(bodyParts) ||
+          attachments.length || localPastedTextsRef.current.length || activeQuoteRef.current)) {
+        const draft: LocalChatDraft = {
+          text,
+          bodyParts,
+          attachments: attachments.map(({ id, name, mimeType, size, width, height }) =>
+            ({ id, name, mimeType, size, width, height })),
+          pastedTexts: localPastedTextsRef.current,
+          nextPaste: localPastedTextCounterRef.current,
+          quote: activeQuoteRef.current,
+        };
+        // Keep whole drafts only; never truncate a file reference or pasted attachment.
+        if (JSON.stringify(draft).length <= 512 * 1024) rememberChatValue(localDrafts.current, previous.draftKey, draft);
+      }
+    }
     chatComposerSessionRef.current += 1;
     chatComposerOwnerRef.current = nextOwner;
+    if (previous !== nextOwner) {
+      const draft = nextOwner?.draftKey ? localDrafts.current.get(nextOwner.draftKey) : undefined;
+      if (nextOwner?.draftKey) localDrafts.current.delete(nextOwner.draftKey);
+      commitChatDraft(draft ? { text: draft.text, bodyParts: draft.bodyParts, attachments: draft.attachments } : EMPTY_CHAT_DRAFT);
+      localPastedTextsRef.current = draft?.pastedTexts ?? [];
+      localPastedTextCounterRef.current = draft?.nextPaste ?? 1;
+      setLocalPastedTexts(localPastedTextsRef.current);
+      updateActiveQuote(draft?.quote ?? null);
+    }
     setEditingTurn(null);
     setBubbleActionTurn(null);
     activeImageUploadIdRef.current += 1;
     setImageUploading(false);
-    chatDraftRef.current = '';
-    chatDraftBodyPartsRef.current = [];
-    chatDraftAttachmentsRef.current = [];
-    localPastedTextsRef.current = [];
-    localPastedTextCounterRef.current = 1;
-    activeQuoteRef.current = null;
-    setChatDraft('');
-    setChatDraftBodyParts([]);
-    setChatDraftAttachments([]);
-    setLocalPastedTexts([]);
-    setActiveQuote(null);
-    setChatModelPopoverOpen(false);
-    setChatContextPopoverOpen(false);
+    setChatPopover(null);
+    setClearConfirmOpen(false);
     setComposerImageError('');
-    setStopError('');
     setPendingRemoteQuote(null);
     setLocalDraftSessionKey(v => v + 1);
     if (voiceCapturingRef.current) {
@@ -810,7 +876,7 @@ export function HostPage({
         void BotHost.cancelVoice().catch(() => {});
       }
     }
-  }, [updateVoiceCapturing]);
+  }, [scopeAccountKey, commitChatDraft, setChatPopover, updateActiveQuote, updateVoiceCapturing]);
   const [queueActionBusy, setQueueActionBusy] = useState(false);
   const retryAdmissionInFlightRef = useRef(false);
   const chatAdmissionRef = useRef<NonNullable<TurnAdmissionCarrier['admission']> | null>(null);
@@ -873,13 +939,6 @@ export function HostPage({
     return () => window.clearTimeout(timer);
   }, [offlineNotice]);
 
-  useEffect(() => {
-    if (!primaryBackNotice) return;
-    const timer = window.setTimeout(() => setPrimaryBackNotice(null), 3000);
-    return () => window.clearTimeout(timer);
-  }, [primaryBackNotice]);
-
-
   // Bot Edit / Create mode state (15847.jpg)
   const [editMode, setEditMode] = useState<'create' | 'edit'>('edit');
   const [editMakePrimary, setEditMakePrimary] = useState(false);
@@ -902,9 +961,6 @@ export function HostPage({
   const [editTargetHost, setEditTargetHost] = useState('local');
   const [editAvatarPreset, setEditAvatarPreset] = useState<GrokAvatarPreset>(GROK_AVATAR_PRESETS[0]);
   const [editInitialSoul, setEditInitialSoul] = useState('');
-  const [editVoiceTone, setEditVoiceTone] = useState('未设置'); // i18n-ok
-  const [editVoiceSpeed, setEditVoiceSpeed] = useState('1x');
-  const [editVoiceLang, setEditVoiceLang] = useState('自动'); // i18n-ok
 
   // Avatar Picker state (isolated per botKey so cross-Bot navigation never overwrites another Bot's draft)
   const [avatarTabByBot, setAvatarTabByBot] = useState<Record<string, 'shape' | 'eyes' | 'mouth'>>({});
@@ -954,7 +1010,7 @@ export function HostPage({
   } | null>(null);
 
   const [vaultTargetKey, setVaultTargetKey] = useState<string | null>(null);
-  const [modelTarget, setModelTarget] = useState<{ botKey: string; botId: string; center: string; identity: DesktopIdentity; api: DesktopPanelApi; tab: 'model' | 'capabilities' } | null>(null);
+  const [modelTarget, setModelTarget] = useState<{ botKey: string; botId: string; center: string; account: string; identity: DesktopIdentity; api: DesktopPanelApi; tab: 'model' | 'capabilities' } | null>(null);
   const [editModelRef, setEditModelRef] = useState<string>('');
   const [createModelPicker, setCreateModelPicker] = useState<CenterModelPicker | null>(null);
   const [createModelLoading, setCreateModelLoading] = useState(false);
@@ -983,7 +1039,7 @@ export function HostPage({
     setBotMetaMap(prev => {
       const current = prev[botKey] ?? {
         lastText: '',
-        updatedAt: Date.now(),
+        updatedAt: 0,
         unread: false,
         notifyEnabled: true,
       };
@@ -1039,8 +1095,14 @@ export function HostPage({
         setLocalBots(list);
         try { localStorage.setItem('e-launcher:cached-local-bots-v1', JSON.stringify(list)); } catch { /* ignore */ }
         setLocalBotsLoaded(true);
+        localDirectoryFailures.current = 0;
+        setLocalDirectoryFailed(false);
         return list;
       } catch {
+        if (valid()) {
+          localDirectoryFailures.current += 1;
+          setLocalDirectoryFailed(true);
+        }
         return [];
       }
     };
@@ -1127,10 +1189,18 @@ export function HostPage({
   const localBotsPollIntervalMs = localBotsLoaded && localHost?.phase === 'running' ? 5000 : 2000;
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void syncLocalBots();
-    }, localBotsPollIntervalMs);
-    return () => { window.clearInterval(timer); };
+    let stopped = false;
+    let timer: number;
+    const schedule = () => {
+      if (stopped) return;
+      const failures = localDirectoryFailures.current;
+      timer = window.setTimeout(() => {
+        if (document.hidden) schedule();
+        else void syncLocalBots().finally(schedule);
+      }, failures ? retryDelay(failures) : localBotsPollIntervalMs);
+    };
+    schedule();
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [active, localBotsPollIntervalMs, syncLocalBots]);
 
   // Adopt the center-connected client as well as explicitly configured remote profiles.
@@ -1141,7 +1211,11 @@ export function HostPage({
     if (!remoteClientRef.current) {
       remoteClientRef.current = getOrCreateRemoteClient();
       const api = remoteClientRef.current.api;
+      let lastIdentity = api.identity;
       remoteUnsubscribe.current = api.subscribe(() => {
+        // Explicit profile/credential replacement clears identity; a dropped transport only bumps generation.
+        if (lastIdentity && !api.identity) setAccessEpoch(value => value + 1);
+        lastIdentity = api.identity;
         const profiles = api.snapshot?.state.profiles ?? [];
         setRemoteProfiles(profiles);
         const hasAny = profiles.length > 0;
@@ -1175,37 +1249,8 @@ export function HostPage({
   const reportDirectoryFailure = useCallback((errMsg: string) => {
     const trimmed = errMsg.trim();
     setDirectoryError(trimmed);
-    if (!trimmed) {
-      directoryFailStreakRef.current = 0;
-      lastNotifiedDirErrorRef.current = '';
-      dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
-      return;
-    }
-    directoryFailStreakRef.current += 1;
-    // BotBoard renders directoryError inline with Retry; suppress duplicate floating toast on board.
-    if (screenRef.current === 'board') {
-      dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
-      return;
-    }
-    // H2: 连续失败 >= 2 次才弹出 F1 浮层通知，避免 2 秒轮询偶发抖动闪烁。
-    if (directoryFailStreakRef.current >= 2 && lastNotifiedDirErrorRef.current !== trimmed) {
-      lastNotifiedDirErrorRef.current = trimmed;
-      const t = tRef.current;
-      notify({
-        id: HUB_DIRECTORY_SYNC_NOTICE_ID,
-        tone: 'error',
-        title: t('设备目录同步失败', 'Device directory sync failed'),
-        detail: trimmed,
-        action: {
-          label: t('刷新', 'Refresh'),
-          onClick: () => {
-            lastNotifiedDirErrorRef.current = '';
-            void triggerHubRefreshRef.current();
-          },
-        },
-      });
-    }
-  }, [notify, dismiss]);
+    directoryFailStreakRef.current = trimmed ? directoryFailStreakRef.current + 1 : 0;
+  }, []);
 
   const botDirectoryChangeFeed = useMemo<BotDirectoryChangeFeed | null>(() => {
     const api = remoteClientRef.current?.api;
@@ -1271,6 +1316,7 @@ export function HostPage({
           return botDirectoryChangeFeedRef.current && directory.changeFeed === 'push' ? 'push' : 'poll';
         } catch (error) {
           if (generation === directoryGeneration.current) {
+            invalidateAccess(error);
             reportDirectoryFailure(errorText(error));
             return 'error';
           }
@@ -1289,7 +1335,7 @@ export function HostPage({
       }
       return promise;
     },
-    [reportDirectoryFailure],
+    [reportDirectoryFailure, invalidateAccess],
   );
 
   const syncRemoteBots = useCallback(async (): Promise<void> => {
@@ -1363,8 +1409,6 @@ export function HostPage({
       directorySchedulerRef.current = null;
       pendingDirectoryResumeRef.current = false;
       directoryFailStreakRef.current = 0;
-      lastNotifiedDirErrorRef.current = '';
-      dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
       return () => {
         directoryGeneration.current += 1;
         directoryFlight.current = null;
@@ -1380,6 +1424,10 @@ export function HostPage({
     const scheduler = createBotDirectorySyncScheduler({
       load: () => loadRemoteBots(),
       feed: botDirectoryChangeFeed,
+      setTimeoutFn: (run, ms) => {
+        const failures = directoryFailStreakRef.current;
+        return setTimeout(run, failures ? Math.max(ms, retryDelay(failures)) : ms);
+      },
     });
     directorySchedulerRef.current = scheduler;
     scheduler.start();
@@ -1399,12 +1447,7 @@ export function HostPage({
     directoryDocPaused,
     botDirectoryChangeFeed,
     loadRemoteBots,
-    dismiss,
   ]);
-
-  useEffect(() => () => {
-    dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
-  }, [dismiss]);
 
   useEffect(() => {
     if (!remoteIdentity?.targetDeviceId) return;
@@ -1448,6 +1491,7 @@ export function HostPage({
         createdAt: b.createdAt,
         lastActivityAt: b.lastActivityAt || undefined,
         lastPreview: b.lastPreview || '',
+        lastReply: b.lastReply,
         archivedAt: b.archivedAt ?? null,
         hostKind: 'local',
         hostId: 'local',
@@ -1482,6 +1526,7 @@ export function HostPage({
         createdAt: b.createdAt,
         lastActivityAt: b.lastActivityAt || undefined,
         lastPreview: b.lastPreview || '',
+        lastReply: b.lastReply,
         archivedAt: b.archivedAt ?? null,
         hostKind: 'remote' as const,
         hostId: b.deviceId,
@@ -1493,12 +1538,6 @@ export function HostPage({
       };
     });
 
-    const getSortTime = (item: MobileBotItem): number => {
-      const serverMs = Date.parse(item.lastActivityAt || item.createdAt) || 0;
-      const metaMs = botMetaMap[item.key]?.updatedAt || 0;
-      return Math.max(serverMs, metaMs);
-    };
-
     const unarchivedLocal = allLocal.filter(b => !b.archivedAt);
     const unarchivedRemote = allRemote.filter(b => !b.archivedAt);
 
@@ -1509,14 +1548,14 @@ export function HostPage({
     const regularBots = [
       ...unarchivedLocal.filter(b => b.key !== primary?.key),
       ...unarchivedRemote,
-    ].sort((a, b) => getSortTime(b) - getSortTime(a) || a.botId.localeCompare(b.botId));
+    ].sort((a, b) => botActivityTime(b) - botActivityTime(a) || a.botId.localeCompare(b.botId));
 
     const archived = [...allLocal.filter(b => Boolean(b.archivedAt)), ...allRemote.filter(b => Boolean(b.archivedAt))]
       .sort((a, b) => (Date.parse(b.archivedAt || '') || 0) - (Date.parse(a.archivedAt || '') || 0));
 
     const allItems = [...(primary ? [primary] : []), ...regularBots, ...archived];
     return { primaryBot: primary, listBotItems: regularBots, archivedBots: archived, allBotItems: allItems };
-  }, [localBots, remoteBots, remoteDevices, remoteProfiles, remoteConnected, remoteIdentity, resolvedLocalDeviceId, botMetaMap, avatarVersion, t]);
+  }, [localBots, remoteBots, remoteDevices, remoteProfiles, remoteConnected, remoteIdentity, resolvedLocalDeviceId, avatarVersion, t]);
 
   // F2 + D1: 合并外壳 IPC/中心重连与远端状态，冷启动存在远端 Bot 缓存时首帧即进入 'connecting'。
   const cachedRemoteBotsCount = useMemo(
@@ -1628,10 +1667,9 @@ export function HostPage({
     const targetKey = topmostChatEntry.botKey;
     if (targetKey) {
       if (primaryBot && targetKey === primaryBot.key) return primaryBot;
-      const found = allBotItems.find(b => b.key === targetKey);
-      if (found) return found;
+      return allBotItems.find(b => b.key === targetKey) ?? null;
     }
-    return activeBot;
+    return null;
   }, [topmostChatEntry, screen, activeBot, primaryBot, allBotItems]);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1651,25 +1689,25 @@ export function HostPage({
   const saveCurrentChatAnchor = useCallback(() => {
     if (nav.stackRef.current.at(-1)?.screen !== 'chat') return;
     const key = chatTargetKeyRef.current;
-    if (!key) return;
-    const anchor = captureChatScrollAnchor(chatScrollRef.current);
+    if (!key || pendingChatAnchorRestoreRef.current?.targetKey === key) return;
+    const anchor = captureChatScrollAnchor(chatScrollRef.current, chatStick.isStuckRef.current);
     if (anchor) {
-      chatScrollAnchorsRef.current.set(key, anchor);
+      rememberChatValue(chatScrollAnchorsRef.current, key, anchor);
     }
-  }, [nav.stackRef]);
-  const forceChatScrollBottom = useCallback(() => {
+  }, [nav.stackRef, chatStick.isStuckRef]);
+  const deleteChatAnchor = useCallback((key: string) => {
+    chatScrollAnchorsRef.current.delete(key);
+    if (pendingChatAnchorRestoreRef.current?.targetKey === key) {
+      pendingChatAnchorRestoreRef.current = null;
+    }
+  }, []);
+  const forceChatScrollBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    pendingChatAnchorRestoreRef.current = null;
     setChatHasNewContent(false);
     if (chatTargetKeyRef.current) {
-      chatScrollAnchorsRef.current.set(chatTargetKeyRef.current, { atBottom: true });
+      rememberChatValue(chatScrollAnchorsRef.current, chatTargetKeyRef.current, { atBottom: true });
     }
-    chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-  }, [chatStick.scrollToBottom]);
-  const jumpToLatestMessages = useCallback(() => {
-    setChatHasNewContent(false);
-    if (chatTargetKeyRef.current) {
-      chatScrollAnchorsRef.current.set(chatTargetKeyRef.current, { atBottom: true });
-    }
-    chatStick.scrollToBottom({ behavior: 'smooth', forceStick: true });
+    chatStick.scrollToBottom(behavior);
   }, [chatStick.scrollToBottom]);
 
   /** 群聊/私聊读取来源：本机走只读适配器，远端按 host 分组固定其真实 identity，不污染全局 identity。
@@ -1718,7 +1756,7 @@ export function HostPage({
     const nameByDevice = new Map(remoteDevices.map(d => [d.deviceId, d.displayName]));
     const sources: ScopeConversationSource[] = [];
     const localIdentity = localScopeApi?.identity;
-    if (localScopeApi && localIdentity && localHost?.deviceId) {
+    if (localScopeApi && localIdentity) {
       sources.push({
         api: localScopeApi,
         identity: localIdentity,
@@ -1935,7 +1973,6 @@ export function HostPage({
   );
 
   // 同一中心可以更换绑定；任务与未读记录同时按中心地址、已确认身份及档案隔离。
-  const centerAccountId = centerConn.saved?.deviceId || centerConn.status?.clientId;
   const taskScopeKey = `${pinStorageScope}|${centerAccountId ?? ''}|${remoteIdentity?.profileId ?? ''}|${remoteIdentity?.kind ?? ''}`;
   const taskScopeRef = useRef(taskScopeKey);
   const taskScopeEpochRef = useRef(0);
@@ -2167,8 +2204,6 @@ export function HostPage({
     ],
   );
   const activeBotLinkedTask = activeBotTaskContext.linkedTask;
-  const activeBotFocusedStep = activeBotTaskContext.focusedStep;
-  const activeBotBannerTask = activeBotTaskContext.linkedTask;
   const activeBotTaskPrefix = activeBotTaskContext.taskPrefix;
 
   const taskActionFailureKey = useCallback(
@@ -2232,20 +2267,6 @@ export function HostPage({
     [executeTaskChatAction, taskActionFailureKey],
   );
 
-  const dismissTaskChatAction = useCallback(
-    (failure: PendingTaskChatAction) => {
-      const failureKey = taskActionFailureKey(failure);
-      taskFailureRevisionRef.current.delete(failureKey);
-      setTaskActionFailures((prev) => {
-        if (!prev[failureKey]) return prev;
-        const next = { ...prev };
-        delete next[failureKey];
-        return next;
-      });
-    },
-    [taskActionFailureKey],
-  );
-
   const handleTaskMessageAccepted = useCallback(
     (
       linkedTaskSnapshot: GlobalTask | null,
@@ -2289,30 +2310,29 @@ export function HostPage({
     [executeTaskChatAction, t],
   );
 
-  const chatPins = useChatPins(pinStorageScope);
   const botPinKey = useCallback((bot: { deviceId: string; botId: string }) => `bot:${bot.deviceId}:${bot.botId}`, []);
   const roomPinKey = useCallback((scopeId: string) => `room:${scopeId}`, []);
   const unreadNamespace = pinStorageScope.startsWith('center:')
     ? (centerAccountId ? JSON.stringify([pinStorageScope, centerAccountId]) : null)
     : (centerConn.initialized && pinStorageScope !== 'local:local' ? pinStorageScope : null);
+  const chatPins = useChatPins(unreadNamespace ?? pinStorageScope);
   const unreadRows = useMemo(() => [
-    ...listBotItems.map(item => ({
+    ...allBotItems.filter(item => !item.archivedAt).map(item => ({
       key: botPinKey(item),
+      primaryConversationId: item.primaryConversationId,
+      lastReply: item.lastReply,
       lastMessageAt: item.lastPreview?.trim() ? item.lastActivityAt ?? null : null,
     })),
     ...roomConversations.map(room => ({
       key: roomPinKey(room.scope.scope.scopeId),
       lastMessageAt: room.lastActivityAt,
+      messageId: room.lastMessageId,
     })),
-  ], [listBotItems, roomConversations, botPinKey, roomPinKey]);
-  const { unread: unreadConversationKeys, markViewed: markConversationViewed } = useConversationUnread(
-    unreadNamespace,
-    unreadRows,
-    active && screen === 'chat' && activeBot ? botPinKey(activeBot) : null,
+  ], [allBotItems, roomConversations, botPinKey, roomPinKey]);
+  const { unread: unreadConversationKeys, unreadAfter, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
+    unreadNamespace, unreadRows,
+    active && remoteConnected && centerConn.ready && confirmedCenter ? remoteClientRef.current?.api : undefined, chatPins,
   );
-  const markRoomHistoryViewed = useCallback((scopeId: string, lastMessageAt: string) => {
-    markConversationViewed(roomPinKey(scopeId), lastMessageAt);
-  }, [markConversationViewed, roomPinKey]);
 
   // 群聊和普通 Bot 混排：key 统一为 bot:${deviceId}:${botId} / room:${scopeId}。
   // 置顶项按 pinnedKeys 顺序排在列表最上（不随消息时间变），普通项按最近时间倒序；
@@ -2328,7 +2348,6 @@ export function HostPage({
       sortMs: number;
     }[] = [];
     for (const item of listBotItems) {
-      const meta = botMetaMap[item.key];
       const pKey = botPinKey(item);
       const canPin = !item.archivedAt && item.key !== primaryBot?.key;
       const pIdx = canPin ? chatPins.pinnedKeys.indexOf(pKey) : -1;
@@ -2338,7 +2357,7 @@ export function HostPage({
         pinned: pIdx !== -1,
         pinIndex: pIdx,
         bot: item,
-        sortMs: Math.max(Date.parse(item.lastActivityAt || item.createdAt) || 0, meta?.updatedAt || 0),
+        sortMs: botActivityTime(item),
       });
     }
     for (const room of roomConversations) {
@@ -2359,7 +2378,7 @@ export function HostPage({
       return b.sortMs - a.sortMs || a.key.localeCompare(b.key);
     });
     return entries;
-  }, [listBotItems, primaryBot?.key, roomConversations, botMetaMap, botPinKey, roomPinKey, chatPins.pinnedKeys]);
+  }, [listBotItems, primaryBot?.key, roomConversations, botPinKey, roomPinKey, chatPins.pinnedKeys]);
 
   const filteredMixedHubItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2367,18 +2386,17 @@ export function HostPage({
     return mixedHubItems.filter(entry => {
       if (entry.bot) {
         const item = entry.bot;
-        const meta = botMetaMap[item.key];
         return (
           item.role.toLowerCase().includes(q) ||
           item.hostLabel.toLowerCase().includes(q) ||
-          (item.lastPreview ?? meta?.lastText ?? '').toLowerCase().includes(q) ||
+          (item.lastPreview ?? '').toLowerCase().includes(q) ||
           (item.description ?? '').toLowerCase().includes(q)
         );
       }
       const room = entry.room!;
       return room.title.toLowerCase().includes(q) || room.lastPreview.toLowerCase().includes(q);
     });
-  }, [mixedHubItems, searchQuery, botMetaMap]);
+  }, [mixedHubItems, searchQuery]);
 
   // 当前可见置顶项 key 列表；重排时将可见顺序合并回完整 pinnedKeys，过滤/搜索不丢隐藏 pins。
   const visiblePinnedKeys = useMemo(
@@ -2403,8 +2421,6 @@ export function HostPage({
     saveCurrentChatAnchor();
     setHubContextMenu(null);
     setHubAddMenuOpen(false);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setRoomSettingsOpen(initialSettingsOpen);
@@ -2419,10 +2435,8 @@ export function HostPage({
   const openBotDmList = (bot: UnifiedBotItem) => {
     // 从聊天进入私聊时记录滚动锚点：返回主聊天时恢复原位，不强制滚底。
     saveCurrentChatAnchor();
-    // 进入私聊前收起主聊天临时控件（更多菜单/输入框菜单/搜索），返回时不拦截逐级返回。
+    // 收起搜索，返回主聊天时不拦截逐级返回。
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setDmTarget({ bot });
@@ -2430,29 +2444,17 @@ export function HostPage({
     nav.push({ screen: 'dm', botKey: bot.key });
   };
 
-  // 换账户/档案/代际/本机设备时，已打开的群聊/私聊子页不得残留旧会话内容：清空目标并出栈。
-  const scopeSessionKey = `${localHost?.deviceId ?? 'nodev'}|${remoteIdentity?.profileId ?? '-'}|${remoteIdentity?.kind ?? '-'}|${remoteIdentity?.generation ?? 0}`;
-  const scopeSessionRef = useRef(scopeSessionKey);
-  useEffect(() => {
-    if (scopeSessionRef.current === scopeSessionKey) return;
-    scopeSessionRef.current = scopeSessionKey;
-    setScopeConversationTarget(null);
-    setRoomSettingsOpen(false);
-    setDmTarget(null);
-    setDmSelectedScopeId(null);
+  // Generations invalidate actions and confirmations, not the selected room or DM.
+  const scopeSessionKey = JSON.stringify([scopeAccountKey, remoteIdentity?.generation]);
+  useLayoutEffect(() => {
     setHubContextMenu(null);
     setHubAddMenuOpen(false);
     setBotConfirmModal(null);
     setScheduleDeleteTarget(null);
-    if (screen === 'conversation' || screen === 'dm') {
-      if (!popCurrentScreen()) nav.resetTo({ screen: 'hub' });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeSessionKey]);
 
-  // Keep a local draft through unrelated Center reconnects. A different owner cannot inherit it.
-  const scheduleOwner = activeBot && JSON.stringify([activeBot.key, activeBot.deviceId, activeBot.primaryConversationId,
-    ...(activeBot.hostKind === 'remote' ? [activeCenter, activeBot.remoteIdentity?.profileId, activeBot.remoteIdentity?.kind] : [])]);
+  const scheduleOwner = activeBot && JSON.stringify([activeBot.key, activeBot.deviceId,
+    activeBot.primaryConversationId, scopeAccountKey]);
   useLayoutEffect(() => {
     setBotScheduleState(prev => prev.botKey ? { ...prev, botKey: undefined, tasks: [] } : prev);
     setBotSchedulesLoadError('');
@@ -2465,14 +2467,45 @@ export function HostPage({
     setScheduleDeleteTarget(null);
   }, [scheduleOwner, screen === 'bot-schedules']);
 
-  const scopeAccountKey = `${localHost?.deviceId ?? 'nodev'}|${remoteIdentity?.profileId ?? '-'}|${remoteIdentity?.kind ?? '-'}`;
-  const scopeAccountRef = useRef(scopeAccountKey);
-  useEffect(() => {
-    if (scopeAccountRef.current === scopeAccountKey) return;
-    scopeAccountRef.current = scopeAccountKey;
+  const scopeAccountRef = useRef({ key: scopeAccountKey, confirmedCenter, confirmedLocalId, accessEpoch });
+  useLayoutEffect(() => {
+    const previous = scopeAccountRef.current;
+    if (previous.key === scopeAccountKey) return;
+    scopeAccountRef.current = { key: scopeAccountKey, confirmedCenter, confirmedLocalId, accessEpoch };
     unconfirmedRoomDeletesRef.current.clear();
+    roomDeleteFetchSeqRef.current += 1;
     setRoomDeleteModal(null);
-  }, [scopeAccountKey]);
+    setScopeConversationTarget(null);
+    setRoomSettingsOpen(false);
+    setDmTarget(null);
+    setDmSelectedScopeId(null);
+    localDrafts.current.clear();
+    setPendingFileQuote(null);
+    setOfflineNotice(undefined);
+    setClearNotice('');
+    chatScrollAnchorsRef.current.clear();
+    pendingChatAnchorRestoreRef.current = null;
+    chatHistoryCacheRef.current.clear();
+    chatHistoryTarget.current = '';
+    setHistoryProof(undefined);
+    lastChatScreenTurnsRef.current = { botKey: null, turns: [] };
+    chatHistoryEpoch.current += 1;
+    chatLoadGeneration.current += 1;
+    chatHistoryRef.current = [];
+    setChatHistory([]);
+    setScopedChatLive(undefined);
+    chatLoadErrorRef.current = '';
+    setChatObservationError('');
+    setChatHistoryError('');
+    if (screen === 'chat' && (centerRevoked || previous.accessEpoch !== accessEpoch ||
+        (previous.confirmedCenter && previous.confirmedCenter !== confirmedCenter) ||
+        (previous.confirmedLocalId && previous.confirmedLocalId !== confirmedLocalId))) {
+      selectedChatTarget.current = undefined;
+      nav.resetTo({ screen: 'hub' });
+    } else if (screen === 'conversation' || screen === 'dm') {
+      if (!popCurrentScreen()) nav.resetTo({ screen: 'hub' });
+    }
+  }, [scopeAccountKey, confirmedCenter, confirmedLocalId, accessEpoch, centerRevoked, screen, popCurrentScreen, nav.resetTo]);
 
   const groupAccountRef = useRef(groupAccount);
   useLayoutEffect(() => {
@@ -2492,6 +2525,19 @@ export function HostPage({
     const center = centerConn.saved?.url || centerConn.url || activeCenter || localStorage.getItem('active-center-url') || '';
     return center && deviceId ? chatStorageKey(center, deviceId, bot.botId) : '';
   };
+  const chatMemoryKey = (bot: UnifiedBotItem, scopeKey: string) => {
+    if (!confirmedCenter || !centerUrl || !bot.deviceId || !bot.primaryConversationId || !chatPendingOwnerKey(bot) ||
+        scopeKey !== chatStorageKey(centerUrl, bot.deviceId, bot.botId)) return '';
+    if (bot.hostKind === 'local' && bot.deviceId !== confirmedLocalId) return '';
+    return JSON.stringify([scopeAccountKey, scopeKey, bot.key, bot.deviceId, bot.primaryConversationId]);
+  };
+  const composerOwner = (bot: UnifiedBotItem, scopeKey: string): ChatComposerOwner => ({
+    botKey: bot.key,
+    scopeKey,
+    accountKey: scopeAccountKey,
+    conversationId: bot.primaryConversationId,
+    draftKey: bot.hostKind === 'local' && !bot.archivedAt ? chatMemoryKey(bot, scopeKey) : '',
+  });
   const restoreChatPending = (scopeKey: string, bot: UnifiedBotItem) => {
     const ownerKey = chatPendingOwnerKey(bot);
     const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
@@ -2507,6 +2553,8 @@ export function HostPage({
       pendingByBot.current.set(slotKey, entry);
     }
     chatSubmissionRef.current = entry?.pending;
+    // 恢复的旧回执由进场全量读覆盖，不再单独补读终态。
+    chatHistoryReceipt.current = entry?.receipt;
     setChatPending(entry?.pending);
     setChatReceipt(entry?.pending.botKey === ownerKey && entry.pending.phase === 'accepted' ? entry.receipt : undefined);
   };
@@ -2589,14 +2637,16 @@ export function HostPage({
       setClearedMap(updated);
     }
     if (next > previous) {
-      const cached = chatHistoryCacheRef.current.get(scopeKey);
+      const key = botHistoryKey(scopeKey, botKey);
+      const cached = chatHistoryCacheRef.current.get(key);
+      if (chatHistoryTarget.current === key) deleteChatAnchor(chatTargetKeyRef.current);
       if (cached) {
         const pruned = filterHistoryAfterCutoff(cached, next);
-        if (pruned.length > 0) chatHistoryCacheRef.current.set(scopeKey, pruned);
-        else chatHistoryCacheRef.current.delete(scopeKey);
+        if (pruned.length > 0) chatHistoryCacheRef.current.set(key, pruned);
+        else chatHistoryCacheRef.current.delete(key);
       }
-      updateBotMeta(botKey, { lastText: '', updatedAt: Date.now(), unread: false });
-      if (currentChatScope.current === scopeKey) {
+      updateBotMeta(botKey, { lastText: '', updatedAt: 0, unread: false });
+      if (chatHistoryTarget.current === key) {
         chatHistoryEpoch.current += 1;
         const prunedHistory = filterHistoryAfterCutoff(chatHistoryRef.current, next);
         chatHistoryRef.current = prunedHistory;
@@ -2604,25 +2654,27 @@ export function HostPage({
       }
     }
     return existing !== undefined ? next : (shouldWrite ? next : previous);
-  }, [getCutoff, updateBotMeta]);
+  }, [getCutoff, updateBotMeta, deleteChatAnchor]);
   const applyFetchedHistory = useCallback((
     botKey: string,
     scopeKey: string,
     result: BotHistoryReadResult,
-    options?: { updateMeta?: boolean },
+    options?: { updateMeta?: boolean; observedAt?: string },
   ) => {
     if (result.clearedThroughEntryId !== undefined) {
       applyCutoff(botKey, scopeKey, result.clearedThroughEntryId, { recordZero: true });
     }
     const cutoff = getCutoff(botKey, scopeKey);
     const filteredItems = filterHistoryAfterCutoff(result.items, cutoff);
+    const key = botHistoryKey(scopeKey, botKey);
     if (scopeKey) {
-      if (filteredItems.length > 0) chatHistoryCacheRef.current.set(scopeKey, filteredItems);
-      else chatHistoryCacheRef.current.delete(scopeKey);
+      if (filteredItems.length > 0) chatHistoryCacheRef.current.set(key, filteredItems);
+      else chatHistoryCacheRef.current.delete(key);
     }
-    if (currentChatScope.current === scopeKey) {
+    if (chatHistoryTarget.current === key) {
       chatHistoryRef.current = filteredItems;
       setChatHistory(filteredItems);
+      setHistoryProof({ scope: scopeKey, lineage: result.historyLineage, at: options?.observedAt });
     }
     if (options?.updateMeta) {
       const lastTurn = parseHistoryEntries(filteredItems, cutoff).at(-1);
@@ -2634,7 +2686,51 @@ export function HostPage({
     }
   }, [applyCutoff, getCutoff, updateBotMeta]);
 
+  const selectChatHistory = useCallback((scopeKey: string, botKey: string) => {
+    const key = botHistoryKey(scopeKey, botKey);
+    if (scopeKey && chatHistoryTarget.current === key) return;
+    chatHistoryTarget.current = key;
+    setHistoryProof(undefined);
+    chatLoadErrorRef.current = '';
+    chatHistoryEpoch.current += 1;
+    const cached = scopeKey
+      ? filterHistoryAfterCutoff(chatHistoryCacheRef.current.get(key) ?? [], getCutoff(botKey, scopeKey))
+      : [];
+    chatHistoryRef.current = cached;
+    setChatHistory(cached);
+    setScopedChatLive(undefined);
+    setChatObservationError('');
+    setChatHistoryError('');
+    chatLoadingScope.current = scopeKey ? { key: scopeKey } : null;
+    setChatHistoryLoading(Boolean(scopeKey) && cached.length === 0);
+  }, [getCutoff]);
+
+  // flight 归属只看历史目标与代际；轮询、编辑等各自在写回前核对自己的请求身份。
+  const readChatHistory = useCallback((bot: UnifiedBotItem, scopeKey: string, options?: { catchUp?: boolean }) => {
+    const key = botHistoryKey(scopeKey, bot.key);
+    const current = () => chatHistoryTarget.current === key && !deletingBots.current.has(bot.key);
+    const api = remoteClientRef.current?.api;
+    const source = bot.hostKind === 'local' ? BotHost : api?.transportConnected && bot.remoteIdentity
+      ? { api, identity: bot.remoteIdentity } : null;
+    if (!source || !current()) return Promise.resolve(null);
+    const epoch = chatHistoryEpoch.current;
+    const generation = chatLoadGeneration.current;
+    return sharedHistoryRead(chatHistoryFlights.current, key, chatHistoryEpoch, current,
+      fresh => readBotHistory(bot.botId, source, fresh), options?.catchUp).catch(error => {
+      // A terminal receipt ends polling. A failed tail read still needs the normal history retry.
+      if (current() && epoch === chatHistoryEpoch.current && generation === chatLoadGeneration.current) {
+        invalidateAccess(error);
+        setChatHistoryError(t('历史记录暂时无法加载，正在重试…', 'History temporarily unavailable; retrying…'));
+      }
+      return null;
+    });
+  }, [t, invalidateAccess]);
+
   const activeChatScope = activeBot ? scopeForBot(activeBot) : '';
+  // 返回栈顶聊天或目录更新导致身份变化时，并不经过 openBotChat。
+  useLayoutEffect(() => {
+    if (screen === 'chat' && activeBot) selectChatHistory(activeChatScope, activeBot.key);
+  }, [screen, activeChatScope, activeBot?.key, scopeAccountKey, selectChatHistory]);
   function pendingForView(scope: string, bot?: UnifiedBotItem | null) {
     const owner = chatPendingOwnerKey(bot);
     const pending = owner && chatPending?.scopeKey === scope && chatPending.botKey === owner ? chatPending : undefined;
@@ -2646,30 +2742,33 @@ export function HostPage({
   }
   const { owner: activeChatOwnerKey, slot: activeChatPendingSlot, pending: activeChatPending,
     voice: activeVoiceSubmission, receipt: activeChatReceipt } = pendingForView(activeChatScope, activeBot);
+  const chatScreenScope = chatScreenBot ? scopeForBot(chatScreenBot) : '';
+  const chatScreenBotKey = chatScreenBot?.key;
+  const chatVisible = screen === 'chat';
   useLayoutEffect(() => {
-    if (screen !== 'chat' || !activeBot) {
-      if (chatComposerOwnerRef.current !== null) {
-        resetChatComposer(null);
-      }
-      return;
-    }
     const owner = chatComposerOwnerRef.current;
-    if (!owner) {
-      chatComposerOwnerRef.current = { botKey: activeBot.key, scopeKey: activeChatScope };
+    if (!chatScreenBot) {
+      if (owner) resetChatComposer(null);
       return;
     }
-    if (owner.botKey !== activeBot.key) {
-      resetChatComposer({ botKey: activeBot.key, scopeKey: activeChatScope });
-      return;
+    const next = composerOwner(chatScreenBot, chatScreenScope);
+    if (owner?.botKey === next.botKey && owner.conversationId !== next.conversationId) {
+      chatHistoryEpoch.current += 1;
+      chatHistoryCacheRef.current.delete(botHistoryKey(chatScreenScope, next.botKey));
+      chatHistoryRef.current = [];
+      setChatHistory([]);
+      setHistoryProof(undefined);
+      setScopedChatLive(undefined);
+      setChatHistoryLoading(true);
     }
-    if (!owner.scopeKey && activeChatScope) {
-      owner.scopeKey = activeChatScope;
-      return;
+    if (!owner || owner.botKey !== next.botKey || owner.scopeKey !== next.scopeKey || owner.accountKey !== next.accountKey ||
+        owner.conversationId !== next.conversationId || owner.draftKey !== next.draftKey) {
+      resetChatComposer(next);
+    } else if (!chatVisible) {
+      resetChatComposer(owner);
     }
-    if (owner.scopeKey && owner.scopeKey !== activeChatScope) {
-      resetChatComposer({ botKey: activeBot.key, scopeKey: activeChatScope });
-    }
-  }, [screen, activeBot?.key, activeChatScope, resetChatComposer]);
+  }, [chatVisible, chatScreenBotKey, chatScreenBot?.primaryConversationId, chatScreenBot?.archivedAt,
+    chatScreenScope, scopeAccountKey, resetChatComposer]);
 
   useLayoutEffect(() => {
     if (screen !== 'chat') return;
@@ -2688,9 +2787,8 @@ export function HostPage({
       return;
     }
     currentChatScope.current = activeChatScope;
-    setScopedChatLive(prev => (prev && prev.scopeKey === activeChatScope && prev.botKey === activeBot.key ? prev : undefined));
     restoreChatPending(activeChatScope, activeBot);
-  }, [activeChatScope, activeChatOwnerKey, activeChatPendingSlot, activeBot?.key, screen]);
+  }, [activeChatScope, activeChatOwnerKey, activeChatPendingSlot, activeBot?.key, screen, getCutoff]);
 
   useEffect(() => {
     const target = selectedChatTarget.current;
@@ -2711,19 +2809,18 @@ export function HostPage({
         mobileLocalRequest('clientChatVisibility', { deviceId, botId, visible }),
       ).catch(() => {});
     };
-    const update = () => report(active && !document.hidden);
+    const update = () => report(active && !document.hidden && chatStick.isStuck && !chatSearchOpen &&
+      !chatLoadError && !chatHistoryLoading && historyProof?.scope === activeChatScope);
     update();
     document.addEventListener('visibilitychange', update);
     return () => {
       document.removeEventListener('visibilitychange', update);
       report(false);
     };
-  }, [getOrCreateRemoteClient, active, screen, activeBot?.key, activeBot?.botId, activeBot?.hostKind, activeBot?.hostId, localHost?.deviceId]);
+  }, [getOrCreateRemoteClient, active, screen, activeBot?.key, activeBot?.botId, activeBot?.hostKind, activeBot?.hostId,
+    localHost?.deviceId, chatStick.isStuck, chatSearchOpen, chatLoadError, chatHistoryLoading, historyProof?.scope, activeChatScope]);
 
   const mustCreatePrimaryBot = Boolean(localHost?.phase === 'running' && localBotsLoaded && !primaryBot);
-  useEffect(() => {
-    if (screen !== 'bot-edit' || !mustCreatePrimaryBot) setPrimaryBackNotice(null);
-  }, [screen, mustCreatePrimaryBot]);
 
   const cancelActiveObservation = useCallback(() => {
     if (observeIdRef.current) {
@@ -2752,7 +2849,7 @@ export function HostPage({
     if (frame.type === 'snapshot') {
       if (binding) {
         const { scopeKey, botKey, conversationId, transportKey } = binding;
-        setScopedChatLive({ scopeKey, botKey, conversationId, transportKey, state: frame.state });
+        setScopedChatLive({ scopeKey, botKey, conversationId, transportKey, observation: chatLoadGeneration.current, state: frame.state });
       }
     } else {
       // update 只把 changes 合并进同一绑定的已有快照；观察首帧必为 snapshot，update 不单独入栈。
@@ -2769,6 +2866,7 @@ export function HostPage({
       BotHost.addListener('hostFrame', (ev: HostFrameEvent) => {
         if (!alive || ev.observationId !== observeIdRef.current) return;
         if (ev.error) {
+          invalidateAccess(ev.error);
           observeIdRef.current = undefined;
           observeTargetRef.current = undefined;
           setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…'));
@@ -2850,7 +2948,18 @@ export function HostPage({
   }, [connectionEpoch]);
 
   // 传输失效即撤陈旧 LIVE 与其中待定交互（历史保留只读），恢复后由新快照重建。
-  useEffect(() => onMobileStreamFailure(() => { chatLoadGeneration.current += 1; profileLoadGeneration.current += 1; cancelActiveObservation(); setScopedChatLive(undefined); setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); }), [cancelActiveObservation]);
+  useEffect(() => onMobileStreamFailure(error => {
+    invalidateAccess(error);
+    chatLoadGeneration.current += 1;
+    chatHistoryEpoch.current += 1;
+    profileLoadGeneration.current += 1;
+    chatLoadingScope.current = null;
+    setChatHistoryLoading(false);
+    cancelActiveObservation();
+    setScopedChatLive(undefined);
+    const t = tRef.current;
+    setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…'));
+  }), [cancelActiveObservation, invalidateAccess]);
   useEffect(() => {
     let hiddenAt: number | null = typeof document !== 'undefined' && document.hidden ? Date.now() : null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2870,16 +2979,12 @@ export function HostPage({
         const startedHiddenAt = hiddenAt;
         hiddenAt = null;
         const hiddenDurationMs = startedHiddenAt !== null ? Math.max(0, Date.now() - startedHiddenAt) : 0;
-        const hasLiveChatObs =
-          selectedChatTarget.current?.hostKind === 'local'
-            ? Boolean(observeIdRef.current)
-            : Boolean(remoteObserveRef.current);
+        const hasLiveChatObs = Boolean(observeIdRef.current || remoteObserveRef.current);
         const needsSync =
-          chatNeedsResumeSyncRef.current ||
+          (screenRef.current === 'chat' && chatHistoryCatchUp.current?.resumeEpoch === chatHistoryEpoch.current) ||
           Boolean(launchTargetRef.current) ||
           Boolean(chatLoadErrorRef.current) ||
           (screenRef.current === 'chat' && !hasLiveChatObs);
-        chatNeedsResumeSyncRef.current = false;
         if (hiddenDurationMs < HOST_SHORT_HIDDEN_SKIP_MS && !needsSync) return;
         setChatResumeEpoch(value => value + 1);
       }, HOST_FOREGROUND_DEBOUNCE_MS);
@@ -3056,84 +3161,81 @@ export function HostPage({
 
   // Load history and observe when entering Chat View
   const loadBotHistoryAndObserve = useCallback(
-    async (bot: UnifiedBotItem) => {
+    async (bot: UnifiedBotItem, scopeKey: string) => {
       if (deletingBots.current.has(bot.key)) return;
       cancelActiveObservation();
-      // 等这次加载结束再安排重试，避免多片传输被 2 秒定时器反复作废。
-      setChatHistoryError('');
-      setChatObservationError('');
+      setChatHistoryLoading(true);
       const generation = ++chatLoadGeneration.current;
       const current = () => generation === chatLoadGeneration.current && !deletingBots.current.has(bot.key);
       // 同一聊天前台恢复/重连时保留现有 live，直到新快照到达；旧消息只来自实时快照时不会被清空。
       const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
-      const historyErrorText = t('历史记录暂时无法加载，正在重试…', 'History temporarily unavailable; retrying…');
 
-      // 历史读取与实时观察并行：观察快照尽早呈现最近轮次，全量历史经同 scope+代际 flight 后台补齐。
-      // token 在目标切换/代际变化时失效，被丢弃的读在最后边界之后触发一次新读补尾差，不吞增量。
-      const scopeKey = currentChatScope.current;
-      const historyEpoch = chatHistoryEpoch.current;
+      // 首次、重连、恢复都并行发起一次全量读和观察；不能用断连前已发出的读覆盖恢复后的历史。
+      chatHistoryCatchUp.current = null;
+      let historyEpoch = chatHistoryEpoch.current;
       const loadingMarker = { key: scopeKey };
       chatLoadingScope.current = loadingMarker;
-      const syncLoading = () =>
-        setChatHistoryLoading(Boolean(chatLoadingScope.current) && chatHistoryRef.current.length === 0);
-      syncLoading();
-      const loadHistory = (source: BotHistorySource) => {
-        const start = async (): Promise<BotHistoryReadResult | null> =>
-          sharedHistoryRead(chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-            () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch,
-            fresh => readBotHistory(bot.botId, source, fresh));
-        const isCurrent = () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch && current();
-        void (async () => {
-          try {
-            let result = await start();
-            if (result === null && isCurrent()) result = await start();
-            if (!isCurrent()) return;
-            if (result) {
-              applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true });
-              setChatHistoryError('');
-            }
-
-          } catch {
-            if (isCurrent()) setChatHistoryError(historyErrorText);
-          } finally {
-            if (chatLoadingScope.current === loadingMarker) chatLoadingScope.current = null;
-            syncLoading();
+      const finishLoading = () => {
+        if (chatLoadingScope.current !== loadingMarker) return;
+        chatLoadingScope.current = null;
+        setChatHistoryLoading(false);
+      };
+      const loadHistory = async () => {
+        const isCurrent = () => current() && chatHistoryEpoch.current === historyEpoch;
+        try {
+          if (!isCurrent()) return;
+          const cutoff = getCutoff(bot.key, scopeKey);
+          let result = await readChatHistory(bot, scopeKey, { catchUp: true });
+          // 首帧可能先带回未知的 reset，作废正在读的旧代。只在同一次观察内按新边界重读。
+          if (result === null && current() && getCutoff(bot.key, scopeKey) > cutoff) {
+            historyEpoch = chatHistoryEpoch.current;
+            result = await readChatHistory(bot, scopeKey);
           }
-        })();
+          if (result && isCurrent()) {
+            applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true, observedAt: bot.lastActivityAt });
+            setChatHistoryError('');
+          }
+        } finally {
+          finishLoading();
+        }
       };
 
-      if (bot.hostKind === 'local') {
-        const snap = await ensureLocalHostRunning();
-        if (!snap || snap.phase !== 'running' || !current()) { if (chatLoadingScope.current === loadingMarker) { chatLoadingScope.current = null; syncLoading(); } return; }
-        loadHistory(BotHost);
-        try {
+      const interrupted = t('连接中断，正在恢复…', 'Connection interrupted; recovering…');
+      let history: Promise<void> | undefined;
+      try {
+        if (bot.hostKind === 'local') {
+          const snap = await ensureLocalHostRunning();
+          if (!current()) return;
+          if (snap?.phase !== 'running' || (snap.deviceId && snap.deviceId !== bot.deviceId)) {
+            setChatObservationError(interrupted);
+            return;
+          }
+          history = loadHistory();
           const obsId = uuid();
           const binding = buildScopedLiveBinding(
-            bot,
-            scopeKey,
-            snap.deviceId || localHostRef.current?.deviceId || '',
-            connectionEpochRef.current,
+            bot, scopeKey, snap.deviceId || localHostRef.current?.deviceId || '', connectionEpochRef.current,
           );
           observeIdRef.current = obsId;
           observeTargetRef.current = binding ? { observationId: obsId, ...binding } : undefined;
           await BotHost.observe({ observationId: obsId, target });
-          if (current()) setChatObservationError('');
+          if (current() && observeIdRef.current === obsId) setChatObservationError('');
           if (!current()) void BotHost.cancelObservation({ observationId: obsId }).catch(() => {});
-        } catch {
-          if (current()) { observeIdRef.current = undefined; observeTargetRef.current = undefined; setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); }
-        }
-      } else if (bot.hostKind === 'remote' && bot.remoteIdentity && remoteClientRef.current) {
-        const api = remoteClientRef.current.api;
-        if (!api.transportConnected || !current()) { if (chatLoadingScope.current === loadingMarker) { chatLoadingScope.current = null; syncLoading(); } return; }
-        const identity = bot.remoteIdentity;
-        const binding = buildScopedLiveBinding(bot, scopeKey, '', connectionEpochRef.current);
-        loadHistory({ api, identity });
-        // 远端没有完整会话绑定时仍处理 reset 水位，但不写 live 状态。
-        const cutoffTarget = binding ?? { botKey: bot.key, scopeKey };
-        try {
+        } else if (bot.remoteIdentity && remoteClientRef.current?.api.transportConnected) {
+          const api = remoteClientRef.current.api;
+          const identity = bot.remoteIdentity;
+          const binding = buildScopedLiveBinding(bot, scopeKey, '', connectionEpochRef.current);
+          history = loadHistory();
+          // 远端没有完整会话绑定时仍处理 reset 水位，但不写 live 状态。
+          const cutoffTarget = binding ?? { botKey: bot.key, scopeKey };
+          let failed = false;
           const handle = api.observe(identity, target, ev => {
             if (!current()) return;
-            if ('error' in ev) { setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); return; }
+            if ('error' in ev) {
+              failed = true;
+              invalidateAccess(ev.error);
+              setChatObservationError(interrupted);
+              return;
+            }
             if (!('frame' in ev)) return;
             const frame = ev.frame;
             if (frame.type === 'snapshot' || frame.type === 'update') {
@@ -3143,39 +3245,62 @@ export function HostPage({
             }
           });
           remoteObserveRef.current = handle;
-          void handle.ready.then(() => { if (current()) setChatObservationError(''); }, () => { if (current()) setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); });
-        } catch {
-          remoteObserveRef.current = null;
-          if (current()) setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…'));
+          await handle.ready;
+          if (current() && !failed) setChatObservationError('');
+        } else {
+          setChatObservationError(interrupted);
         }
-      } else if (chatLoadingScope.current === loadingMarker) {
-        // 目标既非 local 也非可观察 remote：没有历史来源，清掉刚置的加载标记不留死态。
-        chatLoadingScope.current = null;
-        syncLoading();
+      } catch (error) {
+        if (current()) {
+          cancelActiveObservation();
+          invalidateAccess(error);
+          setChatObservationError(interrupted);
+        }
+      } finally {
+        await history;
+        if (chatLoadingScope.current === loadingMarker) {
+          chatLoadingScope.current = null;
+          setChatHistoryLoading(false);
+        }
       }
     },
-    [applyChatLiveFrame, applyFetchedHistory, cancelActiveObservation, ensureLocalHostRunning, t],
+    [applyChatLiveFrame, applyFetchedHistory, getCutoff, readChatHistory, cancelActiveObservation, ensureLocalHostRunning, invalidateAccess, t],
   );
 
-  // 本机或远端传输更换后，历史读取不再复用旧连接的结果。
-  useEffect(() => {
+  // 本机或远端传输更换后，历史读取不再复用旧连接的结果。远端的连接变化不重读本机。
+  const chatRemoteConnected = activeBot?.hostKind === 'remote' && remoteConnected;
+  const chatTransportReady = activeBot?.hostKind !== 'remote' || remoteConnected;
+  useLayoutEffect(() => {
     chatHistoryEpoch.current += 1;
-  }, [connectionEpoch, activeBot?.remoteIdentity?.generation, remoteConnected]);
+  }, [connectionEpoch, activeBot?.remoteIdentity?.generation, activeBot?.remoteIdentity?.kind,
+    activeBot?.primaryConversationId, activeBot?.online, chatRemoteConnected]);
 
   useEffect(() => {
-    if (screen !== 'chat' || !active || !activeBot || document.hidden) return;
-    if (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false)) return;
-    void loadBotHistoryAndObserve(activeBot);
-    return () => { chatLoadGeneration.current += 1; cancelActiveObservation(); };
+    if (screen !== 'chat' || nav.stackRef.current.at(-1)?.screen !== 'chat' || !active || !activeBot || document.hidden || centerRevoked) return;
+    if (!chatTransportReady || activeBot.online === false) return;
+    void loadBotHistoryAndObserve(activeBot, activeChatScope);
+    return () => {
+      chatLoadGeneration.current += 1;
+      cancelActiveObservation();
+      chatLoadingScope.current = null;
+      setChatHistoryLoading(false);
+    };
     // Rebuild for a new target, transport generation, or foreground transition, not display metadata.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, active, activeBot?.key, activeBot?.primaryConversationId, activeChatScope, activeBot?.remoteIdentity?.generation, activeBot?.online, remoteConnected, chatResumeEpoch, connectionEpoch]);
+  }, [screen, active, activeBot?.key, activeBot?.primaryConversationId, activeChatScope, activeBot?.remoteIdentity?.generation, activeBot?.remoteIdentity?.kind, activeBot?.online, chatTransportReady, chatResumeEpoch, connectionEpoch, scopeAccountKey, centerRevoked]);
 
   useEffect(() => {
-    if (!chatLoadError || screen !== 'chat' || !active || document.hidden || (activeBot?.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))) return;
-    const timer = window.setTimeout(() => setChatResumeEpoch(value => value + 1), 2000);
+    if (!chatLoadError) chatRetryCount.current = 0;
+    if (!chatLoadError || chatHistoryLoading || centerRevoked || screen !== 'chat' || !active || !activeBot || document.hidden ||
+        !chatTransportReady || activeBot.online === false) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden || chatLoadingScope.current) return;
+      chatRetryCount.current += 1;
+      setChatResumeEpoch(value => value + 1);
+    }, retryDelay(chatRetryCount.current + 1));
     return () => window.clearTimeout(timer);
-  }, [chatLoadError, screen, active, activeBot?.hostKind, activeBot?.online, remoteConnected, chatResumeEpoch]);
+  }, [chatLoadError, chatHistoryLoading, screen, active, activeBot?.key, activeBot?.hostKind, activeBot?.online,
+    chatTransportReady, chatResumeEpoch, centerRevoked]);
 
   const chatBotKey = activeBot?.key;
   const chatBotId = activeBot?.botId;
@@ -3191,7 +3316,6 @@ export function HostPage({
     setBubbleActionTurn(null);
   }, [chatActionOwner]);
   const chatRemoteApi = chatHostKind === 'remote' ? remoteClientRef.current?.api : undefined;
-  const chatRemoteConnected = chatHostKind === 'remote' && remoteConnected;
   const chatRequestId = activeVoiceSubmission ? activeChatReceipt?.requestId : (activeChatPending?.requestId ?? activeChatReceipt?.requestId);
   const chatReceiptStatus = activeChatReceipt?.status;
 
@@ -3243,19 +3367,7 @@ export function HostPage({
       })) as unknown as HostSubmission | null;
     };
     const scopeKey = activeChatPending?.scopeKey ?? currentChatScope.current;
-    // flight 内只判 scope+代际有效（不携带本 effect 的 alive/提交身份）；活过本次轮询的共享读
-    // 结果照样可用，但不带 stillOwned 的读绝不因本 effect 失效而返回半截。
-    const readHistory = async (): Promise<BotHistoryReadResult | null> => {
-      const source = chatHostKind === 'local' ? BotHost : remoteTarget;
-      const read = (fresh: () => boolean) => source
-        ? readBotHistory(chatBotId, source, fresh)
-        : Promise.resolve(null);
-      if (!scopeKey) return read(() => true);
-      return sharedHistoryRead(
-        chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-        () => currentChatScope.current === scopeKey, read,
-      );
-    };
+    const readHistory = () => readChatHistory(activeBot, scopeKey, { catchUp: true });
 
     let alive = true;
     const current = () => alive && !deletingBots.current.has(chatBotKey) && chatSubmissionRef.current === submission &&
@@ -3263,8 +3375,12 @@ export function HostPage({
       (!remoteTarget || composerReceiptIdentityCurrent(remoteTarget.api, remoteTarget.identity));
     // 语音提交也可能直接返回终态，没有 queued/placed 可供轮询。
     if (chatReceiptStatus === 'done' || chatReceiptStatus === 'unanswered') {
+      // 本机提交、编辑和轮询可能已为这份回执发起过补读。
+      if (chatHistoryReceipt.current === activeChatReceipt) return;
+      const epoch = chatHistoryEpoch.current;
       void readHistory().then(result => {
-        if (current() && result) {
+        if (current() && result && chatHistoryEpoch.current === epoch) {
+          chatHistoryReceipt.current = activeChatReceipt;
           applyFetchedHistory(chatBotKey, scopeKey, result);
         }
       }).catch(() => {});
@@ -3282,15 +3398,19 @@ export function HostPage({
         if (!current() || !next || next.botId !== chatBotId || next.requestId !== requestId) return;
         const terminal = next.status === 'done' || next.status === 'unanswered';
         // Read history before committing the terminal receipt: that commit stops this poll.
-        const result = terminal ? await readHistory().catch(() => null) : null;
-        if (!current() || entry !== (slotKey ? pendingByBot.current.get(slotKey) : undefined)) return;
+        const epoch = chatHistoryEpoch.current;
+        const result = terminal ? await readHistory() : null;
+        if (!current() || chatHistoryEpoch.current !== epoch || entry !== (slotKey ? pendingByBot.current.get(slotKey) : undefined)) return;
         if (entry?.pending.requestId === requestId) {
           if (!applySubmissionReceipt(scopeKey, activeBot, next)) return;
         } else if (submission.voiceBotId === chatBotId && matchesSubmissionOwner(next, chatBotId, requestId)) {
           setChatReceipt(prev => canAdvanceComposerSubmission(prev, next) ? next : prev);
         } else return;
         if (!terminal) return;
-        if (result) applyFetchedHistory(chatBotKey, scopeKey, result);
+        if (result) {
+          chatHistoryReceipt.current = next;
+          applyFetchedHistory(chatBotKey, scopeKey, result);
+        }
         const cutoff = getCutoff(chatBotKey, scopeKey);
         const oldEpochAnswer =
           cutoff > 0 &&
@@ -3317,11 +3437,10 @@ export function HostPage({
     chatConnectionKind, chatRemoteApi, chatRemoteConnected, connectionEpoch,
     chatRequestId, chatReceiptStatus, chatResumeEpoch, activeChatOwnerKey, activeChatPendingSlot,
     activeChatPending?.scopeKey, activeChatPending?.phase,
-    applyFetchedHistory, getCutoff, updateBotMeta, syncLocalBots, syncRemoteBots,
+    readChatHistory, applyFetchedHistory, getCutoff, updateBotMeta, syncLocalBots, syncRemoteBots,
   ]);
 
   const clearTransientUiForLaunch = () => {
-    chatScrollAnchorsRef.current.clear();
     pendingChatAnchorRestoreRef.current = null;
     setLeftDrawerOpen(false);
     setRoomSettingsOpen(false);
@@ -3333,8 +3452,7 @@ export function HostPage({
     setEditingTurn(null);
     setHubAddMenuOpen(false);
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
+    setChatPopover(null);
     setBubbleActionTurn(null);
     setClearConfirmOpen(false);
     setModelTarget(null);
@@ -3357,25 +3475,15 @@ export function HostPage({
   };
 
   const openBotChat = (bot: UnifiedBotItem, fromScreen?: 'hub' | 'board' | 'tasks' | 'files' | 'archived-bots' | 'launch') => {
-    // 仅在从当前聊天压入另一聊天（原 chat 留在栈内）时保存原聊天锚点；
-    // 本次新进入的目标 Bot 清空旧锚点，保证从 Hub/Board/Tasks/通知全新进入始终滚至最新消息。
-    if (fromScreen !== 'launch' && screen === 'chat' && nav.stackRef.current.at(-1)?.botKey !== bot.key) {
-      saveCurrentChatAnchor();
-    }
+    if (screen === 'chat' && nav.stackRef.current.at(-1)?.botKey !== bot.key) saveCurrentChatAnchor();
     profileLoadGeneration.current += 1;
     scheduleLoadGeneration.current += 1;
     const scopeKey = scopeForBot(bot);
-    const targetPrefix = `${bot.key}|`;
-    chatScrollAnchorsRef.current.delete(`${bot.key}|${scopeKey}`);
-    for (const key of chatScrollAnchorsRef.current.keys()) {
-      if (key.startsWith(targetPrefix)) {
-        chatScrollAnchorsRef.current.delete(key);
-      }
-    }
-    if (pendingChatAnchorRestoreRef.current?.targetKey.startsWith(targetPrefix)) {
+    // A notification or explicit destination takes precedence over ordinary reading progress.
+    if (fromScreen === 'launch' || fromScreen === 'board' || fromScreen === 'tasks' || fromScreen === 'files') {
+      chatScrollAnchorsRef.current.delete(chatMemoryKey(bot, scopeKey));
       pendingChatAnchorRestoreRef.current = null;
     }
-    const scopeCutoff = getCutoff(bot.key, scopeKey);
     // 同一非空 scope 且同归属重进（前台恢复/回主页再进入）保留已加载历史与实时投影；跨档案/不同 scope 清空，防跨 Bot/跨档案串状态。
     const nextSlotKey = chatPendingSlotKey(scopeKey, chatPendingOwnerKey(bot));
     const sameScope = Boolean(scopeKey) && currentChatScope.current === scopeKey && Boolean(nextSlotKey) && currentChatPendingSlot.current === nextSlotKey;
@@ -3387,24 +3495,12 @@ export function HostPage({
       // 切目标立即 fence 旧加载/观察，防旧 callback 回填新聊天；历史读取代际递进使在途旧读
       // （A→B→A 同 scope 也算）不被复用/回填。同 scopeKey 命中本会话缓存时首屏直出已读消息，避免白屏闪烁。
       chatLoadGeneration.current += 1;
-      chatHistoryEpoch.current += 1;
       cancelActiveObservation();
-      const cachedHistory = scopeKey
-        ? filterHistoryAfterCutoff(chatHistoryCacheRef.current.get(scopeKey) ?? [], scopeCutoff)
-        : [];
-      chatHistoryRef.current = cachedHistory;
-      setChatHistory(cachedHistory);
-      setScopedChatLive(undefined);
-      setChatObservationError('');
-      setChatHistoryError('');
-      chatLoadingScope.current = scopeKey ? { key: scopeKey } : null;
-      setChatHistoryLoading(Boolean(scopeKey) && cachedHistory.length === 0);
+      selectChatHistory(scopeKey, bot.key);
     }
-    resetChatComposer({ botKey: bot.key, scopeKey });
+    resetChatComposer(composerOwner(bot, scopeKey));
     setHubContextMenu(null);
     setHubAddMenuOpen(false);
-    setComposerMenuOpen(false);
-    setChatTopMenuOpen(false);
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setClearNotice('');
@@ -3444,6 +3540,7 @@ export function HostPage({
       setPendingFileQuote(prev => ({
         seq: (prev?.seq ?? 0) + 1,
         botKey: targetBot.key,
+        memoryKey: chatMemoryKey(targetBot, scopeForBot(targetBot)),
         files: [file],
       }));
       if (screenRef.current === 'chat' && activeBotKey === targetBot.key) {
@@ -3452,7 +3549,7 @@ export function HostPage({
       openBotChat(targetBot, screenRef.current === 'files' ? 'files' : undefined);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeBot, primaryBot, allBotItems, activeBotKey, notify, t],
+    [activeBot, primaryBot, allBotItems, activeBotKey, scopeAccountKey, notify, t],
   );
 
   const [launchTarget, setLaunchTarget] = useState<{ deviceId: string; botId: string } | null>(null);
@@ -3516,6 +3613,7 @@ export function HostPage({
       openBotChat(bot, 'launch');
     } else {
       clearTransientUiForLaunch();
+      forceChatScrollBottom();
       nav.resetTo({ screen: 'hub' }, { screen: 'chat', botKey: bot.key });
     }
     setLaunchTarget(null);
@@ -3529,7 +3627,7 @@ export function HostPage({
       (item.hostKind === 'remote' ? item.hostId === deviceId :
         (localBots.find(local => local.botId === item.botId)?.deviceId || localHost?.deviceId) === deviceId));
     if (bot) openBotChat(bot);
-  }, [allBotItems, localBots, localHost?.deviceId]);
+  }, [allBotItems, localBots, localHost?.deviceId, scopeAccountKey]);
 
   // Scopes 消息链接：与移动 Markdown 默认同一 openCenter 原生通道。
   const openScopeLink = useCallback(
@@ -3540,8 +3638,6 @@ export function HostPage({
   const openBotProfile = (bot: UnifiedBotItem) => {
     saveCurrentChatAnchor();
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setActiveBotKey(bot.key);
     nav.push({ screen: 'bot-profile', botKey: bot.key });
     void loadBotSoul(bot);
@@ -3549,8 +3645,6 @@ export function HostPage({
 
   const openBotSchedules = (bot: UnifiedBotItem) => {
     saveCurrentChatAnchor();
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     setActiveBotKey(bot.key);
     scheduleEditSessionRef.current += 1;
     setScheduleDetail(null);
@@ -3640,7 +3734,7 @@ export function HostPage({
     editCwdDirtyRef.current = false;
     setEditMode('create');
     setEditMakePrimary(forcePrimary);
-    setEditName(forcePrimary ? DEFAULT_PRIMARY_ROLE : '');
+    setEditName(forcePrimary ? t('主 Bot', 'Primary Bot') : '');
     setEditSubtitle('');
     setEditCwd('');
     setEditCwdRevision(null);
@@ -3667,11 +3761,8 @@ export function HostPage({
     setBotSoulError('');
     setSoulDraft('');
     setSoulDirty(false);
-    setEditVoiceTone('未设置'); // i18n-ok
-    setEditVoiceSpeed('1x');
-    setEditVoiceLang('自动'); // i18n-ok
     nav.push({ screen: 'bot-edit' });
-  }, [listBotItems.length, nav.push]);
+  }, [listBotItems.length, nav.push, t]);
 
   useEffect(() => {
     if (screen !== 'bot-edit' || editMode !== 'create' || !remoteConnected || !remoteIdentity || !remoteClientRef.current) {
@@ -3698,14 +3789,14 @@ export function HostPage({
   }, [screen, editMode, remoteConnected, remoteIdentity]);
 
   const presetsIdentityKey =
-    remoteConnected && remoteIdentity
+    remoteConnected && remoteIdentity && !centerRevoked
       ? `${remoteIdentity.profileId}:${remoteIdentity.generation}`
       : '';
 
   useEffect(() => {
     setCenterBotPresets([]);
     setSelectedCreatePresetId(null);
-  }, [presetsIdentityKey]);
+  }, [scopeAccountKey]);
 
   useEffect(() => {
     const needsPresets = (screen === 'bot-edit' && editMode === 'create') || screen === 'bot-soul';
@@ -3728,26 +3819,21 @@ export function HostPage({
     };
   }, [screen, editMode, presetsIdentityKey, remoteIdentity]);
 
+  const createPresets = remoteConnected && remoteIdentity && remoteClientRef.current ? centerBotPresets : [];
+  const selectedCreatePreset = selectedCreatePresetId
+    ? createPresets.find(item => item.id === selectedCreatePresetId) ?? null
+    : null;
   const handleSelectCreatePreset = (preset: BotPresetItem | null) => {
-    const prevPreset = selectedCreatePresetId
-      ? centerBotPresets.find(item => item.id === selectedCreatePresetId) ?? null
-      : null;
-    if (!preset) {
-      setSelectedCreatePresetId(null);
-      if (prevPreset) {
-        if (editName === prevPreset.role) {
-          setEditName(mustCreatePrimaryBot ? DEFAULT_PRIMARY_ROLE : '');
-        }
-        if (editSubtitle === prevPreset.description) {
-          setEditSubtitle('');
-        }
-      }
-      return;
-    }
-    if (preset.id === selectedCreatePresetId) return;
-    setSelectedCreatePresetId(preset.id);
-    setEditName(preset.role);
-    setEditSubtitle(preset.description);
+    if (preset === selectedCreatePreset) return;
+    const draft = presetDraftFields(
+      { role: editName, description: editSubtitle },
+      selectedCreatePreset,
+      preset,
+      mustCreatePrimaryBot ? t('主 Bot', 'Primary Bot') : '',
+    );
+    setSelectedCreatePresetId(preset?.id ?? null);
+    setEditName(draft.role);
+    setEditSubtitle(draft.description);
   };
 
   const resolveGroupWriteApi = useCallback((deviceId: string): DesktopPanelApi | null => {
@@ -3963,7 +4049,7 @@ export function HostPage({
 
   // /clear 与 /compact 都先等后端成功，再用服务端边界重置本地可见历史；失败保留当前输入与原历史。
   // 返回 true 表示服务端已成功且仍在原输入会话（可清命令文本），false 表示已切走/重进后的过期结果。
-  const runSlashCommand = useCallback(async (command: SlashCommandName): Promise<boolean> => {
+  const runSlashCommand = useCallback(async (command: SlashCommandName, submittedDraft?: ChatDraft): Promise<boolean> => {
     const bot = activeBot;
     if (!bot) throw new Error(t('请先选择一个 Bot。', 'Select a bot first.'));
     if (slashBusyRef.current) throw new Error(t('上一个命令仍在执行，请稍候。', 'The previous command is still running.'));
@@ -3981,9 +4067,9 @@ export function HostPage({
     }
     const boardKey = botBoardKey(pinStorageScope, bot.deviceId, bot.botId);
     const capturedSession = chatComposerSessionRef.current;
-    const draftSnapshot = chatDraftRef.current;
     const preClearPendingRequestId = preClearEntry?.pending.requestId;
     const preClearSubmission = chatSubmissionRef.current?.botKey === bot.key ? chatSubmissionRef.current : undefined;
+    slashSession.current = { session: capturedSession, command };
     slashBusyRef.current = true;
     setSlashBusy(command);
     setClearNotice(command === '/clear'
@@ -4042,20 +4128,18 @@ export function HostPage({
       if (command === '/clear') {
         invalidateBoard(boardKey);
         applyCutoff(bot.key, scopeKey, cleared?.clearedThroughEntryId ?? 0, { recordZero: true });
-        chatHistoryCacheRef.current.delete(scopeKey);
-        chatScrollAnchorsRef.current.delete(`${bot.key}|${scopeKey}`);
+        chatHistoryCacheRef.current.delete(botHistoryKey(scopeKey, bot.key));
+        deleteChatAnchor(chatMemoryKey(bot, scopeKey));
         if (preClearPendingRequestId) removePending(scopeKey, bot, preClearPendingRequestId);
-        updateBotMeta(bot.key, { lastText: '', updatedAt: Date.now(), unread: false });
+        updateBotMeta(bot.key, { lastText: '', updatedAt: 0, unread: false });
         if (currentChatScope.current !== scopeKey || currentChatPendingSlot.current !== slotKey) return false;
         if (preClearSubmission && chatSubmissionRef.current === preClearSubmission) {
           chatSubmissionRef.current = undefined;
           setChatReceipt(prev => (prev?.requestId === preClearSubmission.requestId ? undefined : prev));
         }
-        setStopError('');
         setActionError('');
-        setComposerMenuOpen(false);
-        setChatTopMenuOpen(false);
         chatHistoryEpoch.current += 1;
+        chatHistoryReceipt.current = undefined;
         chatHistoryRef.current = [];
         setChatHistory([]);
         setScopedChatLive(prev =>
@@ -4071,46 +4155,25 @@ export function HostPage({
         );
         setChatObservationError('');
         setChatHistoryError('');
-        if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
+      }
+      if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
+      setChatPopover(null);
+      if (command === '/clear') {
         setEditingTurn(null);
         setLocalDraftSessionKey(v => v + 1);
-        // 仅当当前输入仍是 "/clear" 命令文本且无文件芯片时清掉；保留无关输入、图片附件与文件引用。
-        if (
-          draftSnapshot.trim() === '/clear' &&
-          chatDraftRef.current.trim() === '/clear' &&
-          !hasCenterFileRefs(chatDraftBodyPartsRef.current)
-        ) {
-          chatDraftRef.current = '';
-          chatDraftBodyPartsRef.current = [];
-          setChatDraft('');
-          setChatDraftBodyParts([]);
-        }
-        const doneText = t('已清空当前对话并重置上下文', 'Conversation cleared and context reset');
-        setClearNotice(doneText);
-        window.setTimeout(() => setClearNotice(prev => prev === doneText ? '' : prev), 2500);
-        refreshContextStatusRef.current();
-        return true;
       }
-      // 切换或重进会话后只影响服务端，不改新会话的输入/UI。
-      if (!isSameChatComposerSession(scopeKey, capturedSession)) return false;
-      setComposerMenuOpen(false);
-      setChatTopMenuOpen(false);
-      // /compact 成功后才清掉实际命令文本；若等待期间已写入新文本或芯片则保留，不误删。
-      if (
-        draftSnapshot.trim() === command &&
-        chatDraftRef.current.trim() === command &&
-        !hasCenterFileRefs(chatDraftBodyPartsRef.current)
-      ) {
-        chatDraftRef.current = '';
-        chatDraftBodyPartsRef.current = [];
-        setChatDraft('');
-        setChatDraftBodyParts([]);
+      // 只有本机输入框提交的命令可以消费原文；菜单操作和后来重输的同名命令不动草稿。
+      const current = chatDraftRef.current;
+      if (submittedDraft?.bodyParts === current.bodyParts && current.text.trim() === command && !hasCenterFileRefs(current.bodyParts)) {
+        commitChatDraft({ ...current, text: '', bodyParts: [] });
       }
-      const compactText = compacted?.compacted
-        ? t('已压缩较早的上下文', 'Earlier context compacted')
-        : t('没有可压缩的历史', 'Nothing to compact');
-      setClearNotice(compactText);
-      window.setTimeout(() => setClearNotice(prev => prev === compactText ? '' : prev), 2500);
+      const doneText = command === '/clear'
+        ? t('已清空当前对话并重置上下文', 'Conversation cleared and context reset')
+        : compacted?.compacted
+          ? t('已压缩较早的上下文', 'Earlier context compacted')
+          : t('没有可压缩的历史', 'Nothing to compact');
+      setClearNotice(doneText);
+      window.setTimeout(() => setClearNotice(prev => prev === doneText ? '' : prev), 2500);
       refreshContextStatusRef.current();
       return true;
     } catch (error) {
@@ -4119,14 +4182,15 @@ export function HostPage({
       setClearNotice('');
       throw error;
     } finally {
+      slashSession.current = null;
       slashBusyRef.current = false;
       setSlashBusy(undefined);
     }
-  }, [activeBot, activeChatPending, applyCutoff, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
+  }, [activeBot, activeChatPending, scopeAccountKey, deleteChatAnchor, applyCutoff, commitChatDraft, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
 
   /** 停止在途按 bot.key 去重：切换 Bot 不复用其他 Bot 的 abort Promise。 */
-  const stopInFlightRef = useRef(new Map<string, Promise<unknown>>());
-  const [stopping, setStopping] = useState<Set<string>>(() => new Set());
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
+  const stoppingRef = useRef(stopping);
 
   const sendMessage = (delivery: TurnDeliveryMode = 'followUp') =>
     action.run(async () => {
@@ -4144,35 +4208,29 @@ export function HostPage({
       const effectiveLive = isStaleLiveState(botLive, getCutoff(bot.key, botScopeKey)) ? undefined : botLive;
       const currentActivity = resolveBotActivity(effectiveLive);
       if (
-        stopping.has(bot.key) ||
+        stoppingRef.current.has(bot.key) ||
         currentActivity.phase === 'stopping' ||
         isBotPreLlmPhase(currentActivity.phase)
       ) {
         return;
       }
       const capturedSession = chatComposerSessionRef.current;
+      const draftOwner = chatComposerOwnerRef.current;
       const draftSnapshot = chatDraftRef.current;
-      const draftBodyPartsSnapshot = chatDraftBodyPartsRef.current;
-      const draftAttachmentMetas = [...chatDraftAttachmentsRef.current];
       const pastedTextsSnapshot = [...localPastedTextsRef.current];
       const quoteSnapshot = activeQuoteRef.current;
       const send = preparePrimaryChatSend({
-        text: draftSnapshot,
-        bodyParts: draftBodyPartsSnapshot,
-        attachments: draftAttachmentMetas,
+        ...draftSnapshot,
         pastedTexts: pastedTextsSnapshot,
         quoteText: quoteSnapshot?.text,
         taskPrefix: activeBotTaskPrefix,
       });
       if (!send) return;
-      if (send.kind === 'command') { await runSlashCommand(send.command); return; }
+      if (send.kind === 'command') { await runSlashCommand(send.command, draftSnapshot); return; }
       if (send.kind === 'shortcut') {
-        chatDraftRef.current = '';
-        chatDraftBodyPartsRef.current = [];
-        setChatDraft('');
-        setChatDraftBodyParts([]);
+        commitChatDraft({ ...draftSnapshot, text: '', bodyParts: [] });
         if (send.command === '/model') handleOpenChatModelRef.current();
-        else handleOpenChatContextRef.current();
+        else setChatPopover('context');
         return;
       }
       if (!centerConn.ready || centerConn.status?.state === 'disconnected') {
@@ -4197,62 +4255,30 @@ export function HostPage({
       updatePending({ pending: submission }, bot, false);
       forceChatScrollBottom();
       setLocalDraftSessionKey(v => v + 1);
-      chatDraftRef.current = '';
-      chatDraftBodyPartsRef.current = [];
-      chatDraftAttachmentsRef.current = [];
+      commitChatDraft(EMPTY_CHAT_DRAFT);
       localPastedTextsRef.current = [];
       localPastedTextCounterRef.current = 1;
       activeQuoteRef.current = null;
-      setChatDraft('');
-      setChatDraftBodyParts([]);
-      setChatDraftAttachments([]);
       setLocalPastedTexts([]);
       setActiveQuote(null);
       setComposerImageError('');
-      setComposerMenuOpen(false);
-      setChatTopMenuOpen(false);
+      setChatPopover(null);
       localInFlight.current.add(submission.requestId);
       const stillOwned = () => pendingByBot.current.get(slotKey)?.pending.requestId === submission.requestId;
       const awaitingReceipt = () => stillOwned() && !pendingByBot.current.get(slotKey)?.receipt;
       const restore = () => {
         if (!awaitingReceipt()) return;
         removePending(scopeKey, bot, submission.requestId);
-        if (!isSameChatComposerSession(scopeKey, capturedSession)) return;
+        // 资料页覆盖聊天会结束视图操作，但明确拒绝仍应还给同一份草稿；重新进入则是新归属。
+        if (!draftOwner || chatComposerOwnerRef.current !== draftOwner || draftOwner.scopeKey !== scopeKey) return;
         const newer = chatDraftRef.current;
-        const newerParts = chatDraftBodyPartsRef.current;
-        let restored: string;
-        let restoredParts: BodyPart[];
-        if (newer || hasCenterFileRefs(newerParts)) {
-          if (hasCenterFileRefs(draftBodyPartsSnapshot) || hasCenterFileRefs(newerParts)) {
-            const origParts = draftBodyPartsSnapshot.length > 0
-              ? draftBodyPartsSnapshot
-              : plainTextToBodyParts(draftSnapshot);
-            const nextParts = newerParts.length > 0 ? newerParts : plainTextToBodyParts(newer);
-            const groups = [origParts, nextParts].filter(group => group.length > 0);
-            restoredParts = groups.length > 0 ? mergeBodyPartsList(groups, '\n') : [];
-            restored = flattenBodyParts(restoredParts);
-          } else {
-            restored = draftSnapshot ? `${draftSnapshot}\n${newer}` : newer;
-            restoredParts = plainTextToBodyParts(restored);
-          }
-        } else {
-          restored = draftSnapshot;
-          restoredParts = draftBodyPartsSnapshot.length > 0
-            ? draftBodyPartsSnapshot
-            : plainTextToBodyParts(draftSnapshot);
-        }
-        const existingAtts = chatDraftAttachmentsRef.current;
-        const sameAtts = existingAtts.length === draftAttachmentMetas.length &&
-          existingAtts.every((a, i) => a.id === draftAttachmentMetas[i]?.id);
-        const restoredAtts = existingAtts.length > 0 && !sameAtts
-          ? dedupeAttachmentMetas(existingAtts, draftAttachmentMetas, IMAGE_MAX_COUNT)
-          : draftAttachmentMetas;
-        chatDraftRef.current = restored;
-        chatDraftBodyPartsRef.current = restoredParts;
-        chatDraftAttachmentsRef.current = restoredAtts;
-        setChatDraft(restored);
-        setChatDraftBodyParts(restoredParts);
-        setChatDraftAttachments(restoredAtts);
+        // 失败回填不同于队列撤回：保留空白和芯片，非空两段之间只加一个换行。
+        const bodyParts = mergeBodyPartsList([draftSnapshot.bodyParts, newer.bodyParts], '\n');
+        commitChatDraft({
+          text: flattenBodyParts(bodyParts),
+          bodyParts,
+          attachments: dedupeAttachmentMetas(newer.attachments, draftSnapshot.attachments, IMAGE_MAX_COUNT),
+        });
         if (pastedTextsSnapshot.length > 0) {
           const restoredPasted = [...pastedTextsSnapshot, ...localPastedTextsRef.current];
           localPastedTextsRef.current = restoredPasted;
@@ -4271,12 +4297,13 @@ export function HostPage({
         const snap = await ensureLocalHostRunning();
         if (!awaitingReceipt()) return;
         const center = centerConnectionRef.current;
-        if (!snap || snap.phase !== 'running' || !snap.deviceId || !center.ready || center.status?.state === 'disconnected' || chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== scopeKey) {
+        if (!snap || snap.phase !== 'running' || !snap.deviceId || !center.ready || center.status?.state === 'disconnected' ||
+            center.bindingEpoch?.current !== bindingEpoch || scopeAccountRef.current.key !== scopeAccountKey ||
+            chatStorageKey(center.saved?.url || center.url || '', snap.deviceId, bot.botId) !== scopeKey) {
           restore();
           if (isSameChatComposerSession(scopeKey, capturedSession)) setOfflineNotice({ botKey: bot.key, text: t('目标离线，未发送。', 'Target offline; not sent.') });
           return;
         }
-        updateBotMeta(bot.key, { lastText: trimmed || (pastedTextsSnapshot[0]?.content.slice(0, 80) ?? ''), updatedAt: Date.now(), unread: false });
         let receipt: HostSubmission;
         try {
           const result = await BotHost.call({
@@ -4304,17 +4331,19 @@ export function HostPage({
           if (awaitingReceipt()) updatePending({ pending: { ...submission, phase: 'recovering' } }, bot);
           return;
         }
+        updateBotMeta(bot.key, { lastText: trimmed || (pastedTextsSnapshot[0]?.content.slice(0, 80) ?? ''), updatedAt: Date.now(), unread: false });
         // A haptic or linked-task failure cannot undo an already persisted acceptance.
         if (isSameChatComposerSession(scopeKey, capturedSession)) {
           mobileHaptic('tick');
           if (linkedTaskSnapshot && trimmed) handleTaskMessageAccepted(linkedTaskSnapshot, trimmed, bot, capturedTaskScopeKey);
         }
-        const result = await sharedHistoryRead(
-          chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-          () => currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey,
-          fresh => readBotHistory(bot.botId, BotHost, fresh),
-        ).catch(() => null);
-        if (currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey && stillOwned() && result) {
+        if (currentChatPendingSlot.current !== slotKey) return;
+        const epoch = chatHistoryEpoch.current;
+        chatHistoryReceipt.current = receipt;
+        const result = await readChatHistory(bot, scopeKey, {
+          catchUp: receipt.status === 'done' || receipt.status === 'unanswered',
+        });
+        if (chatHistoryEpoch.current === epoch && currentChatPendingSlot.current === slotKey && stillOwned() && result) {
           applyFetchedHistory(bot.key, scopeKey, result);
         }
       } finally {
@@ -4381,11 +4410,12 @@ export function HostPage({
         mobileHaptic('tick');
         setEditingTurn(prev => prev === currentEdit ? null : prev);
         chatHistoryEpoch.current += 1;
-        const cachedBeforeEdit = chatHistoryCacheRef.current.get(scopeKey);
+        const key = botHistoryKey(scopeKey, bot.key);
+        const cachedBeforeEdit = chatHistoryCacheRef.current.get(key);
         if (cachedBeforeEdit) {
           const trimmedCache = cachedBeforeEdit.filter(item => Number(item.id) < targetEntryId);
-          if (trimmedCache.length > 0) chatHistoryCacheRef.current.set(scopeKey, trimmedCache);
-          else chatHistoryCacheRef.current.delete(scopeKey);
+          if (trimmedCache.length > 0) chatHistoryCacheRef.current.set(key, trimmedCache);
+          else chatHistoryCacheRef.current.delete(key);
         }
         const ownerKey = chatPendingOwnerKey(bot);
         const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
@@ -4425,19 +4455,10 @@ export function HostPage({
         forceChatScrollBottom();
         updateBotMeta(bot.key, { lastText: trimmed, updatedAt: Date.now(), unread: false });
         const refreshCurrent = () => isSameChatComposerSession(scopeKey, capturedSession) && chatSubmissionRef.current === submission;
-        const freshResult = await sharedHistoryRead(
-          chatHistoryFlights.current,
-          scopeKey,
-          chatHistoryEpoch,
-          refreshCurrent,
-          async () => {
-            if (bot.hostKind === 'local') return readBotHistory(bot.botId, BotHost);
-            const api = remoteClientRef.current?.api;
-            const identity = bot.remoteIdentity;
-            return api && identity ? readBotHistory(bot.botId, { api, identity }) : null;
-          },
-        ).catch(() => null);
-        if (freshResult && refreshCurrent()) {
+        const epoch = chatHistoryEpoch.current;
+        chatHistoryReceipt.current = receipt;
+        const freshResult = await readChatHistory(bot, scopeKey);
+        if (freshResult && chatHistoryEpoch.current === epoch && refreshCurrent()) {
           applyFetchedHistory(bot.key, scopeKey, freshResult);
         }
       } catch (error) {
@@ -4631,8 +4652,6 @@ export function HostPage({
         try {
           if (!initializeBotAvatar(created, editAvatarPreset)) warn(t('头像已变更或无法保存。', 'Avatar changed or could not be saved.'));
           setAvatarVersion(v => v + 1);
-          const selectedPreset = remoteConnected && remoteIdentity && api
-            ? centerBotPresets.find(item => item.id === selectedCreatePresetId) : null;
           const centerTarget = api && remoteConnected && remoteIdentity && deviceId &&
             (remoteIdentity.kind === 'relay' || remoteIdentity.targetDeviceId === deviceId)
             ? api.identityForTarget(deviceId) : null;
@@ -4646,8 +4665,8 @@ export function HostPage({
             else await api!.call(targetIdentity!, 'setBotSoul', params);
           };
           let refreshCenter = false;
-          if (selectedPreset) {
-            const presetResult = await applyBotPresetAfterCreate({ preset: selectedPreset, getSoul, setSoul,
+          if (selectedCreatePreset && api) {
+            const presetResult = await applyBotPresetAfterCreate({ preset: selectedCreatePreset, getSoul, setSoul,
               enableSkill: async installationId => {
                 if (!authorized() || !api?.transportConnected || !centerTarget) throw new Error(t('中心连接不可用', 'Center connection unavailable'));
                 await api.broker(centerTarget, 'center_bot_capability_set', {
@@ -4771,7 +4790,6 @@ export function HostPage({
 
   const handleSetPrimaryBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
-      setChatTopMenuOpen(false);
       if (bot.archivedAt) {
         throw new Error(t('已归档的 Bot 不能直接设为主 Bot，请先恢复', 'Archived bot cannot be set as primary. Unarchive it first.'));
       }
@@ -4796,7 +4814,6 @@ export function HostPage({
 
   const requestArchiveBot = (bot: UnifiedBotItem) => {
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
     if (bot.isPrimary) {
       action.setError(t('主 Bot 受保护，请先将其他 Bot 设为主 Bot 后再归档', 'Primary bot is protected. Switch primary bot before archiving.'));
       return;
@@ -4807,7 +4824,6 @@ export function HostPage({
 
   const handleArchiveBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
-      setChatTopMenuOpen(false);
       if (bot.isPrimary) {
         throw new Error(t('主 Bot 受保护，请先将其他 Bot 设为主 Bot 后再归档', 'Primary bot is protected. Switch primary bot before archiving.'));
       }
@@ -4835,7 +4851,6 @@ export function HostPage({
   const handleUnarchiveBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
       setHubContextMenu(null);
-      setChatTopMenuOpen(false);
       if (bot.hostKind === 'local') {
         const snap = await ensureLocalHostRunning();
         if (!snap || snap.phase !== 'running') throw new Error(t('本机服务未运行', 'Local host not running'));
@@ -4854,7 +4869,6 @@ export function HostPage({
 
   const requestDeleteBot = (bot: UnifiedBotItem) => {
     setHubContextMenu(null);
-    setChatTopMenuOpen(false);
     if (bot.isPrimary) {
       action.setError(t('主 Bot 受保护，不能直接删除。请先将其他 Bot 设为主 Bot。', 'Primary bot is protected. Switch primary bot before deleting.'));
       return;
@@ -4865,7 +4879,6 @@ export function HostPage({
 
   const handleDeleteBot = (bot: UnifiedBotItem) =>
     action.run(async () => {
-      setChatTopMenuOpen(false);
       if (bot.isPrimary) {
         throw new Error(t('主 Bot 受保护，不能直接删除。请先将其他 Bot 设为主 Bot。', 'Primary bot is protected. Switch primary bot before deleting.'));
       }
@@ -4920,8 +4933,10 @@ export function HostPage({
         }
         const deletedScopeKey = scopeForBot(bot);
         if (deletedScopeKey) {
-          chatHistoryCacheRef.current.delete(deletedScopeKey);
-          chatScrollAnchorsRef.current.delete(`${bot.key}|${deletedScopeKey}`);
+          chatHistoryCacheRef.current.delete(botHistoryKey(deletedScopeKey, bot.key));
+          const key = chatMemoryKey(bot, deletedScopeKey);
+          deleteChatAnchor(key);
+          localDrafts.current.delete(key);
         }
         chatPins.removePin(botPinKey(bot));
         setBotConfirmModal(null);
@@ -5199,13 +5214,23 @@ export function HostPage({
     const deviceId = activeBot.hostKind === 'local' ? localHost?.deviceId : activeBot.hostId;
     if (!deviceId) return;
     const api = remoteClientRef.current.api;
-    setModelTarget({ botKey: activeBot.key, botId: activeBot.botId, center: activeCenter, identity: api.identityForTarget(deviceId), api, tab });
+    setModelTarget({ botKey: activeBot.key, botId: activeBot.botId, center: activeCenter, account: scopeAccountKey, identity: api.identityForTarget(deviceId), api, tab });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setModelTarget(null);
+  }, [activeBotKey, scopeAccountKey, screen]);
+  // Keep the destination through a transport reset, but never expose the old broker to a write.
+  const modelIdentity = useMemo(() => {
+    if (!modelTarget || modelTarget.account !== scopeAccountKey || !remoteConnected || !remoteIdentity || activeCenter !== modelTarget.center ||
+        (remoteIdentity.kind === 'local' && modelTarget.identity.targetDeviceId !== remoteIdentity.targetDeviceId) ||
+        modelTarget.identity.profileId !== remoteIdentity.profileId || modelTarget.identity.kind !== remoteIdentity.kind ||
+        !sameBrokerSession(modelTarget.api.identity, remoteIdentity)) return null;
+    return modelTarget.api.identityForTarget(modelTarget.identity.targetDeviceId);
+  }, [modelTarget, scopeAccountKey, activeCenter, remoteConnected, remoteIdentity]);
+  useLayoutEffect(() => {
     setVaultTargetKey(null);
-  }, [activeBotKey, activeCenter, remoteIdentity?.generation, remoteConnected, screen, localHost?.deviceId]);
+  }, [activeBotKey, activeCenter, scopeAccountKey, remoteIdentity?.generation, remoteConnected, screen, localHost?.deviceId]);
 
   // Save Bot Soul (CAS)
   const handleSaveSoul = () =>
@@ -5427,10 +5452,6 @@ export function HostPage({
       : undefined;
 
   const recoveringChat = activeChatPending?.phase === 'recovering';
-  const liveGenerationAttr = effectiveChatLive?.generation?.attribution;
-  const liveGeneratingText = recoveringChat ? '' : effectiveChatLive?.generation?.text ?? '';
-  // generation.blocks 与 displayGeneratingText 同一过滤口径：协作生成/恢复中不传入，
-  // 避免协作文本经块投影漏进普通聊天（见 allChatTurns 的 liveGeneratingBlocks）。
 
   // 当前会话的按轮受理状态：live 已就绪时以 effectiveChatLive.turnAdmission 为权威（null 即已离开准入阶段，不回退过期回执）；
   // 仅在 live 尚未到达前才回退提交回执/持久化 pending 上的 admission。
@@ -5496,7 +5517,6 @@ export function HostPage({
           ? `${botActivity.error.code}: ${botActivity.error.message || (botActivity.error.code === 'MODEL_NO_VISION' ? 'model does not accept image input' : 'use /clear before continuing')}`
           : botActivity.error.message || botActivity.error.code
       : undefined;
-  const failureNotice = activityFailure || submissionFailure;
   const isChatTargetOnline = Boolean(
     activeBot && (activeBot.hostKind !== 'remote' || (remoteConnected && activeBot.online !== false)),
   );
@@ -5533,16 +5553,16 @@ export function HostPage({
     });
     requestAnimationFrame(() => composerEditorRef.current?.focus());
   }
-  const effectiveLocalDraft = activeEditing ? activeEditing.text : chatDraft;
+  const effectiveLocalDraft = activeEditing?.text ?? chatDraft.text;
   const effectiveLocalBodyParts = useMemo<BodyPart[]>(() => {
     if (activeEditing) {
       return activeEditing.bodyParts && activeEditing.bodyParts.length > 0
         ? activeEditing.bodyParts
         : plainTextToBodyParts(activeEditing.text);
     }
-    return chatDraftBodyParts;
-  }, [activeEditing, chatDraftBodyParts]);
-  const effectiveLocalAttachments = activeEditing ? activeEditing.attachments : chatDraftAttachments;
+    return chatDraft.bodyParts;
+  }, [activeEditing, chatDraft.bodyParts]);
+  const effectiveLocalAttachments = activeEditing?.attachments ?? chatDraft.attachments;
 
   // 只有编辑不再属于当前可写历史时才放弃；等待中的草稿保留，自身不触发提交。
   useEffect(() => {
@@ -5590,7 +5610,7 @@ export function HostPage({
 
   const manualRecallEpoch = useRef(0);
   useLayoutEffect(() => { manualRecallEpoch.current++; }, [activeEditing?.entryId]);
-  function captureBotQueue(bot: UnifiedBotItem, mode: QueueRecallMode = 'manual') {
+  function captureBotQueue(bot: UnifiedBotItem, mode: QueueRecallMode, restore = true) {
     const botId = bot.botId;
     const scopeKey = scopeForBotRef.current(bot);
     const session = chatComposerSessionRef.current;
@@ -5601,16 +5621,14 @@ export function HostPage({
     const onConfirmed = (id: string) => removePending(scopeKey, bot, id);
     if (bot.hostKind === 'local') {
       const editor: QueueRecallEditor = {
-        current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftAttachmentsRef.current,
+        focus: () => composerEditorRef.current?.focus(),
+        current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftRef.current.attachments,
         merge(texts, images, parts) {
-          const next = mergeRecalledParts(chatDraftRef.current, chatDraftBodyPartsRef.current, texts, parts);
-          const nextImages = dedupeAttachmentMetas(chatDraftAttachmentsRef.current, images, IMAGE_MAX_COUNT);
-          chatDraftRef.current = next.text;
-          chatDraftBodyPartsRef.current = next.bodyParts;
-          chatDraftAttachmentsRef.current = nextImages;
-          setChatDraft(next.text);
-          setChatDraftBodyParts(next.bodyParts);
-          setChatDraftAttachments(nextImages);
+          const draft = chatDraftRef.current;
+          commitChatDraft({
+            ...mergeRecalledParts(draft.text, draft.bodyParts, texts, parts),
+            attachments: dedupeAttachmentMetas(draft.attachments, images, IMAGE_MAX_COUNT),
+          });
         },
       };
       return {
@@ -5621,91 +5639,109 @@ export function HostPage({
     }
     const api = remoteClientRef.current?.api;
     const identity = bot.remoteIdentity;
-    if (!api || !identity || !remoteConnected || bot.online === false) throw new Error(t('目标设备离线。', 'Target offline.'));
+    const online = remoteConnected && bot.online !== false && api?.transportConnected;
+    const offline = t('目标设备离线。', 'Target offline.');
+    if (!api || !identity || (mode === 'stop' && !online)) throw new Error(offline);
     const outbox = { api, identity, botId };
-    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api, mode) ?? null;
+    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api, mode, restore) ?? null;
     return {
       target: { botId, outbox, editor, fetchAttachment: remoteAttachmentFetcher(api, identity, botId), onConfirmed, t },
       abort: () => api.call(identity, 'abort', { botId }),
-      withdraw: (requestId: string) => api.call(identity, 'withdrawQueued', { botId, requestId }),
+      withdraw: async (requestId: string) => {
+        if (!online || !api.transportConnected) throw new Error(offline);
+        return api.call(identity, 'withdrawQueued', { botId, requestId });
+      },
     };
   }
 
-  function requestStopBot(bot: UnifiedBotItem): Promise<unknown> {
-    const inflight = stopInFlightRef.current.get(bot.key);
-    if (inflight) return inflight;
-    const task = (async () => {
+  const stopNoticeId = `chat-stop-error:${activeBot?.key}`;
+  useLayoutEffect(() => () => dismiss(stopNoticeId), [dismiss, stopNoticeId, recallOwner]);
+
+  async function requestStopBot(bot: UnifiedBotItem) {
+    if (stoppingRef.current.has(bot.key)) return;
+    // Lock synchronously: two clicks can arrive before React commits the disabled button.
+    stoppingRef.current = new Set(stoppingRef.current).add(bot.key);
+    setStopping(stoppingRef.current);
+    dismiss(stopNoticeId);
+    const session = chatComposerSessionRef.current;
+    let remoteEditor: QueueRecallEditor | null = null;
+    try {
       const { target, abort } = captureBotQueue(bot, 'stop');
+      // 远端编辑器携带草稿代次；发起时就不可用也要提示停止或撤回失败。
+      if (bot.hostKind === 'remote' && target.editor?.current()) remoteEditor = target.editor;
       await stopWithQueueRecall(target, abort);
-    })();
-    stopInFlightRef.current.set(bot.key, task);
-    setStopping(prev => (prev.has(bot.key) ? prev : new Set(prev).add(bot.key)));
-    const cleanup = () => {
-      if (stopInFlightRef.current.get(bot.key) === task) stopInFlightRef.current.delete(bot.key);
-      setStopping(prev => {
-        if (!prev.has(bot.key)) return prev;
-        const next = new Set(prev);
-        next.delete(bot.key);
-        return next;
-      });
-    };
-    task.then(cleanup, cleanup);
-    return task;
+    } catch (error) {
+      if (recallOwnerRef.current !== recallOwner || chatComposerSessionRef.current !== session ||
+          (bot.remoteIdentity && !sameBrokerSession(remoteClientRef.current?.api.identity, bot.remoteIdentity)) ||
+          (remoteEditor && !remoteEditor.current())) return;
+      notify({ id: stopNoticeId, tone: 'error', title: errorText(error) });
+    } finally {
+      const next = new Set(stoppingRef.current);
+      next.delete(bot.key);
+      stoppingRef.current = next;
+      setStopping(next);
+    }
+  }
+
+  function reportQueueError(bot: UnifiedBotItem, error: unknown) {
+    if (bot.hostKind === 'local') action.setError(errorText(error));
+    else notify({ id: `queue-error:${bot.key}`, tone: 'error', title: errorText(error) });
   }
 
   async function recallBotQueued(items: readonly QueueRecallItem[], restore = true) {
     const bot = activeBot;
-    if (!bot || queueActionBusy || (restore && sendingReceipt)) return;
-    const scopeKey = scopeForBotRef.current(bot);
-    const session = chatComposerSessionRef.current;
+    if (!bot || queueActionBusy || isStoppingBot || recallOwnerRef.current !== recallOwner ||
+        (bot.hostKind === 'local' && restore && sendingReceipt)) return;
+    const edit = manualRecallEpoch.current;
     setQueueActionBusy(true);
     try {
-      const { target, withdraw } = captureBotQueue(bot, 'manual');
+      const { target, withdraw } = captureBotQueue(bot, 'manual', restore);
       if (!target.editor?.current()) return;
       const confirmed = await recallQueuedSnapshot(target, items, withdraw, restore);
-      if (bot.hostKind === 'local' && restore && confirmed.length && target.editor.current()) composerEditorRef.current?.focus();
+      if (restore && confirmed.length && target.editor.current()) target.editor.focus?.();
     } catch (error) {
-      if (isSameChatComposerSession(scopeKey, session)) action.setError(errorText(error));
+      if (recallOwnerRef.current === recallOwner && manualRecallEpoch.current === edit) reportQueueError(bot, error);
     } finally {
       setQueueActionBusy(false);
     }
   }
 
-  const canSteerLocal = canSteerBotActivity({
-    activity: rawBotActivity,
-    online: isChatTargetOnline,
+  const remoteQueue = activeBot?.hostKind === 'remote';
+  const canSteerQueued = canSteerBotActivity({
+    activity: remoteQueue ? botActivity : rawBotActivity,
+    online: isChatTargetOnline && (!remoteQueue || Boolean(remoteClientRef.current?.api.transportConnected)),
     archived: Boolean(!activeBot || activeBot.archivedAt),
     isStopping: isStoppingBot,
   });
 
-  const localQueuedStripItems = useMemo(() => {
-    if (activeBot?.hostKind !== 'local') return [];
-    const items = mergeQueuedStripItems(effectiveChatLive?.queuedItems);
-    const hiddenIds = new Set<string>();
-    if (chatTurnAdmission && chatTurnAdmission.phase !== 'queued') {
-      hiddenIds.add(chatTurnAdmission.requestId);
-    }
-    if (rawBotActivity.phase === 'preparing' && rawBotActivity.requestId) {
-      hiddenIds.add(rawBotActivity.requestId);
-    }
-    return hiddenIds.size > 0 ? items.filter(item => !hiddenIds.has(item.requestId)) : items;
-  }, [activeBot?.hostKind, effectiveChatLive?.queuedItems, chatTurnAdmission, rawBotActivity.phase, rawBotActivity.requestId]);
+  const queuedStripItems = useQueuedStripItems({
+    active: active && screen === 'chat' && !activeBot?.archivedAt,
+    api: remoteQueue ? remoteClientRef.current?.api : null,
+    identity: activeBot?.remoteIdentity,
+    botId: activeBot?.botId ?? '',
+    hostItems: effectiveChatLive?.queuedItems,
+    activity: remoteQueue ? botActivity : rawBotActivity,
+    admission: chatTurnAdmission,
+  });
 
-  const steerLocalQueuedItem = useCallback(async (item: UnifiedQueuedStripItem) => {
+  async function steerQueuedItem(item: UnifiedQueuedStripItem) {
     const bot = activeBot;
-    if (!bot || bot.hostKind !== 'local' || queueActionBusy || !canSteerLocal) return;
+    if (!bot || item.source !== 'host' || queueActionBusy || !canSteerQueued || recallOwnerRef.current !== recallOwner) return;
     setQueueActionBusy(true);
     try {
-      await BotHost.call({
-        method: 'steerQueued',
-        params: { botId: bot.botId, requestId: item.requestId },
-      });
+      const params = { botId: bot.botId, requestId: item.requestId };
+      if (bot.hostKind === 'local') await BotHost.call({ method: 'steerQueued', params });
+      else {
+        const api = remoteClientRef.current?.api;
+        if (!api?.transportConnected || !bot.remoteIdentity) throw new Error(t('目标设备离线。', 'Target offline.'));
+        await api.call(bot.remoteIdentity, 'steerQueued', params);
+      }
     } catch (error) {
-      action.setError(errorText(error));
+      if (recallOwnerRef.current === recallOwner) reportQueueError(bot, error);
     } finally {
       setQueueActionBusy(false);
     }
-  }, [activeBot, queueActionBusy, canSteerLocal, action]);
+  }
 
   /** 问卷提交走现有 callCapabilityAction；deviceId/botId 由宿主授权，不自建协议。 */
   const submitQuestionnaire = useCallback(
@@ -5743,60 +5779,36 @@ export function HostPage({
     [activeBot, localHost?.phase, localHost?.deviceId, remoteConnected, t],
   );
 
-  const activeLiveTool = useMemo(
-    () =>
-      selectActiveLiveTool(array<Record<string, unknown>>(effectiveChatLive?.tools), {
-        busy: Boolean(effectiveChatLive?.busy),
-        generatingText: liveGeneratingText,
-        lingerLastSettled: false,
-        nestedPriority: true,
-      }),
-    [effectiveChatLive?.tools, effectiveChatLive?.busy, liveGeneratingText],
-  );
-  const activeLiveToolName = activeLiveTool?.name ?? null;
-
-  const prevChatBusyRef = useRef(false);
+  const caughtUpReply = useRef('');
   useEffect(() => {
-    const wasBusy = prevChatBusyRef.current;
-    prevChatBusyRef.current = isBotBusy;
-    if (!wasBusy || isBotBusy || screen !== 'chat' || !active || !activeBot) return;
-    if (document.hidden) {
-      chatNeedsResumeSyncRef.current = true;
-      return;
+    // 只跟随当前观察的有效 live；重连时保留展示的旧帧、乐观发送和停止 UI 都不是历史水位。
+    if (screen !== 'chat' || !active || !activeBot || !activeChatScope || !isChatTargetOnline || centerRevoked) return;
+    const epoch = chatHistoryEpoch.current;
+    const observation = chatLoadGeneration.current;
+    let shouldCatchUp = false;
+    if (effectiveChatLive && scopedChatLive?.observation === observation) {
+      const decision = advanceMobileHistoryCatchUp(chatHistoryCatchUp.current, {
+        scopeKey: activeChatScope, botKey: activeBot.key, epoch, observation,
+      }, effectiveChatLive, document.hidden);
+      chatHistoryCatchUp.current = decision.state;
+      shouldCatchUp = decision.shouldCatchUp;
     }
-    const targetBot = activeBot;
-    const scopeKey = currentChatScope.current;
-    const read = (fresh: () => boolean): Promise<BotHistoryReadResult | null> => {
-      if (targetBot.hostKind === 'local') return readBotHistory(targetBot.botId, BotHost, fresh);
-      if (targetBot.hostKind === 'remote' && targetBot.remoteIdentity && remoteClientRef.current?.api.transportConnected) {
-        const api = remoteClientRef.current.api;
-        const identity = targetBot.remoteIdentity;
-        return readBotHistory(targetBot.botId, { api, identity }, fresh);
+    const reply = activeBot.lastReply;
+    const cursor = reply && JSON.stringify([activeChatScope, reply.lineage, reply.entryId]);
+    const missed = cursor && caughtUpReply.current !== cursor && !document.hidden && !isBotBusy &&
+      !chatHistoryLoading && !chatLoadError && historyProof?.scope === activeChatScope &&
+      reply.entryId > currentClearedAfter && (historyProof.lineage !== reply.lineage ||
+        maxHistoryEntryId(chatHistoryRef.current) < reply.entryId);
+    if (!shouldCatchUp && !missed) return;
+    if (cursor) caughtUpReply.current = cursor;
+    void readChatHistory(activeBot, activeChatScope, { catchUp: true }).then(result => {
+      if (result && chatHistoryEpoch.current === epoch && chatLoadGeneration.current === observation) {
+        applyFetchedHistory(activeBot.key, activeChatScope, result, { updateMeta: true, observedAt: activeBot.lastActivityAt });
+        setChatHistoryError('');
       }
-      return Promise.resolve(null);
-    };
-    const historyEpoch = chatHistoryEpoch.current;
-    const scopeStillCurrent = () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch;
-    const go = () => sharedHistoryRead(chatHistoryFlights.current, scopeKey, chatHistoryEpoch, scopeStillCurrent, read);
-    // 共享到更早启动的读可能错过忙期收尾追加：复用他人 flight（非本 effect 发起）时再补读一次。
-    const shared = Boolean(scopeKey && chatHistoryFlights.current.get(scopeKey));
-    void (!scopeKey ? Promise.resolve(null) : go())
-      .then(result => {
-        if (result && scopeStillCurrent()) {
-          applyFetchedHistory(targetBot.key, scopeKey, result, { updateMeta: true });
-        }
-        if ((result === null || shared) && scopeStillCurrent()) {
-          void go().then(follow => {
-            if (follow && scopeStillCurrent()) {
-              applyFetchedHistory(targetBot.key, scopeKey, follow, { updateMeta: true });
-            }
-          }).catch(() => {});
-        }
-      })
-      .catch(() => {
-        // Ignore background refresh error
-      });
-  }, [isBotBusy, screen, active, activeBot, applyFetchedHistory]);
+    }).catch(() => {});
+  }, [screen, active, activeBot, activeChatScope, isChatTargetOnline, effectiveChatLive, scopedChatLive?.observation,
+    currentClearedAfter, centerRevoked, isBotBusy, historyProof, chatHistoryLoading, chatLoadError, readChatHistory, applyFetchedHistory]);
 
   const chatTargetOnline = Boolean(
     activeBot &&
@@ -5809,6 +5821,20 @@ export function HostPage({
       ? undefined
       : effectiveChatLive?.durableWaits;
 
+  // A live snapshot may be the only transcript while the paged read is failing. On losing
+  // that transport retain only history rows, never its active tools, waits or admission state.
+  const liveTail = useRef<{ key: string; history: BotLiveState['history'] } | null>(null);
+  const transcriptKey = activeBot ? chatMemoryKey(activeBot, activeChatScope) : '';
+  useLayoutEffect(() => {
+    const previous = liveTail.current;
+    const history = effectiveChatLive?.history;
+    liveTail.current = transcriptKey && history?.length ? { key: transcriptKey, history } : null;
+    if (history || !previous || previous.key !== transcriptKey || currentChatScope.current !== activeChatScope) return;
+    const retained = mergePrimaryHistoryEntries(chatHistoryRef.current, previous.history, undefined, currentClearedAfter);
+    chatHistoryRef.current = retained;
+    setChatHistory(retained);
+  }, [transcriptKey, activeChatScope, effectiveChatLive?.history, currentClearedAfter]);
+
   const allChatItems = useMemo(() => {
     if (!activeBot) return [] as Array<Record<string, unknown>>;
     // 手机先按 id 合并，再从胜出的条目取 reset；同 id 的 raw 可能覆盖 live 的 reset。
@@ -5816,194 +5842,93 @@ export function HostPage({
     return filterHistoryAfterCutoff(merged, Math.max(currentClearedAfter, maxResetEntryId(merged)));
   }, [chatHistory, effectiveChatLive?.history, activeBot, currentClearedAfter, activeDurableWaits]);
 
-  // generation.attribution 缺失但 tools 仍活跃时，用合并历史中最新执行来源判断当前是否群聊或隐藏私聊的后台工作。
-  const chatLiveIsCollaborative = isBotBusy &&
-    isHiddenLiveChannel(allChatItems, activeBot?.botId, liveGenerationAttr, hideBotDm);
-  // 群聊以及隐藏态 Bot 私聊的流式文本/工具名不渲染进 1v1 聊天忙状态。
-  const displayLiveTool = chatLiveIsCollaborative || hideToolOutput ? null : activeLiveTool;
+  const {
+    allTurns: allChatTurns,
+    turnsAfterDmFilter: chatTurnsAfterDm,
+    visibleTurns,
+    displayGeneratingText,
+    activeLiveTool: displayLiveTool,
+  } = usePrimaryChatTurns({
+    items: allChatItems,
+    trackAssistantTextEntries: true,
+    clearedAfterEntryId: currentClearedAfter,
+    selfBotId: activeBot?.botId,
+    isBusy: isBotBusy,
+    // 回执恢复期保留历史，但不展示旧帧的生成文本、有序块或工具。
+    live: recoveringChat ? undefined : effectiveChatLive,
+    liveAttribution: effectiveChatLive?.generation?.attribution,
+    durableWaits: activeDurableWaits,
+    knownBots,
+    hideBotDm,
+    hideToolOutput,
+  });
   const displayLiveToolName = displayLiveTool?.name ?? null;
-  const displayGeneratingText = chatLiveIsCollaborative ? '' : liveGeneratingText;
-  const activeBotId = activeBot?.botId;
-  const displayLiveTools = recoveringChat ? undefined : effectiveChatLive?.tools;
-  const displayGeneratingBlocks = chatLiveIsCollaborative ? undefined : effectiveChatLive?.generation?.blocks;
-
-  const allChatTurns = useMemo(() => {
-    if (activeBotId === undefined) return [];
-    return parseHistoryEntries(allChatItems, currentClearedAfter, {
-      liveTools: displayLiveTools === undefined ? undefined : array<Record<string, unknown>>(displayLiveTools),
-      isBusy: isBotBusy,
-      // 群聊（room）或隐藏态 Bot 私聊（dm）生成的流式文本不进 1v1 聊天。
-      liveGeneratingText: displayGeneratingText,
-      // 与 displayGeneratingText 同一过滤口径：缺 attribution 的隐藏协作生成块同样不进 1v1 聊天。
-      liveGeneratingBlocks: displayGeneratingBlocks,
-      // 当前 Bot 为 self echo（outgoing）判定锚点；live 流式轮的 attribution 由生成帧携带。
-      selfBotId: activeBotId,
-      liveAttribution: liveGenerationAttr,
-      knownBots,
-      durableWaits: activeDurableWaits,
-    });
-  }, [allChatItems, activeBotId, currentClearedAfter, displayLiveTools, isBotBusy, displayGeneratingText, displayGeneratingBlocks, liveGenerationAttr, knownBots, activeDurableWaits]);
-
 
   const activeTurnStartedAt = useMemo(
     () => resolveActiveTurnStartedAt(botActivity),
     [botActivity],
   );
 
-  const chatTurnsAfterDm = useMemo(
-    () => (hideBotDm ? chatTurnsWithoutBotDm(allChatTurns) : allChatTurns),
-    [allChatTurns, hideBotDm],
-  );
-  const displayedChatTurns = useMemo(
-    () =>
-      hideToolOutput
-        ? chatTurnsWithoutToolOutput(chatTurnsAfterDm, { preserveBotDmSendTo: !hideBotDm })
-        : chatTurnsAfterDm,
-    [chatTurnsAfterDm, hideToolOutput, hideBotDm],
-  );
   const chatSearchActive = chatSearchOpen && Boolean(chatSearchQuery.trim());
-  // Context-preserving in-chat find: never hide non-matching turns; InChatFindBar highlights matches in place.
-  const visibleTurns = displayedChatTurns;
 
   const markViewedBoardResult = useMarkViewedBoardResult(board, activeBoardTarget, active && screen === 'chat');
-  useEffect(() => {
-    markViewedBoardResult(visibleAssistantTextEntryIds(visibleTurns));
-  }, [visibleTurns, markViewedBoardResult]);
-
-  // F6 + C4: 尺寸变化贴底完全交由 useStickToBottom(ResizeObserver)；
-  // 本 effect 仅负责：返回/重挂时的锚点恢复、首次进入/切换目标贴底、未贴底且有新消息时显示「↓ 新消息」胶囊。
-  const prevChatEnteredRef = useRef(false);
-  const prevChatTargetKeyRef = useRef('');
-  const prevChatMetricsRef = useRef<ChatScrollMetrics>({
-    turnsCount: 0,
-    latestTurnId: '',
-    latestTurnLen: 0,
-    latestTurnTools: 0,
-    generatingLen: 0,
-    liveToolName: '',
-    failureNotice: '',
+  const activeReadKey = activeBot ? botPinKey(activeBot) : '';
+  const boardItem = activeBoardTarget ? board.records.get(activeBoardTarget.key)?.item : undefined;
+  const boardId = boardItem && boardItem.conversationId === activeBot?.primaryConversationId
+    ? boardItem.lastResult?.id : undefined;
+  const proof = historyProof?.scope === activeChatScope ? historyProof : undefined;
+  useVisibleReply({
+    enabled: active && screen === 'chat' && chatTargetOnline && !chatSearchOpen && !chatHistoryLoading &&
+      !chatLoadError && !recoveringChat && !activeBot?.archivedAt && !modelTarget && !vaultTargetKey,
+    root: chatScrollRef,
+    point: confirmed.has(activeReadKey) ? undefined : points.get(activeReadKey),
+    cursor: activeBot?.lastReply,
+    historyLineage: proof?.lineage,
+    loadedAt: proof?.at,
+    cutoff: currentClearedAfter,
+    onRead: markViewed,
+    boardId: activeBoardTarget && board.seen.get(activeBoardTarget.key) !== boardId ? boardId : undefined,
+    onBoardRead: id => markViewedBoardResult([id]),
   });
-  const latestDisplayedTurn = displayedChatTurns.at(-1);
-  const latestDisplayedTurnId = latestDisplayedTurn?.id ?? '';
-  const latestDisplayedTurnLen = latestDisplayedTurn?.text.length ?? 0;
-  const latestDisplayedTurnTools = latestDisplayedTurn?.tools?.length ?? 0;
-  const chatScreenScope = chatScreenBot ? scopeForBot(chatScreenBot) : '';
+  const reportedReads = useRef(new Map<string, string>());
+  useEffect(() => {
+    reportedReads.current.clear();
+  }, [unreadNamespace]);
+  useEffect(() => {
+    for (const bot of allBotItems) {
+      if (!bot.lastReply || !confirmed.has(botPinKey(bot))) continue;
+      if (active && getOrCreateRemoteClient && bot.primaryConversationId && !centerRevoked) {
+        const { entryId, lineage, clearedThroughEntryId } = bot.lastReply;
+        const chat = botPinKey(bot);
+        const receipt = JSON.stringify([bot.primaryConversationId, lineage, entryId]);
+        const reported = reportedReads.current;
+        if (reported.get(chat) !== receipt) {
+          reported.set(chat, receipt);
+          void mobileLocalRequest('clientChatRead', {
+            deviceId: bot.deviceId, botId: bot.botId, conversationId: bot.primaryConversationId,
+            historyLineage: lineage, answerEntryId: entryId, clearedThroughEntryId,
+          }).catch(() => {
+            if (reported.get(chat) === receipt) reported.delete(chat);
+          });
+        }
+      }
+      const key = botBoardKey(pinStorageScope, bot.deviceId, bot.botId);
+      const item = board.records.get(key)?.item;
+      if (item && item.conversationId === bot.primaryConversationId && item.lastResult?.id === String(bot.lastReply.entryId)) {
+        board.markViewed(key, item.lastResult.id);
+      }
+    }
+  }, [active, getOrCreateRemoteClient, centerRevoked, allBotItems, confirmed, botPinKey, pinStorageScope, board.records, board.markViewed]);
+
   const { owner: chatScreenOwnerKey, slot: chatScreenPendingSlot, pending: chatScreenPending,
     receipt: chatScreenReceipt } = pendingForView(chatScreenScope, chatScreenBot);
+  const currentRemoteView = () => Boolean(screenRef.current === 'chat' && chatScreenBot && chatScreenPendingSlot &&
+    currentChatScope.current === chatScreenScope && currentChatPendingSlot.current === chatScreenPendingSlot &&
+    !deletingBots.current.has(chatScreenBot.key));
   const chatScreenSendingReceipt = Boolean(chatScreenPending && chatScreenPending.phase !== 'accepted');
-  const chatTargetKey = `${chatScreenBot?.key ?? activeBot?.key ?? ''}|${chatScreenScope || activeChatScope}`;
+  const chatTargetKey = chatScreenBot ? chatMemoryKey(chatScreenBot, chatScreenScope) : '';
   chatTargetKeyRef.current = chatTargetKey;
-  const hasChatInStack = Boolean(topmostChatEntry);
   const chatScreenMounted = Boolean(topmostChatEntry && chatScreenBot);
-
-  useLayoutEffect(() => {
-    if (!hasChatInStack) {
-      chatScrollAnchorsRef.current.clear();
-      pendingChatAnchorRestoreRef.current = null;
-    }
-    if (screen !== 'chat') {
-      prevChatEnteredRef.current = false;
-      return;
-    }
-    const el = chatScrollRef.current;
-    if (!el) return;
-
-    const currentMetrics: ChatScrollMetrics = {
-      turnsCount: displayedChatTurns.length,
-      latestTurnId: latestDisplayedTurnId,
-      latestTurnLen: latestDisplayedTurnLen,
-      latestTurnTools: latestDisplayedTurnTools,
-      generatingLen: displayGeneratingText.length,
-      liveToolName: displayLiveToolName ?? '',
-      failureNotice: failureNotice ?? '',
-    };
-    const prev = prevChatMetricsRef.current;
-    const entering = !prevChatEnteredRef.current;
-    const targetChanged = prevChatTargetKeyRef.current !== chatTargetKey;
-    prevChatEnteredRef.current = true;
-    prevChatTargetKeyRef.current = chatTargetKey;
-    prevChatMetricsRef.current = currentMetrics;
-
-    let restorePending = false;
-    if (entering || targetChanged) {
-      const savedAnchor = chatScrollAnchorsRef.current.get(chatTargetKey);
-      if (savedAnchor) {
-        if (!savedAnchor.atBottom && savedAnchor.turnId && displayedChatTurns.length === 0) {
-          pendingChatAnchorRestoreRef.current = { targetKey: chatTargetKey, anchor: savedAnchor };
-          chatStick.setStuck(false);
-          restorePending = true;
-        } else {
-          pendingChatAnchorRestoreRef.current = null;
-          const atBottom = restoreChatScrollAnchor(el, savedAnchor);
-          if (atBottom) {
-            chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-          } else {
-            chatStick.setStuck(false);
-          }
-          restorePending = true;
-        }
-      } else {
-        pendingChatAnchorRestoreRef.current = null;
-      }
-    } else if (
-      pendingChatAnchorRestoreRef.current &&
-      pendingChatAnchorRestoreRef.current.targetKey === chatTargetKey &&
-      displayedChatTurns.length > 0
-    ) {
-      const pendingAnchor = pendingChatAnchorRestoreRef.current.anchor;
-      pendingChatAnchorRestoreRef.current = null;
-      const atBottom = restoreChatScrollAnchor(el, pendingAnchor);
-      if (atBottom) {
-        chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-      } else {
-        chatStick.setStuck(false);
-      }
-      restorePending = true;
-    }
-
-    const incoming = hasIncomingChatContent(prev, currentMetrics);
-    const decision = decideChatAutoScroll({
-      restorePending,
-      entering,
-      targetChanged,
-      stickToBottom: chatStick.isStuckRef.current,
-      searchOpen: chatSearchOpen,
-      hasIncomingContent: incoming,
-      currentMetrics,
-    });
-
-    switch (decision.action) {
-      case 'skip-restore':
-        break;
-      case 'force-bottom':
-        setChatHasNewContent(false);
-        chatStick.scrollToBottom({ behavior: 'auto', forceStick: true });
-        break;
-      case 'show-jump-pill':
-        setChatHasNewContent(true);
-        break;
-      case 'noop':
-        if (decision.nextStickToBottom !== chatStick.isStuckRef.current) {
-          chatStick.setStuck(decision.nextStickToBottom);
-        }
-        if (displayedChatTurns.length === 0 && !displayGeneratingText) {
-          setChatHasNewContent(false);
-        }
-        break;
-    }
-  }, [
-    screen,
-    hasChatInStack,
-    chatScreenMounted,
-    chatTargetKey,
-    displayedChatTurns.length,
-    latestDisplayedTurnId,
-    latestDisplayedTurnLen,
-    displayGeneratingText.length,
-    chatSearchOpen,
-    chatStick.scrollToBottom,
-    chatStick.setStuck,
-  ]);
 
   const [hubRefreshing, setHubRefreshing] = useState(false);
   const hubRefreshRunning = useRef(false);
@@ -6015,7 +5940,6 @@ export function HostPage({
   const triggerHubRefresh = useCallback(async () => {
     if (hubRefreshRunning.current) return;
     hubRefreshRunning.current = true;
-    lastNotifiedDirErrorRef.current = '';
     setHubRefreshing(true);
     try {
       const results = await Promise.allSettled([
@@ -6035,7 +5959,6 @@ export function HostPage({
       setPullDistance(0);
     }
   }, [onRefreshConnection, ensureRemoteApi, syncLocalBots, syncRemoteBots, reportDirectoryFailure]);
-  triggerHubRefreshRef.current = triggerHubRefresh;
 
   const popScreen = useCallback((): boolean => {
     const currentStack = nav.stackRef.current;
@@ -6045,23 +5968,13 @@ export function HostPage({
       restoreProfileManageFocus.current = true;
     }
     if (leaving.screen === 'chat') {
-      // 出栈退出 chat 时清除该会话的滚动锚点（除非栈底仍有同 Bot 的 chat 条目），避免再次从 Hub 进入时跳回旧历史。
-      const remainingStack = currentStack.slice(0, -1);
-      const sameChatStillInStack = Boolean(
-        leaving.botKey && remainingStack.some(entry => entry.screen === 'chat' && entry.botKey === leaving.botKey),
-      );
-      if (!sameChatStillInStack && chatTargetKeyRef.current) {
-        chatScrollAnchorsRef.current.delete(chatTargetKeyRef.current);
-        if (pendingChatAnchorRestoreRef.current?.targetKey === chatTargetKeyRef.current) {
-          pendingChatAnchorRestoreRef.current = null;
-        }
-      }
+      saveCurrentChatAnchor();
+      pendingChatAnchorRestoreRef.current = null;
       chatLoadGeneration.current += 1;
       profileLoadGeneration.current += 1;
       scheduleLoadGeneration.current += 1;
       cancelActiveObservation();
       resetChatComposer(null);
-      setChatTopMenuOpen(false);
     }
     if (leaving.screen === 'conversation') {
       setRoomSettingsOpen(false);
@@ -6086,7 +5999,7 @@ export function HostPage({
       refreshDirectoryAfterConfig();
     }
     return true;
-  }, [nav.pop, nav.stackRef, cancelActiveObservation, resetChatComposer, refreshDirectoryAfterConfig]);
+  }, [nav.pop, nav.stackRef, cancelActiveObservation, resetChatComposer, refreshDirectoryAfterConfig, saveCurrentChatAnchor]);
   popScreenRef.current = popScreen;
 
   const closeActiveTaskDetail = useCallback(() => {
@@ -6117,11 +6030,10 @@ export function HostPage({
       return;
     }
     if (!popScreen()) {
-      chatScrollAnchorsRef.current.clear();
-      pendingChatAnchorRestoreRef.current = null;
+      saveCurrentChatAnchor();
       nav.resetTo({ screen: 'hub' });
     }
-  }, [chatSearchOpen, editingTurn, editSubmitting, popScreen, nav.resetTo]);
+  }, [chatSearchOpen, editingTurn, editSubmitting, popScreen, nav.resetTo, saveCurrentChatAnchor]);
 
   const openCenterSettings = useCallback(() => {
     saveCurrentChatAnchor();
@@ -6217,10 +6129,7 @@ export function HostPage({
       return true;
     }
     if (!isExitRootScreen(screen)) {
-      if (screen === 'chat') {
-        chatScrollAnchorsRef.current.clear();
-        pendingChatAnchorRestoreRef.current = null;
-      }
+      if (screen === 'chat') saveCurrentChatAnchor();
       nav.resetTo({ screen: 'hub' });
       return true;
     }
@@ -6241,6 +6150,7 @@ export function HostPage({
     searchQuery,
     groupCreating,
     mustCreatePrimaryBot,
+    saveCurrentChatAnchor,
     editMode,
     nav.stackRef,
     nav.resetTo,
@@ -6370,7 +6280,7 @@ export function HostPage({
       if (targetEditEntryId !== undefined) {
         return editingTurnRef.current?.attachments ?? null;
       }
-      return chatDraftAttachmentsRef.current;
+      return chatDraftRef.current.attachments;
     };
     const initialList = getCurrentList();
     if (!initialList) return;
@@ -6413,13 +6323,14 @@ export function HostPage({
             ? { ...prev, attachments: [...prev.attachments, att] }
             : prev,
         );
-      } else if (!chatDraftAttachmentsRef.current.some(a => a.id === att.id)) {
-        const next = [...chatDraftAttachmentsRef.current, att];
-        chatDraftAttachmentsRef.current = next;
-        setChatDraftAttachments(next);
+      } else {
+        const draft = chatDraftRef.current;
+        if (!draft.attachments.some(a => a.id === att.id)) {
+          commitChatDraft({ ...draft, attachments: [...draft.attachments, att] });
+        }
       }
     }
-  }, [isSameChatComposerSession, t]);
+  }, [commitChatDraft, isSameChatComposerSession, t]);
 
   const pickLocalImages = useCallback((source: 'photos' | 'camera', pastedFiles?: File[]) => {
     if (pastedFiles && pastedFiles.length === 0) return;
@@ -6483,16 +6394,10 @@ export function HostPage({
     disabled: !activeChatScope || Boolean(slashBusy) || Boolean(activeEditing) ||
       hasCenterFileRefs(effectiveLocalBodyParts) ||
       sendingReceipt,
-    onText: text => {
-      const nextParts = plainTextToBodyParts(text);
-      chatDraftRef.current = text;
-      chatDraftBodyPartsRef.current = nextParts;
-      setChatDraft(text);
-      setChatDraftBodyParts(nextParts);
-    },
-    onRun: command => void action.run(() => runSlashCommand(command)),
+    onText: text => commitChatDraft({ ...chatDraftRef.current, text, bodyParts: plainTextToBodyParts(text) }),
+    onRun: command => void action.run(() => runSlashCommand(command, chatDraftRef.current)),
     onOpenModel: () => handleOpenChatModelRef.current(),
-    onOpenContext: () => handleOpenChatContextRef.current(),
+    onOpenContext: () => setChatPopover('context'),
   });
   const anyDrawerOpen = leftDrawerOpen;
   const botIsOffline = (bot: UnifiedBotItem) => bot.hostKind === 'local'
@@ -6621,21 +6526,14 @@ export function HostPage({
         if (activeBot.hostKind === 'remote' && activeBot.remoteIdentity && remoteClientRef.current) {
           setPendingRemoteQuote(prev => ({ seq: (prev?.seq ?? 0) + 1, text: reply, mode: 'append' }));
         } else {
-          const prevParts =
-            chatDraftBodyPartsRef.current.length > 0
-              ? chatDraftBodyPartsRef.current
-              : plainTextToBodyParts(chatDraftRef.current);
-          const nextParts = appendTextToBodyParts(prevParts, reply, '\n');
-          const nextText = flattenBodyParts(nextParts);
-          chatDraftRef.current = nextText;
-          chatDraftBodyPartsRef.current = nextParts;
-          setChatDraft(nextText);
-          setChatDraftBodyParts(nextParts);
+          const draft = chatDraftRef.current;
+          const bodyParts = appendTextToBodyParts(draft.bodyParts, reply);
+          commitChatDraft({ ...draft, text: flattenBodyParts(bodyParts), bodyParts });
         }
       }
       return { selected: selection.email };
     },
-    [activeBot, localHost?.deviceId, remoteConnected, t],
+    [activeBot, commitChatDraft, localHost?.deviceId, remoteConnected, t],
   );
   const openBotBrowser = useCallback(() => {
     if (!activeBot) return;
@@ -6741,6 +6639,18 @@ export function HostPage({
   // @lane-hooks:remote-composer
   // ---
   // @lane-hooks:bot-profile
+  // 子页返回时复用原导航条目；重新进入同一 Bot 的资料页则从顶部开始。
+  const profileScrollTops = useMemo(() => new WeakMap<typeof nav.current, number>(), [activeCenter]);
+  const profileEntry = screen === 'bot-profile' && activeBot && nav.current.botKey === activeBot.key
+    ? nav.current : null;
+  const profileScrollRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node || !profileEntry) return;
+    node.scrollTop = profileScrollTops.get(profileEntry) ?? 0;
+    return () => {
+      profileScrollTops.set(profileEntry, node.scrollTop);
+    };
+  }, [profileEntry, profileScrollTops]);
+
   // 资料页即编辑页：从非资料页家族进入或换 Bot 时预填共享编辑态；
   // 从头像/灵魂/电脑等子页返回不重填，保住未保存的输入。
   useLayoutEffect(() => {
@@ -6777,12 +6687,8 @@ export function HostPage({
   const soulSaved = botSoul ? soulDraft === botSoul.text : !soulDirty;
   const connectedToCenter = Boolean(centerConn.ready && remoteConnected && remoteIdentity?.kind !== 'local');
   const activeBotModelSummary = useMemo(
-    () => (activeBot ? formatBotModelSummary(activeBot, { connectedToCenter }) : null),
-    [activeBot, connectedToCenter],
-  );
-  const chatScreenModelSummary = useMemo(
-    () => (chatScreenBot ? formatBotModelSummary(chatScreenBot, { connectedToCenter }) : null),
-    [chatScreenBot, connectedToCenter],
+    () => (activeBot ? formatBotModelSummary(activeBot, { connectedToCenter, t }) : null),
+    [activeBot, connectedToCenter, t],
   );
 
   const contextTargetBot = chatScreenBot ?? activeBot ?? null;
@@ -6851,8 +6757,7 @@ export function HostPage({
   refreshContextStatusRef.current = refreshContextStatus;
 
   useEffect(() => {
-    setChatModelPopoverOpen(false);
-    setChatContextPopoverOpen(false);
+    setChatPopover(null);
   }, [screen, contextTargetBotKey]);
 
   useEffect(() => {
@@ -6908,7 +6813,7 @@ export function HostPage({
   const openChatModelSettings = useCallback(() => {
     const target = contextTargetBotRef.current;
     if (!target) return;
-    setChatModelPopoverOpen(false);
+    setChatPopover(null);
     const api = remoteClientRef.current?.api;
     if (remoteIdentity && remoteConnected && api && chatModelTargetDeviceId && target.key === activeBot?.key) {
       try {
@@ -6916,6 +6821,7 @@ export function HostPage({
           botKey: target.key,
           botId: target.botId,
           center: activeCenter,
+          account: scopeAccountKey,
           identity: api.identityForTarget(chatModelTargetDeviceId),
           api,
           tab: 'model',
@@ -6926,22 +6832,16 @@ export function HostPage({
       }
     }
     openBotProfile(target);
-  }, [contextTargetBotKey, activeBot?.key, remoteIdentity, remoteConnected, chatModelTargetDeviceId, activeCenter, openBotProfile]);
+  }, [contextTargetBotKey, activeBot?.key, remoteIdentity, remoteConnected, chatModelTargetDeviceId, activeCenter, scopeAccountKey, openBotProfile]);
 
   const handleOpenChatModel = useCallback(() => {
     if (remoteClientRef.current?.api && chatModelBrokerIdentity && chatModelTargetDeviceId) {
-      setChatModelPopoverOpen(true);
+      setChatPopover('model');
     } else {
       openChatModelSettings();
     }
   }, [chatModelBrokerIdentity, chatModelTargetDeviceId, openChatModelSettings]);
   handleOpenChatModelRef.current = handleOpenChatModel;
-
-  const handleOpenChatContext = useCallback(() => {
-    setChatContextPopoverOpen(true);
-    refreshContextStatus();
-  }, [refreshContextStatus]);
-  handleOpenChatContextRef.current = handleOpenChatContext;
 
   const handleChatModelSwitched = useCallback(() => {
     refreshDirectoryAfterConfig();
@@ -6968,9 +6868,81 @@ export function HostPage({
     chatScreenBot.key !== activeBot?.key &&
     lastChatScreenTurnsRef.current.botKey === chatScreenBot.key,
   );
-  const chatScreenVisibleTurns = useCachedHiddenChatScreen
-    ? lastChatScreenTurnsRef.current.turns
-    : visibleTurns;
+  const screenTurns = useCachedHiddenChatScreen ? lastChatScreenTurnsRef.current.turns : visibleTurns;
+  const chatScreenVisibleTurns = useReplyHandoff(
+    screenTurns, JSON.stringify([chatActionOwner, currentClearedAfter, hideToolOutput, hideBotDm]), effectiveChatLive,
+    active && chatVisible && chatScreenMounted && typeof document !== 'undefined' && !document.hidden &&
+      !chatScreenBot?.archivedAt && botPanelConnected && chatTargetOnline && !chatLoadError && !slotFailure &&
+      !chatAdmissionActive && !clearNotice && !chatScreenSendingReceipt && !recoveringChat &&
+      !activeEditing && !browserTakeoverHint,
+  );
+  const prevChatMetricsRef = useRef<ChatScrollMetrics | null>(null);
+  const currentMetrics = chatScrollMetrics(
+    chatTargetKey, chatScreenVisibleTurns, displayGeneratingText.length, displayLiveToolName, slotFailure,
+  );
+  useLayoutEffect(() => {
+    if (chatHistoryRef.current !== chatHistory) return;
+    const el = chatScrollRef.current;
+    if (screen !== 'chat' || !el) {
+      prevChatMetricsRef.current = null;
+      return;
+    }
+
+    const action = decideChatAutoScroll({
+      prev: prevChatMetricsRef.current,
+      current: currentMetrics,
+      savedAnchor: chatScrollAnchorsRef.current.get(chatTargetKey),
+      pendingRestore: pendingChatAnchorRestoreRef.current,
+      stickToBottom: chatStick.isStuckRef.current,
+      searchOpen: chatSearchOpen,
+    });
+    prevChatMetricsRef.current = currentMetrics;
+    pendingChatAnchorRestoreRef.current = null;
+
+    switch (action.type) {
+      case 'restore-anchor': {
+        const { anchor } = action;
+        if (!anchor.atBottom && anchor.turnId && !currentMetrics.turnsCount) {
+          pendingChatAnchorRestoreRef.current = { targetKey: chatTargetKey, anchor };
+          chatStick.setStuck(false);
+        } else if (restoreChatScrollAnchor(el, anchor)) {
+          chatStick.scrollToBottom();
+        } else {
+          chatStick.setStuck(false);
+        }
+        break;
+      }
+      case 'force-bottom':
+        setChatHasNewContent(false);
+        chatStick.scrollToBottom();
+        break;
+      case 'reset-empty':
+        chatStick.setStuck(true);
+        setChatHasNewContent(false);
+        break;
+      case 'show-jump-pill':
+        setChatHasNewContent(true);
+        break;
+      case 'noop':
+        break;
+    }
+  }, [
+    screen,
+    chatHistory,
+    chatScreenMounted,
+    chatTargetKey,
+    currentMetrics.turnsCount,
+    currentMetrics.latestTurnId,
+    currentMetrics.latestTurnLen,
+    currentMetrics.latestTurnTools,
+    currentMetrics.generatingLen,
+    currentMetrics.liveToolName,
+    currentMetrics.failureNotice,
+    chatSearchOpen,
+    chatStick.scrollToBottom,
+    chatStick.setStuck,
+  ]);
+
   // C7: board.storageError 路由到 F1 浮层通知，移除文档流内 .bot-board-warning。
   useEffect(() => {
     const msg = screen === 'chat' ? board.storageError?.trim() : '';
@@ -6985,13 +6957,6 @@ export function HostPage({
     });
   }, [screen, board.storageError, notify, dismiss]);
 
-  // BotBoard renders directoryError inline with Retry; clear any Hub directory toast while on board.
-  useEffect(() => {
-    if (screen === 'board') {
-      dismiss(HUB_DIRECTORY_SYNC_NOTICE_ID);
-    }
-  }, [screen, dismiss]);
-
   useEffect(() => () => {
     dismiss(BOT_BOARD_WARNING_NOTICE_ID);
   }, [dismiss]);
@@ -7002,7 +6967,7 @@ export function HostPage({
   // ---
   // @lane-hooks:scopes
   const navigateFromSidebar = (next: RootScreen | 'files') => {
-    chatScrollAnchorsRef.current.clear();
+    saveCurrentChatAnchor();
     pendingChatAnchorRestoreRef.current = null;
     if (screen === 'tasks' && next !== 'tasks') {
       if (globalTasks.createDraft.trim()) globalTasks.markDraftLeftUnpublished();
@@ -7021,17 +6986,11 @@ export function HostPage({
     if (screen !== 'hub') {
       setHubAddMenuOpen(false);
     }
-    if (screen !== 'chat') {
-      setChatTopMenuOpen(false);
-      setComposerMenuOpen(false);
-    }
   }, [screen]);
 
   const openUpdatesFromShell = () => {
     setLeftDrawerOpen(false);
     setHubAddMenuOpen(false);
-    setChatTopMenuOpen(false);
-    setComposerMenuOpen(false);
     if (screen === 'settings' && settingsPage === 'updates') {
       drawerNavigatedRef.current = false;
       return;
@@ -7098,9 +7057,9 @@ export function HostPage({
         <nav className="hub-left-drawer-nav" aria-label={t('主导航', 'Main navigation')}>
           {([
             { screen: 'hub', label: t('对话', 'Chats'), Icon: MessageSquare },
-            { screen: 'files', label: t('文件', 'Files'), Icon: FolderOpen },
             { screen: 'tasks', label: t('任务', 'Tasks'), Icon: ClipboardCheck },
             { screen: 'board', label: t('看板', 'Board'), Icon: LayoutDashboard },
+            { screen: 'files', label: t('文件', 'Files'), Icon: FolderOpen },
           ] as const).map(item => (
             <button
               key={item.screen}
@@ -7113,14 +7072,12 @@ export function HostPage({
               <span>{item.label}</span>
               {item.screen === 'tasks' && globalTasks.waitingCount > 0 ? (
                 <span className="hub-left-nav-badge">
-                  {globalTasks.waitingCount}
+                  {t(`${globalTasks.waitingCount} 待处理`, `${globalTasks.waitingCount} waiting`)}
                 </span>
               ) : null}
-              <ChevronRight size={16} className="hub-left-nav-chevron" aria-hidden />
             </button>
           ))}
         </nav>
-        <div className="hub-left-drawer-spacer" />
         <footer className="hub-left-drawer-footer">
           <ShellUpdateBanner onOpenUpdates={openUpdatesFromShell} />
           <Button
@@ -7140,7 +7097,7 @@ export function HostPage({
           用显式 class 而非 hidden 属性，避免 author CSS display 覆盖。 */}
       {screen === 'files' && (
         <main
-          className={`grok-subpage grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}`}
+          className={`grok-subpage grok-page-enter hub-files${anyDrawerOpen ? ' is-scaled' : ''}`}
           aria-label={t('中心文件库', 'Center Files')}
         >
           <header className="grok-subpage-topbar">
@@ -7155,9 +7112,8 @@ export function HostPage({
               <PanelLeft size={20} strokeWidth={2} aria-hidden="true" />
             </button>
             <h2 className="grok-subpage-header-title">{t('文件', 'Files')}</h2>
-            <span className="hst-topbar-spacer" aria-hidden="true" />
           </header>
-          <div className="grok-subpage-scroll" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div className="grok-subpage-scroll">
             <FilesPanel
               transport={effectiveFilesTransport}
               compact
@@ -7315,10 +7271,12 @@ export function HostPage({
           remoteConnected={remoteConnected}
           hasLocalHost={Boolean(localHost)}
           hasConfiguredCenter={hasConfiguredCenter}
+          needsPairing={inTauriUi && centerConn.initialized && !centerConn.hasSavedCenter &&
+            !centerConn.displayReady && !centerConn.connecting}
           botsHydrated={botsHydrated}
           roomConversationsHydrated={roomConversationsHydrated}
           roomConversationsError={roomConversationsError}
-          onRefreshRoomConversations={() => refreshRoomConversations()}
+          directoryError={directoryError || (localDirectoryFailed ? t('本机 Bot 列表暂时无法加载', 'Local bot list unavailable') : '')}
           visibleHubItems={visibleHubItems}
           visiblePinnedKeys={visiblePinnedKeys}
           onReorderPinnedKeys={handleReorderPinnedKeys}
@@ -7334,7 +7292,8 @@ export function HostPage({
       {/* C4: 只要导航栈中存在 chat 条目即保持 ChatScreen 挂载（隐藏不卸载），返回原 Bot 聊天不丢滚动状态。 */}
       {topmostChatEntry && chatScreenBot && (
         <ChatScreen
-          visible={screen === 'chat'}
+          key={scopeAccountKey}
+          visible={chatVisible}
           anyDrawerOpen={anyDrawerOpen}
           activeBot={chatScreenBot}
           activeChatScope={chatScreenScope}
@@ -7343,8 +7302,12 @@ export function HostPage({
           connectionPhase={connectionPhase}
           connectionDetail={connectionDetail}
           ipcReconnecting={shellConnPhase.ipcReconnecting}
-          onRetryConnection={() => void triggerHubRefresh()}
-          activeBotModelSummary={chatScreenModelSummary}
+          onRetryConnection={() => {
+            if (centerRevoked) { openCenterSettings(); return; }
+            chatRetryCount.current = 0;
+            if (!chatLoadingScope.current && (chatScreenBot.hostKind === 'local' || chatTargetOnline)) setChatResumeEpoch(value => value + 1);
+            if (!chatTargetOnline || !centerConn.ready || shellConnPhase.ipcReconnecting) void triggerHubRefresh();
+          }}
           coarsePointer={coarsePointer}
           inTauriUi={inTauriUi}
           collapseToolOutput={collapseToolOutput}
@@ -7353,16 +7316,11 @@ export function HostPage({
           botPanelConnected={botPanelConnected}
           toolScopeKey={toolScopeKey}
           action={action}
-          chatTopMenuOpen={chatTopMenuOpen}
-          onToggleChatTopMenu={() => setChatTopMenuOpen(v => !v)}
-          onCloseChatTopMenu={() => setChatTopMenuOpen(false)}
+          popover={chatPopover}
+          onPopoverChange={setChatPopover}
           onBack={stepBackChatScreen}
           onOpenBotProfile={openBotProfile}
-          onOpenBotDmList={openBotDmList}
-          onSetPrimaryBot={bot => void handleSetPrimaryBot(bot)}
-          onRequestArchiveBot={requestArchiveBot}
           onUnarchiveBot={bot => void handleUnarchiveBot(bot)}
-          onRequestDeleteBot={requestDeleteBot}
           onOpenClearConfirm={() => setClearConfirmOpen(true)}
           chatSearchOpen={chatSearchOpen}
           chatSearchQuery={chatSearchQuery}
@@ -7379,16 +7337,18 @@ export function HostPage({
             chatStick.handleScroll();
             const el = chatScrollRef.current;
             if (screen !== 'chat' || !el || el.clientHeight <= 0 || !chatTargetKey) return;
+            if (pendingChatAnchorRestoreRef.current && !chatScreenVisibleTurns.length) return;
+            pendingChatAnchorRestoreRef.current = null;
             if (chatStick.isStuckRef.current) {
-              chatScrollAnchorsRef.current.set(chatTargetKey, { atBottom: true });
+              rememberChatValue(chatScrollAnchorsRef.current, chatTargetKey, { atBottom: true });
             } else {
-              chatScrollAnchorsRef.current.set(chatTargetKey, {
+              rememberChatValue(chatScrollAnchorsRef.current, chatTargetKey, {
                 atBottom: false,
                 scrollTop: el.scrollTop,
               });
             }
           }}
-          chatHistoryLoading={chatHistoryLoading}
+          chatHistoryLoading={!centerRevoked && chatHistoryLoading && (chatScreenBot.hostKind === 'local' || chatTargetOnline)}
           visibleTurns={chatScreenVisibleTurns}
           latestTurn={latestTurn}
           latestTurnHasError={latestTurnHasError}
@@ -7414,10 +7374,18 @@ export function HostPage({
           chatTurnAdmission={chatTurnAdmission}
           chatStatusKind={chatStatusKind}
           chatAdmissionText={chatAdmissionText}
-          chatLoadError={chatLoadError}
+          chatLoadError={centerRevoked ? t('请重新连接中心', 'Reconnect to the center') : chatLoadError}
           clearNotice={clearNotice}
+          showJump={!chatStick.isStuck && visibleTurns.length > 0}
           chatHasNewContent={chatHasNewContent}
-          onJumpToLatest={jumpToLatestMessages}
+          onJumpToLatest={() => {
+            if (chatHasNewContent && proof?.lineage === activeBot?.lastReply?.lineage &&
+                jumpToUnread(chatScrollRef.current, unreadAfter.get(activeReadKey))) {
+              setChatHasNewContent(false);
+            } else {
+              forceChatScrollBottom('smooth');
+            }
+          }}
           onOpenLearnedSkills={() => {
             saveCurrentChatAnchor();
             nav.push({ screen: 'bot-skills', botKey: chatScreenBot.key });
@@ -7436,28 +7404,16 @@ export function HostPage({
           googleContext={mobileGoogleContext}
           onOpenBrowser={openBotBrowser}
           browserTakeoverHint={browserTakeoverHint}
-          onRequestStop={stop.request}
+          onRequestStop={() => stop.request(() => requestStopBot(chatScreenBot))}
           canStopBot={canStopBot}
           isStoppingBot={isStoppingBot}
           queueActionBusy={queueActionBusy}
-          stopError={stopError}
-          onClearStopError={() => setStopError('')}
           onRetryAdmission={requestId => void retryAdmission(requestId)}
           onRestoreFailedAdmission={requestId => void recallBotQueued([{ source: 'host', requestId }])}
-          onStopBot={bot => {
-            const scopeKey = scopeForBotRef.current(bot);
-            const capturedSession = chatComposerSessionRef.current;
-            setStopError('');
-            requestStopBot(bot).then(
-              () => { if (isSameChatComposerSession(scopeKey, capturedSession)) setStopError(''); },
-              error => { if (isSameChatComposerSession(scopeKey, capturedSession)) setStopError(errorText(error)); },
-            );
-          }}
           taskScopeKey={taskScopeKey}
           taskActionFailures={taskActionFailures}
           retryingTaskActionKey={retryingTaskActionKey}
           onRetryTaskChatAction={failure => void retryTaskChatAction(failure)}
-          onDismissTaskChatAction={dismissTaskChatAction}
           activeBotTaskContext={activeBotTaskContext}
           taskBotOptions={taskBotOptions}
           taskBannerBusy={taskBannerBusy}
@@ -7534,79 +7490,50 @@ export function HostPage({
           }}
           filesTransport={effectiveFilesTransport}
           filesRefreshKey={centerFilesVersion}
-          pendingFileQuote={pendingFileQuote}
+          pendingFileQuote={pendingFileQuote?.memoryKey === chatTargetKey ? pendingFileQuote : null}
           onConsumedFileQuote={() => setPendingFileQuote(null)}
           onQuoteFileInChat={quoteFileInChat}
           offlineNotice={offlineNotice}
-          onDismissOfflineNotice={() => setOfflineNotice(undefined)}
           onShowOfflineNotice={text => setOfflineNotice({ botKey: chatScreenBot.key, text })}
           remoteApi={remoteClientRef.current?.api ?? null}
           slashBusy={slashBusy}
-          composerMenuOpen={composerMenuOpen}
-          onToggleComposerMenu={() => setComposerMenuOpen(v => !v)}
-          onCloseComposerMenu={() => setComposerMenuOpen(false)}
           onChangeEditTurn={patch => setEditingTurn(prev => (prev ? { ...prev, ...patch } : null))}
           onCancelEditTurn={() => setEditingTurn(null)}
           onSubmitEditedTurn={() => void submitEditedTurn()}
           onRunSlashCommand={runSlashCommand}
           remoteQueueEditorRef={remoteQueueEditorRef}
-          onAbortRemote={async () => {
-            await requestStopBot(chatScreenBot);
-          }}
-          onRemoteStarted={(requestId, text, attachmentIds, delivery, bodyParts) => {
-            if (!chatScreenPendingSlot || !chatScreenOwnerKey) return;
-            const existing = pendingByBot.current.get(chatScreenPendingSlot);
-            const old = existing?.pending;
-            const pending: ChatPending = old?.requestId === requestId && old.botKey === chatScreenOwnerKey ? old : {
-              botKey: chatScreenOwnerKey, scopeKey: chatScreenScope, requestId, text,
-              ...(bodyParts?.length ? { bodyParts } : {}),
-              ...(attachmentIds?.length ? { attachments: attachmentIds } : {}),
-              ...(delivery ? { delivery } : {}),
-              phase: 'sending',
-              submittedAt: Date.now(),
-              afterEntryId: Math.max(maxHistoryEntryId(chatHistory), Number(effectiveChatLive?.lastEntryId) || 0, getCutoff(chatScreenBot.key, chatScreenScope)),
-            };
-            if (currentChatScope.current === chatScreenScope && currentChatPendingSlot.current === chatScreenPendingSlot) {
+          readRecoveryEntry={() => currentRemoteView() ? pendingByBot.current.get(chatScreenPendingSlot) : undefined}
+          updateRemoteRequest={(input, update) => {
+            const { requestId, text, bodyParts, attachments, delivery } = input;
+            if (!chatScreenPendingSlot || input.botId !== chatScreenBot.botId || input.targetDeviceId !== chatScreenBot.deviceId) return false;
+            const entry = pendingByBot.current.get(chatScreenPendingSlot);
+            if ('start' in update) {
+              if (!currentRemoteView()) return false;
+              if (entry && (update.start !== 'sending' || entry.pending.phase !== 'accepted' || entry.pending.requestId === requestId)) return false;
+              const pending: ChatPending = {
+                botKey: chatScreenOwnerKey, scopeKey: chatScreenScope, requestId, text, bodyParts, attachments, delivery,
+                phase: update.start, pendingId: update.pendingId ?? undefined, submittedAt: Date.now(),
+                afterEntryId: Math.max(maxHistoryEntryId(chatHistory), Number(effectiveChatLive?.lastEntryId) || 0, getCutoff(chatScreenBot.key, chatScreenScope)),
+              };
               chatSubmissionRef.current = pending;
+              const saved = updatePending({ pending }, chatScreenBot, update.start === 'recovering');
+              if (update.start === 'sending') forceChatScrollBottom();
+              return saved;
             }
-            updatePending(
-              { pending, receipt: existing?.pending.requestId === requestId ? existing.receipt : undefined },
-              chatScreenBot,
-              false,
-            );
-          }}
-          readRemoteRecoveryEntry={() =>
-            chatScreenPendingSlot &&
-            currentChatScope.current === chatScreenScope &&
-            currentChatPendingSlot.current === chatScreenPendingSlot &&
-            !deletingBots.current.has(chatScreenBot.key)
-              ? pendingByBot.current.get(chatScreenPendingSlot)
-              : undefined}
-          onRemotePersist={requestId => {
-            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
-            return Boolean(
-              chatScreenScope &&
-              chatScreenPendingSlot &&
-              entry?.pending.requestId === requestId &&
-              entry.pending.botKey === chatScreenOwnerKey &&
-              updatePending(entry, chatScreenBot),
-            );
-          }}
-          onRemoteQueued={(requestId, pendingId) => {
-            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
-            if (entry?.pending.requestId === requestId && entry.pending.botKey === chatScreenOwnerKey) {
-              updatePending({ ...entry, pending: { ...entry.pending, pendingId } }, chatScreenBot);
+            // Settle the original slot even after leaving the editor.
+            if (!canUpdateRemoteRequest(entry, chatScreenScope, chatScreenOwnerKey, requestId, update)) return false;
+            if ('persist' in update) return currentRemoteView() && updatePending(entry, chatScreenBot);
+            if ('pendingId' in update) return updatePending({ pending: { ...entry.pending, pendingId: update.pendingId } }, chatScreenBot);
+            if (update.disposition === 'unconfirmed') {
+              const { pending } = entry;
+              const pendingId = pending.pendingId ?? update.recordId ?? undefined;
+              if (pending.phase === 'recovering' && pendingId === pending.pendingId) return true;
+              return updatePending({ pending: { ...pending, pendingId, phase: 'recovering' } }, chatScreenBot);
             }
+            if (update.disposition === 'accepted' && update.receipt) return applySubmissionReceipt(chatScreenScope, chatScreenBot, update.receipt);
+            removePending(chatScreenScope, chatScreenBot, requestId);
+            return true;
           }}
-          onRemoteAccepted={receipt => applySubmissionReceipt(chatScreenScope, chatScreenBot, receipt)}
-          onRemoteUnconfirmed={requestId => {
-            const entry = chatScreenPendingSlot ? pendingByBot.current.get(chatScreenPendingSlot) : undefined;
-            if (entry?.pending.requestId === requestId && entry.pending.botKey === chatScreenOwnerKey && !entry.receipt) {
-              updatePending({ ...entry, pending: { ...entry.pending, phase: 'recovering' } }, chatScreenBot);
-            }
-          }}
-          onRemoteClearPending={requestId => removePending(chatScreenScope, chatScreenBot, requestId)}
-          onForceScrollBottom={forceChatScrollBottom}
           pendingRemoteQuote={pendingRemoteQuote}
           onConsumedRemoteQuote={() => setPendingRemoteQuote(null)}
           onTaskMessageSent={(rawText, capturedTaskContext) => {
@@ -7624,14 +7551,12 @@ export function HostPage({
           }}
           slash={slash}
           composerImageError={composerImageError}
-          onDismissComposerImageError={() => setComposerImageError('')}
           imageUploading={imageUploading}
           onPickLocalImages={pickLocalImages}
-          localQueuedStripItems={localQueuedStripItems}
-          canSteerLocal={canSteerLocal}
-          onRecallLocalQueuedItem={(item, mergeIntoDraft) => void recallBotQueued([item], mergeIntoDraft)}
-          onRecallAllLocalQueued={snapshot => void recallBotQueued(snapshot)}
-          onSteerLocalQueuedItem={item => void steerLocalQueuedItem(item)}
+          queuedStripItems={queuedStripItems}
+          canSteerQueued={canSteerQueued}
+          onRecallQueuedItems={recallBotQueued}
+          onSteerQueuedItem={steerQueuedItem}
           editSubmitting={editSubmitting}
           effectiveLocalDraft={effectiveLocalDraft}
           effectiveLocalBodyParts={effectiveLocalBodyParts}
@@ -7641,9 +7566,8 @@ export function HostPage({
             if (activeEditing) {
               setEditingTurn(prev => (prev ? { ...prev, attachments: prev.attachments.filter((_, i) => i !== index) } : null));
             } else {
-              const next = chatDraftAttachmentsRef.current.filter((_, i) => i !== index);
-              chatDraftAttachmentsRef.current = next;
-              setChatDraftAttachments(next);
+              const draft = chatDraftRef.current;
+              commitChatDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) });
             }
           }}
           onChangeLocalBodyParts={(nextParts, plainText) => {
@@ -7659,10 +7583,7 @@ export function HostPage({
                   : null,
               );
             } else {
-              chatDraftRef.current = plainText;
-              chatDraftBodyPartsRef.current = nextParts;
-              setChatDraft(plainText);
-              setChatDraftBodyParts(nextParts);
+              commitChatDraft({ ...chatDraftRef.current, text: plainText, bodyParts: nextParts });
             }
           }}
           composerEditorRef={composerEditorRef}
@@ -7737,15 +7658,10 @@ export function HostPage({
           contextStatus={contextStatus}
           contextStatusLoading={contextStatusLoading}
           onRefreshContextStatus={refreshContextStatus}
-          contextPopoverOpen={chatContextPopoverOpen}
-          onContextPopoverOpenChange={setChatContextPopoverOpen}
           connectedToCenter={connectedToCenter}
           modelBrokerIdentity={chatModelBrokerIdentity}
           modelTargetDeviceId={chatModelTargetDeviceId || undefined}
-          modelPopoverOpen={chatModelPopoverOpen}
-          onModelPopoverOpenChange={setChatModelPopoverOpen}
           onOpenChatModel={handleOpenChatModel}
-          onOpenChatContext={handleOpenChatContext}
           onOpenModelSettings={openChatModelSettings}
           onModelSwitched={handleChatModelSwitched}
           activeQuote={activeQuote}
@@ -7779,6 +7695,7 @@ export function HostPage({
             activeBotModelSummary={activeBotModelSummary}
             scheduleCount={botMetaMap[activeBot.key]?.scheduleCount ?? 0}
             isBotBusy={isBotBusy}
+            profileScrollRef={profileScrollRef}
             profileManageTriggerRef={profileManageTrigger}
             onBack={closeBotProfile}
             onSave={() => void handleSaveBotEdit('profile')}
@@ -7908,7 +7825,6 @@ export function HostPage({
           editModelRef={editModelRef}
           onChangeModelRef={setEditModelRef}
           createAttempt={createAttempt}
-          otherCreateProfile={false}
           offlineCreateTargets={offlineCreateTargets}
           onReconcileCreateAttempt={reconcileCreateAttempt}
           onClearCreateAttempt={() => { if (!action.busy && createOwner && createAttempt) changeCreate(createOwner, createAttempt.requestId, null); }}
@@ -7918,12 +7834,10 @@ export function HostPage({
           remoteConnected={remoteConnected}
           createModelPicker={createModelPicker}
           createModelLoading={createModelLoading}
-          botPresets={remoteConnected && remoteIdentity && remoteClientRef.current ? centerBotPresets : []}
-          selectedPresetId={selectedCreatePresetId}
+          botPresets={createPresets}
+          selectedPreset={selectedCreatePreset}
           onSelectPreset={handleSelectCreatePreset}
           action={action}
-          primaryBackNotice={primaryBackNotice}
-          onDismissPrimaryBackNotice={() => setPrimaryBackNotice(null)}
           onBack={() => {
             if (!popScreen()) nav.resetTo({ screen: 'hub' });
           }}
@@ -8122,6 +8036,8 @@ export function HostPage({
           roomMemberCandidates={roomMemberCandidates}
           knownBots={knownBots}
           onMarkRoomHistoryViewed={markRoomHistoryViewed}
+          onDmRows={onDmRows}
+          dmUnread={unreadConversationKeys}
           roomSettingsOpen={roomSettingsOpen}
           onRoomSettingsOpenChange={setRoomSettingsOpen}
           onRoomDeleted={deletedScopeId => {
@@ -8250,15 +8166,18 @@ export function HostPage({
         />
       )}
 
-      {modelTarget && activeBot?.key === modelTarget.botKey && activeBot.botId === modelTarget.botId &&
-        activeCenter === modelTarget.center && remoteConnected && remoteIdentity?.generation === modelTarget.identity.generation &&
-        (activeBot.hostKind === 'local' ? localHost?.deviceId : activeBot.hostId) === modelTarget.identity.targetDeviceId &&
+      {modelTarget && modelTarget.account === scopeAccountKey && activeBot?.key === modelTarget.botKey && activeBot.botId === modelTarget.botId &&
+        (activeBot.hostKind === 'local' ? confirmedLocalId : activeBot.hostId) === modelTarget.identity.targetDeviceId &&
         (screen === 'chat' || screen === 'bot-profile' || screen === 'bot-profile-manage' || (screen === 'bot-edit' && editMode === 'edit')) &&
-        (modelTarget.tab === 'capabilities' ? (
+        (!modelIdentity ? (
+          <SettingsSheet title={modelTarget.tab === 'model' ? t('模型设置', 'Model') : t('能力', 'Capabilities')} onClose={closeModelTarget}>
+            <p role="status">{t('连接中断，正在恢复…', 'Connection interrupted; recovering…')}</p>
+          </SettingsSheet>
+        ) : modelTarget.tab === 'capabilities' ? (
           <CapabilitiesPage
-            key={`${modelTarget.center}|${modelTarget.botKey}|${modelTarget.identity.generation}|capabilities`}
+            key={`${modelTarget.center}|${modelTarget.botKey}|${modelIdentity.generation}|capabilities`}
             api={modelTarget.api}
-            identity={modelTarget.identity}
+            identity={modelIdentity}
             deviceId={modelTarget.identity.targetDeviceId}
             botId={modelTarget.botId}
             botName={activeBot.role}
@@ -8275,9 +8194,9 @@ export function HostPage({
           />
         ) : (
           <MobileModelSettingsHost
-            key={`${modelTarget.center}|${modelTarget.botKey}|${modelTarget.identity.generation}|model`}
+            key={`${modelTarget.center}|${modelTarget.botKey}|model`}
             api={modelTarget.api}
-            identity={modelTarget.identity}
+            identity={modelIdentity}
             botId={modelTarget.botId}
             onOpenCenterAdmin={() => {
               setModelTarget(null);
@@ -8379,7 +8298,6 @@ export function HostPage({
                     ];
                   }
                   const canPin = bot.key !== primaryBot?.key;
-                  const canArchiveOrDelete = !bot.isPrimary;
                   const pKey = botPinKey(bot);
                   const pinned = chatPins.isPinned(pKey);
                   return [
@@ -8405,32 +8323,10 @@ export function HostPage({
                       icon: <MessageSquare size={16} />,
                       onSelect: () => openBotDmList(bot),
                     },
-                    ...(canArchiveOrDelete
-                      ? [
-                          {
-                            key: 'bot-archive',
-                            label: t('归档 Bot', 'Archive Bot'),
-                            icon: <Archive size={16} />,
-                            onSelect: () => requestArchiveBot(bot),
-                          },
-                          {
-                            key: 'bot-delete',
-                            label: t('永久删除 Bot', 'Permanently Delete Bot'),
-                            icon: <Trash2 size={16} />,
-                            danger: true,
-                            onSelect: () => requestDeleteBot(bot),
-                          },
-                        ]
-                      : []),
                   ];
                 })()
               : undefined
         }
-        onViewPrivateChats={() => {
-          const bot = hubContextMenu?.bot;
-          if (bot) openBotDmList(bot);
-          else setHubContextMenu(null);
-        }}
       />
 
       {/* 聊天消息气泡长按底部操作表（移动端 coarse 指针） */}
@@ -8446,16 +8342,12 @@ export function HostPage({
               label: t('复制', 'Copy'),
               icon: <Copy size={18} />,
               onSelect: () => {
-                if (navigator.clipboard?.writeText) {
-                  void navigator.clipboard.writeText(copyText).then(
-                    () => {
-                      const msg = t('已复制', 'Copied');
-                      setClearNotice(msg);
-                      window.setTimeout(() => setClearNotice(prev => (prev === msg ? '' : prev)), 1800);
-                    },
-                    () => {},
-                  );
-                }
+                void copyToClipboard(copyText).then(ok => notify({
+                  id: 'chat-message-copy',
+                  tone: ok ? 'success' : 'error',
+                  title: ok ? t('已复制', 'Copied') : t('复制失败', 'Copy failed'),
+                  durationMs: ok ? 1800 : undefined,
+                }));
               },
             });
             if (!activeBot.archivedAt && !activeEditing) {

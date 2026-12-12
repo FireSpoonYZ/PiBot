@@ -1,23 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
-import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
-import {
-  BotHost,
-  type HostSubmission,
-  type QueuedTurnItem,
-  type TurnDeliveryMode,
-} from '../native';
+import { BotHost, type TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
 import { useReceiptRecovery } from '../useReceiptRecovery';
 import { sameBrokerTarget } from '../connection/identity.ts';
-import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput } from '../connection/composerReceipt.ts';
-import { useChatComposer } from '../../../desktop/web/src/chatComposer';
-import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDelivery';
+import { composerReceiptIdentityCurrent, readComposerReceipt, sameComposerInput, type ReconcileOutcome } from '../connection/composerReceipt.ts';
+import { useChatComposer } from '../chatComposer';
+import { settleComposerAttempt } from '../chatComposerDelivery';
+import type { RemoteRequestInput, RemoteRequestUpdate } from '../hub/chatPending';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
-  PendingRecord,
 } from '../../../host-core/index.js';
 import {
   FileMentionEditor,
@@ -32,24 +25,15 @@ import {
   type FileMentionEditorHandle,
 } from '../center-files';
 import {
-  canSteerBotActivity,
   resolveComposerActionKind,
   type BotActivity,
 } from '../botActivity';
-import {
-  mergeQueuedStripItems,
-  type UnifiedQueuedStripItem,
-} from '../composerFlowControl';
 import { canDispatchPrimaryChatSlash, formatQuoteReplyPrefix, preparePrimaryChatSend } from '../composer-enhancements/primaryChatSend';
-import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, type CaptureRemoteQueueEditor, type QueueRecallMode } from '../queuedRecall';
-import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
+import { isQueueRecallEditorCurrent, type CaptureRemoteQueueEditor } from '../queuedRecall';
+import type { QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
-  createPastedTextAttachment,
-  getSteerModifierLabel,
   shouldConvertPasteToTextPill,
-  useModifierSteerPreview,
-  type PastedTextAttachment,
 } from '../composer-enhancements';
 import {
   IMAGE_MAX_COUNT,
@@ -67,18 +51,13 @@ import {
 import { errorText, useText } from '../ui';
 import { SmoothExpand } from '../layout';
 import { useNotice, type NoticeTone } from '../notice';
-import { SendButtonIcon } from '../SendButtonIcon';
 import {
   appendTextToBodyParts,
   useSlashAutocomplete,
   uuid,
   type SlashCommandName,
 } from '../hub/shared';
-import {
-  ConditionDock,
-  ConfirmDialog,
-  type ConditionDockItem,
-} from '../components/ui';
+import { ComposerActions, ComposerShell } from '../components/ComposerActions';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
   useIsCoarsePointer,
@@ -89,15 +68,17 @@ import {
 } from './types';
 
 export interface RemotePendingComposerProps {
+  visible: boolean;
   api: DesktopPanelApi;
   identity: DesktopIdentity;
   botId: string;
+  conversationId?: string | null;
   botRole: string;
   editorSession: number;
   queueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   activity: BotActivity;
-  turnAdmission?: { requestId: string; phase: string } | null;
-  liveQueuedItems?: readonly QueuedTurnItem[];
+  onRecallLatest?: () => void;
+  canSteerRemote: boolean;
   editingTurn?: ActiveEditingTurn | null;
   canSubmitEdit: boolean;
   editSubmitting?: boolean;
@@ -111,31 +92,18 @@ export interface RemotePendingComposerProps {
   stopping?: boolean;
   online: boolean;
   onOffline(): void;
+  composerMeta: ReactNode;
   composerMenuOpen: boolean;
-  onToggleComposerMenu(): void;
+  onComposerMenuChange(open: boolean): void;
   /** 执行 /clear 与 /compact；true 表示服务端已成功（可清命令输入），false 表示 UI 已切走后不再报错的过期结果。 */
   onRunCommand(command: SlashCommandName): Promise<boolean>;
   /** 顶栏菜单等 Host 侧发起的命令执行中：锁住输入与发送，避免绕过。 */
   commandBusy?: boolean;
-  /** 停止此 Bot：调用方等待 Promise；失败由调用方统一提示，此处不吞错。 */
-  onAbort(): Promise<unknown>;
-  onRequestStop(stop: () => void): void;
-  onAccepted(receipt: HostSubmission): void;
-  onStarted(
-    requestId: string,
-    text: string,
-    attachmentIds: string[] | undefined,
-    delivery?: TurnDeliveryMode,
-    bodyParts?: BodyPart[],
-  ): void;
-  onPersist(requestId: string): boolean;
-  onQueued(requestId: string, pendingId: string): void;
+  onRequestStop(): void;
+  updateRemoteRequest(input: RemoteRequestInput, update: RemoteRequestUpdate): boolean;
   pending?: ChatPending;
   readRecoveryEntry(): ChatPendingEntry | undefined;
   blocked: boolean;
-  onUnconfirmed(requestId: string): void;
-  onClearPending(requestId: string): void;
-  onUserSend?(): void;
   pendingQuote?: { seq: number; text: string; mode?: 'quote' | 'append' } | null;
   onConsumedQuote?: () => void;
   pendingFileQuote?: { seq: number; files: CenterFileRecord[] } | null;
@@ -144,9 +112,6 @@ export interface RemotePendingComposerProps {
   onPreviewFile?: (ref: CenterFileRefPart) => void;
   taskContext?: RemoteTaskContext;
   onTaskMessageSent?: (rawText: string, capturedContext?: RemoteTaskContext) => void;
-  floatingDockContainer?: HTMLElement | null;
-  onDockItemsChange?: (items: ConditionDockItem[]) => void;
-  hideInlineEditBanner?: boolean;
   activeQuote?: QuoteReplyItem | null;
   onClearQuote?: () => void;
   onRestoreQuote?: (quote: QuoteReplyItem) => void;
@@ -154,7 +119,25 @@ export interface RemotePendingComposerProps {
   onOpenContext?: () => void;
 }
 
-export function RemotePendingComposer({
+function useRemoteDraft({ api, identity, botId, conversationId, activeQuote }: RemotePendingComposerProps) {
+  const composer = useChatComposer({ api, identity, target: { kind: 'primary', id: botId, conversationId } });
+  // 旧编辑器发起的发送结算时，不能覆盖返回后选中的新引用。
+  const activeQuoteRef = useRef(activeQuote);
+  activeQuoteRef.current = activeQuote;
+
+  return { composer, pastedTexts: composer.pastedTexts, activeQuoteRef };
+}
+
+/** 聊天被资料页覆盖时保留原草稿和在途发送的结算注册，但卸载编辑器及其副作用。 */
+export function RemotePendingComposer(props: RemotePendingComposerProps) {
+  const draft = useRemoteDraft(props);
+  return props.visible ? <RemotePendingEditor {...props} {...draft} /> : null;
+}
+
+function RemotePendingEditor({
+  composer,
+  pastedTexts,
+  activeQuoteRef,
   api,
   identity,
   botId,
@@ -162,8 +145,8 @@ export function RemotePendingComposer({
   editorSession,
   queueEditorRef,
   activity,
-  turnAdmission = null,
-  liveQueuedItems,
+  onRecallLatest,
+  canSteerRemote,
   editingTurn = null,
   canSubmitEdit,
   editSubmitting = false,
@@ -175,22 +158,16 @@ export function RemotePendingComposer({
   stopping = false,
   online,
   onOffline,
+  composerMeta,
   composerMenuOpen,
-  onToggleComposerMenu,
+  onComposerMenuChange,
   onRunCommand,
   commandBusy,
-  onAbort,
   onRequestStop,
-  onAccepted,
-  onStarted,
-  onPersist,
-  onQueued,
+  updateRemoteRequest,
   pending,
   readRecoveryEntry,
   blocked,
-  onUnconfirmed,
-  onClearPending,
-  onUserSend,
   pendingQuote,
   onConsumedQuote,
   pendingFileQuote,
@@ -199,20 +176,15 @@ export function RemotePendingComposer({
   onPreviewFile,
   taskContext,
   onTaskMessageSent,
-  floatingDockContainer,
-  onDockItemsChange,
-  hideInlineEditBanner = false,
   activeQuote = null,
   onClearQuote,
   onRestoreQuote,
   onOpenModel,
   onOpenContext,
-}: RemotePendingComposerProps) {
+}: RemotePendingComposerProps & ReturnType<typeof useRemoteDraft>) {
   const t = useText();
   const { notify, dismiss } = useNotice();
   const coarsePointer = useIsCoarsePointer();
-  const target = useMemo(() => ({ kind: 'primary' as const, id: botId }), [botId]);
-  const composer = useChatComposer({ api, identity, target });
   const composerKeyRef = useRef(composer.key);
   composerKeyRef.current = composer.key;
   const composerTextRef = useRef(composer.text);
@@ -238,17 +210,6 @@ export function RemotePendingComposer({
   const setImageError = useCallback((text: string) => {
     setImageErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
   }, []);
-  const [stopErrorState, setStopErrorState] = useState<{ text: string; seq: number }>({
-    text: '',
-    seq: 0,
-  });
-  const setStopError = useCallback((text: string) => {
-    setStopErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
-  }, []);
-  const [queueBusy, setQueueBusy] = useState(false);
-  const outboxOwner = useMemo(() => ({}), [api, botId, identity.profileId, identity.kind, identity.generation, identity.targetDeviceId]);
-  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
-  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   /** 选图/上传在途：禁重复选择与发送（state 驱动 UI disabled）；归属冻结到发起时的 identity/botId/composerKey。 */
   const [imageUploading, setImageUploading] = useState(false);
   const remoteFetcher = useMemo<AttachmentFetcher>(() => {
@@ -258,7 +219,6 @@ export function RemotePendingComposer({
   const botNoticeKey = taskContext?.botKey || `${identity.profileId}:${identity.targetDeviceId}:${botId}`;
   const errorNoticeId = `remote-composer-error:${botNoticeKey}`;
   const imageErrorNoticeId = `remote-composer-image-error:${botNoticeKey}`;
-  const unsupportedNoticeId = `remote-composer-unsupported:${botNoticeKey}`;
 
   const effectiveText = editingTurn ? editingTurn.text : composer.text;
   const effectiveBodyParts = useMemo<BodyPart[]>(() => {
@@ -273,24 +233,13 @@ export function RemotePendingComposer({
   const effectiveAttachments = editingTurn ? editingTurn.attachments : composer.attachments;
   const editingTurnRef = useRef(editingTurn);
   editingTurnRef.current = editingTurn;
-  const [editBannerMounted, setEditBannerMounted] = useState(Boolean(editingTurn));
   const mountedRef = useRef(true);
   const composerSessionRef = useRef(0);
   const draftSessionRef = useRef(0);
-  const outboxFetchSeqRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
-  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
-  const pastedTextCounterRef = useRef(1);
-  const activeQuoteRef = useRef(activeQuote);
-  activeQuoteRef.current = activeQuote;
 
-  useEffect(() => {
-    setPastedTexts([]);
-    pastedTextCounterRef.current = 1;
-  }, [botId, identity.profileId, identity.targetDeviceId, identity.generation, composer.key]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -324,45 +273,36 @@ export function RemotePendingComposer({
     editingTurn?.entryId,
   ]);
 
-  function captureQueueEditor(ownerCurrent = () => true, mode: QueueRecallMode = 'manual') {
-    const session = mode === 'manual' ? composerSessionRef : draftSessionRef;
-    const seq = session.current;
-    return composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
-      mode,
-      () => mountedRef.current && session.current === seq && ownerCurrent(),
-      () => Boolean(editingTurnRef.current),
-    ));
-  }
   useLayoutEffect(() => {
-    queueEditorRef.current = (owner, current, mode = 'manual') => owner.api === api && owner.botId === botId && sameBrokerTarget(owner.identity, identity)
-      ? captureQueueEditor(current, mode) : null;
+    queueEditorRef.current = (owner, current, mode = 'manual', restore = true) => {
+      if (owner.api !== api || owner.botId !== botId || !sameBrokerTarget(owner.identity, identity)) return null;
+      if (mode === 'manual' && restore && (composer.attempt || blocked)) {
+        setNotice(t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'), 'warning');
+        return null;
+      }
+      const session = mode === 'manual' ? composerSessionRef : draftSessionRef;
+      const seq = session.current;
+      const editor = composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
+        mode,
+        () => mountedRef.current && session.current === seq && current(),
+        () => Boolean(editingTurnRef.current),
+      ));
+      return { ...editor, focus: () => editorRef.current?.focus() };
+    };
     return () => { queueEditorRef.current = null; };
   });
 
   useEffect(() => {
-    if (editingTurn) {
-      setEditBannerMounted(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setEditBannerMounted(false), 240);
-    return () => window.clearTimeout(timer);
-  }, [editingTurn]);
-
-  const primaryErrorText = noticeState.text || stopErrorState.text;
-  const primaryErrorTone: NoticeTone = noticeState.text ? noticeState.tone : 'error';
-  const primaryErrorSeq = noticeState.text ? noticeState.seq : stopErrorState.seq;
-
-  useEffect(() => {
-    if (primaryErrorText) {
+    if (noticeState.text) {
       notify({
         id: errorNoticeId,
-        tone: primaryErrorTone,
-        title: primaryErrorText,
+        tone: noticeState.tone,
+        title: noticeState.text,
       });
     } else {
       dismiss(errorNoticeId);
     }
-  }, [primaryErrorText, primaryErrorTone, primaryErrorSeq, errorNoticeId, notify, dismiss]);
+  }, [noticeState.text, noticeState.tone, noticeState.seq, errorNoticeId, notify, dismiss]);
 
   useEffect(() => {
     if (imageErrorState.text) {
@@ -380,9 +320,8 @@ export function RemotePendingComposer({
     return () => {
       dismiss(errorNoticeId);
       dismiss(imageErrorNoticeId);
-      dismiss(unsupportedNoticeId);
     };
-  }, [errorNoticeId, imageErrorNoticeId, unsupportedNoticeId, dismiss]);
+  }, [errorNoticeId, imageErrorNoticeId, dismiss]);
 
   useEffect(() => {
     if (!pendingQuote || editingTurn || composer.attempt || blocked) return;
@@ -446,37 +385,6 @@ export function RemotePendingComposer({
       requestAnimationFrame(() => editorRef.current?.focus());
     }
   }, [editingTurn?.entryId]);
-
-  const refreshOutboxPending = useCallback(async () => {
-    const seq = ++outboxFetchSeqRef.current;
-    try {
-      const { records } = await listPendingForRecall({ api, identity, botId });
-      if (!mountedRef.current || outboxFetchSeqRef.current !== seq) return;
-      setOutboxPage({ owner: outboxOwner, records });
-    } catch {
-      // Ignore local outbox read errors
-    }
-  }, [api, identity, botId, outboxOwner]);
-
-  useEffect(() => {
-    void refreshOutboxPending();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshOutboxPending();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [refreshOutboxPending]);
-
-  const queuedStripItems = useMemo(() => {
-    const items = mergeQueuedStripItems(liveQueuedItems, outboxPendingItems, botId, identity.targetDeviceId);
-    const hiddenIds = new Set<string>();
-    if (turnAdmission && turnAdmission.phase !== 'queued') {
-      hiddenIds.add(turnAdmission.requestId);
-    }
-    if (activity.phase === 'preparing' && activity.requestId) {
-      hiddenIds.add(activity.requestId);
-    }
-    return hiddenIds.size > 0 ? items.filter(item => !hiddenIds.has(item.requestId)) : items;
-  }, [liveQueuedItems, outboxPendingItems, botId, identity.targetDeviceId, turnAdmission, activity.phase, activity.requestId]);
 
   /** Tauri（Android）界面才有原生选图/拍照；浏览器走 input type=file。 */
   const inTauriUi = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
@@ -626,7 +534,6 @@ export function RemotePendingComposer({
   const slashBusyRef = useRef(false);
   const sending = useRef(false);
   const [sendingNow, setSendingNow] = useState(false);
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const editorRef = useRef<FileMentionEditorHandle | null>(null);
   const composerRowRef = useRef<HTMLDivElement | null>(null);
 
@@ -711,70 +618,28 @@ export function RemotePendingComposer({
       if (mountedRef.current) setFileUploading(false);
     }
   }, [filesTransport, fileUploading, composer, onChangeEditTurn, notify, botNoticeKey, t]);
-  /** 停止与发送并存、独立：不被 attempt/上传/action.busy 锁禁，只防重复。 */
-  const stopBusy = Boolean(stopping);
-  const runAbort = async () => {
-    if (stopBusy) return;
-    const session = draftSessionRef.current;
-    setNotice('');
-    setStopError('');
-    try {
-      await onAbort();
-    } catch (error) {
-      if (mountedRef.current && draftSessionRef.current === session) setStopError(errorText(error));
-    } finally {
-      if (mountedRef.current && draftSessionRef.current === session) void refreshOutboxPending();
-    }
-  };
 
-  const recallRemoteQueuedItems = async (items: readonly UnifiedQueuedStripItem[], restore = true) => {
-    if (queueBusy || stopBusy) return;
-    if (restore && (composer.attempt || blocked)) {
-      setNotice(t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'), 'warning');
-      return;
-    }
-    const editor = captureQueueEditor();
-    if (!editor.current()) return;
-    setQueueBusy(true);
-    setNotice('');
+  const commitDisposition = (input: RemoteRequestInput,
+    outcome: Pick<ReconcileOutcome, 'disposition' | 'receipt' | 'errorCode' | 'recordId'>,
+    notice: 'send' | 'recovery' | null) => {
+    const { disposition, errorCode } = outcome;
     try {
-      const target = { editor, botId, outbox: { api, identity, botId }, fetchAttachment: remoteFetcher, onConfirmed: onClearPending, t };
-      const confirmed = await recallQueuedSnapshot(target, items, requestId => {
-        if (!online || !api.transportConnected) throw new Error(t('目标设备离线。', 'Target offline.'));
-        return api.call(identity, 'withdrawQueued', { botId, requestId });
-      }, restore);
-      if (restore && confirmed.length && editor.current()) editorRef.current?.focus();
+      if (!updateRemoteRequest(input, outcome) || !notice) return false;
     } catch (error) {
-      if (editor.current()) setNotice(errorText(error));
-    } finally {
-      if (editor.current()) void refreshOutboxPending();
-      if (mountedRef.current) setQueueBusy(false);
+      if (!outcome.receipt) throw error;
+      api.reportError(error);
+      return false;
     }
-  };
-
-  const steerRemoteQueuedItem = async (item: UnifiedQueuedStripItem) => {
-    if (queueBusy || item.source !== 'host' || !canSteerRemote) return;
-    if (!online || !api.transportConnected) {
-      onOffline();
-      return;
+    if (disposition === 'rejected') {
+      setNotice(errorCode === 'AGY_HISTORY_CHANGED'
+        ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
+        : t('请求未被接收，详情见发送记录。', 'The request was not accepted. See Send Records for details.'), 'warning');
+    } else if (disposition === 'queued') {
+      setNotice(notice === 'send'
+        ? t('消息仍在待发送列表中，请显式发送。', 'Message remains in the pending queue. Send it explicitly.')
+        : t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
     }
-    setQueueBusy(true);
-    setNotice('');
-    try {
-      await api.call(identity, 'steerQueued', { botId, requestId: item.requestId });
-    } catch (error) {
-      if (mountedRef.current) setNotice(errorText(error));
-    } finally {
-      if (mountedRef.current) setQueueBusy(false);
-    }
-  };
-
-  const reportRejected = (requestId: string, errorCode?: string, showNotice = true) => {
-    onClearPending(requestId);
-    if (!showNotice || !mountedRef.current) return;
-    setNotice(errorCode === 'AGY_HISTORY_CHANGED'
-      ? t('跨服务商切换模型后无法继续原对话，请先输入 /clear 开启新会话。', 'Use /clear to start a new session after switching providers.')
-      : t('请求未被接收，详情见发送记录。', 'The request was not accepted. See Send Records for details.'), 'warning');
+    return true;
   };
 
   const attempt = composer.attempt;
@@ -788,10 +653,10 @@ export function RemotePendingComposer({
   useEffect(() => {
     if (!unresolved || !submitted || recoveredAttempt.current === unresolved.id ||
         (pending && (pending.requestId !== submitted.requestId || pending.botKey !== ownerKey || pending.phase === 'accepted'))) return;
+    if (!pending && !updateRemoteRequest(submitted, { start: 'recovering', pendingId: unresolved.pendingId })) return;
+    if (pending?.phase === 'sending') updateRemoteRequest(submitted, { disposition: 'unconfirmed', recordId: unresolved.pendingId });
     recoveredAttempt.current = unresolved.id;
-    if (!pending) onStarted(submitted.requestId, submitted.text, submitted.attachments, submitted.delivery, submitted.bodyParts);
-    if (pending?.phase !== 'recovering') onUnconfirmed(submitted.requestId);
-  }, [unresolved, submitted, pending, ownerKey, onStarted, onUnconfirmed]);
+  }, [unresolved, submitted, pending, ownerKey, updateRemoteRequest]);
 
   useReceiptRecovery(JSON.stringify([composer.key, identity.generation, pending?.scopeKey, requestId]), Boolean(composer.key && requestId),
     online && api.transportConnected, async active => {
@@ -801,28 +666,18 @@ export function RemotePendingComposer({
       const input = { kind: 'primary' as const, targetDeviceId: identity.targetDeviceId, botId, requestId, text: pending.text,
         bodyParts: pending.bodyParts, attachments: pending.attachments, delivery: pending.delivery };
       if (submitted && !sameComposerInput(input, submitted)) return;
-      const sameView = () => mountedRef.current && composerKeyRef.current === composer.key && readRecoveryEntry() === entry &&
-        !sending.current && composerReceiptIdentityCurrent(api, identity);
+      const session = composerSessionRef.current;
+      const sameView = () => mountedRef.current && session === composerSessionRef.current && composerKeyRef.current === composer.key &&
+        readRecoveryEntry() === entry && !sending.current && composerReceiptIdentityCurrent(api, identity);
       const current = () => active() && sameView();
       const outcome = unresolved
         ? await composer.reconcile({ key: composer.key, attemptId: unresolved.id }, { current, silent: true, pendingId: pending.pendingId, knownReceipt: entry.receipt })
         : await readComposerReceipt(api, identity, input, pending.pendingId ?? null, () => !composerAttemptRef.current && current(), entry.receipt);
       // Finishing the hot handle can itself stop the poll; the parent entry still fences its UI effects.
       if (!sameView() || (!unresolved && (!active() || composerAttemptRef.current))) return;
-      if (outcome.action !== 'finished') {
-        if (outcome.recordId && !pending.pendingId) onQueued(requestId, outcome.recordId);
-        return;
+      if (outcome.action === 'finished' || (outcome.recordId && !pending.pendingId)) {
+        commitDisposition(submitted ?? input, outcome, 'recovery');
       }
-      if (outcome.disposition === 'rejected') reportRejected(requestId, outcome.errorCode ?? undefined);
-      else if (outcome.receipt) {
-        if (outcome.receipt !== entry.receipt) onAccepted(outcome.receipt);
-      } else {
-        onClearPending(requestId);
-        if (outcome.disposition === 'queued') {
-          setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
-        }
-      }
-      void refreshOutboxPending();
     });
 
   // 命令先等后端成功，成功后才清空当前输入；失败/离线不宣称已保存，仅保留本会话当前输入框内容。
@@ -835,6 +690,7 @@ export function RemotePendingComposer({
     }
     const textBefore = composerTextRef.current;
     const keyBefore = composerKeyRef.current;
+    const resumeDraft = composer.suspendCommandDraft(command);
     slashBusyRef.current = true;
     setSlashBusy(command);
     // 进度提示由 Host 的 clearNotice（status）统一展示；此处不重复写错误卡片。
@@ -853,14 +709,12 @@ export function RemotePendingComposer({
           draftSessionRef.current += 1;
           composer.editText('');
         }
-        if (mountedRef.current) {
-          setNotice('');
-          if (command === '/clear') setStopError('');
-        }
+        if (mountedRef.current) setNotice('');
       }
     } catch (error) {
       if (mountedRef.current) setNotice(errorText(error));
     } finally {
+      resumeDraft?.();
       slashBusyRef.current = false;
       if (mountedRef.current) setSlashBusy(undefined);
     }
@@ -873,7 +727,6 @@ export function RemotePendingComposer({
     pastedTexts,
     quoteText: activeQuote?.text,
     taskPrefix: taskContext?.prefix,
-    filePathLines: composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`),
   };
   const slash = useSlashAutocomplete({
     text: effectiveText,
@@ -885,15 +738,8 @@ export function RemotePendingComposer({
     onOpenContext,
   });
 
-  const waitingForReceipt =
-    sendingNow ||
-    blocked ||
-    Boolean(composer.attempt && composer.attempt.phase !== 'not-sent');
-  const isRemoteSending =
-    waitingForReceipt ||
-    Boolean(editSubmitting) ||
-    pending?.phase === 'sending' ||
-    Boolean(composer.attempt && (composer.attempt.phase === 'locked' || composer.attempt.phase === 'enqueued'));
+  const waitingForReceipt = sendingNow || blocked || Boolean(composer.attempt);
+  const isRemoteSending = waitingForReceipt || Boolean(editSubmitting) || pending?.phase === 'sending';
   const hasRemotePastedTexts = !editingTurn && pastedTexts.length > 0;
   const hasRemoteDraft =
     Boolean(effectiveText.trim()) ||
@@ -904,34 +750,13 @@ export function RemotePendingComposer({
     phase: activity.phase,
     online,
     isSending: isRemoteSending,
-    isStopping: stopBusy,
+    isStopping: stopping,
     hasDraft: hasRemoteDraft,
     canStop,
   });
   const isStoppingPhase = remoteComposerAction === 'stopping';
   const isPreLlmPhase = remoteComposerAction === 'loading';
   const isLlmRunningPhase = remoteComposerAction === 'queue' || remoteComposerAction === 'stop';
-  const canSteerRemote = canSteerBotActivity({
-    activity,
-    online: online && api.transportConnected,
-    archived: false,
-    isStopping: stopBusy || isStoppingPhase,
-  });
-  const steerPreviewActive =
-    !coarsePointer &&
-    !editingTurn &&
-    canSteerRemote &&
-    hasRemoteDraft &&
-    !isPreLlmPhase &&
-    !isStoppingPhase &&
-    !waitingForReceipt &&
-    !editSubmitting &&
-    !imageUploading &&
-    !commandLocked &&
-    !blocked &&
-    !composer.attempt;
-  const steerModifierHeld = useModifierSteerPreview(steerPreviewActive);
-  const steerModifierLabel = useMemo(() => getSteerModifierLabel(), []);
   const editReady = canSubmitEdit && online && api.transportConnected && !editSubmitting && !waitingForReceipt &&
     !composer.attempt && !commandLocked && !imageUploading && !fileUploading;
   const send = async (delivery: TurnDeliveryMode = 'followUp') => {
@@ -960,7 +785,6 @@ export function RemotePendingComposer({
     }
     if (!composerReceiptIdentityCurrent(api, identity)) return;
     const { rawText: trimmed, payload } = prepared;
-    const capturedPastedTexts = pastedTexts;
     const capturedQuote = activeQuote;
     const frozenTaskContext = taskContext;
     composerSessionRef.current += 1;
@@ -973,12 +797,6 @@ export function RemotePendingComposer({
       ...payload,
       ...(delivery === 'steer' ? { delivery: 'steer' } : {}),
     }, action => {
-      if (capturedPastedTexts.length) {
-        setPastedTexts(prev => {
-          const rest = prev.filter(item => !capturedPastedTexts.includes(item));
-          return action === 'restore' ? [...capturedPastedTexts, ...rest] : rest;
-        });
-      }
       if (capturedQuote) {
         if (action === 'consume' && activeQuoteRef.current === capturedQuote) onClearQuote?.();
         if (action === 'restore' && (!activeQuoteRef.current || activeQuoteRef.current === capturedQuote)) onRestoreQuote?.(capturedQuote);
@@ -986,174 +804,54 @@ export function RemotePendingComposer({
     });
     if (!started || started.attempt.input.kind !== 'primary') return;
     const input = started.attempt.input;
-    const { requestId } = input;
-    const current = () => mountedRef.current && composerKeyRef.current === started.key && composerReceiptIdentityCurrent(api, identity);
+    const session = composerSessionRef.current;
+    const current = () => mountedRef.current && session === composerSessionRef.current &&
+      composerKeyRef.current === started.key && composerReceiptIdentityCurrent(api, identity);
     sending.current = true;
     setSendingNow(true);
     setNotice('');
     try {
-      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => onQueued(requestId, id), current, async () => {
-        onStarted(requestId, input.text, input.attachments, input.delivery, input.bodyParts);
-        onUserSend?.();
+      const result = await settleComposerAttempt(api, identity, composer, started, ({ id }) => {
+        updateRemoteRequest(input, { pendingId: id });
+      }, current, async () => {
+        const saveFailure = t('无法保存请求，未发送。', 'Cannot save request; not sent.');
+        if (!updateRemoteRequest(input, { start: 'sending' })) throw new Error(saveFailure);
         await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
         if (!current() || !composer.hasAttempt(started.handle)) throw new Error(t('连接或输入框已切换，未发送。', 'Connection or editor changed; not sent.'));
-        if (!onPersist(requestId)) throw new Error(t('无法保存请求，未发送。', 'Cannot save request; not sent.'));
+        if (!updateRemoteRequest(input, { persist: true })) throw new Error(saveFailure);
         if (!api.transportConnected) {
           onOffline();
           throw new Error(t('目标离线，未发送。', 'Target offline; not sent.'));
         }
       });
-      // Ledger callbacks are scoped by the original requestId; transient UI belongs only to its source editor.
       if (result.kind === 'superseded') return;
       if (result.kind === 'not-sent') {
-        onClearPending(requestId);
+        updateRemoteRequest(input, { disposition: result.kind });
         if (current()) setNotice(errorText(result.error));
-      } else if (result.kind === 'queued') {
-        onClearPending(requestId);
-        if (current()) setNotice(t('消息仍在待发送列表中，请显式发送。', 'Message remains in the pending queue. Send it explicitly.'), 'info');
-      } else if (result.kind === 'rejected') {
-        reportRejected(requestId, result.record.lastError?.code, current());
-      } else if (result.kind === 'accepted') {
-        if (result.receipt && composerReceiptIdentityCurrent(api, identity)) {
-          try { onAccepted(result.receipt); }
-          catch (error) { api.reportError(error); }
-        } else onClearPending(requestId);
-        if (current()) mobileHaptic('tick');
-        if (result.receipt && current() && trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
-      } else {
-        onUnconfirmed(requestId);
+        return;
+      }
+      const receipt = result.kind === 'accepted' && composerReceiptIdentityCurrent(api, identity) ? result.receipt : null;
+      const applied = commitDisposition(input, {
+        disposition: result.kind, receipt, recordId: 'record' in result ? result.record.id : null,
+        errorCode: result.kind === 'rejected' ? result.record.lastError?.code ?? null : null,
+      }, current() ? 'send' : null);
+      if (applied && result.kind === 'accepted' && current()) {
+        mobileHaptic('tick');
+        if (receipt && trimmed) onTaskMessageSent?.(trimmed, frozenTaskContext);
       }
     } catch (error) {
       if (current()) setNotice(errorText(error));
     } finally {
       sending.current = false;
       if (mountedRef.current) setSendingNow(false);
-      if (current()) void refreshOutboxPending();
     }
   };
 
-  const dockActionsRef = useRef({
-    composer,
-    outboxOwner,
-    editorSession,
-    recallRemoteQueuedItems,
-    steerRemoteQueuedItem,
-  });
-  dockActionsRef.current = {
-    composer,
-    outboxOwner,
-    editorSession,
-    recallRemoteQueuedItems,
-    steerRemoteQueuedItem,
-  };
-
-  const hasComposerAttempt = Boolean(composer.attempt);
-  const isEditing = Boolean(editingTurn);
-
-  const remoteDockItems = useMemo<ConditionDockItem[]>(() => {
-    const items: ConditionDockItem[] = [];
-
-    if (!isEditing && queuedStripItems.length > 0) {
-      const recall = (snapshot: readonly UnifiedQueuedStripItem[], restore = true) => {
-        const actions = dockActionsRef.current;
-        if (actions.outboxOwner === outboxOwner && actions.editorSession === editorSession) void actions.recallRemoteQueuedItems(snapshot, restore);
-      };
-      items.push({
-        id: 'remote-queue',
-        priority: 30,
-        tone: 'neutral',
-        label: t('排队消息', 'Queue'),
-        badge: queuedStripItems.length,
-        defaultExpanded: true,
-        render: () => (
-          <PendingQueueStrip
-            items={queuedStripItems}
-            disabled={queueBusy || stopBusy}
-            canSteer={canSteerRemote}
-            onRecall={item => recall([item])}
-            onRecallAll={snapshot => recall(snapshot)}
-            onDiscard={item => recall([item], false)}
-            onSteer={canSteerRemote ? (item => void dockActionsRef.current.steerRemoteQueuedItem(item)) : undefined}
-            tr={t}
-          />
-        ),
-      });
-    }
-
-    if (!isEditing && composer.files.length > 0) {
-      items.push({
-        id: 'remote-files',
-        priority: 20,
-        tone: 'neutral',
-        label: t('引用文件', 'Files'),
-        badge: composer.files.length,
-        defaultExpanded: true,
-        render: () => (
-          <div className="grok-composer-files-row remote-composer-files-row">
-            {composer.files.map((file, index) => (
-              <span key={`${file.path}:${index}`} className="grok-model-quick-chip active remote-file-chip">
-                <span className="remote-file-chip-name">{file.name}</span>
-                <button
-                  type="button"
-                  className="remote-file-chip-remove"
-                  disabled={hasComposerAttempt || blocked}
-                  onClick={() => dockActionsRef.current.composer.removeFile(index)}
-                  aria-label={t(`移除文件 ${file.name}`, `Remove file ${file.name}`)}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-          </div>
-        ),
-      });
-    }
-
-    return items;
-  }, [
-    hasComposerAttempt,
-    isEditing,
-    outboxOwner,
-    editorSession,
-    queuedStripItems,
-    queueBusy,
-    stopBusy,
-    canSteerRemote,
-    composer.files,
-    blocked,
-    t,
-  ]);
-
-  useEffect(() => {
-    if (!onDockItemsChange) return;
-    onDockItemsChange(remoteDockItems);
-  }, [onDockItemsChange, remoteDockItems]);
-
-  useEffect(() => {
-    if (!onDockItemsChange) return;
-    return () => {
-      onDockItemsChange([]);
-    };
-  }, [onDockItemsChange]);
-
-  const standaloneDock = !onDockItemsChange && remoteDockItems.length > 0 ? (
-    <ConditionDock items={remoteDockItems} className="remote-condition-dock" />
-  ) : null;
-
-  const voiceOnlyMessage = t('语音输入仅支持本机 Bot', 'Voice input is only available for local Bots');
+  const attachmentLocked = Boolean(composer.attempt) || blocked || commandLocked || editSubmitting;
+  const onPickUpload = filesTransport?.pickAndUpload ? handlePickCenterFiles : undefined;
 
   return (
     <>
-      {standaloneDock
-        ? floatingDockContainer
-          ? createPortal(standaloneDock, floatingDockContainer)
-          : (
-              <div className="remote-composer-inline-dock">
-                {standaloneDock}
-              </div>
-            )
-        : null}
-
       <ComposerSlashPopover
         open={slash.open}
         query={effectiveText}
@@ -1164,266 +862,154 @@ export function RemotePendingComposer({
         anchorRef={composerRowRef}
       />
 
-      {!hideInlineEditBanner ? (
-        <SmoothExpand open={Boolean(editingTurn)}>
-          {editingTurn || editBannerMounted ? (
-            <ComposerEditBanner
-              disabled={!editingTurn || Boolean(editSubmitting)}
-              onCancel={() => onCancelEditTurn?.()}
-              tr={t}
+      <div className="grok-composer-previews">
+        <SmoothExpand open={uploadItems.length > 0}>
+          {uploadItems.length > 0 ? (
+            <div style={{ marginBottom: 6 }}>
+              <UploadProgressStrip
+                items={uploadItems}
+                onCancel={
+                  filesTransport?.cancelUpload
+                    ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
+                    : undefined
+                }
+                onDismiss={taskId => setUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
+              />
+            </div>
+          ) : null}
+        </SmoothExpand>
+
+        <SmoothExpand open={hasRemotePastedTexts}>
+          {hasRemotePastedTexts ? (
+            <TextAttachmentPills
+              attachments={pastedTexts}
+              disabled={attachmentLocked}
+              onRemove={composer.removePastedText}
             />
           ) : null}
         </SmoothExpand>
-      ) : null}
 
-      <SmoothExpand open={uploadItems.length > 0}>
-        {uploadItems.length > 0 ? (
-          <div style={{ marginBottom: 6 }}>
-            <UploadProgressStrip
-              items={uploadItems}
-              onCancel={
-                filesTransport?.cancelUpload
-                  ? taskId => void filesTransport.cancelUpload!(taskId).catch(() => {})
-                  : undefined
-              }
-              onDismiss={taskId => setUploadItems(prev => prev.filter(item => item.taskId !== taskId))}
-            />
-          </div>
-        ) : null}
-      </SmoothExpand>
-
-      <SmoothExpand open={hasRemotePastedTexts}>
-        {hasRemotePastedTexts ? (
-          <TextAttachmentPills
-            attachments={pastedTexts}
-            disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
-            onRemove={id => setPastedTexts(prev => prev.filter(item => item.id !== id))}
-          />
-        ) : null}
-      </SmoothExpand>
-
-      <SmoothExpand open={effectiveAttachments.length > 0}>
-        {effectiveAttachments.length > 0 ? (
-          <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
-            {effectiveAttachments.map((att, index) => (
-              <ImageAttachmentThumb
-                key={att.id}
-                attachment={att}
-                fetcher={remoteFetcher}
-                disabled={Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
-                onRemove={() => {
-                  if (editingTurn) {
-                    onChangeEditTurn?.({ attachments: editingTurn.attachments.filter((_, i) => i !== index) });
-                  } else {
-                    composer.removeAttachment(index);
-                  }
-                }}
-                t={t}
-              />
-            ))}
-          </div>
-        ) : null}
-      </SmoothExpand>
-
-      <div ref={composerRowRef} className="grok-composer-row">
-        <ComposerPlusMenu
-          open={composerMenuOpen}
-          onOpenChange={next => {
-            if (next !== composerMenuOpen) onToggleComposerMenu();
-          }}
-          inTauriUi={inTauriUi}
-          imageDisabled={
-            effectiveAttachments.length >= IMAGE_MAX_COUNT ||
-            imageUploading ||
-            Boolean(composer.attempt) ||
-            blocked ||
-            commandLocked ||
-            Boolean(editSubmitting)
-          }
-          onPickPhotos={() => pickRemoteImages('photos')}
-          onPickCamera={() => pickRemoteImages('camera')}
-          clearDisabled={Boolean(editingTurn)}
-          onRequestClear={() => setClearConfirmOpen(true)}
-        />
-
-        <div className={`grok-composer-pill${editingTurn ? ' is-editing' : ''}`}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <FileMentionEditor
-              editorRef={editorRef}
-              valueParts={effectiveBodyParts}
-              onChange={(nextParts, plainText) => {
-                if (editingTurn) {
-                  onChangeEditTurn?.({
-                    text: plainText,
-                    bodyParts: hasCenterFileRefs(nextParts) ? nextParts : undefined,
-                  });
-                } else {
-                  composer.editBodyParts(nextParts);
-                }
-              }}
-              transport={filesTransport}
-              disabled={Boolean(editSubmitting) || commandLocked || (!editingTurn && (Boolean(composer.attempt) || blocked))}
-              placeholder={
-                editingTurn
-                  ? t('修改消息内容…', 'Edit message…')
-                  : botRole.length > 8
-                    ? t('发消息…', 'Message…')
-                    : t(`向 ${botRole} 发消息…`, `Message ${botRole}…`)
-              }
-              slashActive={slash.open}
-              submitOnEnter={!coarsePointer}
-              onSubmit={() => void send('followUp')}
-              onPickUpload={filesTransport?.pickAndUpload ? () => void handlePickCenterFiles() : undefined}
-              onClickFile={onPreviewFile}
-              onPasteImages={files => pickRemoteImages('photos', files)}
-              onPaste={e => {
-                if (editingTurn || Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)) return;
-                const items = e.clipboardData?.items;
-                if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
-                const plain = e.clipboardData?.getData('text/plain') ?? '';
-                if (!plain || !shouldConvertPasteToTextPill(plain)) return;
-                e.preventDefault();
-                const nextIdx = pastedTextCounterRef.current++;
-                setPastedTexts(prev => [...prev, createPastedTextAttachment(plain, nextIdx)]);
-              }}
-              ariaLabel={t('消息', 'Message')}
-              onKeyDown={e => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Escape' && editingTurn && !editSubmitting) {
-                  e.preventDefault();
-                  onCancelEditTurn?.();
-                  return;
-                }
-                if (e.altKey && e.key === 'ArrowUp' && !editingTurn && queuedStripItems.length > 0 && !queueBusy) {
-                  e.preventDefault();
-                  void recallRemoteQueuedItems([queuedStripItems[queuedStripItems.length - 1]]);
-                  return;
-                }
-                if (slash.onKeyDown(e)) return;
-                if (e.key === 'Escape' && !editingTurn && activeQuote) {
-                  e.preventDefault();
-                  onClearQuote?.();
-                  return;
-                }
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void send(canSteerRemote ? 'steer' : 'followUp');
-                }
-              }}
-            />
-          </div>
-
-          {filesTransport?.pickAndUpload ? (
-            <button
-              type="button"
-              className="grok-composer-mic-inline"
-              aria-label={t('上传中心文件', 'Upload file to Center')}
-              title={coarsePointer ? undefined : t('上传中心文件', 'Upload file to Center')}
-              disabled={fileUploading || Boolean(composer.attempt) || blocked || commandLocked || Boolean(editSubmitting)}
-              onClick={() => void handlePickCenterFiles()}
-            >
-              <Paperclip size={18} aria-hidden="true" />
-            </button>
+        <SmoothExpand open={effectiveAttachments.length > 0}>
+          {effectiveAttachments.length > 0 ? (
+            <div className="attachments" role="group" aria-label={t('附件', 'Attachments')}>
+              {effectiveAttachments.map((att, index) => (
+                <ImageAttachmentThumb
+                  key={att.id}
+                  attachment={att}
+                  fetcher={remoteFetcher}
+                  disabled={attachmentLocked}
+                  onRemove={() => {
+                    if (editingTurn) {
+                      onChangeEditTurn?.({ attachments: editingTurn.attachments.filter((_, i) => i !== index) });
+                    } else {
+                      composer.removeAttachment(index);
+                    }
+                  }}
+                  t={t}
+                />
+              ))}
+            </div>
           ) : null}
-
-          {!editingTurn && !hasRemoteDraft && !showComposerStop && !isStoppingPhase && (
-            <button
-              type="button"
-              className="grok-composer-mic-inline is-unsupported"
-              aria-disabled="true"
-              aria-label={voiceOnlyMessage}
-              title={coarsePointer ? undefined : voiceOnlyMessage}
-              onClick={() =>
-                notify({
-                  id: unsupportedNoticeId,
-                  tone: 'warning',
-                  title: voiceOnlyMessage,
-                  durationMs: 3000,
-                })
-              }
-            >
-              <Mic size={19} aria-hidden="true" />
-            </button>
-          )}
-
-          <div className="grok-composer-actions">
-            {editingTurn && onCancelEditTurn ? (
-              <button
-                type="button"
-                className="grok-composer-edit-cancel-btn"
-                aria-label={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                title={t('取消编辑 (Esc)', 'Cancel editing (Esc)')}
-                disabled={Boolean(editSubmitting)}
-                onClick={onCancelEditTurn}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            ) : null}
-            {isStoppingPhase ? (
-              <button
-                type="button"
-                className="grok-composer-action-pill stop"
-                aria-label={t('正在停止…', 'Stopping…')}
-                disabled
-              >
-                <RefreshCw size={14} className="grok-spin" />
-              </button>
-            ) : (
-              <>
-                {!(isPreLlmPhase || waitingForReceipt || editSubmitting) && hasRemoteDraft ? (
-                  <>
-                    {!editingTurn && canSteerRemote ? (
-                      <button
-                        type="button"
-                        className={`grok-composer-steer-btn${steerModifierHeld ? ' is-steer-preview' : ''}`}
-                        data-steer-preview={steerModifierHeld ? 'true' : undefined}
-                        aria-label={t('打断并立即发送', 'Interrupt & send immediately')}
-                        title={coarsePointer ? undefined : t(`打断并立即发送 (${steerModifierLabel}+Enter)`, `Interrupt & send immediately (${steerModifierLabel}+Enter)`)}
-                        disabled={waitingForReceipt || imageUploading || Boolean(composer.attempt) || blocked || commandLocked}
-                        onClick={() => void send('steer')}
-                      >
-                        <Zap size={16} />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="grok-composer-action-pill send"
-                      disabled={(Boolean(editingTurn) && !editReady) || waitingForReceipt || Boolean(editSubmitting) || (!effectiveText.trim() && !hasRemoteFileRefs && effectiveAttachments.length === 0 && !hasRemotePastedTexts) || imageUploading || (!editingTurn && (Boolean(composer.attempt) || blocked)) || commandLocked}
-                      onClick={() => void send('followUp')}
-                      aria-label={editingTurn ? t('保存并重发', 'Save & resend') : isLlmRunningPhase ? t('排队发送', 'Queue message') : t('发送', 'Send')}
-                    >
-                      <SendButtonIcon busy={false} />
-                    </button>
-                  </>
-                ) : null}
-                {showComposerStop ? (
-                  <button
-                    type="button"
-                    className="grok-composer-action-pill stop"
-                    aria-label={t('停止此 Bot', 'Stop this bot')}
-                    onClick={() => onRequestStop(runAbort)}
-                  >
-                    <Square size={15} />
-                  </button>
-                ) : null}
-              </>
-            )}
-          </div>
-        </div>
+        </SmoothExpand>
       </div>
-      <ConfirmDialog
-        open={clearConfirmOpen}
-        title={t('清空对话历史', 'Clear Conversation History')}
-        description={t('确定要清空当前对话记录并重置上下文吗？此操作不可撤销。',
-          'Clear the current conversation history and reset context? This cannot be undone.')}
-        danger
-        onCancel={() => setClearConfirmOpen(false)}
-        onConfirm={() => {
-          mobileHaptic('confirm');
-          setClearConfirmOpen(false);
-          void runCommand('/clear');
-        }}
-      />
+
+      <ComposerShell
+        rowRef={composerRowRef}
+        editing={Boolean(editingTurn)}
+        attachment={
+          <ComposerPlusMenu
+            open={composerMenuOpen}
+            onOpenChange={onComposerMenuChange}
+            inTauriUi={inTauriUi}
+            imageDisabled={attachmentLocked || imageUploading || effectiveAttachments.length >= IMAGE_MAX_COUNT}
+            onPickImages={pickRemoteImages}
+            fileDisabled={attachmentLocked || fileUploading}
+            onPickUpload={onPickUpload}
+          />
+        }
+        meta={composerMeta}
+        actions={
+          <ComposerActions
+            hasDraft={hasRemoteDraft}
+            editing={Boolean(editingTurn)}
+            editSubmitting={editSubmitting}
+            waiting={isPreLlmPhase || waitingForReceipt}
+            sendDisabled={!online || !api.transportConnected || (editingTurn ? !editReady : imageUploading || commandLocked)}
+            queue={isLlmRunningPhase}
+            canSteer={canSteerRemote}
+            coarsePointer={coarsePointer}
+            showStop={showComposerStop}
+            stopping={isStoppingPhase}
+            onSend={send}
+            onCancelEdit={onCancelEditTurn}
+            onStop={onRequestStop}
+          />
+        }
+      >
+        <FileMentionEditor
+          key={composer.editorKey}
+          editorRef={editorRef}
+          valueParts={effectiveBodyParts}
+          onChange={(nextParts, plainText) => {
+            if (editingTurn) {
+              onChangeEditTurn?.({
+                text: plainText,
+                bodyParts: hasCenterFileRefs(nextParts) ? nextParts : undefined,
+              });
+            } else {
+              composer.editBodyParts(nextParts);
+            }
+          }}
+          transport={filesTransport}
+          disabled={Boolean(editSubmitting) || commandLocked || (!editingTurn && (Boolean(composer.attempt) || blocked))}
+          placeholder={
+            editingTurn
+              ? t('修改消息内容…', 'Edit message…')
+              : botRole.length > 8
+                ? t('发消息…', 'Message…')
+                : t(`向 ${botRole} 发消息…`, `Message ${botRole}…`)
+          }
+          slashActive={slash.open}
+          submitOnEnter={!coarsePointer}
+          onSubmit={() => void send('followUp')}
+          onPickUpload={onPickUpload}
+          onClickFile={onPreviewFile}
+          onPasteImages={files => pickRemoteImages('photos', files)}
+          onPaste={e => {
+            if (editingTurn || attachmentLocked) return;
+            const items = e.clipboardData?.items;
+            if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
+            const plain = e.clipboardData?.getData('text/plain') ?? '';
+            if (!plain || !shouldConvertPasteToTextPill(plain)) return;
+            e.preventDefault();
+            composer.addPastedText(plain);
+          }}
+          ariaLabel={t('消息', 'Message')}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Escape' && editingTurn && !editSubmitting) {
+              e.preventDefault();
+              onCancelEditTurn?.();
+              return;
+            }
+            if (e.altKey && e.key === 'ArrowUp' && onRecallLatest) {
+              e.preventDefault();
+              onRecallLatest();
+              return;
+            }
+            if (slash.onKeyDown(e)) return;
+            if (e.key === 'Escape' && !editingTurn && activeQuote) {
+              e.preventDefault();
+              onClearQuote?.();
+              return;
+            }
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void send(canSteerRemote ? 'steer' : 'followUp');
+            }
+          }}
+        />
+      </ComposerShell>
     </>
   );
 }

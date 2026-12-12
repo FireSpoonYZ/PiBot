@@ -190,6 +190,15 @@ test('center-connected bot_directory excludes internal relay client, keeps offli
     });
     assert.equal(connected.state, 'ready');
 
+    const sync = input => desktop.request('center_reading_sync', input);
+    assert.deepEqual(await sync({ keys: [] }), { enabled: false });
+    store.setReadingSyncEnabled(bridge.registry.get(desktopDeviceId), true);
+    const { groupId } = await sync({ keys: [] });
+    const key = 'f'.repeat(64);
+    const acknowledged = await sync({ groupId, keys: [key], updates: [{ key, position: 42 }] });
+    assert.equal(acknowledged.positions[key], 42);
+    await assert.rejects(sync({ groupId, keys: [], text: 'not a cursor' }), { code: 'INVALID_ARGUMENT' });
+
     // Confirm raw relay devices-list includes center's internal relay client.
     const rawRelayDevices = await desktop.request('devices', { limit: 200 });
     assert.equal(rawRelayDevices.items.some((d) => d.deviceId === bridge.deviceId), true);
@@ -255,6 +264,7 @@ test('center-connected bot_directory excludes internal relay client, keeps offli
     await desktop.request('connect', {
       connection: { kind: 'local', url: control.url, token: controlToken },
     });
+    await assert.rejects(sync({ groupId, keys: [key] }), { code: 'NOT_CONNECTED', outcome: 'not-sent' });
     // A ready Center owns settings even when the selected Host is local.
     await assert.rejects(desktop.request('settings_set', { targetDeviceId: control.deviceId }), {
       code: 'NOT_CONNECTED', outcome: 'not-sent', message: 'settings are managed by the center',

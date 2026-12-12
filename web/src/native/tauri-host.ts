@@ -125,6 +125,7 @@ const P1_DIRECT_METHODS = new Set<string>([
 ]);
 
 const P3_DIRECT_METHODS = new Set<string>([
+  'clientChatRead',
   'uiSettings',
   'voiceSettings',
   'updateStatus',

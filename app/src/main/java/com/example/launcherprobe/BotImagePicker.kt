@@ -8,7 +8,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +16,8 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.exifinterface.media.ExifInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -210,7 +211,7 @@ internal class BotImagePicker(private val activity: Activity) {
                 }
             }
             val outcome = if (failure != null) {
-                Outcome.Failed(failure!!.code, failure!!.message ?: "图片处理失败")
+                Outcome.Failed(failure.code, failure.message ?: "图片处理失败")
             } else {
                 Outcome.Images(images)
             }
@@ -232,7 +233,6 @@ internal class BotImagePicker(private val activity: Activity) {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw PickerException("DECODE_FAILED", "所选内容不是可解码的图片")
         }
-        // 框架 ExifInterface 覆盖 JPEG（相机与图库主流来源）；非 JPEG 读取失败按无方向处理。
         val orientation = try {
             resolver.openInputStream(uri)?.use {
                 ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -363,7 +363,7 @@ internal class BotImagePicker(private val activity: Activity) {
     }
 
     private fun flatten(bitmap: Bitmap): Bitmap {
-        val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        val flat = createBitmap(bitmap.width, bitmap.height)
         val canvas = Canvas(flat)
         canvas.drawColor(Color.WHITE)
         canvas.drawBitmap(bitmap, 0f, 0f, null)

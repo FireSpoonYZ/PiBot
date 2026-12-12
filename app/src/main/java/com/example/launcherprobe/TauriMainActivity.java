@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.net.http.SslError;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
 import android.os.Process;
@@ -72,15 +71,12 @@ public class TauriMainActivity extends TauriActivity {
     private WebView activeWebView;
     private final WebViewInsetsState insetsState = new WebViewInsetsState();
     private ScriptHandler documentStartScriptHandler;
-    private boolean documentStartScriptChecked;
-    private boolean documentStartScriptSupported;
+    private boolean documentStartScriptUnavailable;
     private String launchDeviceId;
     private String launchBotId;
     private static final String TAG = "TauriMainActivity";
     private static final String TARGET_DEVICE = "assistant_device_id";
     private static final String TARGET_BOT = "assistant_bot_id";
-    private static final int LIGHT_BG_COLOR = 0xfffaf9f6;
-    private static final int DARK_BG_COLOR = 0xff191b19;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         if (savedInstanceState != null) {
@@ -95,13 +91,9 @@ public class TauriMainActivity extends TauriActivity {
         registerReceiver(clientEvents, events, Context.RECEIVER_NOT_EXPORTED);
         startClient();
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        if (Build.VERSION.SDK_INT >= 28) {
-            WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
-                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            getWindow().setAttributes(lp);
-        }
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        getWindow().setAttributes(lp);
         // 沿用既有外观偏好决定状态/导航栏图标明暗；状态栏与导航栏完全透明以实现全面屏沉浸。
         applyAppearance();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -114,7 +106,7 @@ public class TauriMainActivity extends TauriActivity {
     /** 同步状态栏/导航栏明暗及窗口、WebView 底色，避免系统深浅色或外观偏好变更后残留旧色。 */
     private void applyAppearance() {
         AppAppearance appearance = AppAppearance.read(this);
-        int bgColor = appearance.dark ? DARK_BG_COLOR : LIGHT_BG_COLOR;
+        int bgColor = appearance.backgroundColor(this);
         appearance.applySystemBars(this, Color.TRANSPARENT);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (controller != null) {
@@ -219,7 +211,9 @@ public class TauriMainActivity extends TauriActivity {
         documentStartScriptHandler = null;
         if (handler != null) {
             try {
-                handler.remove();
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    handler.remove();
+                }
             } catch (RuntimeException e) {
                 Log.w(TAG, "Failed to remove previous document-start insets script", e);
             }
@@ -227,27 +221,24 @@ public class TauriMainActivity extends TauriActivity {
     }
 
     private void updateDocumentStartScript(WebView webView, int topCssPx, int bottomCssPx, int imeBottomCssPx) {
-        if (webView == null || isDestroyed()) return;
-        if (!documentStartScriptChecked) {
-            documentStartScriptChecked = true;
-            try {
-                documentStartScriptSupported = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
-            } catch (RuntimeException e) {
-                documentStartScriptSupported = false;
-                Log.w(TAG, "Failed to probe DOCUMENT_START_SCRIPT support", e);
-            }
-        }
-        if (!documentStartScriptSupported) return;
+        if (webView == null || isDestroyed() || documentStartScriptUnavailable) return;
         removeDocumentStartScript();
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                String script = WebViewInsetsState.buildDocumentStartScript(topCssPx, bottomCssPx, imeBottomCssPx);
-                documentStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(
-                        webView, script, WebViewInsetsState.ALLOWED_ORIGINS);
-                insetsState.markDocStartRegistered(topCssPx, bottomCssPx, imeBottomCssPx);
+                try {
+                    String script = WebViewInsetsState.buildDocumentStartScript(topCssPx, bottomCssPx, imeBottomCssPx);
+                    documentStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                            webView, script, WebViewInsetsState.ALLOWED_ORIGINS);
+                    insetsState.markDocStartRegistered(topCssPx, bottomCssPx, imeBottomCssPx);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Failed to register document-start insets script", e);
+                }
+            } else {
+                documentStartScriptUnavailable = true;
             }
         } catch (RuntimeException e) {
-            Log.w(TAG, "Failed to register document-start insets script", e);
+            documentStartScriptUnavailable = true;
+            Log.w(TAG, "Failed to probe DOCUMENT_START_SCRIPT support", e);
         }
     }
 

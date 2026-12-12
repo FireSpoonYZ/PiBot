@@ -5,6 +5,7 @@ import type {
   ActionResult,
   BodyPart,
   BotAvatar,
+  BotLastReply,
   BotLearningSettingsPatch,
   CenterConnectionStatus,
   CenterFilePublishedPresentation,
@@ -22,6 +23,7 @@ import type {
 } from '../center-contract/index.js';
 export type {
   BodyPart,
+  BotLastReply,
   CenterFilePublishedPresentation,
   ExternalVaultGrant,
   ExternalVaultItemMeta,
@@ -51,6 +53,7 @@ export interface BotRecord {
   isPrimary: boolean;
   lastActivityAt: string | null;
   lastPreview: string | null;
+  lastReply?: BotLastReply;
   archivedAt: string | null;
 }
 
@@ -83,6 +86,7 @@ export interface DeleteBotResult {
 export interface BotActivityInput {
   lastActivityAt?: string;
   lastPreview?: string | null;
+  lastReply?: BotLastReply;
 }
 
 export interface Host {
@@ -97,6 +101,7 @@ export interface Host {
   unarchiveBot(input: { botId: string }): BotRecord;
   deleteBot(input: { botId: string }): DeleteBotResult;
   recordBotActivity(botId: string, activity?: BotActivityInput): BotRecord | null;
+  clearBotReply(botId: string): void;
   listExpiredArchivedBots(cutoffIso: string): BotRecord[];
   getBot(botId: string): BotRecord | null;
   /** Validates an absolute, existing directory path on this Host; returns the normalized path. */
@@ -128,6 +133,8 @@ export interface PrimarySubmission {
   requestId: string;
   /** null while the turn waits on Center admission; the queued receipt is acceptance, not model execution. */
   submissionId: number | null;
+  answerEntryId?: number;
+  historyLineage?: string;
   status: 'queued' | 'placed' | 'done' | 'unanswered';
   /** Present on a Host-queued receipt while the turn is being admitted; absent after native submission. */
   admission?: TurnAdmissionStatus | null;
@@ -1457,6 +1464,7 @@ export interface BotBoardItem {
   botId: string;
   /** Public primary conversation UUID, even before a native conversation exists. */
   conversationId: string;
+  historyLineage?: string;
   activity: BotActivity;
   queuedCount: number;
   attention: null | { kind: 'questionnaire'; requestId: string; summary: string; count: number };
@@ -3202,6 +3210,10 @@ export interface LocalControlAdapter {
 
 export type PendingState = 'pending' | 'sending' | 'unconfirmed' | 'accepted' | 'rejected';
 
+export type PendingBusinessKey =
+  | { kind: 'primary'; targetDeviceId: string; botId: string; requestId: string }
+  | { kind: 'room'; targetDeviceId: string; scopeId: string; messageId: string };
+
 export type PendingEnqueueInput =
   | {
       kind: 'primary';
@@ -3270,6 +3282,7 @@ export interface PendingCall {
 export interface PendingClient {
   enqueue(input: PendingEnqueueInput): Promise<PendingRecord>;
   get(id: string): Promise<PendingRecord | null>;
+  getByKey(key: PendingBusinessKey): Promise<PendingRecord | null>;
   list(options?: PendingListOptions): Promise<PendingListPage>;
   send(id: string, options?: { signal?: AbortSignal }): Promise<PendingRecord>;
   reconcile(id: string, options?: { signal?: AbortSignal }): Promise<PendingRecord>;

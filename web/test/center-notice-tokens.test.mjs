@@ -308,7 +308,12 @@ function collectDeclarations(rules, selector) {
 }
 
 function loadTokenContexts() {
-  const centerRules = parseCssRules(stripCssComments(readFileSync(CENTER_CSS_PATH, 'utf8')));
+  const centerCss = stripCssComments(readFileSync(CENTER_CSS_PATH, 'utf8'));
+  const tokensPath = '../web/src/design-system/tokens.css';
+  const imported = centerCss.match(/^\s*@import\s+['"]([^'"]+)['"]\s*;/);
+  assert.equal(imported?.[1], tokensPath, 'Center must import the shared theme before its own rules');
+  const tokens = readFileSync(path.resolve(path.dirname(CENTER_CSS_PATH), tokensPath), 'utf8');
+  const centerRules = parseCssRules(stripCssComments(tokens) + '\n' + centerCss);
   const noticeRules = parseCssRules(stripCssComments(readFileSync(NOTICE_CSS_PATH, 'utf8')));
 
   const light = collectCustomProps(
@@ -382,19 +387,15 @@ test('center-web/styles.css defines the 5 notice semantic tokens on :root for li
     assert.ok(themes.light.has(token), `Missing ${token} on :root in center-web/styles.css`);
   }
 
-  for (const darkSoftToken of ['--state-attention-soft', '--state-live-soft']) {
-    assert.ok(
-      overrides.darkExplicit.has(darkSoftToken),
-      `Expected ${darkSoftToken} dark override in :root[data-theme=dark]`,
-    );
-    assert.ok(
-      overrides.darkSystem.has(darkSoftToken),
-      `Expected ${darkSoftToken} dark override in @media (prefers-color-scheme: dark) :root[data-theme=system]`,
-    );
-    assert.ok(
-      overrides.darkDefault.has(darkSoftToken),
-      `Expected ${darkSoftToken} dark override in @media (prefers-color-scheme: dark) :root:not([data-theme])`,
-    );
+  for (const [mode, scope] of Object.entries(themes)) {
+    if (mode === 'light') continue;
+    for (const token of REQUIRED_SEMANTIC_TOKENS) {
+      // Soft colors may inherit an rgba() whose channel values change with the theme.
+      const light = resolveCssValue(`var(${token})`, themes.light, themes.light);
+      const dark = resolveCssValue(`var(${token})`, scope, scope);
+      assert.ok(light.ok && dark.ok, `${token} must resolve in light and ${mode}`);
+      assert.notEqual(dark.resolved, light.resolved, `${token} must adapt to ${mode}`);
+    }
   }
 });
 
@@ -508,25 +509,24 @@ test('dark theme blocks adapt all NoticeLayer card tone tokens and action text c
   }
 });
 
-test('removing any of the 5 mapped semantic tokens breaks NoticeLayer resolution', () => {
+test('notice tones use the shared semantic tokens and retain border and ink fallbacks', () => {
   const { noticeRules, themes } = loadTokenContexts();
   const cases = [
-    { token: '--border-default', toneSelector: '.notice-layer-card.is-info', expr: 'var(--notice-border)' },
-    { token: '--ink-primary', toneSelector: '.notice-layer-card.is-info', expr: 'var(--notice-ink)' },
+    { token: '--border-default', preferred: '--state-info-border', toneSelector: '.notice-layer-card.is-info', expr: 'var(--notice-border)' },
+    { token: '--ink-primary', preferred: '--state-info-ink', toneSelector: '.notice-layer-card.is-info', expr: 'var(--notice-ink)' },
     { token: '--state-info-soft', toneSelector: '.notice-layer-card.is-info', expr: 'var(--notice-soft)' },
     { token: '--state-attention-soft', toneSelector: '.notice-layer-card.is-warning', expr: 'var(--notice-soft)' },
     { token: '--state-live-soft', toneSelector: '.notice-layer-card.is-success', expr: 'var(--notice-soft)' },
   ];
 
-  for (const { token, toneSelector, expr } of cases) {
-    const mutatedRoot = new Map(themes.light);
-    mutatedRoot.delete(token);
-    const scopeVars = buildCardScope(noticeRules, mutatedRoot, toneSelector);
-    const res = resolveCssValue(expr, scopeVars, mutatedRoot);
-    assert.equal(
-      res.ok,
-      false,
-      `Expected ${toneSelector} ${expr} to fail resolution when ${token} is omitted from :root`,
-    );
+  for (const { token, preferred, toneSelector, expr } of cases) {
+    const scope = buildCardScope(noticeRules, themes.light, toneSelector);
+    if (preferred) {
+      assert.ok(resolveCssValue(expr, scope, themes.light).hitRootVars.includes(preferred));
+      scope.delete(preferred);
+    }
+    assert.ok(resolveCssValue(expr, scope, themes.light).hitRootVars.includes(token));
+    scope.delete(token);
+    assert.equal(resolveCssValue(expr, scope, themes.light).ok, false, `${expr} must depend on ${token}`);
   }
 });

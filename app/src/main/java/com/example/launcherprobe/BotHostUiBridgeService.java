@@ -501,6 +501,10 @@ public final class BotHostUiBridgeService extends Service {
                                 BotHostUiProtocol.event(BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS, progress),
                                 terminal ? 1 : 2);
                     });
+                case "clientChatRead":
+                    BotClientService.acknowledgeReply(BotHostUiBridgeService.this,
+                            required(params, "deviceId"), required(params, "botId"), params);
+                    return done(new JSONObject());
                 case "clientChatVisibility":
                     String deviceId = required(params, "deviceId");
                     String botId = required(params, "botId");

@@ -126,7 +126,7 @@ export interface ToolCallCardProps {
   collapseBotDm?: boolean;
   /** 位于外层已折叠的 DM 执行轮内部时为 true，避免二次折叠。 */
   insideBotDmTurn?: boolean;
-  /** 会话搜索命中时自动展开折叠的 DM 卡片。 */
+  /** 会话搜索时展开折叠的 DM 卡片，并显示详情里的工具参数。 */
   forceExpandBotDm?: boolean;
   /** 仅作初始展开态（省略时回退 !collapseOutput）；用户手动切换后不再被自动覆写。 */
   defaultOpen?: boolean;
@@ -178,23 +178,24 @@ export function ToolCallCard({
   const panelId = useId();
   const isCoarse = useCoarsePointer();
   const mobileCompact = isCoarse && variant !== 'desktop';
+  const [argsOpen, setArgsOpen] = useState(false);
   const [expandedArgKeys, setExpandedArgKeys] = useState<Record<string, boolean>>({});
   const [showRawArgs, setShowRawArgs] = useState(false);
 
   const presentation = readToolPresentation(tool.presentation);
   const codemode = tool.name === 'codemode';
   const script = codemode && typeof tool.args?.code === 'string' ? tool.args.code : undefined;
-  const argsEntries = tool.args ? Object.entries(tool.args) : [];
-  const args = argsEntries.length > 0 ? JSON.stringify(tool.args, null, 2) : undefined;
+  const args = tool.args && Object.keys(tool.args).length > 0 ? tool.args : undefined;
   const incomplete = tool.status === 'done' && tool.outcome !== 'ok';
 
-  const statusLabel = tool.status === 'running' ? t('调用中', 'Calling')
+  const statusLabel = tool.status === 'settling' ? t('同步中', 'Syncing')
+    : tool.status === 'running' ? t('调用中', 'Calling')
     : tool.status === 'error' ? t('失败', 'Failed')
       : tool.status === 'cancelled' ? t('已取消', 'Cancelled')
         : tool.status === 'interrupted' ? t('已中断', 'Interrupted')
           : incomplete ? t('结果不完整', 'Outcome unavailable') : t('已完成', 'Done');
 
-  const icon = tool.status === 'running' ? '…'
+  const icon = tool.status === 'running' || tool.status === 'settling' ? '…'
     : tool.status === 'error' ? '✕'
       : tool.status === 'cancelled' ? '⊘'
         : tool.status === 'interrupted' || incomplete ? '—' : '✓';
@@ -389,7 +390,7 @@ export function ToolCallCard({
           {tool.argSummary}
         </span>
       ) : null}
-      <span className="tool-call-state">{statusLabel}</span>
+      <span className={tool.status === 'done' && !incomplete ? 'sr-only' : 'tool-call-state'}>{statusLabel}</span>
       {duration ? <span className="tool-call-duration tabular-nums">{duration}</span> : null}
       {hasPanelContent ? (
         <ChevronDown
@@ -400,6 +401,83 @@ export function ToolCallCard({
       ) : null}
     </>
   );
+
+  // Live calls can have only a preview until history supplies the full arguments.
+  const foldArgs = collapseOutput && !forceExpandBotDm && Boolean((args || tool.argSummary) && tool.output) &&
+    !tool.error && (tool.status === 'running' || tool.status === 'settling' || tool.outcome === 'ok') &&
+    !codemode && tool.name !== 'send_to' && !presentation && depth === 0 &&
+    tool.parentCallId === undefined && !tool.children?.length && !tool.nestedCallsTruncated;
+  const argsId = `${panelId}-args`;
+  const renderArguments = () => {
+    const value = args ? JSON.stringify(args, null, 2) : tool.argSummary;
+    if (!value) return null;
+    return (
+      <div id={argsId} className="tool-call-section">
+        <div className="tool-call-section-head">
+          <span className="tool-call-label">{args ? t('参数', 'Arguments') : t('参数摘要', 'Argument preview')}</span>
+          <ToolSectionCopyButton
+            value={value}
+            ariaLabel={args ? t('复制参数', 'Copy arguments') : t('复制参数摘要', 'Copy argument preview')}
+            t={t}
+          />
+        </div>
+        {mobileCompact && args ? (
+          <>
+            <dl className="tool-call-kv-list">
+              {Object.entries(args).map(([key, rawValue]) => {
+                const formatted = formatCompactArgValue(rawValue);
+                const isLong = isLongCompactArgValue(formatted);
+                const isValExpanded = Boolean(expandedArgKeys[key]);
+                return (
+                  <div key={key} className="tool-call-kv-row">
+                    <dt className="tool-call-kv-key">{key}</dt>
+                    <dd className="tool-call-kv-val-cell">
+                      {isLong ? (
+                        <button
+                          type="button"
+                          className={`tool-call-kv-val-toggle${isValExpanded ? ' is-expanded' : ''}`}
+                          aria-expanded={isValExpanded}
+                          onClick={() => {
+                            if (!isValExpanded) setArgsOpen(true);
+                            setExpandedArgKeys(prev => ({ ...prev, [key]: !prev[key] }));
+                          }}
+                        >
+                          <span className="tool-call-kv-val-text">
+                            {isValExpanded ? formatted : previewCompactArgValue(formatted)}
+                          </span>
+                          <span className="tool-call-kv-val-action">
+                            {isValExpanded ? t('收起', 'Collapse') : t('展开', 'Expand')}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="tool-call-kv-val">{formatted}</span>
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+            <div className="tool-call-raw-wrap">
+              <button
+                type="button"
+                className="tool-call-raw-toggle"
+                aria-expanded={showRawArgs}
+                onClick={() => {
+                  if (!showRawArgs) setArgsOpen(true);
+                  setShowRawArgs(v => !v);
+                }}
+              >
+                {showRawArgs ? t('收起原文', 'Hide raw') : t('查看原文', 'View raw')}
+              </button>
+              {showRawArgs ? <pre className="tool-call-code">{value}</pre> : null}
+            </div>
+          </>
+        ) : (
+          <pre className="tool-call-code">{value}</pre>
+        )}
+      </div>
+    );
+  };
 
   const renderDetailPanel = () => (
     <div id={panelId} className="tool-call-panel">
@@ -421,80 +499,11 @@ export function ToolCallCard({
               <ToolSectionCopyButton value={script} ariaLabel={t('复制脚本', 'Copy script')} t={t} />
             ) : null}
           </div>
-          <pre className="tool-call-code">{script}</pre>
+          <pre className="tool-call-code" tabIndex={0}>{script}</pre>
         </div>
-      ) : mobileCompact && argsEntries.length > 0 ? (
-        <div className="tool-call-section">
-          <div className="tool-call-section-head">
-            <span className="tool-call-label">{t('参数', 'Arguments')}</span>
-            {args !== undefined ? (
-              <ToolSectionCopyButton value={args} ariaLabel={t('复制参数', 'Copy arguments')} t={t} />
-            ) : null}
-          </div>
-          <dl className="tool-call-kv-list">
-            {argsEntries.map(([key, rawValue]) => {
-              const formatted = formatCompactArgValue(rawValue);
-              const isLong = isLongCompactArgValue(formatted);
-              const isValExpanded = Boolean(expandedArgKeys[key]);
-              return (
-                <div key={key} className="tool-call-kv-row">
-                  <dt className="tool-call-kv-key">{key}</dt>
-                  <dd className="tool-call-kv-val-cell">
-                    {isLong ? (
-                      <button
-                        type="button"
-                        className={`tool-call-kv-val-toggle${isValExpanded ? ' is-expanded' : ''}`}
-                        aria-expanded={isValExpanded}
-                        onClick={() => setExpandedArgKeys(prev => ({ ...prev, [key]: !prev[key] }))}
-                      >
-                        <span className="tool-call-kv-val-text">
-                          {isValExpanded ? formatted : previewCompactArgValue(formatted)}
-                        </span>
-                        <span className="tool-call-kv-val-action">
-                          {isValExpanded ? t('收起', 'Collapse') : t('展开', 'Expand')}
-                        </span>
-                      </button>
-                    ) : (
-                      <span className="tool-call-kv-val">{formatted}</span>
-                    )}
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
-          {args !== undefined ? (
-            <div className="tool-call-raw-wrap">
-              <button
-                type="button"
-                className="tool-call-raw-toggle"
-                aria-expanded={showRawArgs}
-                onClick={() => setShowRawArgs(v => !v)}
-              >
-                {showRawArgs ? t('收起原文', 'Hide raw') : t('查看原文', 'View raw')}
-              </button>
-              {showRawArgs ? <pre className="tool-call-code">{args}</pre> : null}
-            </div>
-          ) : null}
-        </div>
-      ) : args !== undefined ? (
-        <div className="tool-call-section">
-          <div className="tool-call-section-head">
-            <span className="tool-call-label">{t('参数', 'Arguments')}</span>
-            <ToolSectionCopyButton value={args} ariaLabel={t('复制参数', 'Copy arguments')} t={t} />
-          </div>
-          <pre className="tool-call-code">{args}</pre>
-        </div>
-      ) : codemode ? (
+      ) : codemode && !args ? (
         <p className="tool-call-notice">{t('此记录未保留脚本。', 'The script is not available in this record.')}</p>
-      ) : tool.argSummary ? (
-        <div className="tool-call-section">
-          <div className="tool-call-section-head">
-            <span className="tool-call-label">{t('参数摘要', 'Argument preview')}</span>
-            <ToolSectionCopyButton value={tool.argSummary} ariaLabel={t('复制参数摘要', 'Copy argument preview')} t={t} />
-          </div>
-          <pre className="tool-call-code">{tool.argSummary}</pre>
-        </div>
-      ) : null}
+      ) : !foldArgs ? renderArguments() : null}
 
       {tool.children && tool.children.length > 0 ? (
         <div className="tool-call-section">
@@ -512,15 +521,28 @@ export function ToolCallCard({
       {tool.output !== undefined ? (
         <div className="tool-call-section">
           <div className="tool-call-section-head">
-            <span className="tool-call-label">
+            <span className={foldArgs ? 'tool-call-label tool-call-output-label' : 'tool-call-label'}>
               {tool.status === 'running' ? t('实时输出', 'Live output') : t('输出', 'Output')}
             </span>
+            {foldArgs ? (
+              <button
+                type="button"
+                className="tool-call-args-toggle"
+                aria-expanded={argsOpen}
+                aria-controls={argsOpen ? argsId : undefined}
+                aria-label={argsOpen ? t('收起参数', 'Hide arguments') : t('展开参数', 'Show arguments')}
+                onClick={() => setArgsOpen(!argsOpen)}
+              >
+                {t('参数', 'Arguments')}
+                <ChevronDown size={11} aria-hidden="true" className={`tool-call-chevron${argsOpen ? ' is-open' : ''}`} />
+              </button>
+            ) : null}
             {tool.output.length > 0 ? (
               <ToolSectionCopyButton value={tool.output} ariaLabel={t('复制输出', 'Copy output')} t={t} />
             ) : null}
           </div>
           {tool.output.length > 0 || tool.status === 'running' ? (
-            <pre className="tool-call-code">{tool.output}</pre>
+            <pre className="tool-call-code" tabIndex={0}>{tool.output}</pre>
           ) : (
             <p className="tool-call-notice">{t('（空输出）', '(Empty output)')}</p>
           )}
@@ -531,6 +553,7 @@ export function ToolCallCard({
       {tool.outputTruncated ? (
         <p className="tool-call-notice">{t('输出已截断。', 'Output is truncated.')}</p>
       ) : null}
+      {foldArgs && argsOpen ? renderArguments() : null}
     </div>
   );
 
@@ -618,7 +641,7 @@ export function ToolCallCard({
           type="button"
           className={`tool-call-header tool-call-toggle${expanded ? ' is-expanded' : ''}`}
           aria-expanded={expanded}
-          aria-controls={panelId}
+          aria-controls={expanded ? panelId : undefined}
           onClick={() => setUserOpen(!expanded)}
         >
           {rowContent}
@@ -631,23 +654,11 @@ export function ToolCallCard({
 
       {sendTo && (sendTo.text || sendTo.silentPass || (sendTo.fileCount && sendTo.fileCount > 0)) ? (
         <div className={`tool-send-to-preview${sendTo.silentPass ? ' is-silent' : ''}`}>
-          <div className="tool-send-to-meta">
-            <span className="tool-send-to-target">{sendToTarget}</span>
-            {sendToAction ? (
-              <>
-                <span className="tool-send-to-sep" aria-hidden="true">·</span>
-                <span className="tool-send-to-action">{sendToAction}</span>
-              </>
-            ) : null}
-            {sendTo.fileCount && sendTo.fileCount > 0 ? (
-              <>
-                <span className="tool-send-to-sep" aria-hidden="true">·</span>
-                <span className="tool-send-to-files tabular-nums">
-                  {t(`${sendTo.fileCount} 个附件`, `${sendTo.fileCount} file(s)`)}
-                </span>
-              </>
-            ) : null}
-          </div>
+          {sendTo.fileCount && sendTo.fileCount > 0 ? (
+            <span className="tool-send-to-files tabular-nums">
+              {t(`${sendTo.fileCount} 个附件`, `${sendTo.fileCount} file(s)`)}
+            </span>
+          ) : null}
           {sendTo.silentPass ? (
             <p className="tool-send-to-silent">{t('本次无需回复（pass）', 'No reply needed (pass)')}</p>
           ) : sendTo.text ? (

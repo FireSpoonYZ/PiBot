@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { googleOAuthClientsUrl } from '../../../center-contract/google-workspace.js';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
-import { ActionSlip, InlineBanner, type ActionSlipTone } from '../components/ui';
+import { ActionBar, ActionSlip, Button, InlineBanner, type ActionSlipTone } from '../components/ui';
 import { useText } from '../ui';
 import { checkGoogleAccount, classifyGoogleError, fetchGoogleStatus } from './googleClient';
 import {
@@ -129,35 +129,31 @@ export function GoogleAccountSelectCard({
       className="gws-slip"
       tone={slipTone}
       ariaLabel={t('选择本次使用的 Google 账号', 'Choose Google account')}
-      icon={<UserCheck size={16} aria-hidden="true" />}
-      title={t('这次用哪个 Google 账号？', 'Which Google account for this request?')}
-      status={<span role="status">{statusText}</span>}
+      compact={!canInteract}
+      icon={<UserCheck size={18} aria-hidden="true" />}
+      title={t('Google 账号', 'Google account')}
+      status={<span role="status">{submitting ? t('处理中…', 'Working…') : statusText}</span>}
       footer={
         canInteract ? (
-          <button
-            type="button"
-            className="gws-btn is-ghost is-xs"
-            disabled={submitting}
-            onClick={() => void handleCancel()}
-          >
+          <Button variant="ghost" size="sm" disabled={submitting} onClick={() => void handleCancel()}>
             {t('取消本次操作', 'Cancel')}
-          </button>
+          </Button>
         ) : undefined
       }
     >
       <div className="gws-slip-body">
-        <p className="gws-muted">
-          {presentation.reason || t('Center 已连接多个 Google 账号且本次请求未指明目标账号。此选择仅用于本次操作，不是逐 Bot 授权。', 'Multiple shared Google accounts are connected and this request did not specify one. This choice applies to this action only — it is not per-Bot authorization.')}
-        </p>
-
         {presentation.actionLabel || presentation.service ? (
-          <p className="gws-hint-line">
+          <p className="gws-request">
             {t('请求操作：', 'Requested action: ')}
             <strong>{presentation.actionLabel || googleServiceLabel(presentation.service || '', t)}</strong>
           </p>
         ) : null}
 
-        <div className="gws-account-pick-list" role="list">
+        {presentation.reason ? <p className="gws-muted">{presentation.reason}</p> : null}
+        <p className="gws-muted">
+          {t('在 Center 共享账号中选择，仅用于本次请求，不会单独给 Bot 授权。', 'Choose a shared Center account for this request only. This does not grant per-Bot access.')}
+        </p>
+        <div className="gws-account-pick-list" role="list" aria-busy={submitting}>
           {accounts.map(acc => {
             const isReconnect = acc.status === 'reconnect';
             const isPicked = selectedEmail === acc.email;
@@ -166,28 +162,30 @@ export function GoogleAccountSelectCard({
                 <div className="gws-account-id">
                   <strong className="gws-account-email">{acc.email}</strong>
                   {isReconnect ? <span className="gws-pill is-warn">{t('需重连', 'Reconnect required')}</span> : null}
-                  {isPicked ? <span className="gws-pill is-ok"><Check size={11} aria-hidden="true" /> {t('已选', 'Chosen')}</span> : null}
+                  {isPicked ? <span className="gws-pill is-ok"><Check size={18} aria-hidden="true" /> {t('已选', 'Chosen')}</span> : null}
                 </div>
                 {isReconnect ? (
                   canInteract && googleContext?.onOpenCenterAdmin ? (
-                    <button
-                      type="button"
-                      className="gws-btn is-warn is-xs"
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t(`重新连接 ${acc.email}`, `Reconnect ${acc.email}`)}
                       disabled={submitting}
                       onClick={googleContext.onOpenCenterAdmin}
                     >
                       {t('重新连接', 'Reconnect')}
-                    </button>
+                    </Button>
                   ) : null
                 ) : canInteract ? (
-                  <button
-                    type="button"
-                    className="gws-btn is-primary is-xs"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    aria-label={t(`用此账号：${acc.email}`, `Use account: ${acc.email}`)}
                     disabled={submitting}
                     onClick={() => void handleChoose(acc.email)}
                   >
-                    {submitting ? t('处理中…', 'Working…') : t('用此账号', 'Use account')}
-                  </button>
+                    {t('用此账号', 'Use account')}
+                  </Button>
                 ) : null}
               </div>
             );
@@ -227,18 +225,18 @@ export function GoogleBrowserTakeoverCard({
       className="gws-slip"
       tone={canInteract && canStream ? 'attention' : 'neutral'}
       ariaLabel={t('Bot 浏览器请求接管', 'Bot browser takeover requested')}
-      icon={<Hand size={16} aria-hidden="true" />}
+      compact={!canInteract}
+      icon={<Hand size={18} aria-hidden="true" />}
       title={t('Bot 请求你接管当前页面', 'Bot paused — take over this page')}
       status={<span role="status">{statusText}</span>}
       footer={canInteract && googleContext?.onOpenBrowser ? (
-        <button
-          type="button"
-          className={`gws-btn is-sm ${canStream ? 'is-warn' : 'is-ghost'}`}
+        <Button
+          variant={canStream ? 'primary' : 'secondary'}
+          leadingIcon={<Globe />}
           onClick={googleContext.onOpenBrowser}
         >
-          <Globe size={14} aria-hidden="true" />
-          <span>{canStream ? t('接管当前页面', 'Take over page') : t('查看浏览器状态', 'View browser status')}</span>
-        </button>
+          {canStream ? t('接管当前页面', 'Take over page') : t('查看浏览器状态', 'View browser status')}
+        </Button>
       ) : undefined}
     >
       <div className="gws-slip-body">
@@ -247,9 +245,9 @@ export function GoogleBrowserTakeoverCard({
         </p>
 
         {presentation.url ? (
-          <div className="gws-url-pill" title={presentation.url}>
-            <Globe size={13} aria-hidden="true" />
-            <span>{presentation.url}</span>
+          <div className="gws-url" title={presentation.url}>
+            <Globe size={18} aria-hidden="true" />
+            <bdi className="gws-code">{presentation.url}</bdi>
           </div>
         ) : null}
 
@@ -397,6 +395,7 @@ export function GoogleReadinessCard({
     <ActionSlip
       className="gws-slip"
       tone={slipTone}
+      compact={!canInteract}
       ariaLabel={t('Google 服务状态', 'Google service readiness')}
       icon={
         face.tone === 'ok' ? (
@@ -452,101 +451,82 @@ export function GoogleReadinessCard({
         ) : null}
 
         {canInteract ? (
-          <div className="gws-actions">
+          <ActionBar align="start">
             {resolvedState === 'unconfigured' && googleContext?.onOpenCenterAdmin ? (
-              <button type="button" className="gws-btn is-primary is-sm" onClick={googleContext.onOpenCenterAdmin}>
+              <Button onClick={googleContext.onOpenCenterAdmin}>
                 {t('前往中心配置 Google', 'Set up Google in Center')}
-              </button>
+              </Button>
             ) : null}
 
             {(resolvedState === 'disconnected' || resolvedState === 'reconnect' || resolvedState === 'needs-permission') && canUseBroker ? (
-              <button
-                type="button"
-                className="gws-btn is-primary is-sm"
+              <Button
+                variant={signingIn ? 'secondary' : 'primary'}
+                aria-expanded={signingIn}
                 onClick={() => setSigningIn(open => !open)}
               >
-                <ExternalLink size={14} aria-hidden="true" />
-                <span>
-                  {resolvedState === 'reconnect'
-                    ? t('重新连接 Google', 'Reconnect Google')
-                    : resolvedState === 'needs-permission'
-                      ? googleFixLabel('allow-again', t)
-                      : t('在系统浏览器连接 Google', 'Connect Google in system browser')}
-                </span>
-              </button>
+                {resolvedState === 'reconnect'
+                  ? t('重新连接 Google', 'Reconnect Google')
+                  : resolvedState === 'needs-permission'
+                    ? googleFixLabel('allow-again', t)
+                    : t('连接 Google 账号', 'Connect Google account')}
+              </Button>
             ) : null}
 
             {resolvedState === 'api-disabled' ? (
-              <>
-                <button
-                  type="button"
-                  className="gws-btn is-primary is-sm"
-                  onClick={() =>
-                    void openExternalUrl(
-                      liveServiceReadiness?.enableUrl ||
-                        presentation.enableUrl ||
-                        'https://console.cloud.google.com/apis/library',
-                    )
-                  }
-                >
-                  <ExternalLink size={13} aria-hidden="true" />
-                  <span>{googleFixLabel('turn-on', t)}</span>
-                </button>
-                {canUseBroker ? (
-                  <button type="button" className="gws-btn is-ghost is-sm" disabled={checking} onClick={() => void handleRecheck()}>
-                    <RefreshCw size={13} className={checking ? 'gws-spin' : undefined} aria-hidden="true" />
-                    <span>{checking ? t('检查中…', 'Checking…') : googleFixLabel('check-again', t)}</span>
-                  </button>
-                ) : null}
-              </>
+              <Button
+                leadingIcon={<ExternalLink />}
+                onClick={() =>
+                  void openExternalUrl(
+                    liveServiceReadiness?.enableUrl ||
+                      presentation.enableUrl ||
+                      'https://console.cloud.google.com/apis/library',
+                  )
+                }
+              >
+                {googleFixLabel('turn-on', t)}
+              </Button>
             ) : null}
 
             {resolvedState === 'blocked-by-admin' ? (
-              <button type="button" className="gws-btn is-ghost is-sm" onClick={() => void handleCopyAdmin()}>
-                <Copy size={13} aria-hidden="true" />
-                <span>{googleFixLabel('copy-for-admin', t)}</span>
-              </button>
+              <Button leadingIcon={<Copy />} onClick={() => void handleCopyAdmin()}>
+                {googleFixLabel('copy-for-admin', t)}
+              </Button>
             ) : null}
 
             {resolvedState === 'invalid-client' ? (
               <>
                 {googleContext?.onOpenCenterAdmin ? (
-                  <button type="button" className="gws-btn is-primary is-sm" onClick={googleContext.onOpenCenterAdmin}>
+                  <Button onClick={googleContext.onOpenCenterAdmin}>
                     {t('前往中心替换客户端', 'Replace client in Center')}
-                  </button>
+                  </Button>
                 ) : null}
-                <button
-                  type="button"
-                  className={`gws-btn ${googleContext?.onOpenCenterAdmin ? 'is-ghost' : 'is-primary'} is-sm`}
-                  onClick={() =>
-                    void openExternalUrl(googleOAuthClientsUrl(liveStatus?.client.projectId))
-                  }
+                <Button
+                  variant={googleContext?.onOpenCenterAdmin ? 'secondary' : 'primary'}
+                  leadingIcon={<ExternalLink />}
+                  onClick={() => void openExternalUrl(googleOAuthClientsUrl(liveStatus?.client.projectId))}
                 >
-                  <ExternalLink size={13} aria-hidden="true" />
-                  <span>{t('新建 AI-powered agent 客户端', 'Create AI-powered agent client')}</span>
-                </button>
-                {canUseBroker ? (
-                  <button type="button" className="gws-btn is-ghost is-sm" disabled={checking} onClick={() => void handleRecheck()}>
-                    <RefreshCw size={13} className={checking ? 'gws-spin' : undefined} aria-hidden="true" />
-                    <span>{checking ? t('检查中…', 'Checking…') : googleFixLabel('check-again', t)}</span>
-                  </button>
-                ) : null}
+                  {t('新建 AI-powered agent 客户端', 'Create AI-powered agent client')}
+                </Button>
               </>
             ) : null}
 
-            {resolvedState === 'error' && canUseBroker ? (
-              <button type="button" className="gws-btn is-ghost is-sm" disabled={checking} onClick={() => void handleRecheck()}>
-                <AlertTriangle size={13} aria-hidden="true" />
-                <span>{checking ? t('检查中…', 'Checking…') : googleFixLabel('check-again', t)}</span>
-              </button>
+            {canUseBroker && (resolvedState === 'error' || resolvedState === 'api-disabled' || resolvedState === 'invalid-client') ? (
+              <Button
+                variant={resolvedState === 'error' ? 'primary' : 'ghost'}
+                loading={checking}
+                leadingIcon={<RefreshCw />}
+                onClick={() => void handleRecheck()}
+              >
+                {checking ? t('检查中…', 'Checking…') : googleFixLabel('check-again', t)}
+              </Button>
             ) : null}
 
             {googleContext?.onOpenCapabilities ? (
-              <button type="button" className="gws-btn is-ghost is-sm" onClick={googleContext.onOpenCapabilities}>
+              <Button variant="ghost" size="sm" onClick={googleContext.onOpenCapabilities}>
                 {t('查看能力设置', 'Open capabilities')}
-              </button>
+              </Button>
             ) : null}
-          </div>
+          </ActionBar>
         ) : null}
 
         {canInteract && signingIn && googleContext?.api && googleContext?.identity ? (

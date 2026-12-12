@@ -54,6 +54,7 @@ export async function openHostService(options) {
         isPrimary: Boolean(bot.isPrimary),
         lastActivityAt: bot.lastActivityAt ?? null,
         lastPreview: bot.lastPreview ?? null,
+        ...(bot.lastReply ? { lastReply: bot.lastReply } : {}),
         archivedAt: bot.archivedAt ?? null,
         deviceName: displayName,
         platform,

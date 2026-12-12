@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Loader2, PanelLeft, Plus } from 'lucide-react';
-import { Button, InlineBanner } from '../components/ui';
+import { Button, Chips, IconButton, InlineBanner } from '../components/ui';
 import { GrokBotAvatar, type GrokAvatarPreset } from '../GrokBotAvatar';
 import { useText } from '../ui';
 import { TaskCreateView } from './TaskCreateView';
@@ -36,16 +36,6 @@ function resolveBot(bots: TaskBotOption[], ref: TaskBotRef): TaskBotOption | und
   return (
     bots.find(b => b.deviceId === ref.deviceId && b.botId === ref.botId) ??
     bots.find(b => b.botId === ref.botId)
-  );
-}
-
-function ListStatusBadge({ task, t }: { task: GlobalTask; t: (zh: string, en: string) => string }) {
-  const info = getTaskStatusInfo(task, t);
-  return (
-    <span className={`bs-badge ${info.cls}`}>
-      {info.spinning ? <Loader2 size={12} className="spin" aria-hidden="true" /> : null}
-      {info.label}
-    </span>
   );
 }
 
@@ -197,12 +187,11 @@ export function TaskBoardView({
     return (
       <div className={scopeClass}>
         <div className="tasks-scroll">
-          <div className="tasks-container page-enter">
+          <div className="tasks-container">
             <header className="detail-topbar">
-              <button type="button" className="back-btn" onClick={() => onSelectTask(null)}>
-                <ArrowLeft size={19} aria-hidden="true" />
-                <span>{t('任务', 'Tasks')}</span>
-              </button>
+              <Button variant="ghost" className="back-btn" leadingIcon={<ArrowLeft />} onClick={() => onSelectTask(null)}>
+                {t('任务', 'Tasks')}
+              </Button>
             </header>
             {matchedFetch?.status === 'not_found' ? (
               <div className="tasks-empty" role="status">{t('该任务不存在或已删除。', 'This task does not exist or has been deleted.')}</div>
@@ -234,80 +223,58 @@ export function TaskBoardView({
 
   const hasDraft = controller.createDraft.trim().length > 0;
 
-  const renderCard = (task: GlobalTask) => (
-    <button
-      key={task.id}
-      type="button"
-      className={`task-row-card${task.status === 'done' || task.status === 'cancelled' ? ' is-done' : ''}`}
-      onClick={() => onSelectTask(task.id)}
-    >
-      <span className="task-row-head">
-        <span className="task-row-title">{task.title}</span>
-        <ListStatusBadge task={task} t={t} />
-      </span>
-      <span className="task-row-foot">
-        <span className="task-row-summary">{formatTaskSummary(task, t)}</span>
-        <AvatarStack botRefs={task.botRefs} bots={bots} t={t} />
-      </span>
-    </button>
-  );
+  const renderRow = (task: GlobalTask) => {
+    const status = getTaskStatusInfo(task, t);
+    const summary = formatTaskSummary(task, t).trim();
+    const showSummary = summary && summary !== task.title.trim() && summary !== status.label;
+    return (
+      <li key={task.id}>
+        <button type="button" className="task-row" onClick={() => onSelectTask(task.id)}>
+          <span className="task-row-head">
+            <span className="task-row-title">{task.title}</span>
+            <span className={`task-status ${status.cls}`}>
+              {status.spinning && <Loader2 size={16} className="spin" aria-hidden="true" />}
+              {status.label}
+            </span>
+          </span>
+          {(showSummary || task.botRefs.length > 0) && (
+            <span className="task-row-foot">
+              {showSummary && <span className="task-row-summary">{summary}</span>}
+              <AvatarStack botRefs={task.botRefs} bots={bots} t={t} />
+            </span>
+          )}
+        </button>
+      </li>
+    );
+  };
 
   return (
     <div className={scopeClass}>
       <div className="tasks-scroll">
-        <div className="tasks-container page-enter">
+        <div className="tasks-container">
           <header className="view-topbar">
-            <div className="view-topbar-left">
-              {variant === 'mobile' && onOpenMobileDrawer ? (
-                <button
-                  type="button"
-                  className="tb-circle-btn"
-                  onClick={onOpenMobileDrawer}
-                  aria-label={t('打开导航菜单', 'Open navigation menu')}
-                >
-                  <PanelLeft size={20} aria-hidden="true" />
-                </button>
-              ) : null}
-              <h1>{t('任务', 'Tasks')}</h1>
-            </div>
-            <div className="view-topbar-right">
-              <button
-                type="button"
-                className="new-task-btn"
-                onClick={onOpenCreate}
-                aria-label={hasDraft ? t('新建任务（有未发布草稿）', 'New task (unpublished draft)') : t('新建任务', 'New task')}
-                title={variant === 'mobile' ? undefined : (hasDraft ? t('继续编辑未发布草稿', 'Continue editing unpublished draft') : t('新建任务', 'New task'))}
-              >
-                <Plus size={17} strokeWidth={2.2} aria-hidden="true" />
-                <span className="new-task-btn-text">{t('新建任务', 'New task')}</span>
-                {hasDraft ? <span className="draft-dot" aria-hidden="true" /> : null}
-              </button>
-            </div>
+            {variant === 'mobile' && onOpenMobileDrawer ? (
+              <IconButton onClick={onOpenMobileDrawer} label={t('打开侧边栏', 'Open sidebar')}>
+                <PanelLeft aria-hidden="true" />
+              </IconButton>
+            ) : null}
+            <h1>{t('任务', 'Tasks')}</h1>
+            <Button onClick={onOpenCreate} leadingIcon={hasDraft ? undefined : <Plus />}>
+              {hasDraft ? t('继续草稿', 'Resume draft') : t('新建任务', 'New task')}
+            </Button>
           </header>
 
-          <nav className="filter-pills tabular tabular-nums" aria-label={t('事项筛选', 'Filter tasks')}>
-            <button
-              type="button"
-              aria-pressed={filter === 'active'}
-              onClick={() => setFilter('active')}
-            >
-              {t('未完成', 'Active')} <span className="tabular-nums">{activeList.length}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === 'waiting'}
-              onClick={() => setFilter('waiting')}
-            >
-              {t('待你回应', 'Awaiting reply')} <span className="tabular-nums">{waitingList.length}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === 'done'}
-              onClick={() => setFilter('done')}
-            >
-              {t('已完成', 'Completed')} <span className="tabular-nums">{doneList.length}</span>
-            </button>
-          </nav>
+          <Chips<TaskFilter>
+            className="task-filters"
+            aria-label={t('筛选任务', 'Filter tasks')}
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'active', label: `${t('未完成', 'Active')} ${activeList.length}` },
+              { value: 'waiting', label: `${t('待你回应', 'Needs you')} ${waitingList.length}` },
+              { value: 'done', label: `${t('已完成', 'Done')} ${doneList.length}` },
+            ]}
+          />
 
           {controller.error ? (
             <InlineBanner
@@ -332,7 +299,7 @@ export function TaskBoardView({
             <p className="tasks-empty" role="status">{t('正在加载任务…', 'Loading tasks…')}</p>
           ) : visibleList.length > 0 ? (
             <>
-              <div className="task-list">{visibleList.map(renderCard)}</div>
+              <ul className="task-list" role="list">{visibleList.map(renderRow)}</ul>
               {controller.activeTruncated && filter !== 'done' ? (
                 <p className="tasks-limit-note">
                   {t('当前进行中任务数量已达分页上限，部分较早事项未全部显示。', 'Active task list reached the pagination limit; some older tasks are not shown.')}
@@ -346,7 +313,7 @@ export function TaskBoardView({
             </>
           ) : controller.tasks.length === 0 ? (
             <p className="tasks-empty">
-              {t('还没有跟进中的任务，点右上角新建任务，或在和 Bot 聊天时随时交代。', 'No tasks yet. Tap New task above, or ask a Bot in chat anytime.')}
+              {t('还没有任务。可在这里新建，或在对话中交给 Bot。', 'No tasks yet. Create one here or ask a Bot in chat.')}
             </p>
           ) : (
             <p className="tasks-empty">{t('当前筛选下没有事项。', 'No tasks match this filter.')}</p>

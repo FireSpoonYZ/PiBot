@@ -37,6 +37,10 @@ public final class ServiceManager {
         }
     }
 
+    public static IBinder getActivityBinder() throws ReflectiveOperationException {
+        return (IBinder) GET_SERVICE_METHOD.invoke(null, "activity");
+    }
+
     public static ActivityManager getActivityManager() {
         if (activityManager == null) {
             activityManager = ActivityManager.create();

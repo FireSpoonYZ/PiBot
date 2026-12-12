@@ -2,6 +2,7 @@ package com.example.launcherprobe;
 
 import android.content.Context;
 import android.os.Build;
+import android.util.Log;
 
 import com.example.launcherprobe.BotHostProcess.BridgeException;
 
@@ -9,18 +10,12 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.cert.CertPathValidatorException;
-import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -29,11 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLPeerUnverifiedException;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -277,7 +268,9 @@ final class CenterPairing {
                         .put("url", url).put("deviceId", deviceId)
                         .put("deviceToken", token).put("ca", ca)
                         .put("displayName", displayName))));
-        pending.edit().clear().commit();
+        if (!pending.edit().clear().commit()) {
+            Log.w("CenterPairing", "未能清除待配对记录");
+        }
         boolean hostConfigured = false;
         try {
             await(bridge.request("saveCenterSettings", new JSONObject()
@@ -418,12 +411,11 @@ final class CenterPairing {
         }
         if ("PAIRING_CODE_REVOKED".equals(code)) {
             return new BridgeException(code, "not-sent",
-                    "配对码已作废：中心的「添加设备」窗口被关闭了。复制或扫描后请保持该窗口打开，直到配对完成；需要的话重新生成");
+                    "配对码已作废，请在中心重新生成");
         }
         if ("DEVICE_ALREADY_REGISTERED".equals(code)) {
             return new BridgeException(code, "not-sent",
-                    "中心上已有这台设备的记录，新配对码不能顶替它。请所有者在管理页「设备与 Bot」里点该设备的"
-                            + "「重新配对」，使用生成的专属配对码");
+                    "设备已登记。请所有者在「设备」页打开对应设备的更多菜单，选择「重新扫码绑定」");
         }
         if ("PAIRING_CODE_DEVICE_MISMATCH".equals(code)) {
             return new BridgeException(code, "not-sent", "这个配对码是为另一台设备生成的，不能用于本机。请在中心为本机重新生成");
@@ -473,8 +465,7 @@ final class CenterPairing {
     static BridgeException transportFailure(Throwable failure) {
         if (isCertificateFailure(failure)) {
             return new BridgeException("CENTER_CERT_UNTRUSTED", "not-sent",
-                    "能连上中心，但本机不信任它的证书。中心使用自签或私有 CA 时，请所有者在管理页「添加设备」窗口保存"
-                            + "私有 CA 后重新生成配对码；用所有者密码配对时，在 CA 证书栏填写它");
+                    "本机不信任中心证书。请核对后在「设备 → 更多操作 → 私有 CA 证书」保存 CA 并重新生成配对码；用所有者密码配对时在 CA 证书栏填写");
         }
         return new BridgeException("CENTER_UNREACHABLE", "not-sent", "无法连接中心");
     }
@@ -524,87 +515,13 @@ final class CenterPairing {
                     .followRedirects(false)
                     .followSslRedirects(false);
             if (ca != null && !ca.isEmpty()) {
-                X509TrustManager trustManager = trustManager(ca);
                 try {
-                    SSLContext context = SSLContext.getInstance("TLS");
-                    context.init(null, new TrustManager[]{trustManager}, null);
-                    builder.sslSocketFactory(context.getSocketFactory(), trustManager);
+                    CenterTls.configure(builder, ca, CenterTls.Order.PRIVATE_FIRST);
                 } catch (Exception failure) {
                     throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
                 }
             }
             client = builder.build();
-        }
-
-        /** 自定义 CA 与默认系统根组合：先自签名校验、失败回退系统链；单一实例同时供 SSLContext 与 OkHttp。 */
-        private static X509TrustManager trustManager(String ca) throws BridgeException {
-            final X509TrustManager custom;
-            final X509TrustManager system;
-            try {
-                TrustManagerFactory factory = TrustManagerFactory.getInstance(
-                        TrustManagerFactory.getDefaultAlgorithm());
-                factory.init(keyStore(ca));
-                custom = firstX509(factory);
-                TrustManagerFactory defaults = TrustManagerFactory.getInstance(
-                        TrustManagerFactory.getDefaultAlgorithm());
-                defaults.init((KeyStore) null);
-                system = firstX509(defaults);
-            } catch (BridgeException failure) {
-                throw failure;
-            } catch (Exception failure) {
-                throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
-            }
-            return new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType)
-                        throws CertificateException {
-                    system.checkClientTrusted(chain, authType);
-                }
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType)
-                        throws CertificateException {
-                    try {
-                        custom.checkServerTrusted(chain, authType);
-                    } catch (CertificateException failure) {
-                        system.checkServerTrusted(chain, authType);
-                    }
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    X509Certificate[] a = custom.getAcceptedIssuers();
-                    X509Certificate[] b = system.getAcceptedIssuers();
-                    X509Certificate[] all = new X509Certificate[a.length + b.length];
-                    System.arraycopy(a, 0, all, 0, a.length);
-                    System.arraycopy(b, 0, all, a.length, b.length);
-                    return all;
-                }
-            };
-        }
-
-        private static X509TrustManager firstX509(TrustManagerFactory factory)
-                throws BridgeException {
-            for (TrustManager manager : factory.getTrustManagers()) {
-                if (manager instanceof X509TrustManager) return (X509TrustManager) manager;
-            }
-            throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
-        }
-
-        private static KeyStore keyStore(String ca) throws Exception {
-            CertificateFactory factory = CertificateFactory.getInstance("X.509");
-            Collection<? extends Certificate> certificates = factory.generateCertificates(
-                    new ByteArrayInputStream(ca.getBytes(StandardCharsets.UTF_8)));
-            if (certificates.isEmpty()) {
-                throw new BridgeException("INVALID_ARGS", "not-sent", "CA 证书无效");
-            }
-            KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
-            store.load(null, null);
-            int index = 0;
-            for (Certificate certificate : certificates) {
-                store.setCertificateEntry("ca" + index++, certificate);
-            }
-            return store;
         }
 
         /** authFailedMessage 为 null 时 401/403 也归并到 CENTER_ERROR（CSRF/会话失效非口令问题）。 */

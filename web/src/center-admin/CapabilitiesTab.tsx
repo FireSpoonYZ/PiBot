@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type * as React from 'react';
 import {
   ArrowLeft,
+  ChevronRight,
   Pencil,
   Plus,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
   BotTreeSelector,
   CaChips,
   CaConfirmDialog,
+  CaDisclosure,
   CaExternalUrlBox,
   CaModal,
   CaNotice,
@@ -32,9 +34,9 @@ import {
   CaToolbarSkeleton,
   botKey,
   newRequestId,
-  useCaTabNotices,
 } from './primitives';
 import { SchemaConfigForm } from './SchemaConfigForm';
+import { useCaList, CaLoadError } from './useCaList';
 import type {
   ActionDescriptor,
   BotCapabilityConfig,
@@ -74,18 +76,6 @@ type CapabilityModal =
   | { kind: 'rename'; inst: Installation }
   | { kind: 'bot-override'; bot: CenterBotRef }
   | { kind: 'confirm'; inst: Installation };
-
-function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'danger' | 'muted' }): React.JSX.Element {
-  const bg =
-    tone === 'ok'
-      ? 'var(--ca-ok)'
-      : tone === 'warn'
-        ? 'var(--ca-warn)'
-        : tone === 'danger'
-          ? 'var(--ca-danger)'
-          : 'var(--ca-text-subtle)';
-  return <span className="ca-dot" style={{ background: bg }} aria-hidden="true" />;
-}
 
 function activationLabel(item: Installation, t: TranslateFn): { text: string; tone: 'ok' | 'warn' | 'danger' | 'muted' } {
   const st = item.activation?.status;
@@ -186,10 +176,6 @@ export function CapabilitiesTab({
   const [skillFilter, setSkillFilter] = useState<'all' | 'shared' | 'learned'>('all');
   const [query, setQuery] = useState('');
 
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [installations, setInstallations] = useState<Installation[]>(() => initialCache?.installations ?? []);
   const [devices, setDevices] = useState<CenterDevice[]>(() => initialCache?.devices ?? []);
   const [bots, setBots] = useState<CenterBotRef[]>(() => initialCache?.bots ?? []);
@@ -204,32 +190,69 @@ export function CapabilitiesTab({
   // Mutually exclusive modal state (never stacked)
   const [modal, setModal] = useState<CapabilityModal>(null);
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice, showNotice, clearNotice } = useCaList({
+    tab: 'capabilities',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async (current, warn) => {
+      const memoryPolicyPromise = api.getMemoryPolicy().then(
+        data => ({ ok: true as const, data }),
+        err => ({ ok: false as const, err }),
+      );
+      const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
+      if (!current()) return;
+      const nextBots = sync.bots ?? [];
+      const activeBotList = nextBots.filter(b => !b.archivedAt);
+      const memoryPolicyNotSupported = !memRes.ok && isUnsupportedMemoryPolicyError(memRes.err);
+      setMemoryPolicyUnavailable(memoryPolicyNotSupported);
+      if (memRes.ok) {
+        setMemoryPolicy(memRes.data);
+      } else if (memoryPolicyNotSupported) {
+        setMemoryPolicy(null);
+      } else {
+        warn(errorMessage(
+          memRes.err,
+          t('加载记忆策略失败，请检查中心连接后重试', 'Failed to load memory policy. Check center connectivity and retry.'),
+        ));
+      }
+      setInstallations(caps);
+      setDevices(sync.devices);
+      setBots(nextBots);
 
-  const { showNotice, clearNotice } = useCaTabNotices('capabilities', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
+      // Fetch per-installation Bot binding counts without N*M fallback fanout
+      const countableCaps = memoryPolicyNotSupported
+        ? caps
+        : caps.filter(inst => !isMemoryPluginPackageId(inst.packageId));
+      if (countableCaps.length > 0 && activeBotList.length > 0) {
+        void Promise.all(
+          countableCaps.map(async inst => {
+            try {
+              const rec = await api.getInstallationBotBindings(inst.installationId, []);
+              return [inst.installationId, countEnabledBots(rec, activeBotList)] as const;
+            } catch {
+              return null;
+            }
+          }),
+        ).then(countEntries => {
+          if (!current()) return;
+          setEnabledBotCounts(prev => {
+            const next: Record<string, number> = { ...prev };
+            for (const entry of countEntries) {
+              if (entry) next[entry[0]] = entry[1];
+            }
+            return next;
+          });
+        });
+      } else if (activeBotList.length === 0) {
+        const zeroed: Record<string, number> = {};
+        for (const inst of caps) zeroed[inst.installationId] = 0;
+        setEnabledBotCounts(zeroed);
+      }
     },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
+    loadError: err => errorMessage(err, t('加载能力列表失败，请检查中心连接后重试', 'Failed to load capabilities. Check center connectivity and retry.')),
+  });
 
   // Create inline skill form state
   const [newSkillName, setNewSkillName] = useState('');
@@ -283,7 +306,6 @@ export function CapabilitiesTab({
   const setDetailError = useCallback(
     (msg: string, withBrowserAction = false) => {
       if (msg) {
-        const t = tRef.current;
         if (msg.includes('OAuth')) setOauthHintNeeded(true);
         showNotice('detail-error', msg, {
           tone: 'danger',
@@ -296,7 +318,7 @@ export function CapabilitiesTab({
         clearNotice('detail-error');
       }
     },
-    [clearNotice, onOpenExternal, showNotice],
+    [clearNotice, onOpenExternal, showNotice, t],
   );
 
   const setDetailNotice = useCallback(
@@ -360,135 +382,8 @@ export function CapabilitiesTab({
     }
   }, [clearNotice, operation, selectedId, showNotice]);
 
-  const runLoadRef = useRef<() => Promise<void>>(async () => {});
-
-  const loadAll = useCallback(async () => {
-    const memoryPolicyPromise = api.getMemoryPolicy().then(
-      data => ({ ok: true as const, data }),
-      err => ({ ok: false as const, err }),
-    );
-    const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
-    const nextDevices = sync.devices;
-    const nextBots = sync.bots ?? [];
-    const activeBotList = nextBots.filter(b => !b.archivedAt);
-
-    const memoryPolicyNotSupported = !memRes.ok && isUnsupportedMemoryPolicyError(memRes.err);
-    const memoryPolicyFailed = !memRes.ok && !memoryPolicyNotSupported;
-
-    if (memRes.ok) {
-      setMemoryPolicy(memRes.data);
-      setMemoryPolicyUnavailable(false);
-    } else if (memoryPolicyNotSupported) {
-      setMemoryPolicy(null);
-      setMemoryPolicyUnavailable(true);
-    } else {
-      setMemoryPolicyUnavailable(false);
-    }
-
-    setInstallations(caps);
-    setDevices(nextDevices);
-    setBots(nextBots);
-    hasLoadedRef.current = true;
-    cacheKeyRef.current = cacheKey;
-    setHasLoaded(true);
-    setInitialError('');
-
-    if (memoryPolicyFailed) {
-      if (activeRef.current) {
-        const t = tRef.current;
-        const msg = errorMessage(
-          memRes.err,
-          t('加载记忆策略失败，请检查中心连接后重试', 'Failed to load memory policy. Check center connectivity and retry.'),
-        );
-        showNotice('load-error', msg, {
-          tone: 'danger',
-          action: {
-            label: t('重试', 'Retry'),
-            onClick: () => void runLoadRef.current(),
-          },
-        });
-      }
-    } else {
-      clearNotice('load-error');
-    }
-
-    // Fetch per-installation Bot binding counts without N*M fallback fanout
-    const countableCaps = memoryPolicyNotSupported
-      ? caps
-      : caps.filter(inst => !isMemoryPluginPackageId(inst.packageId));
-    if (countableCaps.length > 0 && activeBotList.length > 0) {
-      const countEntries = await Promise.all(
-        countableCaps.map(async inst => {
-          try {
-            const rec = await api.getInstallationBotBindings(inst.installationId, []);
-            return [inst.installationId, countEnabledBots(rec, activeBotList)] as const;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      setEnabledBotCounts(prev => {
-        const next: Record<string, number> = { ...prev };
-        for (const entry of countEntries) {
-          if (entry) next[entry[0]] = entry[1];
-        }
-        return next;
-      });
-    } else if (activeBotList.length === 0) {
-      const zeroed: Record<string, number> = {};
-      for (const inst of caps) zeroed[inst.installationId] = 0;
-      setEnabledBotCounts(zeroed);
-    }
-  }, [api, cacheKey, clearNotice, showNotice]);
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll();
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
-      const msg = errorMessage(err, t('加载能力列表失败，请检查中心连接后重试', 'Failed to load capabilities. Check center connectivity and retry.'));
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
-  runLoadRef.current = runLoad;
-
   useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
-
-  useEffect(() => {
-    return () => {
-      loadGenRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<CapabilitiesCacheData>(cacheKey, 'capabilities', {
       installations,
       devices,
@@ -690,19 +585,19 @@ export function CapabilitiesTab({
           const op = await api.getOperation(operationId);
           setOperation(op);
           if (op.phase === 'applied' || op.phase === 'failed' || op.phase === 'removed' || attempts > 30) {
-            await loadAll();
+            await runLoad();
             if (selectedIdRef.current) await loadDetail(selectedIdRef.current);
             onDone?.();
             return;
           }
           opTimerRef.current = window.setTimeout(() => void tick(), 1200);
         } catch {
-          await loadAll();
+          await runLoad();
         }
       };
       opTimerRef.current = window.setTimeout(() => void tick(), 900);
     },
-    [api, loadAll, loadDetail],
+    [api, loadDetail, runLoad],
   );
 
   const handleToggleGlobalRow = async (inst: Installation, nextEnabled: boolean) => {
@@ -722,7 +617,7 @@ export function CapabilitiesTab({
         const res = await api.disableInstallation(inst.installationId, { requestId: newRequestId() });
         watchOperation(res.operationId);
       }
-      await loadAll();
+      await runLoad();
     } catch (err) {
       const msg = errorMessage(err, t('切换启用状态失败', 'Failed to toggle status'));
       if (msg.toLowerCase().includes('oauth') || msg.includes('validationBot') || msg.includes('授权')) { // i18n-ok
@@ -781,7 +676,7 @@ export function CapabilitiesTab({
       setNewSkillName('');
       setNewSkillFiles({ 'SKILL.md': defaultSkillMarkdown });
       setNewSkillActiveFile('SKILL.md');
-      await loadAll();
+      await runLoad();
       if (op?.installationId) {
         const created = await api.getInstallation(op.installationId).catch(() => null);
         if (created) openDetailView(created);
@@ -843,7 +738,7 @@ export function CapabilitiesTab({
         source,
       });
       setModal(null);
-      await loadAll();
+      await runLoad();
       watchOperation(accepted.operationId);
       setNotice(
         importAutoEnable
@@ -886,6 +781,7 @@ export function CapabilitiesTab({
         expectedRevision: modal.inst.revision,
         displayName: nextName,
       });
+      invalidate();
       setDetailInst(prev => (prev?.installationId === updated.installationId ? updated : prev));
       setInstallations(prev => prev.map(x => (x.installationId === updated.installationId ? updated : x)));
       setModal(null);
@@ -908,6 +804,7 @@ export function CapabilitiesTab({
         expectedRevision: detailInst.revision,
         visibilityScope: detailScopeDraft,
       });
+      invalidate();
       setDetailInst(updated);
       setInstallations(prev => prev.map(x => (x.installationId === updated.installationId ? updated : x)));
       setDetailNotice(t('共享范围已更新', 'Visibility scope updated'));
@@ -961,7 +858,7 @@ export function CapabilitiesTab({
         source: { type: 'inline', files: { ...skillFilesRes.files } },
       });
       const op = await api.getOperation(accepted.operationId).catch(() => null);
-      await loadAll();
+      await runLoad();
       if (op?.installationId) {
         setSelectedId(op.installationId);
         selectedIdRef.current = op.installationId;
@@ -1009,6 +906,7 @@ export function CapabilitiesTab({
         enabled: nextChecked,
         overrides: existing.overrides ?? {},
       });
+      invalidate();
       setBotBindings(prev => {
         const next = new Map(prev);
         next.set(key, updated);
@@ -1051,6 +949,7 @@ export function CapabilitiesTab({
           overrides: overrideDraft,
         },
       );
+      invalidate();
       setBotBindings(prev => {
         const next = new Map(prev);
         next.set(botKey(targetBot.deviceId, targetBot.botId), updated);
@@ -1192,7 +1091,7 @@ export function CapabilitiesTab({
       await loadDetail(instId);
       if (selectedIdRef.current !== instId) return;
       setDetailNotice(t('已断开该 Bot 的 OAuth 授权', 'Disconnected OAuth authorization for this Bot'));
-      void loadAll().catch(() => {});
+      void runLoad();
     } catch (err) {
       if (selectedIdRef.current !== instId) return;
       setDetailError(errorMessage(err, t('断开 OAuth 授权失败，请重试', 'Failed to disconnect OAuth. Please retry.')));
@@ -1345,7 +1244,7 @@ export function CapabilitiesTab({
       await api.uninstallInstallation(targetInst.installationId, { requestId: newRequestId() });
       setModal(null);
       closeDetailView();
-      await loadAll();
+      await runLoad();
       setNotice(t(`已卸载 ${targetInst.displayName}`, `Uninstalled ${targetInst.displayName}`));
     } catch (err) {
       setModal(null);
@@ -1479,23 +1378,7 @@ export function CapabilitiesTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   const activeDetail =
@@ -1504,6 +1387,7 @@ export function CapabilitiesTab({
       : null;
 
   const totalVisibleCount = filteredItems.length + (memoryRowSummary ? 1 : 0);
+  const failedNodes = deployments.filter(d => d.error || d.phase === 'failed' || (d.health !== 'ready' && d.health !== 'disabled'));
 
   return (
     <div>
@@ -1515,12 +1399,14 @@ export function CapabilitiesTab({
           policy={memoryPolicy}
           onBack={closeDetailView}
           onPolicyUpdated={nextPolicy => {
+            invalidate();
             setMemoryPolicy(nextPolicy);
-            void loadAll().catch(() => {});
+            void runLoad();
           }}
           onRefresh={async () => {
             if (typeof api.getMemoryPolicy === 'function') {
               const fresh = await api.getMemoryPolicy();
+              invalidate();
               setMemoryPolicy(fresh);
               return fresh;
             }
@@ -1530,7 +1416,7 @@ export function CapabilitiesTab({
       ) : activeDetail ? (
         /* In-page Capability Detail View (eliminates modal-on-modal stacking) */
         <div className="ca-form-stack">
-          <div className="ca-toolbar" style={{ marginBottom: 0 }}>
+          <div className="ca-toolbar">
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-sm"
@@ -1549,6 +1435,7 @@ export function CapabilitiesTab({
                 <Pencil size={13} aria-hidden="true" />
                 <span>{t('重命名', 'Rename')}</span>
               </button>
+              <span className="ca-muted">{t('全局启用', 'Enable globally')}</span>
               <CaSwitch
                 checked={activeDetail.enabled}
                 disabled={detailBusy}
@@ -1563,10 +1450,9 @@ export function CapabilitiesTab({
             <div className="ca-section-head">
               <div className="ca-row-main">
                 <div className="ca-row-title">
-                  <StatusDot tone={activationLabel(activeDetail, t).tone} />
-                  <h3 id="ca-cap-overview-heading" className="ca-section-title">
+                  <h1 id="ca-cap-overview-heading" className="ca-page-title">
                     {activeDetail.displayName}
-                  </h3>
+                  </h1>
                   <span className="ca-pill ca-pill-muted">{kindLabel(activeDetail.kind, t)}</span>
                   {activeDetail.kind !== 'skill' && (
                     <span className="ca-pill ca-pill-muted">
@@ -1575,8 +1461,6 @@ export function CapabilitiesTab({
                   )}
                 </div>
                 <span className="ca-row-sub">
-                  {t('概览与配置', 'Overview & Config')}
-                  {' · '}
                   {activationLabel(activeDetail, t).text}
                   {operation ? t(` · 任务进度 ${operation.phase}`, ` · Task ${operation.phase}`) : ''}
                   {activeDetail.source.type === 'inline'
@@ -1590,6 +1474,17 @@ export function CapabilitiesTab({
               {activeDetail.activation?.error?.message && (
                 <CaNotice tone="danger">
                   {activeDetail.activation.error.message}
+                </CaNotice>
+              )}
+
+              {failedNodes.length > 0 && (
+                <CaNotice tone="warn">
+                  {failedNodes.map(node => (
+                    <div key={`${node.planId}:${node.deviceId}`}>
+                      {node.deviceId ?? t('中心节点', 'Center node')} · {node.phase} · {node.health}
+                      {node.error && ` · ${node.error.message}`}
+                    </div>
+                  ))}
                 </CaNotice>
               )}
 
@@ -1666,11 +1561,10 @@ export function CapabilitiesTab({
                     <label className="ca-field-label" htmlFor="ca-cap-skill-scope">
                       {t('可用范围', 'Visibility scope')}
                     </label>
-                    <div className="ca-inline-row" style={{ flexWrap: 'nowrap' }}>
+                    <div className="ca-inline-row">
                       <select
                         id="ca-cap-skill-scope"
-                        className="ca-select"
-                        style={{ flex: 1 }}
+                        className="ca-select ca-oauth-bot-select"
                         disabled={detailBusy}
                         value={detailScopeDraft}
                         onChange={e => setDetailScopeDraft(e.target.value as SkillVisibilityScope)}
@@ -1723,6 +1617,7 @@ export function CapabilitiesTab({
                             key={path}
                             type="button"
                             className={`ca-file-tab ${activeSkillPath === path ? 'is-active' : ''}`}
+                            aria-pressed={activeSkillPath === path}
                             onClick={() => setActiveSkillPath(path)}
                           >
                             <span>{path}</span>
@@ -1735,8 +1630,8 @@ export function CapabilitiesTab({
                           <input
                             type="text"
                             className="ca-input ca-mono"
-                            style={{ flex: 1 }}
-                            placeholder={t('新增文件（如 scripts/tool.sh、references/spec.md）', 'Add file (e.g. scripts/tool.sh, references/spec.md)')}
+                            aria-label={t('新增文件路径', 'New file path')}
+                            placeholder={t('文件路径，如 scripts/tool.sh', 'Path, e.g. scripts/tool.sh')}
                             value={newSubfilePath}
                             onChange={e => setNewSubfilePath(e.target.value)}
                           />
@@ -1768,7 +1663,7 @@ export function CapabilitiesTab({
                                 setActiveSkillPath('SKILL.md');
                               }}
                             >
-                              {t('删除文件', 'Delete file')}
+                              {t(`删除 ${activeSkillPath}`, `Delete ${activeSkillPath}`)}
                             </button>
                           )}
                         </div>
@@ -1777,6 +1672,7 @@ export function CapabilitiesTab({
                       <textarea
                         rows={12}
                         className="ca-textarea ca-mono"
+                        aria-label={activeSkillPath}
                         readOnly={!skillFilesRes.editable}
                         disabled={detailBusy}
                         value={skillFilesDraft[activeSkillPath] ?? ''}
@@ -1787,7 +1683,7 @@ export function CapabilitiesTab({
                       />
 
                       {skillFilesRes.editable && (
-                        <div className="ca-form-actions" style={{ flexWrap: 'nowrap', marginTop: 0 }}>
+                        <div className="ca-form-actions">
                           <button
                             type="button"
                             className="ca-btn ca-btn-primary ca-btn-sm"
@@ -1825,14 +1721,13 @@ export function CapabilitiesTab({
                     />
                   ) : null}
 
-                  <div className="ca-disclosure" style={{ marginTop: 4 }}>
+                  <CaDisclosure title={t('检查连接与可用工具', 'Check connection and available tools')}>
                     <div className="ca-inline-between ca-wrap">
-                      <div>
-                        <div className="ca-field-label">{t('连接与工具探测', 'Connection & tool check')}</div>
-                        <div className="ca-muted">
-                          {t('选用在线 Bot 验证扩展连接并拉取可用工具列表', 'Verify connectivity and inspect exposed tools using an available Bot')}
-                        </div>
-                      </div>
+                      <span className="ca-muted">
+                        {activeBots.length === 1
+                          ? `${activeBots[0].deviceName || activeBots[0].deviceId} / ${activeBots[0].name || activeBots[0].botId}`
+                          : t('选择在线 Bot 验证连接并获取工具列表', 'Select an online Bot to verify the connection and list tools.')}
+                      </span>
                       <div className="ca-inline-row ca-probe-actions">
                         {activeBots.length > 1 && (
                           <select
@@ -1880,17 +1775,18 @@ export function CapabilitiesTab({
                         )}
                       </div>
                     )}
-                  </div>
+                  </CaDisclosure>
 
                   {detailActions.length > 0 && (
-                    <div className="ca-disclosure ca-form-stack" style={{ marginTop: 4 }}>
+                    <details className="ca-advanced-collapse">
+                      <summary className="ca-advanced-summary">
+                        {t(`扩展操作 (${detailActions.length})`, `Extension actions (${detailActions.length})`)}
+                        {runningActionId && <span className="ca-muted">{t('执行中…', 'Running…')}</span>}
+                        {Object.values(actionResults).some(result => !result.ok) && (
+                          <span className="ca-pill ca-pill-danger">{t('操作失败', 'Action failed')}</span>
+                        )}
+                      </summary>
                       <div className="ca-inline-between ca-wrap">
-                        <div>
-                          <div className="ca-field-label">{t('扩展操作', 'Extension actions')}</div>
-                          <div className="ca-muted">
-                            {t('调用扩展声明的自定义操作并查看返回结果', 'Run descriptor-driven actions declared by this extension')}
-                          </div>
-                        </div>
                         {activeBots.length > 0 && (
                           <div className="ca-inline-row">
                             <label className="ca-field-label" htmlFor={`${idPrefix}-action-bot`}>
@@ -1918,11 +1814,11 @@ export function CapabilitiesTab({
                         const isRunning = runningActionId === act.id;
                         const result = actionResults[act.id];
                         return (
-                          <div key={act.id} className="ca-cred-box ca-form-stack">
+                          <div key={act.id} className="ca-advanced-body ca-form-stack">
                             <div className="ca-inline-between ca-wrap">
                               <div>
                                 <div className="ca-field-label">{act.title || act.id}</div>
-                                <div className="ca-muted ca-mono">{act.id}</div>
+                                {act.title && act.title !== act.id && <div className="ca-muted ca-mono">{act.id}</div>}
                               </div>
                               {!hasFields && (
                                 <button
@@ -1964,7 +1860,7 @@ export function CapabilitiesTab({
                           </div>
                         );
                       })}
-                    </div>
+                    </details>
                   )}
                 </>
               )}
@@ -1999,7 +1895,7 @@ export function CapabilitiesTab({
                         if (!bc?.enabled && !showOAuthDisconnect) return null;
                         const overrideCount = Object.keys(bc?.overrides ?? {}).length;
                         return (
-                          <div className="ca-inline-row" style={{ flexWrap: 'nowrap' }}>
+                          <div className="ca-inline-row">
                             {bc?.enabled && overrideCount > 0 && (
                               <span className="ca-pill ca-pill-info ca-num">
                                 {t(`${overrideCount} 项覆盖`, `${overrideCount} overridden`)}
@@ -2039,25 +1935,16 @@ export function CapabilitiesTab({
               <h3 id="ca-cap-maint-heading" className="ca-section-title">
                 {t('更新与卸载', 'Maintenance')}
               </h3>
-              <span className="ca-muted ca-mono">
-                {activeDetail.source.type === 'inline'
-                  ? t('在线技能', 'Inline')
-                  : `v${activeDetail.targetVersion}`}
-              </span>
             </div>
             <div className="ca-section-body ca-form-stack">
               {deployments.length > 0 && (
-                <div className="ca-cred-box">
-                  <div className="ca-field-label ca-mb-1">
-                    {t('节点同步状态', 'Node sync status')}
-                  </div>
+                <CaDisclosure title={t(`节点同步状态 (${deployments.length})`, `Node sync status (${deployments.length})`)}>
                   {deployments.map((d, idx) => (
                     <div key={idx} className="ca-muted ca-num">
                       {d.deviceId ?? t('中心节点', 'Center node')} · {d.phase} · {d.health}
-                      {d.error ? t(`（${d.error.message}）`, ` (${d.error.message})`) : ''}
                     </div>
                   ))}
-                </div>
+                </CaDisclosure>
               )}
 
               {detailInst && detailInst.source.type === 'npm' && (
@@ -2095,7 +1982,8 @@ export function CapabilitiesTab({
               )}
 
               {detailInst && detailInst.source.type === 'artifact' && (
-                <div className="ca-form-stack">
+                <details className="ca-advanced-collapse">
+                  <summary className="ca-advanced-summary">{t('上传新版制品包', 'Upload a package update')}</summary>
                   <div className="ca-field">
                     <label className="ca-field-label" htmlFor="ca-cap-artifact-update">
                       {t('上传新版制品包 (.tgz / .tar.gz / .zip)', 'Upload new package archive (.tgz / .tar.gz / .zip)')}
@@ -2116,7 +2004,7 @@ export function CapabilitiesTab({
                   <div className="ca-inline-row">
                     <button
                       type="button"
-                      className="ca-btn ca-btn-primary ca-btn-sm"
+                      className="ca-btn ca-btn-sm"
                       disabled={detailBusy || !updateArtifactFile}
                       onClick={() => void handleApplyArtifactUpdate()}
                     >
@@ -2124,7 +2012,7 @@ export function CapabilitiesTab({
                       <span>{t('上传并原地更新', 'Upload & update in place')}</span>
                     </button>
                   </div>
-                </div>
+                </details>
               )}
 
               {activeDetail.source.type === 'http' && (
@@ -2135,7 +2023,7 @@ export function CapabilitiesTab({
 
               {activeDetail.source.type === 'inline' && (
                 <span className="ca-muted">
-                  {t('在线技能可直接在上方「概览与配置」中修改文件并实时同步。', 'Inline skills are edited directly in Overview & Config above and sync automatically.')}
+                  {t('保存技能文件后自动同步到设备。', 'Saved skill files sync to devices automatically.')}
                 </span>
               )}
 
@@ -2160,28 +2048,8 @@ export function CapabilitiesTab({
         /* Main Capabilities List View */
         <>
           <div className="ca-toolbar">
-            <CaSegmented<CapabilitySegment>
-              value={segment}
-              ariaLabel={t('能力分类', 'Capability filter')}
-              options={[
-                { value: 'all', label: t('全部能力', 'All') },
-                { value: 'skills', label: t('技能', 'Skills') },
-                { value: 'tools', label: t('MCP 与插件', 'MCP & Plugins') },
-              ]}
-              onChange={next => {
-                setSegment(next);
-                setQuery('');
-              }}
-            />
-
+            <h1 className="ca-page-title">{t(`已安装能力 (${totalVisibleCount})`, `Installed capabilities (${totalVisibleCount})`)}</h1>
             <div className="ca-toolbar-group">
-              <input
-                type="search"
-                className="ca-input ca-toolbar-search"
-                placeholder={t('搜索能力名称或包 ID…', 'Search by name or package ID…')}
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-              />
               {segment !== 'tools' && (
                 <button
                   type="button"
@@ -2214,7 +2082,30 @@ export function CapabilitiesTab({
 
           <section className="ca-section">
             <div className="ca-section-head">
-              {segment === 'skills' ? (
+              <CaSegmented<CapabilitySegment>
+                value={segment}
+                ariaLabel={t('能力分类', 'Capability filter')}
+                options={[
+                  { value: 'all', label: t('全部', 'All') },
+                  { value: 'skills', label: t('技能', 'Skills') },
+                  { value: 'tools', label: t('MCP 与插件', 'MCP & Plugins') },
+                ]}
+                onChange={next => {
+                  setSegment(next);
+                  setQuery('');
+                }}
+              />
+              <input
+                type="search"
+                className="ca-input ca-search-compact"
+                aria-label={t('搜索能力', 'Search capabilities')}
+                placeholder={t('名称或包 ID', 'Name or package ID')}
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+              />
+            </div>
+            {segment === 'skills' && (
+              <div className="ca-mb-2">
                 <CaChips
                   value={skillFilter}
                   ariaLabel={t('技能来源筛选', 'Filter skills')}
@@ -2225,15 +2116,8 @@ export function CapabilitiesTab({
                   ]}
                   onChange={setSkillFilter}
                 />
-              ) : (
-                <h3 className="ca-section-title">
-                  {segment === 'tools'
-                    ? t('MCP 服务与插件', 'MCP Servers & Plugins')
-                    : t('全部已安装能力', 'Installed Capabilities')}
-                </h3>
-              )}
-              <span className="ca-muted ca-num">{t(`${totalVisibleCount} 项`, `${totalVisibleCount} items`)}</span>
-            </div>
+              </div>
+            )}
 
             <div className="ca-list">
               {totalVisibleCount === 0 ? (
@@ -2254,22 +2138,13 @@ export function CapabilitiesTab({
                         onClick={openMemoryDetailView}
                       >
                         <span className="ca-row-title">
-                          <StatusDot tone={memoryRowSummary.tone} />
                           <span>{t('记忆能力', 'Memory')}</span>
                           <span className={memoryRowSummary.pillClass}>{memoryRowSummary.badgeText}</span>
-                          <span className="ca-pill ca-pill-muted">{t('内置插件', 'Built-in')}</span>
+                          <span className="ca-muted">{t('内置插件', 'Built-in')}</span>
+                          <ChevronRight className="ca-row-chevron" size={18} aria-hidden="true" />
                         </span>
                         <span className="ca-row-sub">{memoryRowSummary.subText}</span>
                       </button>
-                      <div className="ca-row-actions">
-                        <button
-                          type="button"
-                          className="ca-btn ca-btn-sm"
-                          onClick={openMemoryDetailView}
-                        >
-                          {t('管理', 'Manage')}
-                        </button>
-                      </div>
                     </div>
                   )}
                   {filteredItems.map(inst => {
@@ -2288,28 +2163,26 @@ export function CapabilitiesTab({
                           onClick={() => openDetailView(inst)}
                         >
                           <span className="ca-row-title">
-                            <StatusDot tone={badge.tone} />
                             <span>{inst.displayName}</span>
-                            <span className="ca-pill ca-pill-muted">{kindLabel(inst.kind, t)}</span>
+                            <span className="ca-muted">{kindLabel(inst.kind, t)}</span>
+                            {badge.tone !== 'ok' && <span className={`ca-pill ca-pill-${badge.tone}`}>{badge.text}</span>}
                             {inst.ownerBot && (
                               <span className="ca-pill ca-pill-info">
                                 <Sparkles size={11} aria-hidden="true" />
                                 <span>{t(`来自 ${ownerLabel}`, `From ${ownerLabel}`)}</span>
                               </span>
                             )}
+                            <ChevronRight className="ca-row-chevron" size={18} aria-hidden="true" />
                           </span>
                           <span className="ca-row-sub">
-                            {badge.text}
-                            {typeof enabledCount === 'number'
-                              ? t(` · ${enabledCount} 个 Bot 已启用`, ` · ${enabledCount} ${enabledCount === 1 ? 'Bot' : 'Bots'} enabled`)
-                              : ''}
-                            {inst.kind === 'skill' && inst.visibilityScope
-                              ? ` · ${scopeLabel(inst.visibilityScope, t)}`
-                              : inst.kind !== 'skill'
-                                ? ` · ${inst.target === 'center' ? t('中心托管', 'Center-hosted') : t('设备运行', 'On-device')} · v${inst.targetVersion}`
-                                : ''}
-                            {inst.activation?.error?.message ? ` · ${inst.activation.error.message}` : ''}
+                            {[
+                              typeof enabledCount === 'number' && t(`${enabledCount} 个 Bot 已启用`, `${enabledCount} ${enabledCount === 1 ? 'Bot' : 'Bots'} enabled`),
+                              inst.kind === 'skill'
+                                ? inst.visibilityScope && scopeLabel(inst.visibilityScope, t)
+                                : inst.target === 'center' ? t('中心托管', 'Center-hosted') : t('设备运行', 'On-device'),
+                            ].filter(Boolean).join(' · ')}
                           </span>
+                          {inst.activation?.error?.message && <span className="ca-error-text">{inst.activation.error.message}</span>}
                         </button>
                         <div className="ca-row-actions">
                           <CaSwitch
@@ -2318,13 +2191,6 @@ export function CapabilitiesTab({
                             label={t(`启用 ${inst.displayName}`, `Enable ${inst.displayName}`)}
                             onChange={next => void handleToggleGlobalRow(inst, next)}
                           />
-                          <button
-                            type="button"
-                            className="ca-btn ca-btn-sm"
-                            onClick={() => openDetailView(inst)}
-                          >
-                            {t('管理', 'Manage')}
-                          </button>
                         </div>
                       </div>
                     );
@@ -2390,6 +2256,7 @@ export function CapabilitiesTab({
                 key={path}
                 type="button"
                 className={`ca-file-tab ${newSkillActiveFile === path ? 'is-active' : ''}`}
+                aria-pressed={newSkillActiveFile === path}
                 onClick={() => setNewSkillActiveFile(path)}
               >
                 <span>{path}</span>
@@ -2401,9 +2268,9 @@ export function CapabilitiesTab({
             <input
               type="text"
               className="ca-input ca-mono"
-              style={{ flex: 1 }}
               disabled={createSkillBusy}
-              placeholder={t('新增附属文件路径（如 scripts/run.py 或 references/guide.md）', 'Add file path (e.g. scripts/run.py or references/guide.md)')}
+              aria-label={t('新增文件路径', 'New file path')}
+              placeholder={t('文件路径，如 scripts/run.py', 'Path, e.g. scripts/run.py')}
               value={newSkillAddPath}
               onChange={e => setNewSkillAddPath(e.target.value)}
             />
@@ -2436,7 +2303,7 @@ export function CapabilitiesTab({
                   setNewSkillActiveFile('SKILL.md');
                 }}
               >
-                {t('删除当前文件', 'Delete file')}
+                {t(`删除 ${newSkillActiveFile}`, `Delete ${newSkillActiveFile}`)}
               </button>
             )}
           </div>
@@ -2444,6 +2311,7 @@ export function CapabilitiesTab({
           <textarea
             rows={12}
             className="ca-textarea ca-mono"
+            aria-label={newSkillActiveFile}
             disabled={createSkillBusy}
             value={newSkillFiles[newSkillActiveFile] ?? ''}
             onChange={e => {
@@ -2460,7 +2328,7 @@ export function CapabilitiesTab({
             ) : null}
           </ReservedSlot>
 
-          <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+          <div className="ca-form-actions">
             <button
               type="button"
               className="ca-btn"
@@ -2655,7 +2523,7 @@ export function CapabilitiesTab({
             ) : null}
           </ReservedSlot>
 
-          <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+          <div className="ca-form-actions">
             <button
               type="button"
               className="ca-btn"
@@ -2720,7 +2588,7 @@ export function CapabilitiesTab({
             ) : null}
           </ReservedSlot>
 
-          <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+          <div className="ca-form-actions">
             <button
               type="button"
               className="ca-btn"

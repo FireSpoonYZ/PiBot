@@ -251,7 +251,7 @@ export function PendingQueueStrip({
           className="cf-queue-main"
           onClick={() => setExpanded(prev => !prev)}
           aria-expanded={expanded}
-          aria-controls={listId}
+          aria-controls={expanded ? listId : undefined}
           title={
             isCoarse
               ? undefined
@@ -329,7 +329,7 @@ export function ComposerEditBanner({
           <Pencil size={12} />
         </span>
         <span className="cf-edit-banner-text">
-          {t('正在编辑消息 · 发送后将从此条重新回复', 'Editing message · Sending will reply again from here')}
+          {t('编辑中 · 发送后将从此处重新回复', 'Editing · Send to restart the reply here')}
         </span>
       </div>
       {isCoarse ? (
@@ -396,7 +396,7 @@ export function QuoteReplyBanner({
     <>
       <span className="cf-quote-banner-accent" aria-hidden="true" />
       <span className="cf-quote-banner-icon" aria-hidden="true">
-        <Quote size={12} />
+        <Quote size={16} />
       </span>
       <span className="cf-quote-banner-copy">
         {quote.author ? <span className="cf-quote-banner-author">{quote.author}</span> : null}
@@ -418,7 +418,7 @@ export function QuoteReplyBanner({
           disabled={disabled}
           onClick={() => onJump(quote.turnId)}
           title={isCoarse ? undefined : jumpLabel}
-          aria-label={jumpLabel}
+          aria-label={[quote.author, snippet, jumpLabel].filter(Boolean).join(' · ')}
         >
           {bodyContent}
         </button>

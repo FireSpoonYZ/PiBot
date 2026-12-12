@@ -1,322 +1,45 @@
-/* Desktop Bot capabilities panel — scoped to .desktop-shell / .desktop-dialog.
-   Single-layer Quiet Instrument cards on flat inspector canvas; zero raw color literals. */
-
-.desktop-shell .bot-cap,
-.desktop-dialog .bot-cap {
-  display: grid;
-  gap: var(--space-3);
-  min-width: 0;
-  font-size: 14px;
-}
-
-.desktop-shell .bot-cap p,
-.desktop-dialog .bot-cap p { margin: 0; }
-.bot-cap .bot-cap-item-status { font-size: 0.84rem; font-weight: 600; }
-
-.desktop-shell .bot-cap .metadata,
-.desktop-dialog .bot-cap .metadata {
-  font-size: 0.8rem;
-  line-height: 1.45;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.desktop-shell .bot-cap button:disabled,
-.desktop-dialog .bot-cap button:disabled { opacity: 0.45; }
-
-.desktop-shell .bot-cap-dot,
-.desktop-dialog .bot-cap-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  flex: none;
-  background: var(--muted);
-}
-.desktop-shell .bot-cap-dot.is-online,
-.desktop-dialog .bot-cap-dot.is-online {
-  background: var(--ok);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent);
-}
-.desktop-shell .bot-cap-dot.is-offline,
-.desktop-dialog .bot-cap-dot.is-offline { background: var(--muted); }
-
-/* ————— Notices / errors / empty state ————— */
-.desktop-shell .bot-cap-error,
-.desktop-dialog .bot-cap-error {
-  padding: 10px var(--space-3);
-  border-radius: var(--radius-md);
-  font-size: 0.82rem;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--line));
-  background: var(--danger-soft);
-}
-.desktop-shell .bot-cap-notice,
-.desktop-dialog .bot-cap-notice {
-  padding: 10px var(--space-3);
-  border-radius: var(--radius-md);
-  font-size: 0.82rem;
-  line-height: 1.45;
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--color-primary) 26%, var(--line));
-  background: var(--brand-soft);
-}
-.desktop-shell .bot-cap-loading,
-.desktop-dialog .bot-cap-loading {
-  padding: 18px var(--space-1);
-  text-align: center;
-  color: var(--muted);
-  font-size: 0.86rem;
-}
-.desktop-shell .bot-cap-empty,
-.desktop-dialog .bot-cap-empty {
+.bot-cap,
+.bot-cap-tools,
+.bot-cap-empty,
+.bot-cap-item,
+.bot-cap-editor,
+.bot-cap-override {
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: var(--space-2);
-  padding: 26px 18px;
-  text-align: center;
-  color: var(--muted);
-  border-radius: var(--radius-md);
-  border: 1px dashed var(--line);
-}
-
-/* ————— Buttons ————— */
-.desktop-shell .bot-cap-primary,
-.desktop-dialog .bot-cap-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 16px;
-  border-radius: var(--radius-full);
-  border: 1px solid transparent;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  font-size: 0.86rem;
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .bot-cap-primary:hover:not(:disabled),
-  .desktop-dialog .bot-cap-primary:hover:not(:disabled) {
-    background: var(--color-primary-strong);
-  }
-}
-.desktop-shell .bot-cap-primary:active:not(:disabled),
-.desktop-dialog .bot-cap-primary:active:not(:disabled) {
-  transform: scale(0.975);
-  opacity: 0.92;
-}
-
-.desktop-shell .bot-cap-secondary,
-.desktop-dialog .bot-cap-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 13px;
-  border-radius: var(--radius-full);
-  background: var(--surface-elevated);
-  color: var(--text);
-  font-size: 0.82rem;
-  font-weight: 550;
-  border: 1px solid var(--line);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .bot-cap-secondary:hover:not(:disabled),
-  .desktop-dialog .bot-cap-secondary:hover:not(:disabled) {
-    background: var(--surface);
-    border-color: var(--color-line-strong);
-  }
-}
-.desktop-shell .bot-cap-secondary:active:not(:disabled),
-.desktop-dialog .bot-cap-secondary:active:not(:disabled) {
-  transform: scale(0.975);
-  opacity: 0.92;
-}
-
-/* ————— Capability cards (single flat tonal surface) ————— */
-.desktop-shell .bot-cap-item,
-.desktop-dialog .bot-cap-item {
-  display: grid;
-  gap: 7px;
   min-width: 0;
-  padding: 13px 14px;
-  border-radius: var(--radius-md);
-  background: var(--surface-elevated);
-  border: 1px solid var(--line);
-}
-.desktop-shell .bot-cap-item.is-enabled,
-.desktop-dialog .bot-cap-item.is-enabled {
-  border-color: color-mix(in srgb, var(--color-primary) 32%, var(--line));
-}
-.desktop-shell .bot-cap-item-head,
-.desktop-dialog .bot-cap-item-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) 10px;
-  min-width: 0;
-}
-.desktop-shell .bot-cap-item-title,
-.desktop-dialog .bot-cap-item-title {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 3px 7px;
-  flex: 1;
-  min-width: 0;
-}
-.desktop-shell .bot-cap-item-head strong,
-.desktop-dialog .bot-cap-item-head strong {
-  font-size: 0.94rem;
-  font-weight: 650;
-  color: var(--text);
   overflow-wrap: anywhere;
 }
-.desktop-shell .bot-cap-item-note,
-.desktop-dialog .bot-cap-item-note { font-size: 0.78rem; line-height: 1.45; }
-
-/* ————— Switch toggle (.bot-cap-toggle) ————— */
-.desktop-shell .bot-cap-toggle,
-.desktop-dialog .bot-cap-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: 500;
-  cursor: pointer;
-  flex: none;
-}
-.desktop-shell .bot-cap-toggle-text,
-.desktop-dialog .bot-cap-toggle-text {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-.desktop-shell .bot-cap-toggle input[type="checkbox"],
-.desktop-dialog .bot-cap-toggle input[type="checkbox"] {
-  -webkit-appearance: none;
-  appearance: none;
-  position: relative;
-  flex: none;
-  width: 44px;
-  height: 26px;
-  min-height: 26px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-3);
-  cursor: pointer;
-  transition: background-color var(--dur-base) var(--ease-out);
-}
-.desktop-shell .bot-cap-toggle input[type="checkbox"]::before,
-.desktop-dialog .bot-cap-toggle input[type="checkbox"]::before {
-  content: '';
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-full);
-  background: var(--color-on-primary);
-  box-shadow: var(--shadow-sm);
-  transition: transform var(--dur-base) var(--ease-out);
-}
-.desktop-shell .bot-cap-toggle input[type="checkbox"]:checked,
-.desktop-dialog .bot-cap-toggle input[type="checkbox"]:checked { background: var(--color-primary); }
-.desktop-shell .bot-cap-toggle input[type="checkbox"]:checked::before,
-.desktop-dialog .bot-cap-toggle input[type="checkbox"]:checked::before { transform: translateX(18px); }
-.desktop-shell .bot-cap-toggle input[type="checkbox"]:disabled,
-.desktop-dialog .bot-cap-toggle input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
-
-.desktop-shell .bot-cap-configure,
-.desktop-dialog .bot-cap-configure { justify-self: start; margin-top: 2px; }
-
-/* ————— Editor ————— */
-.desktop-shell .bot-cap-editor,
-.desktop-dialog .bot-cap-editor {
-  margin-top: 6px;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line-subtle);
-  gap: 10px !important;
-}
-
-/* Field-level inherit/override rows */
-.desktop-shell .bot-cap-override,
-.desktop-dialog .bot-cap-override {
+.bot-cap { gap: var(--space-6); color: var(--ink-primary); font-size: var(--text-sm); line-height: 1.6; }
+.bot-cap-tools p, .bot-cap-title { margin: 0; }
+.bot-cap-title { font-size: var(--text-base); font-weight: var(--weight-semibold); }
+.bot-cap-empty { align-items: flex-start; color: var(--ink-secondary); }
+.bot-cap-error, .bot-cap-notice { padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); }
+.bot-cap-error { color: var(--state-danger-ink); background: var(--state-danger-soft); }
+.bot-cap-notice { color: var(--state-live-ink); background: var(--state-live-soft); }
+.bot-cap-loading { color: var(--ink-secondary); }
+.bot-cap-item { gap: var(--space-1); padding-block: var(--space-2); }
+.bot-cap-item + .bot-cap-item { border-top: 1px solid var(--border-subtle); }
+.bot-cap-head,
+.bot-cap-item-head,
+.bot-cap-item-title,
+.bot-cap-item-status,
+.bot-cap-override-head {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
-.desktop-shell .bot-cap-override-head,
-.desktop-dialog .bot-cap-override-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  font-size: 0.84rem;
-  color: var(--text);
-  overflow-wrap: anywhere;
-  font-weight: 500;
-}
-.desktop-shell .bot-cap-override-head input[type="checkbox"],
-.desktop-dialog .bot-cap-override-head input[type="checkbox"] {
-  width: 17px;
-  height: 17px;
-  flex: none;
-  accent-color: var(--color-primary);
-}
-.desktop-shell .bot-cap-override-label,
-.desktop-dialog .bot-cap-override-label { font-weight: 600; }
-.desktop-shell .bot-cap-inherit-badge,
-.desktop-dialog .bot-cap-inherit-badge {
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 2px 9px;
-  border-radius: var(--radius-full);
-  background: var(--surface);
-  color: var(--muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.desktop-shell .bot-cap-inherit-badge.is-override,
-.desktop-dialog .bot-cap-inherit-badge.is-override {
-  background: var(--brand-soft);
-  color: var(--color-primary);
-}
-.desktop-shell .bot-cap-override-default,
-.desktop-dialog .bot-cap-override-default {
-  font-size: 0.76rem;
-  color: var(--muted);
-  font-family: var(--font-mono);
-}
-.desktop-shell .bot-cap-override select,
-.desktop-dialog .bot-cap-override select,
-.desktop-shell .bot-cap-override input:not([type="checkbox"]),
-.desktop-dialog .bot-cap-override input:not([type="checkbox"]) {
-  width: 100%;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 0.88rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-}
-.desktop-shell .bot-cap-actions,
-.desktop-dialog .bot-cap-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
+.bot-cap-head, .bot-cap-item-head, .bot-cap-item-status { justify-content: space-between; }
+.bot-cap-item-title { flex: 1 1 8rem; }
+.bot-cap-item-title strong { font-size: var(--text-md); font-weight: var(--weight-medium); }
+.bot-cap-item-status { font-size: var(--text-xs); }
+.bot-cap-configure[aria-expanded="true"] svg { transform: rotate(180deg); }
+.bot-cap-editor { gap: var(--space-4); padding-block: var(--space-3); }
+.bot-cap-override-head { min-height: var(--tap-compact); cursor: pointer; font-weight: var(--weight-medium); }
+.bot-cap-override-head input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; }
+.bot-cap-inherit-badge, .bot-cap-override-default { color: var(--ink-secondary); font-size: var(--text-xs); font-weight: var(--weight-regular); }
+.bot-cap-inherit-badge.is-override { color: var(--signal-primary); }
+.bot-cap-override-default { font-family: var(--font-mono); }
+.bot-cap-override > :is(select, input) { width: 100%; min-width: 0; min-height: var(--tap-compact); border-radius: var(--radius-control); font-size: var(--text-md); }

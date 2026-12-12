@@ -1,10 +1,15 @@
 .send-button-spinner {
-  animation: spin 800ms linear infinite;
+  animation: send-button-spin 800ms linear infinite;
+}
+
+@keyframes send-button-spin {
+  to { transform: rotate(360deg); }
 }
 
 .composer-send[aria-busy="true"]:disabled,
 .grok-composer-action-pill[aria-busy="true"]:disabled {
   opacity: 1;
+  cursor: progress;
 }
 
 @media (prefers-reduced-motion: reduce) {

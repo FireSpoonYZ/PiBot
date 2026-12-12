@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createRef, Fragment, PureComponent, useCallback, useId, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
+import { REVEAL_MATCH_EVENT } from './chat-enhancements/findHighlight';
 import {
   formatTurnDuration,
   groupProcessTimelineSteps,
@@ -21,13 +22,39 @@ import {
   type QuestionnaireSubmitPayload,
   type VaultUnlockSubmitPayload,
 } from './ToolPresentation';
-import { Markdown } from './Markdown';
+import { Markdown, type MarkdownProps } from './Markdown';
 import { ToolCallCard } from './ToolCallCard';
 import { TurnToolCallsSection } from './hub/shared';
 import './turn-process-rail.css';
 
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
-const REVEAL_MATCH_EVENT = 'pibot:reveal-match';
+function useProcessDisclosure(defaultOpen: boolean) {
+  const bodyId = useId();
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const expanded = userOpen ?? defaultOpen;
+  const collapseRef = useCallback((el: HTMLDivElement | null) => {
+    // Search also fires reveal on already-open matches. Don't pin those open after search.
+    if (!el || expanded) return;
+    const onRevealMatch = () => setUserOpen(true);
+    el.addEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
+    return () => el.removeEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
+  }, [expanded]);
+
+  return {
+    expanded,
+    close: () => setUserOpen(false),
+    triggerProps: {
+      'aria-expanded': expanded,
+      'aria-controls': bodyId,
+      onClick: () => setUserOpen(!expanded),
+    },
+    bodyProps: {
+      ref: collapseRef,
+      id: bodyId,
+      'aria-hidden': !expanded || undefined,
+      inert: !expanded,
+    },
+  };
+}
 
 function ThinkingDisclosure({
   text,
@@ -42,7 +69,7 @@ function ThinkingDisclosure({
         <ChevronRight size={12} aria-hidden="true" className="turn-thinking-chevron" />
         <span>{t('思考过程', 'Thinking')}</span>
       </summary>
-      <pre>{text}</pre>
+      <pre tabIndex={0}>{text}</pre>
     </details>
   );
 }
@@ -145,34 +172,7 @@ function TurnProcessStepProcess({
   renderToolBlock,
   t,
 }: TurnProcessStepProcessProps) {
-  const stepBodyId = useId();
-  const collapseRef = useRef<HTMLDivElement | null>(null);
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const stepExpanded = userOpen ?? Boolean(forceExpand);
-
-  useIsomorphicLayoutEffect(() => {
-    const el = collapseRef.current;
-    if (!el) return;
-    (el as HTMLDivElement & { inert?: boolean }).inert = !stepExpanded;
-    if (!stepExpanded) {
-      el.setAttribute('inert', '');
-    } else {
-      el.removeAttribute('inert');
-    }
-  }, [stepExpanded]);
-
-  useEffect(() => {
-    const el = collapseRef.current;
-    if (!el) return;
-    const onRevealMatch = () => {
-      setUserOpen(true);
-    };
-    el.addEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
-    return () => {
-      el.removeEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
-    };
-  }, []);
-
+  const { expanded, triggerProps, bodyProps } = useProcessDisclosure(Boolean(forceExpand));
   const {
     summaryText,
     durationLabel,
@@ -195,19 +195,14 @@ function TurnProcessStepProcess({
       <button
         type="button"
         className="turn-process-step-toggle"
-        aria-expanded={stepExpanded}
-        aria-controls={stepBodyId}
+        {...triggerProps}
         title={titleParts.join(' · ')}
-        onClick={() => setUserOpen(!stepExpanded)}
       >
         <ChevronRight
           size={12}
           aria-hidden="true"
-          className={`turn-process-step-chevron${stepExpanded ? ' is-open' : ''}`}
+          className={`turn-process-step-chevron${expanded ? ' is-open' : ''}`}
         />
-        {hasStepRunning ? (
-          <span className="turn-process-step-live-dot" aria-hidden="true" />
-        ) : null}
         <span className="turn-process-step-summary">{summaryText}</span>
         {!hasStepRunning && durationLabel ? (
           <>
@@ -224,21 +219,17 @@ function TurnProcessStepProcess({
       </button>
 
       <div
-        ref={collapseRef}
-        id={stepBodyId}
-        className={`turn-process-step-collapse${stepExpanded ? ' is-open' : ''}`}
-        aria-hidden={!stepExpanded || undefined}
+        {...bodyProps}
+        className={`turn-process-step-collapse${expanded ? ' is-open' : ''}`}
       >
-        <div className="turn-process-step-collapse-inner">
-          <div className="turn-process-step-body">
-            {blocks.map((block) =>
-              block.kind === 'thinking' ? (
-                <ThinkingDisclosure key={block.id} text={block.text} t={t} />
-              ) : block.kind === 'tools' ? (
-                <Fragment key={block.id}>{renderToolBlock(block)}</Fragment>
-              ) : null,
-            )}
-          </div>
+        <div className="turn-process-step-body">
+          {blocks.map((block) =>
+            block.kind === 'thinking' ? (
+              <ThinkingDisclosure key={block.id} text={block.text} t={t} />
+            ) : block.kind === 'tools' ? (
+              <Fragment key={block.id}>{renderToolBlock(block)}</Fragment>
+            ) : null,
+          )}
         </div>
       </div>
     </div>
@@ -246,6 +237,7 @@ function TurnProcessStepProcess({
 }
 
 export interface TurnProcessRailProps {
+  collapseToolOutput?: boolean;
   blocks: readonly ChatTurnBlock[];
   isLive: boolean;
   forceExpand?: boolean;
@@ -256,6 +248,7 @@ export interface TurnProcessRailProps {
 }
 
 export function TurnProcessRail({
+  collapseToolOutput = true,
   blocks,
   isLive,
   forceExpand,
@@ -264,121 +257,44 @@ export function TurnProcessRail({
   trackEntryIds,
   t,
 }: TurnProcessRailProps) {
-  const bodyId = useId();
-  const collapseRef = useRef<HTMLDivElement | null>(null);
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const expanded = userOpen ?? (isLive || Boolean(forceExpand));
-
-  useIsomorphicLayoutEffect(() => {
-    const el = collapseRef.current;
-    if (!el) return;
-    (el as HTMLDivElement & { inert?: boolean }).inert = !expanded;
-    if (!expanded) {
-      el.setAttribute('inert', '');
-    } else {
-      el.removeAttribute('inert');
-    }
-  }, [expanded]);
-
-  useEffect(() => {
-    const el = collapseRef.current;
-    if (!el) return;
-    const onRevealMatch = () => {
-      setUserOpen(true);
-    };
-    el.addEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
-    return () => {
-      el.removeEventListener(REVEAL_MATCH_EVENT, onRevealMatch);
-    };
-  }, []);
-
+  const { expanded, close, triggerProps, bodyProps } = useProcessDisclosure(
+    Boolean(forceExpand) || (isLive && !collapseToolOutput),
+  );
   const steps = groupProcessTimelineSteps(blocks);
   if (steps.length === 0) return null;
 
-  let narrationCount = 0;
-  let toolCount = 0;
-  for (const block of blocks) {
-    if (block.kind === 'text') narrationCount += 1;
-    else if (block.kind === 'tools') toolCount += block.tools.length;
+  const narrationCount = blocks.filter((block) => block.kind === 'text').length;
+  const { phrase, genericOnly, totalCount, errorCount } = summarizeToolCalls(
+    collectToolsFromBlocks(blocks),
+    t,
+  );
+  const settledPhrase = !isLive && !genericOnly ? phrase : null;
+  const titleLabel = settledPhrase || t('过程记录', 'Process');
+  const parts: string[] = [];
+  if (narrationCount > 0) {
+    parts.push(t(`${narrationCount} 步`, narrationCount === 1 ? '1 step' : `${narrationCount} steps`));
   }
-
-  const allTools = collectToolsFromBlocks(blocks);
-  const runningTools = isLive ? collectRunningTools(allTools) : [];
-  const hasActiveRunningTools = isLive && runningTools.length > 0;
-  const semanticSummary =
-    allTools.length > 0
-      ? summarizeToolCalls(hasActiveRunningTools ? runningTools : allTools, t, {
-          isLive: hasActiveRunningTools,
-        })
-      : null;
-  const hasSpecializedPhrase = Boolean(semanticSummary?.phrase && !semanticSummary.genericOnly);
-
-  const stepEn = narrationCount === 1 ? '1 step' : `${narrationCount} steps`;
-  const toolEn = toolCount === 1 ? '1 tool' : `${toolCount} tools`;
-
-  let titleLabel: string;
-  let metaLabel = '';
-
-  if (hasActiveRunningTools && semanticSummary?.phrase) {
-    titleLabel = semanticSummary.phrase;
-    const parts: string[] = [];
-    if (narrationCount > 0) parts.push(t(`${narrationCount} 步`, stepEn));
-    if (allTools.length > runningTools.length) {
-      parts.push(t(`共 ${toolCount} 次工具`, `${toolCount} total`));
-    }
-    if (semanticSummary.errorCount > 0) {
-      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
-    }
-    metaLabel = parts.join(' · ');
-  } else if (isLive && hasSpecializedPhrase && semanticSummary?.phrase) {
-    titleLabel = t('推进中', 'Working');
-    const parts = [semanticSummary.phrase];
-    if (semanticSummary.errorCount > 0) {
-      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
-    }
-    metaLabel = parts.join(' · ');
-  } else if (!isLive && hasSpecializedPhrase && semanticSummary?.phrase) {
-    titleLabel = semanticSummary.phrase;
-    const parts: string[] = [];
-    if (narrationCount > 0) parts.push(t(`${narrationCount} 步`, stepEn));
-    if (semanticSummary.errorCount > 0) {
-      parts.push(t(`${semanticSummary.errorCount} 失败`, `${semanticSummary.errorCount} failed`));
-    }
-    metaLabel = parts.join(' · ');
-  } else {
-    titleLabel = isLive ? t('推进中', 'Working') : t('过程记录', 'Process');
-    metaLabel =
-      narrationCount > 0 && toolCount > 0
-        ? t(`${narrationCount} 步 · ${toolCount} 次工具`, `${stepEn} · ${toolEn}`)
-        : narrationCount > 0
-          ? t(`${narrationCount} 步`, stepEn)
-          : toolCount > 0
-            ? t(`${toolCount} 次工具`, toolEn)
-            : t('思考过程', 'Thinking');
+  if (!settledPhrase && totalCount > 0) {
+    parts.push(t(`${totalCount} 次工具`, totalCount === 1 ? '1 tool' : `${totalCount} tools`));
   }
+  if (!narrationCount && !totalCount) parts.push(t('思考过程', 'Thinking'));
+  const metaLabel = parts.join(' · ');
+  const errorLabel = errorCount > 0 ? t(`${errorCount} 失败`, `${errorCount} failed`) : '';
 
   return (
-    <div className={`turn-process-rail${isLive ? ' is-live' : ''}`}>
+    <div className="turn-process-rail">
       <button
         type="button"
         className="turn-process-trigger"
-        aria-expanded={expanded}
-        aria-controls={bodyId}
-        title={metaLabel ? `${titleLabel} · ${metaLabel}` : titleLabel}
-        onClick={() => setUserOpen(!expanded)}
+        {...triggerProps}
+        title={[titleLabel, metaLabel, errorLabel].filter(Boolean).join(' · ')}
       >
-        <span className="turn-process-icon" aria-hidden="true">
-          {isLive ? (
-            <span className="turn-process-live-dot" />
-          ) : (
-            <svg viewBox="0 0 14 14" width="14" height="14" fill="none" aria-hidden="true">
-              <circle cx="3.25" cy="3.75" r="1.35" fill="currentColor" />
-              <circle cx="3.25" cy="10.25" r="1.35" fill="currentColor" />
-              <path d="M3.25 5.1v3.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              <path d="M6.25 3.75h5.25M6.25 10.25h3.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-            </svg>
-          )}
-        </span>
+        <svg className="turn-process-icon" viewBox="0 0 14 14" width="14" height="14" fill="none" aria-hidden="true">
+          <circle cx="3.25" cy="3.75" r="1.35" fill="currentColor" />
+          <circle cx="3.25" cy="10.25" r="1.35" fill="currentColor" />
+          <path d="M3.25 5.1v3.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+          <path d="M6.25 3.75h5.25M6.25 10.25h3.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+        </svg>
         <span className="turn-process-title">{titleLabel}</span>
         {metaLabel ? (
           <>
@@ -386,69 +302,134 @@ export function TurnProcessRail({
             <span className="turn-process-meta tabular-nums">{metaLabel}</span>
           </>
         ) : null}
+        {errorLabel ? (
+          <span className="turn-process-error tabular-nums">{errorLabel}</span>
+        ) : null}
         <ChevronDown
-          size={13}
+          size={16}
           aria-hidden="true"
           className={`turn-process-chevron${expanded ? ' is-open' : ''}`}
         />
       </button>
 
       <div
-        ref={collapseRef}
-        id={bodyId}
+        {...bodyProps}
         className={`turn-process-collapse${expanded ? ' is-open' : ''}`}
-        aria-hidden={!expanded || undefined}
       >
-        <div className="turn-process-collapse-inner">
-          <div className="turn-process-timeline">
-            {steps.map((step, idx) => (
-              <div
-                key={step.id}
-                className={`turn-process-step${isLive && idx === steps.length - 1 ? ' is-active' : ''}`}
-              >
-                <span className="turn-process-step-dot" aria-hidden="true" />
-                {step.text ? (
-                  <div
-                    className="turn-process-step-text"
-                    data-assistant-entry-id={trackEntryIds ? step.entryId : undefined}
-                  >
-                    <Markdown text={step.text} onOpenLink={onOpenLink} />
-                  </div>
-                ) : null}
-                {step.blocks.length > 0 ? (
-                  <div className="turn-process-step-extras">
-                    {step.blocks.length === 1 && step.blocks[0].kind === 'thinking' ? (
-                      <ThinkingDisclosure key={step.blocks[0].id} text={step.blocks[0].text} t={t} />
-                    ) : (
-                      <TurnProcessStepProcess
-                        blocks={step.blocks}
-                        isLive={isLive}
-                        forceExpand={forceExpand}
-                        renderToolBlock={renderToolBlock}
-                        t={t}
-                      />
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-          {steps.length >= 5 ? (
-            <div className="turn-process-footer">
-              <button
-                type="button"
-                className="turn-process-footer-btn"
-                onClick={() => setUserOpen(false)}
-              >
-                <span>{t('收起过程', 'Collapse')}</span>
-                <ChevronUp size={12} aria-hidden="true" />
-              </button>
+        <div className="turn-process-timeline">
+          {steps.map((step, idx) => (
+            <div
+              key={step.id}
+              className={`turn-process-step${isLive && idx === steps.length - 1 ? ' is-active' : ''}`}
+            >
+              <span className="turn-process-step-dot" aria-hidden="true" />
+              {step.text ? (
+                <div
+                  className="turn-process-step-text"
+                  data-assistant-entry-id={trackEntryIds ? step.entryId : undefined}
+                >
+                  <Markdown text={step.text} onOpenLink={onOpenLink} />
+                </div>
+              ) : null}
+              {step.blocks.length > 0 ? (
+                <div className="turn-process-step-extras">
+                  {step.blocks.length === 1 && step.blocks[0].kind === 'thinking' ? (
+                    <ThinkingDisclosure key={step.blocks[0].id} text={step.blocks[0].text} t={t} />
+                  ) : (
+                    <TurnProcessStepProcess
+                      blocks={step.blocks}
+                      isLive={isLive}
+                      forceExpand={forceExpand}
+                      renderToolBlock={renderToolBlock}
+                      t={t}
+                    />
+                  )}
+                </div>
+              ) : null}
             </div>
-          ) : null}
+          ))}
         </div>
+        {steps.length >= 5 ? (
+          <div className="turn-process-footer">
+            <button
+              type="button"
+              className="turn-process-footer-btn"
+              onClick={close}
+            >
+              <span>{t('收起过程', 'Collapse')}</span>
+              <ChevronUp size={12} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
+}
+
+interface FinalAnswerProps extends MarkdownProps {
+  entryId?: string;
+  insideDm: boolean;
+}
+
+interface AnswerSelection {
+  node: Text;
+  prefix: string;
+  anchorOffset: number;
+  focusOffset: number;
+}
+
+// Snapshot before React writes nodeValue; a layout effect would already see the collapsed selection.
+class FinalAnswer extends PureComponent<FinalAnswerProps, object, AnswerSelection | null> {
+  private readonly root = createRef<HTMLDivElement>();
+
+  private readSelection() {
+    const root = this.root.current;
+    if (!root) return null;
+    const doc = root.ownerDocument;
+    const selection = doc.getSelection?.();
+    const node = selection?.anchorNode;
+    const controls = 'input, textarea, select, [contenteditable]';
+    if (
+      selection?.rangeCount !== 1 || !(node instanceof Text) ||
+      node !== selection.focusNode || !root.contains(node) ||
+      node.parentElement?.closest(`mark, button, ${controls}`) || doc.activeElement?.closest(controls)
+    ) return null;
+    return { selection, node };
+  }
+
+  getSnapshotBeforeUpdate(prev: FinalAnswerProps): AnswerSelection | null {
+    const { insideDm, text } = this.props;
+    if (insideDm || text.length <= prev.text.length) return null;
+    const current = this.readSelection();
+    if (!current || current.selection.isCollapsed || !text.startsWith(prev.text)) return null;
+    const { node, selection } = current;
+    const { anchorOffset, focusOffset } = selection;
+    return { node, prefix: node.data, anchorOffset, focusOffset };
+  }
+
+  componentDidUpdate(_prev: FinalAnswerProps, _state: object, snapshot?: AnswerSelection | null) {
+    if (!snapshot) return;
+    const current = this.readSelection();
+    if (!current || current.node !== snapshot.node) return;
+    const { node, selection } = current;
+    // React 写回 nodeValue 时，浏览器可能把原选区两端都重置到节点开头。
+    if (!selection.isCollapsed || selection.anchorOffset !== 0) return;
+    if (!node.data.startsWith(snapshot.prefix)) return;
+    try {
+      selection.setBaseAndExtent?.(node, snapshot.anchorOffset, node, snapshot.focusOffset);
+    } catch {
+      // WebView 拒绝修改选区时保留原生行为。
+    }
+  }
+
+  render() {
+    const { entryId, text, onOpenLink } = this.props;
+    return (
+      <div ref={this.root} className="turn-final-answer" data-assistant-entry-id={entryId}>
+        <Markdown text={text} onOpenLink={onOpenLink} />
+      </div>
+    );
+  }
 }
 
 export interface AssistantTurnBodyProps {
@@ -587,6 +568,7 @@ export function AssistantTurnBody({
               <TurnProcessRail
                 key={segment.id}
                 blocks={segment.blocks}
+                collapseToolOutput={collapseToolOutput}
                 isLive={isLive}
                 forceExpand={forceExpand}
                 renderToolBlock={renderProcessToolBlock}
@@ -604,13 +586,13 @@ export function AssistantTurnBody({
             return <ThinkingDisclosure key={block.id} text={block.text} t={t} />;
           }
           return (
-            <div
+            <FinalAnswer
               key={block.id}
-              className="turn-final-answer"
-              data-assistant-entry-id={trackEntryIds ? block.entryId : undefined}
-            >
-              <Markdown text={block.text} onOpenLink={onOpenLink} />
-            </div>
+              entryId={trackEntryIds ? block.entryId : undefined}
+              insideDm={insideDm}
+              text={block.text}
+              onOpenLink={onOpenLink}
+            />
           );
         })}
       </>
@@ -621,7 +603,11 @@ export function AssistantTurnBody({
     <>
       {turn.thinking ? <ThinkingDisclosure text={turn.thinking} t={t} /> : null}
       {turn.tools && turn.tools.length > 0 ? renderTools(turn.tools) : null}
-      {turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} /> : null}
+      {turn.text && trackEntryIds ? (
+        <div data-assistant-entry-id={turn.assistantTextEntryIds?.at(-1) ?? turn.entryId}>
+          <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode />
+        </div>
+      ) : turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode /> : null}
     </>
   );
 }

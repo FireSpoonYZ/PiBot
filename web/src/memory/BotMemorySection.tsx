@@ -1,9 +1,9 @@
 // Shared Per-Bot unified 3-tier Memory configuration section.
 // Mounted in Mobile CapabilitiesPage, Desktop BotCapabilities, and Center Admin DevicesTab.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Ban, Database, FileText, Link2, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react';
+import { RefreshCw, RotateCcw } from 'lucide-react';
 import type { JsonObject } from '../../../center-contract/index.js';
-import { Button, InlineBanner, Segmented, type SegmentedOption } from '../components/ui';
+import { Button, IconButton, InlineBanner, Segmented, type SegmentedOption } from '../components/ui';
 import { SchemaConfigForm } from '../center-admin/SchemaConfigForm';
 import { CenterApiError, createCenterApi, createFetchCenterTransport, errorMessage } from '../center-admin/transport';
 import { useNotice } from '../notice';
@@ -87,16 +87,14 @@ function describeRuntime(
     return {
       tone: 'muted',
       title: loading ? t('正在读取记忆策略…', 'Loading memory policy…') : t('记忆状态未知', 'Memory status unknown'),
-      sub: t('统一管理本地文件笔记与 Hindsight 记忆后端。', 'Unified local file notes and Hindsight memory settings.'),
+      sub: '',
     };
   }
   if (mode === 'off') {
     return {
       tone: 'muted',
-      title: t('已关闭', 'Off'),
-      sub: inheriting
-        ? t('跟随中心全局默认（当前中心为关闭），既有数据原样保留。', 'Following Center default (currently Off); existing data is preserved.')
-        : t('本 Bot 已独立设为关闭，既有数据原样保留。', 'Disabled independently for this Bot; existing data is preserved.'),
+      title: t('本地笔记和 Hindsight 记忆将保留，重新开启后可读取。', 'Local notes and Hindsight data stay available when you turn memory back on.'),
+      sub: '',
     };
   }
   if (mode === 'file') {
@@ -106,8 +104,11 @@ function describeRuntime(
     if (policy.fileMemory.error && !dirty) {
       return { tone: 'danger', title: t('文件 Base 应用异常', 'File Base needs attention'), sub: policy.fileMemory.error.message || policy.fileMemory.error.code };
     }
-    const hint = dirty ? t('待保存生效', 'Pending save') : policy.fileMemory.runtimeApplied ? t('已生效', 'Applied') : t('待设备同步', 'Awaiting device sync');
-    return { tone: 'live', title: t('实际生效：文件 Base', 'Effective: File Base'), sub: t(`本地 notes.json · ${hint}`, `Local notes.json · ${hint}`) };
+    if (!dirty && !policy.fileMemory.runtimeApplied && policy.fileMemory.deploymentStatus === 'failed') {
+      return { tone: 'danger', title: t('文件记忆同步失败', 'File memory sync failed'), sub: '' };
+    }
+    const hint = dirty ? '' : policy.fileMemory.runtimeApplied ? t('已生效', 'Applied') : t('待设备同步', 'Awaiting device sync');
+    return { tone: 'live', title: t('本地 notes.json · 每个 Bot 独立保存，最多 100 条', 'Local notes.json · Up to 100 private notes per Bot'), sub: hint };
   }
   if (!policy.hindsight.available) {
     return { tone: 'attention', title: t('Hindsight 插件未就绪', 'Hindsight plugin unavailable'), sub: t('内置 Hindsight 插件尚未在中心激活，请先在中心管理启用。', 'Built-in Hindsight plugin is not active in Center yet.') };
@@ -117,15 +118,15 @@ function describeRuntime(
       tone: 'attention',
       title: t('需完善 Hindsight 地址', 'Hindsight URL required'),
       sub: inheriting
-        ? t('当前跟随中心 Hindsight，但中心尚未填写有效服务地址。', 'Following Center Hindsight, but Center has no valid service URL yet.')
+        ? t('请在中心补全服务地址，或为本 Bot 独立填写。', 'Set the URL in Center or override it for this Bot.')
         : t('请填写有效的 Hindsight 服务地址后方可生效。', 'Enter a valid Hindsight service URL before enabling.'),
     };
   }
   if (policy.hindsight.error && !dirty) {
     return { tone: 'danger', title: t('Hindsight Base 应用异常', 'Hindsight Base needs attention'), sub: policy.hindsight.error.message || policy.hindsight.error.code };
   }
-  const hint = dirty ? t('待保存生效', 'Pending save') : policy.hindsight.runtimeApplied ? t('已生效', 'Applied') : t('待设备同步', 'Awaiting device sync');
-  return { tone: 'live', title: t('实际生效：Hindsight Base', 'Effective: Hindsight Base'), sub: `${effectiveBaseUrl} · ${hint}` };
+  const hint = dirty ? '' : policy.hindsight.runtimeApplied ? t('已生效', 'Applied') : t('待设备同步', 'Awaiting device sync');
+  return { tone: 'live', title: effectiveBaseUrl, sub: hint };
 }
 
 export function BotMemorySection({
@@ -275,9 +276,9 @@ export function BotMemorySection({
   const globalUrlValidation = useMemo(() => validateHindsightBaseUrl(globalBaseUrl), [globalBaseUrl]);
 
   const modeOptions = useMemo<readonly SegmentedOption<MemoryMode>[]>(() => [
-    { value: 'off', label: <span className="mem-seg-option"><Ban size={14} aria-hidden="true" /><span>{formatMemoryModeLabel('off', t)}</span></span> },
-    { value: 'file', label: <span className="mem-seg-option"><FileText size={14} aria-hidden="true" /><span>{formatMemoryModeLabel('file', t)}</span></span> },
-    { value: 'hindsight', label: <span className="mem-seg-option"><Database size={14} aria-hidden="true" /><span>{formatMemoryModeLabel('hindsight', t)}</span></span> },
+    { value: 'off', label: formatMemoryModeLabel('off', t) },
+    { value: 'file', label: formatMemoryModeLabel('file', t) },
+    { value: 'hindsight', label: formatMemoryModeLabel('hindsight', t) },
   ], [t]);
 
   const handleModeSelect = (nextMode: MemoryMode) => {
@@ -403,51 +404,33 @@ export function BotMemorySection({
   const runtimeSummary = describeRuntime(policy, effectiveMode, inheriting, dirty, loading, effectiveBaseUrl, urlValidation.ok, t);
   const activeBackendError = !policy ? null : effectiveMode === 'file' ? policy.fileMemory.error : effectiveMode === 'hindsight' ? policy.hindsight.error : null;
   const globalModeLabel = formatMemoryModeLabel(globalMode, t);
-  const effectiveModeLabel = formatMemoryModeLabel(effectiveMode, t);
   const displayBotName = botName?.trim() || t('本 Bot', 'this Bot');
-  const fileSyncLabel = !policy
-    ? t('本地直写', 'Local only')
-    : dirty
-      ? t('待保存生效', 'Pending save')
-      : policy.fileMemory.runtimeApplied
-        ? t('已同步生效', 'Applied on device')
-        : policy.fileMemory.deploymentStatus === 'failed'
-          ? t('同步失败', 'Sync failed')
-          : t('待设备同步', 'Awaiting device sync');
-  const savebarIdleText = saveConfirmation
-    ? saveConfirmation
-    : effectiveMode === 'off'
-      ? t('记忆已关闭', 'Memory is off')
-      : (effectiveMode === 'file' ? policy?.fileMemory.runtimeApplied : policy?.hindsight.runtimeApplied)
-        ? t('记忆设置已在设备生效', 'Memory settings applied on device')
-        : t('已保存（待设备同步）', 'Saved (awaiting device sync)');
+  const applied = effectiveMode === 'file' ? policy?.fileMemory.runtimeApplied : effectiveMode === 'hindsight' && policy?.hindsight.runtimeApplied;
+  const syncStatus = !applied && !dirty && !saveError && saveConfirmation ? saveConfirmation : runtimeSummary.sub;
 
   return (
-    <section className={`mem-section is-${variant}`} aria-label={t('记忆能力', 'Memory')}>
-      <div className="mem-section-head">
-        <div className="mem-head-main">
-          <div className="mem-title-row">
-            <h3 className="mem-title">{t('记忆能力', 'Memory')}</h3>
-            <span className="mem-pill is-accent">{t('三档统一模式', 'Unified 3-tier')}</span>
-          </div>
-          <p className="mem-sub">{t('默认跟随中心策略，也可为当前 Bot 独立切换关闭、文件 Base 或 Hindsight Base。', 'Follows Center default automatically, or independently switch between Off, File Base, and Hindsight Base.')}</p>
-        </div>
-        <div className="mem-head-actions">
-          <Button variant="ghost" size="sm" disabled={loading || saving} leadingIcon={<RefreshCw size={13} className={loading ? 'mem-spin' : undefined} />} aria-label={t('刷新记忆配置', 'Refresh memory policy')} onClick={() => void loadPolicy(false)}>
-            {t('刷新', 'Refresh')}
-          </Button>
-        </div>
+    <section className={`mem-section mem-bot is-${variant}`} aria-label={t('记忆能力', 'Memory')}>
+      <div className="mem-bot-heading">
+        <h3 className="mem-title">{t('记忆', 'Memory')}</h3>
+        {policy ? <span>{inheriting ? t('跟随中心', 'Follows Center') : t('独立设置', 'Custom')}</span> : null}
+        <IconButton label={t('刷新记忆配置', 'Refresh memory policy')} loading={loading} disabled={saving} onClick={() => void loadPolicy(false)}>
+          <RefreshCw aria-hidden="true" />
+        </IconButton>
       </div>
 
-      <div className="mem-section-body">
-        <div className="mem-status-bar" role="status">
-          <span className={`mem-dot is-${runtimeSummary.tone}`} aria-hidden="true" />
-          <div className="mem-status-main">
-            <span className="mem-status-title">{runtimeSummary.title}</span>
-            <span className="mem-status-sub">{runtimeSummary.sub}</span>
+      <div className="mem-bot-body">
+        {policy ? (
+          <div className={`mem-seg-wrap${inheriting ? ' is-inherited' : ''}`}>
+            <Segmented<MemoryMode> aria-label={t(`${displayBotName} 的记忆模式`, `Memory mode for ${displayBotName}`)} options={modeOptions} value={effectiveMode} disabled={saving || loading} onChange={handleModeSelect} />
           </div>
-          {policy ? <span className={`mem-pill${inheriting ? '' : ' is-accent'}`}>{inheriting ? t('跟随中心', 'Follows Center') : t('已独立覆盖', 'Custom override')}</span> : null}
-        </div>
+        ) : null}
+        {runtimeSummary.tone === 'attention' || runtimeSummary.tone === 'danger' ? (
+          <InlineBanner tone={runtimeSummary.tone} compact title={runtimeSummary.title} detail={runtimeSummary.sub} />
+        ) : policy || !loadError ? (
+          <div className="mem-bot-status" role="status">
+            {runtimeSummary.title}{syncStatus ? ` · ${syncStatus}` : ''}
+          </div>
+        ) : null}
 
         {loadError ? (
           <InlineBanner
@@ -465,82 +448,36 @@ export function BotMemorySection({
 
         {policy ? (
           <>
-            <div className="mem-mode-box">
-              <div className="mem-inherit-bar">
-                <span className={`mem-inherit-pill${inheriting ? '' : ' is-override'}`}>
-                  <Link2 size={13} aria-hidden="true" />
-                  <span>{inheriting ? t(`跟随中心默认（当前：${globalModeLabel}）`, `Follows Center default (currently: ${globalModeLabel})`) : t(`已独立覆盖 · ${effectiveModeLabel}`, `Custom override · ${effectiveModeLabel}`)}</span>
-                </span>
-                {!inheriting ? (
-                  <Button variant="ghost" size="sm" disabled={saving} leadingIcon={<RotateCcw size={13} />} onClick={handleRestoreInherit}>
-                    {t('恢复跟随中心', 'Follow Center')}
-                  </Button>
-                ) : null}
-              </div>
-
-              <div className={`mem-seg-wrap${inheriting ? ' is-inherited' : ''}`}>
-                <Segmented<MemoryMode> aria-label={t('本 Bot 记忆模式', 'Bot memory mode')} options={modeOptions} value={effectiveMode} disabled={saving || loading} onChange={handleModeSelect} />
-              </div>
-
-              <p className="mem-inherit-hint">
-                {inheriting
-                  ? t(`当前跟随中心全局策略；点击上方任意档位即可为「${displayBotName}」独立设置。`, `Following Center global policy; tap any tier above to configure "${displayBotName}" independently.`)
-                  : t(`当前使用「${displayBotName}」的独立策略，修改中心全局设置不会覆盖此处。`, `"${displayBotName}" uses an independent memory policy; Center global changes will not overwrite it.`)}
-              </p>
-            </div>
-
             {switchNotice ? <InlineBanner tone="info" compact title={switchNotice} onDismiss={() => setSwitchNotice('')} /> : null}
-            {activeBackendError && !dirty ? <InlineBanner tone="attention" compact title={t(`设备同步提示：${activeBackendError.message || activeBackendError.code}`, `Device sync notice: ${activeBackendError.message || activeBackendError.code}`)} /> : null}
-
-            {effectiveMode === 'off' ? (
-              <div className="mem-mode-panel">
-                <div className="mem-off-caption">
-                  <ShieldAlert size={16} aria-hidden="true" />
-                  <div>{t('此 Bot 当前未启用记忆。已有的本地 notes.json 与远端 Hindsight 记忆均会安全保留，重新开启后可立即恢复读取。', 'Memory is disabled for this Bot. Existing local notes.json and remote Hindsight data stay preserved and resume immediately if re-enabled.')}</div>
-                </div>
-              </div>
-            ) : null}
-
-            {effectiveMode === 'file' ? (
-              <div className="mem-mode-panel">
-                <div className="mem-file-card">
-                  <div className="mem-file-head">
-                    <div className="mem-file-title">
-                      <span className="mem-file-icon" aria-hidden="true"><FileText size={16} /></span>
-                      <span>{botName ? t(`${botName} · 本地笔记文件`, `${botName} · Local notes file`) : t('本地文件记忆（零配置即开即用）', 'Local file memory (zero-config ready)')}</span>
-                    </div>
-                    <span className={`mem-pill ${policy.fileMemory.available ? 'is-live' : 'is-attention'}`}>
-                      {policy.fileMemory.available ? t('即刻就绪', 'Ready') : t('未激活', 'Unavailable')}
-                    </span>
-                  </div>
-                  <p className="mem-file-desc">{t('采用轻量本地 JSON 笔记，无需配置外部地址或 API 密钥。本 Bot 拥有独立隔离的笔记空间。', 'Uses lightweight local JSON notes with zero external server or API key required. Each Bot gets an isolated note store.')}</p>
-                  <dl className="mem-file-kv-grid">
-                    <div className="mem-file-kv"><dt>{t('本地文件', 'Local file')}</dt><dd className="mem-mono">notes.json</dd></div>
-                    <div className="mem-file-kv"><dt>{t('单 Bot 容量上限', 'Capacity per Bot')}</dt><dd>{t('最多 100 条笔记', 'Up to 100 notes')}</dd></div>
-                    <div className="mem-file-kv"><dt>{t('运行状态', 'Status')}</dt><dd>{fileSyncLabel}</dd></div>
-                  </dl>
-                </div>
-              </div>
+            {activeBackendError && !dirty && runtimeSummary.tone !== 'danger' ? <InlineBanner tone="attention" compact title={t(`设备同步提示：${activeBackendError.message || activeBackendError.code}`, `Device sync notice: ${activeBackendError.message || activeBackendError.code}`)} /> : null}
+            {!inheriting ? (
+              <Button className="mem-restore" variant="ghost" size="sm" disabled={saving} leadingIcon={<RotateCcw />} onClick={handleRestoreInherit}>
+                {t(`恢复跟随中心 · ${globalModeLabel}`, `Follow Center · ${globalModeLabel}`)}
+              </Button>
             ) : null}
 
             {effectiveMode === 'hindsight' ? (
               <div className="mem-mode-panel">
                 {inheriting ? (
                   <div className="mem-readonly-summary">
+                    {!globalUrlValidation.ok && !policy.hindsight.available ? (
+                      <InlineBanner tone="attention" compact title={t('请在中心补全服务地址，或为本 Bot 独立填写。', 'Set the URL in Center or override it for this Bot.')} />
+                    ) : null}
                     <div className="mem-readonly-head">
-                      <span className="mem-readonly-title">{t('沿用中心 Hindsight 参数', 'Inherited Center Hindsight settings')}</span>
+                      <span>
+                        {globalHs.mode === 'read-only' ? t('只读', 'Read-only') : t('读写', 'Read & write')}
+                        {' · '}{globalHs.sharedMemory === true ? t('共享笔记库', 'Shared notes') : t('笔记不共享', 'Notes not shared')}
+                      </span>
                       <Button variant="ghost" size="sm" disabled={saving} onClick={() => handleModeSelect('hindsight')}>{t('独立覆盖参数', 'Override settings')}</Button>
                     </div>
-                    {!globalUrlValidation.ok ? (
-                      <InlineBanner tone="attention" compact title={t('中心全局的 Hindsight 服务地址尚未完善，本 Bot 暂无法连接。请在中心补全地址，或点击右上角为本 Bot 独立填写。', 'Center Hindsight service URL is missing or invalid. Configure it in Center Admin, or click Override settings above.')} />
-                    ) : null}
-                    <dl className="mem-readonly-kv">
-                      <div className="mem-readonly-row"><dt>{t('服务地址', 'Service URL')}</dt><dd className="mem-mono">{globalBaseUrl || <span className="mem-readonly-missing">{t('未填写', 'Not set')}</span>}</dd></div>
-                      <div className="mem-readonly-row"><dt>{t('API 密钥引用', 'API key ref')}</dt><dd className="mem-mono">{globalApiKeyRef || t('不使用密钥', 'No API key')}</dd></div>
-                      <div className="mem-readonly-row"><dt>{t('项目标识', 'Project ID')}</dt><dd className="mem-mono">{globalProjectId || t('（默认）', '(Default)')}</dd></div>
-                      <div className="mem-readonly-row"><dt>{t('读写权限', 'Access mode')}</dt><dd>{globalHs.mode === 'read-only' ? t('只读', 'Read-only') : t('读写', 'Read & Write')}</dd></div>
-                      <div className="mem-readonly-row"><dt>{t('共享笔记库', 'Shared notes')}</dt><dd>{globalHs.sharedMemory === true ? t('已启用', 'Enabled') : t('未启用', 'Disabled')}</dd></div>
-                    </dl>
+                    <details className="mem-inherited-settings">
+                      <summary>{t('中心连接参数', 'Center connection settings')}</summary>
+                      <dl className="mem-readonly-kv">
+                        <div className="mem-readonly-row"><dt>{t('服务地址', 'Service URL')}</dt><dd className="mem-mono">{globalBaseUrl || <span className="mem-readonly-missing">{t('未填写', 'Not set')}</span>}</dd></div>
+                        <div className="mem-readonly-row"><dt>{t('API 密钥引用', 'API key ref')}</dt><dd className="mem-mono">{globalApiKeyRef || t('不使用密钥', 'No API key')}</dd></div>
+                        <div className="mem-readonly-row"><dt>{t('项目标识', 'Project ID')}</dt><dd className="mem-mono">{globalProjectId || t('（默认）', '(Default)')}</dd></div>
+                      </dl>
+                    </details>
                   </div>
                 ) : policy.hindsight.configSchema ? (
                   <div className="mem-schema-wrap">
@@ -562,14 +499,11 @@ export function BotMemorySection({
                 <div className="mem-probe-bar">
                   <div className={`mem-probe-result is-${probeState?.tone ?? 'muted'}`} role="status">
                     <span>
-                      {probeState?.text ??
-                        (canProbe
-                          ? t('点击在当前在线设备上实机验证 Hindsight 连接', 'Verify Hindsight connectivity directly on this online device')
-                          : t('保存并同步到在线设备后可验证连接', 'Save and sync to an online device to verify connection'))}
+                      {probeState?.text ?? (canProbe ? null : t('保存并同步到在线设备后可验证连接', 'Save and sync to an online device to verify connection'))}
                     </span>
                   </div>
                   <div className="mem-probe-actions">
-                    <Button variant="secondary" size="sm" disabled={!canProbe} loading={probing} trailingIcon={<ArrowRight size={13} />} onClick={() => void handleProbe()}>
+                    <Button variant="secondary" size="sm" disabled={!canProbe} loading={probing} onClick={() => void handleProbe()}>
                       {probing ? t('验证中…', 'Verifying…') : t('验证连接', 'Verify connection')}
                     </Button>
                   </div>
@@ -586,19 +520,18 @@ export function BotMemorySection({
                 actions={conflictDetected ? <Button variant="ghost" size="sm" disabled={loading} onClick={() => void loadPolicy(true)}>{t('重新读取', 'Reload latest')}</Button> : undefined}
               />
             ) : null}
-            {saveConfirmation && !saveError && !dirty ? <InlineBanner tone="live" compact title={saveConfirmation} /> : null}
           </>
         ) : null}
       </div>
 
-      {policy ? (
+      {policy && dirty ? (
         <div className="mem-savebar">
-          <div className={`mem-savebar-status${dirty ? ' is-dirty' : ''}`}>
-            {dirty ? <span className="mem-dirty-dot" aria-hidden="true" /> : null}
-            <span>{dirty ? t('有未保存的记忆设置更改', 'Unsaved memory setting changes') : savebarIdleText}</span>
+          <div className="mem-savebar-status is-dirty" role="status">
+            <span className="mem-dirty-dot" aria-hidden="true" />
+            <span>{t('记忆设置未保存', 'Unsaved memory changes')}</span>
           </div>
           <div className="mem-savebar-actions">
-            {dirty ? <Button variant="ghost" size="sm" disabled={saving} onClick={handleDiscard}>{t('撤销', 'Discard')}</Button> : null}
+            <Button variant="ghost" size="sm" disabled={saving} onClick={handleDiscard}>{t('撤销', 'Discard')}</Button>
             <Button variant="primary" size="sm" disabled={!dirty || saving} loading={saving} onClick={() => void handleSave()}>
               {saving ? t('保存中…', 'Saving…') : t('保存设置', 'Save settings')}
             </Button>

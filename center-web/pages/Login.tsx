@@ -188,15 +188,8 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
     <main className="cw-auth-page">
       <section className="cw-auth-card">
         <div className="cw-auth-header">
-          <div className="cw-auth-mark" aria-hidden="true">
-            {mode === 'qr' ? <QrIcon size={19} /> : <Lock size={19} />}
-          </div>
-          <h1 className="cw-auth-title">{t('登录中心管理', 'Sign in to Center Admin')}</h1>
-          <p className="cw-auth-desc">
-            {mode === 'qr'
-              ? t('使用已绑定此中心的手机端「扫一扫」免密确认登录。', 'Confirm sign-in with Scan in the paired mobile app.')
-              : t('输入中心所有者口令以进入管理台。', 'Enter the center owner password to continue.')}
-          </p>
+          <img src="/icon.png" width="48" height="48" alt="" />
+          <h1 className="cw-auth-title">{t('登录 PiBot 中心', 'Sign in to PiBot Center')}</h1>
         </div>
 
         <div className="cw-segmented" role="tablist" aria-label={t('登录方式', 'Sign-in method')}>
@@ -214,7 +207,7 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
             onClick={() => switchMode('qr')}
             onKeyDown={event => handleTabKeyDown(event, 0)}
           >
-            <QrIcon size={14} aria-hidden="true" />
+            <QrIcon size={18} aria-hidden="true" />
             <span>{t('扫码登录', 'QR code')}</span>
           </button>
           <button
@@ -231,7 +224,7 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
             onClick={() => switchMode('password')}
             onKeyDown={event => handleTabKeyDown(event, 1)}
           >
-            <Lock size={14} aria-hidden="true" />
+            <Lock size={18} aria-hidden="true" />
             <span>{t('口令登录', 'Password')}</span>
           </button>
         </div>
@@ -243,6 +236,9 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
           hidden={mode !== 'qr'}
           className="cw-auth-qr"
         >
+          <p className="cw-auth-desc">
+            {t('在已绑定的手机上打开「设置 → 扫一扫」，扫码确认登录。', 'On your paired phone, open Settings → Scan and confirm sign-in.')}
+          </p>
           <div className={`cw-auth-qr-frame${showQrCode ? '' : ' cw-auth-qr-frame--surface'}`}>
             {qrState === 'loading' && (
               <div className="cw-auth-qr-state" role="status" aria-live="polite">
@@ -267,7 +263,11 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
             )}
 
             {showQrCode && challenge && (
-              <QrCode value={challenge.qrCode} label={t('中心管理扫码登录二维码', 'Center Admin sign-in QR code')} />
+              <QrCode
+                value={challenge.qrCode}
+                label={t('中心管理扫码登录二维码', 'Center Admin sign-in QR code')}
+                fallback={t('无法生成二维码，请改用口令登录。', 'Unable to display a QR code. Sign in with a password instead.')}
+              />
             )}
 
             {qrState === 'expired' && (
@@ -292,7 +292,7 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
 
           {qrState === 'pending' && (
             <p className="cw-auth-qr-meta">
-              {t(`有效期剩余 ${remainText} · 手机端「设置 → 扫一扫」`, `Expires in ${remainText} · Mobile Settings → Scan`)}
+              {t(`二维码剩余有效期 ${remainText}`, `QR code expires in ${remainText}`)}
             </p>
           )}
 
@@ -333,7 +333,6 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
               className="cw-input"
               type="password"
               autoComplete="current-password"
-              placeholder={t('请输入中心所有者口令', 'Enter center owner password')}
               required
               disabled={pwdBusy}
               value={password}

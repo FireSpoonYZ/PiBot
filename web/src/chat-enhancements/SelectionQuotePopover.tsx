@@ -29,7 +29,7 @@ export interface SelectionQuotePopoverProps {
 }
 
 interface ActiveQuoteSelection {
-  turnId: string;
+  turnEl: HTMLElement;
   text: string;
   anchorTop: number;
   anchorBottom: number;
@@ -154,9 +154,8 @@ export function SelectionQuotePopover({
       return;
     }
 
-    const turnId = resolveTurnId(turnEl);
     setSelection({
-      turnId,
+      turnEl,
       text,
       anchorTop: rect.top,
       anchorBottom: rect.bottom,
@@ -298,7 +297,10 @@ export function SelectionQuotePopover({
       selection.text.length > maxLength
         ? `${selection.text.slice(0, Math.max(1, maxLength - 1))}…`
         : selection.text;
-    onQuoteRef.current({ turnId: selection.turnId, text: trimmed });
+    // The same reply can acquire a persisted ID while its selection stays open.
+    if (containerRef.current?.contains(selection.turnEl)) {
+      onQuoteRef.current({ turnId: resolveTurnId(selection.turnEl), text: trimmed });
+    }
     try {
       window.getSelection()?.removeAllRanges();
     } catch {

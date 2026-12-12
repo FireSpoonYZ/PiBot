@@ -1,7 +1,8 @@
 import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
-import { sameBrokerSession } from './identity.ts';
+import { toError } from './remoteError.ts';
+import { sameBrokerSession, sameBusinessKey } from './identity.ts';
 import type {
-  PendingCursor, PendingEnqueueInput, PendingListPage, PendingRecord, PendingState, PrimarySubmission,
+  PendingBusinessKey, PendingCursor, PendingEnqueueInput, PendingListPage, PendingRecord, PendingState, PrimarySubmission,
 } from '../../../host-core/index.js';
 import { bodyPartsEqual, readBodyParts } from '../center-files/bodyParts.ts';
 import type { DesktopIdentity, DesktopViewApi } from './types.ts';
@@ -31,12 +32,6 @@ function sameParts(value: unknown, input: Pick<PrimaryInput, 'text' | 'bodyParts
   const parts = value == null ? [] : readBodyParts(value);
   const expected = input.bodyParts == null ? [] : readBodyParts(input.bodyParts, input.text);
   return !!parts && !!expected && bodyPartsEqual(parts, expected);
-}
-
-function sameBusinessKey(record: PendingEnqueueInput, input: PendingEnqueueInput): boolean {
-  return record.targetDeviceId === input.targetDeviceId && (input.kind === 'primary'
-    ? record.kind === 'primary' && record.botId === input.botId && record.requestId === input.requestId
-    : record.kind === 'room' && record.scopeId === input.scopeId && record.messageId === input.messageId);
 }
 
 /** Voice is transcribed on the Host. Its client can verify the request and receipt, but not compare an invented transcript. */
@@ -127,6 +122,40 @@ function observed(record: PendingRecord | null, receipt: PrimarySubmission | nul
     restoreRejected: disposition === 'rejected' && !!record && shouldRestoreComposerRejection(record), receipt, note: null };
 }
 
+/** null means absent. A stale or incomplete search must not authorize a weaker lookup. */
+export async function findPendingRecord(
+  api: DesktopViewApi,
+  identity: DesktopIdentity,
+  current: () => boolean,
+  matches: (record: PendingRecord) => boolean,
+  key?: PendingBusinessKey,
+): Promise<PendingRecord | null | undefined> {
+  const valid = () => current() && composerReceiptIdentityCurrent(api, identity);
+  if (!valid()) return;
+  if (key) {
+    try {
+      const row = await api.pending(identity, 'pending_get', { key });
+      if (!valid()) return;
+      if (row === null) return null;
+      return row && matches(row) ? row : undefined;
+    } catch (error) {
+      // Only a legacy broker's explicit rejection of this field permits a bounded scan.
+      const e = toError(error);
+      if (e.code !== 'INVALID_ARGUMENT' || e.outcome !== 'not-sent' ||
+          !e.message.endsWith('pending_get params has unknown field: key')) throw error;
+    }
+  }
+  let cursor: PendingCursor | null = null;
+  for (let n = 0; n < 20 && valid(); n++) {
+    const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
+    if (!valid()) return;
+    const record = page.items.find(matches);
+    if (record) return record;
+    if (!page.nextCursor) return null;
+    cursor = page.nextCursor;
+  }
+}
+
 /** Read only. A row is unique by business key; a conflicting row or incomplete search bars the weaker Host fallback. */
 export async function readComposerReceipt(api: DesktopViewApi, identity: DesktopIdentity, input: PendingEnqueueInput,
   pendingId: string | null, current: () => boolean, knownReceipt?: PrimarySubmission): Promise<ReconcileOutcome> {
@@ -139,19 +168,19 @@ export async function readComposerReceipt(api: DesktopViewApi, identity: Desktop
   const matches = (row: PendingRecord) => (clientId === undefined || row.deviceId === clientId) && matchesComposerInput(row, input);
   let record = pendingId ? await api.pending(identity, 'pending_get', { id: pendingId }) : null;
   if (!valid()) return stale();
-  if (!record) {
-    let cursor: PendingCursor | null = null;
-    for (let n = 0; n < 20; n++) {
-      const page: PendingListPage = await api.pending(identity, 'pending_list', { options: { limit: 50, cursor } });
-      if (!valid()) return stale();
-      record = page.items.find(item => item.id === pendingId || sameBusinessKey(item, input)) ?? null;
-      if (record || !page.nextCursor) break;
-      cursor = page.nextCursor;
-      if (n === 19) return keepComposerReceipt('已检索 20 页，未遍历完队列；保持未确认与锁。', 'unconfirmed');
-    }
+  if (record === null) {
+    const { kind, targetDeviceId } = input;
+    const key: PendingBusinessKey = kind === 'primary'
+      ? { kind, targetDeviceId, botId: input.botId, requestId: input.requestId }
+      : { kind, targetDeviceId, scopeId: input.scopeId, messageId: input.messageId };
+    const found = await findPendingRecord(api, identity, current,
+      item => item.id === pendingId || sameBusinessKey(item, input), key);
+    if (!valid()) return stale();
+    if (found === undefined) return keepComposerReceipt('发送记录未核实，保持未确认与锁。', 'unconfirmed');
+    record = found;
   }
-  if (record) {
-    if ((pendingId !== null && record.id !== pendingId) || !matches(record)) return conflict();
+  if (record !== null) {
+    if (!record || (pendingId !== null && record.id !== pendingId) || !matches(record)) return conflict();
     if (!knownReceipt && api.transportConnected && (record.state === 'sending' || record.state === 'unconfirmed')) {
       const id = record.id;
       record = await api.pending(identity, 'pending_reconcile', { id });

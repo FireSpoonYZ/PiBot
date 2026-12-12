@@ -44,9 +44,8 @@ public class CenterPairingRedeemTest {
     }
 
     @Test public void aVoidedCodeIsToldApartFromAnExpiredOne() {
-        // Closing the add-device window voids the code: the fix is to keep it open, not to wait less.
         String voided = CenterPairing.redeemFailure(410, body("PAIRING_CODE_REVOKED")).getMessage();
-        assertTrue(voided.contains("窗口") && voided.contains("保持"));
+        assertTrue(voided.contains("作废") && voided.contains("重新生成"));
         assertFalse(voided.contains("10 分钟"));
         assertTrue(CenterPairing.redeemFailure(410, body("PAIRING_CODE_EXPIRED")).getMessage().contains("10 分钟"));
     }
@@ -56,7 +55,7 @@ public class CenterPairingRedeemTest {
         String code = codeOf(409, body("DEVICE_ALREADY_REGISTERED"));
         assertFalse("ALREADY_CONFIGURED".equals(code));
         BridgeException failure = CenterPairing.redeemFailure(409, body("DEVICE_ALREADY_REGISTERED"));
-        assertTrue(failure.getMessage().contains("重新配对"));
+        assertTrue(failure.getMessage().contains("重新扫码绑定"));
     }
 
     @Test public void rateLimitingAndOldCentersAreRecognisedByStatus() {

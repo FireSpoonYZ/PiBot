@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Cargo generates these upstream sources; keep all other checks active and review on Tauri/wry upgrades. -->
+    <issue id="DefaultLocale,TrimLambda,UseKtx">
+        <ignore path="build/generated/source/tauri/RustWebChromeClient.kt" />
+    </issue>
+    <issue id="ObsoleteSdkInt">
+        <ignore path="build/generated/source/tauri/PermissionHelper.kt" />
+    </issue>
+    <issue id="ViewConstructor">
+        <ignore path="build/generated/source/tauri/RustWebView.kt" />
+    </issue>
+</lint>

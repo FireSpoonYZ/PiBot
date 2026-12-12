@@ -149,6 +149,15 @@ function toRecord(row) {
   return record;
 }
 
+export function assertPendingBusinessKey(key) {
+  if (!isPlainObject(key) || (key.kind !== 'primary' && key.kind !== 'room')) {
+    throw messageError('INVALID_ARGUMENT', "pending key must be an object with kind 'primary' or 'room'");
+  }
+  const ids = key.kind === 'primary' ? ['targetDeviceId', 'botId', 'requestId'] : ['targetDeviceId', 'scopeId', 'messageId'];
+  rejectUnknownFields(key, new Set(['kind', ...ids]), 'pending key');
+  for (const field of ids) assertId(key[field], field);
+}
+
 function normalizeEnqueue(input) {
   if (!isPlainObject(input)) {
     throw messageError('INVALID_ARGUMENT', 'enqueue input must be an object');
@@ -449,15 +458,17 @@ export function openPendingStore(dataRoot, deviceId) {
       'UPDATE pending_rows SET state = ?, receipt_json = ?, last_error_json = ?, updated_at = ? WHERE id = ?'
     );
 
+    const findByKey = (key) => key.kind === 'primary'
+      ? stmtFindPrimary.get(key.targetDeviceId, key.botId, key.requestId)
+      : stmtFindRoom.get(key.targetDeviceId, key.scopeId, key.messageId);
+
     const enqueue = (input) => {
       const normalized = normalizeEnqueue(input);
       const fingerprint = fingerprintFor(normalized);
       db.exec('BEGIN IMMEDIATE');
       let committed = false;
       try {
-        const existing = normalized.kind === 'primary'
-          ? stmtFindPrimary.get(normalized.targetDeviceId, normalized.botId, normalized.requestId)
-          : stmtFindRoom.get(normalized.targetDeviceId, normalized.scopeId, normalized.messageId);
+        const existing = findByKey(normalized);
         if (existing) {
           if (existing.fingerprint === fingerprint) return toRecord(existing);
           throw messageError(
@@ -505,6 +516,12 @@ export function openPendingStore(dataRoot, deviceId) {
 
     const get = (id) => {
       const row = stmtGet.get(id);
+      return row ? toRecord(row) : null;
+    };
+
+    const getByKey = (key) => {
+      assertPendingBusinessKey(key);
+      const row = findByKey(key);
       return row ? toRecord(row) : null;
     };
 
@@ -581,7 +598,7 @@ export function openPendingStore(dataRoot, deviceId) {
       }
     };
 
-    return { deviceId, enqueue, get, list, markSending, transition, close };
+    return { deviceId, enqueue, get, getByKey, list, markSending, transition, close };
   } catch (err) {
     try { db?.close(); } catch { /* close 失败不掩盖原错误 */ }
     try { releaseOwner(); } catch { /* release 失败不掩盖原错误 */ }

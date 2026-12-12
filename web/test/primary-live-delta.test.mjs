@@ -21,7 +21,7 @@ import { createHostLiveReceiver } from '../../host-core/host-live.js';
 import { installRemoteLive } from '../../host-core/remote-live-client.js';
 import { liveChangesNeedSnapshot } from '../../host-core/runtime-live-projection.js';
 import { readPrimaryHistory } from '../../host-core/runtime-history.js';
-import { HistoryEpochChangedError, readHistoryPage } from '../../desktop/web/src/history.ts';
+import { HistoryEpochChangedError, fetchBotHistoryPages, readHistoryLineage, readHistoryPage } from '../src/history.ts';
 import {
   advanceChatBoardRefresh,
   appendPrimaryHistoryTail,
@@ -29,7 +29,6 @@ import {
   hasPendingWaitOverlay,
   mergePrimaryHistoryTail,
   primaryHistoryTailKey,
-  readHistoryLineage,
   readPrimaryHistoryTailCursor,
   trackLiveEntryForDirectory,
 } from '../../desktop/web/src/primaryChatSync.ts';
@@ -618,6 +617,19 @@ test('readHistoryPage detects mid-chunk lineage change and does not retry chunke
     }, null, 200),
     HistoryEpochChangedError,
   );
+});
+
+test('desktop single-pass history reports a new cutoff without retrying its stale cursor', async () => {
+  const tail = { kind: 'primary-history-tail', afterEntryId: 5 };
+  const next = { after: 6 };
+  const sent = [];
+  await assert.rejects(fetchBotHistoryPages(async cursor => {
+    sent.push(cursor);
+    return cursor === tail
+      ? { items: [{ id: 6 }], nextCursor: next, clearedThroughEntryId: 0 }
+      : { items: [], nextCursor: null, clearedThroughEntryId: 7 };
+  }, { cursor: tail, maxAttempts: 1 }), { code: 'HISTORY_EPOCH_CHANGED', clearedThroughEntryId: 7 });
+  assert.deepEqual(sent, [tail, next]);
 });
 
 // ---- desktop helpers ----

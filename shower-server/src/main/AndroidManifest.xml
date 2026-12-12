@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Loaded as shower-server.jar by app_process, never installed. No launcher entry or backup data. -->
     <application
+        tools:ignore="MissingApplicationIcon,DataExtractionRules"
         android:allowBackup="false"
         android:hasCode="true"
         android:label="Operit Shower Server" />

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
-import { Download, RefreshCw, Upload } from 'lucide-react';
+import { ChevronRight, Download, RefreshCw, Upload } from 'lucide-react';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
@@ -12,8 +12,8 @@ import {
   CaRefreshBar,
   CaSectionSkeleton,
   platformLabel,
-  useCaTabNotices,
 } from './primitives';
+import { useCaList, CaLoadError } from './useCaList';
 import type {
   ClientReleaseArch,
   ClientReleaseFormat,
@@ -150,10 +150,6 @@ export function ReleasesTab({
     () => readTabCache<ReleasesCacheData>(cacheKey, 'releases')?.data ?? null,
     [cacheKey],
   );
-  const [hasLoaded, setHasLoaded] = useState<boolean>(() => initialCache !== null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState('');
-
   const [releases, setReleases] = useState<ClientReleaseRecord[]>(() => initialCache?.releases ?? []);
   const [platformFilter, setPlatformFilter] = useState<'all' | ClientReleasePlatform>('all');
   const [togglingReleaseId, setTogglingReleaseId] = useState<string | null>(null);
@@ -181,7 +177,7 @@ export function ReleasesTab({
   const [shaDisclosureOpen, setShaDisclosureOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sigFileInputRef = useRef<HTMLInputElement | null>(null);
-  const dropzoneRef = useRef<HTMLDivElement | null>(null);
+  const dropzoneRef = useRef<HTMLButtonElement | null>(null);
   const versionInputRef = useRef<HTMLInputElement | null>(null);
   const sourceCommitInputRef = useRef<HTMLInputElement | null>(null);
   const versionCodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -189,97 +185,32 @@ export function ReleasesTab({
   const notesInputRef = useRef<HTMLInputElement | null>(null);
   const sha256InputRef = useRef<HTMLInputElement | null>(null);
 
-  const hasLoadedRef = useRef(hasLoaded);
-  const cacheKeyRef = useRef(cacheKey);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const prevActiveRef = useRef(active);
-  const tRef = useRef(t);
-  tRef.current = t;
-  const loadGenRef = useRef(0);
   const hashGenRef = useRef(0);
 
-  const { showNotice, clearNotice } = useCaTabNotices('releases', active);
-
-  const setError = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('error', msg, { tone: 'danger' });
-      else clearNotice('error');
+  const { hasLoaded, initialError, refreshing, runLoad, invalidate, setError, setNotice } = useCaList({
+    tab: 'releases',
+    api,
+    active,
+    cacheKey,
+    hasCache: initialCache !== null,
+    load: async current => {
+      const result = await api.listClientReleases();
+      if (current()) setReleases(result.releases);
     },
-    [clearNotice, showNotice],
-  );
-
-  const setNotice = useCallback(
-    (msg: string) => {
-      if (msg) showNotice('notice', msg, { tone: 'ok' });
-      else clearNotice('notice');
-    },
-    [clearNotice, showNotice],
-  );
-
-  const loadAll = useCallback(
-    async (gen: number) => {
-      const relRes = await api.listClientReleases();
-      if (gen !== loadGenRef.current) return;
-      setReleases(relRes.releases);
-      hasLoadedRef.current = true;
-      cacheKeyRef.current = cacheKey;
-      setHasLoaded(true);
-      setInitialError('');
-      clearNotice('load-error');
-    },
-    [api, cacheKey, clearNotice],
-  );
-
-  const runLoad = useCallback(async () => {
-    const gen = ++loadGenRef.current;
-    if (hasLoadedRef.current) setRefreshing(true);
-    try {
-      await loadAll(gen);
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      const t = tRef.current;
+    loadError: err => {
       const reason = errorMessage(err, t('中心服务暂不可用', 'Center service unavailable'));
-      const msg = t(`加载客户端发布列表失败：${reason}。请检查中心连接后重试。`, `Failed to load client releases: ${reason}. Check your center connection and retry.`);
-      if (hasLoadedRef.current) {
-        if (activeRef.current) {
-          showNotice('load-error', msg, {
-            tone: 'danger',
-            action: {
-              label: t('重试', 'Retry'),
-              onClick: () => void runLoad(),
-            },
-          });
-        }
-      } else {
-        setInitialError(msg);
-      }
-    } finally {
-      if (gen === loadGenRef.current) setRefreshing(false);
-    }
-  }, [loadAll, showNotice]);
-
-  useEffect(() => {
-    void runLoad();
-  }, [runLoad]);
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current;
-    prevActiveRef.current = active;
-    if (!wasActive && active && (hasLoadedRef.current || initialError)) {
-      void runLoad();
-    }
-  }, [active, initialError, runLoad]);
+      return t(`加载客户端发布列表失败：${reason}。请检查中心连接后重试。`, `Failed to load client releases: ${reason}. Check your center connection and retry.`);
+    },
+  });
 
   useEffect(() => {
     return () => {
-      loadGenRef.current += 1;
       hashGenRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
-    if (!hasLoaded || cacheKeyRef.current !== cacheKey) return;
+    if (!hasLoaded) return;
     writeTabCache<ReleasesCacheData>(cacheKey, 'releases', { releases });
   }, [cacheKey, hasLoaded, releases]);
 
@@ -602,18 +533,29 @@ export function ReleasesTab({
     };
 
     setRelBusy(true);
+    setError('');
     try {
-      const created = await api.createClientRelease(meta, releaseFile!);
-      let finalRecord = created;
+      let finalRecord = await api.createClientRelease(meta, releaseFile!);
+      let publishError = '';
       if (publishImmediately) {
-        finalRecord = await api.publishClientRelease(created.id, { published: true });
+        try {
+          finalRecord = await api.publishClientRelease(finalRecord.id, { published: true });
+        } catch (err) {
+          const reason = errorMessage(err, t('发布请求失败', 'Publish request failed'));
+          publishError = t(`v${finalRecord.version} 已上传，发布状态未确认：${reason}。请刷新列表核对，无需重新上传。`,
+            `v${finalRecord.version} uploaded. Publication unconfirmed: ${reason}. Refresh the list to check. No need to upload again.`);
+        }
       }
+      invalidate();
       setReleases(prev => [finalRecord, ...prev.filter(r => r.id !== finalRecord.id)]);
-      const wasPublishedImmediately = publishImmediately;
       resetUploadForm();
       setUploadModalOpen(false);
+      if (publishError) {
+        setError(publishError);
+        return;
+      }
       setNotice(
-        wasPublishedImmediately
+        publishImmediately
           ? t(`版本 v${finalRecord.version} 已上传并发布`, `Release v${finalRecord.version} uploaded and published`)
           : t(`版本 v${finalRecord.version} 已上传并保存为草稿`, `Release v${finalRecord.version} uploaded as draft`),
       );
@@ -636,6 +578,7 @@ export function ReleasesTab({
     setError('');
     try {
       const updated = await api.publishClientRelease(record.id, { published: !record.published });
+      invalidate();
       setReleases(prev => prev.map(r => (r.id === updated.id ? updated : r)));
       setNotice(
         updated.published
@@ -667,23 +610,7 @@ export function ReleasesTab({
   }
 
   if (!hasLoaded && initialError) {
-    return (
-      <section className="ca-section">
-        <div className="ca-section-body">
-          <CaNotice
-            tone="danger"
-            action={
-              <button type="button" className="ca-btn ca-btn-sm" onClick={() => void runLoad()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{t('重试加载', 'Retry')}</span>
-              </button>
-            }
-          >
-            {initialError}
-          </CaNotice>
-        </div>
-      </section>
-    );
+    return <CaLoadError message={initialError} retry={runLoad} />;
   }
 
   return (
@@ -692,9 +619,9 @@ export function ReleasesTab({
 
       <section className="ca-section">
         <div className="ca-section-head">
-          <h3 className="ca-section-title">
-            {t(`客户端发布 (${releases.length})`, `Client Releases (${releases.length})`)}
-          </h3>
+          <h1 className="ca-page-title">
+            {t(`客户端发布 (${releases.length})`, `Client releases (${releases.length})`)}
+          </h1>
           <div className="ca-inline-row">
             {availablePlatforms.length > 1 && (
               <select
@@ -736,17 +663,7 @@ export function ReleasesTab({
           {filteredReleases.length === 0 ? (
             releases.length === 0 ? (
               <div className="ca-empty">
-                <div className="ca-form-stack ca-center-stack">
-                  <div>{t('尚未上传任何客户端安装包。上传并发布后，桌面端与移动端即可通过中心检查更新。', 'No client packages uploaded yet. Upload and publish a package so desktop and mobile clients can check for updates.')}</div>
-                  <button
-                    type="button"
-                    className="ca-btn ca-btn-primary ca-btn-sm"
-                    onClick={openUploadModal}
-                  >
-                    <Upload size={14} aria-hidden="true" />
-                    <span>{t('上传首个安装包', 'Upload First Package')}</span>
-                  </button>
-                </div>
+                {t('尚未上传安装包。发布后，桌面端与移动端可通过中心检查更新。', 'No packages yet. Publish a package so desktop and mobile clients can check for updates.')}
               </div>
             ) : (
               <div className="ca-empty">
@@ -767,27 +684,28 @@ export function ReleasesTab({
               const rowBusy = togglingReleaseId === rec.id;
               return (
                 <div key={rec.id} className="ca-row">
-                  <div className="ca-row-main">
-                    <div className="ca-row-title">
-                      <span
-                        className={`ca-dot ${rec.published ? 'is-online' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span className="ca-num">
-                        v{rec.version} · {platformLabel(rec.platform, t)} · {rec.arch}
+                  <details className="ca-row-main ca-release">
+                    <summary className="ca-advanced-summary">
+                      <span>
+                        <span className="ca-row-title">
+                          <span>{platformLabel(rec.platform, t)} · {rec.version.replace(/^v?/, 'v')}</span>
+                          <span className={`ca-pill ${rec.published ? '' : 'ca-pill-warn'}`}>
+                            {rec.published ? t('已发布', 'Published') : t('草稿', 'Draft')}
+                          </span>
+                        </span>
+                        <span className="ca-row-sub">{rec.arch} · {rec.format} · {formatBytes(rec.size)}</span>
                       </span>
-                      <span className="ca-pill ca-pill-muted ca-mono">{rec.format}</span>
-                      <span className={`ca-pill ${rec.published ? 'ca-pill-ok' : 'ca-pill-warn'}`}>
-                        {rec.published ? t('已发布', 'Published') : t('草稿', 'Draft')}
-                      </span>
+                    </summary>
+                    <div className="ca-advanced-body ca-field">
+                      {rec.notes && <p className="ca-field-help">{rec.notes}</p>}
+                      <div className="ca-mono">{rec.filename}</div>
+                      <div className="ca-muted ca-mono">SHA-256: {rec.sha256}</div>
+                      <div className="ca-muted ca-mono">{t('源码提交', 'Source commit')}: {rec.sourceCommit}</div>
+                      {rec.versionCode != null && <div className="ca-muted ca-mono">versionCode: {rec.versionCode}</div>}
                     </div>
-                    <div className="ca-row-sub ca-num">
-                      {rec.filename} · {formatBytes(rec.size)} · SHA256:{rec.sha256.slice(0, 12)}…
-                      {rec.notes ? ` · ${rec.notes}` : ''}
-                    </div>
-                  </div>
+                  </details>
                   <div className="ca-row-actions">
-                    <a href={rec.downloadUrl} download={rec.filename} className="ca-btn ca-btn-sm">
+                    <a href={rec.downloadUrl} download={rec.filename} className="ca-btn ca-btn-ghost ca-btn-sm">
                       <Download size={13} aria-hidden="true" />
                       <span>{t('下载', 'Download')}</span>
                     </a>
@@ -831,7 +749,7 @@ export function ReleasesTab({
           }
         }}
         title={t('上传客户端安装包', 'Upload Client Package')}
-        description={t('拖入或选择安装包（支持同时拖入 CI release.json / .sig），系统会自动识别版本与平台并计算 SHA-256。', 'Drop or choose a package file (CI release.json / .sig supported). Version, platform, and SHA-256 are detected automatically.')}
+        description={t('选择文件后请核对自动识别的版本、平台和校验值。', 'Review the detected version, platform and checksum before uploading.')}
         variant="modal"
         wide
       >
@@ -875,20 +793,13 @@ export function ReleasesTab({
           />
 
           <div className="ca-field">
-            <div
+            <button
               ref={dropzoneRef}
-              role="button"
-              tabIndex={0}
+              type="button"
               aria-invalid={Boolean(fieldErrors.file) || undefined}
               aria-describedby={fieldErrors.file ? 'ca-release-file-error' : undefined}
               className={`ca-dropzone ${dragging ? 'is-dragging' : ''}`}
               onClick={() => fileInputRef.current?.click()}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  fileInputRef.current?.click();
-                }
-              }}
               onDragOver={e => {
                 e.preventDefault();
                 setDragging(true);
@@ -901,19 +812,19 @@ export function ReleasesTab({
               }}
             >
               <Upload size={20} aria-hidden="true" className="ca-dropzone-icon" />
-              <div className="ca-dropzone-title ca-num">
+              <span className="ca-dropzone-title ca-num">
                 {releaseFile
                   ? `${releaseFile.name} (${formatBytes(relSize || releaseFile.size)})`
                   : t('点击或拖入安装包文件（.exe / .deb / .app.tar.gz / .apk）', 'Click or drop a package file (.exe / .deb / .app.tar.gz / .apk)')}
-              </div>
-              <div className="ca-muted ca-mt-1">
+              </span>
+              <span className="ca-muted ca-mt-1">
                 {hashing
                   ? t('正在计算 SHA-256 校验值…', 'Computing SHA-256 checksum…')
                   : releaseFile
                     ? t('点击或拖入新文件以替换当前安装包（也可补充拖入 release.json / .sig）', 'Click or drop another file to replace (you can also drop release.json / .sig)')
                     : t('可同时拖入 release.json 与 .sig 自动填充发布与签名元数据', 'Drop release.json and .sig alongside the package to auto-fill metadata')}
-              </div>
-            </div>
+              </span>
+            </button>
             {fieldErrors.file && (
               <p id="ca-release-file-error" className="ca-error-text" role="alert">
                 {fieldErrors.file}
@@ -1146,15 +1057,6 @@ export function ReleasesTab({
             )}
           </div>
 
-          <label className="ca-check-label">
-            <input
-              type="checkbox"
-              checked={publishImmediately}
-              onChange={e => setPublishImmediately(e.target.checked)}
-            />
-            <span>{t('上传后立即发布给客户端检查更新（默认保存为草稿）', 'Publish immediately for client update checks (saves as draft by default)')}</span>
-          </label>
-
           <div className="ca-disclosure">
             <button
               type="button"
@@ -1162,11 +1064,10 @@ export function ReleasesTab({
               aria-expanded={shaDisclosureOpen}
               onClick={() => setShaDisclosureOpen(prev => !prev)}
             >
-              <span>
-                {shaDisclosureOpen ? '▾' : '▸'}{' '}
-                {t('SHA-256 校验值（自动计算，可展开核对或修改）', 'SHA-256 checksum (auto-computed, expand to inspect or edit)')}
-              </span>
+              <ChevronRight size={18} aria-hidden="true" />
+              <span>{t('核对或修改 SHA-256', 'Review or edit SHA-256')}</span>
             </button>
+            {!shaDisclosureOpen && fieldErrors.sha256 && <p className="ca-error-text" role="alert">{fieldErrors.sha256}</p>}
             {shaDisclosureOpen && (
               <div className="ca-disclosure-body smooth-expand-mount">
                 <div className="ca-field">
@@ -1196,6 +1097,15 @@ export function ReleasesTab({
               </div>
             )}
           </div>
+
+          <label className="ca-check-label">
+            <input
+              type="checkbox"
+              checked={publishImmediately}
+              onChange={e => setPublishImmediately(e.target.checked)}
+            />
+            <span>{t('上传后立即发布给客户端检查更新（默认保存为草稿）', 'Publish immediately for client update checks (saves as draft by default)')}</span>
+          </label>
 
           <div className="ca-modal-footer">
             <button

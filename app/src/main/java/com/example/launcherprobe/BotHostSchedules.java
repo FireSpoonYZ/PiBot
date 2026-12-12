@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
-import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
@@ -386,7 +385,7 @@ final class BotHostSchedules {
                     }
                     String action = input.optString("action");
                     if ("requestExactAlarm".equals(action)) {
-                        if (Build.VERSION.SDK_INT >= 31 && !exactAlarmGranted()) {
+                        if (!exactAlarmGranted()) {
                             context.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                                     android.net.Uri.parse("package:" + context.getPackageName()))
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -466,7 +465,7 @@ final class BotHostSchedules {
 
     private JSONObject requestExactAlarmFromBridge() {
         try {
-            if (Build.VERSION.SDK_INT >= 31 && !exactAlarmGranted()) {
+            if (!exactAlarmGranted()) {
                 context.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                         android.net.Uri.parse("package:" + context.getPackageName()))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -1498,8 +1497,7 @@ final class BotHostSchedules {
     }
 
     private boolean exactAlarmGranted() {
-        return Build.VERSION.SDK_INT < 31
-                || context.getSystemService(AlarmManager.class).canScheduleExactAlarms();
+        return context.getSystemService(AlarmManager.class).canScheduleExactAlarms();
     }
 
     /** 单一跟踪 wake timer：仅在存在未终态 run 且仍绑定当前代时安排。 */
@@ -1922,11 +1920,7 @@ final class BotHostSchedules {
         try {
             Vibrator vibrator = context.getSystemService(Vibrator.class);
             if (vibrator != null && vibrator.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= 26) {
-                    vibrator.vibrate(VibrationEffect.createOneShot(200, VibrationEffect.DEFAULT_AMPLITUDE));
-                } else {
-                    vibrator.vibrate(200);
-                }
+                vibrator.vibrate(VibrationEffect.createOneShot(200, VibrationEffect.DEFAULT_AMPLITUDE));
             }
         } catch (RuntimeException ignored) {
             // 平台权限/服务不可用时不改变 mic/voice 策略。

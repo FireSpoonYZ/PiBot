@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
+import { ChevronRight } from 'lucide-react';
 import { LabelStack, ReservedSlot } from '../layout';
 import { useText } from '../ui';
 import { errorMessage } from './transport';
@@ -166,12 +167,11 @@ export function CredentialField({
 
   return (
     <div className="ca-cred-box ca-form-stack">
-      <div className="ca-inline-row" style={{ flexWrap: 'nowrap' }}>
+      <div className="ca-inline-row">
         <input
           id={id}
           type="text"
           className="ca-input"
-          style={{ flex: 1 }}
           value={value}
           disabled={disabled || busy}
           required={required}
@@ -191,14 +191,16 @@ export function CredentialField({
           <label htmlFor={secretInputId} className="ca-field-label">
             {t('凭证密钥', 'Credential secret')}
           </label>
-          <div className="ca-inline-row" style={{ flexWrap: 'nowrap' }}>
+          <p className="ca-field-help" id={`${secretInputId}-help`}>
+            {t('密钥仅保存到中心，保存后不再显示。', 'Stored only on the Center and never shown again.')}
+          </p>
+          <div className="ca-inline-row">
             <input
               id={secretInputId}
               type="password"
               className="ca-input"
-              style={{ flex: 1 }}
+              aria-describedby={`${secretInputId}-help`}
               autoComplete="new-password"
-              placeholder={t('输入新密钥写入（仅保存到中心，不回显）', 'Enter a new secret (stored on center, never shown again)')}
               value={secret}
               disabled={busy}
               onChange={e => {
@@ -301,12 +303,11 @@ function StringArrayField({
         </div>
       )}
       {!disabled && (
-        <div className={`ca-inline-row${value.length > 0 ? ' ca-mt-2' : ''}`} style={{ flexWrap: 'nowrap' }}>
+        <div className={`ca-inline-row${value.length > 0 ? ' ca-mt-2' : ''}`}>
           <input
             id={id}
             type="text"
             className="ca-input"
-            style={{ flex: 1 }}
             value={draft}
             placeholder={t('输入条目后点击添加', 'Enter an item and click Add')}
             onChange={e => setDraft(e.target.value)}
@@ -834,7 +835,7 @@ export function SchemaConfigForm({
               {title}
               {required && <span className="ca-req">*</span>}
             </label>
-            <div className="ca-inline-row" style={{ flexWrap: 'nowrap' }}>
+            <div className="ca-inline-row">
               {overrideMode && (
                 <label className="ca-override-toggle">
                   <input
@@ -939,8 +940,10 @@ export function SchemaConfigForm({
             aria-expanded={rawOpen}
             onClick={() => setRawOpen(prev => !prev)}
           >
-            <span>{rawOpen ? '▾' : '▸'} {t('高级 JSON 配置', 'Advanced JSON config')}</span>
+            <ChevronRight size={18} aria-hidden="true" />
+            <span>{t('高级 JSON 配置', 'Advanced JSON config')}</span>
           </button>
+          {!rawOpen && rawError && <p className="ca-error-text" role="alert">{rawError}</p>}
           {rawOpen && (
             <div className="ca-disclosure-body smooth-expand-mount">
               <label htmlFor={rawJsonId} className="sr-only">
@@ -989,7 +992,7 @@ export function SchemaConfigForm({
       )}
 
       {(submitLabel || onCancel) && (
-        <div className="ca-form-actions" style={{ flexWrap: 'nowrap' }}>
+        <div className="ca-form-actions">
           {onCancel && (
             <button
               type="button"

@@ -1,6 +1,4 @@
-/* TurnProcessRail & AssistantTurnBody styles — Warm Mineral Stone (Light) / Obsidian Moss (Dark).
- * Pure Wave 1 design-system tokens with legacy fallbacks (zero raw color literals).
- * Animates only transform, opacity, and CSS Grid grid-template-rows. */
+/* TurnProcessRail & AssistantTurnBody use shared theme tokens. */
 
 .turn-process-rail {
   display: flex;
@@ -27,15 +25,15 @@
   width: fit-content;
   max-width: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 10px 4px 8px;
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  min-height: 32px;
+  padding: 4px 6px 4px 0;
+  border: 0;
   border-radius: var(--radius-sm, 8px);
   background: transparent;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.35;
+  font-size: var(--text-sm);
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -64,67 +62,9 @@
   outline-offset: 2px;
 }
 
-.turn-process-rail.is-live .turn-process-trigger {
-  border-color: var(--signal-primary-border, var(--color-line, var(--line)));
-  background: var(--signal-primary-soft, transparent);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.turn-process-rail.is-live .turn-process-trigger:active {
-  background: var(--signal-primary-soft, transparent);
-}
-
 .turn-process-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex: none;
-  width: 14px;
-  height: 14px;
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
-}
-
-.turn-process-icon > svg {
-  width: 14px;
-  height: 14px;
-  display: block;
-}
-
-.turn-process-rail.is-live .turn-process-icon {
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-
-.turn-process-live-dot {
-  position: relative;
-  display: block;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-
-.turn-process-live-dot::after {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-  opacity: 0;
-  transform: scale(0.8);
-  pointer-events: none;
-  animation: turn-process-dot-pulse 2s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite;
-}
-
-@keyframes turn-process-dot-pulse {
-  0% {
-    opacity: 0.34;
-    transform: scale(0.8);
-  }
-  70%,
-  100% {
-    opacity: 0;
-    transform: scale(1.38);
-  }
 }
 
 .turn-process-title {
@@ -134,10 +74,6 @@
   white-space: nowrap;
   font-weight: var(--weight-medium, 500);
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.turn-process-rail.is-live .turn-process-title {
-  color: var(--ink-primary, var(--color-text, var(--text)));
 }
 
 .turn-process-sep {
@@ -158,8 +94,8 @@
 
 .turn-process-chevron {
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   margin-left: 2px;
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
@@ -170,34 +106,19 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Collapsible Process Body (CSS Grid 0fr -> 1fr + opacity)            */
+/* Collapsible Process Bodies                                        */
 /* ------------------------------------------------------------------ */
 
-.turn-process-collapse {
-  display: grid;
-  grid-template-rows: 0fr;
+.turn-process-collapse,
+.turn-process-step-collapse {
   width: 100%;
   min-width: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    grid-template-rows 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
-.turn-process-collapse.is-open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  pointer-events: auto;
-  transition:
-    grid-template-rows 210ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 210ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.turn-process-collapse-inner {
-  overflow: hidden;
-  min-width: 0;
-  min-height: 0;
+/* Keep text mounted for findHighlight, but exclude folded controls even without inert. */
+.turn-process-collapse:not(.is-open),
+.turn-process-step-collapse:not(.is-open) {
+  display: none;
 }
 
 /* ------------------------------------------------------------------ */
@@ -258,24 +179,12 @@
   background: var(--signal-primary, var(--color-primary, var(--accent)));
 }
 
-.turn-process-step.is-active .turn-process-step-dot::after {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-  opacity: 0;
-  transform: scale(0.8);
-  pointer-events: none;
-  animation: turn-process-dot-pulse 2s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite;
-}
-
 /* ------------------------------------------------------------------ */
 /* Step Narration & Nested Extras                                      */
 /* ------------------------------------------------------------------ */
 
 .turn-process-step-text {
-  font-size: var(--text-sm, 0.8125rem);
+  font-size: var(--text-md);
   line-height: 1.55;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   min-width: 0;
@@ -385,8 +294,8 @@
   background: transparent;
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-regular, 400);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
@@ -446,28 +355,6 @@
   transform: rotate(90deg);
 }
 
-.turn-process-step-live-dot {
-  position: relative;
-  display: inline-block;
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-
-.turn-process-step-live-dot::after {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-  opacity: 0;
-  transform: scale(0.8);
-  pointer-events: none;
-  animation: turn-process-dot-pulse 2s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite;
-}
-
 .turn-process-step-summary {
   flex: 0 1 auto;
   min-width: 0;
@@ -484,44 +371,18 @@
 
 .turn-process-step-duration {
   flex: none;
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
+.turn-process-error,
 .turn-process-step-error {
   flex: none;
   color: var(--state-danger, var(--color-danger, var(--danger)));
   font-variant-numeric: tabular-nums;
   font-weight: var(--weight-medium, 500);
   white-space: nowrap;
-}
-
-.turn-process-step-collapse {
-  display: grid;
-  grid-template-rows: 0fr;
-  width: 100%;
-  min-width: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    grid-template-rows 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.turn-process-step-collapse.is-open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  pointer-events: auto;
-  transition:
-    grid-template-rows 210ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 210ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.turn-process-step-collapse-inner {
-  overflow: hidden;
-  min-width: 0;
-  min-height: 0;
 }
 
 .turn-process-step-body {
@@ -587,7 +448,7 @@
   font-size: var(--text-xs, 0.75rem);
   font-weight: var(--weight-regular, 400);
   line-height: 1.4;
-  color: var(--ink-muted, var(--ink-tertiary, var(--muted)));
+  color: var(--ink-secondary);
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
@@ -737,12 +598,6 @@
     color: var(--ink-primary, var(--color-text, var(--text)));
   }
 
-  .turn-process-rail.is-live .turn-process-trigger:hover {
-    background: var(--signal-primary-soft, transparent);
-    border-color: var(--signal-primary, var(--color-primary, var(--accent)));
-    color: var(--ink-primary, var(--color-text, var(--text)));
-  }
-
   .turn-process-step-toggle:hover,
   .turn-process-step-process.is-running .turn-process-step-toggle:hover {
     background: var(--surface-1, var(--color-surface-1, var(--surface)));
@@ -770,8 +625,8 @@
 
 @media (pointer: coarse) {
   .turn-process-trigger {
-    min-height: 34px;
-    padding: 6px 12px 6px 10px;
+    min-height: var(--tap-min);
+    padding: 6px 4px 6px 0;
     font-size: var(--text-sm, 0.8125rem);
   }
 
@@ -788,7 +643,7 @@
   }
 
   .turn-process-footer-btn {
-    min-height: 34px;
+    min-height: var(--tap-min);
     padding: 6px 10px;
     font-size: var(--text-sm, 0.8125rem);
   }
@@ -798,18 +653,14 @@
     padding: 6px 8px 6px 0;
   }
 
-  .turn-process-step-toggle::before {
-    content: '';
-    position: absolute;
-    top: -4px;
-    right: 0;
-    bottom: -4px;
-    left: -4px;
+  .turn-process-step-process > .turn-process-step-toggle {
+    min-height: var(--tap-min);
   }
 
   .bot-chat-thinking > summary,
-  .bot-chat-thinking.turn-thinking-disclosure > summary {
-    min-height: 32px;
+  .bot-chat-thinking.turn-thinking-disclosure > summary,
+  .desktop-shell .desktop-transcript .bot-chat-thinking.turn-thinking-disclosure > summary {
+    min-height: var(--tap-min);
     padding: 6px 6px 6px 0;
   }
 }
@@ -821,12 +672,8 @@
 @media (prefers-reduced-motion: reduce) {
   .turn-process-trigger,
   .turn-process-chevron,
-  .turn-process-collapse,
-  .turn-process-collapse.is-open,
   .turn-process-step-toggle,
   .turn-process-step-chevron,
-  .turn-process-step-collapse,
-  .turn-process-step-collapse.is-open,
   .turn-process-footer-btn,
   .bot-chat-thinking > summary,
   .turn-thinking-chevron {
@@ -837,13 +684,5 @@
   .turn-process-step-toggle:active,
   .turn-process-footer-btn:active {
     transform: none;
-  }
-
-  .turn-process-live-dot::after,
-  .turn-process-step.is-active .turn-process-step-dot::after,
-  .turn-process-step-live-dot::after {
-    animation: none;
-    opacity: 0.24;
-    transform: scale(1);
   }
 }

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { isMessageExposed } from '../../../web/src/gbot-ui/useVisibleReply';
 import {
   ArrowDown,
   MessageSquare,
@@ -24,9 +25,9 @@ import type {
   ScopeInfo,
   StoredMessage,
 } from '../../../host-core/index.js';
-import { useChatComposer } from './chatComposer';
-import { settleComposerAttempt } from './chatComposerDelivery';
-import { ActionBar, Button, InlineBanner } from '../../../web/src/components/ui';
+import { useChatComposer } from '../../../web/src/chatComposer';
+import { settleComposerAttempt } from '../../../web/src/chatComposerDelivery';
+import { Button, InlineBanner } from '../../../web/src/components/ui';
 import { useCollapseToolOutput, useHideToolOutput, useText } from '../../../web/src/ui';
 import { GrokBotWorkingSlot, resolveBotAvatarPreset } from '../../../web/src/GrokBotAvatar';
 import { botAvatarKey } from '../../../web/src/botAvatarSync';
@@ -240,7 +241,7 @@ function ScopeFileMessage({
         </div>
         <div className="conversation-chat-message__actions">
           <button
-            aria-label={copyLabel}
+            aria-label={copyState === 'idle' ? t('复制消息', 'Copy message') : copyLabel}
             className="conversation-chat-message__action"
             data-copied={copyState === 'copied' || undefined}
             onClick={copy}
@@ -279,7 +280,7 @@ function ScopeFileMessage({
           </button>
           {onReply ? (
             <button
-              aria-label={t('回复', 'Reply')}
+              aria-label={t('回复这条消息', 'Reply to this message')}
               className="conversation-chat-message__action"
               onClick={onReply}
               type="button"
@@ -297,8 +298,8 @@ function ScopeFileMessage({
 function RoomComposer({
   api,
   scopeId,
-  replyTo,
-  onReplyTo,
+  replyRef,
+  getReplyPreview,
   onAccepted,
   deviceName,
   onOpenSendRecords,
@@ -311,8 +312,8 @@ function RoomComposer({
 }: {
   api: DesktopViewApi;
   scopeId: string;
-  replyTo: string | null;
-  onReplyTo: React.Dispatch<React.SetStateAction<string | null>>;
+  replyRef: React.RefObject<((id: string) => void) | null>;
+  getReplyPreview(id: string): string | undefined;
   /** 仅在“确定受理”后触发只读历史刷新；刷新失败不得改变发送结果。 */
   onAccepted: () => void;
   deviceName?: string;
@@ -330,6 +331,9 @@ function RoomComposer({
   const recordsLabel = desktop ? t('发送记录', 'Send records') : t('待发送面板', 'Pending queue');
   const composerTarget = useMemo(() => ({ kind: 'room' as const, id: scopeId }), [scopeId]);
   const composer = useChatComposer({ api, identity: pageActive ? identity : null, target: composerTarget });
+  const { replyTo, setReplyTo } = composer;
+  const replyPreview = replyTo ? getReplyPreview(replyTo) : undefined;
+  useImperativeHandle(replyRef, () => setReplyTo, [setReplyTo]);
   const [sendState, setSendState] = useState<'idle' | 'sending'>('idle');
   const [sendError, setSendError] = useState<string | null>(null);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
@@ -355,7 +359,7 @@ function RoomComposer({
     return () => window.clearTimeout(timer);
   }, [dropNotice]);
 
-  const disabled = sendState === 'sending' || lockedRef.current || composer.busy || !!composer.attempt;
+  const disabled = sendState === 'sending' || lockedRef.current || !!composer.attempt;
   const contextRef = useRef({ scopeId, composerKey: composer.key, disabled, pageActive });
   contextRef.current = { scopeId, composerKey: composer.key, disabled, pageActive };
 
@@ -546,7 +550,7 @@ function RoomComposer({
   }
 
   function setReply(id: string | null) {
-    onReplyTo(id);
+    setReplyTo(id);
     if (sendError) setSendError(null);
   }
 
@@ -562,8 +566,6 @@ function RoomComposer({
       text: prepared.text,
       ...(prepared.bodyParts ? { bodyParts: prepared.bodyParts } : {}),
       replyTo,
-    }, action => {
-      if (replyTo) onReplyTo(cur => action === 'restore' ? cur ?? replyTo : cur === replyTo ? null : cur);
     });
     if (!started) return;
     composerSessionSeqRef.current += 1;
@@ -580,14 +582,14 @@ function RoomComposer({
       if (result.kind === 'not-sent') {
         setSendError(t('消息未入队，原输入已保留，可直接编辑。', 'Message was not queued. Your draft is ready to edit.'));
       } else if (result.kind === 'queued') {
-        setSendError(t(`消息仍待发送，请从${recordsLabel}显式发送。`, `Message is still queued; send it explicitly from ${recordsLabel}.`));
+        setSendError(t(`消息仍待发送，请在“${recordsLabel}”中手动发送。`, `Message still queued. Send it manually from ${recordsLabel}.`));
       } else if (result.kind === 'accepted') {
         if (desktop) setLastRecord({ deviceId: result.record.targetDeviceId, id: result.record.id, accepted: true });
         onAccepted();
       } else if (result.kind === 'rejected') {
         setSendError(t(`发送被拒。可查看${recordsLabel}了解详情。`, `Message rejected. Check ${recordsLabel} for details.`));
       } else {
-        setSendError(t('发送结果未确认，已冻结原消息。请查询发送状态，不会自动补发。', 'Send result unconfirmed. Check the original record; it will not be resent automatically.'));
+        setSendError(t('发送结果尚未确认。原消息已锁定，不会自动补发。请查询发送状态。', 'Delivery is unconfirmed. The original message is locked and will not be resent automatically. Check its status.'));
       }
       if ('error' in result && result.error) api.reportError(result.error);
     } catch (error) {
@@ -621,7 +623,7 @@ function RoomComposer({
     } else {
       setSendError(outcome.found
         ? t('已找到原发送记录，仍在等待确认。', 'Found the original send record; still awaiting confirmation.')
-        : t('未能核实匹配的发送记录；保持未确认状态，不会自动补发。', 'Could not verify a matching send record; staying unconfirmed without auto-resending.'));
+        : t('无法核对原发送记录。发送结果仍未确认，不会自动补发。', 'Could not verify the original send record. Delivery is still unconfirmed. The message will not be resent automatically.'));
     }
   }
 
@@ -697,8 +699,8 @@ function RoomComposer({
       ) : null}
       {replyTo ? (
         <div className="message-replyto scope-reply-bar">
-          <Reply size={13} aria-hidden="true" />
-          <span>{t('正在回复一条消息', 'Replying to a message')}</span>
+          <Reply size={18} aria-hidden="true" />
+          <span title={replyPreview}>{replyPreview || t('正在回复一条消息', 'Replying to a message')}</span>
           <button
             type="button"
             className="icon-button"
@@ -711,7 +713,7 @@ function RoomComposer({
           </button>
         </div>
       ) : null}
-      <div className="scope-composer-row">
+      <div className="composer-row scope-composer-row">
         {canUploadFiles ? (
           <>
             <button
@@ -719,10 +721,10 @@ function RoomComposer({
               className="icon-button scope-upload-btn"
               onClick={() => void handlePickUpload()}
               disabled={disabled || uploadBusy}
-              title={t('上传文件到中心并引用', 'Upload file to Center Files')}
-              aria-label={t('上传文件到中心并引用', 'Upload file to Center Files')}
+              title={t('上传文件到中心并引用', 'Upload to Center Files and mention in chat')}
+              aria-label={t('上传文件到中心并引用', 'Upload to Center Files and mention in chat')}
             >
-              <Upload size={15} aria-hidden="true" />
+              <Upload size={18} aria-hidden="true" />
             </button>
             {!filesTransport?.pickAndUpload && filesTransport?.uploadFiles ? (
               <input
@@ -740,24 +742,16 @@ function RoomComposer({
           </>
         ) : null}
         <FileMentionEditor
-          key={composer.key}
+          key={composer.editorKey}
           editorRef={editorRef}
           className="composer-input scope-composer-input"
           valueParts={composer.bodyParts}
           onChange={onChangeBodyParts}
           transport={filesTransport ?? null}
           ariaLabel={t('群聊消息输入框', 'Group chat message')}
-          placeholder={
-            filesTransport
-              ? t(
-                  '给群聊发消息… 输入 @ 引用中心文件（Enter 发送，Shift+Enter 换行）',
-                  'Message group… Type @ to mention Center files (Enter to send, Shift+Enter for newline)',
-                )
-              : t(
-                  '给群聊发消息…（Enter 发送，Shift+Enter 换行）',
-                  'Message group… (Enter to send, Shift+Enter for newline)',
-                )
-          }
+          placeholder={filesTransport
+            ? t('给群聊发消息，@ 引用文件', 'Message the group or use @ to mention files')
+            : t('给群聊发消息', 'Message group')}
           disabled={disabled}
           submitOnEnter={!coarsePointer}
           onSubmit={() => {
@@ -779,10 +773,11 @@ function RoomComposer({
           className="primary-button scope-send-btn"
           onClick={() => void handleSend()}
           disabled={!canSend}
-          title={t('发送（Enter）', 'Send (Enter)')}
+          title={coarsePointer ? t('发送', 'Send') : t('Enter 发送 · Shift+Enter 换行', 'Enter send · Shift+Enter newline')}
+          aria-label={sendState === 'sending' ? t('发送中…', 'Sending…') : t('发送', 'Send')}
+          aria-busy={sendState === 'sending'}
         >
-          <SendHorizontal size={15} aria-hidden="true" />
-          {sendState === 'sending' ? t('发送中…', 'Sending…') : t('发送', 'Send')}
+          {sendState === 'sending' ? <RefreshCw size={18} className="scope-spin" aria-hidden="true" /> : <SendHorizontal size={18} aria-hidden="true" />}
         </button>
       </div>
       {desktop && (!api.transportConnected || (!attempt && (sendError || lastRecord?.accepted || recordLinkAction))) ? (
@@ -793,7 +788,7 @@ function RoomComposer({
             </span>
           ) : null}
           {!attempt && (sendError || lastRecord?.accepted || recordLinkAction) ? (
-            <span role="status">
+            <span role={sendError ? 'alert' : 'status'}>
               {sendError ?? (lastRecord?.accepted ? t('消息已受理。', 'Message accepted.') : '')}
               {recordLinkAction}
             </span>
@@ -849,7 +844,7 @@ function ScopeDetail({
   memberCandidates?: readonly ScopeBotInfo[];
   /** 群详情删除成功或远端检测到群已删除时触发。 */
   onDeleted?: () => void;
-  onHistoryViewed?: (scopeId: string, lastMessageAt: string) => void;
+  onHistoryViewed?: (scopeId: string, lastMessageAt: string, messageId: string, kind: 'room' | 'dm') => void;
   /** 受控群详情设置页开关（仅 room 生效；缺省走内部状态）。 */
   settingsOpen?: boolean;
   /** 群详情设置页开关变更回调。 */
@@ -884,7 +879,7 @@ function ScopeDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolveRoomApi, api, isRoom, scope.authorityDeviceId, scope.isAuthority, scope.scope.scopeId, scope.scope.revision, online]);
   const sendDeviceId = sendApi?.identity?.targetDeviceId;
-  const sendDeviceName = sendDeviceId ? scopeDeviceName(sendDeviceId, bots, api) || t('成员设备', 'Member device') : t('成员设备', 'Member device');
+  const sendDeviceName = (sendDeviceId && scopeDeviceName(sendDeviceId, bots, api, t)) || t('成员设备', 'Member device');
 
   const [settingsOpenState, setSettingsOpenState] = useState(false);
   const isSettingsControlled = settingsOpen !== undefined;
@@ -905,7 +900,7 @@ function ScopeDetail({
     [isSettingsControlled, onSettingsOpenChange],
   );
 
-  const [roomReply, setRoomReply] = useState<string | null>(null);
+  const roomReplyRef = useRef<((id: string) => void) | null>(null);
   const [history, setHistory] = useState<MessageHistoryPage['items']>([]);
   /** 向更早历史翻页的 descending 游标（MessageHistoryCursor 'history-before'）；null 表示没有更早页。 */
   const [histCursor, setHistCursor] = useState<MessageHistoryPage['nextCursor']>(null);
@@ -1358,13 +1353,33 @@ function ScopeDetail({
 
   const latestMessage = history.at(-1)?.message;
   useEffect(() => {
-    if (
-      isRoom && pageActive && docVisible && !showSettings &&
-      newCount === 0 && wasAtBottomRef.current && latestMessage?.scopeId === scope.scope.scopeId
-    ) {
-      onHistoryViewed?.(latestMessage.scopeId, latestMessage.createdAt);
-    }
-  }, [isRoom, pageActive, docVisible, showSettings, newCount, latestMessage, scope.scope.scopeId, onHistoryViewed]);
+    if (!pageActive || !docVisible || showSettings || histLoading || histError || !onHistoryViewed ||
+        newCount !== 0 || latestMessage?.scopeId !== scope.scope.scopeId) return;
+    const list = msgListRef.current;
+    if (!list) return;
+    const check = () => {
+      if (document.hidden || !list.clientHeight || !listAtBottom() || list.closest('[inert], [aria-hidden="true"]')) return;
+      const last = list.querySelector<HTMLElement>(`[data-scope-message="${CSS.escape(latestMessage.messageId)}"]`);
+      if (!last || !isMessageExposed(list, last)) return;
+      onHistoryViewed(latestMessage.scopeId, latestMessage.createdAt, latestMessage.messageId, isRoom ? 'room' : 'dm');
+    };
+    let timer = setTimeout(check, 180);
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(check, 180);
+    };
+    list.addEventListener('scroll', schedule, { passive: true });
+    document.addEventListener('focusin', schedule);
+    document.addEventListener('click', schedule, true);
+    document.addEventListener('keyup', schedule);
+    return () => {
+      clearTimeout(timer);
+      list.removeEventListener('scroll', schedule);
+      document.removeEventListener('focusin', schedule);
+      document.removeEventListener('click', schedule, true);
+      document.removeEventListener('keyup', schedule);
+    };
+  }, [isRoom, pageActive, docVisible, showSettings, histLoading, histError, newCount, latestMessage, scope.scope.scopeId, onHistoryViewed]);
 
   // 被回复消息不在本页时按 messageId 单独取回；缓存防重复请求与重复渲染抖动。
   useEffect(() => {
@@ -1750,6 +1765,10 @@ function ScopeDetail({
   }, [pollNew, pollScopeState, identity, online, pageActive, docVisible, liveMode, authorityFallback, isRoom]);
 
   const memberCount = scope.scope.members.length;
+  function getReplyPreview(id: string) {
+    const source = history.find(item => item.message.messageId === id);
+    return source ? `${authorName(source, bots, t)}: ${source.message.text}` : undefined;
+  }
   const title = desktop && !isRoom && participant
     ? dmRowTitle(scope, bots, t, participant)
     : conversationTitle(scope.scope, bots, t);
@@ -1782,7 +1801,7 @@ function ScopeDetail({
         role="status"
         compact
         className="scope-inline-banner"
-        title={t('离线：显示最后读取的消息，不自动请求。', 'Offline: showing last fetched messages without auto-refresh.')}
+        title={t('当前离线，仅显示上次读取的消息，不会自动刷新。', 'Offline. Showing cached messages without automatic updates.')}
       />
     </div>
   ) : null;
@@ -1896,8 +1915,10 @@ function ScopeDetail({
       >
         <ConversationChatHeader
           title={title}
-          subtitle={isRoom ? t(`${memberCount} 位成员`, `${memberCount} members`) : undefined}
-          avatar={<ConversationGroupAvatar members={scope.scope.members} bots={bots} size={30} />}
+          subtitle={isRoom
+            ? [t(`${memberCount} 位成员`, `${memberCount} members`), desktop && canWrite && sendDeviceId && sendDeviceName].filter(Boolean).join(' · ')
+            : desktop && participant ? conversationMemberName(participant, bots, t) : undefined}
+          avatar={<ConversationGroupAvatar members={scope.scope.members} bots={bots} size={desktop ? 40 : 32} />}
           onBack={onBack}
           readOnly={!canWrite}
           onOpenMenu={isRoom && !desktop ? openSettings : undefined}
@@ -1922,16 +1943,21 @@ function ScopeDetail({
         ) : null}
 
         {/* room/DM 均可被动查看 scopeHistory 与分页；仅 room + 可写 API 允许用户消息输入。 */}
-        <div className="message-list scope-message-list" ref={msgListRef} onScroll={onMsgListScroll}>
+        <div className="message-list scope-message-list" ref={msgListRef} onScroll={onMsgListScroll} aria-label={title} aria-busy={histLoading}>
           {histCursor && !histLoading ? (
             <button type="button" className="load-more scope-load-earlier" onClick={() => void loadOlder()} disabled={!online}>
               {t('加载更早消息', 'Load earlier messages')}
             </button>
           ) : null}
+          {histLoading && !history.length && <div className="empty-state" role="status">{t('正在读取消息…', 'Loading messages…')}</div>}
           {isRoom ? (
             <>
               {history.length === 0 && !histLoading && !histError ? (
-                <div className="empty-state">{t('暂无消息。', 'No messages yet.')}</div>
+                <div className="empty-state scope-room-empty">
+                  <ConversationGroupAvatar members={scope.scope.members} bots={bots} size={64} />
+                  <h2>{title}</h2>
+                  <p>{t('暂无消息', 'No messages yet')}</p>
+                </div>
               ) : null}
               {history.map((msg, i) => {
                 const replyTo = msg.message.replyTo;
@@ -1946,7 +1972,7 @@ function ScopeDetail({
                   : <ConversationTimeDivider at={msg.message.createdAt} previousAt={history[i - 1].message.createdAt} />;
                 const msgBodyParts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
                 return (
-                  <div key={msg.message.messageId} className="scope-message-wrap">
+                  <div key={msg.message.messageId} data-scope-message={msg.message.messageId} className="scope-message-wrap">
                     {divider}
                     {msgBodyParts && hasCenterFileRefs(msgBodyParts) ? (
                       <ScopeFileMessage
@@ -1956,7 +1982,7 @@ function ScopeDetail({
                         libraryId={centerLibraryId}
                         resolvedMap={centerResolvedMap}
                         replyQuote={replyQuote}
-                        onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
+                        onReply={canWrite && isRoom ? () => roomReplyRef.current?.(msg.message.messageId) : undefined}
                         onClickFile={(ref, resolved) => { void handleClickFileRef(ref, resolved); }}
                         onDownloadFile={filesTransport ? (ref, resolved) => { void handleDownloadFileRef(ref, resolved); } : undefined}
                       />
@@ -1965,7 +1991,7 @@ function ScopeDetail({
                         message={msg}
                         authorName={authorName(msg, bots, t)}
                         replyQuote={replyQuote}
-                        onReply={canWrite && isRoom ? () => setRoomReply(msg.message.messageId) : undefined}
+                        onReply={canWrite && isRoom ? () => roomReplyRef.current?.(msg.message.messageId) : undefined}
                         onOpenLink={onOpenLink}
                       />
                     )}
@@ -1996,7 +2022,7 @@ function ScopeDetail({
                     prevLedgerCreatedAt = msg.message.createdAt;
                     const msgBodyParts = readBodyParts((msg.message as { bodyParts?: unknown }).bodyParts);
                     return (
-                      <div key={item.key} className="scope-message-wrap">
+                      <div key={item.key} data-scope-message={msg.message.messageId} className="scope-message-wrap">
                         {divider}
                         {msgBodyParts && hasCenterFileRefs(msgBodyParts) ? (
                           <ScopeFileMessage
@@ -2100,8 +2126,8 @@ function ScopeDetail({
             <RoomComposer
               api={sendApi}
               scopeId={scope.scope.scopeId}
-              replyTo={roomReply}
-              onReplyTo={setRoomReply}
+              replyRef={roomReplyRef}
+              getReplyPreview={getReplyPreview}
               onAccepted={() => void (desktop ? pollNew() : loadHistory(true))}
               deviceName={desktop ? sendDeviceName : undefined}
               onOpenSendRecords={desktop ? onOpenSendRecords : undefined}
@@ -2121,19 +2147,18 @@ function ScopeDetail({
                 compact
                 title={desktop
                   ? t('暂时连不上群聊的成员设备。', 'Temporarily unable to reach a member device.')
-                  : t('写通道待连接，暂不能发送；连接后可正常输入。', 'Send channel not connected yet; you can type once connected.')}
+                  : t('尚未连接，连接后即可输入并发送消息。', 'Not connected yet. You can type and send messages once connected.')}
               />
-              <div className="scope-composer-row">
+              <div className="composer-row scope-composer-row">
                 <textarea
                   className="composer-input scope-composer-input"
-                  rows={2}
+                  rows={1}
                   disabled
                   aria-label={t('群聊消息输入框（暂不可用）', 'Group chat message (unavailable)')}
-                  placeholder={t('给群聊发消息…（Enter 发送，Shift+Enter 换行）', 'Message group… (Enter to send, Shift+Enter for newline)')}
+                  placeholder={t('给群聊发消息', 'Message group')}
                 />
-                <button type="button" className="primary-button scope-send-btn" disabled title={t('发送（Enter）', 'Send (Enter)')}>
-                  <SendHorizontal size={15} aria-hidden="true" />
-                  {t('发送', 'Send')}
+                <button type="button" className="primary-button scope-send-btn" disabled aria-label={t('发送', 'Send')}>
+                  <SendHorizontal size={18} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -2224,6 +2249,8 @@ export function Scopes({
   onSelectScope,
   onBack,
   detailOnly = false,
+  dmUnread,
+  onDmRows,
   knownBots,
   onOpenLink,
   resolveRoomApi,
@@ -2280,8 +2307,10 @@ export function Scopes({
   memberCandidates?: readonly ScopeBotInfo[];
   /** 群详情删除成功或远端检测到群已删除时触发：父级回到 Hub / 清 stage 并刷新群列表、移除置顶。 */
   onDeleted?: () => void;
-  /** 用户在可见群聊中查看到最新消息时通知会话列表。 */
-  onHistoryViewed?: (scopeId: string, lastMessageAt: string) => void;
+  /** 用户在可见会话中查看到最新消息时通知会话列表。 */
+  onHistoryViewed?: (scopeId: string, lastMessageAt: string, messageId: string, kind: 'room' | 'dm') => void;
+  dmUnread?: ReadonlySet<string>;
+  onDmRows?: (rows: import('../../../web/src/gbot-ui/readingState').ConversationRowState[]) => void;
   /** 受控群详情设置页开关（仅 room 生效；缺省走内部状态）。 */
   settingsOpen?: boolean;
   /** 群详情设置页开关变更回调（三点进入 true，设置页返回 false）。 */
@@ -2318,7 +2347,7 @@ export function Scopes({
   const [bots, setBots] = useState<BotRecord[]>([]);
   /** 目录 + 实时 listBots 合并后的命名/头像表（已知优先 listBots，目录提供归档/远端名与设备名）。 */
   const mergedBots = useMemo(() => mergeKnownBots(bots, knownBots), [bots, knownBots]);
-  const dmLabel = variant === 'desktop' ? t('智能体间通信', 'Agent communications') : t('私聊', 'Direct chats');
+  const dmLabel = t('私聊', 'Direct chats');
   const participantLabel = participant ? (participantName ?? conversationMemberName(participant, mergedBots, t)) : '';
   const listTitle = participant
     ? t(`${participantLabel}的${dmLabel}`, `${participantLabel} · ${dmLabel}`)
@@ -2326,7 +2355,7 @@ export function Scopes({
       ? dmLabel
       : scopeKind === 'room'
         ? t('群聊', 'Group chats')
-        : t('群聊 / 智能体私聊', 'Groups / Agent DMs');
+        : t('群聊 / Bot 私聊', 'Groups / Bot DMs');
   /**
    * 会话行列表（两种类型同用 ConversationRow + 真实预览/时间）：
    * DM participant/scopeKind 过滤由 useScopeConversations + 下方 rowConversations 负责；
@@ -2356,6 +2385,14 @@ export function Scopes({
     }),
     [convList.items, scopeKind, participant],
   );
+  useEffect(() => {
+    if (!pageActive || !onDmRows) return;
+    onDmRows(rowConversations.map(item => ({
+      key: 'dm:' + item.scope.scope.scopeId,
+      lastMessageAt: item.lastActivityAt,
+      messageId: item.lastMessageId,
+    })));
+  }, [onDmRows, pageActive, rowConversations]);
   const scopesSeqRef = useRef(0);
   const botsSessRef = useRef('');
   const targetKeyRef = useRef<string | null>(targetKey);
@@ -2456,7 +2493,7 @@ export function Scopes({
       }
     });
     return () => { cancelled = true; };
-  }, [api, sess, identity, selectedId, online, scopeKind, participant, handleScopeDeleted, detailRetryTick, t]);
+  }, [api, sess, identity, selectedId, online, scopeKind, participant?.botId, participant?.deviceId, handleScopeDeleted, detailRetryTick, t]);
 
   useEffect(() => {
     if (!identity || botsSessRef.current === sess || !api.transportConnected) return;
@@ -2504,19 +2541,20 @@ export function Scopes({
         + (detailOnly ? ' scope-shell-detail-only' : '')
       }
     >
-      <aside className="entity-list scope-list">
-        <ConversationChatHeader
-          title={listTitle}
-          avatar={
-            participant
-              ? memberAvatar(participant, mergedBots, 30)
-              : scopeKind === 'dm'
-                ? <MessageSquare size={18} aria-hidden="true" />
-                : <Users size={18} aria-hidden="true" />
-          }
-          onBack={!detailOnly ? onBack : undefined}
-        />
-        <ActionBar align="between" className="scope-list-toolbar">
+      <aside className="entity-list scope-list" aria-label={listTitle}>
+        <div className="scope-list-toolbar">
+          <ConversationChatHeader
+            title={participantLabel || listTitle}
+            subtitle={participantLabel ? dmLabel : undefined}
+            avatar={
+              participant
+                ? memberAvatar(participant, mergedBots, 36)
+                : scopeKind === 'dm'
+                  ? <MessageSquare size={20} aria-hidden="true" />
+                  : <Users size={20} aria-hidden="true" />
+            }
+            onBack={!detailOnly ? onBack : undefined}
+          />
           <button
             type="button"
             className="icon-button"
@@ -2525,9 +2563,9 @@ export function Scopes({
             title={t('刷新会话列表', 'Refresh conversations')}
             aria-label={t('刷新会话列表', 'Refresh conversations')}
           >
-            <RefreshCw size={14} aria-hidden="true" className={convList.loading ? 'scope-spin' : undefined} />
+            <RefreshCw size={18} aria-hidden="true" className={convList.loading ? 'scope-spin' : undefined} />
           </button>
-        </ActionBar>
+        </div>
         {convList.error ? (
           <InlineBanner
             tone="danger"
@@ -2553,13 +2591,13 @@ export function Scopes({
             role="status"
             compact
             className="scope-list-banner"
-            title={t('离线：显示最后读取的会话列表，不自动请求。', 'Offline: showing cached conversations without auto-refresh.')}
+            title={t('当前离线，仅显示上次读取的会话列表，不会自动刷新。', 'Offline. Showing cached conversations without automatic updates.')}
           />
         ) : null}
         {rowConversations.length === 0 && (!identity || !online || convList.loaded) && !convList.loading && !convList.error ? (
           <div className="empty-state">
             {participant
-              ? (variant === 'desktop' ? t('暂无智能体间通信。', 'No agent communications yet.') : t('该 Bot 暂无私聊。', 'No direct chats for this Bot.'))
+              ? t('该 Bot 暂无私聊。', 'No direct chats for this bot.')
               : t('暂无会话。', 'No conversations yet.')}
             {!identity ? t('请先连接。', ' Connect first.') : null}
           </div>
@@ -2573,13 +2611,14 @@ export function Scopes({
                       ? dmRowTitle(c.scope, mergedBots, t, participant)
                       : conversationTitle(c.scope.scope, mergedBots, t)
                   }
+                  unread={dmUnread?.has('dm:' + c.scope.scope.scopeId)}
                   preview={c.lastPreview}
                   timestamp={c.lastActivityAt}
                   avatar={
                     <ConversationGroupAvatar
                       members={c.scope.scope.members}
                       bots={mergedBots}
-                      size={34}
+                      size={40}
                     />
                   }
                   selected={selectedId === c.scope.scope.scopeId}
@@ -2627,6 +2666,7 @@ export function Scopes({
           />
         ) : detailError ? (
           <div className="scope-detail-error">
+            {detailBack && <button type="button" className="secondary-button" onClick={detailBack}>{t('返回', 'Back')}</button>}
             <InlineBanner
               tone="danger"
               role="alert"
@@ -2644,11 +2684,13 @@ export function Scopes({
               ) : undefined}
             />
           </div>
-        ) : detailOnly && selectedId ? null : (
+        ) : selectedId ? (
+          <div className="empty-state" role="status">{t('正在读取会话…', 'Loading chat…')}</div>
+        ) : (
           <div className="empty-state">
-            {variant === 'desktop' && (participant || scopeKind === 'dm')
-              ? t('选择一条通信查看详情。', 'Select a conversation to view details.')
-              : t('在左侧选择一个群聊或私聊查看详情。', 'Select a group or direct chat from the list.')}
+            {participant || scopeKind === 'dm'
+              ? t('选择一条私聊查看消息', 'Choose a direct chat to read its messages')
+              : t('选择群聊或私聊查看消息', 'Choose a group or direct chat')}
           </div>
         )}
       </section>

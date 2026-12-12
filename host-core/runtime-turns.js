@@ -1781,6 +1781,7 @@ export function createTurnAdmission(deps) {
     // 遗留未钉活动工作：不静默接纳、也不跑新代码，暴露受控恢复失败。
     const inspection = await harness().inspect(context);
     const activeNative = new Set();
+    const primaryOwners = new Map();
     for (const submission of inspection.submissions) activeNative.add(submission.conversationId);
     for (const task of inspection.tasks) activeNative.add(task.record.conversationId);
     if (activeNative.size > 0) {
@@ -1789,7 +1790,10 @@ export function createTurnAdmission(deps) {
       const owners = new Map(); // nativeId -> botId
       for (const bot of host.listBots()) {
         const primary = primaryIndex?.byPrimary?.[bot.primaryConversationId];
-        if (primary !== undefined) owners.set(primary, bot.botId);
+        if (primary !== undefined) {
+          owners.set(primary, bot.botId);
+          primaryOwners.set(primary, bot.botId);
+        }
       }
       for (const [key, binding] of Object.entries(workIndex?.byKey ?? {})) {
         let pair = null;
@@ -1814,6 +1818,13 @@ export function createTurnAdmission(deps) {
       throw err;
     }
     recoveryPending = false;
+    // Only unfinished primary inputs from this inspection can settle after resume.
+    // Never replay completed pins, work decisions or MCP dispatches.
+    for (const submission of inspection.submissions) {
+      const botId = primaryOwners.get(submission.conversationId);
+      if (!botId || submission.type !== 'input' || !['queued', 'placed'].includes(submission.status)) continue;
+      trackSubmission(submission.id, { botId, nativeId: submission.conversationId, requestId: submission.requestId });
+    }
   }
 
   /**

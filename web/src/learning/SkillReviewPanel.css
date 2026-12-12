@@ -1,271 +1,80 @@
-/* SkillReviewPanel styles on Wave 1 tokens (zero color literals). */
-
-.skill-review-panel {
-  display: grid;
+.skill-review-panel,
+.skill-review-source,
+.skill-review-file,
+.skill-review-codebox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   min-width: 0;
-  gap: var(--space-3, 12px);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.skill-review-panel :is(h3, p, figure) {
-  margin: 0;
   overflow-wrap: anywhere;
 }
-
+.skill-review-panel { gap: var(--space-4); color: var(--ink-primary); font-size: var(--text-md); line-height: 1.6; }
+.skill-review-panel :is(h3, p, figure) { margin: 0; }
 .skill-review-header,
-.skill-review-actions {
+.skill-review-header-btns,
+.skill-review-actions,
+.skill-review-filters,
+.skill-review-card-top,
+.skill-review-badges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-}
-
-.skill-review-header-btns {
-  display: inline-flex;
-  gap: 6px;
-}
-
-.skill-review-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.skill-review-tabpanel {
-  display: grid;
-  gap: var(--space-2, 8px);
+  gap: var(--space-2);
   min-width: 0;
 }
-
-.skill-review-muted {
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.skill-review-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--space-2, 8px);
-}
-
-.skill-review-panel button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: inherit;
-  min-height: 36px;
-  padding: 7px 10px;
-  font-size: var(--text-sm, 0.8125rem);
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.skill-review-panel button::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: max(100%, var(--tap-min, 44px));
-  height: max(100%, var(--tap-min, 44px));
-}
-
-@media (pointer: coarse) {
-  .skill-review-panel button {
-    min-height: var(--tap-min, 44px);
-  }
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .skill-review-panel button:hover:not(:disabled) {
-    background: var(--surface-inset, var(--color-surface-3, var(--line)));
-  }
-}
-
-.skill-review-panel button:active:not(:disabled) {
-  opacity: 0.84;
-}
-
-.skill-review-panel button:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-.skill-review-panel button.is-active {
-  border-color: var(--signal-primary, var(--color-primary, var(--accent)));
-  background: var(--signal-primary-soft, var(--surface-1));
-  font-weight: var(--weight-semibold, 600);
-}
-
-.skill-review-panel button:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.skill-review-list .skill-review-card {
-  display: grid;
-  justify-items: stretch;
-  gap: 6px;
-  width: 100%;
-  min-height: var(--tap-min, 44px);
-  text-align: left;
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-raised, var(--color-surface-2, var(--surface)));
-}
-
-.skill-review-card-top,
-.skill-review-card-meta {
+.skill-review-header { justify-content: space-between; }
+.skill-review-header > :first-child { flex: 1 1 10rem; }
+.skill-review-header-btns { margin-inline-start: auto; }
+.skill-review-actions svg { width: 18px; height: 18px; }
+.skill-review-actions .skill-review-archive { color: var(--state-danger); }
+.skill-review-muted, .skill-review-desc { color: var(--ink-secondary); font-size: var(--text-sm); }
+.skill-review-list { list-style: none; margin: 0; padding: 0; }
+.skill-review-list li + li { border-top: 1px solid var(--border-subtle); }
+.skill-review-card {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.skill-review-card-meta {
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.skill-review-desc {
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: var(--tap-min);
+  text-align: left;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-primary);
+  white-space: normal;
   overflow-wrap: anywhere;
+}
+.skill-review-card strong { font-weight: var(--weight-semibold); }
+@media (hover: hover) and (pointer: fine) {
+  .skill-review-card:hover:not(:disabled) { background: var(--color-hover); }
+}
+.skill-review-desc {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-
-.skill-review-badges {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-}
-
+.skill-review-badges { gap: var(--space-1) var(--space-2); }
 .skill-badge {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1, 4px);
-  padding: 2px 7px;
-  border-radius: var(--radius-full, 999px);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
 }
-
-.skill-badge.is-active {
-  color: var(--state-live-ink, var(--state-live, var(--color-success)));
-  border-color: var(--state-live-border, var(--border-default));
-  background: var(--state-live-soft, transparent);
-}
-
-.skill-badge.is-stale {
-  color: var(--state-attention-ink, var(--state-attention, var(--color-warning)));
-  border-color: var(--state-attention-border, var(--border-default));
-  background: var(--state-attention-soft, transparent);
-}
-
-.skill-badge.is-archived {
-  border-style: dashed;
-  background: var(--ground, var(--color-bg, var(--bg)));
-}
-
-.skill-badge.is-accent {
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-  border-color: var(--signal-primary-border, var(--border-default));
-  background: var(--signal-primary-soft, transparent);
-}
-
-.skill-review-panel code {
-  overflow-wrap: anywhere;
-}
-
-.skill-review-source,
-.skill-review-codebox,
-.skill-revision-row {
-  min-width: 0;
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  border-radius: var(--radius-md, 12px);
-  padding: 10px var(--space-3, 12px);
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-}
-
-.skill-review-source,
-.skill-review-file {
-  display: grid;
-  gap: var(--space-2, 8px);
-}
-
-.skill-review-codebox figcaption {
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.skill-review-codebox pre {
-  max-height: 300px;
-  overflow: auto;
-  margin: var(--space-2, 8px) 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.skill-revision-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-}
-
-.skill-review-panel .skill-review-primary {
-  border-color: var(--signal-primary-border, var(--signal-primary));
-  background: var(--signal-primary-soft, var(--color-primary-soft));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-weight: var(--weight-semibold, 600);
-}
-
+.skill-badge.is-stale { color: var(--state-attention-ink); background: var(--state-attention-soft); border-radius: var(--radius-sm); padding-inline: var(--space-2); }
+.skill-review-codebox figcaption { font-size: var(--text-sm); color: var(--ink-secondary); }
+.skill-review-codebox pre,
 .skill-review-editor-textarea {
-  width: 100%;
-  min-height: 260px;
-  padding: var(--space-3, 12px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  border-radius: var(--radius-md, 12px);
-  background: var(--ground, var(--color-bg, var(--bg)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-family: var(--font-mono);
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.55;
-  resize: vertical;
-  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font: var(--text-sm)/1.6 var(--font-mono);
 }
-
-.skill-review-editor-textarea:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skill-review-panel button {
-    transition: none;
-  }
-}
+.skill-review-codebox pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.skill-review-editor-textarea { width: 100%; min-height: 260px; border: 1px solid var(--border-default); background: var(--surface-raised); resize: vertical; }
+.skill-review-editor-textarea:focus-visible, .skill-review-card:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }

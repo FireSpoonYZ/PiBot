@@ -20,24 +20,21 @@
   gap: 2px 6px;
   min-width: 0;
   max-width: 100%;
-  padding: 0 var(--space-1, 4px);
+  font-size: var(--text-sm);
 }
 
 .dm-exec-author {
   min-width: 0;
   max-width: 100%;
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-semibold, 600);
+  font-size: inherit;
+  font-weight: var(--weight-semibold);
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   overflow-wrap: anywhere;
 }
 
 .dm-exec-tag {
-  flex: none;
-  font-size: var(--text-2xs, 0.6875rem);
-  font-weight: var(--weight-medium, 500);
-  color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
-  white-space: nowrap;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
 }
 
 .dm-exec-tag.is-live {
@@ -46,9 +43,8 @@
 
 .dm-exec-meta {
   flex: none;
-  font-size: var(--text-2xs, 0.6875rem);
   font-variant-numeric: tabular-nums;
-  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
+  color: var(--ink-secondary);
   white-space: nowrap;
 }
 
@@ -97,18 +93,16 @@
 /* Self-contained thinking disclosure matching ChatTranscript on both desktop & mobile. */
 .dm-exec-row .bot-chat-thinking {
   margin: 0;
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  overflow: hidden;
+  border: 0;
+  background: transparent;
 }
 
 .dm-exec-row .bot-chat-thinking > summary {
   cursor: pointer;
   list-style: none;
-  padding: 7px var(--space-3, 12px);
+  padding: 6px 0;
   font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium, 500);
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   user-select: none;
@@ -136,9 +130,9 @@
 .dm-exec-row .bot-chat-thinking > pre {
   margin: 0;
   padding: var(--space-2, 8px) var(--space-3, 12px) 10px;
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
   line-height: 1.55;
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   white-space: pre-wrap;
@@ -160,7 +154,7 @@
 
 .dm-exec-text .markdown {
   min-width: 0;
-  font-size: var(--text-sm, 0.8125rem);
+  font-size: var(--text-md);
   line-height: 1.6;
 }
 

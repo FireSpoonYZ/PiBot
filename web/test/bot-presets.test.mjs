@@ -29,7 +29,7 @@ import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
 import { createOperationTools } from '../../host-core/operation-tools.js';
 import { formatInitialBotSoul } from '../../host-core/bot-prompt.js';
-import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul } from '../src/botPresets.ts';
+import { applyBotPresetAfterCreate, formatPresetApplyWarning, initialBotModelPatch, initialBotSoul, presetDraftFields } from '../src/botPresets.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const centerRequire = createRequire(new URL('../../center-server/package.json', import.meta.url));
@@ -1038,6 +1038,20 @@ test('unified listBotPresets parity across Owner HTTP, Host HTTP, Bot operation,
 // ---------------------------------------------------------------------------
 // 4. Shared client helper (web/src/botPresets.ts)
 // ---------------------------------------------------------------------------
+
+test('choosing, switching and removing presets only replaces suggested fields', () => {
+  const first = { role: 'Planner', description: 'Plan' };
+  const second = { role: 'Reviewer', description: 'Review' };
+  const primary = { role: '主 Bot', description: '' };
+  assert.deepEqual(presetDraftFields(primary, null, first, primary.role), first);
+  assert.deepEqual(presetDraftFields(first, first, second), second);
+  assert.deepEqual(presetDraftFields(second, second, null, primary.role), primary);
+  const named = { ...primary, role: 'Sandra' };
+  assert.deepEqual(presetDraftFields(named, null, first), { ...first, role: 'Sandra' });
+  const edited = { role: 'Sandra', description: 'Custom' };
+  assert.deepEqual(presetDraftFields(edited, first, second), edited);
+  assert.deepEqual(presetDraftFields(edited, second, null), edited);
+});
 
 test('applyBotPresetAfterCreate & formatPresetApplyWarning: happy path writes SOUL and enables globally active skills', async () => {
   const calls = [];

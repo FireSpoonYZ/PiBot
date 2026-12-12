@@ -58,7 +58,8 @@ export interface ChatToolCallItem {
   name: string;
   /** Optional recovered display name (e.g. legacy `mcp_<hash>` resolved from `tool_search` output). */
   displayName?: string;
-  status: 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+  /** settling 仅用于主聊的短时展示，不是 Host 结果。 */
+  status: 'running' | 'settling' | 'done' | 'error' | 'cancelled' | 'interrupted';
   /** done without an outcome is incomplete, not proof of success. */
   outcome?: 'ok' | 'error' | 'cancelled' | 'interrupted';
   parentCallId?: string;
@@ -97,6 +98,8 @@ export type ChatTurnBlock =
 
 export interface ChatTurn {
   id: string;
+  /** 仅用于展示：主聊首个助手轮从流式生成到持久化时沿用同一用户边界。 */
+  renderKey?: string;
   role: 'user' | 'assistant';
   text: string;
   entryId: number;
@@ -1661,6 +1664,23 @@ function isProactiveGoogleAssistantTrigger(turn: ChatTurn | null | undefined): b
   );
 }
 
+function isPrimaryReplyTrigger(
+  item: Record<string, unknown>,
+  entryId: number,
+  attribution: MessageAttribution | undefined,
+): boolean {
+  if (item.kind !== 'host.user-message' || !Number.isSafeInteger(entryId) || entryId <= 0) return false;
+  if (item.id !== entryId && item.id !== String(entryId)) return false;
+  if (attribution) {
+    return attribution.kind === 'user' && attribution.channel === 'primary' &&
+      !attribution.scopeId && attribution.direction !== 'outgoing';
+  }
+  // 仅兼容真正缺归属的旧记录；畸形归属或明确的 Host 触发不是用户请求。
+  const data = asRecord(item.data);
+  const sender = asRecord(asRecord(data.turn).sender);
+  return data.attribution == null && item.attribution == null && (sender.kind == null || sender.kind === 'user');
+}
+
 export function parseHistoryEntries(
   items: Array<Record<string, unknown>>,
   clearedAfterEntryId = 0,
@@ -1669,6 +1689,7 @@ export function parseHistoryEntries(
   const turns: ChatTurn[] = [];
   let activeUserStartMs: number | undefined;
   let currentAssistant: AssistantTurnAccumulator | null = null;
+  let replyBoundary: { key: string; messageId?: string; deviceId?: string } | undefined;
   let lastBoundaryChannel: MessageAttribution['channel'] = 'primary';
   let lastBoundaryScopeId: string | undefined;
   let lastUserTriggerTurn: ChatTurn | null = null;
@@ -1736,6 +1757,16 @@ export function parseHistoryEntries(
       attribution.channel !== currentAssistant.channel
     ) {
       finalizeCurrentAssistant(false);
+    }
+    // 缺归属的首条可能与后续显式异源条目合轮；只撤销展示身份，不改变合轮规则。
+    if (replyBoundary && attribution && (
+      attribution.kind !== 'bot' || attribution.channel !== 'primary' || attribution.scopeId ||
+      attribution.direction === 'incoming' ||
+      (selfBotId && attribution.botId && attribution.botId !== selfBotId) ||
+      (replyBoundary.deviceId && attribution.deviceId && attribution.deviceId !== replyBoundary.deviceId) ||
+      (attribution.replyTo && attribution.replyTo !== replyBoundary.messageId)
+    )) {
+      replyBoundary = undefined;
     }
     if (currentAssistant) return currentAssistant;
     const startMs = activeUserStartMs ?? fallbackStartMs;
@@ -1850,9 +1881,13 @@ export function parseHistoryEntries(
   };
 
   const finalizeCurrentAssistant = (isStillActive: boolean) => {
+    // 即使此轮最终不可见，或触发器直接切断了尚未回复的用户边界，也不能交给下一轮。
+    const renderKey = replyBoundary?.key;
+    replyBoundary = undefined;
     if (!currentAssistant) return;
     const acc = currentAssistant;
     currentAssistant = null;
+    if (renderKey && acc.channel === 'primary') acc.turn.renderKey = renderKey;
 
     if (!isStillActive) {
       for (const tool of acc.tools) {
@@ -1900,6 +1935,7 @@ export function parseHistoryEntries(
     // - 按类型独立编号且空块照样占位递增，避免空块转非空或 raw 历史补入 thinking 时
     //   导致后续 text/tools 块的 key 漂移与 React 重挂；
     // - tools 块优先锚定组内首个工具的稳定 callId，跨流式/补入/2→3 合并全程不变。
+    const blockPrefix = acc.turn.renderKey ?? acc.turn.id;
     const out: ChatTurnBlock[] = [];
     const usedBlockIds = new Set<string>();
     const claimBlockId = (baseId: string): string => {
@@ -1921,16 +1957,14 @@ export function parseHistoryEntries(
         toolsSeq += 1;
         if (block.tools.length === 0) continue;
         const anchorToolId = block.tools[0]?.id;
-        const baseId = anchorToolId
-          ? `${acc.turn.id}-tools-${anchorToolId}`
-          : `${acc.turn.id}-tools-${toolsSeq}`;
+        const baseId = `${blockPrefix}-tools-${anchorToolId || toolsSeq}`;
         out.push({ id: claimBlockId(baseId), kind: 'tools', tools: block.tools });
       } else if (block.kind === 'thinking') {
         thinkingSeq += 1;
         const text = block.text.trim();
         if (!text) continue;
         out.push({
-          id: claimBlockId(`${acc.turn.id}-thinking-${thinkingSeq}`),
+          id: claimBlockId(`${blockPrefix}-thinking-${thinkingSeq}`),
           kind: 'thinking',
           text,
         });
@@ -1939,7 +1973,7 @@ export function parseHistoryEntries(
         const text = block.text.trim();
         if (!text) continue;
         out.push({
-          id: claimBlockId(`${acc.turn.id}-b${textSeq}`),
+          id: claimBlockId(`${blockPrefix}-b${textSeq}`),
           kind: 'text',
           text,
           ...(block.entryId !== undefined ? { entryId: block.entryId } : {}),
@@ -1953,7 +1987,7 @@ export function parseHistoryEntries(
           ? String(acc.turn.entryId)
           : undefined;
       out.push({
-        id: claimBlockId(`${acc.turn.id}-b${textSeq}`),
+        id: claimBlockId(`${blockPrefix}-b${textSeq}`),
         kind: 'text',
         text: synthesizedReply,
         ...(entryId !== undefined ? { entryId } : {}),
@@ -2069,6 +2103,12 @@ export function parseHistoryEntries(
     const entryAttachments = readMessageAttachments(itemData.attachments);
     const model = asArray<unknown>(item.model);
     const blocks = model.length > 0 ? model : asArray<unknown>(item.messages);
+    if (!currentAssistant && (
+      item.kind === 'host.user-message' || item.kind === 'pi.user' || item.kind === 'pi.reset' ||
+      (item.kind === 'pi.assistant' && blocks.length === 0)
+    )) {
+      replyBoundary = undefined;
+    }
     for (let mIdx = 0; mIdx < blocks.length; mIdx++) {
       const raw = blocks[mIdx];
       if (!raw || typeof raw !== 'object') continue;
@@ -2159,6 +2199,14 @@ export function parseHistoryEntries(
         };
         turns.push(userTurn);
         lastUserTriggerTurn = userTurn;
+        if (isPrimaryReplyTrigger(item, numericId, itemAttr)) {
+          const messageId = itemAttr?.messageId ?? readString(itemData.requestId);
+          replyBoundary = {
+            key: JSON.stringify(['primary-reply', numericId, mIdx, messageId ?? msgTimestamp]),
+            messageId,
+            deviceId: itemAttr?.deviceId,
+          };
+        }
         continue;
       }
 
@@ -2280,6 +2328,9 @@ export function parseHistoryEntries(
           (typeof entry.errorMessage === 'string' ? entry.errorMessage.trim() : '') ||
           (entry.stopReason === 'error' || entry.isError === true ? 'model_error' : undefined);
 
+        if (!currentAssistant && !error && !joinedText && !toolSeq && !thinkingParts.some(part => part.trim())) {
+          replyBoundary = undefined;
+        }
         if (!messageHasDisplay && !error) {
           if (itemAttr?.replyTo) {
             silentEmptyReplyTos.add(itemAttr.replyTo);
@@ -2382,7 +2433,10 @@ export function parseHistoryEntries(
             })();
         // 分页截断且没有任何可识别所属轮的孤立 toolResult 不新造气泡，
         // 等加载到其工具调用条目后正常归轮。
-        if (!currentAssistant && itemAttr === undefined) continue;
+        if (!currentAssistant && itemAttr === undefined) {
+          replyBoundary = undefined;
+          continue;
+        }
 
         const fallbackStart =
           msgTimestamp !== undefined ? Math.max(0, msgTimestamp - (msgDurationMs ?? 0)) : undefined;
@@ -3118,8 +3172,10 @@ export function partitionAssistantTurnBlocks(
   let processGroup: ChatTurnBlock[] = [];
   const flushProcess = () => {
     if (processGroup.length === 0) return;
+    // Raw history can prepend thinking omitted by the live projection.
+    const anchor = processGroup.find(block => block.kind !== 'thinking') ?? processGroup[0];
     segments.push({
-      id: `${processGroup[0].id}-process`,
+      id: `${anchor.id}-process`,
       kind: 'process',
       blocks: processGroup,
     });
@@ -3170,7 +3226,7 @@ export function groupProcessTimelineSteps(
       prev.blocks.push(...pendingThinking, block);
     } else {
       steps.push({
-        id: (pendingThinking[0] ?? block).id,
+        id: block.id,
         blocks: [...pendingThinking, block],
       });
     }

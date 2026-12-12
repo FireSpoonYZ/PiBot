@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, Clock, Copy, Pencil, Quote, X } from 'lucide-react';
+import { ArrowUp, Check, Clock, Copy, MoreHorizontal, Pencil, Quote, X } from 'lucide-react';
 import { formatTurnDuration } from './chatTurnModel';
 import { copyToClipboard } from './center-admin/primitives';
 import './components/ui/components.css';
+import { LabelStack } from './layout';
 import { formatSmartTurnTimestamp } from './turnTimestamp.ts';
 import { useText } from './ui';
 import { useCoarsePointer } from './useCoarsePointer';
@@ -18,6 +19,8 @@ export interface ChatTurnMetaProps {
   durationMs?: number;
   copyText?: string;
   onEdit?: () => void;
+  /** Open the same action sheet offered by long press. */
+  onMore?: () => void;
   /** Quote this turn into the composer reply banner. */
   onQuoteReply?: () => void;
   /** Scroll the viewport smoothly to the top of this turn. */
@@ -35,6 +38,7 @@ export function ChatTurnMeta({
   durationMs,
   copyText,
   onEdit,
+  onMore,
   onQuoteReply,
   onScrollToTop,
   role,
@@ -63,9 +67,9 @@ export function ChatTurnMeta({
   const hasDate = Number.isFinite(date.getTime());
   const textToCopy = copyText && copyText.trim().length > 0 ? copyText : '';
   const shouldReserve = reserveHeight ?? (role === 'assistant');
-  const reservedMinHeight = isCoarse ? 32 : 24;
+  const reservedMinHeight = isCoarse ? 44 : 28;
 
-  if (!hasDate && durationMs === undefined && !textToCopy && !onEdit && !onQuoteReply && !onScrollToTop) {
+  if (!hasDate && durationMs === undefined && !textToCopy && !onEdit && !onMore && !onQuoteReply && !onScrollToTop) {
     if (!shouldReserve) return null;
     return (
       <div
@@ -138,6 +142,31 @@ export function ChatTurnMeta({
           {formatTurnDuration(durationMs, t)}
         </span>
       )}
+      {textToCopy && (!showCopyLabel || isCoarse) ? (
+        <span role="status" className={copyState === 'error' ? 'bot-chat-copy-status is-error' : 'sr-only'}>
+          {copyState === 'idle' ? null : copyLabel}
+        </span>
+      ) : null}
+      {textToCopy ? (
+        <button
+          type="button"
+          className={`${actionClassName} bot-chat-turn-copy`}
+          aria-label={copyLabel}
+          title={isCoarse ? undefined : copyLabel}
+          data-copied={copyState === 'copied' || undefined}
+          data-copy-error={copyState === 'error' || undefined}
+          onClick={handleCopy}
+        >
+          {copyIcon}
+          {showCopyLabel && !isCoarse ? (
+            <LabelStack
+              className="bot-chat-turn-copy-label"
+              active={copyState === 'error' ? errorShortText : copyLabel}
+              labels={[idleCopyText, copiedText, errorShortText]}
+            />
+          ) : null}
+        </button>
+      ) : null}
       {onQuoteReply ? (
         <button
           type="button"
@@ -160,42 +189,15 @@ export function ChatTurnMeta({
           <Pencil className="bot-chat-turn-action-icon" aria-hidden />
         </button>
       ) : null}
-      {textToCopy ? (
+      {onMore ? (
         <button
           type="button"
-          className={`${actionClassName} bot-chat-turn-copy`}
-          aria-label={copyLabel}
-          title={isCoarse ? undefined : copyLabel}
-          data-copied={copyState === 'copied' || undefined}
-          data-copy-error={copyState === 'error' || undefined}
-          onClick={handleCopy}
+          className={actionClassName}
+          aria-label={t('消息操作', 'Message actions')}
+          aria-haspopup="dialog"
+          onClick={onMore}
         >
-          {copyIcon}
-          {showCopyLabel && !isCoarse ? (
-            <span
-              className="bot-chat-turn-copy-label"
-              style={{ display: 'inline-grid', alignItems: 'center', marginLeft: 4 }}
-            >
-              <span
-                style={{ gridArea: '1 / 1', visibility: copyState === 'idle' ? 'visible' : 'hidden' }}
-                aria-hidden={copyState !== 'idle' || undefined}
-              >
-                {idleCopyText}
-              </span>
-              <span
-                style={{ gridArea: '1 / 1', visibility: copyState === 'copied' ? 'visible' : 'hidden' }}
-                aria-hidden={copyState !== 'copied' || undefined}
-              >
-                {copiedText}
-              </span>
-              <span
-                style={{ gridArea: '1 / 1', visibility: copyState === 'error' ? 'visible' : 'hidden' }}
-                aria-hidden={copyState !== 'error' || undefined}
-              >
-                {errorShortText}
-              </span>
-            </span>
-          ) : null}
+          <MoreHorizontal className="bot-chat-turn-action-icon" aria-hidden />
         </button>
       ) : null}
       {onScrollToTop ? (

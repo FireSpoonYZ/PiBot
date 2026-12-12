@@ -1,3 +1,6 @@
+import { collectToolsFromBlocks } from './chat-enhancements/semanticTools.ts';
+import type { ChatToolCallItem, ChatTurn } from './chatTurnModel.ts';
+
 export type LiveToolLike = {
   name?: unknown;
   status?: unknown;
@@ -47,6 +50,46 @@ function cleanOptionalString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
+}
+
+export function collectTurnTools(turn: ChatTurn): readonly ChatToolCallItem[] {
+  if (turn.tools?.length) return turn.tools;
+  return turn.blocks ? collectToolsFromBlocks(turn.blocks) : [];
+}
+
+function countToolCalls(tools: readonly ChatToolCallItem[]): number {
+  let count = 0;
+  for (const tool of tools) {
+    if (tool.children?.length) {
+      count += countToolCalls(tool.children);
+      if (isCodemodeToolName(tool.name)) continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+export function countAssistantToolCalls(
+  turn: ChatTurn | undefined,
+  liveTools?: readonly LiveToolLike[],
+): number {
+  const turnCount = turn?.role === 'assistant' ? countToolCalls(collectTurnTools(turn)) : 0;
+  // The live window overlaps the turn; even before excluding wrappers it may already be smaller.
+  if (!Array.isArray(liveTools) || liveTools.length <= turnCount) return turnCount;
+
+  const parentIds = new Set<string>();
+  for (const slot of liveTools) {
+    const parentId = cleanOptionalString(slot?.parentCallId);
+    if (parentId && cleanOptionalString(slot?.name)) parentIds.add(parentId);
+  }
+  let liveCount = 0;
+  for (const slot of liveTools) {
+    const name = cleanOptionalString(slot?.name);
+    if (!name) continue;
+    if (isCodemodeToolName(name) && parentIds.has(cleanOptionalString(slot.callId) ?? '')) continue;
+    liveCount += 1;
+  }
+  return Math.max(turnCount, liveCount);
 }
 
 export function selectActiveLiveTool(

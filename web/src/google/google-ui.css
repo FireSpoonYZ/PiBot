@@ -1,1075 +1,414 @@
-/* Shared Google Workspace & Bot Browser chat/capability styles (.gws-*).
-   Aligned with Wave 1 design system tokens (zero hardcoded color literals or raw radii). */
-
-.gws-card,
-.gws-cap-card {
+/* Google settings and chat share the same form and service rows. The shell or
+   ActionSlip supplies the surface; fields, not nested panels, carry borders. */
+.gws-cap-card,
+.gws-slip-body,
+.gws-section-block,
+.gws-empty-box,
+.gws-private-box,
+.gws-assistant,
+.gws-form,
+.gws-accounts,
+.gws-account-card,
+.gws-rule-list,
+.gws-rule-item,
+.gws-rule-form,
+.gws-rules-body,
+.gws-setup-panel,
+.gws-setup-client-form .ca-form-stack {
   display: grid;
-  gap: 10px;
-  padding: var(--space-3, 12px) 14px;
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-base, 0.875rem);
-  line-height: 1.48;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  max-width: 100%;
+  gap: var(--space-3);
+}
+
+.gws-cap-card,
+.gws-slip-body {
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
-.gws-cap-card.is-mobile {
-  background: var(--surface-raised, var(--bs-card, var(--color-surface-1, var(--surface))));
-  border-radius: var(--radius-lg, 16px);
-  padding: 14px;
+.gws-cap-card {
+  border-top: 1px solid var(--border-subtle);
+  padding-block: var(--space-4);
+  gap: var(--space-4);
 }
 
-.gws-cap-card.is-desktop {
-  background: var(--surface-raised, var(--color-bg, var(--bg)));
-  border-radius: var(--radius-lg, 16px);
-  padding: 14px var(--space-4, 16px);
-}
-
-.gws-card.is-takeover {
-  border-color: var(--state-attention-border, var(--border-default));
-  background: var(--state-attention-soft, var(--surface-raised));
-}
-
-.gws-card.is-muted {
-  opacity: 0.82;
-}
-
-/* ActionSlip host integration (no double-card chrome when inline flows open inside a slip) */
-.gws-slip {
+.gws-slip,
+.gws-slip .ui-action-slip-status {
   min-width: 0;
   max-width: 100%;
+  white-space: normal;
 }
 
-.gws-slip-body {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
+.gws-slip .ui-action-slip-footer { justify-content: flex-start; }
+.gws-slip.is-compact .gws-slip-body,
+.gws-section-block,
+.gws-empty-box,
+.gws-account-card,
+.gws-rule-item { gap: var(--space-2); }
 
-.gws-slip .gws-card {
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  border-color: var(--border-subtle, var(--color-line, var(--line)));
-}
-
-.gws-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.gws-card-title-group {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-  min-width: 0;
-}
+.gws-card-title,
+.gws-cap-card p,
+.gws-slip p { margin: 0; }
 
 .gws-card-title {
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-md, 0.9375rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
+  color: var(--ink-primary);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
 }
 
-.gws-card-sub {
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  overflow-wrap: anywhere;
+.gws-muted,
+.gws-hint-line,
+.gws-isolation-note,
+.gws-rule-meta,
+.gws-choice-desc,
+.gws-setup-client-form .ca-field-help {
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
 }
 
-.gws-head-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.gws-muted,
+.gws-rule-instruction,
+.gws-share-disclosure,
+.gws-setup-alert-note,
+.gws-setup-client-form .ca-field-help { max-width: 72ch; }
+
+.gws-label,
+.gws-label-xs,
+.gws-setup-client-form .ca-field-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
 
-.gws-muted {
-  margin: 0;
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.48;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  overflow-wrap: anywhere;
+.gws-error,
+.gws-rule-actions .gws-danger {
+  color: var(--state-danger);
+  font-size: var(--text-sm);
 }
 
-.gws-hint-line {
-  margin: 0;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  overflow-wrap: anywhere;
-}
-
-.gws-label-xs {
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-semibold, 600);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.gws-row-between {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.gws-status-row {
+.gws-row-between,
+.gws-status-row,
+.gws-account-head,
+.gws-account-id,
+.gws-account-pick-row,
+.gws-readiness-row,
+.gws-uri-row,
+.gws-rule-head,
+.gws-rule-meta,
+.gws-footer-bar,
+.gws-choice-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  padding: var(--space-2, 8px) 10px;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
 }
 
-.gws-status-label {
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-medium, 500);
-}
+.gws-row-between,
+.gws-account-head,
+.gws-account-pick-row,
+.gws-rule-head,
+.gws-uri-row,
+.gws-footer-bar { justify-content: space-between; }
 
-.gws-truth-bar {
+.gws-private-head,
+.gws-setup-alert-note,
+.gws-url,
+.gws-collapse-title,
+.gws-rule-kind {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm, 8px);
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
-/* Status pills */
+.gws-private-head,
+.gws-rule-kind {
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.gws-private-head svg,
+.gws-setup-alert-note svg,
+.gws-rule-kind svg,
+.gws-url svg {
+  flex: none;
+  margin-top: var(--space-1);
+}
+
+/* Plain text for normal states. Warnings can run to several lines. */
+.gws-status-row { color: var(--ink-secondary); font-size: var(--text-sm); }
 .gws-pill {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1, 4px);
-  padding: 2px var(--space-2, 8px);
-  border-radius: var(--radius-full, 999px);
-  font-size: var(--text-2xs, 0.6875rem);
-  font-weight: var(--weight-semibold, 600);
-  line-height: 1.35;
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.gws-pill.is-ok {
-  color: var(--state-live-ink, var(--state-live, var(--color-success, var(--ok))));
-  border-color: var(--state-live-border, var(--border-default));
-  background: var(--state-live-soft, transparent);
-}
-
-.gws-pill.is-accent {
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-  border-color: var(--signal-primary-border, var(--border-default));
-  background: var(--signal-primary-soft, transparent);
-}
-
-.gws-pill.is-warn {
-  color: var(--state-attention-ink, var(--state-attention, var(--color-warning, var(--warn))));
-  border-color: var(--state-attention-border, var(--border-default));
-  background: var(--state-attention-soft, transparent);
-}
-
-.gws-pill.is-danger {
-  color: var(--state-danger-ink, var(--state-danger, var(--color-danger, var(--danger))));
-  border-color: var(--state-danger-border, var(--border-default));
-  background: var(--state-danger-soft, transparent);
-}
-
-/* Buttons */
-.gws-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.gws-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 6px var(--space-3, 12px);
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-medium, 500);
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.gws-btn.is-sm {
-  min-height: 32px;
-  padding: 5px 10px;
-  font-size: var(--text-xs, 0.75rem);
-}
-
-.gws-btn.is-xs {
-  min-height: 28px;
-  padding: 3px 9px;
-  font-size: var(--text-xs, 0.75rem);
-  border-radius: var(--radius-xs, 6px);
-}
-
-.gws-btn.is-primary {
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-  border-color: var(--signal-primary, var(--color-primary, var(--accent)));
-  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
-}
-
-.gws-btn.is-warn {
-  background: var(--state-attention, var(--color-warning, var(--warn)));
-  border-color: var(--state-attention, var(--color-warning, var(--warn)));
-  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
-}
-
-.gws-btn.is-danger {
-  background: var(--state-danger, var(--color-danger, var(--danger)));
-  border-color: var(--state-danger, var(--color-danger, var(--danger)));
-  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
-}
-
-.gws-btn.is-ghost {
-  background: transparent;
-}
-
-.gws-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
-.gws-btn:focus-visible,
-.gws-link-btn:focus-visible,
-.gws-mode-option:focus-visible,
-.gws-collapse-trigger:focus-visible,
-.gws-seg-btn:focus-visible,
-.gws-input:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-.gws-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1, 4px);
-  padding: 2px var(--space-1, 4px);
-  border: 0;
-  border-radius: var(--radius-xs, 6px);
-  background: transparent;
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-/* Private sub-cards (Client Secret input & System-browser OAuth) */
-.gws-private-box {
-  display: grid;
-  gap: 10px;
-  padding: var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--bg)));
-  border: 1px dashed var(--signal-primary-border, var(--border-default));
+  gap: var(--space-1);
   min-width: 0;
-}
-
-.gws-private-box.is-success {
-  border-style: solid;
-  border-color: var(--state-live-border, var(--border-default));
-}
-
-.gws-private-box.is-pending {
-  border-style: solid;
-  border-color: var(--signal-primary-border, var(--border-default));
-}
-
-.gws-private-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-base, 0.875rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.gws-uri-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  padding: var(--space-2, 8px) 10px;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-}
-
-.gws-uri-text {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.gws-code {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  overflow-wrap: anywhere;
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.gws-seg {
-  display: inline-flex;
-  flex-wrap: wrap;
   max-width: 100%;
-  padding: 3px;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  gap: 2px;
-  width: fit-content;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-.gws-seg-btn {
-  padding: 5px 10px;
-  border: 0;
-  border-radius: var(--radius-xs, 6px);
-  background: transparent;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+.gws-pill.is-ok,
+.gws-private-box.is-success > .gws-private-head svg { color: var(--state-live); }
+.gws-pill.is-warn { color: var(--state-attention-ink); }
+.gws-pill.is-danger { color: var(--state-danger-ink); }
+.gws-pill.is-warn,
+.gws-pill.is-danger { font-weight: var(--weight-semibold); }
+.gws-hint-line[role="status"] { color: var(--state-info-ink); }
+
+.gws-account-email {
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
 }
 
-.gws-seg-btn.is-active {
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  box-shadow: var(--shadow-control);
+.gws-account-id { flex: 1 1 14rem; }
+.gws-account-pick-row { padding-block: var(--space-2); }
+.gws-account-pick-row + .gws-account-pick-row { border-top: 1px solid var(--border-default); }
+.gws-account-pick-row.is-selected .gws-account-email { color: var(--state-live-ink); }
+.gws-account-card + .gws-account-card,
+.gws-rule-item + .gws-rule-item,
+.gws-rule-list + .gws-rule-form,
+.gws-assistant,
+.gws-cap-card > .gws-private-box {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-4);
 }
 
-.gws-upload-area {
-  display: grid;
-  gap: 6px;
-  justify-items: start;
+.gws-readiness-row {
+  font-size: var(--text-sm);
+  padding-block: var(--space-1);
+}
+.gws-readiness-name { flex: 1 1 8rem; }
+.gws-readiness-row .gws-pill { max-width: min(100%, 48ch); }
+.gws-readiness-list:empty { display: none; }
+.gws-rule-meta { font-variant-numeric: tabular-nums; }
+.gws-rule-instruction { white-space: pre-wrap; }
+.gws-rules-section,
+.gws-footer-bar,
+.gws-setup-fallback {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.gws-rules-body,
+.gws-setup-fallback-body { padding-top: var(--space-2); }
+.gws-rule-form { max-width: 38rem; }
+.gws-rule-form .ui-segmented { max-width: 100%; }
+.gws-footer-bar .gws-actions { justify-content: flex-start; }
+
+/* Keep scope and irreversible setup choices visible next to the action. */
+.gws-share-disclosure,
+.gws-setup-alert-note {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--state-attention-border);
+  color: var(--state-attention-ink);
+  font-size: var(--text-sm);
 }
 
-.gws-form,
-.gws-rule-form {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-
-.gws-rule-form {
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--bg)));
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-}
-
-.gws-field {
-  display: grid;
-  gap: var(--space-1, 4px);
-  min-width: 0;
-}
-
-.gws-label {
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.gws-input {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 36px;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.gws-input[aria-invalid="true"] {
-  border-color: var(--state-danger, var(--color-danger, var(--danger)));
-}
-
-.gws-textarea {
-  min-height: 58px;
-  resize: vertical;
-  font-family: inherit;
-}
-
-.gws-inline-input-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2, 8px);
-}
-
-.gws-inline-input-row .gws-input {
-  flex: 1 1 180px;
-  min-width: 0;
-  width: auto;
-}
-
-/* Service choice cards */
 .gws-choice-grid {
   display: grid;
-  gap: var(--space-2, 8px);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: var(--space-1);
 }
 
 .gws-choice-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: var(--radius-md, 12px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
+  min-width: 0;
+  min-height: var(--tap-min);
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
-.gws-choice-card.is-selected {
-  border-color: var(--signal-primary-border, var(--signal-primary));
-  background: var(--signal-primary-soft, transparent);
-}
-
+.gws-choice-card.is-selected { background: var(--signal-primary-soft); }
+.gws-choice-card.is-locked { cursor: default; }
 .gws-choice-card input {
-  margin-top: 2px;
-  width: 17px;
-  height: 17px;
   flex: none;
-  accent-color: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-
-.gws-choice-body {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.gws-choice-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.gws-choice-desc {
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.gws-base-scope-note,
-.gws-share-disclosure {
-  margin: 0;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm, 8px);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.45;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  overflow-wrap: anywhere;
-}
-
-/* Accounts & readiness */
-.gws-accounts,
-.gws-account-pick-list,
-.gws-rule-list {
-  display: grid;
-  gap: var(--space-2, 8px);
-}
-
-.gws-account-card,
-.gws-rule-item {
-  display: grid;
-  gap: var(--space-2, 8px);
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-}
-
-.gws-account-head,
-.gws-rule-head,
-.gws-account-pick-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.gws-account-pick-row {
-  padding: 9px 11px;
-  border-radius: var(--radius-md, 12px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-}
-
-.gws-account-pick-row.is-selected {
-  border-color: var(--state-live-border, var(--state-live));
-}
-
-.gws-account-id {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.gws-account-email {
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  overflow-wrap: anywhere;
-}
-
-.gws-account-actions,
-.gws-rule-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.gws-readiness-list {
-  display: grid;
-  gap: 5px;
-  padding-top: var(--space-1, 4px);
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-}
-
-.gws-readiness-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-  font-size: var(--text-xs, 0.75rem);
-}
-
-.gws-readiness-name {
-  flex: 1;
-  min-width: 110px;
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.gws-readiness-row .gws-pill {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  flex-shrink: 1;
-}
-
-/* 3-mode setup selector & steps */
-.gws-section-block {
-  display: grid;
-  gap: var(--space-2, 8px);
-  min-width: 0;
-}
-
-.gws-mode-list {
-  display: grid;
-  gap: 6px;
-}
-
-.gws-mode-option {
-  display: grid;
-  gap: 3px;
-  text-align: left;
-  padding: 9px 11px;
-  border-radius: var(--radius-md, 12px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.gws-mode-option.is-selected {
-  border-color: var(--signal-primary-border, var(--signal-primary));
-  background: var(--signal-primary-soft, transparent);
-}
-
-.gws-mode-option.is-disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.gws-mode-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.gws-mode-desc {
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.gws-steps {
-  list-style: none;
-  margin: 0;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: var(--space-1) 0 0;
   padding: 0;
+  accent-color: var(--signal-primary);
+}
+
+.gws-choice-body { display: grid; gap: var(--space-1); min-width: 0; }
+.gws-choice-title { font-size: var(--text-md); font-weight: var(--weight-medium); }
+.gws-choice-card.is-selected .gws-choice-title { font-weight: var(--weight-semibold); }
+
+/* GoogleClientConfigForm also appears without center-admin.css in chat. */
+.gws-field,
+.gws-uri-text,
+.gws-setup-client-form .ca-field {
   display: grid;
-  gap: 6px;
+  gap: var(--space-1);
+  min-width: 0;
+  font-weight: var(--weight-regular);
+}
+
+.gws-uri-text { flex: 1 1 16rem; }
+.gws-code,
+.gws-setup-client-form .ca-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.gws-setup-client-form .ca-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-3);
+}
+
+.gws-input,
+.gws-setup-client-form :is(.ca-select, .ca-input) {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-regular);
+}
+
+.gws-input[aria-invalid="true"] { border-color: var(--state-danger); }
+.gws-textarea { resize: vertical; }
+
+/* The confirmation path stays readable at chat widths, including in a side pane. */
+.gws-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
 }
 
 .gws-step-item {
   display: flex;
   align-items: center;
-  gap: var(--space-2, 8px);
-  font-size: var(--text-sm, 0.8125rem);
+  gap: var(--space-2);
+  min-width: 0;
 }
-
-.gws-step-dot {
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-full, 999px);
-  flex: none;
+.gws-step-number {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--text-2xs, 0.6875rem);
-  font-weight: var(--weight-semibold, 600);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  border: 1.5px solid var(--border-strong, var(--color-line, var(--line)));
+  flex: none;
+  width: 1.5em;
+  height: 1.5em;
+  border-radius: var(--radius-full);
+  background: var(--surface-hover);
+}
+.gws-step-item.is-done svg { color: var(--state-live); }
+.gws-step-item.is-current { color: var(--ink-primary); font-weight: var(--weight-semibold); }
+.gws-step-item.is-current .gws-step-number {
+  color: var(--signal-primary-ink);
+  background: var(--signal-primary);
 }
 
-.gws-step-item.is-done .gws-step-dot {
-  background: var(--state-live, var(--color-success, var(--ok)));
-  border-color: var(--state-live, var(--color-success, var(--ok)));
-  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
-}
-
-.gws-step-item.is-current .gws-step-dot {
-  border-color: var(--signal-primary, var(--color-primary, var(--accent)));
-  background: var(--signal-primary-soft, transparent);
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-
-/* AI-guided GoogleSetupCard layout */
-.gws-setup-milestones {
-  gap: 8px;
-}
-
-.gws-setup-milestones .gws-step-item {
-  align-items: flex-start;
-}
-
-.gws-setup-milestones .gws-step-dot {
-  margin-top: 1px;
-}
-
-.gws-setup-service-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.gws-setup-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 4px 10px;
-  border-radius: var(--radius-full, 999px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
+.gws-collapse-trigger,
+.gws-details > summary {
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: var(--space-2) 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-align: start;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.gws-setup-chip.is-selected {
-  border-color: var(--signal-primary-border, var(--signal-primary));
-  background: var(--signal-primary-soft, transparent);
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-
-.gws-setup-chip:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-.gws-setup-chip:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.gws-setup-panel {
-  display: grid;
-  gap: 10px;
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  min-width: 0;
-}
-
-.gws-setup-substeps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.gws-setup-branding {
-  display: grid;
-  gap: 6px;
-  padding: var(--space-2, 8px) 10px;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-}
-
-.gws-setup-branding-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.gws-setup-alert-note {
-  margin: 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: var(--space-2, 8px) 10px;
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--state-attention-border, var(--border-default));
-  background: var(--state-attention-soft, var(--surface-inset));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.45;
-}
-
-.gws-setup-alert-note svg {
-  flex: none;
-  margin-top: 2px;
-  color: var(--state-attention-ink, var(--state-attention, var(--color-warning, var(--warn))));
-}
-
-.gws-setup-fallback {
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  padding-top: var(--space-1, 4px);
-}
-
-.gws-setup-fallback-body {
-  padding-top: var(--space-2, 8px);
-}
-
-/* Scoped styling so GoogleClientConfigForm renders cleanly inside chat even without center-admin.css */
-.gws-setup-client-form .ca-form-stack {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-
-.gws-setup-client-form .ca-field {
-  display: grid;
-  gap: var(--space-1, 4px);
-  min-width: 0;
-}
-
-.gws-setup-client-form .ca-field-label {
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-.gws-setup-client-form .ca-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2, 8px);
-}
-
-@media (max-width: 520px) {
-  .gws-setup-client-form .ca-grid-2 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.gws-setup-client-form .ca-select,
-.gws-setup-client-form .ca-input {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 36px;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.gws-setup-client-form .ca-mono {
-  font-family: var(--font-mono);
-}
-
-.gws-setup-client-form .ca-field-help {
-  margin: 0;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.gws-setup-client-form .ca-error-text {
-  margin: 0;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--state-danger-ink, var(--state-danger, var(--color-danger, var(--danger))));
-}
-
-.gws-setup-client-form .ca-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  background: var(--signal-primary, var(--color-primary, var(--accent)));
-  color: var(--signal-primary-ink, var(--color-on-primary, var(--bg)));
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  cursor: pointer;
-}
-
-.gws-setup-client-form .ca-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
-.gws-step-content {
-  display: grid;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-}
-
-.gws-step-title {
-  font-weight: var(--weight-medium, 500);
-}
-
-.gws-step-guide {
-  display: grid;
-  gap: 7px;
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-}
-
-.gws-step-guide-title {
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.gws-guide-list {
-  margin: 0;
-  padding-left: 18px;
-  display: grid;
-  gap: var(--space-1, 4px);
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-}
-
-/* Alerts & sensitive notices */
-.gws-banner-wrap {
-  min-width: 0;
-}
-
-.gws-sensitive-note {
-  margin: 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--state-attention-ink, var(--state-attention, var(--color-warning, var(--warn))));
   overflow-wrap: anywhere;
-}
-
-.gws-url-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Rules collapsible */
-.gws-rules-section {
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  padding-top: var(--space-2, 8px);
-  display: grid;
-  gap: var(--space-2, 8px);
 }
 
 .gws-collapse-trigger {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2, 8px);
-  width: 100%;
-  min-height: 36px;
-  padding: 6px var(--space-1, 4px);
-  border: 0;
-  border-radius: var(--radius-xs, 6px);
-  background: transparent;
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-semibold, 600);
-  text-align: left;
-  cursor: pointer;
-  touch-action: manipulation;
+  gap: var(--space-2);
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.gws-collapse-title { align-items: center; }
+.gws-collapse-title svg,
+.gws-chevron { flex: none; }
+.gws-chevron.is-open { transform: rotate(180deg); }
+
+.gws-collapse-trigger:focus-visible,
+.gws-details > summary:focus-visible,
+.gws-choice-card input:focus-visible,
+.gws-input:focus-visible,
+.gws-setup-client-form :is(input, select):focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: 2px;
 }
 
-.gws-collapse-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
+@media (hover: hover) and (pointer: fine) {
+  .gws-collapse-trigger:hover,
+  .gws-details > summary:hover,
+  .gws-choice-card:not(.is-locked, .is-selected):hover {
+    background: var(--color-hover);
+  }
 }
 
-.gws-chevron {
-  flex: none;
-  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+@media (prefers-reduced-motion: no-preference) {
+  .gws-spin { animation: gws-spin 1s linear infinite; }
+  .gws-chevron { transition: transform var(--dur-fast) var(--ease-out); }
 }
+@keyframes gws-spin { to { transform: rotate(360deg); } }
 
-.gws-chevron.is-open {
-  transform: rotate(180deg);
-}
-
-.gws-rules-body {
-  display: grid;
-  gap: 10px;
-  padding-top: var(--space-1, 4px);
-}
-
-.gws-rule-kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-weight: var(--weight-semibold, 600);
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.gws-rule-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.gws-rule-instruction {
-  margin: 0;
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  overflow-wrap: anywhere;
-}
-
-.gws-empty-box {
-  display: grid;
-  gap: var(--space-2, 8px);
-}
-
-.gws-footer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-}
-
-.gws-isolation-note {
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-/* Mobile & Desktop BotBrowserPanel host containers */
+/* Browser takeover and read-only history are mounted outside the ActionSlip. */
 .gws-mobile-browser-screen {
   position: fixed;
   inset: 0;
-  z-index: var(--z-fullscreen, 400);
+  z-index: var(--z-fullscreen);
   display: flex;
   flex-direction: column;
-  background: var(--ground, var(--color-bg, var(--bg)));
+  background: var(--ground);
 }
 
-/* Mobile chat takeover status strip above composer */
-.gws-browser-strip {
+.gws-browser-strip,
+.gws-browser-strip-left {
   display: flex;
   align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.gws-browser-strip {
   justify-content: space-between;
-  gap: var(--space-2, 8px);
   width: 100%;
-  min-height: var(--tap-min, 44px);
-  padding: 9px 14px;
-  margin-bottom: 6px;
-  border-radius: var(--radius-md, 12px);
-  border: 1px solid var(--state-attention-border, var(--border-default));
-  background: var(--state-attention-soft, var(--surface-raised));
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-medium, 500);
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--state-attention-border);
+  background: var(--state-attention-soft);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   cursor: pointer;
 }
-
 .ui-condition-dock-body .gws-browser-strip {
   margin-bottom: 0;
   border: 0;
@@ -1078,125 +417,37 @@
   box-shadow: none;
 }
 
-.gws-browser-strip-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-/* Strictly plain read-only Google setup history line inside chat transcript; wraps on touch/narrow viewports */
-.gws-history-listitem {
-  min-width: 0;
-}
-
+.gws-history-listitem { min-width: 0; }
 .gws-history-line {
-  margin: 2px 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  margin: var(--space-1) 0;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-@media (pointer: coarse), (max-width: 640px) {
-  .gws-history-line {
-    white-space: normal;
-    overflow: visible;
-    text-overflow: clip;
-    overflow-wrap: anywhere;
-  }
-}
-
-.gws-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.gws-spin {
-  animation: gws-spin 1s linear infinite;
-}
-
-@keyframes gws-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* Hover states gated strictly to fine pointer devices */
-@media (hover: hover) and (pointer: fine) {
-  .gws-btn:hover:not(:disabled) {
-    border-color: var(--border-strong, var(--color-line, var(--line)));
-    background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  }
-
-  .gws-btn.is-primary:hover:not(:disabled) {
-    background: var(--signal-primary-hover, var(--signal-primary));
-    border-color: var(--signal-primary-hover, var(--signal-primary));
-  }
-
-  .gws-btn.is-warn:hover:not(:disabled) {
-    opacity: 0.92;
-  }
-
-  .gws-btn.is-danger:hover:not(:disabled) {
-    opacity: 0.92;
-  }
-
-  .gws-btn.is-ghost:hover:not(:disabled) {
-    background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  }
-
-  .gws-mode-option:hover:not(:disabled) {
-    border-color: var(--border-strong, var(--color-line, var(--line)));
-  }
-
-  .gws-choice-card:hover {
-    border-color: var(--border-strong, var(--color-line, var(--line)));
-  }
-
-  .gws-setup-chip:hover:not(:disabled) {
-    border-color: var(--border-strong, var(--color-line, var(--line)));
-  }
-}
-
-/* Desktop fallback styles for ConfirmDialog used by GoogleCapabilitySection (z-index governed by components.css) */
+/* The shared ConfirmDialog is portaled outside the capability panel. */
 .dialog-overlay.bs-confirm-overlay {
   position: fixed;
   inset: 0;
-  background: var(--scrim, var(--color-scrim));
+  background: var(--scrim);
 }
 
 .dialog-content.bs-confirm-dialog {
   position: fixed;
   left: 50%;
-  top: calc(var(--top, 0px) + min(14vh, 96px));
+  top: calc(var(--top) + min(14vh, 96px));
   transform: translateX(-50%);
-  width: min(440px, calc(100% - var(--space-8, 32px)));
-  max-height: calc(var(--viewport-height, 100dvh) - var(--top, 0px) - min(14vh, 96px) - var(--space-6, 24px));
+  width: min(440px, calc(100% - var(--space-8)));
+  max-height: calc(var(--viewport-height) - var(--top) - min(14vh, 96px) - var(--space-6));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   outline: none;
-  border-radius: var(--radius-lg, 16px);
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  background: var(--surface-overlay, var(--color-surface-2, var(--bg)));
-  color: var(--ink-primary, var(--color-text, var(--text)));
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-overlay);
+  color: var(--ink-primary);
   box-shadow: var(--shadow-float);
 }
 
@@ -1204,19 +455,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2, 8px);
-  padding: var(--space-4, 16px) var(--space-4, 16px) var(--space-2, 8px) var(--space-5, 20px);
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-4) var(--space-2) var(--space-5);
 }
 
 .dialog-content.bs-confirm-dialog .dialog-header h2 {
   margin: 0;
-  font-size: var(--text-lg, 1.125rem);
-  font-weight: var(--weight-semibold, 600);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
   flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .dialog-content.bs-confirm-dialog .dialog-body {
-  padding: var(--space-1, 4px) var(--space-5, 20px) var(--space-5, 20px);
+  padding: var(--space-1) var(--space-5) var(--space-5);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1224,21 +476,6 @@
 .dialog-content.bs-confirm-dialog .dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: var(--space-2, 8px);
-  margin-top: var(--space-5, 20px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gws-spin {
-    animation: none;
-  }
-
-  .gws-btn,
-  .gws-seg-btn,
-  .gws-choice-card,
-  .gws-mode-option,
-  .gws-setup-chip,
-  .gws-chevron {
-    transition: none;
-  }
+  gap: var(--space-2);
+  margin-top: var(--space-5);
 }

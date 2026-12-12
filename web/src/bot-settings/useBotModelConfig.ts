@@ -1,22 +1,14 @@
 // Bot 模型配置（模型 / 思考强度 / 工具调用方式）的数据层：读取、乐观即时保存、CAS 串行提交。
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
+import { sameBrokerSession, sameBrokerTarget } from '../connection/identity.ts';
 import type { CenterBotModelConfig, CenterModelSelection, CenterModelPicker } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { errorText, useText } from '../ui';
-import { isCenterAuthOrBindError } from './centerAdminBroker';
+import { errorCodeOf, isCenterAuthOrBindError } from './centerAdminBroker';
 import { publishBotModelConfigChange, subscribeBotModelConfigChange } from './modelConfigSync';
 
-/** undefined = 跟随全局默认；null = 旧版遗留清空态；其它为本 Bot 覆盖值。 */
-export type Override<T> = T | null | undefined;
-
 export type ToolMode = 'inherit' | 'standard' | 'codemode' | 'codemode_only';
-
-export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-const SELECTION_KEYS: (keyof CenterModelSelection)[] = ['modelRef', 'thinkingLevel', 'codemode', 'codemodeOnly'];
-
-const valueOf = <K extends keyof CenterModelSelection>(selection: CenterModelSelection, key: K): CenterModelSelection[K] | undefined =>
-  Object.prototype.hasOwnProperty.call(selection, key) ? selection[key] : undefined;
 
 export function toolModeFromSelection(selection?: CenterModelSelection | null): ToolMode {
   if (!selection) return 'inherit';
@@ -26,368 +18,208 @@ export function toolModeFromSelection(selection?: CenterModelSelection | null): 
   return 'inherit';
 }
 
+/** 只有本次写入已确认且目标仍在当前界面时，才返回配置。 */
+type SaveResult = Promise<CenterBotModelConfig | undefined>;
+
 export interface BotModelConfigState {
-  /** 首次读取进行中（尚无 config）。 */
   loading: boolean;
-  /** 任一读写进行中。 */
   busy: boolean;
-  /** 即时保存进行中。 */
   saving: boolean;
-  /** 兼容保留：已移除管理员密码登录拦截墙，恒为 false。 */
-  needsLogin: boolean;
-  /** 中心 OAuth / 设备令牌失效或未授权。 */
   oauthRevoked: boolean;
-  /** 设备尚未绑定/连接中心。 */
   notConnected: boolean;
   config?: CenterBotModelConfig;
   catalog?: CenterModelPicker;
-  /** 当前草稿 / 乐观状态（本 Bot overrides）。 */
+  /** 已确认 overrides 叠加尚未完成的选择。 */
   draft: CenterModelSelection;
-  /** 草稿与已保存 overrides 不同。 */
-  dirty: boolean;
   error: string;
   notice: string;
   setError(message: string): void;
   dismissError(): void;
-  dismissNotice(): void;
   setStarredModels(starredModels: string[]): void;
-  setModelRef(value: Override<string>): void;
-  setThinkingLevel(value: Override<string>): void;
-  /** 关闭 Code Mode 时若“仅 Code Mode”为开，会一并关闭。 */
-  setCodemode(value: Override<boolean>): void;
-  /** 开启“仅 Code Mode”时会一并开启 Code Mode。 */
-  setCodemodeOnly(value: Override<boolean>): void;
-  /** 二态点击即存：选择模型（undefined 表示跟随全局默认）。 */
-  selectModelRef(value: string | undefined): Promise<void>;
-  /** 二态点击即存：选择思考强度（undefined 表示跟随全局默认）。 */
-  selectThinkingLevel(value: string | undefined): Promise<void>;
-  /** 二态点击即存：选择工具调用方式（inherit / standard / codemode / codemode_only）。 */
-  selectToolMode(mode: ToolMode): Promise<void>;
-  /** 重新加载配置与模型目录。 */
+  selectModelRef(value: string | undefined): SaveResult;
+  selectThinkingLevel(value: string | undefined): SaveResult;
+  selectToolMode(mode: ToolMode): SaveResult;
   reload(): Promise<void>;
-  /** 丢弃草稿，回到已保存 overrides。 */
-  reset(): void;
-  save(successNotice: string): Promise<void>;
-  /** 兼容保留（不再弹出密码墙）。 */
-  login(password: string): Promise<void>;
 }
 
-const assignSelectionKey = <K extends keyof CenterModelSelection>(
-  next: CenterModelSelection,
-  key: K,
-  value: CenterModelSelection[K] | undefined,
-) => {
-  if (value === undefined) delete next[key];
-  else next[key] = value;
-};
+interface ModelView {
+  config?: CenterBotModelConfig;
+  catalog?: CenterModelPicker;
+  reading: boolean;
+  pending: CenterModelSelection[];
+  oauthRevoked: boolean;
+  notConnected: boolean;
+  error: string;
+  notice: string;
+}
 
-const applyToolMode = (next: CenterModelSelection, mode: ToolMode) => {
-  if (mode === 'inherit') {
-    delete next.codemode;
-    delete next.codemodeOnly;
-    return;
-  }
-  if (mode === 'standard') {
-    next.codemode = false;
-    next.codemodeOnly = false;
-    return;
-  }
-  if (mode === 'codemode') {
-    next.codemode = true;
-    next.codemodeOnly = false;
-    return;
-  }
-  next.codemode = true;
-  next.codemodeOnly = true;
-};
+const connected = { oauthRevoked: false, notConnected: false };
+const initialView: ModelView = { ...connected, reading: true, pending: [], error: '', notice: '' };
 
-function failureCode(failure: unknown): string | undefined {
-  if (!failure || typeof failure !== 'object') return undefined;
-  const code = (failure as { code?: unknown }).code;
-  return typeof code === 'string' ? code : undefined;
+function failureState(failure: unknown) {
+  const auth = isCenterAuthOrBindError(failure);
+  if (auth.oauthRevoked || auth.unauthorized) return { oauthRevoked: true, notConnected: false, error: '' };
+  if (auth.notConnected) return { oauthRevoked: false, notConnected: true, error: '' };
+  return { error: errorText(failure) };
 }
 
 export function useBotModelConfig(api: DesktopPanelApi, identity: DesktopIdentity, deviceId: string, botId: string): BotModelConfigState {
   const t = useText();
-  const tRef = useRef(t);
-  tRef.current = t;
-  const sourceRef = useRef<symbol | null>(null);
-  if (!sourceRef.current) sourceRef.current = Symbol('useBotModelConfig');
-  const alive = useRef(false);
-  const configRef = useRef<CenterBotModelConfig | undefined>(undefined);
-  const catalogRef = useRef<CenterModelPicker | undefined>(undefined);
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingMutationsRef = useRef(0);
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { profileId, targetDeviceId, kind, generation } = identity;
+  // relay 可为其他设备冻结操作身份，校验连接时仍以当前 broker 的实际目标为准。
+  const owner = api.identity;
+  const online = api.transportConnected && sameBrokerSession(owner, identity);
+  // 队列持有原目标的身份和 CAS 基线；切换后已入队的选择仍按序执行，但不再通知界面或总线。
+  const target = useMemo(() => ({
+    identity: { profileId, targetDeviceId, kind, generation },
+    source: Symbol('useBotModelConfig'),
+    active: false,
+    owner: owner && { ...owner },
+    isCurrent() {
+      return this.active && api.transportConnected && sameBrokerTarget(this.owner, api.identity);
+    },
+    canSend() {
+      return api.transportConnected && sameBrokerSession(this.identity, api.identity);
+    },
+    readId: 0,
+    starsDuringRead: undefined as string[] | undefined,
+    queue: Promise.resolve<CenterBotModelConfig | undefined>(undefined),
+    noticeTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+    view: initialView,
+  }), [api, online, owner?.targetDeviceId, profileId, targetDeviceId, kind, generation, deviceId, botId]);
 
-  const [config, setConfig] = useState<CenterBotModelConfig>();
-  const [draft, setDraft] = useState<CenterModelSelection>({});
-  const [catalog, setCatalog] = useState<CenterModelPicker>();
-  const [loadingBusy, setLoadingBusy] = useState(true);
-  const [savingCount, setSavingCount] = useState(0);
-  const [oauthRevoked, setOauthRevoked] = useState(false);
-  const [notConnected, setNotConnected] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [snapshot, setSnapshot] = useState({ source: target.source, view: initialView });
+  const view = snapshot.source === target.source ? snapshot.view : initialView;
+  const update = useCallback((patch: Partial<ModelView>) => {
+    target.view = { ...target.view, ...patch };
+    if (target.isCurrent()) setSnapshot({ source: target.source, view: target.view });
+  }, [target]);
 
-  const updateConfigState = useCallback((next: CenterBotModelConfig, syncDraft: boolean) => {
-    configRef.current = next;
-    setConfig(next);
-    if (syncDraft) setDraft({ ...next.overrides });
-    setOauthRevoked(false);
-    setNotConnected(false);
-  }, []);
-
-  const flashNotice = useCallback((text: string) => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    setNotice(text);
-    if (text) {
-      noticeTimerRef.current = setTimeout(() => {
-        if (alive.current) setNotice('');
-      }, 2400);
-    }
-  }, []);
-
-  const handleFailure = useCallback((failure: unknown) => {
-    const authState = isCenterAuthOrBindError(failure);
-    if (authState.oauthRevoked || authState.unauthorized) {
-      setOauthRevoked(true);
-      setNotConnected(false);
-      setError('');
-      return;
-    }
-    if (authState.notConnected) {
-      setNotConnected(true);
-      setOauthRevoked(false);
-      setError('');
-      return;
-    }
-    setError(errorText(failure));
-  }, []);
-
-  const reload = useCallback(async () => {
-    setLoadingBusy(true);
-    setError('');
+  const load = useCallback(async (knownConfig?: CenterBotModelConfig) => {
+    if (!target.isCurrent()) return;
+    // 写入期间的刷新等队列排空；新读、选择、同步事件和 StrictMode 清理均可使旧读失效。
+    const id = ++target.readId;
+    if (target.view.pending.length) await target.queue;
+    if (id !== target.readId || !target.isCurrent()) return;
+    target.starsDuringRead = undefined;
+    // 后台读回只更新基线，不能抹掉本次写入失败的提示。
+    update({ reading: true });
     try {
-      const [models, next] = await Promise.all([
-        api.broker(identity, 'center_model_picker_get', {}),
-        api.broker(identity, 'center_bot_model_get', { deviceId, botId }),
+      const [models, config] = await Promise.all([
+        api.broker(target.identity, 'center_model_picker_get', {}),
+        knownConfig ?? api.broker(target.identity, 'center_bot_model_get', { deviceId, botId }),
       ]);
-      if (!alive.current) return;
-      catalogRef.current = models;
-      setCatalog(models);
-      updateConfigState(next, pendingMutationsRef.current === 0);
+      if (id !== target.readId || !target.isCurrent()) return;
+      const catalog = target.starsDuringRead ? { ...models, starredModels: target.starsDuringRead } : models;
+      update({ ...connected, config, catalog, reading: false });
     } catch (failure) {
-      if (!alive.current) return;
-      handleFailure(failure);
-    } finally {
-      if (alive.current) setLoadingBusy(false);
+      if (id === target.readId) update({ ...failureState(failure), reading: false });
     }
-  }, [api, identity, deviceId, botId, handleFailure, updateConfigState]);
+  }, [api, target, deviceId, botId, update]);
 
-  useEffect(() => {
-    alive.current = true;
-    void reload();
-    return () => {
-      alive.current = false;
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    };
-  }, [reload]);
+  const applyStars = useCallback((starredModels: string[]) => {
+    target.starsDuringRead = starredModels;
+    const { catalog } = target.view;
+    if (catalog) update({ catalog: { ...catalog, starredModels } });
+  }, [target, update]);
 
-  useEffect(() => {
-    return subscribeBotModelConfigChange((event) => {
-      if (!alive.current || event.source === sourceRef.current) return;
+  useLayoutEffect(() => {
+    if (!online) return;
+    target.active = true;
+    const unsubscribe = subscribeBotModelConfigChange(event => {
+      if (!target.isCurrent() || event.source === target.source) return;
       if (event.kind === 'stars') {
-        setCatalog(previous => {
-          const next = previous ? { ...previous, starredModels: event.starredModels } : previous;
-          catalogRef.current = next;
-          return next;
-        });
+        applyStars(event.starredModels);
         return;
       }
       if (event.kind === 'all') {
-        if (pendingMutationsRef.current === 0) void reload();
+        void load();
         return;
       }
       if (event.deviceId !== deviceId || event.botId !== botId) return;
-      if (pendingMutationsRef.current > 0) return;
-      if (event.config) {
-        const nextCfg = event.config as CenterBotModelConfig;
-        updateConfigState(nextCfg, true);
-        const effRef = nextCfg.effective.modelRef;
-        const hasCatalogEntry = !effRef || Boolean(catalogRef.current?.models.some(m => m.modelRef === effRef));
-        if (!catalogRef.current || !hasCatalogEntry) {
-          void reload();
-        }
-      } else {
-        void reload();
+      if (!event.config || target.view.pending.length) {
+        void load();
+        return;
       }
+      ++target.readId;
+      update({ ...connected, config: event.config, reading: false });
+      const { catalog } = target.view;
+      const ref = event.config.effective.modelRef;
+      if (!catalog || (ref && !catalog.models.some(model => model.modelRef === ref))) void load(event.config);
     });
-  }, [deviceId, botId, reload, updateConfigState]);
+    void load();
+    return () => {
+      target.active = false;
+      ++target.readId;
+      unsubscribe();
+      clearTimeout(target.noticeTimer);
+    };
+  }, [online, target, deviceId, botId, load, applyStars, update]);
 
-  const commitMutation = useCallback((mutate: (next: CenterModelSelection) => void, successText?: string): Promise<void> => {
-    pendingMutationsRef.current += 1;
-    setSavingCount(c => c + 1);
-    setError('');
-
-    setDraft(previous => {
-      const next = { ...previous };
-      mutate(next);
-      return next;
-    });
-
-    const task = saveQueueRef.current.then(async () => {
+  const commit = (patch: CenterModelSelection): SaveResult => {
+    if (!target.isCurrent() || !target.view.config) return Promise.resolve(undefined);
+    ++target.readId;
+    update({ reading: false, pending: [...target.view.pending, patch], error: '', notice: '' });
+    const task = target.queue.then(async () => {
       try {
-        let base = configRef.current;
-        if (!base) {
-          base = await api.broker(identity, 'center_bot_model_get', { deviceId, botId });
+        const base = target.view.config;
+        if (!base || !target.canSend()) {
+          update({ pending: target.view.pending.slice(1), notConnected: true });
+          return;
         }
-        const value = { ...base.overrides };
-        mutate(value);
-
-        const next = await api.broker(identity, 'center_bot_model_set', {
-          deviceId,
-          botId,
-          expectedRevision: base.revision,
-          value,
+        const config = await api.broker(target.identity, 'center_bot_model_set', {
+          deviceId, botId, expectedRevision: base.revision, value: applyBotModelOverridePatch(base.overrides, patch),
         });
-        if (!alive.current) return;
-        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
-        updateConfigState(next, pendingMutationsRef.current === 0);
-        publishBotModelConfigChange({ kind: 'bot', deviceId, botId, config: next, source: sourceRef.current ?? undefined });
-        flashNotice(successText ?? tRef.current('已保存', 'Saved'));
+        update({ ...connected, config, pending: target.view.pending.slice(1), notice: t('已保存', 'Saved') });
+        if (!target.isCurrent()) return;
+        clearTimeout(target.noticeTimer);
+        target.noticeTimer = setTimeout(() => update({ notice: '' }), 2400);
+        publishBotModelConfigChange({ kind: 'bot', deviceId, botId, config, source: target.source });
+        return config;
       } catch (failure) {
-        if (!alive.current) return;
-        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
-        if (configRef.current && pendingMutationsRef.current === 0) {
-          setDraft({ ...configRef.current.overrides });
-        }
-        handleFailure(failure);
-        const code = failureCode(failure);
-        if ((code === 'REVISION_CONFLICT' || code === 'REQUEST_CONFLICT') && pendingMutationsRef.current === 0) {
-          void reload();
-        }
-      } finally {
-        if (alive.current) setSavingCount(c => Math.max(0, c - 1));
+        const code = errorCodeOf(failure);
+        const conflict = code === 'REVISION_CONFLICT' || code === 'REQUEST_CONFLICT';
+        const problem = conflict
+          ? { error: t('模型配置已更改，本次选择未保存，请核对后重试。', 'Model settings changed. Your selection was not saved. Review and retry.') }
+          : failureState(failure);
+        update({ ...problem, pending: target.view.pending.slice(1), notice: '' });
+        if (conflict) void load();
       }
     });
-
-    saveQueueRef.current = task.catch(() => {});
+    target.queue = task;
     return task;
-  }, [api, identity, deviceId, botId, flashNotice, handleFailure, reload, updateConfigState]);
+  };
 
-  const selectModelRef = useCallback(
-    (value: string | undefined) => commitMutation(next => assignSelectionKey(next, 'modelRef', value)),
-    [commitMutation],
-  );
-
-  const selectThinkingLevel = useCallback(
-    (value: string | undefined) => commitMutation(next => assignSelectionKey(next, 'thinkingLevel', value)),
-    [commitMutation],
-  );
-
-  const selectToolMode = useCallback(
-    (mode: ToolMode) => commitMutation(next => applyToolMode(next, mode)),
-    [commitMutation],
-  );
-
-  const save = useCallback(async (successNotice: string) => {
-    if (!configRef.current) return;
-    setSavingCount(c => c + 1);
-    setError('');
-    try {
-      const next = await api.broker(identity, 'center_bot_model_set', {
-        deviceId,
-        botId,
-        expectedRevision: configRef.current.revision,
-        value: draft,
-      });
-      if (!alive.current) return;
-      updateConfigState(next, true);
-      publishBotModelConfigChange({ kind: 'bot', deviceId, botId, config: next, source: sourceRef.current ?? undefined });
-      flashNotice(successNotice || tRef.current('已保存', 'Saved'));
-    } catch (failure) {
-      if (!alive.current) return;
-      handleFailure(failure);
-      const code = failureCode(failure);
-      if (code === 'REVISION_CONFLICT' || code === 'REQUEST_CONFLICT') {
-        void reload();
-      }
-    } finally {
-      if (alive.current) setSavingCount(c => Math.max(0, c - 1));
-    }
-  }, [api, identity, deviceId, botId, draft, flashNotice, handleFailure, reload, updateConfigState]);
-
-  const login = useCallback(async (_password: string) => {
-    await reload();
-  }, [reload]);
-
-  const patch = useCallback((apply: (next: CenterModelSelection) => void) => {
-    setDraft(previous => {
-      const next = { ...previous };
-      apply(next);
-      return next;
-    });
-    setNotice('');
-  }, []);
-
-  const setModelRef = useCallback((value: Override<string>) => patch(next => assignSelectionKey(next, 'modelRef', value)), [patch]);
-  const setThinkingLevel = useCallback((value: Override<string>) => patch(next => assignSelectionKey(next, 'thinkingLevel', value)), [patch]);
-  const setCodemode = useCallback((value: Override<boolean>) => patch(next => {
-    assignSelectionKey(next, 'codemode', value);
-    if (value === false && next.codemodeOnly === true) next.codemodeOnly = false;
-  }), [patch]);
-  const setCodemodeOnly = useCallback((value: Override<boolean>) => patch(next => {
-    assignSelectionKey(next, 'codemodeOnly', value);
-    if (value === true) next.codemode = true;
-  }), [patch]);
-
-  const reset = useCallback(() => {
-    if (configRef.current) setDraft({ ...configRef.current.overrides });
-    setNotice('');
-  }, []);
-
-  const dirty = useMemo(
-    () => !!config && SELECTION_KEYS.some(key => valueOf(draft, key) !== valueOf(config.overrides, key)),
-    [config, draft],
-  );
-
-  const busy = loadingBusy || savingCount > 0;
+  const { config, catalog, reading, pending, oauthRevoked, notConnected, error, notice } = view;
+  const saving = pending.length > 0;
+  const draft = pending.reduce(applyBotModelOverridePatch, config?.overrides ?? {});
 
   return {
-    loading: loadingBusy && !config && !oauthRevoked && !notConnected,
-    busy,
-    saving: savingCount > 0,
-    needsLogin: false,
+    loading: online && reading && !config && !oauthRevoked && !notConnected,
+    busy: online && (reading || saving),
+    saving,
     oauthRevoked,
-    notConnected,
+    notConnected: !online || notConnected,
     config,
     catalog,
     draft,
-    dirty,
     error,
     notice,
-    setError,
-    dismissError: () => setError(''),
-    dismissNotice: () => setNotice(''),
+    setError: message => update({ error: message }),
+    dismissError: () => update({ error: '' }),
     setStarredModels: starredModels => {
-      setCatalog(previous => {
-        const next = previous ? { ...previous, starredModels } : previous;
-        catalogRef.current = next;
-        return next;
-      });
-      publishBotModelConfigChange({ kind: 'stars', starredModels, source: sourceRef.current ?? undefined });
+      if (!target.isCurrent()) return;
+      applyStars(starredModels);
+      publishBotModelConfigChange({ kind: 'stars', starredModels, source: target.source });
     },
-    setModelRef,
-    setThinkingLevel,
-    setCodemode,
-    setCodemodeOnly,
-    selectModelRef,
-    selectThinkingLevel,
-    selectToolMode,
-    reload,
-    reset,
-    save,
-    login,
+    selectModelRef: value => commit({ modelRef: value ?? null }),
+    selectThinkingLevel: value => commit({ thinkingLevel: value ?? null }),
+    selectToolMode: mode => commit(mode === 'inherit'
+      ? { codemode: null, codemodeOnly: null }
+      : { codemode: mode !== 'standard', codemodeOnly: mode === 'codemode_only' }),
+    reload: () => {
+      update({ error: '' });
+      return load();
+    },
   };
 }

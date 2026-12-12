@@ -26,15 +26,12 @@ export interface ConversationContextMenuProps {
   position: ConversationMenuPosition | null;
   onClose: () => void;
   items?: ConversationMenuItem[];
-  onViewPrivateChats?: () => void;
 }
 
-/** 会话上下文菜单：优先渲染 items，缺省回退 onViewPrivateChats 兼容旧调用方。 */
 export function ConversationContextMenu({
   position,
   onClose,
-  items,
-  onViewPrivateChats,
+  items = [],
 }: ConversationContextMenuProps) {
   const t = useText();
   const coarsePointer = useCoarsePointer();
@@ -51,19 +48,7 @@ export function ConversationContextMenu({
     setPortalTarget(host?.closest<HTMLElement>('.baby-grok-bot') ?? null);
   }, []);
 
-  const resolvedItems: ConversationMenuItem[] =
-    items ??
-    (onViewPrivateChats
-      ? [
-          {
-            key: 'view-private-chats',
-            label: t('查看私聊', 'View private chats'),
-            onSelect: onViewPrivateChats,
-          },
-        ]
-      : []);
-
-  const shouldRenderMenu = Boolean(position && resolvedItems.length > 0);
+  const shouldRenderMenu = Boolean(position && items.length > 0);
   const useSheet = coarsePointer;
 
   useEffect(() => {
@@ -73,7 +58,7 @@ export function ConversationContextMenu({
   }, [shouldRenderMenu, useSheet]);
 
   useLayoutEffect(() => {
-    if (useSheet || !position || resolvedItems.length === 0) {
+    if (useSheet || !position || items.length === 0) {
       setMenuPosition({ left: 0, top: 0, ready: false });
       return;
     }
@@ -87,7 +72,7 @@ export function ConversationContextMenu({
     const left = Math.max(bounds.left, Math.min(position.x, maxLeft));
     const top = Math.max(bounds.top, Math.min(position.y, maxTop));
     setMenuPosition({ left, top, ready: true });
-  }, [useSheet, position, resolvedItems.length]);
+  }, [useSheet, position, items.length]);
 
   const close = (restoreFocus = true) => {
     const returnTarget = focusReturnRef.current;
@@ -116,8 +101,9 @@ export function ConversationContextMenu({
     onClose: () => closeRef.current(true),
   });
 
+  // Live list updates recreate position objects; focus belongs to the open menu session.
   useEffect(() => {
-    if (!position || useSheet) return;
+    if (!shouldRenderMenu || useSheet) return;
 
     const active = document.activeElement;
     focusReturnRef.current = active instanceof HTMLElement ? active : null;
@@ -127,10 +113,10 @@ export function ConversationContextMenu({
         ?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [position, useSheet]);
+  }, [shouldRenderMenu, useSheet]);
 
   useEffect(() => {
-    if (!position) return;
+    if (!shouldRenderMenu) return;
 
     const handleForceClose = () => closeRef.current(false);
     window.addEventListener('gbot-close-context-menu', handleForceClose);
@@ -147,7 +133,9 @@ export function ConversationContextMenu({
       if (target.closest('.baby-grok-bot-context-menu')) return;
       closeRef.current(true);
     };
-    const handleViewportChange = () => closeRef.current(true);
+    const handleViewportChange = (event: Event) => {
+      if (event.target !== menuRef.current) closeRef.current(true);
+    };
 
     document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('resize', handleViewportChange);
@@ -158,7 +146,7 @@ export function ConversationContextMenu({
       window.removeEventListener('scroll', handleViewportChange, true);
       window.removeEventListener('gbot-close-context-menu', handleForceClose);
     };
-  }, [position, useSheet]);
+  }, [shouldRenderMenu, useSheet]);
 
   // 锚点 span 常驻：position 首次非空即开菜单时 hostRef 已挂载，portal 目标解析不丢。
   const anchor = <span aria-hidden="true" className="gbot-menu-anchor" ref={hostRef} />;
@@ -208,7 +196,7 @@ export function ConversationContextMenu({
           open={shouldRenderMenu}
           onOpenChange={open => { if (!open) close(false); }}
           title={t('会话操作', 'Conversation actions')}
-          items={resolvedItems}
+          items={items}
         />
       </>
     );
@@ -229,7 +217,7 @@ export function ConversationContextMenu({
       style={{ left: menuPosition.left, top: menuPosition.top, zIndex: 425, pointerEvents: 'auto' }}
     >
       <div className="baby-grok-bot-context-menu__label">{menuTitle}</div>
-      {resolvedItems.map((item) => (
+      {items.map((item) => (
         <button
           className={
             item.danger

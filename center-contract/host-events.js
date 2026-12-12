@@ -47,6 +47,16 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Optional Bot directory metadata. Never forward extra fields from a reporting Host. */
+export function normalizeBotLastReply(raw) {
+  if (!isPlainObject(raw)) return null;
+  const { entryId, lineage, clearedThroughEntryId } = raw;
+  if (!Number.isSafeInteger(clearedThroughEntryId) || clearedThroughEntryId < 0 ||
+      !Number.isSafeInteger(entryId) || entryId <= clearedThroughEntryId ||
+      typeof lineage !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(lineage)) return null;
+  return { entryId, lineage, clearedThroughEntryId };
+}
+
 /** Parses a capabilities frame payload; returns null for anything malformed. */
 export function parseCenterHostCapabilities(raw) {
   let value = raw;

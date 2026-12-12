@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.Manifest;
@@ -464,15 +465,67 @@ public final class BotClientService extends Service {
             JSONObject submission = envelope == null ? null : envelope.optJSONObject("value");
             String result = submission == null ? "" : submission.optString("status");
             if (error == null && ("done".equals(result) || "unanswered".equals(result))) {
-                showTerminal(this, deviceId, botId, key, "unanswered".equals(result));
+                showTerminal(this, deviceId, botId, key, submission);
             }
             scanItem(items, index + 1, cursor, epoch);
         }));
     }
 
-    private static synchronized boolean showTerminal(Context context, String deviceId, String botId, String key, boolean failed) {
-        if (context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).getBoolean(key, false)) return true;
-        if (!isVisible(deviceId, botId)) {
+    private static boolean markNotificationSeen(Context context, String key) {
+        boolean saved;
+        try {
+            saved = context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE)
+                    .edit().putBoolean(key, true).commit();
+        } catch (RuntimeException failure) {
+            saved = false;
+        }
+        if (!saved) Log.w("BotClientService", "Unable to persist notification deduplication marker");
+        return saved;
+    }
+
+    private static String replyStream(String deviceId, String botId, JSONObject receipt) {
+        String conversation = optNonNullString(receipt, "conversationId");
+        String lineage = optNonNullString(receipt, "historyLineage");
+        if (conversation.isEmpty() || !lineage.matches("[A-Za-z0-9_-]{22}")) return "";
+        return digest(deviceId + "\0" + botId + "\0" + conversation + "\0" + lineage);
+    }
+
+    // A task notification slot is reused. Always compare its last posted branch and
+    // entry under the same lock as notify(), including when a failure replaces it.
+    private static void rememberPosted(SharedPreferences prefs, String tag, String stream, long entry) {
+        prefs.edit().putString(tag, stream).putLong(tag + ":entry", entry).apply();
+    }
+
+    static synchronized void acknowledgeReply(Context context, String deviceId, String botId, JSONObject receipt) {
+        String stream = replyStream(deviceId, botId, receipt);
+        long entry = receipt.optLong("answerEntryId");
+        long cutoff = receipt.optLong("clearedThroughEntryId", -1);
+        if (stream.isEmpty() || cutoff < 0 || entry <= cutoff || entry > 9007199254740991L) {
+            throw new IllegalArgumentException("invalid reply cursor");
+        }
+        SharedPreferences prefs = context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE);
+        String readKey = "read:" + stream;
+        if (entry > prefs.getLong(readKey, 0)) prefs.edit().putLong(readKey, entry).apply();
+        String chat = digest(deviceId + "\0" + botId);
+        for (String tag : new String[] {"bot:" + chat, "bot-board:" + chat}) {
+            long posted = prefs.getLong(tag + ":entry", 0);
+            if (posted > cutoff && posted <= entry && stream.equals(prefs.getString(tag, ""))) {
+                context.getSystemService(NotificationManager.class).cancel(tag,
+                        tag.startsWith("bot:") ? 3161 : PROACTIVE_NOTIFICATION_ID);
+                prefs.edit().remove(tag).remove(tag + ":entry").apply();
+            }
+        }
+    }
+
+    static synchronized boolean showTerminal(Context context, String deviceId, String botId, String key, JSONObject submission) {
+        SharedPreferences prefs = context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE);
+        // A failed commit may leave the deduplication marker in memory.
+        if (prefs.getBoolean(key, false)) return markNotificationSeen(context, key);
+        boolean failed = "unanswered".equals(submission.optString("status"));
+        String stream = failed ? "" : replyStream(deviceId, botId, submission);
+        long entry = submission.optLong("answerEntryId");
+        boolean read = !stream.isEmpty() && entry > 0 && prefs.getLong("read:" + stream, 0) >= entry;
+        if (!read && !isVisible(deviceId, botId)) {
             if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false;
             Intent intent = new Intent(context, TauriMainActivity.class)
                     .setData(Uri.parse("assistant://bot/" + Uri.encode(deviceId) + "/" + Uri.encode(botId)))
@@ -488,11 +541,12 @@ public final class BotClientService extends Service {
                     .setContentText(failed ? "任务未完成" : "任务已完成")
                     .setContentIntent(open).setAutoCancel(true).build();
             try {
-                context.getSystemService(NotificationManager.class).notify("bot:" + digest(deviceId + String.valueOf((char) 0) + botId), 3161, notification);
+                String tag = "bot:" + digest(deviceId + "\0" + botId);
+                context.getSystemService(NotificationManager.class).notify(tag, 3161, notification);
+                rememberPosted(prefs, tag, stream, entry);
             } catch (SecurityException denied) { return false; }
         }
-        context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).edit().putBoolean(key, true).commit();
-        return true;
+        return markNotificationSeen(context, key);
     }
 
     private void pollProactiveBoardIfDue(int epoch) {
@@ -660,7 +714,8 @@ public final class BotClientService extends Service {
             String resultId = optNonNullString(lastResult, "id");
             if (!PROACTIVE_RESULT_KIND.equals(kind) || resultId.isEmpty()) return false;
             String summary = optNonNullString(lastResult, "summary");
-            return showProactiveBoardNotification(context, deviceId, botId, botName, resultId, summary);
+            return showProactiveBoardNotification(context, deviceId, botId, botName, resultId, summary,
+                    replyStream(deviceId, botId, item), lastResult.optLong("id"));
         }
         return false;
     }
@@ -676,7 +731,9 @@ public final class BotClientService extends Service {
             String botId,
             String botName,
             String resultId,
-            String summary) {
+            String summary,
+            String stream,
+            long entry) {
         if (context == null || deviceId == null || deviceId.isEmpty()
                 || botId == null || botId.isEmpty() || resultId == null || resultId.isEmpty()) {
             return false;
@@ -685,8 +742,10 @@ public final class BotClientService extends Service {
         if (context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).getBoolean(key, false)) {
             return false;
         }
-        if (isVisible(deviceId, botId)) {
-            context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).edit().putBoolean(key, true).commit();
+        SharedPreferences prefs = context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE);
+        if (isVisible(deviceId, botId) ||
+                (!stream.isEmpty() && entry > 0 && prefs.getLong("read:" + stream, 0) >= entry)) {
+            markNotificationSeen(context, key);
             return false;
         }
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -719,11 +778,13 @@ public final class BotClientService extends Service {
                 .setAutoCancel(true)
                 .build();
         try {
-            manager.notify("bot-board:" + digest(deviceId + String.valueOf((char) 0) + botId), PROACTIVE_NOTIFICATION_ID, notification);
+            String tag = "bot-board:" + digest(deviceId + "\0" + botId);
+            manager.notify(tag, PROACTIVE_NOTIFICATION_ID, notification);
+            rememberPosted(prefs, tag, stream, entry);
         } catch (SecurityException denied) {
             return false;
         }
-        context.getSharedPreferences("bot_client_notifications", MODE_PRIVATE).edit().putBoolean(key, true).commit();
+        markNotificationSeen(context, key);
         return true;
     }
 
@@ -761,7 +822,7 @@ public final class BotClientService extends Service {
                         JSONObject submission = envelope == null ? null : envelope.optJSONObject("result");
                         String status = submission == null ? "" : submission.optString("status");
                         if (error == null && ("done".equals(status) || "unanswered".equals(status))
-                                && showTerminal(context, deviceId, botId, key, "unanswered".equals(status))) {
+                                && showTerminal(context, deviceId, botId, key, submission)) {
                             context.getSharedPreferences("bot_local_submissions", MODE_PRIVATE).edit().remove(key).apply();
                         }
                         localHandler.post(() -> pollLocalItem(context, manager, entries));

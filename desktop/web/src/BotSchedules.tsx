@@ -1,19 +1,20 @@
 // 使用 Host 的调度规则与时区预览执行时间。保存仍走 scheduleTask 的 CAS 协议。
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   getDefaultScheduleCalendar,
+  ScheduleCalendar,
   ScheduleRule,
   type ScheduleCalendarDescription,
   type ScheduleRepeat,
 } from '../../../host-core/schedule-calendar.js';
-import { ConfirmDialog, InlineBanner } from '../../../web/src/components/ui';
+import { ConfirmDialog, IconButton, InlineBanner, Switch } from '../../../web/src/components/ui';
 import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 import {
   buildScheduleSaveAction,
   loadScheduleEditDetail,
   parseScheduleTaskDetail,
-  scheduleRuleFields, scheduleValidationMessage,
+  scheduleRuleFields, scheduleValidationMessage, type ScheduleDraftValidationIssue,
 } from '../../../web/src/scheduleEditing.ts';
 import { useText } from '../../../web/src/ui';
 import { toError } from './api';
@@ -88,10 +89,10 @@ function formatRepeatLabel(task: ScheduleTaskItem, t: TextFn): string {
   }
 }
 
-function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeYear: boolean): string | null {
+function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeYear: boolean, t: TextFn): string | null {
   if (!nextRunAt || nextRunAt <= 0 || !timeZone) return null;
   try {
-    return new Intl.DateTimeFormat('zh-CN', {
+    return new Intl.DateTimeFormat(t('zh-CN', 'en-US'), {
       timeZone,
       year: includeYear ? 'numeric' : undefined,
       month: '2-digit',
@@ -105,7 +106,7 @@ function formatNextRun(nextRunAt: number | undefined, timeZone: string, includeY
   }
 }
 
-function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: string) {
+function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: string, t: TextFn) {
   if (!draft.enabled || now === null || !timeZone) return null;
   try {
     const rule = ScheduleRule.fromJson(scheduleRuleFields(draft));
@@ -113,8 +114,18 @@ function previewNextRun(draft: ScheduleDraft, now: number | null, timeZone: stri
     const next = rule.nextAfter(now, timeZone, calendar);
     const calendarInfo: ScheduleCalendarDescription = {};
     calendar.describe(calendarInfo, rule, now, next, timeZone);
-    const time = formatNextRun(next, timeZone, draft.repeat === 'once' && Boolean(draft.date));
-    return time ? { time, ...calendarInfo } : null;
+    const time = formatNextRun(next, timeZone, draft.repeat === 'once' && Boolean(draft.date), t);
+    if (!time) return null;
+    if (!calendarInfo.calendarNotice) return { time };
+    const reason = ScheduleCalendar.supports(timeZone)
+      ? 'Holiday data is unavailable for this period.'
+      : 'Holiday calendars are not supported in this time zone.';
+    const fallback = draft.repeat === 'statutoryWorkday' ? 'Monday to Friday' : 'Saturday and Sunday';
+    const notice = t(
+      `${calendarInfo.calendarNotice}，${calendarInfo.calendarFallback}。`,
+      `${reason} Using ${fallback} for now.`,
+    );
+    return { time, notice };
   } catch {
     return null;
   }
@@ -148,6 +159,10 @@ export function BotSchedules({
   const [deleteTarget, setDeleteTarget] = useState<ScheduleTaskItem | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const editorTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreEditorFocus = useRef(false);
+  const [validationIssue, setValidationIssue] = useState<ScheduleDraftValidationIssue | null>(null);
   /** 自定义星期选择展开态：repeat=weekly 且非周一~五/周末预设时为 true。 */
   const [customWeekdays, setCustomWeekdays] = useState(false);
   const [draft, setDraft] = useState<ScheduleDraft>({
@@ -262,7 +277,15 @@ export function BotSchedules({
     }
   }
 
+  useLayoutEffect(() => {
+    if (editing || !restoreEditorFocus.current) return;
+    restoreEditorFocus.current = false;
+    editorTriggerRef.current?.focus();
+  }, [editing]);
+
   function closeEditor() {
+    restoreEditorFocus.current = true;
+    setValidationIssue(null);
     editSessionRef.current += 1;
     setEditing(null);
     setEditBaseline(null);
@@ -412,13 +435,20 @@ export function BotSchedules({
     if (!online || busy || !editing) return;
     const built = buildScheduleSaveAction(editing, draft, editing === 'edit' ? editBaseline : null);
     if (!built.ok) {
-      setError(scheduleValidationMessage(built.issue, t));
+      setValidationIssue(built.issue);
+      const target = {
+        missing_text: draft.prompt.trim() ? 'input[type=text]' : 'textarea',
+        invalid_time: 'input[type=time]',
+        missing_weekdays: '.bot-sched-weekday-chip',
+        invalid_date: 'input[type=date]',
+        missing_edit_baseline: '.bot-sched-form-actions .is-ghost',
+      }[built.issue];
+      editorRef.current?.querySelector<HTMLElement>(target)?.focus();
       return;
     }
+    setValidationIssue(null);
     if (built.input === null) {
-      editSessionRef.current += 1;
-      setEditing(null);
-      setEditBaseline(null);
+      closeEditor();
       setError(null);
       setNotice(null);
       return;
@@ -462,33 +492,34 @@ export function BotSchedules({
   const targetNow = online && hostClock
     ? hostClock.now + Math.max(0, previewSample - hostClock.sampledAt)
     : null;
-  const preview = editing ? previewNextRun(draft, targetNow, timeZone) : null;
+  const preview = editing ? previewNextRun(draft, targetNow, timeZone, t) : null;
 
   return (
     <div className="bot-schedules-panel">
       {/* Top bar: timezone caption + refresh / create actions */}
       <div className="bot-sched-topbar">
-        <span className="bot-sched-count">
-          <CalendarClock size={14} aria-hidden="true" />
-          <span>{t('定时任务', 'Schedules')}{timeZone ? ` · ${timeZone}` : ''}</span>
-        </span>
+        {timeZone ? (
+          <span className="bot-sched-count">
+            <CalendarClock size={18} aria-hidden="true" />
+            <span>{timeZone}</span>
+          </span>
+        ) : null}
         <div className="bot-sched-topbar-actions">
-          <button
-            type="button"
-            className="bot-sched-ghost-btn"
+          <IconButton
+            label={loading ? t('刷新中…', 'Refreshing…') : t('刷新定时任务', 'Refresh schedules')}
             onClick={() => void loadSchedules()}
             disabled={!online || loading || busy}
+            loading={loading}
           >
-            <RefreshCw size={13} aria-hidden="true" className={loading ? 'spinning' : undefined} />
-            {loading ? t('刷新中…', 'Refreshing…') : t('刷新', 'Refresh')}
-          </button>
+            <RefreshCw aria-hidden="true" />
+          </IconButton>
           {!editing ? (
-            <button type="button" className="bot-sched-primary-btn" onClick={openCreate} disabled={!online || busy}>
+            <button type="button" ref={draft.id ? undefined : editorTriggerRef} className="ui-btn is-sm is-primary" onClick={openCreate} disabled={!online || busy}>
               <Plus size={14} aria-hidden="true" />
               {t('新建定时任务', 'New schedule')}
             </button>
           ) : (
-            <button type="button" className="bot-sched-ghost-btn" onClick={closeEditor} disabled={busy}>
+            <button type="button" className="ui-btn is-sm is-ghost" onClick={closeEditor} disabled={busy}>
               <ChevronLeft size={14} aria-hidden="true" />
               {t('返回列表', 'Back')}
             </button>
@@ -525,18 +556,21 @@ export function BotSchedules({
 
       {editing ? (
         /* ————— Create / Edit form (flat hairline sections) ————— */
-        <div className="bot-sched-form">
+        <div className="bot-sched-form" ref={editorRef} onChange={() => setValidationIssue(null)}>
           <h5 className="bot-sched-form-title">
             {editing === 'edit' ? t('编辑定时任务', 'Edit schedule') : t('新建定时任务', 'New schedule')}
           </h5>
+          {validationIssue ? (
+            <InlineBanner tone="danger" role="alert" compact title={scheduleValidationMessage(validationIssue, t)} />
+          ) : null}
 
           <div className="bot-sched-section">
-            <span className="bot-sched-section-label">{t('做什么', 'What to run')}</span>
             <div className="bot-sched-group">
               <div className="bot-sched-textarea-wrap">
                 <label className="bot-sched-field-label" htmlFor="bot-sched-prompt">{t('执行内容', 'Instructions')}</label>
                 <textarea
                   id="bot-sched-prompt"
+                  autoFocus
                   rows={4}
                   value={draft.prompt}
                   disabled={busy}
@@ -560,7 +594,6 @@ export function BotSchedules({
           </div>
 
           <div className="bot-sched-section">
-            <span className="bot-sched-section-label">{t('何时做', 'When to run')}</span>
             <div className="bot-sched-group">
               <label className="bot-sched-row">
                 <span className="bot-sched-row-label">{t('触发时间', 'Time')}</span>
@@ -618,15 +651,16 @@ export function BotSchedules({
                         aria-pressed={active}
                         aria-label={full ? t(full.zh, full.en) : String(day)}
                         disabled={busy}
-                        onClick={() =>
+                        onClick={() => {
+                          setValidationIssue(null);
                           setDraft((prev) => {
                             const exists = prev.weekdays.includes(day);
                             const next = exists
                               ? prev.weekdays.filter((d) => d !== day)
                               : [...prev.weekdays, day].sort((a, b) => a - b);
                             return { ...prev, weekdays: next };
-                          })
-                        }
+                          });
+                        }}
                       >
                         {short ? t(short.zh, short.en) : day}
                       </button>
@@ -661,49 +695,38 @@ export function BotSchedules({
             <details className="bot-sched-disclosure">
               <summary>
                 <ChevronRight size={13} className="bot-sched-disclosure-chevron" aria-hidden="true" />
-                <span>{t('更多安排', 'More options')}</span>
+                <span>
+                  {t('更多安排', 'More options')}
+                  {showReminders && draft.alarmMode === 'alarmClock' ? t(' · 系统闹钟', ' · Android alarm') : null}
+                  {draft.repeat === 'once' && draft.deleteAfterRun ? t(' · 执行后删除', ' · Delete after running') : null}
+                </span>
               </summary>
               <div className="bot-sched-group bot-sched-disclosure-body">
                 {showReminders ? (
                   <>
                     <div className="bot-sched-row">
                       <span className="bot-sched-row-label">{t('使用 Android 系统闹钟', 'Use Android alarm clock')}</span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={draft.alarmMode === 'alarmClock'}
+                      <Switch
+                        checked={draft.alarmMode === 'alarmClock'}
                         aria-label={t('使用 Android 系统闹钟', 'Use Android alarm clock')}
-                        className={`bot-sched-toggle${draft.alarmMode === 'alarmClock' ? ' checked' : ''}`}
                         disabled={busy}
-                        onClick={() =>
+                        onCheckedChange={() =>
                           setDraft((prev) => ({
                             ...prev,
                             alarmMode: prev.alarmMode === 'alarmClock' ? 'exact' : 'alarmClock',
                           }))
                         }
-                      >
-                        <span className="bot-sched-toggle-knob" />
-                      </button>
+                      />
                     </div>
-                    {draft.alarmMode === 'exact' && exactAlarmGranted === false ? (
-                      <p className="bot-sched-hint bot-sched-preview">
-                        {t('设备需要精确闹钟权限才能使用普通定时模式。', 'Exact alarm permission is required on this device for standard scheduling.')}
-                      </p>
-                    ) : null}
                     {draft.alarmMode === 'alarmClock' ? (
                       <div className="bot-sched-row">
                         <span className="bot-sched-row-label">{t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}</span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={draft.vibrate}
+                        <Switch
+                          checked={draft.vibrate}
                           aria-label={t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}
-                          className={`bot-sched-toggle${draft.vibrate ? ' checked' : ''}`}
                           disabled={busy}
-                          onClick={() => setDraft((prev) => ({ ...prev, vibrate: !prev.vibrate }))}
-                        >
-                          <span className="bot-sched-toggle-knob" />
-                        </button>
+                          onCheckedChange={() => setDraft((prev) => ({ ...prev, vibrate: !prev.vibrate }))}
+                        />
                       </div>
                     ) : null}
                   </>
@@ -711,47 +734,41 @@ export function BotSchedules({
                 {draft.repeat === 'once' ? (
                   <div className="bot-sched-row">
                     <span className="bot-sched-row-label">{t('触发后自动删除任务', 'Delete automatically after running')}</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={draft.deleteAfterRun}
+                    <Switch
+                      checked={draft.deleteAfterRun}
                       aria-label={t('触发后自动删除任务', 'Delete automatically after running')}
-                      className={`bot-sched-toggle${draft.deleteAfterRun ? ' checked' : ''}`}
                       disabled={busy}
-                      onClick={() => setDraft((prev) => ({ ...prev, deleteAfterRun: !prev.deleteAfterRun }))}
-                    >
-                      <span className="bot-sched-toggle-knob" />
-                    </button>
+                      onCheckedChange={() => setDraft((prev) => ({ ...prev, deleteAfterRun: !prev.deleteAfterRun }))}
+                    />
                   </div>
                 ) : null}
               </div>
             </details>
           ) : null}
 
+          {showReminders && draft.alarmMode === 'exact' && exactAlarmGranted === false ? (
+            <InlineBanner tone="attention" compact title={t('设备需要精确闹钟权限才能使用普通定时模式。', 'Exact alarm permission is required on this device for standard scheduling.')} />
+          ) : null}
           <div className="bot-sched-preview" role="status">
             {!draft.enabled
               ? t('任务已暂停，恢复后会重新安排执行。', 'Schedule is paused and will be rescheduled once enabled.')
               : preview
                 ? (
                   <>
-                    {t('按目标时区预计执行 · ', 'Next run in target timezone · ')}
+                    {t('预计执行 · ', 'Next run · ')}
                     <strong className="tabular-nums">{preview.time}</strong> · {timeZone}
                   </>
                 )
                 : targetNow === null || !timeZone
                   ? t('等待目标设备提供时间与时区。', 'Waiting for target device clock and timezone.')
                   : t('请填写有效的执行时间与周期以预览。', 'Enter a valid time and repeat rule to preview.')}
-            {preview?.calendarNotice ? (
-              <p className="bot-sched-hint">
-                {preview.calendarNotice}{preview.calendarFallback ? `，${preview.calendarFallback}。` : '。'}
-              </p>
-            ) : null}
+            {preview?.notice ? <p className="bot-sched-hint">{preview.notice}</p> : null}
           </div>
           <div className="bot-sched-form-actions">
-            <button type="button" className="bot-sched-primary-btn" onClick={() => void saveDraft()} disabled={busy || !online}>
+            <button type="button" className="ui-btn is-primary" onClick={() => void saveDraft()} disabled={busy || !online}>
               {busy ? t('保存中…', 'Saving…') : t('保存定时任务', 'Save schedule')}
             </button>
-            <button type="button" className="bot-sched-ghost-btn" onClick={closeEditor} disabled={busy}>
+            <button type="button" className="ui-btn is-ghost" onClick={closeEditor} disabled={busy}>
               {t('取消', 'Cancel')}
             </button>
           </div>
@@ -762,7 +779,7 @@ export function BotSchedules({
           <span>
             {loading
               ? t('正在读取定时任务…', 'Loading schedules…')
-              : t('暂无定时任务。可以新建任务，或在对话中交给智能体。', 'No schedules yet. Create one here or ask the agent in chat.')}
+              : t('暂无定时任务。也可以在对话里让 Bot 创建。', 'No schedules yet. You can also ask the Bot to create one in chat.')}
           </span>
         </div>
       ) : (
@@ -770,39 +787,45 @@ export function BotSchedules({
         <div className="bot-sched-list">
           {tasks.map((task) => {
             const isEnabled = task.enabled !== false;
-            const nextRun = formatNextRun(task.nextRunAt, timeZone, Boolean(task.date));
+            const nextRun = formatNextRun(task.nextRunAt, timeZone, Boolean(task.date), t);
+            const title = task.title || t('未命名定时任务', 'Untitled schedule');
+            const latestStatus = task.latestRun?.status;
+            const runNotice = latestStatus === 'unconfirmed'
+              ? t('上次结果待确认', 'Last run unconfirmed')
+              : latestStatus === 'unanswered'
+                ? t('上次未完成', 'Last run incomplete')
+                : latestStatus === 'not_sent' || latestStatus === 'skipped_offline' || latestStatus === 'skipped_capacity'
+                  ? t('上次未执行', 'Last run skipped')
+                  : '';
             return (
               <section key={task.id} className={`bot-sched-card${isEnabled ? '' : ' paused'}`}>
                 <div className="bot-sched-card-top">
                   <button
                     type="button"
                     className="bot-sched-card-body"
+                    ref={draft.id === task.id ? editorTriggerRef : undefined}
                     disabled={!online || busy}
                     onClick={() => void openEdit(task)}
                   >
-                    <strong className="bot-sched-title">{task.title || t('未命名定时任务', 'Untitled schedule')}</strong>
+                    <strong className="bot-sched-title">{title}</strong>
                     <span className="bot-sched-next">
                       {isEnabled
                         ? (
                           <>
                             {t('下次执行 · ', 'Next run · ')}
-                            {nextRun ? `${nextRun} · ${timeZone}` : t('等待设备安排', 'Pending device schedule')}
+                            {nextRun || t('等待设备安排', 'Pending device schedule')}
                           </>
                         )
                         : t('已暂停', 'Paused')}
                     </span>
+                    {runNotice ? <span className="bot-sched-warning">{runNotice}</span> : null}
                   </button>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isEnabled}
-                    aria-label={isEnabled ? t('暂停该任务', 'Pause schedule') : t('启用该任务', 'Enable schedule')}
-                    className={`bot-sched-toggle${isEnabled ? ' checked' : ''}`}
+                  <Switch
+                    checked={isEnabled}
+                    aria-label={isEnabled ? t(`暂停任务「${title}」`, `Pause schedule “${title}”`) : t(`启用任务「${title}」`, `Enable schedule “${title}”`)}
                     disabled={!online || busy}
-                    onClick={() => void toggleEnabled(task)}
-                  >
-                    <span className="bot-sched-toggle-knob" />
-                  </button>
+                    onCheckedChange={() => void toggleEnabled(task)}
+                  />
                 </div>
                 <details
                   className="bot-sched-disclosure"
@@ -814,10 +837,9 @@ export function BotSchedules({
                 >
                   <summary>
                     <ChevronRight size={13} className="bot-sched-disclosure-chevron" aria-hidden="true" />
-                    <span>{t('任务详情', 'Details')}</span>
+                    <span className="tabular-nums">{formatRepeatLabel(task, t)} · {task.time}</span>
                   </summary>
                   <div className="bot-sched-detail">
-                    <p className="bot-sched-meta tabular-nums">{formatRepeatLabel(task, t)} · {task.time}</p>
                     {task.prompt ? <p className="bot-sched-prompt">{task.prompt}</p> : null}
                     {task.latestRun ? (
                       <p className="bot-sched-meta">
@@ -826,7 +848,7 @@ export function BotSchedules({
                     ) : null}
                     <button
                       type="button"
-                      className="bot-sched-ghost-btn bot-sched-danger-btn"
+                      className="ui-btn is-sm is-ghost bot-sched-danger-btn"
                       disabled={!online || busy}
                       onClick={(event) => {
                         deleteTriggerRef.current = event.currentTarget;

@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Binder;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -56,7 +55,6 @@ final class BotBrowserNativeOverlay {
     }
 
     JSONObject open(JSONObject params) throws Exception {
-        if (Build.VERSION.SDK_INT < 30) return status();
         String nextGrant = params.getString("grantId");
         String nextBot = params.getString("botId"), nextPage = params.getString("pageId");
         if (nextGrant.length() < 16 || nextGrant.length() > 256 || nextBot.isEmpty() || nextPage.isEmpty()) {
@@ -119,7 +117,7 @@ final class BotBrowserNativeOverlay {
     }
 
     private void attach() {
-        if (Build.VERSION.SDK_INT < 30 || !visible || attached || attaching || service == null || surface == null
+        if (!visible || attached || attaching || service == null || surface == null
                 || !surface.getHolder().getSurface().isValid() || surface.getHostToken() == null) return;
         attaching = true;
         phase = "connecting";
@@ -191,7 +189,7 @@ final class BotBrowserNativeOverlay {
     boolean isSession(int id) { return container != null && id == sessionId; }
 
     JSONObject status() throws Exception {
-        return new JSONObject().put("supported", Build.VERSION.SDK_INT >= 30)
+        return new JSONObject().put("supported", true)
                 .put("sessionId", sessionId).put("phase", phase);
     }
 

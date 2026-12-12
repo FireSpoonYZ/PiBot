@@ -1,9 +1,9 @@
-import { Download, File, FileArchive, FileCode2, FileImage, FileText, Film } from 'lucide-react';
+import { Download } from 'lucide-react';
+import { FileKindIcon } from './FilePreviewModal';
 import { useText } from '../ui';
 import { hasCenterFileRefs } from './bodyParts';
 import type {
   BodyPart,
-  CenterFileKind,
   CenterFileRecord,
   CenterFileRefPart,
   CenterFileResolveItem,
@@ -33,23 +33,6 @@ function lookupResolved(
     return (resolvedMap as ReadonlyMap<string, CenterFileResolveItem>).get(fileId);
   }
   return (resolvedMap as Readonly<Record<string, CenterFileResolveItem>>)[fileId];
-}
-
-function KindMiniIcon({ kind }: { kind?: CenterFileKind }) {
-  switch (kind) {
-    case 'image':
-      return <FileImage size={13} aria-hidden="true" />;
-    case 'pdf':
-      return <FileText size={13} aria-hidden="true" />;
-    case 'text':
-      return <FileCode2 size={13} aria-hidden="true" />;
-    case 'archive':
-      return <FileArchive size={13} aria-hidden="true" />;
-    case 'media':
-      return <Film size={13} aria-hidden="true" />;
-    default:
-      return <File size={13} aria-hidden="true" />;
-  }
 }
 
 export function InlineFileBody({
@@ -112,7 +95,7 @@ export function InlineFileBody({
                 onClickFile(part, activeRecord);
               }}
             >
-              <KindMiniIcon kind={activeRecord?.kind} />
+              <FileKindIcon kind={activeRecord?.kind ?? 'other'} />
               <span className="cf-body-chip-name">@{displayName}</span>
               {statusLabel ? <span className="cf-body-chip-status">· {statusLabel}</span> : null}
             </button>
@@ -127,7 +110,7 @@ export function InlineFileBody({
                   onDownloadFile?.(part, activeRecord);
                 }}
               >
-                <Download size={12} aria-hidden="true" />
+                <Download size={18} aria-hidden="true" />
               </button>
             ) : null}
           </span>

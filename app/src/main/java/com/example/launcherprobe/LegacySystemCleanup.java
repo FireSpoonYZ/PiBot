@@ -69,15 +69,18 @@ final class LegacySystemCleanup {
         try {
             if (!Settings.Global.putInt(context.getContentResolver(), "force_fsg_nav_bar", 0)
                     || Settings.Global.getInt(context.getContentResolver(), "force_fsg_nav_bar", -1) != 0) return false;
-            if (!preferences.edit().putBoolean("pending_restore", false).commit()) {
-                preferences.edit().putBoolean("pending_restore", true).commit();
-                return false;
-            }
-            return true;
+            if (preferences.edit().putBoolean("pending_restore", false).commit()) return true;
         } catch (RuntimeException failure) {
-            preferences.edit().putBoolean("pending_restore", true).apply();
-            return false;
+            Log.w("LegacySystemCleanup", "Unable to complete navigation restoration");
         }
+        boolean saved;
+        try {
+            saved = preferences.edit().putBoolean("pending_restore", true).commit();
+        } catch (RuntimeException failure) {
+            saved = false;
+        }
+        if (!saved) Log.w("LegacySystemCleanup", "Unable to persist pending navigation restoration");
+        return false;
     }
 
     private static void cancelAlarms(Context context) {

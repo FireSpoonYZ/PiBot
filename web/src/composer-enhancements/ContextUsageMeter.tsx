@@ -3,11 +3,9 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type Ref,
@@ -15,11 +13,7 @@ import {
 import { createPortal } from 'react-dom';
 import type { ContextStatus, WorkContextStatus } from '../../../host-core/index.js';
 import { Button, IconButton } from '../components/ui';
-import {
-  getViewportSafeBounds,
-  useTopLayerClose,
-  useViewportInsetEffect,
-} from '../components/ui/Overlay';
+import { useAnchoredPopover } from '../layout/useAnchoredPopover';
 import { useText } from '../ui';
 import {
   deriveContextMetrics,
@@ -60,16 +54,12 @@ export interface ContextUsageMeterProps {
   ref?: Ref<HTMLButtonElement>;
 }
 
-const VIEWPORT_MARGIN = 10;
-const POPOVER_GAP = 8;
 const HOVER_OPEN_DELAY_MS = 200;
 const HOVER_CLOSE_DELAY_MS = 200;
 
 const RING_VIEWBOX = 24;
 const RING_RADIUS = 8.4;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
   if (!ref) return;
@@ -180,8 +170,6 @@ export function ContextUsageMeter({
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
 
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({ visibility: 'hidden' });
-
   const metrics = useMemo(() => deriveContextMetrics(status), [status]);
 
   const setTriggerNode = useCallback(
@@ -234,91 +222,15 @@ export function ContextUsageMeter({
 
   useEffect(() => () => clearHoverTimers(), [clearHoverTimers]);
 
-  const computePosition = useCallback(() => {
-    const triggerEl = triggerRef.current;
-    const popoverEl = popoverRef.current;
-    if (!triggerEl || !popoverEl || typeof window === 'undefined') return;
-
-    const triggerRect = triggerEl.getBoundingClientRect();
-    const popoverRect = popoverEl.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const bounds = getViewportSafeBounds(VIEWPORT_MARGIN);
-
-    const spaceBelow = vh - bounds.bottom - triggerRect.bottom;
-    const spaceAbove = triggerRect.top - bounds.top;
-
-    let resolvedSide: 'top' | 'bottom' = side;
-    if (side === 'top' && popoverRect.height + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove) {
-      resolvedSide = 'bottom';
-    } else if (side === 'bottom' && popoverRect.height + POPOVER_GAP > spaceBelow && spaceAbove > spaceBelow) {
-      resolvedSide = 'top';
-    }
-
-    const availableVertical = Math.max(
-      140,
-      Math.min(bounds.height - POPOVER_GAP, Math.max(spaceAbove, spaceBelow) - POPOVER_GAP),
-    );
-    const maxHeight = Math.min(440, availableVertical);
-    const renderedHeight = Math.min(popoverRect.height, maxHeight);
-
-    const rawTop =
-      resolvedSide === 'bottom'
-        ? triggerRect.bottom + POPOVER_GAP
-        : triggerRect.top - POPOVER_GAP - renderedHeight;
-    const maxTop = Math.max(bounds.top, vh - bounds.bottom - renderedHeight);
-    const clampedTop = Math.min(Math.max(bounds.top, rawTop), maxTop);
-
-    const rawLeft =
-      align === 'end'
-        ? triggerRect.right - popoverRect.width
-        : triggerRect.left;
-    const maxLeft = Math.max(bounds.left, vw - bounds.right - popoverRect.width);
-    const clampedLeft = Math.min(Math.max(bounds.left, rawLeft), maxLeft);
-
-    const originY = resolvedSide === 'bottom' ? 'top' : 'bottom';
-    const originX = align === 'end' ? 'right' : 'left';
-
-    setPopoverStyle({
-      position: 'fixed',
-      top: `${Math.round(clampedTop)}px`,
-      left: `${Math.round(clampedLeft)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
-      transformOrigin: `${originY} ${originX}`,
-      visibility: 'visible',
-    });
-  }, [align, side]);
-
-  useIsomorphicLayoutEffect(() => {
-    if (!open) return;
-    computePosition();
-    const rafId = requestAnimationFrame(() => {
-      computePosition();
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [open, computePosition, status, loading, error]);
-
-  useTopLayerClose(open, {
-    kind: 'floating',
-    getElement: () => popoverRef.current,
-    onClose: () => setOpenState(false, 'closed', true),
+  const closePopover = useCallback((restoreFocus: boolean) => {
+    setOpenState(false, 'closed', restoreFocus);
+  }, [setOpenState]);
+  const popoverStyle = useAnchoredPopover({
+    open, triggerRef, popoverRef, align, side,
+    minHeight: 140,
+    sideHeightLimit: 440,
+    onClose: closePopover,
   });
-
-  useViewportInsetEffect(computePosition, open);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) {
-        return;
-      }
-      setOpenState(false, 'closed', false);
-    };
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    return () => window.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [open, setOpenState]);
 
   const handleTriggerPointerEnter = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -389,12 +301,9 @@ export function ContextUsageMeter({
   const visualRatio = metrics.used && metrics.used > 0 ? Math.max(0.03, clampedRatio) : clampedRatio;
   const dashOffset = RING_CIRCUMFERENCE * (1 - visualRatio);
 
-  const usageHeadline =
-    metrics.used !== null && metrics.limit !== null
-      ? `${formatCompactTokens(metrics.used)} / ${formatCompactTokens(metrics.limit)}${metrics.percent !== null ? ` (${metrics.percent}%)` : ''}`
-      : metrics.percent !== null
-        ? `${metrics.percent}%`
-        : '—';
+  const usageCounts = metrics.used !== null && metrics.limit !== null
+    ? `${formatCompactTokens(metrics.used)} / ${formatCompactTokens(metrics.limit)}` : '';
+  const usageHeadline = [usageCounts, metrics.percent !== null ? `${metrics.percent}%` : ''].filter(Boolean).join(' · ') || '—';
 
   const triggerAriaLabel = metrics.available
     ? t(`上下文用量 ${usageHeadline}`, `Context usage ${usageHeadline}`)
@@ -504,14 +413,17 @@ export function ContextUsageMeter({
               {metrics.available ? (
                 <>
                   <div className="ce-ctx-summary">
-                    <div className="ce-ctx-summary-row">
-                      <span className="ce-ctx-summary-label">{t('已用 / 上限', 'Used / limit')}</span>
-                      <span className="ce-ctx-summary-value tabular-nums">{usageHeadline}</span>
-                    </div>
+                    {usageCounts ? (
+                      <div className="ce-ctx-summary-row">
+                        <span className="ce-ctx-summary-label">{t('已用 / 上限', 'Used / limit')}</span>
+                        <span className="ce-ctx-summary-value tabular-nums">{usageCounts}</span>
+                      </div>
+                    ) : null}
                     <div
                       className="ce-ctx-bar"
                       role="progressbar"
-                      aria-valuenow={metrics.percent ?? 0}
+                      aria-valuenow={Math.round(clampedRatio * 100)}
+                      aria-valuetext={usageHeadline}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-label={t('上下文占用比例', 'Context usage ratio')}

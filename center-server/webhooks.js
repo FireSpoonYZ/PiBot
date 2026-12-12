@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { WEBHOOK_NAME_MAX, WEBHOOK_INSTRUCTION_MAX, validWebhookText } from '../center-contract/webhookFields.js';
 import {
   GOOGLE_ASSISTANT_POLL_HEADER,
   GOOGLE_ASSISTANT_POLL_VALUE,
@@ -20,7 +21,7 @@ function fields(value, allowed) {
   return value;
 }
 function text(value, name, max) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || !value.isWellFormed()) fail('INVALID_ARGUMENT', `Invalid ${name}`);
+  if (!validWebhookText(value, max)) fail('INVALID_ARGUMENT', `Invalid ${name}`);
   return value;
 }
 function routeInput(value, create = false) {
@@ -28,8 +29,8 @@ function routeInput(value, create = false) {
   const enabled = create && body.enabled === undefined ? true : body.enabled;
   if (typeof enabled !== 'boolean') fail('INVALID_ARGUMENT', 'Invalid enabled');
   return {
-    name: text(body.name, 'name', 80).trim(),
-    instruction: text(body.instruction, 'instruction', 8000),
+    name: text(body.name, 'name', WEBHOOK_NAME_MAX).trim(),
+    instruction: text(body.instruction, 'instruction', WEBHOOK_INSTRUCTION_MAX),
     enabled,
     ...(create || body.deviceId !== undefined ? { deviceId: text(body.deviceId, 'deviceId', 128) } : {}),
     ...(create || body.botId !== undefined ? { botId: text(body.botId, 'botId', 128) } : {}),

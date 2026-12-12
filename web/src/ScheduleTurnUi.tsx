@@ -27,7 +27,6 @@ import {
 import { useText } from './ui';
 import './schedule-turn-ui.css';
 
-const MAX_INLINE_SKILLS = 2;
 
 export {
   groupScheduleTurnsForDisplay,
@@ -179,16 +178,6 @@ export function ScheduleTriggerStrip({
   const parsed = parseScheduledTurnText(turn.text, turn.attribution);
   const kindLabel = t('定时任务', 'Schedule');
   const timeLabel = formatScheduleTime(turn.timestamp, turn.createdAt);
-  const inlineSkills = parsed.skills.slice(0, MAX_INLINE_SKILLS);
-  const extraSkillCount = Math.max(0, parsed.skills.length - inlineSkills.length);
-
-  const summaryAria = [
-    kindLabel,
-    parsed.title,
-    timeLabel,
-  ]
-    .filter(Boolean)
-    .join(' · ');
 
   const rootCls = [
     'pb-sched-trigger-strip',
@@ -208,12 +197,11 @@ export function ScheduleTriggerStrip({
         type="button"
         className="pb-sched-trigger-bar"
         aria-expanded={expanded}
-        aria-controls={bodyId}
-        aria-label={summaryAria}
+        aria-controls={expanded ? bodyId : undefined}
         onClick={() => setUserOpen(!expanded)}
       >
         <span className="pb-sched-trigger-icon" aria-hidden="true">
-          <Clock size={12} strokeWidth={2.2} />
+          <Clock size={18} />
         </span>
         <span className="pb-sched-trigger-heading">
           <span className="pb-sched-trigger-kind">{kindLabel}</span>
@@ -226,18 +214,6 @@ export function ScheduleTriggerStrip({
             </>
           ) : null}
         </span>
-        {inlineSkills.length > 0 ? (
-          <span className="pb-sched-trigger-skills" aria-hidden="true">
-            {inlineSkills.map((skill) => (
-              <span key={skill} className="pb-sched-skill-chip" title={skill}>
-                {skill}
-              </span>
-            ))}
-            {extraSkillCount > 0 ? (
-              <span className="pb-sched-skill-chip is-more">+{extraSkillCount}</span>
-            ) : null}
-          </span>
-        ) : null}
         {timeLabel ? (
           <span className="pb-sched-trigger-time tabular-nums">{timeLabel}</span>
         ) : null}
@@ -262,7 +238,7 @@ export function ScheduleTriggerStrip({
             </div>
           ) : null}
 
-          <div className={`pb-sched-trigger-prompt${parsed.cleanPrompt ? '' : ' is-empty'}`}>
+          <div tabIndex={0} className={`pb-sched-trigger-prompt${parsed.cleanPrompt ? '' : ' is-empty'}`}>
             {parsed.cleanPrompt || t('（无触发正文）', '(Empty trigger prompt)')}
           </div>
 
@@ -274,7 +250,7 @@ export function ScheduleTriggerStrip({
                 type="button"
                 className="pb-sched-raw-toggle"
                 aria-expanded={showRaw}
-                aria-controls={rawPanelId}
+                aria-controls={showRaw ? rawPanelId : undefined}
                 onClick={() => setShowRaw((prev) => !prev)}
               >
                 {showRaw
@@ -282,7 +258,7 @@ export function ScheduleTriggerStrip({
                   : t('查看原始协议文本', 'View raw trigger')}
               </button>
               {showRaw ? (
-                <pre id={rawPanelId} className="pb-sched-raw-pre">
+                <pre id={rawPanelId} className="pb-sched-raw-pre" tabIndex={0}>
                   {parsed.rawPrompt}
                 </pre>
               ) : null}
@@ -385,15 +361,6 @@ export function ScheduleFoldGroup({
   const latestHead = [latestTime, latestTitle].filter(Boolean).join(' ');
   const hasLatestSummary = Boolean(latestHead || latestPreview);
 
-  const ariaSummary = [
-    countLabel,
-    hasLatestSummary
-      ? `${latestPrefix}${latestHead}${latestHead && latestPreview ? ' — ' : ''}${latestPreview}`
-      : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
   const rootCls = [
     'pb-sched-fold',
     expanded ? 'is-expanded' : 'is-collapsed',
@@ -413,12 +380,11 @@ export function ScheduleFoldGroup({
         type="button"
         className="pb-sched-fold-header"
         aria-expanded={expanded}
-        aria-controls={bodyId}
-        aria-label={ariaSummary}
+        aria-controls={expanded ? bodyId : undefined}
         onClick={() => setUserOpen(!expanded)}
       >
         <span className="pb-sched-fold-badge" aria-hidden="true">
-          <Clock size={13} strokeWidth={2.2} />
+          <Clock size={18} />
         </span>
         <span className="pb-sched-fold-summary">
           <span className="pb-sched-fold-count">{countLabel}</span>

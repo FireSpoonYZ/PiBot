@@ -13,6 +13,7 @@ import android.view.HapticFeedbackConstants
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.net.toUri
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -183,7 +184,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             }
             val frame = inFlight
             val acknowledged = frame != null && frame.deliveryId == deliveryId
-            if (acknowledged && frame != null) {
+            if (acknowledged) {
                 inFlight = null
                 pendingBytes -= frame.bytes
                 val channel = events
@@ -304,7 +305,6 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         if (method == "clientRequest" && params.optString("op") == "center_connect" && foregroundUi()
-            && android.os.Build.VERSION.SDK_INT >= 33
             && hostActivity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             hostActivity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3110)
         }
@@ -349,7 +349,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                     try {
                         hostActivity.startActivity(Intent(
                             android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            android.net.Uri.parse("package:" + hostActivity.packageName)))
+                            "package:${hostActivity.packageName}".toUri()))
                     } catch (t: Throwable) {
                         replyFailure(invoke, t)
                         return@post
@@ -464,7 +464,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     }
 
     private fun openCenter(invoke: Invoke, params: JSONObject) {
-        val uri = android.net.Uri.parse(params.optString("url"))
+        val uri = params.optString("url").toUri()
         if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null) {
             replyInvalid(invoke, "INVALID_ARGS", "中心地址必须是 HTTPS")
             return
@@ -1118,7 +1118,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            CenterFileClient.openDownloaded(hostActivity, Uri.parse(rawUri), mime)
+            CenterFileClient.openDownloaded(hostActivity, rawUri.toUri(), mime)
             replyOk(invoke, objectOf("opened" to true))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -1184,7 +1184,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             val prompt = if (clipboardGroup) {
                 hostActivity.getString(R.string.clipboard_sync_scan_prompt)
             } else {
-                "对准中心管理页「添加设备」里的二维码"
+                "扫描「设备 → 配对设备」或网页登录二维码"
             }
             val intent = ScanOptions()
                 .setCaptureActivity(PairingScanActivity::class.java)
@@ -1464,7 +1464,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             "observe", "cancelObservation", "voiceSettings", "saveVoiceSettings",
             "startVoice", "finishVoice", "cancelVoice", "uiSettings", "pause",
             // M20 客户端（远端 Host）固定入口；内层 broker 操作另有 16 项白名单。
-            "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility",
+            "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility", "clientChatRead",
             // 客户端自更新：固定方法名直达默认进程 ClientUpdater。
             "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel",
             // 中心文件：固定方法直达默认进程 CenterFileClient（绝不含 centerFilesUploadUris）。

@@ -1,4 +1,20 @@
+import type { PendingEnqueueInput } from '../../../host-core/index.js';
+import type { ComposerRecordDisposition } from '../connection/composerReceipt.ts';
 import type { ChatPendingEntry, ChatPending, UnifiedBotItem } from './shared';
+
+export type RemoteRequestInput = Extract<PendingEnqueueInput, { kind: 'primary' }>;
+export type RemoteRequestUpdate =
+  | { start: 'sending' | 'recovering'; pendingId?: string | null }
+  | { persist: true }
+  | { pendingId: string }
+  | { disposition: ComposerRecordDisposition | 'not-sent'; receipt?: ChatPendingEntry['receipt'] | null; recordId?: string | null };
+
+/** A late result can advance a receipt, but cannot undo one or settle its replacement. */
+export function canUpdateRemoteRequest(entry: ChatPendingEntry | undefined, scope: string, owner: string,
+  requestId: string, update: RemoteRequestUpdate): entry is ChatPendingEntry {
+  return !!entry && entry.pending.scopeKey === scope && entry.pending.botKey === owner && entry.pending.requestId === requestId &&
+    (!entry.receipt || ('disposition' in update && update.disposition === 'accepted' && !!update.receipt && update.receipt !== entry.receipt));
+}
 
 export type ChatPendingBotOwner = Pick<UnifiedBotItem, 'key' | 'hostKind' | 'botId' | 'deviceId' | 'remoteIdentity'>;
 type PendingStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;

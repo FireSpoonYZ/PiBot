@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliverComposerAttempt, settleComposerAttempt } from '../../desktop/web/src/chatComposerDelivery.ts';
+import { deliverComposerAttempt, settleComposerAttempt } from '../src/chatComposerDelivery.ts';
 
 const enqueue = ['pending_enqueue'];
 const notified = [...enqueue, 'setPending', 'onQueued'];

@@ -5,11 +5,11 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY assets/ assets/
 COPY center-contract/ center-contract/
+COPY host-core/ host-core/
 COPY web/ web/
 COPY center-web/ center-web/
 RUN npm ci --prefix center-web && npm run --prefix center-web build
 COPY center-server/ center-server/
-COPY host-core/ host-core/
 RUN npm ci --prefix center-server --omit=dev
 RUN npm ci --prefix host-core --omit=dev
 COPY plugins/ plugins/

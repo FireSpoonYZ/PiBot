@@ -1,0 +1,52 @@
+.learning-policy,
+.learning-policy-grid,
+.learning-policy-field {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3, 12px);
+}
+
+.learning-policy {
+  max-width: 36rem;
+  font-size: var(--text-sm, 0.875rem);
+  overflow-wrap: anywhere;
+}
+
+.learning-policy-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+}
+
+.learning-policy-field {
+  gap: var(--space-1, 4px);
+}
+
+.learning-policy-field input {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.learning-policy-error {
+  color: var(--ca-danger, var(--color-danger, var(--danger)));
+}
+
+.learning-policy-toggle,
+.learning-policy-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.learning-policy-toggle {
+  min-height: 40px;
+}
+
+.learning-policy-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.learning-policy-actions button {
+  max-width: 100%;
+  white-space: normal;
+}

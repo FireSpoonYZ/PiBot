@@ -121,7 +121,7 @@ const objc2Fallback = (crate, license, commit, cratePath) => [crate, {
   files: OBJC2_LICENSE_FILES,
 }];
 const OBJC2_TRIO = 'Zlib OR Apache-2.0 OR MIT';
-const CARGO_LICENSE_FALLBACKS = new Map([
+const DESKTOP_CARGO_LICENSE_ENTRIES = [
   objc2Fallback('block2@0.6.2', 'MIT', 'b4167b582b2f75f9a1be75495c41b765344fd03c', 'crates/block2'),
   objc2Fallback('objc2@0.6.5', 'MIT', 'd7d2fa23ceaa5e6096c923b081040e5d81b3b9df', 'crates/objc2'),
   objc2Fallback('objc2-encode@4.1.0', 'MIT', '8d214f5477365ffcbcbb7de058c86ed9a518efb7', 'crates/objc2-encode'),
@@ -172,6 +172,8 @@ const CARGO_LICENSE_FALLBACKS = new Map([
     license: 'MIT',
     files: ['licenses/desktop/webview2-rs-MIT.txt'],
   }],
+];
+const ANDROID_CLIPBOARD_LICENSE_FALLBACKS = new Map([
   // Android Rust graph (M18): the jni-sys-macros 0.4.1 crate archive carries no
   // license file. Both texts are vendored verbatim from the exact upstream commit
   // proven by the crate's .cargo_vcs_info and its Cargo.toml declaration
@@ -229,6 +231,8 @@ const CARGO_LICENSE_FALLBACKS = new Map([
     ],
   }],
 ]);
+// Desktop and the Android Tauri UI both use the full set.
+const CARGO_LICENSE_FALLBACKS = new Map([...DESKTOP_CARGO_LICENSE_ENTRIES, ...ANDROID_CLIPBOARD_LICENSE_FALLBACKS]);
 const DYNAMIC_ASSET_RE = /(?:require\s*\.\s*resolve|createRequire\s*\([^)]*\)\s*\.\s*resolve|new\s+URL)\s*\(\s*(['"])([^'"]+\.(?:wasm|node))\1/g;
 
 // npm archives for the pinned @earendil-works packages omit LICENSE files;
@@ -932,15 +936,28 @@ async function collectUiNpmLicenseSections() {
   return sections;
 }
 
-// Also used by host-core/build-mobile.js for the Android Tauri UI notices, so the
-// exact-version license fallbacks stay in one place.
+const DEFAULT_CARGO_BUILD = { fail, runExec, isRegularFile };
+
+function isClipboardManifest(manifestPath) {
+  const relative = path.relative(ROOT, manifestPath);
+  return relative === path.join('clipboard-sync', 'Cargo.toml')
+    || relative === path.join('clipboard-sync', 'relay-client', 'Cargo.toml');
+}
+
 export async function collectCargoLicenseSections({
   cargoToml = CARGO_TOML,
   targetTriple = currentNodeTarget().triple,
   metadataFile = path.join(METAFILE_DIR, 'cargo-metadata.json'),
+  androidClipboard = null,
 } = {}) {
+  // Only clipboard-sync uses mobile's statSync file checks and MOBILE_BUILD_FAILED errors.
+  const { fail, runExec, isRegularFile } = androidClipboard ?? DEFAULT_CARGO_BUILD;
+  const skipLocalManifest = androidClipboard ? androidClipboard.isInsideRoot : isClipboardManifest;
+  const fallbacks = androidClipboard ? ANDROID_CLIPBOARD_LICENSE_FALLBACKS : CARGO_LICENSE_FALLBACKS;
+  const prefix = androidClipboard ? 'clipboard-sync ' : '';
   if (!isRegularFile(cargoToml)) {
-    throw fail(`${path.relative(ROOT, cargoToml)} is missing; native shell must be present before packaging`);
+    const crate = androidClipboard ? 'clipboard-sync Android crate' : 'native shell';
+    throw fail(`${path.relative(ROOT, cargoToml)} is missing; ${crate} must be present before packaging`);
   }
   // --filter-platform prunes the resolve graph to the current build target so
   // platform-only dependencies (e.g. macOS) never enter the notices.
@@ -964,7 +981,7 @@ export async function collectCargoLicenseSections({
   const workspaceMembers = new Set(metadata.workspace_members ?? []);
   const resolvedNodes = metadata.resolve?.nodes ?? [];
   if (resolvedNodes.length === 0) {
-    throw fail('cargo metadata resolve graph is empty');
+    throw fail(`${prefix}cargo metadata resolve graph is empty`);
   }
   const byId = new Map((metadata.packages ?? []).map((pkg) => [pkg.id, pkg]));
   const seen = new Map();
@@ -972,19 +989,15 @@ export async function collectCargoLicenseSections({
     if (workspaceMembers.has(node.id)) continue;
     const pkg = byId.get(node.id);
     if (!pkg) {
-      throw fail(`cargo resolve node ${node.id} has no matching package entry`);
+      throw fail(`${prefix}cargo resolve node ${node.id} has no matching package entry`);
     }
-    // The in-repo clipboard crates are covered by PiBot's root LICENSE.
-    if (pkg.source == null && typeof pkg.manifest_path === 'string') {
-      const relative = path.relative(ROOT, pkg.manifest_path);
-      if (relative === path.join('clipboard-sync', 'Cargo.toml')
-        || relative === path.join('clipboard-sync', 'relay-client', 'Cargo.toml')) continue;
-    }
+    // Only first-party path crates are covered by PiBot's root LICENSE.
+    if (pkg.source == null && typeof pkg.manifest_path === 'string' && skipLocalManifest(pkg.manifest_path)) continue;
     const key = `${pkg.name}@${pkg.version}`;
     if (!seen.has(key)) seen.set(key, pkg);
   }
   if (seen.size === 0) {
-    throw fail('cargo metadata resolved zero third-party Rust dependencies');
+    throw fail(`${prefix}cargo metadata resolved zero third-party Rust dependencies`);
   }
 
   const sections = [];
@@ -1010,7 +1023,7 @@ export async function collectCargoLicenseSections({
     }
     let fallbackProvenance = null;
     if (licenseFiles.length === 0) {
-      const fallback = CARGO_LICENSE_FALLBACKS.get(`${pkg.name}@${pkg.version}`);
+      const fallback = fallbacks.get(`${pkg.name}@${pkg.version}`);
       if (fallback && fallback.license === (pkg.license ?? null)) {
         for (const relFile of fallback.files) {
           const file = path.resolve(ROOT, relFile);
@@ -1129,7 +1142,7 @@ function collectHostRuntimeSources() {
   const pluginsDir = path.join(ROOT, 'plugins');
   const contractDir = path.join(ROOT, 'center-contract');
   const operationsDir = path.join(contractDir, 'operations');
-  const sharedContracts = new Set(['antigravity.js', 'files.js', 'google-workspace.js', 'host-events.js'].map((name) => path.join(contractDir, name)));
+  const sharedContracts = new Set(['antigravity.js', 'files.js', 'google-workspace.js', 'host-events.js', 'webhookFields.js'].map((name) => path.join(contractDir, name)));
   const pluginRoots = new Set();
   while (queue.length > 0) {
     const file = queue.pop();

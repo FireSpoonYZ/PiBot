@@ -1,15 +1,31 @@
 import { formatInitialBotSoul } from '../../host-core/bot-prompt.js';
-import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
-import type { BotModelConfig } from '../../center-contract/index.js';
 import type {
   BotPresetCategory,
   CenterBotPreset,
   CenterBotPresetSkill,
 } from '../../center-contract/bot-presets.js';
 
+export { initialBotModelPatch } from './center-admin/createBot.ts';
 export type { BotPresetCategory };
 export type BotPresetSkillStatus = CenterBotPresetSkill;
 export type BotPresetItem = CenterBotPreset;
+
+type PresetFields = Pick<BotPresetItem, 'role' | 'description'>;
+
+/** Replace suggestions, not the name or description the user has written. */
+export function presetDraftFields(
+  draft: PresetFields,
+  previous: PresetFields | null,
+  next: PresetFields | null,
+  defaultRole = '',
+): PresetFields {
+  const suggestedName = !draft.role.trim() || draft.role === (previous?.role ?? defaultRole);
+  const suggestedDescription = draft.description === (previous?.description ?? '');
+  return {
+    role: suggestedName ? next?.role ?? defaultRole : draft.role,
+    description: suggestedDescription ? next?.description ?? '' : draft.description,
+  };
+}
 
 export type PresetTranslateFn = (zh: string, en: string) => string;
 
@@ -36,12 +52,6 @@ export function initialBotSoul<T extends { text: string; revision: string }>(sou
     throw new Error(t('人设已变更或无法核对，未覆盖。', 'SOUL changed or could not be verified; it was not overwritten.'));
   }
   return soul;
-}
-
-export function initialBotModelPatch(cfg: BotModelConfig, modelRef: string, t: PresetTranslateFn) {
-  if (cfg.overrides.modelRef === modelRef) return null;
-  if (cfg.revision !== 0) throw new Error(t('模型配置已变更，未覆盖。', 'Model settings changed; they were not overwritten.'));
-  return { expectedRevision: cfg.revision, value: applyBotModelOverridePatch(cfg.overrides, { modelRef }) };
 }
 
 function errorSummary(err: unknown): string {

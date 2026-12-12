@@ -701,7 +701,8 @@ test('desktop BotChats.tsx and ChatTranscript.tsx wire composer & transcript enh
   assert.match(botChats, /\buseModifierSteerPreview\s*\(/);
   assert.match(botChats, /\buseInChatFindShortcut\s*\(/);
   assert.match(botChats, /\bshouldConvertPasteToTextPill\s*\(/);
-  assert.match(botChats, /\bcreatePastedTextAttachment\s*\(/);
+  assert.match(botChats, /\baddPastedText\s*\(/);
+  assert.match(readRepoFile('web/src/chatComposer.ts'), /\bcreatePastedTextAttachment\s*\(/);
   assert.match(botChats, /\bpreparePrimaryChatSend\s*\(/);
   assert.match(botChats, /\bcanDispatchPrimaryChatSlash\s*\(/);
   assert.match(botChats, /density=\{density\}/);
@@ -721,7 +722,7 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   assert.match(chatScreen, /<InChatFindBar\b/);
   assert.match(chatScreen, /<QuoteReplyBanner\b/);
   assert.match(chatScreen, /\buseChatDensity\s*\(/);
-  assert.match(chatScreen, /\buseModifierSteerPreview\s*\(/);
+  assert.match(chatScreen, /<ComposerActions\b/);
   assert.match(chatScreen, /\buseInChatFindShortcut\s*\(/);
   assert.match(chatScreen, /\bshouldConvertPasteToTextPill\s*\(/);
   assert.match(chatScreen, /data-chat-density=\{density\}/);
@@ -729,9 +730,11 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   const remoteComposer = readRepoFile('web/src/screens/RemotePendingComposer.tsx');
   assert.match(remoteComposer, /<TextAttachmentPills\b/);
   assert.match(remoteComposer, /\bshouldConvertPasteToTextPill\s*\(/);
-  assert.match(remoteComposer, /\bcreatePastedTextAttachment\s*\(/);
+  assert.match(remoteComposer, /\bcomposer\.addPastedText\s*\(/);
   assert.match(remoteComposer, /\bpreparePrimaryChatSend\s*\(/);
-  assert.match(remoteComposer, /\buseModifierSteerPreview\s*\(/);
+  assert.match(remoteComposer, /<ComposerActions\b/);
+  const actions = readRepoFile('web/src/components/ComposerActions.tsx');
+  assert.match(actions, /\buseModifierSteerPreview\s*\(/);
   assert.match(remoteComposer, /\buseSlashAutocomplete\s*\(/);
   assert.match(remoteComposer, /\bcanDispatchPrimaryChatSlash\s*\(/);
 
@@ -742,8 +745,11 @@ test('mobile ChatScreen.tsx, RemotePendingComposer.tsx, and Host.tsx wire compos
   assert.match(host, /\buseSlashAutocomplete\s*\(/);
   assert.match(host, /\bcanDispatchPrimaryChatSlash\s*\(/);
   assert.match(host, /contextStatus=\{contextStatus\}/);
-  assert.match(host, /contextPopoverOpen=\{chatContextPopoverOpen\}/);
-  assert.match(host, /modelPopoverOpen=\{chatModelPopoverOpen\}/);
+  assert.match(host, /popover=\{chatPopover\}/);
+  for (const name of ['context', 'model', 'attach', 'more']) {
+    assert.ok(chatScreen.includes(`popover === '${name}'`));
+    assert.ok(chatScreen.includes(`onPopoverChange('${name}', open)`));
+  }
   assert.match(host, /activeQuote=\{activeQuote\}/);
   assert.match(host, /localPastedTexts=\{localPastedTexts\}/);
 });
@@ -825,12 +831,18 @@ test('modelConfigSync broadcasts bot, star, and global changes cleanly and isola
 
 test('model config sync wiring and simplified chat headers stay intact across desktop and mobile', () => {
   const useBotModel = readRepoFile('web/src/bot-settings/useBotModelConfig.ts');
-  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(/);
+  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(\{ kind: 'bot', deviceId, botId, config,/);
+  assert.match(useBotModel, /\bpublishBotModelConfigChange\s*\(\{ kind: 'stars', starredModels,/);
   assert.match(useBotModel, /\bsubscribeBotModelConfigChange\s*\(/);
 
   const botSettings = readRepoFile('desktop/web/src/BotSettings.tsx');
-  assert.match(botSettings, /\bpublishBotModelConfigChange\s*\(/);
-  assert.match(botSettings, /\bsubscribeBotModelConfigChange\s*\(/);
+  assert.match(botSettings, /useBotModelConfig\(api, identity, identity\.targetDeviceId, botId\)/);
+  assert.doesNotMatch(botSettings, /(?:publish|subscribe)BotModelConfigChange|center_bot_model_(?:get|set)|center_model_picker_get/);
+  assert.match(botSettings, /onStarsChange=\{state\.setStarredModels\}/);
+  assert.match(botSettings, /onModelSaved\?\.\(saved\)/);
+
+  const mobileSettings = readRepoFile('web/src/screens/MobileModelSettingsHost.tsx');
+  assert.match(mobileSettings, /useBotModelConfig\(api, identity, targetDeviceId, botId\)/);
 
   const devicesTab = readRepoFile('web/src/center-admin/DevicesTab.tsx');
   assert.match(devicesTab, /\bpublishBotModelConfigChange\s*\(/);
@@ -839,6 +851,10 @@ test('model config sync wiring and simplified chat headers stay intact across de
   assert.match(providersTab, /\bpublishBotModelConfigChange\s*\(/);
 
   const popover = readRepoFile('web/src/composer-enhancements/QuickModelEffortPopover.tsx');
+  assert.match(popover, /useBotModelConfig\(api, identity, deviceId, botId\)/);
+  assert.match(popover, /await state\.selectModelRef\(row\.modelRef\)/);
+  assert.match(popover, /saved\.effective\.modelRef/);
+  assert.doesNotMatch(popover, /pendingSwitchRef|baseRevision/);
   assert.match(popover, /fallbackBot\?\.resolvedModel/);
   assert.match(popover, /state\.reload\s*\(/);
 

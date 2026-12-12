@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { KeyRound, ShieldCheck } from 'lucide-react';
 import type { VaultUnlockPresentation } from '../../../host-core/index.js';
-import { ActionSlip, InlineBanner, type ActionSlipTone } from '../components/ui';
+import { ActionBar, ActionSlip, Button, InlineBanner, type ActionSlipTone } from '../components/ui';
 import type { VaultUnlockSubmitPayload } from '../ToolPresentation';
 import { useText } from '../ui';
 import '../tool-presentation.css';
@@ -122,6 +122,7 @@ function VaultUnlockSession({ presentation, active, disabled = false, requesterN
   return (
     <ActionSlip
       className={`tp-slip tp-vault-unlock is-${status}`}
+      compact={!canRespond}
       tone={slipTone}
       ariaLabel={t('密码库解锁', 'Unlock Vault')}
       icon={
@@ -131,21 +132,32 @@ function VaultUnlockSession({ presentation, active, disabled = false, requesterN
           <KeyRound size={16} aria-hidden="true" />
         )
       }
-      title={t('密码库', 'Password Vault')}
+      title={initializing ? t('创建并解锁密码库', 'Create and unlock vault') : t('解锁密码库', 'Unlock vault')}
       status={<span role="status">{statusLabel}</span>}
       meta={requesterName ? t(`请求 Bot · ${requesterName}`, `Requested by ${requesterName}`) : undefined}
     >
       <div className="tp-vault-body" aria-busy={submitting}>
-        <p id={descriptionId} className="tp-vault-hint">
-          {t('作用于当前 Host 的密码库；条目仍按各 Bot 的授权控制。主密码仅通过专用通道提交，不进入聊天；出于安全考虑，每次提交或重试后输入框都会自动清空。', 'Applies to this Host’s Vault; each Bot’s entry permissions still apply. The master password uses a private control channel, not chat, and clears automatically after each attempt or retry.')}
-        </p>
-        {presentation.source === 'vaultwarden' ? (
-          <p className="tp-vault-hint">
-            {t('来源：Vaultwarden', 'Source: Vaultwarden')}
-            {presentation.serverUrl ? ` · ${presentation.serverUrl}` : ''}
-            {t('。首次使用时，本次主密码也用于登录已配置账号。', '. On first use, this master password also signs in to the configured account.')}
+        {!canRespond ? (
+          <p className="tp-result-line">
+            {status === 'unlocked'
+              ? t('此请求已完成解锁，不代表密码库当前仍处于解锁状态。', 'This request completed an unlock. It does not mean Vault is still unlocked now.')
+              : status === 'cancelled'
+                ? t('此解锁请求已取消。', 'This unlock request was cancelled.')
+                : status === 'interrupted'
+                  ? t('此解锁请求已中断或过期，不能从历史记录提交。请发起新的请求。', 'This unlock request was interrupted or expired. History cannot be submitted; start a new request.')
+                  : t('当前视图只读，无法提交主密码。', 'This view is read-only. The master password cannot be submitted here.')}
           </p>
         ) : null}
+        <div id={descriptionId} className="tp-vault-hint">
+          {presentation.source === 'vaultwarden' ? (
+            <p>
+              <strong>{t('来源：Vaultwarden', 'Source: Vaultwarden')}</strong>
+              {presentation.serverUrl ? ` · ${presentation.serverUrl}` : ''}
+              {t('。首次使用时，本次主密码也用于登录已配置账号。', '. On first use, this master password also signs in to the configured account.')}
+            </p>
+          ) : null}
+          <p>{t('仅作用于当前 Host 的密码库，各 Bot 的条目授权不变。主密码通过专用通道提交，不进入聊天。每次提交或重试后都会清空输入框。', 'This applies to the current Host’s vault. Per-Bot permissions stay the same. The master password goes through a private channel, not chat. Fields clear after each attempt or retry.')}</p>
+        </div>
         {canRespond ? (
           <form
             ref={formRef}
@@ -171,7 +183,7 @@ function VaultUnlockSession({ presentation, active, disabled = false, requesterN
             }}
           >
             <fieldset disabled={!editable}>
-              <legend className="tp-vault-legend">{initializing ? t('设置主密码', 'Set a master password') : t('输入主密码', 'Enter the master password')}</legend>
+              <legend className="sr-only">{initializing ? t('设置主密码', 'Set a master password') : t('输入主密码', 'Enter the master password')}</legend>
               <label>
                 <span>{t('主密码', 'Master password')}</span>
                 <input
@@ -206,18 +218,14 @@ function VaultUnlockSession({ presentation, active, disabled = false, requesterN
                   />
                 </label>
               ) : null}
-              <div className="tp-actions">
-                <button
-                  type="button"
-                  className="tp-btn"
-                  onClick={() => void submit({ requestId: presentation.requestId, cancelled: true })}
-                >
+              <ActionBar>
+                <Button variant="ghost" onClick={() => void submit({ requestId: presentation.requestId, cancelled: true })}>
                   {t('取消', 'Cancel')}
-                </button>
-                <button type="submit" className="tp-btn tp-btn-primary">
+                </Button>
+                <Button type="submit" loading={submitting}>
                   {submitting ? t('处理中…', 'Working…') : initializing ? t('创建并解锁', 'Create and unlock') : t('解锁', 'Unlock')}
-                </button>
-              </div>
+                </Button>
+              </ActionBar>
             </fieldset>
             {disabled ? (
               <InlineBanner
@@ -228,17 +236,7 @@ function VaultUnlockSession({ presentation, active, disabled = false, requesterN
               />
             ) : null}
           </form>
-        ) : (
-          <p className="tp-result-line">
-            {status === 'unlocked'
-              ? t('此请求已完成解锁，不代表密码库当前仍处于解锁状态。', 'This request completed an unlock. It does not mean Vault is still unlocked now.')
-              : status === 'cancelled'
-                ? t('此解锁请求已取消。', 'This unlock request was cancelled.')
-                : status === 'interrupted'
-                  ? t('此解锁请求已中断或过期，不能从历史记录提交。请发起新的请求。', 'This unlock request was interrupted or expired. History cannot be submitted; start a new request.')
-                  : t('当前视图只读，无法提交主密码。', 'This view is read-only. The master password cannot be submitted here.')}
-          </p>
-        )}
+        ) : null}
         {error ? (
           <div id={errorId} className="tp-vault-error">
             <InlineBanner tone="danger" role="alert" compact title={error} />

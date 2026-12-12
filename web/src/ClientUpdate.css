@@ -1,397 +1,107 @@
-/* 客户端更新区共享样式：仅 .cu- 前缀，桌面/Android 设置页共用。 */
 .cu-panel {
-  display: flex;
-  flex-direction: column;
   min-width: 0;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-.cu-mobile {
-  padding: 4px 14px 12px;
+.cu-phase {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
 }
 
-.cu-row {
-  display: flex;
-  flex-direction: column;
-  padding: 10px 0 0;
+.cu-caption,
+.cu-status-text {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
 
-.cu-desktop .cu-row {
-  padding-top: 0;
-}
+.cu-caption,
+.cu-value,
+.cu-status-text.is-meta { font-variant-numeric: tabular-nums; }
 
-.cu-meta-lines {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2, 8px);
-}
-
-.cu-status-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-/* 固定单行副说明槽：承载“正在查询中心…”与“上次检查”，保证任何检查切换 0px 高度变化。 */
-.cu-caption-slot {
-  height: 18px;
-  min-height: 18px;
-  max-height: 18px;
-  flex: none;
-  overflow: hidden;
-}
-
-.cu-caption-slot .ls-reserved-slot-inner {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-width: 0;
-  height: 18px;
-}
-
-.cu-caption-text {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  font-size: var(--text-xs, .75rem);
-  line-height: 18px;
-  color: var(--color-text-muted, var(--muted));
-  font-variant-numeric: tabular-nums;
-}
-
-.cu-expand-inner {
-  padding-top: var(--space-2, 8px);
-}
-
-.cu-row + .cu-row {
-  border-top: 1px solid var(--color-line, var(--line));
-}
-
+.cu-versions { margin-top: var(--space-4); }
 .cu-line {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 24px;
-  font-size: var(--text-md, .9rem);
-  line-height: 1.4;
-}
-
-.cu-label {
-  color: var(--color-text-muted, var(--muted));
-  flex: none;
-}
-
-.cu-value-slot {
-  min-width: 0;
-  max-width: 72%;
-  flex: 0 1 auto;
-}
-
-.cu-value-slot .ls-reserved-slot-inner {
-  display: flex;
-  justify-content: flex-end;
-  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding-block: var(--space-1);
+  color: var(--ink-secondary);
 }
 
 .cu-value {
-  display: block;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+  margin-inline-start: auto;
+  text-align: end;
+  font-weight: var(--weight-medium);
+  color: var(--ink-primary);
 }
 
-.cu-value.is-muted {
-  color: var(--color-text-muted, var(--muted));
-}
-
-.cu-value.is-error {
-  color: var(--color-danger, var(--danger));
-}
-
-/* 进度轨道（由 SmoothExpand 在下载/安装阶段按需展开，非活动态淡出透明）。 */
+.cu-expand-inner { padding-top: var(--space-3); }
 .cu-progress {
-  position: relative;
-  width: 100%;
-  height: var(--space-2, 8px);
-  flex: none;
-  border-radius: var(--radius-full, 999px);
-  background: var(--color-line, var(--line));
+  height: var(--space-2);
+  border-radius: var(--radius-full);
   overflow: hidden;
-  opacity: 1;
-  transition: opacity var(--dur-fast, 150ms) ease;
-}
-
-.cu-progress.is-idle {
-  opacity: 0;
-  pointer-events: none;
+  background: var(--border-default);
 }
 
 .cu-progress-fill {
   display: block;
   height: 100%;
-  border-radius: var(--radius-full, 999px);
-  background: var(--color-primary, var(--brand, var(--accent)));
-  transition: width var(--dur-base, 220ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+  border-radius: inherit;
+  background: var(--signal-primary);
 }
 
-.cu-progress.is-indeterminate .cu-progress-fill {
-  width: 40%;
-  transition: none;
-  animation: cu-progress-slide 1.2s ease-in-out infinite;
-}
+.cu-progress.is-indeterminate .cu-progress-fill { opacity: .55; }
+.cu-status-text { margin: 0; }
+.cu-phase.is-error,
+.cu-status-text.is-error,
+.cu-panel .cu-stop-trigger { color: var(--state-danger); }
 
-@keyframes cu-progress-slide {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(260%); }
-}
-
-/* 状态明细文本容器（由 SmoothExpand 按需展开，空闲时不占空白高度）。 */
-.cu-status-wrap {
-  min-width: 0;
-}
-
-.cu-status-text {
-  margin: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-  font-size: var(--text-sm, .82rem);
-  line-height: 1.42;
-  color: var(--color-text-muted, var(--muted));
-  overflow-wrap: anywhere;
-}
-
-.cu-status-text.is-meta {
-  font-size: var(--text-xs, .78rem);
-  font-variant-numeric: tabular-nums;
-}
-
-.cu-status-text.is-error {
-  color: var(--color-danger, var(--danger));
-}
-
-.cu-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2, 8px);
-  align-items: center;
-  margin-top: var(--space-2, 8px);
-  min-height: 40px;
-}
-
-.cu-action-btn {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.cu-desktop .cu-action-btn {
-  padding: 8px 18px;
-  border: 1px solid transparent;
-  font-weight: 600;
-}
-
-.cu-desktop .secondary-button.cu-action-btn {
-  border-color: var(--color-line, var(--line));
-}
-
-.cu-mobile .cu-action-btn {
-  padding: 0 var(--space-3, 12px);
-}
-
-/* 处理中态（checking / downloading / installing）：区别于 disabled，保持文字与图标清晰可读，不压暗、不响应悬停/按压缩放。 */
-.cu-action-btn.is-busy {
-  opacity: 1;
+.cu-actions { margin-top: var(--space-4); }
+.cu-actions .ui-btn.is-primary[aria-busy="true"] {
   cursor: progress;
-}
-
-.cu-action-btn.is-busy:active,
-.cu-desktop .primary-button.cu-action-btn.is-busy:active,
-.cu-desktop .secondary-button.cu-action-btn.is-busy:active,
-.cu-mobile .hst-btn.cu-action-btn.is-busy:active {
   transform: none;
+  background: var(--signal-primary);
   opacity: 1;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .cu-desktop .primary-button.cu-action-btn.is-busy:hover {
-    background: var(--signal-primary, var(--color-primary));
-    opacity: 1;
-  }
-
-  .cu-desktop .secondary-button.cu-action-btn.is-busy:hover {
-    background: var(--surface-raised, var(--color-surface-2));
-    border-color: var(--color-line, var(--line));
-    opacity: 1;
-  }
-
-  .cu-mobile .hst-btn.cu-action-btn.is-busy:hover {
-    background: color-mix(in srgb, var(--color-text) 7%, transparent);
-    opacity: 1;
-  }
-
-  .cu-mobile .hst-btn.is-primary.cu-action-btn.is-busy:hover {
-    background: var(--color-text);
-    opacity: 1;
-  }
+.cu-stop-confirm {
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--state-danger-soft);
+  color: var(--state-danger-ink);
 }
 
-.cu-btn-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex: none;
+.cu-message { margin: 0; }
+
+.cu-panel .cu-notes-toggle {
+  margin-top: var(--space-3);
+  padding-inline: var(--space-2);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
 
-.cu-spin {
-  animation: cu-spin 900ms linear infinite;
-}
-
-@keyframes cu-spin {
-  to { transform: rotate(360deg); }
-}
-
-.cu-secondary-action {
-  animation: cu-fade-in var(--dur-fast, 150ms) ease;
-}
-
-@keyframes cu-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-/* 更新说明开关与用户主动展开面板（按需展开，无说明时不占空行）。 */
-.cu-notes-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 4px 2px;
-  border: 0;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--color-text-muted, var(--muted));
-  font-size: var(--text-sm, .82rem);
-  font-weight: var(--weight-medium, 500);
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: color var(--dur-fast, 150ms) ease;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .cu-notes-toggle:hover {
-    background: transparent;
-    color: var(--color-text, var(--text));
-  }
-}
-
-.cu-notes-toggle:active:not(:disabled) {
-  background: transparent;
-  color: var(--color-text, var(--text));
-}
-
-.cu-notes-toggle:focus-visible {
-  outline: 2px solid var(--color-primary, var(--brand, var(--accent)));
-  outline-offset: 2px;
-}
-
-.cu-notes-chevron {
-  flex: none;
-  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-@media (pointer: coarse) {
-  .cu-notes-toggle {
-    min-height: var(--tap-min, 44px);
-  }
-}
-
-.cu-notes-toggle.is-open .cu-notes-chevron {
-  transform: rotate(180deg);
-}
-
-.cu-expand-region {
-  width: 100%;
-}
-
-.cu-notes-panel {
-  padding-top: var(--space-2, 8px);
-}
-
+/* SmoothExpand clips outlines outside its bounds. */
+.cu-panel .cu-notes-toggle:focus-visible { outline-offset: -2px; }
+.cu-notes-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .cu-notes {
-  margin: 0;
-  max-height: 140px;
-  overflow-y: auto;
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
-  background: color-mix(in srgb, var(--color-surface-1, var(--surface)) 70%, transparent);
-  border: 1px solid var(--color-line, var(--line));
-  font-size: var(--text-sm, .82rem);
-  line-height: 1.5;
-  color: var(--color-text, var(--text));
+  margin: var(--space-2) 0 0;
+  font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.cu-message {
-  font-size: var(--text-sm, .82rem);
-  color: var(--color-text-muted, var(--muted));
-  overflow-wrap: anywhere;
+@keyframes cu-progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
 }
 
-.cu-message.is-error {
-  color: var(--color-danger, var(--danger));
-}
-
-.cu-meta {
-  font-size: var(--text-xs, .78rem);
-  color: var(--color-text-muted, var(--muted));
-  overflow-wrap: anywhere;
-}
-
-.cu-stop-confirm-wrap {
-  padding-top: var(--space-2, 8px);
-}
-
-.cu-stop-confirm {
-  padding: 10px var(--space-3, 12px);
-  border: 1px solid var(--color-line, var(--line));
-  border-radius: var(--radius-md, 12px);
-  background: var(--color-surface-1, var(--surface));
-}
-
-.cu-stop-confirm .cu-message {
-  margin: 0 0 var(--space-2, 8px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cu-progress,
-  .cu-progress-fill,
-  .cu-notes-toggle,
-  .cu-notes-chevron {
-    transition: none;
-  }
-
-  .cu-spin,
-  .cu-secondary-action {
-    animation: none;
-  }
-
-  .cu-progress.is-indeterminate .cu-progress-fill {
-    width: 100%;
-    opacity: .55;
-    transform: none;
-    animation: none;
-  }
+@media (prefers-reduced-motion: no-preference) {
+  .cu-progress:not(.is-indeterminate) .cu-progress-fill { transition: width var(--dur-base) var(--ease-out); }
+  .cu-progress.is-indeterminate .cu-progress-fill { width: 40%; opacity: 1; animation: cu-progress-slide 1.2s ease-in-out infinite; }
+  .cu-notes-toggle svg { transition: transform var(--dur-fast) var(--ease-out); }
 }

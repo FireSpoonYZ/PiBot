@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useStickToBottom } from '../src/layout/useStickToBottom.ts';
 
 import {
   ROOT_SCREENS,
@@ -23,12 +26,7 @@ import {
   hasOpenOverlay,
   registerOverlayBackHandler,
 } from '../src/components/ui/overlayStack.ts';
-import {
-  CHAT_STICK_THRESHOLD_PX,
-  decideChatAutoScroll,
-  hasIncomingChatContent,
-  isNearChatBottom,
-} from '../src/hub/chatScrollLogic.ts';
+import { chatScrollMetrics, decideChatAutoScroll, hasIncomingChatContent } from '../src/hub/chatScrollLogic.ts';
 
 test('4 root screens IA excludes pending and archived-bots from roots', () => {
   assert.deepEqual([...ROOT_SCREENS], ['hub', 'tasks', 'board', 'settings']);
@@ -181,279 +179,147 @@ test('hash mapping and syncLocationHash use replaceState without conflicting his
   assert.equal(syncLocationHash({ screen: 'settings', settingsPage: 'manual' }, fakeLoc, fakeHist), false);
 });
 
-test('isNearChatBottom honors 80px stick-to-bottom threshold', () => {
-  assert.equal(CHAT_STICK_THRESHOLD_PX, 80);
-  assert.equal(isNearChatBottom(1000, 420, 500), true); // distance = 80
-  assert.equal(isNearChatBottom(1000, 500, 500), true); // distance = 0
-  assert.equal(isNearChatBottom(1000, 419, 500), false); // distance = 81
+test('main chat follows layout growth but not a reader 34px above the bottom', () => {
+  const el = {
+    scrollHeight: 1000, clientHeight: 500, clientWidth: 320, top: 0,
+    get scrollTop() { return this.top; },
+    set scrollTop(value) { this.top = Math.min(value, this.scrollHeight - this.clientHeight); },
+  };
+  const content = { clientWidth: 230 };
+  let chat;
+  renderToStaticMarkup(createElement(() => {
+    chat = useStickToBottom({ current: el }, { current: content });
+    return null;
+  }));
+  chat.scrollToBottom();
+  el.scrollHeight += 24;
+  el.clientHeight -= 100;
+  chat.handleScroll(); // queued scroll from the previous pin, before ResizeObserver
+  assert.equal(chat.isStuckRef.current, true);
+
+  chat.scrollToBottom();
+  el.scrollHeight -= 180;
+  el.scrollTop = el.scrollHeight - el.clientHeight; // browser clamp on reflow
+  el.scrollHeight += 81; // streaming update before the queued scroll event
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
+
+  el.scrollHeight = el.clientHeight + 1453;
+  chat.scrollToBottom();
+  content.clientWidth = 309;
+  el.scrollTop = 1237; // WebView2 clamped before the stream grew past the previous bottom.
+  el.scrollHeight = el.clientHeight + 1462;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, 1462);
+
+  el.clientHeight += 40;
+  el.scrollTop = el.scrollHeight - el.clientHeight;
+  el.scrollHeight += 50;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
+
+  el.scrollTop -= 34;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  content.clientWidth = 320;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight - 34);
+  el.scrollHeight += 24;
+  el.scrollTop = el.scrollHeight - el.clientHeight - 8;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  el.scrollTop += 7.5;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  el.scrollTop -= 34;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  el.scrollTo = () => {}; // Deliver smooth scroll frames manually.
+  chat.scrollToBottom('smooth');
+  el.scrollTop += 20;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  el.scrollTop -= 12;
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, false);
+  chat.scrollToBottom();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
 });
 
-test('decideChatAutoScroll preserves restored scroll, forces bottom on entry, and shows jump pill when scrolled up', () => {
-  const baseMetrics = {
-    turnsCount: 2,
-    latestTurnId: 't2',
-    latestTurnLen: 20,
-    latestTurnTools: 0,
-    generatingLen: 0,
-    liveToolName: '',
-    failureNotice: '',
-  };
-  const incomingMetrics = {
-    ...baseMetrics,
-    turnsCount: 3,
-    latestTurnId: 't3',
-    latestTurnLen: 45,
-  };
-
-  assert.equal(hasIncomingChatContent(baseMetrics, incomingMetrics), true);
-  assert.equal(hasIncomingChatContent(baseMetrics, baseMetrics), false);
-
-  // Returning from DM/room preserves saved scrollTop.
-  const restoreDecision = decideChatAutoScroll({
-    restorePending: true,
-    justEntered: true,
-    targetChanged: false,
-    stickToBottom: false,
-    jumpingToBottom: false,
-    searchOpen: false,
-    prevMetrics: baseMetrics,
-    currentMetrics: baseMetrics,
-    scrollHeight: 2000,
-    scrollTop: 400,
-    clientHeight: 600,
-  });
-  assert.equal(restoreDecision.action, 'skip-restore');
-  assert.equal(restoreDecision.nextStickToBottom, false);
-
-  // Fresh entry forces scroll to bottom and clears jump pill.
-  const entryDecision = decideChatAutoScroll({
-    restorePending: false,
-    justEntered: true,
-    targetChanged: false,
-    stickToBottom: false,
-    jumpingToBottom: false,
-    searchOpen: false,
-    prevMetrics: baseMetrics,
-    currentMetrics: baseMetrics,
-    scrollHeight: 2000,
-    scrollTop: 0,
-    clientHeight: 600,
-  });
-  assert.equal(entryDecision.action, 'force-bottom');
-  assert.equal(entryDecision.nextStickToBottom, true);
-  assert.equal(entryDecision.showNewContentPill, false);
-
-  // Under F6, size-change sticking is owned by useStickToBottom ResizeObserver,
-  // so decideChatAutoScroll returns 'noop' when already stuck to bottom.
-  const followDecision = decideChatAutoScroll({
-    restorePending: false,
-    justEntered: false,
-    targetChanged: false,
-    stickToBottom: true,
-    jumpingToBottom: false,
-    searchOpen: false,
-    prevMetrics: baseMetrics,
-    currentMetrics: incomingMetrics,
-    scrollHeight: 2100,
-    scrollTop: 1450,
-    clientHeight: 600,
-  });
-  assert.equal(followDecision.action, 'noop');
-  assert.equal(followDecision.nextStickToBottom, true);
-  assert.equal(followDecision.showNewContentPill, false);
-
-  // Scrolled up (> 80px away) with new content shows jump pill without yanking scroll.
-  const scrolledUpDecision = decideChatAutoScroll({
-    restorePending: false,
-    justEntered: false,
-    targetChanged: false,
-    stickToBottom: false,
-    jumpingToBottom: false,
-    searchOpen: false,
-    prevMetrics: baseMetrics,
-    currentMetrics: incomingMetrics,
-    scrollHeight: 2100,
-    scrollTop: 500,
-    clientHeight: 600,
-  });
-  assert.equal(scrolledUpDecision.action, 'show-jump-pill');
-  assert.equal(scrolledUpDecision.nextStickToBottom, false);
-  assert.equal(scrolledUpDecision.showNewContentPill, true);
-
-  // While chat search is open, incoming content does not show the jump pill.
-  const searchDecision = decideChatAutoScroll({
-    restorePending: false,
-    justEntered: false,
-    targetChanged: false,
-    stickToBottom: false,
-    jumpingToBottom: false,
-    searchOpen: true,
-    prevMetrics: baseMetrics,
-    currentMetrics: incomingMetrics,
-    scrollHeight: 2100,
-    scrollTop: 500,
-    clientHeight: 600,
-  });
-  assert.equal(searchDecision.action, 'noop');
-  assert.equal(searchDecision.showNewContentPill, false);
+test('a live → held → durable reply only announces new visible content while reading above the tail', () => {
+  const user = { id: '7-0', role: 'user', text: 'a longer question' };
+  const live = { id: 'live-assistant', renderKey: 'answer:7', role: 'assistant', text: 'answer',
+    isStreaming: true, tools: [{ name: 'read', status: 'running' }] };
+  const held = { ...live, isStreaming: false, tools: [{ name: 'read', status: 'done' }] };
+  const durable = { ...held, id: '8-0' };
+  const metrics = (tail, len = 0, tool = null, failure) =>
+    chatScrollMetrics('bot|scope', tail ? [user, tail] : [user], len, tool, failure);
+  const busy = metrics(live, live.text.length, 'read');
+  const idle = metrics(held);
+  const saved = metrics(durable);
+  const failed = metrics(durable, 0, null, { detail: 'failed' });
+  for (const [prev, current, expected] of [
+    [busy, idle, false],
+    [idle, saved, false],
+    [busy, saved, false],
+    [idle, metrics(null), false],
+    [saved, metrics({ ...durable, text: 'ans', tools: [] }), false],
+    [failed, saved, false],
+    [saved, metrics({ ...durable, text: 'answer!' }), true],
+    [saved, metrics({ ...durable, tools: [...durable.tools, { name: 'ls' }] }), true],
+    [saved, metrics({ ...durable, error: 'failed' }), true],
+    [saved, failed, true],
+    [saved, metrics({ ...durable, renderKey: 'answer:9' }), true],
+    [metrics(null), saved, true],
+  ]) {
+    assert.equal(hasIncomingChatContent(prev, current), expected);
+    assert.equal(decideChatAutoScroll({ prev, current, stickToBottom: false, searchOpen: false }).type,
+      expected ? 'show-jump-pill' : 'noop');
+  }
 });
 
-test('decideChatAutoScroll F6 simplified contract handles entering, targetChanged, restorePending, and explicit hasIncomingContent', () => {
-  // 1. restorePending always takes precedence over entering/targetChanged and preserves stickToBottom.
-  assert.deepEqual(
-    decideChatAutoScroll({
-      restorePending: true,
-      entering: true,
-      targetChanged: true,
-      stickToBottom: true,
-      searchOpen: false,
-      hasIncomingContent: true,
-    }),
-    {
-      action: 'skip-restore',
-      nextStickToBottom: true,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-
-  // 2. entering (preferred prop) and targetChanged both force bottom and clear the jump pill.
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: true,
-      targetChanged: false,
-      stickToBottom: false,
-      searchOpen: false,
-    }),
-    {
-      action: 'force-bottom',
-      nextStickToBottom: true,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      justEntered: true,
-      targetChanged: false,
-      stickToBottom: false,
-      searchOpen: false,
-      hasIncomingContent: false,
-    }),
-    {
-      action: 'noop',
-      nextStickToBottom: false,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      targetChanged: true,
-      stickToBottom: false,
-      searchOpen: true,
-    }),
-    {
-      action: 'force-bottom',
-      nextStickToBottom: true,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-
-  // 3. !stickToBottom + explicit hasIncomingContent + !searchOpen shows jump pill without geometry inputs.
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      targetChanged: false,
-      stickToBottom: false,
-      searchOpen: false,
-      hasIncomingContent: true,
-    }),
-    {
-      action: 'show-jump-pill',
-      nextStickToBottom: false,
-      nextJumpingToBottom: false,
-      showNewContentPill: true,
-    },
-  );
-
-  // 4. searchOpen suppresses jump pill even with explicit hasIncomingContent: true.
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      targetChanged: false,
-      stickToBottom: false,
-      searchOpen: true,
-      hasIncomingContent: true,
-    }),
-    {
-      action: 'noop',
-      nextStickToBottom: false,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-
-  // 5. Explicit hasIncomingContent: false suppresses jump pill and stickToBottom: true returns noop.
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      targetChanged: false,
-      stickToBottom: true,
-      searchOpen: false,
-      hasIncomingContent: true,
-    }),
-    {
-      action: 'noop',
-      nextStickToBottom: true,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      targetChanged: false,
-      stickToBottom: false,
-      searchOpen: false,
-      hasIncomingContent: false,
-    }),
-    {
-      action: 'noop',
-      nextStickToBottom: false,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
-
-  // 6. Empty chat metrics reset stickToBottom to true with noop action.
-  const emptyMetrics = {
-    turnsCount: 0,
-    latestTurnId: '',
-    latestTurnLen: 0,
-    latestTurnTools: 0,
-    generatingLen: 0,
-    liveToolName: '',
-    failureNotice: '',
+test('decideChatAutoScroll prioritizes saved and pending anchors over entry, reset and incoming content', () => {
+  const empty = {
+    targetKey: 'bot|scope', turnsCount: 0, latestTurnId: '', latestTurnLen: 0,
+    latestTurnTools: 0, generatingLen: 0, liveToolName: '', failureNotice: '',
   };
-  assert.deepEqual(
-    decideChatAutoScroll({
-      entering: false,
-      targetChanged: false,
-      stickToBottom: false,
-      searchOpen: false,
-      currentMetrics: emptyMetrics,
-    }),
-    {
-      action: 'noop',
-      nextStickToBottom: true,
-      nextJumpingToBottom: false,
-      showNewContentPill: false,
-    },
-  );
+  const prev = { ...empty, turnsCount: 2, latestTurnId: 't2', latestTurnLen: 20 };
+  const current = { ...prev, turnsCount: 3, latestTurnId: 't3', latestTurnLen: 45 };
+  const other = { ...prev, targetKey: 'bot|other' };
+  const anchor = { atBottom: false, turnId: 't2', offsetTop: -12, scrollTop: 400 };
+  const pendingRestore = { targetKey: prev.targetKey, anchor };
+  const decide = overrides => decideChatAutoScroll({
+    prev, current, savedAnchor: undefined, pendingRestore: null,
+    stickToBottom: false, searchOpen: false, ...overrides,
+  });
+
+  const restore = { type: 'restore-anchor', anchor };
+  assert.deepEqual(decide({ prev: null, savedAnchor: anchor, current: empty }), restore);
+  assert.deepEqual(decide({ prev: other, savedAnchor: anchor }), restore);
+  assert.deepEqual(decide({ pendingRestore, prev: empty, current: empty }), restore);
+  assert.deepEqual(decide({ pendingRestore, prev: empty, savedAnchor: { atBottom: true } }), restore);
+
+  for (const [scenario, overrides, expected] of [
+    ['fresh entry', { prev: null, current: empty }, 'force-bottom'],
+    ['switch during search drops pending restore', { current: other, pendingRestore, searchOpen: true }, 'force-bottom'],
+    ['cleared history', { current: empty }, 'reset-empty'],
+    ['no change', { current: prev }, 'noop'],
+    ['already following', { stickToBottom: true }, 'noop'],
+    ['search open', { searchOpen: true }, 'noop'],
+    ['new turn while reading', { savedAnchor: anchor }, 'show-jump-pill'],
+    ['longer reply', { current: { ...prev, latestTurnLen: 21 } }, 'show-jump-pill'],
+    ['new tool', { current: { ...prev, latestTurnTools: 1 } }, 'show-jump-pill'],
+    ['stream only', { prev: empty, current: { ...empty, generatingLen: 1 } }, 'show-jump-pill'],
+    ['live tool only', { prev: empty, current: { ...empty, liveToolName: 'read' } }, 'show-jump-pill'],
+    ['failure only', { prev: empty, current: { ...empty, failureNotice: 'failed' } }, 'show-jump-pill'],
+  ]) {
+    assert.equal(decide(overrides).type, expected, scenario);
+  }
 });
 
 test('isExitRootScreen only allows hub to exit/background the app at stack bottom', () => {

@@ -1,3 +1,4 @@
+import type { CenterBotCapabilityEntry } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 
 export interface CenterAdminRequestParams {
@@ -32,6 +33,30 @@ export async function centerAdminRequest<T = unknown>(
   params: CenterAdminRequestParams,
 ): Promise<T> {
   return (await withAdminBrokerSlot(() => api.broker(identity, 'center_admin_request', params))) as T;
+}
+
+/** A global enable receipt is not proof that the Bot's binding is current or even usable. */
+export async function activateForBot(
+  api: DesktopPanelApi,
+  identity: DesktopIdentity,
+  entry: CenterBotCapabilityEntry,
+  t: (zh: string, en: string) => string,
+): Promise<void> {
+  const { installationId, deviceId, botId, revision } = entry.config;
+  const op = await centerAdminRequest<{ operationId?: string }>(api, identity, {
+    method: 'POST',
+    path: '/api/installations/' + encodeURIComponent(installationId) + '/enable',
+    body: { requestId: newRequestId() },
+  });
+  if (op?.operationId) await pollCenterOperation(api, identity, op.operationId, { t });
+  const list = await api.broker(identity, 'center_bot_capabilities_get', { deviceId, botId });
+  const current = list.find(item => item.installation.installationId === installationId);
+  if (!current?.installation.enabled || current.installation.activation?.status !== 'enabled') {
+    throw new Error(t('全局启用尚未生效，请稍后重试。', 'Global activation is not ready. Try again later.'));
+  }
+  if (current.config.revision !== revision || current.config.deviceId !== deviceId || current.config.botId !== botId) {
+    throw new Error(t('配置已更新，请核对后重试。', 'Settings changed. Check the latest values before retrying.'));
+  }
 }
 
 export function newRequestId(): string {

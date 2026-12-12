@@ -28,7 +28,7 @@ import {
   isLegacyFromPaused,
 } from '../center-admin/googleHelpers';
 import { openExternalUrl } from '../center-admin/openExternalUrl';
-import { ActionBar, ConfirmDialog, InlineBanner } from '../components/ui';
+import { ActionBar, Button, ConfirmDialog, InlineBanner, Segmented } from '../components/ui';
 import { SmoothExpand } from '../layout';
 import { useNotice } from '../notice';
 import { useText } from '../ui';
@@ -441,40 +441,46 @@ export function GoogleCapabilitySection({
         : { label: t('未配置中心应用', 'Center app not configured'), tone: 'muted' as const };
 
   const rulesBodyId = `${fieldId}-rules-body`;
+  const rulesErrorNotice = rulesError ? (
+    <InlineBanner
+      tone="danger"
+      compact
+      title={rulesError}
+      actions={
+        <Button variant="secondary" size="sm" disabled={rulesLoading} onClick={() => void loadRules()}>
+          {t('重试读取', 'Retry')}
+        </Button>
+      }
+    />
+  ) : null;
 
   return (
     <section
       className={`gws-cap-card is-${variant}`}
       aria-label={t('Google Workspace（中心共享）', 'Google Workspace (Center shared)')}
     >
-      <div className="gws-card-head">
-        <div className="gws-card-title-group">
-          <span className="gws-card-title">Google Workspace</span>
-          <span className="gws-pill is-accent">
-            {t('由中心提供 · 所有 Bot 可用', 'Provided by Center · All Bots')}
-          </span>
+      <header className="gws-section-block">
+        <div className="gws-row-between">
+          <h3 className="gws-card-title">Google Workspace</h3>
+          <Button
+            variant="ghost"
+            size="sm"
+            leadingIcon={<RefreshCw />}
+            loading={loadingStatus}
+            onClick={() => void loadStatus()}
+            aria-label={t('刷新 Google 状态', 'Refresh Google status')}
+          >
+            {t('刷新', 'Refresh')}
+          </Button>
         </div>
-        <button
-          type="button"
-          className="gws-btn is-ghost is-xs"
-          disabled={loadingStatus}
-          onClick={() => void loadStatus()}
-          aria-label={t('刷新 Google 状态', 'Refresh Google status')}
-        >
-          <RefreshCw size={13} className={loadingStatus ? 'gws-spin' : undefined} aria-hidden="true" />
-          <span>{t('刷新', 'Refresh')}</span>
-        </button>
-      </div>
-
-      <p className="gws-muted">
-        {t('Gmail、日历、云盘与联系人工具默认共享给所有 Bot，无需逐个开启。', 'Gmail, Calendar, Drive, and Contacts are shared across all Bots automatically.')}
-      </p>
-
-      {/* Dimension A: Center OAuth App status */}
-      <div className="gws-status-row">
-        <span className="gws-status-label">{t('中心 OAuth 应用', 'Center OAuth app')}</span>
-        <span className={`gws-pill is-${clientBadge.tone}`}>{clientBadge.label}</span>
-      </div>
+        <p className="gws-muted">
+          {t('Center 自动将已授权的 Gmail、日历、云盘和联系人服务共享给所有 Bot。', 'Center automatically shares authorized Gmail, Calendar, Drive, and Contacts services with all Bots.')}
+        </p>
+        <div className="gws-status-row" role="status">
+          <span>{t('中心 OAuth 应用', 'Center OAuth app')}</span>
+          <span className={`gws-pill is-${clientBadge.tone}`}>{clientBadge.label}</span>
+        </div>
+      </header>
 
       {statusError ? (
         <InlineBanner
@@ -483,9 +489,9 @@ export function GoogleCapabilitySection({
           title={statusError}
           actions={
             !unavailable ? (
-              <button type="button" className="gws-link-btn" disabled={loadingStatus} onClick={() => void loadStatus()}>
+              <Button variant="secondary" size="sm" disabled={loadingStatus} onClick={() => void loadStatus()}>
                 {t('重试检查', 'Retry check')}
-              </button>
+              </Button>
             ) : undefined
           }
         />
@@ -498,14 +504,13 @@ export function GoogleCapabilitySection({
           </p>
           <ActionBar align="start" className="gws-actions">
             {onOpenCenterAdmin ? (
-              <button type="button" className="gws-btn is-primary is-sm" onClick={onOpenCenterAdmin}>
+              <Button onClick={onOpenCenterAdmin}>
                 {t('前往中心配置 Google', 'Set up Google in Center')}
-              </button>
+              </Button>
             ) : null}
-            <button type="button" className="gws-btn is-ghost is-sm" onClick={() => void handleCopyAdminGuide()}>
-              <Copy size={13} aria-hidden="true" />
-              <span>{t('复制管理员指引', 'Copy admin note')}</span>
-            </button>
+            <Button variant="ghost" size="sm" leadingIcon={<Copy />} onClick={() => void handleCopyAdminGuide()}>
+              {t('复制管理员指引', 'Copy admin note')}
+            </Button>
           </ActionBar>
         </div>
       ) : null}
@@ -515,35 +520,35 @@ export function GoogleCapabilitySection({
         accounts.length === 0 ? (
           <div className="gws-empty-box">
             <p className="gws-muted">
-              {t('应用已就绪，在系统浏览器连接 Google 账号后即可使用。', 'App is ready. Connect a Google account in your system browser to start.')}
+              {t('尚未连接账号。登录和授权会在系统浏览器中完成。', 'No account connected. Complete sign-in and consent in your system browser.')}
             </p>
             <ActionBar align="start" className="gws-actions">
-              <button
-                type="button"
-                className="gws-btn is-primary is-sm"
+              <Button
+                variant={activePanel ? 'secondary' : 'primary'}
+                aria-expanded={activePanel?.mode === 'connect'}
                 onClick={() => setActivePanel({ kind: 'signin', mode: 'connect' })}
               >
-                <ExternalLink size={14} aria-hidden="true" />
-                <span>{t('连接 Google 账号', 'Connect Google account')}</span>
-              </button>
+                {t('连接 Google 账号', 'Connect Google account')}
+              </Button>
             </ActionBar>
           </div>
         ) : (
           <div className="gws-accounts">
             <div className="gws-row-between">
-              <span className="gws-label-xs">
+              <span className="gws-muted">
                 {accounts.length === 1
-                  ? t('共享账号（单账号 · 对话中默认使用）', 'Shared account (single · used by default)')
-                  : t(`共享账号（共 ${accounts.length} 个 · 对话未指明时会询问本次使用哪个）`, `Shared accounts (${accounts.length} · chat asks when unspecified)`)}
+                  ? t('共享账号 · 对话默认使用', 'Shared account · Default for chat')
+                  : t(`${accounts.length} 个共享账号 · 未指定时会询问`, `${accounts.length} shared accounts · Chat asks which to use`)}
               </span>
-              <button
-                type="button"
-                className="gws-link-btn"
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={<Plus />}
+                aria-expanded={activePanel?.mode === 'connect'}
                 onClick={() => setActivePanel({ kind: 'signin', mode: 'connect' })}
               >
-                <Plus size={13} aria-hidden="true" />
-                <span>{t('连接其他账号', 'Add account')}</span>
-              </button>
+                {t('连接其他账号', 'Add account')}
+              </Button>
             </div>
 
             {accounts.map(account => {
@@ -552,7 +557,7 @@ export function GoogleCapabilitySection({
               const busyCheck = checkingAccount === account.email;
 
               return (
-                <div key={account.id || account.email} className="gws-account-card">
+                <div key={account.id || account.email} className="gws-account-card" role="group" aria-label={account.email}>
                   <div className="gws-account-head">
                     <div className="gws-account-id">
                       <strong className="gws-account-email">{account.email}</strong>
@@ -566,9 +571,10 @@ export function GoogleCapabilitySection({
                     </div>
                     <ActionBar align="end" className="gws-account-actions">
                       {needsReconnect ? (
-                        <button
-                          type="button"
-                          className="gws-btn is-warn is-xs"
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label={t(`重新连接 ${account.email}`, `Reconnect ${account.email}`)}
                           onClick={() =>
                             setActivePanel({
                               kind: 'signin',
@@ -580,11 +586,12 @@ export function GoogleCapabilitySection({
                           }
                         >
                           {t('重新连接', 'Reconnect')}
-                        </button>
+                        </Button>
                       ) : (
-                        <button
-                          type="button"
-                          className="gws-btn is-ghost is-xs"
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label={t(`管理服务：${account.email}`, `Manage services: ${account.email}`)}
                           onClick={() =>
                             setActivePanel({
                               kind: 'signin',
@@ -596,16 +603,17 @@ export function GoogleCapabilitySection({
                           }
                         >
                           {t('管理服务', 'Manage services')}
-                        </button>
+                        </Button>
                       )}
-                      <button
-                        type="button"
-                        className="gws-btn is-ghost is-xs"
-                        disabled={busyCheck}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        loading={busyCheck}
+                        aria-label={t(`重新检查 ${account.email}`, `Check ${account.email}`)}
                         onClick={() => void handleCheckAccount(account.email)}
                       >
                         {busyCheck ? t('检查中…', 'Checking…') : t('重新检查', 'Check')}
-                      </button>
+                      </Button>
                     </ActionBar>
                   </div>
 
@@ -618,9 +626,10 @@ export function GoogleCapabilitySection({
                             <span className="gws-readiness-name">{row.label}</span>
                             <span className={`gws-pill is-${face.tone}`}>{face.label}</span>
                             {face.fix === 'allow-again' ? (
-                              <button
-                                type="button"
-                                className="gws-btn is-ghost is-xs"
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                aria-label={`${googleFixLabel('allow-again', t)}: ${row.label}`}
                                 onClick={() =>
                                   setActivePanel({
                                     kind: 'signin',
@@ -632,37 +641,39 @@ export function GoogleCapabilitySection({
                                 }
                               >
                                 {googleFixLabel('allow-again', t)}
-                              </button>
+                              </Button>
                             ) : face.fix === 'turn-on' ? (
-                              <button
-                                type="button"
-                                className="gws-btn is-ghost is-xs"
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                leadingIcon={<ExternalLink />}
+                                aria-label={`${googleFixLabel('turn-on', t)}: ${row.label}`}
                                 onClick={() => {
                                   const url = row.readiness.enableUrl || 'https://console.cloud.google.com/apis/library';
                                   void openExternalUrl(url);
                                 }}
                               >
-                                <ExternalLink size={11} aria-hidden="true" />
-                                <span>{googleFixLabel('turn-on', t)}</span>
-                              </button>
+                                {googleFixLabel('turn-on', t)}
+                              </Button>
                             ) : face.fix === 'copy-for-admin' ? (
-                              <button
-                                type="button"
-                                className="gws-btn is-ghost is-xs"
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                leadingIcon={<Copy />}
                                 onClick={() => void handleCopyAdminGuide()}
                               >
-                                <Copy size={11} aria-hidden="true" />
-                                <span>{googleFixLabel('copy-for-admin', t)}</span>
-                              </button>
+                                {googleFixLabel('copy-for-admin', t)}
+                              </Button>
                             ) : face.fix === 'check-again' ? (
-                              <button
-                                type="button"
-                                className="gws-btn is-ghost is-xs"
+                              <Button
+                                variant="secondary"
+                                size="sm"
                                 disabled={busyCheck}
+                                aria-label={`${googleFixLabel('check-again', t)}: ${row.label}`}
                                 onClick={() => void handleCheckAccount(account.email)}
                               >
                                 {googleFixLabel('check-again', t)}
-                              </button>
+                              </Button>
                             ) : null}
                           </div>
                         );
@@ -703,11 +714,11 @@ export function GoogleCapabilitySection({
             onClick={() => setRulesOpen(v => !v)}
           >
             <span className="gws-collapse-title">
-              <Bell size={14} aria-hidden="true" />
-              <span>{t('本 Bot 自动触发规则（新邮件 / 会前提醒）', 'Auto-trigger rules for this Bot (Mail / Meetings)')}</span>
+              <Bell size={18} aria-hidden="true" />
+              <span>{botName ? t(`${botName} 的自动触发规则`, `Auto-trigger rules for ${botName}`) : t('本 Bot 的自动触发规则', 'Auto-trigger rules for this Bot')}</span>
               {rulesLoaded ? <span className="gws-pill is-muted tabular-nums">{rules.length}</span> : null}
             </span>
-            <ChevronDown size={15} className={`gws-chevron${rulesOpen ? ' is-open' : ''}`} aria-hidden="true" />
+            <ChevronDown size={18} className={`gws-chevron${rulesOpen ? ' is-open' : ''}`} aria-hidden="true" />
           </button>
 
           <div id={rulesBodyId}>
@@ -717,19 +728,7 @@ export function GoogleCapabilitySection({
                   {t('Gmail 每 30 分钟按批检查，Calendar 每 15 分钟检查。暂停规则不影响手动使用 Google 工具。', 'Gmail is checked in batches every 30 minutes and Calendar every 15 minutes. Pausing rules does not affect on-demand Google tools.')}
                 </p>
 
-                {rulesError ? (
-                  <InlineBanner
-                    tone="danger"
-                    role="alert"
-                    compact
-                    title={rulesError}
-                    actions={
-                      <button type="button" className="gws-link-btn" disabled={rulesLoading} onClick={() => void loadRules()}>
-                        {t('重试读取', 'Retry')}
-                      </button>
-                    }
-                  />
-                ) : null}
+                {!ruleFormOpen ? rulesErrorNotice : null}
 
                 {rulesLoading ? (
                   <p className="gws-muted" role="status">{t('正在读取规则…', 'Loading rules…')}</p>
@@ -751,7 +750,7 @@ export function GoogleCapabilitySection({
                         <div key={key} className="gws-rule-item">
                           <div className="gws-rule-head">
                             <span className="gws-rule-kind">
-                              {rule.source === 'gmail' ? <Mail size={13} aria-hidden="true" /> : <Calendar size={13} aria-hidden="true" />}
+                              {rule.source === 'gmail' ? <Mail size={18} aria-hidden="true" /> : <Calendar size={18} aria-hidden="true" />}
                               <span>
                                 {rule.source === 'gmail'
                                   ? t('新邮件触发', 'New email')
@@ -770,32 +769,33 @@ export function GoogleCapabilitySection({
                           </div>
                           <p className="gws-rule-instruction">{rule.instruction}</p>
                           <ActionBar align="start" className="gws-rule-actions">
-                            <button
-                              type="button"
-                              className="gws-btn is-ghost is-xs"
+                            <Button
+                              variant="secondary"
+                              size="sm"
                               disabled={busy || legacyFromPaused}
                               onClick={() => void handleToggleRule(rule)}
                             >
                               {rule.enabled ? t('暂停规则', 'Pause rule') : t('启用规则', 'Enable rule')}
-                            </button>
-                            <button
-                              type="button"
-                              className="gws-btn is-ghost is-xs"
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               disabled={busy}
                               onClick={() => openEditRuleForm(rule)}
                             >
                               {legacyFromPaused ? t('清除旧发件人条件并编辑', 'Clear legacy sender filter and edit') : t('编辑', 'Edit')}
-                            </button>
+                            </Button>
                             {rule.id ? (
-                              <button
-                                type="button"
-                                className="gws-btn is-ghost is-xs"
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="gws-danger"
+                                leadingIcon={<Trash2 />}
                                 disabled={busy}
                                 onClick={() => setDeletingRule(rule)}
                               >
-                                <Trash2 size={12} aria-hidden="true" />
-                                <span>{t('删除', 'Delete')}</span>
-                              </button>
+                                {t('删除', 'Delete')}
+                              </Button>
                             ) : null}
                           </ActionBar>
                         </div>
@@ -808,24 +808,24 @@ export function GoogleCapabilitySection({
 
                 {!ruleFormOpen ? (
                   <ActionBar align="start" className="gws-actions">
-                    <button
-                      type="button"
-                      className="gws-btn is-ghost is-sm"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Mail />}
                       disabled={accounts.length === 0}
                       onClick={() => openNewRuleForm('gmail')}
                     >
-                      <Mail size={13} aria-hidden="true" />
-                      <span>{t('新建邮件触发', 'Add email rule')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="gws-btn is-ghost is-sm"
+                      {t('新建邮件触发', 'Add email rule')}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Calendar />}
                       disabled={accounts.length === 0}
                       onClick={() => openNewRuleForm('calendar')}
                     >
-                      <Calendar size={13} aria-hidden="true" />
-                      <span>{t('新建会前提醒', 'Add meeting rule')}</span>
-                    </button>
+                      {t('新建会前提醒', 'Add meeting rule')}
+                    </Button>
                   </ActionBar>
                 ) : (
                   <form className="gws-rule-form" onSubmit={e => void handleSaveRule(e)}>
@@ -838,24 +838,15 @@ export function GoogleCapabilitySection({
                             : t('新建会前提醒触发', 'New pre-meeting trigger')}
                       </strong>
                       {!editingRule ? (
-                        <div className="gws-seg" role="group" aria-label={t('规则来源', 'Rule source')}>
-                          <button
-                            type="button"
-                            aria-pressed={ruleSource === 'gmail'}
-                            className={`gws-seg-btn${ruleSource === 'gmail' ? ' is-active' : ''}`}
-                            onClick={() => setRuleSource('gmail')}
-                          >
-                            Gmail
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={ruleSource === 'calendar'}
-                            className={`gws-seg-btn${ruleSource === 'calendar' ? ' is-active' : ''}`}
-                            onClick={() => setRuleSource('calendar')}
-                          >
-                            Calendar
-                          </button>
-                        </div>
+                        <Segmented<GoogleRuleSource>
+                          label={t('规则来源', 'Rule source')}
+                          options={[
+                            { value: 'gmail', label: 'Gmail' },
+                            { value: 'calendar', label: t('日历', 'Calendar') },
+                          ]}
+                          value={ruleSource}
+                          onChange={setRuleSource}
+                        />
                       ) : null}
                     </div>
 
@@ -880,18 +871,21 @@ export function GoogleCapabilitySection({
 
                     {ruleSource === 'gmail' ? (
                       <>
-                        <label className="gws-field" htmlFor={`${fieldId}-rule-subject`}>
-                          <span className="gws-label">{t('主题关键词（可选）', 'Subject contains (optional)')}</span>
-                          <input
-                            id={`${fieldId}-rule-subject`}
-                            type="text"
-                            className="gws-input"
-                            value={ruleSubject}
-                            disabled={ruleSaving}
-                            placeholder={t('例如：账单 / 审批', 'e.g. invoice / approval')}
-                            onChange={e => setRuleSubject(e.target.value)}
-                          />
-                        </label>
+                        <details className="gws-details">
+                          <summary>{ruleSubject ? t(`主题含：${ruleSubject}`, `Subject contains: ${ruleSubject}`) : t('按邮件主题筛选（可选）', 'Filter by subject (optional)')}</summary>
+                          <label className="gws-field" htmlFor={`${fieldId}-rule-subject`}>
+                            <span className="gws-label">{t('主题关键词', 'Subject contains')}</span>
+                            <input
+                              id={`${fieldId}-rule-subject`}
+                              type="text"
+                              className="gws-input"
+                              value={ruleSubject}
+                              disabled={ruleSaving}
+                              placeholder={t('例如：账单 / 审批', 'e.g. invoice / approval')}
+                              onChange={e => setRuleSubject(e.target.value)}
+                            />
+                          </label>
+                        </details>
                         <p className="gws-muted">
                           {t('仅对开启后新到达的邮件生效，不回放历史收件箱。', 'Applies only to new mail arriving after activation; past inbox history is not replayed.')}
                         </p>
@@ -931,7 +925,7 @@ export function GoogleCapabilitySection({
                     )}
 
                     {editingRule && isLegacyFromPaused(editingRule) ? (
-                      <p className="gws-muted">{t('保存后将清除旧发件人条件，规则仍保持暂停。', 'Saving removes the legacy sender filter. The rule will remain paused.')}</p>
+                      <InlineBanner tone="attention" compact title={t('保存后将清除旧发件人条件，规则仍保持暂停。', 'Saving removes the legacy sender filter. The rule will remain paused.')} />
                     ) : null}
                     <label className="gws-field" htmlFor={`${fieldId}-rule-inst`}>
                       <span className="gws-label">{t('触发后执行指令', 'Instruction for this Bot')}</span>
@@ -945,18 +939,18 @@ export function GoogleCapabilitySection({
                       />
                     </label>
 
-                    <ActionBar align="end" className="gws-actions">
-                      <button
-                        type="button"
-                        className="gws-btn is-ghost is-sm"
+                    {rulesErrorNotice}
+                    <ActionBar>
+                      <Button
+                        variant="ghost"
                         disabled={ruleSaving}
                         onClick={() => { setRuleFormOpen(false); setEditingRule(null); }}
                       >
                         {t('取消', 'Cancel')}
-                      </button>
-                      <button type="submit" className="gws-btn is-primary is-sm" disabled={ruleSaving} aria-busy={ruleSaving || undefined}>
+                      </Button>
+                      <Button type="submit" loading={ruleSaving}>
                         {ruleSaving ? t('保存中…', 'Saving…') : t('保存规则', 'Save rule')}
-                      </button>
+                      </Button>
                     </ActionBar>
                   </form>
                 )}
@@ -973,16 +967,14 @@ export function GoogleCapabilitySection({
         </span>
         <ActionBar align="end" className="gws-actions">
           {onOpenBrowser ? (
-            <button type="button" className="gws-btn is-ghost is-xs" onClick={onOpenBrowser}>
-              <Globe size={13} aria-hidden="true" />
-              <span>{t('打开 Bot 浏览器', 'Open Bot Browser')}</span>
-            </button>
+            <Button variant="ghost" size="sm" leadingIcon={<Globe />} onClick={onOpenBrowser}>
+              {t('打开 Bot 浏览器', 'Open Bot Browser')}
+            </Button>
           ) : null}
           {onOpenCenterAdmin && client?.configured ? (
-            <button type="button" className="gws-btn is-ghost is-xs" onClick={onOpenCenterAdmin}>
-              <ExternalLink size={13} aria-hidden="true" />
-              <span>{t('中心管理账号与撤权', 'Manage & revoke in Center')}</span>
-            </button>
+            <Button variant="ghost" size="sm" leadingIcon={<ExternalLink />} onClick={onOpenCenterAdmin}>
+              {t('中心管理账号与撤权', 'Manage & revoke in Center')}
+            </Button>
           ) : null}
         </ActionBar>
       </div>

@@ -1,298 +1,136 @@
-/* pending lane styles: mobile pending inbox, flat hairline cards on Wave 1 tokens. */
-
-.pending-inbox {
+.pending-inbox,
+.pending-done {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3, 12px);
+  gap: var(--space-3);
 }
-
 .pending-card {
   display: flex;
-  gap: var(--space-3, 12px);
-  padding: 14px var(--space-4, 16px);
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-raised, var(--color-surface-2, var(--surface)));
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  box-shadow: none;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
 }
-
-.pending-card-avatar {
+.pending-card + .pending-card { border-top: 1px solid var(--border-subtle); padding-top: var(--space-4); }
+.pending-card-avatar,
+.pending-card-fallback-icon,
+.pending-skeleton-avatar {
   flex: none;
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
+  width: var(--tap-min);
+  height: var(--tap-min);
 }
 .pending-card-avatar .grok-bot-avatar,
-.pending-card-avatar svg {
-  display: block;
-}
-
+.pending-card-avatar svg { display: block; }
 .pending-card-fallback-icon {
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
-  border-radius: var(--radius-full, 999px);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
+  border-radius: var(--radius-full);
+  display: grid;
+  place-items: center;
+  color: var(--ink-secondary);
+  background: var(--surface-1);
 }
-
 .pending-card-main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
 }
-
-.pending-card-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2, 8px);
-  min-width: 0;
-}
-.pending-card-title {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-md, 0.9375rem);
-  font-weight: var(--weight-semibold, 600);
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pending-card-subtitle {
-  flex: none;
-  font-size: var(--text-xs, 0.75rem);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-
-.pending-card-text {
-  margin: 0;
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.45;
-  color: var(--ink-primary, var(--color-text, var(--text)));
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-
-.pending-card-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
-  flex-wrap: wrap;
-  margin-top: 2px;
-}
-.pending-card-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-semibold, 600);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-.pending-card-status::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full, 999px);
-  background: currentColor;
-  flex: none;
-}
-.pending-card-status.is-todo {
-  color: var(--signal-primary, var(--color-primary, var(--accent)));
-}
-.pending-card-status.is-warn {
-  color: var(--state-attention, var(--color-warning, var(--warn, var(--danger))));
-}
-.pending-card-status.is-error {
-  color: var(--state-danger, var(--color-danger, var(--danger)));
-}
-.pending-card-status.is-ok {
-  color: var(--state-live, var(--color-success, var(--accent)));
-}
-.pending-card-hint {
-  margin: 0;
-  font-size: var(--text-xs, 0.75rem);
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-}
-.pending-card-error {
-  margin: 0;
-  font-size: var(--text-sm, 0.8125rem);
-  color: var(--state-danger, var(--color-danger, var(--danger)));
-}
-
+.pending-card-head,
+.pending-card-foot,
 .pending-card-actions {
   display: flex;
-  gap: var(--space-2, 8px);
-  margin-left: auto;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
-.pending-card-actions .grok-done-pill-btn,
-.pending-card-actions .hub-outline-btn {
-  position: relative;
-  min-height: 34px;
-  font-size: var(--text-sm, 0.8125rem);
-  transition:
-    opacity var(--dur-fast, 150ms) var(--ease-out, ease),
-    background-color var(--dur-fast, 150ms) var(--ease-out, ease),
-    transform var(--dur-press, 120ms) var(--ease-out, ease);
+.pending-card-head { align-items: baseline; }
+.pending-card-title {
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
 }
-.pending-card-actions .grok-done-pill-btn {
-  padding: 0 var(--space-4, 16px);
+.pending-card-time,
+.pending-card-subtitle,
+.pending-card-hint {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
 }
-.pending-card-actions .hub-outline-btn {
-  padding: 0 14px;
-  border-radius: var(--radius-full, 999px);
+.pending-card-time { margin-left: auto; }
+.pending-card-text,
+.pending-preview {
+  margin: 0;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  line-height: 1.6;
+  white-space: pre-wrap;
 }
-.pending-card-actions .grok-done-pill-btn::before,
-.pending-card-actions .hub-outline-btn::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  min-width: max(100%, var(--tap-min, 44px));
-  min-height: max(100%, var(--tap-min, 44px));
-}
-@media (hover: hover) and (pointer: fine) {
-  .pending-card-actions .grok-done-pill-btn:hover:not(:disabled) {
-    opacity: 0.9;
-  }
-  .pending-card-actions .hub-outline-btn:hover:not(:disabled) {
-    background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  }
-}
-.pending-card-actions .grok-done-pill-btn:active:not(:disabled) {
-  opacity: 0.85;
-  transform: scale(0.97);
-}
-.pending-card-actions .hub-outline-btn:active:not(:disabled) {
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  transform: scale(0.97);
-}
-.pending-card-actions .grok-done-pill-btn:focus-visible,
-.pending-card-actions .hub-outline-btn:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-.pending-done {
+.pending-message > summary {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3, 12px);
+  justify-content: center;
+  min-height: var(--tap-min);
+  list-style: none;
+  cursor: pointer;
+  color: var(--signal-primary);
+  font-size: var(--text-sm);
+}
+.pending-message > summary::-webkit-details-marker,
+.pending-message[open] .pending-preview,
+.pending-message[open] .pending-expand,
+.pending-message:not([open]) .pending-collapse { display: none; }
+.pending-card-foot { margin-top: var(--space-1); }
+.pending-card-status {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--ink-secondary);
+}
+.pending-card-status.is-warn { color: var(--state-attention-ink); }
+.pending-card-status.is-error,
+.pending-card-error { color: var(--state-danger); }
+.pending-card-status.is-ok { color: var(--state-live-ink); }
+.pending-card-error { margin: 0; font-size: var(--text-sm); }
+.pending-card-actions {
+  margin-left: auto;
+  max-width: 100%;
+  justify-content: flex-end;
 }
 .pending-done-toggle {
-  position: relative;
-  display: inline-flex;
+  display: flex;
+  flex-direction: row-reverse;
   align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 6px var(--space-3, 12px);
-  border-radius: var(--radius-full, 999px);
-  border: 1px solid var(--border-default, var(--color-line, var(--line)));
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-semibold, 600);
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--tap-min);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--ink-primary);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, ease),
-    transform var(--dur-press, 120ms) var(--ease-out, ease);
 }
-.pending-done-toggle::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  min-width: max(100%, var(--tap-min, 44px));
-  min-height: max(100%, var(--tap-min, 44px));
-}
+.pending-done-toggle:active { background: var(--surface-1); }
 @media (hover: hover) and (pointer: fine) {
-  .pending-done-toggle:hover:not(:disabled) {
-    background: var(--surface-1, var(--color-surface-1, var(--surface)));
-  }
+  .pending-done-toggle:hover,
+  .pending-inbox .hub-outline-btn:hover:not(:disabled) { background: var(--surface-1); }
 }
-.pending-done-toggle:active:not(:disabled) {
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  transform: scale(0.97);
-}
-.pending-done-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 2px;
-}
-
-.pending-inbox-empty {
-  margin-top: var(--space-3, 12px);
-}
-.pending-inbox-empty .grok-done-pill-btn {
-  margin-top: var(--space-2, 8px);
-  min-height: var(--tap-min, 44px);
-}
-.pending-inbox-empty .grok-row-icon {
-  width: 40px;
-  height: 40px;
-  opacity: 0.7;
-}
-
-.pending-card.is-skeleton {
-  pointer-events: none;
-}
-.pending-skeleton-avatar {
-  display: block;
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
-  border-radius: var(--radius-full, 999px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  animation: pending-skeleton-pulse 1.4s ease-in-out infinite;
-}
+.pending-inbox-empty .grok-done-pill-btn { margin-top: var(--space-2); }
+.pending-card.is-skeleton { pointer-events: none; }
+.pending-skeleton-avatar,
 .pending-skeleton-line {
   display: block;
-  height: var(--space-3, 12px);
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
+  border-radius: var(--radius-full);
+  background: var(--surface-inset);
   animation: pending-skeleton-pulse 1.4s ease-in-out infinite;
 }
-.pending-skeleton-line.is-title {
-  width: 46%;
-  height: 15px;
-}
-.pending-skeleton-line.is-body {
-  width: 82%;
-}
-.pending-skeleton-line.is-foot {
-  width: 32%;
-  margin-top: var(--space-1, 4px);
-}
-@keyframes pending-skeleton-pulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
-
+.pending-skeleton-line { height: var(--space-3); }
+.pending-skeleton-line.is-title { width: 46%; height: var(--space-4); }
+.pending-skeleton-line.is-body { width: 82%; }
+.pending-skeleton-line.is-foot { width: 32%; margin-top: var(--space-1); }
+@keyframes pending-skeleton-pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) {
   .pending-skeleton-avatar,
-  .pending-skeleton-line {
-    animation: none;
-  }
-
-  .pending-card-actions .grok-done-pill-btn,
-  .pending-card-actions .hub-outline-btn,
-  .pending-done-toggle {
-    transition: none;
-  }
-
-  .pending-card-actions .grok-done-pill-btn:active:not(:disabled),
-  .pending-card-actions .hub-outline-btn:active:not(:disabled),
-  .pending-done-toggle:active:not(:disabled) {
-    transform: none;
-  }
+  .pending-skeleton-line { animation: none; }
 }

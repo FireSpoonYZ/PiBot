@@ -1,3 +1,4 @@
+import { WEBHOOK_NAME_MAX, WEBHOOK_INSTRUCTION_MAX } from '../webhookFields.js';
 import { readOperation, writeOperation, destructiveOperation } from './schema.js';
 import { googleRuleOperations } from './google-rules.js';
 
@@ -582,13 +583,13 @@ export const operations = [
       name: {
         type: 'string',
         minLength: 1,
-        maxLength: 80,
+        maxLength: WEBHOOK_NAME_MAX,
         description: 'Updated display name for the webhook route.',
       },
       instruction: {
         type: 'string',
         minLength: 1,
-        maxLength: 8000,
+        maxLength: WEBHOOK_INSTRUCTION_MAX,
         description: 'Updated instruction delivered to the target Bot.',
       },
       enabled: {

@@ -1,16 +1,15 @@
 /* Unified collapsible Bot-to-Bot DM dispatch card (shared across desktop & mobile).
- * Strict Warm Mineral Stone / Obsidian Moss tokens; zero raw color literals. */
+ * Show the peer, direction and status before any excerpt. */
 
 .bot-dm-fold {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: min(100%, 660px);
+  max-width: 100%;
   min-width: 0;
   align-self: flex-start;
-  border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-1, var(--color-surface-1, var(--surface)));
+  border-left: 2px solid var(--border-default);
+  background: transparent;
   color: var(--ink-primary, var(--color-text, var(--text)));
   font-family: var(--font-sans);
   overflow: hidden;
@@ -100,12 +99,11 @@
   width: 22px;
   height: 22px;
   border-radius: var(--radius-xs, 6px);
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
+  background: transparent;
+  color: var(--ink-secondary);
   transition: transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
-.bot-dm-fold.is-incoming .bot-dm-fold-badge,
 .bot-dm-fold.is-running .bot-dm-fold-badge {
   background: var(--signal-primary-soft, var(--color-primary-soft, var(--accent-soft)));
   color: var(--signal-primary, var(--color-primary, var(--accent)));
@@ -138,7 +136,7 @@
 
 .bot-dm-fold-tag {
   flex: none;
-  font-size: var(--text-xs, 0.75rem);
+  font-size: var(--text-sm);
   font-weight: var(--weight-regular, 400);
   color: var(--ink-tertiary, var(--color-text-subtle, var(--muted)));
   white-space: nowrap;
@@ -157,7 +155,7 @@
 .bot-dm-fold-preview {
   flex: 1 1 80px;
   min-width: 0;
-  font-size: var(--text-xs, 0.75rem);
+  font-size: var(--text-sm);
   font-weight: var(--weight-regular, 400);
   color: var(--ink-secondary, var(--color-text-muted, var(--muted)));
   overflow: hidden;
@@ -167,10 +165,11 @@
 
 .bot-dm-fold-meta {
   flex: none;
-  font-size: var(--text-2xs, 0.6875rem);
+  max-width: 38%;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  color: var(--ink-muted, var(--color-text-subtle, var(--muted)));
-  white-space: nowrap;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
 }
 
 .bot-dm-fold-chevron {
@@ -189,8 +188,7 @@
   flex-direction: column;
   gap: var(--space-2, 8px);
   padding: 10px var(--space-3, 12px) var(--space-3, 12px);
-  border-top: 1px solid var(--border-subtle, var(--color-line, var(--line)));
-  background: var(--surface-raised, var(--color-surface-2, var(--surface)));
+  background: transparent;
   color: var(--ink-primary, var(--color-text, var(--text)));
   font-size: var(--text-md, 0.9375rem);
   line-height: 1.6;
@@ -200,9 +198,9 @@
 }
 
 .bot-dm-fold.is-inline .bot-dm-fold-body {
-  background: var(--surface-inset, var(--color-surface-3, var(--surface)));
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.55;
+  background: transparent;
+  font-size: var(--text-md);
+  line-height: 1.6;
 }
 
 .bot-dm-fold-body > * {
@@ -227,7 +225,7 @@
 
 .bot-dm-send-to-text {
   font-family: var(--font-sans);
-  font-size: var(--text-sm, 0.8125rem);
+  font-size: var(--text-md);
   line-height: 1.55;
   color: var(--ink-primary, var(--color-text, var(--text)));
   white-space: pre-wrap;
@@ -311,6 +309,7 @@
 }
 
 @media (pointer: coarse) {
+  .bot-dm-send-to-details-btn,
   .bot-dm-fold-trigger {
     min-height: var(--tap-min, 44px);
     padding: var(--space-2, 8px) var(--space-3, 12px) var(--space-2, 8px) 10px;

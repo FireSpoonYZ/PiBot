@@ -1253,6 +1253,35 @@ export function createBotBrowserService(options = {}) {
         }
       };
 
+      function botProviderError(provider, err) {
+        if (entry.provider !== provider) return staleProviderError(entry);
+        return mapProviderError(err, state, { holdBotOnSensitive: true });
+      }
+
+      function assertBotResultCurrent(provider) {
+        assertProviderCurrent(entry, provider);
+        assertStillBot();
+      }
+
+      function blockSensitivePage(liveSensitivity) {
+        const before = liveSensitivity ?? state.sensitivity;
+        state.holdForSensitive({
+          reason: before.reasons[0] ?? 'sensitive_page',
+          guidance: before.guidance,
+        });
+        // A hold can emit events; only a captured frame uses a fixed sensitivity.
+        const sensitivity = liveSensitivity ?? state.sensitivity;
+        throw browserError(
+          sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
+          sensitivity.guidance,
+          {
+            phase: state.phase,
+            reason: state.reason,
+            fallbackToSystemBrowser: sensitivity.fallbackToSystemBrowser,
+          }
+        );
+      }
+
       assertStillBot();
 
       switch (action) {
@@ -1289,27 +1318,13 @@ export function createBotBrowserService(options = {}) {
               signal,
             });
           } catch (err) {
-            if (entry.provider !== provider) throw staleProviderError(entry);
-            throw mapProviderError(err, state, { holdBotOnSensitive: true });
+            throw botProviderError(provider, err);
           }
-          assertProviderCurrent(entry, provider);
-          assertStillBot();
+          assertBotResultCurrent(provider);
           state.ensureSessionId();
           state.syncProviderResult({ available: true, ...res });
           if (state.sensitivity.blockBotObserve || state.sensitivity.blockBotAct) {
-            state.holdForSensitive({
-              reason: state.sensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: state.sensitivity.guidance,
-            });
-            throw browserError(
-              state.sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              state.sensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: state.sensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage();
           }
           return buildBotStatusDto(state);
         }
@@ -1345,27 +1360,13 @@ export function createBotBrowserService(options = {}) {
               signal,
             });
           } catch (err) {
-            if (entry.provider !== provider) throw staleProviderError(entry);
-            throw mapProviderError(err, state, { holdBotOnSensitive: true });
+            throw botProviderError(provider, err);
           }
-          assertProviderCurrent(entry, provider);
-          assertStillBot();
+          assertBotResultCurrent(provider);
           state.ensureSessionId();
           state.syncProviderResult(res);
           if (state.sensitivity.blockBotObserve || state.sensitivity.blockBotAct) {
-            state.holdForSensitive({
-              reason: state.sensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: state.sensitivity.guidance,
-            });
-            throw browserError(
-              state.sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              state.sensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: state.sensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage();
           }
           return buildBotStatusDto(state);
         }
@@ -1399,26 +1400,12 @@ export function createBotBrowserService(options = {}) {
               signal,
             });
           } catch (err) {
-            if (entry.provider !== provider) throw staleProviderError(entry);
-            throw mapProviderError(err, state, { holdBotOnSensitive: true });
+            throw botProviderError(provider, err);
           }
-          assertProviderCurrent(entry, provider);
-          assertStillBot();
+          assertBotResultCurrent(provider);
           state.syncProviderResult(res);
           if (action !== 'closeTab' && (state.sensitivity.blockBotObserve || state.sensitivity.blockBotAct)) {
-            state.holdForSensitive({
-              reason: state.sensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: state.sensitivity.guidance,
-            });
-            throw browserError(
-              state.sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              state.sensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: state.sensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage();
           }
           assertStillBot();
           return buildBotStatusDto(state);
@@ -1434,19 +1421,7 @@ export function createBotBrowserService(options = {}) {
             throw browserError('BROWSER_PAGE_NOT_FOUND', 'No active browser tab; call open first.');
           }
           if (state.sensitivity.blockBotObserve) {
-            state.holdForSensitive({
-              reason: state.sensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: state.sensitivity.guidance,
-            });
-            throw browserError(
-              state.sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              state.sensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: state.sensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage();
           }
           const snapshotOpts = normalizeBotSnapshotOptions(rawArgs.snapshot ?? {});
           const provider = await ensureProvider(entry, { allowUnavailable: false });
@@ -1462,11 +1437,9 @@ export function createBotBrowserService(options = {}) {
               signal,
             });
           } catch (err) {
-            if (entry.provider !== provider) throw staleProviderError(entry);
-            throw mapProviderError(err, state, { holdBotOnSensitive: true });
+            throw botProviderError(provider, err);
           }
-          assertProviderCurrent(entry, provider);
-          assertStillBot();
+          assertBotResultCurrent(provider);
           state.syncProviderResult(res);
           const sanitized = sanitizeSnapshotForBot(res, state.sensitivity);
           if (sanitized.blocked) {
@@ -1551,27 +1524,13 @@ export function createBotBrowserService(options = {}) {
               signal,
             });
           } catch (err) {
-            if (entry.provider !== provider) throw staleProviderError(entry);
-            throw mapProviderError(err, state, { holdBotOnSensitive: true });
+            throw botProviderError(provider, err);
           }
-          assertProviderCurrent(entry, provider);
-          assertStillBot();
+          assertBotResultCurrent(provider);
           state.syncProviderResult(res);
 
           if (state.sensitivity.blockBotObserve || state.sensitivity.blockBotAct) {
-            state.holdForSensitive({
-              reason: state.sensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: state.sensitivity.guidance,
-            });
-            throw browserError(
-              state.sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              state.sensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: state.sensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage();
           }
 
           return {
@@ -1594,19 +1553,7 @@ export function createBotBrowserService(options = {}) {
             throw browserError('BROWSER_PAGE_NOT_FOUND', 'No active browser tab; call open first.');
           }
           if (state.sensitivity.blockBotObserve || state.sensitivity.secretRisk) {
-            state.holdForSensitive({
-              reason: state.sensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: state.sensitivity.guidance,
-            });
-            throw browserError(
-              state.sensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              state.sensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: state.sensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage();
           }
           const provider = await ensureProvider(entry, { allowUnavailable: false });
           assertStillBot();
@@ -1623,11 +1570,9 @@ export function createBotBrowserService(options = {}) {
               signal,
             });
           } catch (err) {
-            if (entry.provider !== provider) throw staleProviderError(entry);
-            throw mapProviderError(err, state, { holdBotOnSensitive: true });
+            throw botProviderError(provider, err);
           }
-          assertProviderCurrent(entry, provider);
-          assertStillBot();
+          assertBotResultCurrent(provider);
           const validated = validateFramePayload(rawFrame, rawArgs.limits?.maxBytes ?? maxFrameBase64Bytes);
           const framePageId = validated.pageId ?? targetPageId;
           const frameHints = mergeProviderHints(rawFrame, validated.hints);
@@ -1653,19 +1598,7 @@ export function createBotBrowserService(options = {}) {
           }, { invalidateFramesOnChange: false });
 
           if (liveSensitivity.blockBotObserve || liveSensitivity.secretRisk) {
-            state.holdForSensitive({
-              reason: liveSensitivity.reasons[0] ?? 'sensitive_page',
-              guidance: liveSensitivity.guidance,
-            });
-            throw browserError(
-              liveSensitivity.secretRisk ? 'BROWSER_SECRET_STEP_BLOCKED' : 'BROWSER_SENSITIVE_BLOCKED',
-              liveSensitivity.guidance,
-              {
-                phase: state.phase,
-                reason: state.reason,
-                fallbackToSystemBrowser: liveSensitivity.fallbackToSystemBrowser,
-              }
-            );
+            blockSensitivePage(liveSensitivity);
           }
 
           assertStillBot();

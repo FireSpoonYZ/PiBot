@@ -232,7 +232,7 @@ test('expired and revoked codes are refused and register nothing', async () => {
     assert.equal((await owner.del(`/api/pairing-codes/${revoked.id}`)).statusCode, 204);
     assert.equal((await owner.del(`/api/pairing-codes/${revoked.id}`)).statusCode, 204);
     assert.equal((await owner.get(`/api/pairing-codes/${revoked.id}`)).json().status, 'revoked');
-    // Voided by closing the add-device window is told apart from running out of time.
+    // Explicit revocation is distinct from expiration.
     const voided = await center.redeem(deviceBody(revoked.code));
     assert.equal(voided.statusCode, 410);
     assert.equal(voided.json().error.code, 'PAIRING_CODE_REVOKED');

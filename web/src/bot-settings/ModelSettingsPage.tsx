@@ -1,6 +1,6 @@
 // 单 Bot 模型配置页：模型选择（默认全量 + 收藏置顶）-> 智能联动思考强度 -> 默认折叠的工具调用方式。
 // 所有修改点击即存（乐观更新 + CAS 串行提交），无保存草稿栏与密码墙。
-import { ExternalLink } from 'lucide-react';
+import { ChevronDown, ExternalLink } from 'lucide-react';
 import type { ModelCatalogEntry } from '../../../host-core/index.js';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../center-contract/antigravity.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
@@ -8,7 +8,7 @@ import { ActionBar } from '../components/ui';
 import { openCenterManagement } from '../native';
 import { ErrorNotice, errorText, useText } from '../ui';
 import { ModelPicker } from './ModelPicker';
-import { Badge, Chips, Disclosure, LoadingState, Row, Section, SettingsSheet, StatusLine, type ChoiceOption } from './primitives';
+import { Badge, Chips, Disclosure, LoadingState, Row, Section, SettingsSheet, type ChoiceOption } from './primitives';
 import { toolModeFromSelection, type BotModelConfigState, type ToolMode } from './useBotModelConfig';
 import './model-settings.css';
 
@@ -116,41 +116,8 @@ export function ModelSettingsPage({
 
   const toolModeSummary =
     currentToolMode === 'inherit'
-      ? `${t('跟随全局默认', 'Default')}（${toolModeLabel(resolvedGlobalToolMode)}）`
+      ? `${t('默认', 'Default')} · ${toolModeLabel(resolvedGlobalToolMode)}`
       : toolModeLabel(currentToolMode);
-
-  const renderReadinessSummary = () => {
-    if (!config) return null;
-    const tone = state.saving
-      ? 'accent'
-      : !effectiveModelRef || effectiveUnavailable
-        ? 'warning'
-        : 'success';
-    const summaryText = effectiveModelName
-      ? effectiveProvider
-        ? `${t('当前生效模型：', 'Active model: ')}${effectiveModelName} · ${effectiveProvider}`
-        : `${t('当前生效模型：', 'Active model: ')}${effectiveModelName}`
-      : t('尚未设置生效模型，请在下方选择或前往中心配置。', 'No active model configured. Select one below or configure in Center.');
-    const trailing = state.saving ? (
-      <span className="bs-save-status" aria-live="polite">{t('保存中...', 'Saving...')}</span>
-    ) : state.notice ? (
-      <span className="bs-save-status" aria-live="polite">✓ {state.notice}</span>
-    ) : effectiveUnavailable ? (
-      <Badge tone="warning">{t('不可用', 'Unavailable')}</Badge>
-    ) : effectiveModelRef ? (
-      <Badge tone={isCustomModel ? 'accent' : 'neutral'}>
-        {isCustomModel ? t('本 Bot 覆盖', 'Custom') : t('全局默认', 'Global default')}
-      </Badge>
-    ) : (
-      <Badge tone="warning">{t('未配置', 'Unconfigured')}</Badge>
-    );
-
-    return (
-      <StatusLine tone={tone} trailing={trailing}>
-        {summaryText}
-      </StatusLine>
-    );
-  };
 
   const renderAuthGuidance = () => {
     if (state.oauthRevoked) {
@@ -185,7 +152,19 @@ export function ModelSettingsPage({
       : undefined;
 
     return (
-      <Section title={t('模型选择', 'Model')} bare>
+      <details className="model-choice" open={!effectiveModelRef || effectiveUnavailable || !models.length}>
+        <summary>
+          <span className="model-choice-current" aria-live="polite">
+            <strong>{effectiveModelName || t('选择模型', 'Choose a model')}</strong>
+            <span>
+              <span>{effectiveProvider ? `${effectiveProvider} · ` : ''}{isCustomModel ? t('本 Bot 指定', 'Custom') : t('全局默认', 'Global default')}</span>
+              {effectiveUnavailable ? <Badge tone="warning">{t('不可用', 'Unavailable')}</Badge> : null}
+              {!effectiveModelRef ? <Badge tone="warning">{t('未配置', 'Not set')}</Badge> : null}
+              <span className="bs-save-status" role="status">{state.saving ? t('保存中…', 'Saving…') : state.notice}</span>
+            </span>
+          </span>
+          <ChevronDown aria-hidden="true" />
+        </summary>
         {catalog && api && identity ? (
           <ModelPicker
             catalog={catalog}
@@ -209,7 +188,7 @@ export function ModelSettingsPage({
               title={t('跟随全局默认', 'Follow global default')}
               subtitle={
                 globalName
-                  ? `${t('当前默认：', 'Current default: ')}${globalName}`
+                  ? globalName
                   : t('当前全局未设置默认模型', 'No global default model configured')
               }
               onClick={() => void state.selectModelRef(undefined)}
@@ -227,20 +206,7 @@ export function ModelSettingsPage({
             ))}
           </div>
         )}
-
-        {models.length > 0 ? (
-          <ActionBar align="start">
-            <button
-              type="button"
-              className="bs-link bs-model-link"
-              onClick={openCenterProviders}
-            >
-              {t('管理模型与服务商', 'Manage models & providers')}
-              <ExternalLink aria-hidden="true" />
-            </button>
-          </ActionBar>
-        ) : null}
-      </Section>
+      </details>
     );
   };
 
@@ -250,7 +216,7 @@ export function ModelSettingsPage({
       <Section
         title={t('思考强度', 'Thinking level')}
         bare
-        hint={t('越高越慎重、耗时越长；点击立即生效。', 'Higher is more deliberate; applies immediately on click.')}
+        hint={t('选择后立即生效。强度越高，响应越慢。', 'Applies immediately. Higher levels take longer.')}
       >
         <Chips
           label={t('思考强度', 'Thinking level')}
@@ -290,9 +256,8 @@ export function ModelSettingsPage({
 
     return (
       <Disclosure
-        title={t('高级工具调用方式', 'Advanced tool calling')}
+        title={t('工具调用方式', 'Tool calling')}
         summary={toolModeSummary}
-        defaultOpen={false}
       >
         <div className="bs-card">
           {options.map(option => (
@@ -316,12 +281,19 @@ export function ModelSettingsPage({
       {state.loading ? <LoadingState /> : null}
       {renderAuthGuidance()}
       <ErrorNotice error={state.error} onDismiss={state.dismissError} />
-      {renderReadinessSummary()}
-      {renderModelSection()}
-      {isAntigravity ? <p className="bs-muted">{t('Antigravity 会话内可直接切换其他 Antigravity 模型；跨服务商切换模型后无法继续原对话，需先 /clear 开启新会话。工具调用固定使用代码编排，历史不能编辑。',
+      {isAntigravity ? <p className="bs-auth-note">{t('Antigravity 会话内可直接切换其他 Antigravity 模型；跨服务商切换模型后无法继续原对话，需先 /clear 开启新会话。工具调用固定使用代码编排，历史不能编辑。',
         'You can switch between Antigravity models within the same session. After switching across providers, continuing the previous conversation will fail until you run /clear. Tool calling uses Code Mode and history cannot be edited.')}</p> : null}
+      {renderModelSection()}
       {renderThinkingSection()}
       {renderToolModeSection()}
+      {config && models.length > 0 ? (
+        <ActionBar align="start">
+          <button type="button" className="bs-link" onClick={openCenterProviders}>
+            {t('管理模型与服务商', 'Manage models & providers')}
+            <ExternalLink aria-hidden="true" />
+          </button>
+        </ActionBar>
+      ) : null}
     </>
   );
 

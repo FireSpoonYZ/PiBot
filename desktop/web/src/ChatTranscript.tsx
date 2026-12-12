@@ -15,18 +15,18 @@ import { ArrowDown, Code2, Copy, Pencil, Quote } from 'lucide-react';
 import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
+import { chatScrollMetrics, hasIncomingChatContent, type ChatScrollMetrics } from '../../../web/src/hub/chatScrollLogic';
+import { useReplyHandoff } from '../../../web/src/useReplyHandoff';
+import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
 import { ChatTurnMeta } from '../../../web/src/ChatTurnMeta';
-import { selectActiveLiveTool } from '../../../web/src/liveToolActivity';
+import { countAssistantToolCalls } from '../../../web/src/liveToolActivity';
+import { usePrimaryChatTurns } from '../../../web/src/usePrimaryChatTurns';
 import {
-  chatTurnsWithoutBotDm,
-  chatTurnsWithoutToolOutput,
   hasAssistantVisibleContent,
   isBotDmTurn,
-  isHiddenLiveChannel,
   liveAfterHistoryCutoff,
   mergePrimaryHistoryEntries,
   normalizeAttribution,
-  parseHistoryEntries,
   resolveAssistantCopyText,
   resolveAssistantFailureDetail,
   resolveHistoryCutoff,
@@ -62,6 +62,7 @@ import {
 } from '../../../web/src/chat-enhancements';
 import type { ChatDensity } from '../../../web/src/composer-enhancements';
 import { useStickToBottom } from '../../../web/src/layout/useStickToBottom';
+import { jumpToUnread } from '../../../web/src/gbot-ui/useVisibleReply';
 import { copyToClipboard } from '../../../web/src/center-admin/primitives';
 import {
   getViewportSafeBounds,
@@ -125,6 +126,7 @@ export interface ChatTranscriptProps {
   /** 统一工作状态（含本地乐观发送/停止投影），由 BotChats 唯一口径计算后传入；
    *  缺省（预览等无父级场景）按 idle 处理，不在此处二次推导。 */
   activity?: BotActivity | null;
+  submissionPending?: boolean;
   awaitingAnswer?: boolean;
   awaitingSecurityApproval?: boolean;
   isUploading?: boolean;
@@ -150,8 +152,7 @@ export interface ChatTranscriptProps {
   onQuoteReply?: (payload: SelectionQuotePayload) => void;
   /** 可选透出滚动容器 ref（供引用跳转等功能使用）。 */
   transcriptScrollRef?: RefObject<HTMLElement | null>;
-  boardResultId?: string;
-  onViewedResult?: (id: string) => void;
+  unreadAfter?: number;
   questionnaireRequestId?: string;
   onQuestionnaireFocused?: (id: string) => void;
   archived: boolean;
@@ -185,8 +186,6 @@ export interface ChatTranscriptProps {
 
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 
-/** 距离底部不足此值视为“用户正跟随最新流”；向上翻阅后新流不打断阅读。 */
-const NEAR_BOTTOM_PX = 72;
 const MAX_SCROLL_MEMORY_ENTRIES = 40;
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -209,14 +208,6 @@ function saveTranscriptScrollSnapshot(key: string, snapshot: TranscriptScrollSna
       transcriptScrollMemory.delete(oldestKey);
     }
   }
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
 }
 
 interface TurnContextMenuItem {
@@ -291,11 +282,17 @@ function TurnContextMenu({
     };
   }, [menu, onClose]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const firstItem = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    firstItem?.focus({ preventScroll: true });
-  }, [menu]);
+  useIsomorphicLayoutEffect(() => {
+    const panel = menuRef.current;
+    if (!menu || !panel || !coords) return;
+    const opener = document.activeElement;
+    panel.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    return () => {
+      if (panel.contains(document.activeElement) && opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [menu, Boolean(coords)]);
 
   if (!menu || typeof document === 'undefined' || !document.body) return null;
 
@@ -370,6 +367,7 @@ export function ChatTranscript({
   clearedThroughEntryId = 0,
   bot,
   activity = null,
+  submissionPending = false,
   awaitingAnswer = false,
   awaitingSecurityApproval = false,
   isUploading = false,
@@ -385,8 +383,7 @@ export function ChatTranscript({
   onActiveQuestionnaireChange,
   onQuoteReply,
   transcriptScrollRef,
-  boardResultId,
-  onViewedResult,
+  unreadAfter,
   questionnaireRequestId,
   onQuestionnaireFocused,
   archived,
@@ -437,7 +434,6 @@ export function ChatTranscript({
   const isBusy = effectiveLive?.busy === true;
   const liveActive = isBusy && !livePaused;
   const interactionDisabled = disabled || archived || livePaused;
-  const liveGeneratingText = typeof effectiveLive?.generation?.text === 'string' ? effectiveLive.generation.text : '';
   // 工作槽覆盖排队/准备/停止中/压缩阶段：Host 原生 isBusy 之外的统一口径由父级 activity 提供。
   const slotBusy = isBusy || (effectiveLive !== null && activity !== null && isBotActivityBusy(activity));
 
@@ -451,7 +447,7 @@ export function ChatTranscript({
 
   // LiveGeneration.attribution（同 id 的 raw data.attribution 已由 raw 覆盖）；
   // 仍在生成的活轮用它标记协作来源/方向，不混同普通用户答案。
-  const rawLiveAttribution = (effectiveLive?.generation as { attribution?: unknown } | null | undefined)?.attribution;
+  const rawLiveAttribution = effectiveLive?.generation?.attribution;
   const liveAttribution = useMemo(
     () => normalizeAttribution(rawLiveAttribution),
     [rawLiveAttribution],
@@ -462,56 +458,23 @@ export function ChatTranscript({
     [entries, effectiveLive?.history, effectiveClearedThrough, activeDurableWaits, livePaused],
   );
 
-  // 群聊（room）以及用户选择隐藏时的 Bot 间私聊（dm）不向主对话页吐出流式正文与工具名。
-  const liveIsCollaborative = isBusy && isHiddenLiveChannel(mergedItems, bot.botId, liveAttribution, hideBotDm);
-  const displayGeneratingText = liveIsCollaborative ? '' : liveGeneratingText;
-  const liveTools = effectiveLive?.tools;
-  const displayGeneratingBlocks = liveIsCollaborative ? undefined : effectiveLive?.generation?.blocks;
-
-  const allTurns = useMemo<ChatTurn[]>(() =>
-    parseHistoryEntries(mergedItems, effectiveClearedThrough, {
-      liveTools: asArray<Record<string, unknown>>(liveTools),
-      isBusy,
-      liveGeneratingText: displayGeneratingText,
-      liveGeneratingBlocks: displayGeneratingBlocks,
-      selfBotId: bot.botId,
-      liveAttribution,
-      trackAssistantTextEntries: true,
-      knownBots,
-      durableWaits: activeDurableWaits,
-    }),
-  [mergedItems, effectiveClearedThrough, liveTools, isBusy, displayGeneratingText, displayGeneratingBlocks, liveAttribution, bot.botId, knownBots, activeDurableWaits]);
-
-  const activeLiveTool = useMemo(() => {
-    if (livePaused || liveIsCollaborative || hideToolOutput) return null;
-    return selectActiveLiveTool(asArray<LiveTool>(effectiveLive?.tools), {
-      busy: isBusy,
-      generatingText: liveGeneratingText,
-      lingerLastSettled: false,
-      nestedPriority: true,
-    });
-  }, [effectiveLive?.tools, isBusy, liveGeneratingText, livePaused, liveIsCollaborative, hideToolOutput]);
+  const { visibleTurns, turnsAfterDmFilter, liveIsCollaborative, displayGeneratingText, activeLiveTool } = usePrimaryChatTurns({
+    items: mergedItems,
+    clearedAfterEntryId: effectiveClearedThrough,
+    selfBotId: bot.botId,
+    isBusy,
+    live: effectiveLive,
+    liveAttribution,
+    livePaused,
+    durableWaits: activeDurableWaits,
+    knownBots,
+    trackAssistantTextEntries: true,
+    hideBotDm,
+    hideToolOutput,
+  });
   const activeLiveToolName = activeLiveTool?.name ?? null;
 
-  const turnsAfterDmFilter = useMemo(
-    () => (hideBotDm ? chatTurnsWithoutBotDm(allTurns) : allTurns),
-    [allTurns, hideBotDm],
-  );
-
-  const visibleTurns = useMemo(
-    () =>
-      hideToolOutput
-        ? chatTurnsWithoutToolOutput(turnsAfterDmFilter, { preserveBotDmSendTo: !hideBotDm })
-        : turnsAfterDmFilter,
-    [turnsAfterDmFilter, hideBotDm, hideToolOutput],
-  );
-
   const searchQuery = search.trim();
-  const displayGroups = useMemo(
-    () => groupScheduleTurnsForDisplay(visibleTurns, { forceExpand: Boolean(searchQuery) }),
-    [visibleTurns, searchQuery],
-  );
-
   const userRailItems = useMemo<UserMessageRailItem[]>(() => {
     const items: UserMessageRailItem[] = [];
     for (const turn of visibleTurns) {
@@ -710,23 +673,10 @@ export function ChatTranscript({
   const latestTurnHasError = Boolean(latestTurn?.role === 'assistant' && latestTurn.error);
   const liveStale = effectiveClearedThrough > 0 && live !== null && effectiveLive === null;
   const phaseFailed = !liveStale && activity?.phase === 'failed';
-  const latestAssistantToolCount = useMemo(() => {
-    let turnToolCount = 0;
-    if (latestTurn?.role === 'assistant') {
-      if (latestTurn.tools && latestTurn.tools.length > 0) {
-        turnToolCount = latestTurn.tools.length;
-      } else if (latestTurn.blocks && latestTurn.blocks.length > 0) {
-        for (const block of latestTurn.blocks) {
-          if (block.kind === 'tools') turnToolCount += block.tools.length;
-        }
-      }
-    }
-    if (isBusy && !liveIsCollaborative) {
-      const liveToolCount = asArray<LiveTool>(effectiveLive?.tools).length;
-      return Math.max(turnToolCount, liveToolCount);
-    }
-    return turnToolCount;
-  }, [latestTurn, isBusy, liveIsCollaborative, effectiveLive?.tools]);
+  const latestAssistantToolCount = useMemo(
+    () => countAssistantToolCalls(latestTurn, liveActive && !liveIsCollaborative ? effectiveLive?.tools : undefined),
+    [latestTurn, liveActive, liveIsCollaborative, effectiveLive?.tools],
+  );
   const hasPendingSecurityApprovalTool = useMemo(() => {
     if (interactionDisabled || liveStale || !liveActive) return false;
     const tools = asArray<LiveTool>(effectiveLive?.tools);
@@ -765,6 +715,16 @@ export function ChatTranscript({
     [showFusedFailure, fusedFailureDetail],
   );
 
+  const renderTurns = useReplyHandoff(
+    visibleTurns, JSON.stringify([viewMemoryKey, scopeKey, effectiveClearedThrough, hideToolOutput, hideBotDm]), effectiveLive,
+    typeof document !== 'undefined' && !document.hidden && !interactionDisabled && !liveRecovering && !error &&
+      !submissionPending && !admissionError && !slotFailure && !editingEntryId && !awaitingAnswer && !effectiveAwaitingSecurityApproval,
+  );
+  const displayGroups = useMemo(
+    () => groupScheduleTurnsForDisplay(renderTurns, { forceExpand: Boolean(searchQuery) }),
+    [renderTurns, searchQuery],
+  );
+
   // 共享 stick-to-bottom 滚动物理（同时监听容器与内容高度）+ 每 Bot 有界阅读位置记忆。
   const scrollRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -777,13 +737,14 @@ export function ChatTranscript({
     },
     [transcriptScrollRef],
   );
-  const initialSavedSnapshot = transcriptScrollMemory.get(viewMemoryKey);
+  const initialSnapshot = useMemo(
+    () => transcriptScrollMemory.get(viewMemoryKey) ?? { scrollTop: 0, stuck: true },
+    [viewMemoryKey],
+  );
   const pendingRestoreRef = useRef<{ key: string; snapshot: TranscriptScrollSnapshot } | null>(
-    initialSavedSnapshot ? { key: viewMemoryKey, snapshot: initialSavedSnapshot } : null,
+    { key: viewMemoryKey, snapshot: initialSnapshot },
   );
-  const latestScrollSnapshotRef = useRef<TranscriptScrollSnapshot>(
-    initialSavedSnapshot ?? { scrollTop: 0, stuck: true },
-  );
+  const latestScrollSnapshotRef = useRef(initialSnapshot);
 
   const handleStickChange = useCallback((stuck: boolean) => {
     if (stuck) {
@@ -798,8 +759,7 @@ export function ChatTranscript({
     setStuck,
     handleScroll,
   } = useStickToBottom(scrollRef, contentRef, {
-    thresholdPx: NEAR_BOTTOM_PX,
-    initialStuck: initialSavedSnapshot ? initialSavedSnapshot.stuck : true,
+    initialStuck: initialSnapshot.stuck,
     onStickChange: handleStickChange,
   });
 
@@ -825,20 +785,13 @@ export function ChatTranscript({
   useIsomorphicLayoutEffect(() => {
     if (prevMemoryKeyRef.current !== viewMemoryKey) {
       prevMemoryKeyRef.current = viewMemoryKey;
-      const saved = transcriptScrollMemory.get(viewMemoryKey);
-      if (saved) {
-        pendingRestoreRef.current = { key: viewMemoryKey, snapshot: saved };
-        latestScrollSnapshotRef.current = saved;
-        setStuck(saved.stuck);
-      } else {
-        pendingRestoreRef.current = null;
-        latestScrollSnapshotRef.current = { scrollTop: 0, stuck: true };
-        setStuck(true);
-      }
+      pendingRestoreRef.current = { key: viewMemoryKey, snapshot: initialSnapshot };
+      latestScrollSnapshotRef.current = initialSnapshot;
+      setStuck(initialSnapshot.stuck);
       setHasUnseenBelow(false);
       setTurnMenu(null);
     }
-  }, [viewMemoryKey, setStuck]);
+  }, [viewMemoryKey, initialSnapshot, setStuck]);
 
   useIsomorphicLayoutEffect(() => {
     const pending = pendingRestoreRef.current;
@@ -856,58 +809,28 @@ export function ChatTranscript({
     }
   }, [viewMemoryKey, loading, visibleTurns.length, scrollToBottom, setStuck]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     return () => {
       if (pendingRestoreRef.current?.key === viewMemoryKey) return;
-      const el = scrollRef.current;
-      const snapshot: TranscriptScrollSnapshot = el
-        ? { scrollTop: el.scrollTop, stuck: isStuckRef.current }
-        : latestScrollSnapshotRef.current;
-      saveTranscriptScrollSnapshot(viewMemoryKey, snapshot);
+      // The DOM may already be clamped to the next Bot's shorter transcript.
+      saveTranscriptScrollSnapshot(viewMemoryKey, {
+        scrollTop: latestScrollSnapshotRef.current.scrollTop,
+        stuck: isStuckRef.current,
+      });
     };
   }, [viewMemoryKey, isStuckRef]);
 
-  const tailSignature = `${visibleTurns.length}:${lastTurn?.id ?? ''}:${lastTurn?.text.length ?? 0}:${lastTurn?.tools?.length ?? 0}:${lastTurn?.error ?? ''}:${displayGeneratingText.length}:${activeLiveToolName ?? ''}:${showFusedFailure ? 1 : 0}`;
-  const prevTailSigRef = useRef<{ key: string; sig: string; hadTurns: boolean } | null>(null);
-
+  const metrics = chatScrollMetrics(viewMemoryKey, renderTurns, displayGeneratingText.length, activeLiveToolName, slotFailure);
+  const prevMetricsRef = useRef<ChatScrollMetrics | null>(null);
   useEffect(() => {
-    const prev = prevTailSigRef.current;
-    const hadTurns = visibleTurns.length > 0;
-    prevTailSigRef.current = { key: viewMemoryKey, sig: tailSignature, hadTurns };
-    if (pendingRestoreRef.current?.key === viewMemoryKey) return;
-    if (isStuckRef.current) {
-      scrollToBottom({ behavior: 'auto' });
-      return;
-    }
-    if (prev && prev.key === viewMemoryKey && prev.hadTurns && prev.sig !== tailSignature && hadTurns) {
+    const prev = prevMetricsRef.current;
+    prevMetricsRef.current = metrics;
+    if (pendingRestoreRef.current?.key === viewMemoryKey || isStuckRef.current) return;
+    if (prev?.targetKey === viewMemoryKey && prev.turnsCount && metrics.turnsCount && hasIncomingChatContent(prev, metrics)) {
       setHasUnseenBelow(true);
     }
-  }, [viewMemoryKey, tailSignature, visibleTurns.length, isStuckRef, scrollToBottom]);
-
-  useEffect(() => {
-    const root = scrollRef.current;
-    if (!root || !boardResultId || !onViewedResult || loading || error || disabled ||
-        typeof IntersectionObserver !== 'function') return;
-    const blocks = root.querySelectorAll(`[data-assistant-entry-id="${CSS.escape(boardResultId)}"]`);
-    if (!blocks.length) return;
-    let watching = true;
-    // Report the first positive intersection even when the block initially touches the viewport edge.
-    const observer = new IntersectionObserver((entries) => {
-      if (!watching || document.hidden || !root.isConnected || root.dataset.boardResultId !== boardResultId) return;
-      if (entries.some(({ target, intersectionRect }) =>
-        intersectionRect.width > 0 && intersectionRect.height > 0 && root.contains(target),
-      )) {
-        observer.disconnect();
-        watching = false;
-        onViewedResult(boardResultId);
-      }
-    }, { root, threshold: [0, Number.EPSILON] });
-    blocks.forEach(block => observer.observe(block));
-    return () => {
-      watching = false;
-      observer.disconnect();
-    };
-  }, [boardResultId, onViewedResult, visibleTurns, loading, error, disabled]);
+  }, [viewMemoryKey, metrics.turnsCount, metrics.latestTurnId, metrics.latestTurnLen, metrics.latestTurnTools,
+    metrics.generatingLen, metrics.liveToolName, metrics.failureNotice, isStuckRef]);
 
   useEffect(() => {
     if (!questionnaireRequestId || !onQuestionnaireFocused || interactionDisabled || loading || document.hidden) return;
@@ -1041,7 +964,7 @@ export function ChatTranscript({
       : -1;
 
   const renderSingleTurn = (turn: ChatTurn, turnIdx: number) => {
-    const isLastAssistantTurn = turn.role === 'assistant' && turnIdx === visibleTurns.length - 1;
+    const isLastAssistantTurn = turn.role === 'assistant' && turnIdx === renderTurns.length - 1;
     const showTurnDuration =
       turn.role === 'assistant' &&
       typeof turn.durationMs === 'number' &&
@@ -1143,7 +1066,7 @@ export function ChatTranscript({
       const dmSummary = resolveBotDmTurnSummary(turn, visibleTurns, turnIdx, t);
       return (
         <div
-          key={turn.id}
+          key={turn.renderKey ?? turn.id}
           data-turn-id={turn.id}
           className={`bot-chat-turn is-bot-dm${turn.isStreaming ? ' is-streaming' : ''}`}
           onContextMenu={(event) => handleTurnContextMenu(event, turn, dmSummary.copyText, false)}
@@ -1206,7 +1129,7 @@ export function ChatTranscript({
 
     return (
       <div
-        key={turn.id}
+        key={turn.renderKey ?? turn.id}
         data-turn-id={turn.id}
         className={`bot-chat-turn${turn.isStreaming ? ' is-streaming' : ''}`}
         onContextMenu={(event) => handleTurnContextMenu(event, turn, copyText, canEditThisTurn)}
@@ -1253,6 +1176,11 @@ export function ChatTranscript({
     );
   };
 
+  const showHistoryStart = visibleTurns.length === 0 && !displayGeneratingText &&
+    !hasMore && !error && !disabled && !livePaused && !liveRecovering &&
+    !slotBusy && !submissionPending && !isUploading && !awaitingAnswer && !effectiveAwaitingSecurityApproval &&
+    !slotFailure && !admissionError && (loading || (!latestTurn && !searchQuery));
+
   return (
     <>
       <div className="desktop-transcript-shell" data-chat-density={density}>
@@ -1271,50 +1199,34 @@ export function ChatTranscript({
           className="desktop-transcript bot-chat-messages"
           ref={setScrollNode}
           onScroll={handleTranscriptScroll}
-          data-board-result-id={!loading && !error && !disabled ? boardResultId : undefined}
-          aria-label={t('对话消息', 'Conversation')}
+          aria-label={t('对话消息', 'Conversation messages')}
         >
-          <div ref={contentRef} className="desktop-transcript-content">
-            {hasMore || loading || error ? (
+          <div key={viewMemoryKey} ref={contentRef} className="desktop-transcript-content">
+            {hasMore ? (
               <div className="desktop-transcript-pager">
-                {hasMore ? (
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={loading}
-                    onClick={onLoadMore}
-                  >
-                    {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
-                  </button>
-                ) : null}
-                {loading && !hasMore ? (
-                  <span className="desktop-transcript-pager-status">{t('加载中…', 'Loading…')}</span>
-                ) : null}
-                <ErrorNotice
-                  compact
-                  error={error ?? undefined}
-                  actionLabel={error && onRetry ? t('重试', 'Retry') : undefined}
-                  onAction={onRetry}
-                />
+                <button type="button" className="quiet-button" disabled={loading} onClick={onLoadMore}>
+                  {loading ? t('加载中…', 'Loading…') : t('加载更多消息', 'Load more messages')}
+                </button>
               </div>
             ) : null}
 
-            {visibleTurns.length === 0 && !displayGeneratingText ? (
-              <div className="desktop-transcript-empty bot-chat-empty">
-                <GrokBotEmptyHero
-                  botKey={botKey}
-                  preset={avatarPreset}
-                  roleName={bot.role}
-                  isPrimary={bot.isPrimary}
-                  starBadge={bot.isPrimary}
-                  platformBadge={platformBadge}
-                  offline={disabled}
-                  size={84}
-                />
-                <h2>{bot.role}</h2>
-                <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
-                {emptyActions && !loading && !error ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
-              </div>
+            {showHistoryStart ? (
+              <ChatHistoryStart loading={loading}>
+                <div className="desktop-transcript-empty bot-chat-empty">
+                  <GrokBotEmptyHero
+                    botKey={botKey}
+                    preset={avatarPreset}
+                    roleName={bot.role}
+                    isPrimary={bot.isPrimary}
+                    starBadge={bot.isPrimary}
+                    platformBadge={platformBadge}
+                    size={84}
+                  />
+                  <h2>{bot.role}</h2>
+                  <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
+                  {emptyActions ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
+                </div>
+              </ChatHistoryStart>
             ) : (
               displayGroups.map((group) => {
                 if (group.kind === 'schedule-fold-group') {
@@ -1353,7 +1265,7 @@ export function ChatTranscript({
             )}
 
             {livePaused && !liveRecovering ? (
-              <div className="grok-working-slot-paused" style={{ minHeight: 36 }} aria-hidden="true" />
+              <div className="grok-working-slot-paused" style={{ minHeight: 44 }} aria-hidden="true" />
             ) : (
               <GrokBotWorkingSlot
                 key={botKey}
@@ -1375,7 +1287,6 @@ export function ChatTranscript({
                 queuedCount={livePaused ? 0 : (effectiveLive?.queuedCount ?? 0)}
                 hasError={livePaused ? false : (latestTurnHasError || phaseFailed)}
                 isUploading={Boolean(isUploading)}
-                isLoadingHistory={Boolean(loading && visibleTurns.length === 0)}
                 awaitingResponse={livePaused ? false : Boolean(awaitingAnswer)}
                 awaitingSecurityApproval={livePaused ? false : effectiveAwaitingSecurityApproval}
                 toolCount={livePaused ? 0 : latestAssistantToolCount}
@@ -1402,14 +1313,15 @@ export function ChatTranscript({
             className={`desktop-jump-latest${hasUnseenBelow ? ' has-new' : ''}`}
             onClick={() => {
               setHasUnseenBelow(false);
+              if (hasUnseenBelow && jumpToUnread(scrollRef.current, unreadAfter)) return;
               scrollToBottom({
-                behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                behavior: 'smooth',
                 forceStick: true,
               });
             }}
-            aria-label={hasUnseenBelow ? t('查看最新消息', 'Jump to new messages') : t('回到底部', 'Scroll to bottom')}
+            aria-label={hasUnseenBelow ? t('查看新消息', 'Jump to new messages') : t('回到底部', 'Jump to latest')}
           >
-            <ArrowDown size={14} aria-hidden="true" />
+            <ArrowDown size={18} aria-hidden="true" />
             <span>{hasUnseenBelow ? t('新消息', 'New messages') : t('回到底部', 'Jump to latest')}</span>
           </button>
         ) : null}
@@ -1420,6 +1332,17 @@ export function ChatTranscript({
           disabled={archived || !onQuoteReply}
         />
       </div>
+      {error ? (
+        <div className="desktop-transcript-error">
+          <ErrorNotice
+            compact
+            error={error}
+            title={loading ? t('重试中…', 'Retrying…') : undefined}
+            actionLabel={t('重试', 'Retry')}
+            onAction={loading ? undefined : onRetry}
+          />
+        </div>
+      ) : null}
       <TurnContextMenu menu={turnMenu} onClose={() => setTurnMenu(null)} />
       <FilePreviewModal
         file={previewFile}

@@ -94,10 +94,10 @@ export function formatCrossBackendSwitchMessage(
   t: MemoryTranslateFn,
 ): string {
   if (prevMode === 'file' && nextMode === 'hindsight') {
-    return t('已切换至 Hindsight Base：原本地文件记忆（notes.json）仍会保留在设备中，两种后端数据相互独立，切换不会自动迁移或删除。', 'Switched to Hindsight Base: existing local file notes (notes.json) remain untouched on the device. Both backends stay independent without automatic migration or deletion.');
+    return t('使用 Hindsight 后，设备上的 notes.json 仍独立保存，不会自动迁移或删除。', 'Hindsight keeps local notes (notes.json) separate. Switching won’t move or delete them.');
   }
   if (prevMode === 'hindsight' && nextMode === 'file') {
-    return t('已切换至文件 Base：原 Hindsight 远端记忆库保持不变，两种后端数据相互独立，切换不会自动迁移或删除。', 'Switched to File Base: existing remote Hindsight memory remains untouched. Both backends stay independent without automatic migration or deletion.');
+    return t('使用文件记忆后，远端 Hindsight 记忆仍独立保存，不会自动迁移或删除。', 'File Base keeps remote Hindsight memories separate. Switching won’t move or delete them.');
   }
   return '';
 }

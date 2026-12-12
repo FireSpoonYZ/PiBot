@@ -255,9 +255,11 @@ public final class CenterFileTransferService extends Service {
             summary = getString(R.string.center_file_transfer_done_single,
                     lastSucceededName != null ? lastSucceededName : "");
         } else if (succeeded == total && total > 1) {
-            summary = getString(R.string.center_file_transfer_done_multi, succeeded);
+            summary = getResources().getQuantityString(
+                    R.plurals.center_file_transfer_done_multi, total, total);
         } else if (succeeded > 0 && failed > 0) {
-            summary = getString(R.string.center_file_transfer_partial, succeeded, total);
+            summary = getResources().getQuantityString(
+                    R.plurals.center_file_transfer_partial, total, succeeded, total);
         } else {
             summary = getString(R.string.center_file_transfer_failed,
                     firstError != null && !firstError.isEmpty() ? firstError : "网络或服务异常");

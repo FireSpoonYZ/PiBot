@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AtSign,
+  ChevronDown,
   Download,
   FolderOpen,
   LayoutGrid,
@@ -16,7 +17,6 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react';
@@ -184,7 +184,7 @@ function errMsg(err: unknown, fallback: string): string {
   return fallback;
 }
 
-function useNarrowViewport(compact: boolean): boolean {
+function useNarrowViewport(compact: boolean, panel: { current: HTMLDivElement | null }): boolean {
   const [narrow, setNarrow] = useState<boolean>(() => {
     if (compact) return true;
     if (typeof window === 'undefined') return false;
@@ -196,6 +196,12 @@ function useNarrowViewport(compact: boolean): boolean {
       setNarrow(true);
       return;
     }
+    // The Center rail and desktop sidebar can leave a narrow panel in a wide window.
+    if (panel.current && typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 720));
+      observer.observe(panel.current);
+      return () => observer.disconnect();
+    }
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mql = window.matchMedia('(max-width: 820px)');
     setNarrow(mql.matches);
@@ -205,7 +211,7 @@ function useNarrowViewport(compact: boolean): boolean {
       return () => mql.removeEventListener('change', onChange);
     }
     return undefined;
-  }, [compact]);
+  }, [compact, panel]);
 
   return narrow;
 }
@@ -221,7 +227,11 @@ export function FilesPanel({
   className,
 }: FilesPanelProps) {
   const t = useText();
-  const useModalForPreview = useNarrowViewport(compact);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+  const useModalForPreview = useNarrowViewport(compact, panelRef);
 
   const [items, setItems] = useState<CenterFileRecord[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -236,7 +246,6 @@ export function FilesPanel({
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
 
   const [uploads, setUploads] = useState<CenterFileUploadProgress[]>([]);
   const retryFilesRef = useRef<Map<string, File>>(new Map());
@@ -520,9 +529,9 @@ export function FilesPanel({
     [loadPolicy, maxFileMiB, policy, policySaving, quotaGiB, t, transport],
   );
 
-  const filterChips: readonly { id: UiKindFilter; label: string }[] = useMemo(
+  const fileKinds: readonly { id: UiKindFilter; label: string }[] = useMemo(
     () => [
-      { id: 'all', label: t('全部', 'All') },
+      { id: 'all', label: t('全部类型', 'All types') },
       { id: 'doc', label: t('文档', 'Docs') },
       { id: 'image', label: t('图片', 'Images') },
       { id: 'data', label: t('表格数据', 'Data') },
@@ -574,10 +583,16 @@ export function FilesPanel({
 
   const handleSelectFile = (file: CenterFileRecord) => {
     setSelectedId(file.fileId);
-    if (useModalForPreview) {
-      setModalOpen(true);
-    }
   };
+
+  const closeDrawer = () => {
+    setSelectedId(null);
+    (openerRef.current?.isConnected ? openerRef.current : searchRef.current)?.focus();
+  };
+
+  useEffect(() => {
+    if (selectedId && !useModalForPreview) drawerRef.current?.focus({ preventScroll: true });
+  }, [selectedId, useModalForPreview]);
 
   const handleFileRenamed = (updated: CenterFileRecord) => {
     setItems(prev => prev.map(item => (item.fileId === updated.fileId ? updated : item)));
@@ -586,15 +601,20 @@ export function FilesPanel({
   const handleFileDeleted = (fileId: string) => {
     setItems(prev => prev.filter(item => item.fileId !== fileId));
     if (selectedId === fileId) {
+      const row = openerRef.current;
+      const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
       setSelectedId(null);
-      setModalOpen(false);
+      requestAnimationFrame(() => {
+        if (adjacent instanceof HTMLElement && adjacent.isConnected) adjacent.focus();
+        else panelRef.current?.focus();
+      });
     }
     void loadPolicy();
   };
 
   if (!transport) {
     return (
-      <div className={['cf-panel', compact ? 'is-compact' : '', className].filter(Boolean).join(' ')}>
+      <div ref={panelRef} className={['cf-panel', compact ? 'is-compact' : '', className].filter(Boolean).join(' ')}>
         <div className="cf-empty">
           <div className="cf-empty-icon" aria-hidden="true">
             <FolderOpen size={22} />
@@ -614,9 +634,59 @@ export function FilesPanel({
       : 0;
   const quotaTone = usedPct >= 95 ? 'is-danger' : usedPct >= 85 ? 'is-warn' : '';
   const showPolicyEditorToggle = Boolean(canEditPolicy && transport.setPolicy);
+  const grid = viewMode === 'grid' && !compact;
+  const switchViewLabel = grid ? t('切换到列表视图', 'Switch to list view') : t('切换到网格视图', 'Switch to grid view');
+
+  const renderFile = (file: CenterFileRecord) => (
+    <>
+      <span className="cf-file-icon-box" aria-hidden="true">
+        <FileKindIcon kind={file.kind} size={22} />
+      </span>
+      <div className="cf-file-main">
+        <div className="cf-file-name" title={file.name}>
+          <span className="sr-only">{t('查看文件：', 'Inspect file: ')}</span>{file.name}
+        </div>
+        <div className="cf-file-meta">
+          <span className="cf-file-badge">{getFileBadgeLabel(file)}</span>
+          <span>{formatFileSize(file.sizeBytes)}</span>
+          {file.createdAt && <time dateTime={file.createdAt}>{formatShortTime(file.createdAt)}</time>}
+        </div>
+      </div>
+      <div className="cf-file-actions">
+        {onQuoteInChat && (
+          <button
+            type="button"
+            className="ui-icon-btn is-ghost"
+            title={t('在对话中引用', 'Quote in chat')}
+            aria-label={t(`在对话中引用 ${file.name}`, `Quote ${file.name} in chat`)}
+            onClick={e => {
+              e.stopPropagation();
+              onQuoteInChat(file);
+            }}
+          >
+            <AtSign size={18} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className="ui-icon-btn is-ghost"
+          title={t('下载', 'Download')}
+          aria-label={t(`下载 ${file.name}`, `Download ${file.name}`)}
+          onClick={e => {
+            e.stopPropagation();
+            void handleQuickDownload(file);
+          }}
+        >
+          <Download size={18} aria-hidden="true" />
+        </button>
+      </div>
+    </>
+  );
 
   return (
     <div
+      ref={panelRef}
+      tabIndex={-1}
       className={['cf-panel', compact ? 'is-compact' : '', className].filter(Boolean).join(' ')}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -647,17 +717,17 @@ export function FilesPanel({
       <header className="cf-panel-header">
         <div className="cf-panel-header-top">
           <div className="cf-panel-title-wrap">
-            <h2 className="cf-panel-title">{t('中心文件库', 'Center Files')}</h2>
-            <span className="cf-panel-count">
+            <h1 className="cf-panel-title">{t('文件', 'Files')}</h1>
+            <span className="cf-panel-count" role="status">
               {t(`${visibleItems.length} 项`, `${visibleItems.length} items`)}
             </span>
           </div>
 
           <div className="cf-panel-header-actions">
-            {showPolicyEditorToggle ? (
+            {policy && (
               <button
                 type="button"
-                className="cf-btn is-ghost is-sm"
+                className={`ui-btn is-ghost cf-storage-toggle ${quotaTone}`}
                 aria-expanded={policyOpen}
                 onClick={() => {
                   setPolicyError('');
@@ -665,36 +735,37 @@ export function FilesPanel({
                   setPolicyOpen(prev => !prev);
                 }}
               >
-                <SlidersHorizontal size={13} aria-hidden="true" />
-                <span>{t('配额策略', 'Quota')}</span>
+                {showPolicyEditorToggle ? t('配额', 'Quota') : t('空间', 'Storage')}
+                {quotaTone && t(` · 已用 ${usedPct}%`, ` · ${usedPct}% used`)}
+                <ChevronDown size={18} aria-hidden="true" />
               </button>
-            ) : null}
+            )}
 
             <button
               type="button"
-              className="cf-btn is-ghost is-icon is-sm"
+              className="ui-icon-btn is-ghost"
               aria-label={t('刷新文件列表', 'Refresh files')}
               title={t('刷新文件列表', 'Refresh files')}
               disabled={loading}
               onClick={refreshAll}
             >
-              <RefreshCw size={14} className={loading ? 'cf-spin' : undefined} aria-hidden="true" />
+              <RefreshCw size={18} className={loading ? 'cf-spin' : undefined} aria-hidden="true" />
             </button>
 
             {canUploadAny ? (
               <button
                 type="button"
-                className="cf-btn is-primary is-sm"
+                className="ui-btn is-primary"
                 onClick={() => void handleUploadButtonClick()}
               >
-                <Upload size={13} aria-hidden="true" />
-                <span>{t('上传文件', 'Upload')}</span>
+                <Upload size={18} aria-hidden="true" />
+                <span>{t('上传', 'Upload')}</span>
               </button>
             ) : null}
           </div>
         </div>
 
-        {policy ? (
+        {policy && policyOpen ? (
           <div className="cf-quota-row">
             <div className="cf-quota-meta">
               <span>
@@ -707,7 +778,14 @@ export function FilesPanel({
                 {t(`单文件上限 ${formatFileSize(policy.maxFileBytes)}`, `Max file ${formatFileSize(policy.maxFileBytes)}`)}
               </span>
             </div>
-            <div className="cf-quota-track" role="progressbar" aria-valuenow={usedPct} aria-valuemin={0} aria-valuemax={100}>
+            <div
+              className="cf-quota-track"
+              role="progressbar"
+              aria-label={t('文件库空间用量（含上传中）', 'File storage used, including uploads in progress')}
+              aria-valuenow={usedPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
               <div className={`cf-quota-fill ${quotaTone}`} style={{ width: `${usedPct}%` }} />
             </div>
           </div>
@@ -755,7 +833,7 @@ export function FilesPanel({
               <span className="cf-policy-hint">
                 {t('调低单文件上限不影响已有文件；总配额不能低于当前已用空间。', 'Lowering max file size keeps existing files; quota cannot be below current usage.')}
               </span>
-              <button type="submit" className="cf-btn is-primary is-sm" disabled={policySaving}>
+              <button type="submit" className="ui-btn is-primary" disabled={policySaving}>
                 {policySaving ? t('保存中…', 'Saving…') : t('保存策略', 'Save policy')}
               </button>
             </div>
@@ -764,67 +842,50 @@ export function FilesPanel({
       </header>
 
       <div className="cf-toolbar">
-        <div className="cf-toolbar-top">
-          <div className="cf-search-box">
-            <Search size={14} className="cf-search-icon" aria-hidden="true" />
-            <input
-              type="search"
-              className="cf-search-input"
-              value={searchInput}
-              placeholder={t('按文件名搜索…', 'Search by file name…')}
-              aria-label={t('按文件名搜索', 'Search by file name')}
-              onChange={e => setSearchInput(e.target.value)}
-            />
-            {searchInput ? (
-              <button
-                type="button"
-                className="cf-search-clear"
-                aria-label={t('清空搜索', 'Clear search')}
-                onClick={() => setSearchInput('')}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-
-          {!compact ? (
-            <div className="cf-view-toggle" role="group" aria-label={t('视图切换', 'View mode')}>
-              <button
-                type="button"
-                className={`cf-view-toggle-btn${viewMode === 'list' ? ' is-active' : ''}`}
-                aria-pressed={viewMode === 'list'}
-                aria-label={t('列表视图', 'List view')}
-                title={t('列表视图', 'List view')}
-                onClick={() => setViewMode('list')}
-              >
-                <List size={15} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={`cf-view-toggle-btn${viewMode === 'grid' ? ' is-active' : ''}`}
-                aria-pressed={viewMode === 'grid'}
-                aria-label={t('网格视图', 'Grid view')}
-                title={t('网格视图', 'Grid view')}
-                onClick={() => setViewMode('grid')}
-              >
-                <LayoutGrid size={15} aria-hidden="true" />
-              </button>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="cf-filter-chips" role="group" aria-label={t('按文件类型筛选', 'Filter by file kind')}>
-          {filterChips.map(chip => (
+        <div className="cf-search-box">
+          <Search size={18} aria-hidden="true" />
+          <input
+            ref={searchRef}
+            type="search"
+            value={searchInput}
+            placeholder={t('搜索文件', 'Search files')}
+            aria-label={t('按文件名搜索', 'Search by file name')}
+            onChange={e => setSearchInput(e.target.value)}
+          />
+          {searchInput && (
             <button
-              key={chip.id}
               type="button"
-              aria-pressed={kindFilter === chip.id}
-              className={`cf-filter-chip${kindFilter === chip.id ? ' is-active' : ''}`}
-              onClick={() => setKindFilter(chip.id)}
+              className="ui-icon-btn is-ghost"
+              aria-label={t('清空搜索', 'Clear search')}
+              onClick={() => {
+                setSearchInput('');
+                searchRef.current?.focus();
+              }}
             >
-              {chip.label}
+              <X size={18} aria-hidden="true" />
             </button>
-          ))}
+          )}
+        </div>
+        <div className="cf-view-options">
+          <select
+            className="cf-kind-select"
+            aria-label={t('按文件类型筛选', 'Filter by file type')}
+            value={kindFilter}
+            onChange={e => setKindFilter(e.target.value as UiKindFilter)}
+          >
+            {fileKinds.map(kind => <option key={kind.id} value={kind.id}>{kind.label}</option>)}
+          </select>
+          {!compact && (
+            <button
+              type="button"
+              className="ui-icon-btn is-ghost"
+              aria-label={switchViewLabel}
+              title={switchViewLabel}
+              onClick={() => setViewMode(grid ? 'list' : 'grid')}
+            >
+              {grid ? <List aria-hidden="true" /> : <LayoutGrid aria-hidden="true" />}
+            </button>
+          )}
         </div>
       </div>
 
@@ -838,8 +899,8 @@ export function FilesPanel({
       {panelError ? (
         <div className="cf-banner is-danger" role="alert">
           <span>{panelError}</span>
-          <button type="button" className="cf-btn is-ghost is-icon is-sm" onClick={() => setPanelError('')}>
-            <X size={13} aria-hidden="true" />
+          <button type="button" className="ui-icon-btn is-ghost" aria-label={t('关闭错误提示', 'Dismiss error')} onClick={() => setPanelError('')}>
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
       ) : null}
@@ -847,8 +908,8 @@ export function FilesPanel({
       {panelNotice ? (
         <div className="cf-banner is-success" role="status">
           <span>{panelNotice}</span>
-          <button type="button" className="cf-btn is-ghost is-icon is-sm" onClick={() => setPanelNotice('')}>
-            <X size={13} aria-hidden="true" />
+          <button type="button" className="ui-icon-btn is-ghost" aria-label={t('关闭提示', 'Dismiss notice')} onClick={() => setPanelNotice('')}>
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
       ) : null}
@@ -856,7 +917,7 @@ export function FilesPanel({
       {loadError ? (
         <div className="cf-banner is-danger" role="alert">
           <span>{loadError}</span>
-          <button type="button" className="cf-btn is-sm" onClick={refreshAll}>
+          <button type="button" className="ui-btn is-secondary" onClick={refreshAll}>
             {t('重试', 'Retry')}
           </button>
         </div>
@@ -889,8 +950,9 @@ export function FilesPanel({
               {debouncedQuery || kindFilter !== 'all' ? (
                 <button
                   type="button"
-                  className="cf-btn is-sm"
+                  className="ui-btn is-secondary"
                   onClick={() => {
+                    searchRef.current?.focus();
                     setSearchInput('');
                     setDebouncedQuery('');
                     setKindFilter('all');
@@ -898,18 +960,9 @@ export function FilesPanel({
                 >
                   {t('重置筛选', 'Clear filters')}
                 </button>
-              ) : canUploadAny ? (
-                <button
-                  type="button"
-                  className="cf-btn is-primary is-sm"
-                  onClick={() => void handleUploadButtonClick()}
-                >
-                  <Upload size={13} aria-hidden="true" />
-                  <span>{t('上传首个文件', 'Upload first file')}</span>
-                </button>
               ) : null}
             </div>
-          ) : viewMode === 'grid' && !compact ? (
+          ) : grid ? (
             <div className="cf-file-grid" role="list" aria-label={t('文件列表', 'Files')}>
               {visibleItems.map(file => {
                 const isSelected = selectedId === file.fileId;
@@ -918,6 +971,8 @@ export function FilesPanel({
                     key={file.fileId}
                     role="listitem"
                     className={`cf-file-card${isSelected ? ' is-selected' : ''}`}
+                    ref={isSelected ? openerRef : undefined}
+                    aria-current={isSelected || undefined}
                     tabIndex={0}
                     onClick={() => handleSelectFile(file)}
                     onKeyDown={e => {
@@ -928,49 +983,7 @@ export function FilesPanel({
                       }
                     }}
                   >
-                    <div className="cf-file-card-top">
-                      <span className="cf-file-icon-box" aria-hidden="true">
-                        <FileKindIcon kind={file.kind} size={18} />
-                      </span>
-                      <span className="cf-file-badge">{getFileBadgeLabel(file)}</span>
-                    </div>
-                    <div className="cf-file-main">
-                      <div className="cf-file-name" title={file.name}>
-                        {file.name}
-                      </div>
-                      <div className="cf-file-meta">
-                        <span>{formatFileSize(file.sizeBytes)}</span>
-                        {file.createdAt ? <span>· {formatShortTime(file.createdAt)}</span> : null}
-                      </div>
-                    </div>
-                    <div className="cf-file-card-footer">
-                      {onQuoteInChat ? (
-                        <button
-                          type="button"
-                          className="cf-btn is-ghost is-icon is-sm"
-                          title={t('去对话 @引用', 'Quote in chat')}
-                          aria-label={t(`去对话引用 ${file.name}`, `Quote ${file.name} in chat`)}
-                          onClick={e => {
-                            e.stopPropagation();
-                            onQuoteInChat(file);
-                          }}
-                        >
-                          <AtSign size={14} aria-hidden="true" />
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="cf-btn is-ghost is-icon is-sm"
-                        title={t('下载', 'Download')}
-                        aria-label={t(`下载 ${file.name}`, `Download ${file.name}`)}
-                        onClick={e => {
-                          e.stopPropagation();
-                          void handleQuickDownload(file);
-                        }}
-                      >
-                        <Download size={14} aria-hidden="true" />
-                      </button>
-                    </div>
+                    {renderFile(file)}
                   </div>
                 );
               })}
@@ -984,6 +997,8 @@ export function FilesPanel({
                     key={file.fileId}
                     role="listitem"
                     className={`cf-file-row${isSelected ? ' is-selected' : ''}`}
+                    ref={isSelected ? openerRef : undefined}
+                    aria-current={isSelected || undefined}
                     tabIndex={0}
                     onClick={() => handleSelectFile(file)}
                     onKeyDown={e => {
@@ -994,47 +1009,7 @@ export function FilesPanel({
                       }
                     }}
                   >
-                    <span className="cf-file-icon-box" aria-hidden="true">
-                      <FileKindIcon kind={file.kind} size={17} />
-                    </span>
-                    <div className="cf-file-main">
-                      <div className="cf-file-name" title={file.name}>
-                        {file.name}
-                      </div>
-                      <div className="cf-file-meta">
-                        <span className="cf-file-badge">{getFileBadgeLabel(file)}</span>
-                        <span>{formatFileSize(file.sizeBytes)}</span>
-                        {file.createdAt ? <span>· {formatShortTime(file.createdAt)}</span> : null}
-                      </div>
-                    </div>
-                    <div className="cf-file-row-actions">
-                      {onQuoteInChat ? (
-                        <button
-                          type="button"
-                          className="cf-btn is-ghost is-icon is-sm"
-                          title={t('去对话 @引用', 'Quote in chat')}
-                          aria-label={t(`去对话引用 ${file.name}`, `Quote ${file.name} in chat`)}
-                          onClick={e => {
-                            e.stopPropagation();
-                            onQuoteInChat(file);
-                          }}
-                        >
-                          <AtSign size={14} aria-hidden="true" />
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="cf-btn is-ghost is-icon is-sm"
-                        title={t('下载', 'Download')}
-                        aria-label={t(`下载 ${file.name}`, `Download ${file.name}`)}
-                        onClick={e => {
-                          e.stopPropagation();
-                          void handleQuickDownload(file);
-                        }}
-                      >
-                        <Download size={14} aria-hidden="true" />
-                      </button>
-                    </div>
+                    {renderFile(file)}
                   </div>
                 );
               })}
@@ -1045,12 +1020,12 @@ export function FilesPanel({
             <div className="cf-pagination">
               <button
                 type="button"
-                className="cf-btn is-sm"
+                className="ui-btn is-secondary"
                 disabled={loadingMore}
                 onClick={() => void loadFiles({ append: true, cursor: nextCursor })}
               >
                 {loadingMore ? (
-                  <Loader2 size={13} className="cf-spin" aria-hidden="true" />
+                  <Loader2 size={18} className="cf-spin" aria-hidden="true" />
                 ) : null}
                 <span>{loadingMore ? t('加载中…', 'Loading…') : t('加载更多', 'Load more')}</span>
               </button>
@@ -1059,21 +1034,30 @@ export function FilesPanel({
         </div>
 
         {!useModalForPreview && selectedFile ? (
-          <aside className="cf-drawer" aria-label={t('文件详情与预览', 'File details and preview')}>
+          <aside
+            ref={drawerRef}
+            tabIndex={-1}
+            className="cf-drawer"
+            aria-label={t(`文件预览：${selectedFile.name}`, `File preview: ${selectedFile.name}`)}
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return;
+              event.preventDefault();
+              event.stopPropagation();
+              closeDrawer();
+            }}
+          >
             <div className="cf-drawer-head">
-              <h3 className="cf-drawer-title" title={selectedFile.name}>
-                {selectedFile.name}
-              </h3>
+              <h2 className="cf-drawer-title" title={selectedFile.name}>{selectedFile.name}</h2>
               <button
                 type="button"
-                className="cf-btn is-ghost is-icon is-sm"
+                className="ui-icon-btn is-ghost"
                 aria-label={t('关闭预览', 'Close preview')}
-                onClick={() => setSelectedId(null)}
+                onClick={closeDrawer}
               >
-                <X size={15} aria-hidden="true" />
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
-            <div className="cf-drawer-body">
+            <div className="cf-drawer-body" key={selectedFile.fileId}>
               <FileDetailContent
                 file={selectedFile}
                 transport={transport}
@@ -1089,8 +1073,8 @@ export function FilesPanel({
       <FilePreviewModal
         file={useModalForPreview ? selectedFile : null}
         transport={transport}
-        open={useModalForPreview && modalOpen && selectedFile !== null}
-        onClose={() => setModalOpen(false)}
+        open={useModalForPreview && selectedFile !== null}
+        onClose={() => setSelectedId(null)}
         onQuoteInChat={onQuoteInChat}
         onRenamed={handleFileRenamed}
         onDeleted={handleFileDeleted}

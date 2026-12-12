@@ -49,6 +49,7 @@ export function mergeRecalledParts(
 }
 
 export interface QueueRecallEditor {
+  focus?(): void;
   current(): boolean;
   attachments(): readonly ImageAttachment[];
   merge(texts: string[], images: ImageAttachment[], parts: (BodyPart[] | undefined)[]): void;
@@ -76,6 +77,7 @@ export type CaptureRemoteQueueEditor = (
   target: OutboxTarget,
   current: () => boolean,
   mode?: QueueRecallMode,
+  restore?: boolean,
 ) => QueueRecallEditor | null;
 
 interface QueueRecallTarget {

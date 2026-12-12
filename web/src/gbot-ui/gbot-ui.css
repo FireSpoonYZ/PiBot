@@ -19,41 +19,77 @@
   outline-offset: -2px;
 }
 
+.gbot-conversation-item {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.gbot-conversation-item .gbot-conversation-row__body {
+  padding-inline-end: 36px;
+}
+
+.gbot-conversation-more {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: var(--tap-min);
+  height: var(--tap-min);
+  border: 0;
+  background: transparent;
+  color: var(--ink-tertiary);
+  border-radius: 10px;
+}
+
+.gbot-conversation-more:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gbot-conversation-more:hover {
+    background: var(--surface-1);
+    color: var(--ink-primary);
+  }
+}
+
 .gbot-conversation-row {
   display: flex;
+  min-width: 0;
+  line-height: 1.4;
   align-items: center;
-  gap: var(--space-2, 8px);
+  gap: var(--space-3);
   width: 100%;
-  min-height: var(--tap-min, 44px);
+  min-height: 60px;
   text-align: left;
   border: 0;
   background: transparent;
   border-radius: var(--radius-md, 12px);
   padding: var(--space-2, 8px) var(--space-3, 12px);
   color: var(--ink-primary, var(--color-text, var(--text)));
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
   .gbot-conversation-row:hover {
-    background: var(--signal-primary-soft, var(--color-primary-soft, var(--accent-soft, var(--selection))));
+    background: var(--surface-1);
   }
 }
 .gbot-conversation-row:active {
   background: var(--signal-selection, var(--color-selection, var(--selection)));
-  transform: scale(0.985);
+  transform: none;
 }
 .gbot-conversation-row[data-active] {
   background: var(--signal-primary-soft, var(--color-primary-soft, var(--accent-soft, var(--selection))));
 }
 .gbot-conversation-row.hub-bot-row {
-  min-height: 54px;
-  padding: 6px var(--space-2, 8px);
-  border-radius: var(--radius-md, 12px);
-  line-height: 1.4;
+  padding: var(--space-2);
+  border-radius: 12px;
 }
 .gbot-conversation-row__avatar {
+  position: relative;
   flex: none;
   display: inline-flex;
 }
@@ -64,40 +100,70 @@
   flex-direction: column;
   gap: 2px;
 }
-.gbot-conversation-row__head {
+.gbot-conversation-row__head,
+.gbot-conversation-row__summary {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 6px;
+  color: var(--ink-secondary);
 }
+.gbot-conversation-row__head > svg { flex: none; }
 .gbot-conversation-row__title {
-  flex: 1;
+  flex: 1 0 32%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-md, .9375rem);
-  font-weight: var(--weight-semibold, 600);
+  font-size: var(--text-md);
+  color: var(--ink-primary);
+  font-weight: var(--weight-medium);
+}
+.gbot-conversation-row[data-unread] .gbot-conversation-row__title,
+.gbot-conversation-row[data-active] .gbot-conversation-row__title {
+  font-weight: var(--weight-semibold);
 }
 .gbot-conversation-row__time {
-  flex: none;
-  font-size: var(--text-xs, .75rem);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--color-text-muted, var(--muted));
 }
-.gbot-conversation-row__preview {
+.gbot-conversation-row__preview,
+.gbot-conversation-row__device,
+.gbot-conversation-row__status {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-xs, .75rem);
-  color: var(--color-text-muted, var(--muted));
+  font-size: var(--text-sm);
+}
+.gbot-conversation-row__device:not(:last-child) {
+  max-width: 38%;
+}
+.gbot-conversation-row__preview {
+  flex: 1 0 34%;
+}
+.gbot-conversation-row__status {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.gbot-conversation-row__status:not(:last-child) { max-width: 40%; }
+.gbot-conversation-row[data-offline] .gbot-conversation-row__status {
+  color: var(--state-attention);
 }
 .gbot-conversation-row__unread-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--color-primary, var(--brand, var(--accent)));
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--ground);
+  border-radius: 50%;
+  background: var(--signal-primary);
 }
 
 /* ————— 上下文菜单（上游 baby-grok-bot-context-menu 结构，映射全局令牌） ————— */
@@ -108,6 +174,9 @@
   width: max-content;
   min-width: 200px;
   max-width: min(280px, calc(100vw - var(--space-4, 16px)));
+  max-height: calc(var(--viewport-height, 100dvh) - var(--top) - var(--bottom) - var(--ime-bottom, 0px) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1, 4px);
   border: 1px solid var(--border-subtle, var(--color-line, var(--line)));
   border-radius: var(--radius-md, 12px);
@@ -221,9 +290,8 @@
 .gbot-context-menu__item-label {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* ————— 群聊组合头像（对应上游 grok-bot-agent-avatar__group 位格） ————— */

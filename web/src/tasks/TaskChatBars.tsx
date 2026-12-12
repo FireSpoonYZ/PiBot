@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, X } from 'lucide-react';
-import { InlineBanner } from '../components/ui';
+import { ArrowUpRight, ChevronDown, CornerDownRight, X } from 'lucide-react';
+import { Button, IconButton, InlineBanner } from '../components/ui';
 import { LabelStack, SmoothExpand } from '../layout';
 import { useNotice } from '../notice';
 import { useText } from '../ui';
@@ -104,14 +104,12 @@ export function TaskChatPromptBanner({
       <div className={dockClass}>
         <div
           key={`quote:${task.id}:${focusedStep?.id ?? ''}`}
-          className="chat-quote-strip chat-task-bar-fade"
+          className="chat-quote-strip"
           role="region"
           aria-live="polite"
           aria-label={t('当前消息关联任务', 'Task linked to this message')}
         >
-          <span className="chat-quote-arrow" aria-hidden="true">
-            ↳
-          </span>
+          <CornerDownRight size={18} aria-hidden="true" />
           <button
             type="button"
             className="chat-quote-main"
@@ -125,22 +123,16 @@ export function TaskChatPromptBanner({
             <button
               type="button"
               className="chat-prompt-cycle-btn tabular-nums"
-              aria-label={t(`取消当前任务引用并查看 ${waitingTasksCount} 个待回应任务`, `Clear quote and view ${waitingTasksCount} pending task(s)`)}
+              aria-label={t(`查看待回应 (${waitingTasksCount})，取消当前引用`, `View pending (${waitingTasksCount}) and clear quote`)}
               onClick={onClearQuote}
             >
               {t(`查看待回应 (${waitingTasksCount})`, `View pending (${waitingTasksCount})`)}
             </button>
           ) : null}
           {onClearQuote ? (
-            <button
-              type="button"
-              className="chat-quote-close"
-              aria-label={t('取消关联任务', 'Unlink task')}
-              title={isMobile ? undefined : t('取消关联任务', 'Unlink task')}
-              onClick={onClearQuote}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+            <IconButton label={t('取消关联任务', 'Unlink task')} onClick={onClearQuote}>
+              <X aria-hidden="true" />
+            </IconButton>
           ) : null}
         </div>
       </div>
@@ -229,7 +221,7 @@ export function TaskChatPromptBanner({
           onClick={() => onOpenTaskDetail(activeTask.id, false)}
         >
           <span className="chat-prompt-task-title">{activeTask.title}</span>
-          <span aria-hidden="true">↗</span>
+          <ArrowUpRight size={18} aria-hidden="true" />
         </button>
         {embeddedInDock && waitingTasksCount > 1 && onCycleWaitingTask ? (
           <button
@@ -283,9 +275,7 @@ export function TaskChatPromptBanner({
 
       {prompt.kind === 'plan' ? (
         <div className="chat-prompt-actions">
-          <button
-            type="button"
-            className="tb-primary-btn"
+          <Button size="sm"
             tabIndex={isExpanded ? undefined : -1}
             disabled={disabled}
             onClick={() => void handleConfirm()}
@@ -294,30 +284,28 @@ export function TaskChatPromptBanner({
               active={submitting ? confirmBusyLabel : confirmIdleLabel}
               labels={[confirmIdleLabel, confirmBusyLabel]}
             />
-          </button>
-          <button
-            type="button"
-            className="tb-secondary-btn"
+          </Button>
+          <Button size="sm" variant="secondary"
             tabIndex={isExpanded ? undefined : -1}
             disabled={disabled}
             onClick={() => onOpenTaskDetail(activeTask.id, true)}
           >
             {t('编辑步骤', 'Edit steps')}
-          </button>
+          </Button>
         </div>
       ) : prompt.options && prompt.options.length > 0 ? (
         <div className="chat-prompt-actions">
           {prompt.options.map(option => (
-            <button
+            <Button
               key={option}
-              type="button"
-              className="option-pill"
+              variant="secondary"
+              size="sm"
               tabIndex={isExpanded ? undefined : -1}
               disabled={disabled}
               onClick={() => void handleAnswer(option)}
             >
               {option}
-            </button>
+            </Button>
           ))}
         </div>
       ) : null}
@@ -334,7 +322,7 @@ export function TaskChatPromptBanner({
         {!embeddedInDock ? (
           <div
             key={`prompt:${activeTask.id}:${prompt.kind}`}
-            className="chat-prompt-bar chat-task-bar-fade"
+            className="chat-prompt-bar"
             aria-live="polite"
           >
             <button
@@ -342,24 +330,15 @@ export function TaskChatPromptBanner({
               className="chat-prompt-bar-toggle"
               aria-expanded={isExpanded}
               aria-controls={panelId}
-              aria-label={
-                isExpanded
-                  ? t(`收起任务提示：${barSummary}`, `Collapse task prompt: ${barSummary}`)
-                  : t(`展开任务提示：${barSummary}`, `Expand task prompt: ${barSummary}`)
-              }
               title={isMobile ? undefined : barSummary}
               onClick={() => setExpanded(prev => !prev)}
             >
-              <span className="chat-prompt-dot" aria-hidden="true" />
               <span className="chat-prompt-kicker">
                 {prompt.kind === 'plan' ? t('待确认安排', 'Confirm plan') : t('待你回应', 'Awaiting reply')}
               </span>
-              <span className="chat-prompt-bar-sep" aria-hidden="true">
-                ·
-              </span>
-              <span className="chat-prompt-bar-summary">{barSummary}</span>
+              {!isExpanded && <span className="chat-prompt-bar-summary">{barSummary}</span>}
               <span className={`chat-prompt-chevron${isExpanded ? ' is-open' : ''}`} aria-hidden="true">
-                <ChevronDown size={15} />
+                <ChevronDown size={18} />
               </span>
             </button>
             {waitingTasksCount > 1 && onCycleWaitingTask ? (

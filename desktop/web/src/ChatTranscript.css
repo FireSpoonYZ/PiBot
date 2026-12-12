@@ -1,7 +1,4 @@
-/* ChatTranscript (desktop merged conversation transcript) styles.
- * Scoped under .desktop-shell; consumes canonical Wave 1 design tokens with desktop
- * legacy fallbacks (zero raw hex/rgb/hsl). KaTeX CSS is imported once in app.css. */
-
+/* The scroll node spans the column. Its content, not individual answers, limits line length. */
 .desktop-shell .desktop-transcript-shell {
   position: relative;
   flex: 1;
@@ -11,700 +8,257 @@
   flex-direction: column;
   overflow: hidden;
 }
-
 .desktop-shell .desktop-transcript {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: var(--space-4, 16px) var(--space-5, 20px) var(--space-2, 8px);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4, 16px);
-  font-family: var(--font-sans);
-  font-size: var(--text-md, 0.9375rem);
+  overscroll-behavior: contain;
+  padding: var(--space-6) var(--page-gutter) var(--space-2);
+  font-size: var(--text-md);
   line-height: 1.65;
-  color: var(--ink-primary, var(--text));
 }
-
-@media (min-width: 760px) {
-  .desktop-shell .desktop-transcript {
-    padding-right: var(--space-7, 28px);
-  }
-}
-
-.desktop-shell .desktop-transcript-content {
+.desktop-transcript-content {
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4, 16px);
+  gap: var(--space-6);
   min-height: 100%;
   min-width: 0;
   width: 100%;
+  max-width: var(--reading-width);
+  margin-inline: auto;
 }
-
-.desktop-shell .desktop-transcript-find-bar {
+.desktop-transcript-find-bar {
   position: absolute;
-  top: var(--space-3, 12px);
-  right: var(--space-6, 24px);
-  z-index: var(--z-sticky, 10);
-  width: min(380px, calc(100% - 32px));
+  top: var(--space-3);
+  right: var(--page-gutter);
+  z-index: var(--z-sticky);
+  width: min(380px, calc(100% - 2 * var(--page-gutter)));
 }
-
-/* Floating jump-to-latest pill */
-.desktop-shell .desktop-jump-latest {
+.desktop-jump-latest {
   position: absolute;
   left: 50%;
-  bottom: var(--space-3, 12px);
+  bottom: var(--space-3);
   transform: translateX(-50%);
-  z-index: var(--z-sticky, 10);
+  z-index: var(--z-sticky);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 5px 13px;
-  border: 1px solid var(--border-default, var(--line));
-  border-radius: var(--radius-full, 999px);
-  background: var(--surface-overlay, var(--surface-raised, var(--surface)));
-  color: var(--ink-primary, var(--text));
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--surface-overlay);
+  color: var(--ink-primary);
   box-shadow: var(--shadow-popover);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.2;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    border-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform var(--dur-press, 120ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
+.desktop-jump-latest.has-new { color: var(--signal-primary); border-color: var(--signal-primary-border); }
 
-.desktop-shell .desktop-jump-latest.has-new {
-  border-color: var(--signal-primary-border, var(--accent));
-  background: var(--signal-primary, var(--accent));
-  color: var(--signal-primary-ink, var(--bg));
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .desktop-jump-latest:hover {
-    border-color: var(--border-strong, var(--line));
-    background: var(--surface-1, var(--surface));
-  }
-
-  .desktop-shell .desktop-jump-latest.has-new:hover {
-    border-color: var(--signal-primary-hover, var(--signal-primary, var(--accent)));
-    background: var(--signal-primary-hover, var(--signal-primary, var(--accent)));
-    color: var(--signal-primary-ink, var(--bg));
-  }
-}
-
-.desktop-shell .desktop-jump-latest:active {
-  transform: translateX(-50%) scale(0.97);
-}
-
-.desktop-shell .desktop-jump-latest:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--accent));
-  outline-offset: 2px;
-}
-
-/* Compact density overrides inside desktop transcript */
-.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript {
-  padding-top: var(--space-2, 8px);
-  padding-bottom: var(--space-2, 8px);
-  gap: var(--space-2, 8px);
-}
-
-.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript-content {
-  gap: var(--space-2, 8px);
-}
-
-.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript .bot-chat-bubble {
-  padding: 2px 0;
-  gap: var(--space-1, 4px);
-  font-size: var(--text-sm, 0.8125rem);
-  line-height: 1.5;
-}
-
-.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript .bot-chat-bubble.user {
-  padding: 7px 11px;
-}
-
-.desktop-shell .desktop-transcript-shell[data-chat-density="compact"] .desktop-transcript .bot-chat-turn-meta {
-  margin-top: 2px;
-}
-
-/* Desktop right-click turn context menu (portaled to document.body) */
+/* Turn actions are portaled outside .desktop-shell. */
 .desktop-turn-context-menu {
   position: fixed;
-  z-index: var(--z-popover, 100);
-  min-width: 168px;
-  max-width: min(260px, calc(100vw - 16px));
-  padding: 5px;
+  z-index: var(--z-popover);
+  min-width: 180px;
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: var(--space-1);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  border-radius: var(--radius-md, 12px);
-  background: var(--surface-overlay, var(--surface-raised, var(--surface)));
-  color: var(--ink-primary, var(--text));
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-overlay);
   box-shadow: var(--shadow-popover);
-  font-family: var(--font-sans);
 }
-
 .desktop-turn-context-item {
   display: flex;
   align-items: center;
-  gap: var(--space-2, 8px);
-  flex-shrink: 0;
+  gap: var(--space-3);
+  flex: none;
   width: 100%;
-  padding: 7px 10px;
+  min-height: 36px;
+  padding: var(--space-2) var(--space-3);
   border: 0;
-  border-radius: var(--radius-sm, 8px);
   background: transparent;
-  color: var(--ink-primary, var(--text));
-  font-family: var(--font-sans);
-  font-size: var(--text-sm, 0.8125rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.3;
+  color: var(--ink-primary);
+  font-size: 14px;
+  line-height: 1.4;
   text-align: left;
-  cursor: pointer;
   user-select: none;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
+.desktop-turn-context-icon { display: inline-flex; color: var(--ink-secondary); }
+.desktop-turn-context-icon svg { width: 18px; height: 18px; }
+.desktop-turn-context-item:focus-visible { outline-offset: -2px; background: var(--surface-1); }
 
-.desktop-turn-context-icon {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-secondary, var(--muted));
-}
-
-.desktop-turn-context-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .desktop-turn-context-item:hover {
-    background: var(--surface-1, var(--surface));
-  }
-
-  .desktop-turn-context-item:hover .desktop-turn-context-icon {
-    color: var(--ink-primary, var(--text));
-  }
-}
-
-.desktop-turn-context-item:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--accent));
-  outline-offset: -2px;
-  background: var(--surface-1, var(--surface));
-}
-
-/* Top history pagination bar */
-.desktop-shell .desktop-transcript-pager {
-  flex: none;
+.desktop-transcript-pager,
+.desktop-transcript-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding-bottom: var(--space-1, 4px);
+  gap: var(--space-3);
+  color: var(--ink-secondary);
 }
-
-.desktop-shell .desktop-transcript-pager-status {
-  font-size: var(--text-xs, 0.75rem);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary, var(--muted));
+.desktop-transcript-error {
+  flex: none;
+  max-height: 30vh;
+  overflow-y: auto;
+  margin: var(--space-2) var(--page-gutter);
 }
 
 /* Empty state */
 .desktop-shell .desktop-transcript-empty {
-  flex: 1;
-  min-height: 240px;
+  flex: 1 0 auto;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  padding: var(--space-6) 0;
+  margin-inline: auto;
+  max-width: min(420px, 100%);
   text-align: center;
-  color: var(--ink-secondary, var(--muted));
+  overflow-wrap: anywhere;
 }
-
-.desktop-shell .desktop-transcript-empty h2 {
-  margin: 0;
-  color: var(--ink-primary, var(--text));
-}
-
-.desktop-shell .desktop-transcript-empty p {
-  margin: 0;
-  max-width: 420px;
-}
-
-.desktop-shell .desktop-transcript-empty-search {
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-.desktop-shell .desktop-transcript-empty-actions {
+.desktop-transcript-empty h2 { margin: 0; color: var(--ink-primary); font-size: var(--text-xl); }
+.desktop-transcript-empty p { margin: 0; font-size: 14px; }
+.desktop-transcript-empty-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--space-2, 8px);
-  margin-top: var(--space-2, 8px);
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
-.desktop-shell .desktop-transcript-empty-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: var(--radius-full, 999px);
-  padding: 7px 14px;
-  font-size: var(--text-sm, 0.8125rem);
-}
-
-/* Turn layout: left-aligned full-width assistant blocks; compact right-aligned mineral user blocks. */
-.desktop-shell .desktop-transcript .bot-chat-turn {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-}
-
+/* Markdown, tool disclosures and pending requests keep their shared component styles. */
 .desktop-shell .desktop-transcript .bot-chat-bubble {
-  --table-edge-bg: var(--ground, var(--bg));
   align-self: stretch;
   max-width: 100%;
   width: 100%;
   min-width: 0;
   text-align: left;
-  padding: var(--space-1, 4px) 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ink-primary, var(--text));
-  box-shadow: none;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2, 8px);
-  overflow-wrap: anywhere;
+  gap: var(--space-2);
 }
-
-.desktop-shell .desktop-transcript .bot-chat-bubble > * {
-  min-width: 0;
-  max-width: 100%;
-}
-
+.desktop-transcript .bot-chat-bubble > * { min-width: 0; max-width: 100%; }
 .desktop-shell .desktop-transcript .bot-chat-bubble.user {
-  --table-edge-bg: var(--surface-1, var(--surface));
   align-self: flex-end;
   width: auto;
-  min-width: 0;
-  max-width: min(74%, 560px);
-  background: var(--surface-1, var(--surface));
-  color: var(--ink-primary, var(--text));
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  border-radius: var(--radius-md, 12px);
-  box-shadow: none;
-  padding: 10px 14px;
+  max-width: min(84%, 640px);
+  padding: var(--space-3) var(--space-4);
   white-space: pre-wrap;
 }
-
-.desktop-shell .desktop-transcript .bot-chat-bubble.is-editing-target {
-  outline: 1.5px solid var(--signal-primary, var(--accent));
+.desktop-shell .desktop-transcript .bot-chat-bubble.user.is-peer { align-self: flex-start; }
+.desktop-transcript .bot-chat-bubble.is-editing-target {
+  outline: 2px solid var(--signal-primary);
   outline-offset: 2px;
-  border-radius: var(--radius-md, 12px);
 }
-
-.desktop-shell .desktop-transcript .bot-chat-bubble.is-editing-after {
-  opacity: 0.45;
-  transition: opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.desktop-shell .desktop-transcript .bot-chat-bubble.user.is-peer {
-  --table-edge-bg: var(--surface-1, var(--surface));
-  align-self: flex-start;
-  max-width: min(78%, 620px);
-  background: var(--surface-1, var(--surface));
-  color: var(--ink-primary, var(--text));
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  border-radius: var(--radius-md, 12px);
-  box-shadow: none;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-bubble.streaming {
-  opacity: 0.96;
-}
-
-.desktop-shell .desktop-transcript .turn-published-files {
+.desktop-transcript .bot-chat-bubble.is-editing-after { opacity: .55; }
+.desktop-transcript .turn-published-files,
+.desktop-transcript .bot-chat-tools {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2, 8px);
-  margin-top: var(--space-1, 4px);
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
 }
+.desktop-transcript .turn-final-answer { color: var(--ink-primary); }
+.desktop-transcript .markdown { min-width: 0; font-size: inherit; line-height: inherit; }
+.desktop-transcript .markdown > :first-child { margin-top: 0; }
+.desktop-transcript .markdown > :last-child { margin-bottom: 0; }
+.desktop-transcript .katex-display { max-width: 100%; overflow-x: auto; }
 
-/* Thinking disclosure block */
-.desktop-shell .desktop-transcript .bot-chat-thinking {
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  border-radius: var(--radius-sm, 8px);
-  background: var(--surface-inset, var(--surface));
-  overflow: hidden;
+.desktop-shell .desktop-transcript-shell[data-chat-density='compact'] .desktop-transcript {
+  padding-block: var(--space-3) var(--space-2);
+  font-size: 14px;
+  line-height: 1.5;
 }
-
-.desktop-shell .desktop-transcript .bot-chat-thinking > summary {
-  cursor: pointer;
-  list-style: none;
-  padding: 7px var(--space-3, 12px);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  color: var(--ink-secondary, var(--muted));
-  user-select: none;
+.desktop-transcript-shell[data-chat-density='compact'] .desktop-transcript-content { gap: var(--space-2); }
+.desktop-shell [data-chat-density='compact'] .desktop-transcript .bot-chat-bubble { gap: var(--space-1); }
+.desktop-shell [data-chat-density='compact'] .desktop-transcript .bot-chat-bubble.user {
+  padding: var(--space-2) var(--space-3);
 }
+.desktop-transcript-shell[data-chat-density='compact'] .bot-chat-turn-meta { margin-top: 2px; }
 
-.desktop-shell .desktop-transcript .bot-chat-thinking > summary::before {
-  content: '▸';
-  display: inline-block;
-  margin-right: 6px;
-  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.desktop-shell .desktop-transcript .bot-chat-thinking[open] > summary::before {
-  transform: rotate(90deg);
-}
-
-.desktop-shell .desktop-transcript .bot-chat-thinking > pre {
+/* Keep the metadata footprint stable when the pointer or focus enters a turn. */
+.desktop-transcript .bot-chat-turn-meta { gap: var(--space-1); line-height: 1.4; }
+.desktop-transcript .bot-chat-turn-meta time { margin-right: var(--space-1); }
+.desktop-transcript .bot-chat-turn-clock { width: 14px; height: 14px; }
+.desktop-transcript .bot-chat-turn-action {
+  min-height: 28px;
+  min-width: 28px;
   margin: 0;
-  padding: var(--space-2, 8px) var(--space-3, 12px) 10px;
-  border-top: 1px solid var(--border-subtle, var(--line-subtle));
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.55;
-  color: var(--ink-secondary, var(--muted));
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 320px;
-  overflow-y: auto;
+  padding: var(--space-1);
 }
-
-/* Legacy tool chip fallback (if rendered) */
-.desktop-shell .desktop-transcript .bot-chat-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-tool-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1, 4px);
-  min-width: 0;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-tool-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  align-self: flex-start;
-  max-width: 100%;
-  padding: 5px var(--space-3, 12px);
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  background: var(--surface-1, var(--surface));
-  font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-primary, var(--text));
-}
-
-.desktop-shell .desktop-transcript .bot-tool-step-icon {
-  display: inline-flex;
-  width: 14px;
-  height: 14px;
-  flex: none;
-}
-
-.desktop-shell .desktop-transcript .bot-tool-step-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-tool-chip.is-running {
-  border-color: var(--signal-primary-border, var(--accent));
-  color: var(--signal-primary, var(--accent));
-  background: var(--signal-primary-soft, var(--accent-soft));
-}
-
-.desktop-shell .desktop-transcript .bot-chat-tool-chip.is-running .bot-tool-step-icon {
-  animation: desktop-transcript-spin 900ms linear infinite;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-tool-chip.is-done {
-  border-color: var(--state-live-border, var(--line));
-  color: var(--state-live, var(--ok));
-}
-
-.desktop-shell .desktop-transcript .bot-chat-tool-chip.is-error {
-  border-color: var(--state-danger-border, var(--line));
-  color: var(--state-danger, var(--danger));
-}
-
-.desktop-shell .desktop-transcript .bot-tool-step-name {
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-weight: var(--weight-medium, 500);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.desktop-shell .desktop-transcript .bot-tool-step-state {
-  color: var(--ink-tertiary, var(--muted));
-  font-size: var(--text-xs, 0.75rem);
-}
-
-@keyframes desktop-transcript-spin {
-  to { transform: rotate(360deg); }
-}
-
-/* Turn metadata: proportional font + tabular-nums + fine-pointer hover-gated actions. */
-.desktop-shell .desktop-transcript .bot-chat-turn-meta {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  align-self: flex-start;
-  gap: var(--space-1, 4px) var(--space-2, 8px);
-  margin-top: 5px;
-  font-family: var(--font-sans);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.35;
-  color: var(--ink-tertiary, var(--muted));
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-bubble.user:not(.is-peer) + .bot-chat-turn-meta {
-  align-self: flex-end;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-turn-clock {
-  width: 13px;
-  height: 13px;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-turn-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 0;
-  padding: 2px var(--space-1, 4px);
-  margin: -2px 0;
-  border: 0;
-  border-radius: var(--radius-xs, 6px);
-  background: transparent;
-  color: inherit;
-  line-height: 1;
-  cursor: pointer;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .desktop-transcript .bot-chat-turn .bot-chat-turn-action {
-    opacity: 0;
-    transition:
-      opacity var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-      background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-      color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-  }
-
-  .desktop-shell .desktop-transcript .bot-chat-turn:hover .bot-chat-turn-action,
-  .desktop-shell .desktop-transcript .bot-chat-turn:focus-within .bot-chat-turn-action,
-  .desktop-shell .desktop-transcript .bot-chat-turn .bot-chat-turn-action:focus-visible,
-  .desktop-shell .desktop-transcript .bot-chat-turn .bot-chat-turn-copy[data-copied],
-  .desktop-shell .desktop-transcript .bot-chat-turn .bot-chat-turn-copy[data-copy-error] {
-    opacity: 1;
-  }
-
-  .desktop-shell .desktop-transcript .bot-chat-turn-action:hover:not(:disabled) {
-    color: var(--ink-primary, var(--text));
-    background: var(--surface-1, var(--surface));
-  }
-}
-
-.desktop-shell .desktop-transcript .bot-chat-turn-action:focus-visible {
-  color: var(--ink-primary, var(--text));
-  background: var(--surface-1, var(--surface));
-  outline: 2px solid var(--signal-primary, var(--accent));
-  outline-offset: 2px;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-turn-copy[data-copied] {
-  color: var(--signal-primary, var(--accent));
-}
-
-.desktop-shell .desktop-transcript .bot-chat-turn-copy[data-copy-error] {
-  color: var(--state-danger, var(--danger));
-}
-
-.desktop-shell .desktop-transcript .bot-chat-turn-action-icon {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-}
-
-/* Sent image outline & lightbox z-index parity on desktop. */
-.desktop-shell .desktop-transcript .image-attachment-open[data-loaded="true"] {
+.desktop-transcript .bot-chat-turn-action-icon { width: 16px; height: 16px; }
+.desktop-transcript .image-attachment-open[data-loaded='true'] {
   position: relative;
   overflow: hidden;
-  border-radius: var(--radius-md, 12px);
+  border-radius: var(--radius-md);
 }
-
-.desktop-shell .desktop-transcript .image-attachment-open[data-loaded="true"]::after {
+.desktop-transcript .image-attachment-open[data-loaded='true']::after {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 1px var(--image-outline, var(--border-subtle, var(--line-subtle)));
+  box-shadow: inset 0 0 0 1px var(--image-outline);
   pointer-events: none;
 }
-
-/* Markdown baseline inside desktop transcript */
-.desktop-shell .desktop-transcript .markdown {
-  min-width: 0;
-}
-
-.desktop-shell .desktop-transcript .markdown > :first-child {
-  margin-top: 0;
-}
-
-.desktop-shell .desktop-transcript .markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.desktop-shell .desktop-transcript .markdown p {
-  margin: 0 0 10px;
-}
-
-.desktop-shell .desktop-transcript .markdown a {
-  color: var(--signal-primary, var(--brand, var(--accent)));
-}
-
-.desktop-shell .desktop-transcript .markdown pre {
-  max-width: 100%;
-  margin: 0 0 10px;
-  padding: 10px var(--space-3, 12px);
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  background: var(--surface-inset, var(--surface));
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.55;
-  overflow-x: auto;
-}
-
-.desktop-shell .desktop-transcript .markdown code {
-  font-family: var(--font-mono);
-  font-size: 0.92em;
-}
-
-.desktop-shell .desktop-transcript .katex-display {
-  max-width: 100%;
-  overflow-x: auto;
-}
-
-/* Fused working slot & failure detail */
-.desktop-shell .desktop-transcript .sand-activity-slot,
-.desktop-shell .desktop-transcript .sand-activity-mark {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.desktop-shell .desktop-transcript .sand-activity-slot.is-inline {
-  animation: none;
-  padding: var(--space-1, 4px) 2px 2px;
-}
-
-.desktop-shell .desktop-transcript .bot-chat-bubble + .sand-activity-slot.is-inline {
-  margin-top: var(--space-1, 4px);
-}
-
-.desktop-shell .desktop-transcript .sand-activity-detail-toggle {
+.desktop-transcript .sand-activity-slot,
+.desktop-transcript .sand-activity-mark { min-width: 0; max-width: 100%; }
+.desktop-transcript .sand-activity-slot.is-inline { animation: none; }
+.desktop-transcript .sand-activity-detail-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  min-height: 0;
-  padding: 2px 6px;
+  flex: none;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
   border: 0;
-  border-radius: var(--radius-xs, 6px);
   background: transparent;
-  color: var(--ink-secondary, var(--muted));
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  cursor: pointer;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
-
-@media (hover: hover) and (pointer: fine) {
-  .desktop-shell .desktop-transcript .sand-activity-detail-toggle:hover {
-    color: var(--ink-primary, var(--text));
-    background: var(--surface-1, var(--surface));
-  }
-}
-
-.desktop-shell .desktop-transcript .sand-activity-detail-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--accent));
-  outline-offset: 2px;
-}
-
-.desktop-shell .desktop-transcript .sand-activity-detail-toggle svg {
-  transition: transform var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.desktop-shell .desktop-transcript .sand-activity-detail-toggle[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
-
-.desktop-shell .desktop-transcript .sand-activity-failure-detail {
-  margin: var(--space-1, 4px) 0 0 46px;
-  padding: var(--space-2, 8px) 10px;
-  max-width: calc(100% - 46px);
+.desktop-transcript .sand-activity-detail-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
+.desktop-transcript .sand-activity-failure-detail {
+  margin: var(--space-2) 0 0 44px;
+  padding: var(--space-3);
+  max-width: calc(100% - 44px);
   min-width: 0;
   max-height: 180px;
   overflow-y: auto;
-  overflow-x: hidden;
-  border: 1px solid var(--border-subtle, var(--line-subtle));
-  border-radius: var(--radius-sm, 8px);
-  box-shadow: none;
-  background: var(--surface-inset, var(--surface));
-  color: var(--ink-secondary, var(--muted));
-  font-family: var(--font-mono);
-  font-size: var(--text-xs, 0.75rem);
-  line-height: 1.5;
+  border-radius: var(--radius-sm);
+  background: var(--state-danger-soft);
+  color: var(--state-danger-ink);
+  font: var(--text-sm)/1.55 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  word-break: break-word;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .desktop-shell .desktop-jump-latest,
+@media (hover: hover) and (pointer: fine) {
+  .desktop-jump-latest:hover,
+  .desktop-turn-context-item:hover,
+  .desktop-transcript .sand-activity-detail-toggle:hover { background: var(--surface-1); }
+  .desktop-transcript .bot-chat-turn:not(:hover):not(:focus-within) .bot-chat-turn-action:not([data-copied]):not([data-copy-error]) {
+    opacity: 0;
+  }
+}
+@media (any-pointer: coarse) {
+  .desktop-jump-latest,
   .desktop-turn-context-item,
-  .desktop-shell .desktop-transcript .bot-chat-bubble.is-editing-after,
-  .desktop-shell .desktop-transcript .bot-chat-thinking > summary::before,
-  .desktop-shell .desktop-transcript .bot-chat-turn .bot-chat-turn-action,
-  .desktop-shell .desktop-transcript .sand-activity-detail-toggle svg {
-    transition: none;
+  .desktop-transcript .sand-activity-detail-toggle,
+  .desktop-transcript .bot-chat-turn .bot-chat-turn-action {
+    min-height: var(--tap-min);
+    min-width: var(--tap-min);
   }
-
-  .desktop-shell .desktop-transcript .bot-chat-tool-chip.is-running .bot-tool-step-icon {
-    animation: none;
-  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-jump-latest, .desktop-turn-context-item, .desktop-transcript .bot-chat-turn-action { transition: none; }
 }

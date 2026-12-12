@@ -15,6 +15,27 @@
 export const PAIRING_CODE_PREFIX = 'pibot1.';
 export const QR_LOGIN_PREFIX = 'pibotlogin1.';
 
+export function pairingCodeError(code: string, t: (zh: string, en: string) => string): string | undefined {
+  switch (code) {
+    case 'NOT_A_PAIRING_CODE':
+      return t('这不是配对码。请在中心管理的「设备 → 配对设备」获取', 'That is not a pairing code. Get one from “Pair Device” on the center’s Devices page.');
+    case 'INVALID_PAIRING_CODE':
+      return t('配对码不完整或已损坏，请重新复制完整的配对码', 'The pairing code is incomplete or damaged. Copy the whole code again.');
+    case 'UNSUPPORTED_PAIRING_CODE':
+      return t('配对码版本较新，请先更新 PiBot', 'This pairing code comes from a newer center. Update PiBot first.');
+    case 'PAIRING_CODE_INVALID':
+      return t('配对码无效，请在中心重新生成', 'The pairing code is not valid. Generate a new one on the center.');
+    case 'PAIRING_CODE_USED':
+      return t('配对码已被使用，请在中心重新生成', 'The pairing code has already been used. Generate a new one on the center.');
+    case 'PAIRING_CODE_EXPIRED':
+      return t('配对码已过期（10 分钟有效），请在中心重新生成', 'The pairing code has expired (it is valid for 10 minutes). Generate a new one on the center.');
+    case 'PAIRING_CODE_REVOKED':
+      return t('配对码已作废，请在中心重新生成', 'This pairing code was revoked. Generate a new one in the center.');
+    case 'PAIRING_CODE_DEVICE_MISMATCH':
+      return t('这个配对码是为另一台设备生成的，不能用于本机。请在中心为本机重新生成', 'This pairing code was issued for a different device and cannot be used here. Generate one for this device on the center.');
+  }
+}
+
 export type PasteKind =
   /** Nothing pasted yet. */
   | { kind: 'empty' }

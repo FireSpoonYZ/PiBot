@@ -20,6 +20,7 @@
  * - External/Host delivery routes: `POST /api/webhooks/:id/events`, `/api/host/webhook-events/*`, `/api/host/tasks/*`.
  */
 
+import { WEBHOOK_NAME_MAX, WEBHOOK_INSTRUCTION_MAX, validWebhookText } from '../../center-contract/webhookFields.js';
 import { normalizeScheduleControlParams } from '../../host-core/schedule-protocol.js';
 import { createGoogleRuleHandlers } from './google-rules.js';
 
@@ -986,8 +987,12 @@ export function createHandlers(deps = {}) {
 
       const nextDeviceId = hasDeviceId ? assertTrimmedId(inputArgs.deviceId, 'deviceId', 128) : undefined;
       const nextBotId = hasBotId ? assertTrimmedId(inputArgs.botId, 'botId', 128) : undefined;
-      const nextName = hasName ? assertNonEmptyText(inputArgs.name, 'name', 80).trim() : undefined;
-      const nextInstruction = hasInstruction ? assertNonEmptyText(inputArgs.instruction, 'instruction', 8000) : undefined;
+      if (hasName && !validWebhookText(inputArgs.name, WEBHOOK_NAME_MAX)) {
+        fail('INVALID_ARGUMENT', 'Invalid name');
+      }
+      if (hasInstruction && !validWebhookText(inputArgs.instruction, WEBHOOK_INSTRUCTION_MAX)) {
+        fail('INVALID_ARGUMENT', 'Invalid instruction');
+      }
       if (hasEnabled && typeof inputArgs.enabled !== 'boolean') {
         fail('INVALID_ARGUMENT', 'Invalid enabled');
       }
@@ -1004,8 +1009,8 @@ export function createHandlers(deps = {}) {
       const updated = await owner('PUT', '/api/webhooks/:id', {
         params: { id },
         body: {
-          name: nextName !== undefined ? nextName : existing.name,
-          instruction: nextInstruction !== undefined ? nextInstruction : existing.instruction,
+          name: hasName ? inputArgs.name.trim() : existing.name,
+          instruction: hasInstruction ? inputArgs.instruction : existing.instruction,
           enabled: hasEnabled ? inputArgs.enabled : Boolean(existing.enabled),
           ...(nextDeviceId !== undefined ? { deviceId: nextDeviceId } : {}),
           ...(nextBotId !== undefined ? { botId: nextBotId } : {}),

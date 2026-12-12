@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { ChevronDown, Server } from 'lucide-react';
 import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
-import { readHistoryPage } from '../../../desktop/web/src/history';
+import { advancePrimaryHistoryCatchUp, fetchBotHistoryPages, type BotHistoryReadResult, type PrimaryHistoryCatchUpState } from '../history';
 import type { ScopeConversation } from '../gbot-ui';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotLiveState, DevicesDirectoryItem, SubmissionInput } from '../../../host-core/index.js';
@@ -26,8 +26,9 @@ import {
   type UseUnifiedSlashAutocompleteOptions,
 } from '../composer-enhancements/unifiedSlash';
 import type { BodyPart } from '../../../center-contract/index.js';
-import type { BotPresetCategory } from '../../../center-contract/bot-presets.js';
-import { array, record } from '../ui';
+import { record } from '../ui';
+
+export { fetchBotHistoryPages, filterHistoryAfterCutoff, isStaleLiveState, maxResetEntryId, type BotHistoryReadResult } from '../history';
 
 export {
   BOT_PRESET_CATEGORIES,
@@ -48,7 +49,6 @@ export const REMOTE_PROFILES_FLAG_KEY = 'bot-hub-has-remote-v1';
 export const REMOTE_BOTS_CACHE_KEY = 'bot-hub-remote-bots-cache-v1';
 export const REMOTE_DEVICES_CACHE_KEY = 'bot-hub-remote-devices-cache-v1';
 export const PRIMARY_ROLE_OVERRIDE_KEY = 'bot-hub-primary-name-v2';
-export const DEFAULT_PRIMARY_ROLE = '主 Bot'; // i18n-ok
 export { CREATE_ATTEMPT_KEY } from './createBotAttempt';
 export const ARCHIVE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -67,21 +67,6 @@ try {
 }
 
 export const SOUL_MAX_BYTES = 65536;
-
-export function botPresetCategoryLabel(
-  category: BotPresetCategory | 'all',
-  t: (zh: string, en: string) => string,
-): string {
-  switch (category) {
-    case 'all': return t('全部', 'All');
-    case 'coding': return t('编码研发', 'Coding');
-    case 'releases': return t('版本发布', 'Releases');
-    case 'support': return t('支持与反馈', 'Support');
-    case 'planning': return t('规划与文档', 'Planning');
-    case 'ops': return t('运维与值守', 'Ops');
-    case 'personal': return t('个人效率', 'Personal');
-  }
-}
 
 export type HubScreen =
   | 'hub'
@@ -146,6 +131,7 @@ export interface UnifiedBotItem {
   createdAt: string;
   lastActivityAt?: string;
   lastPreview?: string;
+  lastReply?: HostBot['lastReply'];
   archivedAt?: string | null;
   hostKind: 'local' | 'remote';
   hostId: string;
@@ -480,46 +466,6 @@ export function formatArchivedRemainingDays(archivedAt: string | null | undefine
   return Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
 }
 
-export interface BotHistoryReadResult {
-  items: Array<Record<string, unknown>>;
-  clearedThroughEntryId?: number;
-}
-
-export function readClearedThroughEntryId(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-export function maxResetEntryId(items: readonly Record<string, unknown>[]): number {
-  let max = 0;
-  for (const item of items) {
-    if (!item || typeof item !== 'object' || item.kind !== 'pi.reset') continue;
-    const id = typeof item.id === 'number' ? item.id : Number(item.id);
-    if (Number.isSafeInteger(id) && id > max) max = id;
-  }
-  return max;
-}
-
-export function isStaleLiveState(state: BotLiveState | null | undefined, cutoff: number): boolean {
-  if (!state || cutoff <= 0) return false;
-  const history = Array.isArray(state.history) ? state.history : [];
-  if (history.some(item => item?.kind === 'pi.reset' && Number(item.id) >= cutoff)) return false;
-  const lastId = typeof state.lastEntryId === 'number' && Number.isFinite(state.lastEntryId) ? state.lastEntryId : null;
-  if (lastId !== null && lastId > cutoff) return false;
-  return !history.some(item => Number(item.id) > cutoff);
-}
-
-export function filterHistoryAfterCutoff(
-  items: readonly Record<string, unknown>[],
-  cutoff: number,
-): Array<Record<string, unknown>> {
-  return items.filter(item => {
-    if (item.kind === 'pi.reset') return false;
-    if (cutoff <= 0) return true;
-    const id = typeof item.id === 'number' ? item.id : Number(item.id);
-    return Number.isFinite(id) && id > cutoff;
-  });
-}
-
 export type ClearErrorKind = 'busy' | 'unknown' | 'definite';
 
 export function classifyClearError(error: unknown): ClearErrorKind {
@@ -551,91 +497,71 @@ export function readBotHistory(botId: string, source: BotHistorySource, fresh?: 
     const page = 'api' in source
       ? await source.api.call(source.identity, 'history', params)
       : (await source.call({ method: 'history', params })).result;
+    if (fresh && !fresh()) return null;
     return (page as HostHistoryPage) ?? null;
   });
 }
 
-export async function fetchBotHistoryPages(
-  fetchPage: (cursor: Record<string, unknown> | null, limit: number, chunked: boolean) => Promise<HostHistoryPage | null>,
-): Promise<BotHistoryReadResult | null> {
-  // 跨页或分片期间服务端 reset 边界变化时丢弃半截结果并从头重读。
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const all: Array<Record<string, unknown>> = [];
-    let cursor: Record<string, unknown> | null = null;
-    let hasEpoch = false;
-    let passEpoch: number | undefined;
-    let restart = false;
-    const trackedFetchPage: typeof fetchPage = async (pageCursor, limit, chunked) => {
-      const rawPage = await fetchPage(pageCursor, limit, chunked);
-      if (!rawPage) return null;
-      const pageCleared = readClearedThroughEntryId(
-        (rawPage as { clearedThroughEntryId?: unknown }).clearedThroughEntryId,
-      );
-      if (!hasEpoch) {
-        hasEpoch = true;
-        passEpoch = pageCleared;
-      } else if (pageCleared !== passEpoch) {
-        restart = true;
-        return null;
-      }
-      return rawPage;
-    };
-    try {
-      for (;;) {
-        const page = await readHistoryPage(trackedFetchPage, cursor, 200);
-        if (restart) break;
-        // fetchPage 返回 null 表示本次读取已失效（scope 切换/请求作废）：丢弃已读部分页。
-        if (!page) return null;
-        const pageCleared = readClearedThroughEntryId(
-          (page as { clearedThroughEntryId?: unknown }).clearedThroughEntryId,
-        );
-        if (pageCleared !== undefined && pageCleared !== passEpoch) {
-          restart = true;
-          break;
-        }
-        const items = array<Record<string, unknown>>(page.items);
-        if (items.length > 0) all.push(...items);
-        const next = page.nextCursor;
-        if (!next || typeof next !== 'object' || Array.isArray(next) || items.length === 0) break;
-        cursor = next as Record<string, unknown>;
-      }
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (attempt < 3 && (code === 'HISTORY_EPOCH_CHANGED' || (cursor !== null && code === 'INVALID_ARGUMENT'))) {
-        continue;
-      }
-      throw error;
-    }
-    if (restart) continue;
-    const observedReset = maxResetEntryId(all);
-    const effectiveCutoff = observedReset > 0
-      ? Math.max(passEpoch ?? 0, observedReset)
-      : passEpoch;
-    return {
-      items: filterHistoryAfterCutoff(all, effectiveCutoff ?? 0),
-      ...(effectiveCutoff !== undefined ? { clearedThroughEntryId: effectiveCutoff } : {}),
-    };
-  }
-  throw new Error('History reset epoch kept changing during read');
+export interface MobileHistoryCatchUpState extends PrimaryHistoryCatchUpState {
+  resumeEpoch: number | null;
 }
 
-/** 同 scope+同代际的并发全量历史读取共用一个 flight；代际不符不共享（A→B→A、/clear、
-    连接代际变化都不复用旧读）。fresh() 在每页边界判废：scope 被更新 flight 顶掉或代际失效
-    时返回 null，读随之丢弃已读部分页，绝不回半截数据。 */
+// 手机每次重建观察（包括重连、回前台）已发起全量读，新观察的首帧只建基线。
+export function advanceMobileHistoryCatchUp(
+  previous: MobileHistoryCatchUpState | null,
+  target: { scopeKey: string; botKey: string; epoch: number; observation: number },
+  live: Pick<BotLiveState, 'busy' | 'lastEntryId'>,
+  hidden: boolean,
+) {
+  const key = JSON.stringify([target.scopeKey, target.botKey, target.epoch, target.observation]);
+  const { state, shouldCatchUp } = advancePrimaryHistoryCatchUp(previous, key, live);
+  // 隐藏期间合并为一次恢复；前台防抖窗口里收到的新帧也由该次全量读覆盖。
+  const deferred = (previous?.key === key && previous.resumeEpoch !== null) || (hidden && shouldCatchUp);
+  return { state: { ...state, resumeEpoch: deferred ? target.epoch : null }, shouldCatchUp: shouldCatchUp && !deferred };
+}
+
+export interface HistoryFlight<T = BotHistoryReadResult> {
+  epoch: number;
+  task: Promise<T | null>;
+  started: boolean;
+  dirty: boolean;
+}
+
+/** 同目标、同代际只发一轮全量读。补读信号若晚于首个 RPC，就在页边界丢弃旧读，
+    合并为一次串行重读；所有调用者只收到最后的完整结果。 */
 export function sharedHistoryRead<T = BotHistoryReadResult>(
-  flights: Map<string, { epoch: number; task: Promise<T | null> }>,
+  flights: Map<string, HistoryFlight<T>>,
   scopeKey: string,
   epochRef: { current: number },
   current: () => boolean,
   read: (fresh: () => boolean) => Promise<T | null>,
+  catchUp = false,
 ): Promise<T | null> {
   const epoch = epochRef.current;
   const existing = flights.get(scopeKey);
-  if (existing && existing.epoch === epoch) return existing.task;
-  const rec = { epoch, task: Promise.resolve(null) as Promise<T | null> };
-  const fresh = () => epochRef.current === epoch && current() && flights.get(scopeKey) === rec;
-  rec.task = Promise.resolve().then(() => read(fresh)).then(result => fresh() ? result : null).finally(() => {
-    if (flights.get(scopeKey) === rec) flights.delete(scopeKey);
+  if (existing && existing.epoch === epoch) {
+    if (catchUp && existing.started) existing.dirty = true;
+    return existing.task;
+  }
+  const rec: HistoryFlight<T> = { epoch, task: Promise.resolve(null), started: false, dirty: false };
+  const owned = () => epochRef.current === epoch && current() && flights.get(scopeKey) === rec;
+  const fresh = () => !rec.dirty && owned();
+  rec.task = Promise.resolve().then(async () => {
+    try {
+      while (owned()) {
+        rec.started = true;
+        rec.dirty = false;
+        try {
+          const result = await read(fresh);
+          if (!rec.dirty) return owned() ? result : null;
+        } catch (error) {
+          if (fresh()) throw error;
+        }
+      }
+      return null;
+    } finally {
+      if (flights.get(scopeKey) === rec) flights.delete(scopeKey);
+    }
   });
   flights.set(scopeKey, rec);
   return rec.task;

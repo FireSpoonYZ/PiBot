@@ -626,6 +626,34 @@ test('automation_task_update blocks OAuth and Bot from forging or bypassing user
   }
 });
 
+test('automation_webhook_update and REST validate raw UTF-16 lengths and preserve instruction whitespace', async (t) => {
+  const env = createAutomationHarness();
+  t.after(() => env.close());
+  const name = ` ${'🚀'.repeat(39)} `;
+  const instruction = `\n${'🚀'.repeat(3999)} `;
+  const body = { deviceId: 'dev-1', botId: 'bot-coord', name, instruction };
+  const { route } = await env.owner('POST', '/api/webhooks', { body });
+  assert.equal(route.name, name.trim());
+  assert.equal(route.instruction, instruction);
+
+  const update = (patch, actor) => env.handlers.automation_webhook_update({ id: route.id, ...patch }, actor);
+  for (const patch of [
+    { name: name + ' ' }, { instruction: instruction + ' ' },
+    { name: ' \t' }, { instruction: '\n' }, { name: '\uD800' }, { instruction: '\uDC00' },
+  ]) {
+    await assert.rejects(env.owner('POST', '/api/webhooks', { body: { ...body, ...patch } }), { code: 'INVALID_ARGUMENT' });
+    await assert.rejects(update(patch, BOT_COORD), { code: 'INVALID_ARGUMENT' });
+  }
+  await assert.rejects(update({ name: 'Denied' }, {
+    ...OAUTH_CLIENT, botTargets: [{ deviceId: 'dev-1', botId: 'bot-worker' }],
+  }), { code: 'FORBIDDEN' });
+  const updated = await update({ name, instruction }, BOT_COORD);
+  assert.equal(updated.name, name.trim());
+  const renamed = await update({ name: ' Renamed ' }, OAUTH_CLIENT);
+  assert.equal(renamed.name, 'Renamed');
+  assert.equal(renamed.instruction, instruction);
+});
+
 test('automation_webhook_* supports read/update/rebind/delete while never issuing or exposing tokens', async () => {
   const env = createAutomationHarness();
   try {

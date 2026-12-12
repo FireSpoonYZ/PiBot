@@ -53,7 +53,7 @@ final class DisplayCapture {
                         "ShowerScreenshot", width, height, displayId, surface);
             } catch (Exception first) {
                 try {
-                    display = createDisplay();
+                    display = SurfaceControl.createDisplay("ShowerScreenshot", false);
                     setDisplaySurface(display, surface, input.toRect(), new Rect(0, 0, width, height),
                             info.getLayerStack());
                 } catch (Exception second) {
@@ -84,13 +84,6 @@ final class DisplayCapture {
             } catch (Throwable ignored) { }
             if (reader != null) reader.close();
         }
-    }
-
-    private static IBinder createDisplay() throws Exception {
-        boolean secure = Build.VERSION.SDK_INT < AndroidVersions.API_30_ANDROID_11
-                || (Build.VERSION.SDK_INT == AndroidVersions.API_30_ANDROID_11
-                && !"S".equals(Build.VERSION.CODENAME));
-        return SurfaceControl.createDisplay("ShowerScreenshot", secure);
     }
 
     private static void setDisplaySurface(IBinder display, Surface surface, Rect source,

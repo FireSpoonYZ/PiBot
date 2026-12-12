@@ -3,9 +3,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { ArrowLeft, Copy, Edit3, Lock, Pin, Plus, RefreshCw, Sparkles, Trash2, Unlock } from 'lucide-react';
 import type {
-  BotLearningSettings,
-  BotLearningSettingsPatch,
-  BotLearningStatus,
   Installation,
   InstallationSkillFilesResponse,
   JsonObject,
@@ -13,11 +10,14 @@ import type {
 } from '../../../center-contract/index.js';
 import type { CenterBotCapabilityEntry } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
+import { createCenterApi } from '../center-admin/transport';
+import { LearningPolicyFields } from '../learning/LearningPolicyFields';
+import { useLearningPolicy } from '../learning/useLearningPolicy';
 import { ActionBar, ConfirmDialog } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { useNotice } from '../notice';
 import { ErrorNotice, errorText, useText } from '../ui';
-import { centerAdminRequest, errorCodeOf, isCenterAuthOrBindError, newRequestId, pollCenterOperation } from './centerAdminBroker';
+import { type CenterAdminRequestParams, activateForBot, centerAdminRequest, isCenterAuthOrBindError, newRequestId, pollCenterOperation } from './centerAdminBroker';
 import {
   Badge,
   Chips,
@@ -151,7 +151,7 @@ function normalizeExtraFilePath(prefix: string, rawName: string): string {
 
 export function BotSkillsPage({
   api,
-  identity,
+  identity: { profileId, targetDeviceId, generation, kind },
   deviceId,
   botId,
   botName,
@@ -160,10 +160,19 @@ export function BotSkillsPage({
 }: BotSkillsPageProps) {
   const t = useText();
   const { notify } = useNotice();
-  const advIdPrefix = useId();
+  const formId = useId();
   const aliveRef = useRef(true);
-  const learningRevisionRef = useRef(-1);
-  const lastActiveSkillEveryRef = useRef(10);
+  const loadSequence = useRef(0);
+  // identityForTarget 每次返回新对象，只有连接或目标变化才重读。
+  const identity = useMemo(
+    () => ({ profileId, targetDeviceId, generation, kind }),
+    [profileId, targetDeviceId, generation, kind],
+  );
+  const learningApi = useMemo(() => createCenterApi({
+    request<T>(method: CenterAdminRequestParams['method'], path: string, body?: unknown) {
+      return centerAdminRequest<T>(api, identity, { method, path, body });
+    },
+  }), [api, identity]);
 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -177,8 +186,6 @@ export function BotSkillsPage({
 
   const [capabilities, setCapabilities] = useState<CenterBotCapabilityEntry[]>([]);
   const [learnedItems, setLearnedItems] = useState<LearnedSkillItem[]>([]);
-  const [learning, setLearning] = useState<BotLearningStatus | null>(null);
-  const [learningDraft, setLearningDraft] = useState<BotLearningSettings | null>(null);
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SkillFilter>('all');
@@ -198,7 +205,6 @@ export function BotSkillsPage({
   const [editingFiles, setEditingFiles] = useState(false);
   const [editPrefix, setEditPrefix] = useState<(typeof ALLOWED_SUBDIRS)[number]>('references/');
   const [editNewFileName, setEditNewFileName] = useState('');
-  const [detailLoading, setDetailLoading] = useState(false);
 
   const botBasePath = `/api/devices/${encodeURIComponent(deviceId)}/bots/${encodeURIComponent(botId)}`;
 
@@ -218,43 +224,28 @@ export function BotSkillsPage({
   }, []);
 
   const loadAll = useCallback(async (silent = false) => {
+    const sequence = ++loadSequence.current;
     if (!silent) {
       setLoading(true);
       setError('');
     }
     try {
-      const [capsRes, reviewsRes, learningRes] = await Promise.all([
+      const [capsRes, reviewsRes] = await Promise.all([
         api.broker(identity, 'center_bot_capabilities_get', { deviceId, botId }),
         centerAdminRequest<{ items?: LearnedSkillItem[] }>(api, identity, {
           method: 'POST',
           path: `${botBasePath}/skill-reviews`,
           body: { action: 'list', includeArchived: true },
-        }).catch(() => ({ items: [] as LearnedSkillItem[] })),
-        centerAdminRequest<BotLearningStatus>(api, identity, {
-          method: 'POST',
-          path: `${botBasePath}/learning`,
-          body: { action: 'status' },
         }).catch(() => null),
       ]);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || sequence !== loadSequence.current) return;
       setAuthIssue('none');
       setCapabilities((capsRes ?? []).filter(entry => entry.installation.kind === 'skill'));
-      setLearnedItems(Array.isArray(reviewsRes?.items) ? reviewsRes.items : []);
-      if (learningRes && learningRes.settings.revision >= learningRevisionRef.current) {
-        setLearning(learningRes);
-        if (learningRes.settings.revision > learningRevisionRef.current) {
-          learningRevisionRef.current = learningRes.settings.revision;
-          setLearningDraft(learningRes.settings);
-          if (learningRes.settings.review.skillEvery < 1000) {
-            lastActiveSkillEveryRef.current = learningRes.settings.review.skillEvery;
-          }
-        }
-      }
+      if (reviewsRes) setLearnedItems(Array.isArray(reviewsRes.items) ? reviewsRes.items : []);
     } catch (failure) {
-      if (!aliveRef.current) return;
-      handleFailure(failure);
+      if (aliveRef.current && sequence === loadSequence.current) handleFailure(failure);
     } finally {
-      if (aliveRef.current && !silent) setLoading(false);
+      if (aliveRef.current && sequence === loadSequence.current) setLoading(false);
     }
   }, [api, identity, deviceId, botId, botBasePath, handleFailure]);
 
@@ -266,15 +257,8 @@ export function BotSkillsPage({
     };
   }, [loadAll]);
 
-  // 复盘任务运行中自动轮询状态
-  const activeJobStatus = learning?.activeJob?.status;
-  useEffect(() => {
-    if (activeJobStatus !== 'queued' && activeJobStatus !== 'running') return;
-    const timer = setInterval(() => {
-      void loadAll(true);
-    }, 2500);
-    return () => clearInterval(timer);
-  }, [activeJobStatus, loadAll]);
+  const onSettled = useCallback(() => void loadAll(true), [loadAll]);
+  const policy = useLearningPolicy({ api: learningApi, deviceId, botId, active: true, onSettled });
 
   const unifiedSkills = useMemo<UnifiedSkill[]>(() => {
     const learnedByInstId = new Map<string, LearnedSkillItem>();
@@ -358,118 +342,6 @@ export function BotSkillsPage({
     [unifiedSkills],
   );
 
-  const saveLearningConfig = useCallback(async (
-    config: BotLearningSettingsPatch,
-    expectedRevision: number,
-    successText: string,
-  ) => {
-    setBusyKey('learning');
-    setError('');
-    try {
-      const { settings: updatedSettings } = await centerAdminRequest<{ settings: BotLearningSettings }>(api, identity, {
-        method: 'POST',
-        path: `${botBasePath}/learning`,
-        body: { action: 'configure', expectedRevision, config },
-      });
-      if (!aliveRef.current) return;
-      if (updatedSettings.revision >= learningRevisionRef.current) {
-        learningRevisionRef.current = updatedSettings.revision;
-        setLearning(prev => prev ? { ...prev, settings: updatedSettings } : prev);
-        setLearningDraft(updatedSettings);
-        if (updatedSettings.review.skillEvery < 1000) {
-          lastActiveSkillEveryRef.current = updatedSettings.review.skillEvery;
-        }
-      }
-      notifySuccess(successText);
-    } catch (failure) {
-      if (aliveRef.current && errorCodeOf(failure) === 'REVISION_CONFLICT') await loadAll(true);
-      if (aliveRef.current) handleFailure(failure);
-    } finally {
-      if (aliveRef.current) setBusyKey(null);
-    }
-  }, [api, identity, botBasePath, handleFailure, loadAll, notifySuccess]);
-
-  const toggleAutomaticReflection = (enabled: boolean) => {
-    if (!learning) return;
-    return saveLearningConfig(
-      { review: { enabled } },
-      learning.settings.revision,
-      enabled ? t('已开启自动反思', 'Automatic reflection enabled') : t('已关闭自动反思', 'Automatic reflection disabled'),
-    );
-  };
-
-  const toggleAutoExtract = async (enabled: boolean) => {
-    if (!learning) return;
-    const current = learning.settings;
-    if (current.review.skillEvery < 1000) {
-      lastActiveSkillEveryRef.current = current.review.skillEvery;
-    }
-    const nextSkillEvery = enabled ? (lastActiveSkillEveryRef.current || 10) : 10000;
-    await saveLearningConfig(
-      { review: { skillEvery: nextSkillEvery } },
-      current.revision,
-      enabled ? t('已开启空闲时自动提炼技能', 'Auto skill extraction enabled') : t('已暂停自动提炼技能', 'Auto skill extraction paused'),
-    );
-  };
-
-  const saveAdvancedLearningConfig = () => {
-    if (!learningDraft) return;
-    const { review, curator, budget, reviewModelRef, curatorModelRef, revision } = learningDraft;
-    return saveLearningConfig({
-      review: { memoryEvery: review.memoryEvery, skillEvery: review.skillEvery },
-      curator: {
-        intervalHours: curator.intervalHours,
-        minIdleHours: curator.minIdleHours,
-        staleAfterDays: curator.staleAfterDays,
-        archiveAfterDays: curator.archiveAfterDays,
-        consolidate: curator.consolidate,
-      },
-      budget,
-      reviewModelRef,
-      curatorModelRef,
-    }, revision, t('学习策略已保存', 'Learning policy saved'));
-  };
-
-  const triggerReview = async () => {
-    setBusyKey('review');
-    setError('');
-    try {
-      await centerAdminRequest(api, identity, {
-        method: 'POST',
-        path: `${botBasePath}/learning`,
-        body: { action: 'review' },
-      });
-      if (!aliveRef.current) return;
-      notifySuccess(t('已触发技能复盘与提炼', 'Skill review started'));
-      await loadAll(true);
-    } catch (failure) {
-      if (aliveRef.current) handleFailure(failure);
-    } finally {
-      if (aliveRef.current) setBusyKey(null);
-    }
-  };
-
-  const cancelActiveJob = async () => {
-    const jobId = learning?.activeJob?.jobId;
-    if (!jobId) return;
-    setBusyKey('review');
-    setError('');
-    try {
-      await centerAdminRequest(api, identity, {
-        method: 'POST',
-        path: `${botBasePath}/learning`,
-        body: { action: 'cancel', jobId },
-      });
-      if (!aliveRef.current) return;
-      notifySuccess(t('已取消当前复盘任务', 'Review job cancelled'));
-      await loadAll(true);
-    } catch (failure) {
-      if (aliveRef.current) handleFailure(failure);
-    } finally {
-      if (aliveRef.current) setBusyKey(null);
-    }
-  };
-
   const createInlineInstallation = async (
     displayName: string,
     files: Record<string, string>,
@@ -546,14 +418,8 @@ export function BotSkillsPage({
       if (skill.capability && skill.installationId) {
         const inst = skill.capability.installation;
         if (nextEnabled && (!inst.enabled || inst.activation?.status !== 'enabled')) {
-          const op = await centerAdminRequest<{ operationId?: string }>(api, identity, {
-            method: 'POST',
-            path: `/api/installations/${encodeURIComponent(skill.installationId)}/enable`,
-            body: { requestId: newRequestId() },
-          });
-          if (op?.operationId) {
-            await pollCenterOperation(api, identity, op.operationId, { t });
-          }
+          await activateForBot(api, identity, skill.capability, t);
+          if (!aliveRef.current) return;
         }
         await api.broker(identity, 'center_bot_capability_set', {
           deviceId,
@@ -618,7 +484,7 @@ export function BotSkillsPage({
   };
 
   const openSkillDetail = async (skill: UnifiedSkill) => {
-    setDetailLoading(true);
+    setBusyKey('detail');
     setEditingFiles(false);
     setError('');
     try {
@@ -662,7 +528,7 @@ export function BotSkillsPage({
     } catch (failure) {
       if (aliveRef.current) handleFailure(failure);
     } finally {
-      if (aliveRef.current) setDetailLoading(false);
+      if (aliveRef.current) setBusyKey(null);
     }
   };
 
@@ -998,7 +864,7 @@ export function BotSkillsPage({
           ) : null}
           <span className="bs-skills-detail-title">
             {t('新建技能', 'New skill')}
-            {botName ? <Badge>{botName}</Badge> : null}
+            {!hideInlineBack && botName ? <Badge>{botName}</Badge> : null}
           </span>
         </div>
 
@@ -1006,9 +872,9 @@ export function BotSkillsPage({
 
         <form className="bs-skills-form" onSubmit={e => void handleCreateSubmit(e)}>
           <div className="bs-skills-field">
-            <label htmlFor={`${advIdPrefix}-new-skill-name`}>{t('技能名称', 'Skill name')}</label>
+            <label htmlFor={`${formId}-new-skill-name`}>{t('技能名称', 'Skill name')}</label>
             <input
-              id={`${advIdPrefix}-new-skill-name`}
+              id={`${formId}-new-skill-name`}
               className="bs-input"
               value={newName}
               onChange={e => setNewName(e.target.value)}
@@ -1018,9 +884,9 @@ export function BotSkillsPage({
           </div>
 
           <div className="bs-skills-field">
-            <label htmlFor={`${advIdPrefix}-new-skill-desc`}>{t('一句话触发描述', 'Trigger description')}</label>
+            <label htmlFor={`${formId}-new-skill-desc`}>{t('一句话触发描述', 'Trigger description')}</label>
             <input
-              id={`${advIdPrefix}-new-skill-desc`}
+              id={`${formId}-new-skill-desc`}
               className="bs-input"
               maxLength={1024}
               value={newDesc}
@@ -1031,11 +897,11 @@ export function BotSkillsPage({
           </div>
 
           <div className="bs-skills-field">
-            <label htmlFor={`${advIdPrefix}-new-skill-body`}>
+            <label htmlFor={`${formId}-new-skill-body`}>
               {t('SKILL.md 正文（如未写 YAML 头部，提交时将自动补齐）', 'SKILL.md body (YAML frontmatter auto-completed if omitted)')}
             </label>
             <textarea
-              id={`${advIdPrefix}-new-skill-body`}
+              id={`${formId}-new-skill-body`}
               className="bs-textarea bs-skills-editor-area"
               value={newBody}
               onChange={e => setNewBody(e.target.value)}
@@ -1044,8 +910,7 @@ export function BotSkillsPage({
             />
           </div>
 
-          <div className="bs-skills-field">
-            <span className="bs-skills-label">{t('可选附属文件（references / scripts / templates / assets）', 'Optional attachment files')}</span>
+          <Disclosure title={t('附属文件（可选）', 'Attachments (optional)')} summary={newExtraFiles.length || undefined}>
             <div className="bs-skills-actions-row">
               <select
                 className="bs-select bs-skills-prefix-select"
@@ -1102,7 +967,7 @@ export function BotSkillsPage({
                 />
               </div>
             ))}
-          </div>
+          </Disclosure>
 
           <ActionBar align="end" className="bs-skills-actions-row">
             <button type="button" className="bs-btn is-ghost" disabled={busyKey === 'create'} onClick={handleBackFromCreate}>
@@ -1195,7 +1060,7 @@ export function BotSkillsPage({
 
           <div className="bs-skills-detail-title">
             <span>{detailTarget.name}</span>
-            {learnedDetail ? <Badge tone="accent"><span aria-hidden="true">✨</span> {t('本 Bot 习得', 'Learned')}</Badge> : null}
+            {learnedDetail ? <Badge>{t('本 Bot 习得', 'Learned')}</Badge> : null}
             {!detailTarget.editable ? <Badge tone="warning">{t('只读导入包', 'Read-only package')}</Badge> : null}
           </div>
 
@@ -1272,7 +1137,7 @@ export function BotSkillsPage({
                 key={filePath}
                 type="button"
                 aria-pressed={selectedFile === filePath}
-                className={`bs-skills-file-tab${selectedFile === filePath ? ' is-active' : ''}`}
+                className={`ui-chip${selectedFile === filePath ? ' is-active' : ''}`}
                 onClick={() => setSelectedFile(filePath)}
               >
                 {filePath}
@@ -1350,211 +1215,105 @@ export function BotSkillsPage({
     );
   } else {
     // --- View C: 主列表视图 ---
+    const learning = policy.status;
+    const busy = busyKey !== null || !!policy.busy;
     const autoReviewEnabled = learning?.settings.review.enabled !== false;
-    const autoExtractEnabled = autoReviewEnabled && Boolean(learning && learning.settings.review.skillEvery < 1000);
+    const autoExtractEnabled = autoReviewEnabled && !!learning && learning.settings.review.skillEvery < 1000;
     const jobActive = learning?.activeJob?.status === 'queued' || learning?.activeJob?.status === 'running';
+    const learningSummary = policy.conflict ? t('需核对', 'Check changes')
+      : policy.dirty ? t('未保存', 'Unsaved')
+      : !learning ? ''
+      : autoReviewEnabled ? t('自动反思已开', 'Reflection on') : t('自动反思已关', 'Reflection off');
 
     view = (
       <div className="bs-inline-panel bs-skills">
         {renderAuthBanner()}
         <ErrorNotice error={error} onDismiss={() => setError('')} />
 
-        <div className="bs-skills-topbar">
-          <span className="bs-skills-label">
-            {botName ? `${botName} · ${t('技能与习得库', 'Skills & Learned Library')}` : t('技能与习得库', 'Skills & Learned Library')}
-          </span>
-          <ActionBar align="end" className="bs-skills-topbar-actions">
-            {jobActive ? (
-              <button
-                type="button"
-                className="bs-btn is-small"
-                disabled={busyKey !== null}
-                onClick={() => void cancelActiveJob()}
-              >
-                {t('取消复盘', 'Cancel review')}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="bs-btn is-small"
-                disabled={!learning || busyKey !== null}
-                aria-busy={busyKey === 'review' || undefined}
-                onClick={() => void triggerReview()}
-              >
-                <RefreshCw aria-hidden="true" className={busyKey === 'review' ? 'bs-spin' : undefined} />
-                {t('立即复盘', 'Review now')}
-              </button>
-            )}
+        <ActionBar align="between">
+          {jobActive ? (
             <button
               type="button"
-              className="bs-btn is-primary is-small"
-              onClick={() => { setCreating(true); setError(''); }}
+              className="bs-btn is-small"
+              disabled={busy}
+              onClick={() => void policy.cancel()}
             >
-              <Plus aria-hidden="true" />
-              {t('新建技能', 'New skill')}
+              {t('取消复盘', 'Cancel review')}
             </button>
-          </ActionBar>
-        </div>
+          ) : (
+            <button
+              type="button"
+              className="bs-btn is-small"
+              disabled={!learning || busy}
+              aria-busy={policy.busy === 'job' || undefined}
+              onClick={() => void policy.trigger('review')}
+            >
+              <RefreshCw aria-hidden="true" className={policy.busy === 'job' ? 'bs-spin' : undefined} />
+              {t('立即复盘', 'Review now')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="bs-btn is-primary is-small"
+            disabled={busy}
+            onClick={() => { setCreating(true); setError(''); }}
+          >
+            <Plus aria-hidden="true" />
+            {t('新建技能', 'New skill')}
+          </button>
+        </ActionBar>
 
+        <ErrorNotice
+          compact
+          error={policy.error}
+          actionLabel={t('重试读取学习设置', 'Reload learning settings')}
+          onAction={busy ? undefined : () => void policy.refresh()}
+        />
         {learning ? (
-          <div className="bs-skills-learning-card">
+          <Disclosure title={t('学习设置', 'Learning settings')} summary={learningSummary}>
             <Row
-              title={t('自动反思', 'Automatic reflection')}
-              subtitle={t('Bot 空闲时自动复盘记忆并提炼技能', 'Review memories and extract skills when the Bot is idle')}
+              title={t('空闲时自动反思', 'Reflect when idle')}
+              subtitle={autoReviewEnabled ? t(`每 ${learning.settings.review.memoryEvery} 轮复盘记忆`, `Review memory every ${learning.settings.review.memoryEvery} turns`) : undefined}
               trailing={(
                 <Switch
                   checked={autoReviewEnabled}
-                  label={t('自动反思', 'Automatic reflection')}
-                  disabled={busyKey !== null}
-                  onChange={next => void toggleAutomaticReflection(next)}
+                  label={t('空闲时自动反思', 'Reflect when idle')}
+                  disabled={busy || policy.conflict}
+                  onChange={next => void policy.toggleReview(next)}
                 />
               )}
             />
             <Row
-              title={t('空闲时自动提炼技能', 'Auto-extract skills when idle')}
+              title={t('自动提炼技能', 'Auto-extract skills')}
               subtitle={
-                !autoReviewEnabled
-                  ? t('开启自动反思后可调整', 'Turn on automatic reflection to change this setting')
-                  : autoExtractEnabled
-                    ? t(`每 ${learning.settings.review.skillEvery} 个工具步复盘提炼可复用技能`, `Reviews every ${learning.settings.review.skillEvery} tool iterations`)
-                    : t('可随时点击「立即复盘」', 'Use Review now to run a manual review')
+                policy.skillDirty
+                  ? t('请先保存或丢弃提炼周期的修改', 'Save or discard changes to the extraction interval first')
+                  : !autoReviewEnabled
+                    ? t('开启自动反思后可调整', 'Turn on automatic reflection to change this setting')
+                    : autoExtractEnabled
+                      ? t(`每 ${learning.settings.review.skillEvery} 个工具步提炼一次`, `Every ${learning.settings.review.skillEvery} tool steps`)
+                      : t('仍可手动复盘', 'Manual review is still available')
               }
               trailing={(
                 <Switch
                   checked={autoExtractEnabled}
-                  label={t('空闲时自动提炼技能', 'Auto-extract skills when idle')}
-                  disabled={!autoReviewEnabled || busyKey !== null}
-                  onChange={next => void toggleAutoExtract(next)}
+                  label={t('自动提炼技能', 'Auto-extract skills')}
+                  disabled={!autoReviewEnabled || busy || policy.conflict || policy.skillDirty}
+                  onChange={next => void policy.toggleExtract(next)}
                 />
               )}
             />
-            {learning.lastJob?.summary ? (
-              <div className="bs-skills-learning-meta">
-                <span>{t('最近复盘：', 'Last review: ')}{learning.lastJob.summary}</span>
-              </div>
+            {learning.lastJob?.error ? (
+              <div className="bs-auth-note" role="alert">{learning.lastJob.error.message || learning.lastJob.error.code}</div>
             ) : null}
-
-            {learningDraft ? (
-              <Disclosure title={t('高级学习策略', 'Advanced learning policy')} defaultOpen={false}>
-                <div className="bs-skills-adv-grid">
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-memory-every`}>{t('记忆复盘周期 (轮)', 'Memory review every')}</label>
-                    <input
-                      id={`${advIdPrefix}-memory-every`}
-                      type="number"
-                      min={1}
-                      max={10000}
-                      className="bs-input"
-                      value={learningDraft.review.memoryEvery}
-                      onChange={e => setLearningDraft(d => d ? { ...d, review: { ...d.review, memoryEvery: Math.max(1, Number(e.target.value) || 1) } } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-skill-every`}>{t('技能提炼周期 (步)', 'Skill review every')}</label>
-                    <input
-                      id={`${advIdPrefix}-skill-every`}
-                      type="number"
-                      min={1}
-                      max={10000}
-                      className="bs-input"
-                      value={learningDraft.review.skillEvery}
-                      onChange={e => setLearningDraft(d => d ? { ...d, review: { ...d.review, skillEvery: Math.max(1, Number(e.target.value) || 1) } } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-interval-hours`}>{t('整理间隔 (小时)', 'Curator interval (h)')}</label>
-                    <input
-                      id={`${advIdPrefix}-interval-hours`}
-                      type="number"
-                      min={1}
-                      max={720}
-                      className="bs-input"
-                      value={learningDraft.curator.intervalHours}
-                      onChange={e => setLearningDraft(d => d ? { ...d, curator: { ...d.curator, intervalHours: Math.max(1, Number(e.target.value) || 1) } } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-min-idle-hours`}>{t('最小空闲时长 (小时)', 'Min idle hours')}</label>
-                    <input
-                      id={`${advIdPrefix}-min-idle-hours`}
-                      type="number"
-                      min={0}
-                      max={720}
-                      className="bs-input"
-                      value={learningDraft.curator.minIdleHours}
-                      onChange={e => setLearningDraft(d => d ? { ...d, curator: { ...d.curator, minIdleHours: Math.max(0, Number(e.target.value) || 0) } } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-stale-days`}>{t('陈旧判定 (天)', 'Stale after (days)')}</label>
-                    <input
-                      id={`${advIdPrefix}-stale-days`}
-                      type="number"
-                      min={1}
-                      max={3650}
-                      className="bs-input"
-                      value={learningDraft.curator.staleAfterDays}
-                      onChange={e => setLearningDraft(d => d ? { ...d, curator: { ...d.curator, staleAfterDays: Math.max(1, Number(e.target.value) || 1) } } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-archive-days`}>{t('自动归档 (天)', 'Archive after (days)')}</label>
-                    <input
-                      id={`${advIdPrefix}-archive-days`}
-                      type="number"
-                      min={1}
-                      max={3650}
-                      className="bs-input"
-                      value={learningDraft.curator.archiveAfterDays}
-                      onChange={e => setLearningDraft(d => d ? { ...d, curator: { ...d.curator, archiveAfterDays: Math.max(1, Number(e.target.value) || 1) } } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-review-model`}>{t('复盘模型 (可留空跟随默认)', 'Review model ref')}</label>
-                    <input
-                      id={`${advIdPrefix}-review-model`}
-                      className="bs-input"
-                      value={learningDraft.reviewModelRef ?? ''}
-                      placeholder={t('跟随 Bot 默认模型', 'Use Bot default')}
-                      onChange={e => setLearningDraft(d => d ? { ...d, reviewModelRef: e.target.value.trim() || null } : d)}
-                    />
-                  </div>
-                  <div className="bs-skills-field">
-                    <label htmlFor={`${advIdPrefix}-curator-model`}>{t('整理模型 (可留空跟随默认)', 'Curator model ref')}</label>
-                    <input
-                      id={`${advIdPrefix}-curator-model`}
-                      className="bs-input"
-                      value={learningDraft.curatorModelRef ?? ''}
-                      placeholder={t('跟随 Bot 默认模型', 'Use Bot default')}
-                      onChange={e => setLearningDraft(d => d ? { ...d, curatorModelRef: e.target.value.trim() || null } : d)}
-                    />
-                  </div>
-                </div>
-                <div className="bs-skills-adv-footer">
-                  <label className="bs-skills-consolidate-label">
-                    <input
-                      type="checkbox"
-                      checked={learningDraft.curator.consolidate}
-                      onChange={e => setLearningDraft(d => d ? { ...d, curator: { ...d.curator, consolidate: e.target.checked } } : d)}
-                    />
-                    {t('自动合并重复技能', 'Consolidate duplicate skills')}
-                  </label>
-                  <ActionBar align="end">
-                    <button
-                      type="button"
-                      className="bs-btn is-primary is-small"
-                      disabled={busyKey !== null}
-                      aria-busy={busyKey === 'learning' || undefined}
-                      onClick={() => void saveAdvancedLearningConfig()}
-                    >
-                      {busyKey === 'learning' ? t('保存中...', 'Saving...') : t('保存学习策略', 'Save policy')}
-                    </button>
-                  </ActionBar>
-                </div>
+            {learning.lastJob?.summary ? (
+              <Disclosure title={t('最近复盘', 'Last review')} defaultOpen={learning.lastJob.status === 'failed'}>
+                {learning.lastJob.summary}
               </Disclosure>
             ) : null}
-          </div>
-        ) : null}
+            <LearningPolicyFields policy={policy} variant="skills" disabled={busy} />
+          </Disclosure>
+        ) : !policy.error ? <div className="bs-skills-loading-policy" aria-hidden="true" /> : null}
 
         <div className="bs-skills-toolbar">
           <div className="bs-skills-toolbar-search">
@@ -1574,13 +1333,13 @@ export function BotSkillsPage({
         </div>
 
         {loading ? <LoadingState text={t('正在读取技能列表...', 'Loading skills...')} /> : null}
-        {detailLoading ? <LoadingState text={t('正在打开技能文件...', 'Opening skill files...')} /> : null}
+        {busyKey === 'detail' ? <LoadingState text={t('正在打开技能文件...', 'Opening skill files...')} /> : null}
 
-        {!loading && filteredSkills.length === 0 ? (
+        {!loading && !error && authIssue === 'none' && filteredSkills.length === 0 ? (
           <EmptyState
             icon={<Sparkles aria-hidden="true" />}
             title={t('暂无符合条件的技能', 'No skills found')}
-            hint={t('可点击右上角「新建技能」手动编写，或开启自动提炼从对话中积累技能。', 'Click "New skill" to write one or enable auto-extraction.')}
+            hint={unifiedSkills.length ? undefined : t('新建技能，或开启自动提炼。', 'Create a skill or turn on auto-extraction.')}
           />
         ) : (
           <div className="bs-skills-list">
@@ -1596,12 +1355,13 @@ export function BotSkillsPage({
                   <button
                     type="button"
                     className="bs-skills-item-main"
+                    disabled={busy}
                     onClick={() => void openSkillDetail(skill)}
                   >
                     <span className="bs-skills-item-title-row">
                       <span className="bs-skills-item-title">{skill.name}</span>
-                      {skill.learned ? <Badge tone="accent"><span aria-hidden="true">✨</span> {t('本 Bot 习得', 'Learned')}</Badge> : null}
-                      <Badge>{scopeLabel}</Badge>
+                      <span className="bs-skills-label">{scopeLabel}</span>
+                      {skill.learned && filter !== 'learned' ? <Badge>{t('本 Bot 习得', 'Learned')}</Badge> : null}
                       {skill.learned?.pinned ? <Badge>{t('置顶', 'Pinned')}</Badge> : null}
                       {skill.learned?.locked ? <Badge>{t('已锁定', 'Locked')}</Badge> : null}
                       {skill.learned?.state === 'stale' ? <Badge tone="warning">{t('待复审', 'Needs review')}</Badge> : null}
@@ -1614,7 +1374,7 @@ export function BotSkillsPage({
                     <Switch
                       checked={skill.botEnabled}
                       label={t(`为本 Bot 启用 ${skill.name}`, `Enable ${skill.name} for this Bot`)}
-                      disabled={busyKey === skill.key}
+                      disabled={busy}
                       onChange={next => {
                         if (!next && !(skill.capability && skill.installationId) && skill.learned) {
                           setConfirmAction({ kind: 'archive-switch', skill });

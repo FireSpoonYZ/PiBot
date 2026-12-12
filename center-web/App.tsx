@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2, LogOut, Monitor, Moon, RefreshCw, Sun, WifiOff } from 'lucide-react';
-import { CenterAdminPanel } from '../web/src/center-admin';
-import type { CenterAdminTab } from '../web/src/center-admin';
-import { createWebFilesTransport } from '../web/src/center-files/webTransport';
+import { CenterAdminPanel, clearCenterAdminCache, type CenterAdminTab, type CenterTransport } from '../web/src/center-admin';
+import { getCenterAdminScopeKey } from '../web/src/center-admin/cache';
+import { clearPendingGoogleFlow } from '../web/src/center-admin/GoogleTab';
+import { NoticeProvider } from '../web/src/notice';
+import type { CenterFilesTransport } from '../web/src/center-files/types';
+import { CenterFilesHttpError, createWebFilesTransport } from '../web/src/center-files/webTransport';
 import { useText } from '../web/src/ui';
-import { api, webTransport } from './api';
+import { api, CenterApiError, createFetchCenterTransport, webTransport } from './api';
 import type { SetupStatus } from './api';
 import { QrCode } from './components/QrCode';
 import Login from './pages/Login';
@@ -34,13 +37,29 @@ function pathToTab(pathname: string): CenterAdminTab {
   return 'providers';
 }
 
+interface Workspace {
+  key: number;
+  version?: string;
+  transport: CenterTransport;
+  filesTransport: CenterFilesTransport;
+}
+
+type Screen = 'loading' | 'offline' | 'anonymous' | 'setup' | 'denied' | 'logout-failed'
+  | { workspace: Workspace; interrupted: boolean };
+
 function ReadyShell({
+  workspace,
+  interrupted,
+  onRetry,
   theme,
   themeLabel,
   themeShortLabel,
   onCycleTheme,
   onLogout,
 }: {
+  workspace: Workspace;
+  interrupted: boolean;
+  onRetry: () => void;
   theme: ThemeMode;
   themeLabel: string;
   themeShortLabel: string;
@@ -51,14 +70,6 @@ function ReadyShell({
   const location = useLocation();
   const navigate = useNavigate();
   const currentTab = pathToTab(location.pathname);
-  const filesTransport = useMemo(
-    () =>
-      createWebFilesTransport({
-        getCsrfToken: () => webTransport.getCsrfToken(),
-      }),
-    [],
-  );
-
   const handleTabChange = useCallback(
     (tab: CenterAdminTab) => {
       const targetPath = `/${tab}`;
@@ -75,9 +86,15 @@ function ReadyShell({
     <div className="cw-shell">
       <header className="cw-topbar">
         <div className="cw-topbar-inner">
-          <div className="cw-brand">
-            <span className="cw-brand-dot" aria-hidden="true" />
-            <span className="cw-brand-name">{t('中心管理', 'Center Admin')}</span>
+          <div className="cw-brand" role="status">
+            <img src="/icon.png" width="32" height="32" alt="" />
+            {interrupted ? (
+              <button type="button" className="cw-icon-btn cw-retry" onClick={onRetry}>
+                <WifiOff size={16} aria-hidden="true" />
+                <span>{t('离线，暂停保存', 'Offline · Saving paused')}</span>
+                <span>{t('重试', 'Retry')}</span>
+              </button>
+            ) : <span>{t('PiBot 中心管理', 'PiBot Center Admin')}</span>}
           </div>
           <div className="cw-topbar-actions">
             <button
@@ -88,11 +105,11 @@ function ReadyShell({
               title={themeLabel}
             >
               {theme === 'system' ? (
-                <Monitor size={15} aria-hidden="true" />
+                <Monitor size={19} aria-hidden="true" />
               ) : theme === 'dark' ? (
-                <Moon size={15} aria-hidden="true" />
+                <Moon size={19} aria-hidden="true" />
               ) : (
-                <Sun size={15} aria-hidden="true" />
+                <Sun size={19} aria-hidden="true" />
               )}
               <span className="cw-topbar-label">{themeShortLabel}</span>
             </button>
@@ -103,7 +120,7 @@ function ReadyShell({
               title={logoutLabel}
               onClick={onLogout}
             >
-              <LogOut size={15} aria-hidden="true" />
+              <LogOut size={19} aria-hidden="true" />
               <span className="cw-topbar-label">{logoutLabel}</span>
             </button>
           </div>
@@ -112,8 +129,8 @@ function ReadyShell({
 
       <div className="cw-shell-main">
         <CenterAdminPanel
-          transport={webTransport}
-          filesTransport={filesTransport}
+          transport={workspace.transport}
+          filesTransport={workspace.filesTransport}
           canEditFilePolicy
           activeTab={currentTab}
           onTabChange={handleTabChange}
@@ -129,13 +146,11 @@ function ReadyShell({
 
 export default function App() {
   const t = useText();
-  const [state, setState] = useState<'loading' | 'offline' | 'anonymous' | 'ready' | 'setup'>('loading');
+  const [state, setState] = useState<Screen>('loading');
   const stateRef = useRef(state);
-  stateRef.current = state;
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
-  const generationRef = useRef(0);
-  const pollingRef = useRef(false);
-  const bootstrapInFlightRef = useRef(false);
+  const probeRef = useRef<AbortController | null>(null);
+  const workspaceSeq = useRef(0);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
   useEffect(() => {
@@ -153,7 +168,7 @@ export default function App() {
 
   const themeLabel =
     theme === 'system'
-      ? t('主题：跟随系统（点击切换浅色）', 'Theme: System (click for Light)')
+      ? t('主题：自动，跟随系统（点击切换浅色）', 'Theme: System (click for Light)')
       : theme === 'light'
         ? t('主题：浅色（点击切换深色）', 'Theme: Light (click for Dark)')
         : t('主题：深色（点击跟随系统）', 'Theme: Dark (click for System)');
@@ -165,85 +180,186 @@ export default function App() {
         ? t('浅色', 'Light')
         : t('深色', 'Dark');
 
-  const refresh = useCallback(async () => {
-    const generation = generationRef.current;
-    try {
-      const session = await api.session();
-      if (generation === generationRef.current) {
-        setState(session.authenticated ? 'ready' : 'anonymous');
-      }
-    } catch {
-      if (generation === generationRef.current) setState('offline');
+  const show = useCallback((next: Screen) => {
+    const previous = stateRef.current;
+    if (typeof previous === 'object' && (typeof next !== 'object' || previous.workspace !== next.workspace)) {
+      const scope = getCenterAdminScopeKey(previous.workspace.transport);
+      clearCenterAdminCache(scope);
+      clearPendingGoogleFlow(scope);
     }
+    stateRef.current = next;
+    setState(next);
   }, []);
 
-  const bootstrap = useCallback(async () => {
-    if (bootstrapInFlightRef.current) return;
-    bootstrapInFlightRef.current = true;
-    const generation = ++generationRef.current;
-    pollingRef.current = false;
-    try {
-      let setup: SetupStatus;
+  const cancelProbe = useCallback(() => {
+    probeRef.current?.abort();
+    probeRef.current = null;
+  }, []);
+
+  const interrupt = useCallback(() => {
+    const current = stateRef.current;
+    if (typeof current !== 'object' || current.interrupted) return;
+    cancelProbe();
+    show({ ...current, interrupted: true });
+  }, [cancelProbe, show]);
+
+  const revoke = useCallback((reason: 'anonymous' | 'denied') => {
+    cancelProbe();
+    webTransport.setCsrfToken(null);
+    show(reason);
+  }, [cancelProbe, show]);
+
+  const openWorkspace = useCallback((version?: string): Workspace => {
+    const key = ++workspaceSeq.current;
+    const current = () => {
+      const screen = stateRef.current;
+      return typeof screen === 'object' && screen.workspace.key === key;
+    };
+    const requireConnection = () => {
+      const screen = stateRef.current;
+      if (typeof screen !== 'object' || screen.workspace.key !== key || screen.interrupted) {
+        throw new CenterApiError('CENTER_OFFLINE', t('连接中断时未提交此操作，请在恢复连接后重试。', 'This action was not submitted while offline. Retry once connected.'), 503);
+      }
+      return webTransport.getCsrfToken();
+    };
+    const callbacks = {
+      onUnauthorized: () => { if (current()) revoke('anonymous'); },
+      onOffline: () => { if (current()) interrupt(); },
+    };
+    const client = createFetchCenterTransport(callbacks);
+    const files = createWebFilesTransport({ ...callbacks, getCsrfToken: requireConnection });
+    const request = async <T,>(run: () => Promise<T>, read = true): Promise<T> => {
+      requireConnection();
       try {
-        setup = await api.getSetup();
-      } catch {
-        if (generation === generationRef.current) setState('offline');
+        return await run();
+      } catch (error) {
+        // A refused operation (e.g. vault policy) is not a lost session.
+        if (current() && (error instanceof CenterApiError || error instanceof CenterFilesHttpError) &&
+            error.status === 403 && (error.code === 'CSRF_INVALID' || error instanceof CenterFilesHttpError ||
+              (read && (error.code === 'FORBIDDEN' || error.code === 'HTTP_ERROR')))) {
+          revoke('denied');
+        }
+        throw error;
+      }
+    };
+    return {
+      key,
+      version,
+      transport: {
+        request: <T,>(...args: Parameters<CenterTransport['request']>) => request(() => {
+          client.setCsrfToken(webTransport.getCsrfToken());
+          return client.request<T>(...args);
+        }, args[0] === 'GET'),
+      },
+      filesTransport: {
+        ...files,
+        list: params => request(() => files.list(params)),
+        resolve: ids => request(() => files.resolve(ids)),
+        getPolicy: () => request(() => files.getPolicy()),
+        setPolicy: input => request(() => files.setPolicy!(input)),
+        preview: id => request(() => files.preview(id)),
+        uploadFiles: (items, progress) => request(() => files.uploadFiles!(items, progress)),
+        download: file => request(() => files.download(file)),
+        rename: (id, name) => request(() => files.rename(id, name)),
+        remove: id => request(() => files.remove(id)),
+      },
+    };
+  }, [interrupt, revoke, t]);
+
+  const refresh = useCallback(async (checkSetup = false) => {
+    if (probeRef.current) return;
+    const probe = new AbortController();
+    probeRef.current = probe;
+    try {
+      if (checkSetup) {
+        const setup = await api.getSetup(probe.signal);
+        if (probe.signal.aborted) return;
+        if (setup.required) {
+          setSetupStatus(setup);
+          show('setup');
+          return;
+        }
+      }
+      const session = await api.probeSession(probe.signal);
+      if (probe.signal.aborted) return;
+      if (session.authenticated !== true) {
+        webTransport.setCsrfToken(session.csrfToken);
+        show('anonymous');
         return;
       }
-      if (generation !== generationRef.current) return;
-      if (setup.required) {
-        setSetupStatus(setup);
-        setState('setup');
+      if (!session.csrfToken || (session.sessionVersion !== undefined &&
+          (typeof session.sessionVersion !== 'string' || !session.sessionVersion))) {
+        revoke('denied');
         return;
       }
-      pollingRef.current = true;
-      void refresh();
+      webTransport.setCsrfToken(session.csrfToken);
+      // CSRF tokens rotate on every probe. Older single-owner centers lack a session version.
+      const current = stateRef.current;
+      if (typeof current === 'object' && current.workspace.version === session.sessionVersion) {
+        if (current.interrupted) show({ ...current, interrupted: false });
+      } else {
+        show({ workspace: openWorkspace(session.sessionVersion), interrupted: false });
+      }
+    } catch (error) {
+      if (probe.signal.aborted) return;
+      if (error instanceof CenterApiError && (error.status === 401 || error.status === 403)) {
+        revoke(error.status === 401 ? 'anonymous' : 'denied');
+      } else if (error instanceof CenterApiError && error.status === 404) {
+        // A new, unconfigured Center only exposes setup. Re-bootstrap without old data.
+        webTransport.setCsrfToken(null);
+        show('offline');
+      } else if (typeof stateRef.current === 'object') {
+        interrupt();
+      } else if (stateRef.current !== 'anonymous') {
+        show('offline');
+      }
     } finally {
-      if (generation === generationRef.current) bootstrapInFlightRef.current = false;
+      if (probeRef.current === probe) probeRef.current = null;
     }
-  }, [refresh]);
+  }, [interrupt, openWorkspace, revoke, show]);
 
   useEffect(() => {
-    void bootstrap();
-    const offline = () => {
-      if (pollingRef.current && stateRef.current !== 'setup') setState('offline');
-    };
+    void refresh(true);
     const unauthenticated = () => {
-      if (!pollingRef.current || stateRef.current === 'setup') return;
-      setState('anonymous');
-      void refresh();
+      if (typeof stateRef.current === 'object') revoke('anonymous');
     };
-    window.addEventListener('center-offline', offline);
+    window.addEventListener('center-offline', interrupt);
     window.addEventListener('center-unauthenticated', unauthenticated);
     const timer = window.setInterval(() => {
-      if (stateRef.current === 'offline') {
-        void bootstrap();
-        return;
-      }
-      if (!pollingRef.current || stateRef.current === 'setup') return;
-      void refresh();
+      const screen = stateRef.current;
+      if (screen === 'offline') void refresh(true);
+      else if (screen === 'anonymous' || typeof screen === 'object') void refresh();
     }, 5000);
     return () => {
-      generationRef.current++;
-      bootstrapInFlightRef.current = false;
-      pollingRef.current = false;
+      cancelProbe();
       window.clearInterval(timer);
-      window.removeEventListener('center-offline', offline);
+      window.removeEventListener('center-offline', interrupt);
       window.removeEventListener('center-unauthenticated', unauthenticated);
     };
-  }, [bootstrap, refresh]);
+  }, [cancelProbe, interrupt, refresh, revoke]);
 
-  const handleLogout = useCallback(() => {
-    void api.logout().then(refresh).catch(() => refresh());
-  }, [refresh]);
+  const handleLogout = useCallback(async () => {
+    cancelProbe();
+    show('loading');
+    try {
+      await api.logout();
+    } catch (error) {
+      // A failed sign-out must not silently reopen the still-valid cookie session.
+      if (!(error instanceof CenterApiError && error.status === 401)) {
+        show('logout-failed');
+        return;
+      }
+    }
+    revoke('anonymous');
+  }, [cancelProbe, revoke, show]);
 
   if (state === 'setup' && setupStatus) {
     return (
       <Setup
         status={setupStatus}
         onComplete={() => {
-          setState('loading');
-          void bootstrap();
+          show('loading');
+          void refresh(true);
         }}
       />
     );
@@ -253,11 +369,28 @@ export default function App() {
     return (
       <main className="cw-auth-page">
         <div className="cw-auth-card cw-auth-card--centered" role="status" aria-live="polite">
+          <img src="/icon.png" width="48" height="48" alt="PiBot" />
           <div className="cw-auth-loading">
-            <Loader2 size={16} className="cw-spin" aria-hidden="true" />
+            <Loader2 size={18} className="cw-spin" aria-hidden="true" />
             <span>{t('正在连接中心…', 'Connecting to center…')}</span>
           </div>
         </div>
+      </main>
+    );
+  }
+
+  if (state === 'logout-failed' || state === 'denied') {
+    const signingOut = state === 'logout-failed';
+    return (
+      <main className="cw-auth-page">
+        <section className="cw-auth-card cw-auth-card--centered">
+          <p role="alert">{signingOut
+            ? t('无法确认已退出登录，请检查连接后重试。', 'Sign-out could not be confirmed. Check your connection and try again.')
+            : t('当前会话没有访问权限，请重新检查会话。', 'Access denied. Check your session again.')}</p>
+          <button className="cw-btn cw-btn--primary" type="button" onClick={() => signingOut ? void handleLogout() : void refresh()}>
+            {signingOut ? t('重试退出', 'Retry sign-out') : t('重新检查', 'Check again')}
+          </button>
+        </section>
       </main>
     );
   }
@@ -267,9 +400,7 @@ export default function App() {
       <main className="cw-auth-page">
         <section className="cw-auth-card cw-auth-card--centered">
           <div className="cw-auth-header">
-            <div className="cw-auth-mark cw-auth-mark--danger" aria-hidden="true">
-              <WifiOff size={20} />
-            </div>
+            <WifiOff className="cw-auth-alert-title" size={32} aria-hidden="true" />
             <h1 className="cw-auth-title">{t('中心不可用', 'Center unavailable')}</h1>
             <p className="cw-auth-desc" role="alert">
               {t(
@@ -279,7 +410,7 @@ export default function App() {
             </p>
           </div>
           <div className="cw-auth-actions">
-            <button type="button" className="cw-btn cw-btn--primary" onClick={() => void bootstrap()}>
+            <button type="button" className="cw-btn cw-btn--primary" onClick={() => void refresh(true)}>
               <RefreshCw size={15} aria-hidden="true" />
               <span>{t('重试连接', 'Retry connection')}</span>
             </button>
@@ -289,21 +420,30 @@ export default function App() {
     );
   }
 
-  const readyElement = (
-    <ReadyShell
-      theme={theme}
-      themeLabel={themeLabel}
-      themeShortLabel={themeShortLabel}
-      onCycleTheme={cycleTheme}
-      onLogout={handleLogout}
-    />
+  const readyElement = state === 'anonymous' ? null : (
+    <NoticeProvider key={state.workspace.key}>
+      <ReadyShell
+        workspace={state.workspace}
+        interrupted={state.interrupted}
+        onRetry={() => void refresh()}
+        theme={theme}
+        themeLabel={themeLabel}
+        themeShortLabel={themeShortLabel}
+        onCycleTheme={cycleTheme}
+        onLogout={handleLogout}
+      />
+    </NoticeProvider>
   );
 
   return (
     <BrowserRouter>
       {state === 'anonymous' ? (
         <Routes>
-          <Route path="/login" element={<Login onSuccess={() => void refresh()} />} />
+          <Route path="/login" element={<Login onSuccess={() => {
+            if (stateRef.current !== 'anonymous') return;
+            cancelProbe();
+            void refresh();
+          }} />} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       ) : (

@@ -19,7 +19,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type Ref,
 } from 'react';
@@ -28,21 +27,13 @@ import type { ModelCatalogEntry } from '../../../host-core/index.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { formatBotModelSummary, type BotModelDisplayInput } from '../bot-settings/modelDisplay';
 import { useBotModelConfig, type BotModelConfigState } from '../bot-settings/useBotModelConfig';
-import {
-  getViewportSafeBounds,
-  useTopLayerClose,
-  useViewportInsetEffect,
-} from '../components/ui/Overlay';
+import { useAnchoredPopover } from '../layout/useAnchoredPopover';
 import { errorText, useText } from '../ui';
 import { useCoarsePointer } from '../useCoarsePointer';
 import './composer-enhancements.css';
 
 const INHERIT_VALUE = '__inherit';
 const STANDARD_THINKING_LEVELS = ['off', 'low', 'medium', 'high', 'max'] as const;
-const VIEWPORT_MARGIN = 10;
-const POPOVER_GAP = 8;
-
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 type ModelWithOptionalMeta = ModelCatalogEntry & {
   providerName?: string;
@@ -165,7 +156,7 @@ interface SelectableRow {
   unavailable?: boolean;
 }
 
-interface InnerProps extends Omit<QuickModelEffortPopoverProps, 'state' | 'deviceId' | 'botId'> {
+interface InnerProps extends QuickModelEffortPopoverProps {
   state: BotModelConfigState;
 }
 
@@ -173,6 +164,8 @@ function QuickModelEffortPopoverInner({
   state,
   api,
   identity,
+  deviceId,
+  botId,
   fallbackBot,
   connectedToCenter = true,
   disabled = false,
@@ -199,19 +192,16 @@ function QuickModelEffortPopoverInner({
   const [activeIndex, setActiveIndex] = useState(0);
   const [pendingStar, setPendingStar] = useState<string | null>(null);
   const [starError, setStarError] = useState('');
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({ visibility: 'hidden' });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const pendingSwitchRef = useRef<{
-    prevName: string;
-    nextName: string;
-    baseRevision: number;
-  } | null>(null);
-  const onModelSwitchedRef = useRef(onModelSwitched);
-  onModelSwitchedRef.current = onModelSwitched;
+  const switchId = useRef(0);
+  // 关闭后即使马上重开，或复用父层的另一份配置，也不再通知旧选择。
+  useLayoutEffect(() => () => { ++switchId.current; }, [
+    open, api, identity?.profileId, identity?.kind, identity?.generation, identity?.targetDeviceId, deviceId, botId,
+  ]);
 
   const { config, catalog, draft, busy } = state;
   const models = useMemo(
@@ -318,26 +308,6 @@ function QuickModelEffortPopoverInner({
     void state.reload();
   }, [fallbackEffectiveRef, config, state]);
 
-  // Emit `onModelSwitched` strictly after CAS revision commits with no error.
-  useEffect(() => {
-    const pending = pendingSwitchRef.current;
-    if (!pending) return;
-    if (state.error || state.oauthRevoked || state.notConnected) {
-      pendingSwitchRef.current = null;
-      return;
-    }
-    if (config && config.revision !== pending.baseRevision) {
-      pendingSwitchRef.current = null;
-      const committedRef = config.effective.modelRef ?? config.overrides.modelRef ?? config.global.modelRef ?? null;
-      const committedName = committedRef
-        ? (models.find((m) => m.modelRef === committedRef)?.name ?? shortModelNameFromRef(committedRef))
-        : pending.nextName;
-      if (pending.prevName !== committedName) {
-        onModelSwitchedRef.current?.(pending.prevName, committedName);
-      }
-    }
-  }, [config, models, state.error, state.oauthRevoked, state.notConnected]);
-
   const setTriggerNode = useCallback(
     (node: HTMLButtonElement | null) => {
       triggerRef.current = node;
@@ -353,6 +323,7 @@ function QuickModelEffortPopoverInner({
       }
       onOpenChange?.(next);
       if (!next) {
+        ++switchId.current;
         setQuery('');
         setStarError('');
         if (restoreFocus) {
@@ -418,100 +389,27 @@ function QuickModelEffortPopoverInner({
     setActiveIndex(0);
   }, [query, open]);
 
-  const computePosition = useCallback(() => {
-    const triggerEl = triggerRef.current;
-    const popoverEl = popoverRef.current;
-    if (!triggerEl || !popoverEl || typeof window === 'undefined') return;
-
-    const triggerRect = triggerEl.getBoundingClientRect();
-    const popoverRect = popoverEl.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const bounds = getViewportSafeBounds(VIEWPORT_MARGIN);
-
-    const spaceBelow = vh - bounds.bottom - triggerRect.bottom;
-    const spaceAbove = triggerRect.top - bounds.top;
-
-    let resolvedSide: 'top' | 'bottom' = side;
-    if (side === 'top' && popoverRect.height + POPOVER_GAP > spaceAbove && spaceBelow > spaceAbove) {
-      resolvedSide = 'bottom';
-    } else if (side === 'bottom' && popoverRect.height + POPOVER_GAP > spaceBelow && spaceAbove > spaceBelow) {
-      resolvedSide = 'top';
+  const closePopover = useCallback((restoreFocus: boolean) => {
+    setOpenState(false, restoreFocus);
+  }, [setOpenState]);
+  const focusPopover = useCallback(() => {
+    if (!isCoarse) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    } else {
+      popoverRef.current?.focus({ preventScroll: true });
     }
-
-    const availableVertical = Math.max(
-      200,
-      Math.min(bounds.height - POPOVER_GAP, Math.max(spaceAbove, spaceBelow) - POPOVER_GAP),
-    );
-    const maxHeight = Math.min(480, availableVertical);
-    const renderedHeight = Math.min(popoverRect.height, maxHeight);
-
-    const rawTop =
-      resolvedSide === 'bottom'
-        ? triggerRect.bottom + POPOVER_GAP
-        : triggerRect.top - POPOVER_GAP - renderedHeight;
-    const maxTop = Math.max(bounds.top, vh - bounds.bottom - renderedHeight);
-    const clampedTop = Math.min(Math.max(bounds.top, rawTop), maxTop);
-
-    const rawLeft =
-      align === 'end'
-        ? triggerRect.right - popoverRect.width
-        : triggerRect.left;
-    const maxLeft = Math.max(bounds.left, vw - bounds.right - popoverRect.width);
-    const clampedLeft = Math.min(Math.max(bounds.left, rawLeft), maxLeft);
-
-    const originY = resolvedSide === 'bottom' ? 'top' : 'bottom';
-    const originX = align === 'end' ? 'right' : 'left';
-
-    setPopoverStyle({
-      position: 'fixed',
-      top: `${Math.round(clampedTop)}px`,
-      left: `${Math.round(clampedLeft)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
-      transformOrigin: `${originY} ${originX}`,
-      visibility: 'visible',
-    });
-  }, [align, side]);
-
-  useIsomorphicLayoutEffect(() => {
-    if (!open) return;
-    computePosition();
-    const rafId = requestAnimationFrame(() => {
-      computePosition();
-      if (!isCoarse) {
-        searchInputRef.current?.focus({ preventScroll: true });
-      } else {
-        popoverRef.current?.focus({ preventScroll: true });
-      }
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [open, computePosition, isCoarse]);
-
-  useTopLayerClose(open, {
-    kind: 'floating',
-    getElement: () => popoverRef.current,
-    onClose: () => setOpenState(false, true),
+  }, [isCoarse]);
+  const popoverStyle = useAnchoredPopover({
+    open, triggerRef, popoverRef, align, side,
+    minHeight: 200,
+    sideHeightLimit: 480,
+    onOpenFocus: focusPopover,
+    onClose: closePopover,
   });
 
-  useViewportInsetEffect(computePosition, open);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) {
-        return;
-      }
-      setOpenState(false, false);
-    };
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    return () => window.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [open, setOpenState]);
-
   const handleSelectRow = useCallback(
-    (row: SelectableRow) => {
-      if (busy || disabled) return;
+    async (row: SelectableRow) => {
+      if (busy || disabled || !config) return;
       const isAlreadySelected = row.isInherit
         ? selectedOverrideRef === undefined
         : selectedOverrideRef === row.modelRef;
@@ -519,14 +417,15 @@ function QuickModelEffortPopoverInner({
         setOpenState(false, true);
         return;
       }
-      pendingSwitchRef.current = {
-        prevName: effectiveModelName || effectiveModelRef || '',
-        nextName: row.displayName,
-        baseRevision: config?.revision ?? -1,
-      };
-      void state.selectModelRef(row.modelRef);
+      const id = ++switchId.current;
+      const saved = await state.selectModelRef(row.modelRef);
+      if (!saved || id !== switchId.current) return;
+      const nextRef = saved.effective.modelRef;
+      if (!nextRef || nextRef === config.effective.modelRef) return;
+      const nextName = models.find(model => model.modelRef === nextRef)?.name ?? shortModelNameFromRef(nextRef);
+      onModelSwitched?.(effectiveModelName, nextName);
     },
-    [busy, config?.revision, disabled, effectiveModelName, effectiveModelRef, selectedOverrideRef, setOpenState, state],
+    [busy, config, disabled, effectiveModelName, models, onModelSwitched, selectedOverrideRef, setOpenState, state],
   );
 
   const handleToggleStar = useCallback(
@@ -569,7 +468,7 @@ function QuickModelEffortPopoverInner({
       } else if (event.key === 'Enter' && document.activeElement === searchInputRef.current) {
         event.preventDefault();
         const target = allRows[Math.min(activeIndex, allRows.length - 1)];
-        if (target) handleSelectRow(target);
+        if (target) void handleSelectRow(target);
       }
     },
     [activeIndex, allRows, handleSelectRow, setOpenState],
@@ -628,7 +527,7 @@ function QuickModelEffortPopoverInner({
           disabled={busy || disabled}
           className="ce-model-row-main"
           onMouseEnter={() => setActiveIndex(idx)}
-          onClick={() => handleSelectRow(row)}
+          onClick={() => void handleSelectRow(row)}
         >
           <span className="ce-model-row-check" aria-hidden="true">
             {selected ? <Check size={14} /> : null}
@@ -730,9 +629,11 @@ function QuickModelEffortPopoverInner({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t('搜索模型…', 'Search models…')}
                   aria-label={t('搜索模型', 'Search models')}
+                  role="combobox"
+                  aria-expanded="true"
                   aria-autocomplete="list"
                   aria-controls={listboxId}
-                  aria-activedescendant={allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
+                  aria-activedescendant={!state.loading && allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
                 />
                 {query ? (
                   <button
@@ -744,9 +645,12 @@ function QuickModelEffortPopoverInner({
                       searchInputRef.current?.focus();
                     }}
                   >
-                    <X size={13} aria-hidden="true" />
+                    <X size={16} aria-hidden="true" />
                   </button>
                 ) : null}
+                <button type="button" className="ce-model-close" onClick={() => setOpenState(false, true)}>
+                  {t('关闭', 'Close')}
+                </button>
               </div>
 
               {state.oauthRevoked ? (
@@ -898,15 +802,10 @@ interface ManagedProps extends Omit<QuickModelEffortPopoverProps, 'state'> {
   botId: string;
 }
 
-function QuickModelEffortPopoverManaged({
-  api,
-  identity,
-  deviceId,
-  botId,
-  ...rest
-}: ManagedProps) {
+function QuickModelEffortPopoverManaged(props: ManagedProps) {
+  const { api, identity, deviceId, botId } = props;
   const state = useBotModelConfig(api, identity, deviceId, botId);
-  return <QuickModelEffortPopoverInner state={state} api={api} identity={identity} {...rest} />;
+  return <QuickModelEffortPopoverInner {...props} state={state} />;
 }
 
 /**
@@ -928,46 +827,18 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
     onOpenFullSettings,
     className = '',
     ref,
-    ...restProps
   } = props;
 
   if (state) {
-    return (
-      <QuickModelEffortPopoverInner
-        {...restProps}
-        state={state}
-        api={api}
-        identity={identity}
-        fallbackBot={fallbackBot}
-        connectedToCenter={connectedToCenter}
-        disabled={disabled}
-        onOpenFullSettings={onOpenFullSettings}
-        className={className}
-        ref={ref}
-      />
-    );
+    return <QuickModelEffortPopoverInner {...props} state={state} />;
   }
 
-  if (api && identity && deviceId && botId) {
-    return (
-      <QuickModelEffortPopoverManaged
-        {...restProps}
-        api={api}
-        identity={identity}
-        deviceId={deviceId}
-        botId={botId}
-        fallbackBot={fallbackBot}
-        connectedToCenter={connectedToCenter}
-        disabled={disabled}
-        onOpenFullSettings={onOpenFullSettings}
-        className={className}
-        ref={ref}
-      />
-    );
+  if (api?.transportConnected && identity && deviceId && botId) {
+    return <QuickModelEffortPopoverManaged {...props} api={api} identity={identity} deviceId={deviceId} botId={botId} />;
   }
 
   const summary = fallbackBot ? formatBotModelSummary(fallbackBot, { connectedToCenter: connectedToCenter ?? false, t }) : null;
-  const label = summary?.headerText ?? t('未配置模型', 'No model');
+  const label = summary?.needsCenterBind ? t('模型', 'Model') : summary?.headerText ?? t('未配置模型', 'No model');
   const isWarn = !summary || summary.tone === 'warn';
 
   return (
@@ -978,7 +849,7 @@ export function QuickModelEffortPopover(props: QuickModelEffortPopoverProps) {
         disabled={disabled || !onOpenFullSettings}
         className={`ce-model-trigger${isWarn ? ' is-warn' : ''}`}
         aria-label={t(`模型：${label}`, `Model: ${label}`)}
-        title={summary?.primaryText ?? label}
+        title={summary?.needsCenterBind ? t('连接中心后查看模型', 'Connect to Center to view the model') : summary?.primaryText ?? label}
         onClick={() => onOpenFullSettings?.()}
       >
         <span className="ce-model-trigger-icon" aria-hidden="true">

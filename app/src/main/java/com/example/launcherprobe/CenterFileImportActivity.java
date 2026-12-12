@@ -271,7 +271,8 @@ public final class CenterFileImportActivity extends Activity {
     }
 
     private String buildConfirmMessage(List<DisplayItem> items, String trustedHost) {
-        if (items.size() == 1) {
+        int total = items.size();
+        if (total == 1) {
             DisplayItem item = items.get(0);
             return getString(
                     R.string.center_file_import_confirm_single,
@@ -280,7 +281,7 @@ public final class CenterFileImportActivity extends Activity {
                     formatSize(item.sizeBytes));
         }
         StringBuilder listText = new StringBuilder();
-        int shown = Math.min(items.size(), MAX_PREVIEW_LINES);
+        int shown = Math.min(total, MAX_PREVIEW_LINES);
         for (int i = 0; i < shown; i++) {
             DisplayItem item = items.get(i);
             if (i > 0) listText.append('\n');
@@ -290,13 +291,15 @@ public final class CenterFileImportActivity extends Activity {
                     .append(formatSize(item.sizeBytes))
                     .append(')');
         }
-        if (items.size() > shown) {
-            listText.append('\n')
-                    .append(getString(R.string.center_file_import_more_files, items.size() - shown));
+        int remaining = total - shown;
+        if (remaining > 0) {
+            listText.append('\n').append(getResources().getQuantityString(
+                    R.plurals.center_file_import_more_files, remaining, remaining));
         }
-        return getString(
-                R.string.center_file_import_confirm_multi,
-                items.size(),
+        return getResources().getQuantityString(
+                R.plurals.center_file_import_confirm_multi,
+                total,
+                total,
                 trustedHost,
                 listText.toString());
     }

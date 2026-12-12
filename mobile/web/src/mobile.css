@@ -43,7 +43,7 @@ html, body {
   overflow: hidden;
   overflow: clip;
   font-family: var(--font-sans);
-  font-size: 16px;
+  font-size: var(--text-base);
   line-height: 1.65;
 }
 
@@ -51,10 +51,21 @@ html, body {
   max-width: none;
 }
 
-.mobile-body :where(label) {
+/* Let page sections own their rhythm; keep legacy prose spacing elsewhere. */
+.mobile-body :where(label:not(.grok-subpage-scroll label)) {
   font-weight: normal;
 }
 
-.mobile-body :where(p) {
+.mobile-body :where(p:not(.grok-subpage-scroll p)) {
   margin-bottom: 1em;
+}
+
+/* Constrain reading surfaces, not chat, the file browser or embedded admin. */
+@media (min-width: 720px) {
+  .mobile-body .hub-main,
+  .mobile-body .grok-subpage:not(.hub-files):has(> .grok-subpage-scroll) {
+    width: 100%;
+    max-width: 720px;
+    margin-inline: auto;
+  }
 }

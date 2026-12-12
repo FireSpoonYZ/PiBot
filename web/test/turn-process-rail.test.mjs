@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import * as chatTurnModel from '../src/chatTurnModel.ts';
+import * as findHighlight from '../src/chat-enhancements/findHighlight.ts';
 import * as semanticTools from '../src/chat-enhancements/semanticTools.ts';
 import { countCssLiterals } from '../../scripts/check-ui-literals.mjs';
 
@@ -62,6 +63,7 @@ function loadTurnProcessRailModule() {
       ChevronUp: makeIcon('ChevronUp'),
     },
     './chatTurnModel': chatTurnModel,
+    './chat-enhancements/findHighlight': findHighlight,
     './chat-enhancements/semanticTools': semanticTools,
     './ToolPresentation': {
       readToolPresentation(value) {
@@ -630,7 +632,14 @@ test('groupProcessTimelineSteps pairs narration with following blocks and handle
   // Leading thinking/tools with no preceding narration create a standalone step before narrated steps.
   const leadingSteps = groupProcessTimelineSteps([thinking0, tools0, text1, tools1]);
   assert.equal(leadingSteps.length, 2);
-  assert.equal(leadingSteps[0].id, 'th-0');
+  assert.equal(leadingSteps[0].id, tools0.id);
+  // A raw-only leading thought must not close the live tool or its containing process.
+  const projected = [tools0, text1, tools1];
+  assert.equal(leadingSteps[0].id, groupProcessTimelineSteps(projected)[0].id);
+  assert.equal(
+    partitionAssistantTurnBlocks([thinking0, ...projected])[0].id,
+    partitionAssistantTurnBlocks(projected, { isLive: true })[0].id,
+  );
   assert.equal(leadingSteps[0].text, undefined);
   assert.equal(leadingSteps[0].entryId, undefined);
   assert.deepEqual(leadingSteps[0].blocks, [thinking0, tools0]);
@@ -971,6 +980,9 @@ test('TurnProcessRail renders per-step process collapsed by default (even when l
     }),
   );
 
+  const settledTrigger = findTagsByClass(settledHtml, 'button', 'turn-process-trigger')[0];
+  assert.equal(getAttr(settledTrigger, 'aria-expanded'), 'false');
+  assert.equal(getAttr(settledTrigger, 'title'), '读取了 1 个文件，运行了 1 条命令，搜索了 1 次 · 2 步');
   assert.equal(findTagsByClass(settledHtml, 'div', 'turn-process-step').length, 2);
   const settledStepToggles = findTagsByClass(settledHtml, 'button', 'turn-process-step-toggle');
   const settledStepCollapses = findTagsByClass(settledHtml, 'div', 'turn-process-step-collapse');
@@ -983,6 +995,7 @@ test('TurnProcessRail renders per-step process collapsed by default (even when l
     assert.equal(getAttr(settledStepToggles[i], 'aria-controls'), getAttr(settledStepCollapses[i], 'id'));
     assert.equal(hasClassToken(settledStepCollapses[i], 'is-open'), false);
     assert.equal(getAttr(settledStepCollapses[i], 'aria-hidden'), 'true');
+    assert.equal(getAttr(settledStepCollapses[i], 'inert'), '');
     assert.equal(hasClassToken(settledStepChevrons[i], 'is-open'), false);
   }
   assert.ok(settledHtml.includes('思考过程 · 读取了 1 个文件'));
@@ -990,7 +1003,7 @@ test('TurnProcessRail renders per-step process collapsed by default (even when l
   assert.ok(settledHtml.includes('2 次思考 · 运行了 1 条命令，搜索了 1 次'));
   assert.ok(settledHtml.includes('1.5s'));
 
-  // 2) Live + error turn: outer rail opens while live, but errored and running steps BOTH stay collapsed by default.
+  // 2) Live + error: keep both levels folded and include past failures without repeating the running tool.
   const liveAndErrorBlocks = [
     { id: 't-err', kind: 'text', text: 'Trying patch.', interim: true },
     {
@@ -1015,8 +1028,15 @@ test('TurnProcessRail renders per-step process collapsed by default (even when l
   );
   const outerTrigger = findTagsByClass(liveHtml, 'button', 'turn-process-trigger')[0];
   const outerCollapse = findTagsByClass(liveHtml, 'div', 'turn-process-collapse')[0];
-  assert.equal(getAttr(outerTrigger, 'aria-expanded'), 'true');
-  assert.equal(hasClassToken(outerCollapse, 'is-open'), true);
+  assert.equal(getAttr(outerTrigger, 'aria-expanded'), 'false');
+  assert.equal(getAttr(outerTrigger, 'aria-controls'), getAttr(outerCollapse, 'id'));
+  assert.equal(getAttr(outerTrigger, 'title'), '过程记录 · 2 步 · 2 次工具 · 1 失败');
+  assert.equal(hasClassToken(outerCollapse, 'is-open'), false);
+  assert.equal(getAttr(outerCollapse, 'aria-hidden'), 'true');
+  assert.equal(getAttr(outerCollapse, 'inert'), '');
+  assert.doesNotMatch(outerCollapse, /\shidden(?:=|\s|>)/);
+  assert.match(liveHtml, /class="turn-process-title">过程记录</);
+  assert.match(liveHtml, /class="turn-process-error tabular-nums">1 失败</);
 
   const stepProcesses = findTagsByClass(liveHtml, 'div', 'turn-process-step-process');
   assert.equal(stepProcesses.length, 2);
@@ -1032,7 +1052,7 @@ test('TurnProcessRail renders per-step process collapsed by default (even when l
     assert.equal(hasClassToken(liveStepCollapses[i], 'is-open'), false);
     assert.equal(getAttr(liveStepCollapses[i], 'aria-hidden'), 'true');
   }
-  assert.equal(findTagsByClass(liveHtml, 'span', 'turn-process-step-live-dot').length, 1);
+  assert.doesNotMatch(liveHtml, /turn-process-(?:step-)?live-dot/);
   assert.ok(liveHtml.includes('1 失败'));
   assert.ok(liveHtml.includes('正在运行 1 条命令'));
 
@@ -1107,19 +1127,48 @@ test('TurnProcessRail renders per-step process collapsed by default (even when l
   );
   assert.equal(getAttr(findTagsByClass(forcedHtml, 'button', 'turn-process-trigger')[0], 'aria-expanded'), 'true');
   assert.equal(hasClassToken(findTagsByClass(forcedHtml, 'div', 'turn-process-collapse')[0], 'is-open'), true);
+  assert.equal(getAttr(findTagsByClass(forcedHtml, 'div', 'turn-process-collapse')[0], 'inert'), null);
   for (const toggle of findTagsByClass(forcedHtml, 'button', 'turn-process-step-toggle')) {
     assert.equal(getAttr(toggle, 'aria-expanded'), 'true');
   }
   for (const collapse of findTagsByClass(forcedHtml, 'div', 'turn-process-step-collapse')) {
     assert.equal(hasClassToken(collapse, 'is-open'), true);
     assert.equal(getAttr(collapse, 'aria-hidden'), null);
+    assert.equal(getAttr(collapse, 'inert'), null);
   }
   for (const chevron of findTagsByClass(forcedHtml, 'svg', 'turn-process-step-chevron')) {
     assert.equal(hasClassToken(chevron, 'is-open'), true);
   }
 });
 
-test('AssistantTurnBody renders 3+ process tools directly as ToolCallCard without TurnToolCallsSection nesting and keeps imperative inert/reveal contracts', () => {
+test('AssistantTurnBody keeps the live title stable between calls and opens only on opt-out or search', () => {
+  const { AssistantTurnBody } = loadTurnProcessRailModule();
+  const render = (overrides) => renderToStaticMarkup(React.createElement(AssistantTurnBody, {
+    turn: {
+      id: 'turn-live', role: 'assistant', text: '',
+      blocks: [{ id: 'tl', kind: 'tools', tools: [{ id: 'tc', name: 'read', status: 'done' }] }],
+    },
+    insideDm: false, hideToolOutput: false, collapseBotDm: true, scopeKey: 'scope', active: true,
+    isLive: true, collapseToolOutput: true, t: en,
+    ...overrides,
+  }));
+  for (const [props, outerOpen, stepOpen] of [
+    [{}, false, false],
+    [{ collapseToolOutput: false }, true, false],
+    [{ collapseToolOutput: false, isLive: false }, false, false],
+    [{ forceExpand: true }, true, true],
+  ]) {
+    const html = render(props);
+    const trigger = findTagsByClass(html, 'button', 'turn-process-trigger')[0];
+    const step = findTagsByClass(html, 'button', 'turn-process-step-toggle')[0];
+    assert.equal(getAttr(trigger, 'title'), props.isLive === false ? 'Read 1 file' : 'Process · 1 tool');
+    assert.equal(getAttr(trigger, 'aria-expanded'), String(outerOpen));
+    assert.equal(getAttr(step, 'aria-expanded'), String(stepOpen));
+    assert.equal(getAttr(findTagsByClass(html, 'div', 'turn-process-collapse')[0], 'inert'), outerOpen ? null : '');
+  }
+});
+
+test('AssistantTurnBody renders 3+ process tools directly and keeps promoted tools separate', () => {
   const { AssistantTurnBody } = loadTurnProcessRailModule();
 
   const threeProcessTools = [
@@ -1219,22 +1268,49 @@ test('AssistantTurnBody renders 3+ process tools directly as ToolCallCard withou
   assert.equal((promotedHtml.match(/data-mock-tool-card="/g) ?? []).length, 3);
   assert.equal((promotedHtml.match(/data-mock-tool-calls-section="1"/g) ?? []).length, 1);
 
-  // Imperative DOM contracts on TurnProcessStepProcess: default collapsed state, inert sync, and REVEAL_MATCH_EVENT listener.
+  const livePromotedHtml = renderToStaticMarkup(
+    React.createElement(AssistantTurnBody, {
+      turn: {
+        ...turnWithPromoted,
+        blocks: [
+          ...turnWithPromoted.blocks.slice(0, 2),
+          {
+            id: 'tl-unlock', kind: 'tools',
+            tools: [{
+              id: 'tc-unlock', name: 'vault', status: 'running', presentationLive: true,
+              presentation: { kind: 'vault-unlock', status: 'pending' },
+            }],
+          },
+        ],
+      },
+      isLive: true,
+      insideDm: false,
+      collapseToolOutput: true,
+      hideToolOutput: true,
+      collapseBotDm: true,
+      scopeKey: 'scope-1',
+      active: true,
+      t: en,
+    }),
+  );
+  const trigger = findTagsByClass(livePromotedHtml, 'button', 'turn-process-trigger')[0];
+  assert.equal(getAttr(trigger, 'aria-expanded'), 'false');
+  assert.equal(getAttr(trigger, 'title'), 'Process · 1 step · 3 tools');
+  assert.match(livePromotedHtml, /data-mock-tool-calls-section="1" data-presentation-only="true"/);
+  assert.doesNotMatch(livePromotedHtml, /data-mock-tool-card=/);
+});
+
+test('both disclosure levels honor manual choices and listen for bubbling find matches only while closed', () => {
   const railSrc = readRepoText('../src/TurnProcessRail.tsx');
-  assert.match(railSrc, /const\s+REVEAL_MATCH_EVENT\s*=\s*['"]pibot:reveal-match['"]\s*;/);
-  const stepProcessFn = extractBlockByPrefix(railSrc, 'function TurnProcessStepProcess(');
-  assert.ok(stepProcessFn.length > 0, 'Expected TurnProcessStepProcess in web/src/TurnProcessRail.tsx');
-  assert.match(stepProcessFn, /const\s+\[userOpen,\s*setUserOpen\]\s*=\s*useState<boolean\s*\|\s*null>\(null\)\s*;/);
-  assert.match(stepProcessFn, /const\s+stepExpanded\s*=\s*userOpen\s*\?\?\s*Boolean\(forceExpand\)\s*;/);
-  assert.match(stepProcessFn, /onClick=\{\(\)\s*=>\s*setUserOpen\(!stepExpanded\)\}/);
-  assert.match(
-    stepProcessFn,
-    /useIsomorphicLayoutEffect\(\(\)\s*=>\s*\{[\s\S]*?collapseRef\.current[\s\S]*?\.inert\s*=\s*!stepExpanded;[\s\S]*?el\.setAttribute\('inert',\s*''\)[\s\S]*?el\.removeAttribute\('inert'\)/,
-  );
-  assert.match(
-    stepProcessFn,
-    /useEffect\(\(\)\s*=>\s*\{[\s\S]*?collapseRef\.current[\s\S]*?const\s+onRevealMatch\s*=\s*\(\)\s*=>\s*\{\s*setUserOpen\(true\);\s*\};[\s\S]*?el\.addEventListener\(REVEAL_MATCH_EVENT,\s*onRevealMatch\)[\s\S]*?el\.removeEventListener\(REVEAL_MATCH_EVENT,\s*onRevealMatch\)/,
-  );
+  assert.equal(findHighlight.REVEAL_MATCH_EVENT, 'pibot:reveal-match');
+  const disclosure = extractBlockByPrefix(railSrc, 'function useProcessDisclosure(');
+  assert.equal((railSrc.match(/= useProcessDisclosure\(/g) ?? []).length, 2);
+  assert.match(disclosure, /const expanded = userOpen \?\? defaultOpen;/);
+  assert.match(disclosure, /onClick: \(\) => setUserOpen\(!expanded\)/);
+  assert.match(disclosure, /if \(!el \|\| expanded\) return;/);
+  assert.match(disclosure, /const onRevealMatch = \(\) => setUserOpen\(true\);/);
+  assert.match(disclosure, /el\.addEventListener\(REVEAL_MATCH_EVENT, onRevealMatch\)/);
+  assert.match(disclosure, /return \(\) => el\.removeEventListener\(REVEAL_MATCH_EVENT, onRevealMatch\)/);
 });
 
 test('turn-process-rail.css defines per-step collapse, pointer, and reduced-motion rules with zero raw color literals', () => {
@@ -1255,14 +1331,13 @@ test('turn-process-rail.css defines per-step collapse, pointer, and reduced-moti
     /\.turn-process-step-toggle:focus-visible\b/,
     /\.turn-process-step-chevron\b/,
     /\.turn-process-step-chevron\.is-open\b/,
-    /\.turn-process-step-live-dot\b/,
+    /\.turn-process-trigger:focus-visible\b/,
+    /\.turn-process-error\b/,
     /\.turn-process-step-summary\b/,
     /\.turn-process-step-sep\b/,
     /\.turn-process-step-duration\b/,
     /\.turn-process-step-error\b/,
     /\.turn-process-step-collapse\b/,
-    /\.turn-process-step-collapse\.is-open\b/,
-    /\.turn-process-step-collapse-inner\b/,
     /\.turn-process-step-body\b/,
   ]) {
     assert.match(css, selector, `Expected ${selector} in web/src/turn-process-rail.css`);
@@ -1270,12 +1345,14 @@ test('turn-process-rail.css defines per-step collapse, pointer, and reduced-moti
 
   assert.match(
     css,
-    /\.turn-process-step-collapse\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-rows:\s*0fr;[\s\S]*?opacity:\s*0;[\s\S]*?pointer-events:\s*none;/,
+    /\.turn-process-collapse:not\(\.is-open\),\s*\.turn-process-step-collapse:not\(\.is-open\)\s*\{\s*display:\s*none;/,
   );
-  assert.match(
-    css,
-    /\.turn-process-step-collapse\.is-open\s*\{[\s\S]*?grid-template-rows:\s*1fr;[\s\S]*?opacity:\s*1;[\s\S]*?pointer-events:\s*auto;/,
-  );
+  assert.doesNotMatch(css, /grid-template-rows|turn-process-dot-pulse|turn-process-(?:step-)?live-dot/);
+  for (const selector of ['.turn-process-title', '.turn-process-meta']) {
+    const rule = extractAtRuleBlock(css, `${selector} {`);
+    assert.match(rule, /white-space:\s*nowrap;/);
+    assert.match(rule, /text-overflow:\s*ellipsis;/);
+  }
 
   // Per-step collapse rules must not rely on :has() for WebView baseline compatibility.
   assert.doesNotMatch(css, /\.turn-process-step-(?:process|toggle|collapse|body)[^\n{]*:has\(/);
@@ -1291,10 +1368,10 @@ test('turn-process-rail.css defines per-step collapse, pointer, and reduced-moti
   for (const selector of [
     /\.turn-process-step-toggle\b/,
     /\.turn-process-step-chevron\b/,
-    /\.turn-process-step-collapse\b/,
-    /\.turn-process-step-collapse\.is-open\b/,
+    /\.turn-process-trigger\b/,
+    /\.turn-process-chevron\b/,
     /\.turn-process-step-toggle:active\b/,
-    /\.turn-process-step-live-dot::after\b/,
+    /\.turn-process-trigger:active\b/,
   ]) {
     assert.match(
       reducedMotionBlock,

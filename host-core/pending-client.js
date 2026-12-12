@@ -419,6 +419,10 @@ export function openPendingClient({ dataRoot, deviceId, call }) {
       assertUuid(id, 'id');
       return store.get(id);
     },
+    async getByKey(key) {
+      assertOpen();
+      return store.getByKey(key);
+    },
     async list(options = {}) {
       assertOpen();
       return store.list(options);

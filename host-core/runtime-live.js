@@ -10,6 +10,7 @@ import { BotSessionState, augmentSessionTurnByTask, questionnaireWaitKey } from 
 import { GenerationFailureState } from './generation-failure.js';
 import { normalizeBotBoardParams } from './bot-board-protocol.js';
 import { readBotBoardDetails, projectBotBoardItem } from './runtime-bot-board.js';
+import { historyLineage } from './runtime-history.js';
 import { ALL_LIVE_EXTENSIONS, projectLiveSnapshotForPeer } from './remote-live-protocol.js';
 import {
   emptyLiveState,
@@ -308,17 +309,9 @@ function resolveBotActivity(botId, runActivity, queuedCount, ctx, inboxHeadActiv
         requestId: admission.status.requestId,
       });
     }
-    if (queuedCount > 0 && !precedingForInbox) {
-      return activity('preparing', {
-        source: inboxHeadActivity?.source ?? null,
-        requestId: inboxHeadActivity?.requestId ?? null,
-      });
-    }
     if (!precedingForInbox) {
-      return activity('preparing', {
-        source: admission.status.source ?? null,
-        requestId: admission.status.requestId,
-      });
+      const head = inboxHeadActivity ?? admission.status;
+      return activity('preparing', { source: head.source, requestId: head.requestId });
     }
     return activity('queued', {
       source: admission.status.source ?? null,
@@ -937,23 +930,6 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       return state.attachPromise;
     }
 
-    // Host 侧 admission 发布到达：重投影当前态并入最新 admission。即使未绑
-    // 原生会话（pending watch），已连接前端也能收到下一帧变化。
-    function applyAdmission(targetBotId) {
-      if (work || targetBotId !== botId || state.endReason !== null) return;
-      const previous = state.current;
-      // 以 inboxQueued / inboxItems 为底重算：previous 已含上一次并入的 Host 排队项。
-      const next = deepFreeze(projectPrimaryWatchState(previous));
-      if (diffLiveState(previous, next) !== null) {
-        state.current = next;
-        state.seq++;
-        if (state.started) {
-          state.dirty = true;
-          kick();
-        }
-      }
-    }
-
     // 历史消息编辑分叉出新原生会话时，原地重绑已有 primary watch：
     // 公开 conversationId 与单调 seq 不变，停止旧底层 watch 后立即附着新会话。
     async function rebindWatch(targetBotId, conversation) {
@@ -991,7 +967,7 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       }
     }
 
-    // work pending 汇总或 Host control 阶段变化：只重投影统一 activity 与队列视角，
+    // Host admission、work pending 或 control 变化：只重投影统一 activity 与队列视角，
     // 以最近一次真实运行 runActivity 为准，不重算历史/工具。
     function applyActivity(targetBotId) {
       if (work || targetBotId !== botId || state.endReason !== null) return;
@@ -1016,12 +992,13 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       if (state.endReason !== null || (state.nativeId !== null && (!state.initialized || state.pendingView !== null))) {
         throw errWithCode('bot board snapshot is unavailable', 'BOARD_UNAVAILABLE');
       }
-      return projectBotBoardItem(botId, state.conversationId, state.current, state.boardView, state.boardDetails);
+      const item = projectBotBoardItem(botId, state.conversationId, state.current, state.boardView, state.boardDetails);
+      if (item.lastResult && state.nativeId != null) item.historyLineage = historyLineage(state.nativeId, botId);
+      return item;
     }
 
     const watch = {
       _readBoard: readBoard,
-      _applyAdmission: applyAdmission,
       _applyActivity: applyActivity,
       _supportsGoogleApproval: (targetBotId) =>
         googleApproval && !board && !work && botId === targetBotId && state.started && state.endReason === null,
@@ -1215,9 +1192,6 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
       admissionByBot.set(botId, { status: normalized, hostQueued, queuedItems: normalizedItems });
       // 新 Host admission 受理/排队：旧 stopped 不得残留到下次完结。
       clearStoppedOnWork(activityCtx, botId);
-    }
-    for (const w of watches) {
-      w._applyAdmission(botId);
     }
     for (const w of watches) {
       w._applyActivity(botId);

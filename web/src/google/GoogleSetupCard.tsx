@@ -34,7 +34,7 @@ import {
 import { openExternalUrl } from '../center-admin/openExternalUrl';
 import { copyToClipboard } from '../center-admin/primitives';
 import type { GoogleConfigureRequest, GoogleStatusResponse } from '../center-admin/types';
-import { ActionSlip, InlineBanner, type ActionSlipTone } from '../components/ui';
+import { ActionBar, ActionSlip, Button, InlineBanner, type ActionSlipTone } from '../components/ui';
 import { useText } from '../ui';
 import {
   classifyGoogleError,
@@ -899,10 +899,10 @@ export function GoogleSetupCard({
           : !canInteract
             ? t('历史记录（只读）', 'Read-only')
             : isStep1
-              ? t('第 1/3 步 · 准备项目与 API', 'Step 1/3 · Project & APIs')
+              ? t('第 1/3 步', 'Step 1 of 3')
               : isStep2
-                ? t('第 2/3 步 · 创建并导入客户端', 'Step 2/3 · OAuth Client')
-                : t('第 3/3 步 · 系统浏览器授权', 'Step 3/3 · Sign-In');
+                ? t('第 2/3 步', 'Step 2 of 3')
+                : t('第 3/3 步', 'Step 3 of 3');
 
   const slipTone: ActionSlipTone =
     resolvedState === 'done'
@@ -915,10 +915,10 @@ export function GoogleSetupCard({
 
   const step1SubLabel =
     resolvedStep === 'project'
-      ? t('1.1 登录并创建/选择 Google Cloud 项目', '1.1 Sign in and create or select a Google Cloud project')
+      ? t('1.1 选择 Google Cloud 项目', '1.1 Choose a Google Cloud project')
       : resolvedStep === 'apis'
-        ? t('1.2 启用全部 Workspace MCP API 与 People API', '1.2 Enable Workspace MCP APIs and People API')
-        : t('1.3 完成 Google Auth Platform 应用信息与受众设置', '1.3 Complete Google Auth Platform branding and audience');
+        ? t('1.2 启用 Google Cloud API', '1.2 Enable Google Cloud APIs')
+        : t('1.3 配置应用信息与受众', '1.3 Set up branding and audience');
 
   const step1PrimaryCta =
     resolvedStep === 'project'
@@ -940,14 +940,14 @@ export function GoogleSetupCard({
           <span className="gws-label-xs">{t('Authorized redirect URI（中心回调地址）', 'Authorized redirect URI (Center callback)')}</span>
           <code className="gws-code">{redirectUri}</code>
         </div>
-        <button
-          type="button"
-          className="gws-btn is-sm"
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={copiedKey === 'redirectUri' ? <Check /> : <Copy />}
           onClick={() => void handleCopy('redirectUri', redirectUri)}
         >
-          {copiedKey === 'redirectUri' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-          <span>{copiedKey === 'redirectUri' ? t('已复制', 'Copied') : t('复制回调地址', 'Copy redirect URI')}</span>
-        </button>
+          {copiedKey === 'redirectUri' ? t('已复制', 'Copied') : t('复制回调地址', 'Copy redirect URI')}
+        </Button>
       </div>
     ) : (
       <InlineBanner
@@ -957,9 +957,9 @@ export function GoogleSetupCard({
         detail={t('请先在 Center 配置公开 HTTPS 地址，然后点击刷新状态。', 'Configure Center’s public HTTPS URL first, then refresh status.')}
         actions={
           googleContext?.onOpenCenterAdmin ? (
-            <button type="button" className="gws-link-btn" onClick={googleContext.onOpenCenterAdmin}>
+            <Button variant="secondary" size="sm" onClick={googleContext.onOpenCenterAdmin}>
               {t('打开中心管理', 'Open Center Admin')}
-            </button>
+            </Button>
           ) : undefined
         }
       />
@@ -967,72 +967,48 @@ export function GoogleSetupCard({
 
   const renderBrandingCopyRows = () =>
     brandingLinks ? (
-      <div className="gws-setup-branding">
-        <span className="gws-label-xs">{t('Auth Platform 常用信息（一键复制）', 'Auth Platform quick-copy details')}</span>
-        <div className="gws-setup-branding-row">
-          <span className="gws-muted">{t('应用主页 / 域名', 'App home / Domain')}:</span>
+      <details className="gws-details">
+        <summary>{t('复制应用主页或域名', 'Copy app home URL or domain')}</summary>
+        <ActionBar align="start">
           <code className="gws-code">{brandingLinks.authorizedDomain}</code>
-          <button
-            type="button"
-            className="gws-btn is-ghost is-xs"
-            onClick={() => void handleCopy('domain', brandingLinks.authorizedDomain)}
-          >
+          <Button variant="secondary" size="sm" onClick={() => void handleCopy('domain', brandingLinks.authorizedDomain)}>
             {copiedKey === 'domain' ? t('已复制', 'Copied') : t('复制域名', 'Copy domain')}
-          </button>
-          <button
-            type="button"
-            className="gws-btn is-ghost is-xs"
-            onClick={() => void handleCopy('home', brandingLinks.homePage)}
-          >
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => void handleCopy('home', brandingLinks.homePage)}>
             {copiedKey === 'home' ? t('已复制', 'Copied') : t('复制主页', 'Copy URL')}
-          </button>
-        </div>
-      </div>
+          </Button>
+        </ActionBar>
+      </details>
     ) : null;
 
   const renderManualClientSection = () => (
     <div className="gws-section-block">
       {renderRedirectUriRow()}
       <p className="gws-setup-alert-note">
-        <KeyRound size={14} aria-hidden="true" />
+        <KeyRound size={18} aria-hidden="true" />
         <span>
-          {t('创建类型选 Web application，务必勾选 "Use this client for an AI-powered agent"（创建后不可补勾）。', 'Select Web application and check "Use this client for an AI-powered agent" (cannot be changed after creation).')}
+          {t('选择 Web application，添加上方回调地址并勾选 "Use this client for an AI-powered agent"。创建后不可补勾。', 'Choose Web application, add the redirect URI above, and check "Use this client for an AI-powered agent". This cannot be changed later.')}
         </span>
       </p>
-      <div className="gws-actions">
-        <button
-          type="button"
-          className="gws-btn is-ghost is-xs"
-          onClick={() => void handleOpenStepPage('project', true)}
-        >
-          <ExternalLink size={12} aria-hidden="true" />
-          <span>{t('新建项目', 'Create project')}</span>
-        </button>
-        <button
-          type="button"
-          className="gws-btn is-ghost is-xs"
-          onClick={() => void handleOpenStepPage('apis', true)}
-        >
-          <ExternalLink size={12} aria-hidden="true" />
-          <span>{t('启用 MCP API', 'Enable MCP APIs')}</span>
-        </button>
-        <button
-          type="button"
-          className="gws-btn is-ghost is-xs"
-          onClick={() => void handleOpenStepPage('auth_platform', true)}
-        >
-          <ExternalLink size={12} aria-hidden="true" />
-          <span>{t('Auth Platform', 'Auth Platform')}</span>
-        </button>
-        <button
-          type="button"
-          className="gws-btn is-ghost is-xs"
-          onClick={() => void handleOpenStepPage('client', true)}
-        >
-          <ExternalLink size={12} aria-hidden="true" />
-          <span>{t('创建 Web 客户端', 'Create Web client')}</span>
-        </button>
-      </div>
+      <ActionBar align="start">
+        <Button variant="secondary" leadingIcon={<ExternalLink />} onClick={() => void handleOpenStepPage('client', true)}>
+          {t('在系统浏览器创建 OAuth 客户端', 'Create OAuth client in browser')}
+        </Button>
+      </ActionBar>
+      <details className="gws-details">
+        <summary>{t('项目与 API 设置链接', 'Project and API setup links')}</summary>
+        <ActionBar align="start">
+          <Button variant="ghost" size="sm" leadingIcon={<ExternalLink />} onClick={() => void handleOpenStepPage('project', true)}>
+            {t('新建项目', 'Create project')}
+          </Button>
+          <Button variant="ghost" size="sm" leadingIcon={<ExternalLink />} onClick={() => void handleOpenStepPage('apis', true)}>
+            {t('启用 MCP API', 'Enable MCP APIs')}
+          </Button>
+          <Button variant="ghost" size="sm" leadingIcon={<ExternalLink />} onClick={() => void handleOpenStepPage('auth_platform', true)}>
+            Auth Platform
+          </Button>
+        </ActionBar>
+      </details>
       {configureAdapter && redirectUri ? (
         <div className="gws-setup-client-form">
           <GoogleClientConfigForm
@@ -1055,6 +1031,7 @@ export function GoogleSetupCard({
     <ActionSlip
       ref={cardRef}
       className="gws-slip gws-setup-slip"
+      compact={!canInteract}
       tone={slipTone}
       ariaLabel={t('Google Workspace 配置向导', 'Google Workspace setup guide')}
       icon={
@@ -1071,93 +1048,57 @@ export function GoogleSetupCard({
       status={<span role="status">{statusText}</span>}
       footer={
         canInteract ? (
-          <div className="gws-actions">
+          <ActionBar align="start">
             {controlCall ? (
-              <button
-                type="button"
-                className="gws-btn is-ghost is-xs"
-                disabled={loadingStatus || busyAction !== null}
+              <Button
+                variant="ghost"
+                size="sm"
+                leadingIcon={<RefreshCw />}
+                loading={loadingStatus}
+                disabled={busyAction !== null}
                 onClick={() => void refreshStatus()}
               >
-                <RefreshCw size={12} className={loadingStatus ? 'gws-spin' : undefined} aria-hidden="true" />
-                <span>{loadingStatus ? t('同步中…', 'Syncing…') : t('刷新状态', 'Refresh')}</span>
-              </button>
+                {loadingStatus ? t('同步中…', 'Syncing…') : t('刷新状态', 'Refresh')}
+              </Button>
             ) : null}
             {googleContext?.onOpenCenterAdmin ? (
-              <button
-                type="button"
-                className="gws-btn is-ghost is-xs"
-                onClick={googleContext.onOpenCenterAdmin}
-              >
-                <Globe size={12} aria-hidden="true" />
-                <span>{t('中心管理页', 'Center Admin')}</span>
-              </button>
+              <Button variant="ghost" size="sm" leadingIcon={<Globe />} onClick={googleContext.onOpenCenterAdmin}>
+                {t('中心管理页', 'Center Admin')}
+              </Button>
             ) : null}
             {controlCall ? (
-              <button
-                type="button"
-                className="gws-btn is-ghost is-xs"
+              <Button
+                variant="ghost"
+                size="sm"
                 disabled={busyAction !== null}
+                loading={busyAction === 'cancel'}
                 onClick={() => void handleCancel()}
               >
-                {busyAction === 'cancel' ? t('取消中…', 'Cancelling…') : t('取消向导', 'Cancel')}
-              </button>
+                {busyAction === 'cancel' ? t('取消中…', 'Cancelling…') : t('取消向导', 'Cancel setup')}
+              </Button>
             ) : null}
-          </div>
+          </ActionBar>
         ) : undefined
       }
     >
       <div className="gws-slip-body">
         {/* 3-confirmation milestone overview */}
-        <ol className="gws-steps gws-setup-milestones" aria-label={t('三步确认进度', '3-step confirmation progress')}>
-          <li className={`gws-step-item is-${milestone1State}`}>
-            <span className="gws-step-dot" aria-hidden="true">
-              {milestone1State === 'done' ? <Check size={11} /> : '1'}
-            </span>
-            <div className="gws-step-content">
-              <span className="gws-step-title">
-                {t('登录 Google 并准备 Cloud 项目与 MCP API', 'Sign in & prepare Cloud project and MCP APIs')}
-              </span>
-              {milestone1State === 'current' ? (
-                <span className="gws-card-sub">{step1SubLabel}</span>
-              ) : null}
-            </div>
-          </li>
-
-          <li className={`gws-step-item is-${milestone2State}`}>
-            <span className="gws-step-dot" aria-hidden="true">
-              {milestone2State === 'done' ? <Check size={11} /> : '2'}
-            </span>
-            <div className="gws-step-content">
-              <span className="gws-step-title">
-                {t('确认创建 Web OAuth 客户端（勾选 AI-powered agent）', 'Create Web OAuth client (AI-powered agent checked)')}
-              </span>
-              {milestone2State === 'current' ? (
-                <span className="gws-card-sub">
-                  {hasDesktopBridge && !signInRefused
-                    ? t('自动预填表单并勾选 AI-powered agent，手动点「创建」后自动下载导入', 'Form is prefilled with AI-powered agent checked; click Create to auto-download & import')
-                    : t('复制回调地址、在控制台创建客户端并导入凭据', 'Copy redirect URI, create the client in Console, and import credentials')}
-                </span>
-              ) : null}
-            </div>
-          </li>
-
-          <li className={`gws-step-item is-${milestone3State}`}>
-            <span className="gws-step-dot" aria-hidden="true">
-              {milestone3State === 'done' ? <Check size={11} /> : '3'}
-            </span>
-            <div className="gws-step-content">
-              <span className="gws-step-title">
-                {t('系统浏览器点击授权', 'Authorize in system browser')}
-              </span>
-              {milestone3State === 'current' ? (
-                <span className="gws-card-sub">
-                  {t('在系统浏览器完成 Google 登录与权限确认，所有 Bot 自动共享', 'Finish sign-in and consent in your system browser; shared across all Bots')}
-                </span>
-              ) : null}
-            </div>
-          </li>
-        </ol>
+        {resolvedState === 'running' ? (
+          <ol className="gws-steps" aria-label={t('三步确认进度', '3-step confirmation progress')}>
+            {[
+              { state: milestone1State, title: t('项目与 API', 'Project & APIs') },
+              { state: milestone2State, title: t('OAuth 客户端', 'OAuth client') },
+              { state: milestone3State, title: t('浏览器授权', 'Browser consent') },
+            ].map(({ state, title }, index) => (
+              <li key={index} className={`gws-step-item is-${state}`} aria-current={state === 'current' ? 'step' : undefined}>
+                {state === 'done' ? (
+                  <><Check size={18} aria-hidden="true" /><span className="sr-only">{t('已完成', 'Done')}</span></>
+                ) : <span className="gws-step-number">{index + 1}</span>}
+                {title}
+              </li>
+            ))}
+          </ol>
+        ) : null}
 
         {/* Invalid-client / replaceClient guidance */}
         {clientInvalid ? (
@@ -1169,14 +1110,15 @@ export function GoogleSetupCard({
             detail={googleInvalidClientGuidance(t)}
             actions={
               canInteract && isStep3 && controlCall ? (
-                <button
-                  type="button"
-                  className="gws-btn is-warn is-xs"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={busyAction !== null}
+                  loading={busyAction === 'start'}
                   onClick={() => void handleReplaceInvalidClient()}
                 >
                   {t('重新创建并替换客户端', 'Create & replace client')}
-                </button>
+                </Button>
               ) : undefined
             }
           />
@@ -1197,7 +1139,7 @@ export function GoogleSetupCard({
         ) : null}
 
         {notice ? (
-          <InlineBanner tone="live" role="status" compact title={notice} onDismiss={() => setNotice('')} />
+          <InlineBanner tone={busyAction === 'import' ? 'info' : 'live'} role="status" compact title={notice} onDismiss={() => setNotice('')} />
         ) : null}
         {error ? (
           <InlineBanner tone="danger" role="alert" compact title={error} onDismiss={() => setError('')} />
@@ -1210,7 +1152,7 @@ export function GoogleSetupCard({
               <Check size={15} aria-hidden="true" />
               <span>
                 {connectedReadyAccount
-                  ? t(`已连接 ${connectedReadyAccount.email} · Google Workspace 就绪`, `Connected ${connectedReadyAccount.email} · Google Workspace ready`)
+                  ? t(`已连接 ${connectedReadyAccount.email}`, `Connected ${connectedReadyAccount.email}`)
                   : t('Google Workspace 已配置完成', 'Google Workspace setup completed')}
               </span>
             </div>
@@ -1248,7 +1190,7 @@ export function GoogleSetupCard({
             {isStep1 ? (
               <div className="gws-section-block">
                 <span className="gws-label-xs">{t('选择要使用的 Google 服务', 'Choose Google services to enable')}</span>
-                <div className="gws-setup-service-chips" role="group" aria-label={t('Google 服务选择', 'Google service selection')}>
+                <div className="ui-chips" role="group" aria-label={t('Google 服务选择', 'Google service selection')}>
                   {GOOGLE_SERVICE_CHOICES.map(choice => {
                     const checked = selectedServices.includes(choice);
                     return (
@@ -1257,10 +1199,10 @@ export function GoogleSetupCard({
                         type="button"
                         aria-pressed={checked}
                         disabled={busyAction !== null}
-                        className={`gws-setup-chip${checked ? ' is-selected' : ''}`}
+                        className={`ui-chip${checked ? ' is-active' : ''}`}
                         onClick={() => handleToggleService(choice)}
                       >
-                        {checked ? <Check size={12} aria-hidden="true" /> : null}
+                        {checked ? <Check size={18} aria-hidden="true" /> : null}
                         <span>{googleChoiceShortLabel(choice, t)}</span>
                       </button>
                     );
@@ -1272,17 +1214,7 @@ export function GoogleSetupCard({
             {/* Active step body */}
             {isStep1 ? (
               <div className="gws-setup-panel">
-                <div className="gws-setup-substeps" aria-label={t('当前子步骤', 'Current sub-step')}>
-                  <span className={`gws-pill${resolvedStep === 'project' ? ' is-accent' : ' is-ok'}`}>
-                    {t('1. 项目', '1. Project')}
-                  </span>
-                  <span className={`gws-pill${resolvedStep === 'apis' ? ' is-accent' : resolvedStep === 'auth_platform' ? ' is-ok' : ''}`}>
-                    {t('2. MCP API', '2. MCP APIs')}
-                  </span>
-                  <span className={`gws-pill${resolvedStep === 'auth_platform' ? ' is-accent' : ''}`}>
-                    {t('3. Auth Platform', '3. Auth Platform')}
-                  </span>
-                </div>
+                <strong className="gws-private-head" role="status">{step1SubLabel}</strong>
 
                 <p className="gws-muted">
                   {resolvedStep === 'project'
@@ -1295,41 +1227,46 @@ export function GoogleSetupCard({
                 {resolvedStep === 'auth_platform' ? renderBrandingCopyRows() : null}
 
                 {!hasDesktopBridge || signInRefused ? (
-                  <label className="gws-field" htmlFor={`${idPrefix}-project-id`}>
-                    <span className="gws-label-xs">{t('Google Cloud 项目 ID（可选，用于直达后续链接）', 'Google Cloud Project ID (optional, pre-fills Console links)')}</span>
-                    <input
-                      id={`${idPrefix}-project-id`}
-                      type="text"
-                      className="gws-input"
-                      aria-invalid={manualProjectIdInvalid || undefined}
-                      placeholder="my-pibot-project"
-                      value={manualProjectId}
-                      onChange={e => setManualProjectId(e.target.value)}
-                    />
+                  <div>
+                    <details className="gws-details">
+                      <summary>{t('预填控制台链接的项目 ID（可选）', 'Prefill project ID for Console links (optional)')}</summary>
+                      <label className="gws-field" htmlFor={`${idPrefix}-project-id`}>
+                        <span className="gws-label">{t('Google Cloud 项目 ID', 'Google Cloud project ID')}</span>
+                        <input
+                          id={`${idPrefix}-project-id`}
+                          type="text"
+                          className="gws-input"
+                          aria-invalid={manualProjectIdInvalid || undefined}
+                          aria-describedby={manualProjectIdInvalid ? `${idPrefix}-project-error` : undefined}
+                          placeholder="my-pibot-project"
+                          value={manualProjectId}
+                          onChange={e => setManualProjectId(e.target.value)}
+                        />
+                      </label>
+                    </details>
                     {manualProjectIdInvalid ? (
-                      <span className="gws-hint-line">
+                      <p id={`${idPrefix}-project-error`} className="gws-error" role="alert">
                         {t('项目 ID 应为 6–63 位小写字母、数字和连字符（如 my-pibot-project）。', 'Project IDs are 6–63 lowercase letters, digits, and hyphens (e.g. my-pibot-project).')}
-                      </span>
+                      </p>
                     ) : null}
-                  </label>
+                  </div>
                 ) : null}
 
-                <div className="gws-actions">
-                  <button
-                    type="button"
-                    className="gws-btn is-primary is-sm"
+                <ActionBar align="start">
+                  <Button
                     disabled={busyAction !== null}
+                    loading={busyAction === 'open'}
+                    leadingIcon={<ExternalLink />}
                     onClick={() => void handleOpenStepPage(resolvedStep)}
                   >
-                    <ExternalLink size={14} aria-hidden="true" />
-                    <span>{busyAction === 'open' ? t('正在打开…', 'Opening…') : step1PrimaryCta}</span>
-                  </button>
+                    {busyAction === 'open' ? t('正在打开…', 'Opening…') : step1PrimaryCta}
+                  </Button>
 
                   {controlCall && runId ? (
-                    <button
-                      type="button"
-                      className="gws-btn is-sm"
+                    <Button
+                      variant="secondary"
                       disabled={busyAction !== null}
+                      loading={busyAction === 'advance'}
                       onClick={() => void handleAdvanceStep(resolvedStep, { openNextPage: true })}
                     >
                       <span>
@@ -1341,9 +1278,9 @@ export function GoogleSetupCard({
                               ? t('已启用 API · 下一步', 'APIs enabled · Next')
                               : t('已完成 · 下一步创建客户端', 'Done · Create OAuth client')}
                       </span>
-                    </button>
+                    </Button>
                   ) : null}
-                </div>
+                </ActionBar>
 
                 {hasDesktopBridge && windowOpen ? (
                   <p className="gws-hint-line" role="status">
@@ -1358,16 +1295,15 @@ export function GoogleSetupCard({
                 {hasDesktopBridge && !signInRefused ? (
                   <>
                     <p className="gws-muted">
-                      {t('打开客户端创建页后，桌面端会自动选择 Web application、勾选 "Use this client for an AI-powered agent" 并填入 PiBot Center 与回调地址。你只需核对后手动点击「创建」，弹窗出现后会自动下载 JSON 并加密导入 Center。', 'When the client page opens, PiBot prefills Web application, checks "Use this client for an AI-powered agent", and enters PiBot Center plus the redirect URI. Review and click Create manually — the JSON downloads and imports automatically.')}
+                      {t('请核对自动填写的 Web application、PiBot Center 与回调地址，确认已勾选 "Use this client for an AI-powered agent"（创建后不可补勾）。手动点击「创建」后，JSON 会自动下载并加密导入 Center。', 'Review the prefilled Web application, PiBot Center, and redirect URI. Confirm that "Use this client for an AI-powered agent" is checked; this cannot be changed later. Click Create to download the JSON and import it into Center with encrypted storage.')}
                     </p>
-                    <div className="gws-actions">
-                      <button
-                        type="button"
-                        className="gws-btn is-primary is-sm"
+                    <ActionBar align="start">
+                      <Button
+                        leadingIcon={<ExternalLink />}
+                        loading={busyAction === 'open' || busyAction === 'import'}
                         disabled={busyAction !== null}
                         onClick={() => void handleOpenStepPage('client')}
                       >
-                        <ExternalLink size={14} aria-hidden="true" />
                         <span>
                           {busyAction === 'import'
                             ? t('正在自动导入凭据…', 'Importing credentials…')
@@ -1375,19 +1311,19 @@ export function GoogleSetupCard({
                               ? t('切回客户端创建窗口', 'Focus OAuth client window')
                               : t('打开客户端创建页（自动预填）', 'Open OAuth client page (auto-prefill)')}
                         </span>
-                      </button>
+                      </Button>
                       {controlCall && runId ? (
-                        <button
-                          type="button"
-                          className="gws-btn is-sm"
+                        <Button
+                          variant="secondary"
+                          leadingIcon={<RefreshCw />}
                           disabled={busyAction !== null}
+                          loading={busyAction === 'advance'}
                           onClick={() => void handleAdvanceStep('client')}
                         >
-                          <RefreshCw size={13} className={busyAction === 'advance' ? 'gws-spin' : undefined} aria-hidden="true" />
-                          <span>{t('我已在 Center 导入，检查并继续', 'Already imported — verify & continue')}</span>
-                        </button>
+                          {t('已在 Center 导入，检查并继续', 'Already imported — verify & continue')}
+                        </Button>
                       ) : null}
-                    </div>
+                    </ActionBar>
                     {windowOpen || watchDownloads ? (
                       <p className="gws-hint-line" role="status">
                         {t('正在等待你在窗口中点击「创建」并自动接收 client_secret JSON…', 'Waiting for you to click Create and receive client_secret JSON automatically…')}
@@ -1397,18 +1333,8 @@ export function GoogleSetupCard({
                 ) : (
                   <>
                     <p className="gws-muted">
-                      {t('在系统浏览器创建 Web application OAuth 客户端（务必勾选 "Use this client for an AI-powered agent" 并添加下方回调地址），然后下载并上传客户端 JSON。', 'Create a Web application OAuth client in your system browser (check "Use this client for an AI-powered agent" and add the redirect URI below), then upload the downloaded JSON.')}
+                      {t('复制回调地址，在系统浏览器创建客户端，然后下载并导入 JSON。', 'Copy the redirect URI, create a client in your system browser, then download and import the JSON.')}
                     </p>
-                    <div className="gws-actions">
-                      <button
-                        type="button"
-                        className="gws-btn is-primary is-sm"
-                        onClick={() => void handleOpenStepPage('client', true)}
-                      >
-                        <ExternalLink size={14} aria-hidden="true" />
-                        <span>{t('在系统浏览器创建 OAuth 客户端', 'Create OAuth client in browser')}</span>
-                      </button>
-                    </div>
                     {renderManualClientSection()}
                   </>
                 )}
@@ -1422,19 +1348,20 @@ export function GoogleSetupCard({
                   type="button"
                   className="gws-collapse-trigger"
                   aria-expanded={fallbackOpen}
+                  aria-controls={fallbackOpen ? `${idPrefix}-manual` : undefined}
                   onClick={() => setFallbackOpen(open => !open)}
                 >
                   <span className="gws-collapse-title">
                     {t('手动导入凭据 / 改用系统浏览器', 'Manual import / Use system browser')}
                   </span>
                   <ChevronDown
-                    size={14}
+                    size={18}
                     aria-hidden="true"
                     className={`gws-chevron${fallbackOpen ? ' is-open' : ''}`}
                   />
                 </button>
                 {fallbackOpen ? (
-                  <div className="gws-setup-fallback-body">{renderManualClientSection()}</div>
+                  <div id={`${idPrefix}-manual`} className="gws-setup-fallback-body">{renderManualClientSection()}</div>
                 ) : null}
               </div>
             ) : null}
@@ -1458,9 +1385,9 @@ export function GoogleSetupCard({
                   detail={t('请恢复与 Center 的连接后刷新，或前往中心管理 → Google 完成账号登录。', 'Reconnect to Center and refresh, or sign in via Center Management → Google.')}
                   actions={
                     googleContext?.onOpenCenterAdmin ? (
-                      <button type="button" className="gws-btn is-primary is-xs" onClick={googleContext.onOpenCenterAdmin}>
+                      <Button size="sm" onClick={googleContext.onOpenCenterAdmin}>
                         {t('打开中心管理', 'Open Center Admin')}
-                      </button>
+                      </Button>
                     ) : undefined
                   }
                 />

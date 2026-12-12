@@ -1,10 +1,10 @@
 // 设置页“剪贴板同步”共享分区：桌面 SettingsPanel 与 Android SettingsScreen 共用。
 // 通过原生命令管理同步组和扫码，不读取剪贴板明文，不记录邀请码或回显原始错误。
 import { invoke } from '@tauri-apps/api/core';
-import { CircleAlert, ClipboardCheck, KeyRound, Lock, Plus, QrCode, RefreshCw, ScanLine, ShieldAlert, Upload } from 'lucide-react';
+import { KeyRound, Lock, Plus, QrCode, RefreshCw, ScanLine, Upload } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
-import { Badge, Row, Section, Switch, type BadgeTone } from './bot-settings/primitives';
-import { ActionBar, ConfirmDialog } from './components/ui';
+import { Disclosure, Section, StatusLine, type BadgeTone } from './bot-settings/primitives';
+import { ActionBar, Button, ConfirmDialog, InlineBanner, Switch } from './components/ui';
 import { registerOverlayBackHandler } from './components/ui/overlayStack';
 import { QrSvg } from './center-admin/qrSvg';
 import { MobileHostError, scanClipboardGroupCode } from './native/tauri-host';
@@ -45,7 +45,7 @@ type ErrorKind =
   | 'emptyClipboard' | 'clipboardFormat' | 'clipboardSize'
   | 'clipboardRejected' | 'clipboardUnavailable' | 'invalidQr' | 'cameraDenied' | 'scanUnavailable' | 'unknown';
 type Translate = (zh: string, en: string) => string;
-interface SafeNotice { kind: ErrorKind; tone: 'danger' | 'warning'; title: string; detail: string }
+interface SafeNotice { kind: ErrorKind; action: UiAction; tone: 'danger' | 'warning'; title: string; detail: string }
 
 const VALID_MODES = new Set<SyncMode>(['automatic', 'manual', 'unsupported']);
 const VALID_CONNECTIONS = new Set<SyncConnection>([
@@ -128,7 +128,7 @@ function classifyError(error: unknown): ErrorKind {
 }
 
 function safeErrorNotice(kind: ErrorKind, action: UiAction, t: Translate): SafeNotice {
-  const map: Record<ErrorKind, Omit<SafeNotice, 'kind'>> = {
+  const map: Record<ErrorKind, Omit<SafeNotice, 'kind' | 'action'>> = {
     offline: { tone: 'warning', title: t('剪贴板同步离线', 'Clipboard sync offline'), detail: t('无法连接中心剪贴板同步通道，与本机 Host / Bot 状态相互独立。', 'Cannot reach the Center clipboard sync channel (independent of Host/Bot).') },
     notPaired: { tone: 'warning', title: t('设备未配对中心', 'Device not paired'), detail: t('请先在“中心连接”中完成设备配对，再使用剪贴板同步。', 'Pair this device in Center Connection before using clipboard sync.') },
     requiresNewCenter: { tone: 'warning', title: t('需要新版 PiBot 中心', 'Requires newer Center'), detail: t('当前中心版本不支持剪贴板同步，请升级中心后重试。', 'The connected Center does not support clipboard sync. Upgrade Center and retry.') },
@@ -149,7 +149,7 @@ function safeErrorNotice(kind: ErrorKind, action: UiAction, t: Translate): SafeN
     scanUnavailable: { tone: 'warning', title: t('无法扫码', 'Cannot scan QR code'), detail: t('请在 PiBot 前台重试，或输入邀请码加入。', 'Retry while PiBot is in the foreground, or join with a group code.') },
     unknown: { tone: 'danger', title: t('剪贴板同步操作失败', 'Clipboard sync action failed'), detail: t('未能完成该操作，请检查状态后重试。', 'Could not complete the action. Check status and try again.') },
   };
-  return { kind, ...map[kind] };
+  return { kind, action, ...map[kind] };
 }
 
 function describeStatus(status: SyncStatus | null, loading: boolean, error: SafeNotice | null, t: Translate): { tone: BadgeTone; label: string; detail: string; isOnline: boolean } {
@@ -198,6 +198,7 @@ export interface ClipboardSyncSectionProps {
 export function ClipboardSyncSection({ variant, backHandlerRef }: ClipboardSyncSectionProps) {
   const t = useText();
   const { notify } = useNotice();
+  const switchId = useId();
   const joinInputId = useId();
   const joinInputRef = useRef<HTMLInputElement>(null);
 
@@ -411,7 +412,6 @@ export function ClipboardSyncSection({ variant, backHandlerRef }: ClipboardSyncS
     notifyFeedback(t('已撤销后台自动同步授权。你仍可以手动发送，也能自动接收。', 'Background authorization revoked. You can still send manually and receive automatically.'));
   };
 
-  const errorNotice = actionError ?? statusError;
   const presentation = describeStatus(status, loading, statusError, t);
   const busy = busyAction !== null;
 
@@ -461,18 +461,27 @@ export function ClipboardSyncSection({ variant, backHandlerRef }: ClipboardSyncS
   }, [hasInlineSubState]);
   const unsupported = status?.mode === 'unsupported';
   const toggleDisabled = busy || loading || status === null || (unsupported && !status.enabled);
-  const syncHint = t('验证码和密码也可能同步到同组在线设备。请只将可信设备加入同组。', 'Verification codes and passwords may sync to online devices in this group. Only add devices you trust.');
+  const switchLabel = t('在本机启用同步', 'Sync on this device');
   const groupDisabled = busy || loading || status === null || unsupported;
-  const primaryBtn = variant === 'desktop' ? 'primary-button' : 'hst-btn is-primary';
-  const secondaryBtn = variant === 'desktop' ? 'secondary-button' : 'hst-btn';
-  const statusPillClass = presentation.tone === 'success' ? 'online' : presentation.tone === 'neutral' ? 'muted' : 'warn';
+  const canSendNow = !busy && !loading && presentation.isOnline;
+  const bgAuthorized = Boolean(status?.backgroundAuthorized);
+  const statusIssue = presentation.tone === 'warning' || presentation.tone === 'danger';
+  const statusText = status && !unsupported ? `${presentation.label} · ${modeText(status, variant, t)}` : presentation.label;
 
-  const feedback = errorNotice ? (
-    <div className={`cs-banner is-${errorNotice.tone}`} role="alert">
-      <ShieldAlert size={16} aria-hidden="true" />
-      <div className="cs-banner-body"><span className="cs-banner-title">{errorNotice.title}</span><span className="cs-banner-detail">{errorNotice.detail}</span></div>
-    </div>
+  const feedback = (...actions: UiAction[]) => actionError && actions.includes(actionError.action) ? (
+    <InlineBanner
+      role="alert"
+      tone={actionError.tone === 'danger' ? 'danger' : 'attention'}
+      title={actionError.title}
+      detail={actionError.detail}
+    />
   ) : null;
+
+  const refreshButton = (
+    <Button variant="ghost" size="sm" leadingIcon={<RefreshCw />} loading={loading} disabled={busy} onClick={() => void refreshStatus(false)}>
+      {t('刷新', 'Refresh')}
+    </Button>
+  );
 
   const confirmNewGroupDialog = (
     <ConfirmDialog
@@ -488,153 +497,202 @@ export function ClipboardSyncSection({ variant, backHandlerRef }: ClipboardSyncS
     />
   );
 
-  const groupControls = (
-    <>
-      <ActionBar align="start" className="cs-actions">
-        <button type="button" className={primaryBtn} disabled={groupDisabled} onClick={() => (status?.configured ? setConfirmNewGroup(true) : void executeNewGroup())}>
-          <Plus size={14} aria-hidden="true" /> {busyAction === 'newGroup' ? t('正在创建…', 'Creating…') : status?.configured ? t('新建并更换组', 'Create new group') : t('创建同步组', 'Create group')}
-        </button>
-        <button type="button" className={secondaryBtn} disabled={groupDisabled} aria-expanded={joinOpen} onClick={() => { setConfirmNewGroup(false); if (joinOpen) { clearSecretDraft(); setJoinOpen(false); } else setJoinOpen(true); }}>
-          <KeyRound size={14} aria-hidden="true" /> {t('输入邀请码加入', 'Join with code')}
-        </button>
-        {variant === 'mobile' && (
-          <button type="button" className={secondaryBtn} disabled={groupDisabled} onClick={() => void handleScanCode()}>
-            <ScanLine size={14} aria-hidden="true" /> {busyAction === 'scanCode' ? t('正在扫码…', 'Scanning…') : t('扫码加入', 'Scan to join')}
-          </button>
-        )}
-        {status?.configured && (
-          <button type="button" className={secondaryBtn} disabled={groupDisabled} aria-expanded={revealedCode !== null} onClick={() => void handleShowCode()}>
-            {revealedCode !== null ? <><Lock size={14} aria-hidden="true" /> {t('隐藏邀请信息', 'Hide invitation')}</> : <><QrCode size={14} aria-hidden="true" /> {busyAction === 'showCode' ? t('读取中…', 'Loading…') : t('显示邀请二维码', 'Show invitation QR')}</>}
-          </button>
-        )}
-      </ActionBar>
-
-      {joinOpen && (
-        <form className={variant === 'desktop' ? 'cs-box' : undefined} onSubmit={e => void handleJoinSubmit(e)}>
-          <label className={variant === 'desktop' ? 'cs-note' : 'hst-input-row'} htmlFor={joinInputId}>
-            <span className={variant === 'desktop' ? undefined : 'hst-input-label'}>{variant === 'desktop' ? t('同步组邀请码（已遮罩）', 'Sync group code (masked)') : t('邀请码', 'Group code')}</span>
-            {variant === 'mobile' && (
-              <input ref={joinInputRef} id={joinInputId} type="password" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} className="hst-input" disabled={busy} value={joinCode} onChange={e => setJoinCode(e.target.value)} placeholder={t('输入同步组邀请码', 'Enter group code')} />
-            )}
-          </label>
-          {variant === 'desktop' && (
-            <input ref={joinInputRef} id={joinInputId} type="password" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} className="cs-input" disabled={busy} value={joinCode} onChange={e => setJoinCode(e.target.value)} placeholder={t('输入另一台设备显示的邀请码', 'Enter the group code shown on another device')} />
-          )}
-          {status?.configured && <p className="cs-note">{t('确认加入后，本机将切换到该同步组。', 'Confirming switches this device to the chosen sync group.')}</p>}
-          <ActionBar align="end" className={variant === 'desktop' ? 'cs-actions' : 'hst-actions'}>
-            <button type="button" className={secondaryBtn} disabled={busy} onClick={() => { clearSecretDraft(); setJoinOpen(false); }}>{t('取消', 'Cancel')}</button>
-            <button type="submit" className={primaryBtn} disabled={busy || !joinCode.trim()}>{busyAction === 'joinGroup' ? t('正在加入…', 'Joining…') : t('保存并加入', 'Join group')}</button>
-          </ActionBar>
-        </form>
-      )}
-
-      {revealedCode !== null && (
-        <div className="cs-box" role="region" aria-label={t('剪贴板同步组邀请', 'Clipboard sync group invitation')}>
-          <div className="cs-box-head">
-            <span className="cs-note">{t('邀请其他设备', 'Invite another device')}</span>
-            <button type="button" className={secondaryBtn} onClick={hideCode}><Lock size={13} aria-hidden="true" /> {t('隐藏', 'Hide')}</button>
-          </div>
-          <div className="cs-qr"><QrSvg value={revealedCode} label={t('同步组邀请二维码', 'Sync group invitation QR code')} /></div>
-          <p className="cs-note">{t('在另一台 Android 设备上选择“扫码加入”，也可以输入下方的邀请码。', 'Select “Scan to join” on another Android device, or enter the group code below.')}</p>
-          <code className="cs-code">{revealedCode}</code>
-          <p className="cs-note">{t('窗口失焦或离开页面时，二维码和邀请码会自动隐藏。', 'The invitation hides automatically when the window loses focus or you leave this page.')}</p>
-        </div>
-      )}
-    </>
+  const createButton = (
+    <Button
+      variant={status?.configured || hasInlineSubState ? 'ghost' : 'primary'}
+      leadingIcon={<Plus />}
+      loading={busyAction === 'newGroup'}
+      disabled={groupDisabled}
+      onClick={() => (status?.configured ? setConfirmNewGroup(true) : void executeNewGroup())}
+    >
+      {busyAction === 'newGroup' ? t('正在创建…', 'Creating…') : status?.configured ? t('新建并更换组…', 'Replace with a new group…') : t('创建同步组', 'Create group')}
+    </Button>
   );
-
-  if (variant === 'desktop') {
-    return (
-      <div className="cs-root">
-        <section className="settings-section">
-          <div className="section-head">
-            <h4>{t('本机开关与通道状态', 'Device Switch & Status')}</h4>
-            <button type="button" className="secondary-button" disabled={busy || loading} onClick={() => void refreshStatus(false)}><RefreshCw size={13} aria-hidden="true" /> {t('刷新', 'Refresh')}</button>
-          </div>
-          <div className="settings-row-group">
-            <label className="settings-row settings-row-link">
-              <span className="settings-row-label">
-                <span>{t('启用本设备剪贴板同步', 'Enable clipboard sync on this device')}</span>
-                <span className="metadata" style={{ display: 'block', fontSize: 12 }}>{syncHint}</span>
-              </span>
-              <Switch label={t('启用本设备剪贴板同步', 'Enable clipboard sync on this device')} checked={Boolean(status?.enabled)} disabled={toggleDisabled} onChange={next => void runAction({ action: 'setEnabled', enabled: next })} />
-            </label>
-            <div className="settings-row"><span className="settings-row-label">{t('同步通道状态', 'Sync channel')}</span><span className={`host-status-pill ${statusPillClass}`} role="status"><span className="host-status-dot" aria-hidden="true" />{presentation.label}</span></div>
-            <div className="settings-row"><span className="settings-row-label">{t('同步模式', 'Sync mode')}</span><span className="metadata">{modeText(status, 'desktop', t)}</span></div>
-            <div className="settings-row"><span className="settings-row-label">{t('同步组', 'Sync group')}</span><span className="metadata">{status === null ? '—' : status.configured ? t('已配置', 'Configured') : t('未配置', 'Not configured')}</span></div>
-          </div>
-          <p className="cs-note" style={{ marginTop: 8 }}>{presentation.detail}</p>
-        </section>
-        {feedback}
-        <section className="settings-section">
-          <h4>{t('邀请组配对', 'Group Pairing')}</h4>
-          <p className="cs-note" style={{ marginBottom: 8 }}>{t('每台设备只需配置一次邀请组；新建或加入不会隐式开启同步开关。', 'Configure an invitation group once per device; creating or joining never implicitly enables sync.')}</p>
-          <div className="cs-root">{groupControls}</div>
-        </section>
-        {confirmNewGroupDialog}
-      </div>
-    );
-  }
-
-  const canSendNow = !busy && !loading && presentation.isOnline;
-  const bgAuthorized = Boolean(status?.backgroundAuthorized);
 
   return (
     <div className="cs-root">
-      <Section title={t('剪贴板同步', 'Clipboard Sync')} action={<button type="button" className="bs-link" disabled={busy || loading} onClick={() => void refreshStatus(false)}>{t('刷新', 'Refresh')}</button>}>
-        <Row icon={<ClipboardCheck />} title={t('启用本设备剪贴板同步', 'Enable on this device')} subtitle={syncHint} trailing={<Switch label={t('启用本设备剪贴板同步', 'Enable on this device')} checked={Boolean(status?.enabled)} disabled={toggleDisabled} onChange={next => void runAction({ action: 'setEnabled', enabled: next })} />} />
-        <Row icon={<CircleAlert />} title={t('同步通道状态', 'Sync channel')} subtitle={presentation.detail} trailing={<Badge tone={presentation.tone}>{presentation.label}</Badge>} />
-        <div className="hst-row-static"><span className="bs-row-sub">{t('当前模式', 'Actual mode')}</span><span className="bs-row-title" style={{ marginLeft: 'auto' }}>{modeText(status, 'mobile', t)}</span></div>
-        <div className="hst-row-static"><span className="bs-row-sub">{t('同步组', 'Sync group')}</span><span className="bs-row-title" style={{ marginLeft: 'auto' }}>{status === null ? '—' : status.configured ? t('已配置', 'Configured') : t('未配置', 'Not configured')}</span></div>
+      <Section
+        bare
+        title={<label htmlFor={switchId}>{switchLabel}</label>}
+        action={
+          <Switch
+            id={switchId}
+            label={switchLabel}
+            aria-describedby={`${switchId}-risk`}
+            checked={Boolean(status?.enabled)}
+            disabled={toggleDisabled}
+            onCheckedChange={enabled => void runAction({ action: 'setEnabled', enabled })}
+          />
+        }
+      >
+        <p id={`${switchId}-risk`} className="cs-note">
+          {t('验证码和密码也可能同步到同组在线设备。请只将可信设备加入同组。', 'Verification codes and passwords may sync to online devices in this group. Only add devices you trust.')}
+        </p>
+        {statusIssue ? (
+          <InlineBanner
+            tone={presentation.tone === 'danger' ? 'danger' : 'attention'}
+            title={statusText}
+            detail={presentation.detail}
+            actions={refreshButton}
+          />
+        ) : (
+          <>
+            <StatusLine tone={presentation.tone} trailing={refreshButton}>{statusText}</StatusLine>
+            {!presentation.isOnline && <p className="cs-note">{presentation.detail}</p>}
+          </>
+        )}
+        {feedback('setEnabled', 'sendNow')}
+        {variant === 'mobile' && (
+          <Button
+            variant={presentation.isOnline && !hasInlineSubState ? 'primary' : 'secondary'}
+            leadingIcon={<Upload />}
+            disabled={!canSendNow}
+            loading={busyAction === 'sendNow'}
+            onClick={() => void runAction({ action: 'sendNow' }).then(res => {
+              if (res && mountedRef.current) notifyFeedback(t('已将当前文本发送到剪贴板同步组', 'Sent current clipboard text to sync group'));
+            })}
+          >
+            {busyAction === 'sendNow' ? t('正在发送…', 'Sending…') : t('立即发送当前剪贴板', 'Send current clipboard now')}
+          </Button>
+        )}
+        {presentation.isOnline ? (
+          <Disclosure title={t('同步方式', 'How sync works')}>
+            <p className="cs-note">{presentation.detail}</p>
+            {variant === 'mobile' && (
+              <p className="cs-note">{t('也可在其他应用的分享或划词菜单选择“发送到 PiBot 同步组”。这两种手动发送方式都不需要 Shizuku。', 'You can also choose “Send with PiBot” from another app’s share or text-selection menu. Neither method requires Shizuku.')}</p>
+            )}
+          </Disclosure>
+        ) : variant === 'mobile' && (
+          <p className="cs-note">{t('同步在线后即可手动发送。', 'You can send manually once sync is online.')}</p>
+        )}
       </Section>
 
-      <Section title={t('手动发送当前剪贴板', 'Send Current Clipboard')}>
-        <div className="cs-pad">
-          <button type="button" className="hst-btn is-primary cs-send-btn" disabled={!canSendNow} onClick={() => void runAction({ action: 'sendNow' }).then(res => { if (res && mountedRef.current) notifyFeedback(t('已将当前文本发送到剪贴板同步组', 'Sent current clipboard text to sync group')); })}>
-            <Upload size={16} aria-hidden="true" /> {busyAction === 'sendNow' ? t('正在发送…', 'Sending…') : t('立即发送当前剪贴板', 'Send current clipboard now')}
-          </button>
-          <p className="cs-note">{canSendNow ? t('也可在其他应用的分享或划词菜单选择“发送到 PiBot 同步组”。这两种手动发送方式都不需要 Shizuku。', 'You can also choose “Send with PiBot” from another app’s share or text-selection menu. Neither method requires Shizuku.') : t('开启同步并显示“同步在线”后即可手动发送当前剪贴板。', 'Available once clipboard sync is enabled and online.')}</p>
-        </div>
+      <Section
+        bare
+        title={t('同步组', 'Sync group')}
+        action={<span className="cs-note">{status === null ? '—' : status.configured ? t('已配置', 'Configured') : t('未配置', 'Not configured')}</span>}
+      >
+        <p className="cs-note">
+          {status?.configured
+            ? t('只向可信设备展示邀请码。新建或加入其他组会替换本机保存的同步组。', 'Only show your code to trusted devices. Creating or joining another group replaces the group saved on this device.')
+            : t('每台设备只需配置一次。创建或加入后，同步开关保持原样。', 'Set up each device once. Creating or joining a group does not change the sync switch.')}
+        </p>
+        <ActionBar align="start">
+          {status?.configured ? (
+            <Button
+              variant="secondary"
+              leadingIcon={revealedCode !== null ? <Lock /> : <QrCode />}
+              loading={busyAction === 'showCode'}
+              disabled={groupDisabled}
+              aria-expanded={revealedCode !== null}
+              aria-controls={revealedCode !== null ? `${joinInputId}-invitation` : undefined}
+              onClick={() => void handleShowCode()}
+            >
+              {revealedCode !== null ? t('隐藏邀请信息', 'Hide invitation') : busyAction === 'showCode' ? t('读取中…', 'Loading…') : t('显示邀请二维码', 'Show invitation QR')}
+            </Button>
+          ) : createButton}
+          <Button
+            variant="secondary"
+            leadingIcon={<KeyRound />}
+            disabled={groupDisabled}
+            aria-expanded={joinOpen}
+            aria-controls={joinOpen ? `${joinInputId}-form` : undefined}
+            onClick={() => {
+              setConfirmNewGroup(false);
+              if (joinOpen) clearSecretDraft();
+              setJoinOpen(!joinOpen);
+            }}
+          >
+            {t('输入邀请码加入', 'Join with code')}
+          </Button>
+          {variant === 'mobile' && (
+            <Button variant="secondary" leadingIcon={<ScanLine />} loading={busyAction === 'scanCode'} disabled={groupDisabled} onClick={() => void handleScanCode()}>
+              {busyAction === 'scanCode' ? t('正在扫码…', 'Scanning…') : t('扫码加入', 'Scan to join')}
+            </Button>
+          )}
+          {status?.configured && createButton}
+        </ActionBar>
+        {feedback('newGroup', 'joinGroup', 'scanCode', 'showCode')}
+
+        {joinOpen && (
+          <form id={`${joinInputId}-form`} className="cs-panel" onSubmit={e => void handleJoinSubmit(e)}>
+            <label htmlFor={joinInputId}>{t('同步组邀请码（已遮罩）', 'Sync group code (masked)')}</label>
+            <input
+              ref={joinInputRef}
+              id={joinInputId}
+              type="password"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              className="bs-input"
+              disabled={busy}
+              value={joinCode}
+              onChange={e => setJoinCode(e.target.value)}
+              placeholder={t('输入另一台设备显示的邀请码', 'Enter the code from the other device')}
+              aria-describedby={status?.configured ? `${joinInputId}-warning` : undefined}
+            />
+            {status?.configured && (
+              <p id={`${joinInputId}-warning`} className="cs-note">{t('确认加入后，本机将切换到该同步组。', 'Confirming switches this device to the chosen sync group.')}</p>
+            )}
+            <ActionBar>
+              <Button variant="ghost" disabled={busy} onClick={() => { clearSecretDraft(); setJoinOpen(false); }}>{t('取消', 'Cancel')}</Button>
+              <Button type="submit" variant={bgPromptOpen ? 'secondary' : 'primary'} loading={busyAction === 'joinGroup'} disabled={busy || !joinCode.trim()}>
+                {busyAction === 'joinGroup' ? t('正在加入…', 'Joining…') : t('保存并加入', 'Join group')}
+              </Button>
+            </ActionBar>
+          </form>
+        )}
+
+        {revealedCode !== null && (
+          <div id={`${joinInputId}-invitation`} className="cs-panel" role="region" aria-label={t('剪贴板同步组邀请', 'Clipboard sync group invitation')}>
+            <ActionBar align="between">
+              <span>{t('邀请其他设备', 'Invite another device')}</span>
+              <Button variant="ghost" leadingIcon={<Lock />} onClick={hideCode}>{t('隐藏', 'Hide')}</Button>
+            </ActionBar>
+            <div className="cs-qr"><QrSvg value={revealedCode} label={t('同步组邀请二维码', 'Sync group invitation QR code')} /></div>
+            <p className="cs-note">{t('在另一台 Android 设备上选择“扫码加入”，也可以输入下方的邀请码。', 'Select “Scan to join” on another Android device, or enter the group code below.')}</p>
+            <code className="cs-code">{revealedCode}</code>
+            <p className="cs-note">{t('窗口失焦或离开页面时，二维码和邀请码会自动隐藏。', 'The invitation hides automatically when the window loses focus or you leave this page.')}</p>
+          </div>
+        )}
       </Section>
 
-      <Section title={t('后台自动同步（可选 · Shizuku）', 'Background Auto-Sync (Optional · Shizuku)')} hint={t('仅在用户主动确认后生效，不会自动弹窗申请权限。', 'Only enabled after explicit confirmation; never requests permission automatically.')}>
-        <div className="cs-pad">
+      {variant === 'mobile' && (
+        <Section bare title={t('后台自动同步（可选）', 'Background sync (optional)')}>
           <p className="cs-note">
             {bgAuthorized
               ? status?.mode === 'automatic'
-                ? t('已授权后台自动同步（当前模式：自动）。在其他应用中复制的文本可自动发送到同组设备。', 'Background auto-sync is authorized (mode: automatic). Text copied in other apps can be sent automatically.')
-                : t('已授权后台自动同步，但当前回退为手动发送模式。请确认 Shizuku 权限仍有效，或使用上方“立即发送”。', 'Background sync is authorized, currently in manual fallback. Verify Shizuku permission or use Send now above.')
-              : t('当前未授权后台监听（模式：手动发送）。如需在其他应用复制时自动同步，需先拥有 Shizuku 系统授权并明确同意。', 'Background listening is not authorized (mode: manual). Automatic sync requires an existing Shizuku grant and your explicit consent.')}
+                ? t('已授权。在其他应用中复制的文本可自动发送到同组设备。', 'Authorized. Text copied in other apps can be sent automatically to devices in this group.')
+                : t('已授权，但当前只能手动发送。请检查 Shizuku 权限，或使用上方的手动发送按钮。', 'Authorized, but only manual sending is available. Check Shizuku permissions or send manually above.')
+              : t('要自动发送在其他应用中复制的文本，需先授予 Shizuku 权限并在此确认。PiBot 不会自动申请权限。', 'To send text copied in other apps automatically, grant Shizuku access first, then confirm here. PiBot won’t request permission automatically.')}
           </p>
+          {feedback('authorizeBackground', 'revokeBackground')}
           {bgAuthorized ? (
-            <ActionBar align="start" className="cs-actions">
-              <button type="button" className="hst-btn is-danger" disabled={groupDisabled} onClick={() => void handleRevokeBg()}>{busyAction === 'revokeBackground' ? t('正在撤销…', 'Revoking…') : t('撤销后台自动同步授权', 'Revoke background authorization')}</button>
-            </ActionBar>
+            <Button variant="ghost" className="cs-revoke" loading={busyAction === 'revokeBackground'} disabled={groupDisabled} onClick={() => void handleRevokeBg()}>
+              {busyAction === 'revokeBackground' ? t('正在撤销…', 'Revoking…') : t('撤销后台自动同步授权', 'Revoke background authorization')}
+            </Button>
           ) : !bgPromptOpen ? (
-            <ActionBar align="start" className="cs-actions">
-              <button type="button" className="hst-btn" disabled={groupDisabled} onClick={() => { setBgConsent(false); setBgPromptOpen(true); }}>{t('授权后台自动同步…', 'Authorize background sync…')}</button>
-            </ActionBar>
+            <Button variant="secondary" disabled={groupDisabled} onClick={() => { setBgConsent(false); setBgPromptOpen(true); }}>
+              {t('授权后台自动同步…', 'Authorize background sync…')}
+            </Button>
           ) : (
-            <div className="cs-box is-warn" role="group" aria-label={t('确认授权后台剪贴板同步', 'Confirm background clipboard sync authorization')}>
-              <p className="cs-note">{t('需要已在本机授予 Shizuku 系统权限，且启用后您在其他应用中复制的文本可能会自动发送到当前剪贴板同步组。', 'Requires an existing Shizuku grant on this device. Once authorized, text you copy in other apps can be sent automatically to your sync group.')}</p>
+            <div className="cs-panel cs-consent" role="group" aria-label={t('确认授权后台剪贴板同步', 'Confirm background clipboard sync authorization')}>
+              <p className="cs-note">{t('授权后，在其他应用中复制的文本可能会自动发送到当前同步组。', 'Once authorized, text you copy in other apps can be sent automatically to your current sync group.')}</p>
               <label className="cs-check">
                 <input type="checkbox" checked={bgConsent} disabled={busy} onChange={e => setBgConsent(e.target.checked)} />
                 <span>{t('我已授予 Shizuku 权限，并同意自动发送复制的纯文本，包括验证码和密码。', 'I have granted Shizuku permission and agree to automatically send copied text, including verification codes and passwords.')}</span>
               </label>
-              <ActionBar align="end" className="cs-actions">
-                <button type="button" className="hst-btn" disabled={busy} onClick={() => { setBgConsent(false); setBgPromptOpen(false); }}>{t('取消', 'Cancel')}</button>
-                <button type="button" className="hst-btn is-primary" disabled={busy || !bgConsent} onClick={() => void handleAuthorizeBg()}>{busyAction === 'authorizeBackground' ? t('正在授权…', 'Authorizing…') : t('确认授权后台同步', 'Authorize background sync')}</button>
+              <ActionBar>
+                <Button variant="ghost" disabled={busy} onClick={() => { setBgConsent(false); setBgPromptOpen(false); }}>{t('取消', 'Cancel')}</Button>
+                <Button loading={busyAction === 'authorizeBackground'} disabled={busy || !bgConsent} onClick={() => void handleAuthorizeBg()}>
+                  {busyAction === 'authorizeBackground' ? t('正在授权…', 'Authorizing…') : t('确认授权后台同步', 'Authorize background sync')}
+                </Button>
               </ActionBar>
             </div>
           )}
-        </div>
-      </Section>
-
-      {feedback}
-
-      <Section title={t('邀请组配对', 'Group Pairing')} hint={t('每台设备只需配置一次；新建或加入不会自动开启同步开关，邀请码仅在主动点击时显示。', 'Configure once per device; creating or joining never enables sync automatically, and codes show only on request.')}>
-        <div className="cs-pad">{groupControls}</div>
-      </Section>
+        </Section>
+      )}
       {confirmNewGroupDialog}
     </div>
   );

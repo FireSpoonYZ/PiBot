@@ -1,9 +1,12 @@
 /* errors lane styles: loaded after web/src/styles.css via hub/lanes.css. */
 
-/* Quiet Instrument：收敛内联与浮层错误提示阴影，窄屏避免动作按钮挤压正文或命中区重叠 */
-.inline-error {
-  box-shadow: none;
-  transition: opacity var(--dur-fast) cubic-bezier(0.23, 1, 0.32, 1);
+/* Header actions report failures next to the button, even on a scrolled form. */
+.grok-subpage > .inline-error {
+  flex: none;
+  max-height: 35%;
+  margin: var(--space-1) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .grok-notice-card.is-dark-glass {
@@ -55,21 +58,22 @@
   transition: background-color var(--dur-fast) cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-/* 防止相邻动作胶囊与关闭按钮的 ::before 44px 命中区水平重叠 */
+@media (pointer: coarse) {
+  .grok-notice-action-pill { min-height: 36px; }
+  .grok-notice-dismiss-btn { width: 36px; height: 36px; }
+}
+.grok-subpage .grok-notice-action-pill,
+.grok-subpage .grok-notice-detail-toggle,
+.grok-subpage .grok-notice-dismiss-btn {
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  white-space: normal;
+  max-width: 100%;
+}
 .grok-notice-action-pill::before,
 .grok-notice-dismiss-btn::before {
   width: 100%;
   height: max(100%, var(--tap-min));
-}
-
-@media (pointer: coarse) {
-  .grok-notice-action-pill {
-    min-height: 36px;
-  }
-  .grok-notice-dismiss-btn {
-    width: 36px;
-    height: 36px;
-  }
 }
 
 @media (hover: hover) and (pointer: fine) {
