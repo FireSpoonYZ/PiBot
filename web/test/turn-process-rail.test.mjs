@@ -632,7 +632,14 @@ test('groupProcessTimelineSteps pairs narration with following blocks and handle
   // Leading thinking/tools with no preceding narration create a standalone step before narrated steps.
   const leadingSteps = groupProcessTimelineSteps([thinking0, tools0, text1, tools1]);
   assert.equal(leadingSteps.length, 2);
-  assert.equal(leadingSteps[0].id, 'th-0');
+  assert.equal(leadingSteps[0].id, tools0.id);
+  // A raw-only leading thought must not close the live tool or its containing process.
+  const projected = [tools0, text1, tools1];
+  assert.equal(leadingSteps[0].id, groupProcessTimelineSteps(projected)[0].id);
+  assert.equal(
+    partitionAssistantTurnBlocks([thinking0, ...projected])[0].id,
+    partitionAssistantTurnBlocks(projected, { isLive: true })[0].id,
+  );
   assert.equal(leadingSteps[0].text, undefined);
   assert.equal(leadingSteps[0].entryId, undefined);
   assert.deepEqual(leadingSteps[0].blocks, [thinking0, tools0]);

@@ -3172,8 +3172,10 @@ export function partitionAssistantTurnBlocks(
   let processGroup: ChatTurnBlock[] = [];
   const flushProcess = () => {
     if (processGroup.length === 0) return;
+    // Raw history can prepend thinking omitted by the live projection.
+    const anchor = processGroup.find(block => block.kind !== 'thinking') ?? processGroup[0];
     segments.push({
-      id: `${processGroup[0].id}-process`,
+      id: `${anchor.id}-process`,
       kind: 'process',
       blocks: processGroup,
     });
@@ -3224,7 +3226,7 @@ export function groupProcessTimelineSteps(
       prev.blocks.push(...pendingThinking, block);
     } else {
       steps.push({
-        id: (pendingThinking[0] ?? block).id,
+        id: block.id,
         blocks: [...pendingThinking, block],
       });
     }
