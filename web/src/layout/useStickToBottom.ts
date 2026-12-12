@@ -131,6 +131,10 @@ export function useStickToBottom(
       }
       smooth.lastTop = Math.max(smooth.lastTop, scrollTop);
       if (!resized || maxTop === pinnedTop) return;
+    } else if (pinnedTop !== null && maxTop < pinnedTop - threshold) {
+      // A reflow can clamp scrollTop before an incoming message grows the list in the same frame.
+      pinToBottom(el, 'auto');
+      return;
     } else if (pinnedTop !== null && scrollTop < pinnedTop - threshold) {
       setStuck(false);
       return;

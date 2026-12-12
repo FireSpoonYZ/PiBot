@@ -197,6 +197,13 @@ test('main chat follows layout growth but not a reader 34px above the bottom', (
   assert.equal(chat.isStuckRef.current, true);
 
   chat.scrollToBottom();
+  el.scrollHeight -= 180;
+  el.scrollTop = el.scrollHeight - el.clientHeight; // browser clamp on reflow
+  el.scrollHeight += 81; // streaming update before the queued scroll event
+  chat.handleScroll();
+  assert.equal(chat.isStuckRef.current, true);
+  assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);
+
   el.scrollTop -= 34;
   chat.handleScroll();
   assert.equal(chat.isStuckRef.current, false);
