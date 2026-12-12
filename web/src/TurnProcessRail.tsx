@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useId, useState, type ReactNode } from 'react';
+import { createRef, Fragment, PureComponent, useCallback, useId, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import { REVEAL_MATCH_EVENT } from './chat-enhancements/findHighlight';
 import {
@@ -22,7 +22,7 @@ import {
   type QuestionnaireSubmitPayload,
   type VaultUnlockSubmitPayload,
 } from './ToolPresentation';
-import { Markdown } from './Markdown';
+import { Markdown, type MarkdownProps } from './Markdown';
 import { ToolCallCard } from './ToolCallCard';
 import { TurnToolCallsSection } from './hub/shared';
 import './turn-process-rail.css';
@@ -366,6 +366,72 @@ export function TurnProcessRail({
   );
 }
 
+interface FinalAnswerProps extends MarkdownProps {
+  entryId?: string;
+  insideDm: boolean;
+}
+
+interface AnswerSelection {
+  node: Text;
+  prefix: string;
+  anchorOffset: number;
+  focusOffset: number;
+}
+
+// Snapshot before React writes nodeValue; a layout effect would already see the collapsed selection.
+class FinalAnswer extends PureComponent<FinalAnswerProps, object, AnswerSelection | null> {
+  private readonly root = createRef<HTMLDivElement>();
+
+  private readSelection() {
+    const root = this.root.current;
+    if (!root) return null;
+    const doc = root.ownerDocument;
+    const selection = doc.getSelection?.();
+    const node = selection?.anchorNode;
+    const controls = 'input, textarea, select, [contenteditable]';
+    if (
+      selection?.rangeCount !== 1 || !(node instanceof Text) ||
+      node !== selection.focusNode || !root.contains(node) ||
+      node.parentElement?.closest(`mark, button, ${controls}`) || doc.activeElement?.closest(controls)
+    ) return null;
+    return { selection, node };
+  }
+
+  getSnapshotBeforeUpdate(prev: FinalAnswerProps): AnswerSelection | null {
+    const { insideDm, text } = this.props;
+    if (insideDm || text.length <= prev.text.length) return null;
+    const current = this.readSelection();
+    if (!current || current.selection.isCollapsed || !text.startsWith(prev.text)) return null;
+    const { node, selection } = current;
+    const { anchorOffset, focusOffset } = selection;
+    return { node, prefix: node.data, anchorOffset, focusOffset };
+  }
+
+  componentDidUpdate(_prev: FinalAnswerProps, _state: object, snapshot?: AnswerSelection | null) {
+    if (!snapshot) return;
+    const current = this.readSelection();
+    if (!current || current.node !== snapshot.node) return;
+    const { node, selection } = current;
+    // React 写回 nodeValue 时，浏览器可能把原选区两端都重置到节点开头。
+    if (!selection.isCollapsed || selection.anchorOffset !== 0) return;
+    if (!node.data.startsWith(snapshot.prefix)) return;
+    try {
+      selection.setBaseAndExtent?.(node, snapshot.anchorOffset, node, snapshot.focusOffset);
+    } catch {
+      // WebView 拒绝修改选区时保留原生行为。
+    }
+  }
+
+  render() {
+    const { entryId, text, onOpenLink } = this.props;
+    return (
+      <div ref={this.root} className="turn-final-answer" data-assistant-entry-id={entryId}>
+        <Markdown text={text} onOpenLink={onOpenLink} />
+      </div>
+    );
+  }
+}
+
 export interface AssistantTurnBodyProps {
   turn: ChatTurn;
   isLive: boolean;
@@ -520,13 +586,13 @@ export function AssistantTurnBody({
             return <ThinkingDisclosure key={block.id} text={block.text} t={t} />;
           }
           return (
-            <div
+            <FinalAnswer
               key={block.id}
-              className="turn-final-answer"
-              data-assistant-entry-id={trackEntryIds ? block.entryId : undefined}
-            >
-              <Markdown text={block.text} onOpenLink={onOpenLink} />
-            </div>
+              entryId={trackEntryIds ? block.entryId : undefined}
+              insideDm={insideDm}
+              text={block.text}
+              onOpenLink={onOpenLink}
+            />
           );
         })}
       </>
