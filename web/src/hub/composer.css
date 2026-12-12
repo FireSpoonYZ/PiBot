@@ -168,8 +168,7 @@
 }
 
 /* Unified ConditionDock above composer. */
-.chat-condition-dock,
-.remote-condition-dock {
+.chat-condition-dock {
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
@@ -177,8 +176,7 @@
   margin-bottom: var(--space-2, 8px);
 }
 
-.chat-condition-dock .ui-condition-dock-body,
-.remote-condition-dock .ui-condition-dock-body {
+.chat-condition-dock .ui-condition-dock-body {
   flex: 0 1 auto;
   min-height: 0;
   max-height: min(36dvh, max(72px, calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 240px)), 300px);
@@ -218,62 +216,6 @@
   background: transparent;
   box-shadow: none;
   backdrop-filter: none;
-}
-
-/* Standalone remote dock container (in-flow so it never overlaps chat messages). */
-.remote-composer-inline-dock {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-  flex: 0 1 auto;
-  min-height: 0;
-}
-
-.remote-composer-inline-dock > .remote-condition-dock {
-  animation: grok-composer-capsule-in var(--dur-fast, 150ms) var(--ease-out) both;
-}
-
-/* Remote referenced files row (token CSS, zero inline styles). */
-.remote-composer-files-row {
-  margin: 0;
-  padding: var(--space-2, 8px) var(--space-3, 12px);
-  max-height: 92px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.remote-file-chip {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.remote-file-chip-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.remote-file-chip-remove {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-full);
-  color: inherit;
-}
-
-.remote-file-chip-remove::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
 }
 
 /* Queue strip & edit banner. */
@@ -767,20 +709,8 @@
   white-space: nowrap;
 }
 
-@keyframes grok-composer-capsule-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 6px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .composer-popover.is-portaled,
-  .remote-composer-inline-dock > .remote-condition-dock,
   .grok-composer-floating-dock .bot-chat-jump-latest {
     animation: none;
   }

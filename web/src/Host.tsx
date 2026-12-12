@@ -46,6 +46,7 @@ import {
 } from './native';
 import { mobileClientRequest, mobileHaptic, mobileLocalRequest, onMobileStreamFailure } from './native/tauri-host';
 import { ActiveCenter, useCenterConnection } from './native/CenterGate';
+import { useQueuedStripItems } from './useQueuedStripItems';
 import { isQueueRecallEditorCurrent, mergeRecalledParts, recallQueuedSnapshot, stopWithQueueRecall, type CaptureRemoteQueueEditor, type QueueRecallEditor, type QueueRecallItem, type QueueRecallMode } from './queuedRecall';
 import { createDesktopBotDirectoryChangeFeed } from '../../desktop/web/src/botDirectoryFeed';
 import {
@@ -157,7 +158,6 @@ import {
 import {
   dedupeAttachmentMetas,
   isEditablePrimaryUserTurn,
-  mergeQueuedStripItems,
   submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from './composerFlowControl';
@@ -5524,7 +5524,7 @@ export function HostPage({
 
   const manualRecallEpoch = useRef(0);
   useLayoutEffect(() => { manualRecallEpoch.current++; }, [activeEditing?.entryId]);
-  function captureBotQueue(bot: UnifiedBotItem, mode: QueueRecallMode = 'manual') {
+  function captureBotQueue(bot: UnifiedBotItem, mode: QueueRecallMode, restore = true) {
     const botId = bot.botId;
     const scopeKey = scopeForBotRef.current(bot);
     const session = chatComposerSessionRef.current;
@@ -5535,6 +5535,7 @@ export function HostPage({
     const onConfirmed = (id: string) => removePending(scopeKey, bot, id);
     if (bot.hostKind === 'local') {
       const editor: QueueRecallEditor = {
+        focus: () => composerEditorRef.current?.focus(),
         current: () => current() && composerEditorRef.current !== null, handled: recallOwner, attachments: () => chatDraftAttachmentsRef.current,
         merge(texts, images, parts) {
           const next = mergeRecalledParts(chatDraftRef.current, chatDraftBodyPartsRef.current, texts, parts);
@@ -5555,13 +5556,18 @@ export function HostPage({
     }
     const api = remoteClientRef.current?.api;
     const identity = bot.remoteIdentity;
-    if (!api || !identity || !remoteConnected || bot.online === false) throw new Error(t('目标设备离线。', 'Target offline.'));
+    const online = remoteConnected && bot.online !== false && api?.transportConnected;
+    const offline = t('目标设备离线。', 'Target offline.');
+    if (!api || !identity || (mode === 'stop' && !online)) throw new Error(offline);
     const outbox = { api, identity, botId };
-    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api, mode) ?? null;
+    const editor = remoteQueueEditorRef.current?.(outbox, () => current() && remoteClientRef.current?.api === api, mode, restore) ?? null;
     return {
       target: { botId, outbox, editor, fetchAttachment: remoteAttachmentFetcher(api, identity, botId), onConfirmed, t },
       abort: () => api.call(identity, 'abort', { botId }),
-      withdraw: (requestId: string) => api.call(identity, 'withdrawQueued', { botId, requestId }),
+      withdraw: async (requestId: string) => {
+        if (!online || !api.transportConnected) throw new Error(offline);
+        return api.call(identity, 'withdrawQueued', { botId, requestId });
+      },
     };
   }
 
@@ -5587,59 +5593,65 @@ export function HostPage({
     return task;
   }
 
+  function reportQueueError(bot: UnifiedBotItem, error: unknown) {
+    if (bot.hostKind === 'local') action.setError(errorText(error));
+    else notify({ id: `queue-error:${bot.key}`, tone: 'error', title: errorText(error) });
+  }
+
   async function recallBotQueued(items: readonly QueueRecallItem[], restore = true) {
     const bot = activeBot;
-    if (!bot || queueActionBusy || (restore && sendingReceipt)) return;
-    const scopeKey = scopeForBotRef.current(bot);
-    const session = chatComposerSessionRef.current;
+    if (!bot || queueActionBusy || isStoppingBot || recallOwnerRef.current !== recallOwner ||
+        (bot.hostKind === 'local' && restore && sendingReceipt)) return;
+    const edit = manualRecallEpoch.current;
     setQueueActionBusy(true);
     try {
-      const { target, withdraw } = captureBotQueue(bot, 'manual');
+      const { target, withdraw } = captureBotQueue(bot, 'manual', restore);
       if (!target.editor?.current()) return;
       const confirmed = await recallQueuedSnapshot(target, items, withdraw, restore);
-      if (bot.hostKind === 'local' && restore && confirmed.length && target.editor.current()) composerEditorRef.current?.focus();
+      if (restore && confirmed.length && target.editor.current()) target.editor.focus?.();
     } catch (error) {
-      if (isSameChatComposerSession(scopeKey, session)) action.setError(errorText(error));
+      if (recallOwnerRef.current === recallOwner && manualRecallEpoch.current === edit) reportQueueError(bot, error);
     } finally {
       setQueueActionBusy(false);
     }
   }
 
-  const canSteerLocal = canSteerBotActivity({
-    activity: rawBotActivity,
-    online: isChatTargetOnline,
+  const remoteQueue = activeBot?.hostKind === 'remote';
+  const canSteerQueued = canSteerBotActivity({
+    activity: remoteQueue ? botActivity : rawBotActivity,
+    online: isChatTargetOnline && (!remoteQueue || Boolean(remoteClientRef.current?.api.transportConnected)),
     archived: Boolean(!activeBot || activeBot.archivedAt),
     isStopping: isStoppingBot,
   });
 
-  const localQueuedStripItems = useMemo(() => {
-    if (activeBot?.hostKind !== 'local') return [];
-    const items = mergeQueuedStripItems(effectiveChatLive?.queuedItems);
-    const hiddenIds = new Set<string>();
-    if (chatTurnAdmission && chatTurnAdmission.phase !== 'queued') {
-      hiddenIds.add(chatTurnAdmission.requestId);
-    }
-    if (rawBotActivity.phase === 'preparing' && rawBotActivity.requestId) {
-      hiddenIds.add(rawBotActivity.requestId);
-    }
-    return hiddenIds.size > 0 ? items.filter(item => !hiddenIds.has(item.requestId)) : items;
-  }, [activeBot?.hostKind, effectiveChatLive?.queuedItems, chatTurnAdmission, rawBotActivity.phase, rawBotActivity.requestId]);
+  const queuedStripItems = useQueuedStripItems({
+    active: active && screen === 'chat' && !activeBot?.archivedAt,
+    api: remoteQueue ? remoteClientRef.current?.api : null,
+    identity: activeBot?.remoteIdentity,
+    botId: activeBot?.botId ?? '',
+    hostItems: effectiveChatLive?.queuedItems,
+    activity: remoteQueue ? botActivity : rawBotActivity,
+    admission: chatTurnAdmission,
+  });
 
-  const steerLocalQueuedItem = useCallback(async (item: UnifiedQueuedStripItem) => {
+  async function steerQueuedItem(item: UnifiedQueuedStripItem) {
     const bot = activeBot;
-    if (!bot || bot.hostKind !== 'local' || queueActionBusy || !canSteerLocal) return;
+    if (!bot || item.source !== 'host' || queueActionBusy || !canSteerQueued || recallOwnerRef.current !== recallOwner) return;
     setQueueActionBusy(true);
     try {
-      await BotHost.call({
-        method: 'steerQueued',
-        params: { botId: bot.botId, requestId: item.requestId },
-      });
+      const params = { botId: bot.botId, requestId: item.requestId };
+      if (bot.hostKind === 'local') await BotHost.call({ method: 'steerQueued', params });
+      else {
+        const api = remoteClientRef.current?.api;
+        if (!api?.transportConnected || !bot.remoteIdentity) throw new Error(t('目标设备离线。', 'Target offline.'));
+        await api.call(bot.remoteIdentity, 'steerQueued', params);
+      }
     } catch (error) {
-      action.setError(errorText(error));
+      if (recallOwnerRef.current === recallOwner) reportQueueError(bot, error);
     } finally {
       setQueueActionBusy(false);
     }
-  }, [activeBot, queueActionBusy, canSteerLocal, action]);
+  }
 
   /** 问卷提交走现有 callCapabilityAction；deviceId/botId 由宿主授权，不自建协议。 */
   const submitQuestionnaire = useCallback(
@@ -7529,11 +7541,10 @@ export function HostPage({
           composerImageError={composerImageError}
           imageUploading={imageUploading}
           onPickLocalImages={pickLocalImages}
-          localQueuedStripItems={localQueuedStripItems}
-          canSteerLocal={canSteerLocal}
-          onRecallLocalQueuedItem={(item, mergeIntoDraft) => void recallBotQueued([item], mergeIntoDraft)}
-          onRecallAllLocalQueued={snapshot => void recallBotQueued(snapshot)}
-          onSteerLocalQueuedItem={item => void steerLocalQueuedItem(item)}
+          queuedStripItems={queuedStripItems}
+          canSteerQueued={canSteerQueued}
+          onRecallQueuedItems={recallBotQueued}
+          onSteerQueuedItem={steerQueuedItem}
           editSubmitting={editSubmitting}
           effectiveLocalDraft={effectiveLocalDraft}
           effectiveLocalBodyParts={effectiveLocalBodyParts}

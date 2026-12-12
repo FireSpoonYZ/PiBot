@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import { Mic, Paperclip, RefreshCw, Square, X, Zap } from 'lucide-react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
 import {
   BotHost,
   type HostSubmission,
-  type QueuedTurnItem,
   type TurnDeliveryMode,
 } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
@@ -17,7 +15,6 @@ import { settleComposerAttempt } from '../../../desktop/web/src/chatComposerDeli
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type {
   ImageAttachment,
-  PendingRecord,
 } from '../../../host-core/index.js';
 import {
   FileMentionEditor,
@@ -32,17 +29,12 @@ import {
   type FileMentionEditorHandle,
 } from '../center-files';
 import {
-  canSteerBotActivity,
   resolveComposerActionKind,
   type BotActivity,
 } from '../botActivity';
-import {
-  mergeQueuedStripItems,
-  type UnifiedQueuedStripItem,
-} from '../composerFlowControl';
 import { canDispatchPrimaryChatSlash, formatQuoteReplyPrefix, preparePrimaryChatSend } from '../composer-enhancements/primaryChatSend';
-import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, type CaptureRemoteQueueEditor, type QueueRecallMode } from '../queuedRecall';
-import { ComposerEditBanner, PendingQueueStrip, type QuoteReplyItem } from '../ComposerFlowStrips';
+import { isQueueRecallEditorCurrent, type CaptureRemoteQueueEditor } from '../queuedRecall';
+import type { QuoteReplyItem } from '../ComposerFlowStrips';
 import {
   TextAttachmentPills,
   createPastedTextAttachment,
@@ -74,10 +66,6 @@ import {
   uuid,
   type SlashCommandName,
 } from '../hub/shared';
-import {
-  ConditionDock,
-  type ConditionDockItem,
-} from '../components/ui';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
   useIsCoarsePointer,
@@ -95,8 +83,8 @@ export interface RemotePendingComposerProps {
   editorSession: number;
   queueEditorRef: RefObject<CaptureRemoteQueueEditor | null>;
   activity: BotActivity;
-  turnAdmission?: { requestId: string; phase: string } | null;
-  liveQueuedItems?: readonly QueuedTurnItem[];
+  onRecallLatest?: () => void;
+  canSteerRemote: boolean;
   editingTurn?: ActiveEditingTurn | null;
   canSubmitEdit: boolean;
   editSubmitting?: boolean;
@@ -143,9 +131,6 @@ export interface RemotePendingComposerProps {
   onPreviewFile?: (ref: CenterFileRefPart) => void;
   taskContext?: RemoteTaskContext;
   onTaskMessageSent?: (rawText: string, capturedContext?: RemoteTaskContext) => void;
-  floatingDockContainer?: HTMLElement | null;
-  onDockItemsChange?: (items: ConditionDockItem[]) => void;
-  hideInlineEditBanner?: boolean;
   activeQuote?: QuoteReplyItem | null;
   onClearQuote?: () => void;
   onRestoreQuote?: (quote: QuoteReplyItem) => void;
@@ -161,8 +146,8 @@ export function RemotePendingComposer({
   editorSession,
   queueEditorRef,
   activity,
-  turnAdmission = null,
-  liveQueuedItems,
+  onRecallLatest,
+  canSteerRemote,
   editingTurn = null,
   canSubmitEdit,
   editSubmitting = false,
@@ -198,9 +183,6 @@ export function RemotePendingComposer({
   onPreviewFile,
   taskContext,
   onTaskMessageSent,
-  floatingDockContainer,
-  onDockItemsChange,
-  hideInlineEditBanner = false,
   activeQuote = null,
   onClearQuote,
   onRestoreQuote,
@@ -244,10 +226,6 @@ export function RemotePendingComposer({
   const setStopError = useCallback((text: string) => {
     setStopErrorState(prev => ({ text, seq: text ? prev.seq + 1 : prev.seq }));
   }, []);
-  const [queueBusy, setQueueBusy] = useState(false);
-  const outboxOwner = useMemo(() => ({}), [api, botId, identity.profileId, identity.kind, identity.generation, identity.targetDeviceId]);
-  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
-  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   /** 选图/上传在途：禁重复选择与发送（state 驱动 UI disabled）；归属冻结到发起时的 identity/botId/composerKey。 */
   const [imageUploading, setImageUploading] = useState(false);
   const remoteFetcher = useMemo<AttachmentFetcher>(() => {
@@ -272,11 +250,9 @@ export function RemotePendingComposer({
   const effectiveAttachments = editingTurn ? editingTurn.attachments : composer.attachments;
   const editingTurnRef = useRef(editingTurn);
   editingTurnRef.current = editingTurn;
-  const [editBannerMounted, setEditBannerMounted] = useState(Boolean(editingTurn));
   const mountedRef = useRef(true);
   const composerSessionRef = useRef(0);
   const draftSessionRef = useRef(0);
-  const outboxFetchSeqRef = useRef(0);
   const [uploadItems, setUploadItems] = useState<CenterFileUploadProgress[]>([]);
   const [fileUploading, setFileUploading] = useState(false);
   const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
@@ -323,29 +299,24 @@ export function RemotePendingComposer({
     editingTurn?.entryId,
   ]);
 
-  function captureQueueEditor(ownerCurrent = () => true, mode: QueueRecallMode = 'manual') {
-    const session = mode === 'manual' ? composerSessionRef : draftSessionRef;
-    const seq = session.current;
-    return composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
-      mode,
-      () => mountedRef.current && session.current === seq && ownerCurrent(),
-      () => Boolean(editingTurnRef.current),
-    ));
-  }
   useLayoutEffect(() => {
-    queueEditorRef.current = (owner, current, mode = 'manual') => owner.api === api && owner.botId === botId && sameBrokerTarget(owner.identity, identity)
-      ? captureQueueEditor(current, mode) : null;
+    queueEditorRef.current = (owner, current, mode = 'manual', restore = true) => {
+      if (owner.api !== api || owner.botId !== botId || !sameBrokerTarget(owner.identity, identity)) return null;
+      if (mode === 'manual' && restore && (composer.attempt || blocked)) {
+        setNotice(t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'), 'warning');
+        return null;
+      }
+      const session = mode === 'manual' ? composerSessionRef : draftSessionRef;
+      const seq = session.current;
+      const editor = composer.captureQueueRecall(() => isQueueRecallEditorCurrent(
+        mode,
+        () => mountedRef.current && session.current === seq && current(),
+        () => Boolean(editingTurnRef.current),
+      ));
+      return { ...editor, focus: () => editorRef.current?.focus() };
+    };
     return () => { queueEditorRef.current = null; };
   });
-
-  useEffect(() => {
-    if (editingTurn) {
-      setEditBannerMounted(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setEditBannerMounted(false), 240);
-    return () => window.clearTimeout(timer);
-  }, [editingTurn]);
 
   const primaryErrorText = noticeState.text || stopErrorState.text;
   const primaryErrorTone: NoticeTone = noticeState.text ? noticeState.tone : 'error';
@@ -445,37 +416,6 @@ export function RemotePendingComposer({
       requestAnimationFrame(() => editorRef.current?.focus());
     }
   }, [editingTurn?.entryId]);
-
-  const refreshOutboxPending = useCallback(async () => {
-    const seq = ++outboxFetchSeqRef.current;
-    try {
-      const { records } = await listPendingForRecall({ api, identity, botId });
-      if (!mountedRef.current || outboxFetchSeqRef.current !== seq) return;
-      setOutboxPage({ owner: outboxOwner, records });
-    } catch {
-      // Ignore local outbox read errors
-    }
-  }, [api, identity, botId, outboxOwner]);
-
-  useEffect(() => {
-    void refreshOutboxPending();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshOutboxPending();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [refreshOutboxPending]);
-
-  const queuedStripItems = useMemo(() => {
-    const items = mergeQueuedStripItems(liveQueuedItems, outboxPendingItems, botId, identity.targetDeviceId);
-    const hiddenIds = new Set<string>();
-    if (turnAdmission && turnAdmission.phase !== 'queued') {
-      hiddenIds.add(turnAdmission.requestId);
-    }
-    if (activity.phase === 'preparing' && activity.requestId) {
-      hiddenIds.add(activity.requestId);
-    }
-    return hiddenIds.size > 0 ? items.filter(item => !hiddenIds.has(item.requestId)) : items;
-  }, [liveQueuedItems, outboxPendingItems, botId, identity.targetDeviceId, turnAdmission, activity.phase, activity.requestId]);
 
   /** Tauri（Android）界面才有原生选图/拍照；浏览器走 input type=file。 */
   const inTauriUi = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
@@ -720,50 +660,6 @@ export function RemotePendingComposer({
       await onAbort();
     } catch (error) {
       if (mountedRef.current && draftSessionRef.current === session) setStopError(errorText(error));
-    } finally {
-      if (mountedRef.current && draftSessionRef.current === session) void refreshOutboxPending();
-    }
-  };
-
-  const recallRemoteQueuedItems = async (items: readonly UnifiedQueuedStripItem[], restore = true) => {
-    if (queueBusy || stopBusy) return;
-    if (restore && (composer.attempt || blocked)) {
-      setNotice(t('请等发送结果确认后再撤回排队消息。', 'Wait for the send result before recalling queued messages.'), 'warning');
-      return;
-    }
-    const editor = captureQueueEditor();
-    if (!editor.current()) return;
-    setQueueBusy(true);
-    setNotice('');
-    try {
-      const target = { editor, botId, outbox: { api, identity, botId }, fetchAttachment: remoteFetcher, onConfirmed: onClearPending, t };
-      const confirmed = await recallQueuedSnapshot(target, items, requestId => {
-        if (!online || !api.transportConnected) throw new Error(t('目标设备离线。', 'Target offline.'));
-        return api.call(identity, 'withdrawQueued', { botId, requestId });
-      }, restore);
-      if (restore && confirmed.length && editor.current()) editorRef.current?.focus();
-    } catch (error) {
-      if (editor.current()) setNotice(errorText(error));
-    } finally {
-      if (editor.current()) void refreshOutboxPending();
-      if (mountedRef.current) setQueueBusy(false);
-    }
-  };
-
-  const steerRemoteQueuedItem = async (item: UnifiedQueuedStripItem) => {
-    if (queueBusy || item.source !== 'host' || !canSteerRemote) return;
-    if (!online || !api.transportConnected) {
-      onOffline();
-      return;
-    }
-    setQueueBusy(true);
-    setNotice('');
-    try {
-      await api.call(identity, 'steerQueued', { botId, requestId: item.requestId });
-    } catch (error) {
-      if (mountedRef.current) setNotice(errorText(error));
-    } finally {
-      if (mountedRef.current) setQueueBusy(false);
     }
   };
 
@@ -820,7 +716,6 @@ export function RemotePendingComposer({
           setNotice(t('消息仍在待发送列表中，未自动发送。', 'Message remains in the pending queue. It was not sent automatically.'), 'info');
         }
       }
-      void refreshOutboxPending();
     });
 
   // 命令先等后端成功，成功后才清空当前输入；失败/离线不宣称已保存，仅保留本会话当前输入框内容。
@@ -871,7 +766,6 @@ export function RemotePendingComposer({
     pastedTexts,
     quoteText: activeQuote?.text,
     taskPrefix: taskContext?.prefix,
-    filePathLines: composer.files.map(file => `${t('[文件路径引用，未上传]', '[File path reference, not uploaded]')} ${file.path}`),
   };
   const slash = useSlashAutocomplete({
     text: effectiveText,
@@ -909,12 +803,6 @@ export function RemotePendingComposer({
   const isStoppingPhase = remoteComposerAction === 'stopping';
   const isPreLlmPhase = remoteComposerAction === 'loading';
   const isLlmRunningPhase = remoteComposerAction === 'queue' || remoteComposerAction === 'stop';
-  const canSteerRemote = canSteerBotActivity({
-    activity,
-    online: online && api.transportConnected,
-    archived: false,
-    isStopping: stopBusy || isStoppingPhase,
-  });
   const steerPreviewActive =
     !coarsePointer &&
     !editingTurn &&
@@ -1026,132 +914,13 @@ export function RemotePendingComposer({
     } finally {
       sending.current = false;
       if (mountedRef.current) setSendingNow(false);
-      if (current()) void refreshOutboxPending();
     }
   };
-
-  const dockActionsRef = useRef({
-    composer,
-    outboxOwner,
-    editorSession,
-    recallRemoteQueuedItems,
-    steerRemoteQueuedItem,
-  });
-  dockActionsRef.current = {
-    composer,
-    outboxOwner,
-    editorSession,
-    recallRemoteQueuedItems,
-    steerRemoteQueuedItem,
-  };
-
-  const hasComposerAttempt = Boolean(composer.attempt);
-  const isEditing = Boolean(editingTurn);
-
-  const remoteDockItems = useMemo<ConditionDockItem[]>(() => {
-    const items: ConditionDockItem[] = [];
-
-    if (!isEditing && queuedStripItems.length > 0) {
-      const recall = (snapshot: readonly UnifiedQueuedStripItem[], restore = true) => {
-        const actions = dockActionsRef.current;
-        if (actions.outboxOwner === outboxOwner && actions.editorSession === editorSession) void actions.recallRemoteQueuedItems(snapshot, restore);
-      };
-      items.push({
-        id: 'remote-queue',
-        priority: 30,
-        tone: 'neutral',
-        label: t('排队消息', 'Queue'),
-        badge: queuedStripItems.length,
-        defaultExpanded: true,
-        render: () => (
-          <PendingQueueStrip
-            items={queuedStripItems}
-            disabled={queueBusy || stopBusy}
-            canSteer={canSteerRemote}
-            onRecall={item => recall([item])}
-            onRecallAll={snapshot => recall(snapshot)}
-            onDiscard={item => recall([item], false)}
-            onSteer={canSteerRemote ? (item => void dockActionsRef.current.steerRemoteQueuedItem(item)) : undefined}
-            tr={t}
-          />
-        ),
-      });
-    }
-
-    if (!isEditing && composer.files.length > 0) {
-      items.push({
-        id: 'remote-files',
-        priority: 20,
-        tone: 'neutral',
-        label: t('引用文件', 'Files'),
-        badge: composer.files.length,
-        defaultExpanded: true,
-        render: () => (
-          <div className="grok-composer-files-row remote-composer-files-row">
-            {composer.files.map((file, index) => (
-              <span key={`${file.path}:${index}`} className="grok-model-quick-chip active remote-file-chip">
-                <span className="remote-file-chip-name">{file.name}</span>
-                <button
-                  type="button"
-                  className="remote-file-chip-remove"
-                  disabled={hasComposerAttempt || blocked}
-                  onClick={() => dockActionsRef.current.composer.removeFile(index)}
-                  aria-label={t(`移除文件 ${file.name}`, `Remove file ${file.name}`)}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-          </div>
-        ),
-      });
-    }
-
-    return items;
-  }, [
-    hasComposerAttempt,
-    isEditing,
-    outboxOwner,
-    editorSession,
-    queuedStripItems,
-    queueBusy,
-    stopBusy,
-    canSteerRemote,
-    composer.files,
-    blocked,
-    t,
-  ]);
-
-  useEffect(() => {
-    if (!onDockItemsChange) return;
-    onDockItemsChange(remoteDockItems);
-  }, [onDockItemsChange, remoteDockItems]);
-
-  useEffect(() => {
-    if (!onDockItemsChange) return;
-    return () => {
-      onDockItemsChange([]);
-    };
-  }, [onDockItemsChange]);
-
-  const standaloneDock = !onDockItemsChange && remoteDockItems.length > 0 ? (
-    <ConditionDock items={remoteDockItems} className="remote-condition-dock" />
-  ) : null;
 
   const voiceOnlyMessage = t('语音输入仅支持本机 Bot', 'Voice input is only available for local Bots');
 
   return (
     <>
-      {standaloneDock
-        ? floatingDockContainer
-          ? createPortal(standaloneDock, floatingDockContainer)
-          : (
-              <div className="remote-composer-inline-dock">
-                {standaloneDock}
-              </div>
-            )
-        : null}
-
       <ComposerSlashPopover
         open={slash.open}
         query={effectiveText}
@@ -1161,18 +930,6 @@ export function RemotePendingComposer({
         optionProps={slash.optionProps}
         anchorRef={composerRowRef}
       />
-
-      {!hideInlineEditBanner ? (
-        <SmoothExpand open={Boolean(editingTurn)}>
-          {editingTurn || editBannerMounted ? (
-            <ComposerEditBanner
-              disabled={!editingTurn || Boolean(editSubmitting)}
-              onCancel={() => onCancelEditTurn?.()}
-              tr={t}
-            />
-          ) : null}
-        </SmoothExpand>
-      ) : null}
 
       <SmoothExpand open={uploadItems.length > 0}>
         {uploadItems.length > 0 ? (
@@ -1288,9 +1045,9 @@ export function RemotePendingComposer({
                   onCancelEditTurn?.();
                   return;
                 }
-                if (e.altKey && e.key === 'ArrowUp' && !editingTurn && queuedStripItems.length > 0 && !queueBusy) {
+                if (e.altKey && e.key === 'ArrowUp' && onRecallLatest) {
                   e.preventDefault();
-                  void recallRemoteQueuedItems([queuedStripItems[queuedStripItems.length - 1]]);
+                  onRecallLatest();
                   return;
                 }
                 if (slash.onKeyDown(e)) return;

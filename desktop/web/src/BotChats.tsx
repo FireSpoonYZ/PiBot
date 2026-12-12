@@ -90,7 +90,6 @@ import type {
   MessageMember,
   CompactResult,
   DevicesDirectoryItem,
-  PendingRecord,
   RemoteControlMethodMap,
   ScopeInfo,
   TurnDeliveryMode,
@@ -165,11 +164,11 @@ import { ChatTranscript } from './ChatTranscript';
 import type { ChatTurn, KnownBotSummary } from '../../../web/src/chatTurnModel';
 import {
   isEditablePrimaryUserTurn,
-  mergeQueuedStripItems,
   submitAdmissionRetry,
   type UnifiedQueuedStripItem,
 } from '../../../web/src/composerFlowControl';
-import { isQueueRecallEditorCurrent, listPendingForRecall, recallQueuedSnapshot, stopWithQueueRecall, type QueueRecallMode } from '../../../web/src/queuedRecall';
+import { useQueuedStripItems } from '../../../web/src/useQueuedStripItems';
+import { isQueueRecallEditorCurrent, recallQueuedSnapshot, stopWithQueueRecall, type QueueRecallMode } from '../../../web/src/queuedRecall';
 import {
   ComposerEditBanner,
   PendingQueueStrip,
@@ -3598,33 +3597,8 @@ function PrimaryChatPane({
     }
   }
 
-  const outboxOwner = useMemo(() => ({}), [sess, bot.botId]);
-  const [outboxPage, setOutboxPage] = useState<{ owner: object; records: PendingRecord[] }>();
-  const outboxPendingItems = outboxPage?.owner === outboxOwner ? outboxPage.records : null;
   const [queueBusy, setQueueBusy] = useState(false);
-  const outboxFetchSeqRef = useRef(0);
-  const refreshOutboxPending = useCallback(async () => {
-    const current = api.identity;
-    if (!current) return;
-    const seq = ++outboxFetchSeqRef.current;
-    try {
-      const { records } = await listPendingForRecall({ api, identity: current, botId: bot.botId });
-      if (mountedRef.current && seq === outboxFetchSeqRef.current && sessionKey(api.identity) === sessionKey(current)) {
-        setOutboxPage({ owner: outboxOwner, records });
-      }
-    } catch { /* 本地 outbox 读取失败不阻塞主视图 */ }
-  }, [api, bot.botId, outboxOwner]);
-
-  const hasOutboxPending = Boolean(outboxPendingItems?.length);
-  useEffect(() => {
-    if (!pageActive) return;
-    void refreshOutboxPending();
-    if (!hasOutboxPending) return;
-    const timer = window.setInterval(() => void refreshOutboxPending(), 2000);
-    return () => window.clearInterval(timer);
-  }, [pageActive, hasOutboxPending, refreshOutboxPending]);
-
-  const recallScope = useMemo(() => ({}), [outboxOwner, composer.key, bot.primaryConversationId, pageActive, chatWorkspaceActive, isArchived]);
+  const recallScope = useMemo(() => ({}), [sess, bot.botId, composer.key, bot.primaryConversationId, pageActive, chatWorkspaceActive, isArchived]);
   const recallScopeRef = useRef(recallScope);
   recallScopeRef.current = recallScope;
   const manualRecallEpoch = useRef(0);
@@ -3845,7 +3819,6 @@ function PrimaryChatPane({
     } finally {
       lockedRef.current = false;
       if (mountedRef.current) setSendState('idle');
-      if (current()) void refreshOutboxPending();
     }
   }
 
@@ -4493,7 +4466,6 @@ function PrimaryChatPane({
     } catch (e) {
       if (isCurrentSession()) setSendError(tErr(e));
     } finally {
-      if (isCurrentSession()) void refreshOutboxPending();
       if (mountedRef.current) setStoppingSession(current => current === sess ? null : current);
     }
   }
@@ -4518,7 +4490,6 @@ function PrimaryChatPane({
     } catch (e) {
       if (target.editor.current()) setSendError(tErr(e));
     } finally {
-      if (isCurrentSession()) void refreshOutboxPending();
       if (mountedRef.current) setQueueBusy(false);
     }
   }
@@ -4748,17 +4719,13 @@ function PrimaryChatPane({
     },
     [canEditTurns, sess, readRevision, bot.botId],
   );
-  const queuedStripItems = useMemo(() => {
-    const items = mergeQueuedStripItems(live?.queuedItems, outboxPendingItems, bot.botId, identity?.targetDeviceId);
-    const hiddenIds = new Set<string>();
-    if (effectiveTurnAdmission && effectiveTurnAdmission.phase !== 'queued') {
-      hiddenIds.add(effectiveTurnAdmission.requestId);
-    }
-    if (liveActivity.phase === 'preparing' && liveActivity.requestId) {
-      hiddenIds.add(liveActivity.requestId);
-    }
-    return hiddenIds.size > 0 ? items.filter((item) => !hiddenIds.has(item.requestId)) : items;
-  }, [live?.queuedItems, outboxPendingItems, bot.botId, identity?.targetDeviceId, effectiveTurnAdmission, liveActivity.phase, liveActivity.requestId]);
+  const queuedStripItems = useQueuedStripItems({
+    api, identity, botId: bot.botId,
+    active: pageActive && chatWorkspaceActive && !isArchived,
+    hostItems: live?.queuedItems,
+    activity: liveActivity,
+    admission: effectiveTurnAdmission,
+  });
   const composerText = activeEditing ? activeEditing.text : composer.text;
   const composerBodyParts = activeEditing ? activeEditing.bodyParts : composer.bodyParts;
   const composerAttachments = activeEditing ? activeEditing.attachments : composer.attachments;

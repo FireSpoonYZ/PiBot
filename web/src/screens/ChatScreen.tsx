@@ -157,7 +157,6 @@ const CHAT_COMPOSER_ERROR_NOTICE_ID = 'chat-composer-error';
 const CHAT_IMAGE_ERROR_NOTICE_ID = 'chat-image-error';
 const CHAT_TASK_ACTION_ERROR_NOTICE_ID = 'chat-task-action-error';
 const CHAT_OFFLINE_NOTICE_ID = 'chat-offline-notice';
-const EMPTY_DOCK_ITEMS: readonly ConditionDockItem[] = [];
 const TRANSIENT_MASCOT_EVENT_MS = 1600;
 
 function collectTurnTools(turn: ChatTurn): readonly ChatToolCallItem[] {
@@ -365,11 +364,10 @@ export interface ChatScreenProps {
   composerImageError: string;
   imageUploading: boolean;
   onPickLocalImages(source: 'photos' | 'camera', pastedFiles?: File[]): void;
-  localQueuedStripItems: UnifiedQueuedStripItem[];
-  canSteerLocal: boolean;
-  onRecallLocalQueuedItem(item: UnifiedQueuedStripItem, mergeIntoDraft: boolean): void;
-  onRecallAllLocalQueued(snapshot: readonly UnifiedQueuedStripItem[]): void;
-  onSteerLocalQueuedItem(item: UnifiedQueuedStripItem): void;
+  queuedStripItems: UnifiedQueuedStripItem[];
+  canSteerQueued: boolean;
+  onRecallQueuedItems(items: readonly UnifiedQueuedStripItem[], restore?: boolean): void;
+  onSteerQueuedItem(item: UnifiedQueuedStripItem): void;
   editSubmitting: boolean;
   effectiveLocalDraft: string;
   effectiveLocalBodyParts: BodyPart[];
@@ -534,11 +532,10 @@ export function ChatScreen({
   composerImageError,
   imageUploading,
   onPickLocalImages,
-  localQueuedStripItems,
-  canSteerLocal,
-  onRecallLocalQueuedItem,
-  onRecallAllLocalQueued,
-  onSteerLocalQueuedItem,
+  queuedStripItems,
+  canSteerQueued,
+  onRecallQueuedItems,
+  onSteerQueuedItem,
   editSubmitting,
   effectiveLocalDraft,
   effectiveLocalBodyParts,
@@ -577,23 +574,6 @@ export function ChatScreen({
   const centerConn = useCenterConnection();
   const { notify, dismiss } = useNotice();
   const { density, toggleDensity } = useChatDensity();
-  const [remoteDockState, setRemoteDockState] = useState<{ botKey: string; items: ConditionDockItem[] }>({
-    botKey: '',
-    items: [],
-  });
-  const onRemoteDockItemsChange = useCallback(
-    (items: ConditionDockItem[]) => {
-      const targetKey = activeBot.key;
-      setRemoteDockState(prev => {
-        if (items.length === 0 && prev.botKey && prev.botKey !== targetKey) {
-          return prev;
-        }
-        return { botKey: targetKey, items };
-      });
-    },
-    [activeBot.key],
-  );
-
   const composerAreaRef = useRef<HTMLElement | null>(null);
   const localComposerRowRef = useRef<HTMLDivElement | null>(null);
   const voiceTextRef = useRef<HTMLSpanElement | null>(null);
@@ -1609,7 +1589,7 @@ export function ChatScreen({
     !coarsePointer &&
     !scopedEditing &&
     !isVoiceActive &&
-    canSteerLocal &&
+    canSteerQueued &&
     hasLocalDraft &&
     !isPreLlmChat &&
     !isStoppingChat &&
@@ -1634,21 +1614,17 @@ export function ChatScreen({
     },
     [activeBot.archivedAt, activeBot.role, scopedEditing, onSetActiveQuote, visibleTurns, isRemoteComposer, composerEditorRef, t],
   );
-  const activeRemoteDockItems =
-    !isArchived && isRemoteComposer && remoteDockState.botKey === activeBot.key
-      ? remoteDockState.items
-      : EMPTY_DOCK_ITEMS;
   const showBrowserStrip = Boolean(
     !isArchived &&
       botPanelConnected &&
       browserTakeoverHint &&
       onOpenBrowser,
   );
-  const showLocalQueueStrip =
-    !isArchived &&
-    !isRemoteComposer &&
-    !scopedEditing &&
-    localQueuedStripItems.length > 0;
+  const showQueueStrip = !isArchived && !scopedEditing && queuedStripItems.length > 0 &&
+    (activeBot.hostKind === 'local' || (visible && isRemoteComposer));
+  const recallLatest = showQueueStrip && !queueActionBusy && !isStoppingBot
+    ? () => onRecallQueuedItems([queuedStripItems[queuedStripItems.length - 1]])
+    : undefined;
   const hasTaskPrompt = Boolean(
     !isArchived &&
       activeBotBannerTask &&
@@ -1695,10 +1671,6 @@ export function ChatScreen({
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
-
-    if (activeRemoteDockItems.length > 0) {
-      items.push(...activeRemoteDockItems);
-    }
 
     if (activeDockedQa) {
       items.push({
@@ -1817,23 +1789,23 @@ export function ChatScreen({
       });
     }
 
-    if (showLocalQueueStrip) {
+    if (showQueueStrip) {
       items.push({
-        id: 'local-queue',
+        id: 'queue',
         priority: 30,
         tone: 'neutral',
         label: t('排队消息', 'Queue'),
-        badge: localQueuedStripItems.length,
+        badge: queuedStripItems.length,
         defaultExpanded: true,
         render: () => (
           <PendingQueueStrip
-            items={localQueuedStripItems}
+            items={queuedStripItems}
             disabled={queueActionBusy || isStoppingBot}
-            canSteer={canSteerLocal}
-            onRecall={item => onRecallLocalQueuedItem(item, true)}
-            onRecallAll={onRecallAllLocalQueued}
-            onDiscard={item => onRecallLocalQueuedItem(item, false)}
-            onSteer={canSteerLocal ? onSteerLocalQueuedItem : undefined}
+            canSteer={canSteerQueued}
+            onRecall={item => onRecallQueuedItems([item], true)}
+            onRecallAll={onRecallQueuedItems}
+            onDiscard={item => onRecallQueuedItems([item], false)}
+            onSteer={canSteerQueued ? onSteerQueuedItem : undefined}
             tr={t}
           />
         ),
@@ -1873,7 +1845,6 @@ export function ChatScreen({
     return items;
   }, [
     isArchived,
-    activeRemoteDockItems,
     activeDockedQa,
     activeBot.archivedAt,
     botPanelConnected,
@@ -1903,14 +1874,13 @@ export function ChatScreen({
     activeQuote,
     chatScrollRef,
     onSetActiveQuote,
-    showLocalQueueStrip,
-    localQueuedStripItems,
+    showQueueStrip,
+    queuedStripItems,
     queueActionBusy,
     isStoppingBot,
-    canSteerLocal,
-    onRecallLocalQueuedItem,
-    onRecallAllLocalQueued,
-    onSteerLocalQueuedItem,
+    canSteerQueued,
+    onRecallQueuedItems,
+    onSteerQueuedItem,
     t,
   ]);
 
@@ -2459,8 +2429,8 @@ export function ChatScreen({
             botId={activeBot.botId}
             botRole={activeBot.role}
             activity={botActivity}
-            turnAdmission={chatTurnAdmission}
-            liveQueuedItems={effectiveChatLive?.queuedItems}
+            onRecallLatest={recallLatest}
+            canSteerRemote={canSteerQueued}
             editingTurn={scopedEditing}
             canSubmitEdit={canEditHistoryTurn}
             editSubmitting={editSubmitting}
@@ -2508,8 +2478,6 @@ export function ChatScreen({
               prefix: activeBotTaskContext.taskPrefix,
             }}
             onTaskMessageSent={onTaskMessageSent}
-            onDockItemsChange={onRemoteDockItemsChange}
-            hideInlineEditBanner
             activeQuote={activeQuote}
             onClearQuote={() => onSetActiveQuote?.(null)}
             onRestoreQuote={quote => onSetActiveQuote?.(quote)}
@@ -2668,9 +2636,9 @@ export function ChatScreen({
                         onCancelEditTurn();
                         return;
                       }
-                      if (e.altKey && e.key === 'ArrowUp' && !scopedEditing && localQueuedStripItems.length > 0 && !queueActionBusy) {
+                      if (e.altKey && e.key === 'ArrowUp' && recallLatest) {
                         e.preventDefault();
-                        onRecallLocalQueuedItem(localQueuedStripItems[localQueuedStripItems.length - 1], true);
+                        recallLatest();
                         return;
                       }
                       if (slash.onKeyDown(e)) return;
@@ -2681,7 +2649,7 @@ export function ChatScreen({
                       }
                       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                         e.preventDefault();
-                        handleSendLocalMessage(canSteerLocal ? 'steer' : 'followUp');
+                        handleSendLocalMessage(canSteerQueued ? 'steer' : 'followUp');
                       }
                     }}
                   />
@@ -2738,7 +2706,7 @@ export function ChatScreen({
                     <>
                       {!isVoiceActive && !(isPreLlmChat || sendingReceipt || editSubmitting) && hasLocalDraft ? (
                         <>
-                          {!scopedEditing && canSteerLocal ? (
+                          {!scopedEditing && canSteerQueued ? (
                             <button
                               type="button"
                               className={`grok-composer-steer-btn${localSteerModifierHeld ? ' is-steer-preview' : ''}`}
