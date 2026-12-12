@@ -1,9 +1,31 @@
 import { RefreshCw, Square, X, Zap } from 'lucide-react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode, RefObject } from 'react';
 import { getSteerModifierLabel, useModifierSteerPreview } from '../composer-enhancements';
 import type { TurnDeliveryMode } from '../native';
 import { SendButtonIcon } from '../SendButtonIcon';
 import { useText } from '../ui';
+
+interface ComposerShellProps {
+  rowRef: RefObject<HTMLDivElement | null>;
+  editing: boolean;
+  children: ReactNode;
+  attachment: ReactNode;
+  meta: ReactNode;
+  actions: ReactNode;
+}
+
+export function ComposerShell({ rowRef, editing, children, attachment, meta, actions }: ComposerShellProps) {
+  return (
+    <div ref={rowRef} className={`grok-composer-row grok-composer-pill${editing ? ' is-editing' : ''}`}>
+      {children}
+      <div className="grok-composer-toolbar">
+        {attachment}
+        {meta}
+        {actions}
+      </div>
+    </div>
+  );
+}
 
 interface ComposerActionsProps {
   hasDraft: boolean;
@@ -62,6 +84,17 @@ export function ComposerActions({
           <Zap size={16} aria-hidden="true" />
         </button>
       ) : null}
+      {showStop || stopping ? (
+        <button
+          type="button"
+          className="grok-composer-action-pill stop"
+          aria-label={stopping ? t('正在停止…', 'Stopping…') : t('停止此 Bot', 'Stop this bot')}
+          disabled={stopping}
+          onClick={onStop}
+        >
+          {stopping ? <RefreshCw size={14} className="grok-spin" aria-hidden="true" /> : <Square size={15} aria-hidden="true" />}
+        </button>
+      ) : null}
       {voiceButton ?? (
         <button
           type="button"
@@ -74,17 +107,6 @@ export function ComposerActions({
           <SendButtonIcon busy={busy} />
         </button>
       )}
-      {showStop || stopping ? (
-        <button
-          type="button"
-          className="grok-composer-action-pill stop"
-          aria-label={stopping ? t('正在停止…', 'Stopping…') : t('停止此 Bot', 'Stop this bot')}
-          disabled={stopping}
-          onClick={onStop}
-        >
-          {stopping ? <RefreshCw size={14} className="grok-spin" aria-hidden="true" /> : <Square size={15} aria-hidden="true" />}
-        </button>
-      ) : null}
     </div>
   );
 }

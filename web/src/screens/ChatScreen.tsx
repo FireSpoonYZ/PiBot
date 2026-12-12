@@ -30,7 +30,7 @@ import {
   type ConditionDockItem,
   type PopoverMenuItem,
 } from '../components/ui';
-import { ComposerActions } from '../components/ComposerActions';
+import { ComposerActions, ComposerShell } from '../components/ComposerActions';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
   FileMentionEditor,
@@ -1858,6 +1858,43 @@ export function ChatScreen({
     onBack();
   }, [chatSearchOpen, onCloseChatSearch, scopedEditing, editSubmitting, onCancelEditTurn, onBack]);
 
+  const composerMeta = !isLocalVoiceActive ? (
+    <div className="grok-composer-meta-row">
+      <QuickModelEffortPopover
+        api={remoteApi && modelBrokerIdentity ? remoteApi : undefined}
+        identity={modelBrokerIdentity}
+        deviceId={modelTargetDeviceId}
+        botId={activeBot.botId}
+        fallbackBot={activeBot}
+        connectedToCenter={connectedToCenter}
+        disabled={isArchived}
+        open={popover === 'model'}
+        onOpenChange={open => onPopoverChange('model', open)}
+        onOpenFullSettings={onOpenModelSettings}
+        onModelSwitched={onModelSwitched}
+        align="start"
+        side="top"
+      />
+      <ContextUsageMeter
+        status={contextStatus}
+        loading={contextStatusLoading}
+        onOpen={onRefreshContextStatus}
+        onCompact={() => handleRunSlashCommand('/compact')}
+        compactDisabled={
+          isArchived ||
+          !botPanelConnected ||
+          Boolean(slashBusy) ||
+          (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))
+        }
+        compacting={slashBusy === '/compact'}
+        open={popover === 'context'}
+        onOpenChange={open => onPopoverChange('context', open)}
+        align="end"
+        side="top"
+      />
+    </div>
+  ) : null;
+
   return (
     <main
       className={`bot-chat-view grok-page-enter${anyDrawerOpen ? ' is-scaled' : ''}${chatSearchActive ? ' is-searching' : ''}`}
@@ -2306,43 +2343,6 @@ export function ChatScreen({
         {/* Unified priority-ordered ConditionDock above composer */}
         <ConditionDock key={activeBot.key} items={dockItems} className="chat-condition-dock" />
 
-        {visible && !isArchived && !isLocalVoiceActive && (activeBot.hostKind === 'local' || isRemoteComposer) ? (
-          <div className="grok-composer-meta-row">
-            <QuickModelEffortPopover
-              api={remoteApi && modelBrokerIdentity ? remoteApi : undefined}
-              identity={modelBrokerIdentity}
-              deviceId={modelTargetDeviceId}
-              botId={activeBot.botId}
-              fallbackBot={activeBot}
-              connectedToCenter={connectedToCenter}
-              disabled={isArchived}
-              open={popover === 'model'}
-              onOpenChange={open => onPopoverChange('model', open)}
-              onOpenFullSettings={onOpenModelSettings}
-              onModelSwitched={onModelSwitched}
-              align="start"
-              side="top"
-            />
-            <ContextUsageMeter
-              status={contextStatus}
-              loading={contextStatusLoading}
-              onOpen={onRefreshContextStatus}
-              onCompact={() => handleRunSlashCommand('/compact')}
-              compactDisabled={
-                isArchived ||
-                !botPanelConnected ||
-                Boolean(slashBusy) ||
-                (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))
-              }
-              compacting={slashBusy === '/compact'}
-              open={popover === 'context'}
-              onOpenChange={open => onPopoverChange('context', open)}
-              align="end"
-              side="top"
-            />
-          </div>
-        ) : null}
-
         {!visible ? null : activeBot.archivedAt ? (
           <div className="grok-card-group composer-archived-banner" role="status">
             <span className="composer-archived-banner-text">
@@ -2362,6 +2362,7 @@ export function ChatScreen({
         ) : isRemoteComposer && activeBot.remoteIdentity && remoteApi ? (
           <RemotePendingComposer
             key={activeBot.key}
+            composerMeta={composerMeta}
             editorSession={localDraftSessionKey}
             queueEditorRef={remoteQueueEditorRef}
             api={remoteApi}
@@ -2515,81 +2516,26 @@ export function ChatScreen({
               ) : null}
             </SmoothExpand>
 
-            <div ref={localComposerRowRef} className="grok-composer-row">
-              <ComposerPlusMenu
-                open={popover === 'attach'}
-                onOpenChange={open => onPopoverChange('attach', open)}
-                inTauriUi={inTauriUi}
-                imageDisabled={
-                  localDraftLocked ||
-                  effectiveLocalAttachments.length >= IMAGE_MAX_COUNT ||
-                  imageUploading
-                }
-                onPickImages={onPickLocalImages}
-                fileDisabled={localDraftLocked || localFileUploading}
-                onPickUpload={!isVoiceActive && filesTransport?.pickAndUpload ? handlePickLocalCenterFiles : undefined}
-              />
-
-              <div className={`grok-composer-pill${scopedEditing ? ' is-editing' : ''}`}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <FileMentionEditor
-                    key={activeBot.key}
-                    editorRef={composerEditorRef}
-                    valueParts={effectiveLocalBodyParts}
-                    onChange={onChangeLocalBodyParts}
-                    transport={filesTransport}
-                    disabled={localDraftLocked}
-                    placeholder={
-                      !activeChatScope
-                        ? t('正在读取目标身份…', 'Loading target identity…')
-                        : scopedEditing
-                          ? t('修改消息内容…', 'Edit message…')
-                          : activeBot.role.length > 8
-                            ? t('发消息…', 'Message…')
-                            : t(`向 ${activeBot.role} 发消息…`, `Message ${activeBot.role}…`)
-                    }
-                    ariaLabel={t('消息', 'Message')}
-                    slashActive={slash.open}
-                    submitOnEnter={!coarsePointer}
-                    onSubmit={() => handleSendLocalMessage('followUp')}
-                    onPickUpload={filesTransport?.pickAndUpload ? handlePickLocalCenterFiles : undefined}
-                    onClickFile={openFilePreviewFromRef}
-                    onPasteImages={files => onPickLocalImages('photos', files)}
-                    onPaste={e => {
-                      if (scopedEditing || localDraftLocked || !onAddLocalPastedText) return;
-                      const items = e.clipboardData?.items;
-                      if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
-                      const plain = e.clipboardData?.getData('text/plain') ?? '';
-                      if (!plain || !shouldConvertPasteToTextPill(plain)) return;
-                      e.preventDefault();
-                      onAddLocalPastedText(plain);
-                    }}
-                    onKeyDown={e => {
-                      if (localDraftLocked || e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === 'Escape' && scopedEditing && !editSubmitting) {
-                        e.preventDefault();
-                        onCancelEditTurn();
-                        return;
-                      }
-                      if (e.altKey && e.key === 'ArrowUp' && recallLatest) {
-                        e.preventDefault();
-                        recallLatest();
-                        return;
-                      }
-                      if (slash.onKeyDown(e)) return;
-                      if (e.key === 'Escape' && !scopedEditing && activeQuote) {
-                        e.preventDefault();
-                        onSetActiveQuote?.(null);
-                        return;
-                      }
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSendLocalMessage(canSteerQueued ? 'steer' : 'followUp');
-                      }
-                    }}
-                  />
-                </div>
-
+            <ComposerShell
+              rowRef={localComposerRowRef}
+              editing={Boolean(scopedEditing)}
+              attachment={
+                <ComposerPlusMenu
+                  open={popover === 'attach'}
+                  onOpenChange={open => onPopoverChange('attach', open)}
+                  inTauriUi={inTauriUi}
+                  imageDisabled={
+                    localDraftLocked ||
+                    effectiveLocalAttachments.length >= IMAGE_MAX_COUNT ||
+                    imageUploading
+                  }
+                  onPickImages={onPickLocalImages}
+                  fileDisabled={localDraftLocked || localFileUploading}
+                  onPickUpload={!isVoiceActive && filesTransport?.pickAndUpload ? handlePickLocalCenterFiles : undefined}
+                />
+              }
+              meta={composerMeta}
+              actions={
                 <ComposerActions
                   hasDraft={hasLocalDraft}
                   editing={Boolean(scopedEditing)}
@@ -2619,8 +2565,65 @@ export function ChatScreen({
                     </button>
                   ) : null}
                 />
-              </div>
-            </div>
+              }
+            >
+              <FileMentionEditor
+                key={activeBot.key}
+                editorRef={composerEditorRef}
+                valueParts={effectiveLocalBodyParts}
+                onChange={onChangeLocalBodyParts}
+                transport={filesTransport}
+                disabled={localDraftLocked}
+                placeholder={
+                  !activeChatScope
+                    ? t('正在读取目标身份…', 'Loading target identity…')
+                    : scopedEditing
+                      ? t('修改消息内容…', 'Edit message…')
+                      : activeBot.role.length > 8
+                        ? t('发消息…', 'Message…')
+                        : t(`向 ${activeBot.role} 发消息…`, `Message ${activeBot.role}…`)
+                }
+                ariaLabel={t('消息', 'Message')}
+                slashActive={slash.open}
+                submitOnEnter={!coarsePointer}
+                onSubmit={() => handleSendLocalMessage('followUp')}
+                onPickUpload={filesTransport?.pickAndUpload ? handlePickLocalCenterFiles : undefined}
+                onClickFile={openFilePreviewFromRef}
+                onPasteImages={files => onPickLocalImages('photos', files)}
+                onPaste={e => {
+                  if (scopedEditing || localDraftLocked || !onAddLocalPastedText) return;
+                  const items = e.clipboardData?.items;
+                  if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
+                  const plain = e.clipboardData?.getData('text/plain') ?? '';
+                  if (!plain || !shouldConvertPasteToTextPill(plain)) return;
+                  e.preventDefault();
+                  onAddLocalPastedText(plain);
+                }}
+                onKeyDown={e => {
+                  if (localDraftLocked || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Escape' && scopedEditing && !editSubmitting) {
+                    e.preventDefault();
+                    onCancelEditTurn();
+                    return;
+                  }
+                  if (e.altKey && e.key === 'ArrowUp' && recallLatest) {
+                    e.preventDefault();
+                    recallLatest();
+                    return;
+                  }
+                  if (slash.onKeyDown(e)) return;
+                  if (e.key === 'Escape' && !scopedEditing && activeQuote) {
+                    e.preventDefault();
+                    onSetActiveQuote?.(null);
+                    return;
+                  }
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSendLocalMessage(canSteerQueued ? 'steer' : 'followUp');
+                  }
+                }}
+              />
+            </ComposerShell>
           </>
         )}
       </footer>

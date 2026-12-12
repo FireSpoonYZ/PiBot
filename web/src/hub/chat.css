@@ -522,27 +522,29 @@
   contain-intrinsic-size: none;
 }
 
-/* Compact model/effort switcher + context usage ring above composer pill. */
+/* Only the model label yields space to the fixed toolbar controls. */
 .grok-composer-meta-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2, 8px);
   min-width: 0;
-  margin-bottom: 6px;
-  padding: 0 2px;
-  overflow: visible;
 }
 
-.grok-composer-meta-row .ce-model-anchor {
-  min-width: 0;
-  flex: 0 1 auto;
-  max-width: calc(100% - 44px);
+.grok-composer-meta-row .ce-model-anchor,
+.grok-composer-meta-row .ce-model-trigger,
+.grok-composer-meta-row .ce-ctx-trigger {
+  min-width: var(--tap-min);
 }
 
-.grok-composer-meta-row .ce-ctx-anchor {
-  margin-left: auto;
-  flex: none;
+@media (max-width: 480px) {
+  .grok-composer-meta-row .ce-model-trigger {
+    gap: 3px;
+    padding: 0 4px;
+  }
+
+  .grok-composer-meta-row .ce-model-trigger-dot,
+  .grok-composer-meta-row .ce-model-trigger-effort {
+    display: none;
+  }
 }
 
 .grok-chat-composer-area .ce-text-pills {
@@ -555,7 +557,6 @@
   color: var(--signal-primary);
   border-color: var(--signal-primary-border);
   box-shadow: 0 0 0 2px var(--signal-primary-soft);
-  transform: scale(1.05);
 }
 
 /* Compact chat density mode toggled via top menu. */
@@ -595,8 +596,7 @@
     animation: none;
   }
 
-  .bot-chat-jump-latest:active,
-  .grok-composer-steer-btn.is-steer-preview {
+  .bot-chat-jump-latest:active {
     transform: none;
   }
 }

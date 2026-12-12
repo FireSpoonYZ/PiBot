@@ -550,21 +550,17 @@ small, .secondary { font-size: .85rem; color: var(--ink-secondary); }
 .bot-slash-item code { font-weight: var(--weight-semibold); color: var(--color-primary); }
 .bot-slash-item { cursor: pointer; }
 .bot-slash-item.active { background: var(--surface-1); }
-.grok-composer-row { display: flex; align-items: flex-end; gap: 10px; }
-.grok-composer-plus-circle { width: 46px; height: 46px; border-radius: var(--radius-full); background: var(--surface-raised); border: 1px solid var(--border-default); box-shadow: var(--shadow-control); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--ink-primary); transition: transform var(--dur-press) var(--ease-out); }
-.grok-composer-pill { flex: 1; min-width: 0; min-height: 46px; display: flex; align-items: center; gap: 6px; padding: var(--space-1) 6px var(--space-1) var(--space-4); border-radius: var(--radius-xl); background: var(--surface-raised); border: 1px solid var(--border-default); box-shadow: var(--shadow-control); transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
+.grok-composer-pill { flex: none; min-width: 0; padding: 0 4px; border-radius: var(--radius-xl); background: var(--surface-raised); border: 1px solid var(--border-default); box-shadow: var(--shadow-control); transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
 .grok-composer-pill:focus-within { border-color: var(--signal-primary); box-shadow: 0 0 0 2px var(--signal-primary-soft); }
-.grok-composer-pill textarea { flex: 1; min-width: 0; height: 36px; min-height: 36px; max-height: 110px; border: 0; background: transparent; padding: 7px 0; font-size: var(--text-md); line-height: 22px; resize: none; outline: none; overflow-y: auto; }
-.grok-composer-pill textarea:focus, .grok-composer-pill textarea:focus-visible { outline: none; box-shadow: none; background: transparent; border: 0; }
-.grok-composer-pill textarea.is-empty { height: 36px!important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grok-composer-toolbar { display: flex; align-items: center; min-height: var(--tap-min); }
+.grok-composer-plus-circle { width: var(--tap-min); height: var(--tap-min); border-radius: var(--radius-full); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--ink-secondary); }
+.grok-composer-toolbar button:active:not(:disabled) { transform: none; opacity: .8; }
 .grok-composer-mic-inline { position: relative; width: 36px; height: 36px; border-radius: var(--radius-full); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .grok-composer-mic-inline::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: var(--tap-min); height: var(--tap-min); }
 .grok-composer-mic-inline.recording { color: var(--danger); background: var(--danger-soft); }
-.grok-composer-actions { display: inline-flex; align-items: center; gap: 5px; flex: none; }
-.grok-composer-actions:empty { display: none; }
-.grok-composer-action-pill { position: relative; width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: var(--radius-full); background: var(--text); color: var(--bg); display: inline-flex; align-items: center; justify-content: center; flex: none; white-space: nowrap; transition: transform var(--dur-fast) var(--ease-out); }
+.grok-composer-actions { display: inline-flex; align-items: center; margin-left: auto; padding: 0 4px; gap: 8px; flex: none; }
+.grok-composer-action-pill { position: relative; width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: var(--radius-full); background: var(--text); color: var(--bg); display: inline-flex; align-items: center; justify-content: center; flex: none; white-space: nowrap; }
 .grok-composer-action-pill::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max(100%, var(--tap-min)); height: max(100%, var(--tap-min)); }
-.grok-composer-actions .grok-composer-action-pill + .grok-composer-action-pill { width: 36px; min-width: 36px; padding: 0; }
 .grok-composer-action-pill.send { background: var(--color-primary); color: var(--color-on-primary); }
 .grok-composer-action-pill.stop { background: var(--color-danger); color: var(--color-on-primary); }
 .grok-composer-action-pill.stop:disabled { opacity: .72; cursor: not-allowed; }

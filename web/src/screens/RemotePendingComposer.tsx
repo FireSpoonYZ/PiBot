@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { BodyPart, CenterFileRecord, CenterFileRefPart } from '../../../center-contract/index.js';
 import { BotHost, type TurnDeliveryMode } from '../native';
 import { mobileHaptic } from '../native/tauri-host';
@@ -59,7 +59,7 @@ import {
   uuid,
   type SlashCommandName,
 } from '../hub/shared';
-import { ComposerActions } from '../components/ComposerActions';
+import { ComposerActions, ComposerShell } from '../components/ComposerActions';
 import { ComposerPlusMenu, ComposerSlashPopover } from '../components/ComposerPopovers';
 import {
   useIsCoarsePointer,
@@ -92,6 +92,7 @@ export interface RemotePendingComposerProps {
   stopping?: boolean;
   online: boolean;
   onOffline(): void;
+  composerMeta: ReactNode;
   composerMenuOpen: boolean;
   onComposerMenuChange(open: boolean): void;
   /** 执行 /clear 与 /compact；true 表示服务端已成功（可清命令输入），false 表示 UI 已切走后不再报错的过期结果。 */
@@ -141,6 +142,7 @@ export function RemotePendingComposer({
   stopping = false,
   online,
   onOffline,
+  composerMeta,
   composerMenuOpen,
   onComposerMenuChange,
   onRunCommand,
@@ -937,84 +939,22 @@ export function RemotePendingComposer({
         ) : null}
       </SmoothExpand>
 
-      <div ref={composerRowRef} className="grok-composer-row">
-        <ComposerPlusMenu
-          open={composerMenuOpen}
-          onOpenChange={onComposerMenuChange}
-          inTauriUi={inTauriUi}
-          imageDisabled={attachmentLocked || imageUploading || effectiveAttachments.length >= IMAGE_MAX_COUNT}
-          onPickImages={pickRemoteImages}
-          fileDisabled={attachmentLocked || fileUploading}
-          onPickUpload={onPickUpload}
-        />
-
-        <div className={`grok-composer-pill${editingTurn ? ' is-editing' : ''}`}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <FileMentionEditor
-              editorRef={editorRef}
-              valueParts={effectiveBodyParts}
-              onChange={(nextParts, plainText) => {
-                if (editingTurn) {
-                  onChangeEditTurn?.({
-                    text: plainText,
-                    bodyParts: hasCenterFileRefs(nextParts) ? nextParts : undefined,
-                  });
-                } else {
-                  composer.editBodyParts(nextParts);
-                }
-              }}
-              transport={filesTransport}
-              disabled={Boolean(editSubmitting) || commandLocked || (!editingTurn && (Boolean(composer.attempt) || blocked))}
-              placeholder={
-                editingTurn
-                  ? t('修改消息内容…', 'Edit message…')
-                  : botRole.length > 8
-                    ? t('发消息…', 'Message…')
-                    : t(`向 ${botRole} 发消息…`, `Message ${botRole}…`)
-              }
-              slashActive={slash.open}
-              submitOnEnter={!coarsePointer}
-              onSubmit={() => void send('followUp')}
-              onPickUpload={onPickUpload}
-              onClickFile={onPreviewFile}
-              onPasteImages={files => pickRemoteImages('photos', files)}
-              onPaste={e => {
-                if (editingTurn || attachmentLocked) return;
-                const items = e.clipboardData?.items;
-                if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
-                const plain = e.clipboardData?.getData('text/plain') ?? '';
-                if (!plain || !shouldConvertPasteToTextPill(plain)) return;
-                e.preventDefault();
-                const nextIdx = pastedTextCounterRef.current++;
-                setPastedTexts(prev => [...prev, createPastedTextAttachment(plain, nextIdx)]);
-              }}
-              ariaLabel={t('消息', 'Message')}
-              onKeyDown={e => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Escape' && editingTurn && !editSubmitting) {
-                  e.preventDefault();
-                  onCancelEditTurn?.();
-                  return;
-                }
-                if (e.altKey && e.key === 'ArrowUp' && onRecallLatest) {
-                  e.preventDefault();
-                  onRecallLatest();
-                  return;
-                }
-                if (slash.onKeyDown(e)) return;
-                if (e.key === 'Escape' && !editingTurn && activeQuote) {
-                  e.preventDefault();
-                  onClearQuote?.();
-                  return;
-                }
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void send(canSteerRemote ? 'steer' : 'followUp');
-                }
-              }}
-            />
-          </div>
-
+      <ComposerShell
+        rowRef={composerRowRef}
+        editing={Boolean(editingTurn)}
+        attachment={
+          <ComposerPlusMenu
+            open={composerMenuOpen}
+            onOpenChange={onComposerMenuChange}
+            inTauriUi={inTauriUi}
+            imageDisabled={attachmentLocked || imageUploading || effectiveAttachments.length >= IMAGE_MAX_COUNT}
+            onPickImages={pickRemoteImages}
+            fileDisabled={attachmentLocked || fileUploading}
+            onPickUpload={onPickUpload}
+          />
+        }
+        meta={composerMeta}
+        actions={
           <ComposerActions
             hasDraft={hasRemoteDraft}
             editing={Boolean(editingTurn)}
@@ -1030,8 +970,72 @@ export function RemotePendingComposer({
             onCancelEdit={onCancelEditTurn}
             onStop={() => onRequestStop(runAbort)}
           />
-        </div>
-      </div>
+        }
+      >
+        <FileMentionEditor
+          editorRef={editorRef}
+          valueParts={effectiveBodyParts}
+          onChange={(nextParts, plainText) => {
+            if (editingTurn) {
+              onChangeEditTurn?.({
+                text: plainText,
+                bodyParts: hasCenterFileRefs(nextParts) ? nextParts : undefined,
+              });
+            } else {
+              composer.editBodyParts(nextParts);
+            }
+          }}
+          transport={filesTransport}
+          disabled={Boolean(editSubmitting) || commandLocked || (!editingTurn && (Boolean(composer.attempt) || blocked))}
+          placeholder={
+            editingTurn
+              ? t('修改消息内容…', 'Edit message…')
+              : botRole.length > 8
+                ? t('发消息…', 'Message…')
+                : t(`向 ${botRole} 发消息…`, `Message ${botRole}…`)
+          }
+          slashActive={slash.open}
+          submitOnEnter={!coarsePointer}
+          onSubmit={() => void send('followUp')}
+          onPickUpload={onPickUpload}
+          onClickFile={onPreviewFile}
+          onPasteImages={files => pickRemoteImages('photos', files)}
+          onPaste={e => {
+            if (editingTurn || attachmentLocked) return;
+            const items = e.clipboardData?.items;
+            if (items && Array.from(items).some(item => item.type.startsWith('image/'))) return;
+            const plain = e.clipboardData?.getData('text/plain') ?? '';
+            if (!plain || !shouldConvertPasteToTextPill(plain)) return;
+            e.preventDefault();
+            const nextIdx = pastedTextCounterRef.current++;
+            setPastedTexts(prev => [...prev, createPastedTextAttachment(plain, nextIdx)]);
+          }}
+          ariaLabel={t('消息', 'Message')}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Escape' && editingTurn && !editSubmitting) {
+              e.preventDefault();
+              onCancelEditTurn?.();
+              return;
+            }
+            if (e.altKey && e.key === 'ArrowUp' && onRecallLatest) {
+              e.preventDefault();
+              onRecallLatest();
+              return;
+            }
+            if (slash.onKeyDown(e)) return;
+            if (e.key === 'Escape' && !editingTurn && activeQuote) {
+              e.preventDefault();
+              onClearQuote?.();
+              return;
+            }
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void send(canSteerRemote ? 'steer' : 'followUp');
+            }
+          }}
+        />
+      </ComposerShell>
     </>
   );
 }

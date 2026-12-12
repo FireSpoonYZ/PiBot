@@ -118,17 +118,20 @@
   max-height: calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 56px);
 }
 
-.grok-chat-composer-area .grok-composer-row {
-  flex: none;
-}
-
 .grok-composer-pill.is-editing {
   border-color: var(--signal-primary);
 }
 
-/* Keep the 44px hit areas separate, including the 1.05× steer preview. */
-.grok-composer-actions {
-  gap: calc(var(--tap-min, 44px) - 34px);
+.grok-composer-pill .cf-editor-input {
+  min-height: var(--tap-min);
+  max-height: clamp(var(--tap-min), calc(100dvh - var(--ime-bottom, 0px) - var(--top, 0px) - 220px), 180px);
+  padding: 10px 10px 6px;
+}
+
+.grok-composer-pill .cf-editor-input[data-empty="true"]::before {
+  top: 10px;
+  left: 10px;
+  right: 10px;
 }
 
 .grok-composer-edit-cancel-btn {
@@ -595,16 +598,6 @@
 .composer-voice-stop-btn:focus-visible {
   outline: 2px solid var(--signal-primary);
   outline-offset: 2px;
-}
-
-/* Native CSS field-sizing for composer textarea. */
-@supports (field-sizing: content) {
-  .grok-composer-pill textarea {
-    field-sizing: content;
-    height: auto;
-    min-height: 36px;
-    max-height: 110px;
-  }
 }
 
 /* Floating jump-to-latest pill anchor above composer footer. */
