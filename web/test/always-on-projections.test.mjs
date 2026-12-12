@@ -14,6 +14,7 @@ import {
 } from '../../host-core/remote-live-protocol.js';
 import { LEGACY_ATTACHED_IMAGE_PREFIX } from '../../host-core/attachments.js';
 import { requestDetails, settledDetails } from '../../plugins/ask-user-question/presentation.js';
+import { nextBotStopTarget } from '../src/botActivity.ts';
 import { mergeHistoryWaitProjection, mergePrimaryHistoryEntries, parseHistoryEntries } from '../src/chatTurnModel.ts';
 
 const questions = [{ header: 'Direction', question: 'Which direction?', options: [
@@ -803,6 +804,46 @@ test('runtime-live delivers initial snapshot at sequence 0 for genuinely empty e
     await watch.stop();
     await runtimeLive.close();
   }
+});
+
+test('runtime-live preserves queued Host stop targets in snapshots and updates until an inbox head takes priority', async (t) => {
+  const runtimeLive = createRuntimeLive({
+    host: { getBot: () => ({ botId: 'bot', primaryConversationId: 'public' }) },
+    getHarness: () => ({ snapshot: async () => null }),
+  });
+  t.after(() => runtimeLive.close());
+  const queue = (source, requestId) => runtimeLive.setTurnAdmission('bot', { phase: 'queued', source, requestId }, 1);
+  queue('background', 'req-1');
+  const watch = await runtimeLive.watch('bot');
+  const frames = [];
+  watch.start((frame) => { frames.push(frame); });
+  await flushRuntimeLiveTicks();
+  queue('primary', 'req-2');
+  await flushRuntimeLiveTicks();
+  queue('background', 'req-3');
+  await flushRuntimeLiveTicks();
+
+  const inboxView = emptyConversationView();
+  inboxView.docs['pi.inbox'].items.push({
+    mode: 'followUp',
+    entry: { kind: 'host.user-message', data: { requestId: 'inbox', attribution: { kind: 'user', channel: 'primary' } } },
+  });
+  await runtimeLive.bind('bot', createMockConversation(11, inboxView));
+  await flushRuntimeLiveTicks();
+
+  function assertPreparing(activity, source, requestId, requiresConfirmation) {
+    assert.equal(activity.phase, 'preparing');
+    assert.equal(activity.source, source);
+    assert.equal(activity.requestId, requestId);
+    assert.equal(nextBotStopTarget(null, 'bot', activity).requiresConfirmation, requiresConfirmation);
+  }
+  assert.deepEqual(frames.map((frame) => frame.type), ['snapshot', 'update', 'update', 'update']);
+  assertPreparing(frames[0].state.activity, 'background', 'req-1', true);
+  assertPreparing(frames[1].changes.activity, 'primary', 'req-2', false);
+  assertPreparing(frames[2].changes.activity, 'background', 'req-3', true);
+  assertPreparing(frames[3].changes.activity, 'primary', 'inbox', false);
+  assert.equal(frames[0].state.queuedCount, 1);
+  assert.equal(frames[3].changes.queuedCount, 2);
 });
 
 test('runtime-live emits unbound primary snapshot immediately and delivers admission updates after attaching empty conversation', async () => {

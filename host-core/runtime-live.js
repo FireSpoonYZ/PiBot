@@ -308,17 +308,9 @@ function resolveBotActivity(botId, runActivity, queuedCount, ctx, inboxHeadActiv
         requestId: admission.status.requestId,
       });
     }
-    if (queuedCount > 0 && !precedingForInbox) {
-      return activity('preparing', {
-        source: inboxHeadActivity?.source ?? null,
-        requestId: inboxHeadActivity?.requestId ?? null,
-      });
-    }
     if (!precedingForInbox) {
-      return activity('preparing', {
-        source: admission.status.source ?? null,
-        requestId: admission.status.requestId,
-      });
+      const head = inboxHeadActivity ?? admission.status;
+      return activity('preparing', { source: head.source, requestId: head.requestId });
     }
     return activity('queued', {
       source: admission.status.source ?? null,
