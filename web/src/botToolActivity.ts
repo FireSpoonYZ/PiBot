@@ -436,11 +436,11 @@ export function classifyBotTool(name?: string | null): BotToolActivity {
 export function formatBotToolStatusLabel(
   name: string,
   t: (zh: string, en: string) => string,
-  _opts?: { parentName?: string | null },
+  opts?: { parentName?: string | null; compact?: boolean },
 ): string {
   const clean = typeof name === 'string' ? name.trim() : '';
   const activity = classifyBotTool(clean);
-  if (!clean) {
+  if (!clean || (opts?.compact && activity.category !== 'generic' && !parseMcpToolDisplayName(clean))) {
     return t(activity.verb.zh, activity.verb.en);
   }
   const label = formatToolDisplayName(clean);
