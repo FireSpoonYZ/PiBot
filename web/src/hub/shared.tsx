@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ChevronDown, Server } from 'lucide-react';
 import type { BotHostPlugin, BotSoul, HostBot, HostHistoryPage, HostSubmission } from '../native';
 import { readHistoryPage } from '../../../desktop/web/src/history';
+import { advancePrimaryHistoryCatchUp, type PrimaryHistoryCatchUpState } from '../../../desktop/web/src/primaryChatSync';
 import type { ScopeConversation } from '../gbot-ui';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import type { BotLiveState, DevicesDirectoryItem, SubmissionInput } from '../../../host-core/index.js';
@@ -603,23 +604,66 @@ export async function fetchBotHistoryPages(
   throw new Error('History reset epoch kept changing during read');
 }
 
-/** 同 scope+同代际的并发全量历史读取共用一个 flight；代际不符不共享（A→B→A、/clear、
-    连接代际变化都不复用旧读）。fresh() 在每页边界判废：scope 被更新 flight 顶掉或代际失效
-    时返回 null，读随之丢弃已读部分页，绝不回半截数据。 */
+export interface MobileHistoryCatchUpState extends PrimaryHistoryCatchUpState {
+  resumeEpoch: number | null;
+}
+
+// 手机每次重建观察（包括重连、回前台）已发起全量读，新观察的首帧只建基线。
+export function advanceMobileHistoryCatchUp(
+  previous: MobileHistoryCatchUpState | null,
+  target: { scopeKey: string; botKey: string; epoch: number; observation: number },
+  live: Pick<BotLiveState, 'busy' | 'lastEntryId'>,
+  hidden: boolean,
+) {
+  const key = JSON.stringify([target.scopeKey, target.botKey, target.epoch, target.observation]);
+  const { state, shouldCatchUp } = advancePrimaryHistoryCatchUp(previous, key, live);
+  // 隐藏期间合并为一次恢复；前台防抖窗口里收到的新帧也由该次全量读覆盖。
+  const deferred = (previous?.key === key && previous.resumeEpoch !== null) || (hidden && shouldCatchUp);
+  return { state: { ...state, resumeEpoch: deferred ? target.epoch : null }, shouldCatchUp: shouldCatchUp && !deferred };
+}
+
+export interface HistoryFlight<T = BotHistoryReadResult> {
+  epoch: number;
+  task: Promise<T | null>;
+  started: boolean;
+  dirty: boolean;
+}
+
+/** 同目标、同代际只发一轮全量读。补读信号若晚于首个 RPC，就在页边界丢弃旧读，
+    合并为一次串行重读；所有调用者只收到最后的完整结果。 */
 export function sharedHistoryRead<T = BotHistoryReadResult>(
-  flights: Map<string, { epoch: number; task: Promise<T | null> }>,
+  flights: Map<string, HistoryFlight<T>>,
   scopeKey: string,
   epochRef: { current: number },
   current: () => boolean,
   read: (fresh: () => boolean) => Promise<T | null>,
+  catchUp = false,
 ): Promise<T | null> {
   const epoch = epochRef.current;
   const existing = flights.get(scopeKey);
-  if (existing && existing.epoch === epoch) return existing.task;
-  const rec = { epoch, task: Promise.resolve(null) as Promise<T | null> };
-  const fresh = () => epochRef.current === epoch && current() && flights.get(scopeKey) === rec;
-  rec.task = Promise.resolve().then(() => read(fresh)).then(result => fresh() ? result : null).finally(() => {
-    if (flights.get(scopeKey) === rec) flights.delete(scopeKey);
+  if (existing && existing.epoch === epoch) {
+    if (catchUp && existing.started) existing.dirty = true;
+    return existing.task;
+  }
+  const rec: HistoryFlight<T> = { epoch, task: Promise.resolve(null), started: false, dirty: false };
+  const owned = () => epochRef.current === epoch && current() && flights.get(scopeKey) === rec;
+  const fresh = () => !rec.dirty && owned();
+  rec.task = Promise.resolve().then(async () => {
+    try {
+      while (owned()) {
+        rec.started = true;
+        rec.dirty = false;
+        try {
+          const result = await read(fresh);
+          if (!rec.dirty) return owned() ? result : null;
+        } catch (error) {
+          if (fresh()) throw error;
+        }
+      }
+      return null;
+    } finally {
+      if (flights.get(scopeKey) === rec) flights.delete(scopeKey);
+    }
   });
   flights.set(scopeKey, rec);
   return rec.task;

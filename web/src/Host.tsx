@@ -240,7 +240,9 @@ import {
   readCachedRemoteDevices,
   writeCachedRemoteDevices,
   BotHistoryReadResult,
-  type BotHistorySource,
+  type HistoryFlight,
+  type MobileHistoryCatchUpState,
+  advanceMobileHistoryCatchUp,
   isStaleLiveState,
   maxResetEntryId,
   filterHistoryAfterCutoff,
@@ -372,6 +374,10 @@ function restoreChatScrollAnchor(el: HTMLElement, anchor: ChatScrollAnchor): boo
   }
   el.scrollTop = Math.max(0, anchor.scrollTop);
   return isScrollNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+}
+
+function botHistoryKey(scopeKey: string, botKey: string): string {
+  return JSON.stringify([scopeKey, botKey]);
 }
 
 function buildScopedLiveBinding(
@@ -628,24 +634,17 @@ export function HostPage({
   const chatHistoryRef = useRef(chatHistory);
   chatHistoryRef.current = chatHistory;
   const chatHistoryCacheRef = useRef(new Map<string, Array<Record<string, unknown>>>());
-  useEffect(() => {
-    const scope = currentChatScope.current;
-    if (!scope) return;
-    if (chatHistory.length > 0) {
-      chatHistoryCacheRef.current.set(scope, chatHistory);
-    } else {
-      chatHistoryCacheRef.current.delete(scope);
-    }
-  }, [chatHistory]);
-  // 同 scope+同代际并发全量历史读取的 flight 去重；代际失效后旧读不共享、结果丢弃。
-  const chatHistoryFlights = useRef(new Map<string, { epoch: number; task: Promise<BotHistoryReadResult | null> }>());
+  const chatHistoryTarget = useRef('');
+  const chatHistoryFlights = useRef(new Map<string, HistoryFlight>());
+  const chatHistoryCatchUp = useRef<MobileHistoryCatchUpState | null>(null);
+  const chatHistoryReceipt = useRef<HostSubmission | undefined>(undefined);
   // 历史读取代际：目标切换、/clear、连接代际变化都递增，旧代 flight 立即不被复用。
   const chatHistoryEpoch = useRef(0);
   // 正在全量读取历史的 scope 标识：每代换新对象（A→B→A 也是新标记），按身份清除不跨代误清。
   const chatLoadingScope = useRef<{ key: string } | null>(null);
   // scopedChatLive 保存绑定到精确 scope/bot/conversation/transport 的实时会话状态（BotLiveState），
   // snapshot 全量替换、update 仅在绑定完全一致时合并 changes，end/切换/重绑清空，防止 durableWaits 等状态跨边界泄漏。
-  const [scopedChatLive, setScopedChatLive] = useState<ScopedLiveState<BotLiveState> | undefined>();
+  const [scopedChatLive, setScopedChatLive] = useState<ScopedLiveState<BotLiveState> & { observation: number }>();
   const connectionEpochRef = useRef(connectionEpoch);
   connectionEpochRef.current = connectionEpoch;
   const activeCenterRef = useRef(activeCenter);
@@ -670,7 +669,6 @@ export function HostPage({
   const chatLoadError = chatObservationError || chatHistoryError;
   const chatLoadErrorRef = useRef(chatLoadError);
   chatLoadErrorRef.current = chatLoadError;
-  const chatNeedsResumeSyncRef = useRef(false);
   const [chatResumeEpoch, setChatResumeEpoch] = useState(0);
   const chatSubmissionRef = useRef<{ botKey: string; voiceBotId?: string; requestId: string; afterEntryId: number } | undefined>(undefined);
   const [chatDraft, setChatDraft] = useState('');
@@ -2470,6 +2468,8 @@ export function HostPage({
       pendingByBot.current.set(slotKey, entry);
     }
     chatSubmissionRef.current = entry?.pending;
+    // 恢复的旧回执由进场全量读覆盖，不再单独补读终态。
+    chatHistoryReceipt.current = entry?.receipt;
     setChatPending(entry?.pending);
     setChatReceipt(entry?.pending.botKey === ownerKey && entry.pending.phase === 'accepted' ? entry.receipt : undefined);
   };
@@ -2552,14 +2552,15 @@ export function HostPage({
       setClearedMap(updated);
     }
     if (next > previous) {
-      const cached = chatHistoryCacheRef.current.get(scopeKey);
+      const key = botHistoryKey(scopeKey, botKey);
+      const cached = chatHistoryCacheRef.current.get(key);
       if (cached) {
         const pruned = filterHistoryAfterCutoff(cached, next);
-        if (pruned.length > 0) chatHistoryCacheRef.current.set(scopeKey, pruned);
-        else chatHistoryCacheRef.current.delete(scopeKey);
+        if (pruned.length > 0) chatHistoryCacheRef.current.set(key, pruned);
+        else chatHistoryCacheRef.current.delete(key);
       }
       updateBotMeta(botKey, { lastText: '', updatedAt: Date.now(), unread: false });
-      if (currentChatScope.current === scopeKey) {
+      if (chatHistoryTarget.current === key) {
         chatHistoryEpoch.current += 1;
         const prunedHistory = filterHistoryAfterCutoff(chatHistoryRef.current, next);
         chatHistoryRef.current = prunedHistory;
@@ -2579,11 +2580,12 @@ export function HostPage({
     }
     const cutoff = getCutoff(botKey, scopeKey);
     const filteredItems = filterHistoryAfterCutoff(result.items, cutoff);
+    const key = botHistoryKey(scopeKey, botKey);
     if (scopeKey) {
-      if (filteredItems.length > 0) chatHistoryCacheRef.current.set(scopeKey, filteredItems);
-      else chatHistoryCacheRef.current.delete(scopeKey);
+      if (filteredItems.length > 0) chatHistoryCacheRef.current.set(key, filteredItems);
+      else chatHistoryCacheRef.current.delete(key);
     }
-    if (currentChatScope.current === scopeKey) {
+    if (chatHistoryTarget.current === key) {
       chatHistoryRef.current = filteredItems;
       setChatHistory(filteredItems);
     }
@@ -2597,7 +2599,48 @@ export function HostPage({
     }
   }, [applyCutoff, getCutoff, updateBotMeta]);
 
+  const selectChatHistory = useCallback((scopeKey: string, botKey: string) => {
+    const key = botHistoryKey(scopeKey, botKey);
+    if (scopeKey && chatHistoryTarget.current === key) return;
+    chatHistoryTarget.current = key;
+    chatHistoryEpoch.current += 1;
+    const cached = scopeKey
+      ? filterHistoryAfterCutoff(chatHistoryCacheRef.current.get(key) ?? [], getCutoff(botKey, scopeKey))
+      : [];
+    chatHistoryRef.current = cached;
+    setChatHistory(cached);
+    setScopedChatLive(undefined);
+    setChatObservationError('');
+    setChatHistoryError('');
+    chatLoadingScope.current = scopeKey ? { key: scopeKey } : null;
+    setChatHistoryLoading(Boolean(scopeKey) && cached.length === 0);
+  }, [getCutoff]);
+
+  // flight 归属只看历史目标与代际；轮询、编辑等各自在写回前核对自己的请求身份。
+  const readChatHistory = useCallback((bot: UnifiedBotItem, scopeKey: string, options?: { catchUp?: boolean }) => {
+    const key = botHistoryKey(scopeKey, bot.key);
+    const current = () => chatHistoryTarget.current === key && !deletingBots.current.has(bot.key);
+    const api = remoteClientRef.current?.api;
+    const source = bot.hostKind === 'local' ? BotHost : api?.transportConnected && bot.remoteIdentity
+      ? { api, identity: bot.remoteIdentity } : null;
+    if (!source || !current()) return Promise.resolve(null);
+    const epoch = chatHistoryEpoch.current;
+    const generation = chatLoadGeneration.current;
+    return sharedHistoryRead(chatHistoryFlights.current, key, chatHistoryEpoch, current,
+      fresh => readBotHistory(bot.botId, source, fresh), options?.catchUp).catch(() => {
+      // A terminal receipt ends polling. A failed tail read still needs the normal history retry.
+      if (current() && epoch === chatHistoryEpoch.current && generation === chatLoadGeneration.current) {
+        setChatHistoryError(t('历史记录暂时无法加载，正在重试…', 'History temporarily unavailable; retrying…'));
+      }
+      return null;
+    });
+  }, [t]);
+
   const activeChatScope = activeBot ? scopeForBot(activeBot) : '';
+  // 返回栈顶聊天或目录更新导致身份变化时，并不经过 openBotChat。
+  useLayoutEffect(() => {
+    if (screen === 'chat' && activeBot) selectChatHistory(activeChatScope, activeBot.key);
+  }, [screen, activeChatScope, activeBot?.key, selectChatHistory]);
   function pendingForView(scope: string, bot?: UnifiedBotItem | null) {
     const owner = chatPendingOwnerKey(bot);
     const pending = owner && chatPending?.scopeKey === scope && chatPending.botKey === owner ? chatPending : undefined;
@@ -2712,7 +2755,7 @@ export function HostPage({
     if (frame.type === 'snapshot') {
       if (binding) {
         const { scopeKey, botKey, conversationId, transportKey } = binding;
-        setScopedChatLive({ scopeKey, botKey, conversationId, transportKey, state: frame.state });
+        setScopedChatLive({ scopeKey, botKey, conversationId, transportKey, observation: chatLoadGeneration.current, state: frame.state });
       }
     } else {
       // update 只把 changes 合并进同一绑定的已有快照；观察首帧必为 snapshot，update 不单独入栈。
@@ -2810,7 +2853,14 @@ export function HostPage({
   }, [connectionEpoch]);
 
   // 传输失效即撤陈旧 LIVE 与其中待定交互（历史保留只读），恢复后由新快照重建。
-  useEffect(() => onMobileStreamFailure(() => { chatLoadGeneration.current += 1; profileLoadGeneration.current += 1; cancelActiveObservation(); setScopedChatLive(undefined); setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…')); }), [cancelActiveObservation]);
+  useEffect(() => onMobileStreamFailure(() => {
+    chatLoadGeneration.current += 1;
+    chatHistoryEpoch.current += 1;
+    profileLoadGeneration.current += 1;
+    cancelActiveObservation();
+    setScopedChatLive(undefined);
+    setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…'));
+  }), [cancelActiveObservation]);
   useEffect(() => {
     let hiddenAt: number | null = typeof document !== 'undefined' && document.hidden ? Date.now() : null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2830,16 +2880,12 @@ export function HostPage({
         const startedHiddenAt = hiddenAt;
         hiddenAt = null;
         const hiddenDurationMs = startedHiddenAt !== null ? Math.max(0, Date.now() - startedHiddenAt) : 0;
-        const hasLiveChatObs =
-          selectedChatTarget.current?.hostKind === 'local'
-            ? Boolean(observeIdRef.current)
-            : Boolean(remoteObserveRef.current);
+        const hasLiveChatObs = Boolean(observeIdRef.current || remoteObserveRef.current);
         const needsSync =
-          chatNeedsResumeSyncRef.current ||
+          (screenRef.current === 'chat' && chatHistoryCatchUp.current?.resumeEpoch === chatHistoryEpoch.current) ||
           Boolean(launchTargetRef.current) ||
           Boolean(chatLoadErrorRef.current) ||
           (screenRef.current === 'chat' && !hasLiveChatObs);
-        chatNeedsResumeSyncRef.current = false;
         if (hiddenDurationMs < HOST_SHORT_HIDDEN_SKIP_MS && !needsSync) return;
         setChatResumeEpoch(value => value + 1);
       }, HOST_FOREGROUND_DEBOUNCE_MS);
@@ -3016,7 +3062,7 @@ export function HostPage({
 
   // Load history and observe when entering Chat View
   const loadBotHistoryAndObserve = useCallback(
-    async (bot: UnifiedBotItem) => {
+    async (bot: UnifiedBotItem, scopeKey: string) => {
       if (deletingBots.current.has(bot.key)) return;
       cancelActiveObservation();
       // 等这次加载结束再安排重试，避免多片传输被 2 秒定时器反复作废。
@@ -3026,46 +3072,42 @@ export function HostPage({
       const current = () => generation === chatLoadGeneration.current && !deletingBots.current.has(bot.key);
       // 同一聊天前台恢复/重连时保留现有 live，直到新快照到达；旧消息只来自实时快照时不会被清空。
       const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
-      const historyErrorText = t('历史记录暂时无法加载，正在重试…', 'History temporarily unavailable; retrying…');
 
-      // 历史读取与实时观察并行：观察快照尽早呈现最近轮次，全量历史经同 scope+代际 flight 后台补齐。
-      // token 在目标切换/代际变化时失效，被丢弃的读在最后边界之后触发一次新读补尾差，不吞增量。
-      const scopeKey = currentChatScope.current;
-      const historyEpoch = chatHistoryEpoch.current;
+      // 首次、重连、恢复都并行发起一次全量读和观察；不能用断连前已发出的读覆盖恢复后的历史。
+      chatHistoryCatchUp.current = null;
+      let historyEpoch = chatHistoryEpoch.current;
       const loadingMarker = { key: scopeKey };
       chatLoadingScope.current = loadingMarker;
-      const syncLoading = () =>
-        setChatHistoryLoading(Boolean(chatLoadingScope.current) && chatHistoryRef.current.length === 0);
-      syncLoading();
-      const loadHistory = (source: BotHistorySource) => {
-        const start = async (): Promise<BotHistoryReadResult | null> =>
-          sharedHistoryRead(chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-            () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch,
-            fresh => readBotHistory(bot.botId, source, fresh));
-        const isCurrent = () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch && current();
-        void (async () => {
-          try {
-            let result = await start();
-            if (result === null && isCurrent()) result = await start();
-            if (!isCurrent()) return;
-            if (result) {
-              applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true });
-              setChatHistoryError('');
-            }
-
-          } catch {
-            if (isCurrent()) setChatHistoryError(historyErrorText);
-          } finally {
-            if (chatLoadingScope.current === loadingMarker) chatLoadingScope.current = null;
-            syncLoading();
+      setChatHistoryLoading(chatHistoryRef.current.length === 0);
+      const finishLoading = () => {
+        if (chatLoadingScope.current !== loadingMarker) return;
+        chatLoadingScope.current = null;
+        setChatHistoryLoading(false);
+      };
+      const loadHistory = async () => {
+        const isCurrent = () => current() && chatHistoryEpoch.current === historyEpoch;
+        try {
+          if (!isCurrent()) return;
+          const cutoff = getCutoff(bot.key, scopeKey);
+          let result = await readChatHistory(bot, scopeKey, { catchUp: true });
+          // 首帧可能先带回未知的 reset，作废正在读的旧代。只在同一次观察内按新边界重读。
+          if (result === null && current() && getCutoff(bot.key, scopeKey) > cutoff) {
+            historyEpoch = chatHistoryEpoch.current;
+            result = await readChatHistory(bot, scopeKey);
           }
-        })();
+          if (result && isCurrent()) {
+            applyFetchedHistory(bot.key, scopeKey, result, { updateMeta: true });
+            setChatHistoryError('');
+          }
+        } finally {
+          finishLoading();
+        }
       };
 
       if (bot.hostKind === 'local') {
         const snap = await ensureLocalHostRunning();
-        if (!snap || snap.phase !== 'running' || !current()) { if (chatLoadingScope.current === loadingMarker) { chatLoadingScope.current = null; syncLoading(); } return; }
-        loadHistory(BotHost);
+        if (!snap || snap.phase !== 'running' || !current()) return finishLoading();
+        void loadHistory();
         try {
           const obsId = uuid();
           const binding = buildScopedLiveBinding(
@@ -3084,10 +3126,10 @@ export function HostPage({
         }
       } else if (bot.hostKind === 'remote' && bot.remoteIdentity && remoteClientRef.current) {
         const api = remoteClientRef.current.api;
-        if (!api.transportConnected || !current()) { if (chatLoadingScope.current === loadingMarker) { chatLoadingScope.current = null; syncLoading(); } return; }
+        if (!api.transportConnected || !current()) return finishLoading();
         const identity = bot.remoteIdentity;
         const binding = buildScopedLiveBinding(bot, scopeKey, '', connectionEpochRef.current);
-        loadHistory({ api, identity });
+        void loadHistory();
         // 远端没有完整会话绑定时仍处理 reset 水位，但不写 live 状态。
         const cutoffTarget = binding ?? { botKey: bot.key, scopeKey };
         try {
@@ -3108,28 +3150,28 @@ export function HostPage({
           remoteObserveRef.current = null;
           if (current()) setChatObservationError(t('连接中断，正在恢复…', 'Connection interrupted; recovering…'));
         }
-      } else if (chatLoadingScope.current === loadingMarker) {
-        // 目标既非 local 也非可观察 remote：没有历史来源，清掉刚置的加载标记不留死态。
-        chatLoadingScope.current = null;
-        syncLoading();
+      } else {
+        finishLoading();
       }
     },
-    [applyChatLiveFrame, applyFetchedHistory, cancelActiveObservation, ensureLocalHostRunning, t],
+    [applyChatLiveFrame, applyFetchedHistory, getCutoff, readChatHistory, cancelActiveObservation, ensureLocalHostRunning, t],
   );
 
-  // 本机或远端传输更换后，历史读取不再复用旧连接的结果。
-  useEffect(() => {
+  // 本机或远端传输更换后，历史读取不再复用旧连接的结果。远端的连接变化不重读本机。
+  const chatRemoteConnected = activeBot?.hostKind === 'remote' && remoteConnected;
+  useLayoutEffect(() => {
     chatHistoryEpoch.current += 1;
-  }, [connectionEpoch, activeBot?.remoteIdentity?.generation, remoteConnected]);
+  }, [connectionEpoch, activeBot?.remoteIdentity?.generation, activeBot?.remoteIdentity?.kind,
+    activeBot?.primaryConversationId, activeBot?.online, chatRemoteConnected]);
 
   useEffect(() => {
     if (screen !== 'chat' || !active || !activeBot || document.hidden) return;
-    if (activeBot.hostKind === 'remote' && (!remoteConnected || activeBot.online === false)) return;
-    void loadBotHistoryAndObserve(activeBot);
+    if (activeBot.hostKind === 'remote' && (!chatRemoteConnected || activeBot.online === false)) return;
+    void loadBotHistoryAndObserve(activeBot, activeChatScope);
     return () => { chatLoadGeneration.current += 1; cancelActiveObservation(); };
     // Rebuild for a new target, transport generation, or foreground transition, not display metadata.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, active, activeBot?.key, activeBot?.primaryConversationId, activeChatScope, activeBot?.remoteIdentity?.generation, activeBot?.online, remoteConnected, chatResumeEpoch, connectionEpoch]);
+  }, [screen, active, activeBot?.key, activeBot?.primaryConversationId, activeChatScope, activeBot?.remoteIdentity?.generation, activeBot?.remoteIdentity?.kind, activeBot?.online, chatRemoteConnected, chatResumeEpoch, connectionEpoch]);
 
   useEffect(() => {
     if (!chatLoadError || screen !== 'chat' || !active || document.hidden || (activeBot?.hostKind === 'remote' && (!remoteConnected || activeBot.online === false))) return;
@@ -3151,7 +3193,6 @@ export function HostPage({
     setBubbleActionTurn(null);
   }, [chatActionOwner]);
   const chatRemoteApi = chatHostKind === 'remote' ? remoteClientRef.current?.api : undefined;
-  const chatRemoteConnected = chatHostKind === 'remote' && remoteConnected;
   const chatRequestId = activeVoiceSubmission ? activeChatReceipt?.requestId : (activeChatPending?.requestId ?? activeChatReceipt?.requestId);
   const chatReceiptStatus = activeChatReceipt?.status;
 
@@ -3203,19 +3244,7 @@ export function HostPage({
       })) as unknown as HostSubmission | null;
     };
     const scopeKey = activeChatPending?.scopeKey ?? currentChatScope.current;
-    // flight 内只判 scope+代际有效（不携带本 effect 的 alive/提交身份）；活过本次轮询的共享读
-    // 结果照样可用，但不带 stillOwned 的读绝不因本 effect 失效而返回半截。
-    const readHistory = async (): Promise<BotHistoryReadResult | null> => {
-      const source = chatHostKind === 'local' ? BotHost : remoteTarget;
-      const read = (fresh: () => boolean) => source
-        ? readBotHistory(chatBotId, source, fresh)
-        : Promise.resolve(null);
-      if (!scopeKey) return read(() => true);
-      return sharedHistoryRead(
-        chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-        () => currentChatScope.current === scopeKey, read,
-      );
-    };
+    const readHistory = () => readChatHistory(activeBot, scopeKey, { catchUp: true });
 
     let alive = true;
     const current = () => alive && !deletingBots.current.has(chatBotKey) && chatSubmissionRef.current === submission &&
@@ -3223,8 +3252,12 @@ export function HostPage({
       (!remoteTarget || composerReceiptIdentityCurrent(remoteTarget.api, remoteTarget.identity));
     // 语音提交也可能直接返回终态，没有 queued/placed 可供轮询。
     if (chatReceiptStatus === 'done' || chatReceiptStatus === 'unanswered') {
+      // 本机提交、编辑和轮询可能已为这份回执发起过补读。
+      if (chatHistoryReceipt.current === activeChatReceipt) return;
+      const epoch = chatHistoryEpoch.current;
       void readHistory().then(result => {
-        if (current() && result) {
+        if (current() && result && chatHistoryEpoch.current === epoch) {
+          chatHistoryReceipt.current = activeChatReceipt;
           applyFetchedHistory(chatBotKey, scopeKey, result);
         }
       }).catch(() => {});
@@ -3242,15 +3275,19 @@ export function HostPage({
         if (!current() || !next || next.botId !== chatBotId || next.requestId !== requestId) return;
         const terminal = next.status === 'done' || next.status === 'unanswered';
         // Read history before committing the terminal receipt: that commit stops this poll.
-        const result = terminal ? await readHistory().catch(() => null) : null;
-        if (!current() || entry !== (slotKey ? pendingByBot.current.get(slotKey) : undefined)) return;
+        const epoch = chatHistoryEpoch.current;
+        const result = terminal ? await readHistory() : null;
+        if (!current() || chatHistoryEpoch.current !== epoch || entry !== (slotKey ? pendingByBot.current.get(slotKey) : undefined)) return;
         if (entry?.pending.requestId === requestId) {
           if (!applySubmissionReceipt(scopeKey, activeBot, next)) return;
         } else if (submission.voiceBotId === chatBotId && matchesSubmissionOwner(next, chatBotId, requestId)) {
           setChatReceipt(prev => canAdvanceComposerSubmission(prev, next) ? next : prev);
         } else return;
         if (!terminal) return;
-        if (result) applyFetchedHistory(chatBotKey, scopeKey, result);
+        if (result) {
+          chatHistoryReceipt.current = next;
+          applyFetchedHistory(chatBotKey, scopeKey, result);
+        }
         const cutoff = getCutoff(chatBotKey, scopeKey);
         const oldEpochAnswer =
           cutoff > 0 &&
@@ -3277,7 +3314,7 @@ export function HostPage({
     chatConnectionKind, chatRemoteApi, chatRemoteConnected, connectionEpoch,
     chatRequestId, chatReceiptStatus, chatResumeEpoch, activeChatOwnerKey, activeChatPendingSlot,
     activeChatPending?.scopeKey, activeChatPending?.phase,
-    applyFetchedHistory, getCutoff, updateBotMeta, syncLocalBots, syncRemoteBots,
+    readChatHistory, applyFetchedHistory, getCutoff, updateBotMeta, syncLocalBots, syncRemoteBots,
   ]);
 
   const clearTransientUiForLaunch = () => {
@@ -3334,7 +3371,6 @@ export function HostPage({
     if (pendingChatAnchorRestoreRef.current?.targetKey.startsWith(targetPrefix)) {
       pendingChatAnchorRestoreRef.current = null;
     }
-    const scopeCutoff = getCutoff(bot.key, scopeKey);
     // 同一非空 scope 且同归属重进（前台恢复/回主页再进入）保留已加载历史与实时投影；跨档案/不同 scope 清空，防跨 Bot/跨档案串状态。
     const nextSlotKey = chatPendingSlotKey(scopeKey, chatPendingOwnerKey(bot));
     const sameScope = Boolean(scopeKey) && currentChatScope.current === scopeKey && Boolean(nextSlotKey) && currentChatPendingSlot.current === nextSlotKey;
@@ -3346,18 +3382,8 @@ export function HostPage({
       // 切目标立即 fence 旧加载/观察，防旧 callback 回填新聊天；历史读取代际递进使在途旧读
       // （A→B→A 同 scope 也算）不被复用/回填。同 scopeKey 命中本会话缓存时首屏直出已读消息，避免白屏闪烁。
       chatLoadGeneration.current += 1;
-      chatHistoryEpoch.current += 1;
       cancelActiveObservation();
-      const cachedHistory = scopeKey
-        ? filterHistoryAfterCutoff(chatHistoryCacheRef.current.get(scopeKey) ?? [], scopeCutoff)
-        : [];
-      chatHistoryRef.current = cachedHistory;
-      setChatHistory(cachedHistory);
-      setScopedChatLive(undefined);
-      setChatObservationError('');
-      setChatHistoryError('');
-      chatLoadingScope.current = scopeKey ? { key: scopeKey } : null;
-      setChatHistoryLoading(Boolean(scopeKey) && cachedHistory.length === 0);
+      selectChatHistory(scopeKey, bot.key);
     }
     resetChatComposer({ botKey: bot.key, scopeKey });
     setHubContextMenu(null);
@@ -3987,7 +4013,7 @@ export function HostPage({
       if (command === '/clear') {
         invalidateBoard(boardKey);
         applyCutoff(bot.key, scopeKey, cleared?.clearedThroughEntryId ?? 0, { recordZero: true });
-        chatHistoryCacheRef.current.delete(scopeKey);
+        chatHistoryCacheRef.current.delete(botHistoryKey(scopeKey, bot.key));
         chatScrollAnchorsRef.current.delete(`${bot.key}|${scopeKey}`);
         if (preClearPendingRequestId) removePending(scopeKey, bot, preClearPendingRequestId);
         updateBotMeta(bot.key, { lastText: '', updatedAt: Date.now(), unread: false });
@@ -4000,6 +4026,7 @@ export function HostPage({
         setActionError('');
         setChatPopover(null);
         chatHistoryEpoch.current += 1;
+        chatHistoryReceipt.current = undefined;
         chatHistoryRef.current = [];
         setChatHistory([]);
         setScopedChatLive(prev =>
@@ -4251,12 +4278,13 @@ export function HostPage({
           mobileHaptic('tick');
           if (linkedTaskSnapshot && trimmed) handleTaskMessageAccepted(linkedTaskSnapshot, trimmed, bot, capturedTaskScopeKey);
         }
-        const result = await sharedHistoryRead(
-          chatHistoryFlights.current, scopeKey, chatHistoryEpoch,
-          () => currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey,
-          fresh => readBotHistory(bot.botId, BotHost, fresh),
-        ).catch(() => null);
-        if (currentChatScope.current === scopeKey && currentChatPendingSlot.current === slotKey && stillOwned() && result) {
+        if (currentChatPendingSlot.current !== slotKey) return;
+        const epoch = chatHistoryEpoch.current;
+        chatHistoryReceipt.current = receipt;
+        const result = await readChatHistory(bot, scopeKey, {
+          catchUp: receipt.status === 'done' || receipt.status === 'unanswered',
+        });
+        if (chatHistoryEpoch.current === epoch && currentChatPendingSlot.current === slotKey && stillOwned() && result) {
           applyFetchedHistory(bot.key, scopeKey, result);
         }
       } finally {
@@ -4323,11 +4351,12 @@ export function HostPage({
         mobileHaptic('tick');
         setEditingTurn(prev => prev === currentEdit ? null : prev);
         chatHistoryEpoch.current += 1;
-        const cachedBeforeEdit = chatHistoryCacheRef.current.get(scopeKey);
+        const key = botHistoryKey(scopeKey, bot.key);
+        const cachedBeforeEdit = chatHistoryCacheRef.current.get(key);
         if (cachedBeforeEdit) {
           const trimmedCache = cachedBeforeEdit.filter(item => Number(item.id) < targetEntryId);
-          if (trimmedCache.length > 0) chatHistoryCacheRef.current.set(scopeKey, trimmedCache);
-          else chatHistoryCacheRef.current.delete(scopeKey);
+          if (trimmedCache.length > 0) chatHistoryCacheRef.current.set(key, trimmedCache);
+          else chatHistoryCacheRef.current.delete(key);
         }
         const ownerKey = chatPendingOwnerKey(bot);
         const slotKey = chatPendingSlotKey(scopeKey, ownerKey);
@@ -4367,19 +4396,10 @@ export function HostPage({
         forceChatScrollBottom();
         updateBotMeta(bot.key, { lastText: trimmed, updatedAt: Date.now(), unread: false });
         const refreshCurrent = () => isSameChatComposerSession(scopeKey, capturedSession) && chatSubmissionRef.current === submission;
-        const freshResult = await sharedHistoryRead(
-          chatHistoryFlights.current,
-          scopeKey,
-          chatHistoryEpoch,
-          refreshCurrent,
-          async () => {
-            if (bot.hostKind === 'local') return readBotHistory(bot.botId, BotHost);
-            const api = remoteClientRef.current?.api;
-            const identity = bot.remoteIdentity;
-            return api && identity ? readBotHistory(bot.botId, { api, identity }) : null;
-          },
-        ).catch(() => null);
-        if (freshResult && refreshCurrent()) {
+        const epoch = chatHistoryEpoch.current;
+        chatHistoryReceipt.current = receipt;
+        const freshResult = await readChatHistory(bot, scopeKey);
+        if (freshResult && chatHistoryEpoch.current === epoch && refreshCurrent()) {
           applyFetchedHistory(bot.key, scopeKey, freshResult);
         }
       } catch (error) {
@@ -4854,7 +4874,7 @@ export function HostPage({
         }
         const deletedScopeKey = scopeForBot(bot);
         if (deletedScopeKey) {
-          chatHistoryCacheRef.current.delete(deletedScopeKey);
+          chatHistoryCacheRef.current.delete(botHistoryKey(deletedScopeKey, bot.key));
           chatScrollAnchorsRef.current.delete(`${bot.key}|${deletedScopeKey}`);
         }
         chatPins.removePin(botPinKey(bot));
@@ -5700,48 +5720,25 @@ export function HostPage({
     [effectiveChatLive?.tools, effectiveChatLive?.busy, liveGeneratingText],
   );
 
-  const prevChatBusyRef = useRef(false);
   useEffect(() => {
-    const wasBusy = prevChatBusyRef.current;
-    prevChatBusyRef.current = isBotBusy;
-    if (!wasBusy || isBotBusy || screen !== 'chat' || !active || !activeBot) return;
-    if (document.hidden) {
-      chatNeedsResumeSyncRef.current = true;
-      return;
-    }
-    const targetBot = activeBot;
-    const scopeKey = currentChatScope.current;
-    const read = (fresh: () => boolean): Promise<BotHistoryReadResult | null> => {
-      if (targetBot.hostKind === 'local') return readBotHistory(targetBot.botId, BotHost, fresh);
-      if (targetBot.hostKind === 'remote' && targetBot.remoteIdentity && remoteClientRef.current?.api.transportConnected) {
-        const api = remoteClientRef.current.api;
-        const identity = targetBot.remoteIdentity;
-        return readBotHistory(targetBot.botId, { api, identity }, fresh);
+    // 只跟随当前观察的有效 live；重连时保留展示的旧帧、乐观发送和停止 UI 都不是历史水位。
+    if (screen !== 'chat' || !active || !activeBot || !activeChatScope || !isChatTargetOnline || !effectiveChatLive ||
+      !scopedChatLive || scopedChatLive.observation !== chatLoadGeneration.current) return;
+    const epoch = chatHistoryEpoch.current;
+    const observation = scopedChatLive.observation;
+    const { state, shouldCatchUp } = advanceMobileHistoryCatchUp(chatHistoryCatchUp.current, {
+      scopeKey: activeChatScope, botKey: activeBot.key, epoch, observation,
+    }, effectiveChatLive, document.hidden);
+    chatHistoryCatchUp.current = state;
+    if (!shouldCatchUp) return;
+    void readChatHistory(activeBot, activeChatScope, { catchUp: true }).then(result => {
+      if (result && chatHistoryEpoch.current === epoch && chatLoadGeneration.current === observation) {
+        applyFetchedHistory(activeBot.key, activeChatScope, result, { updateMeta: true });
+        setChatHistoryError('');
       }
-      return Promise.resolve(null);
-    };
-    const historyEpoch = chatHistoryEpoch.current;
-    const scopeStillCurrent = () => currentChatScope.current === scopeKey && chatHistoryEpoch.current === historyEpoch;
-    const go = () => sharedHistoryRead(chatHistoryFlights.current, scopeKey, chatHistoryEpoch, scopeStillCurrent, read);
-    // 共享到更早启动的读可能错过忙期收尾追加：复用他人 flight（非本 effect 发起）时再补读一次。
-    const shared = Boolean(scopeKey && chatHistoryFlights.current.get(scopeKey));
-    void (!scopeKey ? Promise.resolve(null) : go())
-      .then(result => {
-        if (result && scopeStillCurrent()) {
-          applyFetchedHistory(targetBot.key, scopeKey, result, { updateMeta: true });
-        }
-        if ((result === null || shared) && scopeStillCurrent()) {
-          void go().then(follow => {
-            if (follow && scopeStillCurrent()) {
-              applyFetchedHistory(targetBot.key, scopeKey, follow, { updateMeta: true });
-            }
-          }).catch(() => {});
-        }
-      })
-      .catch(() => {
-        // Ignore background refresh error
-      });
-  }, [isBotBusy, screen, active, activeBot, applyFetchedHistory]);
+    }).catch(() => {});
+  }, [screen, active, activeBot, activeChatScope, isChatTargetOnline, effectiveChatLive, scopedChatLive?.observation,
+    currentClearedAfter, readChatHistory, applyFetchedHistory]);
 
   const chatTargetOnline = Boolean(
     activeBot &&
