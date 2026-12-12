@@ -1,14 +1,9 @@
 package com.ai.assistance.shower.wrappers;
 
-import com.ai.assistance.shower.AndroidVersions;
-
 import android.annotation.SuppressLint;
 import android.graphics.Rect;
-import android.os.Build;
 import android.os.IBinder;
 import android.view.Surface;
-
-import java.lang.reflect.Method;
 
 @SuppressLint("PrivateApi")
 public final class SurfaceControl {
@@ -22,8 +17,6 @@ public final class SurfaceControl {
             throw new AssertionError(e);
         }
     }
-
-    private static Method getBuiltInDisplayMethod;
 
     private SurfaceControl() {
     }
@@ -71,29 +64,6 @@ public final class SurfaceControl {
 
     public static IBinder createDisplay(String name, boolean secure) throws Exception {
         return (IBinder) CLASS.getMethod("createDisplay", String.class, boolean.class).invoke(null, name, secure);
-    }
-
-    private static Method getGetBuiltInDisplayMethod() throws NoSuchMethodException {
-        if (getBuiltInDisplayMethod == null) {
-            if (Build.VERSION.SDK_INT < AndroidVersions.API_29_ANDROID_10) {
-                getBuiltInDisplayMethod = CLASS.getMethod("getBuiltInDisplay", int.class);
-            } else {
-                getBuiltInDisplayMethod = CLASS.getMethod("getInternalDisplayToken");
-            }
-        }
-        return getBuiltInDisplayMethod;
-    }
-
-    public static IBinder getBuiltInDisplay() {
-        try {
-            Method method = getGetBuiltInDisplayMethod();
-            if (Build.VERSION.SDK_INT < AndroidVersions.API_29_ANDROID_10) {
-                return (IBinder) method.invoke(null, 0);
-            }
-            return (IBinder) method.invoke(null);
-        } catch (ReflectiveOperationException e) {
-            return null;
-        }
     }
 
     public static void destroyDisplay(IBinder displayToken) {

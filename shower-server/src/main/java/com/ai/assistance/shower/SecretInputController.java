@@ -1,6 +1,7 @@
 package com.ai.assistance.shower;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.annotation.SuppressLint;
 import android.app.UiAutomation;
 import android.graphics.Rect;
 import android.os.Bundle;
@@ -28,12 +29,7 @@ final class SecretInputController {
         String stage = "connect";
         try {
             thread.start();
-            Object connection = Class.forName("android.app.UiAutomationConnection")
-                    .getDeclaredConstructor().newInstance();
-            java.lang.reflect.Constructor<UiAutomation> constructor = UiAutomation.class
-                    .getDeclaredConstructor(Looper.class, Class.forName("android.app.IUiAutomationConnection"));
-            constructor.setAccessible(true);
-            automation = constructor.newInstance(thread.getLooper(), connection);
+            automation = createUiAutomation(thread);
             // Never fall back to connect(): that would suppress the user's accessibility services.
             UiAutomation.class.getMethod("connect", int.class).invoke(automation,
                     UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
@@ -101,6 +97,17 @@ final class SecretInputController {
             }
             thread.quitSafely();
         }
+    }
+
+    // This standalone shell service has no Instrumentation, and UiAutomation has no public constructor.
+    @SuppressLint("PrivateApi")
+    private static UiAutomation createUiAutomation(HandlerThread thread) throws ReflectiveOperationException {
+        Object connection = Class.forName("android.app.UiAutomationConnection")
+                .getDeclaredConstructor().newInstance();
+        java.lang.reflect.Constructor<UiAutomation> constructor = UiAutomation.class
+                .getDeclaredConstructor(Looper.class, Class.forName("android.app.IUiAutomationConnection"));
+        constructor.setAccessible(true);
+        return constructor.newInstance(thread.getLooper(), connection);
     }
 
     private static int failed(int displayId, String stage) {

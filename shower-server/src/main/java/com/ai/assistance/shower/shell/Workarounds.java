@@ -4,7 +4,6 @@ import android.annotation.SuppressLint;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.os.Build;
 
@@ -41,9 +40,7 @@ public final class Workarounds {
     }
 
     public static void apply() {
-        if (Build.VERSION.SDK_INT >= 31) {
-            fillConfigurationController();
-        }
+        fillConfigurationController();
 
         boolean mustFillAppInfo = !Build.BRAND.equalsIgnoreCase("ONYX");
         if (mustFillAppInfo) {
@@ -53,6 +50,8 @@ public final class Workarounds {
         fillInstrumentation();
     }
 
+    // The standalone shell process has no app binding, and no public API sets ActivityThread's AppBindData.appInfo.
+    @SuppressLint("DiscouragedPrivateApi")
     private static void fillAppInfo() {
         try {
             Class<?> appBindDataClass = Class.forName("android.app.ActivityThread$AppBindData");
@@ -74,12 +73,15 @@ public final class Workarounds {
         }
     }
 
+    private static final class ShellApplication extends Application {
+        ShellApplication() {
+            attachBaseContext(FakeContext.get());
+        }
+    }
+
     private static void fillAppContext() {
         try {
-            Application app = new Application();
-            Field baseField = ContextWrapper.class.getDeclaredField("mBase");
-            baseField.setAccessible(true);
-            baseField.set(app, FakeContext.get());
+            Application app = new ShellApplication();
 
             Field mInitialApplicationField = ACTIVITY_THREAD_CLASS.getDeclaredField("mInitialApplication");
             mInitialApplicationField.setAccessible(true);

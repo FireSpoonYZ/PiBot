@@ -27,7 +27,6 @@ import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
@@ -301,11 +300,9 @@ public final class Main {
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                     | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT
-                    | FLAG_DESTROY_CONTENT_ON_REMOVAL;
-            if (Build.VERSION.SDK_INT >= 33) {
-                flags |= FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED
-                        | FLAG_TOUCH_FEEDBACK_DISABLED;
-            }
+                    | FLAG_DESTROY_CONTENT_ON_REMOVAL
+                    | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED
+                    | FLAG_TOUCH_FEEDBACK_DISABLED;
             if (Build.VERSION.SDK_INT >= 34) flags |= FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP;
             java.lang.reflect.Constructor<DisplayManager> constructor =
                     DisplayManager.class.getDeclaredConstructor(Context.class);
@@ -442,8 +439,8 @@ public final class Main {
                             logToFile("Virtual display " + current.id + " idle for 300000ms; releasing", null);
                             try { releaseDisplay(current.id); }
                             catch (Exception exception) { logToFile("Idle display release failed", exception); }
-                        } else if (Build.VERSION.SDK_INT >= 33 && now >= current.nextUserActivityAt) {
-                            // Only API 33+ displays request independent groups; run as shell, not a host Binder caller.
+                        } else if (now >= current.nextUserActivityAt) {
+                            // Run as shell, not a host Binder caller.
                             current.nextUserActivityAt = now + DISPLAY_USER_ACTIVITY_INTERVAL_MS;
                             try {
                                 ServiceManager.getPowerManager().userActivity(current.id);
@@ -486,9 +483,7 @@ public final class Main {
 
     private static boolean sendBinderReadyViaActivityManager(Intent intent) {
         try {
-            Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-            IBinder activityBinder = (IBinder) serviceManager
-                    .getDeclaredMethod("getService", String.class).invoke(null, "activity");
+            IBinder activityBinder = ServiceManager.getActivityBinder();
             Object activityManager = null;
             for (String stub : new String[] {"android.app.IActivityManager$Stub",
                     "android.app.ActivityManagerNative"}) {
@@ -557,16 +552,8 @@ public final class Main {
     }
 
     private static void prepareMainLooper() {
-        if (Looper.myLooper() == null) Looper.prepare();
-        synchronized (Looper.class) {
-            try {
-                Field field = Looper.class.getDeclaredField("sMainLooper");
-                field.setAccessible(true);
-                field.set(null, Looper.myLooper());
-            } catch (ReflectiveOperationException exception) {
-                throw new IllegalStateException("Unable to prepare main Looper", exception);
-            }
-        }
+        // app_process starts this shell service without the usual ActivityThread setup.
+        if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
     }
 
     private static int align(int value) {
