@@ -725,7 +725,6 @@ export function ChatScreen({
       ? t('目标节点离线，上线后自动恢复。', 'Target offline; restoring when it returns.')
       : t('连接已中断，远端设备状态待确认。', 'Connection interrupted; remote device status is unknown.')
     : chatLoadError || (chatStatusKind === 'conn' ? t('中心连接中断', 'Center disconnected') : '');
-  const showLoadIssue = Boolean(chatLoadMessage && connectionPhase === 'online');
 
   // C6: 本机输入区异步错误（stopError / action.error）走 F1 浮层。
   const isRemoteComposer =
@@ -1375,6 +1374,7 @@ export function ChatScreen({
 
   const showEmptyOverlay = visibleTurns.length === 0 && !displayGeneratingText && !sendingOptimistic;
   const showLoadFailure = showEmptyOverlay && Boolean(chatLoadMessage);
+  const showLoadIssue = !showLoadFailure && Boolean(chatLoadMessage && connectionPhase === 'online');
   const showSkeletonState = showEmptyOverlay && !showLoadFailure && chatHistoryLoading;
   const showBotEmptyState = showEmptyOverlay && !showLoadFailure && !showSkeletonState;
 

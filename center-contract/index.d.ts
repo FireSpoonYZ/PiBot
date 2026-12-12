@@ -614,7 +614,7 @@ export interface CenterConnectionStatus {
   appliedRevision: number | null;
   error: ApiError['error'] | null;
 }
-export interface SessionInfo { authenticated: boolean; csrfToken: string | null }
+export interface SessionInfo { authenticated: boolean; csrfToken: string | null; sessionVersion?: string }
 export interface OAuthTokenResponse { accessToken: string; tokenType: 'Bearer'; scopes: string[] }
 export interface QrLoginChallengeResponse {
   challengeId: string;

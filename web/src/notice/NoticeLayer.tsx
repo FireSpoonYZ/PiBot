@@ -174,6 +174,7 @@ export function NoticeProvider({
   const [notices, setNotices] = useState<NoticeRecord[]>([]);
   const noticesRef = useRef<NoticeRecord[]>([]);
   const seqRef = useRef(0);
+  const backgroundFaults = useRef(new Map<string, string>());
   const autoTimersRef = useRef<Map<string, AutoDismissTimerEntry>>(new Map());
   const pauseReasonsRef = useRef<Map<string, Set<string>>>(new Map());
   const exitTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -313,7 +314,6 @@ export function NoticeProvider({
     (input: NoticeInput) => {
       if (!input || !input.id) return;
       const id = input.id;
-      const nextSeq = ++seqRef.current;
       const normalizedDetail = normalizeDetail(input.detail);
       const sticky = Boolean(input.sticky);
       const durationMs = resolveDurationMs({
@@ -324,7 +324,41 @@ export function NoticeProvider({
 
       const prev = noticesRef.current;
       const existingIndex = prev.findIndex(item => item.id === id);
+      const existing = prev[existingIndex];
+      // Center tabs explicitly clear a loading fault on recovery. Runtime errors
+      // can also be user actions, so only merge those while still on screen.
+      const continuing = /^ca:[^:]+:load-error$/.test(id);
+      const mixed = id === 'desktop-runtime-error';
+      let action = input.action;
+      if ((continuing || mixed) && !sticky && (input.tone === 'error' || input.tone === 'warning')) {
+        const content = JSON.stringify([input.tone, input.title, normalizedDetail, action?.label, durationMs]);
+        const duplicate = backgroundFaults.current.get(id) === content && (continuing || (existing && !existing.exiting));
+        backgroundFaults.current.set(id, content);
+        if (action) {
+          const { label, onClick } = action;
+          action = {
+            label,
+            onClick: () => {
+              backgroundFaults.current.delete(id);
+              onClick();
+            },
+          };
+        }
+        if (duplicate) {
+          // Keep the latest retry closure, but don't extend the timer or revive a dismissed card.
+          if (action && existing && !existing.exiting) {
+            const next = prev.slice();
+            next[existingIndex] = { ...existing, action };
+            noticesRef.current = next;
+            setNotices(next);
+          }
+          return;
+        }
+      } else {
+        backgroundFaults.current.delete(id);
+      }
 
+      const nextSeq = ++seqRef.current;
       if (existingIndex !== -1) {
         // Update in place: preserve array position, React key, and DOM node.
         clearExitTimer(id);
@@ -334,7 +368,7 @@ export function NoticeProvider({
           tone: input.tone,
           title: input.title,
           detail: normalizedDetail,
-          action: input.action,
+          action,
           sticky,
           durationMs: input.durationMs,
           updatedSeq: nextSeq,
@@ -360,7 +394,7 @@ export function NoticeProvider({
         tone: input.tone,
         title: input.title,
         detail: normalizedDetail,
-        action: input.action,
+        action,
         sticky,
         durationMs: input.durationMs,
         updatedSeq: nextSeq,
@@ -381,6 +415,7 @@ export function NoticeProvider({
   );
 
   const dismissAll = useCallback(() => {
+    backgroundFaults.current.clear();
     const prev = noticesRef.current;
     if (prev.length === 0) return;
 
@@ -431,7 +466,14 @@ export function NoticeProvider({
   }, []);
 
   const contextValue = useMemo<NoticeContextValue>(
-    () => ({ notify, dismiss, dismissAll }),
+    () => ({
+      notify,
+      dismiss: id => {
+        backgroundFaults.current.delete(id);
+        dismiss(id);
+      },
+      dismissAll,
+    }),
     [notify, dismiss, dismissAll],
   );
 
@@ -618,7 +660,7 @@ export function NoticeLayer({ portalContainer, className }: NoticeLayerProps = {
   const internal = useContext(NoticeInternalContext);
   const t = useText();
 
-  if (!internal) return null;
+  if (!internal?.notices.length) return null;
 
   const target =
     portalContainer !== undefined

@@ -40,6 +40,7 @@ import { SettingsPanel, type CenterAdminTab, type DevicesSectionState, type Sett
 import { BotChats, type BotChatsArchiveBridge, type SendRecordsTarget } from './BotChats';
 import {
   CenterGate,
+  isCenterAccessError,
   openCenterManagement,
   useCenterConnection,
   useDesktopTheme,
@@ -48,9 +49,13 @@ import { targetApi } from './targetApi';
 import './DesktopShell.css';
 import {
   CenterAdminPanel,
+  CenterApiError,
+  clearCenterAdminCache,
   createBrokerCenterTransport,
   type CenterTransport,
 } from '../../../web/src/center-admin';
+import { getCenterAdminScopeKey } from '../../../web/src/center-admin/cache';
+import { clearPendingGoogleFlow } from '../../../web/src/center-admin/GoogleTab';
 import { humanizeError, useText } from '../../../web/src/ui';
 import { InlineBanner, Select, type SelectOption } from '../../../web/src/components/ui';
 import { hasOpenFloatingPopover } from '../../../web/src/components/ui/Overlay';
@@ -61,6 +66,11 @@ import { useNotice, type NoticeContextValue, type NoticeTone } from '../../../we
 type PrimaryView = 'chat' | 'tasks' | 'board';
 type ReturnableView = PrimaryView | 'files';
 type AppView = ReturnableView | 'pending' | 'settings' | 'center-admin';
+
+function sameCenterProfile(a: DesktopIdentity | null, b: DesktopIdentity | null): boolean {
+  return a?.profileId === b?.profileId && a?.kind === b?.kind &&
+    (a?.kind !== 'local' || a.targetDeviceId === b?.targetDeviceId);
+}
 
 function isPrimaryView(view: AppView): view is PrimaryView {
   return view === 'chat' || view === 'tasks' || view === 'board';
@@ -118,6 +128,7 @@ interface AppState {
   taskWaitingCount: number;
   settingsTab: SettingsTab;
   centerAdminTab: CenterAdminTab;
+  centerAccessDenied: boolean;
   profileTokens: Record<string, string>;
   devices: DevicesSectionState;
   archiveBridge: BotChatsArchiveBridge | null;
@@ -307,7 +318,7 @@ function DesktopFilesWorkspace({
     };
   }, [pendingPreview, transport, centerAvailable, onPreviewConsumed, notice, t]);
 
-  if (!centerAvailable || !transport) {
+  if (!transport) {
     return (
       <div className="desktop-center-view desktop-files-view">
         <div className="desktop-center-inner">
@@ -401,7 +412,6 @@ class App extends Component<AppProps, AppState> {
   private devicesMounted = true;
   private devicesRequestId = 0;
   private refreshingProfiles = false;
-  private lastRuntimeError: string | null = null;
   private pendingBotErrorShown = false;
   private lastPendingBotError: string | null = null;
   private centerAdminOpenerRef = createRef<HTMLButtonElement>();
@@ -455,17 +465,39 @@ class App extends Component<AppProps, AppState> {
     }
   }
 
-  private isCenterFilesAvailable(): boolean {
-    if (!isTauri()) return false;
-    if (this.state.identity?.kind === 'local') return false;
-    const center = this.props.centerConnection.status;
-    return Boolean(center && (center.state === 'ready' || center.centerUrl));
+  private canRequestCenter(): boolean {
+    return this.devicesMounted && !this.suppressRecovery && !this.state.centerAccessDenied &&
+      this.props.centerConnection.status?.state === 'ready' && this.props.api.transportConnected;
   }
 
-  private getDesktopFilesTransport(): CenterFilesTransport {
-    if (!this.desktopFilesTransport) {
-      this.desktopFilesTransport = createDesktopFilesTransport({
-        isAvailable: () => this.isCenterFilesAvailable(),
+  private clearCenterTransports(): void {
+    if (this.centerTransportCache) {
+      const scope = getCenterAdminScopeKey(this.centerTransportCache.transport);
+      clearCenterAdminCache(scope);
+      clearPendingGoogleFlow(scope);
+      this.centerTransportCache = null;
+    }
+    this.desktopFilesTransport = null;
+  }
+
+  private handleCenterFailure(error: unknown, read = true): never {
+    if (isCenterAccessError(error, read)) {
+      this.clearCenterTransports();
+      this.setState({ centerAccessDenied: true });
+    } else if (this.canRequestCenter() && this.props.api.identity?.kind === 'relay' &&
+        ['CENTER_OFFLINE', 'NOT_CONNECTED'].includes(toError(error).code)) {
+      this.props.api.setTransportConnected(false);
+      void this.props.centerConnection.checkCenter();
+    }
+    throw error;
+  }
+
+  private getDesktopFilesTransport(): CenterFilesTransport | null {
+    if (!isTauri() || this.state.identity?.kind === 'local' || this.suppressRecovery || this.state.centerAccessDenied ||
+        this.props.centerConnection.status?.state === 'disconnected') return null;
+    if (!this.desktopFilesTransport && this.canRequestCenter()) {
+      const files = createDesktopFilesTransport({
+        isAvailable: () => this.desktopFilesTransport === transport && this.canRequestCenter(),
         onSkipped: (skipped) => {
           this.props.notice.notify({
             id: 'desktop-files-skipped',
@@ -475,6 +507,22 @@ class App extends Component<AppProps, AppState> {
           });
         },
       });
+      const failed = (error: unknown): never => {
+        if (this.desktopFilesTransport === transport) this.handleCenterFailure(error);
+        throw error;
+      };
+      const transport: CenterFilesTransport = {
+        ...files,
+        list: params => files.list(params).catch(failed),
+        resolve: ids => files.resolve(ids).catch(failed),
+        getPolicy: () => files.getPolicy().catch(failed),
+        preview: id => files.preview(id).catch(failed),
+        pickAndUpload: progress => files.pickAndUpload!(progress).catch(failed),
+        download: (file, options) => files.download(file, options).catch(failed),
+        rename: (id, name) => files.rename(id, name).catch(failed),
+        remove: id => files.remove(id).catch(failed),
+      };
+      this.desktopFilesTransport = transport;
     }
     return this.desktopFilesTransport;
   }
@@ -517,26 +565,43 @@ class App extends Component<AppProps, AppState> {
   };
 
   private getCenterTransport(): CenterTransport | null {
-    const { api, centerConnection } = this.props;
+    const { api, t } = this.props;
     const identity = this.state.identity;
-    if (!identity || centerConnection.status?.state !== 'ready') {
-      this.centerTransportCache = null;
-      return null;
+    if (!identity || this.suppressRecovery || this.state.centerAccessDenied ||
+        this.props.centerConnection.status?.state === 'disconnected') return null;
+    const cached = this.centerTransportCache;
+    if (cached && cached.api === api && sameCenterProfile(cached.identity, identity)) {
+      return cached.transport;
     }
-    if (
-      this.centerTransportCache &&
-      this.centerTransportCache.api === api &&
-      this.centerTransportCache.identity === identity
-    ) {
-      return this.centerTransportCache.transport;
-    }
-    const transport = createBrokerCenterTransport((op, params) =>
-      (api.broker as (id: DesktopIdentity, op: string, params: Record<string, unknown>) => Promise<unknown>)(
-        identity,
-        op,
-        params,
-      ),
-    );
+    if (!this.canRequestCenter()) return null;
+    // Keep the panel's transport stable, but freeze the current generation before
+    // entering the broker queue so an old write cannot run on a new connection.
+    const transport: CenterTransport = {
+      request: async <T,>(...args: Parameters<CenterTransport['request']>) => {
+        const current = api.identity;
+        const requireConnection = () => {
+          if (!this.canRequestCenter() || this.centerTransportCache?.transport !== transport ||
+              !current || !sameCenterProfile(identity, current) || current !== api.identity) {
+            throw new CenterApiError('CENTER_OFFLINE', t('连接已中断，请恢复连接后重试。', 'Offline. Reconnect and try again.'), 503);
+          }
+          return current;
+        };
+        requireConnection();
+        const broker = createBrokerCenterTransport((op, params) =>
+          (api.broker as (id: DesktopIdentity, op: string, params: Record<string, unknown>) => Promise<unknown>)(
+            requireConnection(), op, params,
+          ),
+        );
+        try {
+          return await broker.request<T>(...args);
+        } catch (error) {
+          if (this.centerTransportCache?.transport === transport && current === api.identity) {
+            this.handleCenterFailure(error, args[0] === 'GET');
+          }
+          throw error;
+        }
+      },
+    };
     this.centerTransportCache = { api, identity, transport };
     return transport;
   }
@@ -664,6 +729,7 @@ class App extends Component<AppProps, AppState> {
       taskWaitingCount: 0,
       settingsTab: 'connection',
       centerAdminTab: 'providers',
+      centerAccessDenied: false,
       profileTokens: {},
       devices: emptyDevices,
       archiveBridge: null,
@@ -923,6 +989,7 @@ class App extends Component<AppProps, AppState> {
 
   componentDidMount(): void {
     this.unsub = this.props.api.subscribe(() => {
+      if (!sameCenterProfile(this.state.identity, this.props.api.identity)) this.clearCenterTransports();
       this.setState({
         profiles: this.props.api.snapshot ? this.props.api.snapshot.state.profiles : [],
         identity: this.props.api.identity,
@@ -930,8 +997,6 @@ class App extends Component<AppProps, AppState> {
       });
     });
     this.unsubErrors = this.props.api.subscribeErrors((message) => {
-      if (message === this.lastRuntimeError) return;
-      this.lastRuntimeError = message;
       this.pushErrorNotice('desktop-runtime-error', message);
     });
     this.unsubPending = this.props.api.subscribePending(this.schedulePendingRefresh);
@@ -945,6 +1010,7 @@ class App extends Component<AppProps, AppState> {
 
   componentWillUnmount(): void {
     this.devicesMounted = false;
+    this.clearCenterTransports();
     this.workspaceReturnFocusEl = null;
     this.props.onRegisterOpenBot?.(null);
     this.props.onRegisterOpenFiles?.(null);
@@ -976,13 +1042,13 @@ class App extends Component<AppProps, AppState> {
     }
     const a = prevState.identity;
     const b = this.state.identity;
-    if (a?.profileId !== b?.profileId || a?.kind !== b?.kind) {
+    if (!sameCenterProfile(a, b)) {
       this.devicesRequestId += 1;
       this.pendingBotErrorShown = false;
       this.lastPendingBotError = null;
       this.props.notice.dismiss('desktop-bot-deeplink');
       this.setState(
-        { devices: emptyDevices, pendingTarget: undefined, pendingBotTarget: undefined },
+        { devices: emptyDevices, pendingTarget: undefined, pendingBotTarget: undefined, centerAccessDenied: false },
         () => void this.loadDevices(),
       );
     } else if (!prevState.transportConnected && this.state.transportConnected) {
@@ -1041,6 +1107,9 @@ class App extends Component<AppProps, AppState> {
     }
     // 只采纳新快照，避免观察失败后被同一份过期 connected 快照反复激活。
     const center = this.props.centerConnection.status;
+    if (center?.state === 'disconnected' && prev.centerConnection.status?.state !== 'disconnected') {
+      this.clearCenterTransports();
+    }
     if (prev.centerConnection.status?.state === 'ready' && center?.state !== 'ready') {
       this.lastBrokerGeneration = undefined;
     }
@@ -1275,7 +1344,6 @@ class App extends Component<AppProps, AppState> {
       });
       // transport 连接以 status.phase === 'connected' 为准；不代表目标 Host 在线。
       this.props.api.setTransportConnected(status.phase === 'connected');
-      this.lastRuntimeError = null;
       this.props.notice.dismiss('desktop-runtime-error');
       this.setState({
         busy: false,
@@ -1301,6 +1369,7 @@ class App extends Component<AppProps, AppState> {
     this.actionInFlight = true;
     // 显式断开：禁止恢复探测在用户意图之外重新置真 transport。
     this.suppressRecovery = true;
+    this.clearCenterTransports();
     // 断开开始即封住旧身份（generation 增）并标记 transport 断开；保留队列 identity/目标。
     this.props.api.setTransportConnected(false);
     this.props.api.setIdentity({
@@ -1405,12 +1474,13 @@ class App extends Component<AppProps, AppState> {
     const status = this.state.status;
     const phaseLabel = phaseText(status, transportConnected, t);
     const center = this.props.centerConnection.status;
-    const centerInterrupted = center?.state !== 'ready' && !this.suppressRecovery;
+    const centerInterrupted = !this.suppressRecovery &&
+      (center?.state !== 'ready' || (identity?.kind === 'relay' && !transportConnected));
     const selectedProfile = this.state.profiles.find((p) => p.id === this.state.selectedProfileId) ?? null;
     const showDeviceSelector = this.state.view === 'pending' && !!identity;
     const records = this.sendRecordsNavigation();
     const railConn = this.deriveRailConnectionPhase(centerInterrupted);
-    const endpointLabel = center?.centerUrl || selectedProfile?.url || null;
+    const endpointLabel = this.props.centerConnection.centerUrl || selectedProfile?.url || null;
     return (
       <div className="desktop-shell">
         <nav className="desktop-rail" aria-label={t('主导航', 'Main navigation')}>
@@ -1464,18 +1534,21 @@ class App extends Component<AppProps, AppState> {
           </div>
           <div className="rail-spacer" />
           <div className="rail-group">
-            <ConnectionStatusPopover
-              phase={railConn.phase}
-              reason={railConn.reason}
-              endpointLabel={endpointLabel}
-              onRetry={() => this.checkConnection()}
-              retrying={this.state.checkingConnection}
-              onOpenSettings={() => this.openSettingsView('connection')}
-              compact
-              align="start"
-              side="top"
-              className="rail-conn-status"
-            />
+            <div className="rail-connection-slot" role="status">
+              <ConnectionStatusPopover
+                phase={railConn.phase}
+                reason={railConn.reason}
+                label={centerInterrupted ? t('暂时只读', 'Read only') : undefined}
+                endpointLabel={endpointLabel}
+                onRetry={() => this.checkConnection()}
+                retrying={this.state.checkingConnection}
+                onOpenSettings={() => this.openSettingsView('connection')}
+                compact
+                align="start"
+                side="top"
+                className="rail-conn-status"
+              />
+            </div>
             <ClientUpdateRailButton
               active={this.state.view === 'settings' && this.state.settingsTab === 'updates'}
               onOpen={() => this.openSettingsView('updates')}
@@ -1509,39 +1582,6 @@ class App extends Component<AppProps, AppState> {
           </div>
         </nav>
         <main className="app-workspace">
-          {centerInterrupted ? (
-            <InlineBanner
-              compact
-              tone="attention"
-              role="status"
-              className="center-recovery-banner"
-              title={
-                center?.state === 'disconnected'
-                  ? t('中心连接不可用', 'Center connection unavailable')
-                  : t('正在恢复中心连接…', 'Reconnecting to center…')
-              }
-              detail={t('当前为只读离线缓存，恢复连接后可继续操作。', 'Read-only offline cache; you can resume once reconnected.')}
-              actions={
-                <>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={this.state.checkingConnection}
-                    onClick={() => void this.checkConnection()}
-                  >
-                    {this.state.checkingConnection ? t('重连中…', 'Reconnecting…') : t('重试连接', 'Retry connection')}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => void this.disconnectCenter()}
-                  >
-                    {t('更换中心连接', 'Switch center')}
-                  </button>
-                </>
-              }
-            />
-          ) : null}
           <div className="workspace-body">
             {showDeviceSelector ? this.renderDeviceSelector() : null}
             {this.renderWorkspace(centerInterrupted)}
@@ -1670,7 +1710,7 @@ class App extends Component<AppProps, AppState> {
 
   private renderCenterAdminView(): ReactNode {
     const { t } = this.props;
-    const center = this.props.centerConnection.status;
+    const { centerUrl } = this.props.centerConnection;
     const centerTransport = this.getCenterTransport();
 
     const headerBar = (
@@ -1680,9 +1720,7 @@ class App extends Component<AppProps, AppState> {
           <span>{t('返回', 'Back')}</span>
         </button>
         <h2 className="desktop-settings-title">{t('中心管理', 'Center Admin')}</h2>
-        {center?.centerUrl ? (
-          <span className="metadata" title={center.centerUrl}>{center.centerUrl}</span>
-        ) : null}
+        <span className="metadata" title={centerUrl}>{centerUrl}</span>
       </header>
     );
 
@@ -1710,14 +1748,14 @@ class App extends Component<AppProps, AppState> {
     return (
       <div className="desktop-center-view">
         {headerBar}
+        {/* Scope caches by the authenticated transport, not the URL shared by different devices. */}
         <CenterAdminPanel
           transport={centerTransport}
-          filesTransport={this.isCenterFilesAvailable() ? this.getDesktopFilesTransport() : undefined}
+          filesTransport={this.getDesktopFilesTransport()}
           onQuoteFileInChat={this.handleQuoteFileInChat}
           activeTab={this.state.centerAdminTab}
           onTabChange={(centerAdminTab) => this.setState({ centerAdminTab })}
-          centerUrl={center?.centerUrl}
-          onOpenExternal={() => void openCenterManagement(center?.centerUrl)}
+          onOpenExternal={() => void openCenterManagement(centerUrl)}
           onOpenExternalUrl={(url) => openCenterManagement(url)}
           onConfigureBot={(deviceId, botId) => this.handleOpenBotConversation(deviceId, botId, 'profile')}
         />
@@ -1738,17 +1776,31 @@ class App extends Component<AppProps, AppState> {
     const primaryView: AppView =
       view === 'settings' || view === 'center-admin' ? this.state.returnView : view;
     const needsArchiveBridge = view === 'settings' && this.state.settingsTab === 'advanced';
-    const centerFilesAvailable = this.isCenterFilesAvailable();
-    const filesTransport = centerFilesAvailable ? this.getDesktopFilesTransport() : null;
+    const filesTransport = this.getDesktopFilesTransport();
+    const centerFilesAvailable = Boolean(filesTransport) && this.canRequestCenter();
 
     let overlayWorkspaceNode: ReactNode = null;
-    if (view === 'settings') {
+    if (this.state.centerAccessDenied && (view === 'center-admin' || view === 'files')) {
+      overlayWorkspaceNode = (
+        <div className="settings-empty-card">
+          <h4 role="alert">{t('中心访问权限已失效', 'Center access denied')}</h4>
+          <button type="button" className="primary-button" disabled={centerInterrupted}
+            onClick={() => this.setState({ centerAccessDenied: false })}>
+            {t('重试', 'Retry')}
+          </button>
+          <button type="button" className="quiet-button" onClick={() => this.openSettingsView('connection')}>
+            {t('连接设置', 'Connection settings')}
+          </button>
+        </div>
+      );
+    } else if (view === 'settings') {
       overlayWorkspaceNode = this.renderSettingsView();
     } else if (view === 'center-admin') {
       overlayWorkspaceNode = this.renderCenterAdminView();
     } else if (view === 'files') {
       overlayWorkspaceNode = (
         <DesktopFilesWorkspace
+          key={filesTransport ? identity?.profileId : undefined}
           transport={filesTransport}
           centerAvailable={centerFilesAvailable}
           isLocalDirect={identity?.kind === 'local'}
@@ -1827,7 +1879,7 @@ class App extends Component<AppProps, AppState> {
             onArchiveBridge={this.handleArchiveBridge}
             onOpenSendRecords={this.openSendRecords}
             onOpenCenterAdmin={this.openCenterAdminSettings}
-            filesTransport={filesTransport}
+            filesTransport={centerFilesAvailable ? filesTransport : null}
             quoteFileRequest={this.state.quoteFileRequest}
             onQuoteFileConsumed={this.handleQuoteFileConsumed}
           />

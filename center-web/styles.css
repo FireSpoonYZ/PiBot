@@ -134,6 +134,15 @@
   touch-action: manipulation;
 }
 .cw-icon-btn { font-size: var(--text-sm); }
+.cw-icon-btn.cw-retry {
+  color: var(--state-attention-ink);
+  background: var(--state-attention-soft);
+  padding-block: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.cw-retry svg, .cw-retry span:last-child { flex: none; }
+.cw-retry span:last-child { text-decoration: underline; text-underline-offset: 2px; }
 .cw-segmented-btn.is-active { color: var(--signal-primary); background: var(--surface-raised); }
 .cw-btn--primary { background: var(--signal-primary); color: var(--signal-primary-ink); padding-inline: var(--space-5); }
 .cw-btn--secondary { background: var(--surface-raised); color: var(--ink-primary); }

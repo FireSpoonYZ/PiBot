@@ -3,10 +3,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { CheckCircle2, ChevronRight, CircleAlert, Copy, ExternalLink, Loader2 } from 'lucide-react';
 import { ErrorNotice, errorText, useText } from '../../../web/src/ui';
-import type { DesktopClientStatus } from '../../../host-core/desktop-client.js';
+import type { DesktopCenterStatus, DesktopClientStatus } from '../../../host-core/desktop-client.js';
 import { hostAdopt, hostConnectLocal, hostControl, hostErrorCode, hostErrorText, hostPair, hostPairCode, hostStatus, hostWarningText, rawMessage, type HostPairResult, type HostStatus } from './hostService';
 import { readPaste } from '../../../web/src/pairingCode';
 import { ClientUpdateProvider } from '../../../web/src/ClientUpdateProvider';
+import { NoticeProvider } from '../../../web/src/notice';
 import {
   CLIENT_UPDATE_FOREGROUND_EVENT,
   CLIENT_UPDATE_RELEASE_PUBLISHED_EVENT,
@@ -81,34 +82,36 @@ type PairPhase = 'idle' | 'pairing' | 'connecting';
 type StepState = 'pending' | 'active' | 'done' | 'error';
 /** 配对成功后保留的设备凭据（仅存内存）：saved=是否已写入本机凭据存储。 */
 type PairedCreds = { result: HostPairResult; ca: string; saved: boolean };
-export type CenterStatus = {
-  state: 'disconnected' | 'connecting' | 'ready';
-  centerUrl: string;
-  clientId: string;
-  savedConnection?: SavedConnection;
+export type CenterStatus = DesktopCenterStatus & {
   /** center ready 时随轮询附带的 broker transport 快照（phase/generation/connection）；
    * 前端只采纳，不据此自动 connect。 */
   broker?: DesktopClientStatus;
 };
 type Props = { children: ReactNode; onInterrupted(): void; onDisconnected(): void };
-type WorkspaceConnection = { key: string; centerUrl: string; clientId: string; deviceId?: string };
+type WorkspaceConnection = { key: string; centerUrl: string; clientId: string; deviceId: string };
 
 const request = <T,>(op: string, params: object = {}) =>
   invoke<T>('desktop_request', { request: { op, params } });
 
-/** RPC 拥塞（host 忙）不是断线：poll/probe 遇 BUSY 保留已确认 status 继续原节奏。 */
-const isBusyCenterError = (error: unknown) => {
-  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
-  return code === 'RPC_BUSY' || code === 'BUSY';
-};
+const centerAccessErrors = new Set([
+  'UNAUTHORIZED', 'UNAUTHENTICATED', 'CONTROL_UNAUTHORIZED', 'REVOKED', 'OAUTH_ACCESS_REVOKED',
+  'CERTIFICATE_ERROR', 'CONTROL_IDENTITY_MISMATCH',
+]);
+
+export function isCenterAccessError(error: unknown, read = true): boolean {
+  const code = hostErrorCode(error);
+  return centerAccessErrors.has(code) || (read && code === 'FORBIDDEN');
+}
 
 type CenterConnection = {
+  centerUrl: string;
   status: CenterStatus | undefined;
   checkCenter: () => Promise<void>;
   disconnectCenter: () => Promise<void>;
   saveCenterCa: (ca: string) => Promise<void>;
 };
 const CenterConnectionContext = createContext<CenterConnection>({
+  centerUrl: '',
   status: undefined,
   checkCenter: () => Promise.resolve(),
   disconnectCenter: () => Promise.resolve(),
@@ -254,24 +257,38 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
   const statusRef = useRef(status);
   const workspaceRef = useRef(workspace);
 
-  /** 暂态保留工作区，收到断线状态时先封住旧 transport，再发布 UI 状态。 */
+  const closeWorkspace = () => {
+    onDisconnected();
+    workspaceRef.current = undefined;
+    setWorkspace(undefined);
+    autoAttempted.current = true;
+    localTried.current = true;
+  };
+
+  /** 普通档案断开保留离线队列；清除中心凭据或永久失败则销毁整个工作区。 */
   const applyStatus = (next: CenterStatus | undefined, connectedDeviceId?: string): void => {
-    let active = workspaceRef.current;
+    const active = workspaceRef.current;
     const savedDeviceId = next?.savedConnection && centerOrigin(next.savedConnection.url) === next.centerUrl
       ? next.savedConnection.deviceId
       : undefined;
-    const nextDeviceId = connectedDeviceId ?? savedDeviceId;
+    const broker = next?.broker?.connection;
+    const nextDeviceId = connectedDeviceId ?? savedDeviceId ?? (broker?.kind === 'relay' ? broker.deviceId : undefined);
     if (active && next && (
+      (next.state === 'disconnected' && (next.error || !next.savedConnection)) ||
       active.clientId !== next.clientId ||
-      (next.centerUrl && active.centerUrl !== next.centerUrl) ||
-      (active.deviceId && nextDeviceId && active.deviceId !== nextDeviceId)
+      active.centerUrl !== next.centerUrl ||
+      (nextDeviceId && active.deviceId !== nextDeviceId)
     )) {
-      onDisconnected();
-      active = undefined;
-      workspaceRef.current = undefined;
-      setWorkspace(undefined);
+      closeWorkspace();
+      if (next.error) setError({
+        title: t('中心连接已断开', 'Center disconnected'),
+        description: next.error.message,
+        detail: next.error.code,
+      });
     }
-    if (next?.state === 'ready' && !active) {
+    // A cached ready flag alone is not proof that the same device reconnected.
+    if (next?.state === 'ready' && (!nextDeviceId || (!active && !connectedDeviceId && userDisconnected()))) next = undefined;
+    if (next?.state === 'ready' && nextDeviceId && !workspaceRef.current) {
       const connection = {
         key: JSON.stringify([next.centerUrl, next.clientId, nextDeviceId]),
         centerUrl: next.centerUrl,
@@ -280,12 +297,23 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       };
       workspaceRef.current = connection;
       setWorkspace(connection);
-    } else if (active && next?.state !== 'ready' && statusRef.current?.state === 'ready') {
+    } else if (workspaceRef.current && next?.state !== 'ready' && statusRef.current?.state === 'ready') {
       onInterrupted();
     }
     statusRef.current = next;
     setStatus(next);
     if (next) setSaved(next.savedConnection);
+  };
+
+  const applyReadFailure = (failure: unknown) => {
+    const code = hostErrorCode(failure);
+    // RPC 拥塞不是断线；明确的拒绝也不能降级为可恢复的只读缓存。
+    if (code === 'RPC_BUSY' || code === 'BUSY') return;
+    if (isCenterAccessError(failure)) {
+      closeWorkspace();
+      setError({ title: t('中心拒绝连接', 'Center connection rejected'), description: rawMessage(failure), detail: code });
+    }
+    applyStatus(undefined);
   };
 
   /** center ready 时顺带读取 broker transport 快照（仅多一次本地 sidecar 读）。 */
@@ -295,7 +323,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     try {
       const broker = await request<DesktopClientStatus>('status');
       return { ...next, broker };
-    } catch {
+    } catch (failure) {
+      if (isCenterAccessError(failure)) throw failure;
       return next;
     }
   };
@@ -311,7 +340,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       const next = await readStatus({ probe: true });
       if (issued === epoch.current && read === statusRead.current) applyStatus(next);
     } catch (failure) {
-      if (!isBusyCenterError(failure) && issued === epoch.current && read === statusRead.current) applyStatus(undefined);
+      if (issued === epoch.current && read === statusRead.current) applyReadFailure(failure);
     }
   };
 
@@ -384,7 +413,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       try {
         const next = await readStatus();
         if (live && issued === epoch.current && read === statusRead.current) {
-          const conn = !autoAttempted.current && !workspaceRef.current ? next.savedConnection : undefined;
+          const conn = !autoAttempted.current && !workspaceRef.current && !userDisconnected() ? next.savedConnection : undefined;
           applyStatus(next);
           if (conn) {
             setUrl((prev) => prev || conn.url);
@@ -410,7 +439,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           }
         }
       } catch (failure) {
-        if (!isBusyCenterError(failure) && live && issued === epoch.current && read === statusRead.current) applyStatus(undefined);
+        if (live && issued === epoch.current && read === statusRead.current) applyReadFailure(failure);
       }
       if (live) setPolled(true);
       if (live) timer = setTimeout(poll, 1000);
@@ -911,18 +940,18 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     disconnecting.current = true;
     localStorage.setItem(USER_DISCONNECTED_KEY, '1');
     epoch.current += 1;
-    autoAttempted.current = true;
-    onInterrupted();
+    closeWorkspace();
     statusRef.current = undefined;
     setStatus(undefined);
+    setBusy(true);
+    setError('');
     try {
-      const next = await request<CenterStatus>('center_disconnect');
-      onDisconnected();
-      workspaceRef.current = undefined;
-      setWorkspace(undefined);
-      applyStatus(next);
+      applyStatus(await request<CenterStatus>('center_disconnect'));
+    } catch (failure) {
+      setError(t('无法确认已断开中心连接：', 'Could not confirm disconnection: ') + rawMessage(failure));
     } finally {
       disconnecting.current = false;
+      setBusy(false);
     }
   };
 
@@ -931,6 +960,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
     if (!savedConn) {
       throw new Error(t('请先连接中心后再保存自定义 CA 证书。', 'Connect to a center first before saving a custom CA certificate.'));
     }
+    const issued = epoch.current;
+    const active = workspaceRef.current;
     const trimmed = nextCa.trim();
     const next = await request<CenterStatus>('center_connect', {
       url: savedConn.url,
@@ -938,6 +969,8 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
       deviceToken: '',
       ...(trimmed ? { ca: trimmed } : {}),
     });
+    if (issued !== epoch.current || active !== workspaceRef.current) return;
+    statusRead.current += 1;
     setCa(trimmed);
     applyStatus(next, savedConn.deviceId);
   };
@@ -967,9 +1000,9 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
 
   if (workspace) {
     return (
-      <CenterConnectionContext.Provider value={{ status, checkCenter: probe, disconnectCenter, saveCenterCa }}>
+      <CenterConnectionContext.Provider value={{ centerUrl: workspace.centerUrl, status, checkCenter: probe, disconnectCenter, saveCenterCa }}>
         <ClientUpdateProvider key={workspace.key} request={desktopUpdateRequest} ready={status?.state === 'ready'} centerKey={workspace.key}>
-          {children}
+          <NoticeProvider>{children}</NoticeProvider>
         </ClientUpdateProvider>
       </CenterConnectionContext.Provider>
     );
