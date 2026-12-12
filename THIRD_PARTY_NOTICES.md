@@ -263,7 +263,7 @@ plus the pinned Tauri Android stack:
   (`kotlin-stdlib`, Apache-2.0).
 - **AndroidX/JVM libraries added for the UI process**: `androidx.startup:startup-runtime`
   **1.2.0**, `androidx.lifecycle:lifecycle-process` **2.10.0**,
-  `androidx.webkit:webkit` **1.12.0** and
+  `androidx.webkit:webkit` **1.12.0**, `androidx.exifinterface:exifinterface` **1.4.2** and
   `com.fasterxml.jackson.core:jackson-databind` **2.15.3** (Apache-2.0).
 - **QR scanning (pairing-code scan, no Google services)**:
   `com.journeyapps:zxing-android-embedded` **4.3.0** (Apache-2.0) and its dependency

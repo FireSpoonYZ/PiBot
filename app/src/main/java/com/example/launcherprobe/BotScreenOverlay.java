@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.graphics.Outline;
+import android.graphics.PointF;
 import android.graphics.SurfaceTexture;
 import android.os.Binder;
 import android.os.Handler;
@@ -17,6 +18,7 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.webkit.WebView;
@@ -59,6 +61,7 @@ final class BotScreenOverlay implements TextureView.SurfaceTextureListener {
     private boolean bound;
     private boolean paused;
     private MotionEvent lastTouch;
+    private PointF tapStart;
     private float cornerRadiusPx;
     /** 每次 open 递增；前端用它丢弃过期会话的 layout/close，避免旧页面关掉新画面。 */
     private int sessionId;
@@ -267,11 +270,46 @@ final class BotScreenOverlay implements TextureView.SurfaceTextureListener {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadiusPx);
             }
         });
-        texture = new TextureView(activity);
+        texture = new TextureView(activity) {
+            private final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                if (!handleTouch(event)) {
+                    tapStart = null;
+                    return false;
+                }
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1) {
+                    tapStart = null;
+                } else if (action == MotionEvent.ACTION_DOWN) {
+                    tapStart = new PointF(event.getX(), event.getY());
+                } else if (tapStart != null) {
+                    if (event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()
+                            || movedBeyondSlop(event)) {
+                        tapStart = null;
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        tapStart = null;
+                        performClick();
+                    }
+                }
+                return true;
+            }
+
+            private boolean movedBeyondSlop(MotionEvent event) {
+                for (int i = 0; i < event.getHistorySize(); i++) {
+                    if (PointF.length(event.getHistoricalX(i) - tapStart.x,
+                            event.getHistoricalY(i) - tapStart.y) > touchSlop) return true;
+                }
+                return PointF.length(event.getX() - tapStart.x, event.getY() - tapStart.y) > touchSlop;
+            }
+
+            @Override public boolean performClick() {
+                return super.performClick();
+            }
+        };
         texture.setAlpha(0f);
         texture.setContentDescription("Bot 屏幕画面，接管后可触摸操作");
         texture.setSurfaceTextureListener(this);
-        texture.setOnTouchListener((view, event) -> handleTouch(event));
         container.addView(texture, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
         content.addView(container, new FrameLayout.LayoutParams(1, 1));
     }
@@ -312,7 +350,6 @@ final class BotScreenOverlay implements TextureView.SurfaceTextureListener {
             lastTouch.recycle();
             lastTouch = null;
             if (texture.getParent() != null) texture.getParent().requestDisallowInterceptTouchEvent(false);
-            if (action == MotionEvent.ACTION_UP) texture.performClick();
         }
         return true;
     }
@@ -352,6 +389,7 @@ final class BotScreenOverlay implements TextureView.SurfaceTextureListener {
 
     /** 隐藏、暂停或关闭时补一个 CANCEL，避免虚拟屏上残留按下的指针。 */
     private void cancelGesture() {
+        tapStart = null;
         if (lastTouch == null) return;
         lastTouch.setAction(MotionEvent.ACTION_CANCEL);
         sendTouch(lastTouch);
