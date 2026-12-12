@@ -1,5 +1,6 @@
 // 内置本机 Host（pibot-host 启动器）的 Tauri 命令封装。
 // 所有者密码与设备令牌只经 invoke 参数传给 Rust，再由 Rust 通过 stdin 交给启动器；不写 localStorage / 日志。
+import { pairingCodeError } from '../../../web/src/pairingCode';
 import { invoke } from '@tauri-apps/api/core';
 
 /** 启动器 `status` 输出（契约 §3/C5），Rust 侧额外附带 `hostname`。 */
@@ -158,42 +159,26 @@ type Translate = (zh: string, en: string) => string;
 
 /** 启动器错误码 → 用户可读文案。 */
 export function hostErrorText(error: unknown, t: Translate): string {
-  switch (hostErrorCode(error)) {
+  const code = hostErrorCode(error);
+  const pairingError = pairingCodeError(code, t);
+  if (pairingError) return pairingError;
+  switch (code) {
     case 'OWNER_AUTH_FAILED':
       return t('所有者密码不正确', 'Incorrect owner password');
     case 'CENTER_UNREACHABLE':
       return t('无法连接中心', 'Cannot reach the center');
     case 'CENTER_CERT_UNTRUSTED':
       return t(
-        '能连上中心，但本机不信任它的证书。中心使用自签或私有 CA 时，请所有者在管理页「添加设备」窗口展开「私有 CA 证书」保存中心的 CA，再重新生成配对码；用所有者密码配对时，在「本机名称与证书」里填写 CA。',
-        'The center answered, but this computer does not trust its certificate. If the center uses a self-signed or private CA, the owner should save that CA under “Private CA certificate” in the center’s “Add device” window and generate a new pairing code; when pairing with the owner password, enter the CA under “Computer name and certificate”.',
+        '本机不信任中心证书。请核对后在「设备 → 更多操作 → 私有 CA 证书」保存 CA 并重新生成配对码；用所有者密码配对时在「本机名称与证书」填写 CA。',
+        'The certificate is not trusted. Verify and save the CA under Devices → More actions → Private CA, then generate a new code. For password pairing, enter it under “Computer name and certificate”.',
       );
     case 'ALREADY_CONFIGURED':
       return t('本机已配对过中心', 'This computer is already paired with a center');
-    case 'NOT_A_PAIRING_CODE':
-      return t('这不是配对码。请在中心管理页的“设备与 Bot”点击“添加设备”获取。', 'That is not a pairing code. Get one from “Add device” on the center’s Devices page.');
-    case 'INVALID_PAIRING_CODE':
-      return t('配对码不完整或已损坏，请重新复制完整的配对码。', 'The pairing code is incomplete or damaged. Copy the whole code again.');
-    case 'UNSUPPORTED_PAIRING_CODE':
-      return t('此配对码来自更新版本的中心，请先更新 PiBot。', 'This pairing code comes from a newer center. Update PiBot first.');
-    case 'PAIRING_CODE_INVALID':
-      return t('配对码无效，请在中心重新生成。', 'The pairing code is not valid. Generate a new one on the center.');
-    case 'PAIRING_CODE_USED':
-      return t('配对码已被使用，请在中心重新生成。', 'The pairing code has already been used. Generate a new one on the center.');
-    case 'PAIRING_CODE_EXPIRED':
-      return t('配对码已过期（10 分钟有效），请在中心重新生成。', 'The pairing code has expired (it is valid for 10 minutes). Generate a new one on the center.');
-    case 'PAIRING_CODE_REVOKED':
-      return t(
-        '配对码已作废：中心的“添加设备”窗口被关闭了。复制配对码后请保持该窗口打开，直到配对完成；需要的话重新生成一个。',
-        'The pairing code was voided because the “Add device” window on the center was closed. Keep that window open until pairing finishes, and generate a new code if needed.',
-      );
     case 'DEVICE_ALREADY_REGISTERED':
       return t(
-        '中心上已有这台电脑的设备记录，新配对码不能顶替它。若本机仍保存着凭据，请用“用本机身份连接”；否则请所有者在中心“设备与 Bot”里点该设备的“重新配对”，并使用生成的专属配对码。',
-        'The center already has a record for this computer, and a new pairing code cannot replace it. If this computer still holds its credentials, use “Connect with this computer’s identity”; otherwise the owner should click “Re-pair” on that device in the center and use the code it generates.',
+        '电脑已登记。请用「用本机身份连接」；如已丢失凭据，请所有者在「设备」页打开该电脑的更多菜单，选择「重新扫码绑定」。',
+        'This computer is registered. Connect with its local identity, or ask the owner to choose “Re-pair via QR” in its menu under Devices if the credentials are lost.',
       );
-    case 'PAIRING_CODE_DEVICE_MISMATCH':
-      return t('这个配对码是为另一台设备生成的，不能用于本机。请在中心为本机重新生成。', 'This pairing code was issued for a different device and cannot be used here. Generate one for this computer on the center.');
     case 'CENTER_UNSUPPORTED':
       return t('该中心版本尚不支持配对码，请升级中心，或展开“其他连接方式”使用所有者密码配对。', 'This center does not support pairing codes yet. Upgrade the center, or use the owner password under “Other ways to connect”.');
     case 'RATE_LIMITED':

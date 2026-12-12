@@ -52,7 +52,7 @@ final class PairingCode {
                         "此配对码来自更新版本的中心，请先更新 pibot");
             }
             throw new BridgeException("NOT_A_PAIRING_CODE", "not-sent",
-                    "这不是配对码。请在中心管理页的「设备与 Bot」点击「添加设备」获取");
+                    "这不是配对码。请在中心管理的「设备 → 配对设备」获取");
         }
         if (compact.length() > MAX_CODE_CHARS) throw damaged();
 

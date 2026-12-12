@@ -1184,7 +1184,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             val prompt = if (clipboardGroup) {
                 hostActivity.getString(R.string.clipboard_sync_scan_prompt)
             } else {
-                "对准中心管理页「添加设备」里的二维码"
+                "扫描「设备 → 配对设备」或网页登录二维码"
             }
             val intent = ScanOptions()
                 .setCaptureActivity(PairingScanActivity::class.java)

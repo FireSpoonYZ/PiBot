@@ -1130,7 +1130,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
-          placeholder={t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码（pibot1. 开头）并粘贴到这里', 'Get a pairing code (starting with pibot1.) from “Center Admin → Devices → Add device” and paste it here')}
+          placeholder={t('粘贴配对码（pibot1. 开头）', 'Paste a pairing code starting with pibot1.')}
           onChange={(event) => onPairCodeChange(event.target.value)}
         />
       </label>
@@ -1214,7 +1214,7 @@ export function CenterGate({ children, onInterrupted, onDisconnected }: Props) {
           <h1>{t('连接 pibot 中心', 'Connect to pibot Center')}</h1>
           <p className="gate-subtitle">
             {hostAvailable
-              ? t('在已登录端「中心管理 → 设备 → 添加设备」获取配对码，粘贴即可一键绑定本机', 'Get a pairing code in “Center Admin → Devices → Add device” and paste it to bind this computer')
+              ? t('在「中心管理 → 设备 → 配对设备」复制配对码，粘贴后自动连接。', 'Copy a code from Center Admin → Devices → Pair Device. Paste it to connect.')
               : t('统一管理多端智能体、模型、插件与记忆', 'Manage agents, models, plugins and memory across devices')}
           </p>
         </div>

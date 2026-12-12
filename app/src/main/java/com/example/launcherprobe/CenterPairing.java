@@ -418,12 +418,11 @@ final class CenterPairing {
         }
         if ("PAIRING_CODE_REVOKED".equals(code)) {
             return new BridgeException(code, "not-sent",
-                    "配对码已作废：中心的「添加设备」窗口被关闭了。复制或扫描后请保持该窗口打开，直到配对完成；需要的话重新生成");
+                    "配对码已作废，请在中心重新生成");
         }
         if ("DEVICE_ALREADY_REGISTERED".equals(code)) {
             return new BridgeException(code, "not-sent",
-                    "中心上已有这台设备的记录，新配对码不能顶替它。请所有者在管理页「设备与 Bot」里点该设备的"
-                            + "「重新配对」，使用生成的专属配对码");
+                    "设备已登记。请所有者在「设备」页打开对应设备的更多菜单，选择「重新扫码绑定」");
         }
         if ("PAIRING_CODE_DEVICE_MISMATCH".equals(code)) {
             return new BridgeException(code, "not-sent", "这个配对码是为另一台设备生成的，不能用于本机。请在中心为本机重新生成");
@@ -473,8 +472,7 @@ final class CenterPairing {
     static BridgeException transportFailure(Throwable failure) {
         if (isCertificateFailure(failure)) {
             return new BridgeException("CENTER_CERT_UNTRUSTED", "not-sent",
-                    "能连上中心，但本机不信任它的证书。中心使用自签或私有 CA 时，请所有者在管理页「添加设备」窗口保存"
-                            + "私有 CA 后重新生成配对码；用所有者密码配对时，在 CA 证书栏填写它");
+                    "本机不信任中心证书。请核对后在「设备 → 更多操作 → 私有 CA 证书」保存 CA 并重新生成配对码；用所有者密码配对时在 CA 证书栏填写");
         }
         return new BridgeException("CENTER_UNREACHABLE", "not-sent", "无法连接中心");
     }

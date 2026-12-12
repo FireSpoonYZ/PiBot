@@ -7,7 +7,7 @@ import { useCenterConnection } from './CenterGate';
 import { mobileClientRequest, mobileHaptic, onboardingAction, onboardingStatus, scanPairingCode } from './tauri-host';
 import { BotHost, type HostSnapshot, type OnboardingActionName, type OnboardingStatus, type PairCenterResult } from './index';
 import { Badge, Disclosure, Row, Section, SettingsSheet, StatusLine } from '../bot-settings/primitives';
-import { readScannedCode } from '../pairingCode';
+import { pairingCodeError, readScannedCode } from '../pairingCode';
 import { ErrorNotice, errorText, splitErrorCode, useText } from '../ui';
 import { useConnectionPhaseContext } from '../connection';
 import { useNotice } from '../notice';
@@ -553,7 +553,7 @@ function PairCenterForm({ onDone }: { onDone?: () => void }) {
 }
 
 /**
- * 配对码配对：扫描中心管理页「添加设备」里的二维码，或粘贴配对码；识别出完整的码就自动配对。
+ * 配对码配对：扫描中心管理页「配对设备」里的二维码，或粘贴配对码；识别出完整的码就自动配对。
  * 地址、一次性密钥与私有 CA 都在码里，由原生解码——这里只持有用户粘贴/扫到的原文，成功即清除。
  * 失败在本表单里按原生给的说明展示（见 CenterGate.pairWithCode），不走通用归类。
  */
@@ -730,8 +730,8 @@ function PairCodeForm({
     <>
       <div className="hst-row-static">
         <span className="ob-note">
-          {t('在中心管理页的「设备与 Bot」点击「添加设备」扫描二维码绑定，或扫描网页端登录二维码；也可粘贴配对码。',
-            'Scan a device pairing QR from Center Admin → Devices, scan a web login QR, or paste a pairing code below.')}
+          {t('在中心管理的「设备 → 配对设备」扫码或复制配对码。也可扫描网页登录二维码。',
+            'Scan or copy a code from Center Admin → Devices → Pair Device. You can also scan a web login QR code.')}
         </span>
       </div>
       <div className="hst-actions">
@@ -816,37 +816,19 @@ function failureOf(error: unknown): { code: string; message: string } {
 
 type Translate = (zh: string, en: string) => string;
 
-/**
- * 原生给的说明是中文：已知错误码按界面语言改用这里的文案，其余（带细节的 CENTER_ERROR、凭据/参数错误等）
- * 原样显示原生说明。码 → 文案与原生 CenterPairing / PairingCode 一一对应，改一处要改两处。
- */
+/** 未识别的错误保留原生说明。 */
 function failureText(failure: { code: string; message: string }, t: Translate): string {
+  const pairingError = pairingCodeError(failure.code, t);
+  if (pairingError) return pairingError;
   switch (failure.code) {
     case 'CAMERA_DENIED':
       return t('没有相机权限。请在系统设置里允许相机，或直接粘贴配对码', 'No camera permission. Allow the camera in system settings, or paste the pairing code instead.');
-    case 'NOT_A_PAIRING_CODE':
-      return t('这不是配对码。请在中心管理页的「设备与 Bot」点击「添加设备」获取', 'That is not a pairing code. Get one from “Add device” on the center’s Devices page.');
-    case 'INVALID_PAIRING_CODE':
-      return t('配对码不完整或已损坏，请重新复制完整的配对码', 'The pairing code is incomplete or damaged. Copy the whole code again.');
-    case 'UNSUPPORTED_PAIRING_CODE':
-      return t('此配对码来自更新版本的中心，请先更新 pibot', 'This pairing code comes from a newer center. Update pibot first.');
-    case 'PAIRING_CODE_INVALID':
-      return t('配对码无效，请在中心重新生成', 'The pairing code is not valid. Generate a new one on the center.');
-    case 'PAIRING_CODE_USED':
-      return t('配对码已被使用，请在中心重新生成', 'The pairing code has already been used. Generate a new one on the center.');
-    case 'PAIRING_CODE_EXPIRED':
-      return t('配对码已过期（10 分钟有效），请在中心重新生成', 'The pairing code has expired (it is valid for 10 minutes). Generate a new one on the center.');
-    case 'PAIRING_CODE_REVOKED':
-      return t('配对码已作废：中心的「添加设备」窗口被关闭了。复制或扫描后请保持该窗口打开，直到配对完成；需要的话重新生成',
-        'The pairing code was voided because the “Add device” window on the center was closed. Keep that window open until pairing finishes, and generate a new code if needed.');
-    case 'PAIRING_CODE_DEVICE_MISMATCH':
-      return t('这个配对码是为另一台设备生成的，不能用于本机。请在中心为本机重新生成', 'This pairing code was issued for a different device and cannot be used here. Generate one for this phone on the center.');
     case 'DEVICE_ALREADY_REGISTERED':
-      return t('中心上已有这台设备的记录，新配对码不能顶替它。请所有者在管理页「设备与 Bot」里点该设备的「重新配对」，使用生成的专属配对码',
-        'The center already has a record for this device, and a new pairing code cannot replace it. The owner should click “Re-pair” on that device in the center’s Devices page and use the code it generates.');
+      return t('设备已登记。请所有者在「设备」页打开对应设备的更多菜单，选择「重新扫码绑定」',
+        'This device is registered. Ask the owner to choose “Re-pair via QR” in its menu under Devices.');
     case 'CENTER_CERT_UNTRUSTED':
-      return t('能连上中心，但本机不信任它的证书。中心使用自签或私有 CA 时，请所有者在管理页「添加设备」窗口保存私有 CA 后重新生成配对码；用所有者密码配对时，在 CA 证书栏填写它',
-        'The center answered, but this phone does not trust its certificate. If the center uses a self-signed or private CA, the owner should save that CA in the center’s “Add device” window and generate a new pairing code; when pairing with the owner password, enter the CA in the CA PEM field.');
+      return t('本机不信任中心证书。请核对后在「设备 → 更多操作 → 私有 CA 证书」保存 CA 并重新生成配对码；用所有者密码配对时在 CA 证书栏填写',
+        'The certificate is not trusted. Verify and save the CA under Devices → More actions → Private CA, then generate a new code. For password pairing, enter it in the CA PEM field.');
     case 'CENTER_UNREACHABLE':
       return t('无法连接中心', 'Cannot reach the center');
     case 'CENTER_UNSUPPORTED':
