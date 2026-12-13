@@ -1443,7 +1443,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 ### 与 Host 的关系
 
 - **Host 没搬家**：默认 Java 进程里仍是用户显式启动的 specialUse FGS，Host 本体在它拉起的受监督 Node Mobile 子进程里运行；`files/bot-host`、`bot_host_credentials`、`bot_host_voice(_secrets)` 路径与语义不变；公开 v2 方法仍 **35 个**，不新增 HTTP/中继线路。
-- **界面在独立进程**：`:tauri_ui`（Tauri 2.12.5 / wry 0.57 的 Android 退出路径会 `std::process::exit`，同进程会杀死 Host）。UI 经私有、非导出、同 UID 校验的 Binder 服务打开 socket FD，业务走 JSONL；可调操作限定为既有 Host 数据操作加 `uiSettings`/`pause`，`start`/`stop`/`openLegacy`/`reconnect`/`hide` 是 UI 本地动作，不是 Host 方法。
+- **界面在独立进程**：`:tauri_ui`（Tauri 2.13.1 / wry 0.58 的 Android 退出路径会 `std::process::exit`，同进程会杀死 Host）。UI 经私有、非导出、同 UID 校验的 Binder 服务打开 socket FD，业务走 JSONL；可调操作限定为既有 Host 数据操作加 `uiSettings`/`pause`，`start`/`stop`/`openLegacy`/`reconnect`/`hide` 是 UI 本地动作，不是 Host 方法。
 - **有界协议**：40 MiB 行/请求、Node/Java 桥 64 个在途普通请求（`BRIDGE_MAX_CONTROL_CALLS = 64`，M18 原为 8）、32 帧/80 MiB 事件预算（M18 原为 8 帧）、保留 `pause`/`cancelObservation`/清理通道、25 s 请求与 5 s 绑定截止、按 generation 的投递身份、单一原生事件代理与最多一个等待 ACK 的事件帧。
 - **生命周期**：关闭界面/观察/EOF 只释放该会话的观察与语音捕获，不调用 manager 的 stop/suspend；Host 只在用户显式停止 FGS 或显式操作时结束，不自动重启、不重放已受理请求。
 - **语音**：沿用原冻结 botId/requestId 一次提交与事件形状；新增按 botId/requestId 限定作用域的 finish/cancel 重载，迟到回调不会取消他人捕获。
@@ -1452,7 +1452,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 - `host-core/build-mobile.js --sdk-path` 使用 Cargo 依赖图生成 SDK include。本地 Gradle 与 CI 都在片段缺失时运行该命令。正常构建按所选 ABI 用 NDK 交叉编译并检查 16 KiB ELF 对齐，同时生成 Kotlin、Web 资源与完整的 Rust 依赖许可。 [Android 构建接线](../mobile/README.md#构建与先决条件)
 - **依赖法务资源**：`app/build.gradle` 的 `android.packaging.resources` 仅从 AGP 默认排除集中移除 8 个路径（`/META-INF/LICENSE`、`/META-INF/LICENSE.txt`、`/META-INF/NOTICE`、`/META-INF/NOTICE.txt`、`/LICENSE`、`/LICENSE.txt`、`/NOTICE`、`/NOTICE.txt`），并用标准 `merges` 合并同名文件；签名/MANIFEST 等默认排除与 `jniLibs.useLegacyPackaging` 不变，不用 `pickFirst`、不手拼替代文本。已限定验收：删掉生成片段后双 ABI `assembleDebug`+`assembleDebugAndroidTest` exit 0、片段自动重建且字节一致；新 APK 相对上一验收包仅多 `META-INF/LICENSE`、`META-INF/LICENSE.txt`、`META-INF/NOTICE` 三个条目，全部原条目（DEX/.so/assets/res）按相同 ZIP 顺序单次解压 SHA256 完全一致；4 个 Jackson 2.15.3 依赖的 `META-INF/LICENSE`/`NOTICE` 共 8 项均含于合并文本；zipalign `-P16` 与原签名通过。APK 工作流已加 Rust stable + 双 target 准备，但**远端 GitHub Actions 仍未实际运行**。
-- `CARGO_LICENSE_FALLBACKS`（`build-desktop.js`，Android 同样复用）只对精确 `package@version` + 声明串生效：Android 图会命中既有的 `alloc-stdlib@0.3.0`、`selectors@0.38.0` 等桌面期映射，以及 M18 新增的 `jni-sys-macros@0.4.1`、`ndk-context@0.1.1`、`ndk@0.9.0`、`ndk-sys@0.6.0+11769913`（均 MIT OR Apache-2.0，文本见 `licenses/android/` 或 `licenses/desktop/`）。只有确实缺失且无精确映射的 license 才硬失败。
+- `CARGO_LICENSE_FALLBACKS`（`build-desktop.js`，Android 同样复用）只对精确 `package@version` + 声明串生效：Android 图会命中既有的 `alloc-stdlib@0.3.0`、`selectors@0.41.0` 等桌面期映射，以及 M18 新增的 `jni-sys-macros@0.4.1`、`ndk-context@0.1.1`、`ndk@0.9.0`、`ndk-sys@0.6.0+11769913`（均 MIT OR Apache-2.0，文本见 `licenses/android/` 或 `licenses/desktop/`）。只有确实缺失且无精确映射的 license 才硬失败。
 
 ### 验收范围（父限定）
 

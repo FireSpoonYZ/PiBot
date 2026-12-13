@@ -34,7 +34,7 @@ M18（Tauri Android 外壳）已交付并获父助手限定范围验收，交付
 ## 组成：现有 APK 内的一块界面，不是第二个应用
 
 - 沿用原 Gradle APK：`applicationId`/`namespace` 仍为 `com.example.launcherprobe`，原签名、原数据路径、原 Android 能力全部保留；没有生成第二个应用工程，也没有修改 vendored 的 Tauri Android SDK。
-- `mobile/src-tauri/`：Rust crate `e-launcher-mobile`（`[lib] name = "e_launcher_mobile"`，`cdylib`），固定 `tauri = 2.12.5`、`tauri-build = 2.7.4`，启用 `custom-protocol` 让前端资源编进库。
+- `mobile/src-tauri/`：Rust crate `e-launcher-mobile`（`[lib] name = "e_launcher_mobile"`，`cdylib`），固定 `tauri = 2.13.1`、`tauri-build = 2.8.1`，启用 `custom-protocol` 让前端资源编进库。
 - `mobile/web/`：Tauri 前端的唯一入口（`HashRouter` + 既有 `web/src/Host` 的 `HostPage`，`persistentPending`），并新增“其他设备”远端页（见下节）；`mobile/web/src/mobile.css` 只补工具栏、滚动区与`.remote-client` 受限容器，复用 `web/src/styles.css` 与 `desktop/web/src/app.css`。
 - `vite.mobile.config.ts` 把 `mobile/web` 构建到 `mobile/build/web`（`tauri.conf.json` 的 `frontendDist` 是 `../build/web`）。
 - `app/build.gradle` 的 `buildMobileUi` 任务产出 Rust cdylib、wry/tauri 生成的 Kotlin，以及作为 Gradle assets 源根 `app/build/generated/assets/tauri/` 内的 Rust 通知（APK 内 asset 路径为根目录下的 `THIRD_PARTY_NOTICES.txt`）。

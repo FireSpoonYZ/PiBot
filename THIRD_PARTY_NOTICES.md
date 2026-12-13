@@ -251,8 +251,8 @@ SOFTWARE.
 The APK now also ships a second UI process built from this repository's own frontend
 plus the pinned Tauri Android stack:
 
-- **Rust**: `tauri` **2.12.5** and `wry` **0.57.0** (both Apache-2.0 OR MIT) with
-  `tauri-build` **2.7.4** as build dependency, pinned in
+- **Rust**: `tauri` **2.13.1** and `wry` **0.58.2** (both Apache-2.0 OR MIT) with
+  `tauri-build` **2.8.1** as build dependency, pinned in
   [`mobile/src-tauri/Cargo.toml`](mobile/src-tauri/Cargo.toml). The cdylib
   `libe_launcher_mobile.so` (crate `e-launcher-mobile`) and the wry/tauri Kotlin that
   their build scripts generate at compile time (`Rust.kt`, `WryActivity.kt`,
@@ -302,7 +302,7 @@ actually built into the Gradle assets source root
 `app/build/generated/assets/tauri/THIRD_PARTY_NOTICES.txt`; inside the APK that file is
 the asset `THIRD_PARTY_NOTICES.txt` (there is no `tauri/` asset directory). It reuses
 the exact-version fallbacks of `host-core/build-desktop.js`, including mappings that
-already existed for the desktop graph (`alloc-stdlib@0.3.0`, `selectors@0.38.0`). Four
+already existed for the desktop graph (`alloc-stdlib@0.3.0`, `selectors@0.41.0`). Four
 published crate archives in the Android graph omit a license file, so their declared
 license texts are vendored verbatim in this repository:
 

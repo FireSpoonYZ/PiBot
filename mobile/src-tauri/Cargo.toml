@@ -9,10 +9,10 @@ name = "e_launcher_mobile"
 crate-type = ["cdylib"]
 
 [build-dependencies]
-tauri-build = { version = "=2.7.4", features = [] }
+tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "=2.12.5", features = ["custom-protocol"] }
+tauri = { version = "=2.13.1", features = ["custom-protocol"] }
 tokio = { version = "1", features = ["time"] }

@@ -264,7 +264,6 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .setup(|app| {
       app.manage(desktop_pet::DesktopPet::for_display());
-      browser_guest::prepare_main_window(app.handle());
       browser_guest::start_watchdog(app.handle().clone());
       host_service::start_configured_host(app.handle());
       if let Some(window) = app.get_window("main") {

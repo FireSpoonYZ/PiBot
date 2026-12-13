@@ -21,7 +21,7 @@
 | Linux Host | systemd 用户服务 + linger，按所属用户运行 |
 | AppImage | 不迁移，不增加自复制安装和 `--host` 挂载方案 |
 | Android 安装包 | APK，保留应用身份及现有数据路径 |
-| 桌面更新 | 固定 `tauri-plugin-updater` Rust/JS `2.14.1`，复用当前 CLI `2.12.4`，构建时核对依赖兼容 |
+| 桌面更新 | 固定 `tauri-plugin-updater` Rust/JS `2.14.1`，复用当前 CLI `2.13.1`，构建时核对依赖兼容 |
 | Android 更新 | 现有 OkHttp 下载 + Android PackageInstaller + Kotlin/Tauri 桥 |
 | 更新服务 | 在现有中心增加客户端版本与制品管理，使用 Tauri 标准更新协议 |
 | 更新信任 | 客户端信任发布者公钥，中心只分发已签名产物；fork 使用自己的密钥 |

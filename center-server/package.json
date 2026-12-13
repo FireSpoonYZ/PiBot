@@ -24,10 +24,13 @@
     "deepmerge": "4.3.1",
     "eventsource-parser": "3.1.1",
     "fastify": "5.12.6",
-    "npm": "11.20.0",
+    "npm": "11.21.3",
     "pacote": "21.5.1",
     "semver": "7.8.5",
     "zod": "4.6.7"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2"
   },
   "devDependencies": {
     "@types/node": "26.6.6"

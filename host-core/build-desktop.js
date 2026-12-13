@@ -85,8 +85,8 @@ const HOST_LAUNCHER_CARGO_TOML = path.join(HOST_LAUNCHER_DIR, 'Cargo.toml');
 const HOST_LAUNCHER_BIN = 'pibot-host';
 
 const NODE_VERSION = '26.13.0';
-const TAURI_API_VERSION = '2.12.4';
-const TAURI_CLI_VERSION = '2.12.4';
+const TAURI_API_VERSION = '2.13.0';
+const TAURI_CLI_VERSION = '2.13.1';
 const CURL_FLAGS = [
   '--silent',
   '--show-error',
@@ -128,7 +128,7 @@ const DESKTOP_CARGO_LICENSE_ENTRIES = [
   objc2Fallback('objc2-exception-helper@0.1.1', OBJC2_TRIO, '8d214f5477365ffcbcbb7de058c86ed9a518efb7', 'crates/objc2-exception-helper'),
   objc2Fallback('dispatch2@0.3.1', OBJC2_TRIO, '8852b424193ca41602281b3d7540d7c8ed51e49a', 'crates/dispatch2'),
   objc2Fallback('objc2-foundation@0.3.2', 'MIT', '7b1abfd750a2cacaea71d6a56ecfb83cb7de560b', 'framework-crates/objc2-foundation'),
-  ...['app-kit', 'core-foundation', 'core-graphics', 'io-surface', 'osa-kit', 'quartz-core', 'web-kit'].map((name) =>
+  ...['app-kit', 'core-foundation', 'core-graphics', 'io-surface', 'osa-kit', 'quartz-core', 'uniform-type-identifiers', 'web-kit'].map((name) =>
     objc2Fallback(`objc2-${name}@0.3.2`, OBJC2_TRIO, '7b1abfd750a2cacaea71d6a56ecfb83cb7de560b', `framework-crates/objc2-${name}`)),
   ['alloc-stdlib@0.3.0', {
     license: 'BSD-3-Clause',
@@ -142,22 +142,22 @@ const DESKTOP_CARGO_LICENSE_ENTRIES = [
     license: 'MIT',
     files: ['licenses/desktop/dlopen2-MIT.txt'],
   }],
-  ['libappindicator-sys@0.9.0', {
+  ['libappindicator-sys@0.10.0', {
     license: 'Apache-2.0 OR MIT',
     files: [
-      'licenses/desktop/libappindicator-sys-0.9.0-MIT.txt',
-      'licenses/desktop/libappindicator-sys-0.9.0-Apache-2.0.txt',
+      'licenses/desktop/libappindicator-sys-0.10.0-MIT.txt',
+      'licenses/desktop/libappindicator-sys-0.10.0-Apache-2.0.txt',
     ],
   }],
-  ['selectors@0.38.0', {
+  ['selectors@0.41.0', {
     license: 'MPL-2.0',
-    files: ['licenses/desktop/selectors-0.38.0-MPL-2.0.txt'],
+    files: ['licenses/desktop/selectors-0.41.0-MPL-2.0.txt'],
   }],
-  ['tauri-plugin@2.7.2', {
+  ['tauri-plugin@2.8.1', {
     license: 'Apache-2.0 OR MIT',
     files: [
-      'licenses/desktop/tauri-plugin-2.7.2-MIT.txt',
-      'licenses/desktop/tauri-plugin-2.7.2-Apache-2.0.txt',
+      'licenses/desktop/tauri-plugin-2.8.1-MIT.txt',
+      'licenses/desktop/tauri-plugin-2.8.1-Apache-2.0.txt',
     ],
   }],
   ['webview2-com@0.39.1', {
