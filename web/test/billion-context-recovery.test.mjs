@@ -1179,6 +1179,29 @@ test('A latest user input above the estimated window is sent intact', async (t) 
   assert.ok(received.endsWith(input), 'the full user text follows the Billion Context reference tag');
 });
 
+test('clear immediately resets the last prepared context report until the next turn', async (t) => {
+  const fixture = await openRecoveryFixture({ label: 'clear', contextWindow: 64_000 });
+  t.after(() => fixture.close());
+  const { runtime, bot: { botId } } = fixture;
+  const submit = async (requestId) => {
+    await runtime.submit(botId, { requestId, text: requestId, origin: USER_ORIGIN });
+    assert.equal((await fixture.waitForSubmission(botId, requestId)).status, 'done');
+    const report = await runtime.contextStatus(botId);
+    assert.ok(report.status.tokenCount > 0);
+    return report;
+  };
+  const before = await submit('before-clear');
+  const { clearedThroughEntryId } = await runtime.clearHistory(botId);
+  const cleared = await runtime.contextStatus(botId);
+  assert.equal(cleared.status.tokenCount, 0);
+  assert.equal(cleared.status.contextUsage, 0);
+  assert.equal(cleared.status.modelContextLimit, before.status.modelContextLimit);
+  assert.equal(cleared.prepared, null);
+  assert.deepEqual(cleared.blocks, []);
+  assert.deepEqual(cleared.messageRefs, { byRaw: {}, byRef: {} });
+  assert.ok((await submit('after-clear')).prepared.cutoff > clearedThroughEntryId);
+});
+
 test('Opt-in autoFold compacts below the hard window without adding model nudges', async (t) => {
   const fixture = await openRecoveryFixture({
     label: 'growth',

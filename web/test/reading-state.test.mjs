@@ -69,6 +69,41 @@ function session(t, points, state) {
 
 const response = { enabled: true, groupId: 'group', positions: {}, pins: { revision: 0, keys: [] } };
 
+test('first membership check includes reads made during the check, not previous local history or baselines', async t => {
+  const state = new ReadingState('');
+  const point = primary(7);
+  const old = readPoint({ key: 'room:one', messageId: 'old', lastMessageAt: '2026-05-01T02:03:04Z' });
+  state.confirm(old, true);
+  const { next } = session(t, new Map([[point.key, point]]), state);
+  const handshake = await next();
+  assert.deepEqual(handshake.input, { keys: [] });
+  state.baseline([readPoint({ key: 'room:two', messageId: 'unseen', lastMessageAt: '2026-05-01T02:03:04Z' })]);
+  state.confirm(point, true);
+  assert.equal(state.pending.size, 0);
+  handshake.resolve(response);
+  const first = await next();
+  assert.deepEqual(first.input.updates?.map(update => update.position), [7]);
+  assert.equal(state.pending.get(point.stream), 7);
+  first.resolve({ ...response, positions: { [first.input.updates[0].key]: 7 } });
+  await setImmediate();
+  assert.equal(state.pending.size, 0);
+});
+
+test('remote progress between two replies advances the unread boundary without reading the latest reply', async t => {
+  const state = new ReadingState('');
+  const point = primary(11);
+  state.confirm(primary(5), true);
+  const { next } = session(t, new Map([[point.key, point]]), state);
+  (await next()).resolve(response);
+  const page = await next();
+  page.resolve({ ...response, positions: { [page.input.keys[0]]: 9 } });
+  await setImmediate();
+  const marker = state.markers.get(point.key);
+  assert.equal(marker.position, 9);
+  assert.equal(isUnread(point, marker), true);
+  assert.equal(state.pending.size, 0);
+});
+
 test('late replies cannot clear a newer message; offline reads survive until acknowledged and revocation discards the old group', async t => {
   const state = new ReadingState('');
   state.groupId = response.groupId;
