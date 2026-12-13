@@ -1,3 +1,4 @@
+import { botAfterClear, contextStatusAfterClear } from '../../host-core/history-reset.js';
 import { createBotOwner, readCreateBotAttempt } from './hub/createBotAttempt';
 import { sameBrokerSession, sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
@@ -806,7 +807,7 @@ export function HostPage({
     localPastedTextsRef.current = next;
     setLocalPastedTexts(next);
   }, []);
-  const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
+  const [rawContextStatus, setContextStatus] = useState<ContextStatus | null>(null);
   const [contextStatusLoading, setContextStatusLoading] = useState(false);
   const contextStatusReqSeqRef = useRef(0);
   const refreshContextStatusRef = useRef<() => void>(() => {});
@@ -1459,9 +1460,12 @@ export function HostPage({
     }
   }, [remoteBots, remoteIdentity, botMetaMap, updateBotMeta]);
 
+  const chatCenter = centerConn.saved?.url || centerConn.url || activeCenter;
   // Only the local primary Bot is pinned; all other active Bots share recent-activity ordering.
   const { primaryBot, listBotItems, archivedBots, allBotItems } = useMemo(() => {
     void avatarVersion;
+    const visibleBot = <T extends HostBot,>(bot: T) => botAfterClear(bot,
+      clearedMap[chatStorageKey(chatCenter, bot.deviceId, bot.botId)] ?? 0);
     const remoteLocalByIdentity = new Map<string, CachedRemoteBot>();
     const localByIdentity = new Map(localBots.map(bot => [JSON.stringify([bot.deviceId, bot.botId]), bot] as const));
     for (const bot of remoteBots) {
@@ -1470,7 +1474,8 @@ export function HostPage({
       remoteLocalByIdentity.set(key, bot);
       if (!localByIdentity.has(key)) localByIdentity.set(key, bot);
     }
-    const allLocal: MobileBotItem[] = [...localByIdentity.values()].map(b => {
+    const allLocal: MobileBotItem[] = [...localByIdentity.values()].map(raw => {
+      const b = visibleBot(raw);
       const identityKey = JSON.stringify([b.deviceId, b.botId]);
       const remoteMirror = remoteLocalByIdentity.get(identityKey) as (CachedRemoteBot & { resolvedModel?: BotModelDisplayInput['resolvedModel'] }) | undefined;
       const mergedModelRef = remoteMirror && 'modelRef' in remoteMirror ? remoteMirror.modelRef : b.modelRef;
@@ -1507,7 +1512,8 @@ export function HostPage({
     const remoteByIdentity = new Map(remoteBots
       .filter(bot => (!resolvedLocalDeviceId || bot.deviceId !== resolvedLocalDeviceId) && !localByIdentity.has(JSON.stringify([bot.deviceId, bot.botId])))
       .map(bot => [JSON.stringify([bot.deviceId, bot.botId]), bot] as const));
-    const allRemote: MobileBotItem[] = [...remoteByIdentity.values()].map(b => {
+    const allRemote: MobileBotItem[] = [...remoteByIdentity.values()].map(raw => {
+      const b = visibleBot(raw);
       const key = `remote:${activeProfileId}:${b.deviceId}:${b.botId}`;
       const matchedDevice = remoteDevices.find(device => device.deviceId === b.deviceId);
       const isOnline = isRemoteBotOnline({ remoteConnected, deviceOnline: matchedDevice?.online, botOnline: b.online });
@@ -1555,7 +1561,7 @@ export function HostPage({
 
     const allItems = [...(primary ? [primary] : []), ...regularBots, ...archived];
     return { primaryBot: primary, listBotItems: regularBots, archivedBots: archived, allBotItems: allItems };
-  }, [localBots, remoteBots, remoteDevices, remoteProfiles, remoteConnected, remoteIdentity, resolvedLocalDeviceId, avatarVersion, t]);
+  }, [localBots, remoteBots, remoteDevices, remoteProfiles, remoteConnected, remoteIdentity, resolvedLocalDeviceId, avatarVersion, chatCenter, clearedMap, t]);
 
   // F2 + D1: 合并外壳 IPC/中心重连与远端状态，冷启动存在远端 Bot 缓存时首帧即进入 'connecting'。
   const cachedRemoteBotsCount = useMemo(
@@ -2522,7 +2528,7 @@ export function HostPage({
     const deviceId = bot.hostKind === 'local'
       ? localHost?.deviceId || bot.deviceId || localBots.find(item => item.botId === bot.botId)?.deviceId || ''
       : bot.hostId;
-    const center = centerConn.saved?.url || centerConn.url || activeCenter || localStorage.getItem('active-center-url') || '';
+    const center = chatCenter || localStorage.getItem('active-center-url') || '';
     return center && deviceId ? chatStorageKey(center, deviceId, bot.botId) : '';
   };
   const chatMemoryKey = (bot: UnifiedBotItem, scopeKey: string) => {
@@ -4127,12 +4133,24 @@ export function HostPage({
       }
       if (command === '/clear') {
         invalidateBoard(boardKey);
-        applyCutoff(bot.key, scopeKey, cleared?.clearedThroughEntryId ?? 0, { recordZero: true });
+        const cutoff = applyCutoff(bot.key, scopeKey, cleared?.clearedThroughEntryId ?? 0, { recordZero: true });
         chatHistoryCacheRef.current.delete(botHistoryKey(scopeKey, bot.key));
         deleteChatAnchor(chatMemoryKey(bot, scopeKey));
         if (preClearPendingRequestId) removePending(scopeKey, bot, preClearPendingRequestId);
         updateBotMeta(bot.key, { lastText: '', updatedAt: 0, unread: false });
         if (currentChatScope.current !== scopeKey || currentChatPendingSlot.current !== slotKey) return false;
+        const clearPreview = <T extends HostBot,>(item: T) =>
+          item.deviceId === bot.deviceId && item.botId === bot.botId && item.primaryConversationId === bot.primaryConversationId
+            ? botAfterClear(item, cutoff, true) : item;
+        if (bot.hostKind === 'local') {
+          setLocalBots(previous => previous.map(clearPreview));
+          void syncLocalBots();
+        }
+        setRemoteBots(previous => {
+          const next = previous.map(clearPreview);
+          writeCachedRemoteBots(next);
+          return next;
+        });
         if (preClearSubmission && chatSubmissionRef.current === preClearSubmission) {
           chatSubmissionRef.current = undefined;
           setChatReceipt(prev => (prev?.requestId === preClearSubmission.requestId ? undefined : prev));
@@ -4186,7 +4204,7 @@ export function HostPage({
       slashBusyRef.current = false;
       setSlashBusy(undefined);
     }
-  }, [activeBot, activeChatPending, scopeAccountKey, deleteChatAnchor, applyCutoff, commitChatDraft, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, t, updateBotMeta]);
+  }, [activeBot, activeChatPending, scopeAccountKey, deleteChatAnchor, applyCutoff, commitChatDraft, ensureLocalHostRunning, invalidateBoard, isSameChatComposerSession, pinStorageScope, remoteConnected, removePending, setActionError, syncLocalBots, t, updateBotMeta]);
 
   /** 停止在途按 bot.key 去重：切换 Bot 不复用其他 Bot 的 abort Promise。 */
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
@@ -5433,6 +5451,7 @@ export function HostPage({
     : activeChatScope && clearedMap[activeChatScope] !== undefined
       ? clearedMap[activeChatScope]
       : (clearedMap[activeBot.key] ?? 0);
+  const contextStatus = contextStatusAfterClear(rawContextStatus, currentClearedAfter);
   const chatLive = chatLiveForBot(activeBot, activeChatScope);
   const effectiveChatLive = isStaleLiveState(chatLive, currentClearedAfter) ? undefined : chatLive;
   const submission = chatSubmissionRef.current;

@@ -58,6 +58,7 @@ export function startReadingSync(
   const cycle = async () => {
     // Always negotiate membership before sharing even a digest with a newly selected Center.
     if (!remotePins) {
+      const beforeJoin = state.groupId ? null : new Map(state.markers);
       const initial = await exchange({ keys: [] });
       if (disposed) return;
       if (initial.enabled === false) {
@@ -74,6 +75,14 @@ export function startReadingSync(
         state.pending.clear();
         state.pinBase = null;
         state.groupId = initial.groupId;
+        // Only receipts made during this successful handshake belong to the new group.
+        if (beforeJoin) {
+          for (const [key, marker] of state.markers) {
+            if (marker.confirmed && marker.stream && marker !== beforeJoin.get(key)) {
+              state.pending.set(marker.stream, marker.position);
+            }
+          }
+        }
         state.save();
       }
       remotePins = initial.pins;
@@ -125,11 +134,19 @@ export function startReadingSync(
     let changed = false;
     for (const [key, position] of Object.entries(result.positions)) {
       const point = queries.get(key);
-      if (!point || !Number.isSafeInteger(position) || position < point.position) continue;
+      if (!point || !Number.isSafeInteger(position) || position <= 0) continue;
       const current = live.points.get(point.key);
-      if (current && samePoint(current, point) && state.confirm(point, false)) {
+      if (!current || !samePoint(current, point)) continue;
+      // Advance the jump-to-unread boundary even if another device only read part of a burst.
+      let receipt = point;
+      if (position < point.position) {
+        const previous = state.markers.get(point.key);
+        if (previous?.stream !== point.stream) continue;
+        receipt = { ...previous, position };
+      }
+      if (state.confirm(receipt, false)) {
         changed = true;
-        live.onRead(point);
+        live.onRead(receipt);
       }
     }
     updates.forEach(({ key }, i) => {

@@ -17,6 +17,7 @@ import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-searc
 import { createAndroidTools } from './android-tools.js';
 import { createHostExecutionEnv } from './host-environment.js';
 import { openHost } from './host.js';
+import { contextStatusAfterClear } from './history-reset.js';
 import { acquireRuntimeOwner } from './runtime-owner.js';
 import { migrateBotSessionCheckpoints } from './bot-session-checkpoint-migration.js';
 import { parseExecutionOptions, parseModelRef, normalizeThinkingLevel, normalizeCodemodeFlag, describeModelCatalog, discoverProviderModels, applyCenterModels } from './runtime-models.js';
@@ -4029,8 +4030,15 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     },
 
     async contextStatus(botId) {
-      await requireBot(botId);
-      return plugins.actionByName(botId, 'contextStatus', {});
+      const bot = await requireBot(botId);
+      const report = await plugins.actionByName(botId, 'contextStatus', {});
+      if (!report?.prepared) return report;
+      const cutoff = await harness.commit(async (tx) => {
+        const id = (await tx.doc(PrimaryIndex)).byPrimary[bot.primaryConversationId];
+        const head = id === undefined ? undefined : await tx.latestHeadMarker(id);
+        return head?.kind === durable.ResetEntry.kind ? head.id : 0;
+      }, CTX);
+      return contextStatusAfterClear(report, cutoff);
     },
 
     memoryStatus: (botId, input) => plugins.actionByName(botId, 'memoryStatus', input),

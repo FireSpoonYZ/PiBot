@@ -1,3 +1,4 @@
+import { botAfterClear, contextStatusAfterClear } from '../../../host-core/history-reset.js';
 import { terminalPendingRejection } from '../../../host-core/pending-record-state.js';
 import { sameBrokerTarget } from '../../../web/src/connection/identity.ts';
 import { confirmFoundCreateBot } from '../../../web/src/connection/pendingRecords.ts';
@@ -429,6 +430,10 @@ interface CachedBotDirectory {
   bots: BotDirectoryEntry[];
   devices: DevicesDirectoryItem[];
   updatedAt: string;
+}
+
+function historyCutoffKey(profileKey: string, bot: BotDirectoryEntry): string {
+  return JSON.stringify([profileKey, bot.deviceId, bot.botId, bot.primaryConversationId]);
 }
 
 function directoryCacheKey(profileKey: string): string {
@@ -2428,7 +2433,7 @@ function PrimaryChatPane({
   onOpenSendRecords?: (target: SendRecordsTarget) => void;
   onOpenCenterAdmin?: (tab?: CenterAdminTab) => void;
   initialClearedThroughEntryId?: number;
-  onClearedThroughEntryId?: (cutoff: number) => void;
+  onClearedThroughEntryId?: (cutoff: number, confirmed?: boolean) => void;
   focusComposer?: boolean;
   inspectorRequest?: { tab: InspectorTab; seq: number } | null;
   onInspectorRequestConsumed?: (seq: number) => void;
@@ -3044,8 +3049,8 @@ function PrimaryChatPane({
 
   function applyConfirmedClear(clearBoardKey: string, clearedId: number): boolean {
     chatBoard.invalidate(clearBoardKey);
-    if (sessionKey(api.identity) === sess && clearedId > 0) {
-      onClearedThroughEntryIdRef.current?.(clearedId);
+    if (sessionKey(api.identity) === sess) {
+      onClearedThroughEntryIdRef.current?.(clearedId, true);
     }
     if (!mountedRef.current || sessionKey(api.identity) !== sess) return false;
     applyCutoff(clearedId);
@@ -5517,7 +5522,7 @@ function PrimaryChatPane({
           }
           bottomRightControl={
             <ContextUsageMeter
-              status={contextStatus}
+              status={contextStatusAfterClear(contextStatus, clearedThroughEntryId)}
               loading={contextLoading}
               showPercent
               onCompact={() => {
@@ -6403,7 +6408,8 @@ export function BotChats({
       for (const device of directory.devices) if (!device.online) blockedDevices.add(device.deviceId);
       const nextDevices = availableEntries(directory.devices, blockedDevices);
       setBots((old) => {
-        const merged = availableEntries(mergeBotDirectoryEntries<DesktopBotDirectoryEntry>(old, directory), blockedDevices);
+        const merged = availableEntries(mergeBotDirectoryEntries<DesktopBotDirectoryEntry>(old, directory), blockedDevices)
+          .map(bot => botAfterClear(bot, clearedCutoffsRef.current.get(historyCutoffKey(localProfileKey, bot)) ?? 0));
         writeDirectoryCache(localProfileKey, merged, nextDevices);
         return merged;
       });
@@ -8113,7 +8119,7 @@ export function BotChats({
           </div>
         ) : null}
         {scopedApi && selectedBot ? (() => {
-          const cutoffKey = JSON.stringify([profileKey, selectedBot.deviceId, selectedBot.botId, selectedBot.primaryConversationId]);
+          const cutoffKey = historyCutoffKey(profileKey, selectedBot);
           return (
           <div className={stage ? 'chat-stage-host stage-hidden' : 'chat-stage-host'}>
           <PrimaryChatPane
@@ -8125,9 +8131,13 @@ export function BotChats({
             knownBots={scopeKnownBots}
             readScope={readScopeFor(selectedBot.deviceId, selectedBot.botId)}
             initialClearedThroughEntryId={clearedCutoffsRef.current.get(cutoffKey) ?? 0}
-            onClearedThroughEntryId={(cutoff) => {
+            onClearedThroughEntryId={(cutoff, confirmed) => {
               const prev = clearedCutoffsRef.current.get(cutoffKey) ?? 0;
+              if (cutoff <= prev && !confirmed) return;
               if (cutoff > prev) clearedCutoffsRef.current.set(cutoffKey, cutoff);
+              if (profileRef.current !== profileKey) return;
+              setBots(old => old.map(bot => historyCutoffKey(profileKey, bot) === cutoffKey
+                ? botAfterClear(bot, cutoff, confirmed) : bot));
             }}
             deviceName={selectedDeviceName}
             devicePlatform={selectedDevicePlatform}

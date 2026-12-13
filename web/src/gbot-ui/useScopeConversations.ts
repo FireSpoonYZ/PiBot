@@ -137,9 +137,11 @@ interface PartitionItemsState {
   hydrated: boolean;
 }
 
+type ScopeTail = Pick<ScopeConversation, 'lastPreview' | 'lastMessageId' | 'lastActivityAt'>;
+
 interface AccountSnapshot {
   items: ScopeConversation[];
-  history: Map<string, { preview: string; at: string | null }>;
+  history: Map<string, ScopeTail>;
 }
 
 function previewOf(message: StoredMessage): string {
@@ -300,7 +302,7 @@ interface SourceSnapshot {
   scopes: ScopeInfo[];
   /** 本次读取观测到的删除墓碑 scopeId 集合。 */
   deletedScopeIds: Set<string>;
-  history: Map<string, { preview: string; at: string | null }>;
+  history: Map<string, ScopeTail>;
   error: string | null;
 }
 
@@ -313,7 +315,7 @@ interface SourceSnapshot {
 async function loadSource(
   source: ScopeConversationSource,
   kind: ScopeKind | undefined,
-  prevHistory: Map<string, { preview: string; at: string | null }> | undefined,
+  prevHistory: Map<string, ScopeTail> | undefined,
   knownDeletedIds: ReadonlySet<string>,
   stillValid: () => boolean,
   pageLimit: number = LIST_PAGE_LIMIT,
@@ -344,7 +346,7 @@ async function loadSource(
 
   const filtered = kind ? activeScopes.filter((s) => s.scope.kind === kind) : activeScopes;
 
-  const history = new Map<string, { preview: string; at: string | null }>();
+  const history = new Map<string, ScopeTail>();
   let firstError: string | null = null;
   // 新 Host 已在 listScopeStates 附带 Bounded ScopeMessageSummary，直接复用，不再逐群拉 scopeHistory 正文；
   // 仅真正缺少 summary 的旧 Host 走有界并发兜底。
@@ -352,10 +354,7 @@ async function loadSource(
   for (const scope of filtered) {
     const scopeId = scope.scope.scopeId;
     if (hasScopeSummary(scope)) {
-      history.set(scopeId, {
-        preview: scope.summary.lastPreview,
-        at: scope.summary.lastActivityAt,
-      });
+      history.set(scopeId, scope.summary);
     } else {
       legacyQueue.push(scope);
     }
@@ -378,8 +377,9 @@ async function loadSource(
             if (!stillValid()) return;
             const last = page.items[0];
             history.set(scopeId, {
-              preview: last ? previewOf(last) : '',
-              at: last ? last.message.createdAt : null,
+              lastPreview: last ? previewOf(last) : '',
+              lastActivityAt: last ? last.message.createdAt : null,
+              lastMessageId: last?.message.messageId ?? null,
             });
           } catch (e) {
             if (!stillValid()) return;
@@ -412,16 +412,13 @@ function buildSnapshotFromDirectory(
 ): AccountSnapshot {
   const bots = source.bots ?? [];
   const items: ScopeConversation[] = [];
-  const history = new Map<string, { preview: string; at: string | null }>();
+  const history = new Map<string, ScopeTail>();
   for (const entry of dir.entries.values()) {
     const scopeId = entry.scope.scopeId;
     if (deletedScopeIds.has(scopeId) || dir.deletedScopeIds.has(scopeId)) continue;
     if (kind && entry.scope.kind !== kind) continue;
     const scopeInfo = scopeInfoFromDirectoryEntry(entry);
-    history.set(scopeId, {
-      preview: entry.summary.lastPreview,
-      at: entry.summary.lastActivityAt,
-    });
+    history.set(scopeId, entry.summary);
     items.push({
       key: sourceKey(source) + ':' + scopeId,
       api: source.api,
@@ -460,20 +457,18 @@ function buildSnapshotFromTruncatedOverlay(
       };
     },
   });
-  const history = new Map<string, { preview: string; at: string | null }>();
+  const history = new Map<string, ScopeTail>();
   for (const item of items) {
     const sid = item.scope.scope.scopeId;
     if (hasScopeSummary(item.scope)) {
-      history.set(sid, {
-        preview: item.scope.summary.lastPreview,
-        at: item.scope.summary.lastActivityAt,
-      });
+      history.set(sid, item.scope.summary);
     } else if (existing?.history.has(sid)) {
       history.set(sid, existing.history.get(sid)!);
     } else {
       history.set(sid, {
-        preview: item.lastPreview,
-        at: item.lastActivityAt ?? null,
+        lastPreview: item.lastPreview,
+        lastActivityAt: item.lastActivityAt ?? null,
+        lastMessageId: item.lastMessageId,
       });
     }
   }
@@ -496,8 +491,9 @@ function buildItems(
         identity: source.identity,
         scope,
         title: conversationTitle(scope.scope, bots, t),
-        lastPreview: h?.preview ?? '',
-        lastActivityAt: h?.at,
+        lastPreview: h?.lastPreview ?? '',
+        lastActivityAt: h?.lastActivityAt,
+        lastMessageId: h?.lastMessageId,
       };
     });
 }
@@ -996,12 +992,13 @@ export function useScopeConversations(
         }
         let prevHistory = prev?.history;
         if (!prevHistory && cachedAcc && cachedAcc.length > 0) {
-          prevHistory = new Map<string, { preview: string; at: string | null }>();
+          prevHistory = new Map<string, ScopeTail>();
           for (const item of cachedAcc) {
             if (item.lastActivityAt !== undefined || item.lastPreview) {
               prevHistory.set(item.scope.scope.scopeId, {
-                preview: item.lastPreview,
-                at: item.lastActivityAt ?? null,
+                lastPreview: item.lastPreview,
+                lastActivityAt: item.lastActivityAt ?? null,
+                lastMessageId: item.lastMessageId,
               });
             }
           }

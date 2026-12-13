@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { botAfterClear } from '../../host-core/history-reset.js';
 import { openTestHostRuntime } from './helpers/antigravity-sync-harness.mjs';
 
 test('primary lastReply follows history across clear and cannot be revived by a pre-reset receipt after restart', async (t) => {
@@ -41,7 +42,14 @@ test('primary lastReply follows history across clear and cannot be revived by a 
     return lastReply;
   };
   const first = await submit('first');
+  const cached = current();
   const { clearedThroughEntryId } = await env.runtime.clearHistory(botId);
+  const visible = botAfterClear(cached, clearedThroughEntryId);
+  assert.equal(visible.lastPreview, null);
+  assert.equal(visible.lastReply, undefined);
+  const legacy = { lastPreview: 'legacy' };
+  assert.equal(botAfterClear(legacy, clearedThroughEntryId), legacy);
+  assert.equal(botAfterClear(legacy, clearedThroughEntryId, true).lastPreview, null);
   assert.equal(current().lastPreview, null);
   assert.ok(!('lastReply' in current()));
   await env.close();
@@ -50,6 +58,8 @@ test('primary lastReply follows history across clear and cannot be revived by a 
   assert.equal(current().lastPreview, null);
   assert.ok(!('lastReply' in current()));
   const second = await submit('second');
+  const fresh = current();
+  assert.equal(botAfterClear(fresh, clearedThroughEntryId), fresh);
   assert.equal(second.lineage, first.lineage);
   assert.equal(second.clearedThroughEntryId, clearedThroughEntryId);
   assert.ok(second.entryId > clearedThroughEntryId && clearedThroughEntryId > first.entryId);
