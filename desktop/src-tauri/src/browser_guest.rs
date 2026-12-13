@@ -122,235 +122,31 @@ impl Bounds {
     }
 
     fn apply(self, view: &Webview, visible: bool) -> tauri::Result<()> {
+        // Tauri 2.13 places Linux child webviews in GtkFixed; Wry now owns their layout.
         #[cfg(target_os = "linux")]
-        {
-            apply_linux_bounds(view, self, visible)
-        }
+        let (x, y, width, height) = self.resolved_rect(visible);
         #[cfg(not(target_os = "linux"))]
-        {
-            let (x, y) = if visible {
-                (self.x, self.y)
-            } else {
-                (Self::PARKED, Self::PARKED)
-            };
-            view.set_bounds(tauri::Rect {
-                position: tauri::LogicalPosition::new(x, y).into(),
-                size: tauri::LogicalSize::new(self.width, self.height).into(),
-            })
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-const LINUX_OVERLAY_NAME: &str = "pibot-browser-overlay";
-#[cfg(target_os = "linux")]
-const LINUX_GUEST_ALLOCATION_KEY: &str = "pibot-browser-guest-allocation";
-
-#[cfg(target_os = "linux")]
-unsafe extern "C" fn linux_overlay_child_position(
-    _overlay: *mut gtk::ffi::GtkOverlay,
-    widget: *mut gtk::ffi::GtkWidget,
-    allocation: *mut gtk::gdk::ffi::GdkRectangle,
-    _user_data: gtk::glib::ffi::gpointer,
-) -> gtk::glib::ffi::gboolean {
-    use gtk::glib::object::ObjectExt;
-    use gtk::glib::translate::from_glib_borrow;
-
-    if widget.is_null() || allocation.is_null() {
-        return gtk::glib::ffi::GFALSE;
-    }
-    let widget: gtk::glib::translate::Borrowed<gtk::Widget> = from_glib_borrow(widget);
-    let Some(rect) = widget.data::<gtk::Allocation>(LINUX_GUEST_ALLOCATION_KEY) else {
-        return gtk::glib::ffi::GFALSE;
-    };
-    let rect = rect.as_ref();
-    (*allocation).x = rect.x();
-    (*allocation).y = rect.y();
-    (*allocation).width = rect.width();
-    (*allocation).height = rect.height();
-    gtk::glib::ffi::GTRUE
-}
-
-#[cfg(target_os = "linux")]
-fn create_linux_overlay() -> gtk::Overlay {
-    use gtk::glib::object::ObjectType;
-    use gtk::prelude::WidgetExt;
-
-    let overlay = gtk::Overlay::new();
-    overlay.set_widget_name(LINUX_OVERLAY_NAME);
-    unsafe {
-        let callback: unsafe extern "C" fn() = std::mem::transmute(
-            linux_overlay_child_position
-                as unsafe extern "C" fn(
-                    *mut gtk::ffi::GtkOverlay,
-                    *mut gtk::ffi::GtkWidget,
-                    *mut gtk::gdk::ffi::GdkRectangle,
-                    gtk::glib::ffi::gpointer,
-                ) -> gtk::glib::ffi::gboolean,
-        );
-        gtk::glib::gobject_ffi::g_signal_connect_data(
-            overlay.as_ptr() as *mut gtk::glib::gobject_ffi::GObject,
-            b"get-child-position\0".as_ptr().cast(),
-            Some(callback),
-            std::ptr::null_mut(),
-            None,
-            gtk::glib::gobject_ffi::G_CONNECT_DEFAULT,
-        );
-    }
-    overlay
-}
-
-#[cfg(target_os = "linux")]
-fn find_linux_overlay(vbox: &gtk::Box) -> Option<gtk::Overlay> {
-    use gtk::prelude::{Cast, ContainerExt, WidgetExt};
-
-    vbox.children().into_iter().find_map(|child| {
-        if child.widget_name().as_str() == LINUX_OVERLAY_NAME {
-            child.downcast::<gtk::Overlay>().ok()
+        let (x, y, width, height) = if visible {
+            (self.x, self.y, self.width, self.height)
         } else {
-            None
-        }
-    })
-}
+            (Self::PARKED, Self::PARKED, self.width, self.height)
+        };
+        view.set_bounds(tauri::Rect {
+            position: tauri::LogicalPosition::new(x, y).into(),
+            size: tauri::LogicalSize::new(width, height).into(),
+        })?;
+        #[cfg(target_os = "linux")]
+        view.with_webview(move |platform| {
+            use gtk::prelude::WidgetExt;
 
-#[cfg(target_os = "linux")]
-fn ensure_linux_overlay_for_main(main_widget: &gtk::Widget) -> Result<gtk::Overlay, String> {
-    use gtk::prelude::{BoxExt, Cast, ContainerExt, WidgetExt};
-
-    let parent = main_widget
-        .parent()
-        .ok_or_else(|| "Main webview has no GTK parent".to_owned())?;
-    if parent.widget_name().as_str() == LINUX_OVERLAY_NAME {
-        if let Ok(overlay) = parent.clone().downcast::<gtk::Overlay>() {
-            return Ok(overlay);
-        }
-    }
-    let vbox = parent
-        .downcast::<gtk::Box>()
-        .map_err(|_| "Main webview parent is not a GTK box".to_owned())?;
-    if let Some(overlay) = find_linux_overlay(&vbox) {
-        return Ok(overlay);
-    }
-    let overlay = create_linux_overlay();
-    let keep = main_widget.clone();
-    vbox.remove(&keep);
-    overlay.add(&keep);
-    vbox.pack_start(&overlay, true, true, 0);
-    overlay.show();
-    keep.show();
-    Ok(overlay)
-}
-
-#[cfg(target_os = "linux")]
-fn apply_linux_guest_widget_bounds(widget: &gtk::Widget, bounds: Bounds, visible: bool) {
-    use gtk::glib::object::ObjectExt;
-    use gtk::prelude::{Cast, OverlayExt, WidgetExt};
-
-    let (x, y, width, height) = bounds.resolved_rect(visible);
-    let alloc = gtk::Allocation::new(x, y, width, height);
-    unsafe {
-        widget.set_data(LINUX_GUEST_ALLOCATION_KEY, alloc);
-    }
-    if let Some(overlay) = widget
-        .parent()
-        .and_then(|parent| parent.downcast::<gtk::Overlay>().ok())
-    {
-        overlay.set_overlay_pass_through(widget, !visible);
-        if visible {
-            overlay.reorder_overlay(widget, -1);
-        }
-        widget.set_can_focus(visible);
-        widget.set_opacity(if visible { 1.0 } else { 0.0 });
-        widget.show();
-        overlay.queue_resize();
+            let widget = platform.inner();
+            widget.set_can_focus(visible);
+            widget.set_opacity(if visible { 1.0 } else { 0.0 });
+        })?;
+        Ok(())
     }
 }
 
-#[cfg(target_os = "linux")]
-fn apply_linux_bounds(view: &Webview, bounds: Bounds, visible: bool) -> tauri::Result<()> {
-    view.with_webview(move |platform| {
-        use gtk::prelude::Cast;
-
-        let widget: gtk::Widget = platform.inner().upcast();
-        apply_linux_guest_widget_bounds(&widget, bounds, visible);
-    })
-}
-
-#[cfg(target_os = "linux")]
-async fn attach_linux_guest(view: &Webview, bounds: Bounds) -> Result<(), BridgeError> {
-    let (send, receive) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    view.with_webview(move |platform| {
-        use gtk::glib::object::ObjectExt;
-        use gtk::prelude::{Cast, ContainerExt, OverlayExt, WidgetExt};
-
-        let guest_widget: gtk::Widget = platform.inner().upcast();
-        let result = (|| {
-            let parent = guest_widget
-                .parent()
-                .ok_or_else(|| "Guest webview has no GTK parent".to_owned())?;
-            if parent.widget_name().as_str() == LINUX_OVERLAY_NAME {
-                parent
-                    .downcast::<gtk::Overlay>()
-                    .map_err(|_| "Guest overlay container is invalid".to_owned())?;
-            } else {
-                let vbox = parent
-                    .downcast::<gtk::Box>()
-                    .map_err(|_| "Guest webview parent is not a GTK box".to_owned())?;
-                let overlay = match find_linux_overlay(&vbox) {
-                    Some(overlay) => overlay,
-                    None => {
-                        let main_widget = vbox
-                            .children()
-                            .into_iter()
-                            .find(|child| {
-                                child != &guest_widget && child.is::<webkit2gtk::WebView>()
-                            })
-                            .ok_or_else(|| "Main webview not found in GTK box".to_owned())?;
-                        ensure_linux_overlay_for_main(&main_widget)?
-                    }
-                };
-                let (x, y, width, height) = bounds.resolved_rect(false);
-                unsafe {
-                    guest_widget.set_data(
-                        LINUX_GUEST_ALLOCATION_KEY,
-                        gtk::Allocation::new(x, y, width, height),
-                    );
-                }
-                guest_widget.set_can_focus(false);
-                guest_widget.set_opacity(0.0);
-                vbox.remove(&guest_widget);
-                overlay.add_overlay(&guest_widget);
-            }
-            apply_linux_guest_widget_bounds(&guest_widget, bounds, false);
-            Ok(())
-        })();
-        let _ = send.send(result);
-    })
-    .map_err(|e| error(e.to_string()))?;
-    tokio::time::timeout(Duration::from_secs(5), receive)
-        .await
-        .map_err(|_| error("Guest initialization timed out"))?
-        .map_err(|_| error("Guest closed"))?
-        .map_err(error)
-}
-
-/// On Linux, Tauri packs child webviews into the window's vertical default_vbox
-/// and Wry's set_bounds is a no-op inside GtkBox. Wrapping the main webview in a
-/// GtkOverlay lets browser guests be positioned over the main view or parked
-/// off-screen without resizing the main document.
-pub fn prepare_main_window(app: &AppHandle) {
-    #[cfg(target_os = "linux")]
-    if let Some(main) = app.get_webview("main") {
-        let _ = main.with_webview(|platform| {
-            use gtk::prelude::Cast;
-
-            let widget: gtk::Widget = platform.inner().upcast();
-            let _ = ensure_linux_overlay_for_main(&widget);
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = app;
-}
 fn error(message: impl Into<String>) -> BridgeError {
     BridgeError::new("BROWSER_GUEST", message, "not-sent")
 }
@@ -1779,12 +1575,12 @@ pub async fn desktop_browser_guest(
             return Err(error("Browser window is closing"));
         }
         #[cfg(target_os = "linux")]
-        if let Err(failure) = attach_linux_guest(&view, Bounds::INITIAL).await {
+        if let Err(failure) = Bounds::INITIAL.apply(&view, false) {
             let _ = view.close();
             if let Ok(mut entries) = app.state::<BrowserGuests>().0.lock() {
                 entries.remove(&id);
             }
-            return Err(failure);
+            return Err(error(failure.to_string()));
         }
         if let Err(failure) = view.navigate(url) {
             let _ = view.close();
