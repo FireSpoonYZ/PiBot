@@ -46,7 +46,7 @@ const JNI_OUT = path.join(ROOT, 'app', 'build', 'generated', 'jniLibs', 'tauri')
 const NOTICES_DIR = path.join(ROOT, 'app', 'build', 'generated', 'assets', 'tauri');
 const NOTICES_OUT = path.join(NOTICES_DIR, 'THIRD_PARTY_NOTICES.txt');
 
-const TAURI_VERSION = '2.12.5';
+const TAURI_VERSION = '2.13.1';
 // Must match app/build.gradle namespace: wry/tauri codegen writes TauriActivity here.
 const ANDROID_PACKAGE = 'com.example.launcherprobe';
 const RUST_LIBRARY = 'e_launcher_mobile';

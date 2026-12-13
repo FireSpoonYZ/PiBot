@@ -85,8 +85,8 @@ const HOST_LAUNCHER_CARGO_TOML = path.join(HOST_LAUNCHER_DIR, 'Cargo.toml');
 const HOST_LAUNCHER_BIN = 'pibot-host';
 
 const NODE_VERSION = '26.13.0';
-const TAURI_API_VERSION = '2.12.4';
-const TAURI_CLI_VERSION = '2.12.4';
+const TAURI_API_VERSION = '2.13.0';
+const TAURI_CLI_VERSION = '2.13.1';
 const CURL_FLAGS = [
   '--silent',
   '--show-error',

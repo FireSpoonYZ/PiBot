@@ -14,8 +14,8 @@
 
 - 官方 `updater v2.10.0` 更新日志明确宣布支持 Linux Deb、Rpm、AppImage，以及 Windows NSIS、MSI。[S01]
 - 已发布的 Rust `tauri-plugin-updater 2.14.1` 含 `install_deb`、`install_rpm` 和按包格式选取产物的逻辑；不是仅存在于未发布分支的功能。[S02][S03]
-- 仓库已使用的 Tauri CLI `2.12.4`，其 `sign_updaters` 已包含 `PackageType::Deb`、`PackageType::Rpm`，可以为这些包产生更新签名。[S04]
-- updater `2.14.1` 要求 Rust 1.90，依赖 Tauri `^2.12`；当前桌面 Tauri 为 `2.12.5`，版本范围匹配，仍需实际安装依赖和构建确认。[S03][S05]
+- 仓库已验证过的 Tauri CLI `2.12.4`，其 `sign_updaters` 已包含 `PackageType::Deb`、`PackageType::Rpm`，可以为这些包产生更新签名。[S04]
+- updater `2.14.1` 要求 Rust 1.90，依赖 Tauri `^2.12`；当前桌面 Tauri 为 `2.13.1`，版本范围匹配，仍需实际安装依赖和构建确认。[S03][S05]
 
 **修订建议：Linux 优先保留现有 DEB + systemd，接官方 updater。AppImage 保留为候选，不再作为应用内升级的必要前提。** 用户原本只是表示可以考虑 AppImage，应在这次事实更正后重新选择。
 
@@ -284,7 +284,7 @@ APK 包名、versionCode 和签名身份校验由 Android 平台最终执行；S
 
 用 Tauri CLI 生成和验证更新签名，不自造 RSA/Ed25519 协议。构建流程签名，中心存储安装包及 `.sig`，客户端内置可信公钥。[S28]
 
-当前 CLI `2.12.4` 的构建端会把产品版本纳入签名，手动签名支持 `--app-version`；updater `2.14.1` 有 `requireSignedVersion`，可要求元数据声明版本与签名内版本一致。[S02][S04][S34]
+调研时 CLI `2.12.4` 的构建端会把产品版本纳入签名，手动签名支持 `--app-version`；updater `2.14.1` 有 `requireSignedVersion`，可要求元数据声明版本与签名内版本一致。[S02][S04][S34]
 
 本项目尚未建立正式 updater 用户基线，适合在第一次正式接入时使用匹配的 CLI/updater 并核对启用这一机制，省去自己实现“版本与文件绑定”。这是推荐配置，需与实际构建签名共同验证。
 

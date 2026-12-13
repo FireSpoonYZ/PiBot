@@ -13,7 +13,7 @@ import { prepareDesktop } from './build-desktop.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const DESKTOP_DIR = path.join(ROOT, 'desktop');
-const TAURI_CLI_VERSION = '2.12.4';
+const TAURI_CLI_VERSION = '2.13.1';
 
 function invalid(message) {
   return Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' });

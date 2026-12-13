@@ -251,8 +251,8 @@ SOFTWARE.
 The APK now also ships a second UI process built from this repository's own frontend
 plus the pinned Tauri Android stack:
 
-- **Rust**: `tauri` **2.12.5** and `wry` **0.57.0** (both Apache-2.0 OR MIT) with
-  `tauri-build` **2.7.4** as build dependency, pinned in
+- **Rust**: `tauri` **2.13.1** and `wry` **0.58.2** (both Apache-2.0 OR MIT) with
+  `tauri-build` **2.8.1** as build dependency, pinned in
   [`mobile/src-tauri/Cargo.toml`](mobile/src-tauri/Cargo.toml). The cdylib
   `libe_launcher_mobile.so` (crate `e-launcher-mobile`) and the wry/tauri Kotlin that
   their build scripts generate at compile time (`Rust.kt`, `WryActivity.kt`,

@@ -17,7 +17,7 @@ dependencyResolutionManagement {
 rootProject.name = 'LauncherProbe'
 include ':app', ':shower-server'
 
-// Tauri Android SDK project (pinned tauri 2.12.5). The include snippet is resolved
+// Tauri Android SDK project (pinned tauri 2.13.1). The include snippet is resolved
 // from the mobile Cargo graph by `node host-core/build-mobile.js --sdk-path`
 // (metadata only); Gradle never guesses a cargo registry directory itself.
 def tauriSdkSettings = file('mobile/build/tauri-sdk.gradle')
