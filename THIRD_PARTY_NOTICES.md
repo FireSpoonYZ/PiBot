@@ -302,7 +302,7 @@ actually built into the Gradle assets source root
 `app/build/generated/assets/tauri/THIRD_PARTY_NOTICES.txt`; inside the APK that file is
 the asset `THIRD_PARTY_NOTICES.txt` (there is no `tauri/` asset directory). It reuses
 the exact-version fallbacks of `host-core/build-desktop.js`, including mappings that
-already existed for the desktop graph (`alloc-stdlib@0.3.0`, `selectors@0.38.0`). Four
+already existed for the desktop graph (`alloc-stdlib@0.3.0`, `selectors@0.41.0`). Four
 published crate archives in the Android graph omit a license file, so their declared
 license texts are vendored verbatim in this repository:
 
