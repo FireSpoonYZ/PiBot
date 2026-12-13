@@ -2036,7 +2036,8 @@ async fn frame(view: &Webview) -> Result<Value, BridgeError> {
 #[cfg(target_os = "linux")]
 fn snapshot_rgb(surface: gtk::cairo::Surface) -> Result<(gtk::glib::Bytes, i32, i32, i32), String> {
     use gtk::cairo::{Context, Format, ImageSurface};
-    let image = ImageSurface::try_from(surface).map_err(|e| e.to_string())?;
+    let image = ImageSurface::try_from(surface)
+        .map_err(|other| format!("Expected a WebKit image snapshot, got {:?}", other.type_()))?;
     let (width, height) = (image.width(), image.height());
     let opaque = ImageSurface::create(Format::Rgb24, width, height).map_err(|e| e.to_string())?;
     let context = Context::new(&opaque).map_err(|e| e.to_string())?;
