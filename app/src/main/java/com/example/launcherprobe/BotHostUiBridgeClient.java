@@ -266,6 +266,13 @@ public final class BotHostUiBridgeClient {
         request(BotHostUiProtocol.OP_PAUSE, null).exceptionally(error -> null);
     }
 
+    /** 本客户端是否处于需要显式 reconnect 才能恢复的 FAILED 状态。 */
+    boolean isFailed() {
+        synchronized (lock) {
+            return state == State.FAILED;
+        }
+    }
+
     /** 显式重建连接：不重发旧请求、不重放观察或变更。 */
     public CompletableFuture<JSONObject> reconnect() {
         CompletableFuture<JSONObject> result = new CompletableFuture<>();

@@ -85,6 +85,7 @@ public class TauriMainActivity extends TauriActivity {
         }
         captureLaunchTarget(getIntent());
         super.onCreate(savedInstanceState);
+        BotHostTauriPlugin.attachActivity(this);
         IntentFilter events = new IntentFilter(BotClientService.ACTION_CLOSE_UI);
         events.addAction(ClientUpdateNotifications.ACTION_STATUS_CHANGED);
         events.addAction(CenterFileClient.ACTION_FILES_CHANGED);
@@ -445,6 +446,7 @@ public class TauriMainActivity extends TauriActivity {
         removeDocumentStartScript();
         insetsState.resetForNewWebView();
         activeWebView = webView;
+        BotHostTauriPlugin.attachWebView(this, webView);
         applyAppearance();
         // 仅 debug 构建开启 WebView 检查；release 保持 false，不放松 CSP/Origin/TLS。
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);

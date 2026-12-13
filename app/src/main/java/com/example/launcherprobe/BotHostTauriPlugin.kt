@@ -29,6 +29,7 @@ import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.ArrayDeque
 import java.util.LinkedHashSet
 import java.util.UUID
@@ -65,16 +66,19 @@ internal class AckArgs {
  * （SDK 的 ErrorResponse 会丢弃 reject data）。
  */
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = MICROPHONE)])
-class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivity) {
+class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
 
     private class Frame(val deliveryId: String, val payload: JSObject, val bytes: Long)
 
     private class StreamFailure(val code: String, val outcome: String, val message: String)
 
+    private val appContext = initialActivity.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val streamOwner: String = UUID.randomUUID().toString()
     /** volatile：配对 worker 线程在登记提交点之前以此判定 UI 会话存活。 */
     @Volatile private var destroyed = false
+    /** 配置变更重建 TauriMainActivity 时在同进程内切换至最新存活 Activity。 */
+    @Volatile private var currentActivity: Activity = initialActivity
     private var mainWebView: WebView? = null
     private var client: BotHostUiBridgeClient? = null
     private var events: Channel? = null
@@ -109,8 +113,20 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     /** 系统选图/拍照：同进程序列化在 BotImagePicker 内（单会话）。 */
     private var imagePicker: BotImagePicker? = null
 
+    init {
+        val latest = latestActivityRef?.get()
+        if (latest != null && !latest.isFinishing && !latest.isDestroyed) {
+            currentActivity = latest
+        }
+        val latestWebView = latestWebViewRef?.get()
+        if (latestWebView != null && latestWebViewOwnerRef?.get() === currentActivity) {
+            mainWebView = latestWebView
+        }
+        activeInstance = this
+    }
+
     override fun load(webView: WebView) {
-        mainWebView = webView
+        if (!destroyed) mainWebView = webView
     }
 
     // ---------- 命令：request / listen / ack / unlisten / eventsFailed ----------
@@ -234,7 +250,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             "openExternalAuth" -> openExternalAuth(invoke, params)
             "reconnect" -> reconnect(invoke)
             "clientLaunchTarget" -> {
-                val target = (hostActivity as? TauriMainActivity)?.takeClientLaunchTarget()
+                val target = (currentActivity as? TauriMainActivity)?.takeClientLaunchTarget()
                 val reply = JSObject()
                 reply.put("ok", true)
                 reply.put("result", target ?: JSONObject.NULL)
@@ -248,7 +264,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                         if (!uiReady()) {
                             replyInvalid(invoke, "NOT_READY", "界面未就绪")
                         } else {
-                            val overlay = browserNativeOverlay ?: BotBrowserNativeOverlay(hostActivity) { mainWebView }
+                            val overlay = browserNativeOverlay ?: BotBrowserNativeOverlay(currentActivity) { mainWebView }
                                 .also { browserNativeOverlay = it }
                             replyOk(invoke, overlay.open(params))
                         }
@@ -304,9 +320,10 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             replyInvalid(invoke, "NOT_READY", "界面未就绪")
             return
         }
+        val activity = currentActivity
         if (method == "clientRequest" && params.optString("op") == "center_connect" && foregroundUi()
-            && hostActivity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            hostActivity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3110)
+            && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3110)
         }
         if ("startVoice" == method) {
             startVoice(invoke, params)
@@ -347,9 +364,10 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                 }
                 if (result != null && "waiting-permission" == result.optString("phase") && foregroundUi()) {
                     try {
-                        hostActivity.startActivity(Intent(
+                        val activity = currentActivity
+                        activity.startActivity(Intent(
                             android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            "package:${hostActivity.packageName}".toUri()))
+                            "package:${activity.packageName}".toUri()))
                     } catch (t: Throwable) {
                         replyFailure(invoke, t)
                         return@post
@@ -385,7 +403,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                 replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台聚焦窗口发送剪贴板")
                 return
             }
-            val clipboard = hostActivity.getSystemService(ClipboardManager::class.java)
+            val clipboard = currentActivity.getSystemService(ClipboardManager::class.java)
             val read = ClipboardSyncController.readSendableClip(clipboard)
             if (!read.ok) {
                 replyInvalid(
@@ -417,7 +435,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            BotHostService.startFromActivity(hostActivity)
+            BotHostService.startFromActivity(currentActivity)
             replyOk(invoke, objectOf("requested" to true))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -426,7 +444,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
 
     private fun stopHost(invoke: Invoke) {
         try {
-            BotHostService.stopFromUser(hostActivity)
+            BotHostService.stopFromUser(appContext)
             replyOk(invoke, objectOf("requested" to true))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -436,7 +454,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     private fun hide(invoke: Invoke) {
         try {
             // 只把任务移到后台：不关闭 Host、不销毁 WebView 状态。
-            hostActivity.moveTaskToBack(true)
+            currentActivity.moveTaskToBack(true)
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -451,9 +469,10 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            val performed = if (!hostActivity.isFinishing && !hostActivity.isDestroyed) {
+            val activity = currentActivity
+            val performed = if (!activity.isFinishing && !activity.isDestroyed) {
                 // 不传 FLAG_IGNORE_GLOBAL_SETTING：遵从系统触感反馈开关。
-                hostActivity.window?.decorView?.performHapticFeedback(constant) == true
+                activity.window?.decorView?.performHapticFeedback(constant) == true
             } else {
                 false
             }
@@ -470,7 +489,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            hostActivity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            currentActivity.startActivity(Intent(Intent.ACTION_VIEW, uri))
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -488,7 +507,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         }
         val rawUrl = params.optString("url", "")
         val savedClientCenterUrl = try {
-            CenterClientCredentials(hostActivity.applicationContext).read()?.optString("url", "")
+            CenterClientCredentials(appContext).read()?.optString("url", "")
         } catch (_: Throwable) {
             null
         }
@@ -499,7 +518,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         }
         if (directValidated != null) {
             try {
-                TrustedExternalOpener.launch(hostActivity, directValidated)
+                TrustedExternalOpener.launch(currentActivity, directValidated)
                 replyOk(invoke, JSObject())
             } catch (t: Throwable) {
                 replyFailure(invoke, t)
@@ -530,7 +549,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                     return@post
                 }
                 try {
-                    TrustedExternalOpener.launch(hostActivity, validated)
+                    TrustedExternalOpener.launch(currentActivity, validated)
                     replyOk(invoke, JSObject())
                 } catch (t: Throwable) {
                     replyFailure(invoke, t)
@@ -541,7 +560,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
 
     private fun openSystemSettings(invoke: Invoke) {
         try {
-            hostActivity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+            currentActivity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -556,7 +575,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
      */
     private fun pairCenter(invoke: Invoke, params: JSONObject) {
         runPairTask(invoke) { bridge ->
-            CenterPairing.pair(hostActivity.applicationContext, bridge, params) { !destroyed }
+            CenterPairing.pair(appContext, bridge, params) { !destroyed }
         }
     }
 
@@ -566,14 +585,14 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
      */
     private fun pairCenterWithCode(invoke: Invoke, params: JSONObject) {
         runPairTask(invoke) { bridge ->
-            CenterPairing.pairWithCode(hostActivity.applicationContext, bridge, params) { !destroyed }
+            CenterPairing.pairWithCode(appContext, bridge, params) { !destroyed }
         }
     }
 
     /** C7 绑定修复：用已存 client 凭据重发 saveCenterSettings+center_connect，不注册新设备。 */
     private fun repairCenterBinding(invoke: Invoke) {
         runPairTask(invoke) { bridge ->
-            CenterPairing.repair(hostActivity.applicationContext, bridge)
+            CenterPairing.repair(appContext, bridge)
         }
     }
 
@@ -633,7 +652,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     /** C7 引导状态（UI 本地只读）：通知/电池/Shizuku 五项，不启动任何服务。 */
     private fun onboardingStatus(invoke: Invoke) {
         try {
-            replyOk(invoke, BotOnboarding.status(hostActivity.applicationContext))
+            replyOk(invoke, BotOnboarding.status(appContext))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
         }
@@ -651,7 +670,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            replyOk(invoke, BotOnboarding.performAction(hostActivity, action))
+            replyOk(invoke, BotOnboarding.performAction(currentActivity, action))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
         }
@@ -748,7 +767,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     }
 
     private fun microphoneGranted(): Boolean =
-        hostActivity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     /** 取消/停止/重连/销毁/换代：显式 not-sent CANCELLED 拒绝尚未开始的权限等待。 */
     private fun invalidatePendingVoice() {
@@ -770,7 +789,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         client?.let { return it }
         // destroyed 之后绝不再建桥/重绑：迟到的回调只能拿到已拒绝的 NativeReply。
         check(!destroyed) { "界面已结束" }
-        val created = BotHostUiBridgeClient(hostActivity.applicationContext,
+        val created = BotHostUiBridgeClient(appContext,
             object : BotHostUiBridgeClient.Listener {
                 override fun onEvent(event: String, data: JSONObject) {
                     // 客户端已在读取线程侧有界准入并保证主线程回调：这里直接入队，不再逐帧 post。
@@ -963,7 +982,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台选择图片")
             return
         }
-        val picker = imagePicker ?: BotImagePicker(hostActivity).also { imagePicker = it }
+        val picker = imagePicker ?: BotImagePicker(currentActivity).also { imagePicker = it }
         val intent = try {
             picker.begin(source) { outcome ->
                 // begin/deliver 在主线程同步回调、process 完成后 post 回主线程；两者都先记归属再回执，
@@ -1029,7 +1048,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val resolved = try {
-            hostActivity.packageManager
+            appContext.packageManager
                 .queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
         } catch (_: Throwable) {
             emptyList()
@@ -1075,7 +1094,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             val validUris = JSONArray()
             val skipped = JSONArray()
             for (uri in picked) {
-                if (CenterFileClient.isAllowedExternalContentUri(hostActivity, uri)) {
+                if (CenterFileClient.isAllowedExternalContentUri(currentActivity, uri)) {
                     validUris.put(uri.toString())
                 } else {
                     val label = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "unsupported-item"
@@ -1118,7 +1137,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            CenterFileClient.openDownloaded(hostActivity, rawUri.toUri(), mime)
+            CenterFileClient.openDownloaded(currentActivity, rawUri.toUri(), mime)
             replyOk(invoke, objectOf("opened" to true))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -1131,7 +1150,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            val enabled = CenterFileClient.isViewImportAliasEnabled(hostActivity.applicationContext)
+            val enabled = CenterFileClient.isViewImportAliasEnabled(appContext)
             replyOk(invoke, objectOf("enabled" to enabled))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -1145,7 +1164,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            val enabled = CenterFileClient.setViewImportAliasEnabled(hostActivity.applicationContext, enabledValue)
+            val enabled = CenterFileClient.setViewImportAliasEnabled(appContext, enabledValue)
             replyOk(invoke, objectOf("enabled" to enabled))
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -1181,8 +1200,9 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
+            val activity = currentActivity
             val prompt = if (clipboardGroup) {
-                hostActivity.getString(R.string.clipboard_sync_scan_prompt)
+                activity.getString(R.string.clipboard_sync_scan_prompt)
             } else {
                 "扫描「设备 → 配对设备」或网页登录二维码"
             }
@@ -1193,7 +1213,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
                 .setBeepEnabled(false)
                 .setOrientationLocked(false)
                 .setBarcodeImageEnabled(false)
-                .createScanIntent(hostActivity)
+                .createScanIntent(activity)
             startActivityForResult(invoke, intent, "onScanPairingCodeResult")
         } catch (t: Throwable) {
             scanInFlight.set(false)
@@ -1229,7 +1249,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
             return
         }
         try {
-            val overlay = screenOverlay ?: BotScreenOverlay(hostActivity) { mainWebView }.also { screenOverlay = it }
+            val overlay = screenOverlay ?: BotScreenOverlay(currentActivity) { mainWebView }.also { screenOverlay = it }
             overlay.open(botId)
             replyOk(invoke, overlay.status())
         } catch (t: Throwable) {
@@ -1285,11 +1305,68 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
 
     // ---------- 生命周期：只清理本 UI 资源 ----------
 
-    override fun onPause(activity: AppCompatActivity) {
+    private fun onActivityAttached(activity: Activity) {
+        if (Looper.myLooper() == Looper.getMainLooper()) reattachActivity(activity)
+        else main.post { reattachActivity(activity) }
+    }
+
+    private fun onWebViewAttached(activity: Activity, webView: WebView) {
+        if (Looper.myLooper() == Looper.getMainLooper()) reattachWebView(activity, webView)
+        else main.post { reattachWebView(activity, webView) }
+    }
+
+    private fun reattachActivity(activity: Activity) {
         if (destroyed) return
+        if (currentActivity !== activity) {
+            // 新 Activity 先于旧 Activity.onDestroy() 创建时，提前释放旧 Activity 绑定的视图/流资源。
+            detachActivityForReconfiguration()
+            currentActivity = activity
+        }
+    }
+
+    private fun reattachWebView(activity: Activity, webView: WebView) {
+        if (destroyed) return
+        reattachActivity(activity)
+        mainWebView = webView
+    }
+
+    /**
+     * 配置变更触发 Activity 同进程重建时，只清理旧 Activity/WebView 绑定的瞬态资源并暂停旧观察，
+     * 保留插件存活、配对 worker 与健康私有桥连接，避免重建后整个 :tauri_ui 永久卡死在 destroyed=true。
+     */
+    private fun detachActivityForReconfiguration() {
+        invalidatePendingVoice()
+        resetStream()
+        centerFilePickInFlight.set(false)
+        scanInFlight.set(false)
+        imagePicker?.destroy()
+        imagePicker = null
+        screenOverlay?.destroy()
+        browserNativeOverlay?.destroy()
+        browserNativeOverlay = null
+        screenOverlay = null
+        mainWebView = null
+        val existing = client
+        if (existing != null && existing.isFailed()) {
+            // 桥本身处于 FAILED 时保留恢复逻辑，让新 Activity 在后台自动重连。
+            if (streamFailure == null) {
+                streamFailure = StreamFailure(STREAM_CLOSED_CODE, "not-sent", STREAM_CLOSED_MESSAGE)
+                failureEpoch = reconnectEpoch
+            }
+            scheduleBridgeRecovery(++reconnectEpoch)
+        } else {
+            existing?.pause()
+            streamFailure = null
+            failedDeliveryId = null
+            reconnectEpoch++
+        }
+    }
+
+    override fun onPause(activity: AppCompatActivity) {
+        if (destroyed || activity !== currentActivity) return
         main.post {
             // 取消本进程的观察/语音捕获；Host/Agent 与在途请求语义不变。
-            if (!destroyed) {
+            if (!destroyed && currentActivity === activity) {
                 if (inFlight != null) {
                     failStream()
                 } else client?.pause()
@@ -1306,10 +1383,11 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
 
     override fun onResume(activity: AppCompatActivity) {
         if (destroyed) return
+        reattachActivity(activity)
         screenOverlay?.resume()
         // TauriMainActivity 在 super.onResume() 返回后才置 resumed=true。
         main.post {
-            if (!destroyed) {
+            if (!destroyed && currentActivity === activity) {
                 probeClientConnection()
                 if (pendingVoiceInvoke != null) completePendingVoice()
             }
@@ -1319,13 +1397,25 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     override fun onStop(activity: AppCompatActivity) {
         // 真实 stop（Home/离开）才作废 pending；权限弹窗本身只 pause 不 stop，故不在此列。
         // 只拒绝尚未开始的权限等待，已开始的捕获由 onPause + service lane 处理。
-        if (destroyed) return
+        if (destroyed || activity !== currentActivity) return
         if (pendingVoiceInvoke != null) invalidatePendingVoice()
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
+        // 已被新重建的 Activity 接管时，迟到的旧 Activity.onDestroy 不得干扰新会话。
+        if (activity !== currentActivity) return
+        if (activity.isChangingConfigurations) {
+            detachActivityForReconfiguration()
+            return
+        }
         // 同步 fence：SDK 随后即可能结束进程，清理不能只丢到主线程队列。
         destroyed = true
+        if (activeInstance === this) activeInstance = null
+        if (latestActivityRef?.get() === activity) latestActivityRef = null
+        if (latestWebViewOwnerRef?.get() === activity) {
+            latestWebViewOwnerRef = null
+            latestWebViewRef = null
+        }
         invalidatePendingVoice()
         listening = false
         events = null
@@ -1335,6 +1425,7 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
         failedDeliveryId = null
         // destroyed 置位后同步收尾：CANCELLED NativeReply 在主线程立即发出，不遗留悬挂 Promise。
         centerFilePickInFlight.set(false)
+        scanInFlight.set(false)
         imagePicker?.destroy()
         imagePicker = null
         screenOverlay?.destroy()
@@ -1362,19 +1453,19 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     }
 
     private fun uiReady(): Boolean {
-        val activity = hostActivity
-        return mainWebView != null && activity is TauriMainActivity
+        val activity = currentActivity
+        return !destroyed && mainWebView != null && activity is TauriMainActivity
             && !activity.isFinishing && !activity.isDestroyed
     }
 
     private fun foregroundUi(): Boolean {
-        val activity = hostActivity
-        return activity is TauriMainActivity && activity.isUiResumed()
+        val activity = currentActivity
+        return !destroyed && activity is TauriMainActivity && activity.isUiResumed()
             && !activity.isFinishing && !activity.isDestroyed
     }
 
     private fun focusedForegroundUi(): Boolean {
-        val activity = hostActivity
+        val activity = currentActivity
         return foregroundUi() && activity.hasWindowFocus()
     }
 
@@ -1455,6 +1546,33 @@ class BotHostTauriPlugin(private val hostActivity: Activity) : Plugin(hostActivi
     }
 
     companion object {
+        @Volatile private var activeInstance: BotHostTauriPlugin? = null
+        @Volatile private var latestActivityRef: WeakReference<Activity>? = null
+        @Volatile private var latestWebViewOwnerRef: WeakReference<Activity>? = null
+        @Volatile private var latestWebViewRef: WeakReference<WebView>? = null
+
+        @JvmStatic
+        fun attachActivity(activity: Activity) {
+            latestActivityRef = WeakReference(activity)
+            activeInstance?.onActivityAttached(activity)
+        }
+
+        @JvmStatic
+        fun attachWebView(activity: Activity, webView: WebView) {
+            latestActivityRef = WeakReference(activity)
+            latestWebViewOwnerRef = WeakReference(activity)
+            latestWebViewRef = WeakReference(webView)
+            activeInstance?.onWebViewAttached(activity, webView)
+        }
+
+        @JvmStatic
+        fun resetActiveStateForTest() {
+            activeInstance = null
+            latestActivityRef = null
+            latestWebViewOwnerRef = null
+            latestWebViewRef = null
+        }
+
         /** pair/repair 的 invoke 回执兜底（worker 持久化不受其影响）。 */
         private const val PAIR_REPLY_TIMEOUT_MS = 360_000L
 
