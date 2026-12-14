@@ -4,7 +4,7 @@
 // （title/preview 两行结构、选中/未读/时间槽位、pointer hook 展开到 button）。
 // 差异：agent 模型替换为合同 props；Tailwind utility 由 gbot-ui.css 中同名结构类替代。
 import { useId, type ReactNode } from 'react';
-import { MoreHorizontal, Pin } from 'lucide-react';
+import { MoreHorizontal } from 'lucide-react';
 import { useText } from '../ui';
 import { useConversationRowInteractions } from './useConversationRowInteractions';
 import type { ConversationMenuPosition } from './useConversationRowInteractions';
@@ -78,11 +78,12 @@ export function ConversationRow({
   const descriptionId = useId();
   const time = formatConversationTime(timestamp, t);
   const category = groupLabel === title ? undefined : groupLabel;
-  const subtitle = preview?.trim() || (deviceLabel ? undefined : category);
+  const subtitle = preview?.trim() || category;
   const status = offline === false ? undefined : connectionLabel;
   const description = [
     pinned && t('已置顶', 'Pinned'),
     unread && t('未读', 'Unread'),
+    deviceLabel,
     category !== subtitle && category,
     !status && connectionLabel,
   ].filter(Boolean).join(t('，', ', '));
@@ -111,15 +112,13 @@ export function ConversationRow({
 
       <span className="gbot-conversation-row__body">
         <span className="gbot-conversation-row__head">
-          {pinned ? <Pin size={14} aria-hidden="true" /> : null}
           <span className="gbot-conversation-row__title" title={title}>{title}</span>
           {time ? <span className="gbot-conversation-row__time tabular-nums">{time}</span> : null}
         </span>
-        {deviceLabel || subtitle || status ? (
+        {subtitle || status ? (
           <span className="gbot-conversation-row__summary">
             {status ? <span className="gbot-conversation-row__status" title={status}>{status}</span> : null}
-            {deviceLabel ? <span className="gbot-conversation-row__device" title={deviceLabel}>{deviceLabel}</span> : null}
-            {deviceLabel && subtitle ? <span aria-hidden="true">·</span> : null}
+            {status && subtitle ? <span aria-hidden="true">·</span> : null}
             {subtitle ? <span className="gbot-conversation-row__preview">{subtitle}</span> : null}
           </span>
         ) : null}

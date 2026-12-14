@@ -382,7 +382,7 @@ export function HubScreen({
             <ConversationRow
               className="hub-primary-row"
               title={t('创建主 Bot', 'Create primary Bot')}
-              deviceLabel={t('本机', 'Local')}
+              preview={t('本机', 'Local')}
               avatar={<GrokBotAvatar preset={JARVIS_AVATAR_PRESET} isPrimary starBadge size={52} />}
               onOpen={onOpenPrimaryCreate}
             />
